@@ -159,6 +159,18 @@ def _set(label, key, value, **extra):
     return (label, 'config.set', {'key': key, 'value': value, **extra})
 
 
+@pytest.mark.platforms("linux", "macos")
+def test_reasoning_status_uses_live_session_over_cli_config(tmp_path):
+    steps = [
+        _set('show', 'show_reasoning', '1'), _get('current', 'show_reasoning'),
+        _exec('status', 'reasoning'),
+    ]
+    out, home, _ = _run(tmp_path, steps, {'display': {'platforms': {'cli': {'show_reasoning': False}}}})
+    assert out['current']['value'] == '1'
+    assert _yaml(home)['display']['platforms']['cli']['show_reasoning'] is False
+    assert 'Display:** on' in out['status'], out['status']
+
+
 @pytest.mark.platforms("linux")
 def test_config_set_serves_the_settings_desktop_and_ink_write_through_the_same_handlers(tmp_path):
     steps = [

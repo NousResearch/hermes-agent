@@ -284,7 +284,8 @@ class GatewayTurnPrepareMixin:
     ) -> tuple[str, dict]:
         """Resolve model/runtime for a session.
 
-        Priority (highest first): session ``/model`` → ``channel_overrides`` → global config/env
+        Priority (highest first): session ``/model`` → ``channel_overrides`` →
+        platform ``extra`` → global config/env
         (``_resolve_gateway_model(user_config)`` and default provider resolution). ``fallback=False``
         keeps a launch-policy session on its own route (see ``_resolve_policy_agent_runtime``).
 
@@ -292,7 +293,9 @@ class GatewayTurnPrepareMixin:
         primary route, ``set_pending_fallback``) is one turn's one-shot slot, so such a lookup must neither
         clear a pending notice nor leave one of its own for the next turn to consume."""
         from gateway.run import (
-            _credential_pool_for_provider, _resolve_gateway_model, _resolve_runtime_agent_kwargs,
+            _credential_pool_for_provider, _get_platform_model_overrides, _load_gateway_config,
+            _resolve_gateway_model, _resolve_runtime_agent_kwargs,
+            _resolve_runtime_agent_kwargs_for_provider,
         )
         from hermes_cli.runtime_provider import _get_model_config
         from gateway.session_policy import policy_for_source
@@ -380,6 +383,35 @@ class GatewayTurnPrepareMixin:
             notice = pre_agent_fallback_notice(
                 unavailable_override["provider"], unavailable_override.get("model"), runtime_kwargs.get("provider"), model)
         replaced = bool(ch and ch.provider)  # the channel's own provider selected the route, whatever it resolved to
+
+        # Platform extra (below channel and session overrides). Fail-open if
+        # provider resolution for the platform provider fails. Launch-policy
+        # sessions returned above and keep their frozen route.
+        plat_cfg = user_config if isinstance(user_config, dict) else _load_gateway_config()
+        plat = _get_platform_model_overrides(
+            plat_cfg, platform=source.platform if source is not None else None,
+        )
+        if plat:
+            if plat.get("model"):
+                model = plat["model"]
+            if plat.get("provider"):
+                try:
+                    runtime_kwargs = _resolve_runtime_agent_kwargs_for_provider(
+                        plat["provider"], target_model=plat.get("model") or None,
+                    )
+                    plat_runtime_model = runtime_kwargs.pop("model", None)
+                    if plat_runtime_model and not plat.get("model"):
+                        model = plat_runtime_model
+                    replaced = True  # the platform's own provider selected the route, whatever it resolved to
+                except Exception:
+                    logger.debug(
+                        "Platform provider override failed for %s; keeping global runtime",
+                        plat.get("provider"), exc_info=True,
+                    )
+            for _k in ("api_key", "base_url", "api_mode"):
+                if plat.get(_k):
+                    runtime_kwargs[_k] = plat[_k]
+
         model, runtime_kwargs = _resolve_channel_runtime(self, source, model, runtime_kwargs, keep_model=fell_back)
         if override and skey and not (fell_back and not replaced):
             model, runtime_kwargs = self._apply_session_model_override(skey, model, runtime_kwargs)

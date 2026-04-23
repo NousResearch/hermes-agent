@@ -203,6 +203,16 @@ class StormInfo(NamedTuple):
     backoff_s: float
 
 
+def read_gateway_starts(home: Path) -> list[float]:
+    """Epoch starts in ``home``'s ``gateway-starts.log``; [] without one, a corrupt line is skipped."""
+    starts: list[float] = []
+    with contextlib.suppress(FileNotFoundError):
+        for line in (home / "gateway-starts.log").read_text(encoding="utf-8-sig").splitlines():
+            with contextlib.suppress(ValueError):
+                starts.append(float(line))
+    return starts
+
+
 def record_start_and_check_storm(
     max_starts: int = 5, window_s: float = 120.0, *, backoff_cap_s: float = 300.0
 ) -> Optional[StormInfo]:
@@ -212,17 +222,7 @@ def record_start_and_check_storm(
         path = get_hermes_home() / "gateway-starts.log"
         make_user_dir(path.parent, parents=True, exist_ok=True)
         now = datetime.now(UTC).timestamp()
-        existing: list[float] = []
-        if path.exists():
-            for line in path.read_text(encoding="utf-8-sig").splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    existing.append(float(line))
-                except ValueError:
-                    pass  # corrupt/truncated ledger line — skip, never fatal
-        existing.append(now)
+        existing = [*read_gateway_starts(path.parent), now]
         recent = [ts for ts in existing if now - ts <= window_s]
         # Ring-buffer the persisted file so it stays bounded.
         to_write = existing[-max(max_starts * 4, 40):]

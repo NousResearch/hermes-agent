@@ -1064,6 +1064,8 @@ hermes doctor [--fix]
 
 Exit status: `0` when the report lists no unresolved problems, `1` when at least one remains (including problems `--fix` could not repair), so a health gate or CI step can trust `hermes doctor` as a check.
 
+The **Gateway Runtime** section checks the gateway that serves the current profile. It counts these as unresolved problems: no running gateway (or one with no readable status) while a messaging platform is configured, a failed start, a stale heartbeat, a configured platform that is not connected, repeated starts within the `gateway.respawn_storm` window, and active cron jobs without a ready scheduler. A profile with no messaging platform, a parked profile, and a platform that is still connecting are not problems. `--fix` never starts, stops or restarts a gateway.
+
 The **API Connectivity** section includes an `IPv6 route` check: it opens one short (2 s) IPv6 TCP connection to a known dual-stack host. A route that is advertised but only times out (a blackholed IPv6 prefix) is reported as a warning naming the remedy, `network.force_ipv4: true`. Having no IPv6 route at all is healthy and reported as OK; the check is skipped when `force_ipv4` is already set.
 
 Custom-endpoint config checks (both warn-only; `--fix` does not rewrite them):

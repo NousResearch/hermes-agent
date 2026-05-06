@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 import asyncio
 from collections import deque
 import hmac
+import ipaddress
 import logging
 import os
 import re
@@ -28,7 +29,7 @@ from hermes_cli.pty_session import run_reaper
 from hermes_cli import web_server_file_tickets as _file_tickets
 from hermes_cli.web_server_session_token import resolve_session_token
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 
 from hermes_cli._startup_fast import project_root_str
@@ -38,13 +39,13 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from hermes_constants import WEBAPP_ATTACHMENT_MAX_BYTES
-from hermes_cli.config import load_config
+from hermes_cli.config import cfg_get, load_config
 from hermes_cli.version_info import get_version_info
 
 try:
     from fastapi import FastAPI, HTTPException, Request
     from fastapi.middleware.cors import CORSMiddleware
-    from fastapi.responses import JSONResponse
+    from fastapi.responses import HTMLResponse, JSONResponse
 except ImportError:
     # First try lazy-installing the dashboard extras. Only the user actually
     # running `hermes dashboard` needs fastapi+uvicorn; lazy install keeps
@@ -56,7 +57,7 @@ except ImportError:
             FastAPI, HTTPException, Request,
         )
         from fastapi.middleware.cors import CORSMiddleware
-        from fastapi.responses import JSONResponse
+        from fastapi.responses import HTMLResponse, JSONResponse
     except Exception:
         raise SystemExit(
             "Web UI requires fastapi and uvicorn.\n"
@@ -299,6 +300,96 @@ app.add_middleware(ChatFileUploadLimitMiddleware)
 from hermes_cli.dashboard_auth.public_paths import PUBLIC_API_PATHS as _PUBLIC_API_PATHS
 
 
+_LOOPBACK_PEERS: frozenset = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
+from agent.networks import CGNAT_NETWORK
+
+_UNAUTHORIZED_HTML = (
+    "<!DOCTYPE html><html><head><meta charset=utf-8>"
+    "<title>401 Unauthorized</title>"
+    "<style>body{background:#000;color:#fff;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;font-family:system-ui,sans-serif}h1{font-size:4rem;font-weight:900}</style>"
+    "</head><body><h1>401 Unauthorized</h1></body></html>"
+)
+
+
+def _is_public_bind() -> bool:
+    return getattr(app.state, "bound_host", "") in ("0.0.0.0", "::")
+
+
+def _is_tailscale_peer(ip: str | None) -> bool:
+    if not ip:
+        return False
+    try:
+        return ipaddress.ip_address(ip) in CGNAT_NETWORK
+    except ValueError:
+        return False
+
+
+def _dashboard_tailscale_allowlist() -> frozenset[str]:
+    try:
+        allowlist = cfg_get(load_config(), "dashboard", "tailscale_allowlist", default=[])
+    except Exception:
+        return frozenset()
+    if not isinstance(allowlist, list):
+        return frozenset()
+    return frozenset(str(item) for item in allowlist)
+
+
+def _dashboard_unauthorized_response(request: Request):
+    if request.url.path.startswith("/api/"):
+        return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+    return HTMLResponse(status_code=401, content=_UNAUTHORIZED_HTML)
+
+
+def _host_only_from_header(host_header: str) -> str:
+    h = (host_header or "").strip().lower()
+    if h.startswith("["):
+        close = h.find("]")
+        return h[1:close] if close != -1 else h.strip("[]")
+    return h.rsplit(":", 1)[0] if ":" in h else h
+
+
+def _host_header_is_tailnet(host_header: str) -> bool:
+    return _host_only_from_header(host_header).endswith(".ts.net")
+
+
+def _is_loopback_http_request(request: Request) -> bool:
+    client_host = request.client.host if request.client else ""
+    if client_host not in _LOOPBACK_PEERS:
+        return False
+    host_only = _host_only_from_header(request.headers.get("host", ""))
+    if not host_only:
+        return client_host == "testclient"
+    return host_only in _LOOPBACK_PEERS
+
+
+def _request_token_matches(request: Request) -> bool:
+    session_header = request.headers.get(_SESSION_HEADER_NAME, "")
+    if session_header and hmac.compare_digest(session_header.encode(), _SESSION_TOKEN.encode()):
+        return True
+    auth = request.headers.get("authorization", "")
+    return hmac.compare_digest(auth.encode(), f"Bearer {_SESSION_TOKEN}".encode())
+
+
+def _dashboard_auth_decision(
+    client_host: str,
+    ts_login: str,
+    host_header: str,
+    token_matches: Callable[[], bool],
+) -> bool:
+    """Apply the shared HTTP/WebSocket Tailscale Serve authentication policy."""
+    if _is_public_bind():
+        return token_matches()
+    if client_host in _LOOPBACK_PEERS and not ts_login:
+        return token_matches()
+    trusted = client_host in _LOOPBACK_PEERS or _is_tailscale_peer(client_host)
+    if trusted and ts_login:
+        allowlist = _dashboard_tailscale_allowlist()
+        return bool(allowlist) and ts_login in allowlist
+    if trusted and _host_header_is_tailnet(host_header):
+        return token_matches()
+    return False
+
+
 def _has_valid_session_token(request: Request) -> bool:
     """True if the request carries a valid dashboard session token.
 
@@ -306,11 +397,12 @@ def _has_valid_session_token(request: Request) -> bool:
     ``Authorization`` (Caddy ``basic_auth``); the legacy Bearer path stays for
     older dashboard bundles.
     """
-    session_header = request.headers.get(_SESSION_HEADER_NAME, "")
-    if session_header and hmac.compare_digest(session_header.encode(), _SESSION_TOKEN.encode()):
-        return True
-    auth = request.headers.get("authorization", "")
-    return hmac.compare_digest(auth.encode(), f"Bearer {_SESSION_TOKEN}".encode())
+    return _dashboard_auth_decision(
+        client_host=request.client.host if request.client else "",
+        ts_login=request.headers.get("Tailscale-User-Login", ""),
+        host_header=request.headers.get("host", ""),
+        token_matches=lambda: _request_token_matches(request),
+    )
 
 
 # Routes that may also authenticate via ``?token=`` for Electron's remote
@@ -465,24 +557,29 @@ async def _dashboard_auth_gate(request: Request, call_next):
 
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
-    """Require the session token on all /api/ routes except the public list.
-
-    Skipped for requests the token-auth seam already authenticated
-    (``token_authenticated``) and when the OAuth gate is active — cookie auth is
-    then authoritative and the loopback-only token path must not override it.
-    """
-    path = request.url.path
+    """Require dashboard auth for HTML, assets, and protected API routes."""
     if (
-        not getattr(request.state, "token_authenticated", False)
-        and not getattr(request.state, "native_http_principal", None)
-        and not getattr(request.app.state, "auth_required", False)
-        and path.startswith("/api/")
-        and path not in _PUBLIC_API_PATHS
-        and not path.startswith("/api/mcp/oauth/callback/")
-        and not _has_valid_session_token(request)
-        and not _has_valid_query_token(request, path)
+        getattr(request.state, "token_authenticated", False)
+        or getattr(request.state, "native_http_principal", None)
+        or getattr(request.app.state, "auth_required", False)
     ):
-        return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+        return await call_next(request)
+    path = request.url.path
+    is_mcp_oauth_callback = path.startswith("/api/mcp/oauth/callback/")
+    if path.startswith("/api/") and (path in _PUBLIC_API_PATHS or is_mcp_oauth_callback):
+        return await call_next(request)
+    if path.startswith("/dashboard-plugins/"):
+        return await call_next(request)
+    if path.startswith("/api/") and _has_valid_query_token(request, path):
+        return await call_next(request)
+    if (
+        not path.startswith("/api/")
+        and _is_loopback_http_request(request)
+        and not request.headers.get("Tailscale-User-Login", "")
+    ):
+        return await call_next(request)
+    if not _has_valid_session_token(request):
+        return _dashboard_unauthorized_response(request)
     return await call_next(request)
 
 

@@ -136,8 +136,10 @@ from hermes_cli.web_server_boundary import _LOOPBACK_HOSTS
 
 
 def _ws_client_reason(ws: WebSocket) -> Optional[str]:
-    """Return a rejection reason token for the peer IP, or None when allowed
-    (:func:`hermes_cli.web_server_boundary.ws_client_reason` on the dashboard app state)."""
+    """Return a rejection reason, allowing authenticated tailnet peers."""
+    from hermes_cli.web_server import _is_tailscale_peer
+    if ws.client and _is_tailscale_peer(ws.client.host):
+        return None
     from hermes_cli.web_server import app
     from hermes_cli.web_server_boundary import ws_client_reason
     return ws_client_reason(ws, app.state)
@@ -349,17 +351,30 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
 
         return "no_credential", "none"
 
-    # Loopback: on the Webapp a one-use ticket ``/api/webapp/socket-ticket`` minted for the
-    # session-token owner (its sockets on this same origin), else the legacy ``?token=``.
+    # Loopback/Tailscale Serve: the same policy as HTTP. A supplied identity
+    # header is never allowed to fall through to the page token when it is not
+    # allowlisted.
     consumed = _consume_ws_ticket(ws, _ignore_rejection, socket) if webapp else None
     if consumed is not None:
         return consumed
     token = ws.query_params.get("token", "")
+    from hermes_cli.web_server import _dashboard_auth_decision
+    client_host = ws.client.host if ws.client else ""
+    ts_login = ws.headers.get("Tailscale-User-Login", "")
+    if _dashboard_auth_decision(
+        client_host=client_host,
+        ts_login=ts_login,
+        host_header=ws.headers.get("host", ""),
+        token_matches=lambda: bool(token) and hmac.compare_digest(token.encode(), _SESSION_TOKEN.encode()),
+    ):
+        if token:
+            track(ws, generation_of(token))
+            return None, "token"
+        return None, "tailscale_identity"
+    if ts_login:
+        return "tailscale_not_allowed", "tailscale_identity"
     if not token:
         return "no_credential", "none"
-    if hmac.compare_digest(token.encode(), _SESSION_TOKEN.encode()):
-        track(ws, generation_of(token))
-        return None, "token"
     return "token_mismatch", "token"
 
 

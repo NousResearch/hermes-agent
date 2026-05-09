@@ -676,6 +676,11 @@ def get_pricing_entry(
     route = resolve_billing_route(model_name, provider=provider, base_url=base_url)
     if route.billing_mode == "subscription_included":
         return _INCLUDED_ENTRY
+    # User-supplied overrides win over all auto-discovery sources.
+    from agent.pricing_overrides import _lookup_user_override_pricing
+    user_entry = _lookup_user_override_pricing(route)
+    if user_entry is not None:
+        return user_entry
     if route.provider == "openrouter":
         return _openrouter_pricing_entry(route)
 

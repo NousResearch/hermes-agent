@@ -523,7 +523,7 @@ def _normalize_job_record(job: dict[str, Any]) -> dict[str, Any]:
             or job_id
             or "cron job"
         )
-        name = label_source[:50].strip() or "cron job"
+        name = label_source.strip() or "cron job"
     normalized["name"] = name
     normalized["schedule_display"] = _schedule_display_for_job(normalized)
     # Derived from the scheduler-honoured ``enabled`` flag so a half-paused record cannot render
@@ -1863,7 +1863,7 @@ def create_job(
         or (f["script"] if f["no_agent"] else None)
         or "cron job"
     )
-    name = name or label_source[:50].strip()
+    name = name or label_source.strip()
     if pinned and not f["model"]:
         f["provider"], f["model"] = _main_model_pin()
     next_run_at = _next_run_or_reject_past_oneshot(parsed_schedule, name, schedule, "", f["timezone"])

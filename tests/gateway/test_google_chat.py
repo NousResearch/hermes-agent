@@ -1303,6 +1303,79 @@ class TestPerUserAttachmentRouting:
         assert adapter._user_chat_api is legacy_api
         assert adapter._user_credentials is legacy_creds
 
+    @pytest.mark.asyncio
+    async def test_dispatch_message_passes_user_email_to_setup_files(
+        self, adapter
+    ):
+        """_dispatch_message must pass the sender's email as the per-user OAuth key,
+        NOT user_id_alt (the Chat resource name)."""
+        adapter.set_authorization_check(
+            lambda user_id, *_a, **_k: user_id == "don@agilicus.com"
+        )
+        envelope = _make_chat_envelope(
+            text="/setup-files",
+            sender_email="don@agilicus.com",
+        )
+        msg = envelope["chat"]["messagePayload"]["message"]
+
+        adapter._handle_setup_files_command = AsyncMock(return_value=True)
+        await adapter._dispatch_message(msg, envelope["chat"]["messagePayload"])
+
+        adapter._handle_setup_files_command.assert_called_once_with(
+            chat_id="spaces/S",
+            thread_id=None,
+            raw_text="/setup-files",
+            sender_email="don@agilicus.com"
+        )
+
+    @pytest.mark.asyncio
+    async def test_dispatch_message_setup_files_exchange_uses_normalized_email_key(
+        self, adapter, tmp_path, monkeypatch
+    ):
+        """The /setup-files exchange keys the token by the normalized (lower-cased)
+        sender email, the same key _sender_token_key gives the upload path."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        adapter.set_authorization_check(
+            lambda user_id, *_a, **_k: user_id.lower() == "alice@example.com"
+        )
+        adapter._create_message = AsyncMock(
+            return_value=type("R", (), {"success": True, "message_id": "m", "error": None})()
+        )
+        envelope = _make_chat_envelope(
+            text="/setup-files auth-code-123",
+            sender_email="Alice@Example.com",
+        )
+        msg = envelope["chat"]["messagePayload"]["message"]
+
+        from plugins.platforms.google_chat import oauth as helper
+        with patch.object(helper, "exchange_auth_code") as exchange, \
+             patch.object(helper, "load_user_credentials", return_value=None):
+            await adapter._dispatch_message(msg, envelope["chat"]["messagePayload"])
+
+        assert exchange.call_args.args == ("auth-code-123", "alice@example.com")
+
+    @pytest.mark.asyncio
+    async def test_dispatch_message_without_email_uses_legacy_setup_files_slot(
+        self, adapter
+    ):
+        """A Workspace add-on sender may carry no email, so event.source.user_id
+        falls back to the resource name. It must not become an OAuth token key:
+        _dispatch_message passes None, matching the empty key the upload path
+        binds for a sender without email (keeps per-user sender isolation)."""
+        adapter.set_authorization_check(lambda *_a, **_k: True)
+        envelope = _make_chat_envelope(text="/setup-files", sender_email="")
+        msg = envelope["chat"]["messagePayload"]["message"]
+
+        adapter._handle_setup_files_command = AsyncMock(return_value=True)
+        await adapter._dispatch_message(msg, envelope["chat"]["messagePayload"])
+
+        adapter._handle_setup_files_command.assert_called_once_with(
+            chat_id="spaces/S",
+            thread_id=None,
+            raw_text="/setup-files",
+            sender_email=None
+        )
+
 
     async def _arrives(self, adapter, email, msg_name, *, drop_sender=False):
         """Build the MessageEvent of a message *email* writes in space S (records it as latest)."""

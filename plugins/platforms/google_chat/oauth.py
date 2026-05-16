@@ -63,7 +63,13 @@ def _sanitize_email(email: str) -> str:
 
 
 def _token_rel(email: Optional[str]) -> str:
-    """HERMES_HOME-relative token file: per-user under the tokens dir, else the legacy path."""
+    """HERMES_HOME-relative token file: per-user under the tokens dir, else the legacy path.
+
+    Earlier builds passed the Chat resource name ('users/<id>') as the key when a
+    sender had no email, landing a token at 'users_<id>.json' that uploads never
+    read (they key on the email). Those files are not migrated, because a resource
+    name cannot be mapped to an email offline: affected users run /setup-files
+    again to write the email-keyed file."""
     return f"google_chat_user_tokens/{_sanitize_email(email)}.json" if email else "google_chat_user_token.json"
 
 

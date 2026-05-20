@@ -52,8 +52,10 @@ def _looks_like_xai(model_id: Optional[str]) -> bool:
 def find_retired_xai_refs(config: dict[str, Any]) -> list[RetirementIssue]:
     """Walk all model slots in a Hermes config and return retirement issues.
 
-    Slots scanned: ``principal.model``, ``auxiliary.<any>.model`` (introspective, covers future
-    aux slots), ``delegation.model``, ``tts.xai.model``, ``plugins.image_gen.xai.model``.
+    Slots scanned: the main model (``model.default``, or its ``model.model`` alias when default is
+    unset, or a bare root ``model: <id>`` string; runtime_provider._get_model_config's order),
+    ``auxiliary.<any>.model`` (introspective, covers future aux slots), ``delegation.model``,
+    ``tts.xai.model``, ``plugins.image_gen.xai.model``.
     """
     issues: list[RetirementIssue] = []
     if not isinstance(config, dict):
@@ -82,7 +84,12 @@ def find_retired_xai_refs(config: dict[str, Any]) -> list[RetirementIssue]:
         if section is not None:
             _check(".".join(path) + ".model", section.get("model"))
 
-    _check_section("principal")
+    main_model = config.get("model")
+    if isinstance(main_model, str):
+        _check("model", main_model)
+    elif isinstance(main_model, dict):
+        key = "default" if main_model.get("default") else "model"
+        _check(f"model.{key}", main_model.get(key))
     for slot_name, slot_cfg in (_section("auxiliary") or {}).items():
         if isinstance(slot_cfg, dict):
             _check(f"auxiliary.{slot_name}.model", slot_cfg.get("model"))
@@ -112,11 +119,11 @@ class ApplyResult:
 
 
 def _walk_to_parent(yaml_doc: Any, dotted_path: str) -> tuple[Any, str]:
-    """Resolve a dotted slot path to (parent_mapping, leaf_key)."""
+    """Resolve a dotted slot path to (parent_mapping, leaf_key); a root key's parent is the doc."""
     *parents, leaf = dotted_path.split(".")
-    if not parents:
-        raise ValueError(f"Path must have at least one parent: {dotted_path!r}")
     node = yaml_doc
+    if not isinstance(node, dict):
+        raise KeyError(f"Root document is not a mapping: {dotted_path!r}")
     for segment in parents:
         if not isinstance(node, dict) or segment not in node:
             raise KeyError(f"Path segment {segment!r} missing in {dotted_path!r}")
@@ -156,7 +163,10 @@ def apply_migration(
             parent, leaf = _walk_to_parent(doc, issue.config_path)
         except KeyError:
             continue  # slot vanished between scan and apply
-        parent[leaf] = issue.replacement
+        # Keep an explicit provider prefix (OpenRouter's ``x-ai/grok-3`` must stay routable).
+        current = issue.current_model.strip()
+        prefix = current[: len(current) - len(_normalize(current))]
+        parent[leaf] = prefix + issue.replacement
         if issue.reasoning_effort:
             parent["reasoning_effort"] = issue.reasoning_effort
         resolved.append(issue)

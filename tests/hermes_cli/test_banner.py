@@ -2,6 +2,7 @@
 
 from unittest.mock import patch
 
+import pytest
 from rich.console import Console
 
 from hermes_cli import banner
@@ -87,3 +88,12 @@ def test_format_context_length_rolls_rounded_thousands_into_millions():
     assert banner._format_context_length(999_949) == "999.9K"
     assert banner._format_context_length(999_950) == "1M"
     assert banner._format_context_length(999_999) == "1M"
+
+
+@pytest.mark.parametrize(("value", "shown"), [("0", False), ("false", False), ("", False), ("1", True), ("true", True)])
+def test_yolo_banner_line_uses_the_approval_gates_truthy_parsing(monkeypatch, value, shown):
+    """HERMES_YOLO_MODE=0 keeps approvals on (approval.gate), so the banner must not claim they are bypassed."""
+    monkeypatch.setenv("HERMES_YOLO_MODE", value)
+    lines = banner._banner_left_lines("anthropic/test-model", "/tmp/project", None, None, "anthropic",
+                                      accent="white", dim="grey50")
+    assert any("approval prompts bypassed" in line for line in lines) is shown

@@ -1374,7 +1374,7 @@ def _last_transcript_timestamp(history: Optional[list[dict[str, Any]]]) -> Any:
 
 
 # Tool output may hold literal MEDIA: examples (docs, logs); only deliberate media producers may auto-append.
-_AUTO_APPEND_MEDIA_TOOL_NAMES = {"text_to_speech", "text_to_speech_tool", "image_generate"}
+_AUTO_APPEND_MEDIA_TOOL_NAMES = {"text_to_speech", "text_to_speech_tool", "image_generate", "video_generate"}
 
 # Replay-history canonicalization lives in agent/replay_cleanup.py so every resume
 # surface and the send path share one implementation.
@@ -1405,6 +1405,10 @@ def _strip_auto_continue_noise(content: Any) -> Any:
 
 # Tools whose deliverable is a JSON payload with a local-file path field rather than a literal ``MEDIA:`` tag.
 _JSON_MEDIA_TOOL_PATH_FIELDS = ("host_image", "image", "agent_visible_image")
+# video_generate returns {"success": true, "video": "/abs/path.mp4"} when the
+# backend saves the video locally (remote CDN URLs are not matched by
+# _TOOL_MEDIA_RE and still require the model to restate them).
+_JSON_VIDEO_TOOL_PATH_FIELD = "video"
 
 
 # Extension-anchored MEDIA: matcher (mirrors the dispatch site); a bare ``MEDIA:`` in prose never auto-appends.
@@ -1453,7 +1457,7 @@ def _collect_auto_append_media_tags(
             continue
         content = str(msg.get("content") or "")
         tool_name = tool_name_by_call_id.get(call_id)
-        # image_generate emits a JSON path field, not a MEDIA: tag; extract it: deterministic delivery.
+        # JSON-payload tools (image_generate, video_generate) emit a path field, not a MEDIA: tag; extract it.
         if tool_name == "image_generate" and "MEDIA:" not in content:
             try:
                 payload = json.loads(content)
@@ -1467,6 +1471,18 @@ def _collect_auto_append_media_tags(
                             and path not in history_media_paths):
                         media_tags.append(f"MEDIA:{path}")
                         break
+            continue
+        if tool_name == "video_generate" and "MEDIA:" not in content:
+            try:
+                payload = json.loads(content)
+            except Exception:
+                payload = None
+            if isinstance(payload, dict) and payload.get("success"):
+                path = payload.get(_JSON_VIDEO_TOOL_PATH_FIELD)
+                if (isinstance(path, str)
+                        and _TOOL_MEDIA_RE.fullmatch(f"MEDIA:{path}")
+                        and path not in history_media_paths):
+                    media_tags.append(f"MEDIA:{path}")
             continue
         if "MEDIA:" not in content:
             continue

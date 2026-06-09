@@ -720,6 +720,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         self._playback_timeout_seconds = self._load_playback_timeout()
         self._voice_receivers: dict[int, VoiceReceiver] = {}  # guild_id -> VoiceReceiver
         self._voice_listen_tasks: dict[int, asyncio.Task] = {}  # guild_id -> listen loop
+        self._voice_input_tasks: dict[int, set[asyncio.Task]] = {}  # guild_id -> in-flight STT/callback work
+        self._voice_input_semaphore = asyncio.Semaphore(self._VOICE_INPUT_CONCURRENCY)
         self._voice_input_callback: Optional[Callable] = None  # set by run.py
         self._on_voice_disconnect: Optional[Callable] = None  # set by run.py
         # Voice-reply mode ("off"|"voice_only"|"all") per linked text-channel id (set by run.py) so
@@ -3134,6 +3136,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             listen_task = self._voice_listen_tasks.pop(guild_id, None)
             if listen_task:
                 listen_task.cancel()
+            for task in self._voice_input_tasks.pop(guild_id, set()):
+                task.cancel()
             guild = self._client.get_guild(guild_id) if self._client is not None else None
             captured_for = self._voice_text_channels.get(guild_id)
             for user_id, pcm_data in pending_inputs:
@@ -3291,6 +3295,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
 
     # UDP keepalive interval; Discord drops the UDP route after ~60s of silence.
     _KEEPALIVE_INTERVAL = 15
+    _VOICE_INPUT_CONCURRENCY = 3
+    _VOICE_INPUT_MAX_PENDING = 12
 
     def discard_pending_voice_input(self, guild_id: int) -> None:
         """Drop speech the receiver holds but has not emitted, before the text binding moves: audio
@@ -3341,11 +3347,29 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                         continue
                     # User speech is activity too; keeps active listeners connected.
                     self._reset_voice_timeout(guild_id)
-                    await self._process_voice_input(guild_id, user_id, pcm_data, captured_for)
+                    self._schedule_voice_input_processing(guild_id, user_id, pcm_data, captured_for)
         except asyncio.CancelledError:
             pass
         except Exception as e:
             logger.error("Voice listen loop error: %s", e, exc_info=True)
+
+    def _schedule_voice_input_processing(
+        self, guild_id: int, user_id: int, pcm_data: bytes, captured_for: int | None) -> bool:
+        """Schedule PCM->WAV->STT->callback work without blocking voice polling."""
+        tasks = self._voice_input_tasks.setdefault(guild_id, set())
+        if len(tasks) >= self._VOICE_INPUT_MAX_PENDING:
+            logger.warning("Dropping Discord voice utterance for guild=%d user=%d: STT backlog full (%d)",
+                           guild_id, user_id, len(tasks))
+            return False
+
+        async def _runner():
+            async with self._voice_input_semaphore:
+                await self._process_voice_input(guild_id, user_id, pcm_data, captured_for)
+
+        task = asyncio.create_task(_runner())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+        return True
 
     async def _process_voice_input(self, guild_id: int, user_id: int, pcm_data: bytes, captured_for: int | None):
         """Convert PCM -> WAV -> STT -> callback; dropped if the binding moved off *captured_for* during STT."""

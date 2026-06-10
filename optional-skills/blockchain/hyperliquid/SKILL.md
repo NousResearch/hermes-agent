@@ -16,9 +16,9 @@ metadata:
 Query Hyperliquid market and account data through the public `/info` endpoint.
 Read-only — no API key, no signing, no order placement.
 
-12 commands: `dexs`, `markets`, `spots`, `candles`, `funding`, `l2`, `state`,
-`spot-balances`, `fills`, `orders`, `review`, `export`. Stdlib only
-(`urllib`, `json`, `argparse`).
+13 commands: `dexs`, `markets`, `spots`, `candles`, `funding`, `l2`, `state`,
+`spot-balances`, `delegations`, `fills`, `orders`, `review`, `export`. Stdlib
+only (`urllib`, `json`, `argparse`).
 
 ---
 
@@ -41,8 +41,8 @@ The script reads `${HERMES_HOME:-~/.hermes}/.env` for two optional defaults:
 - `HYPERLIQUID_API_URL` — defaults to `https://api.hyperliquid.xyz`. Set to
   `https://api.hyperliquid-testnet.xyz` for testnet.
 - `HYPERLIQUID_USER_ADDRESS` — default address for `state`, `spot-balances`,
-  `fills`, `orders`, and `review`. If unset, pass the address as the first
-  positional argument.
+  `delegations`, `fills`, `orders`, and `review`. An explicit address overrides
+  this default. If unset, pass the address as the first positional argument.
 
 A project `.env` in the current working directory is honored as a dev fallback.
 
@@ -73,14 +73,16 @@ hyperliquid_client.py funding <coin> [--hours 72] [--limit N]
 hyperliquid_client.py l2 <coin> [--levels N]
 hyperliquid_client.py state [address] [--dex DEX]
 hyperliquid_client.py spot-balances [address] [--limit N]
+hyperliquid_client.py delegations [address]
 hyperliquid_client.py fills [address] [--hours N] [--limit N] [--aggregate-by-time]
 hyperliquid_client.py orders [address] [--limit N]
 hyperliquid_client.py review [address] [--coin COIN] [--hours N] [--fills N]
 hyperliquid_client.py export <coin> [--interval 1h] [--hours N] [--output PATH]
 ```
 
-For `state`, `spot-balances`, `fills`, `orders`, and `review`, the address is
-optional when `HYPERLIQUID_USER_ADDRESS` is set in `${HERMES_HOME:-~/.hermes}/.env`.
+For `state`, `spot-balances`, `delegations`, `fills`, `orders`, and `review`,
+the address is optional when `HYPERLIQUID_USER_ADDRESS` is set in
+`${HERMES_HOME:-~/.hermes}/.env`.
 
 ---
 
@@ -133,11 +135,23 @@ python ~/.hermes/skills/blockchain/hyperliquid/scripts/hyperliquid_client.py \
 
 python ~/.hermes/skills/blockchain/hyperliquid/scripts/hyperliquid_client.py \
   spot-balances
+
+python ~/.hermes/skills/blockchain/hyperliquid/scripts/hyperliquid_client.py \
+  delegations
 ```
 
 `state` returns perp positions; `spot-balances` returns spot inventory.
 Use these for "how are my positions?", "what am I holding?", "how much is
 withdrawable?".
+
+Staked HYPE lives in a separate staking account. `spot-balances` queries
+`spotClearinghouseState`, so neither `total` nor `hold` includes staked HYPE.
+
+Use `delegations` for "How much HYPE am I staking?" or "How much HYPE is
+pending withdrawal?" It queries `delegatorSummary` for the delegated and
+undelegated balances, the amount pending withdrawal and the withdrawal count.
+The delegated balance includes automatically compounded rewards. The summary
+cannot tell you how much you earned.
 
 ### 5. Review Fills and Orders
 
@@ -198,6 +212,13 @@ normalized candle rows, normalized funding rows, summary stats. Use
 - Spot aliases like `@107` are valid identifiers even when the UI shows
   a friendlier name.
 - `l2` is a point-in-time snapshot, not a time series.
+- Staked HYPE does not appear in `spot-balances` at all — it lives in a
+  separate staking account. The spot `hold` is unrelated to staking (it's spot
+  HYPE locked in open orders). Use `delegations` for staked totals.
+- Each delegation to a validator has a one-day lockup. A transfer from
+  staking to spot enters a separate seven-day withdrawal queue.
+  `delegations` shows the pending amount and count. It provides no unlock
+  times or countdowns.
 
 ---
 

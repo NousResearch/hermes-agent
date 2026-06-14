@@ -89,6 +89,27 @@ def _ogg_opus_duration(data: bytes) -> Optional[float]:
 class DiscordMediaMixin:
     REPLY_FILE_MAX_BYTES = _DISCORD_REPLY_FILE_MAX_BYTES
 
+    async def _mark_outbound_thread(self, thread_id: Any) -> None:
+        """Record a thread the bot just posted into as participated, so follow-ups there
+        don't need an @mention. Called only after a successful send; a persist failure is
+        logged and never turns that delivered send into a failure."""
+        if not thread_id:
+            return
+        try:
+            await self._threads.mark_async(str(thread_id))
+        except Exception:
+            logger.warning("[%s] Failed to record thread participation for %s", self.name, thread_id, exc_info=True)
+
+    @staticmethod
+    def _forum_thread_parts(thread: Any) -> tuple:
+        """``create_thread`` returns a Thread or a ThreadWithMessage; normalise to
+        ``(thread_channel, thread_id, starter_msg, starter_message_id)``."""
+        thread_channel = thread if hasattr(thread, "send") else getattr(thread, "thread", None)
+        thread_id = str(getattr(thread_channel, "id", getattr(thread, "id", "")))
+        starter_msg = getattr(thread, "message", None)
+        message_id = str(getattr(starter_msg, "id", thread_id)) if starter_msg else thread_id
+        return thread_channel, thread_id, starter_msg, message_id
+
     def reply_message_count(self, content: str, metadata: Optional[dict[str, Any]] = None) -> int:
         """Messages ``send(content)`` would post (its 2,000-char split of the formatted text)."""
         formatted = self.format_message(content)

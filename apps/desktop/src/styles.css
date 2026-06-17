@@ -2068,6 +2068,18 @@ body.guest-pointer-lock :is(webview, iframe) {
   text-align: start;
 }
 
+/* A neutral cell keeps its authored order: plaintext stops the RTL run around it
+   from turning "-3%" into "3%-". Plaintext also resolves text with no strong
+   letter to LTR, so the start edge would be the left one; :dir() pins the cell to
+   the table's own edge instead, next to its header. */
+[data-slot='aui_assistant-message-content'] .aui-md :where(th, td):not([dir]) {
+  unicode-bidi: plaintext;
+}
+
+[data-slot='aui_assistant-message-content'] .aui-md table:dir(rtl) :where(th, td):not([dir]) {
+  text-align: right;
+}
+
 /* Inline code/KaTeX don't vote on direction and keep their own order: isolate
    makes bidi treat each as one neutral, so a block that *starts* with `./run.sh`
    then Arabic still resolves RTL, and the command's neutrals (dots/slashes)

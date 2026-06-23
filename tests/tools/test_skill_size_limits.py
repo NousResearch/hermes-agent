@@ -40,6 +40,16 @@ def _make_skill_content(body_chars: int) -> str:
 class TestCreateSkillSizeLimit:
     """create action rejects oversized content."""
 
+    def test_create_over_limit(self, isolate_skills):
+        content = _make_skill_content(MAX_SKILL_CONTENT_CHARS + 100)
+        result = json.loads(skill_manage(action="create", name="huge-skill", content=content))
+        assert result["success"] is False
+        # Catalog plugins recognise the refusal by this phrase.
+        assert f"SKILL.md content is {len(content):,} characters (limit: 100,000)" in result["error"]
+        over = len(content) - MAX_SKILL_CONTENT_CHARS
+        assert f"Reduce it by at least {over:,} characters in one edit." in result["error"]
+        assert "move whole sections" in result["error"]
+
     def test_create_at_limit(self, isolate_skills):
         # Content at exactly the limit should succeed
         frontmatter = "---\nname: edge-skill\ndescription: Edge case\n---\n# Edge\n\n"
@@ -104,7 +114,8 @@ class TestPatchSkillSizeLimit:
             file_path="references/data.md",
         ))
         assert result["success"] is False
-        assert "references/data.md" in result["error"]
+        assert "split references/data.md into smaller supporting files" in result["error"]
+        assert "Do not repeatedly trim small amounts and retry." in result["error"]
 
 
 class TestWriteFileSizeLimit:
@@ -121,6 +132,9 @@ class TestWriteFileSizeLimit:
             file_content="x" * (MAX_SKILL_CONTENT_CHARS + 1),
         ))
         assert result["success"] is False
+        assert "Reduce it by at least 1 character in one edit." in result["error"]
+        assert "split references/huge.md into smaller supporting files" in result["error"]
+        assert "Do not repeatedly trim small amounts and retry." in result["error"]
 
     def test_write_file_within_limit(self, isolate_skills):
         small = _make_skill_content(1000)

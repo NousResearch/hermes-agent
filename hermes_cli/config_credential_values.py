@@ -223,6 +223,13 @@ def refuse_redacted_config_sets(sets: Mapping[str, Any], read_old: Callable[[], 
     refuse_redacted_config_credentials(doc, read_old)
 
 
+def _strip_ascii_control_credential_chars(key: str, value: str) -> str:
+    """Strip C0/DEL from credentials without changing non-secret TAB values."""
+    if not key.upper().endswith(("_API_KEY", "_TOKEN", "_SECRET", "_KEY")):
+        return value.replace("\n", "").replace("\r", "")
+    return "".join(ch for ch in value if ord(ch) >= 32 and ord(ch) != 127)
+
+
 def _check_non_ascii_credential(key: str, value: str) -> str:
     """Strip non-ASCII characters from a credential (HTTP header values must be ASCII) and warn.
     Lookalike glyphs typically come from copy-pasting out of a PDF or rich-text editor."""

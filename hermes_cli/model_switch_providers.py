@@ -1521,3 +1521,25 @@ def alias_credential_on_disk(raw_cfg: Any, result: Any) -> dict[str, str]:
             field = next((f for f in ("api_key", "key_env") if _clean(entry.get(f))), None)
             return {field: _clean(entry[field])} if field else {}
     return {}
+
+
+def detected_provider_lacks_credentials(current_provider: str, detected_provider: str, model: str) -> bool:
+    """Leaving an authenticated aggregator for the native provider a bare model id names (mimo ->
+    xiaomi) needs a credential for that provider; without one the switch stays on the aggregator,
+    which serves the model (#56465). Only aggregator -> direct hops are probed."""
+    from hermes_cli.models import _AGGREGATOR_PROVIDERS
+    from hermes_cli.providers import is_aggregator, is_routing_aggregator
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+    if detected_provider == current_provider or detected_provider in _AGGREGATOR_PROVIDERS:
+        return False
+    if is_aggregator(detected_provider):
+        return False
+    if current_provider not in _AGGREGATOR_PROVIDERS and not is_routing_aggregator(current_provider):
+        return False
+    try:
+        resolve_runtime_provider(requested=detected_provider, target_model=model)
+    except Exception:
+        logger.debug("Detected provider %s for %s has no usable credentials; keeping %s",
+                     detected_provider, model, current_provider, exc_info=True)
+        return True
+    return False

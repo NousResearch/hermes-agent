@@ -22,7 +22,8 @@ from agent.models_dev import (
 from utils import base_url_host_matches, base_url_hostname, base_url_origin
 # Re-exported: callers/tests patch hermes_cli.model_switch.<name>.
 from hermes_cli.model_switch_providers import (
-    _extra_headers_from_config, _saved_entry_on_other_origin, alias_credential_on_disk, list_authenticated_providers)
+    _extra_headers_from_config, _saved_entry_on_other_origin, alias_credential_on_disk,
+    detected_provider_lacks_credentials, list_authenticated_providers)
 
 
 logger = logging.getLogger(__name__)
@@ -1447,7 +1448,7 @@ def _route_from_model_input(st: _Switch) -> Optional[ModelSwitchResult]:
         or base_url_hostname(st.current_base_url or "") in ("localhost", "127.0.0.1"))
     if not config_routed and not is_custom:  # e
         detected = detect_provider_for_model(st.new_model, current_provider)
-        if detected:
+        if detected and not detected_provider_lacks_credentials(current_provider, *detected):
             st.target_provider, st.new_model = detected
     return None
 

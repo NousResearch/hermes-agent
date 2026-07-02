@@ -38,6 +38,13 @@ _PROVIDER_SAMPLE = {
     "OPENROUTER_API_KEY": "or-fake",
 }
 
+_AZURE_ENTRA_SAMPLE = {
+    "AZURE_CLIENT_SECRET": "azure-client-secret",
+    "AZURE_FEDERATED_TOKEN_FILE": "/var/secrets/azure/federated-token",
+    "AZURE_CLIENT_ID": "client-id",
+    "AZURE_TENANT_ID": "tenant-id",
+}
+
 _SAFE_SAMPLE = {
     "PATH": "/usr/bin:/bin",
     "HOME": "/home/user",
@@ -52,6 +59,15 @@ def _build(extra=None, *, inherit_credentials=False):
         env.update(extra)
     with patch.dict(os.environ, env, clear=True):
         return hermes_subprocess_env(inherit_credentials=inherit_credentials)
+
+
+class TestAzureEntraCredentials:
+    def test_stripped_by_default(self):
+        result = _build(_AZURE_ENTRA_SAMPLE)
+        assert "AZURE_CLIENT_SECRET" not in result
+        assert "AZURE_FEDERATED_TOKEN_FILE" not in result
+        assert result["AZURE_CLIENT_ID"] == "client-id"
+        assert result["AZURE_TENANT_ID"] == "tenant-id"
 
 
 class TestStripByDefault:

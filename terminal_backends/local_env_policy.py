@@ -52,7 +52,11 @@ _STATIC_PROVIDER_ENV_BLOCKLIST = DEPLOYMENT_STAMP_ENV | frozenset({
     "GEMINI_API_KEY", "GEMINI_BASE_URL",
     # Path to a GCP service-account JSON, not a bare key, so OPTIONAL_ENV_VARS
     # marks it password=False and the registry loop skips it.
-    "VERTEX_CREDENTIALS_PATH", "GOOGLE_APPLICATION_CREDENTIALS", "DEEPSEEK_API_KEY",
+    "VERTEX_CREDENTIALS_PATH", "GOOGLE_APPLICATION_CREDENTIALS",
+    # Azure Foundry Entra ID can authenticate through DefaultAzureCredential
+    # using a service-principal secret or workload-identity token file.
+    # Those are model-provider credentials, not terminal/tool credentials.
+    "AZURE_CLIENT_SECRET", "AZURE_FEDERATED_TOKEN_FILE", "DEEPSEEK_API_KEY",
     "MISTRAL_API_KEY", "GROQ_API_KEY", "TOGETHER_API_KEY", "PERPLEXITY_API_KEY",
     "COHERE_API_KEY", "FIREWORKS_API_KEY", "XAI_API_KEY", "HELICONE_API_KEY",
     "PARALLEL_API_KEY", "FIRECRAWL_API_KEY", "FIRECRAWL_API_URL",

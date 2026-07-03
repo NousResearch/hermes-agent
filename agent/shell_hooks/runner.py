@@ -8,6 +8,7 @@ from dataclasses import replace
 from typing import Any, Callable, Optional
 
 from agent.compression_marker import elide
+from agent.shell_hooks.consent import _unapproved_change
 from agent.shell_hooks.rewake import WAKE_EXIT_CODE, start, wake_output
 from agent.shell_hooks.spawn import spawn_hook
 from agent.shell_hooks.spec import _BLOCKING_EVENTS, _TOOL_EVENTS, MAX_TIMEOUT_SECONDS, ShellHookSpec
@@ -33,6 +34,10 @@ def _make_callback(spec: ShellHookSpec) -> Callable[..., Optional[dict[str, Any]
             return None
         if spec.event in _TOOL_EVENTS and not spec.matches_tool(kwargs.get("tool_name")):
             return None
+        # The approval covers the script bytes it saw (sha256 pinned in the allowlist): bytes changed
+        # since, by an update, a pull or an edit, run only once approved again.
+        if changed := _unapproved_change(spec):
+            return _fail_closed_block(spec, changed) if spec.fail_closed and spec.event in _BLOCKING_EVENTS else None
         if spec.async_rewake:  # never waits, never directs: the event goes on at once
             start(spec, getattr(_callback, "shell_hook_key", None), kwargs, _serialize_payload(spec.event, kwargs))
             return None

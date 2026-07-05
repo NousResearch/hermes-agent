@@ -31,10 +31,10 @@ from agent.subagents.child_run import (
 )
 from agent.subagents.config import (
     _get_max_concurrent_children,
-    _get_max_spawn_depth, _get_oneshot_max_children, _get_orchestrator_enabled,
+    _get_max_children_per_session, _get_max_spawn_depth, _get_oneshot_max_children, _get_orchestrator_enabled,
     _inherit_parent_capabilities, _merge_request_overrides, _resolve_child_credential_pool,
-    _resolve_child_runtime,
-    _subagent_auto_approve, _subagent_auto_deny,
+    _release_session_children_budget, _reserve_session_children_budget, _resolve_child_runtime, _session_children_counts,
+    _session_children_lock, _subagent_auto_approve, _subagent_auto_deny, cleanup_session_budget,
 )
 from agent.subagents.batch import _Batch, _announce_batch, _capture_origin, _run_batch
 from agent.subagents.progress import (
@@ -716,11 +716,20 @@ def delegate_task(
     _announce_batch(parent_agent, len(task_list), live_deleg_id)
     origin = _capture_origin()
 
+    n_tasks = len(task_list)
+    # Reserve only after fallible pre-dispatch setup, but before building any
+    # child. This keeps concurrent calls atomic without leaking budget when
+    # setup fails. A build failure below releases the complete reservation.
+    budget_error = _reserve_session_children_budget(parent_agent, n_tasks)
+    if budget_error:
+        return tool_error(budget_error)
+
     children, err = _build_children(
         task_list, task_schemas, routes, top_role=top_role, max_iterations=default_max_iter, parent_agent=parent_agent,
         live_deleg_id=live_deleg_id, live_writers=live_writers, task_images=task_images,
     )
     if err:
+        _release_session_children_budget(parent_agent, n_tasks)
         return tool_error(err)
     batch = _Batch(
         task_list, children, parent_agent, creds, context, top_role, max_children,

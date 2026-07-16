@@ -18,6 +18,7 @@ from typing import Any, Callable, Optional
 from agent.delegation_context import owned_kanban_task
 from agent.redact import redact_sensitive_text
 from agent.runtime_cwd import process_cwd
+from gateway.session_context import get_session_env
 from hermes_cli.goals import judge_goal
 from terminal_backends.workspace_paths import _authoritative_workspace_root
 from tools.registry import no_cache_check_fn, registry, tool_error
@@ -247,7 +248,7 @@ def _worker_run_id(task_id: str) -> Optional[int]:
 
 def _stamp_worker_session_metadata(task_id: str, metadata: Optional[dict]) -> Optional[dict]:
     """Add trusted worker session id metadata for this worker's own task."""
-    session_id = _own_task_env(task_id, "HERMES_SESSION_ID")
+    session_id = get_session_env("HERMES_SESSION_ID") if task_id and owned_kanban_task() == task_id else None
     return {**(metadata or {}), "worker_session_id": session_id} if session_id else metadata
 
 
@@ -1171,7 +1172,6 @@ def _handle_create(args: dict, **kw) -> str:
     _check(model_override or not provider_override, "'provider' requires 'model' to be set as well")
     parents = _coerce_str_list(args.get("parents") or [], "parents", "task ids")
     with _board(args.get("board")) as (kb, conn):
-        from gateway.session_context import get_session_env
         from agent.subagents.background import _current_origin_session_id
         self_tid = (os.environ.get("HERMES_KANBAN_TASK")
                     if _is_dispatcher_owned_worker() else None)

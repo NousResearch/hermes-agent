@@ -28,6 +28,7 @@ from agent.review_evidence import user_lines
 from agent.review_signals import before_memory_trigger
 from agent.thread_scoped_output import thread_scoped_silence
 from agent.turn_surface_tools import request_tools
+from gateway.session_context import resolve_session_source_hint
 
 logger = logging.getLogger(__name__)
 
@@ -791,7 +792,7 @@ def build_memory_write_metadata(
         "execution_context": execution_context or getattr(agent, "_memory_write_context", "foreground"),
         "session_id": agent.session_id or "",
         "parent_session_id": agent._parent_session_id or "",
-        "platform": agent.platform or os.environ.get("HERMES_SESSION_SOURCE", "cli"),
+        "platform": agent.platform or resolve_session_source_hint(),
         "tool_name": "memory",
         "task_id": task_id or None,
         "tool_call_id": tool_call_id or None,

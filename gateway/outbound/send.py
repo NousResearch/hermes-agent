@@ -733,7 +733,8 @@ async def _send_pinned_to_platform(platform, pconfig, chat_id, message, *, media
 
 
 async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None, media_files=None,
-                            force_document=False, mentions=None, args=None, notify=None, job_id=None):
+                            force_document=False, mentions=None, args=None, notify=None, job_id=None,
+                            subject=None):
     """Route to the platform sender, chunking long text with the adapters' splitter. Order matters:
     Telegram (chunks itself), plugin standalone sends, native chunked, generic text. The transport is
     settled before the text is split: a live adapter and a standalone sender can have different limits."""
@@ -778,7 +779,9 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
     if policy is not None and policy.text_direct:
         # Text-only straight to the plugin's standalone sender (media dropped with the warning above).
         max_len = _platform_max_length(platform, standalone=True)
-        send_one = lambda chunk, is_last: _registry_standalone_send(platform_name, pconfig, chat_id, chunk, thread_id)
+        extra = {"subject": subject} if platform_name == "email" and subject is not None else {}
+        send_one = lambda chunk, is_last: _registry_standalone_send(
+            platform_name, pconfig, chat_id, chunk, thread_id, **extra)
     else:
         if entry is not None and entry.send_message_handler is not None:
             # Custom handler receives the full typed request once (not per chunk).

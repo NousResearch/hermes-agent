@@ -285,6 +285,7 @@
     "plugins/platforms/discord/adapter.py gateway.platforms.base._TEXT_INJECT_EXTENSIONS": 1,
     "plugins/platforms/discord/adapter.py gateway.platforms.base._prefix_within_utf16_limit": 2,
     "plugins/platforms/discord/adapter.py gateway.run._async_profile_runtime_scope": 2,
+    "plugins/platforms/discord/adapter.py gateway.session.neutralize_untrusted_inline_text": 1,
     "plugins/platforms/discord/adapter.py gateway.warning_notifications.present_notification": 1,
     "plugins/platforms/discord/adapter.py hermes_cli.commands.COMMAND_REGISTRY": 1,
     "plugins/platforms/discord/adapter.py hermes_cli.commands._is_gateway_available": 1,

@@ -264,7 +264,7 @@ def _wire(manager: Any, home_key: str, specs: list[ShellHookSpec]) -> list[Shell
         if key in _registered:
             continue
         callback = _make_callback(spec)
-        callback.shell_hook_key = key  # type: ignore[attr-defined]  # identifies it for sync_from_config
+        callback.shell_hook_key = key  # ty: ignore[missing-attribute]  # identifies it for sync_from_config
         manager._hooks.setdefault(spec.event, []).append(callback)
         _registered.add(key)
         registered.append(spec)

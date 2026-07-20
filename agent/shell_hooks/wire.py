@@ -126,13 +126,24 @@ def _parse_pre_llm_call(data: dict[str, Any]) -> Optional[dict[str, Any]]:
             return {"action": "block", "message": _block_message(data.get(primary), data.get(secondary))}
     return _parse_context(data)
 
+
+def _parse_transform(data: Any) -> Optional[str]:
+    # transform_* consumers replace their text only with a str, so a JSON string literal
+    # (``printf '"new text"'``) or ``{"text"|"content": str}`` comes back bare; empty = keep the original.
+    if isinstance(data, dict):
+        data = next((data[k] for k in ("text", "content") if isinstance(data.get(k), str)), None)
+    return data if isinstance(data, str) and data else None
+
+
+_TRANSFORM_EVENTS = frozenset({"transform_llm_output", "transform_tool_result", "transform_terminal_output"})
+
 _RESPONSE_PARSERS: dict[str, Callable[[dict[str, Any]], Optional[dict[str, Any]]]] = {
     "pre_tool_call": _parse_pre_tool_call, "pre_verify": _parse_pre_verify, "pre_llm_call": _parse_pre_llm_call,
 }
 
 
-def _parse_response(event: str, stdout: str) -> Optional[dict[str, Any]]:
-    """Translate stdout JSON into a Hermes wire-shape dict, or ``None``."""
+def _parse_response(event: str, stdout: str) -> Optional[str | dict[str, Any]]:
+    """Translate stdout JSON into a Hermes wire-shape dict (a replacement str for transform_*), or ``None``."""
     stdout = (stdout or "").strip()
     if not stdout:
         return None
@@ -141,4 +152,6 @@ def _parse_response(event: str, stdout: str) -> Optional[dict[str, Any]]:
     except json.JSONDecodeError:
         logger.warning("shell hook stdout was not valid JSON (event=%s): %s", event, stdout[:200])
         return None
+    if event in _TRANSFORM_EVENTS:
+        return _parse_transform(data)
     return _RESPONSE_PARSERS.get(event, _parse_context)(data) if isinstance(data, dict) else None

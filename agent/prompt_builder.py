@@ -925,7 +925,16 @@ def _local_host_hints() -> list[str]:
         else f"macOS ({platform.mac_ver()[0] or platform.release()})" if sys.platform == "darwin"
         else f"{platform.system()} ({platform.release()})"
     )
-    host_lines = [f"Host: {host}", f"User home directory: {os.path.expanduser('~')}"]
+    host_lines = [f"Host: {host}"]
+    # Short name only — platform.node() may return an FQDN, and a hostname that legitimately
+    # contains dots is indistinguishable from one.
+    try:
+        machine_hostname = platform.node().split(".", 1)[0]
+    except OSError:
+        machine_hostname = ""
+    if machine_hostname:
+        host_lines.append(f"Hostname: {machine_hostname}")
+    host_lines.append(f"User home directory: {os.path.expanduser('~')}")
     try:
         host_lines.append(f"Current working directory: {resolve_agent_cwd()}")
     except OSError:

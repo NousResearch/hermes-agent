@@ -118,6 +118,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         self._next_call_id = 1
         self._pending_calls: dict[int, asyncio.Future] = {}
         self._ws: Optional[ClientConnection] = None
+        self._page_target_id: Optional[str] = None
         self._page_session_id: Optional[str] = None
         # Page session id → the page target it was attached on: an event names the session it came
         # from, so a frame (and its children) is attributed to its own page, never to the initial tab.
@@ -188,6 +189,27 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                 frame_tree=self._build_frame_tree_locked(),
                 active=self._active, cdp_url=self.cdp_url, task_id=self.task_id,
             )
+
+    def resolve_target_session(self, target_id: str) -> Optional[str]:
+        """Return the live CDP session id for a target attached to this supervisor.
+
+        Public lookup backing ``browser_cdp(target_id=...)`` session reuse: checks the
+        attached top-level page, then OOPIF / auto-attached child targets tracked in
+        ``_frames`` (their frame ids equal their target ids). Returns ``None`` when this
+        supervisor does not track the target — callers fall back to a stateless attach.
+        """
+        if not target_id:
+            return None
+        with self._state_lock:
+            # Partial attach: _page_target_id is known but _page_session_id is not yet
+            # (mid-attach/reconnect). Falling through to None is deliberate — the caller's
+            # stateless fallback handles the call rather than racing the half-attached session.
+            if target_id == self._page_target_id and self._page_session_id:
+                return self._page_session_id
+            frame = self._frames.get(target_id)
+            if frame is not None and frame.cdp_session_id:
+                return frame.cdp_session_id
+        return None
 
     def respond_to_dialog(self, action: str, *, prompt_text: Optional[str] = None,
                           dialog_id: Optional[str] = None, timeout: float = 10.0) -> dict[str, Any]:
@@ -444,7 +466,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                         await self._cdp("Target.detachFromTarget", {"sessionId": sid}, timeout=timeout)
                         continue
                 with self._state_lock:
-                    self._page_session_id = sid
+                    self._page_session_id, self._page_target_id = sid, target_id
                 return {"ok": True, "url": url, "session_id": sid}
             return _fail(f"no open page on {', '.join(o for o in wanted if o) or 'any site'}" + (" with the expected form" if accept and candidates else ""))
 
@@ -457,6 +479,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         """Forget the per-connection page session and invalidate every cached frame's session id: the
         socket they were attached on is gone. Frame metadata (parent, origin, url, name) stays, so
         ``frame_tree.children`` survives the reconnect and routing re-attaches on demand."""
+        self._page_target_id = None
         self._page_session_id = None
         self._page_sessions.clear()
         self._probing_targets.clear()
@@ -610,6 +633,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         if page_target is None:
             page_target = (await self._cdp("Target.createTarget", {"url": "about:blank"}))["result"]
         attach = await self._cdp("Target.attachToTarget", {"targetId": page_target["targetId"], "flatten": True})
+        self._page_target_id = page_target["targetId"]
         self._page_session_id = sid = attach["result"]["sessionId"]
         self._page_sessions[sid] = page_target["targetId"]
         await self._enable_page_domains(sid, timeout=10.0)

@@ -152,7 +152,7 @@ def test_requested_mcp_server_reconnecting_runs_without_its_tools(tmp_path):
     undo = _park_notion(tmp_path, ever_connected=True)
     try:
         (success, _output, _final, error), agent_built = _run(
-            _job(enabled_toolsets=["terminal", "notion"]), tmp_path)
+            _job(enabled_toolsets=["terminal", "notion"], prompt="Must call `mcp__notion__search`."), tmp_path)
     finally:
         undo()
 

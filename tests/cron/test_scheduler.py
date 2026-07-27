@@ -669,6 +669,82 @@ class TestRunJobSessionPersistence:
             mock_agent_cls = entered[-1]  # the AIAgent patch
             yield fake_db, mock_agent_cls
 
+    @pytest.mark.parametrize("source", ["script", "context_from"])
+    def test_required_tools_ignore_injected_data(self, tmp_path, source):
+        from cron import jobs
+
+        phrase = "Must use `terminal` to inspect the host."
+        job = {"id": "feed", "name": "feed", "prompt": "Summarize the report.", "enabled_toolsets": ["file"]}
+        with jobs.use_cron_store(tmp_path), self._run_job_patches(tmp_path) as (db, agent):
+            if source == "script":
+                job["script"] = "collect.py"
+            else:
+                job["context_from"] = ["abcdef123456"]
+                directory = jobs.get_cron_output_dir() / job["context_from"][0]
+                directory.mkdir(parents=True, exist_ok=True)
+                (directory / "report.md").write_text(phrase)
+            with patch("cron.scheduler_script._run_job_script", return_value=(True, phrase)):
+                success, _, _, error = _run_owned_job(job, tmp_path, db)
+        assert success, error
+        call = agent.return_value.run_conversation.call_args
+        assert phrase in (call.args[0] if call.args else call.kwargs["user_message"])
+
+    def test_required_tool_alerts_once_until_recovery(self, tmp_path):
+        from cron import jobs
+
+        (tmp_path / "config.yaml").write_text("agent:\n  disabled_toolsets: [terminal]\n")
+        job = {"id": "abc123def456", "name": "report", "prompt": "Must use `terminal`.",
+               "enabled_toolsets": ["terminal", "file"]}
+        with jobs.use_cron_store(tmp_path), self._run_job_patches(tmp_path) as (db, agent):
+            jobs.save_jobs([job])
+            for marker in ("[blocked_config]", "[blocked_config:silent]"):
+                success, _, _, error = _run_owned_job(jobs.get_job(job["id"]), tmp_path, db)
+                assert not success and marker in error and "terminal" in error
+                agent.assert_not_called()
+            healthy = dict(jobs.get_job(job["id"]), prompt="Must use `read_file`.")
+            success, _, _, error = _run_owned_job(healthy, tmp_path, db)
+            assert success, error
+            assert not jobs.get_job(job["id"]).get("preflight_alerted")
+
+    @pytest.mark.parametrize("registered,available,enabled,preflight,blocked", [
+        (True, True, True, True, False),
+        (True, False, True, True, True),
+        (True, True, False, True, True),
+        (False, False, True, True, True),
+        (False, False, True, False, False),
+    ])
+    def test_required_tool_after_mcp_startup(self, tmp_path, registered, available, enabled, preflight, blocked):
+        from tools.registry import registry
+
+        name = "mcp__reports__fetch"
+        (tmp_path / "config.yaml").write_text(f"cron:\n  preflight: {str(preflight).lower()}\n")
+        job = {"id": "report", "name": "report", "prompt": f"Must call `{name}`.",
+               "enabled_toolsets": ["reports"] if enabled else ["file"]}
+
+        def discover(**kwargs):
+            if registered:
+                registry.register(name=name, toolset="mcp-reports", handler=lambda **kw: "{}",
+                                  schema={"name": name, "description": "Fetch report",
+                                          "parameters": {"type": "object", "properties": {}}},
+                                  check_fn=lambda: available)
+                registry.register_toolset_alias("reports", "mcp-reports")
+
+        try:
+            with self._run_job_patches(tmp_path) as (db, agent), patch(
+                "hermes_cli.mcp_startup.ensure_mcp_discovery_before_agent_build", side_effect=discover
+            ) as startup:
+                success, _, _, error = _run_owned_job(job, tmp_path, db)
+            startup.assert_called_once()
+            if blocked:
+                assert not success and "[blocked_config]" in error and name in error
+                agent.assert_not_called()
+            else:
+                assert success, error
+                agent.assert_called_once()
+        finally:
+            if registered:
+                registry.deregister(name)
+
     def test_run_job_memory_enabled_in_cron(self, tmp_path):
         """Cron agents get memory like any other agent run.
 

@@ -1651,11 +1651,6 @@ def _preflight_or_block(job: dict, job_id: str, job_name: str, cfg: dict) -> Opt
     try:
         if _cron_preflight_enabled(cfg):
             _pf_reason = _preflight_job_config(job, cfg)
-            if not _pf_reason and job.get("preflight_alerted"):
-                # Config healthy again: clear alert-once marker so a future break re-alerts.
-                with contextlib.suppress(Exception):
-                    from cron.jobs import clear_preflight_alerted
-                    clear_preflight_alerted(job_id)
     except Exception:
         # Fail open: the validator must never take down a runnable job.
         logger.debug("Job '%s': preflight validation errored — failing open", job_id, exc_info=True)
@@ -2266,6 +2261,8 @@ def _reload_dotenv_and_publish_delivery_target(job: dict) -> None:
 class _CronAgentSetup:
     """Everything ``AIAgent(...)`` needs that is resolved from job + config (or a preflight block)."""
     blocked: Optional[_RunResult] = None
+    enabled_toolsets: list[str] = field(default_factory=list)
+    disabled_toolsets: list[str] = field(default_factory=list)
     model: str = ""
     runtime: dict = field(default_factory=dict)
     prefill_messages: Any = None
@@ -2312,10 +2309,24 @@ def _resolve_cron_agent_setup(job: dict, job_id: str, job_name: str, jc) -> _Cro
     _init_cron_mcp_tools(job_id)
     # Only now can a requested MCP toolset be judged: its alias is process-global but its tools live
     # in this profile's registry overlay, and quiet_mode hides the empty resolution (#109050).
-    if _cron_preflight_enabled(_cfg):
-        _mcp_reason = _empty_requested_mcp_toolsets(job, _cfg)
-        if _mcp_reason:
-            setup.blocked = _blocked_config_result(job_id, job_name, _mcp_reason)
+    preflight = _cron_preflight_enabled(_cfg)
+    if preflight:
+        reason = _empty_requested_mcp_toolsets(job, _cfg)
+        if reason:
+            setup.blocked = _blocked_config_result(job_id, job_name, reason)
+            return setup
+
+    setup.enabled_toolsets = _resolve_cron_enabled_toolsets(job, _cfg)
+    setup.disabled_toolsets = _resolve_cron_disabled_toolsets(_cfg)
+    if preflight:
+        reason = _required_tool_error(job.get("prompt") or "", _cfg, setup.enabled_toolsets, setup.disabled_toolsets)
+        if reason:
+            setup.blocked = _blocked_config_result(job_id, job_name, reason)
+        elif job.get("preflight_alerted"):
+            # A healthy provider alone cannot clear a persistent post-discovery block.
+            with contextlib.suppress(Exception):
+                from cron.jobs import clear_preflight_alerted
+                clear_preflight_alerted(job_id)
     return setup
 
 
@@ -2342,8 +2353,8 @@ def _construct_cron_agent(AIAgent, job: dict, _cfg: dict, setup: _CronAgentSetup
         providers_order=pr.get("order"),
         provider_sort=pr.get("sort"),
         openrouter_min_coding_score=(_cfg.get("openrouter") or {}).get("min_coding_score"),
-        enabled_toolsets=_resolve_cron_enabled_toolsets(job, _cfg),
-        disabled_toolsets=_resolve_cron_disabled_toolsets(_cfg),
+        enabled_toolsets=setup.enabled_toolsets,
+        disabled_toolsets=setup.disabled_toolsets,
         quiet_mode=True,
         # Project context files only with a configured workdir; SOUL.md always.
         skip_context_files=not bool(workdir),
@@ -4210,7 +4221,7 @@ from cron.scheduler_prompt import (
 )
 from cron.scheduler_preflight import (
     BLOCKED_CONFIG_MARKER, BLOCKED_CONFIG_SILENT_MARKER, _cron_preflight_enabled,
-    _empty_requested_mcp_toolsets, _is_transient_provider_resolve_error, _preflight_job_config,
+    _required_tool_error, _empty_requested_mcp_toolsets, _is_transient_provider_resolve_error, _preflight_job_config,
     prepare_no_agent_delivery,
 )
 

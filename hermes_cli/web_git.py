@@ -384,13 +384,29 @@ def review_unstage(cwd: str, file_path: str | None) -> dict:
     return {"ok": True}
 
 
+def _head_has(cwd: str, target: list[str]) -> bool:
+    """Does HEAD carry anything matching this pathspec?"""
+    code, _, err = _git_write(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"])
+    if code == 1 and not err.strip():
+        return False  # Unborn HEAD: there is nothing to restore.
+    if code == 0:
+        code, out, err = _git_write(cwd, ["ls-tree", "--name-only", "HEAD", *target])
+    if code != 0:
+        raise RuntimeError(err.strip() or "git could not read HEAD")
+    return bool(out.strip())
+
+
 def review_revert(cwd: str, file_path: str | None) -> dict:
     """Discard changes back to the committed state (restore tracked, remove untracked)."""
     if _git_argv0_unusable(["git"], cwd=cwd):
         raise RuntimeError("git is not available")
     target = ["--", file_path or "."]
-    _git_write(cwd, ["checkout", "HEAD", *target])
-    _git_write(cwd, ["clean", "-fd", *target])
+    # Unstage first: a *staged* new file is invisible to both commands below. ``checkout HEAD``
+    # can't restore what HEAD never had, and ``clean`` skips it as tracked.
+    _git_ok(cwd, ["reset", "-q", *target])
+    if _head_has(cwd, target):
+        _git_ok(cwd, ["checkout", "HEAD", *target])
+    _git_ok(cwd, ["clean", "-fd", *target])
     return {"ok": True}
 
 

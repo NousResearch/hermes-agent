@@ -577,19 +577,30 @@ async function reviewUnstage(repoPath, filePath, gitBin) {
   return { ok: true }
 }
 
+// Does HEAD carry anything matching this pathspec? An unborn HEAD has nothing
+// to restore; a real ls-tree failure still reaches the renderer.
+async function headHas(git, target) {
+  const head = await git.raw(['rev-parse', '--verify', '--quiet', 'HEAD'])
+
+  return Boolean(head.trim() && (await git.raw(['ls-tree', '--name-only', 'HEAD', ...target])).trim())
+}
+
 // Discard changes back to the committed state. Destructive — the renderer
 // confirms first. Restores tracked files and removes untracked ones.
 async function reviewRevert(repoPath, filePath, gitBin) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review revert' })
   const git = gitFor(cwd, requireGit(gitBin))
+  const target = ['--', filePath || '.']
 
-  if (filePath) {
-    await git.raw(['checkout', 'HEAD', '--', filePath]).catch(() => undefined)
-    await git.raw(['clean', '-fd', '--', filePath]).catch(() => undefined)
-  } else {
-    await git.raw(['checkout', 'HEAD', '--', '.']).catch(() => undefined)
-    await git.raw(['clean', '-fd']).catch(() => undefined)
+  // Unstage first: a *staged* new file is invisible to both commands below.
+  // `checkout HEAD` can't restore what HEAD never had, and `clean` skips it as tracked.
+  await git.raw(['reset', '-q', ...target])
+
+  if (await headHas(git, target)) {
+    await git.raw(['checkout', 'HEAD', ...target])
   }
+
+  await git.raw(['clean', '-fd', ...target])
 
   return { ok: true }
 }

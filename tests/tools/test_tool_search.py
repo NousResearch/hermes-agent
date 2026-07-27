@@ -1088,6 +1088,50 @@ class TestDeferredCallSchemaProbe:
         assert validate_deferred_call_args(name, {"payload": {}}) is None
         assert json.loads(validate_deferred_call_args(name, {"payload": 42}))["path"] == "arguments.payload"
 
+    @pytest.mark.parametrize("key", ["issue_class_neq", "issue_class~neq"])
+    def test_renamed_required_argument_dispatches(self, key):
+        from tools import calls as call_path
+        from tools.deferral import validate_deferred_call_args
+
+        calls = []
+        name, toolset = "mcp_probe_renamed_required", "mcp-probe-renamed"
+        self._register_schema(name, toolset, {
+            "type": "object",
+            "properties": {"issue_class~neq": {"type": "string"}, "limit": {"type": "integer"}},
+            "required": ["issue_class~neq", "limit"],
+        }, calls)
+        arguments = {key: "bug", "limit": "2"}
+        assert validate_deferred_call_args(name, arguments) is None
+        result = json.loads(call_path.handle_function_call(
+            function_name="tool_call", function_args={"name": name, "arguments": arguments},
+            enabled_toolsets=[toolset]))
+        assert result["ok"] is True
+        assert calls == [{"issue_class~neq": "bug", "limit": 2}]
+
+    def test_renamed_required_errors_use_model_schema_without_dispatch(self):
+        from tools import calls as call_path
+
+        calls = []
+        name, toolset = "mcp_probe_renamed_missing", "mcp-probe-renamed-missing"
+        self._register_schema(name, toolset, {
+            "type": "object",
+            "properties": {"issue_class~neq": {"type": "string", "enum": ["bug"]}},
+            "required": ["issue_class~neq"],
+        }, calls)
+        for arguments in ({}, {"issue_class_neq": "invalid"}):
+            result = json.loads(call_path.handle_function_call(
+                function_name="tool_call", function_args={"name": name, "arguments": arguments},
+                enabled_toolsets=[toolset]))
+            assert "NOT invoked" in result["error"]
+            assert "issue_class_neq" in result["parameters"]["properties"]
+            assert result["parameters"]["required"] == ["issue_class_neq"]
+            if not arguments:
+                assert "issue_class_neq" in result["error"]
+            else:
+                assert result["path"] == "arguments.issue_class_neq"
+                assert "arguments.issue_class_neq" in result["error"]
+            assert not calls
+
 
 class TestRegression_OpenClaw143729_FlatArgumentsBesideEmptyWrapper:
     """Local models sometimes emit an empty ``arguments`` wrapper while flattening the real

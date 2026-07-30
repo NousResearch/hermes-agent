@@ -5,7 +5,11 @@ Covers the shared prompt builder (agent.learn_prompt.build_learn_prompt).
 that the live agent runs as a normal turn.
 """
 
-from agent.learn_prompt import build_learn_prompt
+from agent.learn_prompt import (
+    LEARN_UNAVAILABLE_MESSAGE,
+    build_learn_prompt,
+    skill_manage_available,
+)
 
 
 class TestBuildLearnPrompt:
@@ -13,3 +17,16 @@ class TestBuildLearnPrompt:
         req = "the REST client in ~/projects/acme-sdk, focus on auth"
         prompt = build_learn_prompt(req)
         assert req in prompt
+
+
+class TestLearnSkillManageGating:
+    """#74249: /learn must refuse to run when skill_manage is unavailable."""
+
+    def test_skill_manage_available_requires_tool_name(self):
+        assert skill_manage_available({"skills_list", "skill_view", "skill_manage"})
+        assert not skill_manage_available({"skills_list", "skill_view"})
+        assert not skill_manage_available(set())
+        assert not skill_manage_available(None)
+
+    def test_unavailable_message_names_skill_manage(self):
+        assert "skill_manage" in LEARN_UNAVAILABLE_MESSAGE

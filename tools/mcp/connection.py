@@ -452,10 +452,14 @@ class MCPServerTask:
         configured = self._config.get("keepalive_interval")
         keepalive_interval = None
         if is_http or configured is not None:
-            keepalive_interval = max(
-                _models._MIN_KEEPALIVE_INTERVAL,
-                float(_models._DEFAULT_KEEPALIVE_INTERVAL if configured is None else configured),
+            # Null stays "unset" (HTTP uses the default; stdio stays off). A present but
+            # malformed value must not raise out of the lifecycle loop.
+            parsed = (
+                float(_models._DEFAULT_KEEPALIVE_INTERVAL) if configured is None
+                else _models._cfg_float(
+                    self._config, "keepalive_interval", _models._DEFAULT_KEEPALIVE_INTERVAL)
             )
+            keepalive_interval = max(_models._MIN_KEEPALIVE_INTERVAL, parsed)
         proof_at = None
         if keepalive_interval is None and not self._session_proven:
             proof_at = time.monotonic() + _models._DEFAULT_KEEPALIVE_INTERVAL
@@ -1268,7 +1272,7 @@ class MCPServerTask:
                     _track_spawned_children(self.name, new_pids)
                 self._stdio_child_pids = set(new_pids)
                 async with ClientSession(read_stream, write_stream, **self._session_kwargs()) as session:
-                    connect_timeout = float(config.get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT))
+                    connect_timeout = _models._cfg_float(config, "connect_timeout", _DEFAULT_CONNECT_TIMEOUT)
                     return await self._serve_session(session, connect_timeout, mark_lifecycle=True)
         except Exception as exc:
             abi_error = node_abi_error(self.name, await asyncio.to_thread(stderr.close))
@@ -1292,7 +1296,7 @@ class MCPServerTask:
         mode = str(config.get("protocol", "auto")).lower().strip()
         if mode in ("legacy", "handshake") and not any(key.lower() == "mcp-protocol-version" for key in headers):
             headers["mcp-protocol-version"] = LATEST_HANDSHAKE_VERSION
-        connect_timeout = config.get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT)
+        connect_timeout = _models._cfg_float(config, "connect_timeout", _DEFAULT_CONNECT_TIMEOUT)
         read_timeout = _resolve_http_read_timeout(config)
         common = (
             url, headers, connect_timeout, config.get("ssl_verify", True),

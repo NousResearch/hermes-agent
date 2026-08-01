@@ -75,6 +75,25 @@ _MCP_LOG_LEVEL_MAP = {
     "emergency": logging.CRITICAL,
 }
 _DEFAULT_CONNECT_TIMEOUT = 60
+
+
+def _cfg_float(config: dict, key: str, default: float) -> float:
+    """Coerce ``config[key]`` to float. Missing, null, or malformed values
+    (``connect_timeout: "60s"``, ``keepalive_interval: null``) fall back to
+    *default* instead of raising into the connect or keepalive loop."""
+    try:
+        value = default if not isinstance(config, dict) else config.get(key, default)
+        if value is None:
+            return float(default)
+        return float(value)
+    except (TypeError, ValueError):
+        logger.warning(
+            "MCP config %s=%r is not a number; using %s",
+            key,
+            None if not isinstance(config, dict) else config.get(key, default),
+            default,
+        )
+        return float(default)
 _MAX_RECONNECT_RETRIES = 5
 _MAX_INITIAL_CONNECT_RETRIES = 3
 _MAX_BACKOFF_SECONDS = 60

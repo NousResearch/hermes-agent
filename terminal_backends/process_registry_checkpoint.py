@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from agent.redact import redact_sensitive_text
 from gateway.systemd_scope import _stop_systemd_unit
+from terminal_backends.process_registry_consumed import _sweep_consumed_markers
 
 logger = logging.getLogger("terminal_backends.process_registry")
 
@@ -91,6 +92,9 @@ class ProcessCheckpointMixin:
             _CHECKPOINT_DEFAULTS, _WATCHER_ROUTE_KEYS,
         )
         from terminal_backends.process_registry_output_log import adoptable_log
+
+        # Consumption outlives the finished-session cache, including across restarts.
+        _sweep_consumed_markers()
 
         # This host adopts what a crashed predecessor left running, so the jobs it starts must
         # survive its own crash for the next one: they stay out of the owner-death supervisor.

@@ -5,8 +5,9 @@ and their async siblings. Provider/model/agent_id/profile are explicit keyword
 arguments mirroring the host config shape; the host owns routing, auth, timeouts
 and fallback, so the plugin never sees raw tokens or keys. Every override knob is
 gated by the per-plugin ``plugins.entries.<id>.llm.allow_*_override`` trust flags
-(fail-closed: a missing block means "no overrides"). Backed by
-:func:`agent.auxiliary_client.call_llm`.
+(fail-closed: a missing block means "no overrides"). Reasoning effort is an
+explicit provider-neutral per-call bound, like timeout or output budget, so it is
+not gated. Backed by :func:`agent.auxiliary_client.call_llm`.
 """
 
 from __future__ import annotations

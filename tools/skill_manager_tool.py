@@ -787,12 +787,21 @@ _skill_gate_bypass: _ctxvars.ContextVar[bool] = _ctxvars.ContextVar(
 
 def _run_write_gate(build_staging):
     """Shared write gate: None to proceed, else a JSON tool result (blocked/staged).
-    ``build_staging(wa) -> (payload, gist)`` runs only when staging. Fails open if
+    ``build_staging(wa) -> (payload, gist)`` runs only when staging. Fails closed if
     write_approval cannot be imported."""
     try:
         from approval import write_approval as wa
     except Exception:
-        return None  # fail open
+        # An unavailable gate module means we cannot determine whether write
+        # approval is required. Fail closed: refuse the write rather than
+        # silently granting an unattended skill write — create/edit/patch/
+        # delete/write_file/remove_file all mutate content a future turn may
+        # execute as trusted instructions.
+        return tool_error(
+            "skill write gate unavailable (write_approval module failed to "
+            "import); refusing write",
+            success=False,
+        )
     decision = wa.evaluate_gate(wa.SKILLS)
     if decision.allow:
         return None

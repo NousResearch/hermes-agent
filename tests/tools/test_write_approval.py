@@ -162,6 +162,52 @@ def test_load_on_disk_store_honors_configured_limits_and_permissions(hermes_home
     assert fallback.memory_enabled is True
     assert fallback.user_profile_enabled is True
 
+
+# ---------------------------------------------------------------------------
+# Skill gate
+# ---------------------------------------------------------------------------
+
+_SKILL = (
+    "---\nname: test-skill\ndescription: A test skill\nversion: 1.0.0\n---\n"
+    "# Test\nbody\n"
+)
+
+
+def _break_write_approval_import(monkeypatch):
+    """Simulate ``from approval import write_approval`` raising ImportError.
+
+    Poisoning ``sys.modules['tools.write_approval']`` alone is not enough:
+    once the real module has been imported anywhere in the process (e.g. by
+    an earlier test in this file), Python caches it as an attribute on the
+    parent ``approval`` package, and ``from approval import write_approval``
+    resolves straight from that attribute without re-touching
+    ``sys.modules`` at all. Both must be cleared to force a real (re-)import
+    attempt, which then hits the poisoned ``sys.modules`` entry and raises.
+    """
+    import sys
+    import approval as approval_pkg
+
+    monkeypatch.delattr(approval_pkg, "write_approval", raising=False)
+    monkeypatch.setitem(sys.modules, "approval.write_approval", None)
+
+
+def test_skill_gate_import_failure_fails_closed(hermes_home, monkeypatch):
+    """If ``tools.write_approval`` can't be imported, the skill write gate
+    must refuse the write (fail closed) rather than silently letting an
+    unattended create/edit/patch/delete through."""
+    from tools.skill_manager_tool import skill_manage
+
+    _break_write_approval_import(monkeypatch)
+
+    r = json.loads(skill_manage(action="create", name="test-skill", content=_SKILL))
+
+    assert r["success"] is False
+
+
+# ---------------------------------------------------------------------------
+# Pending store CRUD
+# ---------------------------------------------------------------------------
+
 # ---------------------------------------------------------------------------
 # Shared command handler
 # ---------------------------------------------------------------------------

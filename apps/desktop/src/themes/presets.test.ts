@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { BUILTIN_THEME_LIST, DEFAULT_TYPOGRAPHY, nousTheme } from './presets'
+import { BUILTIN_THEME_LIST, DEFAULT_TYPOGRAPHY, emberTheme, nousTheme } from './presets'
+import type { DesktopTheme } from './types'
 
 // #40364: none of the UI text/mono fonts carry emoji glyphs, so every font
 // stack must end with a color-emoji fallback or emoji render as tofu on
@@ -53,6 +54,31 @@ describe('theme typography Latin Extended fallback (#61392)', () => {
 
     expect(genericIndexes.length).toBeGreaterThan(0)
     expect(jetbrains).toBeLessThan(Math.min(...genericIndexes))
+  })
+})
+
+// Skins inherit typography they do not set (see `applyTheme` in context.tsx), so
+// a URL left on Nous is fetched by every skin without one of its own. Resolve the
+// merge the way the app does rather than checking each declaration alone.
+describe('theme typography font stylesheets', () => {
+  const effectiveFontUrl = (theme: DesktopTheme) =>
+    ({ ...DEFAULT_TYPOGRAPHY, ...nousTheme.typography, ...theme.typography }).fontUrl
+
+  const localThemes = BUILTIN_THEME_LIST.filter(theme => theme !== emberTheme)
+
+  it('covers a skin that inherits the Nous typography', () => {
+    expect(localThemes.some(theme => theme.typography === undefined)).toBe(true)
+  })
+
+  it.each(localThemes.map(theme => [theme.name, theme] as const))(
+    '%s requests no external stylesheet',
+    (_name, theme) => {
+      expect(effectiveFontUrl(theme)).toBeFalsy()
+    }
+  )
+
+  it('ember keeps its explicit IBM Plex Mono stylesheet', () => {
+    expect(effectiveFontUrl(emberTheme)).toContain('IBM+Plex+Mono')
   })
 })
 

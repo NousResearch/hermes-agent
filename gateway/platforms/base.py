@@ -1699,6 +1699,8 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
                 existing.text = _append_text(existing.text, event.text)
             existing.absorb_turn_input(event)
             existing.absorb_reply_context(event)
+            if event.reply_anchor_override and not event.internal:
+                existing.reply_anchor_override = event.reply_anchor_override
             return
     pending_messages[session_key] = event
 

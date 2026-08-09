@@ -453,6 +453,67 @@ def test_refresh_xai_oauth_pure_403_marked_tier_denied_not_relogin(monkeypatch):
     assert exc.value.relogin_required is False
 
 
+def test_refresh_xai_oauth_pure_wraps_network_errors(monkeypatch):
+    """DNS/connect failures raise AuthError instead of raw httpx crashes.
+
+    Retryable, so the credential pool keeps treating it as a short outage.
+    """
+    import httpx
+
+    class _BoomClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, *args, **kwargs):
+            raise httpx.ConnectError("[Errno -3] Temporary failure in name resolution")
+
+    monkeypatch.setattr("hermes_cli.auth.httpx.Client", lambda *a, **kw: _BoomClient())
+    with pytest.raises(AuthError) as exc:
+        refresh_xai_oauth_pure(
+            "at", "rt", token_endpoint="https://auth.x.ai/oauth2/token"
+        )
+    assert exc.value.code == "xai_refresh_network_error"
+    assert exc.value.relogin_required is False
+    assert exc.value.retryable is True
+    assert "network error" in str(exc.value).lower()
+    assert "name resolution" in str(exc.value).lower()
+
+
+def test_resolve_xai_runtime_credentials_network_error_keeps_stored_tokens(tmp_path, monkeypatch):
+    """A DNS failure while refreshing raises AuthError and leaves the stored sign-in alone."""
+    import httpx
+
+    hermes_home = tmp_path / "hermes"
+    expired = _jwt_with_exp(int(time.time()) - 60)
+    _setup_hermes_auth(
+        hermes_home,
+        access_token=expired,
+        refresh_token="rt",
+        discovery={"token_endpoint": "https://auth.x.ai/oauth2/token"},
+    )
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+    class _BoomClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, *args, **kwargs):
+            raise httpx.ConnectError("[Errno -3] Temporary failure in name resolution")
+
+    monkeypatch.setattr("hermes_cli.auth.httpx.Client", lambda *a, **kw: _BoomClient())
+
+    with pytest.raises(AuthError) as exc:
+        resolve_xai_oauth_runtime_credentials()
+    assert exc.value.code == "xai_refresh_network_error"
+    assert "name resolution" in str(exc.value).lower()
+    tokens = _read_xai_oauth_tokens()["tokens"]
+    assert (tokens["access_token"], tokens["refresh_token"]) == (expired, "rt")
 
 
 def test_xai_oauth_discovery_raises_typed_error_on_malformed_json(monkeypatch):

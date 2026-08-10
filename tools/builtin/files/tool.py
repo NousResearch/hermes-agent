@@ -798,13 +798,12 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
             _resolved = current_archive_path(path, _resolved)  # the guards below check the file really read
             kind = _special_file_kind(_resolved)
             if kind is not None:
-                return json.dumps({
-                    "success": False,
-                    "note": (
-                        f"'{path}' is {kind}, not a regular file — reading "
-                        "it would block indefinitely, so no read was "
-                        "attempted. Use terminal utilities if you need to "
-                        "interact with it.")})
+                message = (
+                    f"'{path}' is {kind}, not a regular file — reading "
+                    "it would block indefinitely, so no read was "
+                    "attempted. Use terminal utilities if you need to "
+                    "interact with it.")
+                return json.dumps({"success": False, "error": message, "note": message})
 
         # Hermes internal denylist (prompt injection via catalog metadata,
         # credential stores). Runs BEFORE document extraction so a

@@ -2360,8 +2360,8 @@ def _strip_stale_thinking_for_estimate(messages: list[dict[str, Any]]) -> list[d
 
 # Per-message token-estimate memo keyed by an exact value fingerprint: strings by ``id()`` AND
 # pinned (strong ref in the entry, so the id can't be reused and immutability makes id-equality
-# value-equality); numbers/bools/None by value; dicts/lists structurally in key order (``str(shadow)``
-# depends on it); any other type aborts the memo. api_messages shallow-copies dicts but shares the strings.
+# value-equality); numbers/bools/None by value (floats by repr); dicts/lists structurally in key order
+# (``str(shadow)`` depends on it); any other type aborts the memo. api_messages shallow-copies dicts but shares the strings.
 # ``estimate_messages_tokens_rough`` is called on the full history every loop iteration (conversation_loop
 # preflight), repeatedly during compaction telemetry, and inside an O(n^2) shrink loop in moa_loop. The
 # per-message helpers are pure functions of the message's value, so a memo keyed on a fingerprint that
@@ -2381,8 +2381,8 @@ def _msg_fingerprint(value: Any, pins: list) -> Any:
     if t is str:
         pins.append(value)
         return ("s", id(value))
-    if t is int or t is float:
-        return ("n", t.__name__, value)
+    if t is int or t is float:  # floats by repr: 0.0 == -0.0 (same hash) yet they render apart
+        return ("n", t.__name__, repr(value) if t is float else value)
     if t is dict:
         return ("d", tuple((_msg_fingerprint(k, pins), _msg_fingerprint(v, pins)) for k, v in value.items()))
     if t is list or t is tuple:

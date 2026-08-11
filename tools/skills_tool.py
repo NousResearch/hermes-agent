@@ -308,9 +308,9 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
                                                       and skill_matches_environment(frontmatter)
                                                       and skill_matches_apps(frontmatter))})
             except (UnicodeDecodeError, PermissionError) as e:
-                logger.debug("Failed to read skill file %s: %s", skill_md, e)
+                logger.warning("Failed to read skill file %s: %s", skill_md, e)
             except Exception as e:
-                logger.debug("Skipping skill at %s: failed to parse: %s", skill_md, e, exc_info=True)
+                logger.warning("Skipping skill at %s: failed to parse: %s", skill_md, e, exc_info=True)
     skills = [s for s in resolve_skill_catalog(scanned)
               if (s.pop("visible") or include_hidden) and not is_disabled_entry(s, disabled)]
     # Keyed by the signature computed BEFORE the scan: a write racing the scan changes the

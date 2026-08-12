@@ -2917,6 +2917,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             await _write("done", {})
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError):
             logger.info("Session SSE client disconnected while a live Bot Chat held the turn")
+        with suppress(Exception):
+            await response.write_eof()
         return response
 
     @_admit_api_agent_request
@@ -3094,6 +3096,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             raise
         except Exception as exc:
             logger.debug("[api_server] session SSE stream error: %s", exc)
+        with suppress(Exception):
+            await response.write_eof()
         return response
 
     def _register_session_stream_approval(self, run_id: str, events: _SessionEventQueue, message_id: str):

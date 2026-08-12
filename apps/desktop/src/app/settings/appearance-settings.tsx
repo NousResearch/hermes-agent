@@ -95,6 +95,7 @@ import { NATIVE_CONTROL_OFFERED, SETTING_IDS, settingElementId } from './setting
 import { SimplifiedAgentFeedback } from './simplified-agent-feedback'
 import { TerminalFontSetting } from './terminal-font-setting'
 import { useSettingDeepLink } from './use-setting-deep-link'
+import { WallpaperSetting } from './wallpaper-setting'
 
 // display.resume_last_session lives in the backend config record (shared with
 // config.yaml and the cold-start restore in use-desktop-integrations), not a
@@ -1447,6 +1448,7 @@ function AppearanceSettingsDetail({ subpage }: AppearanceSettingsProps) {
           {show('window-layout') && <AppearanceWindowLayoutSettings />}
           {show('chat-display') && <AppearanceChatPresentationSettings />}
 
+          {show('window-layout') && <WallpaperSetting />}
           {show('window-layout') && <BackdropRow />}
           {show('chat-display') && <ThreadTimelineRow />}
 

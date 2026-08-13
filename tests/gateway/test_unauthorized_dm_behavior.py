@@ -25,6 +25,8 @@ def _clear_auth_env(monkeypatch) -> None:
         "MATRIX_ALLOWED_USERS",
         "DINGTALK_ALLOWED_USERS", "FEISHU_ALLOWED_USERS", "WECOM_ALLOWED_USERS",
         "GATEWAY_ALLOWED_USERS",
+        "WHATSAPP_MODE",
+        "WHATSAPP_DM_POLICY",
         "TELEGRAM_ALLOW_ALL_USERS",
         "DISCORD_ALLOW_ALL_USERS",
         "WHATSAPP_ALLOW_ALL_USERS",
@@ -219,6 +221,7 @@ def test_telegram_group_users_mixed_sender_and_legacy_chat(monkeypatch):
 @pytest.mark.asyncio
 async def test_unauthorized_dm_pairs_by_default(monkeypatch):
     _clear_auth_env(monkeypatch)
+    monkeypatch.setenv("WHATSAPP_MODE", "bot")
     config = GatewayConfig(
         platforms={Platform.WHATSAPP: PlatformConfig(enabled=True)},
     )
@@ -252,6 +255,41 @@ async def test_unauthorized_bot_dm_is_never_offered_a_pairing_code(monkeypatch):
     jid = "15551234567@s.whatsapp.net"
 
     result = await runner._handle_message(_make_event(Platform.WHATSAPP, jid, jid, is_bot=True))
+
+    assert result is None
+    runner.pairing_store.generate_code.assert_not_called()
+    adapter.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_self_chat_never_sends_pairing_code(monkeypatch):
+    """Self-chat is the owner's number, not a public bot (#84706).
+
+    WHATSAPP_DM_POLICY=pairing used to win and text strangers a pairing
+    code. Self-chat must stay silent even with that policy and an allowlist.
+    """
+    _clear_auth_env(monkeypatch)
+    monkeypatch.setenv("WHATSAPP_MODE", "self-chat")
+    monkeypatch.setenv("WHATSAPP_ALLOWED_USERS", "15550000000")
+    monkeypatch.setenv("WHATSAPP_DM_POLICY", "pairing")
+
+    config = GatewayConfig(
+        platforms={
+            Platform.WHATSAPP: PlatformConfig(
+                enabled=True,
+                extra={"dm_policy": "pairing", "mode": "self-chat"},
+            ),
+        },
+    )
+    runner, adapter = _make_runner(Platform.WHATSAPP, config)
+
+    result = await runner._handle_message(
+        _make_event(
+            Platform.WHATSAPP,
+            "15559999999@s.whatsapp.net",
+            "15559999999@s.whatsapp.net",
+        )
+    )
 
     assert result is None
     runner.pairing_store.generate_code.assert_not_called()

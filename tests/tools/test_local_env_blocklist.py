@@ -1641,7 +1641,7 @@ class TestPackageRegistryTokens:
     """npm/PyPI/Cargo publish tokens must not leak into agent subprocesses."""
 
     def test_package_registry_tokens_stripped(self):
-        from tools.environments.local import _make_run_env, _sanitize_subprocess_env
+        from terminal_backends.local import _make_run_env, _sanitize_subprocess_env
 
         tokens = {
             "NPM_TOKEN": "npm-secret",
@@ -1663,7 +1663,7 @@ class TestPackageRegistryTokens:
 
     def test_git_terminal_prompt_disabled(self):
         """Subprocess env must set GIT_TERMINAL_PROMPT=0 (non-interactive git)."""
-        from tools.environments.local import _make_run_env, _sanitize_subprocess_env
+        from terminal_backends.local import _make_run_env, _sanitize_subprocess_env
 
         result = _sanitize_subprocess_env({"PATH": "/usr/bin"})
         assert result.get("GIT_TERMINAL_PROMPT") == "0"
@@ -1673,7 +1673,7 @@ class TestPackageRegistryTokens:
 
     def test_git_terminal_prompt_inherited_enabled_is_overridden(self):
         """An inherited GIT_TERMINAL_PROMPT=1 must be forced back to 0."""
-        from tools.environments.local import _make_run_env, _sanitize_subprocess_env
+        from terminal_backends.local import _make_run_env, _sanitize_subprocess_env
 
         # _sanitize_subprocess_env path: enabled value supplied via base_env.
         result = _sanitize_subprocess_env(
@@ -1694,7 +1694,7 @@ class TestPostSourceSnapshotHardening:
     """Session snapshot source can restore tokens / git prompt; re-harden after."""
 
     def test_post_source_script_unsets_package_tokens_and_forces_git(self):
-        from tools.environments.local import _post_source_env_hardening_script
+        from terminal_backends.local import _post_source_env_hardening_script
 
         script = _post_source_env_hardening_script()
         assert "NPM_TOKEN" in script
@@ -1703,7 +1703,7 @@ class TestPostSourceSnapshotHardening:
         assert "GCM_INTERACTIVE=Never" in script
 
     def test_wrap_command_reapplies_hardening_after_snapshot_source(self):
-        from tools.environments.base import BaseEnvironment
+        from terminal_backends.environment import BaseEnvironment
 
         class _Stub(BaseEnvironment):
             def cleanup(self):
@@ -1725,7 +1725,7 @@ class TestPostSourceSnapshotHardening:
         assert "GCM_INTERACTIVE=Never" in wrapped
 
     def test_make_run_env_sets_gcm_interactive(self):
-        from tools.environments.local import _make_run_env, _sanitize_subprocess_env
+        from terminal_backends.local import _make_run_env, _sanitize_subprocess_env
 
         with patch.dict(os.environ, {"PATH": "/usr/bin", "GCM_INTERACTIVE": "Always"}, clear=True):
             run_env = _make_run_env({})

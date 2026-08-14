@@ -1794,9 +1794,30 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             # Reset so a reconnect with dropped/rotated tokens carries no stale identities.
             self._bot_user_id = self._bot_display_name = None
             self._team_clients, self._team_bot_user_ids, self._team_bot_names = {}, {}, {}
-            self._app = AsyncApp(name="hermes-slack",
-                token=bot_tokens[0], client=self._new_web_client(bot_tokens[0], proxy_url),
-                before_authorize=_slack_per_request_proxy_middleware(proxy_url))
+            # slack_bolt auto-enables multi-team OAuth when both
+            # SLACK_CLIENT_ID and SLACK_CLIENT_SECRET are present in the
+            # environment. Hermes authenticates with a plain bot token and
+            # never runs an OAuth install flow, so the auto-enabled
+            # FileInstallationStore is empty and every inbound event is
+            # silently dropped before any handler runs (#86228). Suppress
+            # the two env vars for the duration of the AsyncApp constructor
+            # so slack_bolt stays in single-team bot-token mode.
+            _slack_oauth_env = ("SLACK_CLIENT_ID", "SLACK_CLIENT_SECRET")
+            _saved_env = {
+                k: os.environ.pop(k) for k in _slack_oauth_env if k in os.environ
+            }
+            if _saved_env:
+                logger.info(
+                    "[Slack] Suppressing %s during AsyncApp init to prevent "
+                    "inadvertent multi-team OAuth activation",
+                    ", ".join(sorted(_saved_env)),
+                )
+            try:
+                self._app = AsyncApp(name="hermes-slack",
+                    token=bot_tokens[0], client=self._new_web_client(bot_tokens[0], proxy_url),
+                    before_authorize=_slack_per_request_proxy_middleware(proxy_url))
+            finally:
+                os.environ.update(_saved_env)
             _apply_slack_proxy(self._app.client, proxy_url)
             for token in bot_tokens:
                 await self._authenticate_workspace(token, proxy_url)

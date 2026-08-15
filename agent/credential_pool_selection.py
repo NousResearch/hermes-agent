@@ -264,9 +264,11 @@ class CredentialPoolSelectionMixin:
                 self._replace_entry(entry, PooledCredential.from_dict(self.provider, row))
 
     def select(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None) -> Optional[PooledCredential]:
+        self._refresh_usage_admission_cache()
         entry, pending_refresh = self._select_under_lock(model=model, endpoint_url=endpoint_url)
         if pending_refresh:
             self._refresh_pending_entries(pending_refresh)
+            self._refresh_usage_admission_cache()
             # Re-select now that the refreshed entries are back in the pool.
             if entry is None:
                 entry, _ = self._select_under_lock(model=model, endpoint_url=endpoint_url)

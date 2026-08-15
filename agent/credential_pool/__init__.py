@@ -48,7 +48,10 @@ from agent.credential_pool.pool import (
     _pool_owner_lock,
     _profile_owns_pool_provider,
     _singleton_target_for_entry,
+    get_pool_usage_limits,
     persist_pool_entries,
+    usage_admission_credential_denied,
+    usage_admission_policy_denied,
 )
 from agent.credential_pool.providers import (
     _get_custom_provider_config,
@@ -129,6 +132,7 @@ __all__ = [
     "custom_provider_pool_key_candidates",
     "get_custom_provider_pool_key",
     "get_env_prefer_dotenv",
+    "get_pool_usage_limits",
     "get_pool_strategy",
     "hydrate_pool_rows",
     "label_from_token",
@@ -138,5 +142,7 @@ __all__ = [
     "persist_pool_entries",
     "read_credential_pool",
     "resolve_runtime_pool_key",
+    "usage_admission_credential_denied",
+    "usage_admission_policy_denied",
     "write_credential_pool",
 ]

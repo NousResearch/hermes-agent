@@ -1,4 +1,7 @@
-"""Regression tests for sudo detection and sudo password handling."""
+"""Regression tests for the terminal tool (sudo handling, workdir validation, and timeout classification)."""
+
+import json
+import subprocess
 
 from tools import terminal_tool
 from terminal_backends import sudo as terminal_tool_sudo
@@ -159,3 +162,56 @@ def test_sudo_wrong_password_failure_matches_all_rejection_forms():
         "Oct 26 10:00:01 host sudo: alice : 1 incorrect password attempt ; TTY=pts/0",
     ):
         assert not terminal_tool_sudo._sudo_wrong_password_failure(output), output
+
+
+def test_is_timeout_error_recognizes_builtin_timeout():
+    assert terminal_tool._is_timeout_error(TimeoutError()) is True
+
+
+def test_is_timeout_error_recognizes_subprocess_timeout_expired():
+    exc = subprocess.TimeoutExpired("sleep 10", timeout=5)
+    assert terminal_tool._is_timeout_error(exc) is True
+
+
+def test_is_timeout_error_recognizes_timeout_messages():
+    assert terminal_tool._is_timeout_error(RuntimeError("connection timeout")) is True
+    assert terminal_tool._is_timeout_error(RuntimeError("request timed out")) is True
+
+
+def test_is_timeout_error_does_not_flag_unrelated_errors():
+    assert terminal_tool._is_timeout_error(RuntimeError("something went wrong")) is False
+
+
+class _FakeTimeoutEnv:
+    def __init__(self, exc):
+        self.exc = exc
+        self.cwd = None
+
+    def execute(self, *args, **kwargs):
+        raise self.exc
+
+
+def _run_terminal_with_timeout_exc(monkeypatch, exc):
+    terminal_tool._active_environments.clear()
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setenv("TERMINAL_CWD", "/tmp")
+    monkeypatch.setattr(terminal_tool.time, "sleep", lambda _x: None)
+    monkeypatch.setattr(
+        terminal_tool,
+        "_acquire_env",
+        lambda plan, task_id: _FakeTimeoutEnv(exc),
+    )
+    return json.loads(terminal_tool.terminal_tool("sleep 10", force=True, timeout=5))
+
+
+def test_terminal_tool_timeout_error_returns_124_without_retry(monkeypatch):
+    result = _run_terminal_with_timeout_exc(monkeypatch, TimeoutError())
+    assert result["exit_code"] == 124
+    assert "timed out after 5 seconds" in result["error"].lower()
+
+
+def test_terminal_tool_subprocess_timeout_expired_returns_124_without_retry(monkeypatch):
+    exc = subprocess.TimeoutExpired("sleep 10", timeout=5)
+    result = _run_terminal_with_timeout_exc(monkeypatch, exc)
+    assert result["exit_code"] == 124
+    assert "timed out after 5 seconds" in result["error"].lower()

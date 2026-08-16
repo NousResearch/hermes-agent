@@ -17,6 +17,8 @@ export interface RightSidebarTranslations {
   folderTip: (cwd: string) => string
   openFolder: string
   refreshTree: string
+  wrapLines: string
+  unwrapLines: string
   collapseAll: string
   showIgnored: string
   hideIgnored: string

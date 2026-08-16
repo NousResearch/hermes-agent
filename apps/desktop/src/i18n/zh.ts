@@ -4653,6 +4653,8 @@ export const zhOverrides = {
     folderTip: cwd => cwd,
     openFolder: '打开文件夹',
     refreshTree: '刷新文件树',
+    wrapLines: '自动换行',
+    unwrapLines: '取消自动换行',
     collapseAll: '折叠所有文件夹',
     showIgnored: '显示 gitignore 的文件',
     hideIgnored: '隐藏 gitignore 的文件',

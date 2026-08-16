@@ -26,7 +26,15 @@ function tokenStyle(token: ThemedToken): CSSProperties | undefined {
   )
 }
 
-export default function SyntaxDiff({ language, lines }: { language: string; lines: DiffLine[] }) {
+export default function SyntaxDiff({
+  language,
+  lines,
+  wrap
+}: {
+  language: string
+  lines: DiffLine[]
+  wrap?: boolean
+}) {
   const { fg, tokens } = useMemo(
     () => highlightDualTokens(lines.map(line => line.text).join('\n'), language),
     [language, lines]
@@ -38,7 +46,7 @@ export default function SyntaxDiff({ language, lines }: { language: string; line
         {tokens.map((row, index) => (
           <Fragment key={index}>
             {index > 0 && '\n'}
-            <span className={diffLineClass(lines[index]?.kind ?? 'context')}>
+            <span className={diffLineClass(lines[index]?.kind ?? 'context', wrap)}>
               {row.map(token => (
                 <span key={token.offset} style={tokenStyle(token)}>
                   {token.content}

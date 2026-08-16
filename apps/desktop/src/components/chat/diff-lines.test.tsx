@@ -91,3 +91,16 @@ describe('FileDiffPanel survives a failed lazy syntax-diff chunk', () => {
     expect(container.textContent).not.toContain(WORKSPACE_FALLBACK_TEXT)
   })
 })
+
+it('swaps lines to the wrapping classes when wrap is on, also in the windowed shell of the review pane', () => {
+  for (const virtualized of [false, true]) {
+    const { container } = render(<FileDiffPanel diff={DIFF} path="notes.unknown" virtualized={virtualized} wrap />)
+
+    for (const row of container.querySelectorAll('[data-find-row]')) {
+      expect(row.className).toContain('whitespace-pre-wrap')
+      expect(row.className.split(/\s+/)).not.toContain('whitespace-pre')
+    }
+
+    cleanup()
+  }
+})

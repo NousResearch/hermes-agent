@@ -31,6 +31,7 @@ import {
   $reviewSelectedPath,
   $reviewTotal,
   $reviewTreeMode,
+  $reviewWrapLines,
   cancelRevert,
   clearReviewSelection,
   closeReview,
@@ -39,6 +40,7 @@ import {
   requestRevert,
   stageReviewFile,
   toggleReviewTreeMode,
+  toggleReviewWrapLines,
   unstageReviewFile
 } from '@/store/review'
 import { $cronSessions, $messagingSessions, $sessions, $unlistedSessionOwnerRows } from '@/store/session'
@@ -77,6 +79,7 @@ function ReviewPaneHeader({
   const { t } = useI18n()
   const c = t.statusStack.coding
   const treeMode = useStore($reviewTreeMode)
+  const wrapLines = useStore($reviewWrapLines)
 
   return (
     <RightSidebarSectionHeader data-suppress-pane-reveal-side="">
@@ -95,6 +98,17 @@ function ReviewPaneHeader({
           variant="ghost"
         >
           <Codicon name={treeMode === 'tree' ? 'list-flat' : 'list-tree'} size="0.8125rem" />
+        </Button>
+      </Tip>
+      <Tip label={wrapLines ? t.rightSidebar.unwrapLines : t.rightSidebar.wrapLines}>
+        <Button
+          aria-label={wrapLines ? t.rightSidebar.unwrapLines : t.rightSidebar.wrapLines}
+          className={ACTION_BTN}
+          onClick={toggleReviewWrapLines}
+          size="icon-xs"
+          variant={wrapLines ? 'secondary' : 'ghost'}
+        >
+          <Codicon name="word-wrap" size="0.8125rem" />
         </Button>
       </Tip>
       {showGitChrome && (
@@ -196,6 +210,7 @@ function ReviewSelectedDiff({
 }) {
   const { t } = useI18n()
   const c = t.statusStack.coding
+  const wrapLines = useStore($reviewWrapLines)
 
   return (
     <div className={cn('flex flex-col border-t border-(--ui-stroke-secondary)', diffSize)} data-slot="review-diff">
@@ -248,7 +263,7 @@ function ReviewSelectedDiff({
             <DiffSkeleton />
           ) : null
         ) : diff ? (
-          <FileDiffPanel className="mx-0 mb-0 h-full max-h-none" diff={diff} path={selectedFile.path} virtualized />
+          <FileDiffPanel className="mx-0 mb-0 h-full max-h-none" diff={diff} path={selectedFile.path} virtualized wrap={wrapLines} />
         ) : (
           <div className="py-6 text-center text-[0.66rem] text-muted-foreground/60">{c.noDiff}</div>
         )}

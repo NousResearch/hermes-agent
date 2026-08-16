@@ -779,11 +779,11 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
         max_len = _platform_max_length(platform, standalone=True)
         send_one = lambda chunk, is_last: _registry_standalone_send(platform_name, pconfig, chat_id, chunk, thread_id)
     else:
-        if entry is not None and entry.send_message_handler is not None:
+        if entry is not None and entry.send_message_handler is not None and args is not None:
             # Custom handler receives the full typed request once (not per chunk).
             try:
                 import inspect
-                result = entry.send_message_handler(args or {}, chat_id, platform_name, pconfig)
+                result = entry.send_message_handler(args, chat_id, platform_name, pconfig)
                 return await result if inspect.isawaitable(result) else result
             except Exception as e:
                 return {"error": f"Plugin send_message handler failed: {e}"}

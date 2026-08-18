@@ -87,7 +87,7 @@ def test_close_shuts_down_memory_provider():
     agent._memory_manager.shutdown_all.assert_called_once()
 
 
-def test_aiagent_forwards_user_id_alt_to_memory_provider():
+def test_aiagent_forwards_gateway_identity_and_late_bound_status_bridge():
     provider = RecordingMemoryProvider()
     cfg = {"memory": {"provider": "recording"}, "agent": {}}
 
@@ -119,7 +119,6 @@ def test_aiagent_forwards_user_id_alt_to_memory_provider():
     assert provider.init_kwargs["user_id_alt"] == "union-id"
     assert provider.init_kwargs["platform"] == "feishu"
     assert "warning_callback" not in provider.init_kwargs
-    assert "status_callback" not in provider.init_kwargs
     # notice_callback goes to every platform (the AgentNotice channel): a provider that pauses
     # (out of credits, rejected credential) can reach the user without the model relaying it.
     notice_cb = provider.init_kwargs["notice_callback"]
@@ -129,6 +128,13 @@ def test_aiagent_forwards_user_id_alt_to_memory_provider():
     notice = object()
     notice_cb(notice)
     assert seen == [notice]  # late-bound: resolves agent.notice_callback at call time
+    assert callable(provider.init_kwargs["status_callback"])
+
+    status_events = []
+    agent.status_callback = lambda kind, text: status_events.append((kind, text))
+    provider.init_kwargs["status_callback"]("saving to memory")
+
+    assert status_events == [("lifecycle", "saving to memory")]
 
 
 class CoreShadowProvider:

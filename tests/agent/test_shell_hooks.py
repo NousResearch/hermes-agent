@@ -76,6 +76,28 @@ class TestSerializePayload:
         assert payload["tool_input"] is None
 
 
+# ── session cwd ──────────────────────────────────────────────────────────
+
+
+class TestHookCwd:
+    """Hooks see and run in the session's working directory, not the process launch dir."""
+
+    def test_payload_cwd_is_the_session_cwd(self, tmp_path, monkeypatch):
+        from tools import terminal_tool
+
+        process_cwd, task_dir = tmp_path / "process", tmp_path / "Projects" / "foo"
+        process_cwd.mkdir()
+        task_dir.mkdir(parents=True)
+        monkeypatch.chdir(process_cwd)
+        terminal_tool.record_session_cwd("t-99", str(task_dir))
+        try:
+            payload = json.loads(shell_hooks.wire._serialize_payload(
+                "post_tool_call", {"task_id": "t-99", "session_id": "sess-1"}))
+        finally:
+            terminal_tool.clear_session_cwd("t-99")
+        assert payload["cwd"] == str(task_dir)
+
+
 # ── Matcher behaviour ─────────────────────────────────────────────────────
 
 

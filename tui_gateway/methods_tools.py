@@ -7,9 +7,15 @@ Helper names must not collide with server.py's own (``_cmd_`` / ``_toolset_`` / 
 
 import contextlib
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from .method_ctx import HandlerRegistry, bind_module
+
+# Supplied by bind_module when these handlers run in the server namespace.
+_native_quick_alias: Callable[[str, str], str | None]
+_methods: dict[str, Callable]
+_ok: Callable
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -1032,6 +1038,17 @@ def _slash_worker_for(rid, sid: str, session: dict):
     return worker, None
 
 
+def _dispatch_slash_alias(rid, session, sid: str, raw: str, base: str, arg: str):
+    """Retired names stay inert; only native-target quick aliases return a directive."""
+    if retired := _tools_mod("hermes_cli.commands").retired_command_notice(base):
+        return _ok(rid, {"output": retired})
+    with _session_home_scope(session):
+        alias = _native_quick_alias(raw, base)
+    if alias is not None:
+        return _methods["command.dispatch"](rid, {"name": alias, "arg": arg, "session_id": sid})
+    return None
+
+
 @method("slash.exec")
 def _(rid, params: dict) -> dict:
     session, err = _sess_nowait(params, rid)
@@ -1043,11 +1060,12 @@ def _(rid, params: dict) -> dict:
     # Skill/bundle and _PENDING_INPUT_COMMANDS must NOT reach the slash worker. Plugin
     # commands also bypass it but return normal slash.exec output (TUI keeps the pager path).
     parts = cmd.lstrip("/").split(maxsplit=1)
-    base = (parts[0] if parts else "").lower()
+    raw = parts[0] if parts else ""
+    base = raw.lower()
     arg = parts[1] if len(parts) > 1 else ""
     sid = params.get("session_id", "")
-    if retired := _tools_mod("hermes_cli.commands").retired_command_notice(base):
-        return _ok(rid, {"output": retired})  # renamed: runs nothing, no slash worker
+    if routed := _dispatch_slash_alias(rid, session, sid, raw, base, arg):
+        return routed
     live_output = _live_slash_command_output(sid, session, base, arg)
     if live_output is not None:
         return _ok(rid, {"output": live_output or "(no output)"})

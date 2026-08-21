@@ -630,6 +630,12 @@ def _pool_entry_mode_and_url(provider, entry, model_cfg, effective_model, base_u
             canonical = (PROVIDER_REGISTRY["xai"].inference_base_url or "").rstrip("/")
             if base_url.rstrip("/") in ("", canonical):
                 base_url = _config_base_url_for_provider(model_cfg, provider) or base_url
+        if provider == "openrouter" and base_url.rstrip("/") in ("", default_url.rstrip("/")):
+            # The pool authenticates; a regional model.base_url (eu.openrouter.ai) routes (#91591).
+            # Only an https URL on OpenRouter's own domain receives the pooled OpenRouter key.
+            cfg_url = _config_base_url_for_provider(model_cfg, provider)
+            if base_url_host_matches(cfg_url, "openrouter.ai") and cfg_url.lower().startswith("https://"):
+                base_url = cfg_url
         return api_mode, base_url or (default_url() if callable(default_url) else default_url)
     if provider == "anthropic":
         return "anthropic_messages", _anthropic_cfg_base_url(model_cfg) or base_url or _ANTHROPIC_DEFAULT_BASE_URL

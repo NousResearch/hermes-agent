@@ -544,6 +544,7 @@ def test_attachment_uploader_is_verified_login(kanban_home_env):
 
 @pytest.mark.parametrize("caps, spawned", [
     ("max_in_progress: 1", 0), ("max_in_progress_per_profile: 1", 0), ("max_spawn: 0", 0),
+    ("max_in_progress: 4\n  max_in_progress_per_profile_overrides: {default: 2}", 1),
     ("max_in_progress: 3", 2),  # control: free slots still dispatch
 ])
 def test_dispatch_nudge_honours_configured_caps(client, kanban_home, caps, spawned):

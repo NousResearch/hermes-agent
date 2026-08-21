@@ -658,11 +658,10 @@ def make_tool_result_message(
     return message
 
 
-# Tools whose results carry attacker-controllable content; outputs under 32 chars skip wrapping. x_search quotes
+# Tools whose results carry attacker-controllable content, wrapped whatever their length. x_search quotes
 # public X posts, which anyone can write.
 _UNTRUSTED_TOOL_NAMES = frozenset({"web_extract", "web_search", "x_search"})
 _UNTRUSTED_TOOL_PREFIXES = ("browser_", "mcp_")
-_UNTRUSTED_WRAP_MIN_CHARS = 32
 
 # Case-insensitive so a differently-cased tag can't forge or prematurely close the boundary.
 _DELIMITER_TOKEN_RE = re.compile(r"untrusted_tool_result", re.IGNORECASE)
@@ -761,12 +760,10 @@ def _neutralize_delimiters(content: str) -> str:
 def _maybe_wrap_untrusted(name: str, content: Any) -> Any:
     """Wrap untrusted content from tool ``name`` in untrusted-data delimiters: strings are neutralized
     and wrapped in exactly one block; text parts of a multimodal list are wrapped individually
-    (outer list rebuilt — compare by value, not ``is``). Unchanged for non-str/list content or
-    short strings. Deliberately no "already wrapped" fast-path: it would be attacker-forgeable,
+    (outer list rebuilt — compare by value, not ``is``). Unchanged for non-str/list content.
+    Deliberately no "already wrapped" fast-path: it would be attacker-forgeable,
     so harmless re-wrapping is the safe choice."""
     if isinstance(content, str):
-        if len(content) < _UNTRUSTED_WRAP_MIN_CHARS:
-            return content
         safe_content = _neutralize_delimiters(content)
         return (
             f'<untrusted_tool_result source="{name}">\n'

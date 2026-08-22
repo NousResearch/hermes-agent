@@ -464,12 +464,15 @@ def is_file_safe_context_id(context_id: str) -> bool:
     return context_id.isascii() and _file_stem(context_id) == context_id
 
 
-def persist_message(context_id: str, role: str, text: str, task_id: str = "", input_id: str = "") -> None:
+def persist_message(context_id: str, role: str, text: str, task_id: str = "", input_id: str = "", *,
+                    peer_url: str | None = None, tenant: str = "") -> None:
     """Append one message to the context's on-disk conversation log. Never raises."""
     try:
         path = _conv_path(context_id)
         mkdir_under_hermes_home(path.parent)
-        entry = {"ts": time.time(), "role": role, "text": text, "task_id": task_id, **({"input_id": input_id} if input_id else {})}
+        peer = {"peer": peer_url.rstrip("/"), "tenant": tenant} if peer_url is not None else {}
+        entry = {"ts": time.time(), "role": role, "text": text, "task_id": task_id,
+                 **({"input_id": input_id} if input_id else {}), **peer}
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except Exception:
@@ -563,6 +566,34 @@ def _log_entries(context_id: str) -> list[dict]:
             if isinstance(entry, dict):
                 out.append(entry)
     return out
+
+
+_peer_reply_lock = threading.Lock()
+
+
+def persist_peer_reply(context_id: str, text: str, task_id: str, peer_url: str,
+                       tenant: str, state: str) -> None:
+    """Count and persist each peer task outcome once, including after a client restart."""
+    key = {"peer": peer_url.rstrip("/"), "tenant": tenant, "task_id": task_id}
+    try:
+        with _peer_reply_lock:
+            previous = None
+            for row in _log_entries(context_id):
+                if (row.get("role") == "user" and row.get("peer") == key["peer"]
+                        and row.get("tenant") == tenant):
+                    previous = None
+                if row.get("role") == "agent" and all(row.get(k) == v for k, v in key.items()):
+                    previous = row
+            if previous and previous.get("state") == state and previous.get("text") == text:
+                return
+            path = _conv_path(context_id)
+            mkdir_under_hermes_home(path.parent)
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"ts": time.time(), "role": "agent", "text": text,
+                                     "state": state, **key}, ensure_ascii=False) + "\n")
+            metrics.inbound_total += 1  # ty: ignore[missing-attribute]
+    except (OSError, ValueError):
+        pass
 
 
 def load_conversation(context_id: str, limit: int = 50) -> list[dict]:

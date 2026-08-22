@@ -39,6 +39,7 @@ def test_required_card_fetch_failure_refuses_send(monkeypatch):
 
     with pytest.raises(ValueError, match="Agent Card rejected: the Agent Card could not be fetched"):
         tools._send_task("peer", {"url": "https://peer.example"}, "hello", "")
+    assert "Agent Card rejected" in tools.a2a_get_task({"agent": "https://peer.example", "task_id": "t1"})
     assert posted_urls == []
 
 

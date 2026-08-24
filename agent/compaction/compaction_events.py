@@ -11,6 +11,7 @@ hook, so plugins learn about every compaction the model will see without inferri
 
 from __future__ import annotations
 
+import copy
 import functools
 import logging
 import threading
@@ -218,6 +219,19 @@ def provider_native_payload(*, session_id: str, compression_count: Any = None) -
         kind="provider_native", scope="provider", official=False, trigger="provider", outcome="committed",
         method="provider", failure_class="none", session_id=session_id, compression_count=_int(compression_count),
     )
+
+
+def fire_pre_compression(agent: Any, messages: list) -> None:
+    """The ``pre_compression`` plugin hook, before compression discards context, so plugins can capture or
+    journal the full transcript. Callbacks are isolated by the dispatcher and get a snapshot."""
+    from hermes_cli.lifecycle import has_hook, invoke_hook
+
+    if has_hook("pre_compression"):
+        invoke_hook(
+            "pre_compression", messages=copy.deepcopy(messages), session_id=agent.session_id,
+            platform=getattr(agent, "platform", "") or "",
+            compression_count=getattr(agent.context_compressor, "compression_count", 0),
+        )
 
 
 def fire_post_compaction(

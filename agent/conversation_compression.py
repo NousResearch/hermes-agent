@@ -27,7 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
-from agent.compaction import compression_lock_attestation
+from agent.compaction import compaction_events, compression_lock_attestation
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
 from agent.compaction.summary import accepts_keyword_argument
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
@@ -1217,6 +1217,7 @@ def _run_summary_phase(
             bypass_cooldown=bypass_cooldown, fresh_summary=fresh_summary,
         )
         messages_before_compression = copy.deepcopy(messages)
+        compaction_events.fire_pre_compression(agent, messages)
         _activity_heartbeat = _CompressionActivityHeartbeat(
             agent, commit_fence=commit_fence, emit_client_status=lease.status_emitted,
             persist_activity=compaction_persists_session_activity(agent, attempt.seed.get("trigger_source"))).start()

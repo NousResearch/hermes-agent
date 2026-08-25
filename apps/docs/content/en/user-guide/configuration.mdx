@@ -1193,6 +1193,16 @@ tool_budget:
 
 The MCP threshold is always capped at the (possibly context-scaled) generic per-result threshold, so raising it cannot exceed what the active model's window allows.
 
+To spill one known-chatty tool earlier without shrinking the budget for every other tool, name it under `tool_overrides`:
+
+```yaml
+tool_budget:
+  tool_overrides:
+    web_search: 20000   # spill web_search results above 20K chars
+```
+
+Keys are exact tool names and values are positive integers; anything else is ignored. An override can only lower a tool below the generic per-result threshold (100,000 chars, less on small-context models). A higher value is capped there, so this setting cannot keep a larger result inline. For an `mcp_*` tool it replaces the 50,000-char default, up to that same cap. `read_file` and `skill_view` results are never spilled, so an override for them has no effect.
+
 Hermes also flags **provider-side elision**: when an MCP or web tool result embeds its own truncation markers (`...N more items`, `"has_more": true`, "saved to sandbox" notes), a one-line notice is appended to the result warning that the visible data is incomplete and should be paged/fetched before treating any enumeration as complete.
 
 ## Global Toolset Disable

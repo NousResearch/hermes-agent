@@ -175,3 +175,28 @@ class TestMcpPrefixThreshold:
         cfg = budget_for_context_window(16_384)  # scaled default < 50K
         assert cfg.default_result_size < 50_000
         assert cfg.resolve_threshold("mcp_tool") == cfg.default_result_size
+
+
+class TestConfiguredToolOverrides:
+    """``tool_budget.tool_overrides`` spills one named tool earlier than the generic threshold."""
+
+    def test_named_override_lowers_one_tool(self, tmp_path, monkeypatch):
+        (tmp_path / "config.yaml").write_text(
+            "tool_budget:\n  tool_overrides:\n    web_search: 20000\n"
+            "    zero: 0\n    negative: -1\n    boolean: true\n    text: nope\n    infinite: .inf\n"
+        )
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        for window in (None, 1_000_000):
+            cfg = budget_for_context_window(window)
+            assert cfg.resolve_threshold("web_search") == 20_000
+            for untouched in ("terminal", "zero", "negative", "boolean", "text", "infinite"):
+                assert cfg.resolve_threshold(untouched) == DEFAULT_RESULT_SIZE_CHARS
+
+    def test_named_override_never_exceeds_the_generic_threshold(self, tmp_path, monkeypatch):
+        (tmp_path / "config.yaml").write_text(
+            "tool_budget:\n  tool_overrides:\n    kanban_show: 150000\n"
+        )
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        for window in (None, 65_536, 1_000_000):
+            cfg = budget_for_context_window(window)
+            assert cfg.resolve_threshold("kanban_show") == cfg.default_result_size

@@ -48,6 +48,7 @@ from uuid import uuid4
 from agent.model_metadata import CHARS_PER_TOKEN
 from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effect
 from agent.redaction.exact_stream import redact_exact_values
+from hermes_cli.config import cfg_get, load_config_readonly
 import hermes_constants
 from hermes_constants import hermes_home_key
 from session_rules.media import (
@@ -98,6 +99,16 @@ def _configured_mcp_result_size() -> int:
     return DEFAULT_MCP_RESULT_SIZE_CHARS
 
 
+def _configured_tool_overrides() -> dict[str, int]:
+    """Read ``tool_budget.tool_overrides`` (exact tool name -> spill threshold in chars), so an operator
+    can spill one known-chatty tool early without shrinking every tool. Entries that are not a positive
+    integer are ignored."""
+    raw = cfg_get(load_config_readonly(), "tool_budget", "tool_overrides")
+    if not isinstance(raw, dict):
+        return {}
+    return {name: size for name, size in raw.items() if type(size) is int and size > 0}
+
+
 @dataclass(frozen=True)
 class BudgetConfig:
     """Immutable budget constants: per-result threshold (``resolve_threshold``),
@@ -111,7 +122,7 @@ class BudgetConfig:
 
     def resolve_threshold(self, tool_name: str) -> int | float:
         """Priority: pinned -> tool_overrides -> mcp_ prefix -> registry per-tool -> default.
-        MCP tools get ``mcp_result_size`` (no registry entry). MCP and registry values
+        MCP tools get ``mcp_result_size`` (no registry entry). Override, MCP and registry values
         are capped at ``default_result_size`` so a context-scaled budget for a small
         model still constrains tools registering a fixed 100K ``max_result_size_chars``.
 
@@ -121,7 +132,7 @@ class BudgetConfig:
         if tool_name in PINNED_THRESHOLDS:
             return PINNED_THRESHOLDS[tool_name]
         if tool_name in self.tool_overrides:
-            return self.tool_overrides[tool_name]
+            return min(self.tool_overrides[tool_name], self.default_result_size)
         if tool_name.startswith(MCP_TOOL_PREFIX):
             return min(self.mcp_result_size, self.default_result_size)
         registry_value = registry.get_max_result_size(tool_name, default=self.default_result_size)
@@ -156,16 +167,18 @@ def budget_for_context_window(context_length: int | None) -> BudgetConfig:
     oversized request (#23767).
     """
     mcp_result_size = _configured_mcp_result_size()
+    tool_overrides = _configured_tool_overrides()
     if not context_length or context_length <= 0:
-        if mcp_result_size == DEFAULT_MCP_RESULT_SIZE_CHARS:
+        if mcp_result_size == DEFAULT_MCP_RESULT_SIZE_CHARS and not tool_overrides:
             return DEFAULT_BUDGET
-        return BudgetConfig(mcp_result_size=mcp_result_size)
+        return BudgetConfig(mcp_result_size=mcp_result_size, tool_overrides=tool_overrides)
     window_chars = context_length * _CHARS_PER_TOKEN
     return BudgetConfig(
         default_result_size=max(_MIN_RESULT_SIZE_CHARS, min(int(window_chars * _PER_RESULT_WINDOW_FRACTION), DEFAULT_RESULT_SIZE_CHARS)),
         turn_budget=max(_MIN_TURN_BUDGET_CHARS, min(int(window_chars * _PER_TURN_WINDOW_FRACTION), DEFAULT_TURN_BUDGET_CHARS)),
         preview_size=DEFAULT_PREVIEW_SIZE_CHARS,
         mcp_result_size=mcp_result_size,
+        tool_overrides=tool_overrides,
     )
 
 

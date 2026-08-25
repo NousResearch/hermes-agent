@@ -2912,6 +2912,7 @@ export interface Translations extends NoticeTranslations {
       rename: string
       archive: string
       unarchive: string
+      selectChats: string
       newWindow: string
       openInTerminal: string
       hideTabBar: string
@@ -2950,6 +2951,16 @@ export interface Translations extends NoticeTranslations {
       thisWeek: string
       lastWeek: string
       thisMonth: string
+    }
+    // The sidebar's compact action bar, shown while multi-select mode is
+    // active (entered via a row's "Select chats" menu item).
+    selection: {
+      count: (n: number) => string
+      archive: string
+      delete: string
+      cancel: string
+      deleteTitle: (n: number) => string
+      deleteDesc: (n: number) => string
     }
     statusDivider: {
       working: string
@@ -4282,6 +4293,10 @@ export interface Translations extends NoticeTranslations {
     archiveFailed: string
     restored: string
     unarchiveFailed: string
+    archivedMany: (count: number) => string
+    archiveFailedMany: (count: number) => string
+    deletedMany: (count: number) => string
+    deleteFailedMany: (count: number) => string
     cwdChangeFailed: string
     cwdStagedTitle: string
     cwdStagedMessage: string

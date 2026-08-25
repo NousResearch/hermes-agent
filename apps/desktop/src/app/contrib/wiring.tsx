@@ -90,6 +90,7 @@ import {
   setBusy,
   setMessages
 } from '@/store/session'
+import { registerBulkSessionActions } from '@/store/session-selection'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import { $titlebarAppActionsSide, titlebarAppActionsClusterCounts } from '@/store/titlebar-app-actions'
@@ -543,12 +544,14 @@ export function ContribWiring({ children }: { children: ReactNode }) {
 
   const {
     archiveSession,
+    archiveSessions,
     branchCurrentSession,
     branchLoadedSession,
     branchStoredSession,
     createBackendSessionForSend,
     openNewSessionTile,
     removeSession,
+    removeSessions,
     resumeSession,
     selectSidebarItem,
     startFreshSessionDraft,
@@ -575,6 +578,19 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     syncSessionStateToView,
     updateSessionState
   })
+
+  // The sidebar's multi-select verbs. Published through the store rather than
+  // threaded down: the row menu that offers them is several prop layers below,
+  // and they act on the STORE's selection, not on the row they were invoked
+  // from.
+  useEffect(() => {
+    registerBulkSessionActions({
+      archive: ids => void archiveSessions(ids),
+      remove: ids => void removeSessions(ids)
+    })
+
+    return () => registerBulkSessionActions(null)
+  }, [archiveSessions, removeSessions])
 
   useFreshSessionRequest(startFreshSessionDraft)
   useGatewayScopeRefresh(activeConnectionId, activeGatewayProfile, refreshCurrentModel, refreshHermesConfig)
@@ -1368,7 +1384,9 @@ export function ContribWiring({ children }: { children: ReactNode }) {
           <CommandCenterView
             initialSection={commandCenterInitialSection}
             onClose={closeOverlayToPreviousRoute}
-            onDeleteSession={removeSession}
+            onDeleteSession={async sessionId => {
+              await removeSession(sessionId)
+            }}
             onLoadMoreSessions={loadMoreSessions}
             onNavigateRoute={path => navigateToWorkspacePage(navigate, path)}
             onOpenSession={openStoredSession}

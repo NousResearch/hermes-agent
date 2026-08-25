@@ -2287,6 +2287,7 @@ export const jaOverrides = {
       rename: '名前を変更…',
       archive: 'アーカイブ',
       unarchive: 'アーカイブを解除',
+      selectChats: 'チャットを選択',
       newWindow: '新しいウィンドウ',
       openInTerminal: 'ターミナルで開く',
       copyIdFailed: 'セッション ID をコピーできませんでした',
@@ -2321,6 +2322,14 @@ export const jaOverrides = {
       thisWeek: '今週',
       lastWeek: '先週',
       thisMonth: '今月'
+    },
+    selection: {
+      count: n => `${n} 件選択中`,
+      archive: 'アーカイブ',
+      delete: '削除',
+      cancel: 'キャンセル',
+      deleteTitle: n => `${n} 件のチャットを削除しますか？`,
+      deleteDesc: n => `${n} 件のチャットを完全に削除します。この操作は元に戻せません。`
     },
     statusDivider: {
       working: '実行中',
@@ -3726,6 +3735,10 @@ export const jaOverrides = {
     archiveFailed: 'アーカイブに失敗しました',
     restored: '復元しました',
     unarchiveFailed: 'アーカイブ解除に失敗しました',
+    archivedMany: count => `${count} 件のチャットをアーカイブしました`,
+    archiveFailedMany: count => `${count} 件のチャットのアーカイブに失敗しました`,
+    deletedMany: count => `${count} 件のチャットを削除しました`,
+    deleteFailedMany: count => `${count} 件のチャットの削除に失敗しました`,
     cwdChangeFailed: '作業ディレクトリの変更に失敗しました',
     cwdStagedTitle: '作業ディレクトリがステージングされました',
     cwdStagedMessage:

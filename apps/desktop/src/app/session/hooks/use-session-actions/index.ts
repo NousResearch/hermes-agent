@@ -42,7 +42,7 @@ import { $connectionRequests } from '@/store/connection-request'
 import { pendingSessionReplay, requestGatewayForAgent, retainGatewayForAgent } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { clearSessionGoal } from '@/store/goals'
-import { $pinnedSessionIds } from '@/store/layout'
+import { dropSessionPins, restoreSessionPins } from '@/store/layout'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import { adoptDraftPreviewTabs, prunePreviewTabsForSession } from '@/store/preview'
 import {
@@ -117,6 +117,7 @@ import {
   type SessionOwnerScope,
   type SessionProfileRoute
 } from '@/store/session-request-router'
+import { clearSessionSelection, pruneSessionSelection } from '@/store/session-selection'
 import {
   $sessionTiles,
   closeSessionTile,
@@ -133,7 +134,7 @@ import {
 } from '@/store/session-states'
 import { broadcastSessionsChanged } from '@/store/session-sync'
 import { forgetSessionUnread } from '@/store/session-unread'
-import { $archivedSessions } from '@/store/sidebar-archive'
+import { $archivedSessions, dropArchivedSession, restoreArchivedSession } from '@/store/sidebar-archive'
 import { clearSessionSubagents } from '@/store/subagents'
 import { clearSessionTodos, restoreSessionTodosFromSnapshot } from '@/store/todos'
 import { dropTranscriptTail, dropTranscriptTailEverywhere, saveTranscriptTail } from '@/store/transcript-tail-cache'
@@ -230,6 +231,11 @@ import {
   upsertOptimisticSession,
   upsertUnlistedSessionOwner
 } from './utils'
+
+// How many rows of a bulk archive/delete may have their RPC in flight at once.
+// Enough that a normal selection finishes in one wave, low enough that
+// selecting a hundred rows doesn't open a hundred sockets against the backend.
+const BULK_SESSION_CONCURRENCY = 6
 
 interface SessionActionsOptions {
   activeSessionId: string | null
@@ -2993,8 +2999,12 @@ export function useSessionActions({
     [copy, forkBranch]
   )
 
+  // `quiet` suppresses this row's own toast so a BULK delete can report once
+  // for the whole selection (see `removeSessions`); the boolean return is what
+  // the bulk caller counts, because the per-row failure is handled here and
+  // never rejects.
   const removeSession = useCallback(
-    async (storedSessionId: string) => {
+    async (storedSessionId: string, opts?: { quiet?: boolean }): Promise<boolean> => {
       clearNotifications()
 
       // The row may live in the main list, the messaging/cron sidebar slices,
@@ -3023,7 +3033,7 @@ export function useSessionActions({
       ) {
         notifyError(new Error('Session ownership could not be resolved'), copy.deleteFailed)
 
-        return
+        return false
       }
 
       // Selection and runtime refs are updated synchronously at routing
@@ -3043,7 +3053,6 @@ export function useSessionActions({
         null
 
       const previousMessages = $messages.get()
-      const previousPinned = $pinnedSessionIds.get()
 
       const removedOwner: SessionOwnerScope = removed?.connection_id
         ? {
@@ -3052,21 +3061,20 @@ export function useSessionActions({
           }
         : profile
 
-      const previousArchived = $archivedSessions.get()
       // Pins are keyed on the durable lineage-root id; the stored id may be the
       // live tip after compression. Drop both so the pin can't linger.
       const removedPinId = removed ? sessionPinId(removed) : storedSessionId
       const removedIds = [storedSessionId, removed?.id, removed?._lineage_root_id]
 
       dropListedSession(storedSessionId)
-      $archivedSessions.set(previousArchived.filter(session => !sessionMatchesStoredId(session, storedSessionId)))
+      const droppedArchived = dropArchivedSession(storedSessionId)
       // Evict from the project tree's optimistic layer too (the backend snapshot
       // still lists it until its next refresh), so grouped + flat views drop the
       // row in lockstep. Pin the tombstone against the projects.tree prune while
       // the delete RPC is in flight, so a racing refresh can't flash it back.
       tombstoneSessions(removedIds)
       beginSessionMutation(removedIds)
-      $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== removedPinId))
+      const droppedPins = dropSessionPins([storedSessionId, removedPinId])
 
       // Tear down before awaiting so the route effect can't resume the
       // doomed session via the stale /<sid> URL.
@@ -3169,16 +3177,20 @@ export function useSessionActions({
           clearSessionGoal(sid)
           resetSessionBackground(sid)
         }
+
+        pruneSessionSelection(removedIds.filter((id): id is string => Boolean(id)))
+
+        return true
       } catch (err) {
         if (listed?.session) {
           restoreListedSession(listed.session, listed.slice)
         }
 
         // Restore the archived-view row too (no-op when it wasn't archived).
-        $archivedSessions.set(previousArchived)
+        restoreArchivedSession(droppedArchived)
 
         untombstoneSessions(removedIds)
-        $pinnedSessionIds.set(previousPinned)
+        restoreSessionPins(droppedPins)
 
         if (wasSelected) {
           setFreshDraftReady(false)
@@ -3199,7 +3211,13 @@ export function useSessionActions({
           }
         }
 
-        notifyError(err, copy.deleteFailed)
+        if (opts?.quiet) {
+          console.warn('delete failed', err)
+        } else {
+          notifyError(err, copy.deleteFailed)
+        }
+
+        return false
       } finally {
         // Release the tombstone to the normal projects.tree prune now the RPC has
         // settled (kept on success — the backend has deleted it; cleared on the
@@ -3220,8 +3238,9 @@ export function useSessionActions({
     ]
   )
 
+  // Same `quiet`/boolean-return contract as removeSession, for `archiveSessions`.
   const archiveSession = useCallback(
-    async (storedSessionId: string) => {
+    async (storedSessionId: string, opts?: { quiet?: boolean }): Promise<boolean> => {
       clearNotifications()
 
       const listed = findListedSession(storedSessionId)
@@ -3237,11 +3256,10 @@ export function useSessionActions({
       ) {
         notifyError(new Error('Session ownership could not be resolved'), copy.archiveFailed)
 
-        return
+        return false
       }
 
       const wasSelected = selectedStoredSessionIdRef.current === storedSessionId
-      const previousPinned = $pinnedSessionIds.get()
       // Pins are keyed on the durable lineage-root id; the stored id may be the
       // live tip after compression. Drop both so the pin can't linger.
       const archivedPinId = archived ? sessionPinId(archived) : storedSessionId
@@ -3251,7 +3269,7 @@ export function useSessionActions({
       dropListedSession(storedSessionId)
       tombstoneSessions(archivedIds)
       beginSessionMutation(archivedIds)
-      $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== archivedPinId))
+      const droppedPins = dropSessionPins([storedSessionId, archivedPinId])
 
       if (wasSelected) {
         startFreshSessionDraft(true)
@@ -3272,15 +3290,31 @@ export function useSessionActions({
           dropSessionState(tiledRuntimeId)
         }
 
-        notify({ durationMs: 2_000, kind: 'success', message: copy.archived })
+        // See the matching comment in `removeSession` — a row menu's own
+        // archive runs outside `runBulk`, so nothing else prunes this id out
+        // of an active selection.
+        pruneSessionSelection(archivedIds.filter((id): id is string => Boolean(id)))
+
+        if (!opts?.quiet) {
+          notify({ durationMs: 2_000, kind: 'success', message: copy.archived })
+        }
+
+        return true
       } catch (err) {
         if (archived) {
           restoreListedSession(archived, listed?.slice)
         }
 
         untombstoneSessions(archivedIds)
-        $pinnedSessionIds.set(previousPinned)
-        notifyError(err, copy.archiveFailed)
+        restoreSessionPins(droppedPins)
+
+        if (opts?.quiet) {
+          console.warn('archive failed', err)
+        } else {
+          notifyError(err, copy.archiveFailed)
+        }
+
+        return false
       } finally {
         endSessionMutation(archivedIds)
       }
@@ -3331,8 +3365,87 @@ export function useSessionActions({
     [copy]
   )
 
+  // Bulk verbs for the sidebar's multi-selection. Each id runs the SAME
+  // single-row path above (optimistic eviction, tombstone, per-row rollback),
+  // so one failure inside a selection of twenty costs only its own row — and
+  // one summary toast replaces twenty.
+  //
+  // Bounded-concurrent, not sequential: each row is one request on the normal
+  // fetch timeout, so a strictly serial loop over ten selected rows could sit
+  // for minutes against an alive-but-busy backend with no progress and no
+  // cancel. Running rows together is only safe because `dropSessionPins` /
+  // `dropArchivedSession` (and their restores) are read-modify-write against
+  // the CURRENT store value rather than a snapshot the caller holds across an
+  // await — a caller holding a pre-await snapshot would let one row's write
+  // clobber a concurrent sibling's.
+  const runBulk = useCallback(
+    async (
+      sessionIds: readonly string[],
+      run: (sessionId: string) => Promise<boolean>,
+      messages: { done: (count: number) => string; failed: (count: number) => string }
+    ) => {
+      const ids = [...new Set(sessionIds)]
+
+      if (ids.length === 0) {
+        return
+      }
+
+      // Selection is consumed up front: the rows are leaving the list, and a
+      // stale selection would keep offering bulk verbs for ids that are gone.
+      clearSessionSelection()
+
+      let failed = 0
+      let cursor = 0
+
+      // Hand-rolled worker pool: each worker claims the next id and runs it to
+      // completion. `cursor++` is safe without a lock — nothing awaits between
+      // the read and the increment.
+      const worker = async (): Promise<void> => {
+        while (cursor < ids.length) {
+          const id = ids[cursor++]
+
+          if (!(await run(id))) {
+            failed += 1
+          }
+        }
+      }
+
+      await Promise.all(Array.from({ length: Math.min(BULK_SESSION_CONCURRENCY, ids.length) }, worker))
+
+      pruneSessionSelection(ids)
+
+      if (failed > 0) {
+        notify({ kind: 'error', message: messages.failed(failed) })
+
+        return
+      }
+
+      notify({ durationMs: 2_000, kind: 'success', message: messages.done(ids.length) })
+    },
+    []
+  )
+
+  const archiveSessions = useCallback(
+    (sessionIds: readonly string[]) =>
+      runBulk(sessionIds, id => archiveSession(id, { quiet: true }), {
+        done: copy.archivedMany,
+        failed: copy.archiveFailedMany
+      }),
+    [archiveSession, copy, runBulk]
+  )
+
+  const removeSessions = useCallback(
+    (sessionIds: readonly string[]) =>
+      runBulk(sessionIds, id => removeSession(id, { quiet: true }), {
+        done: copy.deletedMany,
+        failed: copy.deleteFailedMany
+      }),
+    [copy, removeSession, runBulk]
+  )
+
   return {
     archiveSession,
+    archiveSessions,
     branchCurrentSession,
     branchLoadedSession,
     branchStoredSession,
@@ -3341,6 +3454,7 @@ export function useSessionActions({
     openNewSessionTile,
     openSettings,
     removeSession,
+    removeSessions,
     resumeSession,
     selectSidebarItem,
     startFreshSessionDraft,

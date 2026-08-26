@@ -1250,3 +1250,16 @@ test('gitBin=null degrades reads and refuses mutations without spawning git or g
   assert.equal(mockExecFile.mock.calls.length, 0)
   assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'modified\n')
 })
+
+test('reviewDiff does not expose files outside the repository', async () => {
+  const repo = makeRepo()
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-git-review-outside-'))
+  const outsideFile = path.join(outsideDir, 'secret.txt')
+
+  tempDirs.push(outsideDir)
+  fs.writeFileSync(outsideFile, 'HERMES_OUTSIDE_REPO_SECRET\n')
+
+  const diff = await reviewDiff(repo, outsideFile, 'uncommitted', null, false, 'git')
+
+  assert.equal(diff, '')
+})

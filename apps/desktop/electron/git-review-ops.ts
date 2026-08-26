@@ -489,6 +489,24 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
 
   const { env, git } = read
   const safe = args => git.diff([...NO_DRIVER_DIFF_FLAGS, ...args]).catch(() => '')
+  let resolvedFilePath
+
+  try {
+    resolvedFilePath = resolveRequestedPathForIpc(filePath, { baseDir: cwd, purpose: 'Review diff file' })
+  } catch {
+    return ''
+  }
+
+  const relativeFilePath = path.relative(cwd, resolvedFilePath)
+
+  if (
+    relativeFilePath === '..' ||
+    relativeFilePath.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relativeFilePath)
+  ) {
+    return ''
+  }
+
 
   if (scope === 'branch') {
     const base = await branchBase(git)

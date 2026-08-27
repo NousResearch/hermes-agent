@@ -607,7 +607,8 @@ _PYTHON_EXCEPTION_LINE_RE = re.compile(
 # scheme group backs off and would otherwise mask the scheme word itself (#142574).
 _AUTH_SCHEME_WORD = r"(?:bearer|basic|bot|token|digest|negotiate|ntlm|oauth)(?=[`)\],.;:!?]*(?:[\s\"']|$))"
 _AUTH_HEADER_RE = re.compile(
-    rf"((?:Proxy-)?Authorization:\s*)([A-Za-z][\w.+-]*\s+)?(?!{_AUTH_SCHEME_WORD})([^\s\"']+)", re.IGNORECASE)
+    rf"((?:Proxy-)?Authorization:\s*)(?!\\s[*+?])([A-Za-z][\w.+-]*\s+)?(?!{_AUTH_SCHEME_WORD})([^\s\"']+)", re.IGNORECASE)
+_ENV_PLACEHOLDER_RE = re.compile(r"\\?\$\{[A-Za-z_][A-Za-z0-9_.-]*\}")
 
 # Gate for _AUTH_HEADER_RE: the header-name substring in ANY casing. A mixed-case
 # name (aUtHoRiZaTiOn) contains neither the all-lower nor the all-upper run, so
@@ -1584,7 +1585,12 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
         text = _BASIC_PAIR_ASSIGN_RE.sub(_basic_pair, text)
 
     if _AUTH_GATE_RE.search(text):  # cheapest gate over every casing
-        text = _AUTH_HEADER_RE.sub(lambda m: m.group(1) + (m.group(2) or "") + _mask_token(m.group(3)), text)
+        def _redact_auth_header(m):
+            credential = m.group(3)
+            if _ENV_PLACEHOLDER_RE.fullmatch(credential):
+                return m.group(0)
+            return m.group(1) + (m.group(2) or "") + _mask_token(credential)
+        text = _AUTH_HEADER_RE.sub(_redact_auth_header, text)
 
     if ":" in text:
         text = redact_header_credentials(text)

@@ -353,11 +353,15 @@ def _resolve_output_base(
         file_path = Path(output_path).expanduser()
         if command_provider_config is not None:
             file_path = _configured_command_tts_output_path(file_path, command_provider_config)
-        from agent.file_safety import is_write_approval_required, is_write_denied
-        if is_write_denied(str(file_path)) or is_write_approval_required(str(file_path)):
-            return None, _error_json(
-                f"output_path targets a protected credential or system path: "
-                f"{file_path}. Choose a normal audio output location.")
+        # The denial's own class (outside HERMES_WRITE_SAFE_ROOT, a credential file, needs
+        # approval): one "protected credential" message for all of them misled the caller.
+        from agent.file_safety import get_write_denied_error, is_write_approval_required
+        denied = get_write_denied_error(str(file_path), verb="TTS write")
+        if denied is None and is_write_approval_required(str(file_path)):
+            denied = (f"TTS write denied: '{file_path}' requires explicit approval. "
+                      "Choose a normal audio output location.")
+        if denied is not None:
+            return None, _error_json(denied)
     else:
         if command_provider_config is not None:
             ext = _get_command_tts_output_format(command_provider_config)

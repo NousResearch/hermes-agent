@@ -24,11 +24,12 @@ def _profile_scope(adapter, source) -> contextlib.AbstractAsyncContextManager:
     return resolve(source)
 
 
-def _synthesize(text: str, output_path: str) -> list[str]:
+def _synthesize(adapter, text: str, output_path: str) -> list[str]:
     """Worker-thread half: run the TTS tool and keep the files it reports that exist."""
     from tools.tts_tool import text_to_speech_tool
     tts_data = json.loads(text_to_speech_tool(text=text, output_path=output_path))
     if not tts_data.get("success", True):
+        logger.warning("[%s] Auto-TTS failed: %s", adapter.name, tts_data.get("error") or "unknown tool error")
         return []
     raw_tts_paths = tts_data.get("file_paths") or [tts_data.get("file_path")]
     return [str(path) for path in raw_tts_paths if path and Path(path).exists()]
@@ -49,7 +50,7 @@ async def synthesize_auto_tts(adapter, text_content: str, source, output_path_fo
                 if not speech_text:
                     raise ValueError("Empty text after markdown cleanup")
                 requested_path = output_path_for(adapter.platform)
-                paths = await asyncio.to_thread(_synthesize, speech_text, requested_path)
+                paths = await asyncio.to_thread(_synthesize, adapter, speech_text, requested_path)
     except Exception as tts_err:  # an auto voice reply never fails the text reply it accompanies
         logger.warning("[%s] Auto-TTS failed: %s", adapter.name, tts_err, exc_info=True)
     return paths, requested_path

@@ -801,3 +801,20 @@ def test_a_recursive_tool_keeps_parameters_named_like_schema_keywords_through_bo
         "type": {"type": "string"}, "format": {"type": "string", "enum": ["pdf", "csv"]},
         "pattern": {"type": "string"}, "$ref": {"type": "string"}, "tree": {"$ref": "#/$defs/n"},
         "opts": {"type": "object", "default": {"$ref": "#", "format": "x"}}}
+
+
+def test_freeform_object_param_stays_open_for_the_model():
+    """#153097 / #96734: a free-form object parameter keeps ``properties: {}`` for llama.cpp
+    and gains ``additionalProperties: true``, so models don't read it as "no fields" and
+    send ``{}``. An explicit ``additionalProperties`` (closed or typed) is left alone."""
+    params = sanitize_tool_schemas([_tool("t", {"type": "object", "properties": {
+        "findings": {"type": "object", "description": "keys: title, tags"},
+        "maybe": {"type": ["object", "null"]},
+        "sealed": {"type": "object", "additionalProperties": False},
+        "typed": {"type": "object", "additionalProperties": {"type": "string"}},
+    }})])[0]["function"]["parameters"]["properties"]
+    for name in ("findings", "maybe"):
+        assert params[name]["properties"] == {}
+        assert params[name]["additionalProperties"] is True, name
+    assert params["sealed"]["additionalProperties"] is False
+    assert params["typed"]["additionalProperties"] == {"type": "string"}

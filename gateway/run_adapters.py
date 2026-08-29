@@ -52,6 +52,8 @@ logger = logging.getLogger("gateway.run")
 _UNSET = object()  # "no per-profile human_delay snapshot": fall back to the primary's value
 # Slack on top of one connect budget per EXTEND_TIMEOUT_USEC step: covers the next preparation step.
 _SYSTEMD_BOOT_STEP_MARGIN_SECS = 30.0
+# Each handoff runs a full agent turn; bound post-outage backlogs.
+_HANDOFF_MAX_CONCURRENT = 3
 
 
 class _UnresolvedProfileHome:
@@ -569,11 +571,13 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             _process_takes_profile = False
         # In-flight dispatches by session id: a handoff is a FULL agent turn, so never process inline.
         inflight: dict[str, asyncio.Task] = {}
+        dispatch_slots = asyncio.Semaphore(_HANDOFF_MAX_CONCURRENT)
 
         async def _dispatch(row, session_id, store, profile_name) -> None:
             """Run one claimed handoff to a terminal state, off the poll path."""
             try:
-                await self._process_handoff(*((row, profile_name) if _process_takes_profile else (row,)))
+                async with dispatch_slots:
+                    await self._process_handoff(*((row, profile_name) if _process_takes_profile else (row,)))
                 await store.aio.coordination.complete_handoff(session_id=session_id)
             except asyncio.CancelledError:
                 # Leave the row 'running' so the next start's reclaim marks it failed with a clear reason.

@@ -204,6 +204,36 @@ class GatewayVoiceMixin:
             return int(raw.guild_id)
         return raw.guild.id if getattr(raw, "guild", None) else None  # regular message
 
+    def _resolve_voice_playback_guild(self, event: MessageEvent, adapter) -> Optional[int]:
+        """Guild whose live voice session should receive this turn's TTS.
+
+        ``_get_guild_id`` reads the raw platform message, which only exists for real inbound
+        Discord messages and slash interactions. Finals produced by a background process
+        completion, a watch-pattern injection or an async delegation are synthesised WITHOUT a
+        ``raw_message``, so the reply was delivered as a text-channel audio attachment even while
+        the bot was speaking in that chat's bound voice channel.
+
+        Fall back to the adapter's voice<->text binding (the mapping ``DiscordAdapter.play_tts``
+        uses). Narrow on purpose: only a guild whose bound text channel IS this chat, and only
+        while the bot is connected there; otherwise the attachment policy is unchanged.
+        """
+        guild_id = self._get_guild_id(event)
+        if guild_id is not None:
+            return guild_id
+        source = event.source
+        if source.platform != Platform.DISCORD:
+            return None
+        bindings = getattr(adapter, "_voice_text_channels", None)
+        is_connected = getattr(adapter, "is_in_voice_channel", None)
+        if not isinstance(bindings, dict) or not callable(is_connected) or not source.chat_id:
+            return None
+        for gid, text_ch_id in list(bindings.items()):
+            if str(text_ch_id) == str(source.chat_id) and is_connected(gid):
+                logger.info("Auto voice reply: routing to bound live voice session "
+                            "(guild=%s chat=%s), event carried no raw message", gid, source.chat_id)
+                return int(gid)
+        return None
+
     async def _handle_voice_channel_join(self, event: MessageEvent) -> str:
         adapter = self._delivery_adapter_for(event.source)
         if not hasattr(adapter, "join_voice_channel"):
@@ -517,7 +547,7 @@ class GatewayVoiceMixin:
     async def _deliver_voice_reply(self, event: MessageEvent, audio_paths: list[str]) -> None:
         """Play the files in the connected voice channel, else send them as voice messages."""
         adapter = self._delivery_adapter_for(event.source)
-        guild_id = self._get_guild_id(event)
+        guild_id = self._resolve_voice_playback_guild(event, adapter)
         play = getattr(adapter, "play_in_voice_channel", None)
         is_in_vc = getattr(adapter, "is_in_voice_channel", None)
         if guild_id and callable(play) and callable(is_in_vc) and is_in_vc(guild_id):

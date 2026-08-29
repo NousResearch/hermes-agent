@@ -182,6 +182,29 @@ export function mediaName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() || path
 }
 
+/** A path only a chat's folder can resolve (`attachments/clip.m4a`): no scheme, drive, root or
+ *  home prefix. */
+function isSessionRelativePath(path: string): boolean {
+  return !/^(?:[a-z][a-z\d+.-]*:|[\\/~])/i.test(path.trim())
+}
+
+// A relative path in a MEDIA tag (the model violating the MEDIA:/absolute/path
+// instruction) must be resolved against the SESSION's cwd — otherwise the main
+// process resolves it against the app's own cwd, which 404s and renders an
+// unplayable black card. Absolute, home, drive-letter and scheme'd forms
+// (data:, blob:, https:, the media stream scheme) are always left untouched.
+export function absolutizeMediaPath(path: string, baseCwd?: string | null): string {
+  const p = path.trim()
+
+  if (!baseCwd || !p || !isSessionRelativePath(p)) {
+    return path
+  }
+
+  const sep = baseCwd.includes('\\') && !baseCwd.includes('/') ? '\\' : '/'
+
+  return `${baseCwd.replace(/[/\\]+$/, '')}${sep}${p.replace(/^(?:\.[\\/])+/, '')}`
+}
+
 export function mediaMarkdownHref(path: string): string {
   return `#media:${encodeURIComponent(path)}`
 }

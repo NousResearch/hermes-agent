@@ -35,6 +35,7 @@ import { ErrorBoundary } from '@/components/error-boundary'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useContributions } from '@/contrib'
 import { useMediaImage } from '@/hooks/use-media-image'
+import { useSessionMediaPath } from '@/hooks/use-session-media-path'
 import { detectArtifact } from '@/lib/artifact-detect'
 import { firstStrongDirection, markBidiIsolated } from '@/lib/bidi'
 import { renderMediaTags } from '@/lib/chat-messages/parts'
@@ -170,7 +171,9 @@ function preprocessWithTailRepair(text: string): string {
   }
 }
 
-function MediaAttachment({ path }: { path: string }) {
+function MediaAttachment({ path: rawPath }: { path: string }) {
+  const path = useSessionMediaPath(rawPath)
+
   // Never auto-read UNC or remote-host file:// media on render (triggers
   // silent Windows SMB/NTLM auth); keep an explicit click-to-open action.
   if (isBlockedRemoteFileMediaPath(path)) {

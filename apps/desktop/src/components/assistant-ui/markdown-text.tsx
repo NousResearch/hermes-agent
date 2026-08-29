@@ -33,6 +33,7 @@ import { ZoomableImage } from '@/components/chat/zoomable-image'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { useContributions } from '@/contrib'
 import { useMediaImage } from '@/hooks/use-media-image'
+import { useSessionMediaPath } from '@/hooks/use-session-media-path'
 import { detectArtifact } from '@/lib/artifact-detect'
 import { renderMediaTags } from '@/lib/chat-messages/parts'
 import { ExternalLink, normalizeExternalUrl, PrettyLink } from '@/lib/external-link'
@@ -107,7 +108,9 @@ function preprocessWithTailRepair(text: string): string {
   }
 }
 
-function MediaAttachment({ path }: { path: string }) {
+function MediaAttachment({ path: rawPath }: { path: string }) {
+  const path = useSessionMediaPath(rawPath)
+
   // Never auto-read UNC or remote-host file:// media on render (triggers
   // silent Windows SMB/NTLM auth); keep an explicit click-to-open action.
   if (isBlockedRemoteFileMediaPath(path)) {

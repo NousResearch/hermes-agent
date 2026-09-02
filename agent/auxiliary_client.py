@@ -34,8 +34,8 @@ from agent.error_classifier import (
     is_reasoning_required_rejection,
 )
 from agent.auxiliary_custom_credentials import (
-    _normalize_api_key, declared_custom_credential_identity, declared_custom_key_for_base_url, entry_pool_key,
-    fast_catalog_provider)
+    _named_custom_provider_present, _normalize_api_key, declared_custom_credential_identity,
+    declared_custom_key_for_base_url, entry_pool_key, fast_catalog_provider, recover_codex_responses_provider)
 from agent.errors import InvalidProviderResponseError
 from agent.auxiliary_fallback_recovery import reapply_repairs
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
@@ -4038,8 +4038,10 @@ def _try_main_agent_model_fallback(
     """Last-resort fallback to the main agent provider + model after the configured chain is exhausted.
     ``failed_model`` scoping per ``_failed_backend_skip``; same-URL custom endpoints serve many models,
     so a hung aux model says nothing about the main model's health. Returns (client, model, label) or (None, None, "")."""
-    main_provider = (_read_main_provider() or "").strip()
     main_model = (_read_main_model() or "").strip()
+    main_provider = recover_codex_responses_provider(
+        (_read_main_provider() or "").strip(), main_model, _read_main_base_url()
+    )
     if main_provider.lower() == "moa":
         # MoA virtual provider: fall back to the preset's aggregator (the acting model).
         _agg_provider, _agg_model = _resolve_moa_aggregator(main_model)
@@ -5880,25 +5882,6 @@ def _profile_credentials_bypass_custom(name: str) -> bool:
         return False
     return profile is not None and profile.name == name and (
         profile.ambient_credentials or profile.auth_type == "external_process")
-
-
-def _named_custom_provider_present(name: str) -> bool:
-    """Look up *name* in the user-defined ``providers:`` section of
-    config.yaml, returning False when the config is unavailable or
-    fails to load.
-
-    Used by ``_preserve_provider_with_base_url`` so a user-defined
-    provider remains preserved even when the built-in registry raises
-    (parallel lookup; each side fails independently — #76602).
-    """
-    try:
-        from hermes_cli.runtime_provider import _get_named_custom_provider
-
-        return _get_named_custom_provider(name) is not None
-    except Exception:
-        # Config not loaded yet (early import paths, tests) — fail closed:
-        # never widen True just because the import / load failed.
-        return False
 
 
 def _resolve_task_provider_model(

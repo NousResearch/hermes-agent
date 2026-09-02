@@ -117,3 +117,34 @@ def fast_catalog_provider(runtime: dict[str, Any], main_provider: str) -> str:
     # registry name would read that provider's catalog and send its fast model to this entry's URL.
     key = str(found[1].get("provider_key") or "") if owns else ""
     return key if key and not is_known_auth_provider(key) else main_provider
+
+
+def _named_custom_provider_present(name: str) -> bool:
+    """Look up *name* in the user-defined ``providers:`` section of config.yaml, returning False on error.
+
+    Used by ``_preserve_provider_with_base_url`` so a user-defined provider remains preserved even
+    when the built-in registry raises (parallel lookup; each side fails independently — #76602).
+    """
+    try:
+        from hermes_cli.runtime_provider import _get_named_custom_provider
+
+        return _get_named_custom_provider(name) is not None
+    except Exception:
+        logger.debug("Named custom provider lookup failed for %s", name, exc_info=True)
+        return False
+
+
+def recover_codex_responses_provider(provider: str, model: str, base_url: Any) -> str:
+    """Recover a named ``codex_responses`` custom route when runtime collapsed it to bare ``custom``."""
+    if provider.lower() != "custom":
+        return provider
+    try:
+        from hermes_cli.runtime_provider import _get_named_custom_provider, canonical_custom_identity
+
+        named_provider = canonical_custom_identity(base_url=base_url, model=model)
+        named_entry = _get_named_custom_provider(named_provider) if named_provider else None
+        if named_provider and named_entry and named_entry.get("api_mode") == "codex_responses":
+            return named_provider
+    except Exception:
+        logger.debug("Named codex_responses recovery failed for %s", base_url, exc_info=True)
+    return provider

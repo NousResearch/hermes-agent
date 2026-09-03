@@ -275,6 +275,44 @@ class TestCheckPackageForMalware:
             assert osv_check._disk_cache_loaded is True
             assert ("PyPI", "mcp-server-retry", None) in osv_check._cache
 
+    def test_unparseable_package_returns_none(self):
+        """When the launcher has no package argument, there is nothing to scan."""
+        assert check_package_for_malware("npx", []) is None
+
+    def test_malware_without_summary_uses_id(self):
+        """The details field uses the advisory ID when its summary is missing."""
+        mock_response = MagicMock()
+        mock_response.read.return_value = json.dumps({
+            "vulns": [{"id": "MAL-2024-0001"}],
+        }).encode()
+        mock_response.__enter__ = lambda response: response
+        mock_response.__exit__ = MagicMock(return_value=False)
+
+        with patch("tools.mcp.osv_check.urllib.request.urlopen", return_value=mock_response):
+            result = check_package_for_malware("npx", ["evil-pkg"])
+        assert result is not None
+        assert result.endswith("Details: MAL-2024-0001")
+
+    def test_multiple_malware_capped_at_three(self):
+        """Only the first three advisory IDs and summaries are shown."""
+        mock_response = MagicMock()
+        mock_response.read.return_value = json.dumps({
+            "vulns": [
+                {"id": f"MAL-2024-{index:04d}", "summary": f"malware {index}"}
+                for index in range(5)
+            ],
+        }).encode()
+        mock_response.__enter__ = lambda response: response
+        mock_response.__exit__ = MagicMock(return_value=False)
+
+        with patch("tools.mcp.osv_check.urllib.request.urlopen", return_value=mock_response):
+            result = check_package_for_malware("npx", ["evil-pkg"])
+        assert result is not None
+        assert result.endswith(
+            "advisories: MAL-2024-0000, MAL-2024-0001, MAL-2024-0002. "
+            "Details: malware 0; malware 1; malware 2"
+        )
+
 
 # ── Additional coverage for uncovered paths ────────────────────────────
 
@@ -324,48 +362,6 @@ class TestParsePackageFromArgsEdgeCases:
         assert _parse_package_from_args([42, 3.14], "npm") == (None, None)
 
 
-class TestCheckPackageForMalwareEdgeCases:
-    def test_unparseable_package_returns_none(self):
-        """When package can't be parsed, returns None (allow)."""
-        result = check_package_for_malware("npx", [])
-        assert result is None
-
-    def test_malware_without_summary_uses_id(self):
-        """Malware advisory without summary falls back to id in the message."""
-        mock_response = MagicMock()
-        mock_response.read.return_value = json.dumps({
-            "vulns": [
-                {"id": "MAL-2024-0001"},  # no summary
-            ]
-        }).encode()
-        mock_response.__enter__ = lambda s: s
-        mock_response.__exit__ = MagicMock(return_value=False)
-
-        with patch("tools.osv_check.urllib.request.urlopen", return_value=mock_response):
-            result = check_package_for_malware("npx", ["evil-pkg"])
-        assert result is not None
-        assert "MAL-2024-0001" in result
-
-    def test_multiple_malware_capped_at_three(self):
-        """Only first 3 malware advisories are shown."""
-        mock_response = MagicMock()
-        mock_response.read.return_value = json.dumps({
-            "vulns": [
-                {"id": f"MAL-2024-{i:04d}", "summary": f"malware {i}"}
-                for i in range(5)
-            ]
-        }).encode()
-        mock_response.__enter__ = lambda s: s
-        mock_response.__exit__ = MagicMock(return_value=False)
-
-        with patch("tools.osv_check.urllib.request.urlopen", return_value=mock_response):
-            result = check_package_for_malware("npx", ["evil-pkg"])
-        assert result is not None
-        assert "MAL-2024-0000" in result
-        assert "MAL-2024-0002" in result
-        assert "MAL-2024-0004" not in result
-
-
 class TestQueryOsvWithVersion:
     def test_version_included_in_payload(self):
         """When version is provided, it's included in the OSV query payload."""
@@ -374,7 +370,7 @@ class TestQueryOsvWithVersion:
         mock_response.__enter__ = lambda s: s
         mock_response.__exit__ = MagicMock(return_value=False)
 
-        with patch("tools.osv_check.urllib.request.urlopen", return_value=mock_response) as mock_url:
+        with patch("tools.mcp.osv_check.urllib.request.urlopen", return_value=mock_response) as mock_url:
             _query_osv("some-pkg", "npm", "1.2.3")
             call_data = json.loads(mock_url.call_args[0][0].data)
             assert call_data["version"] == "1.2.3"
@@ -386,7 +382,7 @@ class TestQueryOsvWithVersion:
         mock_response.__enter__ = lambda s: s
         mock_response.__exit__ = MagicMock(return_value=False)
 
-        with patch("tools.osv_check.urllib.request.urlopen", return_value=mock_response) as mock_url:
+        with patch("tools.mcp.osv_check.urllib.request.urlopen", return_value=mock_response) as mock_url:
             _query_osv("some-pkg", "npm")
             call_data = json.loads(mock_url.call_args[0][0].data)
             assert "version" not in call_data
@@ -404,7 +400,7 @@ class TestQueryOsvWithVersion:
         mock_response.__enter__ = lambda s: s
         mock_response.__exit__ = MagicMock(return_value=False)
 
-        with patch("tools.osv_check.urllib.request.urlopen", return_value=mock_response):
+        with patch("tools.mcp.osv_check.urllib.request.urlopen", return_value=mock_response):
             result = _query_osv("some-pkg", "npm")
         assert len(result) == 1
         assert result[0]["id"] == "MAL-2024-0001"

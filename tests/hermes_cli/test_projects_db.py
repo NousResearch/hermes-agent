@@ -39,6 +39,18 @@ def test_discovery_policy_change_clears_only_discovered_rows(conn):
 
 
 
+def test_auto_pull_defaults_off_and_updates(conn):
+    pid = pdb.create_project(conn, name="App", folders=["/tmp/app"])
+    proj = pdb.get_project(conn, pid)
+    assert proj.auto_pull is False
+    assert proj.to_dict()["auto_pull"] is False
+
+    assert pdb.update_project(conn, pid, auto_pull=True) is True
+    assert pdb.get_project(conn, pid).auto_pull is True
+    assert pdb.update_project(conn, pid, auto_pull=False) is True
+    assert pdb.get_project(conn, pid).auto_pull is False
+
+
 def test_create_get_list(conn):
     pid = pdb.create_project(conn, name="Hermes Agent", folders=["/tmp/hermes"])
     proj = pdb.get_project(conn, pid)
@@ -307,12 +319,14 @@ def test_clone_default_does_not_attach_unrelated_projects(tmp_path, monkeypatch)
         pid = pdb.create_project(conn, name="Ops", profile="ops")
         original = pdb.create_project(conn, name="Mine")
         pdb.set_active(conn, original)
+        pdb.update_project(conn, original, auto_pull=True)
     clone = pdb.profiles.create_profile("copycat", clone_from="default", clone_all=True, no_alias=True)
     monkeypatch.setenv("HERMES_HOME", str(clone))
     with pdb.connect_closing() as conn:
         assert pdb.get_project(conn, pid) is None
         copied = pdb.get_project(conn, pdb.get_active_id(conn))
         assert copied is not None and copied.name == "Mine" and copied.id != original
+        assert copied.auto_pull is True
 
 def test_profile_rename_and_delete_clean_shared_membership(tmp_path, monkeypatch):
     root = _host(tmp_path, monkeypatch)

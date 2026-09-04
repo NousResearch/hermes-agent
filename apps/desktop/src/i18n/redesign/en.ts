@@ -448,6 +448,8 @@ export const enRedesign: RedesignOverlay = {
       }
     },
     fieldDescriptions: {
+      'agent.autoPull':
+        'Fast-forward the default branch when a chat starts if the checkout has no local changes or commits. First-class projects can also enable this from the project menu.',
       'display.personality': 'Default assistant style for new chats.',
       'memory.memoryEnabled': 'Save durable memories that can help future chats.'
     },

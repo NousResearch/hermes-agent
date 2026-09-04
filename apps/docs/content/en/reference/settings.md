@@ -50,6 +50,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `agent.agent_cache.protect_recent` | `8` |  |  | [Gateway Session Lifecycle](../developer-guide/gateway-session-lifecycle.md) |
 | `agent.api_max_retries` | `3` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `agent.audio_input_mode` | `"auto"` |  |  | [Vision & Image Paste](../user-guide/features/vision.md) |
+| `agent.auto_pull` | `false` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `agent.auto_recovery_cycles` | `5` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `agent.bot_mode_protocol` | `true` |  |  | [Agents](../user-guide/bot-mode.md) |
 | `agent.budget_warning_ratio` | unset |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |

@@ -82,6 +82,16 @@ def _canonical_issuer_kind(kind: Any) -> Any:
     return kind
 
 
+def _takes_plaintext_reasoning(issuer_kind: Any) -> bool:
+    """Third-party ``other:<url>`` endpoint: a ``reasoning_text`` item it returned may be sent back to it. Official
+    OpenAI / Codex / xAI / Azure routes (and profile-declared issuers) carry continuity in ``encrypted_content`` only."""
+    from utils import base_url_host_matches
+
+    return isinstance(issuer_kind, str) and issuer_kind.startswith("other:") and not any(
+        base_url_host_matches(issuer_kind[len("other:"):], host) for host in ("openai.com", "azure.com")
+    )
+
+
 # Per-process throttle for the cross-issuer skip warning.
 _CROSS_ISSUER_WARN_EMITTED = False
 
@@ -639,7 +649,7 @@ def _replay_reasoning_items(
     msg: dict[str, Any], *, seen_item_ids: set, current_issuer_kind: Optional[str],
     current_issuer_model: Optional[str] = None, native_compaction_eligible: bool,
 ) -> list[_ReplayItem]:
-    """Replay persisted encrypted reasoning/compaction items for one assistant turn. Skips duplicate
+    """Replay persisted reasoning/compaction items for one assistant turn. Skips duplicate
     ids, ``compaction`` checkpoints unless THIS request carries ``context_management`` (else a persisted
     checkpoint erases pre-checkpoint history on a model that cannot decrypt it), and items stamped by
     another issuer or model (HTTP 400). Items without a model stamp (legacy or unstamped) replay on a
@@ -647,7 +657,13 @@ def _replay_reasoning_items(
     global _CROSS_ISSUER_WARN_EMITTED
     replayed: list[_ReplayItem] = []
     for ri in _as_list(msg.get("codex_reasoning_items")):
-        if not (isinstance(ri, dict) and ri.get("encrypted_content")):
+        if not isinstance(ri, dict):
+            continue
+        if not ri.get("encrypted_content") and not (
+            # Plaintext reasoning goes back only to the endpoint whose stamp it carries.
+            ri.get("type") == "reasoning" and ri.get("content") and current_issuer_kind is not None
+            and _canonical_issuer_kind(ri.get("_issuer_kind")) == current_issuer_kind
+        ):
             continue
         item_id = ri.get("id")
         if (item_id and item_id in seen_item_ids) or (
@@ -1164,10 +1180,12 @@ def _preflight_video_item(item: dict[str, Any], idx: int, ctx: _PreflightCtx) ->
 
 
 def _preflight_encrypted(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> Optional[dict[str, Any]]:
-    """``reasoning`` / ``compaction`` items: opaque, issuer-sealed; forward only API-defined fields."""
+    """``reasoning`` / ``compaction`` items: forward only API-defined fields. A blob is opaque and issuer-sealed;
+    third-party endpoints use ``reasoning_text`` ``content`` instead (only their own items reach here)."""
     encrypted = item.get("encrypted_content")
+    content = _reasoning_text_parts(item) if item["type"] == "reasoning" else []
     if not _nonempty_str(encrypted):
-        return None
+        return {"type": "reasoning", "summary": [], "content": content} if content else None
     if item["type"] == "compaction":
         return {"type": "compaction", "encrypted_content": encrypted} if is_usable_checkpoint(item) else None
     # ``id`` is used only for local dedup and NOT forwarded (store=False → server-side 404).
@@ -1507,6 +1525,11 @@ def _responses_message_parts(item: Any) -> list[dict[str, str]]:
     return parts
 
 
+def _reasoning_text_parts(item: Any) -> list[dict[str, str]]:
+    """Plaintext ``content`` of a reasoning item (SDK object or stored dict) as ``reasoning_text`` input parts."""
+    return [{"type": "reasoning_text", "text": text} for text in _text_chunks(_field(item, "content"), "reasoning_text")]
+
+
 def _extract_responses_reasoning_text(item: Any) -> str:
     """Read reasoning from the summary, legacy text, or typed content parts."""
     summary = "\n".join(_text_chunks(_field(item, "summary"))).strip()
@@ -1550,11 +1573,16 @@ def _response_tool_call(item: Any, item_type: str, index: int) -> SimpleNamespac
 def _capture_encrypted_item(
     item: Any, item_type: str, issuer_kind: Optional[str], issuer_model: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
-    """``{type, encrypted_content[, _issuer_kind, _issuer_model]}`` for replay, or None without a blob. Reasoning
-    items also carry ``id`` + ``summary`` (required by the API on replay); transient ``rs_tmp_`` skip."""
+    """``{type, encrypted_content[, _issuer_kind, _issuer_model]}`` for replay. Reasoning items also carry ``id`` +
+    ``summary`` (required by the API on replay); transient ``rs_tmp_`` skip. Without a blob: None, except a
+    third-party endpoint's ``reasoning_text``, kept as ``content`` alone (no summary copy, no id to dedup on)."""
     encrypted = getattr(item, "encrypted_content", None)
     if not _nonempty_str(encrypted):
-        return None
+        content = _reasoning_text_parts(item) if item_type == "reasoning" and _takes_plaintext_reasoning(issuer_kind) else []
+        if not content:
+            return None
+        plaintext = {"type": "reasoning", "summary": [], "content": content, "_issuer_kind": issuer_kind}
+        return {**plaintext, "_issuer_model": issuer_model} if issuer_model else plaintext
     raw_item: dict[str, Any] = {"type": item_type, "encrypted_content": encrypted}
     if item_type == "compaction" and not is_usable_checkpoint(raw_item):
         return None

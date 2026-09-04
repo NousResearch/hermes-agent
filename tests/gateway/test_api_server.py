@@ -1674,6 +1674,169 @@ class TestChatCompletionsAgentIncomplete:
             assert data["error"]["hermes"]["failed"] is True
 
 
+class TestResponsesAgentIncomplete:
+    """Non-streaming POST /v1/responses must not hardcode status=completed on a
+    failed agent run (issue #102921). Mirror /v1/chat/completions #22496."""
+
+    _USAGE = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+
+    @pytest.mark.asyncio
+    async def test_hard_failure_returns_502_not_completed_message(self, adapter):
+        raw_secret = "sk-api…7890"
+        mock_result = {
+            "final_response": "",
+            "completed": False,
+            "partial": False,
+            "failed": True,
+            "error": f"HTTP 400: model not supported OPENAI_API_KEY={raw_secret}",
+            "messages": [],
+            "api_calls": 1,
+        }
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            with patch.object(adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
+                mock_run.return_value = (mock_result, dict(self._USAGE))
+                resp = await cli.post(
+                    "/v1/responses",
+                    json={"input": "hi", "store": True},
+                )
+                assert resp.status == 502
+                data = await resp.json()
+                body = json.dumps(data)
+                completed_hdr = resp.headers.get("X-Hermes-Completed")
+
+        assert data.get("status") != "completed"
+        assert data["error"]["code"] == "agent_incomplete"
+        assert data["error"]["hermes"]["failed"] is True
+        assert data["error"]["hermes"]["completed"] is False
+        assert raw_secret not in body
+        assert completed_hdr == "false"
+
+    @pytest.mark.asyncio
+    async def test_synthetic_overflow_copy_is_502_not_an_answer(self, adapter):
+        """turn_overflow stamps the same diagnostic on final_response and error."""
+        diagnostic = "Context overflow: history cannot shrink further."
+        mock_result = {
+            "final_response": diagnostic,
+            "error": diagnostic,
+            "completed": False,
+            "partial": True,
+            "failed": True,
+            "messages": [],
+            "api_calls": 1,
+        }
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            with patch.object(adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
+                mock_run.return_value = (mock_result, dict(self._USAGE))
+                resp = await cli.post("/v1/responses", json={"input": "hi", "store": False})
+                data = await resp.json()
+        assert resp.status == 502
+        assert data["error"]["code"] == "agent_incomplete"
+        assert data["error"]["hermes"]["partial"] is True
+        assert data["error"]["hermes"]["completed"] is False
+
+    @pytest.mark.asyncio
+    async def test_retained_partial_answer_is_200_not_502(self, adapter):
+        mock_result = {
+            "final_response": "Here is the partial answer so far.",
+            "error": "Context overflow: history cannot shrink further.",
+            "completed": False,
+            "partial": True,
+            "failed": True,
+            "messages": [],
+            "api_calls": 1,
+        }
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            with patch.object(adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
+                mock_run.return_value = (mock_result, dict(self._USAGE))
+                resp = await cli.post("/v1/responses", json={"input": "hi", "store": False})
+                data = await resp.json()
+        assert resp.status == 200
+        assert data["status"] == "failed"
+        assert data["hermes"]["completed"] is False
+        assert data["hermes"]["partial"] is True
+        assert data["output"][-1]["content"][0]["text"] == "Here is the partial answer so far."
+        assert resp.headers.get("X-Hermes-Completed") == "false"
+        assert resp.headers.get("X-Hermes-Partial") == "true"
+
+    @pytest.mark.asyncio
+    async def test_budget_handoff_with_usable_text_is_incomplete_not_502(self, adapter):
+        mock_result = {
+            "final_response": "Wrap-up after hitting the iteration cap.",
+            "completed": False,
+            "partial": False,
+            "failed": False,
+            "turn_exit_reason": "max_iterations_reached(8/8)",
+            "messages": [],
+            "api_calls": 8,
+        }
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            with patch.object(adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
+                mock_run.return_value = (mock_result, dict(self._USAGE))
+                resp = await cli.post("/v1/responses", json={"input": "hi", "store": False})
+                data = await resp.json()
+        assert resp.status == 200
+        assert data["status"] == "incomplete"
+        assert data["hermes"]["completed"] is False
+        assert data["hermes"]["error_code"] == "iteration_budget_exhausted"
+        assert data["output"][-1]["content"][0]["text"] == "Wrap-up after hitting the iteration cap."
+        assert resp.headers.get("X-Hermes-Completed") == "false"
+
+    @pytest.mark.asyncio
+    async def test_identical_idempotency_key_retry_replays_502(self, adapter):
+        """A hard-fail 502 is the settled answer: an identical retry must not re-run."""
+        mock_result = {
+            "final_response": "",
+            "completed": False,
+            "partial": False,
+            "failed": True,
+            "error": "provider unavailable",
+            "messages": [],
+            "api_calls": 1,
+        }
+        headers = {"Idempotency-Key": f"responses-fail-{uuid.uuid4().hex}"}
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            with patch.object(adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
+                mock_run.return_value = (mock_result, dict(self._USAGE))
+                first = await cli.post("/v1/responses", json={"input": "hi"}, headers=headers)
+                retry = await cli.post("/v1/responses", json={"input": "hi"}, headers=headers)
+                first_data = await first.json()
+                retry_data = await retry.json()
+        assert first.status == retry.status == 502
+        assert first_data == retry_data
+        assert first_data["error"]["code"] == "agent_incomplete"
+        assert mock_run.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_success_still_completed(self, adapter):
+        mock_result = {
+            "final_response": "hello",
+            "completed": True,
+            "partial": False,
+            "failed": False,
+            "messages": [],
+            "api_calls": 1,
+        }
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            with patch.object(adapter, "_run_agent", new_callable=AsyncMock) as mock_run:
+                mock_run.return_value = (mock_result, {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2})
+                resp = await cli.post(
+                    "/v1/responses",
+                    json={"input": "hi", "store": False},
+                )
+                assert resp.status == 200
+                data = await resp.json()
+
+        assert data["status"] == "completed"
+        assert data["object"] == "response"
+        assert "hermes" not in data
+
+
 # ---------------------------------------------------------------------------
 # CORS
 # ---------------------------------------------------------------------------

@@ -1469,7 +1469,9 @@ def _is_nous_route(c: _Ctx) -> bool:
     return bool(c.base_url) and base_url_host_matches(c.base_url, "nousresearch.com")
 
 
-def _classify_402(error_msg: str, result_fn: Callable[..., Any], code: str = "", body: Any = None) -> Any:
+def _classify_402(
+    error_msg: str, result_fn: Callable[..., Any], code: str = "", body: Any = None, response_headers: Any = None,
+) -> Any:
     """Disambiguate 402: "usage limit, try again in 5 minutes" is a periodic quota, not billing.
     The Nous usage-window code is decisive (its prose names the reset time, which must not
     demote it to a transient rate limit); every other 402 keeps the text rules. A usage-window 402's
@@ -1481,10 +1483,14 @@ def _classify_402(error_msg: str, result_fn: Callable[..., Any], code: str = "",
             context["display_message"] = display
         # No fallback: another model is the user's call (the limit card offers it), never automatic.
         return result_fn(**{**_V_BILLING, "should_fallback": False}, error_context=context)
-    transient = any(p in error_msg for p in _USAGE_LIMIT_PATTERNS) and any(
-        p in error_msg for p in _USAGE_LIMIT_TRANSIENT_SIGNALS
-    )
-    return result_fn(**(_V_RATE_LIMIT if transient else _V_BILLING))
+    # Message-text signals keep the historical conjunction (usage-limit wording AND a
+    # transient marker): "try again"/"wait" alone is ordinary billing copy, not a reset
+    # promise. Body/header signals cannot rely on wording, so they pass an empty message
+    # to isolate the payload/header scan from the (already checked) message path.
+    msg_signal = any(p in error_msg for p in _USAGE_LIMIT_PATTERNS) and any(
+        p in error_msg for p in _USAGE_LIMIT_TRANSIENT_SIGNALS)
+    payload_signal = _has_usage_limit_transient_signal("", body if isinstance(body, dict) else {}, response_headers)
+    return result_fn(**(_V_RATE_LIMIT if msg_signal or payload_signal else _V_BILLING))
 
 
 def _usage_window_display_message(body: Any) -> str:
@@ -1692,7 +1698,7 @@ def _status_401(c: _Ctx) -> Verdict:
 # emit it when generation outruns the read window). Unlisted 4xx → format_error, 5xx → server_error.
 _STATUS_HANDLERS: dict[int, Callable[[_Ctx], Verdict]] = {
     400: _classify_400, 401: _status_401,
-    402: lambda c: _classify_402(c.msg, dict, c.code if _is_nous_route(c) else "", c.body),
+    402: lambda c: _classify_402(c.msg, dict, c.code if _is_nous_route(c) else "", c.body, c.headers),
     403: _status_403, 404: _status_404, 408: lambda c: _V_TIMEOUT,
     413: lambda c: (_V_PAYLOAD_TOO_LARGE if _BYTE_QUANTITY.search(c.msg) or any(p in c.msg for p in _PAYLOAD_TOO_LARGE_PATTERNS if p != "error code: 413")
                     else _V_CONTEXT_OVERFLOW if _TOKEN_COUNT.search(c.msg)  # token wording compacts (Groq 413 TPM)
@@ -1728,11 +1734,21 @@ def _has_usage_limit_transient_signal(error_msg: str, body: dict, response_heade
     if any(pattern in error_msg for pattern in _USAGE_LIMIT_TRANSIENT_SIGNALS):
         return True
     payloads = [p for p in (body, _error_obj(body)) if isinstance(p, dict)]
+    # OpenRouter can wrap its payload in error.body and preserve HTTP headers
+    # only in metadata.headers; SDKs may also expose the unwrapped payload.
+    payloads += [p["body"] for p in payloads if isinstance(p.get("body"), dict)]
     if any(payload.get(f) not in (None, "") for payload in payloads for f in _RESET_FIELDS):
         return True
-    if response_headers and hasattr(response_headers, "get"):
-        return any(response_headers.get(h) not in (None, "") for h in _RESET_HEADERS)
-    return False
+    header_sources = [response_headers]
+    for payload in payloads:
+        metadata = payload.get("metadata")
+        if isinstance(metadata, dict):
+            header_sources.append(metadata.get("headers"))
+    return any(
+        headers.get(h) not in (None, "")
+        for headers in header_sources if headers and hasattr(headers, "get")
+        for h in _RESET_HEADERS
+    )
 
 
 def _rate_limit_reset_seconds(error_msg: str, body: dict, response_headers) -> Optional[float]:

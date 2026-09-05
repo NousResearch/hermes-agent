@@ -1,6 +1,8 @@
 export interface CronJob {
   /** Missed-run policy: true runs one catch-up, false skips; null/absent follows the default. */
   catch_up?: boolean | null
+  /** Authoritative run-start from the execution ledger; present only while the job is running. */
+  active_run_started_at?: null | string
   /** Jobs whose last output is injected into each run; `"self"` is the job's own previous run. */
   context_from?: null | string[]
   deliver?: null | string
@@ -8,6 +10,7 @@ export interface CronJob {
   /** Consecutive failed runs, reset by a success. */
   failure_streak?: number
   id: string
+  is_running?: boolean
   last_delivery_error?: null | string
   last_error?: null | string
   last_run_at?: null | string

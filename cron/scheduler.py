@@ -523,6 +523,20 @@ def _resolve_job_reasoning_config(job: dict, cfg: dict, model: str) -> dict | No
     return resolve_reasoning_config(cfg if isinstance(cfg, dict) else {}, str(model))
 
 
+def _job_pins_reasoning_effort(job: dict) -> bool:
+    """True when this job's ``reasoning_effort`` pin is what actually applies.
+
+    Provenance for the value ``_resolve_job_reasoning_config`` returned: the job's own pin (True)
+    rather than config resolution (False). Mirrors that function's degradation rule exactly — an
+    unparseable hand-edited pin is NOT a pin, because such a run is governed by config and must
+    keep config behaviour on fallback too; ``reasoning_effort: false`` IS a pin, since disabled
+    thinking is an explicit request rather than an absent one."""
+    from hermes_constants import parse_reasoning_effort
+
+    pinned = job.get("reasoning_effort")
+    return pinned is not None and parse_reasoning_effort(pinned) is not None
+
+
 from cron.jobs import (
     _ensure_cron_dir, advance_next_runs, claim_dispatch, claim_job_for_fire, fire_claim_fence,
     clear_run_claim, get_due_jobs, heartbeat_fire_claim, heartbeat_run_claim, mark_job_run,
@@ -2356,7 +2370,7 @@ def _resolve_cron_agent_setup(job: dict, job_id: str, job_name: str, jc) -> _Cro
 def _construct_cron_agent(AIAgent, job: dict, _cfg: dict, setup: _CronAgentSetup, *, workdir, session_id, session_db, persistence=None):
     runtime = setup.runtime
     pr = _cfg.get("provider_routing") or {}
-    return AIAgent(
+    agent = AIAgent(
         model=setup.model,
         api_key=runtime.get("api_key"),
         base_url=runtime.get("base_url"),
@@ -2388,6 +2402,15 @@ def _construct_cron_agent(AIAgent, job: dict, _cfg: dict, setup: _CronAgentSetup
         session_id=session_id,
         session_db=session_db, persistence=persistence,
     )
+    # Reasoning provenance, set at the construction boundary rather than through the constructor:
+    # AIAgent.__init__ has ~60 positional-capable parameters and no keyword-only marker, so adding
+    # one mid-signature silently rebinds a caller's positional argument. An instance flag carries
+    # the same fact with no ABI surface. Consumed by
+    # agent/route_binding.py::_reresolve_unless_pinned; the fallback re-resolve otherwise
+    # replaces the pin with global config on a mid-run fallback — the exact overwrite
+    # _resolve_job_reasoning_config documents the pin as governing.
+    agent._reasoning_config_pinned = _job_pins_reasoning_effort(job)
+    return agent
 
 
 class _FireAudit:

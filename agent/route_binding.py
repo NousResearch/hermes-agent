@@ -60,6 +60,22 @@ def resolve_route_entry_client(entry: dict[str, Any], provider: str, model: str,
     return RouteEntryClient(client, model, api_mode_explicit, api_mode, choice if client is not None else None)
 
 
+def _reresolve_unless_pinned(agent: Any, reresolve: Any) -> None:
+    """Re-resolve the fallback model's reasoning_config unless it is an explicit pin.
+
+    ``agent._reasoning_config_pinned`` is set at the cron construction boundary
+    (``cron/scheduler.py::_construct_cron_agent``). Re-resolving there replaced an operator's
+    per-job pin with config part-way through a run: a job pinned to ``medium`` took the global
+    level, and a job that pinned thinking OFF had it switched back on, although
+    ``_resolve_job_reasoning_config`` documents the pin as governing exactly this swap. Provider
+    capability clamping still happens in the transports at send time. Unpinned agents, and a
+    pinned agent with no reasoning_config, keep the normal per-model/global re-resolution."""
+    if getattr(agent, "_reasoning_config_pinned", False) and getattr(agent, "reasoning_config", None) is not None:
+        logger.info("Fallback %s: keeping pinned reasoning_config %s", getattr(agent, "model", None), agent.reasoning_config)
+        return
+    reresolve(agent)
+
+
 def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: str, *,
                      commit_pool_choice: bool = True) -> Optional[tuple[str, str]]:
     """Swap ``agent`` onto ``entry`` (a fallback-chain-shaped dict). Returns ``(old_model,
@@ -132,7 +148,7 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
         provider=provider, base_url=base_url, api_mode=api_mode, model=model)
     agent._ensure_lmstudio_runtime_loaded()  # LM Studio: preload before probing context length
     _update_fallback_context_compressor(agent)
-    _reresolve_fallback_reasoning_config(agent)
+    _reresolve_unless_pinned(agent, _reresolve_fallback_reasoning_config)
     _rescope_fallback_extra_body(agent, old_model, old_provider, old_base_url)
     if commit_pool_choice and choice is not None:
         choice.commit()

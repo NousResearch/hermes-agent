@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -416,6 +416,123 @@ class TestSendTelegramMediaDelivery:
 # ---------------------------------------------------------------------------
 # Regression: long messages are chunked before platform dispatch
 # ---------------------------------------------------------------------------
+
+
+class TestSendToPlatformGoogleChatMedia:
+    """Google Chat declares StandaloneSendPolicy.media_via_adapter on its plugin
+    registration: live-gateway text+media and media-only sends deliver natively through
+    the adapter's media APIs. Offline, the plugin's standalone sender is text only, so a
+    send that carries MEDIA is refused rather than dropping attachments."""
+
+    class _Adapter:
+        """Plain class so _send_live_adapter_media's class-method check passes."""
+
+        def __init__(self):
+            self.text_sends = []
+            self.media_sends = []
+
+        async def send(self, chat_id, content, metadata=None):
+            self.text_sends.append((chat_id, content))
+            return SimpleNamespace(success=True, message_id="t1", error=None, raw_response=None)
+
+        async def send_image_file(self, chat_id, image_path, caption=None, reply_to=None, metadata=None):
+            self.media_sends.append((chat_id, image_path, caption))
+            return SimpleNamespace(success=True, message_id="m1", error=None, raw_response=None)
+
+    @staticmethod
+    @contextmanager
+    def _registered(standalone_sender_fn=None):
+        """Register the real Google Chat plugin entry (including its send policy)."""
+        from gateway.platform_registry import PlatformEntry, platform_registry
+        from plugins.platforms.google_chat.adapter import register as _register
+
+        class _Ctx:
+            class _M:
+                name = "google_chat-platform"
+
+            manifest = _M()
+            _manager = type("_Mgr", (), {"_plugin_platform_names": set()})()
+
+            def register_platform(self, **kwargs):
+                if standalone_sender_fn is not None:
+                    kwargs["standalone_sender_fn"] = standalone_sender_fn
+                platform_registry.register(PlatformEntry(source="plugin", **kwargs))
+
+        with patch("hermes_cli.plugins.discover_plugins"):
+            _register(_Ctx())
+            try:
+                yield
+            finally:
+                platform_registry.unregister("google_chat")
+
+    @pytest.mark.asyncio
+    async def test_text_plus_media_delivers_natively_when_live(self, tmp_path, monkeypatch):
+        img = tmp_path / "photo.png"
+        img.write_text("fake image")
+        adapter = self._Adapter()
+        gc = Platform("google_chat")
+        monkeypatch.setattr("gateway.outbound.send._live_adapter", lambda *_a, **_k: (None, adapter))
+
+        with self._registered():
+            result = await _send_to_platform(gc, SimpleNamespace(extra={}), "spaces/S",
+                                             "hello", media_files=[(str(img), False)])
+
+        assert result["success"] is True
+        assert result["media_delivered"] is True
+        # Short text + one captionable file rides as the attachment caption.
+        assert adapter.media_sends == [("spaces/S", str(img), "hello")]
+
+    @pytest.mark.asyncio
+    async def test_media_only_send_delivers_when_live(self, tmp_path, monkeypatch):
+        """Media-only (empty text) must not hit the generic "media not supported"
+        rejection; the registered media_via_adapter policy routes it to the adapter."""
+        img = tmp_path / "photo.png"
+        img.write_text("fake image")
+        adapter = self._Adapter()
+        gc = Platform("google_chat")
+        monkeypatch.setattr("gateway.outbound.send._live_adapter", lambda *_a, **_k: (None, adapter))
+
+        with self._registered():
+            from gateway.outbound.send import _standalone_send_policy
+            assert _standalone_send_policy("google_chat").media_via_adapter is True
+            result = await _send_to_platform(gc, SimpleNamespace(extra={}), "spaces/S",
+                                             "", media_files=[(str(img), False)])
+
+        assert result["success"] is True
+        assert result["media_delivered"] is True
+        assert adapter.media_sends == [("spaces/S", str(img), None)]
+        assert adapter.text_sends == []
+
+    @pytest.mark.asyncio
+    async def test_offline_media_send_is_refused_not_silently_dropped(self, tmp_path, monkeypatch):
+        """Offline (no live gateway) the standalone sender is text only: a send that
+        carries MEDIA fails closed instead of dropping attachments and reporting success."""
+        img = tmp_path / "photo.png"
+        img.write_text("fake image")
+        monkeypatch.setattr("gateway.outbound.send._live_adapter", lambda *_a, **_k: (None, None))
+
+        with self._registered():
+            result = await _send_to_platform(
+                Platform("google_chat"), SimpleNamespace(extra={}), "spaces/S", "hi",
+                media_files=[(str(img), False)])
+
+        assert "error" in result
+        assert "live gateway adapter" in result["error"]
+
+    @pytest.mark.asyncio
+    async def test_offline_text_send_falls_back_to_standalone(self, monkeypatch):
+        """Text-only offline still falls back to the plugin's standalone sender."""
+        standalone = AsyncMock(return_value={"success": True, "message_id": "s1"})
+        monkeypatch.setattr("gateway.outbound.send._live_adapter", lambda *_a, **_k: (None, None))
+
+        with self._registered(standalone_sender_fn=standalone):
+            result = await _send_to_platform(
+                Platform("google_chat"), SimpleNamespace(extra={}), "spaces/S", "hi")
+
+        assert result["success"] is True
+        standalone.assert_called_once()
+        assert standalone.call_args.args[1] == "spaces/S"
+        assert standalone.call_args.args[2] == "hi"
 
 
 class TestSendToPlatformChunking:
@@ -1431,7 +1548,7 @@ class TestSendViaAdapterStandaloneFallback:
 
         platform_registry.register(self._make_entry(boom))
         try:
-            monkeypatch.setattr("gateway.run._gateway_runner_ref", lambda: None)
+            monkeypatch.setattr("gateway.outbound.send._live_adapter", lambda *_a, **_k: (None, None))
 
             result = await _send_via_adapter(
                 _FakePlatform("fakeplatform"),
@@ -1458,7 +1575,7 @@ class TestSendViaAdapterStandaloneFallback:
             sent.append((chat_id, message))
             return {"success": True, "platform": "fakeplatform", "chat_id": chat_id}
 
-        monkeypatch.setattr("gateway.run._gateway_runner_ref", lambda: None)
+        monkeypatch.setattr("gateway.outbound.send._live_adapter", lambda *_a, **_k: (None, None))
         monkeypatch.setattr("hermes_cli.plugins.discover_plugins",
                             lambda *a, **k: platform_registry.register(self._make_entry(send)))
         try:

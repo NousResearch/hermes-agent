@@ -96,6 +96,8 @@ def _publish_tool_snapshot(
             return None  # a newer snapshot already won
         current_defs = _agent_tool_defs(agent)
         current = {_def_name(t) for t in current_defs}
+        engine_names = getattr(agent, "_context_engine_tool_names", None)
+        current_engine_names = engine_names if isinstance(engine_names, set) else set()
         if prefix_registered is not None:
             # Neither the registry (read after the build) nor the toolset selection moved since the last
             # snapshot: a name can only be new here because a check_fn flipped, and tools[] stays frozen
@@ -103,21 +105,27 @@ def _publish_tool_snapshot(
             recorded_selection = getattr(agent, "_tool_snapshot_selection", None)
             frozen = built_generation == published_gen and selection == recorded_selection
             held = _frozen_tool_names(prefix_registered) if frozen else frozenset()
-            new_defs, new_names = _merge_preserving_prefix(current_defs, new_defs, prefix_registered, held)
+            new_defs, new_names = _merge_preserving_prefix(
+                current_defs, new_defs, prefix_registered, held - staged_engine_names,
+                engine_owner_changes=current_engine_names ^ staged_engine_names,
+            )
         new_defs, new_names = _drop_session_tools(agent, new_defs, new_names)
+        staged_engine_names = staged_engine_names & new_names
         # Record the generation (the one read BEFORE the build: a registration that landed during it may
         # be missing from these definitions) and selection even when unchanged, so an in-flight older
         # caller can't clobber.
         agent._tool_snapshot_generation = max(published_gen, snapshot_generation)
         agent._tool_snapshot_selection = selection
-        # Same name set: nothing to publish, unless the caller is content_aware
-        # (explicit reload, compaction) and the serialized schema bytes moved.
-        if new_names == current and not (content_aware and _tool_defs_content_changed(agent, new_defs)):
+        # Publish ownership changes even when the tool names and schema bytes match.
+        if (
+            new_names == current
+            and staged_engine_names == current_engine_names
+            and not (content_aware and _tool_defs_content_changed(agent, new_defs))
+        ):
             return None
         agent.tools = new_defs
         agent.valid_tool_names = new_names
         # Publish context-engine routing names atomically with the snapshot.
-        engine_names = getattr(agent, "_context_engine_tool_names", None)
         if isinstance(engine_names, set):
             engine_names.clear()
             engine_names.update(staged_engine_names)
@@ -161,7 +169,9 @@ def refresh_agent_mcp_tools(
         get_tool_definitions(enabled_toolsets=enabled, disabled_toolsets=disabled, quiet_mode=quiet_mode) or []))
     new_names = {_def_name(t) for t in new_defs}
     # Post-build families re-appended on LOCALS only; live attributes untouched until publish.
-    staged_engine_names = _reinject_post_build_tools(agent, new_defs, new_names)
+    staged_engine_names = _reinject_post_build_tools(
+        agent, new_defs, new_names, enabled=enabled, disabled=disabled,
+    )
     _reinject_authorized_dynamic_tools(agent, new_defs, new_names)
     # Registry membership is read OUTSIDE ``_agent_tools_lock``: taking ``registry._lock``
     # under the tools lock would be the first nesting of the two.
@@ -403,17 +413,16 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
 
 
 def _merge_preserving_prefix(current_defs: list, new_defs: list, registered_names: set,
-                             held: frozenset | set = frozenset()) -> tuple[list, set]:
+                             held: frozenset | set, *, engine_owner_changes: set) -> tuple[list, set]:
     """Fold a fresh tool snapshot into a live one without moving existing bytes. Ordered by
     ``current_defs`` (the cached request prefix): a name already sent keeps its slot and the
     schema bytes already sent; a name only in the live list is kept if still registered
     (``check_fn`` flapped), else dropped; a name only in the fresh list is appended at the tail
     unless it is in ``held`` (a name that can only be new because a ``check_fn`` flipped).
 
-    A refreshed schema is not substituted in place. Tool JSON is rendered ahead of the
-    conversation, so one changed description means the next prompt no longer starts with the
-    previous one and a local prefix cache reads the whole prompt again. An explicit reload
-    (``preserve_prefix`` off) still takes the fresh schemas.
+    Keep the cached schema for unchanged owners. A context-engine ownership change
+    requires a fresh schema in the same slot, or removes the old entry if none is
+    selected. An explicit reload (``preserve_prefix`` off) takes the fresh schemas.
 
     The carried entry freezes the whole schema (description and parameters), not just prose: if a
     server changes a live tool's input schema under the same name, the model keeps calling with
@@ -428,7 +437,10 @@ def _merge_preserving_prefix(current_defs: list, new_defs: list, registered_name
     for entry in current_defs:
         name = _def_name(entry)
         replacement = fresh.pop(name, None)
-        if replacement is not None or name in BRIDGE_TOOL_NAMES or (name and name in registered_names):
+        if name in engine_owner_changes:
+            if replacement is not None:
+                merged.append(replacement)
+        elif replacement is not None or name in BRIDGE_TOOL_NAMES or (name and name in registered_names):
             merged.append(entry)
     merged.extend(entry for name, entry in fresh.items() if name not in held)
     return merged, {_def_name(t) for t in merged}
@@ -447,7 +459,7 @@ def _reinject_authorized_dynamic_tools(agent, tools_list: list, name_set: set) -
         name_set.add(MESSAGE_AGENT_TOOL_NAME)
 
 
-def _reinject_post_build_tools(agent, tools_list: list, name_set: set) -> set:
+def _reinject_post_build_tools(agent, tools_list: list, name_set: set, *, enabled, disabled) -> set:
     """Append memory-provider and context-engine tools onto the caller's staged ``tools_list``
     / ``name_set`` (never the live agent attributes), mirroring ``agent_init``'s post-build
     injection. Idempotent and fail-soft. Returns the context-engine routing names THIS rebuild
@@ -464,28 +476,28 @@ def _reinject_post_build_tools(agent, tools_list: list, name_set: set) -> set:
         getter = getattr(getattr(agent, attr, None) or None, method, None)
         return getter if callable(getter) else None
 
-    enabled = getattr(agent, "enabled_toolsets", None)
     try:
         get_mem_schemas = _schema_getter("_memory_manager", "get_all_tool_schemas")
         if get_mem_schemas is not None:
             from agent.memory_manager_tools import memory_provider_tools_enabled  # same gate inject_memory_provider_tools uses
             if memory_provider_tools_enabled(
-                    enabled, getattr(agent, "disabled_toolsets", None), memory_tool_present="memory" in name_set):
+                    enabled, disabled, memory_tool_present="memory" in name_set):
                 for schema in get_mem_schemas():
                     _add(schema)
     except Exception:
         logger.debug("Memory-provider tool re-injection skipped", exc_info=True)
 
-    # The `context_engine` toolset is intentionally empty, so lcm_* tools exist only via this
-    # append. Honor the enabled_toolsets gate agent_init uses, or a restricted-toolset platform
-    # would re-leak tools the build excluded.
-    # See #5544.
+    # The context_engine toolset has no static schemas. Apply the same policy as startup.
     staged_engine_names: set = set()
     try:
+        from agent.context_engine import context_engine_tool_family_enabled, effective_context_engine_tool_schemas
+
         get_schemas = _schema_getter("context_compressor", "get_tool_schemas")
-        if (enabled is None or "context_engine" in enabled) and get_schemas is not None:
-            # Claim the routing name only when WE appended the schema.
-            staged_engine_names.update(s["name"] for s in get_schemas() if _add(s))
+        if get_schemas is not None and context_engine_tool_family_enabled(enabled, disabled):
+            schemas = effective_context_engine_tool_schemas(
+                get_schemas(), enabled_toolsets=enabled, disabled_toolsets=disabled,
+            )
+            staged_engine_names.update(schema["name"] for schema in schemas if _add(schema))
     except Exception:
         logger.debug("Context-engine tool re-injection skipped", exc_info=True)
     return staged_engine_names

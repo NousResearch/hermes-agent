@@ -610,7 +610,7 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   if (tile?.error) {
     return (
       <div className="grid h-full place-items-center p-4">
-        <div className="max-w-[24rem] space-y-2 text-center font-mono text-[11px]">
+        <div className="max-w-[24rem] space-y-2 text-center font-mono text-[11px]" data-selectable-text="true">
           {/* Classic keeps its fixed English; the redesign speaks the app's language. */}
           <div className="text-(--ui-danger,#f87171)">
             {portal ? t.desktop.sessionOpenFailed : "Couldn't open this session"}

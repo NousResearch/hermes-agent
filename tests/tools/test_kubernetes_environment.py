@@ -30,7 +30,7 @@ from unittest.mock import MagicMock
 import pytest
 import yaml
 
-from tools.environments.kubernetes import (
+from terminal_backends.kubernetes import (
     DEFAULT_KUBERNETES_CONFIG,
     INSTANCE_LABEL,
     KubernetesEnvironment,
@@ -124,7 +124,7 @@ def _starter_object():
     test_the_documented_starter_object_is_the_shipped_one."""
     from copy import deepcopy
 
-    from tools.environments.kubernetes import STARTER_SESSION_OBJECT
+    from terminal_backends.kubernetes import STARTER_SESSION_OBJECT
 
     return deepcopy(STARTER_SESSION_OBJECT)
 
@@ -275,7 +275,7 @@ def test_an_empty_owned_selector_means_the_managed_by_label():
     It also makes replace-vs-merge moot: an operator who rebrands the selector
     would otherwise deep-merge onto the default and silently keep a
     `managed-by: hermes-agent` they never wrote and could not remove."""
-    from tools.environments.kubernetes import owned_selector
+    from terminal_backends.kubernetes import owned_selector
 
     assert owned_selector(merge_kubernetes_config({})) == {MANAGED_BY: "hermes-agent"}
     assert owned_selector(merge_kubernetes_config(
@@ -283,7 +283,7 @@ def test_an_empty_owned_selector_means_the_managed_by_label():
     )) == {"platform.example.com/owner": "ml-team"}
 
     from hermes_cli.config_defaults import DEFAULT_CONFIG
-    from hermes_cli.web_server import _build_schema_from_config
+    from hermes_cli.web_server_config import _build_schema_from_config
 
     schema = _build_schema_from_config(DEFAULT_CONFIG)
     assert not [k for k in schema if "/" in k], \
@@ -296,7 +296,7 @@ def test_there_is_no_in_process_config_validator():
     collisions, unknown fields — is the API server's to reject under
     fieldValidation=Strict. An in-process approximation would be redundant
     where it agreed and wrong where it did not."""
-    import tools.environments.kubernetes as k8s_mod
+    import terminal_backends.kubernetes as k8s_mod
 
     assert not hasattr(k8s_mod, "validate_kubernetes_config")
 
@@ -308,7 +308,7 @@ def test_kind_is_the_provisioner_seam():
 
     Asserted as equality so shrinking OR quietly re-growing the table is a
     deliberate act with a test to update, not a drive-by."""
-    from tools.environments.kubernetes import (
+    from terminal_backends.kubernetes import (
         PROVISIONERS_BY_KIND, resolve_provisioner_kind,
     )
 
@@ -322,7 +322,7 @@ def test_kind_is_the_provisioner_seam():
 def test_an_unsupported_kind_names_what_is_supported():
     """The one Hermes-side decision. Posting an unknown kind blindly would come
     back as a 404 on a REST path the operator never wrote."""
-    from tools.environments.kubernetes import resolve_provisioner_kind
+    from terminal_backends.kubernetes import resolve_provisioner_kind
 
     with pytest.raises(ValueError, match="unsupported apiVersion/kind apps/v1/Deployment"):
         resolve_provisioner_kind({"apiVersion": "apps/v1", "kind": "Deployment"})
@@ -510,7 +510,7 @@ def test_the_session_cwd_is_read_from_the_template():
     as the exec container's workingDir, so the two could disagree — a pod that
     mounted the workspace at one path while every command ran `builtin cd` into
     another. One source of truth removes the disagreement."""
-    from tools.environments.kubernetes import session_cwd
+    from terminal_backends.kubernetes import session_cwd
 
     assert session_cwd(_kcfg()) == "/workspace"
     assert session_cwd(_kcfg(pod_template={"spec": {"containers": [
@@ -526,7 +526,7 @@ def test_the_session_cwd_is_read_from_the_template():
 def test_a_template_without_a_working_dir_falls_back():
     """The container then starts in the image's WORKDIR, which Hermes cannot
     read. A documented constant beats guessing, and TERMINAL_CWD still wins."""
-    from tools.environments.kubernetes import FALLBACK_SESSION_CWD, session_cwd
+    from terminal_backends.kubernetes import FALLBACK_SESSION_CWD, session_cwd
 
     bare = _kcfg(pod_template_raw={"spec": {"containers": [
         {"name": "workspace", "image": "alpine:3.20"}]}})
@@ -724,7 +724,7 @@ class _FakeWSClient:
 
 def _make_k8s_env(monkeypatch, exec_results, api=None):
     """exec_results: list of _FakeWSClient factories / tuples per exec call."""
-    monkeypatch.setattr("tools.environments.base.is_interrupted", lambda: False)
+    monkeypatch.setattr("terminal_backends.environment.is_interrupted", lambda: False)
 
     provisioner = MagicMock()
     provisioner.workspace_name.return_value = "hermes-ws-abc"
@@ -910,7 +910,7 @@ def test_kill_racing_stream_open_is_not_erased(monkeypatch):
 
 
 def test_failed_ensure_does_not_orphan_a_pod(monkeypatch):
-    monkeypatch.setattr("tools.environments.base.is_interrupted", lambda: False)
+    monkeypatch.setattr("terminal_backends.environment.is_interrupted", lambda: False)
     provisioner = MagicMock()
     provisioner.namespace = "hermes"
     provisioner.workspace_name.return_value = "hermes-ws-abc"
@@ -943,7 +943,7 @@ def _install_fake_backend(monkeypatch):
         def __init__(self, **kwargs):
             captured.update(kwargs)
 
-    import tools.environments.kubernetes as k8s_mod
+    import terminal_backends.kubernetes as k8s_mod
 
     monkeypatch.setattr(k8s_mod, "KubernetesEnvironment", _FakeEnv)
     monkeypatch.setattr(
@@ -955,7 +955,7 @@ def _install_fake_backend(monkeypatch):
 
 
 def test_factory_builds_kubernetes_env(monkeypatch):
-    import tools.terminal_tool as tt
+    import tools.terminal_tool_backends as tt
 
     captured, fake_cls = _install_fake_backend(monkeypatch)
     env = tt._create_environment(
@@ -982,7 +982,7 @@ def test_factory_rejects_a_kind_it_has_no_provisioner_for(monkeypatch, bad):
     is called, so an unimplemented kind never becomes a request the server
     would answer with a confusing 404. Everything else is the server's to
     validate."""
-    import tools.terminal_tool as tt
+    import tools.terminal_tool_backends as tt
 
     _install_fake_backend(monkeypatch)
     with pytest.raises(ValueError, match="unsupported apiVersion/kind"):
@@ -995,6 +995,7 @@ def test_factory_rejects_a_kind_it_has_no_provisioner_for(monkeypatch, bad):
 
 def test_check_requirements_kubernetes_missing_client(monkeypatch):
     import tools.terminal_tool as tt
+    import tools.terminal_tool_backends as ttb
 
     monkeypatch.setattr(tt, "_get_env_config", lambda: {"env_type": "kubernetes"})
     import importlib.util as _ilu
@@ -1006,18 +1007,19 @@ def test_check_requirements_kubernetes_missing_client(monkeypatch):
             return None
         return real_find_spec(name, *a, **k)
 
-    monkeypatch.setattr(tt.importlib.util, "find_spec", fake_find_spec)
+    monkeypatch.setattr(ttb.importlib.util, "find_spec", fake_find_spec)
     assert tt.check_terminal_requirements() is False
 
 
 def test_check_requirements_kubernetes_present(monkeypatch):
     import tools.terminal_tool as tt
+    import tools.terminal_tool_backends as ttb
 
     monkeypatch.setattr(
         tt, "_get_env_config",
         lambda: {"env_type": "kubernetes", "kubernetes": {"namespace": "hermes"}},
     )
-    monkeypatch.setattr(tt.importlib.util, "find_spec", lambda name, *a, **k: object())
+    monkeypatch.setattr(ttb.importlib.util, "find_spec", lambda name, *a, **k: object())
     assert tt.check_terminal_requirements() is True
 
 
@@ -1026,12 +1028,13 @@ def test_check_requirements_does_not_validate_config(monkeypatch):
     problems surface as the factory's ValueError or the API server's 400 —
     both name the offender, which a False here never could."""
     import tools.terminal_tool as tt
+    import tools.terminal_tool_backends as ttb
 
     monkeypatch.setattr(
         tt, "_get_env_config",
         lambda: {"env_type": "kubernetes", "kubernetes": {"provisioner": "nope"}},
     )
-    monkeypatch.setattr(tt.importlib.util, "find_spec", lambda name, *a, **k: object())
+    monkeypatch.setattr(ttb.importlib.util, "find_spec", lambda name, *a, **k: object())
     assert tt.check_terminal_requirements() is True
 
 
@@ -1039,7 +1042,7 @@ def test_live_terminal_tool_kubernetes_container_config(monkeypatch):
     """Regression pin for the two spots the upstream PR missed at first: the
     image-selection ladder and the container_config builder in terminal_tool().
 
-    Drives the real terminal_tool() entry path with _create_environment stubbed,
+    Drives the real terminal_tool() entry path with _create_configured_env stubbed,
     so no cluster is needed.
     """
     import uuid
@@ -1056,13 +1059,15 @@ def test_live_terminal_tool_kubernetes_container_config(monkeypatch):
 
     captured = {}
 
-    def _fake_create_environment(**kwargs):
+    def _fake_create_environment(config, env_type, **kwargs):
+        kwargs["config"] = config
+        kwargs["env_type"] = env_type
         captured.update(kwargs)
         mock_env = MagicMock()
         mock_env.execute.return_value = {"output": "", "returncode": 0}
         return mock_env
 
-    monkeypatch.setattr(tt, "_create_environment", _fake_create_environment)
+    monkeypatch.setattr(tt, "_create_configured_env", _fake_create_environment)
     monkeypatch.setattr(tt, "_check_all_guards", lambda *a, **kw: {"approved": True})
     monkeypatch.setattr(tt, "_start_cleanup_thread", lambda: None)
 
@@ -1089,9 +1094,9 @@ def test_live_terminal_tool_kubernetes_container_config(monkeypatch):
             tt._active_environments.pop(unique_task_id, None)
         tt._task_env_overrides.pop(unique_task_id, None)
 
-    assert captured, "_create_environment was never called"
-    cc = captured.get("container_config")
-    assert cc is not None, "container_config was None — kubernetes missing from the builder"
+    assert captured, "_create_configured_env was never called"
+    cc = captured.get("config")
+    assert cc is not None, "config was None — kubernetes missing from the builder"
     assert cc["kubernetes"]["exec_container_name"] == "devbox"
     assert cc["kubernetes"]["namespace"] == "hermes"
     # Defaults survive a partial payload.
@@ -1518,7 +1523,7 @@ def test_failed_upload_does_not_mark_files_as_synced(monkeypatch, tmp_path):
     raising. A silent failure therefore marked the credential files as synced
     and never retried them — the session pod runs without them, with nothing in
     the logs."""
-    from tools.environments.file_sync import FileSyncManager
+    from terminal_backends.file_sync import FileSyncManager
 
     creds = tmp_path / "creds.json"
     creds.write_text("secret")
@@ -1550,7 +1555,7 @@ def test_kubernetes_skips_the_dangerous_command_guards_when_trusted():
     """trusted_sandbox (default) treats the pod as disposable and skips the
     approval layer; setting it false keeps the prompts on."""
     from tools.approval import _should_skip_container_guards
-    from tools.environments.kubernetes import (
+    from terminal_backends.kubernetes import (
         merge_kubernetes_config, trusted_sandbox,
     )
 
@@ -1659,7 +1664,7 @@ def test_yaml_boolean_off_disables_owner_references():
     the string made the documented syntax a silent no-op."""
     import yaml
 
-    from tools.environments.kubernetes import owner_reference_disabled
+    from terminal_backends.kubernetes import owner_reference_disabled
 
     parsed = yaml.safe_load("owner_reference: off")
     assert parsed["owner_reference"] is False
@@ -1675,7 +1680,7 @@ def test_a_sidecar_with_a_shared_pid_namespace_is_warned_about():
     /proc/<pid>/environ and a Secret mounted only into it. The template
     comment called that "harmless here: there is one container" — true until
     an operator adds the mesh proxy the code elsewhere anticipates."""
-    from tools.environments.kubernetes import preflight_spec
+    from terminal_backends.kubernetes import preflight_spec
 
     two = _starter_object()
     two["spec"]["containers"].append({"name": "istio-proxy", "image": "proxy:1"})
@@ -1830,7 +1835,7 @@ def test_a_stuck_terminating_pod_is_named_not_blamed_on_the_image_pull(monkeypat
 
     # Fake clock: the real path waits 30s per attempt, which is not something
     # a unit test should spend twice.
-    import tools.environments.kubernetes as k8s_mod
+    import terminal_backends.kubernetes as k8s_mod
 
     ticks = iter([0.0] + [i * 10.0 for i in range(1, 200)])
     monkeypatch.setattr(k8s_mod.time, "monotonic", lambda: next(ticks))
@@ -1851,7 +1856,7 @@ def test_preflight_warns_about_secrets_in_the_session_pod():
     holding `pods create` could omit the label anyway — it defended against
     your own config, not a compromised agent. Checked here instead, where it
     fires at config time and names the field."""
-    from tools.environments.kubernetes import preflight_spec
+    from terminal_backends.kubernetes import preflight_spec
 
     obj = _starter_object()
     obj["spec"]["volumes"].append(
@@ -1870,7 +1875,7 @@ def test_preflight_catches_what_the_api_server_cannot():
     a green `hermes doctor`, then misbehaved with no operator-facing signal.
     Every check here is a question about how Hermes USES the pod, which no
     admission controller has an opinion on — so nobody asks it unless we do."""
-    from tools.environments.kubernetes import preflight_spec
+    from terminal_backends.kubernetes import preflight_spec
 
     # A container the exec target does not name: valid Kubernetes, useless pod.
     errors, _ = preflight_spec(_kcfg(
@@ -1922,7 +1927,7 @@ def test_a_missing_spec_falls_back_to_the_shipped_default():
     """An unset spec means the documented default pod — the exact
     STARTER_SESSION_OBJECT spec, not an approximation — and it must pass
     preflight clean. metadata alone is not a pod; the fallback covers it too."""
-    from tools.environments.kubernetes import (
+    from terminal_backends.kubernetes import (
         STARTER_SESSION_OBJECT, preflight_spec,
     )
 
@@ -1936,7 +1941,7 @@ def test_a_missing_spec_falls_back_to_the_shipped_default():
 def test_the_default_spec_is_not_shared_between_renders():
     """The fallback must be a fresh copy each time: a caller mutating one
     rendered object must not poison the next pod or the shipped constant."""
-    from tools.environments.kubernetes import STARTER_SESSION_OBJECT
+    from terminal_backends.kubernetes import STARTER_SESSION_OBJECT
 
     first = render_session_object(_kcfg(pod_template_raw={}))
     first["spec"]["containers"][0]["image"] = "mutated:1"
@@ -2013,7 +2018,7 @@ def test_namespace_is_not_resolved_from_an_environment_variable(monkeypatch):
     """HERMES_POD_NAMESPACE was a redundant third source: in-cluster the kubelet
     projects the namespace and out-of-cluster the kubeconfig context or the
     config key covers it."""
-    import tools.environments.kubernetes as k8s_mod
+    import terminal_backends.kubernetes as k8s_mod
 
     monkeypatch.setenv("HERMES_POD_NAMESPACE", "from-env")
     monkeypatch.setenv("KUBECONFIG", "/nonexistent/kubeconfig")
@@ -2053,7 +2058,7 @@ def test_namespace_resolution_prefers_kubeconfig_context_over_sa_file(
     default namespace, then the projected ServiceAccount namespace file.
     An operator driving a remote cluster from inside another cluster's pod
     should land where their kubeconfig points, not in the pod's namespace."""
-    import tools.environments.kubernetes as k8s_mod
+    import terminal_backends.kubernetes as k8s_mod
 
     kubeconfig = tmp_path / "kubeconfig"
     kubeconfig.write_text(_KUBECONFIG_WITH_NAMESPACES, encoding="utf-8")
@@ -2114,7 +2119,7 @@ def test_kubernetes_blob_is_only_bridged_for_the_kubernetes_backend():
 # ---------------------------------------------------------------------------
 # The shipped cluster manifests say what they actually do
 #
-# The controls are documented in website/docs/user-guide/kubernetes.md now,
+# The controls are documented in apps/docs/content/en/user-guide/kubernetes.md now,
 # failure mode with real consequences: an operator who believes Hermes is
 # enforcing something stops enforcing it themselves.
 # ---------------------------------------------------------------------------
@@ -2228,7 +2233,7 @@ def _doctor_rbac_reviews(kcfg):
     import importlib.util
 
     import kubernetes.client as kclient
-    from hermes_cli import doctor
+    from hermes_cli import doctor_tools as doctor
 
     seen: list = []
 
@@ -2267,7 +2272,7 @@ def _doctor_rbac_reviews(kcfg):
     kclient.V1SelfSubjectAccessReview = _Review
     kclient.AuthorizationV1Api = _AuthApi
 
-    import tools.environments.kubernetes as k8s_mod
+    import terminal_backends.kubernetes as k8s_mod
     import tools.terminal_tool as tt
 
     saved = (importlib.util.find_spec, k8s_mod.load_core_api,
@@ -2297,7 +2302,7 @@ def test_doctor_dry_runs_the_rendered_pod_with_strict_field_validation():
     "Warning: 299 - unknown field" header, so Warn is indistinguishable from
     success. doctor submits the real rendered pod as a dry-run create so the
     server names the offending path here, not at the first session."""
-    from hermes_cli import doctor
+    from hermes_cli import doctor_tools as doctor
 
     core = MagicMock()
     doctor._dry_run_pod_template(_kcfg(), "hermes", core, [])
@@ -2317,7 +2322,7 @@ def test_doctor_reports_the_api_servers_rejection_as_a_failure():
     `create pods` is allowed, so a 403 here is a verdict about the pod, not a
     permission problem — reporting it as "skipped" hid the failures doctor
     exists to surface. Only a transient error (429, 5xx, network) is a warning."""
-    from hermes_cli import doctor
+    from hermes_cli import doctor_tools as doctor
     from kubernetes.client.exceptions import ApiException
 
     for status, reason in ((400, "Bad Request"), (422, "Unprocessable Entity"),
@@ -2560,7 +2565,7 @@ def test_cleanup_is_final_for_background_pollers(monkeypatch):
 def test_instance_discriminator_is_process_scoped(monkeypatch):
     """Two Hermes processes in ONE agent pod share the pod UID; seeded from it
     alone they adopted and deleted each other's workspace."""
-    import tools.environments.kubernetes as k8s_mod
+    import terminal_backends.kubernetes as k8s_mod
 
     monkeypatch.setattr(k8s_mod.os, "getpid", lambda: 1111)
     a = k8s_mod._instance_discriminator("pod-uid")
@@ -2614,7 +2619,7 @@ def test_cd_guard_126_hint_names_the_vanished_cwd():
     (_pod_with(deletion="2026-08-07T00:00:00Z"), True),
 ])
 def test_pod_cannot_exec_covers_present_but_dead_shapes(pod, dead):
-    from tools.environments.kubernetes import pod_cannot_exec
+    from terminal_backends.kubernetes import pod_cannot_exec
 
     assert pod_cannot_exec(pod, "workspace") is dead
 
@@ -2722,7 +2727,7 @@ def test_api_calls_carry_a_request_timeout():
     """Unset, urllib3 builds no Timeout at all, so a blackholed apiserver
     pins the calling thread forever and ready_timeout_seconds — checked only
     BETWEEN polls — can never expire."""
-    from tools.environments.kubernetes import API_TIMEOUT, api_call
+    from terminal_backends.kubernetes import API_TIMEOUT, api_call
 
     seen = {}
     api_call(lambda **kw: seen.update(kw), namespace="hermes")
@@ -2738,7 +2743,7 @@ def test_api_calls_carry_a_request_timeout():
 def test_transient_statuses_retry_and_terminal_ones_do_not(monkeypatch, status,
                                                            attempts):
     from kubernetes.client.exceptions import ApiException
-    from tools.environments.kubernetes import api_call
+    from terminal_backends.kubernetes import api_call
 
     monkeypatch.setattr(time, "sleep", lambda _s: None)
     calls = {"n": 0}
@@ -2761,7 +2766,7 @@ def test_a_401_reloads_credentials_once_then_surfaces(monkeypatch):
     """A long-lived agent outlives its projected token; nothing retried the
     call that raced the rotation."""
     from kubernetes.client.exceptions import ApiException
-    import tools.environments.kubernetes as k8s_mod
+    import terminal_backends.kubernetes as k8s_mod
 
     reloads = {"n": 0}
     monkeypatch.setattr(k8s_mod, "_reload_kubernetes_auth",
@@ -2788,7 +2793,7 @@ def test_a_401_reloads_credentials_once_then_surfaces(monkeypatch):
 def test_stdin_upload_bounds_the_write_phase(monkeypatch, tmp_path):
     """The deadline used to be established AFTER the write loop, so the phase
     most likely to block (a remote tar that stopped draining) was unbounded."""
-    monkeypatch.setattr("tools.environments.base.is_interrupted", lambda: False)
+    monkeypatch.setattr("terminal_backends.environment.is_interrupted", lambda: False)
     env = _make_k8s_env(monkeypatch, [("", 0)])
 
     class _WedgedStdin(_FakeWSClient):
@@ -2821,7 +2826,7 @@ def test_the_backend_never_lists_pods():
     namespace; nothing in the backend needs it, and the shipped Role does not
     grant it. This pins that no code path reintroduces one."""
     import inspect
-    import tools.environments.kubernetes as k8s_mod
+    import terminal_backends.kubernetes as k8s_mod
 
     assert "list_namespaced_pod" not in inspect.getsource(k8s_mod)
     assert not hasattr(_provisioner_with_api(MagicMock()), "reap_orphans")
@@ -2883,7 +2888,7 @@ def test_exec_connect_is_bounded(monkeypatch):
     """kubernetes.stream.stream() ignores _request_timeout, and every other
     deadline in the module is computed AFTER the connect returns — so a peer
     that accepts and then goes silent used to pin the caller's thread."""
-    import tools.environments.kubernetes as k8s_mod
+    import terminal_backends.kubernetes as k8s_mod
 
     monkeypatch.setattr(k8s_mod, "API_TIMEOUT", (0.2, 0.3))
     env = _make_k8s_env(monkeypatch, [("", 0)])

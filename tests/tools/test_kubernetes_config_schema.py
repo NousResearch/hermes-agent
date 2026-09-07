@@ -48,7 +48,7 @@ def test_default_config_mirrors_the_backend_schema():
     the pin.
     """
     from hermes_cli.config_defaults import DEFAULT_CONFIG
-    from tools.environments.kubernetes import DEFAULT_KUBERNETES_CONFIG
+    from terminal_backends.kubernetes import DEFAULT_KUBERNETES_CONFIG
 
     assert DEFAULT_CONFIG["terminal"]["kubernetes"] == DEFAULT_KUBERNETES_CONFIG
 
@@ -63,8 +63,8 @@ def test_the_web_settings_provisioner_enum_cannot_drift():
     Asserted as derivation, not as equality-today: equality passes trivially
     while the copy is still a literal. Patching the source of truth and
     re-reading the options proves the schema FOLLOWS it."""
-    import tools.environments.kubernetes as k8s
-    from hermes_cli.web_server import (
+    import terminal_backends.kubernetes as k8s
+    from hermes_cli.web_server_config import (
         _SCHEMA_OVERRIDES,
         _kubernetes_kind_options,
     )
@@ -106,8 +106,7 @@ def test_kubernetes_is_bridged_by_all_three_config_paths():
 
     # cli.py and gateway/run.py hold their own literal maps. Extract the
     # MAPPING (data, not code shape) so the pin survives a refactor.
-    assert _extract_terminal_env_map(cli, "load_cli_config").get(
-        "kubernetes") == "TERMINAL_KUBERNETES"
+    assert cli._TERMINAL_ENV_MAPPINGS.get("kubernetes") == "TERMINAL_KUBERNETES"
     assert _extract_terminal_env_map(gateway_run, None).get(
         "kubernetes") == "TERMINAL_KUBERNETES"
 
@@ -272,7 +271,7 @@ def test_the_config_example_parses_and_matches_the_schema():
     other test would catch — the example is comments, so nothing loads it."""
     import yaml
 
-    from tools.environments.kubernetes import (
+    from terminal_backends.kubernetes import (
         DEFAULT_KUBERNETES_CONFIG, resolve_provisioner_kind, session_cwd,
     )
 
@@ -320,7 +319,7 @@ def test_user_facing_docs_do_not_advertise_deleted_keys():
     gone = ("pod_template_overrides", "spec_overrides", "template_ref",
             "use_claim", "runtime_class_name", "security_context", "warm_pool")
     for relative in ("cli-config.yaml.example",
-                     "website/docs/user-guide/configuration.md"):
+                     "apps/docs/content/en/user-guide/configuration.mdx"):
         text = (REPO_ROOT / relative).read_text(encoding="utf-8")
         for key in gone:
             assert key not in text, f"{relative} still documents {key}"
@@ -334,8 +333,8 @@ def test_docs_do_not_promise_a_pod_per_session():
     /workspace and the synced credential files.  The docs said "each session in
     its own pod", which reads as a per-user boundary and is exactly the wrong
     thing to believe when deciding who may talk to a gateway."""
-    for relative in ("README.md", "website/docs/user-guide/kubernetes.md",
-                     "website/docs/user-guide/configuration.md"):
+    for relative in ("README.md", "apps/docs/content/en/user-guide/kubernetes.md",
+                     "apps/docs/content/en/user-guide/configuration.mdx"):
         text = (REPO_ROOT / relative).read_text(encoding="utf-8")
         for claim in ("per-session pod", "each session in its own pod",
                       "Runs each session in its own"):
@@ -358,7 +357,7 @@ def test_the_documented_starter_object_is_the_shipped_one():
 
     import yaml
 
-    from tools.environments.kubernetes import STARTER_SESSION_OBJECT
+    from terminal_backends.kubernetes import STARTER_SESSION_OBJECT
 
     doc = (REPO_ROOT / "website" / "docs" / "user-guide"
            / "kubernetes.md").read_text(encoding="utf-8")
@@ -374,7 +373,7 @@ def test_the_documented_starter_object_is_the_shipped_one():
 def test_the_kubernetes_page_documents_every_parameter():
     """Eight keys, and an operator should be able to look each one up. A key
     added without a docs entry is a key nobody can discover."""
-    from tools.environments.kubernetes import DEFAULT_KUBERNETES_CONFIG
+    from terminal_backends.kubernetes import DEFAULT_KUBERNETES_CONFIG
 
     doc = (REPO_ROOT / "website" / "docs" / "user-guide"
            / "kubernetes.md").read_text(encoding="utf-8")
@@ -393,7 +392,7 @@ def test_backend_modules_import_without_the_kubernetes_sdk():
     import importlib
     import sys
 
-    modules = ("tools.environments.kubernetes",)
+    modules = ("terminal_backends.kubernetes",)
     saved_modules = {
         name: sys.modules.pop(name)
         for name in list(sys.modules)
@@ -422,14 +421,14 @@ def test_backend_modules_import_without_the_kubernetes_sdk():
         sys.modules.update(saved_modules)
         # sys.modules is not the only place a module lives: importlib also
         # rebinds the submodule as an ATTRIBUTE of its parent package. Restore
-        # that too, or `import tools.environments.kubernetes` (sys.modules ->
-        # the original) and `from tools.environments import kubernetes` (the
+        # that too, or `import terminal_backends.kubernetes` (sys.modules ->
+        # the original) and `from terminal_backends import kubernetes` (the
         # package attribute -> the re-imported copy) hand out two different
         # module objects for the rest of the session. A test that monkeypatches
         # one then exercises code holding the other, which made
         # test_exec_connect_is_bounded fail deterministically whenever this
         # file was collected first.
-        parent = sys.modules.get("tools.environments")
+        parent = sys.modules.get("terminal_backends")
         if parent is not None:
             for name in modules:
                 leaf = name.rsplit(".", 1)[-1]

@@ -29,7 +29,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-_REMOTE_SANDBOX = frozenset({"modal", "managed_modal", "daytona", "vercel_sandbox"})
+_REMOTE_SANDBOX = frozenset({"modal", "managed_modal", "daytona", "vercel_sandbox", "kubernetes"})
 
 _availability_override: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "approval_boundary_availability", default=None)

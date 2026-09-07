@@ -164,6 +164,9 @@ def _docker_volume_uses_host_path(volume_spec: str) -> bool:
 
 def _docker_has_host_access(config: dict[str, Any]) -> bool:
     """Return True when a Docker sandbox exposes host paths through bind mounts."""
+    if config.get("env_type") == "kubernetes":
+        from terminal_backends import kubernetes as _k8s
+        return not _k8s.trusted_sandbox(_k8s.merge_kubernetes_config(config.get("kubernetes")))
     if config.get("env_type") != "docker":
         return False
     # With the flag on, a session's own workspace is bound at /workspace even when the launch dir
@@ -400,6 +403,11 @@ def register_task_env_overrides(task_id: str, overrides: dict[str, Any]):
     Keyed like ``_session_cwd`` — routed-profile qualified (:func:`_qualify_task_key`) — so two
     profiles registering the same task id never read each other's image/cwd (#123989).
     """
+    if "kubernetes_image" in overrides:
+        raise ValueError(
+            "Kubernetes session images are declared in terminal.kubernetes.spec; "
+            "per-task kubernetes_image overrides are unsupported."
+        )
     _task_env_overrides[_qualify_task_key(task_id)] = overrides
 
     new_cwd = overrides.get("cwd")
@@ -1006,7 +1014,19 @@ def _get_env_config() -> dict[str, Any]:
     else:
         docker_forward_env, docker_volumes, docker_env, docker_extra_args, docker_shm_size = [], [], {}, [], "1g"
 
-    cwd, host_cwd = _resolve_config_cwd(env_type, mount_docker_cwd)
+    if env_type == "kubernetes":
+        from terminal_backends.kubernetes import merge_kubernetes_config
+        kubernetes_config = merge_kubernetes_config(
+            _parse_env_var("TERMINAL_KUBERNETES", "{}", json.loads, "valid JSON")
+        )
+    else:
+        kubernetes_config = {}
+
+    if env_type == "kubernetes" and not _tenv("TERMINAL_CWD"):
+        from terminal_backends.kubernetes import session_cwd
+        cwd, host_cwd = session_cwd(kubernetes_config), None
+    else:
+        cwd, host_cwd = _resolve_config_cwd(env_type, mount_docker_cwd)
 
     return {
         "env_type": env_type,
@@ -1018,6 +1038,7 @@ def _get_env_config() -> dict[str, Any]:
         "daytona_image": _tenv("TERMINAL_DAYTONA_IMAGE", default_image),
         "vercel_runtime": _tenv("TERMINAL_VERCEL_RUNTIME", "").strip(),
         "vercel_image": _tenv("TERMINAL_VERCEL_IMAGE", "").strip(),
+        "kubernetes": kubernetes_config,
         "cwd": cwd,
         "host_cwd": host_cwd,
         "docker_mount_cwd_to_workspace": mount_docker_cwd,

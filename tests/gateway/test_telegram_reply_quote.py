@@ -167,3 +167,20 @@ def test_quote_from_rich_message_uses_only_the_selected_rich_texts():
 
     assert quoted("Item A: deploy fix") == "Item B: rotate keys"
     assert quoted("Cronjob Response: ops") == "Cronjob Response: ops\n…\nItem B: rotate keys"
+
+
+def test_empty_rich_quote_marks_quote_suppressed():
+    """A Bot API 10.4 rich selection with no textual content keeps reply_to_text=None
+    and flags reply_to_quote_suppressed so downstream recovery does not expand the message."""
+    from types import MappingProxyType
+
+    from gateway.platforms.event import MessageType
+
+    msg = _make_message(text="explain this", reply_to_text="Original message")
+    msg.quote = SimpleNamespace(text="", position=0, api_kwargs=MappingProxyType({"rich_texts": [[]]}))
+
+    event = _make_adapter()._build_message_event(msg, MessageType.TEXT)
+
+    assert event.reply_to_message_id == "42"
+    assert event.reply_to_text is None
+    assert event.reply_to_quote_suppressed is True

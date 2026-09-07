@@ -175,6 +175,9 @@ def _validate_native(runner, event, provenance=None, fresh_roles=False):
             _refuse(event, 'invalid_params', name)
     if event.reply_expected is not None and type(event.reply_expected) is not bool:
         _refuse(event, 'invalid_params', 'reply_expected')
+    for name in ('reply_to_context_explicit', 'reply_to_quote_suppressed'):
+        if type(getattr(event, name)) is not bool:
+            _refuse(event, 'invalid_params', name)
     for name in _VOICE_FIELDS:
         if type(getattr(event, name)) is not bool:
             _refuse(event, 'invalid_params', name)
@@ -298,6 +301,10 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
     # its fingerprint. Explicit context (including an empty skill list) is exact.
     envelope['event'].update({name: deepcopy(getattr(event, name)) for name in _CONTEXT_FIELDS
                               if getattr(event, name) is not None})
+    if event.reply_to_message_id and not event.reply_to_text:
+        envelope['event']['reply_to_context_explicit'] = event.reply_to_context_explicit
+        if event.reply_to_quote_suppressed:
+            envelope['event']['reply_to_quote_suppressed'] = True
     if event.inherit_channel_pin is True:  # synthetic goal/resume turn reuses the session's pins (#126109)
         envelope['event']['inherit_channel_pin'] = True
         if event._goal_round:
@@ -327,10 +334,17 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
         if entry is not None and event.message_id is not None:
             legacy = deepcopy(payload)
             legacy['native_text_v1'].pop('provenance')
+            legacy_without_reply_flags = deepcopy(legacy)
+            legacy_envelope = legacy_without_reply_flags.get('native_text_v1')
+            if isinstance(legacy_envelope, dict):
+                legacy_event = legacy_envelope.get('event')
+                if isinstance(legacy_event, dict):
+                    legacy_event.pop('reply_to_context_explicit', None)
+                    legacy_event.pop('reply_to_quote_suppressed', None)
             for row in authority_persistence(authority).admissions.match(
                     session_id=entry.session_id, request_id=event.message_id):
-                if row.request_id == event.message_id and row.payload == legacy:
-                    return legacy
+                if row.request_id == event.message_id and row.payload in (legacy, legacy_without_reply_flags):
+                    return row.payload
     return payload
 
 
@@ -363,6 +377,10 @@ def restore_native(payload, runner=None):
                         message_type=MessageType(envelope.get('message_type', 'text')),
                         media_urls=restore_native_media(envelope.get('media', [])),
                         **deepcopy(envelope['event']))
+    if ('reply_to_context_explicit' not in envelope['event']
+            and event.reply_to_message_id and not event.reply_to_text):
+        # Rows written before the explicit-anchor field existed never expanded ID-only replies.
+        event.reply_to_context_explicit = False
     from gateway.session_moa_turn import restore_moa_turn
     restore_moa_turn(envelope, event)
     if 'webhook_delivery' in envelope:

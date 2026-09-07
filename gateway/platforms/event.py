@@ -157,6 +157,11 @@ class MessageEvent:
     reply_to_author_id: Optional[str] = None
     reply_to_author_name: Optional[str] = None
     reply_to_is_own_message: bool = False  # True when the user replied to this bot/assistant's message
+    # False for platform routing anchors that are not explicit user replies, such as thread/topic roots.
+    reply_to_context_explicit: bool = True
+    # True when an adapter intentionally suppressed quote text (e.g. Telegram empty rich selection)
+    # so transcript recovery must not expand the whole replied-to message.
+    reply_to_quote_suppressed: bool = False
     # Structured interactive-prompt reply (relay only): {prompt_id, option_id, label?,
     # prompt_message_id?}; routed to the approval/slash-confirm/clarify resolvers BEFORE dispatch.
     prompt_response: Optional[dict[str, Any]] = None
@@ -378,9 +383,13 @@ class MessageEvent:
         return mine is not None and mine == other._burst_sender()
 
     def _replies_to_message(self) -> bool:
-        # The quote is what reaches the model; an id alone (a Matrix thread's falling-back
-        # in_reply_to, a Telegram quote nothing could recover) carries no reply context.
-        return bool(self.reply_to_text)
+        # Quoted text or an explicit, unsuppressed ID-only target (voice/media) reaches the model;
+        # routing anchors (Slack thread_ts, Telegram topic root, Matrix falling-back in_reply_to)
+        # and intentionally empty rich selections carry no reply context.
+        return bool(
+            self.reply_to_text
+            or (self.reply_to_message_id and self.reply_to_context_explicit and not self.reply_to_quote_suppressed)
+        )
 
     def reply_context(self) -> tuple:
         return (self.reply_to_message_id, self.reply_to_text, self.reply_to_author_id,
@@ -390,7 +399,8 @@ class MessageEvent:
         """True when both events reply to a message and their reply contexts differ. A merged
         event has room for only one reply context."""
         return (self._replies_to_message() and other._replies_to_message()
-                and self.reply_context() != other.reply_context())
+                and (self.reply_context(), bool(self.reply_to_context_explicit), bool(self.reply_to_quote_suppressed))
+                != (other.reply_context(), bool(other.reply_to_context_explicit), bool(other.reply_to_quote_suppressed)))
 
     def absorb_reply_context(self, other: "MessageEvent") -> None:
         """One turn now answers *other* too: take its reply context if this event has none."""
@@ -398,6 +408,8 @@ class MessageEvent:
             return
         (self.reply_to_message_id, self.reply_to_text, self.reply_to_author_id,
          self.reply_to_author_name, self.reply_to_is_own_message) = other.reply_context()
+        self.reply_to_context_explicit = other.reply_to_context_explicit
+        self.reply_to_quote_suppressed = other.reply_to_quote_suppressed
 
     def absorb_debounced_text(self, other: "MessageEvent") -> None:
         """This held (debounced) turn now carries *other*'s text as well."""
@@ -416,6 +428,7 @@ class MessageEvent:
         instead of to the first sender while it carries the second sender's text. Literal text from
         either input (``allow_gateway_control`` off) keeps the merged turn literal."""
         self.absorb_reply_expected(other)
+        self.absorb_reply_context(other)
         self.allow_gateway_control = self.allow_gateway_control and other.allow_gateway_control
         if self.sender_id() != other.sender_id():
             self.user_id = self.user_name = ""

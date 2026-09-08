@@ -1863,6 +1863,22 @@ class TestExpandedOverflowPatterns:
         assert result.reason == FailoverReason.context_overflow
         assert result.should_compress is True
 
+    def test_omniroute_wrapped_context_limit_without_status_triggers_compression(self):
+        # Same provider error after a custom-provider wrapper dropped both the
+        # status code and the body: only the message text is left to go on.
+        e = Exception(
+            "HTTP 400: Request requires approximately 278690 tokens, but the "
+            "largest known context limit in this combo is 272000 tokens. "
+            "Reduce or compact the request context."
+        )
+        result = classify_api_error(
+            e, provider="custom", model="subscriptions-quality",
+            approx_tokens=191_765, context_length=272_000,
+        )
+        assert result.reason == FailoverReason.context_overflow
+        assert result.retryable is True
+        assert result.should_compress is True
+
     def test_request_too_large_message_only_is_payload_too_large(self):
         # Anthropic's structured 413 type re-wrapped by a proxy with no
         # status attribute — was falling through to `unknown`.

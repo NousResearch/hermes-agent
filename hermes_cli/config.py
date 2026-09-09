@@ -42,7 +42,7 @@ from hermes_constants import (
     apply_secure_dir_policy, get_managed_system)
 # Re-export from hermes_constants — canonical definition lives there.
 from hermes_constants import LAUNCH_ONLY_ENV_KEYS, get_hermes_home, is_launch_only_env_key, get_process_hermes_home
-from utils import atomic_replace, fast_safe_load, file_cache_version, file_signature, mkstemp_beside
+from utils import atomic_replace, atomic_write_text, fast_safe_load, file_cache_version, file_signature, mkstemp_beside
 from utils.files import read_regular_text
 from hermes_cli.config_set_scalars import _legacy_boolean_word, _looks_structured_value, is_plugin_text, parse_setting_text
 from hermes_cli.config_issues import ConfigIssue, _issue
@@ -2178,33 +2178,30 @@ def _env_write_lock(env_path: Path):
 
 
 def _write_env_lines(env_path: Path, lines: list, *, preserve_mode: bool, newline: Optional[str] = None) -> None:
-    """Atomically replace ``.env`` (tmp + fsync + rename); ``newline=""`` keeps the lines' own endings. ``preserve_mode``
-    keeps the file's mode (0640 for Docker mounts) over ``_secure_file``'s 0600; a new file is always secured."""
-    original_mode = None
-    try:
-        original_mode = stat.S_IMODE(env_path.stat().st_mode) if preserve_mode else None
-    except OSError:
+    """Atomically replace ``.env`` without changing an existing file's owner.
+
+    ``preserve_mode=False`` still preserves ownership during the swap, then
+    tightens permissions to 0600.  New files are always secured.  ``newline``
+    keeps the text stream's line-ending contract: ``None`` translates ``\n``
+    to ``os.linesep`` (the default ``open()`` behavior), ``""``/``"\n"`` keep
+    the lines' own endings, any other value replaces ``\n`` with it.
+    """
+    existed = env_path.exists()
+    content = "".join(lines)
+    if newline == "" or newline == "\n":
         pass
-    fd, tmp_path = mkstemp_beside(env_path, suffix=".tmp", prefix=".env_")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as f:
-            f.writelines(lines)
-            f.flush()
-            os.fsync(f.fileno())
-        atomic_replace(tmp_path, env_path)
-    except BaseException:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
-        raise
-    if original_mode is not None:
-        try:
-            os.chmod(env_path, original_mode)
-        except OSError:
-            pass
+    elif newline is None:
+        if os.linesep != "\n":
+            content = content.replace("\n", os.linesep)
     else:
-        _secure_file(env_path)
+        content = content.replace("\n", newline)
+    atomic_write_text(
+        env_path,
+        content,
+        preserve_mode=preserve_mode and existed,
+        preserve_owner=existed,
+        create_mode=0o600,
+    )
 
 
 def _quote_env_value(value: str) -> str:

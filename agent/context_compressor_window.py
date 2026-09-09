@@ -219,6 +219,7 @@ class CompactionWindowMixin:
             pruned_count += offloaded
         if getattr(self, "tail_mode", "lean") == "lean":
             plan = self._demote_stale_tail_tools(plan, end)
+            plan = self._truncate_oversized_tail_assistants(plan, end)
         return plan, pruned_count
 
     def _assemble_with_archive_list(

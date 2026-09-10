@@ -584,19 +584,35 @@ class MemoryManager:
             _redact_for_provider, clean_user_content, assistant_content, _copy_containers(messages),
             secrets=_registered_secrets(), memo=self._scrub_memo))
 
+        snapshot_providers = [p for p in providers
+                              if getattr(p, "sync_turn_snapshot_version", 0) == 1]
+        snapshot = None
+        if snapshot_providers:
+            from agent.memory_sync_snapshot import snapshot_completed_turn
+            snapshot = snapshot_completed_turn(
+                messages, session_id=session_id, user_content=user_content,
+                assistant_content=assistant_content)
+
         def _deliver() -> None:
             try:
                 user, assistant, redacted_messages = scrubbed.result()
             except Exception as e:  # fails closed: an unscrubbed turn never reaches a provider
                 logger.warning("Memory sync skipped, the turn could not be scrubbed: %s", e, exc_info=True)
                 return
+            redacted_snapshot = None
+            if snapshot is not None:
+                redacted_snapshot = snapshot_completed_turn(
+                    redacted_messages, session_id=session_id, user_content=user,
+                    assistant_content=assistant)
             optional_kwargs = {"messages": redacted_messages, "turn_author": turn_author}
 
             def _sync(provider: MemoryProvider) -> None:
                 kwargs: dict[str, Any] = {"session_id": session_id}
                 for keyword, value in optional_kwargs.items():
                     if value is not None and self._provider_sync_accepts(provider, keyword):
-                        kwargs[keyword] = value
+                        kwargs[keyword] = (redacted_snapshot
+                                           if keyword == "messages" and provider in snapshot_providers
+                                           else value)
                 self._call_unless_stalled(provider, lambda: provider.sync_turn(user, assistant, **kwargs))
 
             self._each_provider("sync_turn failed", _sync, level=logging.WARNING, providers=providers)

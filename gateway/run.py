@@ -2832,10 +2832,12 @@ def _load_gateway_config(config_path: Path | None = None) -> dict:
         config_path = _gateway_config_home() / 'config.yaml'
     try:
         from hermes_cli.config_effective import load_user_config_effective
-        return load_user_config_effective(config_path)
+        cfg = load_user_config_effective(config_path)
     except Exception:
         logger.debug("Could not load gateway config from %s", config_path, exc_info=True)
         return {}
+    from hermes_cli.model_presets import expand_model_presets
+    return expand_model_presets(cfg)
 
 
 from gateway.session_worker_construct import checkpoint_agent_kwargs as _checkpoint_agent_kwargs

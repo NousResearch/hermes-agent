@@ -273,6 +273,8 @@ def load_cli_config() -> dict[str, Any]:
             from hermes_cli.config import _normalize_root_model_keys
 
             file_config = _normalize_root_model_keys(read_config_doc(config_path) or {})
+            from hermes_cli.model_presets import expand_model_presets
+            file_config = expand_model_presets(file_config)
 
             _file_has_terminal_config = "terminal" in file_config
             _merge_file_config(defaults, file_config)

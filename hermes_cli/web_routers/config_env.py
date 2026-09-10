@@ -848,9 +848,19 @@ def _write_custom_endpoint(cfg: dict[str, Any], body: CustomEndpointUpdate) -> t
         model = canonical
         entry["model"] = model
         models_map.setdefault(model, {})
-    if body.context_length and body.context_length > 0:
-        entry["context_length"] = int(body.context_length)
-        entry["models"][model]["context_length"] = int(body.context_length)
+    # ``context_length`` <= 0 is the panel's "Auto" and must CLEAR a stored override:
+    # the old guard (``if body.context_length and body.context_length > 0``) silently
+    # ignored an explicit 0, so clearing the field left the previous pin on disk and the
+    # panel reloaded it — the value appeared to revert the instant it was saved. An
+    # omitted field (None) is a partial update and leaves the override untouched, the same
+    # contract the Settings write-back documents in web_server_config.py.
+    if body.context_length is not None:
+        if body.context_length > 0:
+            entry["context_length"] = int(body.context_length)
+            entry["models"][model]["context_length"] = int(body.context_length)
+        else:
+            entry.pop("context_length", None)
+            entry["models"][model].pop("context_length", None)
 
     # A stored credential (and hand-written headers, which may carry one) is
     # bound to the origin it was entered for: an edit that moves the endpoint

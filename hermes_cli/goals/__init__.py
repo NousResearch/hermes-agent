@@ -75,3 +75,4 @@ __all__ = [
     "run_kanban_goal_loop",
     "save_goal",
 ]
+from hermes_cli.goals.manager import _EXPLORATORY_KEYWORDS, _GOAL_SHAPE_HINTS, _ILLUSTRATIVE_MARKERS, JUDGE_SYSTEM_PROMPT, _classify_goal_shape

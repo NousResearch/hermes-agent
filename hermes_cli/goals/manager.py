@@ -140,6 +140,91 @@ CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE = (
     "gate itself is wrong or cannot pass, say so clearly and stop."
 )
 
+# ---------------------------------------------------------------------
+# Exploratory-goal heuristic (#34196)
+# ---------------------------------------------------------------------
+_EXPLORATORY_KEYWORDS: Tuple[str, ...] = (
+    "review",
+    "reflect",
+    "reflection",
+    "suggest",
+    "suggestions",
+    "explore",
+    "brainstorm",
+    "propose options",
+    "propose some",
+    "analyze",
+    "analysis",
+    "compare",
+    "comparison",
+    "summarize",
+    "summary",
+    "think about",
+    "think through",
+    "consider",
+    "recommend",
+    "recommendation",
+    "observe",
+    "reflect on ways",
+    "ways you can help",
+    "ways to help",
+    "what could",
+    "what would you suggest",
+    "investigate",
+    "audit",
+    "evaluate",
+)
+
+_ILLUSTRATIVE_MARKERS: Tuple[str, ...] = (
+    "for example",
+    "e.g.",
+    "such as",
+    "examples include",
+    "examples:",
+    "maybe",
+    "you could",
+    "could be",
+    "or maybe",
+    "or perhaps",
+    "like writing",
+    "like preparing",
+    "like creating",
+)
+
+
+def _classify_goal_shape(goal: str) -> str:
+    """Classify a goal as 'exploratory', 'illustrative', or 'concrete'."""
+    if not goal:
+        return "concrete"
+    text = goal.lower()
+    is_exploratory = any(kw in text for kw in _EXPLORATORY_KEYWORDS)
+    is_illustrative = any(marker in text for marker in _ILLUSTRATIVE_MARKERS)
+    if is_exploratory:
+        return "exploratory"
+    if is_illustrative:
+        return "illustrative"
+    return "concrete"
+
+
+_GOAL_SHAPE_HINTS: Dict[str, str] = {
+    "exploratory": (
+        "\n\nNote: This goal is EXPLORATORY (review/reflect/suggest/analyze). "
+        "A substantive synthesis or recommendation list IS the deliverable. "
+        "Do not require the agent to manufacture additional artifacts that "
+        "the goal only mentioned as examples. Mark DONE when the response "
+        "meaningfully addresses the stated scope."
+    ),
+    "illustrative": (
+        "\n\nNote: This goal lists possible actions with 'for example' / "
+        "'maybe' / 'you could' markers. Treat those as illustrative "
+        "possibilities, NOT as required deliverables. The agent satisfies "
+        "the goal by addressing the core request — it does not need to "
+        "produce every listed example."
+    ),
+    "concrete": "",
+}
+
+
 _JUDGE_POLICY = (
     "You are a strict judge evaluating whether an autonomous agent has "
     "achieved a user's stated goal. You receive the goal text and the agent's "
@@ -170,6 +255,23 @@ _JUDGE_POLICY = (
     "builds or background jobs: the agent checks on those itself.\n\n"
     "CONTINUE — not done, and there is a concrete next step the agent can "
     "take right now. This is the default when in doubt.\n\n"
+    "- The goal is EXPLORATORY (asks to review, reflect, suggest, explore, "
+    "brainstorm, propose options, analyze, or compare) AND the response "
+    "provides a substantive synthesis / analysis / recommendation that "
+    "addresses the stated scope. For exploratory goals a high-quality "
+    "synthesis IS the deliverable — do NOT keep continuing just to "
+    "manufacture artifacts the goal merely listed as examples of help.\n\n"
+    "Guardrails when judging CONTINUE:\n"
+    "- Do NOT infer 'incomplete' from a file being untracked, unstaged, "
+    "or uncommitted unless the goal explicitly required staging, "
+    "committing, pushing, or a clean working tree.\n"
+    "- Do NOT require a magic phrase like 'goal complete'. A clear final "
+    "answer with the requested content satisfies the goal.\n"
+    "- Treat goal items phrased as 'for example' / 'maybe' / 'you could' "
+    "as illustrative possibilities, NOT required deliverables.\n"
+    "- When the goal scope is narrow (one file, one section, one specific "
+    "change) and the response confirms that exact scope is done, return "
+    "DONE — do not expand scope to neighboring sections.\n\n"
 )
 
 JUDGE_SYSTEM_PROMPT = _JUDGE_POLICY + (
@@ -1025,6 +1127,8 @@ def judge_goal(
         prompt = JUDGE_USER_PROMPT_WITH_SUBGOALS_TEMPLATE.format(subgoals_block=_truncate(subgoals_block, 2000), **common)
     else:
         prompt = JUDGE_USER_PROMPT_TEMPLATE.format(**common)
+        shape_hint = _GOAL_SHAPE_HINTS.get(_classify_goal_shape(goal), "")
+        prompt = prompt + shape_hint
 
     try:
         system = JUDGE_SYSTEM_PROMPT
@@ -1983,6 +2087,10 @@ __all__ = [
     "GoalGate",
     "GoalManager",
     "GoalState",
+    "_EXPLORATORY_KEYWORDS",
+    "_GOAL_SHAPE_HINTS",
+    "_ILLUSTRATIVE_MARKERS",
+    "_classify_goal_shape",
     "clear_goal",
     "count_active_delegations",
     "draft_contract",

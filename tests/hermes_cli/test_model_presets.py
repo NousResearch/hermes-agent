@@ -2,8 +2,19 @@
 from __future__ import annotations
 
 import copy
+import io
 import pytest
-import yaml
+from ruamel.yaml import YAML
+
+
+def _yaml_load(text: str):
+    return YAML(typ="safe").load(text)
+
+
+def _yaml_dump(value) -> str:
+    stream = io.StringIO()
+    YAML(typ="safe").dump(value, stream)
+    return stream.getvalue()
 
 from hermes_cli.model_presets import ModelPresetError, expand_model_presets
 
@@ -12,7 +23,7 @@ def test_documented_preset_example_expands():
     from pathlib import Path
     doc = Path(__file__).resolve().parents[2] / "website/docs/user-guide/configuring-models.md"
     block = doc.read_text().split("## Reusing a named route", 1)[1].split("```yaml", 1)[1].split("```", 1)[0]
-    expanded = expand_model_presets(yaml.safe_load(block))
+    expanded = expand_model_presets(_yaml_load(block))
     assert expanded["delegation"]["fallback_providers"][0]["provider"] == "openai"
 
 
@@ -51,14 +62,14 @@ def test_real_config_loader_expands_and_save_keeps_authored_reference(tmp_path, 
     home = tmp_path / "hermes-home"; home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
     raw = {**routes(), "model": {"model_preset": "fast"}, "auxiliary": {"vision": {"model_preset": "fast"}}}
-    (home / "config.yaml").write_text(yaml.safe_dump(raw), encoding="utf-8")
+    (home / "config.yaml").write_text(_yaml_dump(raw), encoding="utf-8")
     config_mod._RAW_CONFIG_CACHE.clear(); config_mod._LAST_EXPANDED_CONFIG_BY_PATH.clear()
     loaded = config_mod.load_config()
     assert (loaded["model"]["provider"], loaded["model"]["default"]) == ("provider-c", "model-c")
     assert loaded["auxiliary"]["vision"]["reasoning_effort"] == "minimal"
     loaded["display"]["show_thinking"] = False
     config_mod.save_config(loaded)
-    saved = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+    saved = _yaml_load((home / "config.yaml").read_text(encoding="utf-8"))
     assert saved["model"] == {"model_preset": "fast"}
     assert saved["auxiliary"]["vision"]["model_preset"] == "fast"
 
@@ -69,14 +80,14 @@ def test_save_without_default_stripping_reloads_preset_and_removes_injected_rout
     monkeypatch.setenv("HERMES_HOME", str(home))
     raw = {**routes(), "model": {"model_preset": "fast", "context_length": 12345},
            "auxiliary": {"vision": {"model_preset": "fast"}}}
-    (home / "config.yaml").write_text(yaml.safe_dump(raw), encoding="utf-8")
+    (home / "config.yaml").write_text(_yaml_dump(raw), encoding="utf-8")
     config_mod._RAW_CONFIG_CACHE.clear(); config_mod._LAST_EXPANDED_CONFIG_BY_PATH.clear()
     loaded = config_mod.load_config()
     # Simulate defaults injected by provider/auxiliary normalization before an all-default save.
     loaded["model"].update({"base_url": "", "api_key": "", "api_mode": ""})
     loaded["auxiliary"]["vision"].update({"base_url": "", "api_key": "", "api_mode": ""})
     config_mod.save_config(loaded, strip_defaults=False)
-    saved = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+    saved = _yaml_load((home / "config.yaml").read_text(encoding="utf-8"))
     assert saved["model"] == {"model_preset": "fast", "context_length": 12345}
     assert saved["auxiliary"]["vision"]["model_preset"] == "fast"
     assert not {"base_url", "api_key", "api_mode"} & set(saved["auxiliary"]["vision"])
@@ -128,7 +139,7 @@ def test_gateway_and_delegation_loaders_do_not_swallow_invalid_preset_errors(tmp
         delegate_tool_config._load_config()
 
     cfg = tmp_path / "config.yaml"
-    cfg.write_text(yaml.safe_dump({"model": {"model_preset": "missing"}}), encoding="utf-8")
+    cfg.write_text(_yaml_dump({"model": {"model_preset": "missing"}}), encoding="utf-8")
     monkeypatch.setattr("gateway.run._hermes_home", tmp_path)
     runner = SimpleNamespace(_fallback_model=None)
     with pytest.raises(ModelPresetError, match="unknown preset"):
@@ -148,8 +159,8 @@ def test_gateway_and_cron_raw_loaders_expand_temp_home_config(tmp_path, monkeypa
     from cron import scheduler
     from gateway import run as gateway_run
     home = tmp_path / "hermes-home"; home.mkdir()
-    (home / "config.yaml").write_text(yaml.safe_dump({**routes(), "model": {"model_preset": "fast"}}), encoding="utf-8")
-    monkeypatch.setattr(gateway_run, "_load_gateway_config", lambda: yaml.safe_load((home / "config.yaml").read_text()))
+    (home / "config.yaml").write_text(_yaml_dump({**routes(), "model": {"model_preset": "fast"}}), encoding="utf-8")
+    monkeypatch.setattr(gateway_run, "_load_gateway_config", lambda: _yaml_load((home / "config.yaml").read_text()))
     assert gateway_run._resolve_gateway_model(gateway_run._load_gateway_runtime_config()) == "model-c"
     monkeypatch.setattr(scheduler, "_get_hermes_home", lambda: home)
     job_cfg = scheduler._load_cron_job_config({"id": "job-1"}, "job-1", "preset job")
@@ -212,7 +223,7 @@ def test_main_preset_roundtrip_and_deliberate_projected_edits(tmp_path, monkeypa
     if edit == "fallbacks":
         raw["model"]["fallbacks"] = []
     path = tmp_path / "config.yaml"
-    path.write_text(yaml.safe_dump(raw))
+    path.write_text(_yaml_dump(raw))
     c._RAW_CONFIG_CACHE.clear(); c._LAST_EXPANDED_CONFIG_BY_PATH.clear()
     loaded = c.load_config()
     if edit == "reasoning":
@@ -220,7 +231,7 @@ def test_main_preset_roundtrip_and_deliberate_projected_edits(tmp_path, monkeypa
     elif edit == "fallbacks":
         loaded["fallback_providers"] = [{"provider": "edited", "model": "edited"}]
     c.save_config(loaded, strip_defaults=strip_defaults)
-    saved = yaml.safe_load(path.read_text())
+    saved = _yaml_load(path.read_text())
     assert ("model_preset" in saved["model"]) == (edit == "unchanged")
     c._RAW_CONFIG_CACHE.clear(); c._LAST_EXPANDED_CONFIG_BY_PATH.clear()
     reloaded = c.load_config()
@@ -235,13 +246,13 @@ def test_new_route_fields_are_saved_inline_not_as_conflicting_reference(tmp_path
     raw: dict = {"model_presets": {"plain": {"provider": "openrouter", "model": "test/model"}}}
     raw[site] = {"model_preset": "plain"} if site == "delegation" else {"vision": {"model_preset": "plain"}}
     path = tmp_path / "config.yaml"
-    path.write_text(yaml.safe_dump(raw))
+    path.write_text(_yaml_dump(raw))
     c._RAW_CONFIG_CACHE.clear(); c._LAST_EXPANDED_CONFIG_BY_PATH.clear()
     loaded = c.load_config()
     target = loaded[site] if site == "delegation" else loaded[site]["vision"]
     target[field] = value
     c.save_config(loaded)
-    saved = yaml.safe_load(path.read_text())
+    saved = _yaml_load(path.read_text())
     target = saved[site] if site == "delegation" else saved[site]["vision"]
     assert "model_preset" not in target
     c._RAW_CONFIG_CACHE.clear(); c._LAST_EXPANDED_CONFIG_BY_PATH.clear()
@@ -257,7 +268,7 @@ def test_main_fallback_preset_reasoning_reaches_auxiliary_wire_request(tmp_path,
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     raw = {"model_presets": {"fallback": {"provider": "openrouter", "model": "test/fallback", "reasoning_effort": "low"}},
            "model": {"provider": "openrouter", "default": "test/main"}, "fallback_providers": [{"model_preset": "fallback"}]}
-    (tmp_path / "config.yaml").write_text(yaml.safe_dump(raw))
+    (tmp_path / "config.yaml").write_text(_yaml_dump(raw))
     c._RAW_CONFIG_CACHE.clear(); c._LAST_EXPANDED_CONFIG_BY_PATH.clear()
     client = SimpleNamespace(base_url="https://openrouter.ai/api/v1", _hermes_fallback_destination=a._FallbackDestination("openrouter", "https://openrouter.ai/api/v1", "chat_completions", "test/fallback"))
     monkeypatch.setattr(a, "_resolve_fallback_entry", lambda entry: (client, entry["model"]))

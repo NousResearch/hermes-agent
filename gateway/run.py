@@ -2330,11 +2330,13 @@ def _resolve_gateway_model_context(
     resolved_model = model or _resolve_gateway_model()
     config_context_length = provider = base_url = api_key = custom_providers = None
     configured_model = configured_provider = configured_base_url = None
+    requested_provider = None
+    # Invalid authored routes must fail before optional metadata/auth best-effort reads.
+    data = _load_gateway_runtime_config()
 
     def _read_config() -> None:
         nonlocal config_context_length, provider, base_url, custom_providers
         nonlocal configured_model, configured_provider, configured_base_url
-        data = _load_gateway_config()
         if not data:
             return
         model_cfg = data.get("model", {})
@@ -2353,7 +2355,7 @@ def _resolve_gateway_model_context(
             custom_providers = data.get("custom_providers")
 
     def _read_runtime() -> None:
-        nonlocal provider, base_url, api_key
+        nonlocal provider, base_url, api_key, requested_provider
         if route and (route.get("base_url") or route.get("_runtime_resolved")):
             # A session route with its own endpoint (a /model switch), or provider-specific runtime
             # already resolved by the caller, replaces the default runtime read. A persisted route
@@ -2363,6 +2365,7 @@ def _resolve_gateway_model_context(
             api_key = route.get("api_key")
             return
         runtime = _resolve_runtime_agent_kwargs()
+        requested_provider = runtime.get("requested_provider")
         provider = runtime.get("provider") or provider
         base_url = runtime.get("base_url") or base_url
         api_key = runtime.get("api_key")
@@ -2371,7 +2374,8 @@ def _resolve_gateway_model_context(
         # Drop a configured context_length pin when the effective route no longer matches (or on error).
         from hermes_cli.route_identity import should_clear_context_pin
         return not should_clear_context_pin(
-            configured_model, resolved_model, configured_base_url, base_url, configured_provider, provider)
+            configured_model, resolved_model, configured_base_url, base_url,
+            configured_provider, requested_provider or provider)
 
     def _custom_ctx() -> Optional[int]:
         from hermes_cli.config import get_custom_provider_context_length
@@ -2836,8 +2840,22 @@ def _load_gateway_config(config_path: Path | None = None) -> dict:
     except Exception:
         logger.debug("Could not load gateway config from %s", config_path, exc_info=True)
         return {}
+    return cfg
+
+
+def _load_gateway_runtime_config(config: dict | None = None) -> dict:
+    """Expand raw gateway config for runtime reads, including environment and model-preset refs.
+    Expansion failures are deliberately NOT swallowed: an unexpanded dict would mask the bug fixed here.
+    """
+    cfg = _load_gateway_config() if config is None else config
+    if not isinstance(cfg, dict) or not cfg:
+        return {}
+    from hermes_cli.config import _expand_env_vars
+    expanded = _expand_env_vars(cfg)
+    if not isinstance(expanded, dict):
+        return {}
     from hermes_cli.model_presets import expand_model_presets
-    return expand_model_presets(cfg)
+    return expand_model_presets(expanded)
 
 
 from gateway.session_worker_construct import checkpoint_agent_kwargs as _checkpoint_agent_kwargs
@@ -2848,7 +2866,7 @@ def _resolve_gateway_model(config: dict | None = None) -> str:
     claimed welcome trial's. Temporary AIAgents (e.g. /compress) otherwise use the hardcoded default,
     which fails under openai-codex."""
     from hermes_cli.anon_auth import trial_model
-    model_cfg = (config if config is not None else _load_gateway_config()).get("model", {})
+    model_cfg = _load_gateway_runtime_config(config).get("model", {})
     if isinstance(model_cfg, dict):
         model_cfg = model_cfg.get("default") or model_cfg.get("model")
     return (model_cfg if isinstance(model_cfg, str) else "") or trial_model()

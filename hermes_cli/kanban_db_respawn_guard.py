@@ -51,7 +51,10 @@ def check_respawn_guard(
     """Return a guard reason if ``task_id`` should NOT be re-spawned, else None.
 
     Called per ready/review row before any claim attempt. Priority order:
-    ``"infrastructure_cooldown"`` (latest run is a ``spawn_failed`` the host
+    ``"prev_worker_alive"`` (defence in depth: the just-closed run's worker
+    pid is still alive on this host, regardless of why the run was closed;
+    applies to BOTH lanes, unlike the two duplicate-*work* guards below),
+    then ``"infrastructure_cooldown"`` (latest run is a ``spawn_failed`` the host
     refused — no restart-safe scope — within the cooldown; never counted),
     ``"rate_limit_cooldown"`` (latest run ``rate_limited`` within the cooldown;
     checked BEFORE ``blocker_auth`` because the run's own recorded error is
@@ -67,7 +70,8 @@ def check_respawn_guard(
     handoff event followed the comment: the named profile must work on that
     PR). The review lane skips the last two: they are the *inputs* to a review
     handoff. Stale / dead claim locks are NOT a guard reason — the reclaim
-    passes own those.
+    passes own those; ``prev_worker_alive`` only fires while the pid is
+    genuinely still running.
     """
     row = conn.execute(
         "SELECT last_failure_error FROM tasks WHERE id = ?",
@@ -75,6 +79,16 @@ def check_respawn_guard(
     ).fetchone()
     if row is None:
         return None
+
+    # 0. Defence in depth: a still-alive previous worker must never be joined
+    #    by a second writer, independent of lane and independent of whether
+    #    the prior run's classification (crashed/timed_out/etc.) was correct.
+    #    ``kanban_db_dispatch`` owns the helper; import late (it re-imports
+    #    this module at its bottom, so a top-level import would be a cycle).
+    from hermes_cli import kanban_db_dispatch as _dispatch
+
+    if _dispatch._prev_worker_alive_guard_info(conn, task_id) is not None:
+        return "prev_worker_alive"
 
     now = int(time.time())
 

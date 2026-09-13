@@ -137,6 +137,7 @@ tools:
       - text_to_speech
       - manage_connections
       - manage_catalog
+    eager: []           # tool names that never defer, e.g. a small MCP read tool used every day
 ```
 
 The default `defer` list also includes the selected desktop GUI helpers listed
@@ -150,6 +151,7 @@ shipped curated set; the runtime fallback uses the same value.
 | `search_default_limit` | `5` | Hits returned per query when the model calls `tool_search` without a `limit`. |
 | `max_search_limit` | `25` | Hard upper bound the model can request via `limit` (per query). Range 1–50. |
 | `listing` | `auto` | Embed a skills-style manifest of every deferred tool (name + first sentence of its description, ≤60 chars, grouped by MCP server) in the `tool_search` bridge description. `auto` includes it when it fits the budget (falling back to names-only, then to the tier-2 server summary); `on`/`off` force either way. |
+| `eager` | `[]` | Tool names that are never deferred, even when tool search is active: their full schemas stay loaded, so the model calls them without a `tool_search`/`tool_describe` round trip. Use it for a small tool you call on most turns (for example one MCP read tool); every other MCP tool still defers. Takes precedence over `defer`. |
 | `listing_max_tokens` | `4000` | Absolute cap on the embedded listing, regardless of context size. Range 200–60000. Large catalogs degrade to names-only or per-server summaries, keeping full schemas available through search. |
 | `defer` | Curated list | Tool names replaced by the bridge by default. The list may include cold built-in tools as well as MCP/plugin tools; an explicit list replaces it, and `[]` disables deferral for every tool. |
 

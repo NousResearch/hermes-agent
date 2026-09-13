@@ -823,6 +823,7 @@ export const esOverrides = {
       keybinds: 'Atajos de teclado',
       keysTools: 'Herramientas',
       keysSettings: 'Configuración',
+      keysCustom: 'Personalizadas',
       mcp: 'MCP',
       archivedChats: 'Chats archivados',
       sessions: 'Sesiones',
@@ -1900,7 +1901,16 @@ export const esOverrides = {
     keys: {
       loading: 'Cargando claves API y credenciales...',
       failedLoad: 'No se pudieron cargar las claves API',
-      empty: 'Aún no hay nada configurado en esta categoría.'
+      empty: 'Aún no hay nada configurado en esta categoría.',
+      customTitle: 'Claves personalizadas',
+      customHint:
+        'Variables de entorno del .env que Hermes no define por sí mismo. Úsalas para skills, scripts, servidores MCP o tus propias herramientas.',
+      addCustomKey: 'Añadir una clave personalizada',
+      customKeyName: 'Nombre de la variable',
+      customKeyNamePlaceholder: 'p. ej. MY_SERVICE_API_KEY',
+      customKeyExists: 'Ya existe una variable con este nombre.',
+      invalidKeyName: 'Usa solo letras, números y guiones bajos (debe empezar por una letra o un guion bajo).',
+      add: 'Añadir'
     },
     search: {
       placeholder: 'Buscar en todos los ajustes…',

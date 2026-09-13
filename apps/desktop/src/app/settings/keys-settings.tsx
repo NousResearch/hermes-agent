@@ -1,23 +1,32 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
+import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
+import { Field, FieldHint } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
 import { useI18n } from '@/i18n'
+import { KeyRound, Plus } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { $settingsRequestProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 import type { EnvVarInfo } from '@/types/hermes'
 
-import { CredentialKeyCard, credentialPlaceholder, credentialRowLabel } from './credential-key-ui'
+import {
+  CREDENTIAL_CONTROL_CLASS,
+  CredentialKeyCard,
+  credentialPlaceholder,
+  credentialRowLabel
+} from './credential-key-ui'
 import { useEnvCredentials } from './env-credentials'
 import { asText } from './helpers'
-import { SettingsContent, SettingsSkeleton } from './primitives'
+import { SectionHeading, SettingsContent, SettingsSkeleton } from './primitives'
 import { SettingsProfileScope } from './profile-scope'
 import { SettingsCard } from './settings-card'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
 
 // Sub-views surfaced as sidebar subnav under Tools & Keys (see settings/index.tsx).
-export const KEYS_VIEWS = ['tools', 'settings'] as const
+export const KEYS_VIEWS = ['tools', 'settings', 'custom'] as const
 
 export type KeysView = (typeof KEYS_VIEWS)[number]
 
@@ -29,13 +38,96 @@ export type KeysView = (typeof KEYS_VIEWS)[number]
 // Backend categories that surface under each subnav. Platform credentials use the
 // `messaging` category but are flagged ``channel_managed`` and configured on
 // the Messaging page; only gateway-wide ``messaging`` rows (e.g. GATEWAY_PROXY)
-// appear here alongside ``setting``.
+// appear here alongside ``setting``. ``custom`` rows are arbitrary on-disk .env
+// keys the backend synthesises (GET /api/env emits them with no catalog entry).
 const VIEW_CATEGORIES: Record<KeysView, readonly string[]> = {
+  custom: ['custom'],
   settings: ['setting', 'messaging'],
   tools: ['tool']
 }
 
 const credentialElementId = (key: string) => `credential-key-${key}`
+
+const customKeyInputId = 'settings-custom-key-name'
+const customKeyFeedbackId = 'settings-custom-key-feedback'
+
+// Mirror of the backend env-name guard (hermes_cli/config.py `_ENV_VAR_NAME_RE`).
+// The server also keeps a name denylist; the client validates the shape only —
+// a denylisted name simply surfaces the server's rejection on save.
+const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+// Add-a-key row for the Custom sub-view: register an arbitrary env-var name,
+// which drops a pending row into the list (via addKey) ready for its value to
+// be typed and saved through the normal credential save path. It renders even
+// with zero custom entries — it is the only way to create the first one.
+function CustomKeyAddForm({ addKey, existing }: { addKey: (key: string) => void; existing: Set<string> }) {
+  const { t } = useI18n()
+  const copy = t.settings.keys
+  const [newKey, setNewKey] = useState('')
+  const trimmed = newKey.trim().toUpperCase()
+  const nameValid = ENV_VAR_NAME_RE.test(trimmed)
+  const showInvalid = trimmed.length > 0 && !nameValid
+  // A name that already exists (in this or any other category) can't be added.
+  // Without a reason on screen the disabled Add button is a dead end, so this
+  // state gets its own message. Mutually exclusive with `showInvalid`.
+  const showConflict = nameValid && existing.has(trimmed)
+  const feedback = showInvalid ? copy.invalidKeyName : showConflict ? copy.customKeyExists : null
+  const canAdd = nameValid && !showConflict
+
+  const handleAdd = () => {
+    if (!canAdd) {
+      return
+    }
+
+    addKey(trimmed)
+    setNewKey('')
+  }
+
+  return (
+    <div className="mt-3 rounded-lg border border-dashed border-(--ui-stroke-tertiary) p-4">
+      <p className="mb-2 text-[length:var(--conversation-caption-font-size)] text-muted-foreground">
+        {copy.addCustomKey}
+      </p>
+      {/* The label names the FIELD and is the accessible name too — the action
+          lives in the caption above, so visible text and accessible name agree
+          (WCAG 2.5.3 Label in Name) instead of an aria-label overriding it. */}
+      <Field htmlFor={customKeyInputId} label={copy.customKeyName}>
+        <div className="flex items-start gap-2">
+          <div className="min-w-0 flex-1">
+            <Input
+              aria-describedby={feedback ? customKeyFeedbackId : undefined}
+              aria-invalid={feedback ? true : undefined}
+              autoCapitalize="characters"
+              autoComplete="off"
+              className={CREDENTIAL_CONTROL_CLASS}
+              id={customKeyInputId}
+              onChange={e => setNewKey(e.target.value)}
+              onKeyDown={e => {
+                // Ignore the Enter that confirms an IME composition candidate.
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  handleAdd()
+                }
+              }}
+              placeholder={copy.customKeyNamePlaceholder}
+              spellCheck={false}
+              value={newKey}
+            />
+            {feedback && (
+              <div id={customKeyFeedbackId}>
+                <FieldHint error>{feedback}</FieldHint>
+              </div>
+            )}
+          </div>
+          <Button className="h-8" disabled={!canAdd} onClick={handleAdd} size="sm">
+            <Plus />
+            {copy.add}
+          </Button>
+        </div>
+      </Field>
+    </div>
+  )
+}
 
 export function KeysSettings({ view, groupBy }: KeysSettingsProps) {
   const { t } = useI18n()
@@ -45,7 +137,7 @@ export function KeysSettings({ view, groupBy }: KeysSettingsProps) {
   // path — request-shaped so the API helpers never see a primary-targeting
   // null).
   const scopeProfile = useStore($settingsRequestProfile)
-  const { rowProps, vars } = useEnvCredentials(scopeProfile)
+  const { addKey, rowProps, vars } = useEnvCredentials(scopeProfile)
   const [openKey, setOpenKey] = useState<null | string>(null)
 
   useEffect(() => {
@@ -65,6 +157,19 @@ export function KeysSettings({ view, groupBy }: KeysSettingsProps) {
   }, [vars, view])
 
   const renderableKeys = useMemo(() => new Set(entries.map(([key]) => key)), [entries])
+
+  // Names the add-key form must refuse: anything currently in the list,
+  // including pending rows added this session (they live in `vars`).
+  const existingKeys = useMemo(() => new Set(Object.keys(vars ?? {})), [vars])
+
+  // A freshly added custom key opens straight into its value editor.
+  const handleAddKey = useCallback(
+    (key: string) => {
+      addKey(key)
+      setOpenKey(key)
+    },
+    [addKey]
+  )
 
   const resolveDeepLink = useCallback((key: string) => {
     setOpenKey(key)
@@ -117,6 +222,14 @@ export function KeysSettings({ view, groupBy }: KeysSettingsProps) {
   return (
     <SettingsContent>
       <SettingsProfileScope className="mb-5" />
+      {view === 'custom' && (
+        <>
+          <SectionHeading icon={KeyRound} title={t.settings.keys.customTitle} />
+          <p className="-mt-1 mb-3 text-[length:var(--conversation-caption-font-size)] text-muted-foreground">
+            {t.settings.keys.customHint}
+          </p>
+        </>
+      )}
       {entries.length > 0 ? (
         groupBy ? (
           groupEntries(entries, groupBy).map(([group, rows]) => (
@@ -135,6 +248,7 @@ export function KeysSettings({ view, groupBy }: KeysSettingsProps) {
           {t.settings.keys.empty}
         </div>
       )}
+      {view === 'custom' && <CustomKeyAddForm addKey={handleAddKey} existing={existingKeys} />}
     </SettingsContent>
   )
 }

@@ -493,6 +493,7 @@ export const ruOverrides = {
       keybinds: 'Горячие клавиши',
       keysTools: 'Инструменты',
       keysSettings: 'Настройки',
+      keysCustom: 'Пользовательские',
       mcp: 'MCP',
       archivedChats: 'Архив чатов',
       sessions: 'Сеансы',
@@ -1267,7 +1268,16 @@ export const ruOverrides = {
     keys: {
       loading: 'Загрузка API-ключей и учётных данных…',
       failedLoad: 'Не удалось загрузить API-ключи',
-      empty: 'В этой категории пока ничего не настроено.'
+      empty: 'В этой категории пока ничего не настроено.',
+      customTitle: 'Пользовательские ключи',
+      customHint:
+        'Переменные окружения в .env, которые Hermes не определяет сам. Используйте их для навыков, скриптов, серверов MCP или собственных инструментов.',
+      addCustomKey: 'Добавить пользовательский ключ',
+      customKeyName: 'Имя переменной',
+      customKeyNamePlaceholder: 'напр. MY_SERVICE_API_KEY',
+      customKeyExists: 'Переменная с таким именем уже существует.',
+      invalidKeyName: 'Используйте только буквы, цифры и подчёркивания (имя должно начинаться с буквы или подчёркивания).',
+      add: 'Добавить'
     },
     search: {
       placeholder: 'Поиск по всем настройкам…',

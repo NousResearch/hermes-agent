@@ -819,6 +819,7 @@ export const deOverrides = {
       keybinds: 'Tastaturkürzel',
       keysTools: 'Tools',
       keysSettings: 'Einstellungen',
+      keysCustom: 'Benutzerdefiniert',
       mcp: 'MCP',
       archivedChats: 'Archivierte Chats',
       sessions: 'Sessions',
@@ -1904,7 +1905,16 @@ export const deOverrides = {
     keys: {
       loading: 'API-Schlüssel und Anmeldedaten werden geladen…',
       failedLoad: 'API-Schlüssel konnten nicht geladen werden',
-      empty: 'In dieser Kategorie ist noch nichts konfiguriert.'
+      empty: 'In dieser Kategorie ist noch nichts konfiguriert.',
+      customTitle: 'Benutzerdefinierte Schlüssel',
+      customHint:
+        'Beliebige Umgebungsvariablen in deiner .env, die Hermes nicht kennt. Damit stellst du Umgebungsvariablen für Skills, MCP-Server oder eigene Werkzeuge bereit.',
+      addCustomKey: 'Benutzerdefinierten Schlüssel hinzufügen',
+      customKeyName: 'Variablenname',
+      customKeyNamePlaceholder: 'z. B. MY_SERVICE_API_KEY',
+      customKeyExists: 'Eine Variable mit diesem Namen existiert bereits.',
+      invalidKeyName: 'Nur Buchstaben, Ziffern und Unterstriche (muss mit einem Buchstaben oder Unterstrich beginnen).',
+      add: 'Hinzufügen'
     },
     search: {
       placeholder: 'Alle Einstellungen durchsuchen…',

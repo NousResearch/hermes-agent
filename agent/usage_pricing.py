@@ -119,6 +119,15 @@ class BillingRoute:
 
 
 @dataclass(frozen=True)
+class PricingTier:
+    min_prompt_tokens: int
+    input_cost_per_million: Optional[Decimal] = None
+    output_cost_per_million: Optional[Decimal] = None
+    cache_read_cost_per_million: Optional[Decimal] = None
+    cache_write_cost_per_million: Optional[Decimal] = None
+
+
+@dataclass(frozen=True)
 class PricingEntry:
     input_cost_per_million: Optional[Decimal] = None
     output_cost_per_million: Optional[Decimal] = None
@@ -140,6 +149,9 @@ class PricingEntry:
     output_cost_per_million_above: Optional[Decimal] = None
     cache_read_cost_per_million_above: Optional[Decimal] = None
     cache_write_cost_per_million_above: Optional[Decimal] = None
+    # Provider metadata can publish multiple whole-request tiers. Rows are
+    # ordered by threshold so missing rates inherit from the previous tier.
+    pricing_tiers: tuple[PricingTier, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -635,26 +647,26 @@ def _pricing_entry_from_metadata(
     if "request" in rejected or (prompt is None and completion is None and request is None):
         return None
 
-    tier: dict[str, Any] = {}
+    tiers: list[PricingTier] = []
     for override in pricing.get("overrides") or ():
         threshold = override.get("min_prompt_tokens") if isinstance(override, Mapping) else None
         if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or threshold < 0:
             continue
-        tier = {
-            "tier_threshold_tokens": int(threshold),
-            "input_cost_per_million_above": per_million(override, "prompt"),
-            "output_cost_per_million_above": per_million(override, "completion"),
-            "cache_read_cost_per_million_above": per_million(override, "cache_read", "cached_prompt", "input_cache_read"),
-            "cache_write_cost_per_million_above": per_million(override, "cache_write", "cache_creation", "input_cache_write"),
-        }
-        break
+        tiers.append(PricingTier(
+            min_prompt_tokens=int(threshold),
+            input_cost_per_million=per_million(override, "prompt"),
+            output_cost_per_million=per_million(override, "completion"),
+            cache_read_cost_per_million=per_million(override, "cache_read", "cached_prompt", "input_cache_read"),
+            cache_write_cost_per_million=per_million(override, "cache_write", "cache_creation", "input_cache_write"),
+        ))
     return PricingEntry(
         input_cost_per_million=prompt, output_cost_per_million=completion,
         cache_read_cost_per_million=per_million(pricing, "cache_read", "cached_prompt", "input_cache_read"),
         cache_write_cost_per_million=per_million(pricing, "cache_write", "cache_creation", "input_cache_write"),
         cache_write_1h_cost_per_million=per_million(pricing, "cache_write_1h", "input_cache_write_1h"),
         request_cost=request, source="provider_models_api", source_url=source_url,
-        pricing_version=pricing_version, fetched_at=_UTC_NOW(), **tier,
+        pricing_version=pricing_version, fetched_at=_UTC_NOW(),
+        pricing_tiers=tuple(sorted(tiers, key=lambda tier: tier.min_prompt_tokens)),
     )
 
 
@@ -891,6 +903,11 @@ def _unknown_cost(source: CostSource, *notes: str) -> CostResult:
 
 def _usage_charges(usage: CanonicalUsage, entry: PricingEntry) -> tuple[dict[str, Decimal], Optional[tuple[str, ...]]]:
     """``(dollars per kind of token used, None)``, or the notes of the first used kind *entry* has no rate for."""
+    for tier in entry.pricing_tiers:
+        if usage.prompt_tokens < tier.min_prompt_tokens:
+            break
+        entry = replace(entry, **{f.name: rate for f in fields(PricingTier)
+                                  if f.name != "min_prompt_tokens" and (rate := getattr(tier, f.name)) is not None})
     # Whole-request context tier (e.g. Gemini Pro >200k prompts): above the
     # threshold the *_above rates apply to the entire request; None falls back.
     above = entry.tier_threshold_tokens is not None and usage.prompt_tokens > entry.tier_threshold_tokens

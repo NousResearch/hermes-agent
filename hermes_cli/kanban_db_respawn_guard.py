@@ -52,10 +52,16 @@ def check_respawn_guard(
 
     Called per ready/review row before any claim attempt. Priority order:
     ``"prev_worker_alive"`` (defence in depth: the just-closed run's worker
-    pid is still alive on this host, regardless of why the run was closed;
-    applies to BOTH lanes, unlike the two duplicate-*work* guards below),
-    then ``"infrastructure_cooldown"`` (latest run is a ``spawn_failed`` the host
-    refused — no restart-safe scope — within the cooldown; never counted),
+    pid is still alive on this host, regardless of why the run was closed)
+    / ``"prev_worker_cross_host_unknown"`` (the run was recorded on a
+    different host AND closed with an outcome where a live remote worker is
+    plausible — crash/timeout/reclaim/stale, see
+    :data:`_CROSS_HOST_HOLD_OUTCOMES` — so this host cannot verify its
+    liveness; a cross-host run that closed cleanly is NOT held) — see
+    :func:`_prev_worker_alive_guard_info`; applies to BOTH lanes, unlike the
+    two duplicate-*work* guards below), then ``"infrastructure_cooldown"``
+    (latest run is a ``spawn_failed`` the host refused — no restart-safe
+    scope — within the cooldown; never counted),
     ``"rate_limit_cooldown"`` (latest run ``rate_limited`` within the cooldown;
     checked BEFORE ``blocker_auth`` because the run's own recorded error is
     quota-flavored and would otherwise park the task forever — that path never
@@ -70,8 +76,9 @@ def check_respawn_guard(
     handoff event followed the comment: the named profile must work on that
     PR). The review lane skips the last two: they are the *inputs* to a review
     handoff. Stale / dead claim locks are NOT a guard reason — the reclaim
-    passes own those; ``prev_worker_alive`` only fires while the pid is
-    genuinely still running.
+    passes own those; the prev-worker reasons fire only while the pid is
+    genuinely still running (same host) or its host cannot be ruled out
+    (cross-host).
     """
     row = conn.execute(
         "SELECT last_failure_error FROM tasks WHERE id = ?",
@@ -83,12 +90,15 @@ def check_respawn_guard(
     # 0. Defence in depth: a still-alive previous worker must never be joined
     #    by a second writer, independent of lane and independent of whether
     #    the prior run's classification (crashed/timed_out/etc.) was correct.
+    #    Cross-host: unverifiable liveness fails CLOSED rather than silently
+    #    spawning beside a worker that may still be running elsewhere.
     #    ``kanban_db_dispatch`` owns the helper; import late (it re-imports
     #    this module at its bottom, so a top-level import would be a cycle).
     from hermes_cli import kanban_db_dispatch as _dispatch
 
-    if _dispatch._prev_worker_alive_guard_info(conn, task_id) is not None:
-        return "prev_worker_alive"
+    prev_worker_info = _dispatch._prev_worker_alive_guard_info(conn, task_id)
+    if prev_worker_info is not None:
+        return prev_worker_info["reason"]
 
     now = int(time.time())
 

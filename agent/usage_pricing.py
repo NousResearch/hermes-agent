@@ -609,10 +609,10 @@ def _pricing_entry_from_metadata(
         pricing = {}
     rejected: set[str] = set()
 
-    def rate(key: str, *aliases: str) -> Optional[Decimal]:
-        raw = pricing.get(key)
+    def rate(row: Mapping[str, Any], key: str, *aliases: str) -> Optional[Decimal]:
+        raw = row.get(key)
         for alias in aliases:  # alias chain is truthiness-based (``a or b or c``)
-            raw = raw or pricing.get(alias)
+            raw = raw or row.get(alias)
         value = _to_decimal(raw)
         # A negative rate is a "pricing varies" sentinel (OpenRouter publishes "-1" for
         # openrouter/auto), not a price: priced through, it books huge negative session costs.
@@ -623,24 +623,38 @@ def _pricing_entry_from_metadata(
             return None
         return value
 
-    def per_million(key: str, *aliases: str) -> Optional[Decimal]:
-        value = rate(key, *aliases)
+    def per_million(row: Mapping[str, Any], key: str, *aliases: str) -> Optional[Decimal]:
+        value = rate(row, key, *aliases)
         return None if value is None else value * _ONE_MILLION
 
-    prompt = per_million("prompt")
-    completion = per_million("completion")
-    request = rate("request")
+    prompt = per_million(pricing, "prompt")
+    completion = per_million(pricing, "completion")
+    request = rate(pricing, "request")
     # A missing request rate means "no per-request fee"; a sentinel one means the fee is unknown,
     # and dropping it would under-count, so the whole entry is unknown.
     if "request" in rejected or (prompt is None and completion is None and request is None):
         return None
+
+    tier: dict[str, Any] = {}
+    for override in pricing.get("overrides") or ():
+        threshold = override.get("min_prompt_tokens") if isinstance(override, Mapping) else None
+        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or threshold < 0:
+            continue
+        tier = {
+            "tier_threshold_tokens": int(threshold),
+            "input_cost_per_million_above": per_million(override, "prompt"),
+            "output_cost_per_million_above": per_million(override, "completion"),
+            "cache_read_cost_per_million_above": per_million(override, "cache_read", "cached_prompt", "input_cache_read"),
+            "cache_write_cost_per_million_above": per_million(override, "cache_write", "cache_creation", "input_cache_write"),
+        }
+        break
     return PricingEntry(
         input_cost_per_million=prompt, output_cost_per_million=completion,
-        cache_read_cost_per_million=per_million("cache_read", "cached_prompt", "input_cache_read"),
-        cache_write_cost_per_million=per_million("cache_write", "cache_creation", "input_cache_write"),
-        cache_write_1h_cost_per_million=per_million("cache_write_1h", "input_cache_write_1h"),
+        cache_read_cost_per_million=per_million(pricing, "cache_read", "cached_prompt", "input_cache_read"),
+        cache_write_cost_per_million=per_million(pricing, "cache_write", "cache_creation", "input_cache_write"),
+        cache_write_1h_cost_per_million=per_million(pricing, "cache_write_1h", "input_cache_write_1h"),
         request_cost=request, source="provider_models_api", source_url=source_url,
-        pricing_version=pricing_version, fetched_at=_UTC_NOW(),
+        pricing_version=pricing_version, fetched_at=_UTC_NOW(), **tier,
     )
 
 

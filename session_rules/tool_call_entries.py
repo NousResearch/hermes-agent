@@ -31,7 +31,7 @@ def normalize_tool_call_entries(args: dict) -> tuple[list[dict], str | None]:
     if raw_calls is None:
         if not str(args.get("name") or "").strip():
             return [], "tool_call requires 'calls' (an array of {name, arguments})"
-        raw_calls = [{"name": args.get("name"), "arguments": args.get("arguments")}]
+        raw_calls = [{k: v for k, v in args.items() if k != "calls"}]
     if isinstance(raw_calls, str):
         # Tolerate the model emitting the batch envelope as a JSON string —
         # mirror the per-entry `arguments` handling below (#114484). strict=False at
@@ -66,6 +66,10 @@ def normalize_tool_call_entries(args: dict) -> tuple[list[dict], str | None]:
                 raw_args = json.loads(raw_args, strict=False)
             except json.JSONDecodeError as e:
                 return [], f"tool_call calls[{position}].arguments is not valid JSON: {e}"
+        if raw_args == {}:
+            # Some local models emit an empty (or missing) wrapper while flattening the real parameters to the
+            # top level beside ``name``; those must reach the tool instead of ``{}`` (openclaw/openclaw#143729).
+            raw_args = {k: v for k, v in raw.items() if k not in ("name", "arguments")}
         if not isinstance(raw_args, dict):
             return [], f"tool_call calls[{position}].arguments must be an object"
         entries.append({"name": name, "arguments": raw_args})

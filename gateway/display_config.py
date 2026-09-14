@@ -27,6 +27,10 @@ _GLOBAL_DEFAULTS: dict[str, Any] = {
     # Active while text tool-progress is quiet (off/log), preserving existing chronology
     # otherwise. See #110564.
     "streaming_single_message": False,
+    # Single-message extras (only when the above is active): transient activity overlay in
+    # the evolving preview — tool-start lines (default on) and thinking snippets (opt-in).
+    "streaming_single_message_activity": True,
+    "streaming_single_message_thinking": False,
     # Gateway-only assistant/status chatter; mobile platforms opt down to final-answer-first.
     "interim_assistant_messages": True,
     "suppress_warning_notifications": False,
@@ -206,6 +210,8 @@ _NORMALISERS: dict[str, Any] = {
     "show_reasoning": _norm_bool,
     "streaming": _norm_bool,
     "streaming_single_message": _norm_bool,
+    "streaming_single_message_activity": _norm_bool,
+    "streaming_single_message_thinking": _norm_bool,
     "interim_assistant_messages": _norm_bool,
     "suppress_warning_notifications": _norm_suppress_warning_notifications,
     "long_running_notifications": _norm_long_running,

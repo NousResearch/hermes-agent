@@ -1022,7 +1022,12 @@ display:
       # Or quiet them entirely
       interim_assistant_messages: false
       long_running_notifications: false
+      # Keep one editable streaming preview across tool calls
+      # (needs streaming enabled; quiet tool_progress: off or log)
+      streaming_single_message: true
 ```
+
+With streaming enabled (`streaming.enabled` / `display.platforms.telegram.streaming`), `streaming_single_message: true` keeps one editable preview alive for the whole turn — text emitted on both sides of tool calls keeps updating the same message instead of starting a new one at every tool boundary. It applies while text tool-progress is quiet (`off` or `log`).
 
 ### Warning and error notifications (opt-in suppression)
 
@@ -1075,6 +1080,7 @@ Policy is resolved for the owning agent and logical destination. Agent turns
 use their turn policy; independent notifications and deferred deliveries evaluate
 policy at their own delivery boundary. Already delivered messages are not removed.
 Suppression does not fix an underlying failure or add another logging destination.
+
 
 ### Progress bubble cleanup (opt-in)
 

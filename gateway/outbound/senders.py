@@ -151,10 +151,23 @@ def _optional_sender_kwargs(sender, **kwargs):
     return {k: v for k, v in kwargs.items() if v is not None and _accepts_kwarg(sender, k)}
 
 
-async def _registry_standalone_send(platform_name, pconfig, chat_id, message, thread_id=None):
-    """One-shot text send through a plugin's ``standalone_sender_fn``."""
+async def _registry_standalone_send(platform_name, pconfig, chat_id, message, thread_id=None,
+                                    silent=False, chunk_indicators=True):
+    """One-shot text send through a plugin's ``standalone_sender_fn``.
+
+    ``silent`` / ``chunk_indicators`` are optional: they are forwarded only to senders that
+    declare them (Telegram does), so older senders keep their existing call shape.
+    """
     sender, err = _plugin_standalone_sender(platform_name)
-    return err or await sender(pconfig, chat_id, message, thread_id=thread_id)
+    if err or sender is None:
+        return err or {"error": f"{platform_name} plugin not registered or missing standalone_sender_fn"}
+    kwargs = _optional_sender_kwargs(
+        sender,
+        thread_id=thread_id,
+        silent=True if silent else None,
+        chunk_indicators=False if not chunk_indicators else None,
+    )
+    return await sender(pconfig, chat_id, message, **kwargs)
 
 
 async def _resolve_slack_user_target(token, chat_id):

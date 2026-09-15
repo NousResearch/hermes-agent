@@ -33,6 +33,8 @@ _URL_SECRET_QUERY_RE = re.compile(
     r"([?&](?:access_token|api[_-]?key|auth[_-]?token|token|signature|sig)=)([^&#\s]+)", re.IGNORECASE)
 _GENERIC_SECRET_ASSIGN_RE = re.compile(
     r"\b(access_token|api[_-]?key|auth[_-]?token|signature|sig)\s*=\s*([^\s,;]+)", re.IGNORECASE)
+# Trailing page marker ``truncate_message`` appends (" (2/3)"); dropped for standalone split messages.
+_PAGE_INDICATOR_RE = re.compile(r" \(\d+/\d+\)$")
 
 
 def _sanitize_error_text(text) -> str:
@@ -365,11 +367,29 @@ def _rich_send_result(rich, chat_id, outcome) -> dict:
     return outcome.failure(_error(f"Telegram send failed: {rich.error}"), never_sent=never_sent)
 
 
+def _text_send_kwargs(thread_kwargs, disable_link_previews, silent):
+    kwargs = dict(thread_kwargs)
+    if disable_link_previews:
+        kwargs["disable_web_page_preview"] = True
+    if silent:
+        kwargs["disable_notification"] = True
+    return kwargs
+
+
+def _can_use_rich(message, media_files, silent):
+    return bool(message) and not media_files and not silent
+
+
+def _strip_page_markers(chunks, chunk_indicators):
+    return chunks if chunk_indicators else [_PAGE_INDICATOR_RE.sub("", c) for c in chunks]
+
+
 async def _send_telegram(token, chat_id, message, media_files=None, thread_id=None, disable_link_previews=False,
-                         force_document=False, extra=None, notify=None):
+                         force_document=False, extra=None, notify=None, silent=False, chunk_indicators=True):
     """One-shot Telegram Bot API send over the platform's ``extra`` (base_url, proxy, fallback IPs,
     ``rich_messages``), under the adapter's push-notification mode (``notify`` rings regardless);
-    parse failures fall back to plain text."""
+    parse failures fall back to plain text. ``silent`` forces ``disable_notification``;
+    ``chunk_indicators=False`` strips the ``(i/n)`` page markers from split messages."""
     if str(thread_id or "").strip() and not str(thread_id).strip().lstrip("-").isdigit():
         # ``<chat>:<topic name>`` parses for every caller, but only the live gateway's cron router
         # resolves a name (ensure_dm_topic): the Bot API has no topic lookup by name (#80483).
@@ -397,9 +417,9 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
         thread_kwargs = {**_telegram_thread_kwargs(thread_id),
                          **notification_kwargs(resolve_notifications_mode(), notify)}
         # disable_web_page_preview is only valid for send_message, not media sends.
-        text_kwargs = {**thread_kwargs, **({"disable_web_page_preview": True} if disable_link_previews else {})}
+        text_kwargs = _text_send_kwargs(thread_kwargs, disable_link_previews, silent)
         warnings, _tg_caption = [], None
-        if message and not media_files:
+        if _can_use_rich(message, media_files, silent):
             rich = await send_rich_standalone(bot, {**(extra or {}), "disable_link_previews": disable_link_previews},
                                               chat_id, message, thread_id=thread_id, notify=notify)
             if rich is not None:
@@ -419,6 +439,7 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
             # " (1/2)" markers come back MarkdownV2-escaped (#74004).
             from plugins.platforms.telegram.telegram_chunking import split_formatted_mdv2
             chunks = split_formatted_mdv2(formatted, 4096, BasePlatformAdapter.truncate_message, utf16_len)
+        chunks = _strip_page_markers(chunks, chunk_indicators)
         for chunk in chunks:
             last_msg = await _telegram_send_text_chunk(
                 bot, int_chat_id, chunk, send_parse_mode, _has_html, text_kwargs, outcome=outcome)
@@ -474,7 +495,7 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
 
 
 async def standalone_send(pconfig, chat_id, message, *, thread_id=None, media_files=None, force_document=False,
-                          notify=None, **_ignored):
+                          notify=None, silent=False, chunk_indicators=True, **_ignored):
     """``standalone_sender_fn``: the target profile's token (``pconfig.token``, else its scoped
     ``TELEGRAM_BOT_TOKEN``) and ``extra`` (base_url, proxy, fallback IPs, rich_messages, link
     previews); ``notify`` rings under the ``important`` notification mode (cron.delivery.notify)."""
@@ -486,6 +507,6 @@ async def standalone_send(pconfig, chat_id, message, *, thread_id=None, media_fi
     result = await _send_telegram(
         token, chat_id, message, media_files=media_files, thread_id=thread_id,
         disable_link_previews=bool(extra.get("disable_link_previews")), force_document=force_document,
-        extra=extra, notify=notify)
+        extra=extra, notify=notify, silent=silent, chunk_indicators=chunk_indicators)
     from plugins.platforms.telegram.telegram_send_errors import explain_username_chat_not_found
     return explain_username_chat_not_found(result, chat_id)

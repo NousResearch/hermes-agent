@@ -23,6 +23,8 @@ from terminal_backends.remote_common import (
     client_env_with, copy_after_begin_marker, exec_group_kill_script, launch_remote_kill, load_hermes_env_vars,
     posix_exec_command, prepend_unset, record_exec_group, resolve_passthrough_env, run_capture, unframe_exec_output,
     wait_remote_kills)
+from terminal_backends.ssh_egress import (
+    REMOTE_CA_NAME, REMOTE_ENV_NAME, SSHEgress, check_passthrough_collisions, source_prefix, ssh_egress_for_env)
 from utils.spill_safety import ensure_owned_private_dir
 
 logger = logging.getLogger(__name__)
@@ -160,6 +162,7 @@ class SSHEnvironment(BaseEnvironment):
     # cleanup() only closes the ControlMaster sockets: a nohup'd background job keeps running on
     # the host and the next execute() reconnects, so its poller still collects the real exit.
     cleanup_stops_processes = False
+    _egress: SSHEgress | None = None  # proxy.ssh_tunnel posture; None = off
 
     def __init__(self, host: str, user: str, cwd: str = "~",
                  timeout: int = 60, port: int = 22, key_path: str = "",
@@ -190,6 +193,8 @@ class SSHEnvironment(BaseEnvironment):
         self._pending_remote_kills: list[subprocess.Popen] = []  # cleanup() lets these land first
         try:
             _ensure_ssh_available()
+            # Resolved before the first connection: the proxy reverse forward rides every master.
+            self._egress = None if probe_only else ssh_egress_for_env()
             self._establish_connection()
         except BaseException:
             if self._socket_ref_held:
@@ -202,6 +207,7 @@ class SSHEnvironment(BaseEnvironment):
             return
         self._remote_home_detected = False
         self._remote_home = self._detect_remote_home()
+        self._install_egress_files()
         if sync_files:
             self._ensure_remote_dirs()
             self._sync_manager = FileSyncManager(
@@ -253,6 +259,8 @@ class SSHEnvironment(BaseEnvironment):
         # Names only; values ride the ssh client's own environment (never the remote command text).
         cmd.extend(arg for name in send_env for arg in ("-o", f"SendEnv={name}"))
         cmd.extend(self._target_flags("-p"))
+        if self._egress is not None:
+            cmd.extend(self._egress.remote_forward_args())
         cmd.extend(extra_args or [])
         cmd.extend(["--", self._target])
         return cmd
@@ -302,6 +310,27 @@ class SSHEnvironment(BaseEnvironment):
         base = f"{self._remote_home}/.hermes"
         self._run_ssh(quoted_mkdir_command([base, f"{base}/skills", f"{base}/credentials", f"{base}/cache"]),
                       timeout=10)
+
+    def _install_egress_files(self) -> None:
+        """Ship the proxy CA and the token env file (0600) next to, not inside, the synced
+        ``~/.hermes`` tree so FileSyncManager never mirrors them back to the host."""
+        if self._egress is None:
+            return
+        ca_remote = f"{self._remote_home}/{REMOTE_CA_NAME}"
+        env_remote = f"{self._remote_home}/{REMOTE_ENV_NAME}"
+        self._scp_upload(str(self._egress.ca_host_path), ca_remote)
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", prefix="hermes-egress-", suffix=".env",
+                                         delete=False) as fh:
+            fh.write(self._egress.env_file_text())
+            env_local = fh.name
+        try:
+            os.chmod(env_local, 0o600)
+            self._scp_upload(env_local, env_remote)
+        finally:
+            os.unlink(env_local)
+        self._run_ssh_checked(f"chmod 600 {shlex.quote(env_remote)} {shlex.quote(ca_remote)}", 10,
+                              "remote chmod of egress files failed", f"Egress setup on {self.host}")
+        logger.info("SSH: egress proxy tunnel active on remote 127.0.0.1:%d", self._egress.tunnel_port)
 
     def _scp_upload(self, host_path: str, remote_path: str) -> None:
         """Upload a single file via scp over ControlMaster."""
@@ -445,6 +474,9 @@ class SSHEnvironment(BaseEnvironment):
             if getattr(self, "_passthrough_env", True) else ({}, set())
         )
         pidfile = f"{self.get_temp_dir().rstrip('/')}/.hermes-exec-{uuid.uuid4().hex}.pid"
+        if self._egress is not None:
+            check_passthrough_collisions(values, self._egress)
+            cmd_string = source_prefix(self._remote_home) + cmd_string  # runs after the unsets, so tokens win
         script = record_exec_group(prepend_unset(cmd_string, unset_names), pidfile)
         # One line for any login shell; on a POSIX host the output also starts after the begin line
         # (the Windows drain polls the ssh pipe handle itself, so there it stays as ssh wrote it).

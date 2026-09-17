@@ -172,6 +172,32 @@ class TestBuildToolPreview:
         finally:
             set_tool_preview_max_len(0)
 
+    def test_uncurated_tool_gets_signature_preview(self):
+        """MCP/connector/plugin tools have no curated key: render ``key: value`` pairs (nested
+        values inline, narration keys dropped) instead of nothing, so a progress row says
+        *which* issue is being created rather than a bare tool name."""
+        preview = build_tool_preview(
+            "mcp__linear__create_issue",
+            {"title": "Fix login", "meta": {"team": "ENG", "labels": ["bug", "p1"]}, "description": "I will file it"},
+            max_len=0,
+        )
+        assert preview == "title: Fix login, meta: (team: ENG, labels: [bug, p1])"
+        assert build_tool_preview("mcp__x__y", {"description": "only narration"}) is None
+
+    def test_signature_preview_redacts_credential_args_and_respects_cap(self):
+        secret = "ghp_abcdefghijklmnopqrstuvwxyz012345"
+        preview = build_tool_preview("mcp__gh__auth", {"repo": "x/y", "token": secret}, max_len=0)
+        assert secret not in preview and preview.startswith("repo: x/y, token: ")
+        # A short password has no shape to recognise: the field's name decides, nested ones included.
+        login = {"body": {"user": "ada", "password": "demoPass42"}, "headers": [["Authorization", "Basic x1"]],
+                 "raw": '{"password": "demoPass42"}'}
+        preview = build_tool_preview("mcp__http__post", login, max_len=0)
+        assert "user: ada" in preview and "demoPass42" not in preview and "x1" not in preview
+        assert len(build_tool_preview("mcp__gh__auth", {"repo": "x" * 80}, max_len=12)) <= 12
+        # No cap is the default: a document argument still must not print whole, nor hide what follows it.
+        preview = build_tool_preview("mcp__x__save", {"body": "word " * 5000, "page": "Home"}, max_len=0)
+        assert len(preview) < 120 and preview.endswith("page: Home")
+
 
 class TestPrepareToolPreview:
     def test_recovers_and_describes_truncated_url(self):

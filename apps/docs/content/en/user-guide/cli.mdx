@@ -563,6 +563,8 @@ display:
 
 This is useful on narrow terminals or when tool arguments contain very long file paths.
 
+Built-in tools show their primary argument (the command, path or query). For other tools (MCP, connectors, plugins) whose arguments include none of the usual names (`query`, `path`, `command`, ...), the preview lists them as `key: value` pairs, for example `title: Fix login, teamId: ENG`. Each pair is cut at 80 characters, credential-shaped values are masked, and narration such as `description` is left out.
+
 ### Inline Images
 
 Images show up right in the transcript: the ones you attach (`/paste`, `/image`, drag-and-drop) under your message, and the local image a successful tool call produced or looked at (`vision_analyze`, `image_generate`, a browser or computer-use screenshot) under that tool's line. `read_file` cannot read images, so it shows none. The same setting drives the [TUI](./tui.mdx).

@@ -3552,3 +3552,180 @@ class TestChannelCursorPersistence:
         saved = json.loads(self._cursor_file(tmp_path).read_text(encoding="utf-8"))
         assert saved["channels"][CHANNEL]["last_ts"] == 200
         assert saved["channels"][CHANNEL]["seen"] == ["e1", "e2"]
+
+
+class TestThreadContextBackfill:
+    @pytest.fixture
+    def inbound(self):
+        adapter = _make_adapter()
+        inbox = asyncio.Queue()
+
+        async def receive(event):
+            inbox.put_nowait(event)
+
+        adapter.set_message_handler(receive)
+        adapter.set_authorization_check(lambda user, *_args, **_kwargs: user == OTHER_PUBKEY)
+        adapter._channel_state[CHANNEL] = adapter._new_channel_state("group")
+        adapter._channel_state[DM_CHANNEL] = adapter._new_channel_state("dm")
+        cli = _ScriptedCli()
+        cli.script("users", "get", [{"display_name": "Reader"}])
+        adapter._run_cli = cli
+        return adapter, cli, inbox
+
+    @staticmethod
+    def _trigger(root, *, channel=CHANNEL, kind=9):
+        return _tagged_event(
+            "f" * 64, channel, content="@Chip Continue.", created_at=300, p=SELF_PUBKEY, root=root, kind=kind,
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("root_kind", "reply_kind"), [(9, 9), (45001, 45003)])
+    async def test_poll_delivers_only_prior_messages_in_the_same_thread(self, inbound, root_kind, reply_kind):
+        adapter, cli, inbox = inbound
+        root_id = "a" * 64
+        trigger = self._trigger(root_id, kind=reply_kind)
+        cli.script("messages", "get", [trigger])
+        cli.script("messages", "thread", [
+            _tagged_event(root_id, CHANNEL, content="Original request", created_at=100, kind=root_kind),
+            _tagged_event(
+                "b" * 64, CHANNEL, content="Prior answer", created_at=200,
+                root=root_id, pubkey=SELF_PUBKEY, kind=reply_kind,
+            ),
+            _tagged_event(
+                "c" * 64, CHANNEL, content="Other thread", created_at=210, root="9" * 64, kind=reply_kind,
+            ),
+            _tagged_event(
+                "d" * 64, DM_CHANNEL, content="Other channel", created_at=220, root=root_id, kind=reply_kind,
+            ),
+            _tagged_event(
+                "e" * 64, CHANNEL, content="First line\r\nSecond line\u2028Third line", created_at=300,
+                root=root_id, pubkey=AGENT_PUBKEY, kind=reply_kind,
+            ),
+            trigger,
+            _tagged_event(
+                "1" * 64, CHANNEL, content="Later in the same second", created_at=300, root=root_id, kind=reply_kind,
+            ),
+            _tagged_event(
+                "2" * 64, CHANNEL, content="Later reply", created_at=310, root=root_id, kind=reply_kind,
+            ),
+        ])
+        await adapter._poll_channel(CHANNEL)
+
+        event = await asyncio.wait_for(inbox.get(), timeout=2)
+        assert event.source.thread_id == root_id
+        assert event.text == "Continue."
+        assert event.channel_context.splitlines()[1:] == [
+            "[Reader] Original request",
+            "[You] Prior answer",
+            f"[unverified] [{AGENT_PUBKEY[:12]}…] First line Second line Third line",
+        ]
+        assert any(args[:6] == ["messages", "thread", "--channel", CHANNEL, "--event", root_id]
+                   for args, _ in cli.calls)
+        assert not any(AGENT_PUBKEY in args for args, _ in cli.calls)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("channel", [CHANNEL, DM_CHANNEL])
+    async def test_top_level_turn_does_not_fetch_context(self, inbound, channel):
+        adapter, cli, inbox = inbound
+        cli.script("messages", "get", [self._trigger(None, channel=channel)])
+        await adapter._poll_channel(channel)
+
+        event = await asyncio.wait_for(inbox.get(), timeout=2)
+        assert event.source.thread_id is None
+        assert event.channel_context is None
+        assert not any(args[:2] == ["messages", "thread"] for args, _ in cli.calls)
+
+    @pytest.mark.asyncio
+    async def test_message_cap_reserves_a_slot_for_the_root(self, inbound):
+        adapter, cli, inbox = inbound
+        root_id = "a" * 64
+        cli.script("messages", "get", [self._trigger(root_id)])
+        cli.script("messages", "thread", [
+            _tagged_event(root_id, CHANNEL, content="Original request", created_at=100),
+            *[_tagged_event(f"{index:064x}", CHANNEL, content=f"Reply {index}", created_at=100 + index, root=root_id)
+              for index in range(1, 21)],
+        ])
+        await adapter._poll_channel(CHANNEL)
+
+        event = await asyncio.wait_for(inbox.get(), timeout=2)
+        assert event.channel_context.splitlines()[1:] == [
+            "[Reader] Original request",
+            *[f"[Reader] Reply {index}" for index in range(2, 21)],
+        ]
+
+    @pytest.mark.asyncio
+    async def test_character_cap_keeps_root_excerpt_and_recent_reply(self, inbound):
+        adapter, cli, inbox = inbound
+        root_id = "a" * 64
+        cli.script("messages", "get", [self._trigger(root_id)])
+        cli.script("messages", "thread", [
+            _tagged_event(root_id, CHANNEL, content="Original request " + "A" * 4000, created_at=100),
+            _tagged_event("b" * 64, CHANNEL, content="Older reply " + "B" * 4000, created_at=150, root=root_id),
+            _tagged_event("c" * 64, CHANNEL, content="Latest reply " + "C" * 4000, created_at=200, root=root_id),
+        ])
+        await adapter._poll_channel(CHANNEL)
+
+        event = await asyncio.wait_for(inbox.get(), timeout=2)
+        context = event.channel_context
+        assert len(context) <= 4000
+        root_line, reply_line = context.splitlines()[1:]
+        assert root_line.startswith("[Reader] Original request")
+        assert reply_line.startswith("[Reader] Latest reply")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("exit_code", "payload"), [(1, ""), (0, "invalid JSON"), (0, [])])
+    async def test_unavailable_thread_still_delivers_followup(self, inbound, exit_code, payload):
+        adapter, cli, inbox = inbound
+        cli.script("messages", "get", [self._trigger("a" * 64)])
+        cli.script("messages", "thread", payload, code=exit_code)
+        await adapter._poll_channel(CHANNEL)
+
+        event = await asyncio.wait_for(inbox.get(), timeout=2)
+        assert event.text == "Continue."
+        assert event.channel_context is None
+
+    @pytest.mark.asyncio
+    async def test_history_deadline_cancels_lookup_and_delivers_followup(self, inbound, monkeypatch):
+        adapter, cli, inbox = inbound
+        cli.script("messages", "get", [self._trigger("a" * 64)])
+        cancelled = asyncio.Event()
+
+        async def stalled_cli(args, *, input_text=None):
+            if args[:2] != ["messages", "thread"]:
+                return await cli(args, input_text=input_text)
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        adapter._run_cli = stalled_cli
+        monkeypatch.setattr(_buzz_mod, "_THREAD_CONTEXT_TIMEOUT", 0.01)
+        await asyncio.wait_for(adapter._poll_channel(CHANNEL), timeout=2)
+
+        event = await asyncio.wait_for(inbox.get(), timeout=2)
+        assert cancelled.is_set()
+        assert event.text == "Continue."
+        assert event.channel_context is None
+
+    @pytest.mark.asyncio
+    async def test_cancelling_cli_kills_and_reaps_child(self, monkeypatch):
+        started = asyncio.Event()
+        killed = asyncio.Event()
+        reaped = asyncio.Event()
+
+        async def communicate(*_args):
+            started.set()
+            await killed.wait()
+            reaped.set()
+            return b"", b""
+
+        child = SimpleNamespace(communicate=communicate, kill=killed.set)
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=child))
+        lookup = asyncio.create_task(_buzz_mod._exec_buzz(
+            "buzz", ["messages", "thread"], relay_url="https://test.relay", private_key="test",
+        ))
+        await asyncio.wait_for(started.wait(), timeout=2)
+        lookup.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await lookup
+        assert reaped.is_set()

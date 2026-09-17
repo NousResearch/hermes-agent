@@ -31,6 +31,7 @@ from tools.builtin.files.models import (
     DEFAULT_READ_LIMIT, cell_read_fields, count_conflict_blocks, directory_listing,
     normalize_read_pagination, normalize_search_pagination,
     tail_request, tail_start)
+from tools.builtin.files.near_duplicate import near_duplicate_hint
 from tools.builtin.files import state as file_state
 from hermes_platform.host import facts
 from agent.redact import _is_secret_file_arg, redact_sensitive_text
@@ -1050,13 +1051,16 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
                 task_id,
                 current_versions={_resolved: current_ver} if _resolved else None,
             )
-            rewrite_hint = _whole_file_rewrite_hint(task_id, _resolved, content)
+            # Mutually exclusive by construction: the rewrite hint needs an existing file, the
+            # near-duplicate hint a new one — so both share the single ``hint`` key.
+            hint = (_whole_file_rewrite_hint(task_id, _resolved, content)
+                    or near_duplicate_hint(file_ops, _resolved, content))
             result = file_ops.write_file(_resolved or path, content)
             result_dict = result.to_dict()
             if warnings:
                 result_dict["_warning"] = warnings[0]
-            if rewrite_hint and not result_dict.get("error"):
-                result_dict["hint"] = rewrite_hint
+            if hint and not result_dict.get("error"):
+                result_dict["hint"] = hint
             if _resolved:
                 result_dict["resolved_path"] = _resolved
             if result_dict.get("error"):

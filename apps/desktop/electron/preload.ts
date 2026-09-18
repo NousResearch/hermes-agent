@@ -60,6 +60,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   getConnectionFor: payload => ipcRenderer.invoke('hermes:connection:for', payload).then(unwrapCloudSignInIpc),
   getProfileRoutes: (profiles, connectionId) =>
     ipcRenderer.invoke('hermes:plugin-profile-routes', profiles, connectionId),
+  relayOwnerId: () => ipcRenderer.invoke('hermes:relay-owner-id'),
   revalidateConnection: (opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) =>
     ipcRenderer.invoke('hermes:connection:revalidate', opts),
   getGatewayWsUrl: (profile, options) =>

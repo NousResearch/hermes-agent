@@ -416,6 +416,9 @@ class MCPServerTask(MCPServerRunMixin, MCPServerTransportMixin, MCPServerHealthM
         self._sampling: Optional[SamplingHandler] = None
         self._elicitation: Optional[ElicitationHandler] = None
         self._reconnect_retries: int = 0
+        # monotonic() of the last 401 the owned httpx client saw on an anonymous Streamable HTTP server
+        # (the SDK swallows the status); 0.0 = none. Consumed by the auth recoverer.
+        self._unauthorized_at: float = 0.0
         # Rapid-drop budget: a session is UNPROVEN until it survives a keepalive interval or a
         # successful call; only a proven session clears the budget, so a post-handshake flapper
         # still parks.

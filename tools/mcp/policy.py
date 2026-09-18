@@ -265,9 +265,9 @@ def _trust_gate_check(server_name: str, tool_name: str, booked: Optional[list] =
 
 def _check_circuit_breaker(server_name: str, tool_name: Optional[str] = None) -> Optional[str]:
     """Open-breaker error, or None when calls may proceed. An open state reached on application
-    strikes only (the server answered every time) blocks the tool whose rejections tripped it, not
-    the whole server (#47851): the transport is healthy and the model's recovery route via this
-    server's other tools must stay open."""
+    strikes only (the server answered every time) blocks the tools whose rejections struck in the
+    streak, not the whole server (#47851): the transport is healthy and the model's recovery route
+    via this server's other tools must stay open."""
     key = _resolve_server_key(server_name)
     failures = _store.error_counts.get(key, 0)
     age = time.monotonic() - _store.breaker_opened_at.get(key, 0.0)
@@ -275,8 +275,8 @@ def _check_circuit_breaker(server_name: str, tool_name: Optional[str] = None) ->
         return None
     retry_in = max(1, int(_models._CIRCUIT_BREAKER_COOLDOWN_SEC - age))
     if _store.errors_all_application.get(key):
-        blocked_tool = _store.breaker_application_tool.get(key)
-        if blocked_tool and tool_name is not None and tool_name != blocked_tool:
+        blocked = _store.breaker_application_tool.get(key)
+        if blocked and tool_name is not None and tool_name not in blocked:
             return None
         who = f"to MCP tool '{tool_name}' on server '{server_name}'" if tool_name else f"to MCP server '{server_name}'"
         return tool_error(

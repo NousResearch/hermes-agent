@@ -180,10 +180,7 @@ def _validate_frontmatter(content: str) -> Optional[str]:
     end_match = _FRONTMATTER_END_RE.search(content[3:])
     if not end_match:
         return "SKILL.md frontmatter is not closed. Ensure you have a closing '---' line."
-    try:
-        parsed = yaml.safe_load(content[3:end_match.start() + 3])
-    except yaml.YAMLError as e:
-        return f"YAML frontmatter parse error: {e}"
+    parsed, _ = _parse_frontmatter(content)
     if not isinstance(parsed, dict):
         return "Frontmatter must be a YAML mapping (key: value pairs)."
     for field in ("name", "description"):
@@ -231,9 +228,8 @@ def _description_of(content: Optional[str]) -> Optional[str]:
 def _description_preview(content: str) -> str:
     """First 120 chars of the frontmatter description; '' on any failure."""
     with suppress(Exception):
-        fm_end = _FRONTMATTER_END_RE.search(content[3:])
-        if fm_end:
-            return str(yaml.safe_load(content[3:fm_end.start() + 3]).get("description", ""))[:120]
+        frontmatter, _ = _parse_frontmatter(content)
+        return str(frontmatter.get("description", ""))[:120]
     return ""
 
 

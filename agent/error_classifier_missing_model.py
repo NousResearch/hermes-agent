@@ -31,3 +31,12 @@ _MODEL_NOT_FOUND_MATCHERS = _MODEL_NOT_FOUND_PATTERNS + (_QUOTED_MODEL_NOT_FOUND
 def names_missing_model(text: str) -> bool:
     """True when lowercased ``text`` says the endpoint does not have the requested model."""
     return any(p.search(text) if isinstance(p, re.Pattern) else p in text for p in _MODEL_NOT_FOUND_MATCHERS)
+
+
+def echoes_model_id(text: str, model: str) -> bool:
+    """True when a 404's lowercased ``text`` echoes the model id we sent (Anthropic: ``model: <id>``).
+
+    Keyed on the id, never on the ``not_found_error`` type: a wrong endpoint path answers "Not found"
+    with no id and must stay retryable (#14013).
+    """
+    return bool(model) and f"model: {model}" in text

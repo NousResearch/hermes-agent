@@ -38,7 +38,14 @@ import {
   TAB_SLOT_COUNT
 } from '@/lib/keybinds/actions'
 import { handleApprovalKey, releaseApprovalKey } from '@/lib/keybinds/approval-keys'
-import { actionAllowedInInput, comboFromEvent, IS_MAC, isEditableTarget, isFocusWithin } from '@/lib/keybinds/combo'
+import {
+  actionAllowedInInput,
+  codeEditorClaimsCombo,
+  comboFromEvent,
+  IS_MAC,
+  isEditableTarget,
+  isFocusWithin
+} from '@/lib/keybinds/combo'
 import {
   composerFocusKeysAllowed,
   composerFocusSoftTypeChar,
@@ -779,6 +786,12 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       }
 
       if (handleApprovalKey(event)) {
+        return
+      }
+
+      // CodeMirror's built-in Mod-/ command comments the selected file lines.
+      // Yield before resolving the global `keybinds.openPanel` binding.
+      if (codeEditorClaimsCombo(event.target, combo)) {
         return
       }
 

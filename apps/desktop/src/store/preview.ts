@@ -201,17 +201,19 @@ function parseTabList(parsed: unknown): PreviewTab[] {
 /** The tabs a profile's rail is showing, keyed by profile. */
 type TabsByProfile = Record<string, PreviewTab[]>
 
-/** Read every profile's bucket. A value written by a build that stored ONE
- *  global array is held back and adopted by the first scope to arrive rather
- *  than dropped — tabs the user can see are the tabs that must survive. */
-let pendingLegacyTabs: PreviewTab[] | null = null
-
+/** Read every profile's bucket.
+ *
+ *  A build that predates scoping stored ONE bare array under this key, recording
+ *  nothing about which profile wrote it. That value is deliberately ABANDONED
+ *  rather than migrated: handing it to whichever profile happens to ask first
+ *  puts one agent's tabs into another agent's rail — exactly the cross-agent
+ *  bleed this scoping exists to prevent. Losing a few preview tabs once is
+ *  recoverable by reopening them; misattributing them is a bug the user cannot
+ *  explain. */
 function loadTabsByProfile(): TabsByProfile {
   const stored = readJson<unknown>(TABS_STORAGE_KEY)
 
   if (Array.isArray(stored)) {
-    pendingLegacyTabs = parseTabList(stored)
-
     return {}
   }
 
@@ -283,9 +285,8 @@ export const $previewTabs = atom<PreviewTab[]>([])
 // change. nanostores' subscribe fires immediately, and writing what was just
 // read back is a data-loss clobber: every renderer boots against storage it
 // has not adopted yet, and echoing the empty view back overwrites the real
-// record before adoption can read it. A legacy single-array store is wiped
-// this way before `pendingLegacyTabs` is ever adopted; a bucket store loses
-// its `default` bucket the same way.
+// record before adoption can read it. A bucket store loses its `default`
+// bucket the same way.
 let adoptingStoredTabs = true
 
 $previewTabs.subscribe(tabs => {
@@ -324,18 +325,12 @@ export function getPreviewScope(): string {
   return viewKey
 }
 
-/** Swap the view onto `next`'s bucket (legacy tabs ride along into it). Split
+/** Swap the view onto `next`'s bucket. Split
  *  from `setPreviewScope` so `adoptPersistedBrowserTab` can force a re-home
  *  onto the bucket a persisted tab lives in — the same-key early return above
  *  would skip exactly that case (a fresh pop-out renderer starts on 'default'
  *  while the popped tab belongs to another profile). */
 function applyPreviewScope(next: string) {
-  if (pendingLegacyTabs) {
-    tabsByProfile[next] = [...(tabsByProfile[next] ?? []), ...pendingLegacyTabs]
-    pendingLegacyTabs = null
-    persistTabs()
-  }
-
   viewKey = next
   $previewTabs.set(tabsByProfile[next] ?? [])
 }

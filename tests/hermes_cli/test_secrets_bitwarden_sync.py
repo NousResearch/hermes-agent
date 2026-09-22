@@ -1,0 +1,72 @@
+"""Tests for `hermes secrets bitwarden sync` honouring `override_existing`.
+
+`--apply` must apply the configured policy, not force an override: a var the
+dry-run reported as "skip (already set)" must still be set-valued after
+`--apply`.  The 1Password backend already delegates `--apply` to the same
+code path startup uses; the Bitwarden handler evaluates the policy inline.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+from unittest import mock
+
+import pytest
+
+from hermes_cli import secrets_cli as bw_cli
+
+
+def _cfg(override_existing=...):
+    bw = {
+        "enabled": True,
+        "access_token_env": "BWS_ACCESS_TOKEN",
+        "project_id": "proj-1",
+        "server_url": "",
+    }
+    if override_existing is not ...:
+        bw["override_existing"] = override_existing
+    return {"secrets": {"bitwarden": bw}}
+
+
+@pytest.fixture
+def sync_env(monkeypatch):
+    """Config + fake backend + captured action table; yields (rows, secrets)."""
+    state = {"rows": None, "secrets": {"EXISTING_VAR": "bw-value", "NEW_VAR": "fresh"}}
+    fake_bw = mock.Mock()
+    fake_bw.fetch_bitwarden_secrets.side_effect = lambda **kw: (state["secrets"], [])
+    monkeypatch.setattr(bw_cli, "_load_bw", lambda: fake_bw)
+
+    def _capture(console, headers, rows, warnings=()):
+        state["rows"] = list(rows)
+
+    monkeypatch.setattr(bw_cli, "print_table", _capture)
+    monkeypatch.setenv("BWS_ACCESS_TOKEN", "0.token")
+    return state
+
+
+def _sync(apply: bool) -> int:
+    return bw_cli.cmd_sync(argparse.Namespace(apply=apply))
+
+
+def _action(state, key):
+    return dict(state["rows"])[key]
+
+
+def test_apply_e2e_through_cli_parser(sync_env, monkeypatch):
+    """`sync --apply` through the real argparse tree honours override_existing."""
+    monkeypatch.setattr(bw_cli, "load_config", lambda: _cfg(False))
+    monkeypatch.setenv("EXISTING_VAR", "mine")
+    monkeypatch.delenv("NEW_VAR", raising=False)
+    parser = argparse.ArgumentParser()
+    bw_cli.register_cli(parser)
+    args = parser.parse_args(["sync", "--apply"])
+    assert args.func(args) == 0
+    assert os.environ["EXISTING_VAR"] == "mine"  # what the dry-run promised
+    assert _action(sync_env, "EXISTING_VAR") == "[dim]skip (already set)[/dim]"
+    assert os.environ["NEW_VAR"] == "fresh"
+
+
+def test_fetch_status_respects_override(monkeypatch):
+    monkeypatch.setenv("EXISTING_VAR", "mine")
+    assert "will be overwritten" in bw_cli._fetch_status("EXISTING_VAR", "BWS_ACCESS_TOKEN", True)
+    assert "will be kept" in bw_cli._fetch_status("EXISTING_VAR", "BWS_ACCESS_TOKEN", False)

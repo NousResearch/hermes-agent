@@ -63,11 +63,13 @@ class TestDiscordToolPreviewFormatting:
         )
 
     def test_prepared_tool_preview_uses_clickable_truncated_url(self):
-        from agent.display import prepare_tool_preview
+        from agent.display import prepare_tool_preview, truncate_middle
 
         adapter = _make_discord_adapter()
         url = "https://hermes-agent.nousresearch.com/docs/gateway/discord/tool-progress"
-        visible = url[:37] + "..."
+        # The tool-preview path now truncates via truncate_middle (head + "..." +
+        # short tail with no prev on a first event), keeping the link target clickable.
+        visible = truncate_middle(url, 40)
 
         prepared = prepare_tool_preview("web_extract", {"urls": [url]}, fallback=url, max_len=40)
         out = adapter.format_tool_preview(prepared)

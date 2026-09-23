@@ -79,9 +79,18 @@ def _truncate_stdout_text(stdout_text: str, env: Any = None) -> tuple[str, dict[
     spill_path = _spill_full_stdout(stdout_text, env)
     if spill_path:
         metadata["stdout_spill_path"] = spill_path
-        metadata["warning"] = ("execute_code stdout was truncated (head/tail shown); the "
-                               f"script did run. FULL output saved to {spill_path} — "
-                               + saved_output_advice(spill_path, stdout_text))
+        if len(stdout_text) > MAX_SPILLED_STDOUT_BYTES:
+            # The spill file holds only a prefix: never call it the full output (#109757 class).
+            metadata["stdout_spill_capped"] = True
+            metadata["warning"] = ("execute_code stdout was truncated (head/tail shown); the script did "
+                                   f"run. Only about the first {MAX_SPILLED_STDOUT_BYTES:,} chars of the "
+                                   f"{len(stdout_text):,}-char output are saved to {spill_path} — the file is "
+                                   "INCOMPLETE; treat it as partial. To read it, "
+                                   + saved_output_advice(spill_path, stdout_text))
+        else:
+            metadata["warning"] = ("execute_code stdout was truncated (head/tail shown); the "
+                                   f"script did run. FULL output saved to {spill_path} — "
+                                   + saved_output_advice(spill_path, stdout_text))
     return text, metadata
 
 
@@ -93,7 +102,8 @@ def _spill_full_stdout(stdout_text: str, env: Any = None) -> Optional[str]:
     the inline text, and is owner-only (cache/exec is never bind-mounted into a backend):
     files 0600, a new dir 0700; an existing dir loses only its world bits.
     In a hosted scope the file goes into the agent's own sandbox (*env*) or nowhere: the
-    output is the tenant's and this host keeps none of it."""
+    output is the tenant's and this host keeps none of it.
+    Past ``MAX_SPILLED_STDOUT_BYTES`` the file is a capped prefix (the caller flags it)."""
     try:
         import hashlib
         from hermes_constants import get_hermes_dir

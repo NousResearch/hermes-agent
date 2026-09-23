@@ -42,7 +42,7 @@ Fetch a bounded live result with `web_extract` or `browser_exec` and record retr
 ```
 cronjob(action="create",
         schedule="every 6h",
-        prompt="Load the product-price-monitor skill and run the tick for the watch contract at ~/.hermes/price-watches/<watch-slug>.json.",
+        prompt="Load the product-price-monitor skill and run the tick for the watch contract at ${HERMES_HOME:-~/.hermes}/price-watches/<watch-slug>.json.",
         deliver=<user's destination>)
 ```
 

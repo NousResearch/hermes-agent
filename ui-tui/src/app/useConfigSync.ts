@@ -3,6 +3,7 @@ import type { ReloadMcpResult } from '@hermes/shared/gateway-events'
 import type { ConfigFullResponse, ConfigMtimeResponse } from '@hermes/shared/gateway-types'
 import { useEffect, useRef } from 'react'
 
+import { REDUCED_MOTION } from '../config/env.js'
 import { DEFAULT_PASTE_COLLAPSE_CHARS, DEFAULT_PASTE_COLLAPSE_LINES } from '../config/limits.js'
 import { resolveDetailsMode, resolveSections } from '../domain/details.js'
 import type { GatewayClient } from '../gatewayClient.js'
@@ -376,6 +377,8 @@ export const applyDisplay = (
     mouseTracking: normalizeMouseTracking(d),
     pasteCollapseLines: _pasteCollapseLinesFromConfig(cfg),
     pasteCollapseChars: _pasteCollapseCharsFromConfig(cfg),
+    // Explicit YAML boolean wins; unset keeps the launcher's screen-reader verdict.
+    reducedMotion: typeof d.reduced_motion === 'boolean' ? d.reduced_motion : REDUCED_MOTION,
     sections: resolveSections(d.sections),
     showReasoning: !!d.show_reasoning,
     statusBar: normalizeStatusBar(d.tui_statusbar),

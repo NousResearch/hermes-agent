@@ -1356,8 +1356,11 @@ def build_turn_context(
     ):
         agent._flush_messages_to_session_db(conversation_history, conversation_history)
 
-    # Before turn-start compaction: its summary request quotes recent user turns, this one included,
-    # so a vetoed prompt skips it (the turn makes no model call at all).
+    # Topic segmentation is a model-history projection, not a second session
+    # or prompt rebuild. Resolve/create the active topic only after the session
+    # row exists, then run compaction against that topic's durable history.
+    # A vetoed prompt never reaches a model: skip the topic binding so a blocked
+    # turn is not retagged (and later quarantined) as a topic failure.
     _blocks: list[str] = []
     plugin_user_context = _collect_pre_llm_call_context(
         agent, effective_task_id=effective_task_id, turn_id=turn_id,
@@ -1365,6 +1368,13 @@ def build_turn_context(
         conversation_history=conversation_history, blocks=_blocks,
     )
     plugin_block_message = _blocks[0] if _blocks else ""  # first veto wins
+    if not plugin_block_message:
+        from agent.session_topics import prepare_topic_turn
+        messages, current_turn_user_idx, conversation_history = prepare_topic_turn(
+            agent, messages, current_turn_user_idx, original_user_message
+        )
+    # Before turn-start compaction: its summary request quotes recent user turns, this one included,
+    # so a vetoed prompt skips it (the turn makes no model call at all).
     compaction = CompactionOutcome(
         messages=messages, active_system_prompt=active_system_prompt,
         conversation_history=conversation_history, current_turn_user_idx=current_turn_user_idx,
@@ -1384,6 +1394,8 @@ def build_turn_context(
     plugin_user_context = _merge_gateway_notes(
         agent, messages, current_turn_user_idx, plugin_user_context
     )
+    from agent.session_topics import merge_topic_prompt_context
+    plugin_user_context = merge_topic_prompt_context(plugin_user_context, agent)
 
     _bind_interrupt_scope(agent, ra)
     # A vetoed prompt never leaves the host: no external-memory prefetch, no titling call.

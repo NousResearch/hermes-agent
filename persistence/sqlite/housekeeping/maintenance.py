@@ -262,6 +262,8 @@ class SQLiteSessionMaintenance(SessionPortability):
                 ph = _placeholders(chunk)
                 conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({ph})", chunk)
                 conn.execute(f"DELETE FROM messages WHERE session_id IN ({ph})", chunk)
+                from persistence.sqlite.conversation._store.topics import rehome_or_delete_session_topics
+                rehome_or_delete_session_topics(conn, chunk)
                 conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", chunk)
                 removed_ids.extend(chunk)
             _delete_unreferenced_system_prompts(conn)

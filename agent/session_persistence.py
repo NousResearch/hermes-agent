@@ -211,6 +211,7 @@ def _db_flush_row(agent, msg: dict, is_current_turn_user: bool) -> dict[str, Any
         # Load-bearing for restart drain-window recovery dedup.
         "platform_message_id": msg.get("platform_message_id") or msg.get("message_id"),
         "observed": bool(msg.get("observed")),
+        "topic_id": msg.get("_topic_id") if msg.get("_topic_id") is not None else getattr(agent, "_active_topic_id", None),
     }
     if isinstance(msg.get("_row_id"), int):
         row["_row_id"] = msg["_row_id"]
@@ -343,7 +344,8 @@ def _new_message(row: dict[str, Any]) -> NewMessage:
         db_row_snapshot=row.get(DB_ROW_SNAPSHOT), message_uid=row.get(MESSAGE_UID),
         absorbed_message_uids=tuple(row.get(ABSORBED_MESSAGE_UIDS) or ()), tool_call_uids=row.get(TOOL_CALL_UIDS),
         tool_call_uid=row.get(TOOL_CALL_UID), token_count=row["token_count"],
-        restored_from_store=row.get(RESTORED_FROM_STORE) is True)
+        restored_from_store=row.get(RESTORED_FROM_STORE) is True,
+        topic_id=row.get("topic_id"))
 
 
 def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[dict], messages: list[dict]) -> None:

@@ -744,6 +744,10 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             session_meta = self._session_db.get_session(target_id) or session_meta
         return target_id, session_meta
 
+    def _handle_session_topic_command(self, cmd_original: str) -> None:
+        from hermes_cli.cli_session_topics import handle_session_topic_command
+        return handle_session_topic_command(self, cmd_original)
+
     def _handle_branch_command(self, cmd_original: str) -> None:
         """Handle /branch [name] — fork the current session into a new independent copy of the
         full history so a different approach can be explored without losing the original."""

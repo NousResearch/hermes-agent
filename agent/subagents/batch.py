@@ -58,6 +58,9 @@ class _Batch:
     # The delegation.auto_resume scheduler's continue: refused instead of run inline when it cannot detach (its
     # caller is not a turn, so a joined result would never reach the parent).
     detached_only: bool = False
+    # Cap-trimmed tasks (per-turn subagent spawn cap, #72550): label-only entries — never run, so they are not
+    # result entries; reported separately in the combined payload and the background dispatch payload.
+    rejected_tasks: list[dict[str, Any]] | None = None
 
     def owner_kwargs(self) -> dict[str, Any]:
         """Steer/stop authority of the originating session, passed to every child run."""
@@ -259,6 +262,8 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
     # a repeated goal string lets an older card claim this call's children (#136532).
     if batch.live_deleg_id:
         combined["delegation_id"] = batch.live_deleg_id
+    if batch.rejected_tasks:
+        combined["rejected_tasks"] = batch.rejected_tasks
     # Runtime truth about children's background processes, as prose the parent can't miss inside the JSON.
     from agent.completion_notices.rendering import _process_accounting_lines
     process_notes = [line for entry in results for line in _process_accounting_lines(entry)]
@@ -410,6 +415,8 @@ def _dispatched_payload(batch: _Batch, units: list[tuple[_Batch, str]]) -> dict:
         "delegation_id": batch.live_deleg_id or units[0][1], "goals": goals,
         "note": _BACKGROUND_NOTES["one"] if n == 1 else _BACKGROUND_NOTES["many"].format(n=n, k=len(units)),
     }
+    if batch.rejected_tasks:
+        payload["rejected_tasks"] = batch.rejected_tasks
     if len(units) > 1:
         payload["units"] = [
             {"delegation_id": uid, "group": unit.group, "task_indexes": [i for (i, _, _) in unit.children]}

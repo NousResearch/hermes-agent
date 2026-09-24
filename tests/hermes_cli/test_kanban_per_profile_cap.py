@@ -156,6 +156,9 @@ def test_normalize_profile_cap_overrides_warns_and_keeps_valid_entries(caplog):
                 "implementer": "3",
                 "zero": 0,
                 "bad": "many",
+                "flag": True,
+                "inf": float("inf"),
+                "frac": 2.5,
                 "": 2,
             }
         )
@@ -164,4 +167,7 @@ def test_normalize_profile_cap_overrides_warns_and_keeps_valid_entries(caplog):
     messages = [record.getMessage() for record in caplog.records]
     assert any("zero" in message and "below 1" in message for message in messages)
     assert any("bad" in message and "invalid" in message for message in messages)
+    assert any("'flag'" in m and "a boolean" in m for m in messages)
+    assert any("'inf'" in m and "whole number" in m for m in messages)
+    assert any("'frac'" in m and "whole number" in m for m in messages)
     assert any("profile name" in message for message in messages)

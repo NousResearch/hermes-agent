@@ -43,9 +43,25 @@ def normalize_profile_cap_overrides(raw: Any) -> dict[str, int]:
                 raw_profile,
             )
             continue
+        if isinstance(raw_limit, bool):
+            _log.warning(
+                "kanban dispatcher: concurrency override for profile %r is "
+                "a boolean: %r; ignoring",
+                profile,
+                raw_limit,
+            )
+            continue
+        if isinstance(raw_limit, float) and not raw_limit.is_integer():
+            _log.warning(
+                "kanban dispatcher: concurrency override for profile %r is "
+                "not a whole number: %r; ignoring",
+                profile,
+                raw_limit,
+            )
+            continue
         try:
             limit = int(raw_limit)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             _log.warning(
                 "kanban dispatcher: invalid concurrency override for profile "
                 "%r: %r; ignoring",

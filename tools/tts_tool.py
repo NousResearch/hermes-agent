@@ -42,7 +42,7 @@ from speech.command_provider import (
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
 from utils import is_truthy_value
 from speech.synthesis.delivery import (
-    _resolve_max_text_length, _build_audio_delivery_files, _convert_to_opus, _remove_quietly,
+    _resolve_max_text_length, _build_audio_delivery_files, _convert_to_opus, _ensure_opus_codec, _remove_quietly,
     _repair_ogg_container, _resolve_audio_delivery_profile, _split_text_for_tts)
 from speech.synthesis.providers import (
     _generate_edge_tts, _generate_elevenlabs, _generate_gemini_tts, _generate_minimax_tts,
@@ -285,7 +285,8 @@ def _finalize_voice_delivery(
 
     Command/plugin providers are documents unless they opt in via ``voice_compatible``; native-Opus
     built-ins qualify when the platform wants Opus and they wrote .ogg; MP3/WAV built-ins are
-    ffmpeg-converted only when the platform needs Opus."""
+    ffmpeg-converted only when the platform needs Opus. An ``.ogg`` known to hold another codec that
+    could not be converted is never marked as voice; audio nobody asked to be voice is not re-encoded."""
     if command_provider_config is not None:
         opted_in = _is_command_tts_voice_compatible(command_provider_config)
     elif provider not in BUILTIN_TTS_PROVIDERS:
@@ -294,8 +295,10 @@ def _finalize_voice_delivery(
         opus_path = _convert_to_opus(file_str)
         return (opus_path, True) if opus_path else (file_str, False)
     else:
-        native = provider in _NATIVE_OPUS_PROVIDERS
-        return file_str, native and want_opus and file_str.endswith(".ogg")
+        if not (want_opus and file_str.endswith(".ogg")):
+            return file_str, False
+        codec = _ensure_opus_codec(file_str)
+        return file_str, codec == "opus" or (codec is None and provider in _NATIVE_OPUS_PROVIDERS)
     if not opted_in:
         return file_str, False
     # Plugin-registered provider (issue #30398). Voice-bubble delivery opts in via
@@ -303,7 +306,7 @@ def _finalize_voice_delivery(
     # Opus skip the ffmpeg conversion.
     if not file_str.endswith(".ogg"):
         file_str = _convert_to_opus(file_str) or file_str
-    return file_str, file_str.endswith(".ogg")
+    return file_str, file_str.endswith(".ogg") and _ensure_opus_codec(file_str) in (None, "opus")
 
 
 # --- Main tool function ---

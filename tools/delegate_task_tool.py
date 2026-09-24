@@ -28,12 +28,12 @@ def _build_top_level_description(*, independent_completions=None) -> str:
     # vocabulary); model_tools session-filters the list to tools the session has.
     if orchestration_available:
         restrictions_rule = (
-            "- Children cannot call clarify, memory, or cronjob.\n"
+            "- Children cannot call clarify, writable memory tools, or cronjob.\n"
             f"- Children can themselves delegate while depth remains (max_spawn_depth={_get_max_spawn_depth()}); the "
             "runtime derives this from depth automatically.\n"
         )
     else:
-        restrictions_rule = "- Children cannot call delegate_task, clarify, memory, or cronjob.\n"
+        restrictions_rule = "- Children cannot call delegate_task, clarify, writable memory tools, or cronjob.\n"
     from agent.subagents.config import _get_independent_completions
 
     if independent_completions is None:
@@ -181,6 +181,13 @@ DELEGATE_TASK_SCHEMA = {
                     "delegation.max_concurrent_children. Required when spawning."
                 ),
             },
+            "memory_mode": _p(
+                "string",
+                "Child memory policy. full injects the profile-scoped memory snapshot and exposes only "
+                "parent-permitted read tools; on_demand exposes those read tools without automatic prompt/turn "
+                "injection; off exposes neither. Nested calls inherit this policy and may only narrow it.",
+                enum=["full", "on_demand", "off"],
+            ),
             # `background` (bool) is also accepted — DEPRECATED, ignored: top-level
             # delegations always run in the background. Unadvertised; do not re-add.
             "action": _p(
@@ -275,6 +282,7 @@ registry.register(
     handler=lambda args, **kw: delegate_task(
         goal=args.get("goal"), context=args.get("context"), tasks=_strip_model_hidden_task_fields(args.get("tasks")),
         max_iterations=args.get("max_iterations"), role=args.get("role"),
+        memory_mode=args.get("memory_mode"),
         background=_model_background_value(args, kw.get("parent_agent")), output_schema=args.get("output_schema"),
         images=args.get("images"), action=args.get("action"), subagent_id=args.get("subagent_id"), message=args.get("message"),
         parent_agent=kw.get("parent_agent"),

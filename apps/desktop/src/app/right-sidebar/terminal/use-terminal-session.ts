@@ -7,6 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { CSSProperties } from 'react'
 
 import { fileSelectionOwnsChord } from '@/app/chat/composer/selection-chord'
+import { writeClipboardText } from '@/lib/clipboard'
 import { triggerHaptic } from '@/lib/haptics'
 import { isComposerChord } from '@/lib/keybinds/chords'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -17,7 +18,7 @@ import { $terminalInjection, $terminalTakeover } from '../store'
 
 import { observeActiveTerminalResize } from './active-resize'
 import { makeTerminalReader, registerTerminalReader } from './buffer'
-import { mirrorSelection } from './clipboard'
+import { installOsc52ClipboardHandler, mirrorSelection } from './clipboard'
 import { trackTerminalCwd } from './cwd-tracking'
 import { terminalFocusHeld } from './focus-hold'
 import { terminalLinkHandler, terminalWebLinksAddon } from './links'
@@ -340,6 +341,11 @@ export function useTerminalSession({
     term.loadAddon(new Unicode11Addon())
     term.loadAddon(terminalWebLinksAddon(gateway ?? null))
     term.unicode.activeVersion = '11'
+
+    // Full-screen CLIs such as Claude Code copy selections with OSC 52. Accept
+    // writes to the system clipboard, but never clipboard reads from the PTY.
+    const osc52Clipboard = installOsc52ClipboardHandler(term, writeClipboardText)
+    cleanup.push(() => osc52Clipboard.dispose())
 
     const stripBootGap = createBootGapFilter()
 

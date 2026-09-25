@@ -1,0 +1,154 @@
+"""The sudo stdin guard: with no ``SUDO_PASSWORD`` configured, a command that makes sudo read its
+password from stdin (``-S`` / ``--stdin``) is the model piping a guessed password, so it is refused
+on every approval mode. With ``SUDO_PASSWORD`` set, ``_transform_sudo_command`` adds ``-S`` itself
+and the guard stays off.
+
+Detection reuses the hardline floor's command-position machinery (wrapper peeling, carried
+``sh -c`` / ``env -S`` / ``eval`` payloads, subshells and compound commands), then parses sudo's
+own option grammar at each ``sudo`` / ``sudoedit`` word: getopt bundles (``-ES`` is ``-E -S``,
+``-uS`` is ``-u S``), operand-taking options, unambiguous long-option prefixes (``--st`` is
+``--stdin``), interspersed ``VAR=value`` words and redirections between options.
+
+This is heuristic hardening of the in-process approval floor, not a security boundary.
+"""
+
+import itertools
+import os
+import re
+
+from tools import approval_parser_budget as _parser_budget
+from tools.approval_parser_budget import _scan_shell
+
+SUDO_STDIN_DESCRIPTION = "sudo password guessing via stdin (sudo -S/--stdin)"
+
+_SUDO_WORDS = frozenset({"sudo", "sudoedit"})
+
+# Linear over-approximation for a scan that ran out of budget: a sudo word followed, inside the
+# same simple command, by a short bundle holding S or a --st... long option.
+_SUDO_STDIN_FALLBACK_RE = re.compile(r"\bsudo(?:edit)?\b[^;&|\n]*?\s['\"]*-(?:[A-Za-z]*S|-st)")
+
+
+def _sudo_requests_stdin(segment: str) -> bool:
+    """Whether the simple command *segment*, starting at a sudo/sudoedit word, sets ``-S`` before
+    its command operand. Adapted from beardthelion's option walk in #122933."""
+    from tools.approval_detection import _ENV_ASSIGNMENT_RE, _deobfuscate_shell_word_for_detection, _read_shell_word
+    from tools.approval_wrappers import _long_option, _option_kind, _short_bundle, _skip_redirects
+
+    _, pos, _ = _read_shell_word(segment, 0)
+    while True:
+        start, pos, word = _read_shell_word(segment, _skip_redirects(segment, pos))
+        if start == pos:
+            return False
+        token = _long_option("sudo", _deobfuscate_shell_word_for_detection(word))
+        if token == "--" or token == "-":
+            return False
+        if not token.startswith("-"):
+            if _ENV_ASSIGNMENT_RE.fullmatch(token):
+                continue  # sudo parses options through interspersed VAR=value words
+            return False
+        if token.startswith("--"):
+            if token.split("=", 1)[0] == "--stdin":
+                return True
+        elif "S" in _short_bundle("sudo", token)[0]:
+            return True
+        if "=" not in token and _option_kind("sudo", token) is not None:
+            _, pos, _ = _read_shell_word(segment, _skip_redirects(segment, pos))
+
+
+def _case_bodies_marked(command: str) -> str:
+    """*command* with a line break after each unmatched ``)``: in ``case x in a) cmd;; esac`` the
+    pattern's ``)`` puts ``cmd`` at a command position the shared start finder does not mark."""
+    depth, cuts = 0, []
+    for kind, i, _, quote in _scan_shell(command, subst="u", brace=True, comments=True):
+        if kind != "char" or quote is not None:
+            continue
+        if command[i] == "(":
+            depth += 1
+        elif command[i] == ")":
+            if depth:
+                depth -= 1
+            else:
+                cuts.append(i + 1)
+    bounds = [0, *cuts, len(command)]
+    return "\n".join(command[a:b] for a, b in itertools.pairwise(bounds))
+
+
+def _env_split_operand(tokens: list[str]) -> str | None:
+    """The raw ``env -S`` / ``--split-string`` operand, for operands the literal projection declines."""
+    from tools.approval_wrappers import _option_kind, _short_bundle
+
+    index = 1
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "--" or not token.startswith("-"):
+            return None
+        following = tokens[index + 1] if index + 1 < len(tokens) else ""
+        if token.startswith("--"):
+            name, equals, value = token.partition("=")
+            if name == "--split-string":
+                return value if equals else following
+            index += 1 if equals or _option_kind("env", token) is None else 2
+            continue
+        _, owner, rest = _short_bundle("env", token)
+        if owner == "-S":
+            return rest or following
+        index += 2 if owner and not rest else 1
+    return None
+
+
+def _unprojected_env_split_runs_sudo(variant: str, start: int, word: str) -> bool:
+    """``env -S 'F=-S sudo ${F} id'``: env expands ``${NAME}`` in its split string, which the literal
+    projection declines to evaluate. A sudo program word there may take its flags from the
+    expansion, so it fails closed."""
+    from tools.approval_detection import (
+        _ENV_ASSIGNMENT_RE, _deobfuscate_shell_word_for_detection, _env_split_payload, _shell_command_segment,
+        _shell_segment_tokens,
+    )
+
+    if re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(word))[-1].lower() != "env":
+        return False
+    tokens = _shell_segment_tokens(_shell_command_segment(variant, start), 0)
+    if not tokens or _env_split_payload(tokens) is not None:
+        return False
+    operand = _env_split_operand(tokens)
+    if not operand or "$" not in operand:
+        return False
+    words = [w for w in operand.split() if not _ENV_ASSIGNMENT_RE.fullmatch(w)]
+    return bool(words) and re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(words[0]))[-1].lower() in _SUDO_WORDS
+
+
+def _scan(command: str) -> tuple:
+    from tools.approval_detection import (
+        _command_parser_limit_exceeded, _deobfuscate_shell_word_for_detection,
+        _iter_shell_command_word_spans, _PARSER_LIMIT_DESCRIPTION, _shell_command_segment,
+    )
+    from tools.approval_wrappers import hardline_detection_variants
+
+    if _command_parser_limit_exceeded(command):
+        return (True, _PARSER_LIMIT_DESCRIPTION)
+    capped: list[str] = []
+    sources = dict.fromkeys((command, _case_bodies_marked(command)))
+    variants = itertools.chain.from_iterable(
+        itertools.chain((source,), hardline_detection_variants(source, capped=capped)) for source in sources)
+    for variant in variants:
+        for start, _, word in _iter_shell_command_word_spans(variant):
+            name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(word))[-1].lower()
+            if name in _SUDO_WORDS and _sudo_requests_stdin(_shell_command_segment(variant, start)):
+                return (True, SUDO_STDIN_DESCRIPTION)
+            if _unprojected_env_split_runs_sudo(variant, start, word):
+                return (True, SUDO_STDIN_DESCRIPTION)
+    # eval code nested past the carrier depth was not inspected: fail closed like the hardline floor.
+    return (True, _PARSER_LIMIT_DESCRIPTION) if capped else (False, None)
+
+
+def check_sudo_stdin_guard(command: str) -> tuple:
+    """``(is_blocked, description)`` for a command that makes sudo read a password from stdin."""
+    if "SUDO_PASSWORD" in os.environ:
+        return (False, None)
+    try:
+        with _parser_budget.parser_budget(command):
+            return _scan(command)
+    except (RecursionError, _parser_budget.ParserBudgetExceeded):
+        if _SUDO_STDIN_FALLBACK_RE.search(command):
+            return (True, SUDO_STDIN_DESCRIPTION)
+        return (False, None)

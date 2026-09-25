@@ -354,18 +354,12 @@ def _mask_quoted_prose(command: str) -> str:
     )
 
 
-# ---- Sudo stdin guard: without SUDO_PASSWORD configured, an explicit "sudo -S" is the LLM piping
-# a guessed password via stdin (brute-force vector). Unconditional block.
-_SUDO_STDIN_RE = re.compile(r'(?:^|[;&|`\n]|&&|\|\||\$\()\s*sudo\s+-S\b', re.IGNORECASE)
-
-
 def _check_sudo_stdin_guard(command: str) -> tuple:
-    """Detect ``sudo -S`` without configured SUDO_PASSWORD -> (is_blocked, description). When
-    SUDO_PASSWORD is set, ``_transform_sudo_command`` injects ``-S`` itself, so this guard only
-    fires when the LLM wrote it explicitly."""
-    if "SUDO_PASSWORD" not in os.environ and _SUDO_STDIN_RE.search(_normalize_command_for_detection(command).lower()):
-        return (True, "sudo password guessing via stdin (sudo -S)")
-    return (False, None)
+    """Detect sudo reading a password from stdin without SUDO_PASSWORD configured -> (is_blocked,
+    description); see :mod:`tools.approval_sudo_stdin`."""
+    from tools.approval_sudo_stdin import check_sudo_stdin_guard
+
+    return check_sudo_stdin_guard(command)
 
 
 def detect_hardline_command(command: str) -> tuple:

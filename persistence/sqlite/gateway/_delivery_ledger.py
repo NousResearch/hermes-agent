@@ -145,6 +145,24 @@ class DeliveryObligationVerbs:
         with translated():
             self._obligation_write(_do)
 
+    # Books a send that already reached the platform: born ``delivered``, so no sweep can claim it, then prunes.
+    def record_delivered_obligation(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str,
+                                    thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None,
+                                    owner: OwnerStamp) -> None:
+        now, (pid, started) = time.time(), (owner.pid, owner.started_at)
+        def _do(conn):
+            conn.execute(
+                """INSERT OR REPLACE INTO delivery_obligations
+                   (obligation_id, session_key, platform, chat_id, thread_id,
+                    content, state, attempts, created_at, updated_at,
+                    owner_pid, owner_started_at, adapter_profile)
+                   VALUES (?, ?, ?, ?, ?, ?, 'delivered', 0, ?, ?, ?, ?, ?)""",
+                (obligation_id, session_key, platform, str(chat_id), str(thread_id) if thread_id else None,
+                 content, now, now, pid, started, str(adapter_profile).strip() if adapter_profile else "default"))
+            _prune_unlocked(conn, now)
+        with translated():
+            self._obligation_write(_do)
+
     # Sets one row's state and error whatever its owner; the error keeps its first 500 characters.
     def _update_state(self, obligation_id: str, state: str, error: str = "") -> None:
         def _do(conn):

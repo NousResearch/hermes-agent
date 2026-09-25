@@ -258,6 +258,24 @@ def record_crash_left_reply(*, obligation_id: str, session_key: str, platform: s
             thread_id=thread_id, content=content, since=since, adapter_profile=adapter_profile)
 
 
+def record_delivered_obligation(*, obligation_id: str, session_key: str, platform: str, chat_id: str,
+                                thread_id: Optional[str], content: str,
+                                adapter_profile: Optional[str] = None) -> None:
+    """Book an outbound-first send that already reached the platform (state='delivered').
+
+    Senders outside a gateway turn — the ``hermes send`` CLI and the opt-in MCP server, the two
+    callers of the send_message tool entrypoint — answer no inbound event, so nothing ledgered
+    their deliveries and delivery accounting saw only the gateway-response half of the traffic. The row is born
+    terminal: ``sweep_recoverable`` claims only pending/attempting/failed rows, so an audit row can
+    never gain redelivery semantics, and pruning retains it like any delivered row."""
+    pid, started = _owner_stamp()
+    with _DB_LOCK, _store() as store:
+        store.coordination.record_delivered_obligation(
+            obligation_id=obligation_id, session_key=session_key, platform=platform, chat_id=chat_id,
+            thread_id=thread_id, content=content, adapter_profile=adapter_profile,
+            owner=OwnerStamp(pid=pid, started_at=started))
+
+
 def mark_attempting(obligation_id: str) -> None:
     with _DB_LOCK, _store() as store:
         store.coordination.mark_obligation_attempting(obligation_id=obligation_id)

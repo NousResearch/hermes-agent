@@ -54,6 +54,16 @@ def _claimed_row(row: dict[str, Any], profile: str, *, needs_marker: bool, runti
         last_error=last_error or None)
 
 
+def _prune(rows: dict[str, dict[str, Any]], now: float) -> None:
+    """Drop settled rows past retention, then the oldest settled rows over the shared row cap."""
+    for key in [key for key, row in rows.items() if row["state"] in ("delivered", "abandoned") and row["updated_at"] < now - OBLIGATION_RETENTION_SECONDS]:
+        del rows[key]
+    if len(rows) > OBLIGATION_MAX_ROWS:
+        ordered = sorted(rows.values(), key=lambda row: (_PRUNE_ORDER.get(row["state"], 2), row["updated_at"]))
+        for row in ordered[:len(rows) - OBLIGATION_MAX_ROWS]:
+            del rows[row["obligation_id"]]
+
+
 class ObligationLedger:
     """The obligation verbs; the host class provides ``_table``."""
 
@@ -71,12 +81,17 @@ class ObligationLedger:
             "thread_id": str(thread_id) if thread_id else None, "content": content, "state": "pending", "attempts": 0,
             "created_at": now, "updated_at": now, "owner_pid": owner.pid, "owner_started_at": owner.started_at,
             "last_error": None, "adapter_profile": _profile(adapter_profile)}
-        for key in [key for key, row in rows.items() if row["state"] in ("delivered", "abandoned") and row["updated_at"] < now - OBLIGATION_RETENTION_SECONDS]:
-            del rows[key]
-        if len(rows) > OBLIGATION_MAX_ROWS:
-            ordered = sorted(rows.values(), key=lambda row: (_PRUNE_ORDER.get(row["state"], 2), row["updated_at"]))
-            for row in ordered[:len(rows) - OBLIGATION_MAX_ROWS]:
-                del rows[row["obligation_id"]]
+        _prune(rows, now)
+
+    def record_delivered_obligation(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None, owner: OwnerStamp) -> None:
+        now = time.time()
+        rows = self._obligations()
+        rows[obligation_id] = {
+            "obligation_id": obligation_id, "session_key": session_key, "platform": platform, "chat_id": str(chat_id),
+            "thread_id": str(thread_id) if thread_id else None, "content": content, "state": "delivered", "attempts": 0,
+            "created_at": now, "updated_at": now, "owner_pid": owner.pid, "owner_started_at": owner.started_at,
+            "last_error": None, "adapter_profile": _profile(adapter_profile)}
+        _prune(rows, now)
 
     def record_crash_left_reply(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None) -> None:
         now = time.time()

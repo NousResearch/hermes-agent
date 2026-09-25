@@ -593,6 +593,10 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """Insert-or-ignore an unowned ``attempting`` row unless a row with this session key and content was created at or after ``since``."""
         ...
 
+    def record_delivered_obligation(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None, owner: OwnerStamp) -> None:
+        """Insert or replace a ``delivered`` row with 0 attempts, stamped to ``owner`` (``adapter_profile`` stripped, ``'default'`` when unset), then the retention prune in the same write; born terminal, so no sweep claims it."""
+        ...
+
     def mark_obligation_attempting(self, *, obligation_id: str) -> None:
         """State ``attempting``, ``updated_at`` now, error cleared."""
         ...

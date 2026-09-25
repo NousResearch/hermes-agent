@@ -32,6 +32,7 @@ from utils import atomic_json_write, base_url_host_matches, base_url_hostname
 
 from hermes_constants import OPENROUTER_MODELS_URL, openrouter_variant_base
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, unpriced_replay_fields, without_persistence_fields
+from agent.tool_result_wall_time import WALL_TIME_KEY, prepend_wall_time
 from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque_replay_items
 from agent.model_metadata_token_memo import (  # _MSG_TOKENS_CACHE: tests and benches read it here
     _MSG_TOKENS_CACHE, MemoPins, lookup_message_tokens, message_fingerprint, remember_message_tokens,
@@ -2348,8 +2349,8 @@ def _estimate_message_tokens_cached(msg: Any, image_cost: int, scope: tuple[str,
     try:
         pins = MemoPins()
         # Persistence-only fields (identity, timestamps, display metadata) never reach the estimate:
-        # keep them out of the key so stamping them neither costs a walk nor misses the memo.
-        key = (scope, message_fingerprint(
+        # keep them out of the key so stamping them neither costs a walk nor misses the memo (a tool row's time does).
+        key = (scope, msg.get(WALL_TIME_KEY) if type(msg) is dict else None, message_fingerprint(
             without_persistence_fields(msg) if type(msg) is dict else msg, pins))
         cached = lookup_message_tokens(key)
     except Exception:
@@ -2407,18 +2408,17 @@ def _wire_message_shadow(msg: dict[str, Any]) -> dict[str, Any]:
                 shadow["content"] = v
         elif k == "content" and sidecar_wins:
             continue
-        elif k == "content" and isinstance(v, list):
+        elif k in ("content", "output") and isinstance(v, list):  # ``output``: Responses ``function_call_output`` parts
             shadow[k] = _strip_media_payloads(v)
         elif k == "content" and isinstance(v, dict) and v.get("_multimodal"):
             shadow[k] = v.get("text_summary", "")
-        elif k == "output" and isinstance(v, list):  # Responses ``function_call_output`` parts, same as ``content``
-            shadow[k] = _strip_media_payloads(v)
         elif k == "codex_reasoning_items":
             shadow[k] = strip_opaque_replay_items(v)
         elif k == "encrypted_content":  # a Responses reasoning/compaction item passed as a row
             shadow[k] = ""
         else:
             shadow[k] = v
+    prepend_wall_time(shadow, msg.get(WALL_TIME_KEY))  # the header the request builder adds to a tool row
     return shadow
 
 

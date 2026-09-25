@@ -50,7 +50,7 @@ _RENAMED = {"_compressed_summary": "compressed_summary", "_row_id": "repair_targ
             "_absorbed_message_uids": "absorbed_message_uids", "_tool_call_uids": "tool_call_uids", "_tool_call_uid": "tool_call_uid"}
 _DIRECT = ("role", "content", "timestamp", "tool_name", "tool_call_id", "display_kind", "api_content", "display_metadata", "platform_message_id",
            "observed", "effect_disposition", "finish_reason", "reasoning", "reasoning_content", "reasoning_details", "codex_reasoning_items",
-           "codex_message_items", "message_uid", "token_count", "data_use")
+           "codex_message_items", "message_uid", "token_count", "data_use", "duration_ms")
 _TUPLES = ("tool_calls", "data_use", "absorbed_message_uids")
 
 

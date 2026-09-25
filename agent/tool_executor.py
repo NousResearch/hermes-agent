@@ -51,6 +51,7 @@ from agent.message_metadata import stamp_data_use, tag_turn_row
 from agent.session_persistence import sync_rewritten_tool_rows
 from agent.tool_batch_publication import ConcurrentBatchLanding
 from agent.tool_dispatch_evidence import DISPATCH_INTERRUPTED, refuse_unrecorded_dispatch
+from agent.tool_result_wall_time import WALL_TIME_KEY
 from agent.tool_dispatch_helpers import (
     _NEVER_PARALLEL_TOOLS, _TerminalPostClaim, _blocked_tool_result, _bound_post_claim, _is_destructive_command,
     _refused_request_result, _release_post_claim, _append_subdir_hint_to_multimodal, _plan_tool_batch_segments, _pruned_arguments_block,
@@ -1183,6 +1184,8 @@ def _commit_tool_result(
         except Exception as callback_error:
             logging.debug("Tool result metadata callback error: %s", callback_error)
     stamp_data_use(tool_message, sorted(facts.data_use))
+    if not blocked and effect_disposition is None:  # a call that ran to its end; any other result is synthetic
+        tool_message[WALL_TIME_KEY] = max(round(tool_duration * 1000), 0)
     if land is None:
         messages.append(tag_turn_row(tool_message))
         landed = _flush_session_db_after_tool_progress(agent, messages, stage=f"tool result {function_name}")

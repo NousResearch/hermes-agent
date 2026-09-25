@@ -19,7 +19,7 @@ from session_rules.checkpoints import has_compaction_checkpoint, without_checkpo
 
 
 _NON_PAYLOAD_COLUMNS = frozenset(
-    {"session_id", "role", "timestamp", "active", "display_identity", MESSAGE_UID, "tool_call_uid"})
+    {"session_id", "role", "timestamp", "active", "display_identity", MESSAGE_UID, "tool_call_uid", "duration_ms"})
 
 
 _REPAIR_COLUMNS = tuple(c for c in _MESSAGE_WRITE_COLUMNS if c not in _NON_PAYLOAD_COLUMNS)

@@ -50,7 +50,7 @@ def test_from_live_reads_every_key_the_store_reads():
         "platform_message_id": "pm-1", "observed": 1, "effect_disposition": "applied", "finish_reason": "stop", "reasoning": "r",
         "reasoning_content": "rc", "reasoning_details": [{"d": 1}], "codex_reasoning_items": [{"c": 1}], "codex_message_items": [{"m": 1}],
         "_row_id": 7, "_db_row_snapshot": "snap", "message_uid": "uid", "_absorbed_message_uids": ["a"], "_tool_call_uids": {"call-1": "tu"},
-        "_tool_call_uid": "t", "token_count": 3, "data_use": ["memory"], "_db_persisted": True, "_canonical_row": {"x": 1},
+        "_tool_call_uid": "t", "token_count": 3, "duration_ms": 0, "data_use": ["memory"], "_db_persisted": True, "_canonical_row": {"x": 1},
     }
     assert NewMessage.from_live(live) == NewMessage(
         role="assistant", content=[{"type": "text", "text": "hi"}], timestamp=T, tool_calls=(CALL,), tool_name="terminal",
@@ -58,7 +58,7 @@ def test_from_live_reads_every_key_the_store_reads():
         platform_message_id="pm-1", observed=True, effect_disposition="applied", finish_reason="stop", reasoning="r",
         reasoning_content="rc", reasoning_details=[{"d": 1}], codex_reasoning_items=[{"c": 1}], codex_message_items=[{"m": 1}],
         repair_target=MessageId(7), db_row_snapshot="snap", message_uid="uid", absorbed_message_uids=("a",),
-        tool_call_uids={"call-1": "tu"}, tool_call_uid="t", token_count=3, data_use=("memory",))
+        tool_call_uids={"call-1": "tu"}, tool_call_uid="t", token_count=3, duration_ms=0, data_use=("memory",))
 
 
 def test_from_live_reads_import_column_names_and_json_text():

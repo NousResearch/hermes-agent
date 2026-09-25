@@ -130,10 +130,12 @@ SCHEMA_VERSION = 35
 
 # Columns a read-only open may find missing (a store its gateway, still on the previous release, has not
 # reconciled). ``turn_started_at`` only says when a running turn started, so a reader answers NULL instead of
-# failing; ``compression_count`` (#146153) is a counter every reader coerces from NULL to 0.
+# failing; ``compression_count`` (#146153) is a counter every reader coerces from NULL to 0;
+# ``messages.duration_ms`` is NULL on every row without a measured time.
 READER_OPTIONAL_COLUMNS = {
     "sessions": frozenset({"turn_started_at", "compression_count"}),
     "session_admissions": frozenset({"started_at"}),
+    "messages": frozenset({"duration_ms"}),
 }
 
 # FTS storage-layout version, tracked INDEPENDENTLY of SCHEMA_VERSION in the
@@ -305,7 +307,8 @@ CREATE TABLE IF NOT EXISTS messages (
     message_uid TEXT,
     absorbed_message_uids TEXT,
     tool_call_uids TEXT,
-    tool_call_uid TEXT
+    tool_call_uid TEXT,
+    duration_ms INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS tool_attempts (

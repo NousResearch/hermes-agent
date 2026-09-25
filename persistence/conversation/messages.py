@@ -185,6 +185,11 @@ def _count(value: Any) -> int:
     return value if type(value) is int and value > 0 else 0
 
 
+def _duration(value: Any) -> Optional[int]:
+    """A measured time in milliseconds as itself (0 is a measurement); anything else is ``None``."""
+    return value if type(value) is int and value >= 0 else None
+
+
 def _json_text(value: Any, empty: Any) -> Any:
     """A value an import or export may carry as JSON text, decoded; undecodable text is ``empty``."""
     if not isinstance(value, str):
@@ -219,6 +224,7 @@ class NewMessage:
     platform_message_id: Optional[str] = None
     observed: bool = False
     effect_disposition: Optional[str] = None
+    duration_ms: Optional[int] = None
     finish_reason: Optional[str] = None
     reasoning: Optional[str] = None
     reasoning_content: Optional[str] = None
@@ -264,6 +270,7 @@ class NewMessage:
             compressed_summary=bool(get("_compressed_summary")), api_content=get("api_content"),
             display_metadata=get("display_metadata"), platform_message_id=get("platform_message_id") or get("message_id") or None,
             observed=bool(get("observed")), effect_disposition=get("effect_disposition"), finish_reason=get("finish_reason"),
+            duration_ms=_duration(get("duration_ms")),
             reasoning=get("reasoning"), reasoning_content=get("reasoning_content"), reasoning_details=get("reasoning_details"),
             codex_reasoning_items=get("codex_reasoning_items"), codex_message_items=get("codex_message_items"),
             repair_target=MessageId(row_id) if isinstance(row_id, int) and not isinstance(row_id, bool) else None,
@@ -531,6 +538,7 @@ class MessageRecord:
     platform_message_id: Optional[str] = None
     observed: bool = False
     effect_disposition: Optional[str] = None
+    duration_ms: Optional[int] = None
     finish_reason: Optional[str] = None
     reasoning: Optional[str] = None
     reasoning_content: Optional[str] = None
@@ -620,6 +628,7 @@ _CONVERSATION_KEYS: tuple[tuple[str, str], ...] = (
     ("tool_call_id", "tool_call_id"),
     ("tool_name", "tool_name"),
     ("effect_disposition", "effect_disposition"),
+    ("duration_ms", "duration_ms"),
     ("tool_calls", "tool_calls"),
     ("message_id", "message_id"),
     ("observed", "observed"),
@@ -639,8 +648,8 @@ _CONVERSATION_KEYS: tuple[tuple[str, str], ...] = (
 _CONVERSATION_FIELD_BY_KEY: dict[str, str] = dict(_CONVERSATION_KEYS)
 # The keys emitted between a stored row's identity columns and a read-time ``_tool_call_uid``.
 _AFTER_IDENTITY_KEYS = frozenset(key for key, _ in _CONVERSATION_KEYS[_CONVERSATION_KEYS.index(("_absorbed_message_uids", "absorbed_message_uids")):_CONVERSATION_KEYS.index(("_tool_call_uid", "tool_call_uid"))])
-# Keys emitted whenever they are not None rather than when truthy, so a stored "[]" replays as [].
-_PRESENT_WHEN_NOT_NONE = frozenset({"reasoning_content", "reasoning_details", "codex_reasoning_items", "codex_message_items"})
+# Keys emitted whenever they are not None rather than when truthy, so a stored "[]" replays as [] and a 0 ms call keeps its time.
+_PRESENT_WHEN_NOT_NONE = frozenset({"duration_ms", "reasoning_content", "reasoning_details", "codex_reasoning_items", "codex_message_items"})
 
 
 def _same(value: Any) -> Any:
@@ -670,7 +679,7 @@ _FROM_WIRE: dict[str, Callable[[Any], Any]] = {
 class ConversationMessage:
     """One message of the replay projection: the OpenAI-format dict the store loads, as a record.
 
-    ``as_openai_message()`` emits ``role``, ``content`` and the born-durable marker (unless ``db_persisted`` is False), then every other key in a fixed order when its value is truthy (``_tool_call_uid`` after ``_tool_call_uids`` when the row stored it, else after the per-row columns, where it is resolved at read time; ``from_openai_message`` keeps which of the two the dict carried) (``reasoning_content`` and the three JSON sidecars whenever they are not ``None``). ``from_openai_message`` is its inverse and refuses unknown keys. ``timestamp`` is the stored epoch verbatim; ``message_id`` is the platform's own id.
+    ``as_openai_message()`` emits ``role``, ``content`` and the born-durable marker (unless ``db_persisted`` is False), then every other key in a fixed order when its value is truthy (``_tool_call_uid`` after ``_tool_call_uids`` when the row stored it, else after the per-row columns, where it is resolved at read time; ``from_openai_message`` keeps which of the two the dict carried) (``duration_ms``, ``reasoning_content`` and the three JSON sidecars whenever they are not ``None``). ``from_openai_message`` is its inverse and refuses unknown keys. ``timestamp`` is the stored epoch verbatim; ``message_id`` is the platform's own id.
     """
 
     role: str
@@ -690,6 +699,7 @@ class ConversationMessage:
     tool_call_id: Optional[str] = None
     tool_name: Optional[str] = None
     effect_disposition: Optional[str] = None
+    duration_ms: Optional[int] = None
     tool_calls: Optional[tuple[JsonValue, ...]] = None
     message_id: Optional[str] = None
     observed: bool = False
@@ -1033,7 +1043,7 @@ _WIRE_ROW_KEYS = (
     "timestamp", "token_count", "finish_reason", "reasoning", "reasoning_content", "reasoning_details",
     "codex_reasoning_items", "codex_message_items", "platform_message_id", "observed", "active", "compacted",
     "api_content", "display_kind", "display_metadata", "message_uid", "absorbed_message_uids", "tool_call_uids",
-    "tool_call_uid",
+    "tool_call_uid", "duration_ms",
 )
 
 
@@ -1054,6 +1064,7 @@ class TranscriptRow:
     tool_calls: Optional[JsonValue] = None
     tool_name: Optional[str] = None
     effect_disposition: Optional[str] = None
+    duration_ms: Optional[int] = None
     token_count: Optional[int] = None
     finish_reason: Optional[str] = None
     reasoning: Optional[str] = None

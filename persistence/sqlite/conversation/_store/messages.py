@@ -22,6 +22,7 @@ from persistence.sqlite._schema_ddl import (
 )
 from persistence.sqlite.conversation._store.sql_common import (
     _COMPRESSION_LOCK_ROW_SQL, _ENDED_ROW_SQL, _RESUME_SUBAGENT_CHILD_CLAUSE, _id_chunks, _in_one_read, _placeholders,
+    absent_optional_columns,
 )
 from functools import partial
 from persistence.sqlite.conversation._store.compaction_display import (
@@ -203,6 +204,11 @@ def _check_transcript_write_guards(holder: StoreHolder, conn, session_id: str, c
         raise CompressionSessionClosedError(session_id)
 
 
+def _duration_or_none(value: Any) -> Optional[int]:
+    """A measured tool time as the column stores it; anything else (an import's junk included) is NULL."""
+    return value if type(value) is int and 0 <= value < 1 << 63 else None
+
+
 def _message_row_params(holder: StoreHolder, session_id: str, role: str, msg: dict[str, Any], tool_calls: Any,
     message_timestamp: float, *, keep_reasoning: bool) -> tuple:
     """Bind values for ``_INSERT_MESSAGE_SQL`` from one message dict (*tool_calls* already parsed;
@@ -235,7 +241,7 @@ def _message_row_params(holder: StoreHolder, session_id: str, role: str, msg: di
         _str_or_none(msg.get("api_content")), _str_or_none(msg.get("display_kind")),
         display_metadata, _display_identity(_display_dedupe_key(holder, identity_row)),
         message_uid_or_none(msg), _absorbed_uids_json(msg),
-        _tool_call_uids_json(msg), _tool_call_uid_or_none(msg))
+        _tool_call_uids_json(msg), _tool_call_uid_or_none(msg), _duration_or_none(msg.get("duration_ms")))
 
 
 def _stamp_tool_call_uids(msg: dict[str, Any], tool_calls: Any, batch_index: MutableMapping[str, Any]) -> None:
@@ -279,7 +285,7 @@ def _decoded_repair_row(holder: StoreHolder, row) -> dict[str, Any]:
         "role": row["role"],
         "content": _decode_content(row["content"]),
     }
-    for column in ("tool_call_id", "tool_name", "effect_disposition", "token_count", "finish_reason"):
+    for column in ("tool_call_id", "tool_name", "effect_disposition", "token_count", "finish_reason", "duration_ms"):
         if row[column] is not None:
             msg[column] = row[column]
     if row["tool_calls"]:
@@ -332,7 +338,7 @@ def append_message(
     tool_call_id: str | None = None, token_count: int | None = None, finish_reason: str | None = None, reasoning: str | None = None,
     reasoning_content: str | None = None, reasoning_details: Any = None, codex_reasoning_items: Any = None,
     codex_message_items: Any = None, platform_message_id: str | None = None, observed: bool = False,
-    effect_disposition: Optional[str] = None, _compressed_summary: bool = False, timestamp: Any = None,
+    effect_disposition: Optional[str] = None, duration_ms: Optional[int] = None, _compressed_summary: bool = False, timestamp: Any = None,
     api_content: Optional[str] = None, display_kind: Optional[str] = None,
     display_metadata: Optional[dict[str, Any]] = None, compression_lock_holder: Optional[str] = None,
     turn_lease_holder: Optional[str] = None, turn_lease_ttl_seconds: float = 300.0,
@@ -1490,6 +1496,8 @@ def _fetch_conversation_rows(holder: StoreHolder, session_ids: list[str], active
     ignored) with the ``compacted`` column, plus the removed rows' identities for ``drop_removed``."""
     columns = (f"{'session_id, ' if with_session_id or with_compacted else ''}{'compacted, display_order, ' if with_compacted else ''}"
                f"{_CONVERSATION_ROW_COLUMNS}")
+    for name in absent_optional_columns(holder, "messages"):
+        columns = columns.replace(f", {name}", f", NULL AS {name}")
     sql = _lineage_rows_sql(columns, session_ids, _DISPLAY_ACTIVE_CLAUSE if with_compacted else active_clause)
     return _display_set(holder, sql, session_ids) if with_compacted else holder._read_all(sql, tuple(session_ids))
 
@@ -1586,6 +1594,8 @@ def _restore_optional_columns(row, msg, include_summary_markers):
     for col in ("timestamp", "tool_call_id", "tool_name", "effect_disposition"):
         if value := row[col]:
             msg[col] = value
+    if (duration := row["duration_ms"]) is not None:
+        msg["duration_ms"] = duration
     if calls := row["tool_calls"]:
         msg["tool_calls"] = _json_or(
             calls, [], "Failed to deserialize tool_calls in conversation replay, falling back to []")

@@ -992,7 +992,7 @@ def test_read_transcript_after_id_pages_active_rows_forward(backend, scope_a):
 _M1_REPLAY_ORDER = [
     "role", "content", DB_PERSISTED_MARKER_KEY, "_db_row_snapshot", "_row_id", "message_uid", "_tool_call_uids", "_absorbed_message_uids",
     "api_content", "display_kind", "display_metadata", "data_use", "_compressed_summary", "timestamp", "tool_call_id", "tool_name",
-    "effect_disposition", "tool_calls", "message_id", "observed", "finish_reason", "reasoning", "reasoning_content", "reasoning_details",
+    "effect_disposition", "duration_ms", "tool_calls", "message_id", "observed", "finish_reason", "reasoning", "reasoning_content", "reasoning_details",
     "codex_reasoning_items", "codex_message_items", "_tool_call_uid",
 ]
 
@@ -1001,7 +1001,7 @@ def test_replay_dict_keys_follow_the_emission_order():
     message = ConversationMessage(
         role="assistant", content="c", db_row_snapshot="s", row_id=MessageId(1), message_uid="u", tool_call_uids={"c1": "t1"},
         tool_call_uid="t0", absorbed_message_uids=("a",), api_content="api", display_kind="k", display_metadata={"m": 1}, data_use=("d",),
-        compressed_summary=True, timestamp=1.0, tool_call_id="c0", tool_name="n", effect_disposition="e", tool_calls=({"id": "c1"},),
+        compressed_summary=True, timestamp=1.0, tool_call_id="c0", tool_name="n", effect_disposition="e", duration_ms=5, tool_calls=({"id": "c1"},),
         message_id="p", observed=True, finish_reason="stop", reasoning="r", reasoning_content="rc", reasoning_details=[1],
         codex_reasoning_items=[2], codex_message_items=[3],
     )

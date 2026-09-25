@@ -53,6 +53,7 @@ from agent.model_metadata import (
 from agent.compaction.context_accounting import anchored_context_tokens, bind_image_token_cost, restore_usage_anchor
 from tools.connectors.data_use import record_data_use
 from tools.context import set_interrupt as _set_interrupt
+from agent.tool_result_wall_time import WALL_TIME_KEY, prepend_wall_time
 from agent.turn_author import parse_turn_author
 from agent.turn_identity_projection import request_context_row
 from agent.turn_surface_tools import bind_turn_tools, request_tools
@@ -1826,6 +1827,8 @@ def project_request_rows(
         _api_content = api_msg.pop("api_content", None)
         for key in PERSISTENCE_ONLY_MESSAGE_FIELDS:
             api_msg.pop(key, None)
+        if msg.get("role") == "tool":  # the measured time becomes a model-only header, on this copy alone
+            prepend_wall_time(api_msg, msg.get(WALL_TIME_KEY))
         # display_metadata just went; keep its replay price for the request estimate (popped after it).
         if isinstance(api_msg, dict) and (_replay_tokens := stamped_reasoning_tokens(msg)):
             api_msg[REQUEST_REASONING_TOKENS] = _replay_tokens

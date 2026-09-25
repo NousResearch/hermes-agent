@@ -82,7 +82,7 @@ class _StoredRow:
             api_content=m.api_content,
             display_metadata={key: value for key, value in (m.display_metadata or {}).items() if key != "reactions"} or None,
             platform_message_id=m.platform_message_id, observed=m.observed,
-            effect_disposition=m.effect_disposition, finish_reason=m.finish_reason,
+            effect_disposition=m.effect_disposition, duration_ms=m.duration_ms, finish_reason=m.finish_reason,
             reasoning=m.reasoning, reasoning_content=m.reasoning_content,
             reasoning_details=_record_sidecar(m.reasoning_details),
             codex_reasoning_items=_record_sidecar(m.codex_reasoning_items),
@@ -96,7 +96,7 @@ class _StoredRow:
             id=MessageId(self.id), session_id=SessionId(session_id), role=m.role, content=m.content,
             timestamp=self.epoch, visibility=self.visibility,
             tool_call_id=m.tool_call_id, tool_calls=list(m.tool_calls) if m.tool_calls else None,
-            tool_name=m.tool_name, effect_disposition=m.effect_disposition, token_count=m.token_count,
+            tool_name=m.tool_name, effect_disposition=m.effect_disposition, duration_ms=m.duration_ms, token_count=m.token_count,
             finish_reason=m.finish_reason, reasoning=m.reasoning, reasoning_content=m.reasoning_content,
             reasoning_details=_sidecar_text(m.reasoning_details), codex_reasoning_items=_sidecar_text(m.codex_reasoning_items),
             codex_message_items=_sidecar_text(m.codex_message_items), platform_message_id=m.platform_message_id,
@@ -268,7 +268,7 @@ def _decoded_row(message: NewMessage) -> dict[str, JsonValue]:
     """A stored row decoded for a live dict (``SessionMessagesMixin._decoded_repair_row``: present keys only, reasoning on assistant rows)."""
     message = copy.deepcopy(message)
     row: dict[str, JsonValue] = {"role": message.role, "content": message.content}
-    for key in ("tool_call_id", "tool_name", "effect_disposition", "token_count", "finish_reason"):
+    for key in ("tool_call_id", "tool_name", "effect_disposition", "token_count", "finish_reason", "duration_ms"):
         if getattr(message, key) is not None:
             row[key] = getattr(message, key)
     if message.tool_calls:
@@ -488,6 +488,8 @@ def _replay_dict(row: _StoredRow, *, include_row_ids: bool, include_summary_mark
     if include_summary_markers and m.compressed_summary:
         msg["_compressed_summary"] = True
     msg.update((key, getattr(m, key)) for key in ("timestamp", "tool_call_id", "tool_name", "effect_disposition") if getattr(m, key))
+    if m.duration_ms is not None:
+        msg["duration_ms"] = m.duration_ms
     if m.tool_calls:
         msg["tool_calls"] = list(m.tool_calls)
     if m.platform_message_id:

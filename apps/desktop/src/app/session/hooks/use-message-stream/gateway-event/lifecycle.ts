@@ -32,9 +32,9 @@ import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { clearAllPrompts, clearApprovalRequest } from '@/store/prompts'
 import { handleProviderAuthChanged, hydrateProviderAuthHealth } from '@/store/provider-auth-health'
 import { markRuntimeGone } from '@/store/runtime-gone'
-import { getSessionOwnerHint, knownSessionOwner, ownerLookupSessionRows, requestSessionResume } from '@/store/session'
+import { $activeSessionId, getSessionOwnerHint, knownSessionOwner, ownerLookupSessionRows, requestSessionResume } from '@/store/session'
 import type { SessionOwnerScope } from '@/store/session-request-router'
-import { $sessionTiles, dropSessionState, sessionTileDelegate, unbindTileRuntime } from '@/store/session-states'
+import { $sessionStates, $sessionTiles, dropSessionState, publishSessionState, sessionTileDelegate, unbindTileRuntime } from '@/store/session-states'
 // Leaf import (not the `@/themes` barrel) to avoid pulling the ThemeProvider
 // module graph into the gateway event hot path.
 import { ingestBackendSkin, retainBackendProfileSkins } from '@/themes/backend-sync'
@@ -331,7 +331,7 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
       clearClarifyRequest(undefined, reclaimedRuntimeId)
       // A tile bound to the reclaimed runtime would otherwise render an
       // empty transcript forever: its view reads $sessionStates[runtime]
-      // (just dropped) and its resume effect is gated on !runtimeId, so a
+      // and its resume effect is gated on !runtimeId, so a
       // bound tile never re-resumes (#82620). Unbind it so the effect
       // refires against the intact stored session — and purge the wiring
       // cache's entry, or resumeTile's warm path would hand the dead

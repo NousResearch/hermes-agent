@@ -13,7 +13,7 @@ from agent.credential_pool_errors import (
     transient_bench_seconds,
 )
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
-from hermes_cli.auth import _decode_jwt_claims
+from hermes_cli.auth import _coerce_credential_priority, _decode_jwt_claims
 
 # --- Status and type constants ---
 
@@ -181,6 +181,7 @@ class PooledCredential:
     def __post_init__(self):
         if self.extra is None:
             self.extra = {}
+        self.priority = _coerce_credential_priority(self.priority)
         self.auth_type = _normalize_pool_auth_type(self.provider, self.access_token, self.auth_type)
 
     def __getattr__(self, name: str):

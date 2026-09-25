@@ -648,6 +648,12 @@ def load_pool(provider: str) -> CredentialPool:
         active_pool = _load_auth_store().get("credential_pool")
         active_entries = active_pool.get(provider) if isinstance(active_pool, dict) else None
         changed |= bool(active_entries)
+    # Rows written by hand or by older builds may carry a string/None priority;
+    # rewrite them as ints so later sorts never compare str with int.
+    changed |= any(
+        isinstance(payload, dict) and not isinstance(payload.get("priority", 0), int)
+        for payload in raw_entries
+    )
 
     seeded, owns_provider = hydrate_pool_rows(provider, entries, disk_ids)
     changed |= seeded

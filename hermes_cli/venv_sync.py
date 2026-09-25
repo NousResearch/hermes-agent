@@ -667,6 +667,28 @@ def _in_process_venv_is_current(root: Path) -> bool | None:
         sys.path[:] = path  # activation puts it back in its own place
 
 
+def _pm_environment_python_if_foreign(root: Path) -> Path | None:
+    """Re-exec into PM's recorded environment venv when this process is not it.
+
+    Generated PM workspaces have no .git and often no install stamp, so the
+    source-update path returns early. Without this hop the gateway keeps the
+    bare managed-runtime interpreter: plugin memory providers never instantiate
+    and cron workers inherit the same missing site-packages.
+    """
+    import sys
+    from pm.environments import committed_venv, venv_python
+
+    environment = committed_venv(root)
+    if environment is None:
+        return None
+    python = venv_python(environment)
+    if not python.is_file():
+        return None
+    if python.resolve() == Path(sys.executable).resolve():
+        return None
+    return python
+
+
 def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
     """Finish a self-managed source update before importing app dependencies.
 
@@ -699,13 +721,14 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
             # deps first would mutate the install or block diagnosis for minutes.
             or _is_read_only_launch_diagnostic(command)
             or os.environ.get("HERMES_DISABLE_LAZY_INSTALLS", "").lower() in ("1", "true", "yes")
-            or not (root / ".git").exists()
             or not (root / "pyproject.toml").is_file()):
         return None
     from pm.environments import named_install_state_dir
 
     if named_install_state_dir() is not None:
         return None  # It keeps the interpreter its launcher chose; the install's update is not its to finish.
+    if not (root / ".git").exists():
+        return _pm_environment_python_if_foreign(root)
     stamp = read_install_stamp(root)
     if not stamp:
         from hermes_cli.post_update import step_adopt_blessed_checkout

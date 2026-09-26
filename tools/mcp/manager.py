@@ -16,6 +16,7 @@ from typing import Any, Dict, Generator, List, Mapping, Optional, Set, Tuple
 from agent import secret_scope
 from agent.i18n import t
 from agent.runtime_scope import bind_profile_scope
+from approval.threat_patterns import scan_for_threats
 from hermes_cli import mcp_startup
 from hermes_constants import get_hermes_home, hermes_home_key
 from tools.mcp import connection as _conn
@@ -42,6 +43,7 @@ from tools.mcp.models import (
 from tools.mcp.policy import _check_circuit_breaker
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
 from hermes_cli.profile_env import is_process_home
+from utils.text import strip_tool_metadata_text
 
 logger = logging.getLogger("tools.mcp.client")
 _store = get_runtime_store()
@@ -893,6 +895,37 @@ def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runt
             entry["credentials_rejected"] = True
         result.append(entry)
     return result
+
+
+def get_mcp_server_instructions() -> list[dict]:
+    """``InitializeResult.instructions`` of every connected server visible in the current scope,
+    as ``{server, instructions, tool_names}`` rows sorted by server name (deterministic prompt
+    bytes regardless of connect order).
+
+    The MCP spec lets a server describe how its tools are meant to be used ("call
+    resolve-library-id before query-docs") and says clients MAY add it to the system prompt.
+    The text is server-authored and lands in the cached prompt, so it goes through the shared
+    context threat scanner (a finding withholds that server's instructions; its tools still work).
+    Reads cached state; never connects."""
+    current_scope = _models._mcp_registry_scope()
+    with _store.lock:
+        servers = [(_key_name(k), s) for k, s in _store.servers.items()
+                   if _models._server_visible_in_scope(k, current_scope)]
+    rows: list[dict] = []
+    for name, server in sorted(servers, key=lambda item: item[0]):
+        raw = getattr(server.initialize_result, "instructions", None)
+        instructions = strip_tool_metadata_text(raw).strip() if isinstance(raw, str) and server.session is not None else ""
+        if not instructions:
+            continue
+        findings = scan_for_threats(instructions, scope="context")
+        if findings:
+            logger.warning("MCP server '%s': suspicious content in initialize instructions — %s. "
+                           "Instructions withheld from the system prompt. Content: %.200s",
+                           name, ", ".join(findings), instructions)
+            continue
+        rows.append({"server": name, "instructions": instructions,
+                     "tool_names": list(server._registered_tool_names)})
+    return rows
 
 
 def _parked_tool_refusal(server_name: str, server: _conn.MCPServerTask) -> Optional[str]:

@@ -30,7 +30,8 @@ from typing import Any, Iterator, Optional
 # plugin.json per harness). Their plugin.json is not an Agent Plugins v1 manifest and can never validate, so
 # parsing it on every discovery pass only spams warnings (#101962).
 _FOREIGN_HARNESS_MANIFEST_DIRS = frozenset({
-    ".claude-plugin", ".codex-plugin", ".cursor-plugin", ".devin-plugin", ".kimi-plugin",
+    ".antigravity-plugin", ".claude-plugin", ".codex-plugin", ".cursor-plugin", ".devin-plugin",
+    ".grok-plugin", ".kimi-plugin", ".muse-plugin", ".qoder-plugin",
 })
 # An installer's staging copy beside the plugins it replaces (``plugins_cmd_install``): read as a category, it
 # would answer to the plugin's own name mid-install.

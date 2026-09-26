@@ -279,7 +279,7 @@ function currentLine(
   return pinned ? latestRelease(`v${status.sourceVersion}`) : u.latestBody
 }
 
-function relativeTime(ms: number | undefined, u: Translations['updates']): string {
+export function relativeTime(ms: number | undefined, u: Translations['updates']): string {
   if (!ms) {
     return u.never
   }
@@ -425,10 +425,13 @@ function UpdateActions({ target, u, view }: UpdateActionsProps): ReactElement | 
  * "Update now" opens it and starts the install there.
  */
 export function UpdateStatusCard({
+  children,
   showReleaseNotes = true,
   target,
   version
 }: {
+  /** Extra settings rendered between the status line and the actions (About's auto-update toggle). */
+  children?: ReactNode
   showReleaseNotes?: boolean
   target: UpdateTarget
   version: DesktopVersionInfo | null
@@ -523,6 +526,8 @@ function UpdateStatusCardBody({
           )}
         </div>
       </div>
+
+      {children}
 
       {view.tone !== 'unsupported' && (
         <div className="mt-3 flex flex-wrap items-center gap-4">

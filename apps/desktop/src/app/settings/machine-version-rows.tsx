@@ -29,6 +29,7 @@ import {
   useUpdateAllMachines,
   useWindowMachineId
 } from './machine-version'
+import { AutoUpdateSetting } from './auto-update-setting'
 import { useMachineVersionCopy } from './machine-version-copy'
 import { ListRow, Pill } from './primitives'
 import { SettingsCard, SettingsGroup } from './settings-card'
@@ -86,7 +87,8 @@ function WindowBackendUpdateAction({ badge }: { badge: null | string }) {
 
 /** One saved machine on About & Updates: its name, the version it runs, whether it is current, its
  *  reachability, and its own Update when one waits. This device is the desktop app and its agent:
- *  its version and update are the app's, and it keeps the app's release notes (What's new). */
+ *  its version and update are the app's, and it keeps the app's release notes (What's new) and
+ *  automatic-update switch. */
 function MachineVersionRow({ connection, liveBackend, thisWindow }: MachineVersionRowProps) {
   const copy = useMachineVersionCopy()
   const pages = useSettingsPagesCopy()
@@ -127,6 +129,8 @@ function MachineVersionRow({ connection, liveBackend, thisWindow }: MachineVersi
           )}
         </span>
       }
+      // This device's update is the app's, so the app's opt-in automatic update sits under it.
+      below={connection.kind === 'local' ? <AutoUpdateSetting /> : undefined}
       description={[machineVersionLine(version, copy), cloudNote, current, reach ? status[reach] : null]
         .filter((part): part is string => Boolean(part))
         .join(' · ')}

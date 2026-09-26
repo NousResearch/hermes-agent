@@ -3547,6 +3547,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     autoUpdate: {
       title: string
       desc: string
+      descBootScoped: string
       unsupported: string
       saveFailed: string
       deferredTitle: string

@@ -392,19 +392,29 @@ E2EE requires the `mautrix` library with encryption extras (the `[matrix-e2ee]` 
 hermes pm install --extra matrix-e2ee
 ```
 
-With E2EE set to `optional` or `required` (`MATRIX_E2EE_MODE`, or the profile's `platforms.matrix.e2ee_mode` in `config.yaml`), the gateway also installs it when the adapter connects, and `hermes update` adds it, both judged by the same E2EE mode the adapter connects with. The `[matrix]` extra on its own is the plain client: it never resolves `python-olm`, so an E2EE-off deployment installs no crypto dependency and needs no C++ toolchain. `python-olm` ships wheels only for Linux on Python 3.11/3.12; elsewhere it compiles the bundled libolm, which needs `cmake` and a C++ compiler.
+With E2EE set to `optional` or `required` (`MATRIX_E2EE_MODE`, or the profile's `platforms.matrix.e2ee_mode` in `config.yaml`), the gateway also installs it when the adapter connects, and `hermes update` adds it, both judged by the same E2EE mode the adapter connects with. The `[matrix]` extra on its own is the plain client: it never resolves `python-olm`, so an E2EE-off deployment installs no crypto dependency and needs no C++ toolchain — that plain client is what runs natively on macOS.
 
-You also need `libolm` installed on your system:
+`python-olm` has no wheel for the Python Hermes runs on, so it builds from source, compiling the copy of `libolm` it bundles (a system `libolm` is not used). The build needs GCC and CMake (or GNU make), and it only succeeds on **Linux**: on Windows and macOS the bundled `libolm` does not compile, so `[matrix-e2ee]` is gated to Linux. Encrypted rooms on macOS need Proxy Mode (see below).
+
+The build prerequisites are:
 
 ```bash
 # Debian/Ubuntu
-sudo apt install libolm-dev
-
-# macOS
-brew install libolm
+sudo apt install build-essential cmake
 
 # Fedora
-sudo dnf install libolm-devel
+sudo dnf install gcc gcc-c++ make cmake
+```
+
+Hermes' Python records Clang as its compiler. Hermes builds with GCC instead when
+Clang isn't installed, but keeps Clang when it is, and current Clang cannot compile
+`libolm`, so point the build at GCC. With CMake 4 or newer, also accept the bundled
+project's old CMake minimum:
+
+```bash
+export CC=gcc CXX=g++
+export CMAKE_POLICY_VERSION_MINIMUM=3.5   # CMake 4 or newer only
+hermes pm install --extra matrix-e2ee
 ```
 
 ### Enable E2EE
@@ -517,7 +527,7 @@ Other Matrix clients (Element, matrix-commander) may cache the old device keys. 
 :::
 
 :::info
-If `mautrix[encryption]` (the `[matrix-e2ee]` extra) cannot be installed or `libolm` is missing, `optional` mode falls back to a plain (unencrypted) client with a warning in the logs, and `required` mode refuses to start the Matrix adapter with an error. With `MATRIX_E2EE_MODE=off` (the default) nothing is installed and no warning is logged.
+If the E2EE dependencies are missing (always the case on macOS), `MATRIX_E2EE_MODE=optional` falls back to a plain (unencrypted) client and logs a warning. `required` mode, which `MATRIX_ENCRYPTION=true` also selects, refuses to connect instead; set `MATRIX_E2EE_MODE=off` or `optional` to run Matrix unencrypted.
 :::
 
 ## Home Room
@@ -650,10 +660,10 @@ cd ~/.hermes/hermes-agent && python -c "import pm; pm.sync_venv(['matrix'], expl
 
 ### Encryption errors / "could not decrypt event"
 
-**Cause**: Missing encryption keys, `libolm` not installed, or the bot's device isn't trusted.
+**Cause**: Missing encryption keys, `python-olm` not installed, or the bot's device isn't trusted.
 
 **Fix**:
-1. Verify `libolm` is installed on your system (see the E2EE section above).
+1. Verify the E2EE dependencies are installed (Linux only; see [Requirements](#requirements)).
 2. Make sure `MATRIX_ENCRYPTION=true` is set in your `.env`.
 3. In your Matrix client (Element), go to the bot's profile -> Sessions -> verify/trust the bot's device.
 4. If the bot just joined an encrypted room, it can only decrypt messages sent *after* it joined. Older messages are inaccessible.
@@ -744,10 +754,12 @@ history, so other clients trust it immediately.
 
 ## Proxy Mode (E2EE on macOS)
 
-The `matrix` extra is gated to Linux. On macOS or Windows, run the Matrix
-adapter and encryption dependencies in a Linux container and forward requests
-to the native agent. The example below uses a macOS host; the same separation
-applies to Windows with the corresponding host address and authentication.
+Matrix E2EE needs `python-olm`, which only installs on Linux (the `matrix-e2ee`
+extra). Plaintext Matrix runs natively on macOS, but not on native Windows. For
+encrypted rooms on macOS, or for any Matrix use on Windows, run the Matrix adapter
+and its encryption dependencies in a Linux container and forward requests to the
+native agent. The example below uses a macOS host; the same separation applies to
+Windows with the corresponding host address and authentication.
 
 ### How It Works
 
@@ -779,6 +791,14 @@ API_SERVER_ENABLED=true
 API_SERVER_KEY=your-secret-key-here
 API_SERVER_HOST=0.0.0.0
 ```
+
+:::warning[Keep Matrix off the host]
+Remove `MATRIX_ACCESS_TOKEN` and `MATRIX_PASSWORD` from the Mac's `~/.hermes/.env`.
+The host can run plaintext Matrix itself, so leftover credentials would connect a
+second, unencrypted client next to the container: duplicate replies, and on a shared
+token the host can consume the room keys the container needs. Give the container its
+own access token.
+:::
 
 - `API_SERVER_HOST=0.0.0.0` binds to all interfaces so the Docker container can reach it.
 - `API_SERVER_KEY` is required for non-loopback binding. Pick a strong random string.

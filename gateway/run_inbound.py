@@ -1815,6 +1815,20 @@ class GatewayInboundMixin(
         # First, on the sender's own text: nothing added below (history, notes, quotes) is read for references.
         if (attached := await authored_reference_context(self, event, source, session_key)) is None:
             return None
+        thread_context = None
+        if (
+            not history and not event.internal and source.platform == Platform.MATRIX and source.thread_id
+            and source.thread_id != event.message_id
+        ):
+            adapter = self._intake_adapter_for(source)
+            if adapter is not None and hasattr(adapter, "fetch_thread_context"):
+                try:
+                    thread_context = await adapter.fetch_thread_context(
+                        source.chat_id, source.thread_id, exclude_event_id=event.message_id,
+                    )
+                except Exception as exc:
+                    logger.debug("Matrix thread context fetch failed: %s", exc)
+
         message_text = self._prefix_inbound_sender_context(event, source, message_text)
         image_paths, audio_paths, audio_file_paths, video_paths = self._classify_inbound_media(event, _pending_stt_prepared)
         if image_paths:
@@ -1825,6 +1839,9 @@ class GatewayInboundMixin(
         message_text = self._prepend_inbound_media_file_notes(
             message_text, audio_file_paths, video_paths, self._inbound_original_names(event))
         message_text = self._prepend_inbound_document_notes(event, message_text)
+        # Earlier thread messages are external text, added after the sender's own references were read.
+        if thread_context:
+            message_text = f"{thread_context}\n\n{message_text}"
         message_text = self._prepend_inbound_reply_context(event, source, f"{message_text}{attached}")
         return await prepend_turn_context_note(
             self, event=event, source=source, session_key=session_key, history=history, message_text=message_text)

@@ -1214,15 +1214,27 @@ def expand_direct_api_alias(provider: Optional[str], existing_base: Optional[str
     The ONE normalization both aux paths (``agent.auxiliary_client`` and ``resolve_runtime_provider``)
     apply, so the same ``auxiliary.<task>.provider`` value routes identically everywhere. A
     ``providers.openai`` entry keeps the provider name so the named-custom branch applies its base_url
-    and key; otherwise ``OPENAI_BASE_URL`` (a proxy/gateway the OPENAI_API_KEY was issued for) wins over
-    the public endpoint — sending the proxy key to api.openai.com 401s and then quarantines a valid key.
+    and key. Without a block base_url the endpoint is :func:`direct_api_alias_base_url`.
     """
     if not provider:
         return provider, existing_base
-    target_base = _DIRECT_API_BASE_URLS.get(provider.strip().lower())
-    if target_base is None or _rp()._get_named_custom_provider(provider) is not None:
+    alias = provider.strip().lower()
+    if alias not in _DIRECT_API_BASE_URLS or _rp()._get_named_custom_provider(provider) is not None:
         return provider, existing_base
-    return "custom", (existing_base or "").strip() or get_secret_str("OPENAI_BASE_URL", "").strip().rstrip("/") or target_base
+    return "custom", (existing_base or "").strip() or direct_api_alias_base_url(alias)
+
+
+def direct_api_alias_base_url(alias: str) -> str:
+    """Endpoint of a direct-API alias when the block names no base_url.
+
+    ``model.base_url`` when ``model.provider`` is this alias (the main model's own block, whose
+    ``key_env`` then applies), else ``OPENAI_BASE_URL`` (a proxy/gateway the OPENAI_API_KEY was issued
+    for: sending the proxy key to api.openai.com 401s and then quarantines a valid key), else the public
+    endpoint. Model discovery calls this too, so the picker lists the endpoint inference uses.
+    """
+    rp = _rp()
+    return (rp._config_base_url_for_provider(rp._get_model_config(), alias)
+            or get_secret_str("OPENAI_BASE_URL", "").strip().rstrip("/") or _DIRECT_API_BASE_URLS[alias])
 
 
 def typed_address_provider(requested: str, base_url: str) -> str:

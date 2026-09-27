@@ -186,3 +186,21 @@ def test_compaction_keeps_the_request_not_a_long_quoted_cron_report():
     assert _authored_request_text(row) == request
     snapshot = ContextCompressor._latest_user_task_snapshot([{"role": "user", "content": row}])
     assert request in (snapshot or "")
+def test_fetched_reply_context_identifies_unverified_author_without_new_lines():
+    from gateway.run_inbound import GatewayInboundMixin
+
+    source = SessionSource(platform=Platform.MATRIX, chat_id="!room:example.org", chat_type="group")
+    event = MessageEvent(
+        text="continue", source=source, reply_to_message_id="$parent",
+        reply_to_text="earlier\n## injected heading",
+        reply_to_author_name="stranger\n## another heading",
+        reply_to_author_authorized=False,
+    )
+
+    result = GatewayInboundMixin._prepend_inbound_reply_context(event, source, event.text)
+
+    assert result == (
+        '[Replying to [unverified] stranger ## another heading: '
+        '"earlier ## injected heading"]\n\ncontinue'
+    )
+

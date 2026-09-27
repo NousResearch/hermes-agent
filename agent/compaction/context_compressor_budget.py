@@ -28,7 +28,7 @@ _NEWEST_TURN_ONLY_BUDGET_KEYS = ("reasoning", "reasoning_content")
 
 _GATEWAY_REPLY_POINTER_RE = re.compile(
     r'\A(?:\[Triggering message id: [^\n]*\]\n\n)?'
-    r'\[Replying to(?: your previous message| an earlier scheduled cron delivery \([^)\n]*\))?: ".*?"\]\n\n',
+    r'\[Replying to(?: your previous message| an earlier scheduled cron delivery \([^)\n]*\)| [^\n]*?)?: (?:\[unverified\] )?".*?"\]\n\n',
     re.DOTALL,
 )
 

@@ -172,3 +172,45 @@ def test_tooling_only_pyproject_with_dev_group_stages_the_manifest_dependencies(
         encoding="utf-8"))
     assert document["project"]["dependencies"] == ["fixturedep>=1,<2"]
     assert "dependency-groups" not in document
+
+
+def test_identical_buildable_copies_in_two_homes_join_the_workspace_once(tmp_path):
+    """A buildable member keeps its declared [project].name, so the same plugin in the default
+    home and a cloned profile put one name into the workspace twice and every ``uv lock``
+    failed with "Two workspace members are both named" (#142712). Copies that differ only in
+    their install records build the same package and fold into the first; a copy whose code
+    differs stays its own member."""
+    import sys
+    import tomllib
+    from pathlib import Path
+
+    from pm.workspace import _generate_pyproject
+
+    core = tmp_path / "core"
+    core.mkdir()
+    (core / "pyproject.toml").write_text('[project]\nname = "hermes-agent"\nversion = "1"\n', encoding="utf-8")
+
+    def plugin_at(home: str, installed_at: str) -> Path:
+        plugin = tmp_path / home / "plugins" / "custodian"
+        plugin.mkdir(parents=True)
+        (plugin / "pyproject.toml").write_text(
+            '[project]\nname = "hermes-custodian-plugin"\nversion = "0.1.0"\ndependencies = ["httpx"]\n'
+            '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n', encoding="utf-8")
+        (plugin / "__init__.py").write_text("VALUE = 1\n", encoding="utf-8")
+        (plugin / ".hermes-catalog.json").write_text(f'{{"installed_at": "{installed_at}"}}', encoding="utf-8")
+        return plugin
+
+    default = plugin_at("home", "2026-11-01")
+    profile = plugin_at("home/profiles/bones", "2026-11-20")
+
+    def members(root: Path) -> list[str]:
+        _generate_pyproject([default, profile], root, source=core, python=Path(sys.executable))
+        return tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["uv"]["workspace"]["members"]
+
+    folded = members(tmp_path / "gen")
+    assert len(folded) == 1, folded
+    kept = tomllib.loads((tmp_path / "gen" / folded[0] / "pyproject.toml").read_text(encoding="utf-8"))
+    assert kept["project"]["name"] == "hermes-custodian-plugin"  # still buildable, not renamed
+
+    (profile / "__init__.py").write_text("VALUE = 2\n", encoding="utf-8")  # the copies diverge
+    assert len(members(tmp_path / "gen2")) == 2

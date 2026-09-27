@@ -248,6 +248,7 @@ def _generate_pyproject(plugin_dirs: list[Path] | Mapping[Path, Path], root: Pat
                for entry in declaring.values())
         else {}
     )
+    candidates = _fold_identical_copies(candidates)
     # A set: homes sharing one metadata-only plugin share its member.
     members = {_workspace_member(entry, root, identity=identity, extras=extras, target=target)
                .relative_to(root).as_posix() for identity, entry in candidates.items()}
@@ -753,6 +754,84 @@ def _default_member_version(document: dict) -> bool:
     return False
 
 
+def _external_path_sources(document: dict, plugin_dir: Path, identity: Path):
+    """``(spec, path)`` for each relative ``tool.uv.sources`` path outside the plugin tree.
+
+    A tree inside the plugin is copied with its member; one outside stays where the installed
+    identity points, so the member names it by that absolute *path*.
+    """
+    for sources in document.get("tool", {}).get("uv", {}).get("sources", {}).values():
+        for spec in sources if isinstance(sources, list) else [sources]:
+            if not isinstance(spec, dict) or "path" not in spec:
+                continue
+            relative = Path(spec["path"])
+            if relative.is_absolute() or (plugin_dir / relative).resolve().is_relative_to(plugin_dir.resolve()):
+                continue
+            yield spec, (identity / relative).resolve().as_posix()
+
+
+# Written into each home's own copy by its install (catalog/origin records) or by tooling run in
+# it: they differ between two homes holding the same plugin, and no build reads them.
+_INSTALL_LOCAL = (".hermes-", ".pytest_cache", ".mypy_cache", ".ruff_cache")
+
+
+def _buildable_fingerprint(identity: Path, entry: Path) -> tuple[str, str] | None:
+    """``(declared name, digest of the build inputs)`` for a member that keeps its declared name.
+
+    None for every other member: metadata-only and virtual members carry a unique
+    ``hermes-plugin-<key>`` name and cannot collide.
+    """
+    import tomllib
+
+    from packaging.utils import canonicalize_name
+
+    declaration = read_python_declaration(entry)
+    if declaration.pyproject is None or _shared_member_inputs(declaration) is not None:
+        return None
+    document = tomllib.loads(declaration.pyproject.read_text(encoding="utf-8-sig"))
+    if "build-system" not in document and document.get("tool", {}).get("uv", {}).get("package") is not True:
+        return None
+    h = hashlib.sha256()
+    walk_root = long_root(entry)
+    for directory, dirs, files in os.walk(walk_root):
+        skipped = set(_member_ignored(directory, dirs + files))
+        if Path(directory) == Path(walk_root):
+            skipped.update(name for name in dirs + files if name.startswith(_INSTALL_LOCAL))
+        dirs[:] = sorted(set(dirs) - skipped)
+        for name in [*dirs, *sorted(set(files) - skipped)]:
+            path = Path(directory) / name
+            if path.is_dir() and not path.is_symlink():
+                continue
+            h.update(path.relative_to(walk_root).as_posix().encode() + b"\0")
+            h.update((os.readlink(path).encode() if path.is_symlink() else path.read_bytes()) + b"\0")
+    for _spec, path in _external_path_sources(document, entry, identity):
+        h.update(path.encode() + b"\0")
+    return canonicalize_name(str(document.get("project", {}).get("name", ""))), h.hexdigest()
+
+
+def _fold_identical_copies(candidates: Mapping[Path, Path]) -> dict[Path, Path]:
+    """One member for a buildable plugin that several homes hold identical copies of.
+
+    A buildable member keeps its declared ``[project].name`` (uv checks it against the metadata
+    its backend builds), so the same plugin enabled from two homes, a cloned profile's copy of
+    the default home's, put one name into the workspace twice: every ``uv lock`` failed with
+    "Two workspace members are both named" and no home's plugin dependencies could be prepared.
+    Copies with the same build inputs build the same package, so the first in selection order
+    stands for all of them; each home still loads the plugin from its own tree. Copies that
+    differ stay separate members.
+    """
+    kept: dict[Path, Path] = {}
+    seen: set[tuple[str, str]] = set()
+    for identity, entry in candidates.items():
+        fingerprint = _buildable_fingerprint(identity, entry)
+        if fingerprint in seen:
+            continue
+        if fingerprint is not None:
+            seen.add(fingerprint)
+        kept[identity] = entry
+    return kept
+
+
 def _workspace_member(plugin_dir: Path, root: Path, *, identity: Path, extras: Iterable[str] = (),
                       target: Mapping[str, str] | None = None) -> Path:
     """Keep workspace members with their generation, not a temporary install clone.
@@ -795,18 +874,9 @@ def _workspace_member(plugin_dir: Path, root: Path, *, identity: Path, extras: I
         virtual = "build-system" not in document and document.get("tool", {}).get("uv", {}).get("package") is not True
         changed = _project_member_metadata(document, declaration, f"hermes-plugin-{key}" if virtual else None,
                                            extras, target)
-        for sources in document.get("tool", {}).get("uv", {}).get("sources", {}).values():
-            for spec in sources if isinstance(sources, list) else [sources]:
-                if not isinstance(spec, dict) or "path" not in spec:
-                    continue
-                relative = Path(spec["path"])
-                if relative.is_absolute():
-                    continue
-                resolved = (plugin_dir / relative).resolve()
-                if resolved.is_relative_to(plugin_dir.resolve()):
-                    continue  # The referenced tree was copied with this member.
-                spec["path"] = (identity / relative).resolve().as_posix()
-                changed = True
+        for spec, path in _external_path_sources(document, plugin_dir, identity):
+            spec["path"] = path
+            changed = True
         changed = _default_member_version(document) or changed
         if virtual or changed:
             import tomli_w

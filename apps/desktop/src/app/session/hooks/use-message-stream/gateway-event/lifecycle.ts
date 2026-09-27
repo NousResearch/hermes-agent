@@ -34,7 +34,7 @@ import { handleProviderAuthChanged, hydrateProviderAuthHealth } from '@/store/pr
 import { markRuntimeGone } from '@/store/runtime-gone'
 import { $activeSessionId, getSessionOwnerHint, knownSessionOwner, ownerLookupSessionRows, requestSessionResume } from '@/store/session'
 import type { SessionOwnerScope } from '@/store/session-request-router'
-import { $sessionStates, $sessionTiles, dropSessionState, publishSessionState, sessionTileDelegate, unbindTileRuntime } from '@/store/session-states'
+import { $sessionStates, $sessionTiles, dropSessionState, publishSessionState, retainAfterReclaim, sessionTileDelegate, unbindTileRuntime } from '@/store/session-states'
 // Leaf import (not the `@/themes` barrel) to avoid pulling the ThemeProvider
 // module graph into the gateway event hot path.
 import { ingestBackendSkin, retainBackendProfileSkins } from '@/themes/backend-sync'

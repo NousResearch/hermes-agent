@@ -13,6 +13,7 @@ from agent.turn_summary import (
     TurnSummaryCollector,
     TurnTally,
     format_elapsed,
+    format_token_flow,
     format_turn_summary,
 )
 
@@ -112,6 +113,12 @@ def test_begin_resets_previous_turn():
 
 
 # ── spinner token flow (PART B) ────────────────────────────────────────────
+
+
+def test_format_token_flow_promotes_unit_when_rounding_carries():
+    # 999_950 / 1000 rounds to 1000.0 — that reads as a four-digit count, so it must promote to M.
+    assert format_token_flow(999_950) == "↓ 1.0M tok"
+    assert format_token_flow(999_949) == "↓ 999.9k tok"
 
 
 # ── gating: quiet mode / config false / non-interactive ────────────────────

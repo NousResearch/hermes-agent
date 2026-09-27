@@ -127,3 +127,76 @@ moa:
         "metadata": {"source": "caller"},
         "reasoning": {"effort": "none"},
     }
+
+
+def test_aggregator_keeps_slot_extra_body_on_a_cached_runtime(tmp_path, monkeypatch):
+    """The resolved slot runtime is cached for a TTL. A call must not strip ``extra_body``
+    from the cached copy, or every later call inside the TTL goes out without it."""
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text(
+        """
+moa:
+  default_preset: closed
+  presets:
+    closed:
+      enabled: true
+      reference_models: []
+      aggregator:
+        provider: dashscope
+        model: qwen3.7-max
+""".strip(),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    from agent import moa_loop
+
+    captured = []
+    monkeypatch.setattr(moa_loop, "_runtime_cache", {})
+    monkeypatch.setattr(moa_loop, "call_llm", lambda **kwargs: captured.append(kwargs) or _response("acted"))
+    monkeypatch.setattr(
+        "hermes_cli.runtime_provider.resolve_runtime_provider",
+        lambda **_kw: {
+            "base_url": "https://dashscope.example/v1",
+            "api_key": "test-key",
+            "request_overrides": {"extra_body": {"enable_thinking": False}},
+        },
+    )
+
+    facade = moa_loop.MoAChatCompletions("closed")
+    for _ in range(2):
+        facade.create(model="closed", messages=[{"role": "user", "content": "hello"}])
+
+    # Reference and aggregator slots share the cache key (same provider/model), so every
+    # call of both turns must carry the slot's extra_body.
+    assert [c["task"] for c in captured].count("moa_aggregator") == 2
+    assert all(c.get("extra_body") == {"enable_thinking": False} for c in captured), captured
+
+
+def test_cached_runtime_shares_a_key_cmd_token_source(tmp_path, monkeypatch):
+    """A provider with ``key_cmd`` resolves to a token source that holds a lock. Handing out a copy of
+    the runtime must neither fail on it nor give each call its own source, which would mint again."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    from agent import moa_loop
+    from agent.command_token_source import CommandTokenSource
+
+    source = CommandTokenSource("print-token", "proxy")
+    monkeypatch.setattr(moa_loop, "_runtime_cache", {})
+    monkeypatch.setattr(
+        "hermes_cli.runtime_provider.resolve_runtime_provider",
+        lambda **_kw: {
+            "base_url": "https://proxy.example/v1",
+            "api_key": source,
+            "request_overrides": {"extra_body": {"provider": {"order": ["a"]}}},
+        },
+    )
+
+    slot = {"provider": "proxy", "model": "m"}
+    first, second = moa_loop._slot_runtime(slot), moa_loop._slot_runtime(slot)
+    first["extra_body"]["provider"]["order"].append("b")
+
+    assert first["api_key"] is source
+    assert second["api_key"] is source
+    assert second["extra_body"] == {"provider": {"order": ["a"]}}

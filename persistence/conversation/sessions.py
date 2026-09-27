@@ -1398,7 +1398,7 @@ class SessionRepository(Protocol):
     def list_gateway_sessions(
         self, *, platform: Optional[str] = None, active_only: bool = True
     ) -> tuple[SessionRecencyEntry, ...]:
-        """For every routing key the newest-started rows, filtered by platform (ASCII case-insensitive) and liveness, most recently active first."""
+        """For every routing key its newest-started live rows, or its newest-started rows when none is live, filtered by platform (ASCII case-insensitive) and liveness, most recently active first."""
         ...
 
     def list_recent_sessions(self, query: RecentBrowseQuery) -> tuple[RecentSessionEntry, ...]:

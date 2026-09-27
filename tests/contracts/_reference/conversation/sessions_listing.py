@@ -530,14 +530,15 @@ class SessionListingMixin:
     ) -> tuple[SessionRecencyEntry, ...]:
         scope = self._backend.scope
         keyed = [row for row in self._table(scope).values() if row["session_key"] is not None]
-        newest: dict[str, datetime] = {}
+        winner: dict[str, tuple[bool, datetime]] = {}
         for row in keyed:
-            newest[row["session_key"]] = max(newest.get(row["session_key"], row["started_at"]), row["started_at"])
+            rank = (row["ended_at"] is None, row["started_at"])
+            winner[row["session_key"]] = max(winner.get(row["session_key"], rank), rank)
         # Winner pick first (ties kept), filters second.
         rows = [
             row
             for row in keyed
-            if row["started_at"] == newest[row["session_key"]]
+            if (row["ended_at"] is None, row["started_at"]) == winner[row["session_key"]]
             and (not platform or ascii_lower(row["source"] or "") == ascii_lower(platform))
             and not (active_only and row["ended_at"] is not None)
         ]

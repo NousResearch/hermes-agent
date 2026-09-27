@@ -10,8 +10,9 @@ from persistence.sqlite.conversation._store.core import _session_row_dict
 
 def list_gateway_sessions(
     holder: StoreHolder, *, platform: Optional[str] = None, active_only: bool = True) -> list[dict[str, Any]]:
-    """List gateway sessions (rows with a session_key): newest row per key, one live
-    mapping per routing key. ``platform`` filters on ``source``."""
+    """List gateway sessions (rows with a session_key): per routing key the newest live row,
+    else the newest row. ``platform`` filters on ``source``. Live wins over newest because
+    ``/resume`` ends the current row and reopens an OLDER one for the same key."""
     # Full rows carry token/cost totals — drain queued async accounting deltas first.
     holder.flush_for_read()
     query = f"""
@@ -23,9 +24,11 @@ def list_gateway_sessions(
             LEFT JOIN system_prompts sp
               ON sp.hash = sessions.system_prompt_hash
             WHERE session_key IS NOT NULL
-              AND started_at = (
-                  SELECT MAX(s2.started_at) FROM sessions s2
+              AND (ended_at IS NULL, started_at) = (
+                  SELECT s2.ended_at IS NULL, s2.started_at FROM sessions s2
                   WHERE s2.session_key = sessions.session_key
+                  ORDER BY (s2.ended_at IS NULL) DESC, s2.started_at DESC
+                  LIMIT 1
               )
         """
     params: list = [platform] if platform else []

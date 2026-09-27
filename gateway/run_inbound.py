@@ -1816,7 +1816,14 @@ class GatewayInboundMixin(
         message_text = self._prepend_inbound_media_file_notes(
             message_text, audio_file_paths, video_paths, self._inbound_original_names(event))
         message_text = self._prepend_inbound_document_notes(event, message_text)
-        return self._prepend_inbound_reply_context(event, source, f"{message_text}{attached}")
+        message_text = self._prepend_inbound_reply_context(event, source, f"{message_text}{attached}")
+        adapter = self._intake_adapter_for(source)
+        take_channel_context = getattr(type(adapter), "take_turn_channel_context", None)
+        if callable(take_channel_context):
+            context = take_channel_context(adapter, event)
+            if context:
+                message_text = f"{context}\n\n[New message]\n{message_text}"
+        return message_text
 
     async def _prepare_profile_scoped_inbound_message_text(
         self, *, event: MessageEvent, source: SessionSource, history: list[dict[str, Any]],

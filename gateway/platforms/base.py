@@ -1681,6 +1681,7 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
                 existing.media_text_inlined.extend(incoming_inline_flags)
             if event.text:
                 existing.text = BasePlatformAdapter._merge_caption(existing.text, event.text)
+            existing.append_channel_context(event.channel_context)
             existing.absorb_turn_input(event)
             existing.absorb_reply_context(event)  # on a conflict the slot keeps the first (#62088)
             if existing_is_photo or incoming_is_photo:
@@ -1697,6 +1698,7 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
         if merge_text and both_text:
             if event.text:
                 existing.text = _append_text(existing.text, event.text)
+            existing.append_channel_context(event.channel_context)
             existing.absorb_turn_input(event)
             existing.absorb_reply_context(event)
             return
@@ -2439,11 +2441,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             if event.media_urls:
                 existing.media_text_inlined = pad_inline_flags(existing) + pad_inline_flags(event)
                 existing.extend_media(event)
-            if event.channel_context:
-                existing.channel_context = (
-                    f"{existing.channel_context}\n{event.channel_context}"
-                    if existing.channel_context else event.channel_context
-                )
+            existing.append_channel_context(event.channel_context)
             existing.absorb_turn_input(event)
         existing._last_chunk_len = len(event.text or "")  # type: ignore[attr-defined]
         prior_task = self._pending_text_batch_tasks.get(key)
@@ -3706,6 +3704,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             store[session_key] = state
         else:
             state.event.absorb_debounced_text(event)
+            state.event.append_channel_context(event.channel_context)
             state.last_ts = now
         state.cancel_timer()
         delay = self._text_debounce_delay(session_key)

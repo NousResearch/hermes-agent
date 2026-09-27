@@ -18,6 +18,7 @@ from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import (
     BasePlatformAdapter,
     SendResult,
+    merge_pending_message_event,
 )
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource, build_session_key
@@ -272,6 +273,43 @@ async def test_debounced_text_never_replaces_a_queued_location():
     assert adapter._pending_messages.pop(session_key) is location
     assert await adapter._flush_text_debounce_now(session_key) is True
     assert adapter._pending_messages[session_key].text == "near here"
+async def test_busy_text_debounce_preserves_incoming_channel_context():
+    adapter = _make_adapter()
+    first = _make_event("one")
+    first.channel_context = "[room topic changed]"
+    second = _make_event("two")
+    second.channel_context = "[room name changed]"
+    session_key = build_session_key(first.source)
+    adapter._active_sessions[session_key] = asyncio.Event()
+
+    await adapter.handle_message(first)
+    await adapter.handle_message(second)
+    await adapter._flush_text_debounce_now(session_key)
+
+    pending = adapter._pending_messages[session_key]
+    assert (pending.text, pending.channel_context) == (
+        "one\ntwo", "[room topic changed]\n[room name changed]",
+    )
+
+
+@pytest.mark.parametrize("message_type,media_urls", [
+    (MessageType.TEXT, []),
+    (MessageType.PHOTO, ["/tmp/photo.png"]),
+])
+def test_pending_message_merge_preserves_incoming_channel_context(message_type, media_urls):
+    existing = _make_event("one")
+    existing.channel_context = "[room topic changed]"
+    incoming = _make_event("two")
+    incoming.message_type = message_type
+    incoming.media_urls = media_urls
+    incoming.channel_context = "[room name changed]"
+    pending = {"session": existing}
+
+    merge_pending_message_event(pending, "session", incoming, merge_text=True)
+
+    assert pending["session"].channel_context == (
+        "[room topic changed]\n[room name changed]"
+    )
 
 
 @pytest.mark.asyncio

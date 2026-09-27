@@ -564,6 +564,9 @@ class GatewayTurnPersistenceMixin:
         from gateway.response_filters import persisted_user_metadata_for_event
         display_metadata = {**({"gateway_input_owner": prepared.persistence_owner} if prepared.persistence_owner else {}),
                             **persisted_user_metadata_for_event(event)}
+        room_state = getattr(event, "_matrix_room_state", None)
+        if room_state is not None:
+            display_metadata["matrix_room_state"] = room_state
         if display_metadata:
             _user_entry["display_metadata"] = display_metadata
         if getattr(event, "message_id", None):

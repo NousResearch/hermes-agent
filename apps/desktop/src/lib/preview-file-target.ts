@@ -1,3 +1,4 @@
+import { isAudioFilePath } from '@/lib/media'
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
 
 const HTML_EXTENSIONS = new Set(['.htm', '.html'])
@@ -59,7 +60,7 @@ export function fileExtension(value: string): string {
 export function classifyLocalPreviewFile(path: string): {
   label: string
   language: string
-  previewKind: 'html' | 'image' | 'pdf' | 'text'
+  previewKind: 'audio' | 'html' | 'image' | 'pdf' | 'text'
 } {
   const ext = fileExtension(path)
   const previewKind = HTML_EXTENSIONS.has(ext)
@@ -68,7 +69,11 @@ export function classifyLocalPreviewFile(path: string): {
       ? 'image'
       : PDF_EXTENSIONS.has(ext)
         ? 'pdf'
-        : 'text'
+        : // Audio plays in the rail instead of being refused as binary. `isAudioFilePath` owns the
+          // extension table, shared with the chat transcript's player.
+          isAudioFilePath(path)
+          ? 'audio'
+          : 'text'
 
   return {
     label: fileBasename(path),

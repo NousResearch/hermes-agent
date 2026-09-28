@@ -16,6 +16,7 @@ from hermes_cli.config import (
     _env_ref_var_name,
     _known_top_level_keys,
 )
+from hermes_cli.config_env_refs import split_env_ref_default
 from hermes_cli.dotenv_parser import parse_dotenv_text, resolve_dotenv_assignments
 from hermes_cli.env_loader import dotenv_text_for_load
 from hermes_cli.profile_channels import (
@@ -152,6 +153,9 @@ def messaging_off(cfg: dict[str, Any], env_text: str | bytes,
     def expand_ref(match):
         name = _env_ref_var_name(match[1])
         value = values.get(name) if name else None
+        default = split_env_ref_default(match[1])[1]
+        if default is not None:
+            return value or default
         return match[0] if value is None else value
 
     def enabled(flag: Any) -> bool:

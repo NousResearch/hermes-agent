@@ -1303,9 +1303,11 @@ def _packaged_npx_entry(command: str, args: list) -> Optional[tuple]:
 def _interpolate_env_vars(value):
     """Recursively resolve ``${VAR}`` / Cursor ``${env:VAR}`` placeholders and context vars. Env
     refs resolve from the active profile's secret scope when multiplexing (the routed profile's
-    value, not another profile's in ``os.environ``). Unset (or empty) vars keep the literal placeholder;
+    value, not another profile's in ``os.environ``). Unset (or empty) vars take their ``${VAR:-default}``,
+    else keep the literal placeholder;
     a templated string comes back as a ``_RenderedStr`` recording how it resolved."""
     from agent.secret_scope import get_secret as _get_secret
+    from hermes_cli.config_env_refs import split_env_ref_default  # health: allow PLC0415 -- keep transport import light
     if isinstance(value, str):
         if isinstance(value, _RenderedStr) and not value.missed:
             return value
@@ -1317,9 +1319,13 @@ def _interpolate_env_vars(value):
             if resolver is not None:
                 return resolver()
             resolved = _get_secret(_env_ref_name(m.group(1)), None)
-            if not resolved:
+            if resolved:
+                return resolved
+            default = split_env_ref_default(m.group(1).strip())[1]
+            if default is None:
                 missed.append(m.group(0))
-            return resolved or m.group(0)
+                return m.group(0)
+            return default
         if not _ENV_VAR_PATTERN.search(template):
             return value
         text = _ENV_VAR_PATTERN.sub(_replace, template)

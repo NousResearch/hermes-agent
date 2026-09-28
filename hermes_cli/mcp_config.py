@@ -18,6 +18,7 @@ from hermes_cli.config import (
     save_env_value,
     get_hermes_home,
 )
+from hermes_cli.config_env_refs import split_env_ref_default
 from hermes_cli.colors import Colors, color
 from hermes_constants import display_hermes_home
 from hermes_cli.mcp_security import validate_mcp_server_entry
@@ -137,8 +138,9 @@ def redact_mcp_probe_text(text: object) -> str:
 
 
 def _header_value_is_only_env_refs(value: str) -> bool:
-    """True when every non-scheme span in *value* is a ``${VAR}`` reference."""
-    leftover = _ENV_VAR_PATTERN.sub("", value)
+    """True when every non-scheme span in *value* is a ``${VAR}`` reference. A ``:-default`` is literal text
+    that can hold the credential itself, so it counts as leftover."""
+    leftover = _ENV_VAR_PATTERN.sub(lambda m: split_env_ref_default(m.group(1))[1] or "", value)
     leftover = _AUTH_SCHEME_PREFIX_RE.sub("", leftover)
     return leftover.strip(" \t;,") == ""
 

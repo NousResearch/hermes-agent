@@ -90,6 +90,14 @@ mcp_servers:
 
 Values resolve from the active agent's secret scope (falling back to the process environment), so put the secret in `~/.hermes/.env`. An unset (or empty) variable keeps its literal placeholder, with two exceptions. A stdio server's `env` entry whose whole value is one reference to an unset variable (`GHIDRA_INSTALL_DIR: "${GHIDRA_INSTALL_DIR}"`) is treated as if the entry weren't there: the server doesn't get the placeholder, and the variable keeps whatever value the server would have without that line (usually unset; basics such as `PATH`, `HOME` or `TERM` keep the value Hermes passes every server). So a config or plugin can forward an optional variable safely. A variable that is set is always passed as is, even if its value happens to look like `${...}`; a value that only contains a reference (`"${OPT_DIR}/bin"`) is still passed with the placeholder. And in a remote server's `url` or `headers`: sending a literal `${VAR}` there is a guaranteed 401 that reads as a bad credential, so the connect fails closed instead, with the variable named in the server's status (`MCP server 'name': ${VAR} in url/headers is not set in this profile's .env or secret source`). Fix the agent's `.env` (or its secret source); the next connect attempt renders the reference afresh.
 
+A reference can carry a default, used when the variable is unset or empty: `${VAR:-fallback}` or `${env:VAR:-fallback}`. It counts as resolved, so neither exception above applies. The default is plain text and can't contain `$` or `{`. Don't put a secret in it.
+
+```yaml
+mcp_servers:
+  local:
+    url: "http://${MCP_HOST:-localhost}:${MCP_PORT:-8080}/mcp"
+```
+
 ### Context variables
 
 Beyond env vars, the Cursor-style context variables are interpolated too (names are case-sensitive):

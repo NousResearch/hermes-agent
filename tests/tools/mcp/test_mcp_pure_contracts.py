@@ -209,6 +209,29 @@ def test_env_interpolation_suspicious_command_filter_and_reconcile_notice(monkey
     assert "a" in notice and "b" in notice
 
 
+def test_env_reference_default_resolves_and_keeps_its_variable_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``${VAR:-x}`` fills an unset or empty variable, and every reader of the reference still sees ``VAR``:
+    the child-env filter must withhold it, and a literal default in a header is never shown as harmless."""
+    from hermes_cli.mcp_config import redact_mcp_header_display
+    from terminal_backends.local_env_policy import _config_credential_env_refs
+
+    monkeypatch.delenv("MCP_DEF_UNSET", raising=False)
+    monkeypatch.setenv("MCP_DEF_EMPTY", "")
+    monkeypatch.setenv("MCP_DEF_SET", "live")
+    rendered = _interpolate_env_vars({
+        "url": "http://${MCP_DEF_UNSET:-localhost}:${MCP_DEF_EMPTY:-8080}/mcp",
+        "headers": {"X-Env": "${env:MCP_DEF_SET:-fallback}"},
+        "args": ["${MCP_DEF_UNSET}"],
+    })
+    assert rendered == {
+        "url": "http://localhost:8080/mcp", "headers": {"X-Env": "live"}, "args": ["${MCP_DEF_UNSET}"]}
+    assert not rendered["url"].missed
+
+    assert _config_credential_env_refs({"model": {"api_key": "${MCP_DEF_SET:-none}"}}) == {"MCP_DEF_SET"}
+    assert redact_mcp_header_display("Authorization", "Bearer ${MCP_DEF_SET}") == "Bearer ${MCP_DEF_SET}"
+    assert redact_mcp_header_display("Authorization", "Bearer ${MCP_DEF_SET:-s3cret}") == "***"
+
+
 def test_http_error_classification_node_abi_and_liveness_contracts(tmp_path) -> None:
     import httpx
     from tools.mcp.errors import (

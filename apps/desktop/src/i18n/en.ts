@@ -4767,6 +4767,7 @@ export const en: Translations = {
     unknownSize: 'unknown size',
     binaryTitle: 'This looks like a binary file',
     binaryBody: label => `Previewing ${label} may show unreadable text.`,
+    audioUnavailable: "Couldn't load this audio file for playback.",
     largeTitle: 'This file is large',
     largeBody: (label, size) => `${label} is ${size}. Large files may take a moment to load.`,
     previewAnyway: 'Preview anyway',

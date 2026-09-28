@@ -14,8 +14,8 @@ import { $bindings, bindingsFor } from '@/store/keybinds'
 import { SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
 import { $portalSidebarStyle, isCondensedSidebarStyle } from '@/store/portal-sidebar-style'
 import { $remoteLaunchActive } from '@/store/remote-launch'
-import { $gatewayState, $unreadFinishedSessionIds, markAllSessionsRead } from '@/store/session'
-import { $unreadFinishedMarkers, ackAllSessionsRead } from '@/store/session-unread'
+import { $gatewayState, $unreadFinishedSessionIds } from '@/store/session'
+import { $unreadFinishedMarkers, markAllSessionsRead } from '@/store/session-unread'
 
 import { PortalFilterMenu, usePortalFilterCustomized } from './portal-filter-menu'
 
@@ -109,8 +109,7 @@ export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
               aria-label={t.sidebar.markAllRead}
               className="portal-sidebar-search-toggle"
               onClick={() => {
-                markAllSessionsRead()
-                ackAllSessionsRead({ includeUnloadedProfiles: true })
+                markAllSessionsRead({ includeUnloadedProfiles: true })
               }}
               size="icon"
               variant="ghost"

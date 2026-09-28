@@ -890,6 +890,21 @@ export function ackAllSessionsRead({ includeUnloadedProfiles = false }: AckAllSe
   }
 }
 
+/** Sidebar "Mark all as read" — THE action, not a call-site composition. The
+ *  dismiss spans both unread layers: bump the owner-marker version, clear the
+ *  transient paint atom, AND ack the persisted records below it. Living here
+ *  keeps the pair unfactorable — the filter-menu once composed only the
+ *  transient half from session.ts, and recomputeUnread rebuilt every dismissed
+ *  dot from the untouched watermarks and markers on the very next refresh. */
+export function markAllSessionsRead(options?: AckAllSessionsReadOptions): void {
+  $markAllReadVersion.set($markAllReadVersion.get() + 1)
+  if ($unreadFinishedSessionIds.get().length > 0) {
+    $unreadFinishedSessionIds.set([])
+  }
+
+  ackAllSessionsRead(options)
+}
+
 /** Profile deletion can succeed even when the last roster had no chat ids. */
 export function forgetBotChatUnread(profile: string, connectionId: string) {
   const markers = $unreadFinishedMarkers.get()[profile] ?? []

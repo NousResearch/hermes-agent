@@ -24,6 +24,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from gateway import delivery_ledger as dl
+from persistence_assembly import profile_scope
+from tests.fixtures.storage_holder import raw_holder
+from tests.gateway.fixtures.storage_handles import storage_handle
+
 from cron import scheduler_delivery as sched_delivery
 from cron.scheduler import _deliver_result
 from cron.scheduler_delivery import _confirm_adapter_delivery
@@ -431,3 +436,62 @@ def test_standalone_fallback_carries_the_cron_notify_choice(cron_cfg, expected):
                                   cron_cfg=cron_cfg)
 
     assert [call["kwargs"]["notify"] for call in standalone_calls] == [expected]
+
+
+class TestLostCronDeliveryIsLedgered:
+    """Both lanes failed: failed obligations land in the delivery ledger for redelivery sweeps.
+
+    Reconnect-only live rejections are queued by ``_queue_for_live_reconnect`` (#125363); retryable
+    non-reconnect rejections are recorded by ``_ledger_lost_cron_delivery`` (#127187).
+    """
+
+    @pytest.fixture(autouse=True)
+    def _fresh_ledger(self, tmp_path, monkeypatch):
+        home = tmp_path / ".hermes"
+        home.mkdir()
+        monkeypatch.setattr(dl, "_scope", lambda: profile_scope(home=home))
+        monkeypatch.setattr(dl, "ledger_enabled", lambda config=None: True)
+
+    @staticmethod
+    def _ledger_rows():
+        holder = raw_holder(storage_handle(dl._scope().profile_dir))
+        with holder._read_ctx() as conn:
+            if conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name = 'delivery_obligations'").fetchone() is None:
+                return []
+            cols = ("obligation_id", "platform", "chat_id", "content", "state", "last_error")
+            return [dict(zip(cols, row)) for row in conn.execute(
+                f"SELECT {', '.join(cols)} FROM delivery_obligations").fetchall()]
+
+    def test_both_lanes_failed_records_a_failed_reconnect_only_obligation(self):
+        send_result = _SendResult(success=False, error="send_path_degraded")
+
+        with patch("cron.scheduler_delivery._standalone_send",
+                   return_value=(None, f"delivery to telegram:{CHAT_ID} failed: send_path_degraded")):
+            error, _, standalone_calls = _run(_job(), "inspection report", send_result)
+        assert error is not None and "send_path_degraded" in error
+
+        rows = self._ledger_rows()
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["platform"] == "telegram" and row["chat_id"] == CHAT_ID
+        assert row["content"] == "inspection report"
+        assert row["state"] == "failed"
+        assert row["last_error"] == "send_path_degraded"
+        assert dl.is_reconnect_only(row["last_error"])
+        assert dl.retry_not_before(0.0, row["last_error"], 0) == 0.0
+
+    def test_successful_delivery_records_nothing(self):
+        error, _, _ = _run(_job(), "all good", _SendResult(success=True, message_id=9))
+        assert error is None
+        assert self._ledger_rows() == []
+
+    def test_generic_error_is_ledgered_with_its_own_text(self):
+        with patch("cron.scheduler_delivery._standalone_send",
+                   return_value=(None, f"delivery to telegram:{CHAT_ID} failed: boom")):
+            error, _, _ = _run(_job(), "payload", _SendResult(success=False, error="adapter down"))
+        assert error is not None
+        rows = self._ledger_rows()
+        assert len(rows) == 1
+        assert rows[0]["state"] == "failed"
+        assert "boom" in rows[0]["last_error"] and rows[0]["last_error"] != "send_path_degraded"

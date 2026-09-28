@@ -3563,6 +3563,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         | 'failed'
         | 'skipped-dirty'
         | 'skipped-unsupported'
+        | 'skipped-busy'
         | 'check-failed'
         | 'deferred-timeout',
         string

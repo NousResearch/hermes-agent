@@ -160,8 +160,9 @@ def describe_profile(profile_name: str, *, overwrite: bool = False, timeout: Opt
     except Exception as exc:
         logger.info("describe: API call failed for %s (%s)", canon, exc)
         return DescribeOutcome(canon, False, f"LLM error: {type(exc).__name__}")
+    from agent.agent_runtime_helpers import _flatten_content_text
     try:
-        raw = resp.choices[0].message.content or ""
+        raw = _flatten_content_text(resp.choices[0].message.content or "")
     except Exception:
         raw = ""
     parsed = _extract_json_blob(raw)

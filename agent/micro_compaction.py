@@ -168,9 +168,8 @@ class MicroCompactionMixin:
 
         message = response.choices[0].message
         content = message.get("content") if isinstance(message, dict) else getattr(message, "content", message)
-        content = (content if isinstance(content, str) else str(content) if content else "").strip()
-
-        from agent.agent_runtime_helpers import strip_think_blocks
+        from agent.agent_runtime_helpers import _flatten_content_text, strip_think_blocks
+        content = _flatten_content_text(content or "").strip()
         content = strip_think_blocks(None, content).strip()
         if not content:
             logger.info("micro-summarization returned empty content")

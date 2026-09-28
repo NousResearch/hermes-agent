@@ -93,6 +93,19 @@ def test_specify_task_happy_path(kanban_home):
     assert "**Goal**" in (task.body or "")
 
 
+@pytest.mark.parametrize(("text_blocks", "ok"), [
+    ([{"type": "text", "text": '{"title": "Refined", "body": "Goal"}'}], True),
+    ([], False),
+])
+def test_specify_task_reads_block_list_reply(kanban_home, text_blocks, ok):
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="rough", triage=True)
+    p, _ = _patch_aux_client([{"type": "thinking", "thinking": "must be dropped"}, *text_blocks])
+    with p:
+        outcome = spec.specify_task(tid, author="ace")
+    assert (outcome.ok, outcome.new_title) == (ok, "Refined" if ok else None)
+
+
 
 
 

@@ -13,7 +13,9 @@ from typing import Any, Optional, TypeVar
 
 from persistence.sqlite._state.common import _BOUNDARY_END_REASONS, _ended_by_compression, is_automatic_end_reason
 from persistence.sqlite._state.packed_rows import fetch_rows
-from persistence.sqlite._schema_ddl import _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract
+from persistence.sqlite._schema_ddl import (
+    COMPRESSED_FROM_KEY, _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract, _tool_fork_sql,
+)
 from persistence.sqlite.conversation._store.compaction_display import carried_text
 from persistence.sqlite.conversation._store.core import _session_row_dict
 from persistence.sqlite.conversation._store.messages import _clone_message_rows, _execute_transcript_write, _insert_message_rows, _is_explicit_fork_child_row, _tail_rows_after_watermark
@@ -52,7 +54,7 @@ _CHAIN_STEP_SQL = f"""
                       AND {_sql_json_extract('child.model_config', '$._branched_from')} IS NULL
                       AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL
                       AND NOT ({_RESET_CHILD_SQL.format(a='child')})
-                      AND COALESCE(child.source, '') != 'tool'
+                      AND NOT {_tool_fork_sql('child.')}
                       {_SUBAGENT_CHILD_CLAUSE}
                     ORDER BY
                       CASE
@@ -177,8 +179,7 @@ def _is_compression_child_row(holder: ReadHolder, child: _Row) -> bool:
 
 
 def _continues_parent(holder: ReadHolder, row: _Row, *, tool: bool) -> bool:
-    """``_is_compression_child_row``. Every ``tool`` row reads as a fork there, but rotation copies the parent's
-    source onto its continuation, so a ``--source tool`` run's own rows are judged without it."""
+    """The SDK rotation walk also accepts old, unmarked ``tool`` continuations between two tool rows."""
     return _is_compression_child_row(holder, {**row, "source": None} if tool else row)
 
 
@@ -490,7 +491,7 @@ def publish_compression_child(holder: StoreHolder, **publication) -> None:
 
 def _publish_compression_child_on_conn(holder: StoreHolder, conn, child: ChildPublication) -> None:
     """:func:`publish_compression_child` on the caller's write transaction (never commits). The
-    owner and the worker/canonical-mutation verbs share this one body so they cannot drift."""
+    owner and the worker publication verbs share this one body so they cannot drift."""
     from persistence.sqlite.conversation._store.local_lineage import advance_local_target
     from persistence.sqlite.conversation._store.sessions import _unarchive_auto_archived_lineage
     parent_id, child_id, messages = child.parent_session_id, child.child_session_id, child.messages
@@ -498,9 +499,13 @@ def _publish_compression_child_on_conn(holder: StoreHolder, conn, child: ChildPu
     parent = _open_publication_parent(conn, parent_id)
     if not messages:
         raise RuntimeError("Compression child handoff must not be empty")
+    model_config = child.model_config
+    if child.source == "tool":
+        # Rebind on every publication without mutating the caller's config or stamping branch/reset rows.
+        model_config = {**(model_config or {}), COMPRESSED_FROM_KEY: parent_id}
     _publish_child_session_row(
         holder, conn, parent, parent_session_id=parent_id, child_session_id=child_id, source=child.source,
-        model=child.model, model_config=child.model_config, system_prompt=child.system_prompt, cwd=child.cwd,
+        model=child.model, model_config=model_config, system_prompt=child.system_prompt, cwd=child.cwd,
         profile_name=child.profile_name)
     # Carried handoff tail rows arrive without a timestamp and would otherwise be stamped
     # `now`, breaking their _display_dedupe_key identity with the parent's durable originals

@@ -193,6 +193,12 @@ def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
     content = content.removeprefix("\ufeff")
     end_match = _frontmatter_end(content)
     if not end_match:
+        if content.startswith("---"):
+            # Opening '---' with no closing fence. The file means to have frontmatter, so
+            # failing open here is how a skill loads with no trigger text and no warning.
+            logger.warning(
+                "frontmatter: opening '---' fence with no closing fence; parsed no frontmatter"
+            )
         return {}, content
     yaml_content = content[3 : end_match.start() + 3]
     body = content[end_match.end() + 3 :]
@@ -201,7 +207,12 @@ def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
         parsed = yaml_load(yaml_content)
         if isinstance(parsed, dict):
             frontmatter = _stringify_temporal(parsed)
-    except Exception:
+        else:
+            logger.warning(
+                "frontmatter: parsed to %s, not a mapping; ignoring", type(parsed).__name__
+            )
+    except Exception as exc:
+        logger.warning("frontmatter: YAML parse failed (%s); falling back to line splitting", exc)
         for line in yaml_content.strip().split("\n"):
             if ":" in line:
                 key, value = line.split(":", 1)

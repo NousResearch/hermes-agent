@@ -395,6 +395,18 @@ def test_oauth_device_flow_success_and_error_outcomes(hermes_home) -> None:
             asyncio.run(login_device("denied_srv", mcp_srv.url, {}))
 
 
+@pytest.mark.parametrize("configured", ["mcp:read", None])
+def test_device_login_requests_offline_access_when_the_server_advertises_it(hermes_home, configured) -> None:
+    cfg = OAuthServerConfig(scopes_supported=["offline_access"])
+    with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer(cfg) as oauth_srv:
+        cfg.resource_url = mcp_srv.url
+        mcp_srv.faults.require_bearer = cfg.access_token
+        mcp_srv.faults.resource_metadata_url = oauth_srv.protected_resource_metadata_url
+        asyncio.run(login_device("offline_srv", mcp_srv.url, {"scope": configured} if configured else {}))
+    [device_request] = [r["body"] for r in cfg.requests if r["path"] == "/device/code"]
+    assert {"offline_access", "mcp:read"} <= set(device_request["scope"].split())
+
+
 def test_oauth_forged_redirect_iss_rejected(hermes_home) -> None:
     bad_iss_cfg = OAuthServerConfig(override_redirect_iss="https://evil.example")
     with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer(bad_iss_cfg) as oauth_srv:

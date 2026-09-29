@@ -1351,6 +1351,27 @@ def _positive_seconds(value, label):
     return value
 
 
+def _device_request_scope(context) -> str | None:
+    """Scope for the device-authorization request, offline_access included when the server supports it.
+
+    The browser flow derives its scope on the SDK's 401-challenge path, which appends
+    ``offline_access`` when the authorization server advertises it (and the client can use refresh
+    tokens): that is what keeps a refresh token alive. The device flow is Hermes-owned and never
+    sees that path, so it used to send only the user-configured scope and servers that gate refresh
+    tokens behind ``offline_access`` forced a fresh device visit every access-token lifetime.
+    An explicitly configured scope wins as the base (the user may have deliberately narrowed it);
+    only when no scope is configured is the base derived the way the SDK's browser flow does.
+    """
+    from mcp.client.auth.utils import get_client_metadata_scopes  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    scope, metadata = context.client_metadata.scope, context.oauth_metadata
+    if "offline_access" not in (metadata.scopes_supported or []):
+        return scope
+    if scope:
+        return scope if "offline_access" in scope.split() else f"{scope} offline_access"
+    return get_client_metadata_scopes(None, context.protected_resource_metadata, metadata,
+                                      context.client_metadata.grant_types)
+
+
 async def _authorize(client, provider, cfg):
     from mcp.shared.auth import OAuthToken  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from pydantic import AnyHttpUrl  # health: allow PLC0415 -- keep mcp SDK lazy on startup
@@ -1359,8 +1380,8 @@ async def _authorize(client, provider, cfg):
     context = provider.context
     resource = context.get_resource_url()
     data = {"client_id": context.client_info.client_id, "resource": resource}
-    if context.client_metadata.scope:
-        data["scope"] = context.client_metadata.scope
+    if request_scope := _device_request_scope(context):
+        data["scope"] = request_scope
     data.update(google_offline_access_params(context))
     data, headers = context.prepare_token_auth(data, {"Accept": "application/json"})  # GitHub: form-encoded otherwise
     response = await client.post(str(context.oauth_metadata.device_authorization_endpoint), data=data, headers=headers)

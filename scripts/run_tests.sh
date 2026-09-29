@@ -320,8 +320,8 @@ _pf86="$(awk 'BEGIN { for (name in ENVIRON) if (tolower(name) == "programfiles(x
 #     subprocess rebuild the 5GB image from a cold builder cache instead
 #     (~4 min per worker per run, and the rebuilt image lacked the
 #     HERMES_GIT_SHA build-arg the workflow bakes in).
-#   * HERMES_TEST_MATRIX_IMAGE specifies a prebuilt Linux gateway image for
-#     tests/integration/matrix_live, so its fixture skips the build.
+#   * HERMES_TEST_MATRIX_GATEWAY_IMAGE specifies a prebuilt Linux gateway
+#     image for tests/integration/matrix_live, so its fixture skips the build.
 #     matrix-live.yml builds the image before the tests, so the build does not
 #     count towards the per-file timeout.
 #   * HERMES_E2E_REQUIRE_TUI turns a missing Ink TUI build into a failure in
@@ -360,7 +360,7 @@ _pf86="$(awk 'BEGIN { for (name in ENVIRON) if (tolower(name) == "programfiles(x
 # Keep this an explicit allowlist (no HERMES_TEST_* glob) so the "no
 # credential can leak" property stays auditable at a glance.
 TEST_ENV=()
-for _test_var in HERMES_TEST_IMAGE HERMES_TEST_MATRIX_IMAGE HERMES_TEST_WORKERS HERMES_TEST_PATHS \
+for _test_var in HERMES_TEST_IMAGE HERMES_TEST_MATRIX_GATEWAY_IMAGE HERMES_TEST_WORKERS HERMES_TEST_PATHS \
   HERMES_TEST_FILE_TIMEOUT HERMES_TEST_FILE_RETRIES HERMES_TEST_SLICE HERMES_TEST_FORKSERVER \
   HERMES_TEST_POOLED HERMES_TEST_BATCH_SIZE HERMES_TEST_SHUFFLE HERMES_TEST_POOLED_STRICT \
   SSL_CERT_FILE SSL_CERT_DIR HERMES_GATEWAY_LOCK_DIR HERMES_E2E_REQUIRE_TUI CI GITHUB_ACTIONS \

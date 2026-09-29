@@ -73,6 +73,7 @@ export const TABLER_PIXEL = {
   Eye: 'eye',
   EyeOff: 'eye-off',
   FileImage: 'image',
+  FileVideo: 'play',
   FileText: 'file-text', // composer file chip (906:19836)
   Filter2: 'filter',
   Flame: 'fire',

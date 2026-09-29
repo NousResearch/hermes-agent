@@ -2976,6 +2976,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     indexing: string
     tabAll: string
     tabImages: string
+    tabVideos: string
     tabFiles: string
     tabLinks: string
     noArtifactsTitle: string
@@ -2983,6 +2984,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     failedLoad: string
     openFailed: string
     itemsImage: string
+    itemsVideo: string
+    itemsMedia: string
     itemsLink: string
     itemsFile: string
     itemsGeneric: string
@@ -2997,9 +3000,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     colLocationDefault: string
     colSession: string
     kindImage: string
+    kindVideo: string
     kindFile: string
     kindLink: string
     chat: string
+    open: string
     copyUrl: string
     copyPath: string
   }

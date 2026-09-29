@@ -3925,6 +3925,7 @@ export const frOverrides = {
     indexing: 'Indexation des artefacts de session récents',
     tabAll: 'Tout',
     tabImages: 'Images',
+    tabVideos: 'Vidéos',
     tabFiles: 'Fichiers',
     tabLinks: 'Liens',
     noArtifactsTitle: 'Aucun artefact trouvé',
@@ -3933,6 +3934,8 @@ export const frOverrides = {
     failedLoad: 'Échec du chargement des artefacts',
     openFailed: "Échec de l'ouverture",
     itemsImage: 'images',
+    itemsVideo: 'vidéos',
+    itemsMedia: 'médias',
     itemsLink: 'liens',
     itemsFile: 'fichiers',
     itemsGeneric: 'éléments',
@@ -3947,9 +3950,11 @@ export const frOverrides = {
     colLocationDefault: 'Emplacement',
     colSession: 'Session',
     kindImage: 'image',
+    kindVideo: 'vidéo',
     kindFile: 'fichier',
     kindLink: 'lien',
     chat: 'Conversation',
+    open: 'Ouvrir',
     copyUrl: "Copier l'URL",
     copyPath: 'Copier le chemin'
   },
@@ -4887,7 +4892,7 @@ export const frOverrides = {
   },
   onboarding: frOnboarding,
   pageDescriptions: {
-    library: 'Images, fichiers et liens que vos agents ont créés ou enregistrés, réunis au même endroit.',
+    library: 'Images, vidéos, fichiers et liens que vos agents ont créés ou enregistrés, réunis au même endroit.',
     agent: 'Ce que cet agent sait faire, ce qu’il connaît et quand il travaille seul.',
     providers:
       'Les services d’IA sur lesquels s’appuient vos agents. Connectez-vous avec un compte ou ajoutez une clé.',

@@ -3377,6 +3377,7 @@ export const en: Translations = {
     indexing: 'Indexing recent session artifacts',
     tabAll: 'All',
     tabImages: 'Images',
+    tabVideos: 'Videos',
     tabFiles: 'Files',
     tabLinks: 'Links',
     noArtifactsTitle: 'No artifacts found',
@@ -3384,6 +3385,8 @@ export const en: Translations = {
     failedLoad: 'Artifacts failed to load',
     openFailed: 'Open failed',
     itemsImage: 'images',
+    itemsVideo: 'videos',
+    itemsMedia: 'media items',
     itemsLink: 'links',
     itemsFile: 'files',
     itemsGeneric: 'items',
@@ -3398,9 +3401,11 @@ export const en: Translations = {
     colLocationDefault: 'Location',
     colSession: 'Session',
     kindImage: 'image',
+    kindVideo: 'video',
     kindFile: 'file',
     kindLink: 'link',
     chat: 'Chat',
+    open: 'Open',
     copyUrl: 'Copy URL',
     copyPath: 'Copy path'
   },
@@ -5480,7 +5485,7 @@ export const en: Translations = {
   },
 
   pageDescriptions: {
-    library: 'Images, files and links your agents made or saved, all in one place.',
+    library: 'Images, videos, files and links your agents made or saved, all in one place.',
     agent: 'What this agent can do, what it knows, and when it works on its own.',
     providers: 'The AI services your agents run on. Sign in with an account or add a key.',
     toolsKeys: 'Keys that let your agents use outside tools, like web search or voice.',

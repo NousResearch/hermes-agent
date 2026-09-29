@@ -312,7 +312,7 @@ export const zhHantOverrides = {
   tips: zhHantChat.tips,
   ui: zhHantCommon.ui,
   pageDescriptions: {
-    library: '你的智能體產生或儲存的圖片、檔案與連結，全都集中在這裡。',
+    library: '你的智能體產生或儲存的圖片、影片、檔案與連結，全都集中在這裡。',
     agent: '這個智能體可以做什麼、知道什麼，以及何時自主工作。',
     providers: '你的智能體所依賴的 AI 服務。使用帳號登入或新增金鑰。',
     toolsKeys: '讓你的智能體使用外部工具（例如網頁搜尋或語音）的金鑰。',

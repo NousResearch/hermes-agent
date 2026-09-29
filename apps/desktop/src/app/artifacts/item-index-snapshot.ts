@@ -11,8 +11,9 @@ import { artifactIdentity, type ArtifactKind, type ArtifactRecord } from './arti
 
 /** v2: only what the agent made is indexed (#164214); a v1 snapshot holds read paths, so it is
  *  discarded once and rebuilt.
- *  v3: an item records whether it is on the user's computer (`d`); a v2 snapshot never looked. */
-export const ITEM_INDEX_VERSION = 3
+ *  v3: an item records whether it is on the user's computer (`d`); a v2 snapshot never looked.
+ *  v4: videos are their own kind; a v3 snapshot holds them as files. */
+export const ITEM_INDEX_VERSION = 4
 
 /** Most chats one owner's snapshot keeps: the Library's 30-chat window plus chats the items panel
  *  indexed on demand or that streamed in this window. */
@@ -79,7 +80,7 @@ export const chatKey = (connectionId: string, profile: string, sessionId: string
 export const sessionMarker = (row: { last_active?: number; message_count?: number }) =>
   `${row.last_active ?? 0}:${row.message_count ?? 0}`
 
-const KINDS: readonly ArtifactKind[] = ['image', 'file', 'link']
+const KINDS: readonly ArtifactKind[] = ['image', 'video', 'file', 'link']
 
 interface StoredItem {
   /** On the user's computer, put there by an agent on another machine. */

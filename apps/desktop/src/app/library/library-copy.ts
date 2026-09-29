@@ -47,14 +47,14 @@ export interface LibraryCopy {
 
 const en: LibraryCopy = {
   summary: (items, time) => `${items} ${items === 1 ? 'item' : 'items'}${time ? ` · Updated ${time}` : ''}`,
-  tabs: { all: 'All', image: 'Images', file: 'Files', link: 'Links' },
-  search: { all: 'Search library', image: 'Search images', file: 'Search files', link: 'Search links' },
+  tabs: { all: 'All', image: 'Images', video: 'Videos', file: 'Files', link: 'Links' },
+  search: { all: 'Search library', image: 'Search images', video: 'Search videos', file: 'Search files', link: 'Search links' },
   refresh: 'Refresh',
   refreshing: 'Refreshing',
   viewAll: 'View all',
   columns: { name: 'Name', location: 'Location', path: 'Path', url: 'URL', chat: 'Chat' },
   range: (start, end, total, tab) =>
-    `${start}–${end} of ${total} ${{ all: 'items', image: 'images', file: 'files', link: 'links' }[tab]}`,
+    `${start}–${end} of ${total} ${{ all: 'items', image: 'images', video: 'videos', file: 'files', link: 'links' }[tab]}`,
   pages: 'Pages',
   page: page => `Page ${page}`,
   previousPage: 'Previous page',
@@ -74,7 +74,7 @@ const en: LibraryCopy = {
   imageSource: (type, chat, when) => `${type} · From “${chat}” · ${when}`,
   thumbnails: 'Images',
   emptyTitle: 'Nothing here yet',
-  emptyDescription: 'Images, files and links from your recent chats show up here.',
+  emptyDescription: 'Images, videos, files and links from your recent chats show up here.',
   noMatchesTitle: 'No matches',
   noMatchesDescription: query => `Nothing here matches “${query}”.`,
   errorTitle: 'The library could not load',
@@ -86,10 +86,11 @@ const en: LibraryCopy = {
 
 const fr: LibraryCopy = {
   summary: (items, time) => `${items} ${items === 1 ? 'élément' : 'éléments'}${time ? ` · Mis à jour à ${time}` : ''}`,
-  tabs: { all: 'Tout', image: 'Images', file: 'Fichiers', link: 'Liens' },
+  tabs: { all: 'Tout', image: 'Images', video: 'Vidéos', file: 'Fichiers', link: 'Liens' },
   search: {
     all: 'Rechercher dans la bibliothèque',
     image: 'Rechercher des images',
+    video: 'Rechercher des vidéos',
     file: 'Rechercher des fichiers',
     link: 'Rechercher des liens'
   },
@@ -98,7 +99,7 @@ const fr: LibraryCopy = {
   viewAll: 'Tout voir',
   columns: { name: 'Nom', location: 'Emplacement', path: 'Chemin', url: 'URL', chat: 'Discussion' },
   range: (start, end, total, tab) =>
-    `${start}–${end} sur ${total} ${{ all: 'éléments', image: 'images', file: 'fichiers', link: 'liens' }[tab]}`,
+    `${start}–${end} sur ${total} ${{ all: 'éléments', image: 'images', video: 'vidéos', file: 'fichiers', link: 'liens' }[tab]}`,
   pages: 'Pages',
   page: page => `Page ${page}`,
   previousPage: 'Page précédente',
@@ -118,7 +119,7 @@ const fr: LibraryCopy = {
   imageSource: (type, chat, when) => `${type} · De « ${chat} » · ${when}`,
   thumbnails: 'Images',
   emptyTitle: 'Rien pour l’instant',
-  emptyDescription: 'Les images, fichiers et liens de vos discussions récentes apparaissent ici.',
+  emptyDescription: 'Les images, vidéos, fichiers et liens de vos discussions récentes apparaissent ici.',
   noMatchesTitle: 'Aucun résultat',
   noMatchesDescription: query => `Rien ne correspond à « ${query} ».`,
   errorTitle: 'Impossible de charger la bibliothèque',
@@ -130,10 +131,11 @@ const fr: LibraryCopy = {
 
 const de: LibraryCopy = {
   summary: (items, time) => `${items} ${items === 1 ? 'Eintrag' : 'Einträge'}${time ? ` · Aktualisiert ${time}` : ''}`,
-  tabs: { all: 'Alle', image: 'Bilder', file: 'Dateien', link: 'Links' },
+  tabs: { all: 'Alle', image: 'Bilder', video: 'Videos', file: 'Dateien', link: 'Links' },
   search: {
     all: 'Bibliothek durchsuchen',
     image: 'Bilder durchsuchen',
+    video: 'Videos durchsuchen',
     file: 'Dateien durchsuchen',
     link: 'Links durchsuchen'
   },
@@ -142,7 +144,7 @@ const de: LibraryCopy = {
   viewAll: 'Alle anzeigen',
   columns: { name: 'Name', location: 'Ort', path: 'Pfad', url: 'URL', chat: 'Chat' },
   range: (start, end, total, tab) =>
-    `${start}–${end} von ${total} ${{ all: 'Einträgen', image: 'Bildern', file: 'Dateien', link: 'Links' }[tab]}`,
+    `${start}–${end} von ${total} ${{ all: 'Einträgen', image: 'Bildern', video: 'Videos', file: 'Dateien', link: 'Links' }[tab]}`,
   pages: 'Seiten',
   page: page => `Seite ${page}`,
   previousPage: 'Vorherige Seite',
@@ -162,7 +164,7 @@ const de: LibraryCopy = {
   imageSource: (type, chat, when) => `${type} · Aus „${chat}“ · ${when}`,
   thumbnails: 'Bilder',
   emptyTitle: 'Noch nichts hier',
-  emptyDescription: 'Bilder, Dateien und Links aus deinen letzten Chats erscheinen hier.',
+  emptyDescription: 'Bilder, Videos, Dateien und Links aus deinen letzten Chats erscheinen hier.',
   noMatchesTitle: 'Keine Treffer',
   noMatchesDescription: query => `Nichts passt zu „${query}“.`,
   errorTitle: 'Die Bibliothek konnte nicht geladen werden',
@@ -174,10 +176,11 @@ const de: LibraryCopy = {
 
 const es: LibraryCopy = {
   summary: (items, time) => `${items} ${items === 1 ? 'elemento' : 'elementos'}${time ? ` · Actualizado ${time}` : ''}`,
-  tabs: { all: 'Todo', image: 'Imágenes', file: 'Archivos', link: 'Enlaces' },
+  tabs: { all: 'Todo', image: 'Imágenes', video: 'Vídeos', file: 'Archivos', link: 'Enlaces' },
   search: {
     all: 'Buscar en la biblioteca',
     image: 'Buscar imágenes',
+    video: 'Buscar vídeos',
     file: 'Buscar archivos',
     link: 'Buscar enlaces'
   },
@@ -186,7 +189,7 @@ const es: LibraryCopy = {
   viewAll: 'Ver todo',
   columns: { name: 'Nombre', location: 'Ubicación', path: 'Ruta', url: 'URL', chat: 'Chat' },
   range: (start, end, total, tab) =>
-    `${start}–${end} de ${total} ${{ all: 'elementos', image: 'imágenes', file: 'archivos', link: 'enlaces' }[tab]}`,
+    `${start}–${end} de ${total} ${{ all: 'elementos', image: 'imágenes', video: 'vídeos', file: 'archivos', link: 'enlaces' }[tab]}`,
   pages: 'Páginas',
   page: page => `Página ${page}`,
   previousPage: 'Página anterior',
@@ -206,7 +209,7 @@ const es: LibraryCopy = {
   imageSource: (type, chat, when) => `${type} · De «${chat}» · ${when}`,
   thumbnails: 'Imágenes',
   emptyTitle: 'Todavía no hay nada',
-  emptyDescription: 'Las imágenes, archivos y enlaces de tus chats recientes aparecen aquí.',
+  emptyDescription: 'Las imágenes, vídeos, archivos y enlaces de tus chats recientes aparecen aquí.',
   noMatchesTitle: 'Sin resultados',
   noMatchesDescription: query => `Nada coincide con «${query}».`,
   errorTitle: 'No se pudo cargar la biblioteca',
@@ -218,8 +221,8 @@ const es: LibraryCopy = {
 
 const ja: LibraryCopy = {
   summary: (items, time) => `${items} 件${time ? ` · ${time} に更新` : ''}`,
-  tabs: { all: 'すべて', image: '画像', file: 'ファイル', link: 'リンク' },
-  search: { all: 'ライブラリを検索', image: '画像を検索', file: 'ファイルを検索', link: 'リンクを検索' },
+  tabs: { all: 'すべて', image: '画像', video: '動画', file: 'ファイル', link: 'リンク' },
+  search: { all: 'ライブラリを検索', image: '画像を検索', video: '動画を検索', file: 'ファイルを検索', link: 'リンクを検索' },
   refresh: '更新',
   refreshing: '更新中',
   viewAll: 'すべて表示',
@@ -244,7 +247,7 @@ const ja: LibraryCopy = {
   imageSource: (type, chat, when) => `${type} · 「${chat}」から · ${when}`,
   thumbnails: '画像',
   emptyTitle: 'まだ何もありません',
-  emptyDescription: '最近のチャットの画像、ファイル、リンクがここに表示されます。',
+  emptyDescription: '最近のチャットの画像、動画、ファイル、リンクがここに表示されます。',
   noMatchesTitle: '一致なし',
   noMatchesDescription: query => `「${query}」に一致するものはありません。`,
   errorTitle: 'ライブラリを読み込めませんでした',
@@ -256,8 +259,8 @@ const ja: LibraryCopy = {
 
 const zh: LibraryCopy = {
   summary: (items, time) => `${items} 项${time ? ` · 更新于 ${time}` : ''}`,
-  tabs: { all: '全部', image: '图片', file: '文件', link: '链接' },
-  search: { all: '搜索资料库', image: '搜索图片', file: '搜索文件', link: '搜索链接' },
+  tabs: { all: '全部', image: '图片', video: '视频', file: '文件', link: '链接' },
+  search: { all: '搜索资料库', image: '搜索图片', video: '搜索视频', file: '搜索文件', link: '搜索链接' },
   refresh: '刷新',
   refreshing: '正在刷新',
   viewAll: '查看全部',
@@ -282,7 +285,7 @@ const zh: LibraryCopy = {
   imageSource: (type, chat, when) => `${type} · 来自“${chat}” · ${when}`,
   thumbnails: '图片',
   emptyTitle: '这里还没有内容',
-  emptyDescription: '最近对话中的图片、文件和链接会显示在这里。',
+  emptyDescription: '最近对话中的图片、视频、文件和链接会显示在这里。',
   noMatchesTitle: '没有匹配项',
   noMatchesDescription: query => `没有与“${query}”匹配的内容。`,
   errorTitle: '无法加载资料库',
@@ -294,8 +297,8 @@ const zh: LibraryCopy = {
 
 const zhHant: LibraryCopy = {
   summary: (items, time) => `${items} 項${time ? ` · 更新於 ${time}` : ''}`,
-  tabs: { all: '全部', image: '圖片', file: '檔案', link: '連結' },
-  search: { all: '搜尋資料庫', image: '搜尋圖片', file: '搜尋檔案', link: '搜尋連結' },
+  tabs: { all: '全部', image: '圖片', video: '影片', file: '檔案', link: '連結' },
+  search: { all: '搜尋資料庫', image: '搜尋圖片', video: '搜尋影片', file: '搜尋檔案', link: '搜尋連結' },
   refresh: '重新整理',
   refreshing: '正在重新整理',
   viewAll: '查看全部',
@@ -320,7 +323,7 @@ const zhHant: LibraryCopy = {
   imageSource: (type, chat, when) => `${type} · 來自「${chat}」 · ${when}`,
   thumbnails: '圖片',
   emptyTitle: '這裡還沒有內容',
-  emptyDescription: '最近對話中的圖片、檔案和連結會顯示在這裡。',
+  emptyDescription: '最近對話中的圖片、影片、檔案和連結會顯示在這裡。',
   noMatchesTitle: '沒有相符項目',
   noMatchesDescription: query => `沒有與「${query}」相符的內容。`,
   errorTitle: '無法載入資料庫',
@@ -332,10 +335,11 @@ const zhHant: LibraryCopy = {
 
 const ru: LibraryCopy = {
   summary: (items, time) => `Элементов: ${items}${time ? ` · Обновлено в ${time}` : ''}`,
-  tabs: { all: 'Все', image: 'Изображения', file: 'Файлы', link: 'Ссылки' },
+  tabs: { all: 'Все', image: 'Изображения', video: 'Видео', file: 'Файлы', link: 'Ссылки' },
   search: {
     all: 'Поиск в библиотеке',
     image: 'Поиск изображений',
+    video: 'Поиск видео',
     file: 'Поиск файлов',
     link: 'Поиск ссылок'
   },
@@ -363,7 +367,7 @@ const ru: LibraryCopy = {
   imageSource: (type, chat, when) => `${type} · Из «${chat}» · ${when}`,
   thumbnails: 'Изображения',
   emptyTitle: 'Здесь пока пусто',
-  emptyDescription: 'Здесь появятся изображения, файлы и ссылки из ваших недавних чатов.',
+  emptyDescription: 'Здесь появятся изображения, видео, файлы и ссылки из ваших недавних чатов.',
   noMatchesTitle: 'Ничего не найдено',
   noMatchesDescription: query => `Нет совпадений с «${query}».`,
   errorTitle: 'Не удалось загрузить библиотеку',
@@ -375,8 +379,8 @@ const ru: LibraryCopy = {
 
 const ar: LibraryCopy = {
   summary: (items, time) => `العناصر: ${items}${time ? ` · آخر تحديث ${time}` : ''}`,
-  tabs: { all: 'الكل', image: 'الصور', file: 'الملفات', link: 'الروابط' },
-  search: { all: 'البحث في المكتبة', image: 'البحث في الصور', file: 'البحث في الملفات', link: 'البحث في الروابط' },
+  tabs: { all: 'الكل', image: 'الصور', video: 'الفيديوهات', file: 'الملفات', link: 'الروابط' },
+  search: { all: 'البحث في المكتبة', image: 'البحث في الصور', video: 'البحث في الفيديوهات', file: 'البحث في الملفات', link: 'البحث في الروابط' },
   refresh: 'تحديث',
   refreshing: 'جارٍ التحديث',
   viewAll: 'عرض الكل',
@@ -401,7 +405,7 @@ const ar: LibraryCopy = {
   imageSource: (type, chat, when) => `${type} · من «${chat}» · ${when}`,
   thumbnails: 'الصور',
   emptyTitle: 'لا شيء هنا بعد',
-  emptyDescription: 'تظهر هنا الصور والملفات والروابط من محادثاتك الأخيرة.',
+  emptyDescription: 'تظهر هنا الصور والفيديوهات والملفات والروابط من محادثاتك الأخيرة.',
   noMatchesTitle: 'لا توجد نتائج',
   noMatchesDescription: query => `لا شيء يطابق «${query}».`,
   errorTitle: 'تعذّر تحميل المكتبة',

@@ -8,6 +8,7 @@ import {
   isArtifactFilePath,
   isRemoteGateway,
   mediaExternalUrl,
+  mediaKind,
   mediaPathFromMarkdownHref,
   resolveMediaDisplaySrc
 } from '@/lib/media'
@@ -16,9 +17,12 @@ import { untrustedToolPayload } from '@/lib/untrusted-tool-result'
 import { notifyError } from '@/store/notifications'
 import type { SessionInfo, SessionMessage, SessionMessagesResponse } from '@/types/hermes'
 
-export type ArtifactKind = 'image' | 'file' | 'link'
+export type ArtifactKind = 'image' | 'video' | 'file' | 'link'
 export type ArtifactFilter = 'all' | ArtifactKind
-export const ARTIFACT_FILTERS: readonly ArtifactFilter[] = ['all', 'image', 'file', 'link']
+export const ARTIFACT_FILTERS: readonly ArtifactFilter[] = ['all', 'image', 'video', 'file', 'link']
+
+/** Kinds shown as preview tiles rather than table rows. */
+export const isMediaArtifactKind = (kind: ArtifactFilter): boolean => kind === 'image' || kind === 'video'
 
 export interface ArtifactRecord {
   id: string
@@ -235,6 +239,11 @@ function looksLikePathOrUrl(value: string): boolean {
 function artifactKind(value: string): ArtifactKind {
   if (value.startsWith('data:image/') || IMAGE_EXT_RE.test(value)) {
     return 'image'
+  }
+
+  // The chat player's own extension table: a clip that plays in chat previews here too.
+  if (mediaKind(value) === 'video') {
+    return 'video'
   }
 
   if (isArtifactFilePath(value)) {

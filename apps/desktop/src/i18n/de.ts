@@ -3919,6 +3919,7 @@ export const deOverrides = {
     indexing: 'Artifacts aus den letzten Sessions werden indiziert',
     tabAll: 'Alle',
     tabImages: 'Bilder',
+    tabVideos: 'Videos',
     tabFiles: 'Dateien',
     tabLinks: 'Links',
     noArtifactsTitle: 'Keine Artifacts gefunden',
@@ -3926,6 +3927,8 @@ export const deOverrides = {
     failedLoad: 'Artifacts konnten nicht geladen werden',
     openFailed: 'Öffnen fehlgeschlagen',
     itemsImage: 'Bilder',
+    itemsVideo: 'Videos',
+    itemsMedia: 'Medien',
     itemsLink: 'Links',
     itemsFile: 'Dateien',
     itemsGeneric: 'Elemente',
@@ -3940,9 +3943,11 @@ export const deOverrides = {
     colLocationDefault: 'Speicherort',
     colSession: 'Session',
     kindImage: 'Bild',
+    kindVideo: 'Video',
     kindFile: 'Datei',
     kindLink: 'Link',
     chat: 'Chat',
+    open: 'Öffnen',
     copyUrl: 'URL kopieren',
     copyPath: 'Pfad kopieren'
   },
@@ -4880,7 +4885,7 @@ export const deOverrides = {
   },
   onboarding: deOnboarding,
   pageDescriptions: {
-    library: 'Bilder, Dateien und Links, die deine Agenten erstellt oder gespeichert haben – alles an einem Ort.',
+    library: 'Bilder, Videos, Dateien und Links, die deine Agenten erstellt oder gespeichert haben – alles an einem Ort.',
     agent: 'Was dieser Agent kann, was er weiß und wann er selbstständig arbeitet.',
     providers:
       'Die KI-Dienste, auf denen deine Agenten laufen. Melde dich mit einem Konto an oder füge einen Schlüssel hinzu.',

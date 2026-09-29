@@ -89,6 +89,7 @@ import {
   IconMicrophoneOff,
   IconMoodPlus,
   IconMoon,
+  IconMovie,
   IconNetwork,
   IconNotebook,
   IconPackage,
@@ -195,6 +196,7 @@ export const Eye = shellIcon(IconEye, 'Eye')
 export const EyeOff = shellIcon(IconEyeOff, 'EyeOff')
 export const FileImage = shellIcon(IconPhoto, 'FileImage')
 export const FileText = shellIcon(IconFileText, 'FileText')
+export const FileVideo = shellIcon(IconMovie, 'FileVideo')
 export const Filter2 = shellIcon(IconFilter2, 'Filter2')
 export const Flame = shellIcon(IconFlame, 'Flame')
 export const FolderOpen = shellIcon(IconFolderOpen, 'FolderOpen')

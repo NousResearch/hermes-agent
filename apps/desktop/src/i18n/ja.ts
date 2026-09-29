@@ -2519,6 +2519,7 @@ export const jaOverrides = {
     indexing: '最近のセッションのアーティファクトをインデックス中',
     tabAll: 'すべて',
     tabImages: '画像',
+    tabVideos: '動画',
     tabFiles: 'ファイル',
     tabLinks: 'リンク',
     noArtifactsTitle: 'アーティファクトが見つかりません',
@@ -2526,6 +2527,8 @@ export const jaOverrides = {
     failedLoad: 'アーティファクトの読み込みに失敗しました',
     openFailed: '開くことができませんでした',
     itemsImage: '画像',
+    itemsVideo: '動画',
+    itemsMedia: 'メディア',
     itemsLink: 'リンク',
     itemsFile: 'ファイル',
     itemsGeneric: '項目',
@@ -2540,9 +2543,11 @@ export const jaOverrides = {
     colLocationDefault: '場所',
     colSession: 'セッション',
     kindImage: '画像',
+    kindVideo: '動画',
     kindFile: 'ファイル',
     kindLink: 'リンク',
     chat: 'チャット',
+    open: '開く',
     copyUrl: 'URL をコピー',
     copyPath: 'パスをコピー'
   },
@@ -4515,7 +4520,7 @@ export const jaOverrides = {
     }
   },
   pageDescriptions: {
-    library: 'エージェントが作成または保存した画像・ファイル・リンクを、ひとつの場所にまとめます。',
+    library: 'エージェントが作成または保存した画像・動画・ファイル・リンクを、ひとつの場所にまとめます。',
     agent: 'このエージェントにできること、知っていること、そして自律的に動くタイミング。',
     providers: 'エージェントが利用する AI サービスです。アカウントでサインインするか、キーを追加してください。',
     toolsKeys: 'ウェブ検索や音声など、外部ツールをエージェントが使うためのキーです。',

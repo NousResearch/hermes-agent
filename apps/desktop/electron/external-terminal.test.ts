@@ -83,6 +83,30 @@ test('buildTerminalScript emits a cmd script on Windows', () => {
   ])
 })
 
+test('buildTerminalScript refuses control characters so no value can add a launcher line', () => {
+  const withLineBreak = 'safe-value\r\n@echo extra-line'
+
+  const base = {
+    args: ['--tui', '--resume', 'sess'],
+    command: 'C:\\hermes\\hermes.exe',
+    cwd: 'C:\\Users\\b',
+    env: { PYTHONUTF8: '1' },
+    platform: 'win32' as const
+  }
+
+  const unsafeBuilders = [
+    () => buildTerminalScript({ ...base, args: ['--tui', '--resume', withLineBreak] }),
+    () => buildTerminalScript({ ...base, command: withLineBreak }),
+    () => buildTerminalScript({ ...base, cwd: withLineBreak }),
+    () => buildTerminalScript({ ...base, env: { PYTHONPATH: withLineBreak } }),
+    () => buildTerminalScript({ ...base, env: { [withLineBreak]: 'value' } })
+  ]
+
+  for (const build of unsafeBuilders) {
+    assert.throws(build, /contains control characters/)
+  }
+})
+
 test('terminalScriptExtension matches what the platform binds to a terminal', () => {
   assert.equal(terminalScriptExtension('darwin'), '.command')
   assert.equal(terminalScriptExtension('win32'), '.cmd')

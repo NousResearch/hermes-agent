@@ -27,6 +27,7 @@ class OAuthServerConfig:
     include_iss_in_redirect: bool = True
     override_redirect_iss: str | None = None
     advertise_device_endpoint: bool = True
+    scopes_supported: list[str] | None = None  # the authorization server's own list, not the resource's
     form_encoded_by_default: bool = False  # as GitHub: JSON only for a request that accepts application/json
     serve_metadata: bool = True  # answer the authorization-server metadata URLs, else 404
     requests: list[dict[str, Any]] = field(default_factory=list)
@@ -104,6 +105,8 @@ class RunningFakeOAuthServer:
                         "code_challenge_methods_supported": ["S256"],
                         "authorization_response_iss_parameter_supported": True,
                     }
+                    if parent.config.scopes_supported is not None:
+                        doc["scopes_supported"] = parent.config.scopes_supported
                     if parent.config.advertise_device_endpoint:
                         doc["device_authorization_endpoint"] = f"{parent.issuer}/device/code"
                     self._send(200, doc)

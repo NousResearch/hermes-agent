@@ -100,6 +100,17 @@ class ProcessingOutcome(Enum):
     CANCELLED = "cancelled"
 
 
+@dataclass(frozen=True)
+class TurnContextUpdate:
+    """What ``BasePlatformAdapter.prepare_turn_context`` reports for one turn.
+
+    ``note`` is prepended to the user message. ``channel_state`` is saved with the user transcript
+    row, so the change is acknowledged only when the turn that reported it is saved.
+    """
+    note: Optional[str]
+    channel_state: Dict[str, Any]
+
+
 @dataclass
 class MessageEvent:
     """Incoming message from a platform — the normalized shape all adapters produce."""
@@ -188,6 +199,9 @@ class MessageEvent:
     # The voice model spoke the reply (its own summary): adapters neither read it aloud again
     # (classic auto-TTS would talk over that summary) nor post it unless mirrored.
     voice_reply_consumed: bool = False
+    # Snapshot from ``BasePlatformAdapter.prepare_turn_context``. The user transcript row saves it,
+    # and the saved snapshot is the baseline for the adapter's next comparison.
+    channel_state: Optional[Dict[str, Any]] = None
 
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)
@@ -431,11 +445,6 @@ class MessageEvent:
         """Send *prompt* in place of the typed command, keeping the attachment refs ahead of it."""
         text = (self.text or "").lstrip()
         self.text = text[:len(text) - len(self._command_text())] + prompt
-
-    def append_channel_context(self, context: Optional[str]) -> None:
-        if not context:
-            return
-        self.channel_context = f"{self.channel_context}\n{context}" if self.channel_context else context
 
     def is_command(self) -> bool:
         """Check if this is a command message (e.g., /new, /reset)."""

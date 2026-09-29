@@ -5,6 +5,7 @@ for GatewayRunner (MRO mixin). ``gateway.run`` internals are imported lazily ins
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import importlib
 import logging
 import threading
@@ -21,7 +22,7 @@ from gateway.run_turn_setup_guard import (
     DurableCleanupKey, await_bounded_durable_cleanup, cancel_preagent_setup,
     drop_turn_marker_attrs, schedule_durable_cleanup, signal_turn_marker_cancel,
 )
-from gateway.session import SessionSource, build_session_context_prompt
+from gateway.session import SessionSource, build_session_context_prompt, with_chat_metadata_from
 from gateway.session_prompt_pin import PROMPT_PIN_VERSION, sanitize_prompt_pin
 from hermes_cli.config import DEFAULT_CONFIG, cfg_get
 from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
@@ -821,6 +822,17 @@ class GatewayAgentCacheMixin:
         except Exception:
             # Durability protects cache continuity; a store outage must not block the user turn.
             logger.debug("Failed to persist prompt pin for %s", session_key, exc_info=True)
+
+    def _prompt_session_context(self: "GatewayRunner", context, session_entry):
+        """*context* for the session-context prompt. When the receiving adapter reports chat name
+        and topic changes in the user message (``reports_chat_changes_in_turn``), the prompt keeps
+        the values from the session origin, so a rename does not rewrite the system prompt. Tools
+        read *context* itself and see the current names."""
+        origin = session_entry.origin if session_entry else None
+        adapter = self._intake_adapter_for(context.source)
+        if origin is None or getattr(adapter, "reports_chat_changes_in_turn", False) is not True:
+            return context
+        return dataclasses.replace(context, source=with_chat_metadata_from(context.source, origin))
 
     def _pinned_session_context_prompt(
         self, context, redact_pii: bool, session_key: Optional[str], *, internal: bool = False,

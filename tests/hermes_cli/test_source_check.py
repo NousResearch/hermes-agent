@@ -915,3 +915,26 @@ def test_a_release_whose_ledger_is_only_in_the_backend_schema_does_not_predate_t
         200, "SCHEMA_SQL = 'CREATE TABLE IF NOT EXISTS session_admissions (seq INTEGER)'\n")
 
     assert source_check._github_predates_runtime("fixture/fork", sha, home / "runtime.json") is False
+
+
+def test_module_entry_point_installs_os_trust_before_checking(tmp_path, monkeypatch, capsys):
+    """Desktop runs this module directly, so it must set up TLS trust itself before any HTTPS."""
+    import sys
+
+    import agent.ssl_verify
+    from hermes_cli import source_check
+
+    calls = []
+    monkeypatch.setattr(agent.ssl_verify, "install_truststore", lambda: calls.append("truststore") or True)
+
+    def check(**kwargs):
+        calls.append("check")
+        return {"supported": True, "behind": 0}
+
+    monkeypatch.setattr(source_check, "check_for_updates", check)
+    monkeypatch.setattr(sys, "argv", ["source_check", "--install-root", str(tmp_path), "--home", str(tmp_path)])
+
+    source_check.main()
+
+    assert calls == ["truststore", "check"]
+    assert json.loads(capsys.readouterr().out) == {"supported": True, "behind": 0, "channelSelectable": True}

@@ -515,17 +515,21 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                     self.unload()
                     self._discover_and_load_inner()
                     self._evict_stale_persistent_registrations()
-                if force:
+                if force or secret_sources_applied:
                     # config.yaml shell hooks / outbound webhooks live in ``_hooks`` but are
-                    # config-owned; unload() wiped them and cannot restore them.
-                    # Re-register so force-reload is symmetric (#60036; tracking #64178 — salvaged from PR
-                    # #64188; outbound webhooks added per #92682 review).
+                    # config-owned; either unload() path above wiped them and cannot restore them.
+                    # Re-register so force-reload and the secret-hydration rediscovery are symmetric
+                    # (#60036; tracking #64178 — salvaged from PR #64188; outbound webhooks added per
+                    # #92682 review).
                     self._re_register_config_hooks_after_force()
                     # Model providers load through providers/ discovery, which this sweep skips: re-scan
                     # this home's provider plugins too, so an updated one reloads now (#153300). A
                     # process that never imported providers has nothing stale to reload.
-                    if (providers := sys.modules.get("providers")) is not None:
-                        providers.refresh_bound_home()
+                    # Stays force-only: the secret-hydration rediscovery changes no provider-plugin
+                    # file, so a routine re-scan here would be boot-time work nobody asked for.
+                    if force:
+                        if (providers := sys.modules.get("providers")) is not None:
+                            providers.refresh_bound_home()
             except BaseException:
                 self._discovered = False
                 raise

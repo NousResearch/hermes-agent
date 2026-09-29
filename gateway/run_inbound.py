@@ -1694,9 +1694,6 @@ class GatewayInboundMixin(
             # Adapters resolve the original message (or the user's native partial quote).
             # A preview here silently loses later list items and code; keep that context intact.
             reply_text = event.reply_to_text
-            if source.platform == Platform.MATRIX:
-                from gateway.session import neutralize_untrusted_inline_text
-                reply_text = neutralize_untrusted_inline_text(reply_text[:500], max_chars=0)
             own = bool(getattr(event, "reply_to_is_own_message", False))
             replied_to = (source.platform, source.chat_id, event.reply_to_message_id)
             author = reply_author(event, source.platform)

@@ -507,7 +507,14 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                 # load_hermes_dotenv() ran at import, before plugin secret sources existed: re-pull.
                 # Plugin secret sources register during discover; the initial load_hermes_dotenv() already
                 # ran at import time. Re-pull so the first process sees plugin backends (tracking #64177).
-                self._refresh_secret_sources_after_discovery()
+                secret_sources_applied = self._refresh_secret_sources_after_discovery()
+                if secret_sources_applied:
+                    # Plugins may read secret-backed configuration from the environment in register().
+                    # They therefore need a second registration pass after sources have hydrated it;
+                    # reusing the normal unload path keeps registries and ownership ledgers consistent.
+                    self.unload()
+                    self._discover_and_load_inner()
+                    self._evict_stale_persistent_registrations()
                 if force:
                     # config.yaml shell hooks / outbound webhooks live in ``_hooks`` but are
                     # config-owned; unload() wiped them and cannot restore them.
@@ -535,15 +542,17 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             except Exception as exc:
                 logger.debug("force-reload %s re-register skipped: %s", label, exc)
 
-    def _refresh_secret_sources_after_discovery(self) -> None:
+    def _refresh_secret_sources_after_discovery(self) -> bool:
         """If any plugin secret source is enabled (per its own ``is_enabled(cfg)``, honoring custom
-        activation), reset the cache and re-apply. Fail-open: never raises into discover_and_load."""
+        activation), reset the cache and re-apply. Fail-open: never raises into discover_and_load.
+        Returns True when an enabled source actually re-applied (the caller re-registers plugins so
+        they can read the hydrated environment)."""
         try:
             from agent.secret_sources.registry import list_plugin_sources
             from hermes_cli.env_loader import load_hermes_dotenv, reset_secret_source_cache
             plugin_sources = list_plugin_sources()
         except Exception:
-            return
+            return False
         enabled_names: list[str] = []
         if plugin_sources:
             try:
@@ -566,7 +575,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             # registration first, so this is exactly the "last plugin source removed" path) — reconcile
             # once so they drop out. A home that never had one stays a no-op: no re-pull, no re-load.
             if not self._plugin_secret_sources_reconciled:
-                return
+                return False
             # The marker is cleared only AFTER the cleanup below succeeds: reset/reload/refresh are
             # fallible, and clearing first left the stale credential active with no retry on the next
             # discovery (review on f5f88d5058).
@@ -590,8 +599,13 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                 self._plugin_secret_sources_reconciled = False  # cleanup succeeded; nothing left to drop
             logger.debug("Re-applied secret sources after plugin discovery for: %s",
                          ", ".join(sorted(enabled_names)) or "<none — reconciled removed plugin sources>")
+            # Only an apply (enabled sources re-hydrated) warrants the caller's second registration
+            # pass; a reconcile-only pass drops stale names and has nothing for plugins to read.
+            if enabled_names:
+                return True
         except Exception as exc:
             logger.debug("secret source re-apply after discovery failed: %s", exc)
+        return False
 
     def _discover_and_load_inner(self) -> None:
         """The actual discovery sweep — see :meth:`discover_and_load`."""

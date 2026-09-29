@@ -4130,6 +4130,8 @@ export const en: Translations = {
       skippedTitle: 'Automatic update skipped',
       skippedDirty:
         'This Hermes checkout has local changes, so it was not updated automatically. Update manually when you are ready.',
+      skippedUnreleasedBranch:
+        'This Hermes checkout follows a branch that is not the release line, so it was not updated automatically. Update manually when you are ready.',
       checkFailed: 'Hermes could not check for updates. It will try again at your next login.',
       last: (outcome: string, age: string) => `Last automatic update: ${outcome} · ${age}`,
       outcomes: {
@@ -4140,6 +4142,7 @@ export const en: Translations = {
         'skipped-dirty': 'skipped (local changes)',
         'skipped-unsupported': 'not supported for this install',
         'skipped-busy': 'skipped (an update was already running)',
+        'skipped-unreleased-branch': 'skipped (branch is not the release line)',
         'check-failed': 'could not check',
         'deferred-timeout': 'skipped (gateway stayed busy)'
       }

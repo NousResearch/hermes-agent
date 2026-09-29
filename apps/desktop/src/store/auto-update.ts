@@ -1,8 +1,9 @@
 /**
  * Opt-in automatic updates on the first launch after login (#123674).
  *
- * Electron owns the policy (one attempt per OS login session, deferral while a
- * gateway has turns in flight — electron/updater/auto-update.ts). This store
+ * Electron owns the policy (one attempt per OS login session, release-line
+ * targets only, deferral while a gateway has turns in flight —
+ * electron/updater/auto-update.ts). This store
  * mirrors the setting for Settings → About, and on launch asks main for a
  * claim; when granted it drives the SAME check/apply flow as the "Update now"
  * button, so every install shape keeps its own updater and relaunch.
@@ -237,6 +238,19 @@ async function attempt(retries: number): Promise<void> {
   if (claim.action !== 'run') {
     if (claim.reason === 'deferred-too-long') {
       void loadAutoUpdate()
+    }
+
+    // A source checkout on a non-release branch is never updated unattended.
+    // The claim recorded the skip, so mirror it into About and say why once.
+    if (claim.reason === 'unreleased-branch') {
+      void loadAutoUpdate()
+      notify({
+        durationMs: 10_000,
+        id: AUTO_UPDATE_TOAST_ID,
+        kind: 'warning',
+        title: translateNow('updates.autoUpdate.skippedTitle'),
+        message: translateNow('updates.autoUpdate.skippedUnreleasedBranch')
+      })
     }
 
     return

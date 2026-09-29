@@ -4544,6 +4544,8 @@ export const frOverrides = {
       skippedTitle: 'Mise à jour automatique ignorée',
       skippedDirty:
         'Ce dépôt Hermes contient des modifications locales ; il n’a donc pas été mis à jour automatiquement. Mettez-le à jour manuellement quand vous serez prêt.',
+      skippedUnreleasedBranch:
+        'Ce dépôt Hermes suit une branche qui n’est pas la ligne de publication ; il n’a donc pas été mis à jour automatiquement. Mettez-le à jour manuellement quand vous serez prêt.',
       checkFailed: 'Hermes n’a pas pu rechercher de mises à jour. Nouvel essai à votre prochaine connexion.',
       last: (outcome: string, age: string) => `Dernière mise à jour automatique : ${outcome} · ${age}`,
       outcomes: {
@@ -4554,6 +4556,7 @@ export const frOverrides = {
         'skipped-dirty': 'ignorée (modifications locales)',
         'skipped-unsupported': 'non prise en charge pour cette installation',
         'skipped-busy': 'ignorée (une mise à jour était déjà en cours)',
+        'skipped-unreleased-branch': 'ignorée (la branche n’est pas la ligne de publication)',
         'check-failed': 'vérification impossible',
         'deferred-timeout': 'ignorée (passerelle restée occupée)'
       }

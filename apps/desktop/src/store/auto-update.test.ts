@@ -144,6 +144,20 @@ describe('runAutoUpdateOnLaunch', () => {
     expect(auto.report).toHaveBeenCalledWith({ sessionKey: 'S1', outcome: 'skipped-busy', target: 'main' })
   })
 
+  it('explains a non-release-branch skip instead of standing down silently', async () => {
+    // Main spent the session and recorded the skip; the renderer mirrors it into
+    // About and says why, once.
+    auto.claim.mockResolvedValue({ action: 'skip', reason: 'unreleased-branch', sessionKey: 'S1' })
+
+    runAutoUpdateOnLaunch()
+    await vi.waitFor(() => expect(auto.get).toHaveBeenCalled())
+
+    expect(updates.checkUpdates).not.toHaveBeenCalled()
+    expect(updates.applyUpdates).not.toHaveBeenCalled()
+    expect(auto.report).not.toHaveBeenCalled()
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'warning' }))
+  })
+
   it('does nothing when main says skip', async () => {
     auto.claim.mockResolvedValue({ action: 'skip', reason: 'already-ran-this-session', sessionKey: 'S1' })
 

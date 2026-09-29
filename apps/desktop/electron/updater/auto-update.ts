@@ -11,11 +11,15 @@
 // Policy, in order:
 //   1. Off unless the user turned it on (device-scoped, userData JSON).
 //   2. macOS and Linux only for now.
-//   3. At most ONE automatic attempt per OS login session. The session is
+//   3. The target must be a release line: a packaged install's release feed, or
+//      a source checkout following `main`. A checkout on any other branch is a
+//      developer line whose tip moves without a release, so it is skipped and
+//      never pulled unattended.
+//   4. At most ONE automatic attempt per OS login session. The session is
 //      claimed before the attempt starts, so the relaunch that follows an
 //      update — or a crash mid-update — never re-triggers it, and a failed
 //      update is not retried on every relaunch.
-//   4. Never interrupt work: while any gateway reports in-flight agent turns
+//   5. Never interrupt work: while any gateway reports in-flight agent turns
 //      (or this Desktop has turns running) the claim is deferred, not
 //      consumed. Deferral is bounded; past the budget the session is given up.
 //
@@ -45,6 +49,7 @@ export type AutoUpdateOutcome =
   | 'skipped-dirty'
   | 'skipped-unsupported'
   | 'skipped-busy'
+  | 'skipped-unreleased-branch'
   | 'check-failed'
   | 'deferred-timeout'
 
@@ -76,6 +81,7 @@ const OUTCOMES: ReadonlySet<string> = new Set<AutoUpdateOutcome>([
   'skipped-dirty',
   'skipped-unsupported',
   'skipped-busy',
+  'skipped-unreleased-branch',
   'check-failed',
   'deferred-timeout'
 ])
@@ -301,6 +307,7 @@ export function scanGatewayActivity(deps: GatewayScanDeps): GatewayActivity {
 export type AutoUpdateClaimReason =
   | 'disabled'
   | 'unsupported-platform'
+  | 'unreleased-branch'
   | 'already-ran-this-session'
   | 'busy'
   | 'deferred-too-long'
@@ -319,6 +326,8 @@ export interface ClaimInput {
   state: AutoUpdateState
   sessionKey: string
   platform: NodeJS.Platform
+  /** What an unattended apply would install (see AutoUpdateTargetFacts). */
+  target: AutoUpdateTargetFacts
   gatewayActiveAgents: number
   desktopActiveTurns: number
   now: number
@@ -328,6 +337,37 @@ export interface ClaimInput {
 
 export function autoUpdatePlatformSupported(platform: NodeJS.Platform): boolean {
   return platform === 'darwin' || platform === 'linux'
+}
+
+/**
+ * The one branch an unattended update may follow. Every install follows it by
+ * default, and it is what a bare `hermes update` pulls; a checkout sitting on
+ * any other branch is a developer line whose tip moves without a release, so
+ * the automatic pass skips it instead of moving the app onto unreleased work.
+ */
+export const AUTO_UPDATE_RELEASE_BRANCH = 'main'
+
+/**
+ * What an unattended apply would install. A packaged install draws from a
+ * release feed; a source checkout follows the branch the user pinned, else the
+ * one it is checked out on, else the release line — the same fallback the
+ * update check itself uses for a detached HEAD.
+ */
+export interface AutoUpdateTargetFacts {
+  /** A packaged install's target is a release feed, never a branch. */
+  releaseFeed: boolean
+  /** The branch pinned in the Desktop update config, if any. */
+  pinnedBranch: string | null
+  /** The branch the checkout sits on; null when detached or unreadable. */
+  currentBranch: string | null
+}
+
+export function autoUpdateTargetBranch(facts: AutoUpdateTargetFacts): string {
+  return facts.pinnedBranch ?? facts.currentBranch ?? AUTO_UPDATE_RELEASE_BRANCH
+}
+
+export function autoUpdateTargetIsRelease(facts: AutoUpdateTargetFacts): boolean {
+  return facts.releaseFeed || autoUpdateTargetBranch(facts) === AUTO_UPDATE_RELEASE_BRANCH
 }
 
 /**
@@ -363,6 +403,22 @@ export function decideAutoUpdateClaim(input: ClaimInput): { claim: AutoUpdateCla
 
   if (state.claimedSessionKey === sessionKey) {
     return { claim: { ...base, action: 'skip', reason: 'already-ran-this-session' }, nextState: state }
+  }
+
+  // A checkout on a non-release branch is a developer line: its tip moves with
+  // no release behind it, and nothing in the toggle said "follow that branch".
+  // Skip and record it (the session is spent) so About explains the silence
+  // once; the manual Update now button is untouched.
+  if (!autoUpdateTargetIsRelease(input.target)) {
+    return {
+      claim: { ...base, action: 'skip', reason: 'unreleased-branch' },
+      nextState: {
+        ...state,
+        claimedSessionKey: sessionKey,
+        deferral: undefined,
+        lastAttempt: { sessionKey, at: now, outcome: 'skipped-unreleased-branch' }
+      }
+    }
   }
 
   const activeAgents = Math.max(0, input.gatewayActiveAgents) + Math.max(0, input.desktopActiveTurns)

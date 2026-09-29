@@ -1155,6 +1155,7 @@ export type DesktopAutoUpdateOutcome =
   | 'skipped-dirty'
   | 'skipped-unsupported'
   | 'skipped-busy'
+  | 'skipped-unreleased-branch'
   | 'check-failed'
   | 'deferred-timeout'
 

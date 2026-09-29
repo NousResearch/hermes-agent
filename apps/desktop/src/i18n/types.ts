@@ -3554,6 +3554,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       deferredMessage: string
       skippedTitle: string
       skippedDirty: string
+      skippedUnreleasedBranch: string
       checkFailed: string
       last: (outcome: string, age: string) => string
       outcomes: Record<
@@ -3564,6 +3565,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         | 'skipped-dirty'
         | 'skipped-unsupported'
         | 'skipped-busy'
+        | 'skipped-unreleased-branch'
         | 'check-failed'
         | 'deferred-timeout',
         string

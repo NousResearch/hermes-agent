@@ -4536,6 +4536,8 @@ export const deOverrides = {
       skippedTitle: 'Automatisches Update übersprungen',
       skippedDirty:
         'Dieser Hermes-Checkout enthält lokale Änderungen und wurde daher nicht automatisch aktualisiert. Aktualisieren Sie manuell, wenn Sie bereit sind.',
+      skippedUnreleasedBranch:
+        'Dieser Hermes-Checkout folgt einem Branch, der nicht die Release-Linie ist, und wurde daher nicht automatisch aktualisiert. Aktualisieren Sie manuell, wenn Sie bereit sind.',
       checkFailed: 'Hermes konnte nicht nach Updates suchen. Bei Ihrer nächsten Anmeldung wird es erneut versucht.',
       last: (outcome: string, age: string) => `Letztes automatisches Update: ${outcome} · ${age}`,
       outcomes: {
@@ -4546,6 +4548,7 @@ export const deOverrides = {
         'skipped-dirty': 'übersprungen (lokale Änderungen)',
         'skipped-unsupported': 'für diese Installation nicht unterstützt',
         'skipped-busy': 'übersprungen (eine Aktualisierung lief bereits)',
+        'skipped-unreleased-branch': 'übersprungen (Branch ist nicht die Release-Linie)',
         'check-failed': 'Prüfung fehlgeschlagen',
         'deferred-timeout': 'übersprungen (Gateway blieb beschäftigt)'
       }

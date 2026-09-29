@@ -4526,6 +4526,8 @@ export const esOverrides = {
       skippedTitle: 'Actualización automática omitida',
       skippedDirty:
         'Esta copia de Hermes tiene cambios locales, así que no se actualizó automáticamente. Actualízala manualmente cuando quieras.',
+      skippedUnreleasedBranch:
+        'Esta copia de Hermes sigue una rama que no es la línea de publicación, así que no se actualizó automáticamente. Actualízala manualmente cuando quieras.',
       checkFailed: 'Hermes no pudo buscar actualizaciones. Lo intentará de nuevo en tu próximo inicio de sesión.',
       last: (outcome: string, age: string) => `Última actualización automática: ${outcome} · ${age}`,
       outcomes: {
@@ -4536,6 +4538,7 @@ export const esOverrides = {
         'skipped-dirty': 'omitida (cambios locales)',
         'skipped-unsupported': 'no compatible con esta instalación',
         'skipped-busy': 'omitida (ya había una actualización en curso)',
+        'skipped-unreleased-branch': 'omitida (la rama no es la línea de publicación)',
         'check-failed': 'no se pudo comprobar',
         'deferred-timeout': 'omitida (la pasarela siguió ocupada)'
       }

@@ -2,8 +2,12 @@ import { describe, expect, it } from 'vitest'
 
 import {
   AUTO_UPDATE_MAX_DEFER_MS,
+  AUTO_UPDATE_RELEASE_BRANCH,
   autoUpdateSessionScope,
   type AutoUpdateState,
+  autoUpdateTargetBranch,
+  type AutoUpdateTargetFacts,
+  autoUpdateTargetIsRelease,
   decideAutoUpdateClaim,
   DEFAULT_AUTO_UPDATE_STATE,
   gatewayRecordBusy,
@@ -16,12 +20,23 @@ import {
 
 const NOW = Date.parse('2026-09-26T09:00:00Z')
 const enabled: AutoUpdateState = { ...DEFAULT_AUTO_UPDATE_STATE, enabled: true }
+/** A packaged install: its target is a release feed, never a branch. */
+const RELEASE_FEED_TARGET: AutoUpdateTargetFacts = { releaseFeed: true, pinnedBranch: null, currentBranch: null }
+
+/** A source checkout on the release line. */
+const sourceTarget = (overrides: Partial<AutoUpdateTargetFacts> = {}): AutoUpdateTargetFacts => ({
+  releaseFeed: false,
+  pinnedBranch: null,
+  currentBranch: 'main',
+  ...overrides
+})
 
 function claim(overrides: Partial<Parameters<typeof decideAutoUpdateClaim>[0]> = {}) {
   return decideAutoUpdateClaim({
     state: enabled,
     sessionKey: 'login-A',
     platform: 'darwin',
+    target: RELEASE_FEED_TARGET,
     gatewayActiveAgents: 0,
     desktopActiveTurns: 0,
     now: NOW,
@@ -104,6 +119,58 @@ describe('decideAutoUpdateClaim', () => {
     }
 
     expect(claim({ state: stale, gatewayActiveAgents: 1 }).claim.action).toBe('defer')
+  })
+})
+
+describe('the update target must be a release line', () => {
+  it('names the branch an unattended apply would follow, release line last', () => {
+    expect(autoUpdateTargetBranch(sourceTarget())).toBe('main')
+    expect(autoUpdateTargetBranch(sourceTarget({ currentBranch: 'feat/x' }))).toBe('feat/x')
+    expect(autoUpdateTargetBranch(sourceTarget({ pinnedBranch: 'feat/x', currentBranch: 'main' }))).toBe('feat/x')
+    // A detached or unreadable HEAD follows the release line, the same fallback
+    // the update check itself uses.
+    expect(autoUpdateTargetBranch(sourceTarget({ currentBranch: null }))).toBe(AUTO_UPDATE_RELEASE_BRANCH)
+  })
+
+  it('accepts a release feed and the release line, and nothing else', () => {
+    expect(autoUpdateTargetIsRelease(RELEASE_FEED_TARGET)).toBe(true)
+    expect(autoUpdateTargetIsRelease(sourceTarget())).toBe(true)
+    expect(autoUpdateTargetIsRelease(sourceTarget({ currentBranch: null }))).toBe(true)
+    expect(autoUpdateTargetIsRelease(sourceTarget({ currentBranch: 'feat/desktop-auto-update' }))).toBe(false)
+    expect(autoUpdateTargetIsRelease(sourceTarget({ pinnedBranch: 'feat/x' }))).toBe(false)
+  })
+
+  it('runs on the release line', () => {
+    expect(claim({ target: sourceTarget() }).claim.action).toBe('run')
+  })
+
+  it('never pulls a checkout on a non-release branch unattended — and records the skip', () => {
+    const { claim: c, nextState } = claim({ target: sourceTarget({ currentBranch: 'feat/desktop-auto-update' }) })
+
+    expect(c).toMatchObject({ action: 'skip', reason: 'unreleased-branch' })
+    // The session is spent and the attempt is recorded, so About explains the
+    // silence instead of the feature vanishing without a word.
+    expect(nextState.claimedSessionKey).toBe('login-A')
+    expect(nextState.lastAttempt).toMatchObject({ outcome: 'skipped-unreleased-branch', sessionKey: 'login-A' })
+    expect(parseAutoUpdateState(JSON.parse(JSON.stringify(nextState))).lastAttempt?.outcome).toBe(
+      'skipped-unreleased-branch'
+    )
+  })
+
+  it('does not defer for a busy gateway on a branch it would refuse anyway', () => {
+    const busyOffBranch = claim({ target: sourceTarget({ currentBranch: 'feat/x' }), gatewayActiveAgents: 3 })
+
+    expect(busyOffBranch.claim.action).toBe('skip')
+    expect(busyOffBranch.nextState.deferral).toBeUndefined()
+  })
+
+  it('re-evaluates the branch on the next login rather than latching the refusal', () => {
+    const spent = claim({ target: sourceTarget({ currentBranch: 'feat/x' }) }).nextState
+
+    expect(claim({ state: spent, target: sourceTarget({ currentBranch: 'feat/x' }) }).claim.reason).toBe(
+      'already-ran-this-session'
+    )
+    expect(claim({ state: spent, sessionKey: 'login-B', target: sourceTarget() }).claim.action).toBe('run')
   })
 })
 

@@ -673,6 +673,7 @@ import {
   type AutoUpdateOutcome,
   autoUpdatePlatformSupported,
   autoUpdateSessionScope,
+  type AutoUpdateTargetFacts,
   decideAutoUpdateClaim,
   defaultGatewayScanDeps,
   defaultLoginSessionDeps,
@@ -16373,6 +16374,58 @@ function autoUpdateView() {
   }
 }
 
+/** The branch a source install's update would follow, or null when detached/unreadable. */
+async function autoUpdateCheckoutBranch(): Promise<string | null> {
+  try {
+    const { code, stdout } = await runGit(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: resolveUpdateRoot() })
+
+    if (code !== 0) {
+      return null
+    }
+
+    const branch: string = stdout.trim()
+
+    return branch && branch !== 'HEAD' ? branch : null
+  } catch {
+    // Unreadable HEAD is not a reason to refuse: the policy then falls back to
+    // the release line, exactly as the update check itself does.
+    return null
+  }
+}
+
+/**
+ * What an unattended apply would install (updater/auto-update.ts). The app
+ * shell owns the install stamp and the branch pin, so it reads both here; the
+ * policy stays pure.
+ */
+async function autoUpdateTargetFacts(): Promise<AutoUpdateTargetFacts> {
+  const mechanism = resolveUpdaterMechanism({
+    platform: process.platform,
+    updateMechanism: INSTALL_STAMP?.updateMechanism,
+    source: INSTALL_STAMP?.source
+  })
+
+  // A packaged install draws its target from a release feed: no branch to guard.
+  if (mechanism !== 'windows-handoff' && mechanism !== 'posix-handoff') {
+    return { releaseFeed: true, pinnedBranch: null, currentBranch: null }
+  }
+
+  const pin = readDesktopUpdateConfig()
+
+  return {
+    releaseFeed: false,
+    pinnedBranch: pin.branchExplicit ? pin.branch : null,
+    currentBranch: await autoUpdateCheckoutBranch()
+  }
+}
+
+/** Target facts for a claim that is already answered by platform or session. */
+const UNGUARDED_AUTO_UPDATE_TARGET: AutoUpdateTargetFacts = {
+  releaseFeed: true,
+  pinnedBranch: null,
+  currentBranch: null
+}
+
 ipcMain.handle('hermes:updates:auto:get', async () => autoUpdateView())
 
 ipcMain.handle('hermes:updates:auto:set', async (_event: Electron.IpcMainInvokeEvent, enabled: unknown) => {
@@ -16405,6 +16458,12 @@ ipcMain.handle('hermes:updates:auto:claim', async () => {
     state,
     sessionKey,
     platform: process.platform,
+    // Reading the target spawns git for a source install: only worth it where
+    // the claim can still come back 'run'.
+    target:
+      state.claimedSessionKey !== sessionKey && autoUpdatePlatformSupported(process.platform)
+        ? await autoUpdateTargetFacts()
+        : UNGUARDED_AUTO_UPDATE_TARGET,
     gatewayActiveAgents: gateways.activeAgents,
     desktopActiveTurns: mergeActiveWork(activeWorkByWebContents.values()).count,
     now: Date.now()

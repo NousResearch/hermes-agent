@@ -63,7 +63,7 @@ def test_share_nous_collects_inside_the_selected_profile_scope_a_b_a(
     from agent.secret_scope import get_secret
     from hermes_constants import get_hermes_home, get_hermes_home_override
     from tools import terminal_tool
-    from tools.terminal_scope import get_terminal_scope
+    from terminal_backends.terminal_scope import get_terminal_scope
     from tui_gateway import launch_profile_policy
 
     launch = tmp_path / ".hermes"
@@ -116,7 +116,7 @@ def test_share_nous_collects_inside_the_selected_profile_scope_a_b_a(
     monkeypatch.setattr(du, "share_to_nous", _fake_share)
     environ_before = dict(os.environ)
     for index, params in enumerate(({"session_id": "launch"}, secondary_params, {"session_id": "launch"})):
-        response = getattr(server, "handle_request")({
+        response = server.handle_request({
             "id": f"rid-scope-{index}", "method": "diagnostics.share_nous", "params": params,
         })
         assert response["result"]["ok"] is True, response

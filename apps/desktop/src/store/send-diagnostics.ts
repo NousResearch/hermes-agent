@@ -12,15 +12,27 @@
 // the backend bundles ITS OWN logs (the runtime that owns the failure); the
 // local desktop.log is attached as a client-side extra so support sees both
 // halves in one bundle.
+//
+// The upload is routed like any other profile-scoped RPC: to the agent the
+// dialog was opened for (the failing chat's owner, else the agent in front). A
+// multiplexed backend serves several profiles on one socket, and an unscoped
+// call there would bundle the LAUNCH profile's logs instead of the ones the
+// user agreed to share.
 import { atom } from 'nanostores'
 
 import { isBrowserHostedDesktop } from '@/lib/platform'
-import { $gateway } from '@/store/gateway'
+import { activeGatewayConnectionId, activeGatewayProfileKey, requestGatewayForAgent } from '@/store/gateway'
 
 export interface SendDiagnosticsResult {
   expiresAt?: string
   uploadId?: string
   viewUrl?: string
+}
+
+/** The agent whose logs are bundled. A null connection routes by profile alone. */
+export interface SendDiagnosticsOwner {
+  connectionId: null | string
+  profile: string
 }
 
 export interface SendDiagnosticsState {
@@ -34,6 +46,9 @@ export interface SendDiagnosticsState {
   /** The requesting surface renders the flow itself (the update error box
    *  shows the link where the failure is), so the global modal stays closed. */
   inline?: boolean
+  /** Fixed when the dialog opens: switching agents while it is open must not
+   *  redirect an upload the user agreed to for another one. */
+  owner: SendDiagnosticsOwner
   phase: 'consent' | 'done' | 'error' | 'uploading'
   result?: SendDiagnosticsResult
 }
@@ -41,6 +56,8 @@ export interface SendDiagnosticsState {
 export interface SendDiagnosticsOptions {
   extraFiles?: Record<string, string>
   inline?: boolean
+  /** Defaults to the agent in front. */
+  owner?: SendDiagnosticsOwner
 }
 
 export const $sendDiagnostics = atom<SendDiagnosticsState | null>(null)
@@ -54,9 +71,17 @@ export const $sendDiagnostics = atom<SendDiagnosticsState | null>(null)
 let generation = 0
 
 /** Open the consent modal. No network I/O happens until the user confirms. */
-export function requestSendDiagnostics(errorContext?: string, options: SendDiagnosticsOptions = {}): void {
+export function requestSendDiagnostics(
+  errorContext?: string,
+  { owner, ...options }: SendDiagnosticsOptions = {}
+): void {
   generation += 1
-  $sendDiagnostics.set({ errorContext, phase: 'consent', ...options })
+  $sendDiagnostics.set({
+    errorContext,
+    phase: 'consent',
+    ...options,
+    owner: owner ?? { connectionId: activeGatewayConnectionId(), profile: activeGatewayProfileKey() }
+  })
 }
 
 export function dismissSendDiagnostics(): void {
@@ -107,19 +132,15 @@ export async function confirmSendDiagnostics(): Promise<void> {
   $sendDiagnostics.set({ ...current, phase: 'uploading' })
 
   try {
-    const gateway = $gateway.get()
-
-    if (!gateway) {
-      throw new Error('Hermes gateway unavailable')
-    }
-
     const extraFiles = { ...(await collectLocalExtras()), ...current.extraFiles }
 
     if (!stillCurrent()) {
       return
     }
 
-    const response = await gateway.request<ShareNousResponse>(
+    const response = await requestGatewayForAgent<ShareNousResponse>(
+      current.owner.connectionId,
+      current.owner.profile,
       'diagnostics.share_nous',
       {
         ...(current.errorContext ? { error_context: current.errorContext } : {}),

@@ -18,6 +18,7 @@ import { $touchPointer } from '@/lib/touch-interaction'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $displayTimestamps } from '@/store/display-timestamps'
 import { $desktopOnboarding } from '@/store/onboarding'
+import { $sendDiagnostics } from '@/store/send-diagnostics'
 import { $activeSessionId } from '@/store/session'
 import { type SessionTileDelegate, setSessionTileDelegate } from '@/store/session-states'
 import { $settingsScopeOverride, $settingsScopeProfile } from '@/store/settings-scope'
@@ -1037,6 +1038,25 @@ describe('expired OAuth grant recovery', () => {
 
     ;(await screen.findByRole('button', { name: 'Sign in to Nous Portal again' })).click()
     expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', { connectionId: 'gw-b', profile: 'bot-b' })
+  })
+})
+
+describe('send diagnostics from an error card', () => {
+  afterEach(() => $sendDiagnostics.set(null))
+
+  it.each([
+    ['its machine', {}, { connectionId: 'gw-b', profile: 'bot-b' }],
+    ['its profile alone', { profileOnly: true }, { connectionId: null, profile: 'bot-b' }]
+  ])('targets the agent that owns the chat, known by %s', async (_name, scope, owner) => {
+    render(
+      <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, connectionId: 'gw-b', profile: 'bot-b', ...scope }}>
+        <Harness assistant={failedMessage({ code: 'server_error', layer: 'provider', retryable: true })} />
+      </ComposerScopeProvider>
+    )
+
+    ;(await screen.findByText(en.assistant.thread.errorSendDiagnostics)).click()
+
+    expect($sendDiagnostics.get()).toMatchObject({ owner, phase: 'consent' })
   })
 })
 

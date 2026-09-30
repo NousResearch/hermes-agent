@@ -318,7 +318,7 @@ import type {
   GatewaySaveDialogOptions,
   GatewaySaveDialogResult
 } from './gateway-file-download'
-import { gatewayFilePath, gatewayFileRequestPaths, resolveGatewayFileBackend, saveGatewayDownload } from './gateway-file-download'
+import { gatewayFilePath, gatewayFileRequestPaths, resolveGatewayFileBackend, saveGatewayDownload, toSerializableSaveFailure } from './gateway-file-download'
 import { registerLocalGatewayService } from './gateway-service'
 import { stopGatewayBeforeUpdate } from './gateway-stop-before-update'
 import { resolveGatewayVersion } from './gateway-version'
@@ -6891,9 +6891,24 @@ async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<Ga
     throw new Error('Missing gateway file path')
   }
 
-  const { connection, connectionId, profile } = await resolveGatewayFileBackend<GatewayFileConnection>(payload, {
-    ensureLegacy: ensureBackend,
-    ensureRegistry: ensureRegistryBackend
+  const { connection, connectionId, profile } = await new Promise<Awaited<ReturnType<typeof resolveGatewayFileBackend<GatewayFileConnection>>>>((resolve, reject) => {
+    // ensureBackend/ensureRegistryBackend can wait unboundedly on a dead or
+    // still-spawning backend; the download phase itself is bounded by the
+    // transport's own request timeouts. 30s caps only this resolve phase.
+    const timer = setTimeout(() => reject(new Error('Timed out connecting to the gateway backend (is the remote backend up?)')), 30_000)
+    resolveGatewayFileBackend<GatewayFileConnection>(payload, {
+      ensureLegacy: ensureBackend,
+      ensureRegistry: ensureRegistryBackend
+    }).then(
+      value => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      error => {
+        clearTimeout(timer)
+        reject(error)
+      }
+    )
   })
 
   const suggested = String(payload.suggestedName || '').trim()
@@ -14886,7 +14901,17 @@ registerSaveDialogIpc(ipcMain, {
   showSaveDialog: options => (mainWindow ? dialog.showSaveDialog(mainWindow, options) : dialog.showSaveDialog(options))
 })
 
-ipcMain.handle('hermes:saveGatewayFile', (_event, payload) => saveGatewayFile(payload))
+// Never let this handler reject: Electron cannot structured-clone arbitrary
+// rejection values, and an uncloneable rejection surfaces renderer-side as the
+// opaque "reply was never sent" instead of the real cause (401/404/timeout).
+// Every failure is normalized to a plain {saved, error} the renderer toasts.
+ipcMain.handle('hermes:saveGatewayFile', async (_event, payload) => {
+  try {
+    return await saveGatewayFile((payload ?? {}) as GatewayFileSavePayload)
+  } catch (error) {
+    return toSerializableSaveFailure(error)
+  }
+})
 ipcMain.handle('hermes:profile:downloadArchive', withCloudSignInSentinel(createProfileArchiveDownloader({
   backendProfile: profile => profileRouteOptions(profile).backendProfile,
   connections: () => readDesktopConnectionsRegistry().connections,

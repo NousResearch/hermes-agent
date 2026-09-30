@@ -7039,7 +7039,7 @@ def register(ctx) -> None:
         max_message_length=2000,
         emoji="🎮",
         allow_update_command=True,
-        platform_hint=PLATFORM_HINT,
+        platform_hint=PLATFORM_HINT, reads_non_conversational_mark=True,
         display_tier="high",
         # "-# " subtext reads as metadata.
         display_overrides={"reasoning_style": "subtext"},

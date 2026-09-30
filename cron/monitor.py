@@ -1,13 +1,19 @@
 """Monitor-mode cron support — hash-suppressed change detection.
 
-A monitor job attaches a cheap source (``monitor_script`` / ``monitor_url``) to an LLM cron job.
-Each tick runs the source FIRST and hashes its EXACT output bytes (no timestamp/whitespace
-normalization — scripts must emit stable output) against the hash from the last agent-triggering
-tick: unchanged → agent run suppressed (silent ``no_change`` run); changed/first run → a "MONITOR
-CHANGE DETECTED" block (unified diff + new output) is injected into the prompt; source
-failure → an ERROR, never a change, and the stored hash is left untouched. State:
-``job["monitor_state"]`` in jobs.json (hash + last_changed_at) and
+A monitor job attaches a cheap source (``monitor_script`` / ``monitor_url`` / ``monitor_tool``)
+to an LLM cron job. Each tick runs the source FIRST and hashes its EXACT output bytes (no
+timestamp/whitespace normalization — scripts must emit stable output) against the hash from the
+last agent-triggering tick: unchanged → agent run suppressed (silent ``no_change`` run);
+changed/first run → a "MONITOR CHANGE DETECTED" block (unified diff + new output) is
+injected into the prompt; source failure → an ERROR, never a change, and the stored hash is left
+untouched. State: ``job["monitor_state"]`` in jobs.json (hash + last_changed_at) and
 ``OUTPUT_DIR/<job_id>/monitor_last_output.txt`` (for the diff).
+
+``monitor_tool`` dispatches ONE registered tool (a connector such as
+``connectors__gmail__search``, an MCP tool, ``web_extract`` …) with fixed args and no LLM, so a
+job can watch an inbox, a tracker or an API for an event and wake the agent only when the
+result changes: an event trigger that spends nothing while it watches. Hosted connectors have no
+CLI, so this is the only token-free way to poll them.
 """
 
 from __future__ import annotations
@@ -20,6 +26,7 @@ from typing import Optional
 
 from agent.hook_output_spill import save_full_text
 from cron import prompt_scan
+from cron.monitor_tool import run_monitor_tool
 from tools.results import DEFAULT_RESULT_SIZE_CHARS
 
 logger = logging.getLogger(__name__)
@@ -162,11 +169,12 @@ def _fetch_monitor_url(url: str) -> tuple[bool, str]:
 
 
 def _field(job: dict, key: str) -> str:
-    return (job.get(key) or "").strip()
+    value = job.get(key) or ""
+    return value.strip() if isinstance(value, str) else ""
 
 
 def _run_monitor_source(job: dict) -> tuple[bool, str]:
-    """Run the job's monitor source (script or URL). Returns (ok, output)."""
+    """Run the job's monitor source (script, URL or tool). Returns (ok, output)."""
     monitor_script = _field(job, "monitor_script")
     if monitor_script:
         # Same containment + interpreter rules as the existing `script` field.
@@ -177,11 +185,16 @@ def _run_monitor_source(job: dict) -> tuple[bool, str]:
     monitor_url = _field(job, "monitor_url")
     if monitor_url:
         return _fetch_monitor_url(monitor_url)
-    return False, "monitor job has neither monitor_script nor monitor_url"
+    monitor_tool = job.get("monitor_tool")
+    if isinstance(monitor_tool, dict) and monitor_tool.get("name"):
+        return run_monitor_tool(job, monitor_tool)
+    return False, "monitor job has neither monitor_script, monitor_url nor monitor_tool"
 
 
 def job_has_monitor(job: dict) -> bool:
-    return bool(_field(job, "monitor_script") or _field(job, "monitor_url"))
+    monitor_tool = job.get("monitor_tool")
+    return bool(_field(job, "monitor_script") or _field(job, "monitor_url")
+                or (isinstance(monitor_tool, dict) and monitor_tool.get("name")))
 
 
 def check_monitor(job: dict, *, commit: bool = True) -> MonitorOutcome:

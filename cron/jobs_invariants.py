@@ -23,16 +23,19 @@ def _validate_job_mode_invariants(
     monitor_url: Optional[str],
     no_agent: bool,
     script: Optional[str],
+    monitor_tool: Optional[dict] = None,
 ) -> None:
     """Execution-mode invariants shared by create_job and update_job (no bypass via the update
     door)."""
-    if monitor_script and monitor_url:
+    sources = [name for name, value in (("monitor_script", monitor_script), ("monitor_url", monitor_url),
+                                        ("monitor_tool", monitor_tool)) if value]
+    if len(sources) > 1:
         raise ValueError(
-            "monitor_script and monitor_url are mutually exclusive — a job "
+            f"{' and '.join(sources)} are mutually exclusive — a job "
             "can only have one monitor source.")
-    if (monitor_script or monitor_url) and no_agent:
+    if sources and no_agent:
         raise ValueError(
-            "monitor_script/monitor_url cannot be combined with no_agent=True — "
+            "monitor_script/monitor_url/monitor_tool cannot be combined with no_agent=True — "
             "the whole point of a monitor job is to suppress or wake the AGENT "
             "based on source changes. Use a plain no_agent script job instead.")
     if no_agent and not script:

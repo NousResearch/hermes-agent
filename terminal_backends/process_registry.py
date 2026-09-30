@@ -49,50 +49,24 @@ from tools.process_registry_stdin import send_pty_eof, write_pty
 
 logger = logging.getLogger(__name__)
 
-def _stdin_guard_error(approval: dict) -> dict | None:
-    """Return a process-tool error response when stdin data is not approved.
-
-    Background processes can be interactive shells or interpreters.  Data sent
-    later through process.write/process.submit is therefore another command
-    execution channel and must not bypass the terminal approval hardline floor
-    or gateway/CLI dangerous-command approval flow.
-    """
-    if approval.get("approved"):
-        return None
-
-    status = approval.get("status") or "blocked"
-    return {
-        "status": status,
-        "error": approval.get("message") or "Process stdin rejected by approval policy",
-        "command": approval.get("command"),
-        "description": approval.get("description"),
-        "pattern_key": approval.get("pattern_key"),
-    }
-
-
-def _check_process_stdin_guards(data: str | bytes) -> dict | None:
-    """Apply command approval checks to process stdin payloads.
-
-    The terminal tool checks only the initial process command.  For running
-    shells/interpreters, stdin can carry follow-on commands, so the same local
-    command guard needs to run before bytes reach the process.
-    """
+def _check_process_stdin_guards(data: str) -> dict | None:
+    """Run the terminal command guard (tirith + dangerous-command + hardline floor) on a stdin
+    payload. ``terminal()`` guards only the launcher; a live shell/interpreter turns
+    ``process(write|submit)`` into a second execution channel, so the follow-on text passes the
+    same guard (same approval UI, session/permanent allowlists, gateway wait) before it reaches
+    the process. Returns the process-tool error result, or None when approved."""
     if not data:
         return None
-    if isinstance(data, bytes):
-        try:
-            command_text = data.decode("utf-8")
-        except UnicodeDecodeError:
-            return {
-                "status": "blocked",
-                "error": "Process stdin rejected: non-UTF-8 bytes cannot be safety-scanned",
-            }
-    else:
-        command_text = data
     from tools.terminal_tool import _check_all_guards
 
-    approval = _check_all_guards(command_text, "local")
-    return _stdin_guard_error(approval)
+    approval = _check_all_guards(data, "local")
+    if approval.get("approved"):
+        return None
+    result = {"status": approval.get("status") or "blocked",
+              "error": approval.get("message") or "Process stdin rejected by approval policy"}
+    if approval.get("user_summary"):
+        result["user_summary"] = approval["user_summary"]
+    return result
 
 
 def _checkpoint_path() -> Path:

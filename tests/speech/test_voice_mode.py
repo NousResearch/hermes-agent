@@ -52,7 +52,7 @@ def mock_sd(monkeypatch):
         return mock, real_np
 
     monkeypatch.setattr("speech.voice.mode._import_audio", _fake_import_audio)
-    monkeypatch.setattr("speech.voice.mode._audio_available", lambda: True)
+    monkeypatch.setattr("speech.voice.mode._audio_available", lambda **kwargs: True)
     return mock
 
 
@@ -291,9 +291,9 @@ class TestCheckVoiceRequirements:
         assert calls == [False]
 
     def test_all_requirements_met(self, monkeypatch):
-        monkeypatch.setattr("speech.voice.mode._audio_available", lambda: True)
+        monkeypatch.setattr("speech.voice.mode._audio_available", lambda **kwargs: True)
         monkeypatch.setattr("speech.voice.mode.detect_audio_environment",
-                            lambda: {"available": True, "warnings": []})
+                            lambda **kwargs: {"available": True, "warnings": []})
         monkeypatch.setattr("speech.transcription.transcriber._get_provider", lambda cfg: "openai")
 
         from speech.voice.mode import check_voice_requirements
@@ -307,9 +307,9 @@ class TestCheckVoiceRequirements:
 
     def test_plugin_stt_provider(self, monkeypatch):
         """Plugin STT provider is recognized."""
-        monkeypatch.setattr("speech.voice.mode._audio_available", lambda: True)
+        monkeypatch.setattr("speech.voice.mode._audio_available", lambda **kwargs: True)
         monkeypatch.setattr("speech.voice.mode.detect_audio_environment",
-                            lambda: {"available": True, "warnings": []})
+                            lambda **kwargs: {"available": True, "warnings": []})
         monkeypatch.setattr(
             "speech.transcription.transcriber._load_stt_config",
             lambda: {"enabled": True, "provider": "my-plugin-stt"},

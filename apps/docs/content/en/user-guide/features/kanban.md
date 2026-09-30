@@ -1060,6 +1060,21 @@ The dispatcher refuses to re-spawn a ready or review task when its latest ended 
 
 To see why a ready card is not spawning, run `hermes kanban dispatch --dry-run` — the output lists `Guarded (<reason>): <task id>` per held card (and `respawn_guarded`, `rate_limited`, `skipped_locked`, `memory_pressure` with `--json`). The gateway's and the standalone daemon's "dispatcher stuck" warning also names what the last tick held back, e.g. `Last tick held back: active_pr=1`.
 
+Both guard windows are configurable per home:
+
+| Config key | Default | What it does |
+|------------|---------|--------------|
+| `kanban.respawn_guard_success_window_seconds` | `3600` (1 h) | How long a completed run counts as proof the card is done, holding `recent_success`. Shorten it on a board that deliberately re-runs the same card (cron-like workers); lengthen it when a duplicate spawn costs a real PR. |
+| `kanban.respawn_guard_pr_window_seconds` | `86400` (24 h) | How far back a GitHub PR URL in a task comment blocks a re-spawn, holding `active_pr`. |
+
+Both are read once at the dispatch boundary (gateway boot, daemon tick, `hermes kanban dispatch`) and fall back to the default on unset, unparseable, or non-positive values: `0` or less is rejected because a zero-width lookback releases a card the moment it finishes, which would disable the guard outright. A handoff recorded after the PR comment still lifts `active_pr`, exactly as with the default window.
+
+```yaml
+kanban:
+  respawn_guard_success_window_seconds: 900     # 15 min
+  respawn_guard_pr_window_seconds: 172800        # 48 h
+```
+
 `recent_success` and `active_pr` hold the **ready** lane only — they are the inputs to a review handoff, not signals against one. To have a reviewer, closer or other recovery agent pick up a card whose PR is already open, either move it to the review lane with `hermes kanban request-review <id>` (accepted from `ready` as well as `running`; the review-lane spawn is not subject to either guard) or hand the ready card to that agent with `hermes kanban assign <id> <profile>`: a handoff recorded *after* the PR comment — an operator reassign, a reviewer's changes-requested verdict, or a review reopen — lifts `active_pr` for the agent now named on the card, because that PR is exactly what it must work on. Only a change to a *different* agent counts: re-assigning the same agent, unassigning, or the dispatcher's own `kanban.default_assignee` fill-in does not lift the guard, so the assignee that opened the PR is still not re-spawned against it after a crash, reclaim or no-op reassign, and a newer PR comment posted after the handoff guards again. A deliberate re-queue after a success (drag `done→ready`, `unblock`, re-promotion) also lifts `recent_success`, so a manual re-run is never silently held for the whole window.
 
 ### Drag-to-delete and bulk delete (dashboard)

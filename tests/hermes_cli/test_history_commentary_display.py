@@ -522,3 +522,13 @@ def test_history_commentary_keeps_whitespace_part_before_memory_fence():
     projected = _project_for_display([row])[0]
 
     assert projected["display_commentary"] == ["Checking the inbox."]
+
+
+def test_compaction_todo_carrier_is_hidden_without_durable_kind():
+    row = {"role": "user", "content": "[Your active task list was preserved across context compression]\n- demo"}
+    assert _project_for_display([row])[0]["display_kind"] == "hidden"
+
+
+def test_user_text_with_similar_words_is_not_hidden():
+    row = {"role": "user", "content": "Please preserve the active task list across context compression."}
+    assert "display_kind" not in _project_for_display([row])[0]

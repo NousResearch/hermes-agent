@@ -726,10 +726,15 @@ def _try_dispatch_background_run(
 # ---------------------------------------------------------------------------
 
 def _with_guidance(result: dict[str, Any], job: dict[str, Any], deliver: Optional[str]) -> dict[str, Any]:
-    """Attach mode/delivery guidance (create and update echo the same notes)."""
+    """Attach mode/delivery guidance and the ``upcoming`` fire-time preview (create and update
+    echo the same notes)."""
+    from cron.occurrences import upcoming_runs
+
     _notes = _mode_guidance_notes(job, deliver)
     if _notes:
         result["guidance"] = _notes
+    # The next few fires, not just the first: a wrong weekday/month rule shows up here.
+    result["upcoming"] = upcoming_runs(job)
     return result
 
 

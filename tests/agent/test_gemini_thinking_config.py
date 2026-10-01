@@ -44,13 +44,13 @@ def test_disabled_reasoning_bounds_thinking_where_supported(model, disabled_fiel
             assert other not in config
 
 
-def test_enabled_reasoning_never_bounds_thinking_and_non_gemini_gets_nothing():
+def test_enabled_reasoning_bounds_thinking_budget_and_non_gemini_gets_nothing():
     # Enabled reasoning must not be silently strangled by a zero budget / low level.
     for reasoning in ({"enabled": True}, {"effort": "medium"}):
         config = _build_gemini_thinking_config("gemini-2.5-flash", reasoning)
         assert config is not None
         assert config.get("includeThoughts") is True
-        assert "thinkingBudget" not in config
+        assert config["thinkingBudget"] == 2048
         assert "thinkingLevel" not in config
     # Non-Gemini models on the same provider 400 on the field entirely (#17426).
     assert _build_gemini_thinking_config("gpt-4o", {"enabled": False}) is None
@@ -170,3 +170,9 @@ def test_unversioned_non_alias_gemini_ids_get_no_thinking_level():
     # Only a version >= 3 or a -latest alias earns a level; unknown ids keep the no-guess default.
     assert _build_gemini_thinking_config("gemini-exp-1206", {"effort": "high"}) == {"includeThoughts": True}
     assert _build_gemini_thinking_config("gemini-1.5-pro", {"effort": "high"}) == {"includeThoughts": True}
+
+
+def test_gemini_25_effort_maps_to_bounded_thinking_budget():
+    assert _build_gemini_thinking_config("gemini-2.5-flash", {"effort": "low"})["thinkingBudget"] == 1024
+    assert _build_gemini_thinking_config("gemini-2.5-flash", {"effort": "high"})["thinkingBudget"] == 4096
+    assert _build_gemini_thinking_config("gemini-2.5-flash", {"effort": "unknown"})["thinkingBudget"] == 2048

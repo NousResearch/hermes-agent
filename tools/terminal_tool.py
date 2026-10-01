@@ -22,6 +22,8 @@ import/patch target): ``terminal_tool_config`` (TERMINAL_* reads, ``_quiet``),
 import json
 import logging
 import os
+import re
+import subprocess
 import time
 import threading
 import atexit

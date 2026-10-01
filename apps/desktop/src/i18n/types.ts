@@ -3210,6 +3210,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       working: string
       done: string
     }
+    resize: {
+      pinnedBoundary: string
+      sessionsBottom: string
+    }
     markAllRead: string
   }
 

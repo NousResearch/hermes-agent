@@ -133,6 +133,8 @@ interface SidebarSessionsSectionProps {
   /** Create a new session as a tile at a drop target (drag from a project "+"). */
   onNewSessionSplit?: NewSessionSplitHandler
   pinned: boolean
+  /** Marks the root as `data-sidebar-section` so a SectionSash can measure it. */
+  sectionId?: string
   rootClassName?: string
   contentClassName?: string
   emptyState: React.ReactNode
@@ -228,6 +230,7 @@ export function SidebarSessionsSection({
   onNewSessionInWorkspace,
   onNewSessionSplit,
   pinned,
+  sectionId,
   rootClassName,
   contentClassName,
   emptyState,
@@ -642,7 +645,11 @@ export function SidebarSessionsSection({
   const resolvedContentClassName = cn(contentClassName, flatVirtualized && 'overflow-visible')
 
   return (
-    <SidebarGroup className={cn(rootClassName, DROP_TARGET_RING)} {...sessionDropTargetProps(pinned)}>
+    <SidebarGroup
+      className={cn(rootClassName, DROP_TARGET_RING)}
+      data-sidebar-section={sectionId}
+      {...sessionDropTargetProps(pinned)}
+    >
       <SidebarSectionHeader
         action={headerAction}
         collapsible={collapsible}

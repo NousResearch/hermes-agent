@@ -7493,6 +7493,8 @@
     "sidebar.projects.worktreeProjectNone",
     "sidebar.projects.worktreeProjectPlaceholder",
     "sidebar.projects.worktreeStaleBackend",
+    "sidebar.resize.pinnedBoundary",
+    "sidebar.resize.sessionsBottom",
     "sidebar.resizePinned",
     "sidebar.results",
     "sidebar.review",

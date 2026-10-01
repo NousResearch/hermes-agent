@@ -1066,7 +1066,7 @@ def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None 
                 remaining -= 1
                 if stopping is not None and stopping():
                     return
-            if d in EXCLUDED_SKILL_DIRS or (has_skill_md and d in SKILL_SUPPORT_DIRS):
+            if d in EXCLUDED_SKILL_DIRS or d.startswith(".") or (has_skill_md and d in SKILL_SUPPORT_DIRS):
                 continue
             child = os.path.join(root, d)
             if _is_dir_redirect(child):

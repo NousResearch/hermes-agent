@@ -4,7 +4,7 @@
 Plugins run in-process but are *expected* to read their own env keys, call provider APIs
 and spawn subprocesses, so: full pattern set on docs/config files (where prompt-injection
 lives); the "reads own secret"/"HTTP call with key" family exempt on *code* files;
-plugin-sized structural limits; VCS/venv noise skipped. ``safe`` installs, ``caution``
+plugin-sized structural limits; VCS internals and untracked venv/cache noise skipped. ``safe`` installs, ``caution``
 needs confirmation, ``dangerous`` is blocked and ``--force`` does NOT override. The one way past a
 finding is a catalog maintainer's review of it at the entry's pin (``reviewed_scan_findings``), which
 the CALLER passes in only for a tree checked out at that pin: a reviewed finding leaves the verdict
@@ -39,9 +39,12 @@ from tools.skills_guard import (
 if TYPE_CHECKING:
     from hermes_cli.plugin_catalog import ReviewedScanFinding
 
-PLUGIN_SCANNER_VERSION = "plugin-guard-v18"
+PLUGIN_SCANNER_VERSION = "plugin-guard-v19"
 
-# Never scanned: VCS internals, caches, vendored envs.
+# Skipped when their contents are untracked install/build output (``npm ci``, a local venv,
+# tool caches). A file git TRACKS under one is scanned like any other: the author committed it,
+# and ``plugins_loader`` makes ``from .venv import x`` / ``from .node_modules import x`` work
+# exactly like ``from .lib import x``, so the directory name must not decide the verdict.
 EXCLUDED_DIRS = {
     ".git", "__pycache__", "node_modules", ".venv", "venv",
     ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox"}
@@ -125,15 +128,34 @@ MAX_PLUGIN_SINGLE_FILE_KB = 1024       # 1MB single file
 _BYTECODE_SUFFIXES = (".pyc", ".pyo")
 
 
+def _git_tracked_paths(plugin_dir: Path) -> frozenset[str]:
+    """Paths ("a/b/c", relative to plugin_dir) git tracks there; empty when git cannot tell."""
+    try:
+        out = subprocess.run(
+            [*_git_in(plugin_dir), "ls-files", "-z"],
+            capture_output=True, check=True, timeout=60, stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.SubprocessError):
+        return frozenset()
+    return frozenset(os.fsdecode(p) for p in out.split(b"\0") if p)
+
+
 def _walk(plugin_dir: Path) -> Iterator[tuple[Path, str]]:
-    """Yield (path, "a/b/c" relative path) for every non-excluded entry under plugin_dir."""
+    """Yield (path, "a/b/c" relative path) for every entry under plugin_dir, skipping
+    ``EXCLUDED_DIRS`` content unless git tracks it (``.git`` itself is never yielded)."""
+    tracked: Optional[frozenset[str]] = None
     for f in plugin_dir.rglob("*"):
         try:
             rel_parts = f.relative_to(plugin_dir).parts
         except ValueError:
             continue
+        rel = "/".join(rel_parts)
         if not any(part in EXCLUDED_DIRS for part in rel_parts):
-            yield f, "/".join(rel_parts)
+            yield f, rel
+        elif ".git" not in rel_parts:
+            if tracked is None:
+                tracked = _git_tracked_paths(plugin_dir)
+            if rel in tracked:
+                yield f, rel
 
 
 def _finding(pattern_id: str, severity: str, category: str, file: str, match: str, description: str) -> Finding:

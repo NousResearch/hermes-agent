@@ -5,6 +5,7 @@ helpers (``_sessions``, ``_ok``, ``_err``, ...) bare; module-level helpers are p
 server.py the same way (tests monkeypatching ``server.X`` still intercept)."""
 
 import contextlib
+import logging
 
 from .method_ctx import HandlerRegistry, bind_module
 from .resume import child_history as _resume_child_history
@@ -412,11 +413,40 @@ def _unarchive_recoverable(persistence, session_id: str) -> bool:
             writer.close()
 
 
+def _title_lookup(persistence, title: str) -> dict | None:
+    """EXACT title first (title stays identity), then a normalized (whitespace-collapsed, casefolded)
+    fallback that is id-direct: every candidate id is compared, never a windowed page, so a busy
+    profile cannot push the row out. Ambiguous normalized matches (two rows differing only in case)
+    resolve to None instead of silently picking the most recently active one. The canonical Bot Chat
+    title never falls back - its identity IS the exact name."""
+    row = _row_of(persistence.sessions.get_by_title(title))
+    if row is not None:
+        return row
+    normalized = " ".join(str(title or "").split()).casefold()
+    if not normalized:
+        return None
+    from bots.roster_probe import BOT_CHAT_TITLE
+    if title == BOT_CHAT_TITLE:
+        return None
+    try:
+        ids = persistence.sessions.ids_by_normalized_title(normalized)
+    except Exception:
+        logging.getLogger(__name__).warning("normalized title lookup failed for %r", title, exc_info=True)
+        return None
+    if len(ids) != 1:
+        if len(ids) > 1:
+            logging.getLogger(__name__).warning(
+                "ambiguous title %r matches %d sessions after normalization; refusing to guess",
+                title, len(ids))
+        return None
+    return _row_of(persistence.sessions.get(ids[0]))
+
+
 def _session_list_by_title(rid, persistence, title_lookup: str) -> dict:
     """EXACT-title lookup (title as identity), window-free on purpose (a busy profile's windowed listing can
     push the row out). Hidden rows resolve (canonical chats are born hidden); archived / deny-listed do not;
     lineages resolve to the live tip (``resolved_id``)."""
-    row = _row_of(persistence.sessions.get_by_title(title_lookup))
+    row = _title_lookup(persistence, title_lookup)
     if row and row.get("archived"):
         from bots.roster_probe import BOT_CHAT_TITLE
         # A Bot Chat archived by the ws-orphan reaper / agent_close is an accident (the desktop would mint
@@ -693,7 +723,7 @@ def _resume_locate(ctx: _Resume) -> dict | None:
     ctx.found = _row_of(ctx.persistence.sessions.get(ctx.target))
     if ctx.found:
         return None
-    ctx.found = _row_of(ctx.persistence.sessions.get_by_title(ctx.target))
+    ctx.found = _title_lookup(ctx.persistence, ctx.target)
     if ctx.found:
         ctx.target = ctx.found["id"]
         return None

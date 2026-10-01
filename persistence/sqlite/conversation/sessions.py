@@ -60,8 +60,8 @@ from ._store.sessions import (
 from ._store.telegram import list_unlinked_telegram_sessions_for_user
 from ._store.titles import (
     _resolve_title_conflict, get_next_title_in_lineage, get_session_by_title, get_session_title,
-    get_session_title_source, resolve_session_by_title, sanitize_title, set_auto_title, set_session_title,
-    set_session_title_source,
+    get_session_title_source, normalized_title_session_ids, resolve_session_by_title, sanitize_title,
+    set_auto_title, set_session_title, set_session_title_source,
 )
 from ._errors import refusals
 from ._store.retirement import create_conflict
@@ -765,6 +765,12 @@ class SQLiteSessionRepository:
         with refusals(holder):
             row = get_session_by_title(holder, title)
         return session_record(row) if row else None
+
+    def ids_by_normalized_title(self, normalized: str) -> tuple[SessionId, ...]:
+        holder = self._store.holder()
+        with refusals(holder):
+            ids = normalized_title_session_ids(holder, normalized)
+        return tuple(SessionId(sid) for sid in ids)
 
     def resolve_by_title(self, title: str) -> Optional[SessionId]:
         holder = self._store.holder()

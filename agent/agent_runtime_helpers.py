@@ -1796,9 +1796,23 @@ def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_
     # the old provider's URL pairs the wrong host and persists via _primary_runtime. Fail loud.
     # Same-provider re-select (credential refresh) may keep the URL. A moved route never keeps its old key.
     agent.api_key = api_key or (NO_KEY_PLACEHOLDER if old_norm != new_norm or (base_url or agent.base_url or "").rstrip("/") != (agent.base_url or "").rstrip("/") else agent.api_key)
+    # Exception to the fail-loud rule: the cloud partner-model SDKs genuinely have no base_url.
+    # ``AnthropicVertex`` and ``AnthropicBedrock`` derive their endpoint
+    # from project/region internally
+    # (``…/publishers/anthropic/models/<model>:rawPredict``), so
+    # ``switch_model()`` correctly resolves an empty base_url for them and
+    # the guard's premise — "empty means resolution failed" — does not
+    # hold. Raising here would make ``/model anthropic/claude-*`` on
+    # ``provider: vertex`` unusable. Nothing is inherited in this case
+    # either: the branch below leaves ``agent.base_url`` untouched, and
+    # the Anthropic client is rebuilt from project/region rather than from
+    # ``agent.base_url``.
+    cloud_sdk_derives_endpoint = (api_mode or "") == "anthropic_messages" and (
+        new_norm in {"vertex", "bedrock"}
+    )
     if base_url:
         agent.base_url = base_url
-    elif old_norm != new_norm:
+    elif old_norm != new_norm and not cloud_sdk_derives_endpoint:
         raise ValueError(
             f"switch_model: no base_url resolved for provider "
             f"'{new_provider}' (switching from '{old_provider}'); "

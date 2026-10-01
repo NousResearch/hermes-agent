@@ -565,7 +565,8 @@ def test_attachment_uploader_is_verified_login(kanban_home_env):
 
 def test_human_comment_moves_task_per_board_setting(client):
     """Off by default; once set, a dashboard comment moves the card through the drag path
-    from any state, while a worker/CLI comment (kanban_db.add_comment) never moves it."""
+    from any state, while a worker/CLI comment (kanban_db.add_comment) never moves it.
+    Leaving ``review`` reopens it first: implementer restored, ``review_reopened`` recorded."""
     api = "/api/plugins/kanban"
 
     def new_task(status):
@@ -579,7 +580,10 @@ def test_human_comment_moves_task_per_board_setting(client):
         assert r.status_code == 200, r.text
         return client.get(f"{api}/tasks/{tid}").json()["task"]["status"]
 
-    done, review = new_task("done"), new_task("review")
+    done = new_task("done")
+    review = client.post(f"{api}/tasks", json={"title": "review", "assignee": "builder"}).json()["task"]["id"]
+    r = client.patch(f"{api}/tasks/{review}", json={"status": "review", "assignee": "reviewer", "summary": "handoff"})
+    assert r.status_code == 200, r.text
     assert comment(done) == "done"
 
     r = client.patch(f"{api}/boards/default", json={"comment_moves_to": "triage"})
@@ -594,6 +598,12 @@ def test_human_comment_moves_task_per_board_setting(client):
         conn.close()
     assert comment(done) == "triage"
     assert comment(review) == "triage"
+    conn = kbc.connect()
+    try:
+        assert kb.get_task(conn, review).assignee == "builder"
+        assert any(e.kind == "review_reopened" for e in kb.list_events(conn, review))
+    finally:
+        conn.close()
 
     client.patch(f"{api}/boards/default", json={"comment_moves_to": ""})
     assert kb.read_board_metadata("default")["comment_moves_to"] is None

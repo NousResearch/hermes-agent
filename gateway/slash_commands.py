@@ -525,8 +525,11 @@ class GatewaySlashCommandsMixin(
     async def _handle_platform_command(self, event: MessageEvent) -> str:
         """Handle ``/platforms [list|pause|resume <name>]`` — status (bare or ``list``), and manual
         control of failed/paused adapters (pause stops the reconnect watcher; resume re-queues)."""
-        # Strip the leading "/platforms" (or "/PLATFORMS") token if present
-        parts = (getattr(event, "content", "") or "").strip().split(maxsplit=2)
+        # Strip the leading "/platforms" (or "/PLATFORMS") token if present.
+        # MessageEvent carries the message in ``text`` (no ``content`` attribute);
+        # a plain getattr previously always fell through to "" here, silently
+        # reducing every /platform invocation to the list action.
+        parts = (event.text or "").strip().split(maxsplit=2)
         if parts and parts[0].lower().lstrip("/").startswith("platform"):
             parts = parts[1:]
         action = (parts[0] if parts else "list").lower()

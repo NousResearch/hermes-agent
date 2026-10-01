@@ -21,6 +21,7 @@ import { migrateAgentSidebarPreferences } from '@/store/agent-sidebar-preference
 import { moveRecentPages, recentPagesOwner } from '@/store/browser-recents'
 import { retireLocalProfileGateways } from '@/store/gateway'
 import { rekeyPortalAgentProjects } from '@/store/portal-projects'
+import { renameProfileInRailPrefs } from '@/store/profile'
 import { migrateTilesForProfile } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -43,6 +44,7 @@ async function migrateRenamedProfileState(
   )
 
   if (target.local) {
+    renameProfileInRailPrefs(currentName, nextName)
     await migrateTilesForProfile(currentName, nextName)
 
     return

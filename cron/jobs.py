@@ -1713,6 +1713,27 @@ def _normalize_reasoning_effort(value: Any) -> Optional[str]:
     return text
 
 
+def _normalize_fallback_providers(value: Any) -> Optional[List[Dict[str, Any]]]:
+    """Per-job fallback chain. ``None``/``""`` = no override (the key is not stored), ``[]`` =
+    fallback disabled, a list (or one entry dict) = the job's own chain in the same entry shape as
+    the global ``fallback_providers``. A non-empty value with no usable entry raises, so a typo
+    can never silently leave a pinned job without the backup the operator asked for."""
+    if value is None or value == "":
+        return None
+    if value == []:
+        return []
+    if not isinstance(value, (list, dict)):
+        raise ValueError("fallback_providers must be a list of {provider, model} entries.")
+    from hermes_cli.fallback_config import get_fallback_chain
+
+    chain = get_fallback_chain({"fallback_providers": value})
+    if not chain:
+        raise ValueError(
+            "fallback_providers has no usable entry; each entry needs a provider and a model "
+            "(e.g. {provider: openrouter, model: z-ai/glm-5.2}).")
+    return chain
+
+
 # Normalizers for create_job (all fields) / update_job (present fields). Invalid values raise BEFORE
 # storing.
 _CREATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
@@ -1732,6 +1753,7 @@ _CREATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     "grace_minutes": jobs_time.normalize_grace_minutes,
     "catch_up": _normalize_catch_up,
     "wrap_response": normalize_wrap_response,
+    "fallback_providers": _normalize_fallback_providers,
 }
 _UPDATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     # [] is an explicit zero-tool allowlist and must survive the update path as [] too (#82010).
@@ -1747,6 +1769,7 @@ _UPDATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     "grace_minutes": jobs_time.normalize_grace_minutes,
     "catch_up": _normalize_catch_up,
     "wrap_response": normalize_wrap_response,
+    "fallback_providers": _normalize_fallback_providers,
 }
 
 
@@ -1802,6 +1825,7 @@ def create_job(
     timezone: Optional[str] = None,
     grace_minutes: Optional[int] = None,
     wrap_response: Optional[bool] = None,
+    fallback_providers: Optional[list[dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     """Create a new cron job and return the stored record.
 
@@ -1814,7 +1838,9 @@ def create_job(
     interpreter: absolute/``~`` Python for ``.py`` script/monitor_script, validated at run time
     (a venv can be rebuilt or moved after creation). timezone: IANA key pinning the schedule's
     wall clock (None/'' = inherit the profile zone). grace_minutes: catch-up window override
-    (0 = never catch up). wrap_response: None inherits cron.wrap_response, a bool overrides it."""
+    (0 = never catch up). wrap_response: None inherits cron.wrap_response, a bool overrides it.
+    fallback_providers: the job's own fallback chain (``[]`` disables fallback; None stores
+    nothing, so the scheduler default applies)."""
     if not isinstance(paused, bool):
         raise ValueError("paused must be a boolean.")
     if paused_reason is not None and not isinstance(paused_reason, str):
@@ -1906,6 +1932,7 @@ def create_job(
         ("failure_deliver", f["failure_deliver"]), ("interpreter", f["interpreter"]),
         ("timezone", f["timezone"]), ("grace_minutes", f["grace_minutes"]),
         ("catch_up", f["catch_up"]), ("wrap_response", f["wrap_response"]),
+        ("fallback_providers", f["fallback_providers"]),
     ):
         if value is not None:
             job[key] = value
@@ -2095,6 +2122,9 @@ def update_job(job_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]
         _normalize_job_updates(job, updates)
         _apply_pin_update(job, updates)
         updated = _apply_skill_fields({**job, **updates})
+        if "fallback_providers" in updates and updates["fallback_providers"] is None:
+            # Clearing the override removes the key: the record reads like a pre-feature job.
+            updated.pop("fallback_providers", None)
         _reject_terminal_activation(job, updated, job_id)
         # Re-check on the MERGED record; scoped to changed fields so legacy records keep loading.
         if {"monitor_script", "monitor_url", "no_agent", "script"}.intersection(updates):

@@ -17,6 +17,7 @@ from tools.mcp.lifecycle import _filter_mcp_children, _leader_start_time, _orpha
 from hermes_cli.process_identity import own_process_groups, register_child, release_process_groups
 from tools.mcp.common import _core
 from tools.mcp.node_abi import node_abi_error
+from tools.mcp import app_host as _app_host
 from tools.mcp import config as _config
 from tools.mcp import events as _events
 from tools.mcp import lifecycle as _lifecycle
@@ -179,8 +180,9 @@ class MCPServerTransportMixin:
         return caps is None or getattr(caps, "tools", None) is not None
 
     def _session_kwargs(self) -> dict:
-        """ClientSession kwargs: client identity, sampling, elicitation, notification + logging callbacks."""
-        kwargs = {}
+        """ClientSession kwargs: client identity, the MCP Apps extension, sampling, elicitation,
+        notification + logging callbacks."""
+        kwargs = {"extensions": _app_host.client_extensions()}
         for handler in (self._sampling, self._elicitation):
             if handler:
                 kwargs.update(handler.session_kwargs())

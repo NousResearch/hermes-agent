@@ -11,6 +11,7 @@ load the rest. Modules:
 - ``handlers``: the registry-facing call handlers and the per-call recovery ladder.
 - ``schema`` / ``schema_cache``: schema normalisation and tool naming; the per-server schema cache.
 - ``content``: result content blocks rendered as model-facing text.
+- ``app_host``: the server half of an MCP Apps host (``_meta.ui``, the advertised extension).
 - ``transport``: stdio spawn (after ``osv_check``), Streamable HTTP and SSE bring-up.
 - ``server_run``: the long-lived ``MCPServerTask.run`` state machine.
 - ``health`` / ``liveness``: keepalive, ``list_changed`` refresh; liveness parsing and descriptions.

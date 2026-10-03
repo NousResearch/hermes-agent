@@ -21,7 +21,7 @@ from gateway.platforms._shared import (
 )
 from agent.i18n import t
 from gateway.platforms.base import BasePlatformAdapter, SendResult
-from gateway.platforms.helpers import cancel_task
+from gateway.platforms.helpers import MD_LINK_LABEL, cancel_task, link_label_and_url
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform
 
@@ -38,7 +38,7 @@ _MARKDOWN_RULES = (
     (r"`(.+?)`", r"\1"),  # inline code
     (r"```\w*\n?", ""),  # code fences
     (r"!\[([^\]]*)\]\(([^)]+)\)", r"\2"),  # images → url (must precede links)
-    (r"\[([^\]]+)\]\(([^)]+)\)", r"\1 (\2)"),  # links → text (url)
+    (r"\[(" + MD_LINK_LABEL + r")\]\(([^)]+)\)", link_label_and_url),  # links → text (url)
 )
 
 

@@ -23,7 +23,8 @@ from typing import Any, Dict, Optional
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import gateway_trust_env, BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
-from gateway.platforms.helpers import MessageDeduplicator, redact_phone, send_chunks, strip_markdown
+from gateway.platforms.helpers import (
+    MD_LINK_LABEL, MessageDeduplicator, redact_phone, send_chunks, strip_markdown, unescape_md_link_label)
 from gateway.platforms._shared import (
     env_is_connected as _env_is_connected, get_scoped_secret as _get_scoped_secret, secrets_match, send_error
 )
@@ -286,7 +287,8 @@ _SMS_MARKDOWN_SUBS = (
     (re.compile(r"\*\*(.+?)\*\*", re.DOTALL), r"\1"), (re.compile(r"\*(.+?)\*", re.DOTALL), r"\1"),
     (re.compile(r"__(.+?)__", re.DOTALL), r"\1"), (re.compile(r"_(.+?)_", re.DOTALL), r"\1"),
     (re.compile(r"```[a-z]*\n?"), ""), (re.compile(r"`(.+?)`"), r"\1"),
-    (re.compile(r"^#{1,6}\s+", re.MULTILINE), ""), (re.compile(r"\[([^\]]+)\]\([^\)]+\)"), r"\1"),
+    (re.compile(r"^#{1,6}\s+", re.MULTILINE), ""),
+    (re.compile(r"\[(" + MD_LINK_LABEL + r")\]\([^\)]+\)"), lambda m: unescape_md_link_label(m.group(1))),
     (re.compile(r"\n{3,}"), "\n\n"))
 
 

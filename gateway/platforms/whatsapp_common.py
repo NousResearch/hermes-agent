@@ -23,6 +23,7 @@ from gateway.platforms._shared import (
     get_scoped_secret as _get_wsecret
 )
 from gateway.platforms.access_policy_mixin import OwnAccessPolicyMixin
+from gateway.platforms.helpers import MD_LINK_LABEL, link_label_and_url
 
 
 logger = logging.getLogger(__name__)
@@ -289,7 +290,7 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
         result = re.sub(r"__(.+?)__", r"*\1*", result)
         result = re.sub(r"~~(.+?)~~", r"~\1~", result)
         result = re.sub(r"^#{1,6}\s+(.+)$", _header_to_bold, result, flags=re.MULTILINE)
-        result = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r"\1 (\2)", result)  # [text](url) → text (url)
+        result = re.sub(r"\[(" + MD_LINK_LABEL + r")\]\(([^)]+)\)", link_label_and_url, result)  # [text](url) → text (url)
         for tag, saved in (("FENCE", fences), ("CODE", codes)):
             for i, original in enumerate(saved):
                 result = result.replace(f"\x00{tag}{i}\x00", original)

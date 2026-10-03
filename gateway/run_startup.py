@@ -24,7 +24,8 @@ from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource, build_session_key
 from gateway.restart import (
-    DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, GATEWAY_FATAL_CONFIG_EXIT_CODE, is_global_startup_conflict
+    DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, GATEWAY_FATAL_CONFIG_EXIT_CODE,
+    is_global_startup_conflict, lock_conflict_with_own_predecessor,
 )
 from gateway.run_shutdown import _log_suppressed, _send_error
 from hermes_cli.observability.shared_metrics_busy import note_running_chat_owner
@@ -1356,10 +1357,14 @@ class GatewayStartupMixin:
                 continue
             # A live foreign token holder is an ownership conflict, not a blip: retryable only for
             # MID-RUN reconnects; at startup route it non-retryable so the gateway exits 78, not deaf.
+            # Our OWN predecessor (restart race) is the exception: it is exiting by contract, so the
+            # adapter keeps its retry and the reconnect watcher takes the lock over (#131875).
             _conflict = is_global_startup_conflict(adapter.fatal_error_code)
             if _conflict:
                 self._startup_ownership_conflict = True
-            _retryable = adapter.fatal_error_retryable and not _conflict
+            _retryable = adapter.fatal_error_retryable and (
+                not _conflict or lock_conflict_with_own_predecessor(adapter)
+            )
             self._update_platform_runtime_status(
                 platform.value, platform_state="retrying" if _retryable else "fatal",
                 error_code=adapter.fatal_error_code, error_message=adapter.fatal_error_message,

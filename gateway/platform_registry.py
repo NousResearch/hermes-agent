@@ -216,6 +216,13 @@ class PlatformEntry:
     # ``max_message_length`` of ``standalone_sender_fn`` when it differs from the adapter's; 0 = the same.
     standalone_max_message_length: int = 0
 
+    # --- tools ---
+    # Toolsets kept out of tool search (sent to the model directly) in THIS platform's sessions: its
+    # own surface, e.g. the tools that drive the device the user is talking through. Other sessions
+    # keep deferring them, unlike ``tools.toolsets.TOOLSET_SESSION_PLATFORMS``, which removes a toolset
+    # from every other platform (``tools/deferral.py::session_direct_toolsets``).
+    direct_toolsets: tuple = ()
+
     def __post_init__(self) -> None:
         if isinstance(self.adapter_factory, AdapterFactory) and self.adapter_factory.name != self.name:
             raise ValueError("The adapter factory and registered platform must have the same name")

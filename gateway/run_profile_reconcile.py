@@ -499,6 +499,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                 adapter.set_message_handler(self._primary_message_handler())
                 adapter.set_busy_session_handler(self._primary_busy_session_handler())
                 adapter.set_platform_event_handler(self._primary_platform_event_handler())
+                adapter.set_pairing_requester(self._make_pairing_requester())  # ty: ignore[missing-attribute]
             self._served_profile_signatures = {**(self._served_profile_signatures or {}), "default": launch_signature}
             self._record_served_profiles("default", [("default", launch)])
             log_multiplex_decision(MultiplexDecision(True, "default", "a second profile was created"))

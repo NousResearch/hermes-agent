@@ -94,7 +94,8 @@ async def test_default_turn_after_the_flip_keeps_env_injected_credentials(standa
     runner._handle_message = fake_handle
     runner.adapters = {"fake": types.SimpleNamespace(
         set_message_handler=lambda h: setattr(runner, "_rewired", h),
-        set_busy_session_handler=lambda h: None, set_platform_event_handler=lambda h: None)}
+        set_busy_session_handler=lambda h: None, set_platform_event_handler=lambda h: None,
+        set_pairing_requester=lambda h: None)}
     _mkprofile(home, "daily-news-bot")
     await runner.reconcile_served_profiles(reason="control-socket")
     src = types.SimpleNamespace(platform=None, profile=None, chat_id="1", user_id="u")

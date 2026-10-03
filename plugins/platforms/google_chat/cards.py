@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Dict
 
+from gateway.platforms.helpers import MD_LINK_LABEL, unescape_md_link_label
+
 # Invisible Unicode codepoints that render as tofu (□) in Google Chat's
 # restricted font stack: ZWS/ZWNJ/ZWJ, bidi marks, word joiner, BOM and
 # Variation Selectors (Chat ignores them and often shows a blank box).
@@ -54,7 +56,9 @@ def format_message(content: str) -> str:
     text = re.sub(r"\*\*\*(.+?)\*\*\*", lambda m: _ph(f"*_{m.group(1)}_*"), text)
     text = re.sub(r"\*\*(.+?)\*\*", lambda m: _ph(f"*{m.group(1)}*"), text)
     # [text](url) → <url|text> (Slack-style angle-bracket).
-    text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", lambda m: _ph(f"<{m.group(2)}|{m.group(1)}>"), text)
+    text = re.sub(
+        r"\[(" + MD_LINK_LABEL + r")\]\(([^)]+)\)",
+        lambda m: _ph(f"<{m.group(2)}|{unescape_md_link_label(m.group(1))}>"), text)
     text = _INVISIBLE_RE.sub("", text)
     # Collapse double spaces left over from stripped chars.
     text = re.sub(r"  +", " ", text)

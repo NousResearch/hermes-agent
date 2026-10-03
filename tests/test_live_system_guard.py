@@ -344,3 +344,23 @@ def test_adopt_tmux_orphans_raises_oserror_on_prctl_failure(monkeypatch, fail_on
         assert len(reaped) == 1
     if fail_on == "get":
         assert calls == [(_classic._PR_GET_CHILD_SUBREAPER, 0)]
+
+
+def test_guarded_popen_survives_missing_getpgid(monkeypatch):
+    """``os.getpgid`` is POSIX-only and the guard must not reference it unguarded.
+
+    On Windows the attribute is absent, and ``AttributeError`` is not an
+    ``OSError`` subclass — the pre-fix ``except (OSError, ProcessLookupError)``
+    let it escape ``_GuardedPopen.__init__`` after ``super().__init__`` had
+    already started the child, so every ``Popen`` in the suite died AND leaked
+    its child. Mirrors the ``delattr`` probe pattern of
+    ``tests/tools/test_browser_process_tree.py``.
+    """
+    monkeypatch.delattr(os, "getpgid")
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "print('guarded-ok')"],
+        stdout=subprocess.PIPE, text=True,
+    )
+    out, _ = proc.communicate(timeout=60)
+    assert proc.returncode == 0
+    assert out.strip() == "guarded-ok"

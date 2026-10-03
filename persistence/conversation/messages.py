@@ -1106,6 +1106,10 @@ class MessageRepository(Protocol):
         """The newest valid paired todo tool result of at most ``max_chars`` characters in the session's visible lineage, or ``None``. A result one of whose copies (same display identity or uid) was removed later in the lineage is skipped, as display reads hide it: an undo in a compression child keeps the parent's copy of that plan from coming back."""
         ...
 
+    def tool_call(self, session_id: SessionId, tool_call_id: str) -> Optional[dict[str, JsonValue]]:
+        """The display metadata of the newest active or compaction-archived ``tool`` row answering ``tool_call_id`` in the session's resume lineage (``{}`` when that row carries none), or ``None`` when no row answers it or an argument is empty. Provider call ids repeat, so the newest row wins: the tip's own rows first, then each compression ancestor's."""
+        ...
+
     def read_session_timeline(self, session_id: SessionId, *, limit: int = 500, after_row_id: int = 0) -> SessionTimeline:
         """The session's human prompts in display order after the ``after_row_id`` cursor, at most ``limit``, from one snapshot."""
         ...

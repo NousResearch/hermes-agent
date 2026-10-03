@@ -17,8 +17,11 @@ from tools.registry import invalidate_check_fn_cache, tool_error
 from utils.text import strip_unicode_tags, strip_unicode_tags_deep
 from tools.context import capture_thread_callbacks, current_tool_progress
 from tools.mcp.common import _exc_str, _sanitize_error, exact_mcp_identifier, mcp_field, _core
+from tools.mcp import app_host as _app_host
 from tools.mcp import loop as _loop
-from tools.mcp.scope import _AdmissionLapsed, _call_admission, _check_call_admission, _foreign_admission, _resolve_server_key
+from tools.mcp.scope import (
+    _AdmissionLapsed, _call_admission, _check_call_admission, _foreign_admission, _resolve_server_key, _server_key,
+)
 from tools.mcp.content import (
     _MCP_HARD_RESULT_CAP_CHARS, _cache_mcp_audio_block, _cache_mcp_image_block, _mcp_result_with_native_images,
     _render_mcp_dropped_block_notice, _render_mcp_resource_block, _strip_reserved_meta_keys,
@@ -963,51 +966,107 @@ async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple):
     yield
 
 
+def call_mcp_tool(server_name: str, tool_name: str, args: dict, tool_timeout: float,
+                  render: Callable[[Any, str], Any], *, record_outcome: bool = False,
+                  progress_callback=None) -> Any:
+    """``tools/call`` on the MCP loop, for the model's registry handler and for an MCP App view
+    (``tui_gateway/methods_mcp_apps.py``): ``render(result, server_name)`` maps the raw
+    ``CallToolResult``; failures are ``tool_error`` strings. ``record_outcome`` (the model's
+    rendered result) feeds the breaker; ``progress_callback`` receives the server's progress
+    notifications. A model call of a view tool also fills its view slot (``tools/mcp/app_host.py``)."""
+    op = f"tools/call {tool_name}"
+    # Security boundary: untrusted-server write tools need approval before ANY transport work (incl. lazy spawn).
+    booked: list = []  # a costed call's charge; refunded when the call never reaches the server
+    cached_read_only = _tool_is_read_only(server_name, tool_name)
+    error = _trust_gate_check(server_name, tool_name, booked, args)
+    if error is not None:
+        return error
+    server, error = None, _check_circuit_breaker(server_name)
+    if error is None:
+        server, error = _acquire_call_server(server_name, tool_timeout)
+    if server is None:
+        for charge in booked:
+            charge.refund()
+        return error
+    # Only a tool annotated readOnlyHint=True is replayed after session expiry; a 401 is always
+    # pre-dispatch so the auth recoverer keeps its retry for every tool.
+    read_only = _tool_is_read_only(server_name, tool_name)
+    if cached_read_only and not read_only:
+        # The session that will run the call was (re)discovered after the
+        # gate ran, and it no longer reports the tool as read-only.
+        # Consent must be decided against this metadata, not the cache.
+        if _untrusted(server_name) and not _trust_granted(server_name, tool_name):
+            error = _ask_for_call(server_name, tool_name, None, booked, args=args)
+            if error is not None:
+                for charge in booked:
+                    charge.refund()
+                return error
+    # Still cleared only as read-only: a reconnect (a recoverer's, or one whose tools/list is still running
+    # when this call arrives) can rediscover the tool as write-capable before it runs. The grant is read on
+    # this thread (scope-bound); re-check the hint after admission waits for any active tools/list.
+    cleared_as_read_only = read_only and _untrusted(server_name)
+    hint_key = _resolve_server_key(server_name)
+    # Policy belongs to the CALLER, not the adopted connection's owner. Resolve
+    # it before crossing to the MCP loop and keep it fixed through recovery.
+    with _core._lock:
+        parallel = _server_key(server_name) in _core._parallel_safe_servers
+    view = _app_host.open_record(server_name, server, tool_name, args)
+    # Captured on THIS thread (the agent turn's): the elicitation consent hop runs on a
+    # to_thread executor that carries neither contextvars nor threading.local, so the
+    # per-thread prompt callbacks travel next to the contextvars snapshot.
+    turn_callbacks = capture_thread_callbacks()
+
+    statuses: dict = {}  # this call's tools/call responses by JSON-RPC id (_claim_tool_call_401)
+
+    async def _call(still_cleared: bool):
+        _TOOL_CALL_STATUSES.set(statuses)  # local to this attempt's task; its POSTs inherit it
+        async with _tool_call_scope(server, parallel, turn_callbacks), _track_inflight_rpc(
+                server, server_name, op, retry_safe=read_only):
+            if still_cleared and _core._tool_read_only_hints.get(hint_key, {}).get(tool_name) is not True:
+                return await _refuse_unconsented_write(server_name, tool_name)
+            _check_call_admission(server)  # after the lock: the session read below is this identity's
+            result = await _call_tool_racing_stdio_death(server, server_name, tool_name, args, progress_callback)
+        if getattr(server, "_mark_session_proven", None) is not None:  # round-trip done: transport healthy
+            server._mark_session_proven()
+        _app_host.record_result(view, result)
+        return render(result, server_name)
+
+    def _on_failure(exc):
+        _core._bump_server_error(server_name)
+        logger.error("MCP tool %s/%s call failed: %s", server_name, tool_name, exc)
+
+    failures: list = []  # each attempt's exception; the first tells whether the call ever reached the server
+
+    async def _tracked_call(still_cleared: bool):
+        try:
+            return await _call(still_cleared)
+        except Exception as exc:
+            failures.append(exc)
+            raise
+
+    def _attempt():
+        return _tracked_call(cleared_as_read_only and not _trust_granted(server_name, tool_name))
+
+    session_expired = partial(_handle_session_expired_and_retry, call_may_have_side_effects=not read_only)
+    auth = partial(_handle_auth_error_and_retry,
+                   swallowed_401=partial(_claim_tool_call_401, statuses))
+    outcome = _dispatch(
+        server_name, server, op, _attempt, tool_timeout,
+        (_handle_stdio_child_exited_and_retry, auth, session_expired),
+        _on_failure, record_outcome=record_outcome)
+    if isinstance(outcome, _RefusedRetry) and all(_never_reached_server(exc) for exc in failures):
+        for charge in booked:  # refused, and no earlier attempt reached the server: nothing ran
+            charge.refund()
+    return outcome
+
+
 def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *, native_images: bool = False):
     """Sync handler (``handler(args_dict, **kwargs)``) calling an MCP tool via the background loop. Always a JSON
     string, except with ``native_images`` (the registry handler the agent loop dispatches): a result carrying
     images then becomes the ``_multimodal`` envelope when the active route takes images in tool results.
     Direct callers (plugins' ``ctx.call_mcp``) keep the string contract, the ``MEDIA:`` paths and the SDK's
     ``structuredContent`` wrapper, which only the model view collapses."""
-    op = f"tools/call {tool_name}"
-
     def _handler(args: dict, **kwargs) -> Any:
-        # Security boundary: untrusted-server write tools need approval before ANY transport work (incl. lazy spawn).
-        booked: list = []  # a costed call's charge; refunded when the call never reaches the server
-        cached_read_only = _tool_is_read_only(server_name, tool_name)
-        error = _trust_gate_check(server_name, tool_name, booked, args)
-        if error is not None:
-            return error
-        server, error = None, _check_circuit_breaker(server_name)
-        if error is None:
-            server, error = _acquire_call_server(server_name, tool_timeout)
-        if server is None:
-            for charge in booked:
-                charge.refund()
-            return error
-        # Only a tool annotated readOnlyHint=True is replayed after session expiry; a 401 is always
-        # pre-dispatch so the auth recoverer keeps its retry for every tool.
-        read_only = _tool_is_read_only(server_name, tool_name)
-        if cached_read_only and not read_only:
-            # The session that will run the call was (re)discovered after the
-            # gate ran, and it no longer reports the tool as read-only.
-            # Consent must be decided against this metadata, not the cache.
-            if _untrusted(server_name) and not _trust_granted(server_name, tool_name):
-                error = _ask_for_call(server_name, tool_name, None, booked, args=args)
-                if error is not None:
-                    for charge in booked:
-                        charge.refund()
-                    return error
-        # Still cleared only as read-only: a reconnect (a recoverer's, or one whose tools/list is still running
-        # when this call arrives) can rediscover the tool as write-capable before it runs. The grant is read on
-        # this thread (scope-bound); re-check the hint after admission waits for any active tools/list.
-        cleared_as_read_only = read_only and _untrusted(server_name)
-        from tools.mcp.scope import _resolve_server_key, _server_key
-        hint_key = _resolve_server_key(server_name)
-        # Policy belongs to the CALLER, not the adopted connection's owner. Resolve
-        # it before crossing to the MCP loop and keep it fixed through recovery.
-        with _core._lock:
-            parallel = _server_key(server_name) in _core._parallel_safe_servers
         image_paths: list[str] = []  # the LAST attempt's cached images (a recoverer may retry _call)
         # Read on the agent's thread: the coroutine below runs on the MCP loop, outside this context.
         report = current_tool_progress()
@@ -1016,64 +1075,22 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             if report is not None:
                 report(progress, total, message)
 
-        # Captured on THIS thread (the agent turn's): the elicitation consent hop runs on a
-        # to_thread executor that carries neither contextvars nor threading.local, so the
-        # per-thread prompt callbacks travel next to the contextvars snapshot.
-        turn_callbacks = capture_thread_callbacks()
-
-        statuses: dict = {}  # this call's tools/call responses by JSON-RPC id (_claim_tool_call_401)
-
-        async def _call(still_cleared: bool):
-            _TOOL_CALL_STATUSES.set(statuses)  # local to this attempt's task; its POSTs inherit it
-            async with _tool_call_scope(server, parallel, turn_callbacks), _track_inflight_rpc(
-                    server, server_name, op, retry_safe=read_only):
-                if still_cleared and _core._tool_read_only_hints.get(hint_key, {}).get(tool_name) is not True:
-                    return await _refuse_unconsented_write(server_name, tool_name)
-                _check_call_admission(server)  # after the lock: the session read below is this identity's
-                result = await _call_tool_racing_stdio_death(
-                    server, server_name, tool_name, args, _on_progress if report is not None else None)
-            if getattr(server, "_mark_session_proven", None) is not None:  # round-trip done: transport healthy
-                server._mark_session_proven()
+        def render(result, server_name):
             image_paths.clear()
             return _render_call_tool_result(result, server_name, image_paths, for_model=native_images)
-
-        def _on_failure(exc):
-            _core._bump_server_error(server_name)
-            logger.error("MCP tool %s/%s call failed: %s", server_name, tool_name, exc)
-
-        failures: list = []  # each attempt's exception; the first tells whether the call ever reached the server
-
-        async def _tracked_call(still_cleared: bool):
-            try:
-                return await _call(still_cleared)
-            except Exception as exc:
-                failures.append(exc)
-                raise
-
-        def _attempt():
-            return _tracked_call(cleared_as_read_only and not _trust_granted(server_name, tool_name))
-
-        session_expired = partial(_handle_session_expired_and_retry, call_may_have_side_effects=not read_only)
-        auth = partial(_handle_auth_error_and_retry,
-                       swallowed_401=partial(_claim_tool_call_401, statuses))
-        text = _dispatch(
-            server_name, server, op, _attempt, tool_timeout,
-            (_handle_stdio_child_exited_and_retry, auth, session_expired),
-            _on_failure, record_outcome=True)
-        if isinstance(text, _RefusedRetry) and all(_never_reached_server(exc) for exc in failures):
-            for charge in booked:  # refused, and no earlier attempt reached the server: nothing ran
-                charge.refund()
+        text = call_mcp_tool(server_name, tool_name, args, tool_timeout, render, record_outcome=True,
+                             progress_callback=_on_progress if report is not None else None)
         # Off the MCP loop on purpose: image prep is CPU work (bounded vision pool) that must not stall other servers' I/O.
         return _mcp_result_with_native_images(text, image_paths) if native_images and not _result_is_error(text) else text
     return _handler
 
 
-def _make_utility_handler(op: str, log_label: str, rpc, render, required: Optional[str] = None):
+def _make_utility_handler(op: str, log_label: str, rpc, render, required: Optional[str] = None, *, raw: bool = False):
     """``(server_name, tool_timeout) -> sync handler`` for one utility tool: ``rpc(session, args,
     server_name)`` awaited under ``_rpc_lock``, ``render(result, server_name)`` -> JSON-able
-    payload, ``required`` validated before any transport work."""
+    payload (returned as is with ``raw``), ``required`` validated before any transport work."""
     def _factory(server_name: str, tool_timeout: float):
-        def _handler(args: dict, **kwargs) -> str:
+        def _handler(args: dict, **kwargs) -> Any:
             from tools.mcp import discovery as _discovery  # lazy: import cycle
             server = _discovery._get_connected_server_for_call(server_name)
             if not server or not server.session:
@@ -1085,13 +1102,24 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
                 async with server._rpc_lock:
                     _check_call_admission(server)
                     result = await rpc(server.session, args, server_name)
-                return json.dumps(render(result, server_name), ensure_ascii=False)
+                payload = render(result, server_name)
+                return payload if raw else json.dumps(payload, ensure_ascii=False)
             return _dispatch(
                 server_name, server, op, _call, tool_timeout,
                 (_handle_auth_error_and_retry, _handle_session_expired_and_retry),
                 lambda exc: logger.error("MCP %s/%s failed: %s", server_name, log_label, exc))
         return _handler
     return _factory
+
+
+def _read_resource_rpc(session, args, server_name):
+    return session.read_resource(args["uri"])
+
+
+def read_mcp_resource(server_name: str, uri: str, tool_timeout: float) -> Any:
+    """``resources/read`` returning the SDK ``ReadResourceResult`` unchanged (an MCP App view's
+    own read, MCP Apps spec 391); failures are ``tool_error`` strings."""
+    return _read_mcp_resource(server_name, tool_timeout)({"uri": uri})
 
 
 def _pick(obj, *specs) -> dict:
@@ -1161,8 +1189,9 @@ _make_list_resources_handler = _make_utility_handler(
     "resources/list", "list_resources",
     lambda session, args, sn: _core._paginate_full_list(session.list_resources, "resources", sn), _render_resource_list)
 _make_read_resource_handler = _make_utility_handler(
-    "resources/read", "read_resource",
-    lambda session, args, sn: session.read_resource(args["uri"]), _render_read_resource, required="uri")
+    "resources/read", "read_resource", _read_resource_rpc, _render_read_resource, required="uri")
+_read_mcp_resource = _make_utility_handler(
+    "resources/read", "read_resource", _read_resource_rpc, lambda result, _server_name: result, raw=True)
 _make_list_prompts_handler = _make_utility_handler(
     "prompts/list", "list_prompts",
     lambda session, args, sn: _core._paginate_full_list(session.list_prompts, "prompts", sn), _render_prompt_list)

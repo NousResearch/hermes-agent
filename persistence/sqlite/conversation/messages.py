@@ -38,7 +38,8 @@ from ._store.messages import (
     _row_to_message_dict, _stamp_tool_call_uids, append_message, append_messages_batch, archive_and_compact, assert_resume_safe,
     clear_messages, conversation_revision, deactivate_message, deactivate_messages_by_display_kind, display_message_count,
     find_pr_url_messages, get_active_message_ids, get_active_message_watermark, get_message_role, get_messages,
-    get_messages_around, get_messages_as_conversation, get_resume_conversations, gateway_input_owner_row, has_gateway_input_owner,
+    get_messages_around, get_messages_as_conversation, get_resume_conversations, gateway_input_owner_row,
+    has_gateway_input_owner,
     has_platform_message_id, latest_conversation_boundary, latest_conversation_role, latest_message_row_id,
     message_count, purge_stale_tool_call_markers, replace_messages, resolve_active_row_id,
     set_latest_matching_message_display_kind, set_message_reaction, set_user_message_content, take_unseen_reactions,
@@ -46,6 +47,7 @@ from ._store.messages import (
 from ._store.messages_sql import _parse_tool_calls
 from ._store.prune_rewrite import rewrite_pruned_rows, rewritten_held_row_ids
 from ._store.rewind import plan_user_turn_rewind, retain_refused_turn_for_display, rewind_user_turn
+from ._store.tool_call import get_tool_call
 from ._store.rules import DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, SPILLOVER_SQL_FILTER
 from ._store.search import SUPERSEDED_ORIGINAL_SQL, get_anchored_view
 from ._store.todo import get_latest_todo_result
@@ -578,6 +580,11 @@ class SQLiteMessageRepository:
         holder = self._store.holder()
         with _refusals(holder, session_id):
             return get_latest_todo_result(holder, session_id, max_chars=max_chars)
+
+    def tool_call(self, session_id: SessionId, tool_call_id: str) -> Optional[dict[str, JsonValue]]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            return get_tool_call(holder, session_id, tool_call_id)
 
     def read_session_timeline(self, session_id: SessionId, *, limit: int = 500,
                               after_row_id: int = 0) -> SessionTimeline:

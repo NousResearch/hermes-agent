@@ -1596,14 +1596,19 @@ class GatewayInboundMixin(
     async def _echo_stt_transcripts(
         self, adapter, source: SessionSource, transcripts: list[str], *, metadata=None, log_context: str = "Transcript"
     ) -> int:
-        """Send each transcript back as ``🎙️ "…"`` (best-effort; failures are logged, never raised)
-        → how many sends the platform accepted."""
+        """Send each transcript back through the adapter's ``send_transcript_echo`` (best-effort; failures are
+        logged, never raised) → how many sends the platform accepted. Duck-typed adapters without the hook
+        get the ``🎙️ "…"`` line via ``send``."""
         from gateway.bot_peer_notices import automatic_notices_allowed
+        has_hook = getattr(type(adapter), "send_transcript_echo", None) is not None
         accepted = 0
         for tx in transcripts if automatic_notices_allowed(source) else ():
             try:
-                result = await adapter.send(
-                    source.chat_id, t("gateway.voice.transcript_echo_short", text=tx), metadata=metadata)
+                if has_hook:
+                    result = await adapter.send_transcript_echo(source.chat_id, tx, metadata=metadata)
+                else:
+                    result = await adapter.send(
+                        source.chat_id, t("gateway.voice.transcript_echo_short", text=tx), metadata=metadata)
             except Exception as echo_exc:
                 logger.debug("%s echo failed (non-fatal): %s", log_context, echo_exc)
                 continue

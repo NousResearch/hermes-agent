@@ -1127,6 +1127,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       alwaysExternalLinksTitle: string
       alwaysExternalLinksDesc: string
       attachmentSizeTitle: string
+      largePasteThresholdTitle: string
+      largePasteThresholdDesc: string
       attachmentSizeDesc: string
       attachmentSizeUnit: string
       attachmentSizeLabel: string

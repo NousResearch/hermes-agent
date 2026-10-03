@@ -2658,6 +2658,10 @@ def reload_env() -> int:
     for key in known - set(env_vars):  # launch-only: never read from .env, so never dropped for its absence
         if not is_launch_only_env_key(key) and os.environ.pop(key, None) is not None:
             count += 1
+    if count:
+        from agent.bedrock_adapter import invalidate_bedrock_openai_sessions
+
+        invalidate_bedrock_openai_sessions()
     return count
 
 

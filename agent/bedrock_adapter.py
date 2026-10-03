@@ -210,6 +210,11 @@ def reset_client_cache():
     _DEFAULT_WINDOW_WARNED.clear()
 
 
+def invalidate_bedrock_openai_sessions():
+    """Drop cached Mantle SigV4 sessions after the AWS credential environment changes."""
+    _bedrock_openai_session_cache.clear()
+
+
 def invalidate_runtime_client(region: str) -> bool:
     """Evict one region's cached ``bedrock-runtime`` clients, every read timeout (stale HTTP pool);
     True if any was evicted."""

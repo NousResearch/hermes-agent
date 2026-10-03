@@ -318,6 +318,10 @@ class CompressionFacadeMixin:
                     persist_activity=compaction_persists_session_activity(self, trigger),
                 )
             _mirror_result_onto_live_lists(self, result, messages, direct_path=direct_path)
+            guardrails = getattr(self, "_tool_guardrails", None)
+            if (isinstance(result, tuple) and result and isinstance(result[0], list)
+                    and result[0] is not messages and guardrails is not None):
+                guardrails.reset_no_progress_after_compaction()
             _rebind_caller_session_context(self)
             return result
         finally:

@@ -53,7 +53,9 @@ def scoped_aws_session_kwargs() -> dict[str, str]:
     would then resolve the ambient default chain (process env, ~/.aws, instance metadata), i.e. the
     launch context's identity, exactly the borrow the Entra adapter refuses. ``AWS_PROFILE`` counts as
     an explicit per-profile choice (it names an entry in the shared AWS config, like the Entra
-    ``AZURE_CLIENT_ID``-only managed-identity opt-in)."""
+    ``AZURE_CLIENT_ID``-only managed-identity opt-in). So does the profile's own
+    ``AWS_BEARER_TOKEN_BEDROCK`` (a Bedrock API key) — it is not a Session kwarg, so the bearer
+    client is assembled in ``_cached_client``, not here (#132685)."""
     from hermes_constants import get_hermes_home_override
     if get_hermes_home_override() is None:
         return {}
@@ -65,16 +67,18 @@ def scoped_aws_session_kwargs() -> dict[str, str]:
     # ambient chain (process env, ~/.aws, instance metadata), i.e. the launch context's identity —
     # the same borrow the Entra adapter refuses. Require a COMPLETE credential: the key pair, or
     # AWS_PROFILE naming an entry in the shared AWS config (an explicit per-profile choice, like
-    # the Entra AZURE_CLIENT_ID-only managed-identity opt-in).
+    # the Entra AZURE_CLIENT_ID-only managed-identity opt-in), or the profile's own Bedrock API key.
     complete = ("aws_access_key_id" in kwargs and "aws_secret_access_key" in kwargs) \
-        or "profile_name" in kwargs
+        or "profile_name" in kwargs \
+        or bool((scope.get("AWS_BEARER_TOKEN_BEDROCK") or "").strip())
     if not complete and is_multiplex_active():
         raise RuntimeError(
             "Bedrock auth is refused for this profile: it sets no complete AWS credential of its "
             "own, and under multiplexed profiles the ambient default chain (process env, ~/.aws, "
             "instance metadata) would sign this profile's calls with the LAUNCH context's identity. "
             "Set AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY in this profile's own config, or "
-            "AWS_PROFILE to name a shared AWS config profile."
+            "AWS_PROFILE to name a shared AWS config profile, or AWS_BEARER_TOKEN_BEDROCK for a "
+            "Bedrock API key."
         )
     return kwargs
 
@@ -129,7 +133,8 @@ def _require_boto3():
     return boto3
 
 
-def _new_client(factory: Any, service: str, region: str, read_timeout: Optional[float]):
+def _new_client(factory: Any, service: str, region: str, read_timeout: Optional[float], *,
+                signature_version: Optional[str] = None):
     """``factory.client(...)`` with botocore's own timeouts (60s read / 60s connect) unless a
     request timeout is configured. The model-call client makes one attempt per call: Hermes's
     retry loop owns retries and backoff (throttles classify as rate_limit there), and botocore's
@@ -139,6 +144,8 @@ def _new_client(factory: Any, service: str, region: str, read_timeout: Optional[
     config = Config(retries={"total_max_attempts": 1}) if service == "bedrock-runtime" else Config()
     if read_timeout is not None:
         config = config.merge(Config(read_timeout=read_timeout, connect_timeout=_BOTO_CONNECT_TIMEOUT_SECONDS))
+    if signature_version is not None:
+        config = config.merge(Config(signature_version=signature_version))
     return factory.client(service, region_name=region, config=config)
 
 
@@ -159,7 +166,20 @@ def _cached_client(cache: dict[tuple[str, Optional[float]], Any], service: str, 
         # Scope check first: a cred-less multiplex profile must hit the ambient-chain
         # refusal, not a boto3 ImportError on hosts that lack the package.
         kwargs = scoped_aws_session_kwargs()
-        client = _new_client(_require_boto3().Session(**kwargs), service, region, read_timeout)
+        bearer = resolve_bedrock_bearer_token()
+        boto3 = _require_boto3()
+        if bearer and not kwargs:
+            # The profile's only credential is its Bedrock API key. botocore's bearer probe
+            # (_should_prefer_bearer_auth) reads the LAUNCH process env, so hand the session a
+            # token provider scoped to this profile and pin bearer auth explicitly (#132685).
+            import botocore.session, botocore.tokens
+            scoped = botocore.session.get_session()
+            scoped.register_component("token_provider", botocore.tokens.ScopedEnvTokenProvider(
+                scoped, environ={"AWS_BEARER_TOKEN_BEDROCK": bearer}))
+            client = _new_client(boto3.Session(botocore_session=scoped), service, region, read_timeout,
+                                 signature_version="bearer")
+        else:
+            client = _new_client(boto3.Session(**kwargs), service, region, read_timeout)
         _bedrock_clients_by_home[home_key] = client
     return client
 

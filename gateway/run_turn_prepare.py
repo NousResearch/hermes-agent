@@ -566,9 +566,10 @@ class GatewayTurnPrepareMixin:
             )
         return session_entry
 
-    async def _hmwa_open_session(self, session_entry, session_key, source):
+    async def _hmwa_open_session(self, session_entry, session_key, source, internal=False):
         """Consume auto-reset / fresh-reset flags and emit ``session:start`` for new sessions.
-        Returns ``(_was_auto_reset, _is_new_session)``."""
+        Returns ``(_was_auto_reset, _is_new_session)``. ``internal`` marks a self-injected turn,
+        which never opens a session: the first *user* turn still owes ``session:start``."""
         # Capture and immediately consume was_auto_reset so it does not re-fire on subsequent messages —
         # preventing the cleanup from wiping model/reasoning overrides set between turns (Closes #48031).
         _was_auto_reset = getattr(session_entry, "was_auto_reset", False)
@@ -584,15 +585,15 @@ class GatewayTurnPrepareMixin:
             session_entry.was_auto_reset = False
 
         _is_fresh_reset = getattr(session_entry, "is_fresh_reset", False)
-        _is_first_agent_turn = session_entry.metadata.pop("first_agent_turn_pending", False)
-        _is_new_session = (
+        _is_first_agent_turn = session_entry.metadata.get("first_agent_turn_pending", False)
+        _is_new_session = not internal and (
             session_entry.created_at == session_entry.updated_at
             or _was_auto_reset
             or _is_fresh_reset
             or _is_first_agent_turn
         )
         # Consume is_fresh_reset so it doesn't leak onto later messages in the same session.
-        if _is_fresh_reset:
+        if _is_fresh_reset and not internal:
             # See #6508.
             session_entry.is_fresh_reset = False
         if _is_new_session:
@@ -603,6 +604,18 @@ class GatewayTurnPrepareMixin:
                 "session_key": session_key,
             })
         return _was_auto_reset, _is_new_session
+
+    async def _hmwa_complete_first_user_turn(self, event, session_entry, agent_result, run_start_session_id):
+        """Commit first-user-turn consumption only after successful agent execution."""
+        if event.internal or agent_result.get("failed") or session_entry.session_id != run_start_session_id:
+            return
+        pending = session_entry.metadata.pop("first_agent_turn_pending", False)
+        if pending:
+            try:
+                await self.async_session_store.update_session(session_entry.session_key)
+            except Exception:
+                session_entry.metadata["first_agent_turn_pending"] = pending
+                raise
 
     async def _hmwa_deliver_auto_reset_notice(self, session_entry, source, turn_sidecar_notes):
         """Stage the auto-reset sidecar note for the agent and notify the user (policy-gated)."""
@@ -814,7 +827,8 @@ class GatewayTurnPrepareMixin:
         (inbound text rejected)."""
         from gateway.run import _load_gateway_config
         from approval.yolo import restore_gateway_yolo
-        _was_auto_reset, _is_new_session = await self._hmwa_open_session(session_entry, session_key, source)
+        # A self-injected turn (internal) never opens the session: the first user turn still owes it.
+        _was_auto_reset, _is_new_session = await self._hmwa_open_session(session_entry, session_key, source, event.internal)
         restore_gateway_yolo(session_key, session_entry.yolo)  # None: TurnRunner seeds the launch policy
         context = build_session_context(source, self.config, session_entry, event)
         # Session context variables for tools (task-local, concurrency-safe)

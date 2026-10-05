@@ -3891,19 +3891,20 @@ Write only the summary body. Do not include any preamble or prefix."""
         return f"{SUMMARY_PREFIX}\n{text}" if text else SUMMARY_PREFIX
 
     @staticmethod
-    def _starts_with_summary_prefix(text: str, paraphrased: bool = True) -> bool:
+    def _starts_with_summary_prefix(text: str, paraphrased: bool = False) -> bool:
         """Return True if *text* begins with any known handoff prefix (or, when *paraphrased*, a paraphrased handoff head)."""
         return _turns._starts_with_summary_prefix(text, paraphrased)
 
     @classmethod
-    def classify_summary_content(cls, content: Any, paraphrased: bool = True) -> Optional[str]:
+    def classify_summary_content(cls, content: Any, paraphrased: bool = False) -> Optional[str]:
         """Classify how *content* relates to a compaction summary.
         Returns ``"standalone"`` (whole message is a handoff), ``"merged"`` (preserved content +
-        delimiter + summary body), or None. *paraphrased* enables the marker+vocabulary fallback."""
+        delimiter + summary body), or None. *paraphrased* enables the marker+vocabulary fallback;
+        pass it only for rows known to be model output (a user may paste the marker)."""
         return _turns.classify_summary_content(content, paraphrased)
 
     @classmethod
-    def _is_context_summary_content(cls, content: Any, paraphrased: bool = True) -> bool:
+    def _is_context_summary_content(cls, content: Any, paraphrased: bool = False) -> bool:
         return _turns._is_context_summary_content(content, paraphrased)
 
     @staticmethod
@@ -5144,7 +5145,7 @@ def reference_handoff_would_drive_next_model_call(messages: Optional[list[dict[s
             continue
         merged_completed_assistant = (
             isinstance(message, dict) and message.get("role") == "assistant"
-            and ContextCompressor.classify_summary_content(message.get("content")) == "merged"
+            and ContextCompressor.classify_summary_content(message.get("content"), paraphrased=True) == "merged"
             and message.get("finish_reason") == "stop" and not message.get("tool_calls")
         )
         # Embedded live ask or pending tool_calls -> not a sole-handoff driver.

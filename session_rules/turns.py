@@ -292,6 +292,15 @@ _SUMMARY_END_MARKER = "--- END OF CONTEXT SUMMARY — respond to the message bel
 _MERGED_PRIOR_CONTEXT_HEADER = "[PRIOR CONTEXT — for reference only; not a new message]"
 _MERGED_SUMMARY_DELIMITER = "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]"
 
+# Bracketed head every shipped handoff prefix opens with. When the model re-emits the
+# handoff as an assistant reply it keeps this marker but paraphrases the boilerplate
+# after it (#132934), defeating the byte-exact match; the classifier falls back to a
+# marker + compaction-vocabulary check so those rows still classify as handoffs.
+_HANDOFF_MARKER_PREFIX = "[CONTEXT COMPACTION — REFERENCE ONLY]"
+# Opening window the confirmation tokens must land in, and the tokens themselves.
+_PARAPHRASED_HANDOFF_WINDOW = 400
+_PARAPHRASED_HANDOFF_TOKENS = ("compact", "summary", "handoff")
+
 
 # Exact wire text of every shipped prefix, newest-first; stale directives must
 # still be strippable on resume. NEVER edit/reorder entries (byte-pinned); prepend.
@@ -384,8 +393,30 @@ def _content_text_for_contains(content: Any) -> str:
 
 
 def _starts_with_summary_prefix(text: str) -> bool:
-    """Return True if *text* begins with any known handoff prefix."""
-    return text.startswith((SUMMARY_PREFIX, LEGACY_SUMMARY_PREFIX, *_HISTORICAL_SUMMARY_PREFIXES))
+    """Return True if *text* begins with any known handoff prefix, or with the
+    bracketed compaction marker followed by compaction vocabulary in the opening
+    window (model-paraphrased handoff, #132934)."""
+    if text.startswith((
+        SUMMARY_PREFIX,
+        LEGACY_SUMMARY_PREFIX,
+        *_HISTORICAL_SUMMARY_PREFIXES,
+    )):
+        return True
+    return _is_paraphrased_handoff_head(text)
+
+
+def _is_paraphrased_handoff_head(text: str) -> bool:
+    """Recognize a handoff the model paraphrased behind the bracketed marker.
+
+    The marker alone is not enough (a reply could quote it while discussing
+    compaction), so the window AFTER the marker must also carry compaction
+    vocabulary — the marker itself contains "compaction" and would satisfy
+    the token check on its own."""
+    if not text.startswith(_HANDOFF_MARKER_PREFIX):
+        return False
+    head_end = len(_HANDOFF_MARKER_PREFIX)
+    window = text[head_end:head_end + _PARAPHRASED_HANDOFF_WINDOW].lower()
+    return any(token in window for token in _PARAPHRASED_HANDOFF_TOKENS)
 
 
 def classify_summary_content(content: Any) -> Optional[str]:

@@ -1,9 +1,11 @@
-import { act, cleanup, renderHook } from '@testing-library/react'
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { type ChatMessage, collectUnspokenTurnSpeech } from '@/lib/chat-messages'
 import { fakeGainParam } from '@/lib/pcm-player.fixture'
 import { stopVoicePlayback } from '@/lib/voice-playback'
+import type { WakeUtteranceLease } from '@/lib/wake-audio-handoff'
+import { notifyError } from '@/store/notifications'
 import { $autoSpeakReplies } from '@/store/voice-prefs'
 
 import { useVoiceConversation } from './use-voice-conversation'
@@ -16,7 +18,8 @@ const mocks = vi.hoisted(() => ({
     stop: vi.fn(async () => ({
       audio: new Blob(['fixture']),
       heardSpeech: true,
-      durationMs: 900
+      durationMs: 900,
+      truncated: false
     }))
   }
 }))
@@ -42,7 +45,11 @@ vi.mock('./use-mic-recorder', async () => ({
 vi.mock('@/lib/voice-barge-in', () => ({ monitorSpeechDuringPlayback: () => vi.fn() }))
 vi.mock('@/lib/thinking-sound', () => ({ startThinkingSound: vi.fn(), stopThinkingSound: vi.fn() }))
 vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() }))
-vi.mock('@/i18n', () => ({ useI18n: () => ({ t: { notifications: { voice: {} } } }) }))
+vi.mock('@/i18n', () => ({
+  useI18n: () => ({
+    t: { notifications: { voice: { recordingFailed: 'recording failed', tryRecordingAgain: 'try again' } } }
+  })
+}))
 
 class TestAudioContext {
   static instances: TestAudioContext[] = []
@@ -234,4 +241,116 @@ it('resumes listening after a busy turn interrupts detector startup', async () =
 
   await act(async () => hook.rerender({ busy: false }))
   expect(hook.result.current.status).toBe('listening')
+})
+
+// Phase 3 (#131518): the wake handoff's retained PCM is the FIRST take only —
+// single-consumption across the conversation's turns.
+it('hands the wake handoff to the first take only; the next turn records normally', async () => {
+  mocks.mic.start.mockClear()
+  mocks.mic.stop.mockClear()
+
+  const lease = {
+    begin: vi.fn(() => null),
+    cancel: vi.fn(),
+    finish: vi.fn(),
+    generation: 3,
+    onSamples: vi.fn(() => () => undefined),
+    state: 'offered',
+    truncated: false
+  } as unknown as WakeUtteranceLease
+
+  let handed = false
+
+  const captureLease = vi.fn((): WakeUtteranceLease | null => {
+    if (handed) {
+      return null
+    }
+
+    handed = true
+
+    return lease
+  })
+
+  const transcribe = vi.fn(async () => 'hello there')
+  const onSubmit = vi.fn(async () => undefined)
+
+  const hook = renderHook(() =>
+    useVoiceConversation({
+      busy: false,
+      captureLease,
+      consumePendingResponse: vi.fn(),
+      enabled: true,
+      onSubmit,
+      onTranscribeAudio: transcribe,
+      pendingResponse: () => null
+    })
+  )
+
+  await act(async () => {
+    await hook.result.current.start()
+  })
+
+  // The leased PCM IS the first recording — it rides the take's start.
+  expect(mocks.mic.start).toHaveBeenCalledTimes(1)
+  expect(mocks.mic.start).toHaveBeenNthCalledWith(1, expect.objectContaining({ captureLease: lease }))
+
+  await act(async () => {
+    hook.result.current.stopTurn()
+  })
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+  expect(transcribe).toHaveBeenCalledTimes(1)
+
+  // The next turn records normally — the handoff was single-consumption.
+  await waitFor(() => expect(mocks.mic.start).toHaveBeenCalledTimes(2))
+  expect(mocks.mic.start).toHaveBeenNthCalledWith(2, expect.objectContaining({ captureLease: undefined }))
+
+  await act(async () => {
+    await hook.result.current.end()
+  })
+})
+
+// A hard-ceiling-clipped take is incomplete by construction: cancel it visibly
+// and retry — never transcribe or submit a truncated transcript as complete.
+it('never submits a truncated wake take and re-arms for a clean retry', async () => {
+  mocks.mic.start.mockClear()
+  mocks.mic.stop.mockClear()
+  vi.mocked(notifyError).mockClear()
+  mocks.mic.stop.mockResolvedValueOnce({
+    audio: new Blob(['clip']),
+    durationMs: 400,
+    heardSpeech: true,
+    truncated: true
+  })
+  const transcribe = vi.fn(async () => 'partial words')
+  const onSubmit = vi.fn(async () => undefined)
+
+  const hook = renderHook(() =>
+    useVoiceConversation({
+      busy: false,
+      consumePendingResponse: vi.fn(),
+      enabled: true,
+      onSubmit,
+      onTranscribeAudio: transcribe,
+      pendingResponse: () => null
+    })
+  )
+
+  await act(async () => {
+    await hook.result.current.start()
+  })
+  await act(async () => {
+    hook.result.current.stopTurn()
+  })
+
+  // The failure is VISIBLE ("try again"), and the clipped audio goes nowhere.
+  await waitFor(() => expect(notifyError).toHaveBeenCalledWith(expect.any(Error), 'recording failed'))
+  expect(transcribe).not.toHaveBeenCalled()
+  expect(onSubmit).not.toHaveBeenCalled()
+
+  // The ear re-arms so the user can retry with a clean recording.
+  await waitFor(() => expect(mocks.mic.start).toHaveBeenCalledTimes(2))
+
+  await act(async () => {
+    await hook.result.current.end()
+  })
 })

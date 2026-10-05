@@ -22,6 +22,7 @@ import {
 } from '@/lib/voice-live'
 import { authFallbackNotice, engineShortName } from '@/lib/voice-live-copy'
 import { type VoiceToolActivity, type VoiceTurnProgress } from '@/lib/voice-progress'
+import type { WakeUtteranceLease } from '@/lib/wake-audio-handoff'
 import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indicator'
 import type { BusyInputMode } from '@/store/busy-input-mode'
 import { $voiceConversationStartRequest, isFreshDraftScope, takeVoiceConversationStart } from '@/store/composer'
@@ -55,7 +56,13 @@ import { $voiceOwner, claimVoice, conversationElsewhere, mintVoiceToken, release
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
 import { answerVoicePrompt, pendingVoicePrompt, readCardAnswer, type VoicePrompts, voicePromptSpeech } from '@/store/voice-prompts'
 import { retainVoiceStreamPaint } from '@/store/voice-stream-paint'
-import { pauseWakeWord, resumeWakeAfterVoice } from '@/store/wake-word'
+import {
+  cancelWakeUtteranceOffer,
+  pauseWakeWord,
+  peekWakeUtteranceOffer,
+  resumeWakeAfterVoice,
+  takeWakeUtteranceOffer
+} from '@/store/wake-word'
 
 import type { QueueEditState } from '../composer-utils'
 import { pinFloatingComposerCapture } from '../floating-target'
@@ -381,6 +388,10 @@ export function useComposerVoice({
   // capture device while the wake listener still holds it makes getUserMedia
   // fail and the conversation never starts listening.
   const wakePauseBarrierRef = useRef<Promise<void> | null>(null)
+  // The wake handoff consumed for this conversation's first utterance. Claimed
+  // in the start-request effect below: the lease feeds the first take (later
+  // turns record normally).
+  const wakeLeaseRef = useRef<WakeUtteranceLease | null>(null)
 
   /** Turn the conversation on with the engine `voice.voice_chat_mode` selects,
    *  decided in the same state batch so the other engine never sees a frame of
@@ -507,6 +518,14 @@ export function useComposerVoice({
     // Before the conversation opens the mic, wait for any in-flight wake.pause
     // to finish releasing the capture device (see wakePauseBarrierRef).
     beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined,
+    // First turn after a wake: hand over the retained pre-wake PCM instead of
+    // opening a stream. Single-consumption — the next turn records normally.
+    captureLease: () => {
+      const lease = wakeLeaseRef.current
+      wakeLeaseRef.current = null
+
+      return lease
+    },
     callOwner: onCall((): false | null | OwnerScope => callOwnerRef.current?.resolved ?? null, false)
   })
 
@@ -793,7 +812,11 @@ export function useComposerVoice({
       return
     }
 
+    // Explicit start: the user took the mic by hand, so a pending wake handoff is
+    // abandoned (its retained PCM belongs to a wake turn) and the conversation
+    // records normally. A hand start is not a wake call.
     setWakeCall(false)
+    cancelWakeUtteranceOffer()
     startCall()
   }, [conversation, disabled, startCall, voiceConversationActive])
 
@@ -813,20 +836,38 @@ export function useComposerVoice({
 
   // The bindable `composer.dictate` action shares the mic button's callback,
   // including its recording/transcribing state machine. A disabled composer
-  // can stop an active recording, but cannot start one.
+  // can stop an active recording, but cannot start one. An explicit mic start
+  // takes the device away from a pending wake handoff — abandon the offer so
+  // its capture chain releases instead of contending.
   useEffect(
     () =>
-      onComposerDictationRequest(
-        requested => requested === target && (!disabled || voiceStatus === 'recording') && dictateHereRef.current()
-      ),
+      onComposerDictationRequest(requested => {
+        if (requested === target && (!disabled || voiceStatus === 'recording')) {
+          cancelWakeUtteranceOffer()
+          dictateHereRef.current()
+        }
+      }),
     [disabled, target, voiceStatus]
   )
 
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- one-shot single-consumption wake-offer claim into refs, not an atom mirror
   useEffect(() => {
     if (target === 'main' && !disabled && takeVoiceConversationStart(voiceStartRequest) && !voiceConversationActive) {
       // A start already waiting (a press during dictation or a status read) keeps its origin.
       if (!handoffRef.current) {
         setWakeCall(true)
+      }
+
+      // A wake-origin start claims the pending first-utterance handoff (owner
+      // gate: the main composer only — a tile composer must never consume the
+      // clip). Peek before taking so an offer aimed at another profile leaves
+      // the single-consumption slot untouched for its rightful owner.
+      const offer = peekWakeUtteranceOffer()
+
+      if (offer) {
+        const claimed = takeWakeUtteranceOffer()
+
+        wakeLeaseRef.current = claimed?.lease ?? null
       }
 
       startCall()

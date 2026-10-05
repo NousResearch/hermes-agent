@@ -1685,7 +1685,7 @@ slash:
   reload_mcp:
     description: "Reload MCP servers from config"
   resume:
-    description: "Resume a previously-named session"
+    description: "Browse previous sessions or resume one"
   sethome:
     description: "Set this chat as the home channel"
   update:
@@ -1796,6 +1796,8 @@ slash:
     description: "Cycle tool progress display: off -> new -> all -> verbose"
   footer:
     description: "Toggle gateway runtime-metadata footer on final replies"
+  mute:
+    description: "Silence this chat (no replies) until you send /mute again"
   yolo:
     description: "Toggle YOLO mode (skip all dangerous command approvals)"
   approvals:
@@ -1812,8 +1814,12 @@ slash:
     description: "Toggle the 'Hey Hermes' wake word listener"
   busy:
     description: "Control how messages behave while Hermes is working"
+  autoprune:
+    description: "Turn automatic pruning of old sessions on or off"
   tools:
     description: "Manage tools: /tools [list|disable|enable] [name...]"
+  mcp:
+    description: "Manage MCP servers and tools interactively"
   toolsets:
     description: "List available toolsets"
   skills:
@@ -1839,7 +1845,7 @@ slash:
   kanban:
     description: "Multi-profile collaboration board (tasks, links, comments)"
   reload:
-    description: "Reload .env, MCP servers (mcp) or skills (skills)"
+    description: "Reload .env (terminal), MCP servers (mcp) or the skills list (skills)"
   browser:
     description: "Connect browser tools to your live Chromium-family browser via CDP"
   plugins:

@@ -3,6 +3,9 @@ module-level label tables became call-time lookups, and error copy follows the a
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import hermes_yaml as yaml
 import pytest
 
 from agent import i18n
@@ -33,6 +36,24 @@ def test_describe_uses_catalog_entry_when_present(tmp_path, monkeypatch):
     finally:
         i18n.reset_language_cache()
 
+
+def test_registry_fallback_descriptions_match_bundled_english_catalog():
+    """Every canonical registry fallback must match a real bundled English entry."""
+    locales_dir = Path(__file__).resolve().parents[2] / "locales"
+    with (locales_dir / "en.yaml").open("r", encoding="utf-8") as catalog_file:
+        slash_catalog = (yaml.safe_load(catalog_file) or {}).get("slash", {})
+
+    mismatches = {}
+    for cmd in COMMAND_REGISTRY:
+        entry = slash_catalog.get(cmd.name)
+        catalog_description = entry.get("description") if isinstance(entry, dict) else None
+        if catalog_description != cmd.description:
+            mismatches[cmd.name] = {
+                "registry": cmd.description,
+                "catalog": catalog_description,
+            }
+
+    assert mismatches == {}
 
 def test_help_section_titles_localize_known_categories_and_pass_unknown_through():
     assert cli_info_mixin._help_section_title("Tools & Skills") == t("cli.help.section_tools_skills")

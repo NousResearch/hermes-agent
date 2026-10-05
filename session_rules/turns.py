@@ -299,7 +299,7 @@ _MERGED_SUMMARY_DELIMITER = "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]
 _HANDOFF_MARKER_PREFIX = "[CONTEXT COMPACTION — REFERENCE ONLY]"
 # Opening window the confirmation tokens must land in, and the tokens themselves.
 _PARAPHRASED_HANDOFF_WINDOW = 400
-_PARAPHRASED_HANDOFF_TOKENS = ("compact", "summary", "handoff")
+_PARAPHRASED_HANDOFF_TOKENS = ("compacted", "handoff")
 
 
 # Exact wire text of every shipped prefix, newest-first; stale directives must
@@ -392,17 +392,17 @@ def _content_text_for_contains(content: Any) -> str:
     return "" if content is None else content if isinstance(content, str) else str(content)
 
 
-def _starts_with_summary_prefix(text: str) -> bool:
-    """Return True if *text* begins with any known handoff prefix, or with the
-    bracketed compaction marker followed by compaction vocabulary in the opening
-    window (model-paraphrased handoff, #132934)."""
+def _starts_with_summary_prefix(text: str, paraphrased: bool = True) -> bool:
+    """Return True if *text* begins with any known handoff prefix, or (when
+    *paraphrased*) with the bracketed compaction marker followed by compaction
+    vocabulary in the opening window (model-paraphrased handoff, #132934)."""
     if text.startswith((
         SUMMARY_PREFIX,
         LEGACY_SUMMARY_PREFIX,
         *_HISTORICAL_SUMMARY_PREFIXES,
     )):
         return True
-    return _is_paraphrased_handoff_head(text)
+    return paraphrased and _is_paraphrased_handoff_head(text)
 
 
 def _is_paraphrased_handoff_head(text: str) -> bool:
@@ -419,20 +419,20 @@ def _is_paraphrased_handoff_head(text: str) -> bool:
     return any(token in window for token in _PARAPHRASED_HANDOFF_TOKENS)
 
 
-def classify_summary_content(content: Any) -> Optional[str]:
+def classify_summary_content(content: Any, paraphrased: bool = True) -> Optional[str]:
     """Classify how *content* relates to a compaction summary.
     Returns ``"standalone"`` (whole message is a handoff), ``"merged"`` (preserved content +
-    delimiter + summary body), or None."""
+    delimiter + summary body), or None. *paraphrased* enables the marker+vocabulary fallback."""
     text = _content_text_for_contains(content).lstrip()
     # Merged summaries carry the handoff prefix after the delimiter; detect it there too.
     if _MERGED_SUMMARY_DELIMITER in text:
         after = text.split(_MERGED_SUMMARY_DELIMITER, 1)[1].lstrip()
-        return "merged" if _starts_with_summary_prefix(after) else None
-    return "standalone" if _starts_with_summary_prefix(text) else None
+        return "merged" if _starts_with_summary_prefix(after, paraphrased) else None
+    return "standalone" if _starts_with_summary_prefix(text, paraphrased) else None
 
 
-def _is_context_summary_content(content: Any) -> bool:
-    return classify_summary_content(content) is not None
+def _is_context_summary_content(content: Any, paraphrased: bool = True) -> bool:
+    return classify_summary_content(content, paraphrased) is not None
 
 
 def _has_compressed_summary_metadata(message: Any) -> bool:
@@ -462,7 +462,10 @@ def _is_context_summary_message(message: Any) -> bool:
     """Return True for summary handoff messages by metadata or content."""
     if not isinstance(message, dict):
         return False
-    return _has_compressed_summary_metadata(message) or _is_context_summary_content(message.get("content"))
+    # Paraphrased echoes are model output; a user pasting the marker stays a user turn.
+    return _has_compressed_summary_metadata(message) or _is_context_summary_content(
+        message.get("content"), paraphrased=message.get("role") != "user"
+    )
 
 
 def _is_blank_user_turn(message: Any) -> bool:

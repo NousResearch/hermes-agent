@@ -3891,20 +3891,20 @@ Write only the summary body. Do not include any preamble or prefix."""
         return f"{SUMMARY_PREFIX}\n{text}" if text else SUMMARY_PREFIX
 
     @staticmethod
-    def _starts_with_summary_prefix(text: str) -> bool:
-        """Return True if *text* begins with any known handoff prefix."""
-        return _turns._starts_with_summary_prefix(text)
+    def _starts_with_summary_prefix(text: str, paraphrased: bool = True) -> bool:
+        """Return True if *text* begins with any known handoff prefix (or, when *paraphrased*, a paraphrased handoff head)."""
+        return _turns._starts_with_summary_prefix(text, paraphrased)
 
     @classmethod
-    def classify_summary_content(cls, content: Any) -> Optional[str]:
+    def classify_summary_content(cls, content: Any, paraphrased: bool = True) -> Optional[str]:
         """Classify how *content* relates to a compaction summary.
         Returns ``"standalone"`` (whole message is a handoff), ``"merged"`` (preserved content +
-        delimiter + summary body), or None."""
-        return _turns.classify_summary_content(content)
+        delimiter + summary body), or None. *paraphrased* enables the marker+vocabulary fallback."""
+        return _turns.classify_summary_content(content, paraphrased)
 
     @classmethod
-    def _is_context_summary_content(cls, content: Any) -> bool:
-        return _turns._is_context_summary_content(content)
+    def _is_context_summary_content(cls, content: Any, paraphrased: bool = True) -> bool:
+        return _turns._is_context_summary_content(content, paraphrased)
 
     @staticmethod
     def _has_compressed_summary_metadata(message: Any) -> bool:

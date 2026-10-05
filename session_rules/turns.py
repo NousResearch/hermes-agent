@@ -465,7 +465,7 @@ def _is_context_summary_message(message: Any) -> bool:
         return False
     # Paraphrased echoes are model output; a user pasting the marker stays a user turn.
     return _has_compressed_summary_metadata(message) or _is_context_summary_content(
-        message.get("content"), paraphrased=message.get("role") != "user"
+        message.get("content"), paraphrased=message.get("role") == "assistant"
     )
 
 

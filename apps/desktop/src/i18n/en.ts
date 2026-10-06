@@ -1,6 +1,7 @@
 // health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, multiplier/Free chips, the limit card), one key per string
 import { FIELD_DESCRIPTIONS, FIELD_LABELS } from '@/app/settings/constants'
 
+import { conversationSearchCopy } from './conversation-search'
 import { enAppTour } from './en_app_tour'
 import { enApproval } from './en_approval'
 import { enBackupTransfer } from './en_backup_transfer'
@@ -47,6 +48,7 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 import type { Translations } from './types'
 
 export const en: Translations = {
+  conversationSearch: conversationSearchCopy['en'],
   simplifiedAgents: simplifiedAgentsCopy['en'],
   externalOpenFailed: enExternalOpenFailed,
   githubPrLink: enGithubPrLink,

@@ -8,6 +8,7 @@ import type { TipId } from '@/lib/tips/catalog'
 // surface. Fully translated locale files may satisfy this interface directly;
 // partial locales should use `defineLocale()` so missing desktop-only strings
 // fall back to English while new keys remain type-checked.
+import type { ConversationSearchCopy } from './conversation-search'
 import type { PortalComposerCopy } from './portal-composer-types'
 import type { SimplifiedAgentsCopy } from './simplified-agents'
 import type { AppTourTranslations } from './types_app_tour'
@@ -645,6 +646,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     categories: Record<string, string>
     actions: Record<string, string>
   }
+
+  conversationSearch: ConversationSearchCopy
 
   // Find-in-page bar (⌘F). `close` reuses common.close.
   findInPage: {

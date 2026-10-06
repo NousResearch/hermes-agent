@@ -31,6 +31,7 @@ export const EARLIER_TIMELINE_ID = '__earlier-history__'
 export interface TimelineRevealRequest {
   id: string
   rowId?: number
+  kind?: 'match'
   signal: AbortSignal
   complete: (revealedId: string | false) => void
   /** Called synchronously by the transcript that took the request. A dispatcher waiting on a

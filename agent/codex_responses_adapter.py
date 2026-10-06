@@ -13,7 +13,7 @@ import uuid
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, TypeGuard
 
-from agent.message_sanitization import coerce_tool_name, deterministic_call_id
+from agent.message_sanitization import coerce_tool_name, deterministic_call_id, needs_reasoning_echo
 from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
 from hermes_cli.route_identity import normalize_route_base_url
 from session_rules.checkpoints import has_compaction_checkpoint, is_usable_checkpoint
@@ -90,6 +90,12 @@ def _takes_plaintext_reasoning(issuer_kind: Any) -> bool:
     return isinstance(issuer_kind, str) and issuer_kind.startswith("other:") and not any(
         base_url_host_matches(issuer_kind[len("other:"):], host) for host in ("openai.com", "azure.com")
     )
+
+
+def _requires_reasoning_text(issuer_kind: Any) -> bool:
+    """The endpoint 400s on a replayed reasoning item without non-empty ``reasoning_text``, even beside a blob
+    (DeepSeek, #133792). Decided by the shared reasoning-echo host policy."""
+    return _takes_plaintext_reasoning(issuer_kind) and needs_reasoning_echo(None, None, issuer_kind[len("other:"):])
 
 
 # Per-process throttle for the cross-issuer skip warning.
@@ -688,6 +694,8 @@ def _replay_reasoning_items(
                 _CROSS_ISSUER_WARN_EMITTED = True
             continue
         wire = {k: v for k, v in ri.items() if k not in ("id", "_issuer_kind", "_issuer_model", "_codex_output_index")}
+        if ri.get("type") == "reasoning" and _requires_reasoning_text(current_issuer_kind):
+            wire.setdefault("content", [{"type": "reasoning_text", "text": " "}])  # stored before the text was kept
         replayed.append(_ReplayItem.from_stored(ri, wire))
         if item_id:
             seen_item_ids.add(item_id)
@@ -1198,6 +1206,7 @@ def _preflight_encrypted(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> 
     return {
         "type": "reasoning", "encrypted_content": encrypted,
         "summary": _neutralize_harmony_structure(summary) if ctx.sanitize_harmony_tokens else summary,
+        **({"content": content} if content else {}),
     }
 
 
@@ -1602,6 +1611,8 @@ def _capture_encrypted_item(
     if isinstance(summary, list):
         texts = (getattr(part, "text", None) for part in summary)
         raw_item["summary"] = [{"type": "summary_text", "text": text} for text in texts if isinstance(text, str)]
+    if _requires_reasoning_text(issuer_kind) and (content := _reasoning_text_parts(item)):
+        raw_item["content"] = content
     return raw_item
 
 

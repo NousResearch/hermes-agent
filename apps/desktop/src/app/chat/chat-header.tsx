@@ -12,6 +12,7 @@ import type { SessionInfo } from '@/types/hermes'
 
 import { titlebarHeaderBaseClass, titlebarHeaderShadowClass, titlebarHeaderTitleClass } from '../shell/titlebar'
 
+import { ConversationSearch } from './conversation-search'
 import { ProfileTag } from './profile-tag'
 import { SessionActionsMenu } from './sidebar/session-actions-menu'
 
@@ -98,7 +99,7 @@ export function ChatHeader({
   return (
     <header className={cn(titlebarHeaderBaseClass, isRoutedSessionView && titlebarHeaderShadowClass)}>
       <div
-        className={cn(titlebarHeaderTitleClass, showProfileTag && 'flex items-center')}
+        className={cn(titlebarHeaderTitleClass, 'flex items-center')}
         style={{
           maxWidth:
             'calc(100vw - var(--titlebar-content-inset,0px) - var(--titlebar-tools-right) - var(--titlebar-tools-width) - 1.5rem)'
@@ -118,6 +119,7 @@ export function ChatHeader({
         >
           <ChatHeaderIdentitySlot sessionId={identitySessionId} title={title} />
         </SessionActionsMenu>
+        <ConversationSearch />
       </div>
     </header>
   )

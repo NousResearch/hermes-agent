@@ -24,32 +24,46 @@ def kind_and_body(approval_data: dict, command: str, description: str) -> tuple[
 
 
 def approval_text_prompt(adapter: Any, chat_id: str, session_key: str, request_id: str | None, command: str,
-                         description: str, prefix: str, why: str = "", audience: str = "", **flags: bool) -> str:
-    """The plain-text approval prompt for ``adapter``. An adapter that splits long messages gets the
-    default layout; one whose send cuts text gets ``_cutting_text_prompt``, and when even that cannot
-    show the whole command the request is marked Deny-only like a card that could not. The optional
-    ``why`` line rides as the reason's tail only on a prompt that offers every choice; otherwise it is
-    left out before the command is shortened or a choice dropped."""
-    from gateway.platforms.base_exec_approval import with_why
-    for reason in ((with_why(description, why), description) if why else (description,)):
-        text, deny_only = _text_prompt(adapter, chat_id, command, reason, prefix, audience=audience, **flags)
-        if not deny_only:
-            return text
-    from approval.gate import restrict_gateway_approval_text_to_deny
-    restrict_gateway_approval_text_to_deny(session_key, request_id)  # once, for the prompt actually sent
+                         description: str, prefix: str, why: str = "", audience: str = "", context: str = "",
+                         **flags: bool) -> str:
+    """The plain-text approval prompt for ``adapter`` (``text_prompt``); when it offers Deny alone the
+    request is marked Deny-only for typed answers as well as card taps."""
+    text, layout, _why_shown = text_prompt(adapter, chat_id, command, description, prefix, why, audience=audience,
+                                           context=context, **flags)
+    if layout == "deny":
+        from approval.gate import restrict_gateway_approval_text_to_deny
+        restrict_gateway_approval_text_to_deny(session_key, request_id)  # once, for the prompt actually sent
     return text
 
 
+def text_prompt(adapter: Any, chat_id: str, command: str, description: str, prefix: str, why: str = "",
+                audience: str = "", context: str = "", **flags: bool) -> tuple[str, str, bool]:
+    """``(prompt, layout, why shown)``, without marking the request. An adapter that splits long messages
+    gets the default layout (``"split"``) when its send can prove the prompt arrives whole; otherwise
+    ``_cutting_text_prompt``: instructions first with every choice (``"cut"``), or Deny alone (``"deny"``).
+    The optional ``why`` line rides as the reason's tail only on a prompt that offers every choice;
+    otherwise it is left out before the command is shortened or a choice dropped. The optional unverified
+    *context* (``approval.model_context``) follows the reason and that line, after a blank line."""
+    from gateway.platforms.base_exec_approval import with_why
+    section = f"\n\n{context}" if context else ""
+    for reason in ((with_why(description, why), description) if why else (description,)):
+        text, deny_only, split = _text_prompt(adapter, chat_id, command, reason + section, prefix, audience=audience,
+                                              **flags)
+        if not deny_only:
+            break
+    return text, "deny" if deny_only else "split" if split else "cut", reason != description
+
+
 def _text_prompt(adapter: Any, chat_id: str, command: str, description: str, prefix: str,
-                 audience: str = "", **flags: bool) -> tuple[str, bool]:
-    """``(prompt, deny_only)`` without registering anything."""
+                 audience: str = "", **flags: bool) -> tuple[str, bool, bool]:
+    """``(prompt, deny_only, split)`` without registering anything; ``split``: the default layout."""
     from gateway.platforms.base_exec_approval import send_cannot_prove_whole
     from gateway.run import _format_exec_approval_fallback
     if getattr(adapter, "splits_long_messages", True):
         text = _format_exec_approval_fallback(command, description, prefix, audience=audience, **flags)
         if not send_cannot_prove_whole(adapter, chat_id, text):  # a capped split drops the instructions too
-            return text, False
-    return _cutting_text_prompt(adapter, chat_id, command, description, prefix, audience=audience, **flags)
+            return text, False, True
+    return *_cutting_text_prompt(adapter, chat_id, command, description, prefix, audience=audience, **flags), False
 
 
 def _cutting_text_prompt(adapter: Any, chat_id: str, command: str, description: str, prefix: str, *,

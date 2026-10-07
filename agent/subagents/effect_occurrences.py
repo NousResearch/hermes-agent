@@ -28,6 +28,7 @@ from collections import Counter
 from typing import Any, Iterator, Optional
 
 from agent.message_metadata import MESSAGE_UID, TOOL_CALL_UID, TOOL_CALL_UIDS
+from approval.model_context import without_context_args
 from session_rules.tool_result_pairing import possible_calls
 from session_rules.tool_outcomes import is_unfinished_tool_result
 from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
@@ -84,13 +85,25 @@ def _apply(occ: Optional[_Occurrence], row: dict[str, Any]) -> None:
         occ.state = _DONE if _is_conclusive(row) else _UNKNOWN
 
 
+def _differ(calls: list[dict[str, Any]]) -> bool:
+    """Whether *calls* are not all equal, by name and arguments as stored. A terminal call's approval context only
+    describes it: where one carries some, what the calls run decides, as the fence identifies it."""
+    from agent.subagents.effect_fence import _args, _underlying, operation_digest  # health: allow PLC0415 -- the fence imports this module
+    if len({json.dumps(call.get("function"), sort_keys=True, default=str) for call in calls}) < 2:
+        return False
+    runs = [_underlying((call.get("function") or {}).get("name") or "", _args(call)) for call in calls]
+    if all(without_context_args(tool, args) == args for run in runs for tool, args in run):
+        return True
+    return len({tuple(operation_digest(tool, args) for tool, args in run) for run in runs}) > 1
+
+
 def _settle(candidates: list[_Occurrence], row: dict[str, Any], shared: dict[tuple[int, ...], tuple[list, list]]) -> None:
     """Pair *row* with the one candidate it can answer. Equal calls are interchangeable; a row that different calls
     could own waits in *shared*, since reply order says nothing about which of them it answers."""
     if len(candidates) > 1:
         hits = possible_calls([occ.call for occ in candidates], [occ.uid for occ in candidates], row)
         candidates = [candidates[i] for i in hits]
-    if len({json.dumps(occ.call.get("function"), sort_keys=True, default=str) for occ in candidates}) > 1:
+    if _differ([occ.call for occ in candidates]):
         shared.setdefault(tuple(map(id, candidates)), (candidates, []))[1].append(_is_conclusive(row))
         return
     _apply(_pick(candidates), row)

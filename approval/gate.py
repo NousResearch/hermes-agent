@@ -57,6 +57,7 @@ from approval.floors import (
 )
 from approval.gateway_wait import _await_gateway_decision, live_entries
 from approval.gate_cards import _gateway_command_prompt, _kept_jobs, _kind_field
+from approval.model_context import _cli_prompt_choice, _command_prompt_context, _human_gateway_prompt
 from approval.policy_breaker import policy_denial
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
@@ -1341,7 +1342,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
                is_ask: bool, smart: bool = False, pending_body=None, runs_on: str | None = None,
                why=None, boundary=None, effect=None, once_only: bool = False,
-               kind: str = "command", jobs: Optional[list] = None, file_diff: dict | None = None) -> dict:
+               kind: str = "command", jobs: Optional[list] = None, file_diff: dict | None = None,
+               explanation: dict | None = None, human_description: str | None = None) -> dict:
     """Ask a human (after the optional guardian-LLM step) and turn the answer into the gate result.
 
     ``kind`` picks the card every surface draws (sent only when not ``command``); ``jobs`` (a batched schedule
@@ -1365,6 +1367,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     command (:func:`_saved_choice_context`), built only once a human is asked; every surface shows
     it as one line saying which policy asked. ``once_only`` asks for the same one-call answer from
     the caller (a connector effect whose recipients or account the card could not name).
+    ``explanation``/``human_description``: the command gate's unverified model context, shown by the built-in
+    human prompts only (approval/model_context.py); ``description`` stays the only authority.
     """
     from agent.redact import redact_approval_display
 
@@ -1460,6 +1464,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                                             for job in jobs or ()]))
             # Typed rule an expired card may still save for next time (approval/expired_rules.py).
             data.update(rule_proposal_field(pattern_keys, allow_permanent=allow_permanent, kind=spec.noun))
+            notify_cb, data = _human_gateway_prompt(notify_cb, data, explanation, human_description)
             # Neither a once-only answer nor a card read from another account record shares a parallel call's prompt;
             # nor does a job card (two cards naming one job can list different jobs: a follower would adopt the other's ticks).
             decision = _await_gateway_decision(session_key, notify_cb, data, surface="gateway",
@@ -1503,18 +1508,10 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             )
 
     # CLI interactive: single combined prompt, wrapped in the pre/post plugin hooks.
-    prompt_command, prompt_description = command, description
-    if spec.redact_cli:
-        prompt_command = redact_approval_display(command)
-        prompt_description = redact_approval_display(description)
-    hook_kwargs = dict(command=prompt_command, description=prompt_description, pattern_key=pattern_key,
-                       pattern_keys=list(pattern_keys), session_key=session_key, surface="cli")
-    approval_context._fire_approval_hook("pre_approval_request", **hook_kwargs)
-    choice = prompt_dangerous_approval(prompt_command, prompt_description, allow_permanent=allow_permanent,
-                                       allow_session=not one_shot, smart_denied=smart_denied, kind=kind, jobs=jobs,
-                                       approval_callback=approval_callback, why=why_text, pattern_key=pattern_key,
-                                       is_command=spec.noun == "command")
-    approval_context._fire_approval_hook("post_approval_response", **hook_kwargs, choice=choice)
+    choice = _cli_prompt_choice(spec, command=command, description=description, human_description=human_description,
+                                pattern_key=pattern_key, pattern_keys=pattern_keys, session_key=session_key, why=why_text,
+                                allow_permanent=allow_permanent, allow_session=not one_shot, smart_denied=smart_denied,
+                                approval_callback=approval_callback, kind=kind, jobs=jobs)
     if choice == "timeout":
         return deny(spec.cli_timeout, "timeout")
     if choice == "cancelled":
@@ -1798,15 +1795,16 @@ def check_preconfirmed_command_guards(command: str, env_type: str, has_host_acce
 
 def check_all_command_guards(command: str, env_type: str,
                              approval_callback=None,
-                             has_host_access: bool = False) -> dict:
+                             has_host_access: bool = False, approval_context: dict | None = None) -> dict:
     """Run all pre-exec security checks and return a single approval decision. Plugins that
     want to veto or escalate a command do it from ``pre_tool_call``.
-    ``has_host_access``: a Docker sandbox with bind-mounted host paths takes the normal flow."""
-    return _command_guards(command, env_type, approval_callback, has_host_access, use_prepared=True)
+    ``has_host_access``: a Docker sandbox with bind-mounted host paths takes the normal flow.
+    ``approval_context``: the model's optional purpose/effect/risk, sanitised and shown only if a human is asked."""
+    return _command_guards(command, env_type, approval_callback, has_host_access, use_prepared=True, model_context=approval_context)
 
 
 def _command_guards(command: str, env_type: str, approval_callback, has_host_access: bool, *,
-                    use_prepared: bool) -> dict:
+                    use_prepared: bool, model_context: dict | None = None) -> dict:
     if (floor := _floor_verdict(command, env_type, has_host_access)) is not None:
         return floor
 
@@ -1865,6 +1863,7 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         smart=approval_mode == "smart" and not unread and _SCAN_INCOMPLETE_DESCRIPTION not in keys,
         once_only=wiped is not None,  # two identical wipes asked at once are two answers
         runs_on=env_type, boundary=lambda: card_boundary(env_type, has_host_access),
+        **_command_prompt_context(command, pending[1], description, model_context),
     )
 
 

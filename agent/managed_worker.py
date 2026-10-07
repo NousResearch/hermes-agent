@@ -202,11 +202,11 @@ class WorkerChannel:
 ACTIVITY_FRAME_SECONDS = 30
 ACTIVITY_FRAME = {'type': 'activity'}
 # The approval card fields a worker forwards and its owner admits (gateway/session_managed_worker.py):
-# one set, so a field the gate adds (``runs_on``, ``boundary``, ``why``, the connector ``effect``) is never
-# stripped on one side and refused on the other.
+# one set, so a field the gate adds (``runs_on``, ``boundary``, ``why``, the connector ``effect``,
+# ``scanner_description``) is never stripped on one side and refused on the other.
 APPROVAL_FRAME_FIELDS = frozenset({'request_id', 'command', 'description', 'allow_session', 'allow_permanent',
                                    'smart_denied', 'edit', 'runs_on', 'boundary', 'why', 'effect', 'kind', 'jobs',
-                                   'optional', 'file_diff', 'shell_masked'})
+                                   'optional', 'file_diff', 'shell_masked', 'scanner_description'})
 
 
 def activity_interval(wedge_timeout):
@@ -302,6 +302,8 @@ def _die_with_owner(delay=ORPHAN_GRACE_SECONDS, before=None):
 class WorkerControls:
     # Set when the owner reads ``shell_masked``: *command* is a shell command, and whether it is masked already.
     tags_shell = False
+    # Set when the owner reads ``scanner_description``: only then may *description* carry the model's context.
+    reads_context = False
 
     def __init__(self, channel, route, stream=None):
         self.channel, self.route = channel, route
@@ -407,6 +409,8 @@ class WorkerControls:
             # Neither the tag nor its ``source`` survives the frame, and every owner surface asks for ``force``.
             frame['command'] = redact_approval_display(data['command'], force=True)
             frame['shell_masked'] = True
+        if 'scanner_description' in frame and not getattr(self, 'reads_context', False):
+            frame['description'] = frame.pop('scanner_description')  # an older owner refuses the field: the plain prompt
         self.channel.send('approval', data={**frame, **({'optional': True} if is_optional_card(data) else {})})
 
         def settled(_reason):
@@ -587,6 +591,7 @@ def execute(frame, channel, controls_in=None):
         controls = WorkerControls(channel, frame['route'], controls_in)
     request = worker_request(frame)
     controls.tags_shell = request.get('approval_shell_v1') is True
+    controls.reads_context = request.get('approval_context_v1') is True
     register_gateway_notify(frame['route'], controls.approval)
     agent = None
     turn_done = threading.Event()  # ends forward_activity

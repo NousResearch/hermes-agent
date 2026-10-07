@@ -6002,6 +6002,7 @@ export interface CanonicalPendingPrompt {
   choices: string[]
   command?: string | null
   description?: string | null
+  scanner_description?: string | null
   approval_kind?: 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | 'spend' | null
   optional?: boolean | null
   edit?: Record<string, unknown> | null

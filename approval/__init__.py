@@ -1,6 +1,7 @@
 """The approval gate: dangerous-command and write approval, and the prompts that ask a person.
 
 - ``gate``: the command gate flow and per-session approval state.
+- ``model_context``: the unverified purpose/effect/risk a terminal call may add to its approval prompt.
 - ``context``: who is asking, from where, under which ``approvals.*`` policy.
 - ``floors``: pre-gate floors, decisions that never reach a prompt.
 - ``smart``: the auxiliary-LLM risk verdict.

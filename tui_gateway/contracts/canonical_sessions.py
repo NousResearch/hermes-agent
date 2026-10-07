@@ -132,6 +132,8 @@ class CanonicalPendingPrompt(Result):
     choices: list[str]
     command: str | None = None
     description: str | None = None
+    # Present when ``description`` goes on with the model's unverified context: the text before that context.
+    scanner_description: str | None = None
     # Which approval card (``ApprovalKind``); absent = command. Not ``kind``: that names the prompt type.
     approval_kind: Literal['command', 'access', 'network', 'schedule', 'schedule_edit', 'spend'] | None = None
     # A job Hermes suggested: typing a message instead of answering dismisses the card. Absent = required.

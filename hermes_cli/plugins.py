@@ -1515,11 +1515,13 @@ def _changed_call(tool_name: str, seen_args: Optional[list[Any]], final_args: An
     back in between differs from the second only. None: the caller kept none."""
     if seen_args is None:
         return ""
+    from approval.model_context import without_context_args
     from approval.tool_policy import _format_invocation, _mask_secret_fields
     from tools.arg_coercion import coerce_tool_args
 
-    *earlier, final = (coerce_tool_args(tool_name, copy.deepcopy(args)) if isinstance(args, dict) else {}
-                       for args in (*seen_args, final_args))
+    # A terminal call's model-written approval context never runs, and this list would show it without its heading.
+    *earlier, final = (without_context_args(tool_name, coerce_tool_args(tool_name, copy.deepcopy(args)))
+                       if isinstance(args, dict) else {} for args in (*seen_args, final_args))
 
     def text(args: dict[str, Any], name: str) -> Optional[str]:  # JSON: Python takes True and 1 for the same value
         return json.dumps(args[name], sort_keys=True, default=repr) if name in args else None

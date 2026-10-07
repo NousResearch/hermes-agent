@@ -42,6 +42,7 @@ from typing import Any
 from agent.redact import (REDACT_WALK_DEPTH_MARKER, REDACT_WALK_MAX_DEPTH, is_secret_field_name,
                           redact_approval_display)
 from approval.gate import _run_approval_gate
+from approval.model_context import without_context_args
 from approval import context as approval_context
 from hermes_cli.config_read_errors import FailedConfigRead
 
@@ -328,7 +329,8 @@ def _is_credential_name(name: str) -> bool:
 
 
 def _display_invocation(tool_name: str, args: Any) -> str:
-    return _format_invocation(tool_name, _mask_secret_fields(args))
+    # A terminal call's model-written approval context is left out (approval.model_context.without_context_args).
+    return _format_invocation(tool_name, _mask_secret_fields(without_context_args(tool_name, args)))
 
 
 def _format_invocation(tool_name: str, masked_args: Any) -> str:

@@ -22,7 +22,8 @@ def prompt_dangerous_approval(command: str, description: str, timeout_seconds: i
                               allow_permanent: bool = True, approval_callback=None,
                               *, allow_session: bool = True, smart_denied: bool = False,
                               title: str | None = None, why: str | None = None, kind: str = "command",
-                              jobs: list | None = None, pattern_key: str = "", is_command: bool = True) -> str:
+                              jobs: list | None = None, pattern_key: str = "", is_command: bool = True,
+                              scanner_description: str | None = None) -> str:
     """Prompt the user to approve a dangerous command (CLI only).
 
     allow_permanent=False hides [a]lways. allow_session=False hides
@@ -38,6 +39,8 @@ def prompt_dangerous_approval(command: str, description: str, timeout_seconds: i
     pattern_key: with ``kind``, tells a job suggestion, which the person may dismiss by typing a message.
     jobs: a batched schedule card's ``{index, name, summary}`` rows; a callback that accepts them may
     return a choice carrying ``include`` (the 1-based jobs kept).
+    scanner_description: the start of ``description`` that the command gate appended its unverified model context
+    to (``approval.model_context.split_context_block``), if it did; passed only to callbacks that accept it.
     approval_callback: CLI prompt_toolkit callback ``(command, description, *,
     allow_permanent=True, allow_session=True, smart_denied=False) -> str``; legacy
     signatures keep working while both keywords hold their defaults.
@@ -64,7 +67,8 @@ def prompt_dangerous_approval(command: str, description: str, timeout_seconds: i
         human.outcome = choice = _ask_human(command, description, timeout_seconds, allow_permanent,
                                             approval_callback, allow_session, smart_denied, title=title, why=why,
                                             kind=kind, jobs=jobs,
-                                            optional=is_optional_card({"kind": kind, "pattern_key": pattern_key}))
+                                            optional=is_optional_card({"kind": kind, "pattern_key": pattern_key}),
+                                            scanner_description=scanner_description)
         return choice
 
 
@@ -127,7 +131,7 @@ def callback_accepts(callback, keyword: str) -> bool:
 def _ask_human(command: str, description: str, timeout_seconds: int, allow_permanent: bool,
                approval_callback, allow_session: bool, smart_denied: bool, title: str | None = None,
                why: str | None = None, kind: str = "command", jobs: list | None = None,
-               optional: bool = False) -> str:
+               optional: bool = False, scanner_description: str | None = None) -> str:
     # Redact before any user-visible rendering; the original `command` still executes after approval. Same redactor as
     # memory/log sanitization so tokens mask consistently across surfaces.
     from agent.redact import redact_approval_display
@@ -149,6 +153,9 @@ def _ask_human(command: str, description: str, timeout_seconds: int, allow_perma
                                   else {}),
                                **({"jobs": jobs} if jobs and callback_accepts(approval_callback, "jobs") else {}),
                                **({"optional": True} if optional and callback_accepts(approval_callback, "optional")
+                                  else {}),
+                               **({"scanner_description": redact_approval_display(scanner_description)}
+                                  if scanner_description and callback_accepts(approval_callback, "scanner_description")
                                   else {})}
             return approval_callback(display_command, display_description, **callback_kwargs)
         except Exception as e:

@@ -124,6 +124,8 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     request['schedule_outcome_v1'] = True
     # This owner reads ``shell_masked`` on an approval frame (an older one refuses the unknown field).
     request['approval_shell_v1'] = True
+    # This owner reads ``scanner_description`` beside a description with the model's context.
+    request['approval_context_v1'] = True
     # This owner holds the chat's prompt-cache miss ledger between workers (``_hold_cache_miss``).
     from agent.prompt_cache_lifecycle.miss import held_state
     request[CACHE_MISS_FIELD] = held_state(authority.profile_id, scope['session_id'])

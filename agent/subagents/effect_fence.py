@@ -26,6 +26,7 @@ from typing import Any, Callable, Optional
 
 from agent.message_metadata import MESSAGE_UID, TOOL_CALL_UID, TOOL_CALL_UIDS
 from agent.subagents.effect_occurrences import _occurrence_uids, pending_calls
+from approval.model_context import without_context_args
 from session_rules.tool_outcomes import is_unfinished_tool_result
 
 logger = logging.getLogger(__name__)
@@ -71,7 +72,9 @@ def carry_fence(previous: str, current: str, *, home: Optional[Path] = None) -> 
 
 
 def operation_digest(tool: str, args: Any) -> str:
-    """The redacted, stable identity of one call: equal for equal tool + canonical arguments."""
+    """The redacted, stable identity of one call: equal for equal tool + canonical arguments. A terminal
+    call's model-written approval context never changes what runs, so it is not part of the identity."""
+    args = without_context_args(tool, args)
     canon = json.dumps(args if isinstance(args, dict) else {}, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(f"{tool}\0{canon}".encode()).hexdigest()[:24]
 

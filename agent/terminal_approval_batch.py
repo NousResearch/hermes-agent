@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from approval.boundary import availability as boundary_availability
+from approval.model_context import without_context_args
 from tools.context import propagate_context_to_thread
 
 _batch: contextvars.ContextVar[Any] = contextvars.ContextVar("terminal_approval_batch", default=None)
@@ -79,8 +80,13 @@ class _TerminalSlot:
                     self.guard_key = (command, config["env_type"], tt._docker_has_host_access(config))
                     # Consent is prepared before device_dispatch checks the route, so check it here:
                     # the card says the computer is unavailable instead of implying it will run there.
+                    # The context is passed only when the call has some: a backend still running after an update
+                    # loads this file on its first tool call, beside the ``terminal_tool`` it already held.
+                    context = {key: ref.args[f"approval_{key}"] for key in ("purpose", "effect", "risk")
+                               if ref.args.get(f"approval_{key}")}
                     with boundary_availability(_device_availability(self.batch.task_id, config)):
-                        self.decision = tt._check_all_guards(*self.guard_key)
+                        self.decision = tt._check_all_guards(
+                            *self.guard_key, **({"approval_context": context} if context else {}))
                 finally:
                     reset_current_observability_context(tokens)
         finally:
@@ -304,9 +310,11 @@ def _prepared_args_view(args):
     registry handler runs, so a prepared snapshot that spelled out the default
     (``device: "agent"``, ``""`` or ``null``) reaches the guard without that
     key. Compare in that shape, by dispatch's own rule; any other argument
-    change must still be refused (#171805).
+    change must still be refused (#171805). The approval context only
+    describes the call in its prompt, so it is left out as well.
     """
     from tools.user_device.descriptor import is_agent_device  # health: allow PLC0415 -- leaf descriptor helper
+    args = without_context_args("terminal", args)
     if isinstance(args, dict) and "device" in args and is_agent_device(args["device"]):
         return {key: value for key, value in args.items() if key != "device"}
     return args

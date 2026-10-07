@@ -11050,6 +11050,18 @@
             "default": null,
             "title": "Description"
           },
+          "scanner_description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Scanner Description"
+          },
           "approval_kind": {
             "anyOf": [
               {

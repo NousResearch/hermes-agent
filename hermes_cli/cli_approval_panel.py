@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from agent.i18n import t
 from hermes_cli.cli_approval_kinds import (JOBS_PAGE, approval_card, batch_checklist, batch_full_text, jobs_page,
                                            typing_past_suggestion)
-from hermes_cli.cli_tui_wrap import _num_prefix, _wrap_rows
+from hermes_cli.cli_tui_wrap import _context_rows, _num_prefix, _wrap_rows
 
 
 @dataclass(frozen=True)
@@ -36,14 +36,15 @@ LONG_COMMAND = 70
 
 def print_full_approval_text(state: dict) -> None:
     """"Show full command": the whole command and description to scrollback, where the terminal can
-    scroll them; the panel keeps its fixed row budget. Escaped like every approval surface, so a raw
-    escape or bidi character cannot recolour, reorder or hide part of it."""
+    scroll them; the panel keeps its fixed row budget. The unverified model context follows whole, under its
+    own heading. Escaped like every approval surface, so a raw escape or bidi character cannot recolour,
+    reorder or hide part of it."""
     from agent.redact_approval_display import sanitize_command_for_display
     from cli import _BOLD, _RST, _cprint
 
     parts = [f"\n{_BOLD}{t('cli.tui.approval_title')}{_RST}", sanitize_command_for_display(state["command"])]
-    if state.get("description"):
-        parts += ["", sanitize_command_for_display(state["description"])]
+    for text in filter(None, (state.get("description"), state.get("context"))):
+        parts += ["", sanitize_command_for_display(text)]
     _cprint("\n".join(parts) + "\n")
 
 
@@ -140,8 +141,14 @@ def approval_panel_layout(state: dict, available: int) -> ApprovalPanelLayout:
         cmd_wrapped = cmd_wrapped[:keep] + wrap(t(notice), inner_text_width)
 
     # Remaining rows go to the description, capped at 10.
+    room = available - len(cmd_wrapped) - len(choice_wrapped)
     desc_wrapped, compact, description_cut, top_note = _description_part(
-        state, description, available - len(cmd_wrapped) - len(choice_wrapped), compact, wrap, inner_text_width)
+        state, description, room, compact, wrap, inner_text_width)
+    # The unverified model context (``state["context"]``): its own section in the rows all of the above leaves,
+    # so it changes nothing else here, and none after a description that is absent or cut. The rows are the
+    # normally spaced panel's: one without separator blanks has cut its description or has under 5 rows left.
+    if desc_wrapped and not description_cut:
+        desc_wrapped += _context_rows(wrap, state.get("context"), inner_text_width, room - 6 - len(desc_wrapped))
     return ApprovalPanelLayout(
         title, box_width, cmd_wrapped, choice_wrapped, desc_wrapped, compact, body_cut, description_cut, top_note)
 

@@ -1570,12 +1570,8 @@ class SendResult:
     # Extra ids (send order) of a split payload; ``message_id`` is then the LAST id (edits target the newest chunk).
     continuation_message_ids: tuple = ()
     link_fallback: bool = False  # a media URL went out as text in place of a refused upload: not delivered media
-    # SEND_ERROR_KINDS member (failures only) via :func:`classify_send_error`: branch on it, not on ``error`` text.
-    error_kind: Optional[str] = None
-    # ``None`` keeps the legacy contract (a successful send reached the user). An adapter that
-    # intentionally discards a send (e.g. route-specific interim commentary suppression) sets
-    # ``False`` so consumers don't record invisible text as delivered and dedup a later final.
-    delivered: Optional[bool] = None
+    error_kind: Optional[str] = None  # SEND_ERROR_KINDS member (failures only) via classify_send_error(); not ``error`` text
+    delivered: Optional[bool] = None  # False = adapter discarded it (e.g. suppressed commentary): never dedup a final
 
 
 # Longest server ``retry_after`` ``_send_with_retry`` will sleep inline. Longer penalties return the

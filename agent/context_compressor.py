@@ -65,6 +65,7 @@ from session_rules.turns import (
     _DB_PERSISTED_MARKER,
     _HANDOFF_MARKER_PREFIX,
     _HISTORICAL_SUMMARY_PREFIXES,
+    _HISTORICAL_TASK_SECTION_RE,
     _IMAGE_PART_TYPES,
     _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT,
     _MERGED_PRIOR_CONTEXT_HEADER,
@@ -1096,12 +1097,6 @@ _PATH_MENTION_RE = re.compile(r"(?:/|~/?|[A-Za-z]:\\)[^\s`'\")\]}<>]+")
 # MEDIA delivery directives must not reach the summarizer — if one leaks into the summary, the downstream
 # model may re-emit it as an active directive on the next turn, triggering bogus attachment sends (#14665).
 _MEDIA_DIRECTIVE_RE = re.compile(r"MEDIA:\S+")
-# Pre-#44454 alias. A summarizer that still emits it must be replaced, not prepended.
-_LEGACY_ACTIVE_TASK_HEADING = "## Active Task"
-_TASK_SNAPSHOT_HEADINGS = (HISTORICAL_TASK_HEADING, _LEGACY_ACTIVE_TASK_HEADING)
-_HISTORICAL_TASK_SECTION_RE = re.compile(
-    rf"(?ms)^(?:{'|'.join(re.escape(heading) for heading in _TASK_SNAPSHOT_HEADINGS)})\s*\n.*?(?=^## |\Z)"
-)
 
 
 def _redact_compaction_text(text: Any) -> str:

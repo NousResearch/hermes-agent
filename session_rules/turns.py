@@ -167,6 +167,12 @@ _EMPTY_TOOL_RESPONSE_NUDGE = (
 
 
 HISTORICAL_TASK_HEADING = "## Historical Task Snapshot"
+# Pre-#44454 alias. A summarizer that still emits it must be replaced, not prepended.
+_LEGACY_ACTIVE_TASK_HEADING = "## Active Task"
+_TASK_SNAPSHOT_HEADINGS = (HISTORICAL_TASK_HEADING, _LEGACY_ACTIVE_TASK_HEADING)
+_HISTORICAL_TASK_SECTION_RE = re.compile(
+    rf"(?ms)^(?:{'|'.join(re.escape(heading) for heading in _TASK_SNAPSHOT_HEADINGS)})\s*\n.*?(?=^## |\Z)"
+)
 
 
 SUMMARY_PREFIX = (
@@ -410,13 +416,13 @@ def _is_paraphrased_handoff_head(text: str) -> bool:
 
     The marker alone is not enough (a reply could quote it while discussing
     compaction), so the boilerplate AFTER the marker must carry compaction
-    vocabulary (the marker's own words never count) and the body must keep a
-    template "## " section, which an explanatory reply lacks."""
+    vocabulary (the marker's own words never count) and the body must keep the
+    task-snapshot section every committed summary is grounded with."""
     if not text.startswith(_HANDOFF_MARKER_PREFIX):
         return False
     head_end = len(_HANDOFF_MARKER_PREFIX)
     window = text[head_end:head_end + _PARAPHRASED_HANDOFF_WINDOW].lower()
-    return any(token in window for token in _PARAPHRASED_HANDOFF_TOKENS) and bool(re.search(r"(?m)^##\s", text))
+    return any(token in window for token in _PARAPHRASED_HANDOFF_TOKENS) and bool(_HISTORICAL_TASK_SECTION_RE.search(text))
 
 
 def classify_summary_content(content: Any, paraphrased: bool = False) -> Optional[str]:

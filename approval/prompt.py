@@ -222,6 +222,10 @@ def _attempt(name: str, choice, failure, fallback) -> dict:
     return {"selected": True, "choice": choice, "failure": failure, "fallback": fallback, "name": name}
 
 
+# ``approvals.<name>_mode: ask`` runs: no built-in surface exists to fall back to.
+UNATTENDED_SURFACES = frozenset({"cron", "single_query", "unattended"})
+
+
 def _present_with_selected_transport(*, command: str, description: str, pattern_key: str,
                                      pattern_keys: list[str], session_key: str, surface: str,
                                      allow_session: bool, allow_permanent: bool) -> dict:
@@ -233,6 +237,8 @@ def _present_with_selected_transport(*, command: str, description: str, pattern_
     name, fallback = _ctx._get_approval_transport_config()
     if name == "builtin":
         return {"selected": False}
+    if surface in UNATTENDED_SURFACES:
+        fallback = None  # nobody is at a built-in prompt, so a failed transport denies
 
     try:
         registered = get_plugin_manager().get_approval_transport(name)

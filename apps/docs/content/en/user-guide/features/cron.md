@@ -1742,3 +1742,13 @@ Cron jobs run in a completely fresh agent session. The prompt must contain every
 Scheduled task prompts are scanned for prompt-injection and credential-exfiltration patterns at creation and update time. Prompts containing invisible Unicode tricks, SSH backdoor attempts, or obvious secret-exfiltration payloads are blocked.
 
 A `curl` that sends an `Authorization` header built from a secret variable is blocked for every host, `api.github.com` included. For GitHub API calls from a scheduled job, have the prompt use `gh api ...` (the `gh` CLI uses its own stored login; with a container or agent `HOME`, log in under that home), or put the request in a [script](#no-agent-mode-script-only-jobs) under `~/.hermes/scripts/` and give it a token through [`terminal.env_passthrough`](#giving-a-script-a-credential) under a name of your own (e.g. `MY_GITHUB_PAT`). `GITHUB_TOKEN` and `GH_TOKEN` are Hermes-managed credentials and are never passed through. Skill bodies attached with `--skill` get the looser assembled-prompt scan, so the bundled GitHub skills' authenticated `curl` examples still load.
+
+### Dangerous commands in cron jobs
+
+A cron job has nobody watching, so when the agent reaches a command the [approval system](../security.md#dangerous-command-approval) would normally prompt for, `approvals.cron_mode` decides what happens:
+
+| `cron_mode` | Behavior |
+|---|---|
+| `deny` (default) | The command is blocked instantly and the agent is told to find another path. |
+| `ask` | The job **pauses for review**: the request goes out through your selected [approval transport](./plugins.md#approval-transports) (for example a phone push) and the job resumes with your answer. No transport selected means `deny`. See [Pausing unattended runs for review](../security.md#pausing-unattended-runs-for-review). |
+| `approve` | Every flagged command is auto-approved — only for a profile whose cron jobs you fully trust. |

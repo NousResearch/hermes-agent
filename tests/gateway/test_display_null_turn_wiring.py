@@ -49,6 +49,7 @@ def _wire(user_config, **runner_attrs):
             _service_tier=None,
             _consume_pending_turn_sidecar_notes=lambda key: [],
             _reply_will_be_spoken=lambda source, message_type: False,
+            _session_reasoning_override_active=lambda key: False,
             **runner_attrs,
         ),
         _make_bg_review_callbacks=lambda: (lambda message: None, lambda: None),

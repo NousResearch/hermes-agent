@@ -10,7 +10,9 @@ from typing import Any
 
 from tui_gateway import git_probe
 
+from .agent_factory import _explicit_reasoning_override
 from .method_ctx import bind_module
+from .model_switch import _session_profile_runtime_scope
 
 
 def _normalize_completion_path(path_part: str) -> str:
@@ -567,6 +569,16 @@ def _workdir_row_model_config(session: dict) -> tuple[str, dict]:
             logger.debug("custom provider identity recovery failed (db row)", exc_info=True)
     if (reasoning := session.get("create_reasoning_override")) is not None:
         model_config["reasoning_config"] = reasoning
+        from hermes_constants import parse_reasoning_effort
+        intent = session.get("reasoning_user_override")
+        if intent is None:
+            # Judge against the session's OWN profile default (bare _load_cfg() reads the launch profile).
+            with _session_profile_runtime_scope({"profile_home": session.get("profile_home") or None},
+                                                hydrate_secrets=False):
+                agent_cfg = _load_cfg().get("agent")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+                profile_effort = parse_reasoning_effort((agent_cfg or {}).get("reasoning_effort"))
+            intent = _explicit_reasoning_override(reasoning, profile_effort)
+        model_config["reasoning_user_override"] = intent
     if (service_tier := session.get("create_service_tier_override")) is not None:
         # "" is the in-memory sentinel for an explicit normal tier (bypasses _make_agent's profile fallback); persist a
         # durable marker so resume can tell it from an inherited tier.

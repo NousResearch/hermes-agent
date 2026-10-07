@@ -171,11 +171,11 @@ def _docker_has_host_access(config: dict[str, Any]) -> bool:
 
 
 def _check_all_guards(command: str, env_type: str,
-                      has_host_access: bool = False) -> dict:
+                      has_host_access: bool = False, approval_context: dict | None = None) -> dict:
     """Delegate to the consolidated command guard with the CLI callback."""
     return _check_all_guards_impl(command, env_type,
                                   approval_callback=_get_approval_callback(),
-                                  has_host_access=has_host_access)
+                                  has_host_access=has_host_access, approval_context=approval_context)
 
 
 from terminal_backends.environment import EnvironmentConnectionError
@@ -1294,18 +1294,16 @@ class _ApprovalVerdict:
     approved_run: bool = False
 
 
-def _run_approval_guards(command: str, env_type: str, config: dict[str, Any], *, force: bool) -> _ApprovalVerdict:
+def _run_approval_guards(command: str, env_type: str, config: dict[str, Any], *, force: bool, approval_context: dict | None = None) -> _ApprovalVerdict:
     """Run the command guards; ``force`` skips the approval layers but not the floor
-    (``check_preconfirmed_command_guards``).
-    Raises :class:`_Rejected` when the command may not run (denied, or pending
-    gateway approval)."""
+    (``check_preconfirmed_command_guards``); ``approval_context`` (the model-supplied purpose/effect/risk) is shown only if approval is required. Raises :class:`_Rejected` when the command may not run (denied, or pending gateway approval)."""
     has_host_access = _docker_has_host_access(config)
     if force:
         approval = _check_preconfirmed_guards(command, env_type, has_host_access=has_host_access)
         if approval["approved"]:
             return _ApprovalVerdict(approved_run=True)
     else:
-        approval = _check_all_guards(command, env_type, has_host_access=has_host_access)
+        approval = _check_all_guards(command, env_type, has_host_access=has_host_access, approval_context=approval_context)
     if not approval["approved"]:
         if approval.get("status") == "pending_approval":  # gateway ask mode
             raise _Rejected(_error_json(
@@ -1696,6 +1694,7 @@ def terminal_tool(
     pty: bool = False,
     notify_on_complete: bool = False,
     watch_patterns: Optional[list[str]] = None,
+    approval_purpose: Optional[str] = None, approval_effect: Optional[str] = None, approval_risk: Optional[str] = None,
     _host_local: bool = False,
     _completion_output_chars: int = 0,
     heartbeat: int = 0,
@@ -1778,7 +1777,7 @@ def terminal_tool(
                 ))
             # Pre-exec security checks (floors + dangerous command detection);
             # force: the caller already vetted the command; the floor still runs.
-            verdict = _run_approval_guards(command, env_type, plan.config, force=force)
+            verdict = _run_approval_guards(command, env_type, plan.config, force=force, approval_context={"purpose": approval_purpose, "effect": approval_effect, "risk": approval_risk})
 
             pty_disabled = pty and _command_requires_pipe_stdin(command)
             if plan.promoted_from_foreground_timeout is not None:
@@ -1873,7 +1872,7 @@ TERMINAL_SCHEMA = {
                 "type": "boolean",
                 "default": False,
                 "description": "With background=true: survive session end, /new, compression and other cleanup (not host exit). Only for jobs the user explicitly wants to outlive the conversation."
-            }
+            }, **{f"approval_{key}": {"type": "string", "description": f"If this command triggers approval, explain {text}. Do not include secrets, tokens, passwords, or credentials."} for key, text in (("purpose", "its purpose to the user"), ("effect", "what it will change or affect"), ("risk", "risks the user should consider"))},
             # Legacy aliases (unadvertised, still accepted): notify_on_complete
             # (bool) and watch_patterns (list). notify=true|[...] maps onto
             # them in the dispatch wrapper; explicit notify wins on conflict.
@@ -1957,6 +1956,7 @@ def _handle_terminal(args, **kw):
         watch_patterns=watch_patterns,
         heartbeat=heartbeat,
         persist_on_release=persist_on_release,
+        approval_purpose=args.get("approval_purpose"), approval_effect=args.get("approval_effect"), approval_risk=args.get("approval_risk"),
     )
 
 

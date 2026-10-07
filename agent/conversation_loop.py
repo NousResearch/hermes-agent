@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass, field, fields
 from typing import Any, Dict, List, Optional
 
+from agent.adaptive_reasoning import settle_adaptive_turn
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
 from agent.error_surface import auth_kind
@@ -1571,6 +1572,7 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
         s.thinking_spinner = stop_thinking_spinner(agent, s.thinking_spinner)
         s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
         return _finalize_from_state(agent, s)
+    settle_adaptive_turn(agent)  # the starting route and effort are final, and a model request comes next
     return _codex_app_server_turn(agent, s) if agent.api_mode == "codex_app_server" else None
 
 

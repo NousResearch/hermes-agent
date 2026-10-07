@@ -143,10 +143,11 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     return old_model, old_provider
 
 
-# Set by ``bind_route_entry`` before the client install and not covered by the route snapshot.
+# Set by ``bind_route_entry`` before the client install and not covered by the route snapshot. The snapshot holds
+# ``reasoning_config`` as a copy; an adaptive turn restores its baseline only while its own object is installed.
 _INSTALL_ROLLBACK_FIELDS = (
     "_explicit_route_api_key", "_explicit_route_entry", "_config_context_length", "_reasoning_echo_flag",
-    "_route_pool_choice", "_credential_pool", "_credential_pool_entry_id",
+    "_route_pool_choice", "_credential_pool", "_credential_pool_entry_id", "reasoning_config",
 )
 
 

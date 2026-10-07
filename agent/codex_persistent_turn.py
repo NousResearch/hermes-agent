@@ -711,6 +711,7 @@ def leave_refused_persistent(agent: Any, error: Any, api_kwargs: Any) -> Optiona
         return None
     _take_back_unsent(agent)
     agent.reasoning_config = ordinary_reasoning(getattr(agent, "model", ""))
+    agent.reasoning_user_override = False  # the chat's ordinary effort is nobody's pick: agent.adaptive_reasoning applies
     summarize = getattr(agent, "_summarize_api_error", None)
     detail = str(summarize(error) if callable(summarize) else error)[:300]
     # The route snapshot a fallback turn returns to keeps a level of its own: not the refused one.

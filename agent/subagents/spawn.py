@@ -50,6 +50,7 @@ from agent.subagents.progress import (
     _build_child_system_prompt, _clean_error_text, _emit_parent_console, _quiet, _resolve_workspace_hint,
     _safe_progress, format_batch_tag, format_subagent_failure_line,
 )
+from agent.subagents.reasoning_pin import _child_reasoning_pinned
 from agent.subagents.registry import (
     _CONTROL_ACTIONS, StoppedBeforeStart, _active_subagents, _active_subagents_lock, _capture_gateway_steer_authority,
     _claim_queued_start, _forget_queued_subagent, _handle_control_action, _is_descendant_of, _owns_subagent_record, _register_subagent,
@@ -429,6 +430,12 @@ def _build_child_agent(
     child._progress_identity_ref = child_session_ref
     child._delegate_context = context  # rides the first user turn, not the system prompt
     _apply_child_compression_cap(child, delegation_cfg)
+    # Explicit child (task route / delegation.reasoning_effort) or parent-session picks pin effort;
+    # inherited adaptive effort does not.
+    child.reasoning_user_override = bool(
+        _child_reasoning_pinned(delegation_cfg, override_reasoning_effort)
+        or getattr(parent_agent, "reasoning_user_override", False)
+    )
     # A late background reply folds its cache miss into the chat it was spawned for, not a later session.
     bind_child_root(child, parent_agent)
     child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope

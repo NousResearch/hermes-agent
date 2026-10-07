@@ -120,9 +120,13 @@ def _route_report(child: Any) -> Optional[dict[str, Any]]:
     from agent.fast_mode import service_tier_word
     from hermes_cli.reasoning_persistent import is_persistent
     reasoning = getattr(child, "reasoning_config", None)
-    if isinstance(reasoning, dict) and reasoning.get("enabled", True) and is_persistent(reasoning.get("effort")):
-        # The profile's ordinary effort can change between the request and this report.
-        reasoning = getattr(child, "_wire_reasoning_config", None)
+    if isinstance(reasoning, dict) and reasoning.get("enabled", True):
+        if is_persistent(reasoning.get("effort")):
+            # The profile's ordinary effort can change between the request and this report.
+            reasoning = getattr(child, "_wire_reasoning_config", None)
+        elif isinstance(getattr(child, "adaptive_reasoning", None), dict):
+            # The turn's end has put the child's baseline back; without a request that baseline stands.
+            reasoning = getattr(child, "_wire_reasoning_config", reasoning)
     effort = None
     if isinstance(reasoning, dict):
         effort = reasoning.get("effort") if reasoning.get("enabled", True) else "none"

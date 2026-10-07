@@ -16,12 +16,18 @@ import hashlib
 import importlib
 import logging
 import os
+import re
 import threading
+import unicodedata
 from typing import Any, Iterable, Optional
 
 from utils import env_var_enabled, is_truthy_value
 from agent.i18n import t
+from agent.redact import redact_approval_display, redact_sensitive_text
 from approval import context as approval_context
+# Sibling-standard alias (see approval.gateway_wait / approval.prompt): ``check_all_command_guards``
+# takes a model-supplied ``approval_context`` argument that shadows the module name in its body.
+from approval import context as _ctx
 from approval.context import (
     _get_session_platform, _is_cron_approval_context,
     _is_gateway_approval_context, _is_interactive_cli, _is_single_query_approval_context,
@@ -1062,6 +1068,46 @@ def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: st
     }, True
 
 
+def _human_notify_cb(notify_cb, human_description: str | None):
+    """The gateway notify callback as the built-in human prompt sees it. Enqueued metadata and
+    approval hooks retain scanner authority; only the built-in human rendering callback sees the
+    (redacted) model context in ``human_description``, with the same hidden-character display
+    escaping as the scanner description it replaces. A description it replaces goes along as
+    ``scanner_description`` for automated consumers of the human prompt
+    (``gateway.session_prompt_hooks``); without context the payload stays the queued request."""
+    def notify_human(approval_data):
+        human_data = dict(approval_data)
+        shown = None if human_description is None else redact_approval_display(human_description)
+        if shown is not None and shown != approval_data["description"]:
+            human_data["description"] = shown
+            human_data["scanner_description"] = approval_data["description"]
+        return notify_cb(human_data)
+    return notify_human
+
+
+def _cli_prompt_choice(spec: _GateSpec, *, command: str, description: str, human_description: str | None,
+                       pattern_key: str, pattern_keys: list[str], session_key: str,
+                       allow_permanent: bool, allow_session: bool, smart_denied: bool, approval_callback):
+    """Ask on the interactive CLI: one combined prompt wrapped in the pre/post plugin hooks. Hooks
+    see the scanner-only description; the prompt shows ``human_description`` when given. Both are
+    display-redacted (``redact_approval_display``) when ``spec.redact_cli``. Returns the prompt's choice."""
+    prompt_command, prompt_description = command, description
+    if spec.redact_cli:
+        prompt_command = redact_approval_display(command)
+        prompt_description = redact_approval_display(description)
+    hook_kwargs = dict(command=prompt_command, description=prompt_description, pattern_key=pattern_key,
+                       pattern_keys=list(pattern_keys), session_key=session_key, surface="cli")
+    approval_context._fire_approval_hook("pre_approval_request", **hook_kwargs)
+    human_prompt_description = human_description if human_description is not None else prompt_description
+    if spec.redact_cli:
+        human_prompt_description = redact_approval_display(human_prompt_description)
+    choice = prompt_dangerous_approval(prompt_command, human_prompt_description, allow_permanent=allow_permanent,
+                                       allow_session=allow_session, smart_denied=smart_denied,
+                                       approval_callback=approval_callback)
+    approval_context._fire_approval_hook("post_approval_response", **hook_kwargs, choice=choice)
+    return choice
+
+
 def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **ask) -> dict:
     """The shared decision point every gate reaches once a human would be asked: a detached fork
     (background review, side question, plugin fork) keeps the calling session's CLI/gateway
@@ -1079,12 +1125,17 @@ def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **as
 def _ask_human(spec: _GateSpec, *, command: str, description: str,
                pattern_key: str, pattern_keys: list[str],
                session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
-               is_ask: bool, smart: bool = False, pending_body=None) -> dict:
+               is_ask: bool, smart: bool = False, pending_body=None,
+               explanation: dict | None = None, human_description: str | None = None) -> dict:
     """Ask a human (after the optional guardian-LLM step) and turn the answer into the gate result.
 
     ``pattern_keys`` are what :func:`_persist_choice` stores on session/always; a smart-DENY
     owner override reduces every surface to once/deny and persists nothing. ``pending_body`` is a thunk, built only once a human is
-    actually asked, so a smart APPROVE never pays for redacting a large script.
+    actually asked, so a smart APPROVE never pays for redacting a large script. ``explanation`` is the
+    sanitised model-supplied purpose/effect/risk (command gate), attached to the gateway notify
+    payload so approval surfaces can render it. ``description`` remains scanner-only authority for
+    the guardian, plugin transports, hooks and decision results. ``human_description`` is untrusted
+    display context for built-in human prompts only, never an input to automated decisions.
 
     A key in ``SMART_MANUAL_ONLY_DESCRIPTIONS`` (osascript that can discard the operator's unsaved
     work) skips the guardian: its APPROVE is not the consent of the person who owns that work
@@ -1169,7 +1220,11 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             }
             if smart_denied:
                 data["smart_denied"] = True
-            decision = _await_gateway_decision(session_key, notify_cb, data, surface="gateway", identity=command)
+            if explanation is not None:
+                data["explanation"] = explanation
+            decision = _await_gateway_decision(
+                session_key, _human_notify_cb(notify_cb, human_description), data, surface="gateway",
+                identity=command)
             if decision.get("notify_failed"):
                 return _denied(spec.notify_failed, pattern_key=pattern_key,
                                description=description, outcome="notify_failed", noun=spec.noun)
@@ -1208,17 +1263,11 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             )
 
     # CLI interactive: single combined prompt, wrapped in the pre/post plugin hooks.
-    prompt_command, prompt_description = command, description
-    if spec.redact_cli:
-        prompt_command = redact_approval_display(command)
-        prompt_description = redact_approval_display(description)
-    hook_kwargs = dict(command=prompt_command, description=prompt_description, pattern_key=pattern_key,
-                       pattern_keys=list(pattern_keys), session_key=session_key, surface="cli")
-    approval_context._fire_approval_hook("pre_approval_request", **hook_kwargs)
-    choice = prompt_dangerous_approval(prompt_command, prompt_description, allow_permanent=allow_permanent,
-                                       allow_session=not one_shot, smart_denied=smart_denied,
-                                       approval_callback=approval_callback)
-    approval_context._fire_approval_hook("post_approval_response", **hook_kwargs, choice=choice)
+    choice = _cli_prompt_choice(
+        spec, command=command, description=description, human_description=human_description,
+        pattern_key=pattern_key, pattern_keys=pattern_keys, session_key=session_key,
+        allow_permanent=allow_permanent, allow_session=not one_shot, smart_denied=smart_denied,
+        approval_callback=approval_callback)
     if choice == "timeout":
         return deny(spec.cli_timeout, "timeout")
     if choice == "cancelled":
@@ -1475,17 +1524,210 @@ def check_preconfirmed_command_guards(command: str, env_type: str, has_host_acce
     return _approved()
 
 
+def _clean_approval_context(approval_context: dict | None) -> dict:
+    """Select optional model-supplied approval context by field name.
+
+    Values pass through exactly as sent -- not stripped or truncated: the
+    redactor must see each complete original field, or a registered secret
+    loses its exact boundaries and a PEM its END marker.
+    """
+    if not isinstance(approval_context, dict):
+        return {}
+    allowed = {
+        "purpose": "purpose",
+        "effect": "effect",
+        "risk": "risk",
+        "approval_purpose": "purpose",
+        "approval_effect": "effect",
+        "approval_risk": "risk",
+    }
+    cleaned = {}
+    for src, dst in allowed.items():
+        value = approval_context.get(src)
+        if isinstance(value, str) and value.strip():
+            cleaned[dst] = value
+    return cleaned
+
+
+def _approval_context_or_fallback(approval_context: dict | None) -> dict:
+    """Return normalized model-supplied approval context, if provided."""
+    return _clean_approval_context(approval_context)
+
+
+# Characters that render invisibly, reorder text, or break lines without LF:
+# every control except LF (TAB and CR included), format (zero-width, bidi, soft
+# hyphen), surrogate, and line/paragraph separators.
+_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
+# A run that can open or close a code fence: backticks (CommonMark, Slack) or tildes (CommonMark).
+_FENCE_RUN_RE = re.compile(r"`{3}|~{3}")
+
+
+def _context_line(value: str) -> str:
+    """A context field as the prompt shows it: its ``str.splitlines`` lines, stripped, joined by spaces."""
+    return " ".join(filter(None, (ln.strip() for ln in value.splitlines())))
+
+
+def _sanitize_explanation(explanation: dict | None) -> dict:
+    """Sanitize model-supplied approval context before it reaches any user surface.
+
+    Each field is exactly ``redact_sensitive_text`` of the complete, original
+    field (not even stripped), then length-capped -- or omitted.
+    Normalizing the text around redaction (deleting invisible characters,
+    rewriting separators, removing lines) repeatedly changed the syntax the
+    redactor recognises, so a field it cannot show that way is dropped
+    instead: one containing a hidden or non-LF line-break character.
+    The context is optional and unverified; the scanner warning is never affected.
+    Returns an empty dict when the input is empty or invalid.
+    """
+    if not isinstance(explanation, dict) or not explanation:
+        return {}
+    cleaned: dict[str, str] = {}
+    total = 0
+    for key in ("purpose", "effect", "risk"):
+        value = explanation.get(key)
+        if not isinstance(value, str) or not value.strip() or any(
+            ch != "\n" and unicodedata.category(ch) in _HIDDEN_CATEGORIES for ch in value
+        ):
+            continue
+        value = redact_sensitive_text(value, force=True)
+        if len(value) > 1000:
+            value = value[:1000]
+        if total + len(value) > 3000:
+            value = value[:max(0, 3000 - total)]
+        if value:
+            cleaned[key] = value
+            total += len(value)
+    return cleaned
+
+
+# Default budget for the combined approval description (CLI prompt, TUI/API
+# payloads, text fallback). A chat approval prompt re-fits the annotation to the
+# adapter's own card or message budget at send time, or leaves it out where that
+# budget is not established (``gateway.run_turn_runner._fit_approval_description``).
+# Only the unverified model annotation yields to either: the scanner warnings name every key a
+# session/always answer grants, so they are never shortened here.
+_MAX_ENHANCED_DESC = 3500
+_ENHANCED_DESC_TRUNC = "… [context truncated]"
+_CONTEXT_HEAD = "Model-provided context (unverified):"
+# The fence the text prompt puts around the command (``gateway.exec_approval.text_body``), which is also
+# ``gateway.platforms.base_exec_approval.code_fence`` of the block's body: no field line has a fence run.
+_CONTEXT_FENCE = "```"
+_CONTEXT_LABELS = (("purpose", "Purpose: "), ("effect", "Effect: "), ("risk", "Risk: "))
+# Distinct texts the display passes may make of one composed prompt; one that never settles is refused.
+_DISPLAY_PASSES_SETTLE = 4
+
+
+def _context_block(fields: list, budget: int) -> str:
+    """The fenced block for ``fields`` (``(label, line)``) in at most ``budget`` characters. When the body
+    does not fit, it keeps the field lines that do, the last one cut after its label, then the marker
+    line; "" when not even one field line with a character after its label fits."""
+    head, tail = f"\n\n{_CONTEXT_HEAD}\n{_CONTEXT_FENCE}\n", f"\n{_CONTEXT_FENCE}"
+    lines = [label + line for label, line in fields]
+    room = budget - len(head) - len(tail)
+    if len("\n".join(lines)) > room:
+        lines = "\n".join(lines)[:max(0, room - len(_ENHANCED_DESC_TRUNC) - 1)].split("\n")
+        lines[-1] = lines[-1].rstrip()
+        if len(lines[-1]) <= len(fields[len(lines) - 1][0]):
+            lines.pop()
+        lines = [*lines, _ENHANCED_DESC_TRUNC] if lines else []
+    return head + "\n".join(lines) + tail if lines else ""
+
+
+def _keeps_block(text: str, prefix: str, block: str) -> bool:
+    """Whether ``text`` is ``prefix`` and then ``block`` line for line: its heading, fences and marker
+    whole, and each field line still starting with its label."""
+    labels = tuple(label for _key, label in _CONTEXT_LABELS)
+    got, want = text[len(prefix):].split("\n"), block.split("\n")
+    return text.startswith(prefix) and len(got) == len(want) and all(
+        g.startswith(w[:len(next(label for label in labels if w.startswith(label)))])
+        if w.startswith(labels) else g == w for g, w in zip(got, want))
+
+
+def _display_keeps_block(system: str, block: str) -> bool:
+    """Whether ``system + block`` keeps ``block`` (``_keeps_block``) through the display redaction the
+    finished prompt still gets downstream.
+
+    Every surface display-redacts the whole prompt again (``redact_approval_display``: unforced on the
+    CLI prompt and the gateway notify callback, forced by ``gateway.run._redact_approval_command`` on
+    the card, text and viewer payloads), some more than once. Across a line break that can take a
+    field's neighbour: a field ending ``--token`` or ``Authorization:`` masks the next label or the
+    closing fence as its value, and one ending ``api_key=`` joins the lines. So every text any sequence
+    of those passes makes of ``system + block`` must be the same passes' text of ``system`` followed
+    by the block, and the passes must settle within ``_DISPLAY_PASSES_SETTLE`` texts."""
+    seen, todo = set(), [(system, system + block)]
+    while todo:
+        pair = todo.pop()
+        if pair not in seen:
+            if len(seen) == _DISPLAY_PASSES_SETTLE or not _keeps_block(pair[1], pair[0], block):
+                return False
+            seen.add(pair)
+            todo += [(redact_approval_display(pair[0], force=force), redact_approval_display(pair[1], force=force))
+                     for force in (False, True)]
+    return True
+
+
+def _build_enhanced_description_with_context(
+    system_desc: str,
+    explanation: dict | None,
+    max_len: int = _MAX_ENHANCED_DESC,
+) -> str:
+    """Combine the system-level risk description with sanitised model-supplied
+    purpose/effect/risk context into a single description string suitable for
+    every approval surface (gateway card and text prompt, CLI prompt, TUI/desktop).
+
+    The scanner description is kept verbatim; the context follows it as one
+    code-fenced block under a fixed heading, cut to the rest of ``max_len``
+    (marked as cut) or omitted when none is left. Each field is one line
+    after its fixed label: its lines (every ``str.splitlines`` boundary) are
+    joined with single spaces. Nothing inside can close the fence (a field
+    with a run of three backticks or tildes is left out, and every line starts
+    with a label), nor can anything before it have left a fence open (no block
+    after a scanner text with such a run; ``_command_guards`` adds none to a
+    command with one), so a chat renders
+    the block as literal code -- no markup, HTML tag, mention or link in a
+    field takes effect -- and on a plain-text surface model text still never
+    starts a line of the prompt. A field is left out when the display
+    redaction every surface applies to the finished prompt would take a line
+    of the block (``_display_keeps_block``), as is the block if no field is left.
+
+    Raises ``ValueError`` when the result would be empty — callers MUST
+    refuse to deliver an insufficient approval prompt (fail-closed).
+    """
+    result = system_desc.strip()
+
+    if result and isinstance(explanation, dict) and explanation and not _FENCE_RUN_RE.search(result):
+        kept, block = [], ""
+        for key, label in _CONTEXT_LABELS:
+            line = _context_line(str(explanation.get(key, "")))
+            if line and not _FENCE_RUN_RE.search(line):
+                text = _context_block([*kept, (label, line)], max_len - len(result))
+                if text and _display_keeps_block(result, text):
+                    kept, block = [*kept, (label, line)], text
+        result += block
+
+    if not result:
+        raise ValueError(
+            "Approval description is empty — refusing to deliver "
+            "an insufficient approval prompt."
+        )
+    return result
+
+
 def check_all_command_guards(command: str, env_type: str,
                              approval_callback=None,
-                             has_host_access: bool = False) -> dict:
+                             has_host_access: bool = False,
+                             approval_context: dict | None = None) -> dict:
     """Run all pre-exec security checks and return a single approval decision. Plugins that
     want to veto or escalate a command do it from ``pre_tool_call``.
-    ``has_host_access``: a Docker sandbox with bind-mounted host paths takes the normal flow."""
-    return _command_guards(command, env_type, approval_callback, has_host_access, use_prepared=True)
+    ``has_host_access``: a Docker sandbox with bind-mounted host paths takes the normal flow.
+    ``approval_context``: optional model-supplied purpose/effect/risk explaining why the command
+    is being run; sanitised and surfaced only when approval is required."""
+    return _command_guards(command, env_type, approval_callback, has_host_access, use_prepared=True,
+                           approval_context=approval_context)
 
 
 def _command_guards(command: str, env_type: str, approval_callback, has_host_access: bool, *,
-                    use_prepared: bool) -> dict:
+                    use_prepared: bool, approval_context: dict | None = None) -> dict:
     if (floor := _floor_verdict(command, env_type, has_host_access)) is not None:
         return floor
 
@@ -1496,7 +1738,7 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         if prepared is not None:
             return prepared
 
-    approval_mode = approval_context._get_approval_mode()
+    approval_mode = _ctx._get_approval_mode()
     # A command the hardline scan could not finish is human-only: no bypass, allowlist glob,
     # unattended approve-mode or guardian LLM approves it (see _human_decision).
     unread = hardline_scan_incomplete(command)
@@ -1524,6 +1766,15 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
     if pending is None:
         return _approved_with_provenance(findings, scopes)
     keys, description = pending
+    # Approval output is a secret-egress boundary: sanitise model-supplied
+    # context and build a single enhanced description that every surface
+    # (gateway button, text fallback, CLI prompt) consumes directly. The
+    # combined scanner text (every still-unapproved finding) stays verbatim.
+    # A command with a fence run of its own can end the fence around it early on
+    # a text prompt and so flip which side of the context's fence is code: no context.
+    approval_explanation = ({} if _FENCE_RUN_RE.search(command)
+                            else _sanitize_explanation(_approval_context_or_fallback(approval_context)))
+    enhanced_desc = _build_enhanced_description_with_context(description, approval_explanation)
     # One combined prompt; a session/always answer persists every key in it.
     return _human_decision(
         _COMMAND_GATE, command=command, description=description,
@@ -1534,6 +1785,7 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         # hardline scan finished still reaches a human.
         is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         smart=approval_mode == "smart" and not unread and _SCAN_INCOMPLETE_DESCRIPTION not in keys,
+        explanation=approval_explanation, human_description=enhanced_desc,
     )
 
 

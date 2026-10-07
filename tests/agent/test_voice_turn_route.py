@@ -342,3 +342,267 @@ def test_a_follow_up_the_client_submits_as_spoken_is_a_voice_aside_turn(tmp_path
         ("Actually, swap Paris for Rome.", True), ("typed", None)]
     sent = [str([m for m in body["messages"] if m["role"] == "user"][-1]["content"]) for body in main.main_requests()]
     assert [VOICE_ASIDE_NOTE in c for c in sent] == [True, False]
+
+
+# --- composed with adaptive reasoning: the voice turn must hand back the adaptive turn's own config ---
+
+DEBUG = "Why does the gateway keep failing after I restart it?"  # lone code signal: high
+
+
+def _adaptive_agent(baseline, **policy):
+    from types import SimpleNamespace
+
+    from agent.adaptive_reasoning import init_adaptive_reasoning_state
+
+    agent = SimpleNamespace(reasoning_config={"enabled": True, "effort": baseline}, provider="custom",
+                            model="fake-model", api_mode="chat_completions", base_url="http://localhost/v1",
+                            _cached_system_prompt="system", _voice_turn_pending=True, platform="cli")
+    init_adaptive_reasoning_state(agent, {"enabled": True, "max_effort": "high", **policy})
+    return agent
+
+
+@pytest.fixture
+def effort_only_voice(monkeypatch):
+    monkeypatch.setattr("agent.auxiliary_task_config._get_auxiliary_task_config",
+                        lambda task: {"provider": "auto", "reasoning_effort": "none"})
+
+
+@pytest.mark.parametrize("baseline,message,policy,adjusted", [
+    ("medium", DEBUG, {}, "high"),                        # escalation
+    ("high", "thanks!", {"min_effort": "low"}, "low"),    # downshift
+])
+def test_voice_turn_inside_adaptive_turn_restores_baseline(effort_only_voice, baseline, message, policy, adjusted):
+    from agent.adaptive_reasoning import adaptive_reasoning_turn
+    from agent.voice_turn_route import begin_voice_turn_route, end_voice_turn_route
+
+    agent = _adaptive_agent(baseline, **policy)
+    with adaptive_reasoning_turn(agent, message):
+        applied = agent.reasoning_config
+        assert applied == {"enabled": True, "effort": adjusted}
+        begin_voice_turn_route(agent, [], "system")
+        assert agent.reasoning_config == {"enabled": False}
+        end_voice_turn_route(agent)
+        assert agent.reasoning_config is applied
+    assert agent.reasoning_config == {"enabled": True, "effort": baseline}
+
+
+def test_voice_turn_exception_exit_restores_adaptive_baseline(effort_only_voice):
+    from agent.adaptive_reasoning import adaptive_reasoning_turn
+    from agent.voice_turn_route import begin_voice_turn_route, end_voice_turn_route
+
+    agent = _adaptive_agent("medium")
+    with pytest.raises(RuntimeError), adaptive_reasoning_turn(agent, DEBUG):
+        begin_voice_turn_route(agent, [], "system")
+        try:
+            raise RuntimeError("tool loop failed")
+        finally:
+            end_voice_turn_route(agent)
+    assert agent.reasoning_config == {"enabled": True, "effort": "medium"}
+
+
+def test_mid_turn_replacement_before_voice_survives(effort_only_voice):
+    """A fallback that re-resolved effort before the voice turn bound is kept, not clobbered."""
+    from agent.adaptive_reasoning import adaptive_reasoning_turn
+    from agent.voice_turn_route import begin_voice_turn_route, end_voice_turn_route
+
+    agent = _adaptive_agent("medium")
+    with adaptive_reasoning_turn(agent, DEBUG):
+        replaced = agent.reasoning_config = {"enabled": True, "effort": "xhigh"}
+        begin_voice_turn_route(agent, [], "system")
+        end_voice_turn_route(agent)
+    assert agent.reasoning_config is replaced
+
+
+def test_voice_restores_a_copy_when_the_saved_config_was_mutated(effort_only_voice):
+    from agent.voice_turn_route import begin_voice_turn_route, end_voice_turn_route
+
+    agent = _adaptive_agent("medium")
+    saved = agent.reasoning_config
+    begin_voice_turn_route(agent, [], "system")
+    saved["effort"] = "low"
+    end_voice_turn_route(agent)
+    assert agent.reasoning_config == {"enabled": True, "effort": "medium"}
+
+
+@pytest.mark.parametrize("voice_effort,sent", [
+    pytest.param(None, "none", id="shipped-none"),  # unset: config_defaults ships voice reasoning off
+    pytest.param("", "high", id="inherit"),         # "": the turn's own level, adjusted as a typed turn's
+])
+@pytest.mark.parametrize("route", ["same-model", "voice-model", "live-delegation"])
+def test_real_voice_turn_after_adaptive_escalation_next_turn_sends_baseline(tmp_path, monkeypatch, route,
+                                                                            voice_effort, sent):
+    """Effort-only, voice-model and live-voice delegation (voice effort on the session's own model) routes:
+    the escalated level never leaks to the next typed turn. A same-route review fork resends what the voice
+    turn's last request carried; a voice-model turn's review keeps the baseline."""
+    from agent.background_review import build_cache_parity_fork, release_cache_parity_fork
+
+    routed = route == "voice-model"
+    with FakeLLMServer([Text("first answer"), Text("second answer")]) as main, \
+            FakeLLMServer([Text("voice reply")]) as voice:
+        extra = "auxiliary:\n  voice_chat:\n"
+        if voice_effort is not None:
+            extra += f"    reasoning_effort: \"{voice_effort}\"\n"
+        if route != "same-model":  # a delegation keeps the session's model even with one configured
+            extra += ("    provider: custom\n"
+                      f"    base_url: {voice.base_url}\n    model: voice-model\n    api_key: sk-fake-e2e\n"
+                      "custom_providers:\n  - name: voice\n"
+                      f"    base_url: {voice.base_url}\n    models:\n      voice-model:\n        context_length: 128000\n")
+        home = write_hermes_home(tmp_path / ".hermes", main.base_url,
+                                 extra_config=extra if route != "same-model" or voice_effort is not None else "")
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        agent = AIAgent(model="fake-model", provider="custom", base_url=main.base_url, api_key="sk-fake-e2e",
+                        quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["memory"],
+                        reasoning_config={"enabled": True, "effort": "medium"},
+                        adaptive_reasoning={"enabled": True, "max_effort": "high"})
+        if route == "live-delegation":
+            agent._voice_reasoning_only_pending = True
+        else:
+            agent._voice_turn_pending = True
+        first = agent.run_conversation(DEBUG)
+        assert agent.reasoning_config == {"enabled": True, "effort": "medium"}
+        spoken = (voice if routed else main).main_requests()[0]
+        assert (spoken["model"], spoken["reasoning_effort"]) == ("voice-model" if routed else "fake-model", sent)
+        fork, _, fork_routed = build_cache_parity_fork(agent, max_iterations=2)
+        try:
+            assert not fork_routed
+            fork.run_conversation("review the turn", conversation_history=first["messages"])
+            assert main.main_requests()[-1]["reasoning_effort"] == ("medium" if routed else sent)
+        finally:
+            release_cache_parity_fork(agent, fork, task="background_review")
+        assert agent.reasoning_config == {"enabled": True, "effort": "medium"}
+        agent.run_conversation("An ambiguous follow-up", conversation_history=first["messages"])
+        assert main.main_requests()[-1]["reasoning_effort"] == "medium"
+        assert agent.model == "fake-model"
+        agent.release_clients()
+
+
+# --- an adaptive turn's adjusted level is the turn's own: session surfaces report the baseline ---
+
+
+@pytest.mark.parametrize("baseline,message,policy,adjusted", [
+    ("medium", DEBUG, {}, "high"),                        # escalation
+    ("high", "thanks!", {"min_effort": "low"}, "low"),    # downshift
+])
+def test_session_view_reports_an_adjusted_turns_baseline(effort_only_voice, baseline, message, policy, adjusted):
+    """Alone and under a voice route bound inside it; a level something else installs comes through as is."""
+    from agent.adaptive_reasoning import adaptive_reasoning_turn
+    from agent.voice_turn_route import begin_voice_turn_route, end_voice_turn_route, session_runtime_view
+
+    agent = _adaptive_agent(baseline, **policy)
+    own = {"enabled": True, "effort": baseline}
+    with adaptive_reasoning_turn(agent, message):
+        assert agent.reasoning_config == {"enabled": True, "effort": adjusted}  # what the request sends
+        assert session_runtime_view(agent).reasoning_config == own
+        begin_voice_turn_route(agent, [], "system")
+        assert session_runtime_view(agent).reasoning_config == own
+        end_voice_turn_route(agent)
+        assert session_runtime_view(agent).reasoning_config == own
+        fallback = agent.reasoning_config = {"enabled": True, "effort": "xhigh"}
+        assert session_runtime_view(agent).reasoning_config is fallback
+    assert session_runtime_view(agent) is agent
+
+
+def _session_surfaces(agent):
+    """Every session-level reader of the agent's effort: reported, persisted (resume row) or config.get."""
+    from gateway.session_config import _reasoning
+    from gateway.session_local import _resolve_session_effort_fields
+    from tui_gateway.server import _runtime_model_config, _session_info
+
+    row = _runtime_model_config(agent)
+    # local_session_info's (and service_tier_fast's) reader for a built agent; no authority or live
+    # session is read on that path.
+    local = _resolve_session_effort_fields(None, None, agent, None, model=agent.model)
+    return {"session_local": local["reasoning_effort"],
+            "session_info": _session_info(agent, {})["reasoning_effort"],
+            "row": ((row["reasoning_config"] or {}).get("effort"), row["reasoning_user_override"]),
+            "config_get": _reasoning(agent, None, {})["value"]}
+
+
+@pytest.mark.parametrize("pick", [None, "low"])
+def test_adjusted_turn_reports_and_persists_the_session_level(tmp_path, monkeypatch, pick):
+    """Desktop adopts session.info's effort into its persisted composer and ships a non-default one on
+    session.create, which pins the new chat and turns adaptation off. Read while the escalated request
+    is in flight, every session surface reports the baseline; the request carries the adjusted level.
+    A session-scoped ``/reasoning`` pick made mid-turn (real ``config.set``) is reported as is."""
+    from unittest.mock import patch
+
+    from tui_gateway import server
+
+    seen: dict = {}
+    emitted: list = []
+
+    def responder(record):
+        if pick:
+            with patch.dict(server._sessions, {"s1": {"session_key": "k1", "agent": agent}}), \
+                    patch.object(server, "_write_config_key") as write_key, \
+                    patch.object(server, "_persist_live_session_runtime"), \
+                    patch.object(server, "_emit", lambda *a: emitted.append(a)):
+                server._methods["config.set"]("rid", {"key": "reasoning", "session_id": "s1", "value": pick})
+            write_key.assert_not_called()
+        seen.update(request=record["body"].get("reasoning_effort"), **_session_surfaces(agent))
+        return Text("ok")
+
+    with FakeLLMServer(responder) as main:
+        home = write_hermes_home(tmp_path / ".hermes", main.base_url)
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        agent = AIAgent(model="fake-model", provider="custom", base_url=main.base_url, api_key="sk-fake-e2e",
+                        quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["memory"],
+                        reasoning_config={"enabled": True, "effort": "medium"},
+                        adaptive_reasoning={"enabled": True, "max_effort": "high"})
+        agent.run_conversation(DEBUG)
+    level = pick or "medium"
+    assert seen == {"request": "high", "session_local": level, "session_info": level,
+                    "row": (level, pick is not None), "config_get": level}
+    assert [(e[0], e[2]["reasoning_effort"]) for e in emitted] == ([("session.info", pick)] if pick else [])
+    assert agent.reasoning_config == {"enabled": True, "effort": level}
+
+
+def _routed_voice_home(tmp_path, main, voice, context="128000"):
+    return write_hermes_home(tmp_path / ".hermes", main.base_url, extra_config=(
+        "auxiliary:\n  voice_chat:\n    provider: custom\n"
+        f"    base_url: {voice.base_url}\n    model: voice-model\n    api_key: sk-fake-e2e\n"
+        "custom_providers:\n  - name: voice\n"
+        f"    base_url: {voice.base_url}\n    models:\n      voice-model:\n        context_length: {context}\n"))
+
+
+def test_routed_voice_turn_inside_an_adjusted_turn_reports_the_sessions_route(tmp_path, monkeypatch):
+    """Both at once: the voice model runs the request and the adaptive level is installed. The session
+    view still names the chat's own model (the voice snapshot) and the adaptive baseline."""
+    from agent.adaptive_reasoning import adaptive_reasoning_turn
+    from agent.voice_turn_route import begin_voice_turn_route, end_voice_turn_route, session_runtime_view
+
+    with FakeLLMServer([]) as main, FakeLLMServer([]) as voice:
+        monkeypatch.setenv("HERMES_HOME", str(_routed_voice_home(tmp_path, main, voice)))
+        agent = AIAgent(model="fake-model", provider="custom", base_url=main.base_url, api_key="sk-fake-e2e",
+                        quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["memory"],
+                        reasoning_config={"enabled": True, "effort": "medium"},
+                        adaptive_reasoning={"enabled": True, "max_effort": "high"})
+        with adaptive_reasoning_turn(agent, DEBUG):
+            agent._voice_turn_pending = True
+            begin_voice_turn_route(agent, [{"role": "user", "content": "hi"}], "system")
+            try:
+                assert agent.model == "voice-model"
+                view = session_runtime_view(agent)
+                assert (view.model, view.reasoning_config) == ("fake-model", {"enabled": True, "effort": "medium"})
+            finally:
+                end_voice_turn_route(agent)
+        assert (agent.model, agent.reasoning_config) == ("fake-model", {"enabled": True, "effort": "medium"})
+
+
+def test_refused_voice_route_keeps_what_the_main_route_learns_that_turn(tmp_path, monkeypatch):
+    """A voice route refused at bind (too large for its window) reinstalls the main runtime at once and
+    keeps only the turn's reasoning to hand back: a verdict the main route earns that turn survives its end."""
+    from agent.voice_turn_route import begin_voice_turn_route, end_voice_turn_route
+
+    with FakeLLMServer([]) as main, FakeLLMServer([]) as voice:
+        monkeypatch.setenv("HERMES_HOME", str(_routed_voice_home(tmp_path, main, voice, context="1000")))
+        agent = _agent(tmp_path, main.base_url)
+        agent.reasoning_config = {"enabled": True, "effort": "low"}
+        assert agent._codex_reasoning_replay_rejected is False
+        agent._voice_turn_pending = True
+        begin_voice_turn_route(agent, [{"role": "user", "content": "word " * 4000}], "system")
+        assert agent.model == "fake-model"  # refused: the main model answers
+        agent._codex_reasoning_replay_rejected = True  # learned on the main route during the turn
+        end_voice_turn_route(agent)
+        assert agent._codex_reasoning_replay_rejected is True
+        assert (agent.model, agent.reasoning_config) == ("fake-model", {"enabled": True, "effort": "low"})

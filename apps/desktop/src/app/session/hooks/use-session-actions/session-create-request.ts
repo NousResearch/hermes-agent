@@ -11,12 +11,12 @@ import {
 import {
   $currentCwdExplicit,
   $currentFastMode,
-  $currentReasoningEffort,
   $currentServiceTier,
   composerScopeForOwner,
   getComposerModelSelection,
   getComposerSelectionScope
 } from '@/store/session'
+import { explicitEffortPick } from '@/store/session-explicit-effort'
 import type { SessionCreateResponse } from '@/types/hermes'
 
 type RequestGateway = <T>(method: string, params?: Record<string, unknown>) => Promise<T>
@@ -129,20 +129,27 @@ export async function createGatewaySession(
 
 // Snapshot the destination owner's saved composer pick before Send awaits
 // gateway activation (or when a multiplexed profile rides the primary socket).
+// Effort is not saved per owner: the composer effort and the default it mirrors
+// are reseeded for each foreground (connection, profile) (useGatewayScopeRefresh),
+// so until the destination is foreground they are the outgoing owner's and no
+// effort rides; the chat starts at its own profile default.
 function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
   if (!capturedRoute) {
-    return getComposerModelSelection()
+    return { ...getComposerModelSelection(), effort: explicitEffortPick() }
   }
 
   const targetProfile = normalizeProfileKey(capturedRoute.profile)
   const targetScope = composerScopeForOwner(capturedRoute.connectionId, targetProfile)
   const activeScope = getComposerSelectionScope()
-  const activeMatchesTarget =
+  const foregroundIsTarget =
     capturedRoute.connectionId === activeGatewayConnectionId() &&
-    targetProfile === normalizeProfileKey($activeGatewayProfile.get()) &&
-    (activeScope === '' || activeScope === targetScope)
+    targetProfile === normalizeProfileKey($activeGatewayProfile.get())
+  const activeMatchesTarget = foregroundIsTarget && (activeScope === '' || activeScope === targetScope)
 
-  return getComposerModelSelection(activeMatchesTarget ? undefined : targetScope)
+  return {
+    ...getComposerModelSelection(activeMatchesTarget ? undefined : targetScope),
+    effort: foregroundIsTarget ? explicitEffortPick() : ''
+  }
 }
 
 // `session.create` params from the current profile + sticky-UI model/effort/fast,
@@ -154,7 +161,9 @@ function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
 // mode one backend serves every profile, so an omitted profile silently lands the
 // chat on the launch (default) profile — the "rubberbands back to default" bug.
 // A no-op for single-profile/local-pooled users (a backend resolves its own launch
-// profile to None). Effort/fast still ride as per-session overrides. Model and
+// profile to None). Effort/fast still ride as per-session overrides (effort only
+// when it differs from the profile default: explicitEffortPick, and only for the
+// foreground owner: composerPickForCreate). Model and
 // provider only ride when the composer source is 'manual' — a default-sourced
 // value is a mirror of Settings → Model and must not pin the new chat.
 export async function desktopSessionCreateParams(
@@ -176,7 +185,7 @@ export async function desktopSessionCreateParams(
   const isManualSelection = picked.source === 'manual'
 
   const selection = {
-    effort: $currentReasoningEffort.get().trim(),
+    effort: picked.effort,
     fast: $currentFastMode.get(),
     serviceTier: $currentServiceTier.get().trim(),
     model: isManualSelection ? picked.model.trim() : '',

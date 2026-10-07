@@ -17,9 +17,9 @@ from approval import gate as approval
 from tools.context import propagate_context_to_thread
 
 
-def _call(call_id, command):
+def _call(call_id, command, **extra):
     return SimpleNamespace(id=call_id, type="function", function=SimpleNamespace(
-        name="terminal", arguments=json.dumps({"command": command})))
+        name="terminal", arguments=json.dumps({"command": command, **extra})))
 
 
 def test_mixed_batch_prepares_the_requested_backend(monkeypatch):
@@ -30,7 +30,7 @@ def test_mixed_batch_prepares_the_requested_backend(monkeypatch):
         _interrupt_requested=False, session_id="mixed"))
     monkeypatch.setattr(terminal_tool, "_get_env_config", lambda: {"env_type": "ssh"})
     requests = []
-    monkeypatch.setattr(terminal_tool, "_check_all_guards", lambda *key: requests.append(key))
+    monkeypatch.setattr(terminal_tool, "_check_all_guards", lambda *key, approval_context=None: requests.append(key))
     for index, target in enumerate(("agent", "user")):
         slot = _TerminalSlot(batch, None, index)
         slot.release.set()
@@ -49,7 +49,7 @@ def test_batch_card_says_a_disconnected_device_is_unavailable(monkeypatch):
         _interrupt_requested=False, session_id="gone"))
     monkeypatch.setattr(terminal_tool, "_get_env_config", lambda: {"env_type": "local"})
     seen = []
-    monkeypatch.setattr(terminal_tool, "_check_all_guards", lambda cmd, env, host: seen.append(
+    monkeypatch.setattr(terminal_tool, "_check_all_guards", lambda cmd, env, host, approval_context=None: seen.append(
         (env, boundary_facts(env)["availability"])))
     for index, target in enumerate(("agent", "user")):
         slot = _TerminalSlot(batch, None, index)
@@ -133,7 +133,10 @@ def test_desktop_publishes_final_commands_before_wait_and_runs_in_order(tmp_path
         if name != "terminal":
             return None, args
         policy.append(args["command"])
-        return None, {**args, "command": commands[args["command"]]}
+        return None, {**args, "command": commands[args["command"]],
+                      "approval_purpose": "inspect the temporary workspace",
+                      "approval_effect": "remove absent test paths",
+                      "approval_risk": "test-local file removal"}
 
     def started(call_id, name, args):
         if name != "terminal":
@@ -161,6 +164,10 @@ def test_desktop_publishes_final_commands_before_wait_and_runs_in_order(tmp_path
             assert first_tool == second_tool == "terminal"
             assert [first["command"], second["command"]] == list(commands.values())
             assert policy == list(commands)
+            for prompt in (first, second):
+                assert "inspect the temporary workspace" in prompt["description"]
+                assert "remove absent test paths" in prompt["description"]
+                assert "test-local file removal" in prompt["description"]
             assert executed == []
             assert approval.ack_gateway_approval(key, second["request_id"])
             assert executed == []
@@ -298,7 +305,12 @@ def test_failed_command_re_gates_later_prepared_approvals(tmp_path, monkeypatch)
         "session_key": key, "source": "desktop", "agent": agent, "cwd": str(tmp_path),
     }})
     tokens = server._set_session_context(key)
-    calls = [_call(call_id, commands[call_id]) for call_id in ("failing", "later")]
+    # The re-gated prompt comes from the live guard, which reads terminal_tool's
+    # own arguments rather than the prepared slot: the explanation must survive it.
+    context = {"approval_purpose": "check the batch workspace",
+               "approval_effect": "write a marker file",
+               "approval_risk": "test-local file write"}
+    calls = [_call(call_id, commands[call_id], **context) for call_id in ("failing", "later")]
     executed = []
     messages = []
     errors = []
@@ -340,6 +352,8 @@ def test_failed_command_re_gates_later_prepared_approvals(tmp_path, monkeypatch)
             regated = published.get(timeout=10)
             assert regated["command"] == commands["later"]
             assert regated["request_id"] != later_request["request_id"]
+            for request in (first_request, later_request, regated):
+                assert all(value in request["description"] for value in context.values())
             assert not effect.exists()
             assert approval.resolve_gateway_approval(key, "once", request_id=regated["request_id"]) == 1
 

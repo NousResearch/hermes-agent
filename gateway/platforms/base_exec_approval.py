@@ -273,20 +273,43 @@ def audience_suffix(adapter: Any, audience: str) -> str:
     return adapter._EA_DEADLINE_PREFIX + adapter._ea_escape(audience) if audience else ""
 
 
+def context_section(adapter: Any, context: str) -> str:
+    """The unverified model context as its own card section after the reason (escaped, after a blank line)."""
+    return "\n\n" + adapter._ea_escape(context) if context else ""
+
+
 def render_exec_approval(adapter: Any, command: str, description: str, smart_denied: bool,
-                         full_command_shown: bool, audience: str = "") -> tuple[str, bool]:
+                         full_command_shown: bool, audience: str = "", context: str = "") -> tuple[str, bool]:
     """``(card text, truncated)`` for ``adapter``'s markup. A preview that cannot hold the whole command
     says so in the card: where the full command was sent just before it (``full_command_shown``), or
-    that only Deny is offered because it could not be (#62359). *audience* names who may answer."""
+    that only Deny is offered because it could not be (#62359). *audience* names who may answer.
+    *context* is the unverified model context (``approval.model_context``), its own section after the reason."""
     if is_schedule_kind():
         return _render_schedule_approval(adapter, command, smart_denied, full_command_shown, audience)
-    text, truncated, _ = _render_card(adapter, command, description, smart_denied, full_command_shown, audience)
+    text, truncated, _ = _render_card(adapter, command, description, smart_denied, full_command_shown, audience,
+                                      context)
     return text, truncated
 
 
 def _render_card(adapter: Any, command: str, description: str, smart_denied: bool,
-                 full_command_shown: bool, audience: str = "") -> tuple[str, bool, str]:
+                 full_command_shown: bool, audience: str = "", context: str = "") -> tuple[str, bool, str]:
     """Return the fitted reason separately: the command may itself contain the reason."""
+    description, preview, fence, notice = card_layout(adapter, command, description, smart_denied, full_command_shown,
+                                                      audience, context)
+    code_open, code_close = (part.replace("```", fence, 1) for part in (adapter._EA_CODE_OPEN, adapter._EA_CODE_CLOSE))
+    text = (f"{adapter._EA_HEADER}"
+            f"{code_open}{adapter._ea_escape(preview)}{code_close}"
+            f"{adapter._EA_REASON_LABEL}{adapter._ea_escape(description)}{context_section(adapter, context)}{notice}"
+            f"{adapter._ea_deadline_line()}{audience_suffix(adapter, audience)}")
+    return (text + adapter._EA_SMART_DENY_LINE if smart_denied else text), preview != command, description
+
+
+def card_layout(adapter: Any, command: str, description: str, smart_denied: bool,
+                full_command_shown: bool, audience: str = "", context: str = "") -> tuple[str, str, str, str]:
+    """``(reason, preview, fence, cut notice)`` as ``render_exec_approval`` shows them, all raw (unescaped):
+    the reason after its budget and the cap's share, the command preview, its fence, and the cut notice
+    (empty when the preview is the whole command). The *context* section, like the audience line, is
+    outside the reason's budget and is taken off a capped preview budget only; it is never cut here."""
     if adapter._EA_REASON_BUDGET:
         description = adapter._ea_fit(str(description or ""), adapter._EA_REASON_BUDGET)
     key = "truncated_full_above" if full_command_shown else "truncated_deny_only"
@@ -300,7 +323,9 @@ def _render_card(adapter: Any, command: str, description: str, smart_denied: boo
         description = adapter._ea_fit(str(description or ""), max(0, room - _EA_MIN_PREVIEW - len("...")))
     # A ``` inside the shown preview would close a markdown fence early; a longer fence holds it, and its
     # extra backticks come out of the preview budget.
-    base = adapter._exec_approval_cmd_budget(description, smart_denied) - who_len
+    section = context_section(adapter, context)
+    base = adapter._exec_approval_cmd_budget(description, smart_denied) - who_len - (
+        adapter.message_len_fn(section) if capped and section else 0)
 
     def fit(fence: str) -> str:
         budget = base - 2 * (len(fence) - 3)
@@ -312,14 +337,7 @@ def _render_card(adapter: Any, command: str, description: str, smart_denied: boo
         return adapter._ea_fit(command, max(left, 0) if capped else max(left, budget // 2))
 
     preview, fence = fit_fenced(command, fit)
-    truncated = preview != command
-    notice = cut_notice if truncated else ""
-    code_open, code_close = (part.replace("```", fence, 1) for part in (adapter._EA_CODE_OPEN, adapter._EA_CODE_CLOSE))
-    text = (f"{adapter._EA_HEADER}"
-            f"{code_open}{adapter._ea_escape(preview)}{code_close}"
-            f"{adapter._EA_REASON_LABEL}{adapter._ea_escape(description)}{notice}"
-            f"{adapter._ea_deadline_line()}{who}")
-    return (text + adapter._EA_SMART_DENY_LINE if smart_denied else text), truncated, description
+    return description, preview, fence, (cut_notice if preview != command else "")
 
 
 def with_why(description: str, why: str) -> str:

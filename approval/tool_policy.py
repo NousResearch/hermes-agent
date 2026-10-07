@@ -41,6 +41,7 @@ from typing import Any
 
 from agent.redact import redact_approval_display
 from approval.gate import _run_approval_gate
+from approval.model_context import without_context_args
 from approval import context as approval_context
 from hermes_cli.config_read_errors import FailedConfigRead
 
@@ -258,7 +259,9 @@ def _invocation_digest(tool_name: str, args: Any) -> str:
 
 def _display_invocation(tool_name: str, args: Any) -> str:
     # Redact the whole serialization first: a cut through a secret leaves a fragment the patterns miss.
-    shown = redact_approval_display(json.dumps(args, sort_keys=True, ensure_ascii=False, default=str), force=True)
+    # A terminal call's model-written approval context is left out (approval.model_context.without_context_args).
+    shown = redact_approval_display(json.dumps(without_context_args(tool_name, args), sort_keys=True,
+                                               ensure_ascii=False, default=str), force=True)
     if len(shown) > _DISPLAY_ARGS_CHARS:
         shown = shown[:_DISPLAY_ARGS_CHARS] + f"… ({len(shown)} chars)"
     return f"{tool_name} {shown}"

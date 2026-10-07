@@ -28,9 +28,10 @@ from agent.turn_facade_lease import STOPPED_BEFORE_START
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
-from gateway.platforms.base_exec_approval import (
-    approval_kind_scope, card_reason_with_why, ea_default_reason_text, with_approval_kind)
+from gateway.platforms.base_exec_approval import approval_kind_scope, ea_default_reason_text, with_approval_kind
 from gateway.run_resume_evidence import ResumeEvidence, resume_evidence_history
+from gateway.run_turn_runner_approval_delivery import (
+    ApprovalDeliveryError, arm_timeout_notice, card_prompt, send_text_approval_prompt)
 from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
 from hermes_cli.config import cfg_get
 from hermes_cli.plugins_dispatch import stream_held
@@ -67,16 +68,6 @@ _CARD_DESTINATION_REFUSALS = {
     "slack task_card requires a thread anchor",
     "slack task_card requires a thread anchor (Slack streams are thread replies)",
 }
-
-
-def _settled_result(fut, outcome: str):
-    """The send's result for the receipt log; None when it never resolved or raised."""
-    if outcome == "ambiguous":
-        return None
-    try:
-        return fut.result(timeout=0)
-    except Exception:  # health: allow BLE001 -- already classified and logged by _approval_send_outcome
-        return None
 
 
 def _renders_exec_approval_buttons(adapter_cls: type) -> bool:
@@ -162,8 +153,8 @@ class _NoStreamConsumer(RuntimeError):
     'not delivered' so the agent's partial-delivery accounting matches what the user saw."""
 
 
-class _ExecApprovalDeclined(RuntimeError):
-    """The connector refused the approval card's destination.
+class _ExecApprovalDeclined(ApprovalDeliveryError):
+    """The connector refused the approval prompt's destination (card or text).
 
     Raised (not returned) so it propagates out of `_approval_notify_sync` to
     `_await_gateway_decision`, whose notify-failure path drops the central
@@ -952,9 +943,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     def _render_approval_sync(self, approval_data: dict, *, background=False) -> None:
         """Send the approval request from the agent thread: the adapter's interactive button
         approvals (``send_exec_approval``) when available, else plain text with ``/approve`` steps."""
-        from gateway.run import _approval_send_outcome, _interim_metadata, _redact_approval_command
-        from gateway.run_turn_runner_approval_settle import register_timeout_notice
-        from gateway.run_turn_runner_approval_text import approval_text_prompt, kind_and_body
+        from gateway.run import _approval_send_outcome, _redact_approval_command
+        from gateway.run_turn_runner_approval_text import kind_and_body
         from gateway.approval_actor import request_audience_line
         ctx = self._ctx
         adapter = ctx._status_adapter
@@ -966,7 +956,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             self._close_native_stream_boundary("Approval")
         # Redact credentials before display: the raw command string can carry secrets. Both the button and plain-text paths use this value.
         cmd = _redact_approval_command(approval_data.get("command", ""))
-        desc = _redact_approval_command(approval_data.get("description")) or ea_default_reason_text()
+        # An absent reason takes the localized default; a present but blank one is an insufficient
+        # prompt and fails closed before any send.
+        desc = approval_data["description"] if "description" in approval_data else ea_default_reason_text()
+        if not desc or not str(desc).strip():
+            raise ValueError("Approval description is empty")
+        desc = _redact_approval_command(desc)
         # Which policy asked rides as the reason's tail, budgeted last on both renders: it is left out
         # before the command preview is cut, so it can never make a prompt Deny-only.
         why = _redact_approval_command(approval_data.get("why") or "")
@@ -979,13 +974,21 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # Check the *class*, not the instance — MagicMock auto-creates attributes in tests.
         if _renders_exec_approval_buttons(type(adapter)):
             try:
+                # The reason with the policy line where the plain card has it; the fitted context as its own section.
+                card = card_prompt(adapter, desc, approval_data, ctx.session_key or "", cmd, flags["smart_denied"],
+                                   audience, why)
+                if card is None:
+                    # Answered or withdrawn before its card went out: no prompt; the waiter
+                    # returns the outcome already recorded.
+                    logger.info("Approval request settled before its prompt was sent; not sending it")
+                    return
                 fut = self._schedule(
                     with_approval_kind(kind, adapter.send_exec_approval(
                         chat_id=ctx._status_chat_id, command=cmd, session_key=ctx.session_key or "",
-                        description=card_reason_with_why(adapter, cmd, desc, why, flags["smart_denied"], audience),
+                        description=card[0],
                         metadata=ctx._status_thread_metadata,
                         request_id=approval_data.get("request_id"), **flags,
-                        **({"audience": audience} if audience else {}),
+                        **({"audience": audience} if audience else {}), **card[1],
                     )),
                     "send_exec_approval scheduling error",
                 )
@@ -1000,9 +1003,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                                 ctx.session_key, ctx._status_chat_id, (ctx._status_thread_metadata or {}).get("thread_id"))
                     # Without this, a card whose timer runs out keeps live buttons and nobody
                     # learns the command did NOT run (only the TUI registered a settle hook).
-                    register_timeout_notice(
-                        self, approval_data, command=cmd,
-                        card_message_id=getattr(fut.result(timeout=0), "message_id", None))
+                    arm_timeout_notice(self, approval_data, command=cmd,
+                                       card_message_id=getattr(fut.result(timeout=0), "message_id", None))
                     return
                 if outcome == "ambiguous":
                     # Timeout ≠ failure: the card may have posted with a late ack. The prompt
@@ -1047,40 +1049,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 raise
             except Exception as e:
                 logger.warning("Button-based approval failed, falling back to text: %s", e)
-        # Plain-text prompt with the adapter's typed prefix (e.g. `!approve`): typed "/" is blocked
-        # in Slack threads and reserved by Matrix clients.
+        # Plain-text prompt with the adapter's typed prefix (e.g. `!approve`). A background child's prompt that
+        # was not delivered fails it closed: nobody else can still show it.
         with approval_kind_scope(kind):
-            msg = approval_text_prompt(adapter, ctx._status_chat_id, ctx.session_key or "", approval_data.get("request_id"),
-                                       cmd, desc, getattr(adapter, "typed_command_prefix", "/"), why,
-                                       audience=audience, **flags)
-        try:
-            # Mark as approval prompt: WeCom routes it through the control lane and Telegram pushes it
-            # in "important" mode (#132516). Never ``notify`` — A2A reads that as the turn-final reply.
-            metadata = {**(ctx._status_thread_metadata or {}), "is_approval_prompt": True}
-            fut = self._schedule(
-                adapter.send(ctx._status_chat_id, msg, metadata=_interim_metadata(metadata)), "Approval text-send scheduling error",
-            )
-            # A receipt that times out (or a lost ack) is AMBIGUOUS, not a failure: the prompt may be
-            # on screen, so it stays armed for a typed /approve, exactly like the card path above.
-            outcome = _approval_send_outcome(fut, timeout=15)
-            if fut is not None:
-                res = _settled_result(fut, outcome)
-                # Text-lane receipt (#138133): a card failure lands here, and a failed fallback was silent too.
-                logger.log(logging.INFO if outcome == "sent" else logging.WARNING,
-                           "Exec approval text prompt send (success=%s, outcome=%s, message_id=%s, error=%s, request_id=%s, session=%s)",
-                           getattr(res, "success", None), outcome, getattr(res, "message_id", None), getattr(res, "error", None),
-                           approval_data.get("request_id"), ctx.session_key)
-                # No card to edit on the text path: the prompt has no buttons to drop and carries
-                # the /approve instructions, so the timeout notice is posted as a new message.
-                register_timeout_notice(self, approval_data, command=cmd, card_message_id=None)
-            if background and outcome not in ("sent", "ambiguous"):
-                # Nobody else can still show a background child's prompt: undelivered fails it closed.
-                raise (_ExecApprovalDeclined if outcome == "declined" else RuntimeError)(
-                    "Approval notification was not delivered")
-        except Exception as e:
-            logger.error("Failed to send approval request: %s", e)
-            if background:
-                raise
+            send_text_approval_prompt(self, approval_data, desc=desc, command=cmd, flags=flags, why=why,
+                                      audience=audience, background=background)
 
     # ── run_sync phases ─────────────────────────────────────────────────────────────────────
 

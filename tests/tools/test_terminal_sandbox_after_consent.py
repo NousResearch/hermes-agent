@@ -29,7 +29,7 @@ def docker_plan(monkeypatch, tmp_path):
 
 
 def test_refused_command_creates_no_sandbox_and_approved_control_runs(docker_plan, monkeypatch):
-    def guards(command, env_type, has_host_access=False):
+    def guards(command, env_type, has_host_access=False, approval_context=None):
         assert docker_plan == [], "the sandbox was provisioned before the approval answer"
         if "rm -rf" in command:
             return {"approved": False, "message": "BLOCKED: Command denied by user."}
@@ -69,7 +69,7 @@ def test_sandbox_evicted_after_the_live_check_is_not_created_before_consent(dock
     lookups = iter([cached])
     monkeypatch.setattr(tt, "_lookup_active_env", lambda *a: next(lookups, None))
 
-    def guards(command, env_type, has_host_access=False):
+    def guards(command, env_type, has_host_access=False, approval_context=None):
         assert docker_plan == [], "an evicted sandbox was re-provisioned before the approval answer"
         return {"approved": False, "message": "BLOCKED: Command denied by user."}
 

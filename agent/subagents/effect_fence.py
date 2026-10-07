@@ -22,6 +22,8 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from approval.model_context import without_context_args
+
 logger = logging.getLogger(__name__)
 
 # Tools that only read: never fenced. Every other tool counts as a declared mutator (unknown tools included).
@@ -65,7 +67,9 @@ def carry_fence(previous: str, current: str, *, home: Optional[Path] = None) -> 
 
 
 def operation_digest(tool: str, args: Any) -> str:
-    """The redacted, stable identity of one call: equal for equal tool + canonical arguments."""
+    """The redacted, stable identity of one call: equal for equal tool + canonical arguments. A terminal
+    call's model-written approval context never changes what runs, so it is not part of the identity."""
+    args = without_context_args(tool, args)
     canon = json.dumps(args if isinstance(args, dict) else {}, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(f"{tool}\0{canon}".encode()).hexdigest()[:24]
 

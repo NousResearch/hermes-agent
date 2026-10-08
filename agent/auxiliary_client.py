@@ -1817,7 +1817,7 @@ class _BedrockCompletionsAdapter:
             )
         response = call_converse(
             region=self._region, model=model, messages=kwargs.get("messages", []), tools=kwargs.get("tools"),
-            # Converse specifically defaults to the model maximum when omitted.
+            # None lets build_converse_kwargs send Claude's ceiling (Bedrock's own default is 4096).
             # Truthiness mirrors the Anthropic shim: explicit 0 means omit.
             max_tokens=int(max_tokens) if max_tokens else None, temperature=kwargs.get("temperature"),
             top_p=kwargs.get("top_p"), stop_sequences=stop,

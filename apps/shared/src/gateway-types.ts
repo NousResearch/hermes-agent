@@ -293,6 +293,11 @@ export interface SessionActiveListResponse {
   sessions?: SessionActiveItem[]
 }
 
+export interface SessionHistoryResponse {
+  count: number
+  messages: TranscriptMessage[]
+}
+
 export interface SessionActivateResponse {
   stored_session_id?: string
   inflight?: null | InflightTurn

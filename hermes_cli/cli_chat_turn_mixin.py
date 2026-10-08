@@ -958,22 +958,20 @@ def print_reply_box(cli, response, *, mode=None):
         _skin = get_active_skin()
         label = _skin.get_branding("response_label", "☤ Hermes")
         _resp_color = _maybe_remap_for_light_mode(_skin.get_color("response_border", "#CD7F32"))
-        _resp_text = _maybe_remap_for_light_mode(_skin.get_color("banner_text", "#FFF8DC"))
     except Exception:
         logging.getLogger(__name__).debug("reply box skin unreadable; default colours", exc_info=True)
         label = "☤ Hermes"
         _resp_color = _maybe_remap_for_light_mode("#CD7F32")
-        _resp_text = _maybe_remap_for_light_mode("#FFF8DC")
     if getattr(cli, "_modern_layout", False):
         from hermes_cli.cli_modern_layout import answer_label, closing_separator
         _cprint(answer_label())
-        ChatConsole().print(_render_final_assistant_content(response, mode=mode),
-                            style=_resp_text, soft_wrap=True)  # terminal wraps; resize re-flows
+        # Body inherits the terminal foreground; terminal wraps, resize re-flows.
+        ChatConsole().print(_render_final_assistant_content(response, mode=mode), soft_wrap=True)
         _cprint(closing_separator(True))
         return
     ChatConsole().print(Panel(
         _render_final_assistant_content(response, mode=mode),
         title=f"[{_resp_color} bold]{label}[/]", title_align="left", border_style=_resp_color,
-        style=_resp_text, box=rich_box.HORIZONTALS, padding=(1, 0),
+        box=rich_box.HORIZONTALS, padding=(1, 0),  # body inherits the terminal foreground
         width=cli._scrollback_box_width(),
     ))

@@ -47,6 +47,7 @@ import { type ActiveRuntimeState, classifyActiveRuntime } from './active-runtime
 import { HERMES_API_EXPECTED_404 } from './api-expected-404'
 import {
   destroyKeepaliveAgents,
+  freshJsonAgentFor,
   htmlResponseError,
   httpStatusError,
   jsonAgentFor,
@@ -5183,7 +5184,11 @@ function fetchJson(url, token, options: any = {}) {
 
         const parsed = new URL(url)
         const client = parsed.protocol === 'https:' ? https : http
-        const agent = jsonAgentFor(parsed.protocol)
+        // freshSocket bypasses the keep-alive pool: a health probe that must
+        // tell "stale pooled socket" (wedge leftover) from "backend gone" needs
+        // a socket that cannot have come from the pool. Bulk traffic keeps the
+        // shared pooled agent above.
+        const agent = options.freshSocket ? freshJsonAgentFor(parsed.protocol) : jsonAgentFor(parsed.protocol)
         const timeoutMs = resolveTimeoutMs(options.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS)
 
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -14676,7 +14681,7 @@ async function getJsonForBackend(descriptor, path, opts: any = {}) {
 async function fetchJsonForBackend(
   descriptor,
   path,
-  opts: { method?: string; body?: unknown; upload?: unknown; timeoutMs?: number; profileScoped?: boolean } = {}
+  opts: { method?: string; body?: unknown; upload?: unknown; timeoutMs?: number; profileScoped?: boolean; freshSocket?: boolean } = {}
 ) {
   const url = joinBackendApiUrl(descriptor.baseUrl, path)
 
@@ -14703,7 +14708,13 @@ async function fetchJsonForBackend(
   }
 
   if (descriptor.authMode === 'oauth') {
-    const options = { method: opts.method, body: opts.body, timeoutMs: opts.timeoutMs, headers: descriptor.headers }
+    const options = {
+      method: opts.method,
+      body: opts.body,
+      timeoutMs: opts.timeoutMs,
+      freshSocket: opts.freshSocket,
+      headers: descriptor.headers
+    }
 
     // The bearer leg is fetchJson, which carries multipart; the cookie leg rides electron.net with
     // JSON headers only, so an upload there fails loudly rather than corrupting the file.
@@ -14725,6 +14736,7 @@ async function fetchJsonForBackend(
     body: opts.body,
     upload: opts.upload,
     timeoutMs: opts.timeoutMs,
+    freshSocket: opts.freshSocket,
     headers: descriptor.headers,
     gatewayDescriptor: descriptor.gatewayEndpoint ? descriptor : undefined
   })

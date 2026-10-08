@@ -437,6 +437,7 @@ function applyTheme(
 
   applyChosenFont(root, chatFontFamily)
   applyTypographyKnobs(root, typo)
+
   if (transient) {
     return
   }

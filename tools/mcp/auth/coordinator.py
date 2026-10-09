@@ -496,6 +496,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         self.context.lock = anyio.Semaphore(1, max_value=1)  # ty: ignore[invalid-assignment]  # intentional Semaphore drop-in for task-owned anyio.Lock across cross-task HTTPX close
         self._hermes_oauth_flow = oauth_flow
         self._hermes_token_user_agent = token_user_agent
+        # Monotonic time before which a refresh is not retried (the token endpoint answered 429/5xx).
+        self._hermes_refresh_retry_at = 0.0
         self._hermes_configured_scope = getattr(self.context.client_metadata, "scope", None) or None
         self._hermes_challenge_scope: str | None = None
         self._hermes_server_name = server_name
@@ -915,6 +917,11 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         aborted) by one task, and async_auth_flow cannot interleave two
         refreshes inside one process.
         """
+        if time.monotonic() < self._hermes_refresh_retry_at:
+            # A live peer rotation remains usable during this provider's cooldown.
+            if await self._hermes_reload_tokens_after_refresh_failure():
+                raise _RefreshCompletedByPeer
+            raise ConnectionError("MCP OAuth refresh deferred until the retry deadline")
         self._coerce_client_secret_post()
         await self._hermes_acquire_refresh_fence()
         try:
@@ -1072,6 +1079,15 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     "Recovered a peer-rotated refresh token instead of clearing the session"
                 )
                 return True
+            if response.status_code == 429 or 500 <= response.status_code <= 599:
+                from agent.retry_utils import parse_retry_after_seconds  # health: allow PLC0415 -- only on a failed refresh
+
+                delay = parse_retry_after_seconds(response.headers)
+                self._hermes_refresh_retry_at = time.monotonic() + (1.0 if delay is None else delay)
+                # False would make the SDK send an anonymous resource request and enter full
+                # authorization; an auth error would park the server until a new sign-in.
+                raise ConnectionError(
+                    f"MCP OAuth refresh temporarily unavailable (HTTP {response.status_code})")
             self.context.clear_tokens()
             return False
         from httpx import HTTPError
@@ -1116,7 +1132,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         # context rather than taking a token argument, so the candidate has
         # to be installed to be tested; a losing probe must leave the context
         # exactly as it found it.
-        previous_tokens = self.context.current_tokens
+        previous_tokens, previous_expiry = self.context.current_tokens, self.context.token_expiry_time
         if (
             self._hermes_install_disk_pair(candidate)
             and self._hermes_live_ttl()
@@ -1124,8 +1140,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         ):
             return True
         self.context.current_tokens = previous_tokens
-        if previous_tokens is not None:
-            self.context.update_token_expiry(previous_tokens)
+        self.context.token_expiry_time = previous_expiry
         return False
 
 

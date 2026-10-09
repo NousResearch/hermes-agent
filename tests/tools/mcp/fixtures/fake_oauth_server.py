@@ -18,6 +18,8 @@ class OAuthServerConfig:
     expires_in: int = 3600
     dcr_status: int = 201
     reject_refresh: bool = False
+    refresh_failure: tuple[int, str | None] | None = None  # (status, Retry-After) while the token endpoint is down
+    require_bearer: bool = False  # answer an unauthenticated GET of the resource path with 401
     device_pending_polls: int = 1
     device_final_error: str | None = None
     include_iss_in_redirect: bool = True
@@ -113,6 +115,10 @@ class RunningFakeOAuthServer:
                     self.end_headers()
                     return
 
+                if path == "/mcp" and parent.config.require_bearer and "Authorization" not in self.headers:
+                    self._send(401, {"error": "unauthorized"})
+                    return
+
                 self._send(404, {"error": "not_found"})
 
             def do_POST(self) -> None:
@@ -165,6 +171,10 @@ class RunningFakeOAuthServer:
                         })
                         return
                     if grant == "refresh_token":
+                        if parent.config.refresh_failure:
+                            status, retry_after = parent.config.refresh_failure
+                            self._send(status, "unavailable", {"Retry-After": retry_after} if retry_after else None)
+                            return
                         if parent.config.reject_refresh:
                             self._send(400, {"error": "invalid_grant"})
                             return

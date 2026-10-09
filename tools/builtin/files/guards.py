@@ -2,8 +2,8 @@
 
 Every guard returns ``None`` when the write may proceed, else an error string
 the tool returns verbatim.
-Guards, in the order the tools apply them: ``_check_sensitive_path`` (hard
-deny), ``_check_binary_document_write``, ``_check_protected_instruction_write``
+Guards, in the order the tools apply them: ``_check_sensitive_path`` and
+``_check_container_host_path`` (hard denies), ``_check_binary_document_write``, ``_check_protected_instruction_write``
 (ALWAYS ask), ``_approval_required_write_refusal`` (normal gate; returns the refusal's tool-result
 fields so the policy breaker's marker reaches the result), ``_check_approval_required_write`` (its message),
 ``_check_cross_profile_path`` (sandbox-mirror lost-work), ``_is_internal_file_tool_content``.
@@ -35,7 +35,8 @@ from tools.builtin.files.binary import (
     is_sqlite_sidecar,
 )
 from terminal_backends.workspace_paths import (
-    _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
+    _device_route, _expand_tilde, _is_host_only_absolute, _live_or_started_env, _resolve_path_for_task,
+    _ssh_path_escapes_home, _terminal_env_type_for_task, container_backend_for_task)
 from tools.builtin.files.tracking import _file_version
 from utils.text import sanitize_display_text
 from tools.results import policy_stop_fields
@@ -178,6 +179,27 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
     if reason := path_refusal(candidates):
         return f"Refusing to write to {filepath}: {reason}"
     return None
+
+
+def _check_container_host_path(filepath: str, task_id: str = "default") -> str | None:
+    """Refuse a write that still names a Hermes-host path (a Windows drive or UNC path)
+    after resolution on a container backend: the environment did not mount it, so the
+    shell would write it into the container's own filesystem while the tool reported
+    the host path. A path under the mount resolved to its container path already, and a
+    ``device`` task's drive path names the user's own computer."""
+    backend = container_backend_for_task(task_id)
+    if backend is None or _device_route(task_id) is not None:
+        return None
+    resolved = _resolved_or_raw(filepath, task_id)
+    if not _is_host_only_absolute(resolved):
+        return None
+    env = _live_or_started_env(task_id)
+    host, mount = getattr(env, "host_cwd", None), getattr(env, "host_cwd_mount", None)
+    seen = f"it mounts only {host} at {mount}" if host and mount else "it has no host directory mounted"
+    shown = repr(filepath) if resolved == filepath else f"{filepath!r} ({resolved})"
+    return (
+        f"Cannot write {shown}: it is a path on the Hermes host that the {backend} sandbox "
+        f"cannot see ({seen}). Use a path inside the sandbox instead.")
 
 
 # ── Protected agent-instruction files (always-ask approval gate) ─────────

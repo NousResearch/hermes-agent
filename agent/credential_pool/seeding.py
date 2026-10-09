@@ -634,26 +634,22 @@ def load_pool(provider: str) -> CredentialPool:
     )
     entries = [PooledCredential.from_dict(provider, payload) for payload in raw_entries]
     reordered = _normalize_pool_priorities(provider, list(entries))  # the stored order itself needs fixing
-    raw_needs_auth_normalization = any(
+    raw_needs_normalization = any(
         isinstance(payload, dict)
-        and _normalize_pool_auth_type(
+        and (_normalize_pool_auth_type(
             provider, payload.get("access_token"), payload.get("auth_type", AUTH_TYPE_API_KEY),
         ) != payload.get("auth_type", AUTH_TYPE_API_KEY)
+            or not isinstance(payload.get("priority", 0), int))
         for payload in raw_entries
     )
-    if raw_needs_auth_normalization:
+    if raw_needs_normalization:
+        # Legacy auth_type labels / string-or-None priorities are healed in memory above.
         # A profile may be reading this provider from the global-root fallback.
         # Keep that fallback read-only: only the owning store may rewrite these
         # rows; loading the default/root profile heals global rows.
         active_pool = _load_auth_store().get("credential_pool")
         active_entries = active_pool.get(provider) if isinstance(active_pool, dict) else None
         changed |= bool(active_entries)
-    # Rows written by hand or by older builds may carry a string/None priority;
-    # rewrite them as ints so later sorts never compare str with int.
-    changed |= any(
-        isinstance(payload, dict) and not isinstance(payload.get("priority", 0), int)
-        for payload in raw_entries
-    )
 
     seeded, owns_provider = hydrate_pool_rows(provider, entries, disk_ids)
     changed |= seeded

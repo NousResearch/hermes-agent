@@ -45,6 +45,7 @@ def _update_start_lock() -> asyncio.Lock:
 _dashboard_local_update_managed_externally = late("_dashboard_local_update_managed_externally", "hermes_cli.web_server_files")
 _spawn_gateway_restart = late("_spawn_gateway_restart")
 _spawn_hermes_action = late("_spawn_hermes_action", "hermes_cli.web_server_gateway")
+_require_dashboard_admin = late("_require_dashboard_admin")
 detect_install_method = late("detect_install_method", "hermes_cli.config")
 get_hermes_home = late("get_hermes_home", "hermes_cli.config")
 _config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_profiles")
@@ -172,9 +173,13 @@ def _persisted_action_id(log_dir: Path, name: str) -> Optional[str]:
 
 
 @router.post("/api/gateway/restart")
-async def restart_gateway(profile: Optional[str] = None):
+async def restart_gateway(request: Request, profile: Optional[str] = None):
     """Kick off a ``hermes gateway restart --interrupt`` in the background: the user-commanded force
-    path that supersedes a drain (D6, 19b26244046), so live sessions do not refuse it."""
+    path that supersedes a drain (D6, 19b26244046), so live sessions do not refuse it.
+
+    Mini App token route (required=False), admin-tier only.
+    """
+    _require_dashboard_admin(request)
     with http_failure("Failed to spawn gateway restart", 500, "Failed to restart gateway"):
         proc, _reused = _spawn_gateway_restart(profile, interrupt=True)
     return {"ok": True, "pid": proc.pid, "name": "gateway-restart"}
@@ -310,7 +315,11 @@ def _finalize_observed_update_exit(action_id: str, log_path: Path, tail_lines: O
 
 @router.post("/api/hermes/update")
 async def update_hermes(request: Request):
-    """Kick off ``hermes update`` or escalate an already-waiting update when ``escalate: true``."""
+    """Kick off ``hermes update`` or escalate an already-waiting update when ``escalate: true``.
+
+    Mini App token route (required=False), admin-tier only.
+    """
+    _require_dashboard_admin(request)
     body = await _read_json_dict(request)
     force = body.get("force") is True
     escalate = body.get("escalate") is True

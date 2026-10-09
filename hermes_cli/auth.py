@@ -32,7 +32,7 @@ from urllib.parse import urlparse
 
 from agent.auxiliary_unavailable import no_provider_message_for_profile
 from hermes_constants import OPENROUTER_BASE_URL, display_hermes_home, hermes_home_key, mkdir_under_hermes_home, secure_parent_dir
-from agent.credential_persistence import sanitize_borrowed_credential_payload
+from agent.credential_persistence import persistable_pool_row
 from hermes_cli.auth_store_paths import _resolved_key, open_lock_file, store_lock_path
 from hermes_cli.auth_store_read import read_store_text
 from utils import atomic_json_write, env_float, file_cache_version, is_truthy_value
@@ -1069,23 +1069,6 @@ def _entry_ids(entries: Iterable[Any]) -> dict[str, dict[str, Any]]:
     return {e.get("id"): e for e in entries if isinstance(e, dict) and e.get("id")}
 
 
-def _coerce_credential_priority(value: Any) -> int:
-    """Return a durable integer priority for legacy or externally-seeded pool rows."""
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return 0
-
-
-def _normalize_credential_pool_entry_priority(entry: Any) -> Any:
-    """Copy a pool row with its priority normalized at the auth-store boundary."""
-    if not isinstance(entry, dict):
-        return entry
-    if isinstance(entry.get("priority"), int):
-        return entry
-    return {**entry, "priority": _coerce_credential_priority(entry.get("priority", 0))}
-
-
 def write_credential_pool(
     provider_id: str, entries: list[dict[str, Any]], *,
     removed_ids: Optional[Iterable[str]] = None,
@@ -1106,9 +1089,7 @@ def write_credential_pool(
         auth_store = _load_auth_store()
         pool = _store_section(auth_store, "credential_pool")
         sanitized = [
-            _normalize_credential_pool_entry_priority(
-                sanitize_borrowed_credential_payload(e, provider_id)
-            ) if isinstance(e, dict) else e
+            persistable_pool_row(e, provider_id) if isinstance(e, dict) else e
             for e in entries]
         existing_list = pool.get(provider_id)
         existing_list = existing_list if isinstance(existing_list, list) else []
@@ -1126,9 +1107,7 @@ def write_credential_pool(
         for disk_entry in existing_list:
             disk_id = disk_entry.get("id") if isinstance(disk_entry, dict) else None
             if disk_id and disk_id not in new_ids and disk_id not in removed:
-                merged.append(_normalize_credential_pool_entry_priority(
-                    sanitize_borrowed_credential_payload(disk_entry, provider_id)
-                ))
+                merged.append(persistable_pool_row(disk_entry, provider_id))
         pool[provider_id] = merged
         _save_auth_store(auth_store)
         return merged

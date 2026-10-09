@@ -357,12 +357,12 @@ def sessions(monkeypatch):
 
     rows = {"ssh-sess": "remote-dev", "host-sess": "default"}
 
-    async def detail(session_id, profile=None):
+    async def detail(session_id, profile=None, request=None):
         if rows.get(session_id) != (profile or "default"):
             raise HTTPException(status_code=404, detail="Session not found")
         return {"cwd": "/srv", "id": session_id}
 
-    monkeypatch.setattr("hermes_cli.web_routers.sessions.get_session_detail", detail)
+    monkeypatch.setattr("hermes_cli.web_routers.sessions.session_detail_row", detail)
     return rows
 
 

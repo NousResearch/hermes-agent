@@ -228,6 +228,12 @@ _PREFIX_PATTERNS = [
     r"glsa_[A-Za-z0-9]{10,}(?:_[A-Fa-f0-9]{8})?",  # Grafana service-account token (+ hex checksum)
     r"glc_eyJ[A-Za-z0-9+/]{29,}={0,3}",  # Grafana Cloud token: base64 of a JSON object, so "eyJ"
     r"pk-lf-[A-Za-z0-9\-]{8,}",         # Langfuse public key (sk-lf- already covered by sk- pattern)
+    # Infisical static service token: ``st.<uuid>.<32 hex>.<32 hex>`` (105 chars). The full dotted
+    # shape — not a bare ``st.`` + length — is the discriminator: a broad ``st\.``-prefixed body
+    # rule matched 410 benign strings in a ~503k-file walk (mostly URL hosts like
+    # ``247wallst.com``) while this anchored shape matched zero (#135822).
+    r"st\.[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+    r"\.[0-9a-fA-F]{32}\.[0-9a-fA-F]{32}",
 ]
 
 # ENV assignment: KEY=value where KEY carries a secret-like name. Uppercase keys

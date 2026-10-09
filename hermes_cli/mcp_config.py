@@ -952,7 +952,9 @@ def _add_probe_timeout(server_config: dict) -> Optional[float]:
 def _resolve_add_target(args) -> tuple[Optional[str], Optional[str], list[str]]:
     url = getattr(args, "url", None)
     command = getattr(args, "mcp_command", None)
-    cmd_args = list(getattr(args, "args", None) or [])
+    # `--args ""` arrives as [""]. Drop exact-empty placeholders only.
+    # A whitespace-only arg such as " " is a real value and must survive (#26886).
+    cmd_args = [a for a in (getattr(args, "args", None) or []) if a != ""]
     if cmd_args and cmd_args[0] == "--":
         cmd_args = cmd_args[1:]
     raw_target = list(getattr(args, "target", None) or [])

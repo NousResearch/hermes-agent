@@ -18,7 +18,7 @@ def tip_tool(text: str, selector: str, title: str = "", side: str = "") -> str:
     if not text:
         return tool_error("tip needs text — the one line the bubble says.")
     if not selector:
-        return tool_error("tip needs a selector to point at. Call tour(action='targets') to see "
+        return tool_error("tip needs a selector to point at. Call gui_tour(action='targets') to see "
                           "what's on screen and prefer a target reporting stable: true.")
     if side and side not in SIDES:
         return tool_error(f"side must be one of: {', '.join(SIDES)}.")
@@ -37,7 +37,7 @@ TIP_SCHEMA = {
     "name": "show_tip",
     "description": (
         "Point at one desktop UI element with a small arrow bubble (no dimming or tour). "
-        "For when a sentence is clearer with a finger on its subject. Get selectors from tour(action='targets'), "
+        "For when a sentence is clearer with a finger on its subject. Get selectors from gui_tour(action='targets'), "
         "prefer stable:true, never guess. One tip at a time (new replaces "
         "last); say the same thing in chat too — the bubble is a pointer, "
         "not the message. Sparingly: a bubble every turn stops being read."

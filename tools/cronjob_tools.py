@@ -18,7 +18,7 @@ from hermes_constants import display_hermes_home
 logger = logging.getLogger(__name__)
 
 # Heartbeat cadence keeping the caller's inactivity watchdog at bay while a manual
-# `cronjob(action="run")` executes in-process (comfortably below HERMES_AGENT_TIMEOUT).
+# `cronjob_manage(action="run")` executes in-process (comfortably below HERMES_AGENT_TIMEOUT).
 # Mirrors the 10s cadence of terminal_backends/environment.py::touch_activity_if_due (delegate_task's heartbeat
 # uses 30s) — comfortably below the 1800s default HERMES_AGENT_TIMEOUT. See #76502.
 _CRON_RUN_HEARTBEAT_INTERVAL = 10.0
@@ -446,7 +446,7 @@ def execute_job_for_event(
     Public entry point for event-driven triggers (the webhook adapter's
     ``cron_job`` routes). Resolves ``job_ref`` (ID or name) and
     fires it through the exact same claimed-run body a manual
-    ``cronjob(action='run')`` uses, so at-most-once claiming, in-flight
+    ``cronjob_manage(action='run')`` uses, so at-most-once claiming, in-flight
     dedupe, delivery, and ``[SILENT]`` handling stay identical across the
     scheduler / manual / event paths.
 
@@ -663,7 +663,7 @@ def _try_dispatch_background_run(
 
     dispatch = dispatch_async_delegation(
         goal=f"Manual run of cron job '{job_name}' ({job_id})",
-        context=("Triggered via cronjob(action='run'). The job executed in its own "
+        context=("Triggered via cronjob_manage(action='run'). The job executed in its own "
                  "fresh cron session; this block reports its outcome."),
         # model=None: the run session (via _runner) is the only source; a pin a refused fire never ran is not.
         toolsets=None, role="cron_run", model=None, session_key=session_key,
@@ -1093,7 +1093,7 @@ def _resolve_job_or_error(job_id: str):
         })
     if not job:
         return None, _dumps(
-            {"success": False, "error": f"Job with ID or name '{job_id}' not found. Use cronjob(action='list') to inspect jobs."},
+            {"success": False, "error": f"Job with ID or name '{job_id}' not found. Use cronjob_manage(action='list') to inspect jobs."},
         )
     return job, None
 

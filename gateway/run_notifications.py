@@ -758,7 +758,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 logger.warning(
                     "Watch notification for %s chat=%s (type=%s session_id=%s) was refused "
                     "%d times; dropping the queued event (output remains available via "
-                    "process(action='log'))",
+                    "process_manage(action='log'))",
                     evt.get("platform") or "?", evt.get("chat_id") or "?",
                     evt.get("type") or "?", evt.get("session_id", "unknown"), refusals,
                 )
@@ -1205,7 +1205,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 logger.warning(
                     "Background process %s completion targets "
                     "permanently-gone session %s (user boundary such as "
-                    "/new); dropping notification (output remains available via process(action='log')).",
+                    "/new); dropping notification (output remains available via process_manage(action='log')).",
                     evt.get("session_id") or "<unknown>", parent_session_id,
                 )
             claim.proceed = False

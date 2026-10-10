@@ -38,7 +38,7 @@ def _seed(db):
     from agent.context_compressor import SUMMARY_PREFIX
     from agent.prompt_builder import steer_user_row
     seed_session(db, 'old-tui', 'tui', model='fake-model')
-    seed_messages(db, 'old-tui', {'role': 'user', 'content': SUMMARY_PREFIX
+    seed_messages(db, 'old-tui', {'role': 'user', '_compressed_summary': True, 'content': SUMMARY_PREFIX
                                   + '\nUser Messages (verbatim, newest first)\nEND OF CONTEXT SUMMARY'})
     seed_messages(db, 'old-tui', {'role': 'user', 'content': 'run the tool'})
     seed_messages(db, 'old-tui', {'role': 'assistant', 'content': '', 'tool_calls': [{

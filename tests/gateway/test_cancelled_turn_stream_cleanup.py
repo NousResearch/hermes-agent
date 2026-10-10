@@ -92,6 +92,9 @@ class _TurnFixture(GatewayTurnMixin, GatewayBusySessionMixin):
         self.started.set()
         return SimpleNamespace(executor_task=self.worker_future, agent_timeout=None)
 
+    def _is_session_run_current(self, key, generation):
+        return (key, generation) == (self.ctx.session_key, self.ctx.run_generation)
+
     def _delivery_adapter_for(self, source):
         return None
 

@@ -215,7 +215,10 @@ def test_read_resume_conversations_equal_the_separate_reads(backend, scope_a):
     pair = repo.read_resume_conversations(CHILD)
     assert dumps(pair.model) == dumps(repo.read_conversation(CHILD, ConversationRequest(repair_alternation=True, include_row_ids=True)))
     assert dumps(pair.display) == dumps(repo.read_conversation(CHILD, ConversationRequest(view=TranscriptView.DISPLAY, include_lineage=True, include_row_ids=True)))
-    assert pair.model[0].compressed_summary is True and pair.display[-1].compressed_summary is False
+    # Both row-addressed reads carry provenance so the renderer can hide the real handoff
+    # while displaying authored text that quotes an identical envelope.
+    assert pair.model[0].compressed_summary is True
+    assert [row.content for row in pair.display if row.compressed_summary] == ["SUMMARY"]
     empty = repo.read_resume_conversations(SessionId("never"))
     assert (empty.model, empty.display) == ((), ())
 

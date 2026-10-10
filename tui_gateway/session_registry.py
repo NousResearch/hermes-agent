@@ -735,12 +735,12 @@ def _durable_ids(msg) -> set:
 
 def _legacy_display_anchor(display: list[dict], memory: list[dict]) -> int:
     """Align an identity-free model prefix without consuming later repeated turns."""
-    prefix = [(msg.get('role'), _coerce_message_text(msg.get('content'))) for msg in display]
+    prefix = [(msg.get('role'), render_message_content(msg.get('content'))) for msg in display]
     cursor = 0
     for index, msg in enumerate(memory):
         if not isinstance(msg, dict):
             continue
-        value = (msg.get('role'), _coerce_message_text(msg.get('content')))
+        value = (msg.get('role'), render_message_content(msg.get('content')))
         if value not in prefix[cursor:]:
             continue  # live-only row (persist override, injected note): never exhausts the display prefix
         cursor = prefix.index(value, cursor) + 1  # verification candidates may be absent from the model projection

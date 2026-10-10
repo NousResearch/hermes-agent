@@ -1604,7 +1604,7 @@ def _rows_to_conversation(holder: StoreHolder, rows, *, session_id: str, include
         if row["display_metadata"] and (decoded := _decode_display_metadata(row["display_metadata"])) is not None:
             msg["display_metadata"] = decoded
             lift_data_use(msg)
-        if include_summary_markers and row["_compressed_summary"]:
+        if (include_summary_markers or include_row_ids) and row["_compressed_summary"]:
             msg["_compressed_summary"] = True
         msg.update(
             (col, row[col]) for col in ("timestamp", "tool_call_id", "tool_name", "effect_disposition") if row[col])

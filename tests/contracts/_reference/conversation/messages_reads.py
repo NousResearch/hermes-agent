@@ -254,6 +254,12 @@ class MessageReadsMixin(MessageBase):
         transcript = self._transcript(scope, session_id)
         return next((row.message.role for row in reversed(transcript.active()) if row.message.role not in ("session_meta", "system")), None) if transcript else None
 
+    def dialogue_candidates(self, session_id: SessionId) -> Iterator[TranscriptRow]:
+        transcript = self._transcript(self._backend.scope, session_id)
+        for row in reversed(transcript.active() if transcript else []):
+            if row.message.role in ("user", "assistant") and not (row.message.display_metadata or {}).get("model_only"):
+                yield row.as_transcript_row(str(session_id))
+
     def latest_dialogue_message(self, session_id: SessionId) -> Optional[str]:
         scope = self._backend.scope
         transcript = self._transcript(scope, session_id)

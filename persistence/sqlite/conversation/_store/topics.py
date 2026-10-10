@@ -238,36 +238,37 @@ def retract_topic_turn_messages(
     unambiguous and never widens to other topics' rows. Runs under the same fenced-write
     guard as every transcript mutation.
     """
-    from persistence.sqlite.conversation._store.messages import (
-        _bump_session_counters, _check_transcript_write_guards, _tool_call_uid_or_none,
-    )
+    from persistence.sqlite.conversation._store.messages import _check_transcript_write_guards
+    from persistence.sqlite.conversation._store.messages_sql import _tool_calls_len
 
-    ids = list(dict.fromkeys(
-        int(row_id) for row_id in (message_ids or [])
-        if isinstance(row_id, int) and not isinstance(row_id, bool) and row_id > 0
-    ))
-    if not ids:
-        return 0
+    ids = list(dict.fromkeys(message_ids))
+    if not ids or any(type(row_id) is not int or row_id <= 0 for row_id in ids):
+        raise ValueError("expected positive current-turn row ids")
 
     def _do(conn):
         _check_transcript_write_guards(
             holder, conn, session_id, None, turn_lease_holder=turn_lease_holder,
-            reject_active_turn_lease=turn_lease_holder is None,
+            reject_active_turn_lease=not bool(turn_lease_holder),
+            reject_active_compression_lock=True,
         )
         rows = conn.execute(
-            f"SELECT id, session_id, tool_call_uid FROM messages WHERE id IN ({_placeholders(ids)})",
-            ids,
+            f"SELECT id, tool_calls FROM messages WHERE session_id = ? "
+            f"AND id IN ({_placeholders(ids)})",
+            (session_id, *ids),
         ).fetchall()
-        mine = [row for row in rows if row["session_id"] == session_id]
-        if not mine:
-            return 0
-        mine_ids = [int(row["id"]) for row in mine]
+        if len(rows) != len(ids):
+            raise LookupError("current-turn message ids are not all in this session")
+        tool_calls = sum(_tool_calls_len(row["tool_calls"], scalar=1) for row in rows)
         conn.execute(
-            f"DELETE FROM messages WHERE id IN ({_placeholders(mine_ids)})", mine_ids)
-        deleted = len(mine_ids)
-        tool_calls = sum(1 for row in mine if row["tool_call_uid"] is not None)
-        _bump_session_counters(conn, session_id, -deleted, -tool_calls, unit=False)
-        return deleted
+            f"DELETE FROM messages WHERE session_id = ? AND id IN ({_placeholders(ids)})",
+            (session_id, *ids),
+        )
+        conn.execute(
+            "UPDATE sessions SET message_count = MAX(0, message_count - ?), "
+            "tool_call_count = MAX(0, tool_call_count - ?) WHERE id = ?",
+            (len(ids), tool_calls, session_id),
+        )
+        return len(ids)
 
     return holder._execute_write(_do, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)
 

@@ -481,9 +481,10 @@ def _display_alias(ts_name: str, aliases: dict[str, str]) -> Optional[str]:
 def _plugin_display_names() -> list[str]:
     """List generally available plugin toolsets under their first non-static alias."""
     aliases = _get_registry_toolset_aliases()
+    registry = _registry()
     return [
         _display_alias(name, aliases) or name for name in _get_plugin_toolset_names()
-        if _registry_call("get_plugin_toolset_description", None, name) is None
+        if registry is None or registry.get_plugin_toolset_description(name) is None
     ]
 
 

@@ -35,7 +35,7 @@ from tools.builtin.files.binary import (
 from terminal_backends.workspace_paths import (
     _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
 from tools.builtin.files.tracking import _file_version
-from utils.text import sanitize_display_text
+from utils.text import sanitize_display_text, split_lf_lines
 import itertools
 
 logger = logging.getLogger(__name__)
@@ -294,7 +294,7 @@ def _diff_lines(old: str, new: str, context: int) -> list[str] | None:
     """The unified diff without its ---/+++ header, or None when it is too large to build while the user
     waits. Only the region between the first and last change is compared, so a small edit in a huge file is
     still a diff. Lines go in without their endings: a last line lacking one cannot run into the next."""
-    a, b = old.splitlines(), new.splitlines()
+    a, b = split_lf_lines(old, keepends=False), split_lf_lines(new, keepends=False)
     same = len(os.path.commonprefix([a, b]))
     tail = len(os.path.commonprefix([a[same:][::-1], b[same:][::-1]]))
     start = max(0, same - context)

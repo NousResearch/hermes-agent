@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Optional
 
 from hermes_constants import get_hermes_home
 from utils import atomic_json_write
+from utils.text import split_lf_lines
 
 logger = logging.getLogger(__name__)
 
@@ -373,7 +374,7 @@ def _preview_op(payload, staged, history=None) -> tuple[str, Optional[str]]:
             new = folded
     else:
         new = payload.get("content" if action == "edit" else "file_content") or ""
-    diff = difflib.unified_diff(current.splitlines(keepends=True), new.splitlines(keepends=True),
+    diff = difflib.unified_diff(split_lf_lines(current), split_lf_lines(new),
                                 fromfile=f"a/{target_label}", tofile=f"b/{target_label}")
     return ("".join(diff) or "(no textual change)"), action
 

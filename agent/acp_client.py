@@ -41,6 +41,7 @@ from agent.file_safety import (
     get_nt_namespace_error, get_read_block_error, get_write_denied_error, is_write_approval_required)
 from agent.redact import redact_sensitive_text
 from agent.runtime_cwd import resolve_agent_cwd
+from utils.text import split_lf_lines
 
 logger = logging.getLogger(__name__)
 _DEFAULT_TIMEOUT_SECONDS = 900.0
@@ -263,7 +264,7 @@ def _fs_read_text_file(params: dict[str, Any], cwd: str) -> Any:
     line, limit = params.get("line"), params.get("limit")
     if isinstance(line, int) and line > 1:
         end = line - 1 + limit if isinstance(limit, int) and limit > 0 else None
-        content = "".join(content.splitlines(keepends=True)[line - 1:end])
+        content = "".join(split_lf_lines(content)[line - 1:end])
     return {"content": redact_sensitive_text(content, force=True) if content else content}
 
 

@@ -38,6 +38,7 @@ from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC
 from tools.builtin.files.search import Searcher, _bundled_rg
 from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v4a_patch
 from tools.builtin.files import native as _native_io
+from utils.text import split_lf_lines
 
 logger = logging.getLogger(__name__)
 
@@ -860,7 +861,7 @@ class ShellFileOperations(FileOperations):
 
     def _unified_diff(self, old_content: str, new_content: str, filename: str) -> str:
         return ''.join(difflib.unified_diff(
-            old_content.splitlines(keepends=True), new_content.splitlines(keepends=True),
+            split_lf_lines(old_content), split_lf_lines(new_content),
             fromfile=f"a/{filename}", tofile=f"b/{filename}"))
 
     # --- READ ---------------------------------------------------------------

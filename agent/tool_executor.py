@@ -221,6 +221,8 @@ def _flush_session_db_after_tool_progress(agent, messages: list, *, stage: str, 
     # an ahead-only write (the live tail is durable) leaves the notices for the next row.
     _maybe_inject_run_budget_wrapup(agent, messages)
     _maybe_inject_iteration_budget_warning(agent, messages)
+    from agent.background_results import attach_to_tool_tail
+    attach_to_tool_tail(agent, messages)
     try:
         persisted = agent._flush_messages_to_session_db([*messages, *ahead] if ahead else messages) is not False
         if ahead and isinstance(getattr(agent, "_last_flushed_db_idx", None), int):  # the cursor indexes the live list

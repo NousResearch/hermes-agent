@@ -34,18 +34,22 @@ _SHA = re.compile(r"[0-9a-f]{40}")
 _TAG_PROBE_ATTEMPTS = 3
 
 
+def _origin_url(git_cmd, cwd) -> str:
+    from hermes_cli.source_check import source_git_env
+
+    result = subprocess.run(
+        [*git_cmd, "config", "--get", "remote.origin.url"], cwd=cwd,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+        stdin=subprocess.DEVNULL, env=source_git_env(),
+        check=False,
+    )
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
 def source_repository(git_cmd=None, cwd=None) -> str:
     """GitHub forks own their releases; other origins must mirror official tags."""
     if git_cmd is not None:
-        from hermes_cli.source_check import source_git_env
-
-        result = subprocess.run(
-            [*git_cmd, "config", "--get", "remote.origin.url"], cwd=cwd,
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
-            stdin=subprocess.DEVNULL, env=source_git_env(),
-            check=False,
-        )
-        repository = github_repository(result.stdout) if result.returncode == 0 else None
+        repository = github_repository(_origin_url(git_cmd, cwd))
         if repository:
             return repository
     return OFFICIAL_REPOSITORY
@@ -210,6 +214,14 @@ def _describe_release_failure(failure: BaseException) -> str:
 
         # The request that failed, not the configuration: a rejected token retries anonymously.
         return describe_github_failure(failure, authenticated=getattr(failure, "hermes_authenticated", False))
+    if isinstance(failure, subprocess.CalledProcessError):
+        from hermes_cli.git_credentials import is_rate_limited
+
+        stderr = failure.stderr or ""
+        if is_rate_limited(stderr):
+            hint = next((line for line in stderr.splitlines() if line.startswith("hint:")), "")
+            return ("GitHub is rate limiting git requests from this network (HTTP 429). "
+                    + (hint.removeprefix("hint: ") or "Try again in a few minutes."))
     from hermes_cli.update_cmd_git import github_unreachable
 
     if github_unreachable(failure):  # git's own transport (the origin tag check) never answered
@@ -393,7 +405,7 @@ def _resolve_release(channel: str, git_cmd=None, cwd=None, *, repository=None,
         raise ValueError(f"No published commit for release {tag}")
     if git_cmd is not None:
         ref = f"refs/tags/{tag}"
-        result = _origin_tag_probe([*git_cmd, "ls-remote", "--tags", "origin", ref, ref + "^{}"], cwd)
+        result = _origin_tag_probe(git_cmd, [*git_cmd, "ls-remote", "--tags", "origin", ref, ref + "^{}"], cwd)
         refs = dict((parts[1], parts[0]) for line in result.stdout.splitlines()
                     if len(parts := line.split()) == 2)
         if refs.get(ref + "^{}", refs.get(ref)) != sha:
@@ -403,21 +415,42 @@ def _resolve_release(channel: str, git_cmd=None, cwd=None, *, repository=None,
     return tag, sha
 
 
-def _origin_tag_probe(argv: list[str], cwd) -> subprocess.CompletedProcess:
+def _origin_tag_probe(git_cmd, argv: list[str], cwd) -> subprocess.CompletedProcess:
     """Origin's answer for the release tag; raises on a timeout or a git failure.
 
     One try outside ``retrying_reads()`` (passive checks stay quick). An explicit update
     retries a hung or failed probe: the tag is verified before anything moves, so a single
-    slow draw no longer ends the run as ``channel_unresolved``.
+    slow draw no longer ends the run as ``channel_unresolved``. A GitHub HTTP 429 is retried
+    once through ``retry_git_with_credentials`` (anonymous first, #105857) without multiplying
+    the retry budget across attempts.
     """
+    from hermes_cli.git_credentials import is_rate_limited, retry_git_with_credentials
     from hermes_cli.release_channels import retries_requested
-    from hermes_cli.source_check import remote_git_run
+    from hermes_cli.source_check import remote_git_run, source_git_env
+
+    def _run_once(cmd, *, env=None, **_kw):
+        res = remote_git_run(cmd, cwd=cwd, timeout=60, env=env)
+        if res is None:
+            raise subprocess.TimeoutExpired(cmd, 60)
+        return res
 
     attempts = _TAG_PROBE_ATTEMPTS if retries_requested() else 1
+    cred_tried = False
+    result = None
     for attempt in range(1, attempts + 1):
         result = remote_git_run(argv, cwd=cwd, timeout=60)
         if result is not None and not result.returncode:
             return result
+        if result is not None and is_rate_limited(result.stderr) and not cred_tried:
+            cred_tried = True
+            result = retry_git_with_credentials(
+                argv, _origin_url(git_cmd, cwd), result, env=source_git_env(),
+                retry_on_rate_limit=True, run=_run_once)
+            if not result.returncode:
+                return result
+            # A 429 that survived credential fallback (or had no credential) won't clear in 1-2 s.
+            if is_rate_limited(result.stderr):
+                break
         if attempt < attempts:
             logger.warning("origin's release tag check %s; retrying (%d/%d)",
                            "timed out" if result is None else f"failed (exit {result.returncode})",

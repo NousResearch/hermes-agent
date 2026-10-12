@@ -2334,20 +2334,10 @@ def _strip_stale_thinking_for_estimate(messages: list[dict[str, Any]]) -> list[d
     ]
 
 
-# Per-message token-estimate memo keyed by an exact value fingerprint: strings by ``id()`` AND
-# pinned (strong ref in the entry, so the id can't be reused and immutability makes id-equality
-# value-equality); numbers/bools/None by value (floats by repr); dicts/lists structurally in key order
-# (``str(shadow)`` depends on it); any other type aborts the memo. api_messages shallow-copies dicts but shares the strings.
-# ``estimate_messages_tokens_rough`` is called on the full history every loop iteration (conversation_loop
-# preflight), repeatedly during compaction telemetry, and inside an O(n^2) shrink loop in moa_loop. The
-# per-message helpers are pure functions of the message's value, so a memo keyed on a fingerprint that
-# uniquely determines the value is exactly equivalent. Fingerprint design (soundness argument): While the
-# entry lives, that id cannot be reused by another object, so id-equality implies object-equality — strings
-# are immutable, so value-equality too (no #50372-style aliasing). Equal fingerprints therefore imply
-# deep-equal messages built from identical immutable leaves ⇒ identical ``str(shadow)`` bytes ⇒ identical
-# estimate. Because the api_messages build shallow-copies history dicts each iteration, the copies share the
-# same content strings — so unchanged history messages hit the memo even though the outer dicts are fresh
-# objects every turn. Storage, LRU + retained-bytes bounds and release live in ``model_metadata_token_memo``.
+# Exact ordered fingerprints: immutable strings compare by value so rebuilding the same
+# wire-only prompt or stripped row hits the memo. Python caches each string's hash.
+# Pins reference the same strings as the key for retained-byte accounting and release.
+# Floats use repr; containers preserve order because str(shadow) depends on it.
 
 
 def _msg_fingerprint(value: Any, pins: list) -> Any:
@@ -2356,7 +2346,7 @@ def _msg_fingerprint(value: Any, pins: list) -> Any:
     t = type(value)
     if t is str:
         pins.append(value)
-        return ("s", id(value))
+        return ("s", value)
     if t is int or t is float:  # floats by repr: 0.0 == -0.0 (same hash) yet they render apart
         return ("n", t.__name__, repr(value) if t is float else value)
     if t is dict:

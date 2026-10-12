@@ -1,6 +1,6 @@
 """Storage and release for the per-message token-estimate memo (``agent.model_metadata``).
 
-Each entry pins every string its fingerprint holds (the pin keeps the ``id()`` key sound), so the memo is
+Each entry holds its string values until eviction or release by its inserting agent. The memo is
 bounded two ways, both least-recently-used first so a conversation that is still running never pays:
 
 * a retained-bytes budget: pinned string bytes plus the fingerprint structure around them;
@@ -28,7 +28,7 @@ from typing import Any
 
 # fingerprint -> (pins, text tokens, image count). Order is recency: a hit moves its entry to the end, and an
 # OrderedDict evicts from the front in O(1) where a plain dict rescans its deleted slots on every eviction.
-_MSG_TOKENS_CACHE: OrderedDict[Any, tuple[list, int, int]] = OrderedDict()
+_MSG_TOKENS_CACHE: OrderedDict[Any, tuple[MemoPins, int, int]] = OrderedDict()
 _MSG_TOKENS_CACHE_MAX = 4096
 _MSG_TOKENS_CACHE_MAX_BYTES = 16 * 1024 * 1024
 # Measured on real histories: the fingerprint tuple, its id int and the pin slot cost ~120 B per string leaf.
@@ -43,7 +43,7 @@ _retained_bytes = 0
 class MemoPins(list):
     """An entry's pinned strings, stamped with the clock time of the entry's last lookup."""
 
-    __slots__ = ("touched",)
+    __slots__ = ("owner_id", "touched")
 
 
 def lookup_message_tokens(key: Any) -> tuple[list, int, int] | None:
@@ -72,6 +72,11 @@ def remember_message_tokens(key: Any, entry: tuple[MemoPins, int, int]) -> None:
     size = _entry_bytes(entry)
     if size > _MSG_TOKENS_CACHE_MAX_BYTES:
         return  # one message larger than the whole budget is recomputed, never allowed to flush the memo
+    # Request-only strings (e.g. an ephemeral prompt) never enter session history.
+    # Don't keep the agent alive. ID reuse could only cause an extra cache miss.
+    from agent.subagent_lifecycle import get_active_subagent_parent
+    owner = get_active_subagent_parent()
+    entry[0].owner_id = id(owner) if owner is not None else None
     cache = _MSG_TOKENS_CACHE
     now = _clock()
     entry[0].touched = now
@@ -109,9 +114,9 @@ def _long_string_ids(messages: Any) -> set[int]:
     return ids
 
 
-def forget_message_token_memo(messages: Any, *, keep: Any = None) -> int:
+def forget_message_token_memo(messages: Any, *, keep: Any = None, owner: Any = None) -> int:
     """Evict memo entries pinning any long string value of ``messages`` that ``keep`` does not also hold;
-    return how many.
+    also drop entries inserted by ``owner`` during its turns. Return the count.
 
     Eviction never changes an estimate: a later lookup recomputes the same value.
     """
@@ -119,11 +124,13 @@ def forget_message_token_memo(messages: Any, *, keep: Any = None) -> int:
     owned = _long_string_ids(messages)
     if owned and keep is not None:
         owned -= _long_string_ids(keep)
-    if not owned:
+    owner_id = id(owner) if owner is not None else None
+    if not owned and owner_id is None:
         return 0
     with _lock:
         stale = [key for key, (pins, _text, _images) in list(_MSG_TOKENS_CACHE.items())
-                 if any(id(pin) in owned for pin in pins)]
+                 if (owner_id is not None and pins.owner_id == owner_id)
+                 or (owned and any(id(pin) in owned for pin in pins))]
         for key in stale:
             _retained_bytes -= _entry_bytes(_MSG_TOKENS_CACHE.pop(key))
     return len(stale)

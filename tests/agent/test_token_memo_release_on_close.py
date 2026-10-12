@@ -120,3 +120,28 @@ def test_close_evicts_a_prompt_caching_split_system_prompt():
     agent.close()
 
     assert id(static) not in _pinned_ids()
+
+
+def test_equal_request_only_prompts_share_one_entry_until_their_agent_retires():
+    from agent.subagent_lifecycle import bind_subagent_parent
+
+    for retire in (AIAgent.release_clients, AIAgent.close):
+        history = [{"role": "user", "content": "restored before the turn " * 100}]
+        estimate_messages_tokens_rough(history)
+        agent = _closing_agent(history)
+        other = _closing_agent([])
+        prefix = "system prompt " * 500
+        with bind_subagent_parent(other):
+            unrelated = prefix + "other"
+            estimate_messages_tokens_rough([{"role": "system", "content": unrelated}])
+        with bind_subagent_parent(agent):
+            copies = [prefix + "ephemeral" for _ in range(5)]
+            costs = {estimate_messages_tokens_rough([{"role": "system", "content": s}]) for s in copies}
+        assert len(costs) == 1
+        ids = set(map(id, copies))
+        assert len(ids & _pinned_ids()) == 1
+        retire(agent)
+        assert not ids & _pinned_ids()
+        assert id(history[0]["content"]) not in _pinned_ids()
+        assert id(unrelated) in _pinned_ids()
+        other.close()

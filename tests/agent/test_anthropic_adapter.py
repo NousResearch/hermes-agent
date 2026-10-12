@@ -1874,6 +1874,35 @@ def test_oauth_slug_rewrite_preserves_skills_index_entry_name():
     assert "The claude-code project is documented separately." in system_text  # a bare prose slug still rewrites
 
 
+def test_oauth_system_prompt_sanitizer_preserves_spaced_path_components():
+    """Regression for #137003: OAuth rebranding must not rename real directories."""
+    kwargs = build_anthropic_kwargs(
+        model="claude-sonnet-4-20250514",
+        messages=[
+            {
+                "role": "system",
+                "content": (
+                    "Read /Users/alice/Projects/My Hermes Agent/notes and "
+                    r"C:\Users\alice\Nous Research\runbook. "
+                    "Use skill_view(name='Hermes Agent') for the identifier. "
+                    "Hermes Agent by Nous Research provides the instructions."
+                ),
+            },
+            {"role": "user", "content": "Hi"},
+        ],
+        tools=None,
+        max_tokens=4096,
+        reasoning_config=None,
+        is_oauth=True,
+    )
+
+    system_text = "\n".join(block["text"] for block in kwargs["system"])
+    assert "/Users/alice/Projects/My Hermes Agent/notes" in system_text
+    assert r"C:\Users\alice\Nous Research\runbook" in system_text
+    assert "skill_view(name='Hermes Agent')" in system_text
+    assert "Claude Code by Anthropic provides the instructions." in system_text
+
+
 def test_unsupported_inline_image_subtype_downgrades_to_text_for_anthropic(monkeypatch):
     """Sibling of the Responses guard: a data:image/svg+xml (or bmp/tiff) part forwarded verbatim as
     ``media_type`` 400s the Anthropic request on every replay — it must become a text placeholder

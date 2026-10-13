@@ -684,6 +684,12 @@ def _make_agent(
     system_prompt = _startup_system_prompt(cfg, session_id or key)
     model, runtime = _resolve_agent_model_runtime(model_override, provider_override)
     fallback_notice = runtime.pop("_fallback_notice", None)
+    # Transports send a tier only from request_overrides: pin the static tier's params on top of the provider's
+    # own body, or a picked or configured tier reaches agent.service_tier and no request (#135672).
+    from agent.fast_mode import static_tier_request_overrides
+    runtime["request_overrides"] = {**(runtime.get("request_overrides") or {}), **static_tier_request_overrides(
+        service_tier_override if service_tier_override is not None else _load_service_tier(), model,
+        provider=runtime.get("provider"), base_url=runtime.get("base_url"))}
     _pr = _load_provider_routing()
     platform = _resolve_agent_platform(platform_override)
     ignore_rules = is_truthy_value(os.environ.get("HERMES_IGNORE_RULES"))

@@ -228,6 +228,42 @@ def _tabbed_doc():
     }
 
 
+def test_sheets_row_and_column_edits_target_the_named_tab(api_module, monkeypatch, capsys):
+    """Tab refs resolve by case-insensitive title or sheetId (never a guess), user-facing
+    1-based rows / column letters become 0-based Sheets ranges, and an insert at the top
+    does not ask to inherit formatting from a row that does not exist (Google rejects it)."""
+    sheets = {"sheets": [
+        {"properties": {"sheetId": 0, "title": "Budget", "index": 0, "gridProperties": {"rowCount": 100}}},
+        {"properties": {"sheetId": 812, "title": "Raw data", "index": 1}},
+        {"properties": {"sheetId": 77, "title": "0", "index": 2}},
+    ]}
+    sent = []
+
+    def fake_gws(parts, params=None, body=None):
+        if parts[-1] == "batchUpdate":
+            sent.extend(body["requests"])
+            return {"replies": [{}]}
+        return sheets
+
+    monkeypatch.setattr(api_module, "_run_gws", fake_gws)
+    lines = api_module.sheets_lines
+    lines(types.SimpleNamespace(sheet_id="s", tab="budget", at="1", count=2, op="insert", axis="ROWS"))
+    lines(types.SimpleNamespace(sheet_id="s", tab="812", at="AB", count=1, op="delete", axis="COLUMNS"))
+    assert sent == [
+        {"insertDimension": {"range": {"sheetId": 0, "dimension": "ROWS", "startIndex": 0, "endIndex": 2},
+                             "inheritFromBefore": False}},
+        {"deleteDimension": {"range": {"sheetId": 812, "dimension": "COLUMNS", "startIndex": 27, "endIndex": 28}}},
+    ]
+    capsys.readouterr()
+
+    # Unknown, and "0" which is Budget's sheetId but another tab's title: refuse, listing the tabs.
+    for ref in ("Sheet1", "0"):
+        with pytest.raises(SystemExit):
+            api_module.sheets_delete_tab(types.SimpleNamespace(sheet_id="s", tab=ref))
+        assert [t["title"] for t in json.loads(capsys.readouterr().err)["tabs"]] == ["Budget", "Raw data", "0"]
+    assert len(sent) == 2
+
+
 def test_docs_get_returns_every_tab_of_a_tabbed_doc(api_module, monkeypatch, capsys):
     """A multi-tab Doc must not lose tab content: reads traverse the tabs tree
     (preorder, nested tabs included) instead of only the legacy top-level body."""

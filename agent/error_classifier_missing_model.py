@@ -37,6 +37,7 @@ def echoes_model_id(text: str, model: str) -> bool:
     """True when a 404's lowercased ``text`` echoes the model id we sent (Anthropic: ``model: <id>``).
 
     Keyed on the id, never on the ``not_found_error`` type: a wrong endpoint path answers "Not found"
-    with no id and must stay retryable (#14013).
+    with no id and must stay retryable (#14013). The whole id has to match, because a different model
+    can share the requested prefix.
     """
-    return bool(model) and f"model: {model}" in text
+    return bool(model) and bool(re.search(rf"(?<![\w.-])model: {re.escape(model)}(?=$|[\s\"',)\]])", text))

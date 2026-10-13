@@ -873,7 +873,13 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             carry_inbound_dedup(info.get("predecessor"), adapter)
             self._wire_adapter_handlers(adapter)
             # is_reconnect keeps the server-side update queue so offline-period messages are delivered.
-            success = await self._connect_adapter_with_timeout(adapter, platform, is_reconnect=True)
+            if self._multiplex_on():
+                from gateway.run import _profile_runtime_scope
+                from hermes_constants import get_default_hermes_root
+                with _profile_runtime_scope(get_default_hermes_root()):
+                    success = await self._connect_adapter_with_timeout(adapter, platform, is_reconnect=True)
+            else:
+                success = await self._connect_adapter_with_timeout(adapter, platform, is_reconnect=True)
             if self._failed_platforms.get(platform) is not info:
                 # The slot was retired or rebuilt while this attempt connected (a live config change):
                 # what this older attempt built is discarded, never published over its replacement.

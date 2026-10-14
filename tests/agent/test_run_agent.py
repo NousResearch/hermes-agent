@@ -3260,6 +3260,30 @@ class TestRunConversation:
         assert "ollama_num_ctx" in result["final_response"]
         assert not agent.client.chat.completions.create.called
 
+    def test_stale_ollama_num_ctx_does_not_kill_hosted_turns(self, agent):
+        """num_ctx only describes a local served window: a stale value carried onto the hosted
+        fixture endpoint must never gate the turn — the API call proceeds."""
+        self._setup_agent(agent)
+        agent.model = "x-ai/grok-4"
+        agent.provider = "openrouter"
+        agent.base_url = "https://openrouter.ai/api/v1"
+        agent._ollama_num_ctx = 4096
+        agent.client.chat.completions.create.side_effect = [
+            _mock_response(content="Done searching", finish_reason="stop")
+        ]
+
+        with (
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+        ):
+            result = agent.run_conversation("Call ps -aux")
+
+        assert result["failed"] is False
+        assert result["completed"] is True
+        assert result["turn_exit_reason"] != "ollama_runtime_context_too_small"
+        assert agent.client.chat.completions.create.called
+
     def test_tool_calls_then_stop(self, agent):
         self._setup_agent(agent)
         tc = _mock_tool_call(name="web_search", arguments="{}", call_id="c1")

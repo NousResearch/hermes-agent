@@ -422,10 +422,16 @@ def _pressure_with_real_floor(compressor: Any, rough_tokens: int) -> int:
 def _ollama_context_limit_error(agent: Any, request_tokens: int) -> Optional[str]:
     """Return a user-facing error when Ollama is loaded with too little context."""
     runtime_ctx = getattr(agent, "_ollama_num_ctx", None)
+    from agent.model_metadata import is_local_endpoint
     if (
         not getattr(agent, "tools", None)
         or not isinstance(runtime_ctx, int)
         or not 0 < runtime_ctx < MINIMUM_CONTEXT_LENGTH
+        # Defence in depth: num_ctx only describes a local served window. A stale value
+        # carried onto a hosted endpoint must never kill that turn (the constructor and
+        # switch_model both scope num_ctx to local endpoints; this guard makes the class
+        # of leak harmless even if a future path reintroduces one).
+        or not is_local_endpoint(getattr(agent, "base_url", "") or "")
     ):
         return None
 

@@ -2125,7 +2125,7 @@ def _apply_switched_provider_request_overrides(agent, new_provider):
 _SWITCH_SNAPSHOT_FIELDS = (
     "model", "provider", "requested_provider", "base_url", "api_mode", "api_key", "client",
     "_anthropic_client", "_anthropic_api_key", "_anthropic_base_url", "_is_anthropic_oauth",
-    "_config_context_length", "_reasoning_echo_flag", "runtime_capabilities",
+    "_config_context_length", "_ollama_num_ctx", "_reasoning_echo_flag", "runtime_capabilities",
     "_credential_pool", "_credential_pool_entry_id",
     "_codex_reasoning_replay_enabled", "_codex_reasoning_replay_rejected",
 )
@@ -2282,6 +2282,14 @@ def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_
             f"'{new_provider}' (switching from '{old_provider}'); "
             "refusing to keep the previous provider's endpoint"
         )
+    # num_ctx describes the local server that was serving the OLD runtime: carried onto a hosted
+    # destination it arms the pre-turn context gate against a model that has no served window.
+    # Re-derive on the destination instead — clear it unless the new endpoint is local too (the
+    # snapshot field restores it when the switch rolls back). Mirrors the _config_context_length
+    # clearing above and _configure_ollama_num_ctx's local-only scoping at construction.
+    from agent.model_metadata import is_local_endpoint
+    if not (agent.base_url and is_local_endpoint(agent.base_url)):
+        agent._ollama_num_ctx = None
     agent.api_mode = api_mode
     # New api_mode may need a different transport.
     if hasattr(agent, "_transport_cache"):

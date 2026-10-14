@@ -195,6 +195,23 @@ class TestServedNumCtxSatisfiesTheFloor:
                          base_url="https://openrouter.ai/api/v1")
 
 
+class TestNumCtxOverrideScopedToLocalEndpoints:
+    """A global model.ollama_num_ctx override must not leak onto hosted providers: num_ctx is a
+    local-server dial, and a value armed on a hosted endpoint trips the pre-turn context gate
+    and kills tool use before any API call."""
+
+    def test_override_applies_on_a_local_endpoint(self):
+        agent = _build_agent({"agent": {}, "model": {"ollama_num_ctx": 4096}}, probed_ctx=131072)
+        assert agent._ollama_num_ctx == 4096
+
+    def test_override_ignored_on_a_hosted_endpoint(self):
+        agent = _build_agent(
+            {"agent": {}, "model": {"ollama_num_ctx": 4096}}, probed_ctx=131072,
+            base_url="https://openrouter.ai/api/v1",
+        )
+        assert agent._ollama_num_ctx is None
+
+
 class TestFloorRefusalNamesTheLocalServerHonestly:
     """#87075: a local OpenAI-compatible server without /api/show (llama.cpp, vLLM) that serves a
     sub-64K window must get server-agnostic guidance — raise the server's context or set

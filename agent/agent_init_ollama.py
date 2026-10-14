@@ -12,10 +12,22 @@ def _configure_ollama_num_ctx(agent, _model_cfg, _config_context_length):
     agent._ollama_num_ctx: int | None = None
     _override = _model_cfg.get("ollama_num_ctx") if isinstance(_model_cfg, dict) else None
     if _override is not None:
-        try:
-            agent._ollama_num_ctx = int(_override)
-        except (TypeError, ValueError):
-            _ra().logger.debug("Invalid ollama_num_ctx config value: %r", _override)
+        # num_ctx is a local-server dial (Ollama num_ctx, llama.cpp -c): a hosted endpoint has
+        # no served window to raise, so an override must not leak onto one — a global override
+        # would arm the pre-turn context gate against every hosted model and kill tool use
+        # before any API call. Scope it exactly like the auto-detection below (and the
+        # model.context_length scoping): local endpoints only.
+        if agent.base_url and is_local_endpoint(agent.base_url):
+            try:
+                agent._ollama_num_ctx = int(_override)
+            except (TypeError, ValueError):
+                _ra().logger.debug("Invalid ollama_num_ctx config value: %r", _override)
+        else:
+            _ra().logger.info(
+                "model.ollama_num_ctx=%r ignored: %r is not a local endpoint (num_ctx is a "
+                "local-server dial; hosted providers honour model.context_length instead)",
+                _override, agent.base_url or "no base_url",
+            )
     if agent._ollama_num_ctx is None and agent.base_url and is_local_endpoint(agent.base_url):
         try:
             # api_key may be a callable (Entra token provider); detection needs a string.

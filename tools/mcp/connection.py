@@ -32,6 +32,11 @@ from tools.mcp.auth.flows import contextvar_set
 from tools.mcp.elicitation import ElicitationHandler, SamplingHandler
 from tools.mcp.structured_output import install_lenient_output_validation
 from tools.mcp.call_failures import _unwrap_exception_group
+from tools.mcp.docker_containers import (
+    inject_docker_run_labels,
+    is_docker_run_command,
+    reap_orphaned_docker_mcp_containers,
+)
 from tools.mcp.errors import (
     _MCP_HTTP_MAX_BODY_BYTES,
     McpCredentialsRejectedError,
@@ -1248,6 +1253,7 @@ class MCPServerTask:
         self._resolved_identity = _registration._identity_digest(inputs)
         command, safe_env, stdio_cwd = inputs
         command, args = await _preflight_stdio_command(self.name, command, config.get("args", []))
+        args = inject_docker_run_labels(self.name, command, args)
         server_params = StdioServerParameters(
             command=command, args=args, env=safe_env or None, cwd=stdio_cwd, encoding_error_handler="replace",
         )
@@ -1257,6 +1263,8 @@ class MCPServerTask:
         except Exception:
             logger.debug("job-object self-attach failed before stdio spawn", exc_info=True)
         await asyncio.to_thread(_lifecycle._kill_orphaned_mcp_children)
+        if is_docker_run_command(command, args):
+            await asyncio.to_thread(reap_orphaned_docker_mcp_containers, self.name, command)
         pids_before = _lifecycle._snapshot_child_pids()
         new_pids: set = set()
         _write_stderr_log_header(self.name)

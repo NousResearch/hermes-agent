@@ -2067,6 +2067,8 @@
     "desktop.resumeStrandedTitle",
     "desktop.rewindTargetUnknown",
     "desktop.savingImage",
+    "desktop.sendFailedBody",
+    "desktop.sendFailedTitle",
     "desktop.sessionBusy",
     "desktop.sessionExportFailed",
     "desktop.sessionExported",

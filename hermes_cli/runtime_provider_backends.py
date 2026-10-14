@@ -113,17 +113,22 @@ def _resolve_azure_foundry_runtime(*, requested_provider: str, model_cfg: dict[s
 # ── OpenRouter / bare custom fallback ──────────────────────────────────────────────────────
 
 
-def _openrouter_endpoint(requested_norm: str, model_cfg: dict[str, Any], explicit_base_url: Optional[str]):
+def _openrouter_endpoint(
+    requested_norm: str, model_cfg: dict[str, Any], explicit_base_url: Optional[str], *, requested_alias: str = "",
+):
     rp = _rp()
     cfg_base_url = model_cfg.get("base_url")
     cfg_base_url = cfg_base_url if isinstance(cfg_base_url, str) else ""
     provider = model_cfg.get("provider")
     cfg_provider = provider.strip().lower() if isinstance(provider, str) else ""
+    requested_alias = requested_alias or requested_norm
     env_openrouter_base_url = get_secret_str("OPENROUTER_BASE_URL", "").strip()
     env_custom_base_url = get_secret_str("CUSTOM_BASE_URL", "").strip()
     use_config_base_url = bool(cfg_base_url.strip()) and not explicit_base_url and (
         (requested_norm == "auto" and cfg_provider in ("", "auto"))
-        or (requested_norm == "custom" and rp._config_base_url_trustworthy_for_bare_custom(cfg_base_url, cfg_provider))
+        or (requested_norm == "custom"
+            and rp._custom_alias_owns_saved_base_url(requested_alias, cfg_provider)
+            and rp._config_base_url_trustworthy_for_bare_custom(cfg_base_url, cfg_provider))
         # provider: openrouter + base_url in config.yaml is a deliberate mirror/proxy (#10622).
         or (requested_norm == "openrouter" and cfg_provider == "openrouter")
     )
@@ -239,11 +244,12 @@ def _resolve_openrouter_runtime(
     cfg_base_url = model_cfg.get("base_url") if isinstance(model_cfg.get("base_url"), str) else ""
     cfg_api_key = next((v.strip() for v in (model_cfg.get("api_key"), model_cfg.get("api")) if isinstance(v, str) and v.strip()), "")
     requested_norm = (requested_provider or "").strip().lower()
+    requested_alias = requested_norm
     # Aliases resolving to "custom" (ollama, vllm, …) follow bare-custom trust + routing rules.
     if requested_norm and requested_norm != "custom" and rp._resolves_to_custom(requested_norm):
         requested_norm = "custom"
     base_url, use_config_base_url, is_openrouter_url, is_openrouter_context = _openrouter_endpoint(
-        requested_norm, model_cfg, explicit_base_url,
+        requested_norm, model_cfg, explicit_base_url, requested_alias=requested_alias,
     )
     # A ``providers:`` entry that owns the resolved URL and declares a credential supplies it: on a bare
     # ``custom`` route, and on an OpenRouter mirror off openrouter.ai (the built-in key is another account's).

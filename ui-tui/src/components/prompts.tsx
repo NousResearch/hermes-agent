@@ -108,6 +108,13 @@ type ApprovalKey = {
 type ApprovalAction =
   { kind: 'choose'; choice: ApprovalChoice } | { kind: 'move'; delta: -1 | 1 } | { kind: 'noop' } | { kind: 'page' }
 
+/** How long a prompt must have been on screen before a key may approve it. */
+export const APPROVAL_KEY_GRACE_MS = 500
+
+/** `deny` and `tell` (which answers with a deny) never approve, so they are live from the first frame. */
+const tooEarly = (choice: ApprovalChoice, ageMs: number) =>
+  choice !== 'deny' && choice !== 'tell' && ageMs < APPROVAL_KEY_GRACE_MS
+
 /**
  * Pure key-dispatch for the approval prompt — exported so the regression
  * matrix (Esc, Ctrl+C-equivalent, number keys, Enter, ↑↓) is testable
@@ -119,12 +126,18 @@ type ApprovalAction =
  * for approvals).  Numbers 1..opts.length pick the labelled choice.  Enter
  * confirms the current selection.  ↑/↓ moves the selection within bounds.
  * `v` pages a long command (a no-op when it fits on one page).
+ *
+ * `ageMs` is how long the prompt has been on screen: for the first
+ * APPROVAL_KEY_GRACE_MS an Enter or digit that would APPROVE is dropped (a
+ * keystroke meant for the composer landed on a prompt that just appeared);
+ * deny stays live.
  */
 export function approvalAction(
   ch: string,
   key: ApprovalKey,
   sel: number,
-  opts: readonly ApprovalChoice[] = APPROVAL_OPTS
+  opts: readonly ApprovalChoice[] = APPROVAL_OPTS,
+  ageMs = Infinity
 ): ApprovalAction {
   if (key.escape) {
     return { kind: 'choose', choice: 'deny' }
@@ -133,11 +146,11 @@ export function approvalAction(
   const n = parseInt(ch, 10)
 
   if (n >= 1 && n <= opts.length) {
-    return { kind: 'choose', choice: opts[n - 1]! }
+    return tooEarly(opts[n - 1]!, ageMs) ? { kind: 'noop' } : { kind: 'choose', choice: opts[n - 1]! }
   }
 
   if (key.return) {
-    return { kind: 'choose', choice: opts[sel]! }
+    return tooEarly(opts[sel]!, ageMs) ? { kind: 'noop' } : { kind: 'choose', choice: opts[sel]! }
   }
 
   if (ch === 'v' || ch === 'V') {
@@ -160,14 +173,16 @@ type BatchApprovalAction = ApprovalAction | { kind: 'toggle'; job: number }
 /**
  * Key dispatch for a batched schedule card: the cursor runs over the job rows (`0..jobCount-1`)
  * then the choice rows. Number keys and Space (or Enter on a job row) toggle a job, so choices are
- * picked with ↑/↓ + Enter; Esc still denies and `v` still pages.
+ * picked with ↑/↓ + Enter; Esc still denies and `v` still pages. The cursor starts on the first
+ * choice, so an approving Enter waits out the same `ageMs` window as `approvalAction`.
  */
 export function batchApprovalAction(
   ch: string,
   key: ApprovalKey,
   cursor: number,
   jobCount: number,
-  opts: readonly ApprovalChoice[]
+  opts: readonly ApprovalChoice[],
+  ageMs = Infinity
 ): BatchApprovalAction {
   if (key.escape) {
     return { kind: 'choose', choice: 'deny' }
@@ -184,7 +199,9 @@ export function batchApprovalAction(
   }
 
   if (key.return) {
-    return { kind: 'choose', choice: opts[cursor - jobCount]! }
+    const choice = opts[cursor - jobCount]!
+
+    return tooEarly(choice, ageMs) ? { kind: 'noop' } : { kind: 'choose', choice }
   }
 
   if (ch === 'v' || ch === 'V') {
@@ -281,6 +298,9 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
   const [kept, setKept] = useState<ReadonlySet<number>>(() => new Set(jobs.map(j => j.index)))
   const opts = approvalRows(req)
   const termRows = useStdout().stdout?.rows ?? 24
+  // Mounted once per request (keyed by requestId in appOverlays), so a queued approval replacing
+  // this one starts its own grace window and its own first-choice selection.
+  const [shownAt] = useState(() => Date.now())
 
   useEffect(() => {
     setPage(0)
@@ -319,9 +339,11 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
       return
     }
 
+    const ageMs = Date.now() - shownAt
+
     const action = jobs.length
-      ? batchApprovalAction(ch, key, sel, jobs.length, opts)
-      : approvalAction(ch, key, sel, opts)
+      ? batchApprovalAction(ch, key, sel, jobs.length, opts, ageMs)
+      : approvalAction(ch, key, sel, opts, ageMs)
 
     if (action.kind === 'toggle') {
       toggle(jobs[action.job]!.index)

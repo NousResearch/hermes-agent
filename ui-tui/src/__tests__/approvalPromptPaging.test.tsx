@@ -6,7 +6,7 @@ import React from 'react'
 import stripAnsi from 'strip-ansi'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
-import { ApprovalPrompt, batchApprovalLayout } from '../components/prompts.js'
+import { APPROVAL_KEY_GRACE_MS, ApprovalPrompt, batchApprovalLayout } from '../components/prompts.js'
 import { DEFAULT_THEME } from '../theme.js'
 
 class FakeInput extends EventEmitter {
@@ -168,6 +168,11 @@ describe('ApprovalPrompt batched schedule card', () => {
         stdout: stdout as unknown as NodeJS.WriteStream
       }
     )
+
+    // These tests answer on purpose: the card has been on screen past the window that drops approving keys.
+    const now = Date.now
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + APPROVAL_KEY_GRACE_MS)
+    onTestFinished(() => clock.mockRestore())
 
     return { frames, instance, stdin }
   }

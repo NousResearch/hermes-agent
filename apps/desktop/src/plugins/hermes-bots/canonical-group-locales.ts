@@ -1611,5 +1611,26 @@ export const CANONICAL_GROUP_LOCALES = {
     peerJoinConnect: '{name} aún no se ha unido: conéctate al equipo donde funciona y elige Reintentar.',
     peerStartWithout: 'Iniciar nuevo chat de grupo sin {name}',
     peerStartWithoutConfirm: 'Se crea un nuevo chat de grupo con los demás bots. El original solo termina cuando todos se unen y cada miembro original confirma la detención y la revocación de acceso. Si falla algún paso, se conservan ambos chats. Los mensajes anteriores no se copian. Usar esta acción de nuevo tras la creación genera otro chat de grupo.'
+  },
+  it: {
+    refreshGroups: 'Aggiorna i gruppi del gateway',
+    loadingGroup: 'Caricamento del gruppo…',
+    loadingGroups: 'Caricamento dei gruppi del gateway…',
+    emptyGroups: 'Nessun gruppo del gateway trovato.',
+    driverUnavailable:
+      'Driver dei gruppi non disponibile. Aggiorna o riconnetti il gateway proprietario.',
+    invalidLogCursor: 'Cursore del log della stanza non valido',
+    allowOnce: 'Consenti una volta',
+    deny: 'Nega',
+    discardUnknown: 'Scarta il lavoro di esito sconosciuto',
+    discardWarning: 'Effetti collaterali potrebbero essersi già verificati. Scartarli non li annulla.',
+    confirmDiscard: 'Conferma lo scarto',
+    unconfirmedSend:
+      'L’invio precedente non è confermato. Riprova il suo testo originale prima di inviare un altro messaggio.',
+    restoredPendingSend: 'È stato ripristinato un invio non confermato. Riprovalo prima di inviare un altro messaggio.',
+    groupMessage: 'Messaggio di gruppo',
+    attachFiles: 'Allega file',
+    removeAttachment: 'Rimuovi allegato',
+    uploadFailed: 'Caricamento non riuscito'
   }
 } satisfies Record<string, CanonicalGroupMessages>

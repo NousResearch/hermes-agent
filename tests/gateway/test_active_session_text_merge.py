@@ -206,7 +206,8 @@ async def test_debounce_resets_timer_on_new_arrival():
 
 
 @pytest.mark.asyncio
-async def test_debounced_replies_to_different_messages_keep_each_reply():
+@pytest.mark.parametrize("quoted", [True, False])
+async def test_debounced_replies_to_different_messages_keep_each_reply(quoted):
     """A merged turn keeps one reply: a plain message joined by a reply takes that reply, and a
     reply to another message waits as its own turn instead of losing its quote."""
     adapter = _make_adapter()
@@ -215,17 +216,23 @@ async def test_debounced_replies_to_different_messages_keep_each_reply():
 
     def reply(text, target):
         event = _make_event(text)
-        event.reply_to_message_id, event.reply_to_text = target, f"quoted {target}"
+        event.reply_to_message_id, event.reply_to_text = target, f"quoted {target}" if quoted else None
         return event
 
-    for event in (_make_event("one"), reply("two", "x"), reply("three", "y"), reply("four", "x")):
+    first = _make_event("one")
+    if not quoted:
+        first.reply_to_message_id, first.reply_to_context_explicit = "topic", False
+    for event in (first, reply("two", "x"), reply("three", "y"), reply("four", "x")):
         await adapter.handle_message(event)
     assert await adapter._flush_text_debounce_now(session_key) is False  # the slot holds x
     pending = adapter._pending_messages.pop(session_key)  # the drain takes the next turn
-    assert (pending.text, pending.reply_to_message_id, pending.reply_to_text) == ("one\ntwo\nfour", "x", "quoted x")
+    assert (pending.text, pending.reply_to_message_id) == ("one\ntwo\nfour", "x")
+    assert pending.reply_to_text == ("quoted x" if quoted else None)
+    assert pending.reply_to_context_explicit
     assert await adapter._flush_text_debounce_now(session_key) is True
     queued = adapter._pending_messages[session_key]
-    assert (queued.text, queued.reply_to_message_id, queued.reply_to_text) == ("three", "y", "quoted y")
+    assert (queued.text, queued.reply_to_message_id) == ("three", "y")
+    assert queued.reply_to_text == ("quoted y" if quoted else None)
 
 
 @pytest.mark.asyncio

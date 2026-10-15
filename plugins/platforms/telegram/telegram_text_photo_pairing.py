@@ -109,10 +109,7 @@ def absorb_claimed_text(adapter: Any, msg: Any, event: MessageEvent) -> None:
     if CAPTION_TEXT_ATTR in event.__dict__:  # a document inlined its text: an album merge rebuilds from the caption
         event.__dict__[CAPTION_TEXT_ATTR] = with_comment(adapter, pending.text, event.__dict__[CAPTION_TEXT_ATTR])
     event.absorb_reply_expected(pending)
-    if pending.reply_to_message_id and not event.reply_to_message_id:
-        for attr in ("reply_to_message_id", "reply_to_text", "reply_to_author_id",
-                     "reply_to_author_name", "reply_to_is_own_message"):
-            setattr(event, attr, getattr(pending, attr))
+    event.absorb_reply_context(pending)
 
 
 def tracking_media_items(handler):

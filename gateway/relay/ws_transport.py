@@ -284,13 +284,18 @@ def _event_from_wire(raw: dict[str, Any]) -> MessageEvent:
         text, msg_type = _normalize_slack_parent_command(text, msg_type)
 
     reply_to = raw.get("reply_to") or {}
+    target = raw.get("reply_to_message_id")
+    # Relay frames can carry the same thread root as the native adapters.
+    routing_anchor = (platform_enum in (Platform.SLACK, Platform.TELEGRAM)
+                      and target is not None and target == source.thread_id and not reply_to.get("text"))
     prompt_response = raw.get("prompt_response")
     return MessageEvent(
         text=text,
         message_type=msg_type,
         source=source,
         message_id=raw.get("message_id"),
-        reply_to_message_id=raw.get("reply_to_message_id"),
+        reply_to_message_id=target,
+        reply_to_context_explicit=not routing_anchor,
         reply_to_text=reply_to.get("text"),
         reply_to_author_name=reply_to.get("author"),
         reply_to_is_own_message=bool(reply_to.get("is_own", False)),

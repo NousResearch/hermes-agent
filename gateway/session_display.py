@@ -194,7 +194,7 @@ def _native_payload_needs_post_admission_enrichment(native: dict) -> bool:
     nested ``event`` fields so Desktop hydrates the canonical stored row at turn settle."""
     raw_event = native.get('event')
     event: dict[str, object] = raw_event if isinstance(raw_event, dict) else {}
-    if event.get('reply_to_text') and event.get('reply_to_message_id'):
+    if event.get('reply_to_message_id') and (event.get('reply_to_text') or event.get('reply_to_context_explicit')):
         return True
     if event.get('channel_context') or event.get('attachment_note'):
         return True

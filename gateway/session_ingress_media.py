@@ -292,6 +292,19 @@ _ARRIVAL_EVENT_FIELDS = ('channel_context', 'attachment_note')
 _ARRIVAL_DM_SOURCE_FIELDS = ('shared_session', 'shared_session_assumed')
 
 
+def omit_unrecorded_reply_context(payload, retained):
+    """Compare a retry at the committed row's reply context version."""
+    envelope = payload['native_text_v1']
+    event = envelope.get('event', {})
+    field = 'reply_to_context_explicit'
+    if field not in event or field in retained.get('native_text_v1', {}).get('event', {}):
+        return payload
+    # A legacy receipt never recorded this distinction. All other fields still compare as usual.
+    legacy_event = dict(event)
+    del legacy_event[field]
+    return {**payload, 'native_text_v1': {**envelope, 'event': legacy_event}}
+
+
 def _committed_arrival_context(payload, retained):
     """Keep committed arrival context, a "dm"'s shared flag and native Slack's re-fetched sender name."""
     envelope = payload['native_text_v1']
@@ -347,6 +360,7 @@ def reconcile_native_retry(store, *, principal_id, session_id, request_id, paylo
                                                  'timestamp': retained['native_text_v1']['timestamp']}}
     if row is not None and 'native_text_v1' in retained and 'native_text_v1' in payload:
         payload = _committed_arrival_context(payload, retained)
+        payload = omit_unrecorded_reply_context(payload, retained)
     recorded = retained.get('native_text_v1', {}).get('ingress_sha256')
     if recorded is not None and recorded == ingress_fingerprint(payload, raw):
         resolved = retained

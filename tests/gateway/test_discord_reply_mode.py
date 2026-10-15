@@ -192,7 +192,7 @@ class TestReplyToText:
 
 
     @pytest.mark.asyncio
-    async def test_reference_with_empty_resolved_content(self, reply_text_adapter):
+    async def test_reference_with_empty_resolved_content(self, reply_text_adapter, monkeypatch):
         """Empty string content should become None, not leak as empty string."""
         resolved_msg = SimpleNamespace(content="")
         ref = SimpleNamespace(message_id=555, resolved=resolved_msg)
@@ -203,6 +203,15 @@ class TestReplyToText:
         event = reply_text_adapter.handle_message.await_args.args[0]
         assert event.reply_to_message_id == "555"
         assert event.reply_to_text is None
+
+        from gateway.run import GatewayRunner
+        from gateway.run_inbound import discord_triggering_note, strip_discord_triggering_note
+
+        monkeypatch.setattr("gateway.session._discord_tools_loaded", lambda: True)
+        prepared = GatewayRunner._prepend_inbound_reply_context(event, event.source, event.text)
+        expected = "[Reply target message_id: 555]\n\nhi"
+        assert prepared == f"{discord_triggering_note('999')}\n\n{expected}"
+        assert strip_discord_triggering_note(event, prepared) == expected
 
 
 class TestYamlConfigLoading:

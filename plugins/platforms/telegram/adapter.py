@@ -6398,8 +6398,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         return chat_topic, topic_skill
 
     def _reply_context(self, message: Message) -> tuple:
-        """``(reply_to_id, reply_to_text)`` for the replied-to message: Telegram's native partial quote
-        first, then text/caption (hidden link URLs inlined), rich echo, then the sent index."""
+        """Prefer the user's native partial quote (#22619), then text/caption with links
+        expanded, rich echo, and the sent index."""
         if not message.reply_to_message:
             return None, None
         reply_to_id = str(message.reply_to_message.message_id)
@@ -6415,12 +6415,6 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 from gateway import rich_sent_store
                 reply_to_text = rich_sent_store.lookup(str(message.chat.id), reply_to_id)
             except Exception:
-                # Extract reply context if this message is a reply. Prefer Telegram's native partial quote
-                # (message.quote, TextQuote) so a user replying to a single selected substring of a prior
-                # multi-section message doesn't get the whole replied-to message injected into the agent's
-                # context — which can cause the agent to act on unrelated actionable-looking text the user
-                # didn't quote (#22619). Fall back to the full replied-to message text / caption when no
-                # native quote is present.
                 reply_to_text = None
         if not reply_to_text:
             # The quoted body is unrecoverable: Telegram echoed nothing and the sent index has no
@@ -6438,13 +6432,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         user = message.from_user
         # Session keys carry a forum topic as thread_id, so an inbound supergroup is "group", never "forum".
         chat_type = self._gateway_chat_type(chat, is_forum=False)
-        # Shared normalizer so gating and session routing agree (reply-UI anchors dropped, General → "1").
-        # Resolve routable thread id for DM topics and forum group topics via the shared normalizer, so
-        # gating and session routing agree on one value. Only real topic/forum messages keep a thread id;
-        # ordinary reply-UI anchors are dropped (they are not durable session threads and sends against them
-        # hit 'Message thread not found', #3206), while forum General-topic messages
-        # (message_thread_id=None) normalize to the General-topic id so replies route back to General
-        # (#22423).
+        # Gating and routing share a normalizer: reply-UI anchors are dropped (#3206)
+        # and General routes to topic "1" even without a message_thread_id (#22423).
         thread_id_str = self._effective_message_thread_id(message)
         # A new private-chat topic's opening message can arrive with no thread id at all (#136567); the
         # creation it follows is then the only source of the topic id. Adopt it before anything downstream
@@ -6464,6 +6453,14 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             user_name=user_name, thread_id=thread_id_str, chat_topic=chat_topic, message_id=str(message.message_id),
             is_bot=bool(getattr(user, "is_bot", False)) if user else False)
         reply_to_id, reply_to_text = self._reply_context(message)
+        # Ordinary topic messages can carry a bodyless reply_to_message pointing to
+        # the topic root. A reply-UI anchor in a plain group has no routable thread.
+        topic_root_anchor = (
+            thread_id_str is not None
+            and reply_to_id == thread_id_str
+            and not reply_to_text
+            and getattr(message, "quote", None) is None
+        )
         from gateway.platforms.base import resolve_channel_prompt  # per-channel/topic ephemeral prompt
         from plugins.platforms.telegram.telegram_context import group_identity_prompt, group_reply_expected
         _chat_id_str = str(chat.id)
@@ -6473,6 +6470,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             message_id=str(message.message_id), platform_update_id=update_id,
             user_id=source.user_id, user_name=source.user_name,
             reply_to_message_id=reply_to_id, reply_to_text=reply_to_text, auto_skill=topic_skill,
+            reply_to_context_explicit=not topic_root_anchor,
             channel_prompt=group_identity_prompt(self, message, channel_prompt), reply_expected=group_reply_expected(self, message, chat_type),
             edit_revision=self._edit_revision(message, update_id), timestamp=message.date)
 

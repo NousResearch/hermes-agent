@@ -10,6 +10,8 @@ actionable-looking text the user did not quote (#22619).
 
 from types import SimpleNamespace
 
+import pytest
+
 from gateway.config import PlatformConfig
 from plugins.platforms.telegram.adapter import TelegramAdapter
 
@@ -75,6 +77,76 @@ def test_native_partial_quote_used_as_reply_to_text():
 
     assert event.reply_to_text == "Item B: rotate keys"
     assert event.reply_to_message_id == "42"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("is_forum", "target_id", "explicit"),
+    [
+        pytest.param(True, 42, False, id="forum-topic-root"),
+        pytest.param(True, 43, True, id="reply-inside-forum-topic"),
+        pytest.param(False, 42, True, id="plain-group-reply"),
+    ],
+)
+async def test_bodyless_reply_target_in_prompt(is_forum, target_id, explicit):
+    from gateway.platforms.event import MessageType
+    from tests.gateway.test_reply_to_injection import _make_runner
+
+    # Telegram can put a forum topic root in reply_to_message on ordinary posts.
+    msg = _make_message(reply_to_text="", reply_to_id=target_id)
+    msg.chat.type = "supergroup"
+    msg.chat.is_forum = is_forum
+    msg.message_thread_id = 42
+    event = _make_adapter()._build_message_event(msg, MessageType.TEXT)
+    prepared = await _make_runner()._prepare_inbound_message_text(
+        event=event, source=event.source, history=[],
+    )
+
+    assert event.source.thread_id == ("42" if is_forum else None)
+    assert event.reply_to_message_id == str(target_id)
+    assert event.reply_to_text is None
+    assert event.reply_to_context_explicit is explicit
+    assert prepared.endswith(msg.text)
+    if explicit:
+        assert prepared.startswith(f"[Reply target message_id: {target_id}]\n\n")
+    else:
+        assert "[Reply target message_id:" not in prepared
+
+
+@pytest.mark.parametrize(
+    ("text_target", "photo_target", "explicit"),
+    [
+        pytest.param(42, None, False, id="carry-routing-anchor"),
+        pytest.param(43, 42, True, id="prefer-reply-over-routing-anchor"),
+    ],
+)
+def test_text_photo_pairing_preserves_reply_intent(text_target, photo_target, explicit):
+    from gateway.platforms.event import MessageType
+    from plugins.platforms.telegram.telegram_text_photo_pairing import (
+        absorb_claimed_text,
+        claim_pending_text,
+    )
+
+    adapter = _make_adapter()
+    text = _make_message(reply_to_text="", reply_to_id=text_target)
+    photo = _make_message(reply_to_text="" if photo_target else None, reply_to_id=photo_target)
+    photo.message_id = 1002
+    photo.photo = [SimpleNamespace()]
+    photo.text = ""
+    for msg in (text, photo):
+        msg.chat.type = "supergroup"
+        msg.chat.is_forum = True
+        msg.message_thread_id = 42
+    pending = adapter._build_message_event(text, MessageType.TEXT)
+    event = adapter._build_message_event(photo, MessageType.PHOTO)
+    adapter._pending_text_batches[adapter._text_batch_key(pending)] = pending
+
+    claim_pending_text(adapter, photo, event)
+    absorb_claimed_text(adapter, photo, event)
+
+    assert event.text == text.text
+    assert event.reply_to_message_id == str(text_target)
+    assert event.reply_to_context_explicit is explicit
 
 
 def _text_link(offset, length, url):
@@ -167,3 +239,30 @@ def test_quote_from_rich_message_uses_only_the_selected_rich_texts():
 
     assert quoted("Item A: deploy fix") == "Item B: rotate keys"
     assert quoted("Cronjob Response: ops") == "Cronjob Response: ops\n…\nItem B: rotate keys"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("photo", [False, True], ids=["text", "photo"])
+async def test_topic_batch_keeps_the_later_explicit_reply(photo):
+    from gateway.platforms.event import MessageType
+    from gateway.run import GatewayRunner
+
+    adapter = _make_adapter()
+    pending = {}
+    for target in (42, 43):
+        msg = _make_message(text=f"part {target}", reply_to_text="", reply_to_id=target)
+        msg.message_id = 1000 + target
+        msg.is_topic_message, msg.message_thread_id = True, 42
+        event = adapter._build_message_event(msg, MessageType.PHOTO if photo else MessageType.TEXT)
+        if photo:
+            adapter._merge_into_pending(pending, "album", event)
+        else:
+            adapter._enqueue_text_event(event)
+    if not photo:
+        pending = adapter._pending_text_batches
+        for task in adapter._pending_text_batch_tasks.values():
+            task.cancel()
+    batch, = pending.values()
+    prepared = GatewayRunner._prepend_inbound_reply_context(batch, batch.source, batch.text)
+    assert prepared.startswith("[Reply target message_id: 43]\n\n")
+    assert "part 42" in prepared and "part 43" in prepared

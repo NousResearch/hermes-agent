@@ -15,7 +15,7 @@ import os
 
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
-from gateway.session_ingress_media import capture_native_media, restore_native_media
+from gateway.session_ingress_media import capture_native_media, omit_unrecorded_reply_context, restore_native_media
 from gateway.session_private_reply import mark_private
 from persistence.core.errors import AuthorityRefusal
 
@@ -175,6 +175,8 @@ def _validate_native(runner, event, provenance=None, fresh_roles=False):
             _refuse(event, 'invalid_params', name)
     if event.reply_expected is not None and type(event.reply_expected) is not bool:
         _refuse(event, 'invalid_params', 'reply_expected')
+    if type(event.reply_to_context_explicit) is not bool:
+        _refuse(event, 'invalid_params', 'reply_to_context_explicit')
     for name in _VOICE_FIELDS:
         if type(getattr(event, name)) is not bool:
             _refuse(event, 'invalid_params', name)
@@ -298,6 +300,8 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
     # its fingerprint. Explicit context (including an empty skill list) is exact.
     envelope['event'].update({name: deepcopy(getattr(event, name)) for name in _CONTEXT_FIELDS
                               if getattr(event, name) is not None})
+    if event.reply_to_message_id or not event.reply_to_context_explicit:
+        envelope['event']['reply_to_context_explicit'] = event.reply_to_context_explicit
     if event.inherit_channel_pin is True:  # synthetic goal/resume turn reuses the session's pins (#126109)
         envelope['event']['inherit_channel_pin'] = True
         if event._goal_round:
@@ -329,8 +333,9 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
             legacy['native_text_v1'].pop('provenance')
             for row in authority_persistence(authority).admissions.match(
                     session_id=entry.session_id, request_id=event.message_id):
-                if row.request_id == event.message_id and row.payload == legacy:
-                    return legacy
+                candidate = omit_unrecorded_reply_context(legacy, row.payload)
+                if row.request_id == event.message_id and row.payload == candidate:
+                    return candidate
     return payload
 
 
@@ -359,10 +364,14 @@ def restore_native(payload, runner=None):
         # Epoch 0 pins the retry fingerprint of producers with no provider time (relay, webhook,
         # automation); the turn records local time, as main's arrival-stamped event did.
         timestamp = datetime.now()
+    fields = deepcopy(envelope['event'])
+    if fields.get('reply_to_message_id') and not fields.get('reply_to_text'):
+        # Before explicitness was stored, a bodyless target could be a routing anchor.
+        fields.setdefault('reply_to_context_explicit', False)
     event = MessageEvent(text=payload['text'], source=source, timestamp=timestamp,
                         message_type=MessageType(envelope.get('message_type', 'text')),
                         media_urls=restore_native_media(envelope.get('media', [])),
-                        **deepcopy(envelope['event']))
+                        **fields)
     from gateway.session_moa_turn import restore_moa_turn
     restore_moa_turn(envelope, event)
     if 'webhook_delivery' in envelope:

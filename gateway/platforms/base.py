@@ -2325,8 +2325,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         if self._drop_unresolved(event):
             return
         key = text_batch_slot(self._pending_text_batches, self._text_batch_key(event), event)
-        existing = self._pending_text_batches.get(key)
-        if existing is None:
+        if (existing := self._pending_text_batches.get(key)) is None:
             existing = self._pending_text_batches[key] = event
         else:
             if event.text:
@@ -2335,6 +2334,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 existing.media_text_inlined = pad_inline_flags(existing) + pad_inline_flags(event)
                 existing.extend_media(event)
             existing.absorb_turn_input(event)
+            existing.absorb_reply_context(event)
         existing._last_chunk_len = len(event.text or "")  # type: ignore[attr-defined]
         prior_task = self._pending_text_batch_tasks.get(key)
         if prior_task and not prior_task.done():

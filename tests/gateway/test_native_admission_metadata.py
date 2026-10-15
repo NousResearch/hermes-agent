@@ -1,6 +1,8 @@
 """Native admission keeps main's inbound contract: real adapter events run a turn (N78-N80)."""
 import ast
+from contextlib import nullcontext
 from dataclasses import replace
+import json
 from pathlib import Path
 
 import pytest
@@ -10,7 +12,8 @@ from gateway.platforms.base import SendResult
 from gateway.platforms.event import MessageEvent
 from gateway.run import GatewayRunner
 from gateway.session_authority import initialize_session_authority
-from gateway.session_envelope import restore_native, snapshot_native
+from gateway.session_envelope import prepare_native, restore_native, snapshot_native
+from gateway.session_ingress_context import native_callback, register_transport_home
 from gateway.session_results import execution_result
 from persistence.core.errors import AuthorityRefusal
 from tests.waiting import async_wait_until
@@ -98,16 +101,21 @@ async def test_native_codec_closed_metadata_contract_and_reply_expected(tmp_path
                              message_id='c1')
         # Slack-style silence policy survives the envelope (N80); unknown stays absent (old digest).
         assert 'reply_expected' not in snapshot_native(runner, event)['native_text_v1']['event']
+        assert 'reply_to_context_explicit' not in snapshot_native(runner, event)['native_text_v1']['event']
         for value in (False, True):
             assert restore_native(snapshot_native(runner, replace(event, reply_expected=value))).reply_expected is value
+        no_target = snapshot_native(runner, replace(event, reply_to_context_explicit=False))
+        assert restore_native(no_target).reply_to_context_explicit is False
         refused = [{'whatsapp_native_type': 'x', 'internal': True}, {'gateway_session_id': 's'},
                    {'_authorization_profile_home': '/x'}, {'arbitrary': 1}, {'whatsapp_native_type': 'x' * 65},
+                   {'reply_to_context_explicit': False},
                    {'whatsapp_native': {'gateway_session_id': 's'}}, {'whatsapp_from_owner': 'yes'},
                    {'whatsapp_native': {'poll': {1, 2}}}]
         for metadata in refused:
             with pytest.raises(AuthorityRefusal, match='invalid_params'):
                 snapshot_native(runner, replace(event, metadata=metadata))
-        for bad in (replace(event, reply_expected='no'), replace(event, text='/new now')):
+        for bad in (replace(event, reply_expected='no'), replace(event, reply_to_context_explicit=None),
+                    replace(event, text='/new now')):
             with pytest.raises(AuthorityRefusal, match='invalid_params'):
                 snapshot_native(runner, bad)
         # MSG-2: an adapter's absent media list (None) is no media at the envelope boundary, with the
@@ -128,3 +136,73 @@ async def test_native_codec_closed_metadata_contract_and_reply_expected(tmp_path
                     and any(k.arg == 'metadata' for k in node.keywords)):
                 producers.add(path.relative_to(REPO).as_posix())
     assert producers == {'plugins/platforms/whatsapp/adapter.py'}, producers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('binding', ['direct', 'normal', 'multiplex', 'pre-provenance'])
+@pytest.mark.parametrize('explicit', [True, False], ids=['explicit', 'anchor'])
+async def test_native_reply_context_retry_keeps_legacy_receipt_and_new_identity(
+        tmp_path, monkeypatch, binding, explicit):
+    from tests.gateway.test_command_bypass_active_session import _StubAdapter
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setenv('TELEGRAM_ALLOWED_USERS', '42')
+    (tmp_path / '.env').write_text('TELEGRAM_ALLOWED_USERS=42\n')
+    config = GatewayConfig(multiplex_profiles=binding == 'multiplex', sessions_dir=tmp_path / 'sessions')
+    if config.multiplex_profiles:
+        config._runtime_profile_homes = (('default', tmp_path),)
+    runner = GatewayRunner(config)
+    adapter = _StubAdapter(PlatformConfig(enabled=True, token='fixture'), Platform.TELEGRAM)
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    register_transport_home(runner, None, tmp_path)
+    authority = await initialize_session_authority(runner, profile_id=str(tmp_path), instance_id='reply-context')
+    monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+    source = adapter.build_source(chat_id='42', user_id='42')
+    event = MessageEvent(text='same delivery', source=source, message_id='legacy-reply',
+                         reply_to_message_id='target', reply_to_context_explicit=explicit)
+
+    def callback(message):
+        return nullcontext() if binding == 'direct' else native_callback(runner, message, tmp_path)
+
+    async def admit(message):
+        with callback(message):
+            return await authority.admit_native(message)
+
+    admissions = authority.persistence.admissions
+    try:
+        ref = authority.register(source)
+        with callback(event):
+            legacy = await prepare_native(runner, event)
+        envelope = legacy['native_text_v1']
+        assert ('provenance' in envelope) == (binding != 'direct')
+        if binding == 'multiplex':
+            assert 'transport_profile' in envelope['provenance']
+        if binding == 'pre-provenance':
+            del envelope['provenance']
+        assert envelope['event'].pop('reply_to_context_explicit') is explicit
+        restored = restore_native(legacy, runner)
+        assert restored.reply_to_message_id == 'target' and restored.reply_to_context_explicit is False
+
+        principal = 'messaging:' + json.dumps([source.profile, source.platform.value, source.chat_id,
+                                              source.thread_id, source.user_id], separators=(',', ':'))
+        old, _ = admissions.admit(epoch=authority.epoch, principal_id=principal, session_id=ref.session_id,
+                                   request_id=event.message_id, payload=legacy)
+        assert (await admit(event)).admission_id == old.admission_id
+        assert admissions.list(session_id=ref.session_id) == [old]
+
+        with pytest.raises(AuthorityRefusal, match='admission_conflict') as error:
+            await admit(replace(event, reply_to_message_id='different target'))
+        assert error.value.field == 'request_id'
+
+        fresh = replace(event, message_id='new-reply')
+        receipt = await admit(fresh)
+        row = admissions.get(admission_id=receipt.admission_id)
+        assert restore_native(row.payload, runner).reply_to_context_explicit is explicit
+        assert (await admit(fresh)).admission_id == receipt.admission_id
+        with pytest.raises(AuthorityRefusal, match='admission_conflict') as error:
+            await admit(replace(fresh, reply_to_context_explicit=not explicit))
+        assert error.value.field == 'request_id'
+        assert admissions.list(session_id=ref.session_id) == [old, row]
+    finally:
+        runner.session_store.close_all_db_handles()
+        close_stores_under(authority.persistence.scope.profile_dir)

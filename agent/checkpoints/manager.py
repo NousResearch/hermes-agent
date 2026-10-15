@@ -1449,6 +1449,9 @@ class CheckpointManager:
                     ["checkout", commit_hash, "--", *checkout_targets],
                     store, abs_dir, timeout=_GIT_TIMEOUT * 2,
                     index_file=index_file,
+                    # Exact names from the plan: read as globs, `a[12].txt` would also
+                    # check out `a1.txt`, the user edit the plan just chose to keep.
+                    extra_env={"GIT_LITERAL_PATHSPECS": "1"},
                 )
         elif selected_paths is not None:
             # Check out exactly the entries inspected above. Re-evaluating

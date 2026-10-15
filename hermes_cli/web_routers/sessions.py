@@ -373,6 +373,23 @@ def _resolve_session_id(store, session_id: str) -> Optional[str]:
             raise
 
 
+def _is_in_memory_draft(session_id: str) -> bool:
+    """True when *session_id* is a live lazy draft (in-memory session, no DB row yet).
+
+    The renderer fetches /messages + /timeline right after ``session.create``; an empty
+    draft has no row by design (anti "Untitled" litter), so answer 200-empty instead of
+    a 404 that fail-latches the transcript bind on the client.
+
+    ImportError here means the TUI/desktop gateway backend is not installed (dashboard-
+    only deployment); anything else propagates — a store bug must fail loudly, not masquerade
+    as "not a draft"."""
+    try:
+        from tui_gateway.server import in_memory_draft_session_keys
+        return session_id in in_memory_draft_session_keys()
+    except ImportError:
+        return False
+
+
 # ``le=100`` on limit: an unbounded limit lets one request drag every session
 # row (plus correlated-subquery preview work) out of SQLite in a single hit.
 @list_router.get("/api/sessions")
@@ -1130,6 +1147,12 @@ async def get_session_messages(
     view = TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE
     parsed_cursor = _parse_before_cursor(before_cursor, order=order, offset=offset, view=view)
 
+    if _is_in_memory_draft(session_id):
+        return {"session_id": session_id, "profile": _serving_profile(profile),
+                "messages": [],
+                "pagination": {"limit": min(limit, 500) if limit is not None else 500,
+                               "offset": 0, "order": order or "latest", "returned": 0}}
+
     def _read(store):
         sid = _resolve_session_id(store, session_id)
         if not sid:
@@ -1222,6 +1245,12 @@ async def get_session_timeline(
     Entry ``row_id`` addresses the current representative for /messages/around.
     """
     owner = _serving_profile(profile)
+    if _is_in_memory_draft(session_id):
+        return {"session_id": session_id, "profile": owner,
+                "entries": [],
+                "pagination": {"limit": limit, "after_row_id": after_row_id,
+                               "returned": 0, "total": 0, "has_more": False,
+                               "next_cursor": None}}
 
     def _read(store):
         sid, read_sid = _timeline_session_id(store, session_id, owner)

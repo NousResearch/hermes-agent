@@ -329,7 +329,11 @@ def _create_session(rid, params: dict, *, copy_parent_history: bool = False) -> 
             "running": False, "session_key": key, "show_reasoning": _load_show_reasoning(), "source": source,
             "slash_worker": None, "tool_progress_mode": _load_tool_progress_mode(), "tool_started_at": {},
             "transport": current_transport() or _stdio_transport,
-            "auth_user_id": _transport_auth_user_id(current_transport())}
+            "auth_user_id": _transport_auth_user_id(current_transport()),
+            # No row exists yet (the lazy branches below may persist one immediately); the REST
+            # layer reports 200-empty for transcript reads until the row lands — a 404 here
+            # fail-latches the renderer's post-create hydration on a brand-new chat.
+            "_db_row_pending": True}
         _register_session_cwd(_sessions[sid])
         if idem_key is not None:
             _idempotency_keys[idem_key] = (sid, now)

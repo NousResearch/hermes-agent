@@ -54,8 +54,8 @@ mcp_servers:
 | `client_cert` | string or list | HTTP | mTLS client certificate. String = path to a PEM file containing cert + key. List `[cert, key]` = separate files. List `[cert, key, password]` = encrypted key |
 | `client_key` | string | HTTP | Path to the client private key, when `client_cert` is a string and the key is in a separate file |
 | `enabled` | bool | both | Skip the server entirely when false |
-| `timeout` | number | both | Tool call timeout in seconds (default: `300`) |
-| `connect_timeout` | number | both | Initial connection timeout in seconds (default: `60`) |
+| `timeout` | number | both | Per-tool-call timeout in seconds (default: `300`). Bounds a single tool invocation only, never the connection phase |
+| `connect_timeout` | number | both | Connection timeout in seconds (default: `60`), bounding the initial connect and every session (re)negotiation. Distinct from `timeout` |
 | `protocol` | string | both | Protocol-era negotiation: `auto` (default — probes the 2026-07-28 `server/discover` stateless endpoint first and falls back to the legacy `initialize` handshake), `stateless` (aliases `modern`, `2026-07-28` — same `server/discover`-first probe with legacy fallback), or `legacy` (alias `handshake` — `initialize` handshake only, no `server/discover` probe) |
 | `supports_parallel_tool_calls` | bool | both | Allow tools from this server to run concurrently |
 | `single_instance` | bool | stdio | Only one live child may exist system-wide (single-writer datastore). A second context that finds the resource already held parks quietly (no timed self-probe) and revives on an explicit reconnect — see the MCP guide |

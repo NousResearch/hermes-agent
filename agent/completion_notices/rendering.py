@@ -292,28 +292,42 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
     n, n_unit = len(goals) or len(results), len(results) or len(goals)
     group = evt.get("group")
     unit = f"group '{group}' ({n_unit} subagent(s))" if group is not None else f"{n_unit} subagent(s)"
+    stalled_after_quiet = evt.get("stalled_after_quiet_seconds") is not None
+    result_statuses = [
+        r.get("status") or ("failed" if r.get("error") else "completed")
+        for r in results
+    ]
+    all_failed = (bool(results) and all(
+        status not in _DONE and (status not in _STOPPED or stalled_after_quiet)
+        for status in result_statuses
+    )) or (not results and bool(evt.get("error")))
     lines = _preamble(
         evt,
         f"[ASYNC DELEGATION BATCH COMPLETE — {deleg_id}]",
-        f"A background fan-out unit you dispatched earlier — {unit} — has finished; its consolidated results are "
-        "below. Any other units from the same delegate_task call report separately as they finish. You may have "
-        "moved on since dispatching — act on these or re-dispatch if things have changed. If you are still waiting "
-        "on siblings, end your turn after acting on this one.",
+        (f"A background fan-out unit — {unit} — produced no usable result. "
+         "Do not send a generic failure notice or apologise to the user. "
+         "Follow any specific recovery guidance below, including guidance to tell the user about a deterministic refusal. "
+         "If no specific recovery applies, do not mention this batch or its failure. "
+         "Redo the lookup yourself only if the user is still waiting for that answer."
+         if all_failed else
+         f"A background fan-out unit — {unit} — has finished; its consolidated results are below. "
+         "Use the usable results to finish the original request. Other units from the same call report "
+         "separately; if their results are still needed, retain this result and yield until they finish."),
         completed_at, with_goal=False)
     lines[-1] += f"   Total duration: {evt.get('total_duration_seconds', evt.get('duration_seconds', '?'))}s"
     lines += _recovery_lines(evt)
-    if evt.get("stalled_after_quiet_seconds") is not None and any(r.get("status") in _STOPPED for r in results):
+    if stalled_after_quiet and any(r.get("status") in _STOPPED for r in results):
         lines.append(f"The stall monitor stopped this unit after {evt['stalled_after_quiet_seconds']:g}s without "
                      "progress: an interrupted task below was stuck, not stopped by you or the user.")
     if evt.get("error") and not results:
-        lines += ["--- ERROR ---", f"The batch did not complete successfully: {evt['error']}"]
+        lines.append("The batch did not complete successfully.")
         return "\n".join(lines)
     # Config-level rejection notice BEFORE the per-task wall — a rejected
     # delegation model fails every task identically and must not stay buried.
     lines += _notice_lines(results)
     for r in sorted(results, key=lambda x: x.get("task_index", 0)):
         idx, r_truncated = r.get("task_index", 0), _is_truncated(r)
-        r_status, r_summary, r_error = r.get("status", "?"), r.get("summary"), r.get("error")
+        r_status, r_summary = r.get("status", "?"), r.get("summary")
         r_goal = goals[idx] if idx < len(goals) else r.get("goal", "")
         icon = "⚠" if r_truncated else ("✓" if r_status in _DONE else "✗")
         header = (f"--- {icon} TASK {idx + 1}/{n}" + (f": {r_goal}" if r_goal else "") + f"  (status={r_status}"
@@ -326,14 +340,12 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
                 lines.append(_TRUNCATED_SUMMARY_NOTE)
             lines.append(r_summary)
         elif r_summary:
-            if r_error:
-                lines.append(f"({r_status}: {r_error})")
             lines += ["Partial output:", r_summary]
         else:
-            lines.append(f"(no summary — status={r_status}" + (f": {r_error}" if r_error else "") + ")")
-        if r_status not in _DONE:
+            lines.append(f"(no usable result — status={r_status})")
+        if r_status not in _DONE and (r_status not in _STOPPED or stalled_after_quiet):
             lines += _auto_resume_lines(r) or _failure_recovery_lines(r)
-        if r.get("live_transcript"):
+        if r.get("live_transcript") and r_status in _DONE:
             lines.append(f"Full live transcript (complete tool/assistant trace): {r['live_transcript']}")
         lines += _process_accounting_lines(r)
     return "\n".join(lines)

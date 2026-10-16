@@ -1428,7 +1428,8 @@ class SessionAuthority:
                 raise AuthorityRefusal("permission_denied", **SUBSCRIPTION_REQUIRED)
             if not isinstance(prompt_id, str) or not prompt_id:
                 raise AuthorityRefusal("invalid_params")
-            return live.controls.respond(ref.session_id, generation, prompt_id, response, kind=kind)
+            return live.controls.respond(ref.session_id, generation, prompt_id, response,
+                                         kind=kind, session_key=live.route)
 
         return await self.with_running_generation_async(ref.session_id, generation, answer)
 

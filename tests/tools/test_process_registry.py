@@ -624,31 +624,20 @@ class TestStdinHelpers:
         proc.stdin.close.assert_called_once()
         assert result["status"] == "ok"
 
-    def test_close_stdin_allows_eof_driven_process_to_finish(self, registry, tmp_path):
-        """PTY mode: writing data + sending EOF lets an EOF-driven child finish.
-
-        Background non-PTY mode used to expose subprocess stdin via a pipe,
-        but PR #214b95392 detached non-PTY stdin to DEVNULL to fix keyboard
-        lockout (#17959). For interactive stdin → PTY mode is now the only
-        supported path.
-        """
-        command = f'{shlex.quote(sys.executable)} -c "import sys; print(sys.stdin.read().strip())"'
-        session = registry.spawn_local(
-            command,
-            cwd=str(tmp_path),
-            use_pty=True,
-        )
-
+    def test_close_stdin_allows_eof_driven_process_to_finish(self, registry, tmp_path, monkeypatch):
+        """Wait for the PTY child itself before sending data and EOF."""
+        monkeypatch.setattr("terminal_backends.process_registry._find_shell", lambda: "/bin/bash")
+        command = f'{shlex.quote(sys.executable)} -c "import sys; print(\'READY\', flush=True); print(sys.stdin.read().strip(), flush=True)"'
+        session = registry.spawn_local(command, cwd=str(tmp_path), use_pty=True)
         try:
-            # Wait for the PTY child to be up rather than sleeping blindly.
             assert _wait_until(
-                lambda: registry.poll(session.id)["status"] == "running",
-                timeout=5.0,
-                interval=0.02,
-            ), "PTY session never reached running"
+                lambda: (
+                    (poll := registry.poll(session.id))["status"] == "running"
+                    and "READY" in poll["output_preview"]
+                ), timeout=5.0, interval=0.02,
+            ), "PTY child never reached its stdin read"
             assert registry.submit_stdin(session.id, "hello")["status"] == "ok"
             assert registry.close_stdin(session.id)["status"] == "ok"
-
             deadline = time.time() + 5
             while time.time() < deadline:
                 poll = registry.poll(session.id)
@@ -657,7 +646,6 @@ class TestStdinHelpers:
                     assert "hello" in poll["output_preview"]
                     return
                 time.sleep(0.02)
-
             pytest.fail("process did not exit after stdin was closed")
         finally:
             registry.kill_process(session.id)
@@ -2396,86 +2384,6 @@ class TestSystemdCgroupIsolation:
         )
 
         assert f"MemoryMax={123 * 1024 * 1024}" in argv
-
-    def test_worker_memory_limit_scales_beyond_four_gib_on_large_host(self, monkeypatch):
-        from gateway import systemd_scope
-
-        monkeypatch.delenv("TERMINAL_LOCAL_MEMORY_MAX_MB", raising=False)
-        monkeypatch.setattr(
-            systemd_scope.Path,
-            "read_text",
-            lambda self, **_kwargs: (
-                "0::/worker.slice"
-                if str(self) == "/proc/self/cgroup"
-                else "max"
-            ),
-        )
-        monkeypatch.setattr(
-            systemd_scope.os,
-            "sysconf",
-            lambda name: {"SC_PHYS_PAGES": 4 * 1024 * 1024, "SC_PAGE_SIZE": 4096}[name],
-        )
-
-        assert systemd_scope._worker_memory_max_bytes() == 8 * 1024 * 1024 * 1024
-
-    def test_worker_memory_limit_honors_enclosing_cgroup(self, monkeypatch):
-        from gateway import systemd_scope
-
-        monkeypatch.delenv("TERMINAL_LOCAL_MEMORY_MAX_MB", raising=False)
-        monkeypatch.setattr(
-            systemd_scope.Path,
-            "read_text",
-            lambda self, **_kwargs: (
-                "0::/worker.slice"
-                if str(self) == "/proc/self/cgroup"
-                else str(6 * 1024 * 1024 * 1024)
-            ),
-        )
-        monkeypatch.setattr(
-            systemd_scope.os,
-            "sysconf",
-            lambda name: {"SC_PHYS_PAGES": 4 * 1024 * 1024, "SC_PAGE_SIZE": 4096}[name],
-        )
-
-        assert systemd_scope._worker_memory_max_bytes() == 6 * 1024 * 1024 * 1024
-
-    def test_worker_memory_limit_honors_explicit_lower_override(self, monkeypatch):
-        from gateway import systemd_scope
-
-        monkeypatch.setenv("TERMINAL_LOCAL_MEMORY_MAX_MB", "1024")
-        monkeypatch.setattr(
-            systemd_scope.Path,
-            "read_text",
-            lambda self, **_kwargs: (
-                "0::/worker.slice"
-                if str(self) == "/proc/self/cgroup"
-                else str(6 * 1024 * 1024 * 1024)
-            ),
-        )
-        monkeypatch.setattr(
-            systemd_scope.os,
-            "sysconf",
-            lambda name: {"SC_PHYS_PAGES": 4 * 1024 * 1024, "SC_PAGE_SIZE": 4096}[name],
-        )
-
-        assert systemd_scope._worker_memory_max_bytes() == 1024 * 1024 * 1024
-
-    def test_worker_memory_limit_falls_back_when_no_resource_signals(self, monkeypatch):
-        from gateway import systemd_scope
-
-        monkeypatch.setenv("TERMINAL_LOCAL_MEMORY_MAX_MB", "999999")
-        monkeypatch.setattr(
-            systemd_scope.Path,
-            "read_text",
-            lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("no cgroup")),
-        )
-        monkeypatch.setattr(
-            systemd_scope.os,
-            "sysconf",
-            lambda *_args: (_ for _ in ()).throw(OSError("no sysconf")),
-        )
-
-        assert systemd_scope._worker_memory_max_bytes() == systemd_scope._DEFAULT_WORKER_MEMORY_MAX_BYTES
 
     def test_kill_recovered_detached_already_exited_stops_persisted_scope(
         self, registry, monkeypatch

@@ -277,6 +277,19 @@ def _start_upstream_login(request: Request, name: str, p, *, audit_failure: bool
     return resp
 
 
+def _provider_offered(provider, request: Request) -> bool:
+    """Whether ``provider`` is OFFERED on this request. A ``supports_webauthn``
+    provider is origin-gated (``webauthn_offered_for_request``): ceremonies and
+    the providers/login-page surfaces answer as if it were not registered on a
+    request whose origin cannot present a configured one (fail-inert, §11.2)."""
+    if not getattr(provider, "supports_webauthn", False):
+        return True
+    try:
+        return provider.webauthn_offered_for_request(request)
+    except NotImplementedError:
+        return False
+
+
 # --- Public: login page + provider list ------------------------------------
 
 @router.get("/login", name="login_page")
@@ -286,7 +299,9 @@ async def login_page(request: Request) -> HTMLResponse:
     # ``next=`` is set by the gate's redirect but /login is reachable directly.
     next_path = _validate_post_login_target(request.query_params.get("next", ""))
     return HTMLResponse(
-        render_login_html(next_path=next_path, prefix=_prefix(request)), headers=_NO_STORE)
+        render_login_html(next_path=next_path, prefix=_prefix(request),
+                          provider_filter=lambda p: _provider_offered(p, request)),
+        headers=_NO_STORE)
 
 
 @router.get("/api/auth/providers", name="auth_providers")
@@ -298,13 +313,15 @@ async def api_auth_providers(request: Request = None) -> Any:  # type: ignore[as
     # there is no browser sign-in to offer, which is correct, not an outage.
     if request is not None and private_launch(request.app.state):
         return {"providers": []}
-    if not list_session_providers():
+    # Origin-gated providers are omitted when this request cannot present a configured origin.
+    if not [p for p in list_session_providers() if request is None or _provider_offered(p, request)]:
         return JSONResponse({"detail": "no auth providers registered"}, status_code=503)
     # Named by registry key: a provider's ``name`` read now may differ from the one it registered under.
     return {"providers": [
         {"name": name, "display_name": p.display_name,
          "supports_password": bool(getattr(p, "supports_password", False))}
-        for name, p in list_interactive_entries()]}
+        for name, p in list_interactive_entries()
+        if request is None or _provider_offered(p, request)]}
 
 
 # --- Public: OAuth round trip ----------------------------------------------
@@ -569,6 +586,13 @@ def _reset_password_rate_limit() -> None:
     """Test-only: clear all rate-limit buckets."""
     with _pw_attempts_lock:
         _pw_attempts.clear()
+
+
+# Shared login budget for every credential-ceremony POST (password-login and the
+# webauthn ceremony routes ride the SAME per-IP bucket — design doc §6). Thin
+# aliases keep the historical password names import-stable for existing tests.
+_login_rate_limited = _password_rate_limited
+_reset_login_rate_limit = _reset_password_rate_limit
 
 
 class _PasswordLoginBody(BaseModel):

@@ -189,7 +189,7 @@ def collect_acceptance(contract: str, published_pr: str | None,
             # Status APIs expose an actor, not the originating integration ID.
             observed = [s for s in statuses if s["context"] == context]
             latest = max(observed, key=lambda s: s["id"]) if observed else None
-            selected = matching + ([latest] if latest and app_id in (None, -1) else [])
+            selected = _newest_per_app(matching) + ([latest] if latest and app_id in (None, -1) else [])
             if not selected:
                 if latest and app_id is not None and app_id != -1:
                     outcomes.append(_record_unverifiable_status(receipt, latest, sha, app_id))
@@ -243,6 +243,24 @@ def _record_unverifiable_status(receipt: dict, status: dict, sha: str, app_id: i
         "the task and workspace while this native capability is unavailable."
     )
     return classification
+
+
+def _newest_per_app(runs: list) -> list:
+    """Keep each app's newest same-name run (#122688).
+
+    ``filter=latest`` dedupes only within a check suite, so a re-triggered workflow
+    leaves the superseded suite's cancelled run on the same head. Order by
+    ``started_at`` (else ``completed_at``), then id; a run not yet started is newest.
+    """
+    newest: dict = {}
+    for run in sorted(runs, key=_run_order):
+        newest[(run.get("app") or {}).get("id")] = run
+    return list(newest.values())
+
+
+def _run_order(run: dict) -> tuple:
+    stamp = run.get("started_at") or run.get("completed_at")
+    return stamp is None, stamp or "", run["id"]
 
 
 def _classify(check: dict, sha: str, outcome: str | None, is_run: bool) -> str:

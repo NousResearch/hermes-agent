@@ -125,7 +125,7 @@ def _cfg_section(config: dict, key: str) -> dict:
 
 def _is_configurable(ts_key: str) -> bool:
     """True when the toolset has provider options or simple env-var requirements to prompt for."""
-    return bool(TOOL_CATEGORIES.get(ts_key) or TOOLSET_ENV_REQUIREMENTS.get(ts_key))
+    return ts_key == "audio" or bool(TOOL_CATEGORIES.get(ts_key) or TOOLSET_ENV_REQUIREMENTS.get(ts_key))
 
 
 def _toolset_label(ts_key: str) -> str:
@@ -437,6 +437,9 @@ def _toolset_has_keys(
     """Check if a toolset's required API keys are configured."""
     if config is None:
         config = load_config()
+    if ts_key == "audio":
+        from tools.audio_tools import check_audio_requirements
+        return check_audio_requirements()
     if ts_key == "vision":
         try:
             from agent.auxiliary_client import resolve_vision_provider_client

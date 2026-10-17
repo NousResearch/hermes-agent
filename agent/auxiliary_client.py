@@ -3488,9 +3488,16 @@ def _recover_provider_pool(provider: str, exc: Exception, *, failed_api_key: str
     def _rotate(fallback_status: int) -> bool:
         from agent.agent_runtime_helpers import extract_api_error_context  # heavy: not on the aux import path
         # The provider's own error context (reset, Claude plan window), as the main loop extracts it.
+        error_context: dict[str, Any] = dict(extract_api_error_context(exc))
+        # The pool parses its window out of ``message``, so this has to stay the whole exception
+        # text: the extractor only sets a message from the body, and a body that spells the wait
+        # anywhere else (``detail``, a padded preamble) would otherwise bench for the blind hour.
+        error_context["message"] = str(exc)
+        if status_code is not None:
+            error_context["status_code"] = status_code
         next_entry = pool.mark_exhausted_and_rotate(
             status_code=fallback_status if status_code is None else status_code,
-            error_context=extract_api_error_context(exc), api_key_hint=failed_api_key or None,
+            error_context=error_context, api_key_hint=failed_api_key or None,
             failure_reason=pool_failure_reason(verdict.reason, verdict.error_context, verdict.billing_unverified),
             model=verdict.model or None,
         )

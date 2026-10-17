@@ -40,6 +40,8 @@ def _normalize_error_context(
         value = error_context.get(key)
         if isinstance(value, str) and value.strip():
             normalized[key] = redact_error_text(value.strip(), known_secrets)
+    if error_context.get("account_window_open"):
+        normalized["account_window_open"] = True
     reset_at = (
         error_context.get("reset_at")
         or error_context.get("resets_at")

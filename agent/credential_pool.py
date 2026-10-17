@@ -1166,6 +1166,13 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             not bench and self._is_terminal_auth_failure(status_code, normalized_error))
         # Carry the classifier's verdict so the cooldown is sized by what actually failed (a billing 403 must not get
         # the sole-credential transient cooldown); absent a classification, clear a stale one.
+        # A window the provider says is open is not a bench: the account-level 429 fired on
+        # one request's size while the account keeps serving others (#131360), so the bench
+        # is the brief transient cooldown even when some other header named a longer window.
+        reset_at = normalized_error.get("reset_at")
+        if normalized_error.get("account_window_open"):
+            brief = time.time() + EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS
+            reset_at = brief if reset_at is None else min(reset_at, brief)
         updated_extra = dict(entry.extra)
         if failure_reason:
             updated_extra["failure_reason"] = failure_reason
@@ -1179,7 +1186,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             last_error_code=status_code,
             last_error_reason=normalized_error.get("reason"),
             last_error_message=normalized_error.get("message"),
-            last_error_reset_at=normalized_error.get("reset_at"),
+            last_error_reset_at=reset_at,
             extra=updated_extra,
         )
 

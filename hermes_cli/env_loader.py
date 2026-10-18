@@ -116,6 +116,24 @@ _DOTENV_PUBLISHED: dict[str, tuple[str | None, str, int]] = {}
 # store; do not change dotenv interpolation, launch ownership or reload policy.
 _RELOAD_RECEIPTS: dict[str, bytes] = {}
 _DOTENV_PASSES = itertools.count()
+
+# LOCAL PATCH (2026-10-18, EchoLimits): True once a .env load pass has actually finished.
+# ``hermes_cli.config`` is imported during early bootstrap -- e.g. ``_sanitize_env_file_if_needed``
+# does ``from hermes_cli.config import _sanitize_env_lines`` BEFORE the dotenv load below, and
+# config.py runs ``_inject_profile_env_vars()`` at module scope (config.py:3867), which expands
+# every ``${env:...}`` ref in config.yaml against a still-empty os.environ. Each ref then logged a
+# false "is not set" warning on every single CLI invocation. config._env_expand_match consults this
+# flag and defers to debug level until a load has run; a genuine post-load miss still warns.
+# Upstream bug as of main @ 54809183. Supersedes stash@{3} (2026-08-31), which gated the bootstrap
+# steps themselves via four new load_hermes_dotenv() keyword flags.
+_DOTENV_LOAD_COMPLETED = False
+
+
+def dotenv_load_completed() -> bool:
+    """True once at least one ``.env`` load pass has completed in this process."""
+    return _DOTENV_LOAD_COMPLETED
+
+
 _DOTENV_LOCK = threading.RLock()
 # The environment this process was launched with, copied by the first ``load_hermes_dotenv()`` (every entry
 # point runs it before anything else writes ``os.environ``). ``docker -e`` / compose ``env_file`` credentials
@@ -1146,6 +1164,8 @@ def load_hermes_dotenv(
         _sanitize_env_file_if_needed(project_env_path)
 
     if has_user_env and _load_user_dotenv(user_env, load_pass=load_pass):
+        global _DOTENV_LOAD_COMPLETED
+        _DOTENV_LOAD_COMPLETED = True  # LOCAL PATCH: see _DOTENV_LOAD_COMPLETED above
         loaded.append(user_env)
         _clear_known_keys_missing_from_dotenv(user_env)  # mirrors reload_env(): inherited keys must not leak
 

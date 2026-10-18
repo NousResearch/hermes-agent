@@ -71,7 +71,7 @@ import { CatalogSwitch } from '../catalog/catalog-switch'
 import { DesktopHalfMismatchNotice, DesktopHalfRefusalNotice } from './desktop-half-mismatch'
 import { useDesktopPluginToggle } from './desktop-toggle'
 import { PluginFolderAccess } from './plugin-folder-access'
-import { mergePluginPackages, type PackageKind, type PluginPackage } from './plugin-packages'
+import { mergePluginPackages, type PackageKind, packageLabel, type PluginPackage } from './plugin-packages'
 import { PluginPageAccess } from './plugin-page-access'
 import {
   removableAgentPlugin,
@@ -477,7 +477,7 @@ function PackageRow({
         <div className="flex w-full min-w-0 flex-1 items-start gap-2" role="cell">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2 text-[length:var(--conversation-text-font-size)] font-medium text-foreground">
-              <span>{pkg.name}</span>
+              <span>{packageLabel(pkg)}</span>
               {agent?.version && <span className="text-(--ui-text-quaternary)">v{agent.version}</span>}
               <KindBadge kind={pkg.kind} />
               <ProvenancePill pkg={pkg} />

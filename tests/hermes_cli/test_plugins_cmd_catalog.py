@@ -812,3 +812,15 @@ def test_skipped_example_warning_names_the_entry_verbatim(tmp_path):
     pc._copy_example_files(tmp_path, console)
 
     assert "Skipped [bold]:rocket:cfg.yaml.example: [bold]:rocket:cfg.yaml or its example" in console.export_text()
+
+
+def test_catalog_row_fields_carries_the_catalog_title(world):
+    """The Plugins hub heads an installed row with the catalog's human name when the entry has one; an
+    entry without a title, or a caller that passes no titles map, keeps the package slug."""
+    entry = pc_cat.get_live_catalog_entry("cat-plugin")
+    assert entry is not None
+    target, _m, _n = cat.install_catalog_entry(entry, force=False)
+    pins = cat.catalog_pins()
+    assert "catalog_title" not in cat.catalog_row_fields(target, pins)
+    assert cat.catalog_row_fields(target, pins, titles={"cat-plugin": "Cat Plugin"})["catalog_title"] == "Cat Plugin"
+    assert "catalog_title" not in cat.catalog_row_fields(target, pins, titles={"other": "Other"})

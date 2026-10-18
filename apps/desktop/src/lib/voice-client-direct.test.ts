@@ -511,4 +511,13 @@ describe('transcriptFromOpenAiMultipartBody', () => {
   it('rejects a provider error instead of inserting it as dictation', () => {
     expect(() => transcriptFromOpenAiMultipartBody('{"error":"nope"}')).toThrow(/transcription.*response/i)
   })
+
+  it('unwraps a double-encoded JSON envelope (Bifrost gateway)', () => {
+    const inner = JSON.stringify({
+      text: 'So I just tried Neufonic, and I\'m genuinely impressed.',
+      usage: { type: 'duration', seconds: 14 }
+    })
+    const body = JSON.stringify({ text: inner, extra_fields: { request_type: 'transcription' } })
+    expect(transcriptFromOpenAiMultipartBody(body)).toBe('So I just tried Neufonic, and I\'m genuinely impressed.')
+  })
 })

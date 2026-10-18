@@ -200,6 +200,10 @@ function transcriptFromSttJson(payload: unknown): string {
  * Mistral Voxtral ignores that flag and returns JSON
  * `{ text, model, usage, ... }` — dumping that object into the Desktop
  * composer is the dictation regression (plain speech becomes raw JSON).
+ * Some gateways (observed on Bifrost) double-encode: the outer `{ text }`
+ * holds a *string* that is itself a JSON `{ text, usage }` envelope.
+ * Unwrap `{ text: <string> }` layers repeatedly (bounded) until the value
+ * is no longer a JSON object with a string `text`.
  */
 export function transcriptFromOpenAiMultipartBody(body: string): string {
   const trimmed = String(body || '').trim()
@@ -219,11 +223,36 @@ export function transcriptFromOpenAiMultipartBody(body: string): string {
     }
 
     if (parsed && typeof parsed === 'object' && ('text' in parsed || 'error' in parsed || 'detail' in parsed)) {
-      return transcriptFromSttJson(parsed)
+      return unwrapNestedTranscript(transcriptFromSttJson(parsed))
     }
   }
 
   return trimmed
+}
+
+/** Inner layers of a double-encoded envelope: only a whole-string `{ text: <string> }` unwraps. */
+function unwrapNestedTranscript(text: string): string {
+  let transcript = text
+
+  for (let depth = 0; depth < 8 && transcript.startsWith('{'); depth += 1) {
+    let parsed: unknown
+
+    try {
+      parsed = JSON.parse(transcript)
+    } catch {
+      break
+    }
+
+    const inner = parsed && typeof parsed === 'object' ? (parsed as { text?: unknown }).text : undefined
+
+    if (typeof inner !== 'string' || !inner.trim()) {
+      break
+    }
+
+    transcript = inner.trim()
+  }
+
+  return transcript
 }
 
 const DEFAULT_STT_TIMEOUT_S = 60

@@ -1613,6 +1613,15 @@ export const CANONICAL_GROUP_LOCALES = {
     peerStartWithoutConfirm: 'Se crea un nuevo chat de grupo con los demás bots. El original solo termina cuando todos se unen y cada miembro original confirma la detención y la revocación de acceso. Si falla algún paso, se conservan ambos chats. Los mensajes anteriores no se copian. Usar esta acción de nuevo tras la creación genera otro chat de grupo.'
   },
   it: {
+    roomStopped: 'Gruppo arrestato',
+    roomDisbanded: 'Gruppo sciolto',
+    authorityLost: 'La proprietà del gruppo è cambiata',
+    workLimitReached: 'Limite di lavoro del gruppo raggiunto',
+    turnFailed: 'Turno non riuscito',
+    turnCancelled: 'Turno annullato',
+    turnDeferred: 'Turno rinviato',
+    memberUnavailable: 'Membro non disponibile',
+    members: 'Membri',
     refreshGroups: 'Aggiorna i gruppi del gateway',
     loadingGroup: 'Caricamento del gruppo…',
     loadingGroups: 'Caricamento dei gruppi del gateway…',

@@ -439,10 +439,13 @@ function openStoredSessionFromWiring(
     requestSessionResume(sessionId)
   }
 
+  // A sidebar click opens the chat as a TAB: `openSession`'s tab path fronts an
+  // already-open tile and only stacks a new one when the chat has none, so a
+  // second click can never duplicate a tab.
   openSession(
     sessionId,
     navigate,
-    'in-place',
+    'tab',
     ownerRoute ? { ownerRoute, workspaceMode: 'sessions' } : { workspaceMode: 'sessions' }
   )
 }

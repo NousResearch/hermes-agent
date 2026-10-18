@@ -623,8 +623,8 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """The holder of an unexpired (``expires_at >= now``) lock, else None; an empty id is None without a read. A store failure raises; it never reads as no holder."""
         ...
 
-    def turn_lease_expires_at(self, *, session_id: SessionId, holder: str) -> Optional[float]:
-        """The committed ``expires_at`` of ``holder``'s turn lease on the conversation, else None; empty arguments are None."""
+    def turn_lease_expires_at(self, *, session_id: SessionId, holder: str, timeout_s: Optional[float] = None) -> Optional[float]:
+        """The committed ``expires_at`` of ``holder``'s turn lease on the conversation, expired or not, else None; empty arguments are None. ``timeout_s`` bounds the whole read, the store's own waits included: one that cannot answer in time raises :class:`persistence.StoreContention` instead of answering late."""
         ...
 
     def get_handoff(self, *, session_id: SessionId) -> Optional[HandoffState]:

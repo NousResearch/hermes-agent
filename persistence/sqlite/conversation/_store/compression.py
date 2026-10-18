@@ -7,6 +7,7 @@ import logging
 import sqlite3
 import time
 from typing import Any, Optional
+from persistence import StoreContention
 from persistence.sqlite._state.common import _BOUNDARY_END_REASONS, _ended_by_compression, is_automatic_end_reason
 from persistence.sqlite._schema_ddl import _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract
 from persistence.sqlite.conversation._store.core import _session_row_dict
@@ -640,14 +641,26 @@ def increment_compression_overload_streak(holder: StoreHolder, session_id: str) 
     return holder._execute_write(_do)
 
 
-def _session_turn_lease_key_on_conn(holder: StoreHolder, conn, session_id: str) -> str:
+def _cap_busy_wait(conn, deadline: float) -> None:
+    """Cap ``conn``'s SQLite busy wait to the time left before ``deadline`` (monotonic); refuse once it passed."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise StoreContention("session turn lease ownership read exceeded its deadline")
+    conn.execute(f"PRAGMA busy_timeout={int(remaining * 1000)}")
+
+
+def _session_turn_lease_key_on_conn(holder: StoreHolder, conn, session_id: str, *,
+                                    deadline: Optional[float] = None) -> str:
     """Walk compression parents on ``conn`` to the conversation lease key. Must share
     the connection of the lease INSERT/UPDATE/DELETE: a failed lookup must not yield a
     child id the write then persists. Markers bind to ``parent_session_id``. Lock
-    errors propagate so ``_execute_write`` can retry."""
+    errors propagate so ``_execute_write`` can retry. ``deadline`` bounds each lookup's
+    busy wait for the bounded ownership read (``_cap_busy_wait``)."""
     if not session_id:
         return session_id
     def _row(sid: str):
+        if deadline is not None:
+            _cap_busy_wait(conn, deadline)
         row = conn.execute(
             "SELECT id, parent_session_id, source, model_config, end_reason FROM sessions WHERE id = ?",
             (sid,)).fetchone()

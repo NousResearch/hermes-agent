@@ -98,6 +98,7 @@ displays, so a platform-selection relaunch cannot contend for the CDP port.
 | `idle-poll` | ci | quiet (non-streaming) idle commits, renders, unexpected mounts/remounts, atom churn, and long tasks across poll + focus-return | (new) |
 | `scroll` | ci | transcript scroll frame pacing (p95/p99, slow frames) + scroll & composer (`ChatBar`/`PortalComposer`) render attribution | (new) |
 | `idle-cost` | report | busy-but-silent tiles: idle commit rate, + fps while resizing / typing | (new) |
+| `idle-burn` | report | per-process CPU-time deltas (main / gpu / renderer / …) at quiet and with busy-but-silent tiles (#128134) | (new) |
 | `right-pane` | report | file tree + persistent xterm tabs under chat/terminal output and split dragging | (new) |
 | `cold-start` | cold | launch → CDP → driver → first paint (fresh spawn/run) | (new) |
 | `first-token` | backend | Enter → first assistant token painted (TTFT) | (new) |
@@ -128,6 +129,7 @@ better), then register it in `scenarios/index.mjs`. If it's `ci`, add a
 - `lib/stats.mjs` — percentiles, histograms, CPU-profile self-time ranking.
 - `lib/baseline.mjs` — load/compare/update the baseline + regression gate.
 - `lib/launch.mjs` — attach, or spawn a fully isolated instance.
+- `lib/processes.mjs` — per-process CPU sampling via CDP `SystemInfo.getProcessInfo`.
 - `scenarios/` — one module per measurement.
 - `run.mjs` — entrypoint. `serve.mjs` — standalone isolated launcher.
 

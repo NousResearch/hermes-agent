@@ -20,6 +20,7 @@ import {
   Bell,
   CloudUpload,
   Cpu,
+  Database,
   Download,
   ExternalLink,
   Gateway,
@@ -78,7 +79,7 @@ import {
   PluginSettingsPane,
   usePluginSettingsRoute
 } from './plugin-settings'
-import { SettingsBreadcrumbContext } from './primitives'
+import { SettingsBreadcrumbContext, SettingsContent } from './primitives'
 import { type SettingsOwner, SettingsOwnerContext } from './profile-scope'
 import { PROVIDER_VIEWS, ProvidersSettings, type ProviderView } from './providers-settings'
 import { redesignSettingsLabels, settingsNavigationPresentation } from './redesign-navigation'
@@ -87,6 +88,7 @@ import { SessionsSettings } from './sessions-settings'
 import { globalSettingsPage } from './settings-back'
 import { SettingsHome } from './settings-home'
 import { SETTINGS_VIEWS } from './settings-views'
+import { StorageSection } from './storage-section'
 import { SettingsSubpageHeader } from './subpage-navigation'
 import { resolveSettingsSubpage, settingsSubpageIcon, settingsSubpages } from './subpages'
 import { SystemSettings } from './system'
@@ -712,6 +714,13 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
             onSelect: () => setActiveView('backup')
           },
           {
+            active: activeView === 'storage',
+            icon: Database,
+            id: 'storage',
+            label: t.settings.nav.storage,
+            onSelect: () => setActiveView('storage')
+          },
+          {
             active: activeView === 'plugins',
             children: pluginSettingsNavChildren(plugins.entries, plugins.target, plugins.open),
             gapBefore: true,
@@ -848,6 +857,10 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
     <VaultSettings key={vaultOwnerKey(activeConnectionId, scopeProfile)} subpage={subpage} />
   ) : activeView === 'backup' ? (
     <BackupSettings key={vaultOwnerKey(activeConnectionId, scopeProfile)} />
+  ) : activeView === 'storage' ? (
+    <SettingsContent>
+      <StorageSection />
+    </SettingsContent>
   ) : (
     <SessionsSettings subpage={subpage} />
   )

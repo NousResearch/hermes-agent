@@ -81,9 +81,11 @@ _THRESHOLD_SOURCES: dict[str, tuple[str, str]] = {
     "exact_failure_warn_after": ("warn_after", "exact_failure"),
     "same_tool_failure_warn_after": ("warn_after", "same_tool_failure"),
     "no_progress_warn_after": ("warn_after", "idempotent_no_progress"),
+    "tool_repetition_warn_after": ("warn_after", "tool_repetition"),
     "exact_failure_block_after": ("hard_stop_after", "exact_failure"),
     "same_tool_failure_halt_after": ("hard_stop_after", "same_tool_failure"),
     "no_progress_block_after": ("hard_stop_after", "idempotent_no_progress"),
+    "tool_repetition_block_after": ("hard_stop_after", "tool_repetition"),
 }
 
 # Per-turn caps on runaway-prone tools (counters reset in reset_for_turn).
@@ -139,6 +141,11 @@ class ToolCallGuardrailConfig:
     same_tool_failure_halt_after: int = 8
     no_progress_warn_after: int = 2
     no_progress_block_after: int = 5
+    # Successful mutating calls (same args + same result) are not failures and are
+    # excluded from idempotent no-progress. Defaults sit above the identical-call
+    # streak halt so that newer consecutive-streak stop is not loosened.
+    tool_repetition_warn_after: int = 5
+    tool_repetition_block_after: int = 8
     idempotent_tools: frozenset[str] = field(default_factory=lambda: IDEMPOTENT_TOOL_NAMES)
     loop_caps: LoopCapConfig = field(default_factory=LoopCapConfig)
 
@@ -290,6 +297,16 @@ _DECISION_MESSAGES: dict[str, str] = {
         "{tool_name} returned the same result {count} times. Use the result already provided "
         "or change the query instead of repeating it unchanged."
     ),
+    "tool_repetition_block": (
+        "Blocked {tool_name}: this call repeated the same arguments and "
+        "returned the same result {count} times without making progress. "
+        "Stop repeating it unchanged; change the arguments or approach, or report the blocker."
+    ),
+    "tool_repetition_warning": (
+        "{tool_name} repeated the same arguments and returned the same result "
+        "{count} times without making progress. Change the arguments or approach "
+        "instead of repeating it unchanged."
+    ),
     "identical_call_streak_steer": (
         "This is the {ordinal} consecutive identical call to {tool_name}: you have now made it {count} "
         "times in a row with identical arguments and it returned the same result each time. " + _STEER_CHANGE_COURSE
@@ -357,6 +374,8 @@ class ToolCallGuardrailController:
         self._successful_streak_sig: ToolCallSignature | None = None
         self._successful_streak_result = ""
         self._successful_streak_count = 0
+        # signature -> (result_hash, repeat_count) for successful mutating calls.
+        self._tool_repetition: dict[ToolCallSignature, tuple[str, int]] = {}
         self._halt_decision: ToolGuardrailDecision | None = None
         # Identical-call streak: CONSECUTIVE identical (tool, args, result) calls; any different call or
         # result resets it, so re-reads after edits and varied polling are never flagged.
@@ -419,6 +438,9 @@ class ToolCallGuardrailController:
         if record is not None and record[1] >= self.config.no_progress_block_after:
             self._no_progress[signature] = (record[0], record[1] + 1)
             return self._steer("idempotent_no_progress_steer", tool_name, record[1] + 1, signature)
+        repetition_block = self._mutating_repetition_block(tool_name, signature)
+        if repetition_block is not None:
+            return repetition_block
         # Loop caps apply regardless of hard_stop_enabled.
         return self._check_loop_cap(tool_name, args, signature) or allow
 
@@ -452,6 +474,7 @@ class ToolCallGuardrailController:
             failing_sigs.add(signature)
             same_count = len(failing_sigs)
             self._no_progress.pop(signature, None)
+            self._tool_repetition.pop(signature, None)
             # same_tool_failure counts DISTINCT args on one tool, so identical repeats (and a model
             # following the steer's "different arguments" advice) never end the turn; for
             # failure-tolerant tools a run of distinct red commands is diagnosis — warn, never halt.
@@ -496,6 +519,8 @@ class ToolCallGuardrailController:
             self._successful_streak_count = 1
         if not self._is_idempotent(tool_name):
             self._no_progress.pop(signature, None)
+            if self._is_mutating(tool_name):
+                return self._track_tool_repetition(tool_name, signature, result)
             return ToolGuardrailDecision(tool_name=tool_name, signature=signature)
 
         result_hash = _result_hash(result, tool_name)
@@ -526,6 +551,33 @@ class ToolCallGuardrailController:
             or _drives_live_ui(tool_name)
             or (isinstance(action, str) and action.strip().lower() in _READ_ONLY_ACTIONS)
         )
+
+    def _is_mutating(self, tool_name: str) -> bool:
+        # Pollers are mutating, but an unchanged poll is progress (stall-guard exemption).
+        return tool_name in PROGRESS_RESET_TOOL_NAMES and not is_stall_guard_repeatable(tool_name)
+
+    def _mutating_repetition_block(
+        self, tool_name: str, signature: ToolCallSignature,
+    ) -> ToolGuardrailDecision | None:
+        """Block the next identical successful mutating call once the hard-stop streak is reached."""
+        if not self.config.hard_stop_enabled or not self._is_mutating(tool_name):
+            return None
+        record = self._tool_repetition.get(signature)
+        if record is None or record[1] < self.config.tool_repetition_block_after:
+            return None
+        return self._decide("block", "tool_repetition_block", tool_name, record[1], signature)
+
+    def _track_tool_repetition(
+        self, tool_name: str, signature: ToolCallSignature, result: str | None,
+    ) -> ToolGuardrailDecision:
+        """Count same-args, same-result successes. A changed result restarts the streak."""
+        result_hash = _result_hash(result, tool_name)
+        previous = self._tool_repetition.get(signature)
+        repeat_count = previous[1] + 1 if previous is not None and previous[0] == result_hash else 1
+        self._tool_repetition[signature] = (result_hash, repeat_count)
+        if self.config.warnings_enabled and repeat_count >= self.config.tool_repetition_warn_after:
+            return self._decide("warn", "tool_repetition_warning", tool_name, repeat_count, signature)
+        return ToolGuardrailDecision(tool_name=tool_name, count=repeat_count, signature=signature)
 
     def observe_call(
         self, tool_name: str, args: Mapping[str, Any] | None, result: str | None,

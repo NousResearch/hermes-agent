@@ -542,9 +542,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Unattended gateway/cron platforms halt on same_tool_failure by default (nobody can /stop a
         # model that ignores warnings); interactive cli/tui/desktop/acp stay warning-only there.
         "non_interactive_hard_stop_enabled": True,
-        "warn_after": {"exact_failure": 2, "same_tool_failure": 3, "idempotent_no_progress": 2},
+        "warn_after": {
+            "exact_failure": 2, "same_tool_failure": 3, "idempotent_no_progress": 2,
+            "tool_repetition": 5,
+        },
         "hard_stop_after": {
-            "exact_failure": 5, "same_tool_failure": 8, "idempotent_no_progress": 5
+            "exact_failure": 5, "same_tool_failure": 8, "idempotent_no_progress": 5,
+            "tool_repetition": 8,
         },
         # Per-turn hard ceilings for runaway-prone tools; counters reset every turn, always on
         # regardless of the thresholds above. Dozens of searches/subagents in ONE turn is already

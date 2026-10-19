@@ -104,7 +104,7 @@ def resolve_agent_runtime(
     except RuntimeError as exc:
         raise _ProviderAuthResolutionError(str(exc)) from exc
     # A fallback runtime's own ``model`` overrides config and must not collide with the spread.
-    model = runtime_kwargs.pop("model", None) or _resolve_gateway_model()
+    model = runtime_kwargs.pop("model", None) or _resolve_gateway_model(platform="api_server")
     runtime_kwargs.pop("_fallback_notice", None)  # raw API surface: the switch is already logged
     primary_auth_failure, resolved_route = runtime_kwargs.pop(RUNTIME_KEY, None), route_snapshot(runtime_kwargs)
     model, session_override, request_model, request_provider = adapter._select_agent_runtime(

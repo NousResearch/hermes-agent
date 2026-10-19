@@ -8,6 +8,7 @@ import {
 import type { HermesSkin } from '@hermes/shared/skin'
 
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
+import { sealOpenToolParts } from '@/lib/chat-messages'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { eventSourceMatchesOwner, gatewayEventSource } from '@/lib/replay-gap-owner'
 import { clearClarifyRequest } from '@/store/clarify'
@@ -215,13 +216,53 @@ const CHANGE_NOTICES: Partial<Record<GatewayEventName, (ctx: GatewayEventContext
 }
 
 /** gateway.ready / setup.ready / skin.changed / change-watcher broadcasts / session.reclaimed. */
-function healReclaimedRuntime(runtimeId: string): void {
+function healReclaimedRuntime(runtimeId: string, knownStoredId?: string | null): void {
   // Healing synchronously unbinds tiles, so capture the reader first.
   const held = $sessionTiles.get().some(tile => tile.runtimeId === runtimeId)
-  markRuntimeGone(runtimeId)
+  markRuntimeGone(runtimeId, knownStoredId)
 
   if (held) {
     return
+  }
+
+  // The active view renders directly from this runtime's slice, so dropping it
+  // here makes an already-painted chat flash empty until the explicit durable
+  // resume rebinds it. Seal its open tool rows and activity flags, and hold
+  // the slice until the atom moves off it (see `retainAfterReclaim`).
+  if ($activeSessionId.get() === runtimeId) {
+    const current = $sessionStates.get()[runtimeId]
+
+    if (current) {
+      const flagsDirty =
+        current.awaitingResponse ||
+        current.busy ||
+        current.needsInput ||
+        Boolean(current.streamId) ||
+        current.turnStartedAt !== null ||
+        current.turnLive
+
+      const sealedMessages = sealOpenToolParts(current.messages)
+
+      // Hold the slice until the atom moves off this runtime, then drop it
+      // with its per-runtime ledgers. Retain BEFORE publish so eviction can
+      // never strip the transcript in the reclaim publish window.
+      retainAfterReclaim(runtimeId)
+
+      if (flagsDirty || sealedMessages !== current.messages) {
+        publishSessionState(runtimeId, {
+          ...current,
+          messages: sealedMessages,
+          awaitingResponse: false,
+          busy: false,
+          needsInput: false,
+          streamId: null,
+          turnStartedAt: null,
+          turnLive: false
+        })
+      }
+
+      return
+    }
   }
 
   dropSessionState(runtimeId)
@@ -317,7 +358,7 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
     // breakdown so the statusbar gauge refetches instead of serving the
     // pre-compression figure (#94001). The breakdown cache keys on the
     // STORED id; the reclaim payload carries it alongside the runtime id.
-    const reclaimedStoredId = String((payload as { stored_session_id?: string } | undefined)?.stored_session_id ?? '')
+    const reclaimedStoredId = String(reclaimPayload?.stored_session_id ?? '')
 
     if (reclaimedRuntimeId) {
       // Heal while the cached stored-id mapping is still intact, then drop if unheld.

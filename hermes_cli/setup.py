@@ -668,12 +668,33 @@ def _run_full_setup(config: dict, hermes_home, *, is_existing: bool, imported_fr
         _step("tools", "Tools", lambda: setup_tools(config, first_install=not is_existing))])
 
 
-# First-time "How do you want to power Hermes?" rows after the model choices (setup_quick
-# ``first_run_power_rows``): (menu label, setup_quick runner name); None = Full Setup.
+    # Existing installation == a provider is configured (every registry API-key provider, or a claimed welcome trial).
+    from hermes_cli import anon_auth
+    is_existing = _has_configured_provider() or anon_auth.free_inference_active()
 _FIRST_TIME_MODES = (
     ("Full setup — walk through every provider, tool & option yourself", None),
     ("Blank Slate — everything off except the bare minimum; opt in to each capability", "_run_blank_slate_setup"),
 )
+
+
+def _has_configured_provider() -> bool:
+    """True if any provider credential or auth-store login already exists.
+
+    Walk PROVIDER_REGISTRY so every API-key provider counts. The previous
+    check only looked at OPENROUTER_API_KEY, OPENAI_BASE_URL, and the
+    active OAuth provider, which treated configured installs as first-time.
+    OpenRouter is not in the registry; OPENAI_BASE_URL covers keyless
+    local endpoints. Neither is dropped when new registry providers are added.
+    """
+    from hermes_cli.auth import PROVIDER_REGISTRY, get_active_provider
+
+    provider_env_vars = {"OPENROUTER_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL"}
+    for pconfig in PROVIDER_REGISTRY.values():
+        if pconfig.auth_type == "api_key":
+            provider_env_vars.update(pconfig.api_key_env_vars)
+    if any(get_env_value(var) for var in provider_env_vars):
+        return True
+    return get_active_provider() is not None
 
 
 def _run_setup_wizard_impl(args):
@@ -710,11 +731,9 @@ def _run_setup_wizard_impl(args):
         _run_setup_section(config, section)
         return
 
-    # Existing installation == a provider is configured (a claimed welcome trial counts)
+    # Existing installation == a provider is configured (every registry API-key provider, or a claimed welcome trial).
     from hermes_cli import anon_auth
-    from hermes_cli.auth import get_active_provider
-    is_existing = bool(get_env_value("OPENROUTER_API_KEY") or get_env_value("OPENAI_BASE_URL")
-                       or get_active_provider() is not None or anon_auth.free_inference_active())
+    is_existing = _has_configured_provider() or anon_auth.free_inference_active()
     _print_banner("│             ☤ Hermes Agent Setup Wizard                │",
                   "├─────────────────────────────────────────────────────────┤",
                   "│  Let's configure your Hermes Agent installation.       │",

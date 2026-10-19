@@ -16,6 +16,7 @@ export type SettingsView =
   | 'plugins'
   | 'providers'
   | 'sessions'
+  | 'storage'
   | 'system'
   | 'usage'
   | 'vault'

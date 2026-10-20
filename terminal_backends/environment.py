@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from agent.terminal_env_provider import ShellPolicy
+from approval.context import current_tool_call_id
 from approval.human_wait import human_wait_seconds
 from hermes_constants import get_hermes_home
 from terminal_backends.teardown_scope import finalizer_must_hand_off, owner_scope, start_finalizer_worker
@@ -496,6 +497,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             pipe_marker=self._pipe_marker,
             seed_snaps=seeds,
             cwd_fallback_marker=self._cwd_fallback_marker if cwd_fallback else "",
+            tool_call_id=current_tool_call_id(),
             **self._secret_dump_args(),
             **self._snapshot_script_kwargs(cwd, own))
 

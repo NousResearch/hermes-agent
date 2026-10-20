@@ -1494,6 +1494,7 @@ class GatewayBusySessionMixin:
             channel_prompt=event.channel_prompt, channel_context=event.channel_context,
             internal=event.internal, timestamp=event.timestamp,
             edit_revision=event.edit_revision,  # an edited /queue is its own input (admission id)
+            source_origins=event.source_origins, source_origins_complete=event.source_origins_complete,
         )
 
     async def _busy_moa_command(self, event: MessageEvent, quick_key: str, source):
@@ -1527,6 +1528,7 @@ class GatewayBusySessionMixin:
                 raw_message=event.raw_message if isinstance(event.raw_message, dict) else None,
                 message_id=event.message_id, channel_prompt=event.channel_prompt,
                 channel_context=event.channel_context, edit_revision=event.edit_revision,
+                source_origins=event.source_origins, source_origins_complete=event.source_origins_complete,
             ), adapter, reply):
                 return None  # its commit sends the reply
             return reply

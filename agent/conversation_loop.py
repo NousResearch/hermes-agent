@@ -1667,6 +1667,8 @@ def _run_conversation_turn(
     turn_author: Optional[dict[str, Any]] = None,
     title_user_message: Optional[str] = None,
     prelude: Optional[Prelude] = None,
+    source_origins: tuple = (),
+    source_origins_complete: bool = False,
 ) -> dict[str, Any]:
     """Run a complete conversation with tool calling until completion; returns the result dict.
 
@@ -1677,7 +1679,9 @@ def _run_conversation_turn(
     model-facing message; an empty string suppresses titling for this turn).
     ``persist_user_display_*``:
     display-only event rendering; the model still receives the message unchanged.
-    ``prelude``: scripted tool calls played before the first model call (``agent/turn_scripted_prelude.py``)."""
+    ``prelude``: scripted tool calls played before the first model call (``agent/turn_scripted_prelude.py``).
+    ``source_origins``: the platform messages this turn was built from, for ``pre_llm_call``;
+    ``source_origins_complete`` says whether every one of them is identified."""
     # The gateway caches agents across turns; compression state is per-turn, or a stale
     # in-place boundary would make a later uncompressed result look compacted.
     agent._last_compaction_in_place = agent._last_compression_attempt_recorded = False
@@ -1715,6 +1719,8 @@ def _run_conversation_turn(
             set_current_write_origin=set_current_write_origin,
             ra=_ra,
             title_user_message=title_user_message,
+            source_origins=source_origins,
+            source_origins_complete=source_origins_complete,
         )
     except PreflightCompressionTimedOut as _preflight_timeout_exc:
         return _preflight_timeout_result(agent, _preflight_timeout_exc, conversation_history)
@@ -1823,6 +1829,8 @@ def run_conversation(
     title_user_message: Optional[str] = None,
     prelude: Optional[Prelude] = None,
     *, hold_silence_reply: bool = False,
+    source_origins: tuple = (),
+    source_origins_complete: bool = False,
 ) -> dict[str, Any]:
     """Run one turn (see ``_run_conversation_turn``) and export the current-turn boundary.
 
@@ -1867,6 +1875,8 @@ def run_conversation(
                 turn_author=turn_author,
                 title_user_message=title_user_message,
                 prelude=prelude,
+                source_origins=source_origins,
+                source_origins_complete=source_origins_complete,
             )
         finally:
             from agent.turn_usage import flush_pending_moa_usage

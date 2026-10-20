@@ -1335,6 +1335,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 run_message, (ctx.persist_user_display_metadata or {}).get('reply_to'), persist_user_message)
             api_message = _wrap_current_message_with_observed_context(run_message, observed_group_context)
             kwargs = {"conversation_history": agent_history, "task_id": ctx.session_id}
+            if ctx.source_origins:
+                kwargs.update(source_origins=ctx.source_origins, source_origins_complete=ctx.source_origins_complete)
             from gateway.session_api_turn import api_execution
             api = api_execution.get()
             if api is not None and api.get('relay_metadata') and _accepts_keyword(agent.run_conversation, "relay_metadata"):

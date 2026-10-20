@@ -1347,7 +1347,7 @@ def reconcile_platforms_verb(runner: Any, loop: asyncio.AbstractEventLoop):
     return _handler
 
 
-def _recover_beside_start() -> asyncio.Future:
+def _recover_beside_start(*, multiplex_profiles: bool) -> asyncio.Future:
     """The left-core / catalog plugin recovery for the homes the runner loads first, on its own thread."""
     from agent.memory_provider import spawn_context_thread
     from gateway.run_catalog_recovery import start_recovery
@@ -1362,7 +1362,7 @@ def _recover_beside_start() -> asyncio.Future:
     def _run() -> None:
         try:
             with start_recovery():
-                outcome, error = recover_left_core_at_gateway_start(), None
+                outcome, error = recover_left_core_at_gateway_start(multiplex_profiles=multiplex_profiles), None
         except Exception as exc:  # health: allow BLE001 -- handed to the awaiting start, never lost
             outcome, error = None, exc
         if not loop.is_closed():
@@ -1373,7 +1373,7 @@ def _recover_beside_start() -> asyncio.Future:
     return future
 
 
-async def recover_plugins_for_start(*, skip: bool = False) -> tuple:
+async def recover_plugins_for_start(*, multiplex_profiles: bool, skip: bool = False) -> tuple:
     """Gateway start: run the plugin recovery beside the start instead of ahead of it, so an install (or a
     wait on another installer's lock) never holds back the platforms that are ready. ``(installed, rest)``:
     ``installed`` True when it finished within :data:`_RECOVERY_HEAD_START_SECS` and installed a platform
@@ -1382,7 +1382,7 @@ async def recover_plugins_for_start(*, skip: bool = False) -> tuple:
     installs no platform plugin either."""
     if skip:
         return False, None
-    recovery = _recover_beside_start()
+    recovery = _recover_beside_start(multiplex_profiles=multiplex_profiles)
     done, _pending = await asyncio.wait({recovery}, timeout=_RECOVERY_HEAD_START_SECS)
     if done:
         return bool(recovery.result()), None

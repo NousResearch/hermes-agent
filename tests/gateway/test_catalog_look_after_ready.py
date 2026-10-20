@@ -84,7 +84,7 @@ async def _boot(fleet):
     from gateway.run_adapters import GatewayAdapterLifecycleMixin
     from gateway.run_mcp_startup import _discover
     from gateway.run_platform_reconcile import recover_plugins_for_start
-    await recover_plugins_for_start()
+    await recover_plugins_for_start(multiplex_profiles=True)
     runner = SimpleNamespace(_running=False, _profile_configs={}, _note_profile_installs=lambda *_: None,
                              _subscribe_plugin_rewire=lambda *_: None, _register_config_hooks=lambda *_, **__: None,
                              _snapshot_profile_busy_modes=lambda *_: None)

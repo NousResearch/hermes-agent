@@ -63,10 +63,9 @@ def recover_left_core_in(home: Path, *, hydrate_secrets: bool = True) -> list[st
         return recover_at_startup(gateway_start=True) + recover_in(Path(home), report=defer_startup_notice)
 
 
-def recover_left_core_at_gateway_start() -> bool:
-    """Left-core migration for the homes whose platform config the runner loads first: the launch
-    home and the default root (the multiplex primary; a named launcher is then served as a
-    secondary). Every secondary runs :func:`recover_left_core_in` before its plugins are discovered,
+def recover_left_core_at_gateway_start(*, multiplex_profiles: bool) -> bool:
+    """Left-core migration for the launch home and, under multiplex, the default root.
+    Every secondary runs :func:`recover_left_core_in` before its plugins are discovered,
     so a platform plugin it gets starts its adapter in the same gateway start. True when a plugin
     that ships a gateway platform was installed: platform config loaded before it lacks the platform."""
     from hermes_cli.left_core_migration import LEFT_CORE, gateway_start_lock_budget
@@ -77,7 +76,7 @@ def recover_left_core_at_gateway_start() -> bool:
     with gateway_start_lock_budget():  # another installer holds the start back at most this long, in all
         installed = recover_left_core_in(launch, hydrate_secrets=False)
         root = Path(get_default_hermes_root())
-        if root.resolve() != launch.resolve():
+        if multiplex_profiles and root.resolve() != launch.resolve():
             installed += recover_left_core_in(root)
     moved = {feature.plugin for feature in LEFT_CORE if not feature.platform}
     return any(name not in moved for name in installed)  # every catalog platform install ships one

@@ -374,7 +374,7 @@ def test_sessions_only_boot_skips_platform_plugin_recovery(monkeypatch):
         raise AssertionError("a sessions-only boot must not install platform plugins")
 
     monkeypatch.setattr(reconcile, "_recover_beside_start", _never)
-    assert asyncio.run(reconcile.recover_plugins_for_start(skip=True)) == (False, None)
+    assert asyncio.run(reconcile.recover_plugins_for_start(multiplex_profiles=False, skip=True)) == (False, None)
 
 
 # ── a full start replaces the dashboard's sessions-only gateway ──────────────────────────────

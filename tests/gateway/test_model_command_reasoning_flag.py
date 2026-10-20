@@ -19,8 +19,8 @@ def _runner():
     runner._record_model_switch = AsyncMock(return_value=None)  # None = config write succeeded
     runner._model_switch_confirmation = AsyncMock(return_value="switched")
     runner._apply_reasoning_selection = (
-        lambda session_key, platform_key, value, persist_global=False:
-        calls.setdefault("applied", (session_key, platform_key, value, persist_global)) and "effort set")
+        lambda session_key, platform_key, value, persist_global=False, *, source=None:
+        calls.setdefault("applied", (session_key, platform_key, value, persist_global, source)) and "effort set")
     return runner, calls
 
 
@@ -34,7 +34,7 @@ async def test_reasoning_flag_applies_after_the_switch_with_the_pick_scope():
 
     reply = await runner._commit_model_switch(result, ctx, source=source)
 
-    assert calls["applied"] == ("telegram:c1", "telegram", "high", True)
+    assert calls["applied"] == ("telegram:c1", "telegram", "high", True, source)
     assert reply == "switched\neffort set"
 
 

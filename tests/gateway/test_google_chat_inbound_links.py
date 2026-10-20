@@ -1,0 +1,27 @@
+"""A labelled link in an inbound Google Chat message keeps its URL, on the words it was put on."""
+
+import pytest
+
+from plugins.platforms.google_chat.adapter import GoogleChatAdapter
+from plugins.platforms.google_chat.inbound_links import restore_link_urls
+from tests.gateway.test_google_chat import _base_config, _make_chat_envelope
+
+
+@pytest.mark.asyncio
+async def test_the_agent_receives_a_labelled_link_with_its_url():
+    env = _make_chat_envelope(text="see (AIG-1646) and Docs please")
+    msg = env["chat"]["messagePayload"]["message"]
+    msg["formattedText"] = "see (<https://jira.example/AIG-1646|AIG-1646>) and <https://docs.example/a|Docs> please"
+    event = await GoogleChatAdapter(_base_config())._build_message_event(msg, env)
+    assert event.text == "see ([AIG-1646](https://jira.example/AIG-1646)) and [Docs](https://docs.example/a) please"
+
+
+def test_a_link_lands_on_the_linked_words_only():
+    # The same word earlier, unlinked: the URL must not land on "do not use Docs".
+    assert restore_link_urls(
+        "Do not use Docs; use Docs", "Do not use Docs; use <https://docs.example/new|Docs>",
+    ) == "Do not use Docs; use [Docs](https://docs.example/new)"
+    # A label the plain text lost still leaves its URL; bare links and plain messages are untouched.
+    assert restore_link_urls("hi", "hi <https://x.example/a|there>") == "hi\nhttps://x.example/a"
+    assert restore_link_urls("https://x.example", "<https://x.example|https://x.example>") == "https://x.example"
+    assert restore_link_urls("plain", None) == "plain"

@@ -3604,8 +3604,25 @@ def _refresh_nous_credentials() -> bool:
 
 
 def _refresh_anthropic_credentials(failed_api_key: str = "") -> bool:
-    from agent.anthropic_credentials import refresh_anthropic_token_for_failed_key
-    return refresh_anthropic_token_for_failed_key(failed_api_key) is not None
+    from agent.anthropic_credentials import (
+        _is_oauth_token, is_claude_code_token_valid, read_claude_code_credentials,
+        refresh_anthropic_token_for_failed_key,
+    )
+    token = str(failed_api_key or "").strip()
+    if refresh_anthropic_token_for_failed_key(token) is not None:
+        return True
+    # Stale cached client: a long-running gateway keeps the OAuth token it was built with while
+    # another process (CLI, sibling profile, credential sync) already rotated the grant on disk.
+    # The newer on-disk token IS the recovery: report success so the caller evicts the cached
+    # client and rebuilds from the current source, without rotating the refresh token again.
+    if token and _is_oauth_token(token):
+        creds = read_claude_code_credentials()
+        disk_token = str(creds.get("accessToken", "") or "").strip() if isinstance(creds, dict) else ""
+        if disk_token and disk_token != token and is_claude_code_token_valid(creds):
+            return True
+        if any(str(e.runtime_api_key or "").strip() not in {"", token} for e in load_pool("anthropic").entries()):
+            return True
+    return False
 
 
 def _refresh_xai_oauth_credentials() -> bool:
@@ -7280,7 +7297,7 @@ async def _aoutcome(awaitable: Any) -> tuple[Any, Optional[Exception]]:
 
 class _LadderStep(NamedTuple):
     """A provider request the ladder asks its driver to perform. kind: "call" (client, kwargs) |
-    "retry_same_provider" (provider, model, repairs) | "fallback" (fb_client, fb_model, fb_label)."""
+    "retry_same_provider" (provider, model, repairs[, drop_api_key]) | "fallback" (fb_client, fb_model, fb_label)."""
     kind: str
     args: tuple
 
@@ -7539,9 +7556,12 @@ def _ladder_credential_rungs(
                 _evict_cached_clients(resolved_provider)
             logger.info("Auxiliary %s%s: refreshed %s credentials after auth error, retrying",
                         task or "call", tag, auth_refresh_provider)
+            # Fourth arg drops the rejected explicit key: the refresh evicted the cache and updated
+            # the credential source, and re-passing resolved_api_key would override both and
+            # deterministically reproduce the same 401.
             step = _LadderStep(
                 "retry_same_provider",
-                (auth_refresh_provider, route.resolved_model or route.final_model, repairs))
+                (auth_refresh_provider, route.resolved_model or route.final_model, repairs, True))
             resp, first_err = yield from _rung(step, accept, route)
             if first_err is None:
                 return resp, None
@@ -7894,9 +7914,12 @@ def _ladder_step_call(
     if step.kind == "call":
         return "call", step.args, dict(provider=req.resolved_provider, api_mode=req.resolved_api_mode)
     if step.kind == "retry_same_provider":
-        retry_provider, retry_model, repairs = step.args
-        return "retry", (), dict(retry_kwargs, resolved_provider=retry_provider, resolved_model=retry_model,
-                                 repairs=repairs)
+        retry_provider, retry_model, repairs, *flags = step.args
+        call_kwargs = dict(retry_kwargs, resolved_provider=retry_provider, resolved_model=retry_model,
+                           repairs=repairs)
+        if flags and flags[0]:  # post-OAuth-refresh retry: resolve from the refreshed source
+            call_kwargs["resolved_api_key"] = None
+        return "retry", (), call_kwargs
     return "fallback", step.args, candidate_kwargs
 
 

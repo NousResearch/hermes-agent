@@ -187,6 +187,10 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             )
             _turn_seconds = time.monotonic() - _turn_started_monotonic
             mark_worker_returned()  # only post-turn work is left: a Stop or steer now reaches no agent
+            # The final the adapter sends for this event is an agent turn's, even when the event is a
+            # slash command (gateway_message_delivered skips command replies that ran no turn).
+            event._delivered_from_agent_turn = True
+
             # A queued (/queue) chain answered the LAST message of the chain: the outer final send (bracketed
             # against this event) is ledgered under that message's id, and only if that turn's reply is public.
             if isinstance(agent_result, dict):

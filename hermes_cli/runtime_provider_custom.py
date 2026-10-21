@@ -1246,6 +1246,34 @@ def typed_address_provider(requested: str, base_url: str) -> str:
     return requested
 
 
+def openai_alias_model_endpoint_key(base_url: str) -> Optional[str]:
+    """``model.key_env`` when ``base_url`` is the ``model.base_url`` of ``model.provider: openai``, else None.
+
+    "" means key_env is empty or unset. Callers must not substitute ``OPENAI_API_KEY`` then: that key was
+    issued for ``OPENAI_BASE_URL`` or an OpenAI host, not for this one. None means another endpoint, or a
+    ``model.base_url`` that key was issued for, and the caller keeps its own key.
+    """
+    rp = _rp()
+    model_cfg = rp._get_model_config() or {}
+    if _clean(model_cfg.get("provider")).lower() != "openai" or not _is_model_base_url(model_cfg, base_url):
+        return None
+    key = _model_cfg_key_env_for(model_cfg, base_url)
+    paired = rp.openai_env_key_authoritative_for(base_url, get_secret_str("OPENAI_BASE_URL", ""))
+    return None if paired and not key else key
+
+
+def expand_direct_api_alias_keyed(provider: Optional[str], base_url: Optional[str],
+                                  api_key: Optional[str]) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """:func:`expand_direct_api_alias` for a config block, plus the key for the endpoint it lands on.
+
+    A block that names no base_url and lands on ``model.base_url`` takes ``model.key_env``, or no key:
+    its own api_key was for the OpenAI host, not for that endpoint.
+    """
+    provider_out, base_out = expand_direct_api_alias(provider, base_url)
+    model_key = None if _clean(base_url) else openai_alias_model_endpoint_key(base_out or "")
+    return provider_out, base_out, api_key if model_key is None else (model_key or None)
+
+
 def _resolve_direct_alias_runtime(requested_provider: str, explicit_api_key: Optional[str],
                                   explicit_base_url: str, target_model: Optional[str] = None) -> dict[str, Any]:
     """Bare ``custom`` + explicit base_url (e.g. a ``model_aliases:`` direct alias)."""

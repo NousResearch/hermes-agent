@@ -163,3 +163,94 @@ def test_openai_main_model_runtime_and_discovery_use_the_configured_endpoint(tmp
 
     assert models._openai_discovery_base_url("openai") == runtime["base_url"] == "https://proxy.example/v1"
     assert runtime["api_key"] == "sk-proxy"
+
+
+def test_openai_discovery_lists_model_base_url_with_model_key_env(tmp_path, monkeypatch):
+    from hermes_cli import models
+
+    _write_openai_proxy_config(tmp_path, monkeypatch)
+    monkeypatch.setenv("PROXY_KEY", "sk-proxy")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai")
+    seen = {}
+
+    def _fetch(api_key, base, **kwargs):
+        seen.update(api_key=api_key, base=base)
+        return ["gpt-x"]
+
+    monkeypatch.setattr(models, "fetch_api_models", _fetch)
+    assert models._openai_catalog("openai", False) == ["gpt-x"]
+    assert seen == {"api_key": "sk-proxy", "base": "https://proxy.example/v1"}
+
+
+def test_openai_discovery_does_not_post_openai_api_key_to_model_base_url(tmp_path, monkeypatch):
+    """key_env declared but empty: discovery returns no catalog instead of posting OPENAI_API_KEY."""
+    from hermes_cli import models
+
+    _write_openai_proxy_config(tmp_path, monkeypatch)
+    monkeypatch.delenv("PROXY_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai")
+
+    def _fetch(api_key, base, **kwargs):
+        raise AssertionError(f"discovery posted {api_key} to {base}")
+
+    monkeypatch.setattr(models, "fetch_api_models", _fetch)
+    assert models._openai_catalog("openai", False) is None
+
+
+_AUX_VISION_OPENAI_BLOCK = "auxiliary:\n  vision:\n    provider: openai\n    model: gpt-x\n    api_key: sk-openai-block\n"
+
+
+@pytest.mark.parametrize(("proxy_key", "expected_key"), [("sk-proxy", "sk-proxy"), (None, "no-key-required")])
+def test_aux_openai_block_on_model_base_url_uses_model_key_env(tmp_path, monkeypatch, proxy_key, expected_key):
+    """An ``auxiliary.vision`` ``provider: openai`` block without base_url lands on model.base_url with
+    model.key_env. Neither its own api_key nor OPENAI_API_KEY is sent there, even when key_env is empty."""
+    from agent import auxiliary_client as aux
+
+    _write_openai_proxy_config(tmp_path, monkeypatch, _AUX_VISION_OPENAI_BLOCK)
+    if proxy_key:
+        monkeypatch.setenv("PROXY_KEY", proxy_key)
+    else:
+        monkeypatch.delenv("PROXY_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-env")
+    aux._client_cache.clear()
+
+    _provider, client, _model = aux.resolve_vision_provider_client()
+
+    assert client is not None
+    assert str(client.api_key) == expected_key
+    assert "proxy.example" in str(client.base_url)
+
+
+def _background_review_route(task_cfg):
+    from agent import background_review
+
+    parent = SimpleNamespace(provider="openai", model="gpt-x", _credential_pool=None, request_overrides={},
+                             max_tokens=None, _current_main_runtime=dict)
+    return background_review._resolve_review_runtime(parent, task_cfg)
+
+
+def _curator_route(_task_cfg):
+    from agent import curator
+
+    return curator._resolve_review_provider()[0]
+
+
+@pytest.mark.parametrize("route", [_background_review_route, _curator_route], ids=["background_review", "curator"])
+@pytest.mark.parametrize(("proxy_key", "expected_key"), [("sk-proxy", "sk-proxy"), (None, "no-key-required")])
+def test_runtime_path_aux_openai_block_on_model_base_url_uses_model_key_env(tmp_path, monkeypatch, route,
+                                                                          proxy_key, expected_key):
+    """background_review and curator resolve their block through resolve_runtime_provider. The block's
+    key stays off model.base_url there too, so both auxiliary paths send the same credential."""
+    block = {"provider": "openai", "model": "gpt-review", "api_key": "sk-openai-block"}
+    _write_openai_proxy_config(tmp_path, monkeypatch, (
+        "auxiliary:\n  background_review:\n    provider: openai\n    model: gpt-review\n    api_key: sk-openai-block\n"
+        "  curator:\n    provider: openai\n    model: gpt-review\n    api_key: sk-openai-block\n"))
+    if proxy_key:
+        monkeypatch.setenv("PROXY_KEY", proxy_key)
+    else:
+        monkeypatch.delenv("PROXY_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-env")
+
+    runtime = route(block)
+
+    assert (runtime["base_url"], runtime["api_key"]) == ("https://proxy.example/v1", expected_key)

@@ -68,7 +68,7 @@ from tools.mcp.models import (
     mcp_field,
     mcp_server_enabled,
 )
-from tools.mcp.schema import mcp_prefixed_tool_name
+from tools.mcp.schema import install_tool_list_repair, mcp_prefixed_tool_name
 from tools.mcp.transport import (
     _MCP_CONTENT_TYPES,
     _StderrTee,
@@ -1107,6 +1107,7 @@ class MCPServerTask:
         # Before any tools/call: an outputSchema mismatch is a reachable server answering, so it must
         # serve the result's content, not raise a RuntimeError that strikes the breaker (#101330).
         install_lenient_output_validation(session, self.name)
+        install_tool_list_repair(session, self.name)
         self.initialize_result = await self._negotiate_session(session, connect_timeout)
         self._reconnecting = False
         self.session = session

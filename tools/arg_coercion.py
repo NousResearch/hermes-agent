@@ -13,7 +13,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Dict
 
 from tools.registry import registry
-from tools.schema_sanitizer import resolve_local_schema_ref
+from tools.schema_sanitizer import lift_root_union_properties, resolve_local_schema_ref
 
 # Logger name kept as "model_tools": these messages were always emitted under
 # that name and log-based tooling filters on it.
@@ -26,7 +26,8 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         return args
 
     schema = registry.get_schema(tool_name)
-    parameters = (schema or {}).get("parameters") or {}
+    # Same shape the model saw: arguments of a root union sit in ``properties``.
+    parameters = lift_root_union_properties((schema or {}).get("parameters") or {})[0]
     properties = parameters.get("properties")
     if not properties:
         return args
@@ -44,7 +45,7 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     for key, value in list(args.items()):
         prop_schema = properties.get(key)
-        if not prop_schema:
+        if not isinstance(prop_schema, dict):  # unknown name, or a ``true`` schema
             continue
         prop_schema = resolve_local_schema_ref(prop_schema, parameters)
         expected = prop_schema.get("type") or _union_branch_types(prop_schema, parameters)

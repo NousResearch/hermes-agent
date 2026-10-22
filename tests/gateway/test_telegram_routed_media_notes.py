@@ -9,7 +9,8 @@ import pytest
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.base import CachedMedia
 from gateway.platforms.event import MessageEvent
-from gateway.run import GatewayRunner, _build_gateway_agent_history, _profile_runtime_scope, _wrap_current_message_with_observed_context
+from gateway.run import GatewayRunner, _build_gateway_agent_history, _profile_runtime_scope
+from gateway.run_observed_context import _wrap_current_message_with_observed_context
 from gateway.session import SessionSource
 from plugins.platforms.telegram.adapter import TelegramAdapter
 from tests.gateway import test_inbound_media_profile_scope as media
@@ -59,7 +60,7 @@ async def test_telegram_routed_notes(two_homes, launch, target, observed, monkey
         if observed:
             row = store.append_to_transcript.call_args.args[1]
             _, ctx = _build_gateway_agent_history([row], channel_prompt=adapter._telegram_group_observe_channel_prompt())
-            text = _wrap_current_message_with_observed_context('please summarize', ctx)
+            text = _wrap_current_message_with_observed_context('please summarize', ctx, adapter._telegram_group_observe_channel_prompt())
             assert '[Tester|42]' in text
             assert 'saved at:' in row['content']  # rendering never edits the saved observation
             note = row['content'].split('\n')[-1]

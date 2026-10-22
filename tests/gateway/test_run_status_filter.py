@@ -63,7 +63,7 @@ def test_blocked_overflow_warning_through_production_callback(chat_type):
     asyncio.run(exercise())
     assert delivered == (
         [] if chat_type == "group" else
-        [("destination", warning, {"thread_id": "topic"})]
+        [("destination", warning, {"thread_id": "topic", "_interim_send": True})]
     )
 
 

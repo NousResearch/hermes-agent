@@ -1,6 +1,7 @@
 import { fileUrlToNativePath, pathToFileUrl } from '@hermes/shared'
 import DOMPurify from 'dompurify'
 
+import { resolveAgentHostPath } from '@/lib/agent-path'
 import {
   type DesktopFsSessionScope,
   isDesktopFsRemoteMode,
@@ -935,6 +936,13 @@ async function enrichPreviewTarget(target: PreviewTarget | null, scope?: Desktop
   }
 }
 
+// A docker agent's container path misses on this disk; retry once with its host path (#143098).
+async function agentHostPreviewTarget(rawTarget: string, cwd?: null | string): Promise<PreviewTarget | null> {
+  const hostPath = await resolveAgentHostPath(rawTarget.trim())
+
+  return hostPath ? normalizeOrLocalPreviewTarget(hostPath, cwd) : null
+}
+
 export async function normalizeOrLocalPreviewTarget(
   rawTarget: string,
   cwd?: string | null,
@@ -956,7 +964,11 @@ export async function normalizeOrLocalPreviewTarget(
       }
 
       if (normalized.previewKind === 'directory' || normalized.previewKind === 'missing') {
-        return isDesktopFsRemoteMode() ? enrichPreviewTarget(localPreviewTarget(rawTarget, cwd), scope) : null
+        if (isDesktopFsRemoteMode()) {
+          return enrichPreviewTarget(localPreviewTarget(rawTarget, cwd), scope)
+        }
+
+        return normalized.previewKind === 'missing' ? agentHostPreviewTarget(rawTarget, cwd) : null
       }
 
       return enrichPreviewTarget(normalized, scope)
@@ -969,7 +981,7 @@ export async function normalizeOrLocalPreviewTarget(
     // preview tab (#101683). Remote-backend paths, and a dev server without
     // the bridge, keep it.
     if (!isDesktopFsRemoteMode() && normalized === null) {
-      return null
+      return agentHostPreviewTarget(rawTarget, cwd)
     }
   } catch {
     // Running Electron may still have the old HTML-only preview IPC. Fall

@@ -9,6 +9,7 @@ import {
 } from '@/api/client'
 import type { HermesConnection } from '@/global'
 import { translateNow } from '@/i18n'
+import { resolveAgentHostPath } from '@/lib/agent-path'
 import { desktopFsCacheKey, type DesktopFsSessionScope, isReadFileErrorResult, readDesktopFileDataUrl } from '@/lib/desktop-fs'
 import { hostHas } from '@/lib/host-capabilities'
 import { LruCache } from '@/lib/lru-cache'
@@ -237,7 +238,15 @@ async function readNativeHostMediaDataUrl(
     return ''
   }
 
-  const dataUrl = await readFileDataUrl(filePathFromMediaPath(path), intent === 'open' ? undefined : 'automatic')
+  const filePath = filePathFromMediaPath(path)
+  const readIntent = intent === 'open' ? undefined : 'automatic'
+  let dataUrl = await readFileDataUrl(filePath, readIntent)
+
+  // A docker agent's container path misses on this disk; retry once with its host path (#143098).
+  if (isReadFileErrorResult(dataUrl)) {
+    const hostPath = await resolveAgentHostPath(filePath)
+    dataUrl = hostPath ? await readFileDataUrl(hostPath, readIntent) : dataUrl
+  }
 
   if (isReadFileErrorResult(dataUrl)) {
     throw new Error(dataUrl.message || `Media file read failed: ${dataUrl.error}`)

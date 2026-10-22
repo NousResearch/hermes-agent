@@ -8,6 +8,7 @@ Legacy boolean ``required`` flags are removed from schema positions, lifting pro
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import re
 from typing import Any, Callable
@@ -107,6 +108,118 @@ def resolve_local_schema_ref(schema: Any, root_schema: Any, seen_refs: set[str] 
     return combined
 
 
+_ROOT_COMBINATOR_KEYS = ("allOf", "anyOf", "oneOf")
+_ROOT_COMBINATOR_REF = re.compile(r"#/(?:allOf|anyOf|oneOf)/")
+
+
+def _as_const(sub: Any) -> Any:
+    """A single-value ``enum`` (older pydantic ``Literal``) spelled as the equivalent ``const``."""
+    enum = sub.get("enum") if isinstance(sub, dict) else None
+    if not isinstance(enum, list) or len(enum) != 1 or "const" in sub:
+        return sub
+    return {**{key: value for key, value in sub.items() if key != "enum"}, "const": enum[0]}
+
+
+def _argument_set(variants: dict[str, list], required: list[str]) -> str:
+    """``action="get", id``: one alternative's required names, fixed values inline."""
+    parts = []
+    for name in required:
+        subs = [_as_const(sub) for sub in variants.get(name, ())]
+        fixed = len(subs) == 1 and isinstance(subs[0], dict) and "const" in subs[0]
+        parts.append(f"{name}={json.dumps(subs[0]['const'])}" if fixed else name)
+    return ", ".join(parts)
+
+
+def _collect_arguments(node: Any, root: dict, seen: frozenset[int] = frozenset()
+                       ) -> tuple[dict[str, list], list[str], list[str]]:
+    """``({name: [schema, ...]}, required names, argument sets)`` of an object schema, combinators at
+    any depth included. A name the node declares itself wins over its branches. A name is required
+    when every ``anyOf``/``oneOf`` alternative, or any ``allOf`` part, requires it."""
+    node = resolve_local_schema_ref(node, root)
+    if not isinstance(node, dict):
+        return {}, [], []  # ``true`` accepts anything, so it requires nothing
+    own, needs = node.get("properties"), node.get("required")
+    own = own if isinstance(own, dict) else {}
+    found = {name: [sub] for name, sub in own.items()}
+    required = [name for name in needs if isinstance(name, str)] if isinstance(needs, list) else []
+    sets: list[str] = []
+    for key in _ROOT_COMBINATOR_KEYS:
+        raw = node.get(key)
+        if not isinstance(raw, list) or not raw or id(raw) in seen:  # seen: a recursive union
+            continue
+        # Tool arguments are always an object, so a ``null`` alternative is never taken.
+        branches = [_collect_arguments(branch, root, seen | {id(raw)}) for branch in raw if not _is_null_branch(branch)]
+        for variants, _, _ in branches:
+            for name, subs in variants.items():
+                if name not in own:
+                    known = found.setdefault(name, [])
+                    known.extend(sub for sub in subs if sub not in known)
+        needed = [names for _, names, _ in branches]
+        if key == "allOf":
+            required += [name for names in needed for name in names]
+            sets += [entry for _, _, nested in branches for entry in nested]
+        else:
+            required += [name for name in (needed or [[]])[0] if all(name in names for names in needed)]
+            if all(needed) and any(variants for variants, _, _ in branches):
+                sets += dict.fromkeys(_argument_set(variants, names) for variants, names, _ in branches)
+    return found, list(dict.fromkeys(required)), sets
+
+
+def _move_combinator_refs_to_defs(params: dict, source: dict) -> dict:
+    """Repoint every ``$ref`` into a root combinator (zod-to-json-schema writes a reused sub-schema as
+    ``#/anyOf/0/properties/filter``) at a copy in ``$defs``: the combinator itself is stripped."""
+    names: dict[str, str] = {}
+    defs = dict(params["$defs"]) if isinstance(params.get("$defs"), dict) else {}
+
+    def repoint(node: dict) -> dict:
+        ref = node.get("$ref")
+        if not isinstance(ref, str) or not _ROOT_COMBINATOR_REF.match(ref):
+            return node
+        if ref not in names:
+            target = resolve_local_schema_ref({"$ref": ref}, source)
+            if target.get("$ref") == ref:
+                return node  # dangling in the server's own schema
+            name = sanitize_property_key(ref[2:].replace("/", "_"))
+            while name in defs:
+                name += "_"
+            names[ref], defs[name] = name, {}  # registered first: the target may refer to itself
+            defs[name] = _rewrite(target, repoint)
+        return {**node, "$ref": f"#/$defs/{names[ref]}"}
+
+    defs.update({name: _rewrite(sub, repoint) for name, sub in list(defs.items())})
+    out = {**params, "properties": _rewrite(params["properties"], repoint)}
+    if defs:
+        out["$defs"] = defs
+    return out
+
+
+def lift_root_union_properties(params: Any) -> tuple[Any, list[str]]:
+    """Lift the arguments inside a ROOT ``anyOf``/``oneOf``/``allOf`` into root ``properties``.
+
+    Strict backends reject root combinators, so they are stripped; servers that build a schema from
+    zod's ``z.union``/``discriminatedUnion`` keep every argument inside the branches, and the model
+    saw ``properties: {}``. A name with several schemas becomes an ``anyOf`` (same-typed consts an
+    ``enum``). Returns the schema, combinators still in place, plus one entry per alternative's
+    argument set when they differ. A schema whose branches add no name comes back as is; the input
+    is never mutated."""
+    if not isinstance(params, dict) or not any(key in params for key in _ROOT_COMBINATOR_KEYS):
+        return params, []
+    found, required, sets = _collect_arguments(params, params)
+    own = params.get("properties")
+    own = own if isinstance(own, dict) else {}
+    if not found.keys() - own.keys():
+        return params, []
+    props = {}
+    for name, subs in found.items():
+        if name not in own:  # a direct ref into the union is resolved, so equal schemas merge
+            subs = [resolve_local_schema_ref(sub, params) if isinstance(sub, dict)
+                    and _ROOT_COMBINATOR_REF.match(str(sub.get("$ref"))) else sub for sub in subs]
+            subs = [sub for i, sub in enumerate(subs) if sub not in subs[:i]]
+        props[name] = subs[0] if len(subs) == 1 else collapse_const_unions({"anyOf": [_as_const(s) for s in subs]})
+    lifted = {**params, "properties": props, "required": [name for name in required if name in props]}
+    return _move_combinator_refs_to_defs(lifted, params), sets if len(sets) > 1 else []
+
+
 def unrename_tool_args(params_schema: Any, args: Any, root_schema: Any = None) -> Any:
     """Map sanitized keys in model-emitted args back to wire names. ``params_schema`` is the
     ORIGINAL registry schema; recurses into objects/array items, following local ``$ref``s
@@ -145,6 +258,10 @@ def _sanitize_single_tool(tool: dict) -> dict:
         fn["parameters"] = _empty_object()
         return out
     name = fn.get("name", "<tool>")
+    params, argument_sets = lift_root_union_properties(params)
+    if argument_sets:  # the strip below drops which arguments go together; say it once here
+        hint = "Argument sets (provide one): " + " | ".join(argument_sets)
+        fn["description"] = f"{fn.get('description') or ''}\n\n{hint}".lstrip()
     top = _sanitize_node(params, path=name)
     top = top if isinstance(top, dict) else {}  # guarantee an object with properties on top
     top["type"] = "object"
@@ -176,9 +293,9 @@ _TOP_LEVEL_FORBIDDEN_KEYS = ("allOf", "anyOf", "oneOf", "enum", "not")
 
 
 def _strip_top_level_combinators(params: dict, *, path: str = "<tool>") -> dict:
-    """Drop combinators from the TOP level only (Codex rejects them there). They are usually
-    conditional-required hints, so validity is unchanged (handlers re-validate); nested ones
-    stay."""
+    """Drop combinators from the TOP level only (Codex rejects them there). What remains of them is
+    conditional-required hints (``lift_root_union_properties`` kept the arguments), so validity is
+    unchanged (handlers re-validate); nested ones stay."""
     if not isinstance(params, dict):
         return params
     out = dict(params)

@@ -1111,11 +1111,6 @@ def _apply_display_config(agent, _agent_cfg, platform):
     except Exception as _tlg_err:
         _ra().logger.warning("Tool loop guardrail config ignored: %s", _tlg_err)
 
-    from agent.usage_limits import UsageLimitsConfig
-    agent._usage_limits_config = UsageLimitsConfig.from_mapping(
-        _agent_cfg.get("usage_limits", {})
-    )
-
 
 def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
     # Persistent memory (MEMORY.md + USER.md) — loaded from disk

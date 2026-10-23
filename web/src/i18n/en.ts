@@ -114,6 +114,8 @@ export const en: Translations = {
       "Your gateway serves only one profile. Not served: {profiles}. Why: {reason}. Fix: hermes gateway migrate --multiplex",
     dashboardDeprecatedBanner:
       "The Web Dashboard is deprecated: the gateway's Webapp (`hermes webapp`) and Hermes Desktop replace it. See what a move would do with `hermes gateway migrate --backends --apply --dry-run`.",
+    configParseErrorBanner:
+      "Your config.yaml {error}. Hermes is running on fallback settings, so your saved settings are not applied. Fix: hermes config edit, then hermes config check",
     dismiss: "Dismiss",
     sharedMetricsTitle: "Help improve Hermes?",
     sharedMetricsBody:

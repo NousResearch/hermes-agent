@@ -781,6 +781,11 @@ async def get_status(profile: Optional[str] = None,
             else:
                 status["fs_rename"] = False
 
+        # Unparseable config.yaml = every reader on fallback settings (#93263). check_config_version()
+        # above parsed the active file; the summary carries no path or file content (public probe).
+        from hermes_cli.config_read_errors import get_active_config_parse_summary
+        status["config_parse_error"] = get_active_config_parse_summary()
+
         # dashboard.sessions=gateway: whether chats reach the gateway, or the named reason they don't.
         if request is not None and (relay := getattr(request.app.state, "session_relay", None)) is not None:
             status["session_relay"] = relay.snapshot()

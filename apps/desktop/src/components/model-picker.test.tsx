@@ -791,6 +791,24 @@ describe('ModelPickerDialog search ranking', () => {
     })
   })
 
+  // The ranker took each query letter at its first occurrence, so `opus` and
+  // `opus55` were scattered over `anthropic`/`claude` and Sonnet came first.
+  it.each(['opus', 'opus55'])('puts the model named by %s first', async query => {
+    const catalog = ['qwen/qwen3-coder-plus', 'cohere/command-a-plus', 'anthropic/claude-sonnet-5.5', 'anthropic/claude-opus-5.5']
+
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      providers: [{ slug: 'openrouter', name: 'OpenRouter', models: catalog, authenticated: true }]
+    })
+    renderPicker({ currentModel: 'qwen/qwen3-coder-plus', currentProvider: 'openrouter' })
+    await screen.findByText('qwen/qwen3-coder-plus')
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: query } })
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('option')[0]?.textContent?.trim()).toBe('anthropic/claude-opus-5.5')
+    })
+  })
+
   // Regression guard: main folded `[-_.]` on both sides (foldIncludes); the
   // shared ranker must too, or a query typed with the "wrong" separator
   // drops every row while the highlighter (which still folds) disagrees.

@@ -76,7 +76,7 @@ async def test_claim_retry_backs_off_on_a_full_disk_and_warns_once(monkeypatch, 
 
     with caplog.at_level(logging.DEBUG, logger="gateway.session_authority"):
         assert await session_authority.SessionAuthority._claim_with_retry(
-            owner, SimpleNamespace(session_id="session-1"), object(),
+            owner, SimpleNamespace(session_id="session-1"), SimpleNamespace(deferred_compress=None),
         ) == ({"admission_id": "a-1", "status": "queued"}, True)
 
     assert loop.sleeps == [2.0, 4.0, 8.0, 16.0, 30.0]

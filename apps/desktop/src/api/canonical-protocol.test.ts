@@ -52,6 +52,17 @@ test('slash compress refreshes its transcript on the owner route and previews st
   expect(calls).toHaveLength(1)
 })
 
+test('a compress queued behind a running reply answers as pending and leaves the transcript alone', async () => {
+  const protocol = new CanonicalDesktopProtocol()
+  protocol.result('session.resume', {}, { session_id: 's', revision: 1, execution_generation: 2 })
+  const prepared = protocol.prepare('session.compress', { session_id: 's' })
+  const followUp = vi.fn()
+  const queued = { session_id: 's', status: 'deferred', message: '/compress queued' }
+
+  expect(await protocol.settle('session.compress', prepared, queued, followUp)).toMatchObject({ status: 'pending', message: '/compress queued' })
+  expect(followUp).not.toHaveBeenCalled()
+})
+
 test('corrections preserve intent and fence the observed session generation', () => {
   const protocol = new CanonicalDesktopProtocol()
 

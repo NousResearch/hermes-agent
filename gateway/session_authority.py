@@ -128,6 +128,9 @@ class LiveSession:
     # Folder a ``desktop_project`` tool call moved this chat to mid-turn: committed as its ``workspace``
     # mutation at the next boundary (gateway/local_desktop_ui.py, session_mutation_policy.py).
     pending_workspace: str | None = None
+    # A ``/compress`` that arrived while a turn ran: the drain runs it before the next claim
+    # (gateway/session_deferred_compress.py).
+    deferred_compress: dict | None = None
     # The background-review guard of a cold ``/refine`` (gateway/session_refine.py): its side agent is
     # per call, so the run token lives here; a second /refine joins it and the next turn cancels it.
     review: SimpleNamespace = field(default_factory=SimpleNamespace)
@@ -1582,6 +1585,9 @@ class SessionAuthority:
     async def _claim_next(self, ref, live):
         # False asks the pump to re-read after a queued head changed during preflight.
         async with live.claim_gate, live.mutation_lock:
+            from gateway.session_deferred_compress import compress_due
+            if compress_due(live):  # accepted while this claim waited for the gate: it goes first
+                return False, None
             store = authority_persistence(self)
             # Read in a worker (once per turn, on every drain): the claim below only takes the head this
             # read validated (``head=``), so input or a cancel committed meanwhile is re-read, not lost.
@@ -1754,6 +1760,8 @@ class SessionAuthority:
                 if refusing is not None:
                     await self._refuse_head(ref, *refusing)
                     refusing = None
+                from gateway.session_deferred_compress import apply_deferred_compress
+                await apply_deferred_compress(self, ref, live)  # a /compress sent during the last turn
                 try:
                     row, first = await self._claim_next(ref, live)
                 except AuthorityRefusal as exc:
@@ -1918,17 +1926,6 @@ class SessionAuthority:
         """Execute and settle one claimed admission; False when the drain must stop after it."""
         from gateway.session_settlement_recovery import run_claimed_admission
         return await run_claimed_admission(self, ref, live, row, resume=resume)
-
-    @staticmethod
-    async def _run_deferred_reset(route, reset):
-        """The auto-reset the settled turn deferred (``_hmwa_defer_exhaustion_reset``), before its
-        waiter wakes: a delivery retry or the next DM then reads the fresh target."""
-        if reset is not None:
-            try:
-                await reset()
-            except Exception:
-                import logging
-                logging.getLogger(__name__).exception('Deferred auto-reset of %s failed', route)
 
     async def _resolve_settled_waiter(self, admission_id, response):
         """Hand the settled reply to its waiter. The adapter sending it adopted the turn's crash marker

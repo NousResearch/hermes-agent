@@ -21,9 +21,11 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+from datetime import datetime
+
 import pytest
 
-from plugins.platforms.telegram.topic_icons import (  # noqa: E402
+from plugins.platforms.telegram.topic_icons import (
     ForumTopicIconIndex,
     select_topic_icon,
     suggest_topic_icon_emoji,
@@ -149,6 +151,22 @@ async def test_no_bot_means_no_icon():
     assert await select_topic_icon("Home photos", None, ForumTopicIconIndex()) is None
 
 
+@pytest.mark.asyncio
+async def test_first_fetch_happens_right_after_boot(monkeypatch):
+    # time.monotonic() counts from boot: a gateway started minutes after boot must still fetch.
+    from plugins.platforms.telegram import topic_icons
+
+    monkeypatch.setattr(topic_icons.time, "monotonic", lambda: 5.0)
+    assert await select_topic_icon("Home photos", _fake_bot(), ForumTopicIconIndex()) == "540210001"
+
+
+@pytest.mark.asyncio
+async def test_variation_selector_does_not_break_face_match():
+    # The table writes "⚡️" (with U+FE0F); the API may return the bare "⚡".
+    bot = _fake_bot(stickers=(_sticker("⚡", "540210004"),))
+    assert await select_topic_icon("Performance tuning", bot, ForumTopicIconIndex()) == "540210004"
+
+
 # ── adapter rename with icon fallback ─────────────────────────────────────
 
 
@@ -214,48 +232,53 @@ async def test_rename_dm_topic_name_failure_without_icon_raises():
         await adapter.rename_dm_topic(chat_id=123, thread_id=42, name="Whatever", icon_custom_emoji_id=None)
 
 
-# ── user-icon cache from service messages ─────────────────────────────────
+# ── user-icon ownership from service messages ─────────────────────────────
 
 
-class _ServiceMessage:
-    """Minimal message shape for _resolve_topic_binding's service branches."""
-
-    def __init__(self, chat_id, **service):
-        self.chat = SimpleNamespace(id=chat_id)
-        for key, value in service.items():
-            setattr(self, key, value)
+def _service_update(*, is_bot=False, **service):
+    message = SimpleNamespace(
+        chat=SimpleNamespace(id=123, type="private"), message_thread_id=42, date=datetime(2026, 10, 24),
+        from_user=SimpleNamespace(id=7 if not is_bot else 999, is_bot=is_bot), **service)
+    return SimpleNamespace(effective_message=message)
 
 
-def test_user_icon_cached_from_topic_created_service_message():
+def _created(icon):
+    return _service_update(forum_topic_created=SimpleNamespace(name="My stuff", icon_custom_emoji_id=icon))
+
+
+def _edited(icon, *, is_bot=False):
+    return _service_update(is_bot=is_bot, forum_topic_edited=SimpleNamespace(name="Renamed", icon_custom_emoji_id=icon))
+
+
+@pytest.mark.asyncio
+async def test_topic_created_with_user_icon_is_remembered():
     adapter = _telegram_adapter()
-    message = _ServiceMessage(
-        123, forum_topic_created=SimpleNamespace(name="My stuff", icon_custom_emoji_id="5317777777777"))
-    adapter._resolve_topic_binding(message, "dm", "42")
+    await adapter._handle_forum_topic_created(_created("5317777777777"), None)
     assert adapter.get_dm_topic_user_icon("123", "42") == "5317777777777"
 
 
-def test_created_service_message_without_icon_records_cleared_icon():
-    # "" means the user created the topic with the default (no) icon: the lane
-    # must never auto-add one over an explicit no-icon choice it has seen.
+@pytest.mark.asyncio
+async def test_topic_created_without_icon_leaves_icon_to_auto_icon():
+    # Reviewer bug (#130641): a default no-icon creation must not count as a user choice.
     adapter = _telegram_adapter()
-    message = _ServiceMessage(123, forum_topic_created=SimpleNamespace(name="My stuff", icon_custom_emoji_id=None))
-    adapter._resolve_topic_binding(message, "dm", "42")
+    await adapter._handle_forum_topic_created(_created(None), None)
+    assert adapter.get_dm_topic_user_icon("123", "42") is None
+
+
+@pytest.mark.asyncio
+async def test_user_edits_set_or_remove_icon_latest_wins():
+    adapter = _telegram_adapter()
+    await adapter._handle_forum_topic_edited(_edited("5318888888888"), None)
+    assert adapter.get_dm_topic_user_icon("123", "42") == "5318888888888"
+    await adapter._handle_forum_topic_edited(_edited(""), None)  # "" = user removed the icon
     assert adapter.get_dm_topic_user_icon("123", "42") == ""
 
 
-def test_edited_service_message_with_icon_caches_user_choice():
+@pytest.mark.asyncio
+async def test_name_only_edit_and_bot_edits_are_not_user_icon_choices():
     adapter = _telegram_adapter()
-    message = _ServiceMessage(123, forum_topic_edited=SimpleNamespace(name="Renamed", icon_custom_emoji_id="5318888888888"))
-    adapter._resolve_topic_binding(message, "dm", "42")
-    assert adapter.get_dm_topic_user_icon("123", "42") == "5318888888888"
-
-
-def test_edited_service_message_without_icon_does_not_mark_cleared():
-    # An icon-less edit means "icon unchanged", not "cleared": it must not
-    # turn an unknown icon into a fake "user cleared it" observation.
-    adapter = _telegram_adapter()
-    message = _ServiceMessage(123, forum_topic_edited=SimpleNamespace(name="Renamed", icon_custom_emoji_id=None))
-    adapter._resolve_topic_binding(message, "dm", "42")
+    await adapter._handle_forum_topic_edited(_edited(None), None)  # field omitted: icon unchanged
+    await adapter._handle_forum_topic_edited(_edited("540210001", is_bot=True), None)  # our own auto-icon edit
     assert adapter.get_dm_topic_user_icon("123", "42") is None
 
 

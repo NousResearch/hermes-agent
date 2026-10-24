@@ -959,6 +959,47 @@ async def test_user_cleared_icon_means_no_auto_icon(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_topic_created_without_icon_then_auto_title_sends_semantic_icon(tmp_path):
+    """Reviewer repro (#130641): the user creates a DM topic with the default (no) icon, the
+    adapter sees the forum_topic_created service message, then the session auto-titles. The
+    semantic icon must actually be sent (the old cache stored "" and suppressed it)."""
+    import sys
+    from tests.gateway.conftest import _ensure_telegram_mock
+
+    _ensure_telegram_mock()
+    sys.modules.pop("plugins.platforms.telegram.adapter", None)
+    from plugins.platforms.telegram.adapter import TelegramAdapter
+
+    db = SessionDB(db_path=tmp_path / "state.db")
+    db.apply_telegram_topic_migration()
+    db.create_session("sess-topic", source="telegram", user_id="208214988")
+    db.bind_telegram_topic(
+        chat_id="208214988", thread_id="42", user_id="208214988",
+        session_key="agent:main:telegram:dm:208214988:42", session_id="sess-topic",
+    )
+    runner = _make_runner(session_db=db)
+    runner._telegram_topic_mode_enabled = lambda source: True
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="***", extra={"allow_from": ["208214988"]}))
+    adapter._bot = MagicMock()
+    adapter._bot.edit_forum_topic = AsyncMock(return_value=True)
+    adapter._bot.get_forum_topic_icon_stickers = AsyncMock(return_value=(
+        SimpleNamespace(emoji="🏠", custom_emoji_id="540210001"),
+    ))
+    runner.adapters[Platform.TELEGRAM] = adapter
+
+    created = SimpleNamespace(
+        chat=SimpleNamespace(id=208214988, type="private"), message_thread_id=42, date=datetime(2026, 10, 24),
+        from_user=SimpleNamespace(id=208214988, is_bot=False),
+        forum_topic_created=SimpleNamespace(name="New topic", icon_custom_emoji_id=None))
+    await adapter._handle_forum_topic_created(SimpleNamespace(effective_message=created), None)
+    await runner._rename_telegram_topic_for_session_title(
+        _make_source(thread_id="42"), "sess-topic", "Home renovation photos")
+
+    adapter._bot.edit_forum_topic.assert_awaited_once_with(
+        chat_id=208214988, message_thread_id=42, name="Home renovation photos", icon_custom_emoji_id="540210001")
+
+
+@pytest.mark.asyncio
 async def test_auto_rename_disabled_kills_icon_too(tmp_path):
     """``extra.disable_topic_auto_rename`` already blocks the rename; the icon
     lane must not slip an icon edit through when the rename is suppressed."""

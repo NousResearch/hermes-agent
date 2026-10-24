@@ -36,7 +36,7 @@ from typing import Any, Dict, List, Optional, Tuple
 # word, so "home" does not fire inside "chrome". Russian keys are written in
 # lowercase with "е" (not "ё"); lookup normalizes the same way, and Russian
 # inflections are covered by the stem index built below.
-_TOPIC_ICON_KEYWORDS: Dict[str, str] = {
+_TOPIC_ICON_KEYWORDS: dict[str, str] = {
     # home & household
     "home": "🏠", "house": "🏠", "flat": "🏠", "apartment": "🏠", "homelab": "🏠",
     "кухня": "🍳", "готовка": "🍳", "рецепт": "🍳", "рецепты": "🍳", "выпечка": "🍳",
@@ -118,7 +118,7 @@ _TOPIC_ICON_KEYWORDS: Dict[str, str] = {
     "note": "📝", "notes": "📝", "todo": "📝", "planning": "📝",
     "календарь": "📅", "расписание": "📅", "напоминание": "📅", "дедлайн": "📅",
     "schedule": "📅", "calendar": "📅", "reminder": "📅", "deadline": "📅",
-    "meeting-notes": "📝", "обзор": "👀", "ревью": "👀", "review": "👀",
+    "обзор": "👀", "ревью": "👀", "review": "👀",
     # chat & social
     "чат": "💬", "разговор": "💬", "беседа": "💬", "переписка": "💬",
     "привет": "👋", "здравствуйте": "👋", "знакомство": "👋", "chat": "💬",
@@ -126,13 +126,13 @@ _TOPIC_ICON_KEYWORDS: Dict[str, str] = {
     "hi": "👋", "hello": "👋", "greeting": "👋", "hey": "👋", "вопрос": "❓",
     "вопросы": "❓", "помощь": "❓", "помогите": "❓", "question": "❓",
     "help": "❓", "идея": "💡", "идеи": "💡", "энергия": "💡", "idea": "💡",
-    "brainstorm": "💡", "advice": "💡", "advice?": "💡",
+    "brainstorm": "💡", "advice": "💡",
     # fun
     "игра": "🎮", "игры": "🎮", "мем": "😂", "мемы": "😂", "шутка": "😂",
     "анекдот": "😂", "праздник": "🎉", "подарок": "🎁", "подарки": "🎁",
     "game": "🎮", "games": "🎮", "gaming": "🎮", "puzzle": "🎮", "quiz": "🎮",
     "meme": "😂", "joke": "😂", "funny": "😂", "party": "🎉", "birthday": "🎉",
-    "celebrate": "🎉", "gift": "🎁", "christmas": "🎄", "holiday-card": "🎄",
+    "celebrate": "🎉", "gift": "🎁", "christmas": "🎄",
     # people & pets
     "семья": "👨‍👩‍👧", "ребенок": "👶", "дети": "👶", "family": "👨‍👩‍👧",
     "baby": "👶", "kids": "👶", "child": "👶", "children": "👶", "друг": "👤",
@@ -176,7 +176,7 @@ _TOPIC_ICON_KEYWORDS: Dict[str, str] = {
     "key": "🔑", "token": "🔑", "certificate": "🔑", "вайфай": "📶", "сеть": "📡",
     "сети": "📡", "прокси": "📡", "wifi": "📶", "network": "📡",
     "networking": "📡", "ssh": "🔑", "vpn": "🔒", "proxy": "📡", "dns": "📡",
-    "ip": "📡", "ip-address": "📡", "ссылка": "🔗", "сайт": "🌐", "браузер": "🌐",
+    "ip": "📡", "ссылка": "🔗", "сайт": "🌐", "браузер": "🌐",
     "url": "🔗", "link": "🔗", "website": "🌐", "web": "🌐", "scrape": "🌐",
     "scraping": "🌐", "browser": "🌐", "почта": "📧", "письмо": "📧",
     "письма": "📧", "email": "📧", "mail": "📧", "inbox": "📧", "spam": "📧",
@@ -187,7 +187,7 @@ _TOPIC_ICON_KEYWORDS: Dict[str, str] = {
     "commands": "⌨️", "regex": "🔎", "search": "🔎", "searching": "🔎",
     "filter": "🔎", "grep": "🔎", "summary": "📝", "summarize": "📝",
     "digest": "📰", "weekly": "📅", "monthly": "📅", "yearly": "📅",
-    "checklist": "📝", "steps-to-reproduce": "📋", "debugging-notes": "📋",
+    "checklist": "📝",
     # home (Russian; kept last only for readability: the leading-word rule
     # decides which concept wins, never this declaration order)
     "дом": "🏠", "квартира": "🏠", "жилье": "🏠", "дача": "🏠",
@@ -212,6 +212,11 @@ _TOKEN_RE = re.compile(r"\w+")
 _HAS_CYR_RE = re.compile("[а-яё]")
 
 
+def _face_key(face: str) -> str:
+    """Emoji face without variation selectors: the table writes "⚡️", the API may send "⚡"."""
+    return face.replace("\ufe0f", "")
+
+
 def _normalize_word(word: str) -> str:
     return word.lower().replace("ё", "е")
 
@@ -225,7 +230,7 @@ def _ru_stem(word: str) -> str:
 
 # Stem index for Russian keywords: title word → stem must equal keyword →
 # stem, so inflected title forms resolve without enumerating every case.
-_RU_STEM_INDEX: Dict[str, str] = {}
+_RU_STEM_INDEX: dict[str, str] = {}
 for _keyword, _face in _TOPIC_ICON_KEYWORDS.items():
     if _HAS_CYR_RE.search(_keyword):
         _RU_STEM_INDEX.setdefault(_ru_stem(_normalize_word(_keyword)), _face)
@@ -268,8 +273,8 @@ class ForumTopicIconIndex:
 
     def __init__(self, fetch_timeout: float = 10.0):
         self._fetch_timeout = fetch_timeout
-        self._by_face: Optional[Dict[str, str]] = None  # None = not fetched yet
-        self._last_attempt: float = 0.0
+        self._by_face: Optional[dict[str, str]] = None  # None = not fetched yet
+        self._last_attempt: Optional[float] = None  # monotonic() can be < 1 h right after boot
 
     def resolve(self, face: Optional[str]) -> Optional[str]:
         """Allowed ``custom_emoji_id`` for *face* from the cached set, or None.
@@ -279,7 +284,7 @@ class ForumTopicIconIndex:
         """
         if not face or not self._by_face:
             return None
-        return self._by_face.get(face)
+        return self._by_face.get(_face_key(face))
 
     async def ensure_fetched(self, bot: Any) -> None:
         """Fetch the allowed set once per process (retry-budgeted).
@@ -291,7 +296,7 @@ class ForumTopicIconIndex:
         if self._by_face is not None or bot is None:
             return
         now = time.monotonic()
-        if now - self._last_attempt < _ICON_SET_RETRY_SECONDS:
+        if self._last_attempt is not None and now - self._last_attempt < _ICON_SET_RETRY_SECONDS:
             return
         self._last_attempt = now
         try:
@@ -301,12 +306,12 @@ class ForumTopicIconIndex:
         except Exception:
             # Keep _by_face None; the retry budget above gates re-attempts.
             return
-        by_face: Dict[str, str] = {}
+        by_face: dict[str, str] = {}
         for sticker in stickers or ():
             face = getattr(sticker, "emoji", None)
             emoji_id = getattr(sticker, "custom_emoji_id", None)
             if face and emoji_id:
-                by_face.setdefault(str(face), str(emoji_id))
+                by_face.setdefault(_face_key(str(face)), str(emoji_id))
         self._by_face = by_face
 
 

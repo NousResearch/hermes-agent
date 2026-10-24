@@ -686,7 +686,7 @@ class TelegramAdapter(TelegramHeldInboundMixin, TelegramTopicRoutingMixin, BaseP
         self._send_path_degraded: bool = False
         self._general_request_drain_lock = asyncio.Lock()
         self._dm_topics: dict[str, int] = {}  # topic_name -> message_thread_id
-        self._dm_topic_user_icons: dict[str, str] = {}  # "chat_id:thread_id" -> user-chosen icon_custom_emoji_id ("" = user cleared it)
+        self._dm_topic_user_icons: dict[str, str] = {}  # "chat_id:thread_id" -> icon the USER set ("" = removed)
         # (chat_id, sender_id) -> (new topic id, last Message.date, monotonic record time) for client-created
         # DM topics whose thread-less opener may still arrive (#136567); see TelegramTopicRoutingMixin.
         self._pending_created_topics: dict[tuple[str, str], tuple[str, float, float]] = {}
@@ -2585,7 +2585,7 @@ class TelegramAdapter(TelegramHeldInboundMixin, TelegramTopicRoutingMixin, BaseP
         ``icon_custom_emoji_id`` must come from ``getForumTopicIconStickers`` (the Bot API rejects
         identifiers outside that set). One edit call carries name + icon; if the API rejects the
         call with the icon, one retry without it still lands the rename — a bad icon must never
-        cost the semantic name. Returns True when the topic ended up renamed or re-iconged.
+        cost the semantic name. Returns True when the topic was renamed.
         """
         if not self._bot:
             return False
@@ -2935,6 +2935,9 @@ class TelegramAdapter(TelegramHeldInboundMixin, TelegramTopicRoutingMixin, BaseP
         created_filter = getattr(getattr(filters, "StatusUpdate", None), "FORUM_TOPIC_CREATED", None)
         if created_filter is not None:
             app.add_handler(TelegramMessageHandler(created_filter, self._handle_forum_topic_created))
+        edited_filter = getattr(getattr(filters, "StatusUpdate", None), "FORUM_TOPIC_EDITED", None)
+        if edited_filter is not None:
+            app.add_handler(TelegramMessageHandler(edited_filter, self._handle_forum_topic_edited))
         app.add_handler(CallbackQueryHandler(self._handle_callback_query))
         # Inline command picker; inert until the owner enables inline mode via BotFather /setinline.
         app.add_handler(InlineQueryHandler(self._handle_inline_query))
@@ -7003,30 +7006,34 @@ class TelegramAdapter(TelegramHeldInboundMixin, TelegramTopicRoutingMixin, BaseP
             self._dm_topics[cache_key] = int(thread_id)
             logger.info("[%s] Cached DM topic from message: %s -> thread_id=%s", self.name, cache_key, thread_id)
 
-    def _cache_dm_topic_user_icon_from_message(self, chat_id: str, thread_id: str, icon_custom_emoji_id: Optional[str]) -> None:
-        """Remember the icon a user set on an ad-hoc DM topic (via service messages).
+    def _note_user_topic_icon(self, message: Any, icon_custom_emoji_id: Optional[str]) -> None:
+        """Remember the icon a USER set on a DM topic ("" = removed it); None = no icon change.
 
-        ``forum_topic_created`` / ``forum_topic_edited`` carry ``icon_custom_emoji_id``;
-        None on an *edited* topic means the user removed the icon. The Bot API has no
-        read-back for a topic's current icon, so this cache is the only signal that a
-        user chose an icon themselves — auto-icon selection must not overwrite it.
+        The Bot API cannot read a topic's icon back, so user-originated service messages are the
+        only signal that auto-icon must keep its hands off. Bot-sent ones (our own edits) are ignored.
         """
-        cache_key = f"{chat_id}:{int(thread_id)}"
-        if cache_key in self._dm_topic_user_icons:
-            return  # first observed value wins: later service messages may echo bot edits
-        self._dm_topic_user_icons[cache_key] = icon_custom_emoji_id or ""
-        logger.info("[%s] Cached DM topic user icon: thread %s icon=%s", self.name, cache_key, icon_custom_emoji_id or "<none>")
+        sender = getattr(message, "from_user", None)
+        thread_id = getattr(message, "message_thread_id", None)
+        if icon_custom_emoji_id is None or thread_id is None or sender is None or getattr(sender, "is_bot", False) is True:
+            return
+        key = f"{self._chat_id_str(message)}:{int(thread_id)}"
+        self._dm_topic_user_icons[key] = icon_custom_emoji_id
+        logger.info("[%s] DM topic %s icon set by user: %s", self.name, key, icon_custom_emoji_id or "<removed>")
+
+    async def _handle_forum_topic_edited(self, update: Any, context: Any) -> None:
+        """Track user icon changes on private-chat topics (routing/ownership signal only, never an agent turn)."""
+        message = getattr(update, "effective_message", None)
+        edited = getattr(message, "forum_topic_edited", None)
+        if edited is None or self._chat_type_str(getattr(message, "chat", None)) != "private":
+            return
+        if self._is_user_authorized_from_message(message):
+            # Telegram sends "" when the icon was removed and omits the field when only the name changed.
+            self._note_user_topic_icon(message, getattr(edited, "icon_custom_emoji_id", None))
 
     def get_dm_topic_user_icon(self, chat_id: str, thread_id: Optional[str]) -> Optional[str]:
-        """The icon the USER set on this ad-hoc DM topic, if observed; None when unknown.
-
-        Empty string means "user explicitly cleared the icon"; None means no service
-        message was observed for this topic (icon state unknown).
-        """
-        if not thread_id:
-            return None
+        """Icon the USER set on this DM topic ("" = removed), or None when no user choice was observed."""
         try:
-            return self._dm_topic_user_icons.get(f"{str(chat_id)}:{int(thread_id)}")
+            return self._dm_topic_user_icons.get(f"{chat_id}:{int(thread_id)}")
         except (TypeError, ValueError):
             return None
 
@@ -7101,14 +7108,6 @@ class TelegramAdapter(TelegramHeldInboundMixin, TelegramTopicRoutingMixin, BaseP
                     self._cache_dm_topic_from_message(str(chat.id), thread_id_str, created_name)
                     if not chat_topic:
                         chat_topic = created_name
-                self._cache_dm_topic_user_icon_from_message(
-                    str(chat.id), thread_id_str, getattr(message.forum_topic_created, "icon_custom_emoji_id", None))
-            # forum_topic_edited service messages track later user icon changes; an edit
-            # with no icon field leaves the icon as-is, so only an explicit icon counts.
-            if hasattr(message, "forum_topic_edited") and message.forum_topic_edited:
-                edited_icon = getattr(message.forum_topic_edited, "icon_custom_emoji_id", None)
-                if edited_icon:
-                    self._cache_dm_topic_user_icon_from_message(str(chat.id), thread_id_str, edited_icon)
         elif chat_type == "group" and thread_id_str:
             # Forum topic skill binding via config.extra['group_topics']; accepts both
             # [{"chat_id": ..., "topics": [...]}] and legacy {"-100...": [{"thread_id": 12}]}.

@@ -62,6 +62,8 @@ class TelegramTopicRoutingMixin:
             return
         if not self._is_user_authorized_from_message(message):
             return
+        # A topic created with the default (no) icon is not a user icon choice: leave it to auto-icon.
+        self._note_user_topic_icon(message, getattr(message.forum_topic_created, "icon_custom_emoji_id", None) or None)
         pending = self.__dict__.setdefault("_pending_created_topics", {})
         now = time.monotonic()
         for key in [k for k, rec in pending.items() if now - rec[2] > self._NEW_TOPIC_RECORD_TTL_SECONDS]:

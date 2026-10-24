@@ -572,25 +572,15 @@ class GatewayTopicThreadsMixin:
         if adapter is None:
             return
         topic_name = self._sanitize_telegram_topic_title(title)
-        # Semantic icon from the model title (same call, no extra model cost). The operator
-        # topic guard above already excluded config-declared topics, whose icons the operator
-        # chose; an operator-set icon on an ad-hoc topic is preserved by the editForumTopic
-        # contract itself (name+icon in one call; icon omitted ⇒ kept).
-        topic_icon = await self._telegram_topic_icon_for_title(adapter, topic_name)
-        # User-chosen icon wins: if the adapter observed a service message showing the
-        # user set (or cleared) this topic's icon, leave it untouched — name-only rename.
-        # The Bot API has no read-back for a topic's current icon, so this only protects
-        # icons we have actually seen (the documented Telegram limit). Looked up on the
-        # CLASS like the operator-topic guard above: a MagicMock test double must not
-        # auto-create the method and shadow "unknown" with a mock return value.
-        user_icon = getattr(type(adapter), "get_dm_topic_user_icon", None) if adapter is not None else None
-        if callable(user_icon):
-            try:
-                observed = user_icon(adapter, str(source.chat_id), str(source.thread_id))
-            except Exception:
-                observed = None
-            if observed is not None:
-                topic_icon = None
+        # A user-chosen icon (seen via a user service message; "" = removed) wins: name-only rename.
+        # Otherwise project the title onto Telegram's icon set (no extra model call); config-declared
+        # topics already returned above. Class lookup for the same MagicMock reason as above.
+        get_user_icon = getattr(type(adapter), "get_dm_topic_user_icon", None)
+        try:
+            user_icon = get_user_icon(adapter, str(source.chat_id), str(source.thread_id)) if callable(get_user_icon) else None
+        except Exception:
+            user_icon = None
+        topic_icon = None if user_icon is not None else await self._telegram_topic_icon_for_title(adapter, topic_name)
         try:
             rename_topic = getattr(adapter, "rename_dm_topic", None)
             if rename_topic is not None:
@@ -602,21 +592,13 @@ class GatewayTopicThreadsMixin:
             edit_forum_topic = getattr(bot, "edit_forum_topic", None) or getattr(bot, "editForumTopic", None)
             if edit_forum_topic is None:
                 return
+            icon_kwargs = {"icon_custom_emoji_id": topic_icon} if topic_icon else {}
             try:
                 await edit_forum_topic(
-                    chat_id=int(source.chat_id), message_thread_id=int(source.thread_id),
-                    name=topic_name, icon_custom_emoji_id=topic_icon)
+                    chat_id=int(source.chat_id), message_thread_id=int(source.thread_id), name=topic_name, **icon_kwargs)
             except (TypeError, ValueError):
-                if topic_icon:
-                    try:
-                        await edit_forum_topic(
-                            chat_id=source.chat_id, message_thread_id=source.thread_id,
-                            name=topic_name, icon_custom_emoji_id=topic_icon)
-                    except (TypeError, ValueError):
-                        await edit_forum_topic(
-                            chat_id=source.chat_id, message_thread_id=source.thread_id, name=topic_name)
-                else:
-                    await edit_forum_topic(chat_id=source.chat_id, message_thread_id=source.thread_id, name=topic_name)
+                await edit_forum_topic(
+                    chat_id=source.chat_id, message_thread_id=source.thread_id, name=topic_name, **icon_kwargs)
         except Exception:
             logger.debug("Failed to rename Telegram topic for auto-generated title", exc_info=True)
 

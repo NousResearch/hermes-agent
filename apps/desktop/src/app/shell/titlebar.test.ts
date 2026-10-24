@@ -9,6 +9,7 @@ import { $shellChoice } from '@/store/shell-variant'
 
 import {
   bandEndsAtWindow,
+  knownWindowButtonPosition,
   MACOS_TAHOE_DARWIN_MAJOR,
   PORTAL_RAIL_WIDTH,
   PORTAL_WORKSPACE_INSET_TOP,
@@ -200,5 +201,20 @@ describe('windowLightsInRail', () => {
     expect(windowLightsInRail({ x: 23, y: 23 }, true, true)).toBe(false)
     expect(windowLightsInRail(null, false, true)).toBe(false)
     expect(windowLightsInRail(undefined, false, false)).toBe(false)
+  })
+})
+
+describe('knownWindowButtonPosition', () => {
+  it('treats an unknown position as no traffic lights off macOS', () => {
+    expect(knownWindowButtonPosition(undefined, false)).toBeNull()
+  })
+
+  it('keeps an unknown position unknown on macOS', () => {
+    expect(knownWindowButtonPosition(undefined, true)).toBeUndefined()
+  })
+
+  it('passes a reported position through', () => {
+    expect(knownWindowButtonPosition({ x: 24, y: 10 }, false)).toEqual({ x: 24, y: 10 })
+    expect(knownWindowButtonPosition(null, true)).toBeNull()
   })
 })

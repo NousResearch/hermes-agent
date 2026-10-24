@@ -737,16 +737,13 @@ security breach). A new access token gets a new device ID with no stale key
 history, so other clients trust it immediately.
 :::
 
-## Proxy Mode (E2EE on macOS)
+## Proxy Mode (Matrix adapter in a separate environment)
 
-For unencrypted rooms on macOS or Windows, run `hermes pm install --extra matrix`
-and restart the gateway. The base extra works natively with `MATRIX_E2EE_MODE=off`.
-
-Matrix E2EE needs `python-olm`, which only installs on Linux (the `matrix-e2ee`
-extra). For encrypted rooms on macOS or Windows, run the Matrix adapter and its
-encryption dependencies in a Linux container and forward requests to the native
-agent. The example below uses a macOS host; the same separation applies to Windows
-with the corresponding host address and authentication.
+E2EE works natively on Linux, macOS and Windows (vodozemac wheels), so proxy
+mode is no longer required for encryption. It remains useful when the Matrix
+adapter must run somewhere else than the agent (network isolation, a hardened
+container). The example below uses a macOS host; the same separation applies
+to Windows with the corresponding host address and authentication.
 
 ### How It Works
 

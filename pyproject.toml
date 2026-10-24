@@ -313,11 +313,11 @@ matrix = [
 # The other entries are the rest of mautrix's `encryption` extra. Never in [all]:
 # it is installed when MATRIX_E2EE_MODE is optional/required.
 matrix-e2ee = [
-  "mautrix==0.21.2; sys_platform == 'linux'",
-  "vodozemac==0.10.0; sys_platform == 'linux'",
-  "unpaddedbase64==2.1.0; sys_platform == 'linux'",
-  "pycryptodome==3.24.1; sys_platform == 'linux'",
-  "base58==2.1.1; sys_platform == 'linux'",
+  "mautrix==0.21.2; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
+  "vodozemac==0.10.0; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
+  "unpaddedbase64==2.1.0; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
+  "pycryptodome==3.24.1; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
+  "base58==2.1.1; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
 ]
 
 # Opt-in OS-keychain storage for the local credential vault key (vault.key_storage: keychain).
@@ -637,12 +637,10 @@ update-startup-files = [
 # single-authority for WHICH extra is supported WHERE.
 
 [tool.hermes.extras-platforms]
-# The plain SDK and store dependencies do not require libolm. Android is left
-# out because asyncpg has no wheel there.
+# Every Matrix dependency, vodozemac included, has wheels for Linux, macOS and
+# Windows. Android is left out: asyncpg and vodozemac have no wheel there.
 matrix = "sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'"
-# Historically python-olm (linux-only). vodozemac has win/darwin wheels; lifting
-# this gate is a separate, CI-verified change.
-matrix-e2ee = "sys_platform == 'linux'"
+matrix-e2ee = "sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'"
 # grpcio (via google-cloud-pubsub) has no win_arm64 wheel.
 google-chat = "platform_machine != 'ARM64' or sys_platform != 'win32'"
 # Match the engine dependency markers so PM refuses an unsupported install.

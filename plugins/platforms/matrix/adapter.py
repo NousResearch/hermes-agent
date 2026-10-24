@@ -334,7 +334,7 @@ _STARTUP_GRACE_SECONDS = 5  # ignore messages older than this many seconds befor
 
 _OUTBOUND_MENTION_RE = re.compile(r"(?<![\w/])(@[0-9A-Za-z._=/-]+:[0-9A-Za-z.-]+(?::\d+)?)")
 
-_E2EE_UNSUPPORTED = "E2EE needs vodozemac, which Hermes installs on Linux only"
+_E2EE_UNSUPPORTED = "E2EE needs vodozemac, which has no build for this platform"
 _E2EE_OFF = "set MATRIX_E2EE_MODE=off (or platforms.matrix.e2ee_mode: 'off' in config.yaml)"
 # The escape hatch for a venv Hermes does not manage, next to the pm command.
 _E2EE_PIP_FALLBACK = ("a venv Hermes does not manage: pip install mautrix vodozemac unpaddedbase64 "

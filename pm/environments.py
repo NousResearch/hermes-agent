@@ -17,6 +17,11 @@ from pathlib import Path
 from hermes_constants import get_default_hermes_root, project_venv_dir
 
 
+# Installation-scoped boot identity, not the current profile or mutable sys.path.
+# adopt_selected() may change sys.path while loaded modules still need the old tree.
+_BOOT_ENVIRONMENTS: dict[Path, Path | None] = {}
+
+
 def install_key(project_root: Path) -> str:
     canonical = str(Path(project_root).resolve())
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
@@ -70,6 +75,13 @@ def refuse_dependency_change() -> None:
         "this Hermes runs on the Python environment its launcher chose (HERMES_INSTALL_STATE_DIR is set), "
         "and an environment built from here would never be used",
         "run the command from Hermes started outside that launcher",
+    )
+
+
+def remember_activation(project: Path, environment: Path | None) -> None:
+    _BOOT_ENVIRONMENTS.setdefault(
+        install_state_dir(project).resolve(),
+        environment.resolve() if environment else None,
     )
 
 
@@ -526,8 +538,6 @@ def _require_own_dependencies(project_root: Path,
 
     if sys.prefix == sys.base_prefix and Path(sys.base_prefix).resolve().is_relative_to(store_root(project_root).resolve()):
         raise NoCommittedEnvironment(reason)
-    from pm.generation_lifecycle import remember_activation
-
     remember_activation(project_root, None)
 
 
@@ -644,8 +654,6 @@ def activate_dependencies(project_root: Path) -> None:
             return  # External/Nix interpreter owns its original sys.path.
     if not selected.is_dir():
         raise RuntimeError(f"dependency environment has no site-packages: {selected}")
-    from pm.generation_lifecycle import remember_activation
-
     remember_activation(project_root, environment)
     import site
 

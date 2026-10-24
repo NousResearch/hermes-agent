@@ -12,6 +12,7 @@ from dataclasses import replace
 from datetime import datetime
 from gateway.config import Platform
 from gateway.session_lifecycle import CHAT_ADOPTED_MARKER, is_delegate_child_row
+from gateway.session_scope import SessionScopeMixin
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 if TYPE_CHECKING:
@@ -31,7 +32,7 @@ def _origin_json(source) -> Optional[str]:
         return None
 
 
-class SessionRecoveryMixin:
+class SessionRecoveryMixin(SessionScopeMixin):
     """SessionStore durable-row recovery and the SQLite side of routing transitions."""
 
     def _poisoned_route_owner(self, session_key: str, session_id: str) -> Optional[str]:
@@ -154,9 +155,7 @@ class SessionRecoveryMixin:
         keyed = key_source if key_source is not None else source
         return build_session_key(
             dm_thread_key_source(keyed, telegram_extra_for(keyed, self.config), lambda: session_db_for_source(self, keyed)),
-            group_sessions_per_user=getattr(self.config, "group_sessions_per_user", True),
-            thread_sessions_per_user=getattr(self.config, "thread_sessions_per_user", False),
-            profile=self._resolve_profile_for_key(source))
+            profile=self._resolve_profile_for_key(source), **self.resolve_session_scope(source))
 
     def _legacy_slack_session_key(self, source: SessionSource) -> Optional[str]:
         """Pre-workspace Slack key for an explicitly scoped source. Deliberately Slack-only: an

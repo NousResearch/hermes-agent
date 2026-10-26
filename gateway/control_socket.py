@@ -45,9 +45,10 @@ UPDATE_PAUSE_CLIENT_TIMEOUT = UPDATE_PAUSE_HANDLER_WAIT_SECONDS + _DEFAULT_CLIEN
 # What a filesystem that cannot host a private AF_UNIX node answers: a Docker Desktop (virtiofs) bind mount
 # refuses the socket, and an inode a previous container left there can be neither stat'ed nor
 # removed from inside (#123761). ``_bind_posix`` also raises EOPNOTSUPP itself when the bound socket
-# stays group/other-accessible or a stale socket refuses unlink (EINVAL) (#142743).
+# stays group/other-accessible or a stale socket refuses unlink (EINVAL) (#142743). An sshfs mount
+# (colima) and podman machine virtiofs answer bind() with EPERM (#144696).
 # Not EADDRINUSE: a live sibling must keep failing loudly.
-_SOCKET_UNSUPPORTED_ERRNOS = frozenset({errno.EOPNOTSUPP, errno.ENOTSUP})
+_SOCKET_UNSUPPORTED_ERRNOS = frozenset({errno.EOPNOTSUPP, errno.ENOTSUP, errno.EPERM})
 
 
 def _home_hash(home: Path) -> str:

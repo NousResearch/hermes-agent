@@ -114,9 +114,9 @@ def _stored_transcript_kwargs(agent) -> dict[str, Any]:
 
 
 def _memory_provider_init_kwargs(agent, platform) -> dict[str, Any]:
-    """Scoping kwargs for ``MemoryManager.initialize_all``. The status/warning callbacks
-    are the agent's bound emitters, which resolve the surface callback at emission time, so a gateway/TUI
-    that binds ``agent.status_callback`` after construction still receives provider lines on every surface."""
+    """Scoping kwargs for ``MemoryManager.initialize_all``. Status/warning callbacks go only to surfaces
+    that render them out-of-band (CLI, TUI, Desktop): a messaging chat would get every line as a message.
+    ``notice_callback`` goes to every platform."""
     kwargs = {
         "session_id": agent.session_id,
         "platform": platform or "cli",
@@ -130,7 +130,8 @@ def _memory_provider_init_kwargs(agent, platform) -> dict[str, Any]:
     # Documented in MemoryProvider.initialize: forks tell their shape apart by platform + parent.
     if getattr(agent, "_parent_session_id", None):
         kwargs["parent_session_id"] = agent._parent_session_id
-    kwargs.update(status_callback=agent._emit_status, warning_callback=agent._emit_warning)
+    if kwargs["platform"] in ("cli", "tui", "desktop"):
+        kwargs.update(status_callback=agent._emit_status, warning_callback=agent._emit_warning)
     # Every platform (AIAgent builds): a provider that pauses or degrades (out of credits, rejected
     # credential) can reach the user through the same ``AgentNotice`` channel the drivers use.
     # ``_emit_notice`` resolves ``agent.notice_callback`` per call, so the gateway's per-turn wiring is

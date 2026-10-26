@@ -20,11 +20,13 @@ import type {
 import {
   buildMcpServerCreate,
   emptyMcpServerDraft,
+  MCP_AUTH_LABELS,
   type McpServerDraft,
   type McpTransport,
 } from "@/lib/mcp-server-create";
 import { cn } from "@/lib/utils";
 import { errorMessage } from "@/lib/api-error";
+import { McpTokenAuthInput } from "@/components/McpTokenAuthInput";
 
 
 type StepId = "identity" | "model" | "skills" | "mcp" | "review";
@@ -631,38 +633,16 @@ export default function ProfileBuilderPage() {
                         ))}
                       </div>
                     </div>
-                    {(mcpDraft.httpAuth === "header" ||
-                      mcpDraft.httpAuth === "query") && (
-                      <div className="grid gap-1.5">
-                        <Label htmlFor="pb-mcp-bearer-token">
-                          {mcpDraft.httpAuth === "query"
-                            ? "URL query token"
-                            : "Bearer token"}
-                        </Label>
-                        <Input
-                          id="pb-mcp-bearer-token"
-                          type="password"
-                          autoComplete="new-password"
-                          placeholder={
-                            mcpDraft.httpAuth === "query"
-                              ? "Token appended as ?token=..."
-                              : "Token or Bearer token"
-                          }
-                          value={mcpDraft.bearerToken}
-                          onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-                            setMcpDraft({
-                              ...mcpDraft,
-                              bearerToken: e.target.value,
-                            })
-                          }
-                        />
-                        <p className="text-xs text-muted-foreground">
-                          {mcpDraft.httpAuth === "query"
-                            ? "Stored in the new profile's .env; added as ?token= when connecting and hidden in the dashboard."
-                            : "Stored in the new profile's .env; config.yaml keeps only an environment-variable reference."}
-                        </p>
-                      </div>
-                    )}
+                    <McpTokenAuthInput
+                      auth={mcpDraft.httpAuth}
+                      id="pb-mcp-bearer-token"
+                      value={mcpDraft.bearerToken}
+                      onChange={(bearerToken) =>
+                        setMcpDraft({ ...mcpDraft, bearerToken })
+                      }
+                      profile="the new profile"
+                      className="grid gap-1.5"
+                    />
                     {mcpDraft.httpAuth === "oauth" && (
                       <p className="text-xs text-muted-foreground">
                         After creating the profile, open its MCP page and use
@@ -736,13 +716,7 @@ export default function ProfileBuilderPage() {
                           </Badge>
                           {s.auth && (
                             <Badge tone="outline">
-                              auth: {
-                                s.auth === "header"
-                                  ? "bearer"
-                                  : s.auth === "query"
-                                    ? "query token"
-                                    : s.auth
-                              }
+                              auth: {MCP_AUTH_LABELS[s.auth]}
                             </Badge>
                           )}
                         </span>

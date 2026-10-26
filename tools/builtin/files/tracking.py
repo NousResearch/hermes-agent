@@ -5,9 +5,10 @@ Per task_id ``_read_tracker`` stores read-UX bookkeeping only: ``last_key`` /
 ``consecutive`` (loop detection; reset by any OTHER tool call), ``read_history``
 (diagnostics), ``dedup`` (key -> file metadata; survives context compression),
 ``dedup_generation_reads`` (keys whose full content was served since the last
-compaction boundary), ``dedup_hits`` (stub-loop breaker), ``read_coverage``
-(per resolved path: line ranges paged at one file version), and ``not_found``
-(short-TTL negative cache).
+compaction boundary), ``dedup_continuations`` (key -> where a truncated read
+stopped, so its stub names the ``next_offset``), ``dedup_hits`` (stub-loop
+breaker), ``read_coverage`` (per resolved path: line ranges paged at one file
+version), and ``not_found`` (short-TTL negative cache).
 
 Staleness, whole-file baselines, blind-patch markers, cross-agent writer claims,
 and per-path locks live in ``tools/builtin/files/state.py::FileLedger``.
@@ -84,7 +85,7 @@ def _task_data(task_id: str) -> dict:
         task_id,
         {"last_key": None, "consecutive": 0, "read_history": set()},
     )
-    for key in ("dedup", "dedup_hits", "read_coverage"):
+    for key in ("dedup", "dedup_continuations", "dedup_hits", "read_coverage"):
         task_data.setdefault(key, {})
     task_data.setdefault("dedup_generation_reads", set())
     return task_data
@@ -116,6 +117,7 @@ def _cap_read_tracker_data(task_data: dict) -> None:
     for key, cap in (
         ("read_history", _READ_HISTORY_CAP),
         ("dedup", _DEDUP_CAP),
+        ("dedup_continuations", _DEDUP_CAP),
         ("dedup_hits", _DEDUP_CAP),
         ("dedup_generation_reads", _DEDUP_CAP),
         ("read_coverage", _READ_COVERAGE_CAP),
@@ -196,13 +198,17 @@ def _dedup_lookup(task_id: str, dedup_key: tuple) -> tuple[dict, tuple | None, b
 
 
 def _note_read_served(task_data: dict, dedup_key: tuple, path: str, offset: int, limit: int,
-                      content: str | None = None) -> tuple[int, dict]:
+                      content: str | None = None, continuation: dict | None = None) -> tuple[int, dict]:
     """Record that a read's content was served; returns ``(consecutive count, dedup map)``.
     The loop key includes the served text, so a region whose content changed between reads is not a repeat."""
     if _programmatic_read.get():
         return 1, {}
     task_data["dedup_hits"].pop(dedup_key, None)
     task_data["dedup_generation_reads"].add(dedup_key)
+    if continuation:
+        task_data["dedup_continuations"][dedup_key] = continuation
+    else:
+        task_data["dedup_continuations"].pop(dedup_key, None)
     return _bump_consecutive(task_data, ("read", path, offset, limit, hash(content))), task_data["dedup"]
 
 

@@ -114,24 +114,23 @@ def _stored_transcript_kwargs(agent) -> dict[str, Any]:
 
 
 def _memory_provider_init_kwargs(agent, platform) -> dict[str, Any]:
-    """Scoping kwargs for ``MemoryManager.initialize_all`` (``warning_callback`` is
-    CLI-only; ``status_callback`` and ``notice_callback`` go to every platform)."""
+    """Scoping kwargs for ``MemoryManager.initialize_all``. The status/warning callbacks
+    are the agent's bound emitters, which resolve the surface callback at emission time, so a gateway/TUI
+    that binds ``agent.status_callback`` after construction still receives provider lines on every surface."""
     kwargs = {
         "session_id": agent.session_id,
         "platform": platform or "cli",
         "hermes_home": str(get_hermes_home()),
         # platform="cron" (scheduler) / "subagent" (delegate_task) → providers skip writes (MemoryProvider.initialize);
-        # a fork that loads a provider only for the checkpoint gate names its scope (memory_agent_context).
+        # a fork that loads a provider only for the checkpoint gate names its scope (memory_agent_context:
+        # "subagent", or "flush" for a gateway compaction agent).
         "agent_context": getattr(agent, "memory_agent_context", None)
         or (platform if platform in ("cron", "subagent") else "primary"),
     }
     # Documented in MemoryProvider.initialize: forks tell their shape apart by platform + parent.
     if getattr(agent, "_parent_session_id", None):
         kwargs["parent_session_id"] = agent._parent_session_id
-    if kwargs["platform"] == "cli":
-        kwargs["warning_callback"] = agent._emit_warning
-    # Resolves the surface callback at emission time, so one bound after construction still gets the lines.
-    kwargs["status_callback"] = agent._emit_status
+    kwargs.update(status_callback=agent._emit_status, warning_callback=agent._emit_warning)
     # Every platform (AIAgent builds): a provider that pauses or degrades (out of credits, rejected
     # credential) can reach the user through the same ``AgentNotice`` channel the drivers use.
     # ``_emit_notice`` resolves ``agent.notice_callback`` per call, so the gateway's per-turn wiring is

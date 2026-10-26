@@ -547,3 +547,16 @@ def test_an_interrupted_verify_never_leaves_the_unverified_browser_registered(fa
         os.waitpid(seen[0], os.WNOHANG)
     with pytest.raises(ProcessLookupError):
         os.kill(seen[0], 0)
+
+
+@pytest.mark.platforms("posix")
+def test_every_launch_keeps_background_tabs_awake(monkeypatch):
+    # #135435: the agent's tab is often not the selected one; without these flags Chrome
+    # throttles/freezes it and CDP calls time out.
+    monkeypatch.setattr(launcher, "needs_chromium_sandbox_bypass", lambda: False)
+    monkeypatch.setattr("browser.session_cloud.chromium_args", list)
+    flags = {"--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows",
+             "--disable-renderer-backgrounding"}
+    for packaged, headed in ((True, False), (False, True)):
+        argv = launcher.build_chromium_argv("/c", "/p", packaged=packaged, headed=headed, sandbox_bypass=False)
+        assert flags <= set(argv)

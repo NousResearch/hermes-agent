@@ -431,19 +431,19 @@ hermes webhook subscribe antenna-matches \
 | Status | Meaning |
 |--------|---------|
 | `200 OK` | Delivered successfully. Body: `{"status": "delivered", "route": "...", "target": "...", "delivery_id": "..."}`. `delivery_id` is an opaque identity, not necessarily the provider's id header (see [Idempotency](#idempotency)). |
-| `200 OK` (status=duplicate) | The same delivery (see [Idempotency](#idempotency)) within the idempotency TTL (1 hour). Not re-delivered. |
+| `200 OK` (status=duplicate) | The same delivery (see [Idempotency](#idempotency)) was already delivered (or its outcome is unknown because the send raised), even before a gateway restart. Not re-delivered. |
 | `400 Bad Request` | Malformed JSON body. |
 | `404 Not Found` | Unknown route name, or HMAC signature invalid or missing (same response, so route names can't be probed). |
 | `413 Payload Too Large` | Body exceeded `max_body_bytes`. |
 | `429 Too Many Requests` | Route rate limit exceeded. |
-| `502 Bad Gateway` | Target adapter rejected the message or raised. The error is logged server-side; the response body is a generic `Delivery failed` to avoid leaking adapter internals. |
+| `502 Bad Gateway` | Target adapter rejected the message or raised. The error is logged server-side and kept in [`hermes webhook history`](#delivery-history); the response body is a generic `Delivery failed` to avoid leaking adapter internals. A rejection releases the delivery ID so the sender's retry is delivered; a send that raised keeps it, because the message may already have gone out. |
 
 ### Configuration gotchas
 
 - `deliver_only: true` requires `deliver` to be a real target. `deliver: log` (or omitting `deliver`) is rejected at startup — the adapter refuses to start if it finds a misconfigured route.
 - The `skills` field is ignored in direct delivery mode (no agent runs, so there's nothing to inject skills into).
 - Template rendering uses the same `{dot.notation}` syntax as agent mode, including the `{__raw__}` token.
-- Idempotency works as in agent mode (see [Idempotency](#idempotency)) — a retry of the same delivery returns `status=duplicate` and does NOT re-deliver.
+- Idempotency works as in agent mode (see [Idempotency](#idempotency)) — a retry of the same delivery returns `status=duplicate` and does NOT re-deliver, including after a gateway restart.
 
 ---
 
@@ -455,7 +455,7 @@ How it works:
 
 1. The event passes the same HMAC auth, rate limiting, and `events`/`filters`/`script` filtering as any other route.
 2. The route's `prompt` template is rendered from the payload and injected into the job as **transient per-run context** (the same rail as `cronjob(action='run', prompt=...)` — the job's stored prompt is never mutated).
-3. Hermes preflights the referenced job under the routed profile and acquires the scheduler's at-most-once fire claim **before** acknowledging the POST. Only then is the delivery ID consumed and `202 Accepted` returned; a worker runs the claimed snapshot without claiming again. Unknown, paused, disabled, completed, or busy targets return a retryable `503` with a generic error and leave the delivery ID unconsumed so the producer can retry.
+3. Hermes preflights the referenced job under the routed profile and acquires the scheduler's at-most-once fire claim **before** acknowledging the POST. Only then is `202 Accepted` returned; a worker runs the claimed snapshot without claiming again. Unknown, paused, disabled, completed, or busy targets return a retryable `503` with a generic error and release the delivery ID so the producer's retry is processed. The real reason (for example "Job is paused/disabled") is kept in [`hermes webhook history`](#delivery-history), never in the response.
 
 ### Example: fire a PR-review job on review feedback
 
@@ -656,11 +656,37 @@ Requests exceeding the limit receive a `429 Too Many Requests` response.
 
 ### Idempotency
 
-Each delivery is identified by what its signature covers, never by an id header the signature leaves out: the signed message id for Standard Webhooks / Svix (`webhook-id`, `svix-id`), a SHA-256 of `<timestamp>.<body>` for generic V2, and a SHA-256 of the body for GitHub, Linear and GitLab tokens (their id headers such as `X-GitHub-Delivery` are not signed). Identities are cached for **1 hour**, and agent-run routes also keep them in the admission ledger for as long as the session is kept; a repeat (e.g. a provider retry or redelivery) is skipped with a `200` `duplicate` response, preventing duplicate agent runs. On GitHub, Linear and GitLab routes, two events with byte-identical bodies therefore count as one delivery (their bodies normally carry unique ids or timestamps). An `INSECURE_NO_AUTH` route still uses `X-GitHub-Delivery`, `svix-id`, `webhook-id` or `X-Request-ID`, else a random per-request ID.
+Each delivery is identified by what its signature covers, never by an id header the signature leaves out: the signed message id for Standard Webhooks / Svix (`webhook-id`, `svix-id`), a SHA-256 of `<timestamp>.<body>` for generic V2, and a SHA-256 of the body for GitHub, Linear and GitLab tokens (their id headers such as `X-GitHub-Delivery` are not signed). An `INSECURE_NO_AUTH` route still uses `X-GitHub-Delivery`, `svix-id`, `webhook-id` or `X-Request-ID`, else a random per-request ID. Identities are scoped to the route and profile. A repeat (e.g. a provider retry or redelivery) is skipped with a `200` `duplicate` response, preventing duplicate agent runs. On GitHub, Linear and GitLab routes, two events with byte-identical bodies therefore count as one delivery (their bodies normally carry unique ids or timestamps).
 
 A GitLab custom webhook template can render the same body for distinct events (for example only the event kind and project name), so on an `X-Gitlab-Token` route those events count as one delivery. Use a GitLab signing token instead (the delivery is then identified by its signed message id), or include a field that differs per event, such as a commit SHA or timestamp, in the template.
 
-A repeat is recognised only while its identity is still remembered: 1 hour in memory, plus the admission ledger on agent-run routes. `deliver_only`, `cron_job` and coalesced routes keep only the in-memory cache, so it is lost on a gateway restart, and a coalesced batch that fails to start its agent run forgets its identities so a resend is processed. A route `script` runs before the duplicate check, so it also runs for a repeated delivery. The `delivery_id` in responses is an opaque identity (for example `sha256:…`) and is not necessarily the id header the provider sent.
+Agent routes dedupe through the session admission ledger; `deliver_only`, `cron_job` and coalesced routes dedupe through the delivery receipts below, so a retry that arrives after a gateway restart, or days later, is still a duplicate. A delivery that failed with a retryable error (`503`, or a target that rejected the message) is not remembered as delivered, so the sender's retry runs, and a coalesced batch that fails to start its agent run releases its identities so a resend is processed. A route `script` runs before the duplicate check, so it also runs for a repeated delivery. The `delivery_id` in responses is an opaque identity (for example `sha256:…`) and is not necessarily the id header the provider sent.
+
+### Delivery history {#delivery-history}
+
+Every authenticated delivery leaves a receipt in `~/.hermes/webhook_receipts.db`: the route, delivery ID, event type, outcome and reason, and what it started. Payload bodies are never stored. Unauthenticated requests and rate-limited (`429`) requests are not recorded.
+
+| Outcome | Meaning |
+|---------|---------|
+| `accepted` | Ran or was queued. The detail names what it started: `admission:<id>` (agent run), `cron_job:<id>`, or `deliver:<target>`; `coalesced`/`delivered` say how. |
+| `duplicate` | The delivery ID was already accepted. Nothing ran. |
+| `ignored` | Not for this route: the event type is not in `events`, a `filters` rule did not match (`filter`), or the `script` dropped it (`script`). |
+| `failed` | Not processed: the cron job was not available (with the job's reason), the target rejected the message, the routed profile was not served, or the body could not be parsed. |
+
+```bash
+hermes webhook history                    # 20 most recent deliveries, newest first
+hermes webhook history --route github-pr  # one route
+hermes webhook history --limit 100
+```
+
+Receipts are kept for 7 days (and at most 10,000 history rows). Change the retention, which is also how long a delivery ID is remembered for dedupe:
+
+```yaml
+platforms:
+  webhook:
+    extra:
+      receipt_retention_days: 14
+```
 
 ### Body size limits
 
@@ -723,8 +749,9 @@ A rendered prompt is always conversation text: one that starts with `/` (an issu
 
 ### Duplicate responses
 
-- The idempotency cache should prevent this — a retry is recognised by what its signature covers (see [Idempotency](#idempotency)); a generic V2 sender that re-signs a retry with a new `X-Webhook-Timestamp` sends a new delivery
-- Delivery IDs are cached for 1 hour
+- Idempotency should prevent this — a retry is recognised by what its signature covers (see [Idempotency](#idempotency)); a generic V2 sender that re-signs a retry with a new `X-Webhook-Timestamp` sends a new delivery
+- `hermes webhook history --route <name>` shows whether each copy was `accepted` or `duplicate`
+- Delivery IDs are remembered for `receipt_retention_days` (default 7)
 
 ### `gh` CLI errors (GitHub comment delivery)
 

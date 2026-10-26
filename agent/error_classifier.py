@@ -340,6 +340,8 @@ _CONTEXT_OVERFLOW_PATTERNS = (
     "input too long: model context limit", "configured input limit", "input exceeds the context limit",
     # SiliconFlow code 20015: "length of prompt_tokens (51353) must be less than max_seq_len (32768)".
     "must be less than max_seq_len", MESSAGE_COUNT_LIMIT,
+    # Strata: "prompt (131808 tokens) leaves no room to answer in the context (131072)".
+    "no room to answer",
 )
 
 # Invalid-key rejections some providers return as HTTP 400 instead of 401: xAI's generic
@@ -1634,6 +1636,11 @@ def _tail_400(c: _Ctx, size_text: str) -> Verdict:
     # the 402/429 split: wording plus a reset/retry signal is a periodic quota (#181661); reset-less stays format_error.
     if any(p in c.msg for p in _USAGE_LIMIT_PATTERNS) and _has_usage_limit_transient_signal(c.msg, c.body, c.headers):
         return _V_RATE_LIMIT
+    # A request already at the window overflows whatever the wording, and compression is the only
+    # recovery: an unrecognised phrasing (Strata's "leaves no room to answer in the context") must
+    # not become a non-retryable format_error that every later turn repeats.
+    if c.approx_tokens >= c.context_length > 0:
+        return _V_CONTEXT_OVERFLOW
     # Proxy shapes are read so a descriptive rejection is not a "bare" one.
     bare = next((m for m in (str(x or "").strip().lower() for x in _body_message_candidates(c.body)) if m), "")
     generic = (len(bare) < 30 or bare in {"error", ""}) and c.large_session(0.4, 80000, 80) and (

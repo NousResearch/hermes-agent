@@ -532,6 +532,7 @@
     "assistant.thread.workedFor",
     "assistant.thread.yesterday",
     "assistant.thread.youSaid",
+    "assistant.tool.actions.blocked",
     "assistant.tool.actions.failedToOpen",
     "assistant.tool.actions.opened",
     "assistant.tool.actions.opening",

@@ -7,7 +7,7 @@ import { runAppInstallerChecker } from '../appinstaller-checker'
 
 import { AppInstallerStrategy, type AppInstallerStrategyDeps, createChannelAppInstallerStrategy } from './app-installer'
 import type { ChannelTarget } from './channel'
-import { verifyPreparedChannelInstaller } from './channel-windows-host'
+import { verifyPreparedChannelDownload } from './channel-windows-host'
 import { readAppInstallerMainEntry, stageMsixPackage, stageMsixScript } from './msix-stage'
 import { registerUpdateRelaunch, type RelaunchRegistration } from './relaunch'
 import { startUpdateRelaunchWaiter } from './relaunch-waiter'
@@ -77,6 +77,6 @@ export function createAppInstallerStrategy(deps: AppInstallerClientDeps, target?
   }
 
   return target
-    ? createChannelAppInstallerStrategy(strategyDeps, target, verifyPreparedChannelInstaller)
+    ? createChannelAppInstallerStrategy(strategyDeps, target, verifyPreparedChannelDownload)
     : new AppInstallerStrategy(strategyDeps)
 }

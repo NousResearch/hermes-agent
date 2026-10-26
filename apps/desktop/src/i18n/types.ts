@@ -4692,6 +4692,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         running: string
         ranCode: string
         runningCode: string
+        blocked: string
       }
       prefixes: {
         browser: string

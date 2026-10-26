@@ -988,7 +988,7 @@ def _targets_gateway_pid(
     referenced scripts reach this through the recursive walk; ``eval`` / ``powershell -c`` / ``cmd /c``
     payloads go to *rescan* (the walk passes its own ``recurse``, so they open ``sh -c`` payloads and
     scripts too). Command substitutions are matched on raw text, quotes included, so they are re-scanned
-    by this check alone: the full walk would fail closed on an inert ``'$(bash /dev/null)'``."""
+    by this check alone: the full walk would fail closed on an inert ``'$(bash /dev/zero)'``."""
     from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 
     rescan = rescan or (lambda text: _targets_gateway_pid(text, gateway_pid, depth=depth + 1))

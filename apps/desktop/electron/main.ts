@@ -248,6 +248,7 @@ import {
   type UninstallSummaryDetails
 } from './desktop-uninstall'
 import { describeDevCdpDecision, resolveDevCdpPort } from './dev-cdp'
+import { showOpenDialogForWindow, showSaveDialogForWindow, windowFromIpcEvent } from './dialog-window'
 import { preReadyDockLaunchSteps } from './dock-launch-order'
 import { embedHostOrigin } from './embed-host'
 import { installEmbedReferer } from './embed-referer'
@@ -369,7 +370,7 @@ import { resolvePosixGitBinary, runOptionalGit } from './mac-clt-git'
 import { registerMachineProfile } from './machine-profile'
 import { resolveMainHermesHome } from './main-hermes-home'
 import { createMainProcessLagWatchdog } from './main-process-lag-watchdog'
-import { activateWindow, ensureMainWindow, handleSecondInstance, shouldQuitOnLastChatClosed } from './main-window-lifecycle'
+import { activateWindow, ensureMainWindow, handleSecondInstance, shouldActivateMainWindow, shouldQuitOnLastChatClosed } from './main-window-lifecycle'
 import {
   assertManagedUpdatePreflightClear,
   executeManagedRemoteUpdate,
@@ -1869,7 +1870,7 @@ function registerMediaProtocol(): void {
   protocol.handle(MEDIA_PROTOCOL, handler)
 }
 
-let mainWindow = null
+let mainWindow: any = null
 const backendConnectionState = createBackendConnectionState<ReturnType<typeof spawn>, any>()
 
 const localBackendLifecycle = createLocalBackendLifecycle<ChildProcess>({
@@ -5494,7 +5495,7 @@ async function resourceBufferFromUrl(rawUrl) {
   })
 }
 
-async function saveImageFromUrl(rawUrl) {
+async function saveImageFromUrl(rawUrl: string, parentWindow?: BrowserWindow | null) {
   const { buffer, mimeType } = (await resourceBufferFromUrl(rawUrl)) as any
   const extension = extensionForMimeType(mimeType) || '.png'
   // Generated-image URLs (fal.media etc.) usually end in an extensionless
@@ -5512,14 +5513,14 @@ async function saveImageFromUrl(rawUrl) {
     // Downloads directory to offer.
   }
 
-  const result = await dialog.showSaveDialog(mainWindow, {
+  const result = await showSaveDialogForWindow(dialog, {
     title: 'Save Image',
     defaultPath: downloadsDir ? path.join(downloadsDir, fallbackName) : fallbackName,
     filters: [
       { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'] },
       { name: 'All Files', extensions: ['*'] }
     ]
-  })
+  }, parentWindow, mainWindow)
 
   if (result.canceled || !result.filePath) {
     return false
@@ -7360,7 +7361,7 @@ function gatewayFileRequestPath(
     : pathWithGlobalRemoteProfile(requestPath, profile, profileRouteOptions(profile))
 }
 
-async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<GatewayFileSaveResult> {
+async function saveGatewayFile(payload: GatewayFileSavePayload = {}, parentWindow?: BrowserWindow | null): Promise<GatewayFileSaveResult> {
   const filePath = gatewayFilePath(payload.path)
 
   if (!filePath) {
@@ -7385,7 +7386,7 @@ async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<Ga
 
   const deps: GatewayFileSaveDeps = {
     showSaveDialog: (options: GatewaySaveDialogOptions): Promise<GatewaySaveDialogResult> =>
-      dialog.showSaveDialog(mainWindow, options)
+      showSaveDialogForWindow(dialog, options, parentWindow, mainWindow)
   }
 
   return saveGatewayDownload(requestPaths, ctx, {
@@ -15744,7 +15745,7 @@ ipcMain.handle('hermes:ambient:claim', (_event: IpcMainInvokeEvent, key: unknown
 
 const nativeNotifications = registerNativeNotifications({
   getMainWindow: (): BrowserWindow | null => mainWindow,
-  focusWindow
+  focusWindow: activateWindow
 })
 
 // Data-URL file load cap (composer attach + local previews). Main owns the
@@ -15898,7 +15899,7 @@ ipcMain.handle('hermes:readPluginSource', async (_event: unknown, filePath: unkn
   }
 })
 
-ipcMain.handle('hermes:selectPaths', async (_event, options: any = {}) => {
+ipcMain.handle('hermes:selectPaths', async (event, options: any = {}) => {
   const properties = selectPathsDialogProperties(options || {})
 
   let resolvedDefaultPath
@@ -15917,12 +15918,12 @@ ipcMain.handle('hermes:selectPaths', async (_event, options: any = {}) => {
     }
   }
 
-  const result = await dialog.showOpenDialog(mainWindow, {
+  const result = await showOpenDialogForWindow(dialog, {
     title: options?.title || 'Add context',
     defaultPath: resolvedDefaultPath,
     properties: properties as any,
     filters: Array.isArray(options?.filters) ? options.filters : undefined
-  })
+  }, windowFromIpcEvent(event, BrowserWindow.fromWebContents), mainWindow)
 
   if (result.canceled) {
     return []
@@ -15937,12 +15938,12 @@ registerClipboardTextIpc(ipcMain, clipboard)
 // Save dialogs: the path picker (profile export) and /save's main-process write (save-text-file.ts).
 registerSaveDialogIpc(ipcMain, {
   defaultDir: () => app.getPath('documents'),
-  showSaveDialog: options => dialog.showSaveDialog(mainWindow, options)
-})
+  showSaveDialog: (options, parentWindow) => showSaveDialogForWindow(dialog, options, parentWindow, mainWindow)
+}, event => windowFromIpcEvent(event, BrowserWindow.fromWebContents))
 
-ipcMain.handle('hermes:saveGatewayFile', (_event, payload) => saveGatewayFile(payload))
+ipcMain.handle('hermes:saveGatewayFile', (event, payload) => saveGatewayFile(payload, windowFromIpcEvent(event, BrowserWindow.fromWebContents)))
 
-ipcMain.handle('hermes:saveImageFromUrl', (_event, url) => saveImageFromUrl(String(url || '')))
+ipcMain.handle('hermes:saveImageFromUrl', (event, url) => saveImageFromUrl(String(url || ''), windowFromIpcEvent(event, BrowserWindow.fromWebContents)))
 
 // The custom context menu's edit verbs. They act on the SENDER's focused
 // element, so the renderer restores focus to the editable before invoking.
@@ -16520,12 +16521,12 @@ ipcMain.handle('hermes:setting:defaultProjectDir:set', async (_event, dir) => {
   return { dir: next }
 })
 
-ipcMain.handle('hermes:setting:defaultProjectDir:pick', async () => {
-  const result = await dialog.showOpenDialog({
+ipcMain.handle('hermes:setting:defaultProjectDir:pick', async (event: any) => {
+  const result = await showOpenDialogForWindow(dialog, {
     title: 'Choose default project directory',
-    properties: ['openDirectory', 'createDirectory'],
+    properties: ['openDirectory', 'createDirectory'] as any,
     defaultPath: readDefaultProjectDir() || app.getPath('home')
-  })
+  }, windowFromIpcEvent(event, BrowserWindow.fromWebContents), mainWindow)
 
   if (result.canceled || result.filePaths.length === 0) {
     return { canceled: true, dir: null }
@@ -17449,15 +17450,12 @@ app.whenReady().then(async () => {
     handleDeepLink(_coldStartLink)
   }
 
-  app.on('activate', () => {
-    // Recreate the primary window if it's gone. Guard on mainWindow directly
-    // (not just total window count) so a dock click still restores the main
-    // window when only secondary session windows remain open.
-    // #130810: a dock/taskbar activate is explicit, so restore with
-    // activation (restore + show + focus), not the ambient showInactive path.
+  app.on('activate', (_event: any, hasVisibleWindows: boolean) => {
+    // Recreate the primary window if gone; otherwise only raise it when no other
+    // visible/focused window (e.g. a secondary profile window) owns focus (#130810).
     if (!mainWindow || mainWindow.isDestroyed()) {
       createWindow()
-    } else {
+    } else if (shouldActivateMainWindow(mainWindow, hasVisibleWindows, Boolean(BrowserWindow.getFocusedWindow()))) {
       activateWindow(mainWindow)
     }
   })

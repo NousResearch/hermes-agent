@@ -346,8 +346,8 @@ _CONTEXT_OVERFLOW_PATTERNS = (
     # share the "Range of … should be" frame, so the pattern names `input length`.
     "range of input length should be",
     # OpenCode Go: "Input too long: model context limit 1048576 tokens exceeded" and "This text request
-    # is too large for the model's configured input limit."
-    "input too long: model context limit", "configured input limit",
+    # is too large for the model's configured input limit." BytePlus Ark: "Input exceeds the context limit (N tokens)".
+    "input too long: model context limit", "configured input limit", "input exceeds the context limit",
     # SiliconFlow code 20015: "length of prompt_tokens (51353) must be less than max_seq_len (32768)".
     "must be less than max_seq_len", MESSAGE_COUNT_LIMIT,
 )

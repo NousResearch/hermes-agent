@@ -1798,6 +1798,11 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
     if _is_verification_artifact_cleanup(command):
         return
     if only is None:
+        # Raw quote state first: normalization deletes empty-string literals (``''``), which are
+        # distinct empty-VALUE operands for git config (``git config user.name ''`` writes), and
+        # would otherwise be indistinguishable from a bare read-only key lookup.
+        if _contains_mutating_git_config(command):
+            yield GIT_CONFIG_WRITE_DESCRIPTION
         # First, on the raw command: the osascript keys are manual-only, so they must lead the findings
         # (`do shell script "rm ..."` would otherwise surface as a guardian-reviewable rm rule).
         yield from sorted(classify_osascript(unicodedata.normalize("NFKC", command.replace("\x00", ""))))

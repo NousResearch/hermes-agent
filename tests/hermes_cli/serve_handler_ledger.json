@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 406
+   "undecided": 407
   },
   "rpc": {
    "authority": 135,
@@ -86,6 +86,7 @@
   {"current_path": "hermes_cli.web_routers.desktop_plugins:list_desktop_plugins; surface: desktop_plugins", "decision": "undecided", "handler": "GET /api/desktop-plugins/list", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.desktop_plugins:read_desktop_plugin_file; surface: desktop_plugins", "decision": "undecided", "handler": "GET /api/desktop-plugins/read", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.desktop_plugins:desktop_plugins_root_route; surface: desktop_plugins", "decision": "undecided", "handler": "GET /api/desktop-plugins/root", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.desktop_plugins:desktop_plugin_stamps; surface: desktop_plugins", "decision": "undecided", "handler": "GET /api/desktop-plugins/stamps", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:get_egress_status", "decision": "undecided", "handler": "GET /api/egress/status", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:get_env_vars", "decision": "undecided", "handler": "GET /api/env", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:list_managed_files", "decision": "undecided", "handler": "GET /api/files", "kind": "http", "ref": ""},

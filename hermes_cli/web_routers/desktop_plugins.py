@@ -4,11 +4,11 @@ Native Desktop reads that folder from its own disk (``desktopPluginsRoot`` in El
 ``fs-ipc.ts``). The Webapp's renderer runs in a browser whose only disk is this server, so the
 browser bridge asks here instead, and the same runtime loader scans, loads and polls it.
 
-The routes answer only what the loader reads: the root, its plugin folders, and each folder's
-``plugin.js`` and ``.hermes-package.json``. Containment is checked on the path as written, then
-symlinks are followed as Electron's ``readDir`` does, so ``desktop-plugins/foo -> ~/src/foo`` loads
-here too. They never go through ``/api/fs``, which follows the profile's SSH workspace and truncates
-at the preview cap. Like Electron, resolving the root first copies agent+desktop packages' desktop
+The routes answer only what the loader reads: the root, its plugin folders, each folder's
+``plugin.js`` and ``.hermes-package.json``, and a change stamp per ``plugin.js`` for hot reload.
+Containment is checked on the path as written, then symlinks are followed as Electron's ``readDir``
+does, so ``desktop-plugins/foo -> ~/src/foo`` loads here too. They never go through ``/api/fs``,
+which follows the profile's SSH workspace and truncates at the preview cap. Like Electron, resolving the root first copies agent+desktop packages' desktop
 halves into it (``desktop_plugin_halves.py``), the one write these routes make. Webapp only
 (``SurfacePolicy.desktop_plugins``; 404 elsewhere).
 """
@@ -114,6 +114,25 @@ def _root_reconciled() -> str:
     return str(root)
 
 
+def _stamps() -> dict:
+    """A change stamp for each folder's ``plugin.js``, keyed by the path ``_list`` hands out. The
+    browser has no file watcher, so it polls this one listing to hot-reload an edited entry the way
+    Electron's ``watchPreviewFile`` does. Size joins the mtime so a same-tick rewrite still shows.
+    Only an entry :func:`_read` would serve has one: a linked folder is followed, a linked file is not."""
+    from hermes_cli.web_routers.files import _is_sensitive_path
+
+    stamps = {}
+    for folder in desktop_plugins_root().iterdir():
+        try:
+            entry = Path(os.path.realpath(folder, strict=True)) / "plugin.js"
+            st = os.lstat(entry)
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode) and not _is_sensitive_path(entry):
+            stamps[str(folder / "plugin.js")] = f"{st.st_mtime_ns}:{st.st_size}"
+    return {"stamps": stamps}
+
+
 @router.get("/api/desktop-plugins/root")
 async def desktop_plugins_root_route() -> dict:
     return {"root": await asyncio.to_thread(_root_reconciled)}
@@ -158,3 +177,8 @@ async def read_desktop_plugin_file(path: str, request: Request) -> Response:
     from hermes_cli.web_routers.sessions import _conditional_list_response
 
     return await asyncio.to_thread(lambda: _conditional_list_response(request, _read(path)))
+
+
+@router.get("/api/desktop-plugins/stamps")
+async def desktop_plugin_stamps() -> dict:
+    return await asyncio.to_thread(_stamps)

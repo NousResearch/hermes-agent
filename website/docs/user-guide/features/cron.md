@@ -1008,8 +1008,9 @@ under `~/.hermes/cron/output/` for triage. The marker is strict: mentioning or q
 else in a report leaves the run successful. Script-only (`no_agent`) jobs ignore it — a script signals failure
 with a non-zero exit code.
 
-A run in which every tool call was refused by a plugin, guardrail, scope, middleware or approval policy is recorded as
-failed automatically. A run where at least one tool ran, or a text-only run, is unchanged.
+A run in which every tool call was refused before it ran (by a plugin, guardrail, scope or middleware,
+or a terminal command denied by the approval policy) is recorded as failed automatically.
+A run where at least one tool ran, or a text-only run, is unchanged.
 
 ## Script timeout
 

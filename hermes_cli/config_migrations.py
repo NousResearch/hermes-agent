@@ -1118,6 +1118,30 @@ def pending_lsp_defaults(doc: dict[str, Any]) -> dict[str, Any]:
     return {key: new for key, old, new, *_ in _LSP_DEFAULTS if lsp.get(key) == old}
 
 
+#: The seeded pre-62 tts.gemini.model; Google shuts it down on 2026-12-18.
+LEGACY_GEMINI_TTS_MODEL = "gemini-2.5-flash-preview-tts"
+
+
+def _migrate_to_62(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 61 → 62: Google shuts down gemini-2.5-flash-preview-tts on 2026-12-18 (Gemini deprecations
+    # page; replacement gemini-3.8-flash-tts). The seeded copy of that old default is dropped so the
+    # file follows the new default. A persona_prompt_file means the user tuned this voice and 3.8
+    # reads that file as style, not as a prompt template, so that config only gets a warning.
+    gemini = _dict_at(_dict_at(config, "tts"), "gemini")
+    if gemini.get("model") != LEGACY_GEMINI_TTS_MODEL:
+        return
+    if str(gemini.get("persona_prompt_file") or "").strip():
+        results["warnings"].append(
+            f"tts.gemini.model {LEGACY_GEMINI_TTS_MODEL} shuts down on 2026-12-18. Your "
+            "persona_prompt_file is kept on it; switch to gemini-3.8-flash-tts after making the "
+            "file style-only (no {transcript} template).")
+        return
+    del gemini["model"]
+    _record(results, quiet, f"tts.gemini.model unset (was {LEGACY_GEMINI_TTS_MODEL}, retired 2026-12-18)",
+            f"  ✓ tts.gemini.model: was the old default {LEGACY_GEMINI_TTS_MODEL}, which Google shuts "
+            "down on 2026-12-18; now follows the default (gemini-3.8-flash-tts)")
+
+
 MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], None]], ...] = (
     (12, _migrate_to_12),
     (13, _migrate_to_13),
@@ -1285,6 +1309,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
     (60, functools.partial(_rewrite_stale_defaults, section="lsp", rows=_LSP_DEFAULTS)),
     # 60 → 61: a saved GPT-Live default model follows the credential's default (see _migrate_to_61).
     (61, _migrate_to_61),
+    # 61 → 62: the seeded Gemini TTS model retires 2026-12-18; follow the 3.8 default (see _migrate_to_62).
+    (62, _migrate_to_62),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or

@@ -18,6 +18,7 @@ from tools.mcp.runtime import _filter_mcp_children, _leader_start_time, _orphan_
 from hermes_cli.process_identity import own_process_groups, register_child, release_process_groups
 from tools.mcp.state import _core, _resolve_tool_timeout
 from tools.mcp.node_abi import node_abi_error
+from tools.mcp.structured_output import install_lenient_output_validation
 from tools.mcp import config as _config
 from tools.mcp import events as _events
 from tools.mcp import runtime as _lifecycle
@@ -276,6 +277,9 @@ class MCPServerTransportMixin:
         """Handshake, discover, publish readiness, then serve until a lifecycle event. Clears stale
         breaker state but leaves the session UNPROVEN: flapping transports handshake fine and drop
         moments later, so only keepalive/tool-call success clears the reconnect budget."""
+        # Before any tools/call: an outputSchema mismatch is a reachable server answering, so it must
+        # serve the result's content, not raise a RuntimeError that strikes the breaker (#101330).
+        install_lenient_output_validation(session, self.name)
         self.initialize_result = await self._negotiate_session(session, connect_timeout)
         self._reconnecting = False
         self.session = session

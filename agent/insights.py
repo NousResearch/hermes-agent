@@ -5,7 +5,7 @@ import contextlib
 import json
 import time
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import datetime, timezone, UTC
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -29,7 +29,8 @@ def _fmt_est_cost(est_cost: float) -> str:
 
 
 def _estimate_cost(session_or_model: dict[str, Any] | str, input_tokens: int = 0, output_tokens: int = 0, *, cache_read_tokens: int = 0,
-                   cache_write_tokens: int = 0, provider: Optional[str] = None, base_url: Optional[str] = None) -> tuple[float, str]:
+                   cache_write_tokens: int = 0, provider: Optional[str] = None, base_url: Optional[str] = None,
+                   billing_time: Optional[datetime] = None) -> tuple[float, str]:
     """Estimate the USD cost for a session row or a model/token tuple."""
     if isinstance(session_or_model, dict):
         s = session_or_model
@@ -37,10 +38,17 @@ def _estimate_cost(session_or_model: dict[str, Any] | str, input_tokens: int = 0
         input_tokens, output_tokens, cache_read_tokens, cache_write_tokens = (int(s.get(k) or 0) for k in _TOKEN_KEYS)
         usage = CanonicalUsage(input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
         provider, base_url = s.get("billing_provider"), s.get("billing_base_url")
+        # Historical re-estimation must price by when the session actually
+        # ran, not when the report is generated — DeepSeek's rates depend
+        # on the request time (#85388 review).
+        if billing_time is None and s.get("started_at") is not None:
+            billing_time = datetime.fromtimestamp(s["started_at"], tz=UTC)
     else:
         model = session_or_model or ""
         usage = CanonicalUsage(input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
-    result = estimate_usage_cost(model, usage, provider=provider, base_url=base_url)
+    result = estimate_usage_cost(
+        model, usage, provider=provider, base_url=base_url, billing_time=billing_time
+    )
     return float(result.amount_usd or 0.0), result.status
 
 
@@ -259,7 +267,7 @@ class InsightsEngine:
                                           "api_calls": 0, "tool_calls": 0, "cost": 0.0, "actual_cost": 0.0})
 
         def _accumulate(model, provider, base_url, session_id, counts: dict[str, int], *,
-                        stored_cost=None, actual_cost=None, cost_status=None):
+                        stored_cost=None, actual_cost=None, cost_status=None, started_at=None):
             model = model or "unknown"
             d: dict[str, Any] = model_data[_short_model(model)]
             d["sessions"].add(session_id)
@@ -269,13 +277,16 @@ class InsightsEngine:
             d["api_calls"] += counts["api_call_count"]
             if stored_cost is None:
                 estimate, status = _estimate_cost(model, counts["input_tokens"], counts["output_tokens"], cache_read_tokens=counts["cache_read_tokens"],
-                                                  cache_write_tokens=counts["cache_write_tokens"], provider=provider or None, base_url=base_url)
+                                                  cache_write_tokens=counts["cache_write_tokens"], provider=provider or None, base_url=base_url,
+                                                  billing_time=(datetime.fromtimestamp(started_at, tz=UTC)
+                                                                if started_at is not None else None))
             else:
                 estimate, status = float(stored_cost or 0.0), cost_status or "unknown"
             d["cost"] += estimate
             d["actual_cost"] += float(actual_cost or 0.0)
             d["cost_status"] = status
             d["has_pricing"] = has_known_pricing(model, provider or None, base_url) or d.get("has_pricing", False)
+        session_started_at = {s["id"]: s.get("started_at") for s in sessions}
         usage_totals = defaultdict(lambda: dict.fromkeys(count_keys, 0) | {"estimated_cost_usd": 0.0, "actual_cost_usd": 0.0})
         for r in self._get_model_usage(cutoff, source):
             totals: dict[str, Any] = usage_totals[r["session_id"]]
@@ -284,9 +295,13 @@ class InsightsEngine:
                 totals[key] += counts[key]
             totals["estimated_cost_usd"] += r["estimated_cost_usd"] or 0.0
             totals["actual_cost_usd"] += r["actual_cost_usd"] or 0.0
+            started_at = r.get("started_at")
+            if started_at is None:
+                started_at = session_started_at.get(r["session_id"])
             _accumulate(r["model"], r["billing_provider"], r.get("billing_base_url"), r["session_id"], counts,
                         stored_cost=r["estimated_cost_usd"] if r.get("cost_status") or r.get("cost_source") else None,
-                        actual_cost=r["actual_cost_usd"], cost_status=r.get("cost_status"))
+                        actual_cost=r["actual_cost_usd"], cost_status=r.get("cost_status"),
+                        started_at=started_at)
         # Reconcile against the aggregate row: covers legacy sessions,
         # interrupted migrations, and absolute cumulative updates without
         # double-counting already-attributed route deltas.
@@ -298,7 +313,8 @@ class InsightsEngine:
             residual_actual = max(0.0, float(s.get("actual_cost_usd") or 0.0) - totals["actual_cost_usd"])
             if any(residual.values()) or residual_cost or residual_actual:
                 _accumulate(s.get("model"), s.get("billing_provider"), s.get("billing_base_url"), s["id"], residual,
-                            stored_cost=residual_cost, actual_cost=residual_actual, cost_status=s.get("cost_status"))
+                            stored_cost=residual_cost, actual_cost=residual_actual, cost_status=s.get("cost_status"),
+                            started_at=s.get("started_at"))
         for s in sessions:
             if s.get("tool_call_count"):
                 model_data[_short_model(s.get("model"))]["tool_calls"] += s["tool_call_count"]

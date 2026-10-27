@@ -81,7 +81,7 @@ from gateway.platforms.helpers import ThreadParticipationTracker, hash_for_log
 from plugins.platforms.matrix.media_download import MatrixMediaTooLarge, download_mxc_capped, read_body_capped
 from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
-from plugins.platforms.matrix.catch_up import MatrixCatchUpMixin, persistent_sync_store, resolve_catch_up_window
+from plugins.platforms.matrix.catch_up import MatrixCatchUpMixin, resolve_catch_up_window
 from plugins.platforms.matrix.adapter_sync import _is_permanent_matrix_auth_error
 from plugins.platforms.matrix.voice_mention import ParkedVoices, VoiceGate, has_voice_marker, is_voice_event
 
@@ -1179,8 +1179,7 @@ class MatrixAdapter(MatrixCatchUpMixin, BasePlatformAdapter):
         self._client = client
         if not await self._connect_authenticate(client, api):
             return False
-        if self._catch_up_window:
-            client.sync_store = persistent_sync_store(self._store_dir, self._user_id)
+        self._prepare_catch_up_store(client)
         if self._encryption and not await self._connect_setup_e2ee(client, api, state_store):
             return False
         from mautrix.client import InternalEventType as IntEvt

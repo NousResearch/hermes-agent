@@ -1415,11 +1415,12 @@ class CompactionWindowMixin:
 
     def _adopt_prepared_summary(self, prepared: PreparedSummary) -> str:
         """Adopt a prepared summary as an inline summary call would have left it; returns the handoff text."""
+        from agent.compaction.background import with_live_background_section
         from agent.compaction.modes.prepared import adopt
 
         adopt(self, prepared)
         # The pass wrote its recovery text for the tools of its moment (or of the agent that saved it): name
-        # session_search only if this session can call it now.
+        # session_search only if this session can call it now. Background processes may have started or ended since.
         if self._previous_summary:
-            self._previous_summary = self._regate_recovery_text(self._previous_summary)
-        return self._regate_recovery_text(prepared.summary)
+            self._previous_summary = self._regate_recovery_text(with_live_background_section(self, self._previous_summary))
+        return self._regate_recovery_text(with_live_background_section(self, prepared.summary))

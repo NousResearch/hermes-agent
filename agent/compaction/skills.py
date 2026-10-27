@@ -136,9 +136,10 @@ _LEAN_USER_MESSAGE_MAX_CHARS = 4_000
 # The oldest quoted message (the task brief, once carried) is exempt from the per-message cap up to half the budget.
 _LEAN_OPENING_MESSAGE_MAX_CHARS = _LEAN_USER_MESSAGES_BUDGET_CHARS // 2
 _LEAN_USER_MESSAGES_HEADING = "## User Messages (verbatim, newest first)"
+_LEAN_BACKGROUND_HEADING = "## Background Processes (still running)"  # agent/compaction/background.py builds it
 _LEAN_RECOVERY_HEADING = "## Context Recovery"
 # The sections code builds and owns; a summarizer's copy of one is never committed.
-CODE_BUILT_HEADINGS = (_LEAN_ANCHOR_HEADING, _LEAN_USER_MESSAGES_HEADING, _LEAN_RECOVERY_HEADING)
+CODE_BUILT_HEADINGS = (_LEAN_ANCHOR_HEADING, _LEAN_USER_MESSAGES_HEADING, _LEAN_BACKGROUND_HEADING, _LEAN_RECOVERY_HEADING)
 _SYNTHETIC_USER_ROW_PREFIXES = (
     "[System:", "[CONTEXT", "[PRIOR CONTEXT", "[IMPORTANT: Background", HOOK_WAKE_PREFIX,
     "[Your active task list", "[Planning state preserved", "[ASYNC DELEGATION", "[OUT-OF-BAND", "Cronjob Response:",
@@ -252,18 +253,18 @@ class CarriedSections:
     anchors: tuple[AnchorEntry, ...] = ()  # rank order, counts included
 
 
-def _code_built_section_spans(text: str) -> list[tuple[int, int, str]]:
+def _code_built_section_spans(text: str, built: Sequence[str] = CODE_BUILT_HEADINGS) -> list[tuple[int, int, str]]:
     """``(start, end, heading)`` of every code-built section in *text*: a line that is exactly one of
-    :data:`CODE_BUILT_HEADINGS` (a quoted ``> ## ...`` line is quote content) up to the next ``## `` line. Lines
+    *built* (a quoted ``> ## ...`` line is quote content) up to the next ``## `` line. Lines
     split on ``\\n`` only, where the quote renderer adds its ``> ``: a lone CR or U+2028 inside a quote stays in it."""
     headings = [(match.start(), match.group().rstrip()) for match in _HEADING_LINE_RE.finditer(text)]
     ends = [start for start, _ in headings[1:]] + [len(text)]
-    return [(start, end, heading) for (start, heading), end in zip(headings, ends) if heading in CODE_BUILT_HEADINGS]
+    return [(start, end, heading) for (start, heading), end in zip(headings, ends) if heading in built]
 
 
-def without_code_built_sections(text: str) -> str:
-    """*text* without any code-built section, wherever it sits; narrative after a copied section stays."""
-    spans = _code_built_section_spans(text)
+def without_code_built_sections(text: str, built: Sequence[str] = CODE_BUILT_HEADINGS) -> str:
+    """*text* without the *built* sections, wherever they sit; narrative after a copied section stays."""
+    spans = _code_built_section_spans(text, built)
     for start, end, _ in reversed(spans):
         text = text[:start] + text[end:]
     return text.rstrip() if spans else text

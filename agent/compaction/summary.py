@@ -50,6 +50,7 @@ from agent.compaction.assembly import (
     _typed_user_text,
     is_before_summary,
 )
+from agent.compaction.background import _build_background_section
 from agent.compaction.skills import (
     _LEAN_SESSION_LOG_SECTION,
     _LEAN_USER_MESSAGES_HEADING,
@@ -1105,6 +1106,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         return summary.rstrip() + "".join((
             _redact_compaction_text(_build_anchor_index(turns_to_summarize, searchable=searchable, carried=carried.anchors)),
             _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, carried=carried.quotes[-1:])),
+            _redact_compaction_text(_build_background_section(self)),
             _build_recovery_footer(self._session_id, len(turns_to_summarize), searchable=searchable),
         ))
 

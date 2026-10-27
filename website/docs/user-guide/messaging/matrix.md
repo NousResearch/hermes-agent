@@ -331,6 +331,18 @@ message in the room or the room has gone 10 minutes without a notice. Set
 `gateway.bot_loop_guard.bot_replies_expect_reply: true` in `config.yaml` for a
 workflow that needs back-and-forth (still capped at `max_hops`, default 4).
 
+### Messages sent while the gateway is offline
+
+Startup drops old events by default. Opt in with `config.yaml` (seconds, clamped to 0–86400; default `0`):
+```yaml
+platforms:
+  matrix:
+    extra:
+      catch_up_window_seconds: 3600
+```
+On restart, a saved per-profile sync cursor makes the newest 20 old messages within the window eligible; normal room, ignore-pattern, and mention rules still apply. The first start has no saved cursor and does not replay history.
+Limited timelines after long downtime are logged; their gaps are not recovered. The cursor is saved before dispatch: a crash mid-batch loses messages rather than duplicating them. See also Telegram's [drop_pending_on_cold_boot](./telegram.md) and Discord's [missed_message_backfill](./discord.md).
+
 Outbound whole-room notifications are disabled by default. Keep
 `MATRIX_ALLOW_ROOM_MENTIONS=false` unless the bot is explicitly allowed to wake
 the whole room with `@room`.
@@ -587,6 +599,7 @@ such as `!important` remain normal chat messages.
 
 **Cause**: The host's system clock is set ahead of real time. The Matrix adapter applies a 5-second startup-grace filter (`event_ts < startup_ts - 5`) to ignore events replayed from initial sync. When the wall clock is ahead, every incoming event looks "older than startup" and is dropped before reaching the message handler — the bot appears connected but never replies. See [#12614](https://github.com/NousResearch/hermes-agent/issues/12614).
 
+Offline catch-up only exempts selected startup events; it does not fix clock skew.
 **Symptom**: Gateway log shows `Matrix: dropped N live events as 'too old' more than 30s after startup`.
 
 **Fix**: Sync the host clock with NTP and restart the bot:

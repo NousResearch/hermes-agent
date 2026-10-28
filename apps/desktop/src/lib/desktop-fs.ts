@@ -51,8 +51,23 @@ function connectionCacheKey(connection: HermesConnection | null) {
   return `${connection.mode || 'local'}:${connection.remoteKind || ''}:${connection.profile || ''}:${target}`
 }
 
-export function desktopFsCacheKey(connection: HermesConnection | null = $connection.get()) {
-  return connectionCacheKey(connection)
+/** Identity of the backend an FS read lands on. With a session scope it is the session
+ *  owner's (see `fsRoute`), so two Bots on one connection never share cached listings. */
+export function desktopFsCacheKey(
+  connection: HermesConnection | null = $connection.get(),
+  scope?: DesktopFsSessionScope
+) {
+  const owner = scope?.sessionId ? sessionFileOwnerScope(scope.sessionId) : null
+
+  if (!owner || !connection) {
+    return connectionCacheKey(connection)
+  }
+
+  return connectionCacheKey({
+    ...connection,
+    ...(owner.connectionId ? { connectionId: owner.connectionId } : {}),
+    profile: owner.profile
+  })
 }
 
 export function isDesktopFsRemoteMode() {
@@ -355,14 +370,14 @@ export async function readDesktopFileDataUrlLocalFirst(path: string): Promise<st
   return readDesktopFileDataUrl(path)
 }
 
-export async function desktopGitRoot(path: string): Promise<string | null> {
+export async function desktopGitRoot(path: string, scope?: DesktopFsSessionScope): Promise<string | null> {
   const desktop = bridge()
 
   if (!isDesktopFsRemoteMode()) {
     return desktop.gitRoot ? desktop.gitRoot(path) : null
   }
 
-  return (await remoteFsApi<{ root: string | null }>(fsPath('git-root', path))).root
+  return (await remoteFsApi<{ root: string | null }>(fsPath('git-root', path), undefined, fsRoute(scope).owner)).root
 }
 
 export async function desktopDefaultCwd(scope?: DesktopFsSessionScope): Promise<{ branch: string; cwd: string } | null> {

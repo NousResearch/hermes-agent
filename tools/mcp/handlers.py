@@ -820,11 +820,11 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
     def _factory(server_name: str, tool_timeout: float):
         def _handler(args: dict, **kwargs) -> str:
             from tools.mcp import manager as _discovery  # health: allow PLC0415 -- avoid handlers<->manager cycle
+            if required and not args.get(required):
+                return tool_error(f"Missing required parameter '{required}'")
             server = _discovery._get_connected_server_for_call(server_name)
             if not server or not server.session:
                 return tool_error(f"MCP server '{server_name}' is not connected")
-            if required and not args.get(required):
-                return tool_error(f"Missing required parameter '{required}'")
 
             statuses: dict = {}
             rejections: dict = {}

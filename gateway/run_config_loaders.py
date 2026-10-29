@@ -380,18 +380,27 @@ class GatewayConfigLoadersMixin:
             return
         # Per-session field write: a lazy ``_session_reasoning_overrides = {}`` init replaced the
         # WHOLE dict, racing concurrent sessions; a SessionState field reset cannot cross sessions.
-        self._session_state(session_key).conversation.reasoning_override = (
-            None if reasoning_config is None else dict(reasoning_config)
-        )
+        conversation = self._session_state(session_key).conversation
+        conversation.reasoning_override = None if reasoning_config is None else dict(reasoning_config)
+        # Until the persisted copy is nulled, a clear stays pending: the rehydrate below must not
+        # restore the override the user just cleared, and it retries the write each turn.
+        conversation.reasoning_clear_pending = reasoning_config is None
         # Write through so the override survives a gateway restart, mirroring the /model leg.
         # Clearing (None) nulls the persisted field too, so a later rehydrate cannot undo it.
         store = getattr(self, "session_store", None)
         if store is None:
             return
         try:
-            store.set_reasoning_override(session_key, reasoning_config)
+            landed = store.set_reasoning_override(session_key, reasoning_config)
+            if reasoning_config is None and not landed:
+                # No entry (or the route moved): the clear is done only once no persisted
+                # copy remains to resurrect.
+                landed = store.get_reasoning_override(session_key) is None
         except Exception:
             logger.debug("Failed to persist session reasoning override", exc_info=True)
+            return
+        if reasoning_config is not None or landed:
+            conversation.reasoning_clear_pending = False
 
     def _rehydrate_session_reasoning_override(self, session_key: str) -> None:
         """Lazily restore a persisted /reasoning override after a restart (mirrors
@@ -403,6 +412,18 @@ class GatewayConfigLoadersMixin:
             return
         store = getattr(self, "session_store", None)
         if store is None:
+            return
+        if state is not None and state.conversation.reasoning_clear_pending:
+            # A clear whose write-through failed: retry it, and never restore the stale copy.
+            try:
+                landed = store.set_reasoning_override(session_key, None)
+                if not landed:
+                    landed = store.get_reasoning_override(session_key) is None
+            except Exception:
+                logger.debug("Retry of a failed reasoning-override clear failed", exc_info=True)
+                return
+            if landed:
+                state.conversation.reasoning_clear_pending = False
             return
         try:
             persisted = store.get_reasoning_override(session_key)

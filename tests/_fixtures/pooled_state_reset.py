@@ -413,12 +413,17 @@ def _reset_approval_state() -> None:
     if gate is not None:
         for name in (
             "_session_approved", "_session_yolo", "_launch_yolo_applied",
-            "_permanent_approved", "_permanent_approved_by_home", "_denial_tally",
+            "_permanent_approved", "_permanent_approved_by_home",
             "_gateway_queues", "_gateway_notify_cbs", "_permanent_baseline_by_home",
         ):
             obj = getattr(gate, name, None)
             if isinstance(obj, (dict, set)):
                 obj.clear()
+    breaker = sys.modules.get("approval.denial_breaker")
+    if breaker is not None:
+        obj = getattr(breaker, "_denial_tally", None)
+        if isinstance(obj, dict):
+            obj.clear()
     for mod_name, attrs in (
         ("approval.clarify_gateway", ("_entries", "_session_index")),
         ("approval.slash_confirm", ("_pending",)),

@@ -103,6 +103,8 @@ export interface ApprovalRequest extends KeyedPrompt {
   /** What the backend knows about that boundary (`ApprovalRequestParams.boundary`). */
   boundary?: ApprovalBoundary
   serverRequestId?: string
+  // Guardian-LLM explanation of why the command escalated ('' / absent = none).
+  smartReason?: string
   smartDenied?: boolean
   /** The folder (`access`) or site (`network`) the card names. */
   target?: ApprovalTarget
@@ -353,6 +355,7 @@ interface PendingApprovalPayload {
   path?: unknown
   request_id?: unknown
   risk?: unknown
+  smart_reason?: unknown
   smart_denied?: boolean
   why?: unknown
 }
@@ -608,6 +611,7 @@ export async function replayPendingApproval(gateway: ApprovalGateway | null, ses
         description: typeof pending.description === 'string' ? pending.description : 'dangerous command',
         requestId: pending.request_id,
         sessionId,
+        smartReason: typeof pending.smart_reason === 'string' ? pending.smart_reason : undefined,
         smartDenied: pending.smart_denied === true,
         why: typeof pending.why === 'string' && pending.why ? pending.why : undefined,
         ...approvalKindFields(pending as Record<string, unknown>)

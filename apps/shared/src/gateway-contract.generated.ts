@@ -5771,6 +5771,8 @@ export interface CanonicalPendingPrompt {
   restored?: boolean | null
   why?: string | null
   effect?: Record<string, unknown> | null
+  smart_reason?: string | null
+  smart_denied?: boolean | null
 }
 export interface CanonicalSnapshotInfo {
   provider?: string | null

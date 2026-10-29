@@ -150,6 +150,10 @@ class CanonicalPendingPrompt(Result):
     # A connector approval's effect summary (tools/connectors/effects.py::redact_effect), so a resumed
     # viewer redraws the same card. Absent for every other prompt and from an owner that predates it.
     effect: dict[str, JsonValue] | None = None
+    # Guardian escalation context (approval-explain): why the guardian escalated, and
+    # whether it denied (the card then offers once/deny only).
+    smart_reason: str | None = None
+    smart_denied: bool | None = None
 
 
 class CanonicalSnapshotInfo(SessionInventoryFields):

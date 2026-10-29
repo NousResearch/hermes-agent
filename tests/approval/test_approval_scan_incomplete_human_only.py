@@ -85,7 +85,7 @@ def test_a_hardline_verb_after_budget_tripping_padding_still_hard_refuses(lines,
 
 def _smart_approves(monkeypatch, gate):
     gate("smart")
-    guardian = MagicMock(return_value="approve")
+    guardian = MagicMock(return_value=("approve", ""))
     monkeypatch.setattr(approval_smart, "_smart_approve", guardian)
     return guardian
 

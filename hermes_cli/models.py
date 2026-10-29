@@ -2060,10 +2060,10 @@ def clear_provider_models_cache(provider: Optional[str] = None) -> None:
                     path.unlink()
                 return
             cache = _load_provider_models_cache()
-            normalized = _normalized_cache_slug(provider)
-            if normalized in cache:
-                del cache[normalized]
-                _save_provider_models_cache(cache)
+            normalized = _normalized_cache_slug(provider)  # ``custom:<url>`` drops that endpoint under every key
+            kept = {key: entry for key, entry in cache.items() if key.partition("#")[0] != normalized}
+            if len(kept) < len(cache):
+                _save_provider_models_cache(kept)
 
         write_under_cache_lock(path, clear_file)
         if provider is None or _normalized_cache_slug(provider) == "openrouter":

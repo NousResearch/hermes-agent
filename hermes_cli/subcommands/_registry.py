@@ -61,6 +61,7 @@ class CliHandlers:
     cmd_slack: Callable
     cmd_status: Callable
     cmd_tools: Callable
+    cmd_tts: Callable
     cmd_uninstall: Callable
     cmd_update: Callable
     cmd_verify: Callable
@@ -389,6 +390,12 @@ def _reg_memory(sp, _p, h: CliHandlers) -> None:
     build_memory_parser(sp, cmd_memory=h.cmd_memory)
 
 
+def _reg_tts(sp, _p, h: CliHandlers) -> None:
+    from hermes_cli.subcommands.tts import build_tts_parser
+
+    build_tts_parser(sp, cmd_tts=h.cmd_tts)
+
+
 def _reg_tools(sp, _p, h: CliHandlers) -> None:
     from hermes_cli.subcommands.tools import build_tools_parser
 
@@ -556,6 +563,7 @@ SUBCOMMAND_ENTRIES: tuple[SubcommandEntry, ...] = (
     SubcommandEntry(("clipboard",), _reg_clipboard),
     SubcommandEntry(("journey", "learning", "memory-graph"), _reg_journey),
     SubcommandEntry(("memory",), _reg_memory),
+    SubcommandEntry(("tts",), _reg_tts),
     SubcommandEntry(("tools",), _reg_tools),
     SubcommandEntry(("computer-use",), _reg_computer_use),
     SubcommandEntry(("mcp",), _reg_mcp),

@@ -268,11 +268,26 @@ def recover_api_turns(adapter):
             recover_authority_api_turns(adapter, authority)
 
 
-def recover_authority_api_turns(adapter, authority):
+def _collect_unheld_api_images_off_loop(store):
+    """Startup's retained-image sweep reads every transcript row (``_history_mentions``): on a large
+    store that is minutes of CPU, and run inline it blocked the event loop past the liveness
+    watchdog, so every restart was killed with exit 75 and retried until the page cache was warm.
+    Run it on a daemon thread instead, in the caller's owner scope (``copy_context`` carries the
+    profile's home override). Concurrent turns are safe: ``release_unheld_media`` re-checks holders
+    under the write lock, as the post-delete sweep in ``api_server`` already relies on; a store
+    failure is logged inside ``collect_unheld_api_images``."""
+    import contextvars
+    import threading
     from gateway.session_ingress_media import collect_unheld_api_images
+    ctx = contextvars.copy_context()
+    threading.Thread(target=ctx.run, args=(collect_unheld_api_images, store),
+                     name='api-image-startup-sweep', daemon=True).start()
+
+
+def recover_authority_api_turns(adapter, authority):
     import logging
     store = authority_persistence(authority)
-    collect_unheld_api_images(store)
+    _collect_unheld_api_images_off_loop(store)
     from gateway.session_api_media import compact_settled_api_payloads
     compact_settled_api_payloads(store)
     targets = sorted(store.admissions.pending_targets(statuses=frozenset({'queued'}), principal_id='api'))

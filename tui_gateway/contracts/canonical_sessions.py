@@ -164,6 +164,10 @@ class CanonicalPendingPrompt(Result):
     effect: dict[str, JsonValue] | None = None
     # A file write's change. Absent for every other prompt and from an owner that predates it.
     file_diff: ApprovalFileDiff | None = None
+    # Guardian escalation context (approval-explain): why the guardian escalated, and
+    # whether it denied (the card then offers once/deny only).
+    smart_reason: str | None = None
+    smart_denied: bool | None = None
 
 
 class CanonicalSnapshotInfo(SessionInventoryFields):

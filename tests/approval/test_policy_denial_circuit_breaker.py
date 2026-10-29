@@ -8,6 +8,7 @@ import pytest
 
 from agent import message_metadata
 from approval import context as approval_context
+from approval import denial_breaker as D
 from approval import gate as A
 from tools.results import POLICY_STOP_KEY
 
@@ -22,7 +23,7 @@ def headless(monkeypatch):
                  "HERMES_INTERACTIVE", "HERMES_SESSION_PLATFORM", "HERMES_YOLO_MODE"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(A, "_YOLO_MODE_FROZEN", False)
-    monkeypatch.setattr(A, "_denial_tally", {})
+    monkeypatch.setattr(D, "_denial_tally", {})
     token = approval_context.set_current_session_key(SESSION_KEY)
     # Every production refusal runs inside a turn (``begin_turn_token``); without one there is no turn to count in.
     turn = message_metadata._CURRENT_TURN_TOKEN.set("policy-breaker-test-turn")
@@ -66,7 +67,7 @@ def test_the_count_belongs_to_one_turn_of_the_headless_session(monkeypatch):
 
     assert turn("monday") == turn("tuesday") == [False, False, True]
     # The reviewer's count for a person's own turns on the same session key is untouched.
-    assert SESSION_KEY not in A._denial_tally
+    assert SESSION_KEY not in D._denial_tally
 
 
 def test_a_refusal_outside_any_turn_never_carries_the_stop_text(monkeypatch):
@@ -81,7 +82,7 @@ def test_a_refusal_outside_any_turn_never_carries_the_stop_text(monkeypatch):
         message_metadata._CURRENT_TURN_TOKEN.reset(outer)
     assert [r["approved"] for r in first + second] == [False] * 5
     assert not any(BREAKER_MARKER in r["message"] for r in first + second)
-    assert A._denial_tally == {}
+    assert D._denial_tally == {}
 
 
 # --- The tool-loop guardrail must not contradict the stop text on the same tool result ---------------------------
@@ -125,7 +126,7 @@ def test_policy_refusals_without_the_stop_text_keep_the_hint(monkeypatch):
     from agent.tool_guardrails import ToolCallGuardrailController
 
     monkeypatch.setenv(*_CONTEXTS["cron_mode"])
-    monkeypatch.setattr(A, "_get_denial_breaker_threshold", lambda: 0)
+    monkeypatch.setattr(D, "_get_denial_breaker_threshold", lambda: 0)
     controller = ToolCallGuardrailController()
     seen = [_guarded(controller, "terminal", {"command": c}, _terminal_result(c)) for c in _DANGEROUS[:3]]
     assert [BREAKER_MARKER in s for s in seen] == [False, False, False]
@@ -211,7 +212,7 @@ def test_file_write_gate_refusals_without_the_stop_text_keep_the_hint(monkeypatc
     from agent.tool_guardrails import ToolCallGuardrailController
 
     monkeypatch.setenv(*_CONTEXTS["cron_mode"])
-    monkeypatch.setattr(A, "_get_denial_breaker_threshold", lambda: 0)
+    monkeypatch.setattr(D, "_get_denial_breaker_threshold", lambda: 0)
     calls, _ = _file_tool_calls()
     controller = ToolCallGuardrailController()
     raw = [(args, call()) for args, call in calls[tool]]

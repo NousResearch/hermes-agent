@@ -298,7 +298,7 @@ def trace(monkeypatch) -> dict[State, Outcome]:
 
     def ask_guardian(_command, _description):
         guardian["calls"] += 1
-        return guardian["verdict"]
+        return guardian["verdict"], ""
 
     monkeypatch.setattr(approval_smart, "_smart_approve", ask_guardian)
     config, stamp, backends = None, time.time() - 3600, {}

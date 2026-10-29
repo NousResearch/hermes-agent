@@ -22,6 +22,7 @@ from typing import Any, Callable, Iterable, Optional
 
 from utils import env_var_enabled, is_truthy_value
 from agent.i18n import t
+from agent.redact import redact_sensitive_text
 from agent.safe_worker_policy import _current_policy
 from hermes_constants import get_hermes_home_override, hermes_home_key
 from home_retirement import per_home
@@ -41,6 +42,7 @@ from approval.context import (
     _should_fall_through_to_cli_approval,
     get_current_session_key,
 )
+from approval.denial_breaker import _denial_breaker_addendum, _record_denial, _reset_denials
 from approval.detection.git_discard import MIRROR_DESCRIPTION
 from approval.detection.patterns import (
     DISK_WIPE_DESCRIPTIONS, NEVER_SAVED_DESCRIPTIONS, disk_wipe,
@@ -84,59 +86,6 @@ _launch_yolo_applied: set[str] = set()
 _permanent_approved: set = set()
 # Routed multiplex profiles: one permanent allowlist per profile home (see ``_permanent_set``).
 _permanent_approved_by_home: dict[str, set] = per_home({}, _lock)
-
-# --- Consecutive-denial circuit breaker for smart approvals ---------------------------------------------------------
-# Each retry of a smart-denied command burns another guardian LLM call. After ``approvals.denial_breaker_threshold``
-# consecutive guardian DENY verdicts in one session (default 3; 0 disables) the deny message escalates to a hard-stop
-# instruction; any approval resets the tally. Only TOOL RESULT text changes — no history surgery, no interrupts — so
-# it is prompt-cache-invariant. Capped so short-lived keys cannot grow it without bound: least recent evicted.
-_denial_tally: dict[str, int] = {}
-_DENIAL_TALLY_MAX_SESSIONS = 256
-
-
-def _get_denial_breaker_threshold() -> int:
-    """``approvals.denial_breaker_threshold``: default 3; 0 or negative disables."""
-    try:
-        return int(approval_context._get_approval_config().get("denial_breaker_threshold", 3))
-    except (ValueError, TypeError):
-        return 3
-
-
-def _record_denial(session_key: str) -> int:
-    """Increment and return the session's consecutive guardian-denial count. Pop-and-reinsert
-    keeps actively-denying sessions at the most-recent end so eviction drops idle keys."""
-    with _lock:
-        count = _denial_tally.pop(session_key, 0) + 1
-        _denial_tally[session_key] = count
-        while len(_denial_tally) > _DENIAL_TALLY_MAX_SESSIONS:
-            _denial_tally.pop(next(iter(_denial_tally)))
-        return count
-
-
-def _reset_denials(session_key: str) -> None:
-    """Clear the session's consecutive-denial tally (an approval happened)."""
-    with _lock:
-        _denial_tally.pop(session_key, None)
-
-
-def _denial_breaker_addendum(session_key: str) -> str:
-    """Escalated hard-stop text once the breaker has tripped, else ''. Read-only: callers
-    increment via :func:`_record_denial`; the text is appended verbatim to the deny message."""
-    with _lock:
-        count = _denial_tally.get(session_key, 0)
-    threshold = _get_denial_breaker_threshold()
-    if threshold <= 0 or count < threshold:
-        return ""
-    # WARNING: a blocked guardian call is a real event the operator needs to see (#82846).
-    logger.warning(
-        "Smart-approval circuit breaker tripped for session %s: %d consecutive denials (threshold %d)",
-        session_key, count, threshold,
-    )
-    return (
-        f" CIRCUIT BREAKER: {count} consecutive commands were blocked by "
-        "the security reviewer. STOP attempting variations of this "
-        "operation. Report the blocked operation to the user and either ask them to run it manually or use /approve."
-    )
 
 # --- Gateway approval queue (the blocking wait loop lives in approval_gateway_wait) ---------------------------------
 
@@ -1283,30 +1232,34 @@ _ACTION_GATE = _GateSpec(
 
 def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: str,
                 pattern_keys: list[str], session_key: str, *,
-                human_present: bool) -> tuple[dict | None, bool]:
-    """Guardian-LLM step -> ``(result, smart_denied_for_owner)``: a result ends the gate;
-    ``smart_denied_for_owner`` means an interactive owner may still override the DENY for this
-    one operation (once/deny only, nothing persists).
+                human_present: bool) -> tuple[dict | None, bool, str]:
+    """Guardian-LLM step -> ``(result, smart_denied_for_owner, smart_reason)``: a result ends
+    the gate; ``smart_denied_for_owner`` means an interactive owner may still override the
+    DENY for this one operation (once/deny only, nothing persists). ``smart_reason`` is the
+    guardian's short explanation for a non-approve verdict ('' when it gave none), shown
+    on the human approval card so the escalation explains itself.
 
     APPROVE approves this command only — pattern-level persistence would let one benign
     command suppress review of later commands in the same broad detector category. A DENY
     counts toward the denial breaker even when an owner may override it. ESCALATE follows the
     normal, potentially persistent manual behavior.
     """
-    verdict = _smart_verdict(command, description, pattern_key, pattern_keys, session_key)
+    verdict, reason = _smart_verdict(command, description, pattern_key, pattern_keys, session_key)
     if verdict == "cancelled":
         return _denied(spec.gateway_refused.format(reason="was stopped before its safety review finished", reason_addendum="",
                                                    timeout_addendum="", breaker="", description=description),
-                       pattern_key=pattern_key, description=description, outcome="cancelled", noun=spec.noun), False
+                       pattern_key=pattern_key, description=description, outcome="cancelled", noun=spec.noun), False, ""
     if verdict == "approve":
         _reset_denials(session_key)
         logger.debug(spec.smart_log.format(command=command[:60], description=description, session_key=session_key))
-        return {"approved": True, "message": None, "smart_approved": True, "description": description}, False
+        return {"approved": True, "message": None, "smart_approved": True, "description": description}, False, ""
     if verdict != "deny":
-        return None, False
+        return None, False, reason
     _record_denial(session_key)
     if human_present:
-        return None, True
+        return None, True, reason
+    if reason:
+        logger.info("Smart approvals: unattended DENY (%s): %s", description, reason)
     return {
         # Unattended programmatic platforms (webhook/msgraph_webhook/ api_server): respect unattended_mode
         # config. Resolves instantly — never a pending approval nobody can answer (#37284, #87509).
@@ -1314,7 +1267,22 @@ def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: st
         "message": (f"BLOCKED by smart approval: {description}. The command was assessed as genuinely "
                     f"dangerous. Do NOT retry.{_denial_breaker_addendum(session_key)}"),
         "smart_denied": True,
-    }, True
+    }, True, reason
+
+
+def _apply_smart_fields(data: dict, smart_denied: bool, smart_reason: str) -> None:
+    """Merge the guardian's escalation context into a gateway approval payload.
+
+    ``smart_denied`` strips the persistent choices (the card only offers once/deny);
+    ``smart_reason`` is the guardian's own explanation for the escalation — the card
+    renders it so the user sees WHY, not just the detector category. It is already
+    redacted+sanitized at the source; redact again here so the payload boundary stays
+    the trust boundary even if a caller hands in a raw reason. Absent when empty.
+    """
+    if smart_denied:
+        data["smart_denied"] = True
+    if smart_reason:
+        data["smart_reason"] = redact_sensitive_text(smart_reason, force=True)
 
 
 def _human_decision(spec: _GateSpec, *, command: str, description: str, pattern_key: str, preview=None, **ask) -> dict:
@@ -1369,10 +1337,12 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     from agent.redact import redact_approval_display
 
     smart_denied = False
+    smart_reason = ""
     manual_only = not SMART_MANUAL_ONLY_DESCRIPTIONS.isdisjoint(pattern_keys)
     if smart and not manual_only:
-        result, smart_denied = _smart_gate(spec, command, description, pattern_key, pattern_keys,
-                                           session_key, human_present=is_cli or is_gateway or is_ask)
+        result, smart_denied, smart_reason = _smart_gate(
+            spec, command, description, pattern_key, pattern_keys,
+            session_key, human_present=is_cli or is_gateway or is_ask)
         if result is not None:
             return result
     pending_body = pending_body() if pending_body else None
@@ -1458,6 +1428,9 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             data.update(_kind_field(kind, [{**job, "name": redact_approval_display(str(job.get("name") or "")),
                                              "summary": redact_approval_display(str(job.get("summary") or ""))}
                                             for job in jobs or ()]))
+            # Guardian escalation context (approval-explain): the card renders the reason the
+            # guardian gave. Redact again here so this projection stays the trust boundary.
+            _apply_smart_fields(data, smart_denied, smart_reason)
             # Typed rule an expired card may still save for next time (approval/expired_rules.py).
             data.update(rule_proposal_field(pattern_keys, allow_permanent=allow_permanent, kind=spec.noun))
             # Neither a once-only answer nor a card read from another account record shares a parallel call's prompt;

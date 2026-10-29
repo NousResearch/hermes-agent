@@ -14,7 +14,8 @@ def review(monkeypatch):
         calls = []
         answer = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=reply), finish_reason="stop")])
         monkeypatch.setattr("agent.auxiliary_client.call_llm", lambda **kw: calls.append(kw) or answer)
-        return _smart_approve(command, "flagged"), len(calls)
+        # _smart_approve returns (verdict, reason) since the guardian-reason PR; this test judges the verdict only.
+        return _smart_approve(command, "flagged")[0], len(calls)
     return run
 
 

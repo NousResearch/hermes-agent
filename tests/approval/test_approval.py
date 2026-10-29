@@ -56,7 +56,6 @@ class TestApprovalModeParsing:
 
 
 class TestSmartApproval:
-
     def test_smart_approval_does_not_allowlist_the_pattern_for_session(self, monkeypatch):
         session_key = "test-smart-per-command"
         command = "python -c \"print('hello')\""
@@ -71,7 +70,7 @@ class TestSmartApproval:
             lambda: {"mode": "smart"},
         )
         monkeypatch.setattr(approval_module, "_YOLO_MODE_FROZEN", False)
-        monkeypatch.setattr(approval_smart, "_smart_approve", lambda *_: "approve")
+        monkeypatch.setattr(approval_smart, "_smart_approve", lambda *_: ("approve", ""))
         approval_module.clear_session(session_key)
         approval_module._permanent_approved.clear()
 

@@ -1711,11 +1711,11 @@ def _kanban_config() -> dict:
 
 
 def resolve_dispatch_caps(max_spawn: Optional[int] = None) -> dict:
-    """Configured ``dispatch_once`` caps (``None`` = uncapped) for every manual entry point (#143222)."""
+    """Configured ``dispatch_once`` caps (``None`` = uncapped) and stale timeout (0 = off) for every manual entry point (#143222)."""
     cfg = _kanban_config()  # explicit max_spawn (--max / ?max=) replaces kanban.max_spawn only
     if max_spawn is None and type(raw_spawn := cfg.get("max_spawn")) is int:
         max_spawn = raw_spawn  # 0 pauses spawning, as the gateway reads it; a bool is a typo, not a cap
-    return {"max_spawn": max_spawn,
+    return {"max_spawn": max_spawn, "stale_timeout_seconds": _positive_int(cfg.get("dispatch_stale_timeout_seconds"), 0),
             "max_in_progress": resolve_max_in_progress(_positive_int(cfg.get("max_in_progress"), 0) or None),
             "max_in_progress_per_profile": _positive_int(cfg.get("max_in_progress_per_profile"), 0) or None,
             "default_assignee": a.strip() or None if isinstance(a := cfg.get("default_assignee"), str) else None}

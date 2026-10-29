@@ -470,7 +470,10 @@ class StreamDeliveryMixin:
         if not text:
             return
         note_first_output(self, "text")  # after the think/context scrubbers: hidden text never counts
-        self._stream_text_fired = True
+        # Re-check: a retry may have claimed the stream since the check at the top; a superseded writer
+        # must not mark the new stream's opening as already sent.
+        if not self._stream_writer_superseded():
+            self._stream_text_fired = True
         delivered = self._deliver_to_stream_callbacks(text)
         self._enqueue_stream_hook("on_stream_delta", delta=text, kind="text")
         if delivered:

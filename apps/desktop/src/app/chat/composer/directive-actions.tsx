@@ -19,6 +19,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { layoutRect, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { wantsNativeBrowser } from '@/lib/external-link'
+import { openResponseAnnotations } from '@/lib/response-annotations'
 import { cn } from '@/lib/utils'
 
 /** Moving between the chip and the pill crosses a gap where neither is hovered.
@@ -82,11 +83,31 @@ export function ComposerDirectiveActions({ editorRef }: { editorRef: RefObject<H
   }, [cancelHide])
 
   useEffect(() => {
+    const onActivateAnnotation = (event: MouseEvent | KeyboardEvent) => {
+      if (event instanceof KeyboardEvent && event.key !== 'Enter' && event.key !== ' ') {
+        return
+      }
+
+      const editor = editorRef.current
+      const chip = editor && actionableChipAt(event.target, editor)
+
+      if (chip?.dataset.refKind !== 'annotation') {
+        return
+      }
+
+      event.preventDefault()
+      event.stopPropagation()
+      const rect = chip.getBoundingClientRect()
+      const remove = event.target instanceof Element && Boolean(event.target.closest('[data-annotation-remove]'))
+      openResponseAnnotations({ value: chip.dataset.refId!, editable: true, anchor: rect, remove })
+      setAnchor(null)
+    }
+
     const onPointerOver = (event: PointerEvent) => {
       const editor = editorRef.current
       const chip = editor && actionableChipAt(event.target, editor)
 
-      if (!chip) {
+      if (!chip || chip.dataset.refKind === 'annotation') {
         return
       }
 
@@ -113,6 +134,8 @@ export function ComposerDirectiveActions({ editorRef }: { editorRef: RefObject<H
     const reanchor = () => setAnchor(current => (current ? anchorFor(current.chip) : null))
 
     document.addEventListener('pointerover', onPointerOver)
+    document.addEventListener('click', onActivateAnnotation, true)
+    document.addEventListener('keydown', onActivateAnnotation, true)
     document.addEventListener('pointerout', onPointerOut)
     window.addEventListener('scroll', reanchor, true)
     window.addEventListener('resize', reanchor)
@@ -121,6 +144,8 @@ export function ComposerDirectiveActions({ editorRef }: { editorRef: RefObject<H
     return () => {
       unsubscribeZoom()
       document.removeEventListener('pointerover', onPointerOver)
+      document.removeEventListener('click', onActivateAnnotation, true)
+      document.removeEventListener('keydown', onActivateAnnotation, true)
       document.removeEventListener('pointerout', onPointerOut)
       window.removeEventListener('scroll', reanchor, true)
       window.removeEventListener('resize', reanchor)

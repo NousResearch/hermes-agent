@@ -429,6 +429,8 @@ def _build_child_agent(
     child_session_ref["session_id"] = getattr(child, "session_id", "") or ""
     child._progress_identity_ref = child_session_ref
     child._delegate_context = context  # rides the first user turn, not the system prompt
+    # Capture before the parent turn unwires; detached registration can run later.
+    child._canonical_session_owner = getattr(parent_agent, "_canonical_session_owner", None)  # ty: ignore[missing-attribute]  # getattr with a literal name
     _apply_child_compression_cap(child, delegation_cfg)
     # A late background reply folds its cache miss into the chat it was spawned for, not a later session.
     bind_child_root(child, parent_agent)

@@ -57,9 +57,13 @@ def _deliver_through_router(monkeypatch, loop, *, live_error: str):
         sd, "_standalone_send",
         lambda t, content, media: standalone_calls.append(content) or (None, "You must pass the token from BotFather"))
     target_errors, delivery_errors = [], []
-    assert not sd._deliver_via_live_adapter(
+    delivered, fallback_media = sd._deliver_via_live_adapter(
         t, "the report", [], target_errors=target_errors, delivery_errors=delivery_errors, unverified_targets=[])
-    reached_or_pending = sd._deliver_standalone(t, "the report", [], target_errors, delivery_errors)
+    # Text-only job: a rejected live send retries that text and no attachments.
+    assert not delivered
+    assert fallback_media == []
+    reached_or_pending = sd._deliver_standalone(
+        t, "the report", fallback_media, target_errors, delivery_errors)
     assert bool(reached_or_pending) == (live_error == "send_path_degraded")
     return standalone_calls, delivery_errors
 

@@ -206,6 +206,12 @@ class LoopState:
     queued_turn: str = ""
     # Set in the /heartbeat form (``--later --forever``): ticks deliver as quietly as heartbeats did.
     quiet: bool = False
+    # sys-8xces5: (tick index, payload digest) of the last wakeup whose injection raised AFTER
+    # the prompt persisted as a role=user turn. Rolling that tick back re-fires the same '#N'
+    # prompt and duplicates the turn; ``fire_tick`` coalesces a re-render whose index+digest
+    # match instead of re-injecting. 0/"" = nothing landed-unconfirmed.
+    landed_tick: int = 0
+    landed_digest: str = ""
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)

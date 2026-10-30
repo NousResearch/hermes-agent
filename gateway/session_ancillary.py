@@ -496,7 +496,8 @@ def _owner_objects(authority, ref, *, include_fallback_evicted=False, stored=Non
     session_db = getattr(authority, 'persistence', None) if include_fallback_evicted else None
     return agent, subagent_records(
         agent, session_id=session_id, session_db=session_db, route=route, target_sids=stored,
-        include_fallback_evicted=include_fallback_evicted)
+        include_fallback_evicted=include_fallback_evicted,
+        session_owner=authority.sessions[ref.session_id])
 
 
 def physical_target(authority, ref):
@@ -567,10 +568,10 @@ def _has_fallback_evicted_ancestor(agent, target_sids, expected_db, route, regis
 
 
 def subagent_records(parent, session_id=None, *, session_db=None, route=None, include_fallback_evicted=True,
-                     target_sids=None):
+                     target_sids=None, session_owner=None):
     registry = sys.modules.get('agent.subagents.registry')
     target_sid = (session_id or getattr(parent, 'session_id', None)) if include_fallback_evicted else None
-    if registry is None or (parent is None and not target_sid):
+    if registry is None or (parent is None and not target_sid and session_owner is None):
         return []
     expected_db = session_db if session_db is not None else getattr(parent, '_session_db', None)
     effective_route = route if route is not None else getattr(parent, 'gateway_session_key', None)
@@ -579,8 +580,12 @@ def subagent_records(parent, session_id=None, *, session_db=None, route=None, in
     target_sids = _compression_lineage(expected_db, target_sid) if target_sids is None else target_sids
     with registry._active_subagents_lock:
         records = list(registry._active_subagents.values())
+        # The gateway-issued LiveSession token survives parent cache rebuilds but not a replaced
+        # conversation, so it is the exact owner match; the lineage and fallback-evicted rows below
+        # follow read-only roster convenience and never authenticate control or tail.
         owned = {id(record): record for record in records
-                 if (parent is not None and registry._is_descendant_of(record.get('agent'), parent))
+                 if (session_owner is not None and record.get('owner_live_session') is session_owner)
+                 or (parent is not None and registry._is_descendant_of(record.get('agent'), parent))
                  or _has_fallback_evicted_ancestor(record.get('agent'), target_sids, expected_db, effective_route, registry)
                  or _owned_by_lineage(record, target_sids, expected_db)}
         return [dict(record) for record in records

@@ -268,6 +268,22 @@ def check_certificates(should_fix: bool = False, issues: list | None = None) -> 
         check_ok("TLS platform trust store configured; default SSL context available")
     else:
         check_ok("TLS default SSL context available (OpenSSL trust paths)")
+    _check_mtls_identity(issues)
+
+
+def _check_mtls_identity(issues: list[str]) -> None:
+    """Load ``agent.mtls`` for real: config validation only sees paths. A broken global certificate
+    is only a warning (Hermes connects without it), so this reports rather than fails."""
+    from agent.ssl_verify import MtlsConfigError, client_cert_spec
+
+    try:
+        spec = client_cert_spec()
+    except MtlsConfigError as exc:
+        check_warn("mTLS client certificate unusable", str(exc))
+        issues.append(f"Fix agent.mtls.cert_file / key_file / password_env, or clear the block: {exc}")
+        return
+    if spec is not None:
+        check_ok("mTLS client certificate loaded", f"({spec[0]}{'' if spec[1] else ', combined PEM'})")
 
 
 def _check_gateway_service_linger(issues: list[str]) -> None:

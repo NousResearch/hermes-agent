@@ -841,3 +841,41 @@ def test_a_large_reconnect_burst_spreads_over_the_window_and_hops_stay_separate(
     assert delays[0] == 0 and max(delays) <= ar._RECONNECT_STAGGER_CAP_S
     assert sum(d >= ar._RECONNECT_STAGGER_CAP_S - ar._RECONNECT_SPACING_S for d in delays) <= 3
     assert ar.reconnect_delay(("other.example.test", 443)) == 0
+
+
+def test_transient_rate_limit_enters_ladder_on_the_busier_curve():
+    """A plain 429 throttle (no usage-window reset) parks on the ladder with the 30/60/120 curve."""
+    from agent.error_classifier import ClassifiedError, FailoverReason
+    from agent.turn_recovery_autorecover import ladder_eligible
+
+    agent = _Agent()
+    throttled = ClassifiedError(reason=FailoverReason.rate_limit, status_code=429)
+    assert ladder_eligible(agent, throttled) is True
+    verdict, retry = _settle(agent, _Err(429, "Too Many Requests"))
+    assert (verdict.action, retry.auto_recovery_cycles_used) == ("continue", 1)
+    assert "(cycle 1/5)" in agent.statuses[0]
+
+    calls = []
+    with patch("agent.retry_utils.jittered_backoff",
+               lambda attempt, *, base_delay, max_delay, jitter_ratio: calls.append((base_delay, max_delay)) or 0):
+        assert [ladder_wait_seconds(c, _Err(429, "429"), reason=FailoverReason.rate_limit) for c in (1, 2, 3, 4, 5)] == [0, 0, 0, 0, 0]
+    assert calls[0] == (30.0, 120.0) and calls[-1] == (30.0, 120.0)
+
+
+def test_usage_window_rate_limit_past_ladder_reach_stays_out():
+    """A usage-window 429 whose reset lands ~2h out cannot be waited out: no ladder, turn ends."""
+    import time as _time
+    from agent.error_classifier import ClassifiedError, FailoverReason
+    from agent.turn_recovery_autorecover import ladder_eligible
+
+    agent = _Agent()
+    window = ClassifiedError(reason=FailoverReason.rate_limit, status_code=429,
+                             error_context={"reset_at": _time.time() + 7200})
+    assert ladder_eligible(agent, window) is False
+    verdict, retry = _settle(agent, _Err(429, "usage limit reached"))
+    assert verdict.action == "return" and retry.auto_recovery_cycles_used == 0
+
+    # A reset inside the ladder's reach still parks.
+    soon = ClassifiedError(reason=FailoverReason.rate_limit, status_code=429,
+                           error_context={"reset_at": _time.time() + 90})
+    assert ladder_eligible(agent, soon) is True

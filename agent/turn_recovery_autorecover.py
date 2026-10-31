@@ -37,13 +37,23 @@ from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 
 from agent import retry_utils
-from agent.error_classifier import TRANSIENT_REASONS
+from agent.error_classifier import FailoverReason, TRANSIENT_REASONS
 from agent.turn_interrupt_exit import is_interrupt_requested
 
 logger = logging.getLogger("agent.conversation_loop")
 
+# Shared transient transport verdicts plus transient 429 rate_limit (when no far-future
+# usage-window reset is present; see ``ladder_eligible``).
+_LADDER_REASONS = TRANSIENT_REASONS | frozenset({FailoverReason.rate_limit})
 _LADDER_BASE_DELAY_S = 15.0
 _LADDER_CAP_S = 60.0
+# Rate limits recover on their own clock, not the overload schedule: a busier curve keeps a
+# throttled key from being hammered back the moment it frees up.
+_RATE_LIMIT_BASE_DELAY_S = 30.0
+_RATE_LIMIT_CAP_S = 120.0
+# A usage-window rate limit whose reset lands far past the ladder's total reach cannot be waited
+# out by this path: 5 cycles at ≤120 s ≈ 10 min, so resets beyond that stay out.
+_WINDOW_RESET_MAX_S = 600.0
 # A provider that names its own cooldown knows better than the schedule, within reason.
 _RETRY_AFTER_CAP_S = 120.0
 
@@ -63,15 +73,15 @@ def auto_recovery_cycles(agent: Any) -> int:
     return max(int(getattr(agent, "_auto_recovery_cycles", 0) or 0), 0)
 
 
-def ladder_wait_seconds(cycle: int, api_error: Any) -> float:
-    """Wait before recovery ``cycle`` (1-based): jittered 15/30/60/60/60 s, or the provider's
-    ``Retry-After`` when present (honoured past the 60 s cap, up to 120 s)."""
+def ladder_wait_seconds(cycle: int, api_error: Any, *, reason: Optional[FailoverReason] = None) -> float:
+    """Wait before recovery ``cycle`` (1-based): jittered 15/30/60/60/60 s (rate limits 30/60/120/
+    120/120 s), or the provider's ``Retry-After`` when present (honoured past the cap, up to 120 s)."""
     retry_after = retry_utils.provider_retry_after_seconds(api_error)
     if retry_after is not None:
         return min(retry_after, _RETRY_AFTER_CAP_S)
-    return retry_utils.jittered_backoff(
-        cycle, base_delay=_LADDER_BASE_DELAY_S, max_delay=_LADDER_CAP_S, jitter_ratio=0.2,
-    )
+    base, cap = ((_RATE_LIMIT_BASE_DELAY_S, _RATE_LIMIT_CAP_S) if reason is FailoverReason.rate_limit
+                 else (_LADDER_BASE_DELAY_S, _LADDER_CAP_S))
+    return retry_utils.jittered_backoff(cycle, base_delay=base, max_delay=cap, jitter_ratio=0.2)
 
 
 def _stop_hint(agent: Any) -> str:
@@ -84,11 +94,16 @@ def _answer_streamed(agent: Any) -> bool:
 
 
 def ladder_eligible(agent: Any, classified: Any) -> bool:
-    """True when the ladder may engage: cycles configured, a transient transport verdict (auth, format,
-    policy, billing, overflow ... are deterministic for this request), and no answer text streamed to
-    the user yet (delivered text is never replayed by this path)."""
-    if auto_recovery_cycles(agent) <= 0 or classified.reason not in TRANSIENT_REASONS:
+    """True when the ladder may engage: cycles configured, a transient transport verdict (auth,
+    format, policy, billing, overflow ... are deterministic for this request; ``rate_limit`` is
+    included unless the usage window resets past what this ladder can wait out), and no answer
+    text streamed to the user yet (delivered text is never replayed by this path)."""
+    if auto_recovery_cycles(agent) <= 0 or classified.reason not in _LADDER_REASONS:
         return False
+    if classified.reason is FailoverReason.rate_limit:
+        reset_at = classified.error_context.get("reset_at") if isinstance(classified.error_context, dict) else None
+        if isinstance(reset_at, (int, float)) and reset_at - time.time() > _WINDOW_RESET_MAX_S:
+            return False
     return not _answer_streamed(agent)
 
 
@@ -361,10 +376,10 @@ def auto_recover_after_exhaustion(
     _retry.auto_recovery_cycles_used += 1
     if charged is not None:
         cycle, total = charged.record.attempt, charged.record.total_attempts
-        wait_s = charged.capped_wait(ladder_wait_seconds(cycle, api_error))
+        wait_s = charged.capped_wait(ladder_wait_seconds(cycle, api_error, reason=classified.reason))
     else:
         cycle = _retry.auto_recovery_cycles_used
-        wait_s = ladder_wait_seconds(cycle, api_error)
+        wait_s = ladder_wait_seconds(cycle, api_error, reason=classified.reason)
     notice = ladder_notice(agent, wait_s=wait_s, cycle=cycle, total=total)
     # Durable line on every surface (CLI print, TUI status.update, gateway bubble, api_server SSE)
     # plus the live wait line (spinner / thinking.delta / activity heartbeat).

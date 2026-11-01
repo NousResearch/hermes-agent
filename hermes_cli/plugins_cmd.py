@@ -1074,6 +1074,15 @@ def _discover_all_plugins(*, for_maintenance: bool = False) -> _PluginInventory:
         (_plugins_dir(), "user", set()),
     ):
         _scan_level(base, source, skip, "", 0, seen, broken, inventory.errors)
+    # Extra paths share the loader's own scanning rules so `list` cannot disagree with what loads.
+    from hermes_cli.plugins_discovery import _get_extra_plugin_paths, manifest_key as _mk, scan_external_path
+    for extra_root in _get_extra_plugin_paths():
+        for manifest in scan_external_path(extra_root):
+            key = _mk(manifest)
+            seen.setdefault(key, (
+                manifest.name, manifest.version, manifest.description, "external",
+                manifest.path, key,
+            ))
     # Entry-point plugins are installed as Python packages, so they have no plugin directory.
     for m in discover_entrypoint_manifests():
         seen.setdefault(m.name, (m.name, m.version, m.description, "entrypoint", m.path, m.name))

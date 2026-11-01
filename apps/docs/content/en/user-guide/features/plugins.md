@@ -155,6 +155,26 @@ See [Register slash commands](../../developer-guide/plugins/index.md#register-sl
 
 Later sources override earlier ones on name collision, so a user plugin with the same name as a bundled plugin replaces it.
 
+### Shared plugin roots (`plugins.extra_paths`)
+
+Several Hermes profiles on one machine can read plugins from a directory that lives outside their own Hermes home, so one checkout serves all of them:
+
+```yaml
+plugins:
+  extra_paths:
+    - ~/shared/hermes-plugins    # collection: <name>/plugin.yaml
+    - /opt/hermes/pstack         # single checkout: plugin.yaml at its own root
+  enabled: [pstack]
+```
+
+Each entry is either a **collection root** (holding `<name>/plugin.yaml`, optionally one `<category>/<name>/plugin.yaml` level) or a **single checkout** whose own root carries `plugin.yaml`, `plugin.yml` or `plugin.json`. Deeper nesting is ignored. Entries resolve relative to the Hermes home, duplicates collapse, and an entry pointing at this profile's own plugin directory is skipped with a warning.
+
+- **Scope.** `extra_paths` covers general `PluginManager` plugins only (`kind: standalone` or `backend`). Memory providers, context engines, model providers and category-owned backends keep their own loaders and never read this list.
+- **Precedence.** user > external > bundled. When two `extra_paths` hold the same plugin, the entry **later** in the list wins, and a warning names both paths.
+- **Discovery is not activation.** Listing a root does not run anything: a plugin still loads only when its key is in `plugins.enabled`. An external copy of a bundled plugin's name does not displace the bundled plugin until it is enabled.
+- **`remove` / `update` do not apply.** `hermes plugins remove` and `hermes plugins update` only manage plugins this profile installed; external plugins must be managed where the directory lives.
+- **No install-time safety scan.** Plugins reached through `extra_paths` are not scanned the way downloads are. Treat such a directory as code you chose to trust.
+
 ### Plugin sub-categories
 
 Within each source, Hermes also recognizes sub-category directories that route plugins to specialized discovery systems:

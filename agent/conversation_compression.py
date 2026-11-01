@@ -3806,6 +3806,18 @@ def _run_summary_phase(
                 # Adopted list is fully durable: re-anchor persist idx at the end so the post-
                 # compression flush skips it; run_agent marker sync realigns _session_messages.
                 agent._persist_user_message_idx = len(messages)
+        # ADV-022: fire pre_compress plugin hook before compression begins (ported from hermes-fork)
+        try:
+            from agent.compaction_events import fire_pre_compress as _fpc
+            _fpc(
+                session_id=getattr(agent, "_session_id", "") or "",
+                turn_count=getattr(agent, "_turn_count", 0) or 0,
+                context_tokens=approx_tokens or 0,
+                trigger_reason="auto",
+                agent=agent,
+            )
+        except Exception:
+            pass
         memory_context = _pre_compress_memory_context(agent, messages, checkpoint_required)
         compress_fn, compress_kwargs = _resolve_compress_call(
             agent, approx_tokens=approx_tokens, focus_topic=focus_topic, force=force, memory_context=memory_context,

@@ -236,6 +236,27 @@ def provider_native_payload(*, session_id: str, compression_count: Any = None) -
     )
 
 
+def fire_pre_compress(
+    *, session_id: str, turn_count: int = 0, context_tokens: int = 0, trigger_reason: str = "auto",
+    agent: Any = None,
+) -> None:
+    """The ``pre_compress`` plugin hook, fired BEFORE ContextCompressor.compress() begins.
+    Callbacks are isolated by the dispatcher. Non-blocking: wrapped in contextlib.suppress."""
+    from hermes_cli.lifecycle import has_hook, invoke_hook
+
+    if has_hook("pre_compress"):
+        import contextlib
+        with contextlib.suppress(Exception):
+            invoke_hook(
+                "pre_compress",
+                session_id=session_id,
+                turn_count=turn_count,
+                context_tokens=context_tokens,
+                trigger_reason=trigger_reason,
+                agent=agent,
+            )
+
+
 def fire_post_compaction(
     *, session_id: str, old_session_id: str = "", kind: str | None, reason: str | None,
     before_tokens: int | None, after_tokens: int | None, messages_removed: int | None,

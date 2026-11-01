@@ -521,6 +521,14 @@ def _unknown_plugin_message(name: str, *, downloaded_only: bool = False, entries
         listing = ", ".join(f"{e[5]} ({e[4]})" for e in ambiguous)
         message = _literal(f"Ambiguous plugin name '{name}'.", "red")
         return message.append(f" Matches multiple plugins: {listing}. Use the full key (e.g. `{ambiguous[0][5]}`).")
+    external_root = _external_root_for(name)
+    if external_root is not None:
+        # The plugin is listed by `plugins list`, so "No plugin named ..." would be misleading.
+        return _literal(
+            f"Plugin '{name}' comes from plugins.extra_paths ({external_root}). "
+            "It is not owned by this profile, so remove/update cannot manage it — "
+            "manage it in the Hermes install that owns that directory.", "red",
+        )
     scope = (" This command only works on downloaded plugins; bundled ones can only be enabled or disabled."
              if downloaded_only else " Bundled plugins can only be enabled or disabled.")
     message = _literal(f"No plugin named '{name}'.", "red")
@@ -529,6 +537,26 @@ def _unknown_plugin_message(name: str, *, downloaded_only: bool = False, entries
     return message.append(" Run `hermes plugins list` to see the exact names "
             f"(nested plugins use their full key, e.g. web/firecrawl).{scope} "
             "To add one: `hermes plugins install <owner/repo>`.")
+
+
+def _external_root_for(name: str) -> Optional[Path]:
+    """The extra path providing *name*, or ``None`` when no configured root does.
+
+    Diagnostic only: the command still fails, it just explains that the plugin exists elsewhere.
+    """
+    try:
+        from hermes_cli.plugins_discovery import _get_extra_plugin_paths, manifest_key, scan_external_path
+    except ImportError:
+        return None
+    wanted = {name, name.strip("/")}
+    for root in _get_extra_plugin_paths():
+        try:
+            for manifest in scan_external_path(root):
+                if manifest_key(manifest) in wanted or manifest.name in wanted:
+                    return root
+        except OSError:
+            continue
+    return None
 
 
 # ``plugins.disabled`` is an explicit deny-list that wins over the ``plugins.enabled`` allow-list.

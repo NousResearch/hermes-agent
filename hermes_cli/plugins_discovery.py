@@ -149,6 +149,21 @@ def _resolved_or_self(path: Path) -> Path:
         return path
 
 
+def _is_within_own_root(candidate: Path, own_roots: set) -> bool:
+    """True when *candidate* is, contains, or is contained by a root this profile already scans.
+
+    Equality alone is not enough. Listing ``~/.hermes`` as an extra path would re-read
+    ``~/.hermes/plugins`` under the ``external`` label, and listing a plugin directory
+    inside the user root would scan the same manifest twice.
+    """
+    return any(
+        candidate == root
+        or candidate.is_relative_to(root)
+        or root.is_relative_to(candidate)
+        for root in own_roots
+    )
+
+
 def _get_extra_plugin_paths() -> list[Path]:
     """Read ``plugins.extra_paths`` — plugin roots shared with another Hermes install.
 
@@ -174,9 +189,15 @@ def _get_extra_plugin_paths() -> list[Path]:
     from hermes_cli import plugins as _origin  # patched names resolve through the origin
     own_roots = {
         _resolved_or_self(home / "plugins"),
-        _resolved_or_self(Path.cwd() / ".hermes" / "plugins"),
         _resolved_or_self(_origin.get_bundled_plugins_dir()),
     }
+    # The cwd root is only scanned when project plugins are enabled (see
+    # ``collect_directory_manifests``). With them off -- the default -- the cwd root is
+    # not one of this profile's plugin roots, so it must not be able to veto an extra
+    # path: doing so silently drops every external plugin for a process whose cwd is
+    # the parent of the shared tree (e.g. cwd == ~ with the shared tree at ~/.hermes/plugins).
+    if _origin._env_enabled("HERMES_ENABLE_PROJECT_PLUGINS"):
+        own_roots.add(_resolved_or_self(Path.cwd() / ".hermes" / "plugins"))
     paths: list[Path] = []
     seen: set[str] = set()
     for entry in raw:
@@ -190,7 +211,7 @@ def _get_extra_plugin_paths() -> list[Path]:
         if marker in seen:
             continue
         seen.add(marker)
-        if resolved in own_roots:
+        if _is_within_own_root(resolved, own_roots):
             logger.warning(
                 "Ignoring plugins.extra_paths entry %s: this profile already scans that directory "
                 "as its own plugin root", resolved,
@@ -216,12 +237,33 @@ def scan_external_path(path: Path) -> list[PluginManifest]:
         return []
     try:
         root_manifest = next((f for f in (path / "plugin.yaml", path / "plugin.yml") if f.exists()), None)
+        root_portable = path / "plugin.json"
+        has_root_portable = root_portable.exists() or root_portable.is_symlink()
     except OSError as exc:
         logger.warning("Skipping unreadable plugin extra path %s: %s", path, exc)
         return []
     if root_manifest is not None:
         manifest = parse_manifest_file(root_manifest, path, "external", "")
         if manifest is None:
+            return []
+        if manifest.kind in _CATEGORY_OWNED_KINDS:
+            logger.warning(
+                "Skipping external plugin '%s' at %s: kind '%s' uses its own discovery root and "
+                "cannot be loaded through plugins.extra_paths",
+                manifest.name, path, manifest.kind,
+            )
+            return []
+        return [manifest]
+    if has_root_portable:
+        # A checkout whose own root carries a portable Agent Plugins v1 ``plugin.json``.
+        # ``scan_directory`` only looks at child directories, so this shape needs its own
+        # branch — without it the root's manifest is silently ignored.
+        try:
+            manifest = portable_plugin_manifest(path, "external", "")
+        except Exception:
+            # Deliberate boundary: one unparseable manifest must not hide the other plugins
+            # in this root.
+            logger.warning("Failed to parse %s", root_portable, exc_info=True)
             return []
         if manifest.kind in _CATEGORY_OWNED_KINDS:
             logger.warning(

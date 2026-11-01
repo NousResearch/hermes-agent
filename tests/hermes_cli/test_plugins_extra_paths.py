@@ -8,10 +8,11 @@ category-owned kind.
 from __future__ import annotations
 
 import textwrap
+from pathlib import Path
 
 import pytest
 
-from hermes_cli import plugins_discovery
+from hermes_cli import plugins_cmd, plugins_discovery
 
 
 @pytest.fixture
@@ -234,6 +235,173 @@ def test_own_user_dir_as_extra_path_keeps_plugins_as_user_source(hermes_home):
     assert winners["mine"].source == "user"
 
 
+# An extra path that contains, or is contained by, a root this profile already scans would
+# re-read the same plugins under a second label. Skip it with a warning instead of loading
+# them twice.
+
+
+def test_extra_path_that_is_an_ancestor_of_the_user_dir_is_ignored(hermes_home, caplog):
+    ancestor = hermes_home.parent
+    _write_config(hermes_home, [str(ancestor)], [])
+
+    assert plugins_discovery._get_extra_plugin_paths() == []
+    assert "already scans that directory" in caplog.text
+
+
+def test_extra_path_that_is_a_descendant_of_the_user_dir_is_ignored(hermes_home, caplog):
+    descendant = hermes_home / "plugins" / "nested"
+    descendant.mkdir(parents=True)
+    _write_config(hermes_home, [str(descendant)], [])
+
+    assert plugins_discovery._get_extra_plugin_paths() == []
+    assert "already scans that directory" in caplog.text
+
+
+def test_extra_path_that_is_an_ancestor_of_the_bundled_dir_is_ignored(hermes_home, caplog):
+    bundled = Path(hermes_home.parent / "bundled")
+    _write_config(hermes_home, [str(bundled.parent)], [])
+
+    assert plugins_discovery._get_extra_plugin_paths() == []
+    assert "already scans that directory" in caplog.text
+
+
+def test_unrelated_extra_path_is_not_treated_as_own_root(hermes_home):
+    unrelated = hermes_home.parent / "somewhere-else"
+    unrelated.mkdir()
+    _write_config(hermes_home, [str(unrelated)], [])
+
+    assert plugins_discovery._get_extra_plugin_paths() == [unrelated.resolve()]
+
+
+def test_extra_paths_and_enabled_are_read_through_the_same_config_loader(hermes_home, tmp_path):
+    """Both keys must come from the merged config, so a managed scope reaches them alike."""
+    shared = tmp_path / "shared-plugins"
+    _write_plugin(shared, "alpha")
+    _write_config(hermes_home, [str(shared)], ["alpha"])
+
+    from hermes_cli.config import load_config
+
+    config = load_config()
+
+    assert config["plugins"]["extra_paths"] == [str(shared)]
+    assert config["plugins"]["enabled"] == ["alpha"]
+    assert plugins_discovery._get_extra_plugin_paths() == [shared.resolve()]
+
+
+# The deny-list must win for external plugins too, not only for the ones that happen to
+# collide with a bundled key.
+
+
+def test_disabled_external_plugin_is_not_loaded(hermes_home, tmp_path):
+    shared = tmp_path / "shared-plugins"
+    _write_plugin(shared, "solo")
+    _write_config(hermes_home, [str(shared)], ["solo"])
+    config = (hermes_home / "config.yaml").read_text(encoding="utf-8-sig")
+    (hermes_home / "config.yaml").write_text(
+        config + "  disabled:\n    - solo\n", encoding="utf-8"
+    )
+
+    winners = plugins_discovery.resolve_manifest_winners(
+        plugins_discovery.collect_directory_manifests()
+    )
+    gate = plugins_discovery.gate_manifest(
+        winners["solo"], {"solo"}, {"solo"}
+    )
+
+    assert gate.action != "load"
+
+
+def test_disabled_external_plugin_does_not_displace_a_bundled_one(hermes_home, tmp_path, monkeypatch):
+    """The deny-list wins: a disabled external copy must not take over the bundled slot."""
+    bundled = tmp_path / "bundled"
+    _write_plugin(bundled, "foo", extra="kind: backend\n")
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
+    shared = tmp_path / "shared-plugins"
+    _write_plugin(shared, "foo")
+    _write_config(hermes_home, [str(shared)], ["foo"])
+    monkeypatch.setattr(plugins_discovery, "_get_enabled_plugins", lambda: {"foo"})
+    monkeypatch.setattr(plugins_discovery, "_get_disabled_plugins", lambda: {"foo"})
+
+    winners = plugins_discovery.resolve_manifest_winners(
+        plugins_discovery.collect_directory_manifests()
+    )
+
+    assert winners["foo"].source == "bundled"
+
+
+def test_enabled_external_plugin_replacing_bundled_logs_a_warning(hermes_home, tmp_path, monkeypatch, caplog):
+    """Displacing a live bundled plugin is worth a warning, not a silent swap."""
+    bundled = tmp_path / "bundled"
+    _write_plugin(bundled, "foo", extra="kind: backend\n")
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
+    shared = tmp_path / "shared-plugins"
+    _write_plugin(shared, "foo")
+    _write_config(hermes_home, [str(shared)], ["foo"])
+    monkeypatch.setattr(plugins_discovery, "_get_enabled_plugins", lambda: {"foo"})
+    monkeypatch.setattr(plugins_discovery, "_get_disabled_plugins", lambda: set())
+
+    with caplog.at_level("WARNING"):
+        plugins_discovery.resolve_manifest_winners(
+            plugins_discovery.collect_directory_manifests()
+        )
+
+    assert "replaces the bundled copy" in caplog.text
+
+
+# --- P2-4: a shared-root plugin must show WHICH root it came from, so an operator can
+# tell where to make the change. Only external rows carry the path; every other row
+# keeps the column format it had.
+
+
+def test_external_source_label_carries_the_shared_root(hermes_home, tmp_path, capsys):
+    """The listing names the shared root, so an operator knows where to change the plugin."""
+    import argparse
+
+    shared = tmp_path / "shared-plugins"
+    _write_plugin(shared, "alpha")
+    _write_config(hermes_home, [str(shared)], ["alpha"])
+
+    args = argparse.Namespace(
+        enabled=False, user=False, no_bundled=False, plain=False, json=False
+    )
+    plugins_cmd.cmd_list(args)
+
+    out = capsys.readouterr().out
+    assert "alpha" in out
+    assert "external:shared-plugins" in out
+
+
+def test_external_plugin_show_reports_the_full_shared_root(hermes_home, tmp_path, capsys):
+    """The detail view carries the full path, since the listing only fits the root's name."""
+    shared = tmp_path / "shared-plugins"
+    _write_plugin(shared, "alpha")
+    _write_config(hermes_home, [str(shared)], ["alpha"])
+
+    plugins_cmd.cmd_show("alpha")
+
+    out = capsys.readouterr().out
+    # The console wraps long paths across lines, so match the root's own name plus the
+    # directory that holds it rather than one unbroken absolute path.
+    assert "Shared root:" in out
+    assert "shared-plugins" in out
+
+
+def test_non_external_source_labels_are_unchanged(hermes_home, tmp_path, capsys):
+    import argparse
+
+    _write_plugin(hermes_home / "plugins", "local-one")
+    _write_config(hermes_home, [], ["local-one"])
+
+    args = argparse.Namespace(
+        enabled=False, user=False, no_bundled=False, plain=False, json=False
+    )
+    plugins_cmd.cmd_list(args)
+
+    out = capsys.readouterr().out
+    assert "local-one" in out
+    assert "external:" not in out
+
+
 # --- multiple roots: later root wins, with a warning naming both paths ---
 
 
@@ -348,3 +516,84 @@ def test_extra_path_to_nonexistent_dir_is_skipped(hermes_home, tmp_path, caplog)
     assert plugins_discovery.scan_external_path(missing) == []
 
 
+
+
+
+# --- P0-A: destructive entries must refuse external plugins, with zero filesystem change ---
+
+def test_remove_refuses_external_plugin_and_changes_nothing(hermes_home, tmp_path):
+    shared = tmp_path / "shared-plugins"
+    _write_plugin(shared, "demo")
+    _write_config(hermes_home, [str(shared)], ["demo"])
+    before = sorted(p.name for p in (shared / "demo").iterdir())
+
+    with pytest.raises(SystemExit) as exc:
+        plugins_cmd.cmd_remove("demo")
+
+    assert exc.value.code == 1
+    assert sorted(p.name for p in (shared / "demo").iterdir()) == before
+
+
+def test_remove_message_names_the_extra_path(hermes_home, tmp_path):
+    shared = tmp_path / "shared-plugins"
+    _write_plugin(shared, "demo")
+    _write_config(hermes_home, [str(shared)], ["demo"])
+
+    message = plugins_cmd._unknown_plugin_message("demo", downloaded_only=True)
+
+    assert "extra_paths" in message
+    assert str(shared) in message
+    assert "No plugin named" not in message
+
+
+def test_unknown_name_still_reports_not_found(hermes_home, tmp_path):
+    shared = tmp_path / "shared-plugins"
+    shared.mkdir()
+    _write_config(hermes_home, [str(shared)], [])
+
+    assert "No plugin named 'nope'" in plugins_cmd._unknown_plugin_message("nope", downloaded_only=True)
+
+
+def test_dashboard_remove_refuses_external_plugin(hermes_home, tmp_path):
+    shared = tmp_path / "shared-plugins"
+    _write_plugin(shared, "demo")
+    _write_config(hermes_home, [str(shared)], ["demo"])
+
+    result = plugins_cmd.dashboard_remove_user_plugin("demo")
+
+    assert result["ok"] is False
+    assert (shared / "demo" / "plugin.yaml").exists()
+
+
+def test_external_directory_plugin_is_imported_not_treated_as_an_entry_point(hermes_home, tmp_path):
+    """An extra path names a plugin DIRECTORY, so it must load from that directory.
+
+    The loader only imports directory sources (user/project/bundled) that way; anything else
+    falls through to the pip entry-point path and fails with
+    "Entry point 'x' not found in group 'hermes_agent.plugins'".
+    """
+    shared = tmp_path / "shared-plugins"
+    plugin_dir = _write_plugin(shared, "demo")
+    (plugin_dir / "__init__.py").write_text(
+        textwrap.dedent(
+            """
+            def register(ctx):
+                ctx.register_hook("pre_tool_call", lambda **kw: None)
+            """
+        ).strip(),
+        encoding="utf-8",
+    )
+    _write_config(hermes_home, [str(shared)], ["demo"])
+
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+
+    discover_plugins(force=True)
+    manager = get_plugin_manager()
+    loaded = manager._plugins["demo"]
+
+    assert loaded.error is None, loaded.error
+    assert loaded.manifest.source == "external"
+    assert loaded.hooks_registered == ["pre_tool_call"]
+    module_file = getattr(loaded.module, "__file__", None)
+    assert module_file is not None
+    assert Path(module_file).resolve() == (plugin_dir / "__init__.py").resolve()

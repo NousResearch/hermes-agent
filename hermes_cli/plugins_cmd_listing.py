@@ -11,7 +11,7 @@ import math
 import sys
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 
 def _pc():
@@ -75,6 +75,30 @@ def _json_value(value: Any, active: set[int] | None = None) -> Any:
     return value if value is None or isinstance(value, (str, int, float)) else str(value)
 
 
+def _shared_root(source: str, dir_path: Any) -> Optional[Path]:
+    """The shared root a plugin came from, or ``None`` for every other source."""
+    if source != "external":
+        return None
+    path = Path(dir_path) if dir_path else None
+    if path is None:
+        return None
+    return path.parent
+
+
+def _source_label(source: str, dir_path: Any) -> str:
+    """The Source column value for one listing row.
+
+    A plugin from a shared root shows WHICH root: the operator has to know where to go to
+    change it. The root's directory NAME is used, not its full path, so the column stays
+    readable next to the other rows. Every other source keeps its plain label, so the
+    column format for bundled/user/project rows is unchanged.
+    """
+    root = _shared_root(source, dir_path)
+    if root is None:
+        return source
+    return f"external:{root.name}"
+
+
 def cmd_list(args: Any | None = None) -> None:
     """List all plugins (bundled + user) with enabled/disabled state."""
     console = _pc()._console()
@@ -107,7 +131,7 @@ def cmd_list(args: Any | None = None) -> None:
             status = "invalid manifest"
             manifest_errors.append((name, error))
         pin = _pc()._pin_annotation(name, pins) if source in {"user", "git"} else None
-        rows.append((name, status, str(version), description, catalog.catalog_annotation(directory) or pin or source,
+        rows.append((name, status, str(version), description, catalog.catalog_annotation(directory) or pin or _source_label(source, directory),
                      catalog.removed_annotation(name, directory, removed_entries)))
 
     if getattr(args, "json", False) or getattr(args, "plain", False):
@@ -192,6 +216,9 @@ def cmd_show(name: str) -> None:
         console.print(_literal(description))
     console.print(f"[dim]Status:[/dim] {status}")
     console.print("[dim]Source:[/dim]", _literal(source))
+    shared_root = _shared_root(source, dir_path)
+    if shared_root is not None:
+        console.print("[dim]Shared root:[/dim]", _literal(shared_root))
     console.print("[dim]Key:[/dim]", _literal(key))
     if manifest_error:
         console.print("[dim]Manifest error:[/dim]", _literal(manifest_error))

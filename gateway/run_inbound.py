@@ -1839,9 +1839,12 @@ class GatewayInboundMixin(
         if image_paths:
             enriched = await self._enrich_inbound_images(source, session_key, message_text, image_paths)
             message_text = record_vision_note(event, message_text, enriched, image_paths)
+        audio_file_paths, video_paths = await self._route_inbound_native_media(source, session_key, audio_file_paths, video_paths)
+        if audio_file_paths and self._stt_transcribes_audio_files(source):
+            # Opted in, and the model does not hear them itself: voice-note STT, whose marker names the file.
+            audio_paths, audio_file_paths = audio_paths + audio_file_paths, []
         if audio_paths:
             message_text = await self._enrich_inbound_voice(event, source, message_text, audio_paths)
-        audio_file_paths, video_paths = await self._route_inbound_native_media(source, session_key, audio_file_paths, video_paths)
         message_text = self._prepend_inbound_media_file_notes(
             message_text, audio_file_paths, video_paths, self._inbound_original_names(event))
         message_text = self._prepend_inbound_document_notes(event, message_text)

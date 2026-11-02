@@ -304,6 +304,7 @@ class _Summarizer:
     client: Any
     model: str
     provider: str  # as configured (may be "" or "auto"), or the fallback entry that answered
+    dead_pin: str = ""  # the explicit provider that had no client, when the main model answers in its place
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,9 +328,10 @@ def _resolve_summarizer(agent: Any) -> _Summarizer | _NoSummarizer:
     client, model, label = _try_configured_fallback_for_unavailable_client("compression", provider)
     if client is None or not model:
         return _NoSummarizer(provider)
+    dead_pin = provider if label.startswith("main-agent(") else ""
     if "(" in label and label.endswith(")"):
         provider = label.rsplit("(", 1)[1][:-1]
-    return _Summarizer(client, model, provider)
+    return _Summarizer(client, model, provider, dead_pin)
 
 
 def _report_no_summarizer(agent: Any, provider: str) -> None:
@@ -390,6 +392,11 @@ def _fit_trigger_to_summarizer(agent: Any, summarizer: _Summarizer, plan: RouteC
         _lower_threshold_to_aux_context(
             agent, aux_model=summarizer.model, aux_context=window, aux_provider=summarizer.provider,
             aux_base_url=base_url,
+        )
+    elif summarizer.dead_pin:
+        _emit_feasibility_notice(
+            agent,
+            f"⚠ Compression provider '{summarizer.dead_pin}' is unavailable; using the main model {summarizer.model}.",
         )
     elif agent._last_feasibility_notice is not None:
         # A stale "auto-lowered" notice must not be replayed (``replay_compression_warning``) for a session that

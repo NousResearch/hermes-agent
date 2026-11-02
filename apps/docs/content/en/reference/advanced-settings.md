@@ -100,7 +100,7 @@ The second command changes the number of saved output files per job. Use `hermes
 
 | Setting | Default | When to use it |
 |---|---|---|
-| `discord.approval_mentions` | `false` | Mention allowed users when requesting approval in shared channels. |
+| `discord.approval_mentions` | `false` | Mention numeric allowed users on blocking prompts in shared channels: approvals, slash-command confirmations, clarifying questions and update prompts. |
 | `discord.server_actions` | `""` | Limit server actions with a list or comma-separated names. Empty allows all actions permitted by the bot's permissions and intents. |
 | `mattermost.free_response_channels` | `""` | Comma-separated channel IDs where no mention is needed. |
 | `mattermost.require_mention` | `true` | Require a mention before replying in channels outside the exception list. |

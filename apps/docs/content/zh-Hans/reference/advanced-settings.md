@@ -100,7 +100,7 @@ hermes config set cron.output_retention 100
 
 | 设置 | 默认值 | 用途 |
 |---|---|---|
-| `discord.approval_mentions` | `false` | 在共享频道请求审批时提及获准用户。 |
+| `discord.approval_mentions` | `false` | 在共享频道发出阻塞提示（审批、斜杠命令确认、澄清问题、更新提示）时，提及以数字 ID 列出的获准用户。 |
 | `discord.server_actions` | `""` | 用列表或逗号分隔的名称限制服务器操作。空值允许机器人权限及意图范围内的所有操作。 |
 | `mattermost.free_response_channels` | `""` | 无需提及机器人的频道 ID，用逗号分隔。 |
 | `mattermost.require_mention` | `true` | 在例外列表以外的频道中，需先提及机器人才会回复。 |

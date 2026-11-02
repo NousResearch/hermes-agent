@@ -188,6 +188,9 @@ class MessageEvent:
     _claimed_owner: Optional[tuple[str, Any]] = field(default=None, init=False, repr=False, compare=False)
     _turn_marker_handoff: bool = field(default=False, init=False, repr=False, compare=False)
     _stop_revoked_confirm_keys: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
+    # A plugin turn opening a chat its operator listed in ``open_chats`` (no committed turn there yet):
+    # ``snapshot_automation`` builds the opening envelope for it. Set by the gateway, never ingress metadata.
+    _opens_route: bool = field(default=False, init=False, repr=False, compare=False)
 
     def set_turn_origin(self, origin: Any) -> None:
         """Name the Hermes producer of this event's input; any value outside ``TURN_ORIGINS`` is none."""

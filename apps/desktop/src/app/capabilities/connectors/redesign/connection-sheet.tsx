@@ -16,7 +16,6 @@ import type { WriteOutcome } from '../data/mutations'
 import { type HostedConnectorsView, useConnectorTools } from '../data/queries'
 import { localServerName } from '../derive'
 import { type PendingRename, renameLinkTarget } from '../hosted-dialog'
-import type { InstallField } from '../local-server-control'
 import type { AccountRow, ConnectorCardModel } from '../types'
 
 import {
@@ -55,15 +54,12 @@ export interface ConnectionSheetProps {
   hosted: HostedConnectorsView
   /** Opens the drawer on its disconnect confirmation (the Tools page's own Disconnect action). */
   initialDisconnect?: boolean
-  installFields?: readonly InstallField[]
-  installing: boolean
   onClose: () => void
   onConnect: (alias?: string) => Promise<WriteOutcome | void>
   onDisconnectApp: () => Promise<WriteOutcome>
   /** The tools page opened the drawer's confirmation; clearing it keeps the parent key in sync. */
   onDisconnectDismiss?: () => void
   onGiveUp: (opId: string) => void
-  onInstall: (env: Record<string, string>) => void
   onOpenPlugins?: (plugin: string) => void
   onOpenToolsPage: (card: ConnectorCardModel) => void
   onReconnect: (account?: AccountRow) => void
@@ -84,14 +80,11 @@ export function ConnectionSheet({
   controller,
   hosted,
   initialDisconnect = false,
-  installFields,
-  installing,
   onClose,
   onConnect,
   onDisconnectApp,
   onDisconnectDismiss,
   onGiveUp,
-  onInstall,
   onOpenPlugins,
   onOpenToolsPage,
   onReconnect,
@@ -339,15 +332,12 @@ export function ConnectionSheet({
                 busy={busy}
                 card={card}
                 hostedConnected={hostedConnected}
-                installFields={installFields}
-                installing={installing}
                 key={`account-${card.slug}`}
                 local={local}
                 localInstalled={localInstalled}
                 onAdd={connect}
                 onAuthenticate={() => void controller.authenticate(serverName)}
                 onGiveUp={onGiveUp}
-                onInstall={onInstall}
                 onOpenPlugins={onOpenPlugins}
                 onRemove={account => void removeAccount(account)}
                 onRename={onRenameAccount}

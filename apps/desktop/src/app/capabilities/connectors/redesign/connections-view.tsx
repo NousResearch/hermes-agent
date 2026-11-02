@@ -11,7 +11,6 @@ import type { WriteOutcome } from '../data/mutations'
 import type { HostedConnectorsView } from '../data/queries'
 import { cardKey } from '../derive'
 import type { PendingRename } from '../hosted-dialog'
-import type { InstallField } from '../local-server-control'
 import type { AccountRow, ConnectorCardModel } from '../types'
 
 import { ConnectionsCategoryDetail } from './category-detail'
@@ -29,9 +28,6 @@ export interface ConnectionsViewProps {
   controller: McpServersController
   hosted: HostedConnectorsView
   hostedFailed?: boolean
-  /** The catalog fields a local install needs, resolved for the app the sheet is showing. */
-  installFieldsFor?: (card: ConnectorCardModel) => readonly InstallField[] | undefined
-  installingKey?: null | string
   loading?: boolean
   notices?: ReactNode
   onAddServer?: () => void
@@ -39,7 +35,6 @@ export interface ConnectionsViewProps {
   onConnect: (card: ConnectorCardModel, alias?: string) => Promise<WriteOutcome | void>
   onDisconnectApp: (card: ConnectorCardModel) => Promise<WriteOutcome>
   onGiveUp: (opId: string) => void
-  onInstall: (card: ConnectorCardModel, env: Record<string, string>) => void
   onOpenCard: (card: ConnectorCardModel) => void
   onOpenPlugins?: (plugin: string) => void
   onPrefetch?: (card: ConnectorCardModel) => void
@@ -76,8 +71,6 @@ export function ConnectionsView({
   controller,
   hosted,
   hostedFailed = false,
-  installFieldsFor,
-  installingKey = null,
   loading = false,
   notices,
   onAddServer,
@@ -85,7 +78,6 @@ export function ConnectionsView({
   onConnect,
   onDisconnectApp,
   onGiveUp,
-  onInstall,
   onOpenCard,
   onOpenPlugins,
   onPrefetch,
@@ -259,15 +251,12 @@ export function ConnectionsView({
           controller={controller}
           hosted={hosted}
           initialDisconnect={wantsDisconnect}
-          installFields={installFieldsFor?.(openCard)}
-          installing={installingKey === cardKey(openCard)}
           key={cardKey(openCard)}
           onClose={closeSheet}
           onConnect={alias => onConnect(openCard, alias)}
           onDisconnectApp={() => onDisconnectApp(openCard)}
           onDisconnectDismiss={dismissDisconnect}
           onGiveUp={onGiveUp}
-          onInstall={env => onInstall(openCard, env)}
           onOpenPlugins={onOpenPlugins}
           onOpenToolsPage={openToolsPage}
           onReconnect={account => onReconnect(openCard, account)}

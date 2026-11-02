@@ -11,8 +11,8 @@ reads it.
 import types
 
 import pytest
-import yaml
 
+import hermes_yaml as yaml
 from gateway.config import Platform
 from gateway.run import GatewayRunner
 from hermes_cli.plugins import _reset_plugin_managers_for_tests, get_plugin_manager
@@ -98,7 +98,9 @@ def _reconnect_runner(monkeypatch, profile_home, captured):
     runner._connect_adapter_with_timeout = _connect
 
     monkeypatch.setattr("gateway.run._platform_has_bot_credential", lambda *args, **kwargs: True)
-    monkeypatch.setattr("gateway.run_adapters.carry_inbound_dedup", lambda *args, **kwargs: None)
+    # The reconnect rebuild seeds its dedup caches through the recovery module's own binding of
+    # carry_inbound_dedup, so stub it there rather than on the wrapper module.
+    monkeypatch.setattr("gateway.run_adapters_recovery.carry_inbound_dedup", lambda *args, **kwargs: None)
     monkeypatch.setattr("hermes_cli.profiles.get_profile_dir", lambda name: profile_home)
     monkeypatch.setattr("hermes_cli.env_loader.hydrate_profile_secret_sources", lambda *args, **kwargs: None)
     config = types.SimpleNamespace(platforms={Platform.TELEGRAM: types.SimpleNamespace(enabled=True)})

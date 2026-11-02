@@ -288,7 +288,7 @@ def _repair_tool_call_arguments(raw_args: str, tool_name: str = "?") -> str:
     return "{}"
 
 
-def close_interrupted_tool_sequence(messages: list, final_response: Any = None) -> bool:
+def close_interrupted_tool_sequence(messages: list, final_response: Any = None, *, stopped: bool = False) -> bool:
     """Append a synthetic assistant turn when an interrupted tail is a tool result: a transcript
     ending on a raw ``tool`` message makes the next user message land as ``tool → user``, an
     alternation violation strict providers (Gemini, Claude) answer by hallucinating a
@@ -319,7 +319,7 @@ def close_interrupted_tool_sequence(messages: list, final_response: Any = None) 
     except Exception:
         bare = not stripped or stripped == _INTERRUPTED_PLACEHOLDER
     if bare or stripped == _INTERRUPTED_PLACEHOLDER:
-        append_message(messages, hidden_interrupt_placeholder_row())
+        row = hidden_interrupt_placeholder_row()
     else:
         row = {"role": "assistant", "content": stripped}
     if stopped:

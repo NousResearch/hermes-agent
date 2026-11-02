@@ -27,7 +27,12 @@ from typing import TYPE_CHECKING
 
 from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
 from hermes_cli._startup_fast import project_root_str
-from hermes_cli.kanban_worker_log import open_task_worker_log as _open_worker_log
+from hermes_cli.kanban_db_scheduled import ScheduledSweep
+from hermes_cli.kanban_worker_log import (
+    exit_summary_marker,
+    log_noise_prefixes,
+    open_task_worker_log as _open_worker_log,
+)
 
 if TYPE_CHECKING:
     from hermes_cli.kanban_db import Task
@@ -72,6 +77,9 @@ class DispatchResult:
 
     reclaimed: int = 0
     promoted: int = 0
+    scheduled: Optional[ScheduledSweep] = None
+    """``promote_due_scheduled`` outcome for this tick (``None`` when the
+    reclaim phase did not run)."""
     reconciled_orphans: list[str] = field(default_factory=list)
     """``running`` cards requeued by :func:`reconcile_orphaned_running` (broken
     claim bookkeeping, dead/gone worker)."""
@@ -961,17 +969,6 @@ _PROTOCOL_VIOLATION_ERROR = (
 _LOG_CHROME = re.compile(r"[─━═╭╮╰╯│┃┌┐└┘]+|☤\s*Hermes")
 
 
-def _exit_summary_marker() -> str:
-    """The CLI exit-summary header (``cli_session_mixin.show_exit_summary``), in the active language."""
-    from agent.i18n import t
-    return t("cli.session.exit_resume_hint")
-
-
-def _log_noise_prefixes() -> tuple[str, ...]:
-    from agent.i18n import t
-    return ("session_id:", "Query:", t("cli.chat.initializing_agent"))
-
-
 def _worker_final_output(task_id: str, board: Optional[str] = None) -> str:
     """Best-effort read of a dead worker's last printed text, for the board diagnostic.
 
@@ -994,13 +991,13 @@ def _worker_final_output(task_id: str, board: Optional[str] = None) -> str:
     if not raw:
         return ""
     raw = _EXIT_TRAILER_RE.sub("", raw)
-    cut = raw.rfind(_exit_summary_marker())
+    cut = raw.rfind(exit_summary_marker())
     if cut != -1:
         raw = raw[:cut]
     lines = []
     for ln in raw.splitlines():
         ln = _LOG_CHROME.sub("", ln).strip()
-        if ln and not ln.startswith(_log_noise_prefixes()):
+        if ln and not ln.startswith(log_noise_prefixes()):
             lines.append(ln)
     return " ".join(lines)[-400:]
 
@@ -2030,6 +2027,9 @@ def _run_reclaim_phase(
     result.auto_blocked.extend(getattr(detect_crashed_workers, "_last_auto_blocked", []))
     result.rate_limited.extend(getattr(detect_crashed_workers, "_last_rate_limited", []))
     result.timed_out = enforce_max_runtime(conn)
+    # Before the parent-gated promotion: a woken card either lands ``ready``
+    # itself or in ``todo`` for the next parent completion (t_ddceaa65).
+    result.scheduled = _kb.promote_due_scheduled(conn)
     result.promoted = _kb.recompute_ready(conn, failure_limit=failure_limit)
 
 

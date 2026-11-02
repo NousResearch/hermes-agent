@@ -73,9 +73,9 @@ def _route(name):
 
 
 def _connector(name):
-    from tools.connectors.mcp import _CatalogBackend
+    from tools.connectors.mcp import _McpBackend
 
-    _CatalogBackend().enable(name)
+    _McpBackend().enable(name)
 
 
 def _config_set(name):

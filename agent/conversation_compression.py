@@ -3810,7 +3810,7 @@ def _run_summary_phase(
         try:
             from agent.compaction_events import fire_pre_compress as _fpc
             _fpc(
-                session_id=getattr(agent, "_session_id", "") or "",
+                session_id=getattr(agent, "session_id", None) or getattr(agent, "_session_id", "") or "",
                 turn_count=getattr(agent, "_turn_count", 0) or 0,
                 context_tokens=approx_tokens or 0,
                 trigger_reason="auto",

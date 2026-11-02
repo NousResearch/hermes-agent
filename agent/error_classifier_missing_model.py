@@ -18,6 +18,8 @@ _MODEL_NOT_FOUND_PATTERNS = (
     # credential, so fall back instead of burning retries (#123180). Unlike the free-tier
     # billing wording, the account's balance/tier is not what rejected the call.
     "is no longer free",
+    # HTTP 410 Gone ("<id> was retired at <date>"): the provider removed the model for everyone.
+    "was retired",
 )
 # llama.cpp's router (and several OpenAI-compatible servers) put the requested id between "model"
 # and "not found" — ``model 'Foo-Q4_K_M' not found`` — which no plain substring above matches, so

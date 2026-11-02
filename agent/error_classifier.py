@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
 from agent.compaction.policy import MESSAGE_COUNT_LIMIT
-from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS, echoes_model_id
+from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS, echoes_model_id, names_missing_model
 from agent.google_quota_errors import google_quota_wall
 from agent.image_count_limit import IMAGE_COUNT_LIMIT_RE
 from agent.provider_error_resets import body_reset, names_spent_minute_window
@@ -1708,13 +1708,13 @@ _STATUS_HANDLERS: dict[int, Callable[[_Ctx], Verdict]] = {
     400: _classify_400, 401: _status_401,
     402: lambda c: _classify_402(c.msg, dict, c.code if _is_nous_route(c) else "", c.body),
     403: _status_403, 404: _status_404, 408: lambda c: _V_TIMEOUT,
+    410: lambda c: _V_MODEL_NOT_FOUND if names_missing_model(c.msg) else _V_FORMAT_ERROR,
     413: lambda c: (_V_PAYLOAD_TOO_LARGE if _BYTE_QUANTITY.search(c.msg) or any(p in c.msg for p in _PAYLOAD_TOO_LARGE_PATTERNS if p != "error code: 413")
                     else _V_CONTEXT_OVERFLOW if _TOKEN_COUNT.search(c.msg)  # token wording compacts (Groq 413 TPM)
                     else _V_RATE_LIMIT if any(p in c.msg for p in _RATE_LIMIT_PATTERNS) else _V_PAYLOAD_TOO_LARGE),
     422: lambda c: _classify_image_tool_422(c),
     429: _status_429, 500: _status_5xx, 502: _status_5xx,
-    503: lambda c: _first_match(_RESPONSE_SIZE.sub(" ", c.msg), _OVERFLOW_AS_5XX_RULES) or _V_OVERLOADED,
-    529: lambda c: _first_match(_RESPONSE_SIZE.sub(" ", c.msg), _OVERFLOW_AS_5XX_RULES) or _V_OVERLOADED,
+    **dict.fromkeys((503, 529), lambda c: _first_match(_RESPONSE_SIZE.sub(" ", c.msg), _OVERFLOW_AS_5XX_RULES) or _V_OVERLOADED),
 }
 
 

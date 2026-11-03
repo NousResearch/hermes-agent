@@ -453,6 +453,18 @@ def _unreadable_page_refusal(task_id: str, no_page_error: str) -> dict[str, Any]
     return {"success": False, "error": no_page_error}
 
 
+def _open_tab_origins(task_id: str) -> list[str]:
+    """Origins of the open page tabs, for a refusal to name; ``[]`` when unknown."""
+    if _page_backend(task_id) is not None:
+        return []
+    try:
+        supervisor = _ensure_supervisor(task_id)
+        return list(supervisor.page_origins()) if supervisor is not None else []
+    except Exception:
+        logger.debug("could not list open tab origins", exc_info=True)
+        return []
+
+
 def _bound_page_origin(task_id: str, meta: Any, probe_kind: str) -> _CheckedPage | dict[str, Any]:
     """The origin guard every fill of a stored secret (password, one-time code, card, address) passes
     BEFORE the backend resolves any value: the checked page (origin + the session it was checked on)
@@ -469,7 +481,15 @@ def _bound_page_origin(task_id: str, meta: Any, probe_kind: str) -> _CheckedPage
     origins = allowed[0] if len(allowed) == 1 else tuple(allowed)
     page = _focus_bound_origin(task_id, origins, probe_kind) or _current_page_check(task_id)
     if page is None:
-        return _unreadable_page_refusal(task_id, "Could not determine the current page origin. Navigate to the login page first.")
+        refusal = _unreadable_page_refusal(task_id, "Could not determine the current page origin. Navigate to the login page first.")
+        # Origins only: tab URLs can carry paths and query strings (reset tokens, session ids).
+        tabs = [] if "error_type" in refusal else _open_tab_origins(task_id)
+        if not tabs or set(tabs) & set(allowed):  # a tab on a saved origin just has no form to fill yet
+            return refusal
+        return {"success": False, "error_type": "no_bound_tab",
+                "error": (f"No open tab is on the vault item's saved origin(s) ({', '.join(allowed)}). Open tabs are "
+                          f"on: {', '.join(tabs)}. If the sign-in page is one of these, add its origin to the vault "
+                          "item's saved origins.")}
     if page.origin not in allowed:
         return {"success": False, "error_type": "origin_mismatch",
                 "error": (f"Refused: current page origin ({page.origin}) does not match the vault item's bound "

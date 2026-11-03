@@ -14,6 +14,8 @@ if TYPE_CHECKING:
     from tools.mcp.connection import MCPServerTask
 from tools.mcp import events as _events
 from tools.mcp import schema as _schema
+from tools.mcp import skill_loading as _skills
+from tools.mcp.skills import supports_skills
 from tools.mcp import transport as _transport
 from tools.mcp.schema import _UTILITY_CAPABILITY_ATTRS, _build_utility_schemas, _normalize_name_filter, matches_name_filter
 from tools.mcp.models import _key_name, _key_scope, _parse_boolish, _resolve_tool_timeout, mcp_server_enabled
@@ -867,6 +869,35 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
     return _handler
 
 
+def _dispatch_utility(server_name: str, server: Any, op: str, log_label: str, tool_timeout: float, rpc,
+                      render=lambda result: result) -> str:
+    """One non-tool RPC on *server*: ``rpc(session)`` awaited under ``_rpc_lock`` after the admission check, its
+    ``render``ed JSON-able payload returned as the handler's JSON, with the auth and session-expired recoveries."""
+    statuses: dict = {}
+    rejections: dict = {}
+
+    async def _call():
+        statuses.clear()
+        rejections.clear()
+        _TOOL_CALL_STATUSES.set(statuses)
+        _TOOL_CALL_REJECTIONS.set(rejections)
+        async with server._rpc_lock:
+            _check_call_admission(server)
+            result = await rpc(server.session)
+        return json.dumps(render(result), ensure_ascii=False)
+    auth = partial(_handle_auth_error_and_retry, swallowed_401=partial(_claim_tool_call_401, statuses))
+    session_expired = partial(_handle_session_expired_and_retry, swallowed_404=partial(_claim_tool_call_404, statuses))
+
+    def _on_failure(exc):
+        rejection = next(reversed(rejections.values()), None) if rejections else None
+        logger.error("MCP %s/%s failed: %s%s", server_name, log_label, exc,
+                     _http_rejection_detail(exc, rejection))
+
+    return _dispatch(
+        server_name, server, op, _call, tool_timeout,
+        (auth, session_expired), _on_failure, rejections=rejections)
+
+
 def _make_utility_handler(op: str, log_label: str, rpc, render, required: Optional[str] = None):
     """``(server_name, tool_timeout) -> sync handler`` for one utility tool: ``rpc(session, args,
     server_name)`` awaited under ``_rpc_lock``, ``render(result, server_name)`` -> JSON-able
@@ -880,29 +911,12 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
             if required and not args.get(required):
                 return tool_error(f"Missing required parameter '{required}'")
 
-            statuses: dict = {}
-            rejections: dict = {}
+            if op == "resources/read" and (error := _skills.resource_read_gate(server_name, args["uri"])):
+                return error
 
-            async def _call():
-                statuses.clear()
-                rejections.clear()
-                _TOOL_CALL_STATUSES.set(statuses)
-                _TOOL_CALL_REJECTIONS.set(rejections)
-                async with server._rpc_lock:
-                    _check_call_admission(server)
-                    result = await rpc(server.session, args, server_name)
-                return json.dumps(render(result, server_name), ensure_ascii=False)
-            auth = partial(_handle_auth_error_and_retry, swallowed_401=partial(_claim_tool_call_401, statuses))
-            session_expired = partial(_handle_session_expired_and_retry, swallowed_404=partial(_claim_tool_call_404, statuses))
-
-            def _on_failure(exc):
-                rejection = next(reversed(rejections.values()), None) if rejections else None
-                logger.error("MCP %s/%s failed: %s%s", server_name, log_label, exc,
-                             _http_rejection_detail(exc, rejection))
-
-            return _dispatch(
-                server_name, server, op, _call, tool_timeout,
-                (auth, session_expired), _on_failure, rejections=rejections)
+            return _dispatch_utility(server_name, server, op, log_label, tool_timeout,
+                                     lambda session: rpc(session, args, server_name),
+                                     lambda result: render(result, server_name))
         return _handler
     return _factory
 
@@ -1032,6 +1046,7 @@ _UTILITY_ORIGIN_PREFIX = "generated utility "
 _UTILITY_HANDLER_FACTORIES = {
     "list_resources": _make_list_resources_handler, "read_resource": _make_read_resource_handler,
     "list_prompts": _make_list_prompts_handler, "get_prompt": _make_get_prompt_handler,
+    "list_skills": _skills.make_list_skills_handler, "skill_view": _skills.make_skill_view_handler,
     "list_event_types": _events._make_list_event_types_handler, "subscribe_event": _events._make_subscribe_event_handler,
     "unsubscribe_event": _events._make_unsubscribe_event_handler}
 
@@ -1221,6 +1236,9 @@ def _select_utility_schemas(server_name: str, server: "MCPServerTask", config: d
         family = _UTILITY_CAPABILITY_ATTRS[handler_key]
         if family == "events":  # opt-in: the SDK drops the server's ``events`` capability
             return None if _events.events_enabled(config) else "events not enabled"
+        if family == "skills":
+            return (None if enabled["resources"] and _parse_boolish(tools_filter.get("skills"), default=True)
+                    and supports_skills(server) else "Skills extension or resources not enabled/advertised")
         if not enabled[family]:
             return f"{family} disabled"
         if advertised is not None:

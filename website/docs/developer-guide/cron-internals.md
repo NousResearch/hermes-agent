@@ -314,7 +314,8 @@ profile's own bot, and counts each fire as running work from admission to the
 end of its run, so a shutdown drain waits for a fire that is still being
 claimed.
 
-Config (all non-secret; on hosted agents Nous sets these at provision time):
+Config (all non-secret; on hosted agents Nous sets these at provision time, in the root
+Hermes home's `config.yaml`, and every profile reads the `cron.chronos.*` keys from there):
 
 | key | meaning |
 |---|---|

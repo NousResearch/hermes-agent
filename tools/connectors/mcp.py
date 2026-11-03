@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from hermes_cli.mcp_config import _get_mcp_servers, record_mcp_install
 from hermes_constants import hermes_home_key
 from tools.connectors.contract import Actor, SettleReason, TargetState
 from tools.connectors.gateway.config import operation_session_key
@@ -50,8 +51,6 @@ def _catalog_names() -> list[str]:
 
 
 def _configured_names() -> list[str]:
-    from hermes_cli.mcp_config import _get_mcp_servers
-
     return sorted(_get_mcp_servers())
 
 
@@ -126,8 +125,10 @@ class _CatalogBackend:
     def start_install_oauth(self, name: str, env: dict[str, str]) -> Any:
         """Install an OAuth entry through the card's flow. The configuration is built in memory and
         lands, together with the setup values, only when ``initialize`` accepts the token."""
-        from hermes_cli.mcp_catalog import card_install_config, is_installed
-        from hermes_cli.mcp_config import record_mcp_install
+        from hermes_cli.mcp_catalog import (  # health: allow PLC0415 -- catalog stays lazy so generic paths work without importing it
+            card_install_config,
+            is_installed,
+        )
         from tools.connectors import mcp_oauth
 
         fresh = not is_installed(name)

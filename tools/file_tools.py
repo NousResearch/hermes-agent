@@ -1420,7 +1420,14 @@ SEARCH_FILES_SCHEMA = {
 
 def _handle_read_file(args, **kw):
     tid = kw.get("task_id") or "default"
-    return read_file_tool(path=args.get("path", ""), offset=args.get("offset", 1), limit=args.get("limit", DEFAULT_READ_LIMIT), task_id=tid)
+    path = args.get("path")
+    if not path or not isinstance(path, str):
+        return tool_error(
+            "read_file: missing required field 'path'. The tool call most likely "
+            "used a wrong parameter name (e.g. 'file_path' instead of 'path'). "
+            "Re-emit the tool call with the file path under the 'path' key."
+        )
+    return read_file_tool(path=path, offset=args.get("offset", 1), limit=args.get("limit", DEFAULT_READ_LIMIT), task_id=tid)
 
 
 def _handle_write_file(args, **kw):
@@ -1465,6 +1472,16 @@ def _handle_patch(args, **kw):
 
     tid = kw.get("task_id") or "default"
     mode = args.get("mode", "replace")
+    if mode == "replace" and not args.get("path"):
+        return tool_error(
+            "patch: missing required field 'path' for mode='replace'. Re-emit the "
+            "tool call with 'path', 'old_string' and 'new_string' set."
+        )
+    if mode == "patch" and not args.get("patch"):
+        return tool_error(
+            "patch: missing required field 'patch' for mode='patch'. Re-emit the "
+            "tool call with the V4A patch payload under the 'patch' key."
+        )
     return record_file_edit("patch", mode, lambda: _owned(kw.get("session_id") or tid, patch_tool,
         mode=mode, path=args.get("path"),
         old_string=args.get("old_string"), new_string=args.get("new_string"),

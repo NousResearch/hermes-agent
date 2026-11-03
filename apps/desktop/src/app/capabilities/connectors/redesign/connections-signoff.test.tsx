@@ -50,7 +50,6 @@ function pluginCard(localOverrides: Partial<NonNullable<ConnectorCardModel['ways
       hosted: null,
       local: {
         authType: 'none',
-        installed: true,
         plugin: 'meshy',
         serverEnabled: true,
         serverName: 'meshy',

@@ -1,9 +1,8 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useState } from 'react'
 
-import { type McpCatalogResponse, type ProfileScope, profileScopeKey } from '@/hermes'
+import { type ProfileScope } from '@/hermes'
 import { getServers, serverEnabled } from '@/lib/mcp-servers'
-import { queryClient } from '@/lib/query-client'
 import {
   $agentPlugins,
   $agentPluginsOwnerKey,
@@ -22,7 +21,6 @@ import { useConnectorsListQuery, usePluginServers } from './connectors/data/quer
 import { deriveCards } from './connectors/derive'
 import { isConnectedCard } from './connectors/redesign/taxonomy'
 import type { HostedConnectorInput, LocalServerInput } from './connectors/types'
-import { MCP_CATALOG_KEY } from './mcp/mcp-status'
 
 // Tab and sub-nav counts for the two capabilities whose lists are not one query (Skills and Tools
 // count their own list queries). Each reads the same cache or store its page reads, so a count never
@@ -64,12 +62,6 @@ export function useConnectorsCount(scope: ProfileScope, enabled = true): Capabil
           slug: row.connector || `hosted-${index}`
         }))
 
-  const hostedSlugs = new Set(hosted.map(row => row.slug))
-
-  const catalogEntries =
-    queryClient.getQueryData<McpCatalogResponse>([...MCP_CATALOG_KEY, profileScopeKey(scope ?? undefined)])?.entries ??
-    []
-
   const rawServers = getServers(config.data)
   const localStatus: Record<string, 'ok' | 'off'> = {}
 
@@ -78,12 +70,9 @@ export function useConnectorsCount(scope: ProfileScope, enabled = true): Capabil
   }
 
   const configServers: LocalServerInput[] = joinLocalServers({
-    catalog: catalogEntries,
     servers: rawServers,
     status: localStatus
-  }).map(server =>
-    server.connectorSlug || !hostedSlugs.has(server.name) ? server : { ...server, connectorSlug: server.name }
-  )
+  })
 
   const cards = deriveCards({ hosted, local: [...configServers, ...pluginServers] })
 

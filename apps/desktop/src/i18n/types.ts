@@ -136,8 +136,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       kindCustom: string
       kindPlugin: (plugin: string) => string
       inCatalog: string
-      hostedTwin: string
-      alsoLocal: string
       open: (name: string) => string
       turnServerOn: (name: string) => string
       turnServerOff: (name: string) => string
@@ -242,11 +240,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       removeServerTitle: (name: string) => string
       removeServerBody: string
       appSwitch: (name: string) => string
-      waysTitle: (name: string) => string
-      wayNotConnected: (name: string) => string
-      wayHosted: string
-      bothOn: (name: string) => string
-      turnOffLocal: string
       providedByPlugin: (plugin: string) => string
       openPlugins: string
       nousLine: string
@@ -265,7 +258,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     accounts: ConnectorAccountsTranslations
     tools: {
       title: string
-      notInstalledBody: string
       summaryTitle: (name: string) => string
       summaryPreviewTitle: (name: string) => string
       summaryCount: (count: number) => string

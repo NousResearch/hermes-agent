@@ -2,6 +2,8 @@ import type { ConnectorAccountRow } from '@hermes/shared'
 
 import type { McpToolsFilter } from '@/lib/mcp-tool-filter'
 
+export type ConnectorAuthType = 'apiKey' | 'none' | 'oauth'
+
 export type ConnectorResidency = 'hosted' | 'local'
 
 export type LocalServerStatus = 'error' | 'needs-auth' | 'off' | 'ok' | 'probing' | 'unknown'
@@ -107,7 +109,6 @@ export interface ConnectorWayLocal {
   authType?: ConnectorAuthType
   canAuthenticate?: boolean
   fact?: ConnectorFact
-  installed?: boolean
   plugin?: string
   reason?: ConnectorReason
   serverEnabled?: boolean
@@ -119,8 +120,7 @@ export interface ConnectorWayLocal {
   verb?: ConnectorVerb
 }
 
-export type ConnectorWays =
-  { hosted: ConnectorWayHosted; local: ConnectorWayLocal | null } | { hosted: null; local: ConnectorWayLocal }
+export type ConnectorWays = { hosted: ConnectorWayHosted; local: null } | { hosted: null; local: ConnectorWayLocal }
 
 export interface ConnectorCardModel {
   description?: string

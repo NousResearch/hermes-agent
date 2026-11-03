@@ -181,16 +181,13 @@ export function ConnectionsView({
   }
 
   const handleCta = (card: ConnectorCardModel) => {
-    const local = card.ways.local
-    const needsFields = local !== null && card.ways.hosted === null && local.needsEnv === true
-
-    if (cardCtaKind(card) === 'manage' || needsFields) {
+    if (cardCtaKind(card) === 'manage') {
       openSheet(card)
 
       return
     }
 
-    // Connect/install starts the operation and opens the drawer itself.
+    // Connect starts the operation and opens the drawer itself.
     onVerb(card)
   }
 

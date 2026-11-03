@@ -69,7 +69,7 @@ function useConnectionToolsSource(
 ) {
   const revision = memberRevision(hosted.policy)
   const hostedConnected = card.ways.hosted?.connected === true
-  const localInstalled = card.ways.local?.installed === true
+  const localInstalled = card.ways.local !== null
   const localMode = !hostedConnected && localInstalled
   const name = localServerName(card)
   const tools = useConnectorTools(profile, localMode ? null : card.slug, hosted.listSlugs.has(card.slug))

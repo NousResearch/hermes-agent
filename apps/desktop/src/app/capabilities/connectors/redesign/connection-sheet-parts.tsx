@@ -486,7 +486,7 @@ export function AvailabilitySection({
   }
 
   // A plugin owns its server's enabled flag, so the sheet must never offer to pause it.
-  if (local?.installed === true && plugin === undefined) {
+  if (local !== null && plugin === undefined) {
     return (
       <AvailabilityCard
         checked={local.serverEnabled === true}
@@ -884,11 +884,6 @@ export function LocalServerCard({
 }) {
   const copy = useConnectionsCopy()
   const { t } = useI18n()
-
-  if (local.installed !== true) {
-    return null
-  }
-
   const plugin = card.plugin
 
   return (

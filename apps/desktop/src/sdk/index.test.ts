@@ -64,7 +64,7 @@ describe('host.completeMcpOAuth', () => {
 
     expect(warmMocks.completeMcpDesktopOAuth).toHaveBeenCalledWith(
       expect.objectContaining({
-        profile: { connectionId: 'studio', profile: 'p' },
+        profile: expect.objectContaining({ connectionId: 'studio', profile: 'p' }),
         serverName: 'linear'
       })
     )

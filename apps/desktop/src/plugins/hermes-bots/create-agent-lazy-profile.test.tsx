@@ -324,7 +324,7 @@ describe('cancelling New Bot discards its draft profile', () => {
     await renderDialog(false)
     fireEvent.click(screen.getByRole('button', { name: 'Skills' }))
     fireEvent.click(await screen.findByRole('checkbox', { name: 'arxiv' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Create Bot' }))
+    fireEvent.click(screen.getByRole('button', { name: translateBots('editor.createBot') }))
     await waitFor(() => expect(mocks.request).toHaveBeenCalledWith('profiles.configure', expect.anything()))
 
     cleanup()

@@ -112,7 +112,7 @@ export function ConnectionSheet({
   const accounts = hostedWay?.accounts ?? NO_ACCOUNTS
   const operation = accountOperationFor(operations, card.slug, profile)
   const hostedConnected = hostedWay?.connected === true
-  const localInstalled = local?.installed === true
+  const localInstalled = local !== null
   const localMode = !hostedConnected && localInstalled
   const tools = useConnectorTools(
     profile,

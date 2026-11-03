@@ -327,8 +327,6 @@ export function ConnectorsTab({
           card={openCard}
           controller={mcp}
           onClose={() => setOpenKey(null)}
-          onConnect={() => void startConnect(openCard, false)}
-          onReconnect={() => void startConnect(openCard, true)}
           onRemoveServer={() => setRemoveServer(openCard)}
           profile={profile}
         />
@@ -352,17 +350,14 @@ export function ConnectorsTab({
           }}
           agentControls={agentControls}
           card={openCard}
-          controller={mcp}
           hosted={hosted}
           onClose={() => {
             setOpenKey(null)
             setPendingRename(null)
           }}
-          onConnect={() => void startConnect(openCard, false)}
           onDisconnect={() => setDisconnecting({ card: openCard })}
           onGiveUp={opId => void write(connector.giveUp(opId))}
           onReconnect={() => void startConnect(openCard, true)}
-          onRemoveServer={() => setRemoveServer(openCard)}
           onToggleForMe={agentControls ? next => void write(switcher.setEnabled(openCard.slug, next)) : undefined}
           onVerb={() => runVerb(openCard)}
           profile={profile}

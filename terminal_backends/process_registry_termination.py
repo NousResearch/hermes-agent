@@ -6,7 +6,7 @@ import signal
 import subprocess
 import time
 from contextlib import suppress
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 
 from hermes_cli._subprocess_compat import windows_hide_flags
 
@@ -133,6 +133,18 @@ class ProcessTerminationMixin:
                 if cls._proc_alive(proc):
                     proc.kill()  # SIGKILL on POSIX
                     logger.info("Escalated to SIGKILL for pid %d (ignored SIGTERM within %.1fs grace)", proc.pid, grace)
+
+    @staticmethod
+    def _terminate_sandbox_group(env: Any, pid: int, grace: float) -> None:
+        """Stop the process group ``spawn_via_env`` created inside a sandbox (the recorded wrapper
+        PID is its PGID). Killing only the wrapper would orphan the command, which keeps running."""
+        command = f"kill -- -{pid} 2>/dev/null || kill {pid} 2>/dev/null"
+        if grace:
+            # TERM-ignoring grandchildren can outlive the wrapper. Keep
+            # the escalation inside the same sandbox process group.
+            command += (f"; sleep {grace:g}; kill -0 -- -{pid} 2>/dev/null && "
+                        f"kill -KILL -- -{pid} 2>/dev/null || true")
+        env.execute(command, cwd="/", timeout=max(5, grace + 5) if grace else 5)
 
     @staticmethod
     def _live_descendants(pid: int) -> list[int]:

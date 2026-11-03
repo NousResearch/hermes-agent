@@ -1750,8 +1750,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             # Tree kill: on Windows Popen.terminate() only kills the shell wrapper and
             # leaves Git Bash descendants behind.
             self._terminate_host_pid(session.process.pid, session.host_start_time)
-        elif session.env_ref and session.pid:
-            session.env_ref.execute(f"kill -- -{session.pid} 2>/dev/null || kill {session.pid} 2>/dev/null", cwd="/", timeout=5)
+        elif session.env_ref and isinstance(session.pid, int) and session.pid > 0:
+            self._terminate_sandbox_group(session.env_ref, session.pid, self._daemon_term_grace_seconds())
         elif session.detached and session.pid_scope == "host" and session.pid:
             # Same fate as poll/list: a gone or reused PID means our process is
             # gone — never tree-kill the stranger — but a live PID with an

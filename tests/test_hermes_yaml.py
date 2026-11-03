@@ -145,3 +145,23 @@ def test_a_released_instance_can_load_again(pure):
     assert instance.load("one: 1\n") == {"one": 1}
     yaml._release_loader(instance)
     assert instance.load("two: 2\n") == {"two": 2}
+
+
+@pytest.mark.parametrize("opening", [
+    "a:   # note\n",
+    "a:   # note\n  # more\n",
+    "a:\n  # describe the entries\n",
+    "a:\n\n",
+    "top:\n  a:   # note\n",
+], ids=["key-comment", "key-comment-and-line", "comment-line", "blank-line", "nested"])
+def test_roundtrip_dump_keeps_items_after_an_empty_mapping_apart(opening):
+    """Stock ruamel leaves ``no_newline`` set after an empty ``{}`` that opens a commented block
+    list, so a no-op save fused the next two items: ``[{}, False, 1]`` reloaded as
+    ``[{}, 'false - 1']`` with no error anywhere."""
+    indent = "    " if opening.startswith("top") else "  "
+    original = f"{opening}{indent}- {{}}\n{indent}- false\n{indent}- 1\nz: 2\n"
+    editor = yaml.roundtrip_yaml()
+    stream = io.StringIO()
+    editor.dump(editor.load(original), stream)
+    assert stream.getvalue() == original
+    assert yaml.safe_load(stream.getvalue()) == yaml.safe_load(original)

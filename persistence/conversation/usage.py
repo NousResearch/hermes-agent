@@ -2,7 +2,7 @@
 
 ``UsageRepository`` is the token and cost accounting of one profile's store: per-call deltas queued onto the session row and its per-route attribution rows, auxiliary usage kept off the session counters, the stored billing route, and the reads the status, dashboard and one-shot callers use. Every verb acts on the handle's bound profile.
 
-Main-loop accounting: callers queue one :class:`UsageDelta` per API call (``queue_usage``; callers ``agent/turn_usage.py``, ``agent/codex_runtime.py``) and drain the queue with ``flush_usage`` (callers the CLI shutdown, ``agent/session_persistence.py`` at finalize, ``agent/managed_worker.py``, ``agent/insights.py``). The queue and its writer belong to the backend's shared store holder, not to the caller: deltas apply in queue order, a backend may merge adjacent deltas whose merge equals applying them in sequence (same session, route, cost fields, source, task and prompt-cache clock; deltas carrying different clocks are applied one after the other, never merged, so the last applied clock is the stored one), and an apply error is logged and the delta dropped, never raised into a turn. The exact readers (``SessionRepository.get``, ``get_model_config_value``, ``update_model``, ``replace_session_config``, ``set_billing_route``, ``recent_route``) drain the queue first, except that ``SessionRepository.get``, ``recent_route`` and the session listings, called on a thread running an asyncio event loop, read the committed totals without waiting for the writer; ``usage_totals`` and ``auxiliary_usage_by_task`` do not drain.
+Main-loop accounting: callers queue one :class:`UsageDelta` per API call (``queue_usage``; callers ``agent/turn_usage.py``, ``agent/codex_runtime.py``) and drain the queue with ``flush_usage`` (callers the CLI shutdown, ``agent/session_persistence.py`` at finalize, ``agent/managed_worker.py``, ``agent/insights.py``). The queue and its writer belong to the backend's shared store holder, not to the caller: deltas apply in queue order, a backend may merge adjacent deltas whose merge equals applying them in sequence (same session, route, cost fields, source, task and prompt-cache clock; deltas carrying different clocks are applied one after the other, never merged, so the last applied clock is the stored one), and an apply error is logged and the delta dropped, never raised into a turn. The exact readers (``SessionRepository.get``, ``get_model_config_value``, ``update_model``, ``replace_session_config``, ``set_billing_route``, ``recent_route``) drain the queue first, except that ``SessionRepository.get``, ``recent_route`` and the session listings, called on a thread running an asyncio event loop, read the committed totals without waiting for the writer; ``usage_totals``, ``auxiliary_usage_by_task`` and ``main_loop_route_pairs`` do not drain.
 
 Applying one delta:
 
@@ -176,6 +176,13 @@ class UsageRepository(Protocol):
         """Attribution rows with a task summed per task over the session's lineage chain.
 
         The chain is the session and its ancestors over ``parent_session_id`` (at most 100, cycle-safe), cut at the explicit branch nearest the session, inclusive. Main-loop rows never count; an empty id reads as empty. The usage queue is not drained first.
+        """
+        ...
+
+    def main_loop_route_pairs(self, session_id: SessionId) -> Optional[tuple[BillingRoute, ...]]:
+        """The distinct main-loop routes, model and provider only, over the chain :meth:`auxiliary_usage_by_task` reads, sorted by model then provider: the routes a session actually ran on, for retry provenance.
+
+        Never drains the usage queue: ``None`` (unknown) while a queued delta or an applying batch could still change the answer. Auxiliary rows and rows without a model or provider never count. A chain over 64 sessions, more than 32 routes, or a provider or model that is not a plain identifier (a URL, an ``@`` form) answers ``()``, as does an empty id.
         """
         ...
 

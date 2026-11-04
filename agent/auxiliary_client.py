@@ -8011,13 +8011,13 @@ def extract_content_or_reasoning(response, *, max_reasoning_chars: int | None = 
         return ""
     if isinstance(msg, str):
         return msg.strip()
+    # Same precompiled closed-pair patterns and block-list flattener as strip_think_blocks.
+    from agent.agent_runtime_helpers import _REASONING_BLOCK_PATTERNS, _flatten_content_text
     raw = _message_field(msg, "content")
     if not isinstance(raw, str):
-        raw = str(raw) if raw else ""
+        raw = _flatten_content_text(raw) if raw else ""  # thinking blocks dropped, never a repr
     content = raw.strip()
     if content:
-        # Same precompiled closed-pair patterns as strip_think_blocks.
-        from agent.agent_runtime_helpers import _REASONING_BLOCK_PATTERNS
         cleaned = content
         for pattern in _REASONING_BLOCK_PATTERNS:
             cleaned = pattern.sub("", cleaned)

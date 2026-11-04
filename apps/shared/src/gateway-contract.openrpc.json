@@ -42133,6 +42133,18 @@
             ],
             "default": null
           },
+          "context_reset": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Context Reset"
+          },
           "input_tokens": {
             "anyOf": [
               {

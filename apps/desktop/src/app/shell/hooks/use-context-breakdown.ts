@@ -121,6 +121,7 @@ export function useContextBreakdown({
 
     const listener = (id: string, next: number) => {
       if (id === sessionId) {
+        setFetched(null)
         setGeneration(current => (current === next ? current : next))
       }
     }

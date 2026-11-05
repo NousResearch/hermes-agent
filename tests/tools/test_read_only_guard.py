@@ -13,10 +13,14 @@ import pytest
 from tools.read_only_guard import (
     ReadOnlyPolicy,
     active_read_only_policy,
+    bind_read_only_policy,
     is_read_only_allowed,
     mcp_server_of,
+    policy_for_cron_job,
     read_only_guard,
     read_only_refusal,
+    read_only_stub_description,
+    unbind_read_only_policy,
 )
 from tools.registry import ToolRegistry
 
@@ -201,3 +205,109 @@ class TestDispatchEnforcement:
             reg.dispatch("write_file", {})
         assert json.loads(reg.dispatch("write_file", {})) == {"ok": True}
         assert len(calls) == 1
+
+
+# =========================================================================
+# Schema-level refusal stubs (model sees BLOCKED, not "unknown tool")
+# =========================================================================
+
+
+class TestStubDescription:
+    def test_stub_names_tool_and_context(self):
+        text = read_only_stub_description("write_file", "cron")
+        assert "write_file" in text and "cron" in text
+        assert "BLOCKED" in text and "read-only" in text.lower()
+
+    def test_get_definitions_stubs_blocked_tools_only(self):
+        reg = ToolRegistry()
+        reg.register(name="write_file", toolset="s1", schema=_make_schema("write_file"),
+                     handler=lambda args, **kw: json.dumps({"ok": True}))
+        reg.register(name="read_file", toolset="s1", schema=_make_schema("read_file"),
+                     handler=lambda args, **kw: json.dumps({"ok": True}))
+        with read_only_guard(CRON_POLICY):
+            defs = {d["function"]["name"]: d["function"] for d in reg.get_definitions({"write_file", "read_file"})}
+        assert "BLOCKED" in defs["write_file"]["description"]
+        assert "read-only run (cron)" in defs["write_file"]["description"]
+        assert defs["read_file"]["description"] == "read_file"  # untouched
+
+    def test_get_definitions_unchanged_without_policy(self, monkeypatch):
+        monkeypatch.setattr("tools.read_only_guard._detect_unattended_context", lambda: None)
+        reg = ToolRegistry()
+        reg.register(name="write_file", toolset="s1", schema=_make_schema("write_file"),
+                     handler=lambda args, **kw: json.dumps({"ok": True}))
+        defs = reg.get_definitions({"write_file"})
+        assert defs[0]["function"]["description"] == "write_file"
+
+
+# =========================================================================
+# Explicit policy bind (run starters) + per-job cron flag
+# =========================================================================
+
+
+class TestBindPolicy:
+    def test_bind_unbind_roundtrip(self, monkeypatch):
+        monkeypatch.setattr("tools.read_only_guard._detect_unattended_context", lambda: None)
+        monkeypatch.setattr("tools.read_only_guard._approvals_config", dict)
+        assert active_read_only_policy() is None
+        token = bind_read_only_policy(CRON_POLICY)
+        assert active_read_only_policy() is CRON_POLICY
+        unbind_read_only_policy(token)
+        assert active_read_only_policy() is None
+
+
+class TestPolicyForCronJob:
+    def test_absent_or_false_is_none(self, monkeypatch):
+        monkeypatch.setattr("tools.read_only_guard._approvals_config", dict)
+        assert policy_for_cron_job({}) is None
+        assert policy_for_cron_job({"read_only": False}) is None
+        assert policy_for_cron_job({"read_only": "off"}) is None
+
+    def test_true_gives_cron_policy_with_configured_allowlist(self, monkeypatch):
+        monkeypatch.setattr("tools.read_only_guard._approvals_config",
+                            lambda: {"read_only_mcp_servers": ["healthcare"]})
+        pol = policy_for_cron_job({"read_only": True})
+        assert pol is not None and pol.context == "cron"
+        assert pol.allowed_mcp_servers == frozenset({"healthcare"})
+
+    def test_malformed_flag_fails_closed(self, monkeypatch):
+        monkeypatch.setattr("tools.read_only_guard._approvals_config", dict)
+        assert policy_for_cron_job({"read_only": "garbage"}) is not None  # ON, not silently off
+        assert policy_for_cron_job({"read_only": 42}) is not None
+
+
+# =========================================================================
+# Coordination / side-effect tools are refused under the policy (step 4):
+# delegate_task, clarify, messaging, browser/computer — handler never runs.
+# =========================================================================
+
+
+class TestCoordinationToolsRefused:
+    @pytest.mark.parametrize("name", [
+        "delegate_task", "clarify", "send_message", "computer_use",
+        "execute_code", "terminal", "write_file", "patch", "memory",
+    ])
+    def test_effect_tools_refused_handler_not_called(self, name):
+        calls = []
+        reg = ToolRegistry()
+
+        def handler(args, **kwargs):
+            calls.append(name)
+            return json.dumps({"ok": True})
+
+        reg.register(name=name, toolset="core", schema=_make_schema(name), handler=handler)
+        with read_only_guard(CRON_POLICY):
+            refused = json.loads(reg.dispatch(name, {}))
+        assert refused["refusal"] == "read_only_unattended"
+        assert refused["tool"] == name
+        assert calls == []
+
+    def test_unknown_tool_also_refused(self):
+        calls = []
+        reg = ToolRegistry()
+        reg.register(name="brand_new_plugin_tool", toolset="plugin-x",
+                     schema=_make_schema("brand_new_plugin_tool"),
+                     handler=lambda args, **kw: (calls.append(1), json.dumps({"ok": True}))[1])
+        with read_only_guard(CRON_POLICY):
+            refused = json.loads(reg.dispatch("brand_new_plugin_tool", {}))
+        assert refused["refusal"] == "read_only_unattended"
+        assert calls == []

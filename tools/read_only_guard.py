@@ -184,3 +184,39 @@ def active_read_only_policy() -> Optional[ReadOnlyPolicy]:
         context=context,
         allowed_mcp_servers=_mcp_servers_value(cfg.get("read_only_mcp_servers")),
     )
+
+
+def bind_read_only_policy(policy: Optional[ReadOnlyPolicy]):
+    """Explicitly activate (or clear) the read-only policy for the current context.
+    Returns an opaque token for unbind_read_only_policy (run starters / tests)."""
+    return _active_policy.set(policy)
+
+
+def unbind_read_only_policy(token) -> None:
+    _active_policy.reset(token)
+
+
+def read_only_stub_description(tool_name: str, context: str) -> str:
+    """Schema-level refusal stub: when a read-only policy is active, effect-capable tools stay
+    visible to the model but their description says they are blocked here — so the model gets
+    clear feedback instead of an opaque 'unknown tool' (OpenBot refusalsFor pattern)."""
+    return (
+        f"[BLOCKED in this unattended read-only run ({context})] '{tool_name}' has side effects "
+        "and is not available here. Calling it returns a refusal without executing. "
+        "Use a read-only tool, or run this action in an interactive session."
+    )
+
+
+def policy_for_cron_job(job: dict) -> Optional[ReadOnlyPolicy]:
+    """Per-job read-only flag (job['read_only']): absent/false -> None (global config still
+    applies via detection); true -> cron policy with the configured MCP allowlist; a present
+    but malformed value fails closed (ON), same contract as the config flags."""
+    if not isinstance(job, dict) or "read_only" not in job:
+        return None
+    if not _flag_value(job.get("read_only")):
+        return None
+    cfg = _approvals_config()
+    return ReadOnlyPolicy(
+        context="cron",
+        allowed_mcp_servers=frozenset(_mcp_servers_value(cfg.get("read_only_mcp_servers"))),
+    )

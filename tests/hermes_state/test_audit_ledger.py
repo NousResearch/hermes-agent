@@ -121,6 +121,29 @@ class TestRunInitiator:
         assert r.kind == "cron" and r.root_kind == "cron"
         assert r.id  # session key as initiator id
 
+    def test_bind_unbind_roundtrip(self, monkeypatch):
+        from agent.run_initiator import (RunInitiator, bind_run_initiator,
+                                         resolve_run_initiator, unbind_run_initiator)
+        monkeypatch.setattr("tools.read_only_guard._detect_unattended_context", lambda: None)
+        assert resolve_run_initiator().kind == "person"
+        token = bind_run_initiator(RunInitiator(kind="cron", id="cron:j1:e1", root_kind="cron"))
+        assert resolve_run_initiator().kind == "cron"
+        assert resolve_run_initiator().id == "cron:j1:e1"
+        unbind_run_initiator(token)
+        assert resolve_run_initiator().kind == "person"
+
+    def test_resolve_fills_id_from_session_key(self, monkeypatch):
+        from agent.run_initiator import (RunInitiator, bind_run_initiator,
+                                         resolve_run_initiator, unbind_run_initiator)
+        monkeypatch.setattr("tools.approval_context.get_current_session_key",
+                            lambda: "agent:main:local:test")
+        token = bind_run_initiator(RunInitiator(kind="single_query", root_kind="single_query"))
+        try:
+            r = resolve_run_initiator()
+            assert r.kind == "single_query" and r.id == "agent:main:local:test"
+        finally:
+            unbind_run_initiator(token)
+
     def test_guard_override_wins(self, monkeypatch):
         from agent.run_initiator import RunInitiator, resolve_run_initiator, run_initiator_guard
         monkeypatch.setattr("tools.read_only_guard._detect_unattended_context", lambda: None)

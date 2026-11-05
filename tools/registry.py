@@ -946,6 +946,18 @@ class ToolRegistry:
                         name, exc)
                 if isinstance(overrides, dict):
                     schema_with_name.update(overrides)
+            # Read-only unattended runs: keep effect-capable tools visible but stub their
+            # description as BLOCKED, so the model gets a clear refusal instead of "unknown
+            # tool". Enforcement itself lives in dispatch(); this is only the schema surface.
+            try:
+                from tools.read_only_guard import (
+                    active_read_only_policy, is_read_only_allowed, read_only_stub_description)
+                _ro_policy = active_read_only_policy()
+                if _ro_policy is not None and not is_read_only_allowed(name, _ro_policy):
+                    schema_with_name = {**schema_with_name,
+                                        "description": read_only_stub_description(name, _ro_policy.context)}
+            except Exception:
+                pass  # stubbing must never break tool listing; dispatch() still enforces
             result.append({"type": "function", "function": schema_with_name})
         return result
 

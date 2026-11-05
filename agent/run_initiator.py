@@ -48,12 +48,37 @@ def run_initiator_guard(initiator: Optional[RunInitiator]) -> Iterator[None]:
         _run_initiator.reset(token)
 
 
+def bind_run_initiator(initiator: RunInitiator):
+    """Pin the initiator for the current context (run starters: cron scheduler, -q, ...).
+    Returns an opaque token for unbind_run_initiator. Child threads inherit it via
+    copy_context, which is what preserves root_kind across delegation hops."""
+    return _run_initiator.set(initiator)
+
+
+def unbind_run_initiator(token) -> None:
+    _run_initiator.reset(token)
+
+
+def _with_session_id(init: RunInitiator) -> RunInitiator:
+    """Fill an empty id with the current session key (best effort)."""
+    if init.id:
+        return init
+    try:
+        from tools.approval_context import get_current_session_key
+        ident = get_current_session_key()
+    except Exception:
+        ident = ""
+    if not ident:
+        return init
+    return RunInitiator(kind=init.kind, id=ident, root_kind=init.root_kind or init.kind)
+
+
 def resolve_run_initiator() -> RunInitiator:
     """The initiator of the current run. An explicit guard wins; otherwise derive from the
     unattended-context detectors (person when nothing unattended is detected)."""
     explicit = _run_initiator.get()
     if explicit is not None:
-        return explicit
+        return _with_session_id(explicit)
     try:
         from tools.read_only_guard import _detect_unattended_context
         context = _detect_unattended_context()
@@ -66,4 +91,4 @@ def resolve_run_initiator() -> RunInitiator:
         ident = get_current_session_key()
     except Exception:
         ident = ""
-    return RunInitiator(kind=context, id=ident or "", root_kind=context)
+    return _with_session_id(RunInitiator(kind=context, id=ident or "", root_kind=context))

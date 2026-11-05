@@ -278,6 +278,10 @@ def run_oneshot(
     # Same finite-chat marker as `hermes chat -q` (cli.py): the session-source resolver uses it to drop an
     # inherited tui/desktop transport label, and delegate dispatch to route detached results inline.
     os.environ["HERMES_SINGLE_QUERY_SESSION"] = "1"
+    # Audit ledger: a -q run is "nobody watching" — pin the initiator (id filled from the
+    # session key at resolve time).
+    from agent.run_initiator import RunInitiator, bind_run_initiator
+    bind_run_initiator(RunInitiator(kind="single_query", root_kind="single_query"))
 
     # Nothing here drains process_registry.completion_queue (only cli.py's process_loop and the
     # gateway watchers do), so left unbound delegate_task would be forced background and every

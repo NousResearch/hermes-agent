@@ -760,7 +760,8 @@ def _print_read_only_note() -> None:
             servers = sorted(_mcp_servers_value(cfg.get("read_only_mcp_servers")))
             print(color(
                 "  Note: read-only dispatch is ON for cron runs — non-read-only tools are refused "
-                f"at dispatch (allowed MCP servers: {', '.join(servers) or 'none'}).",
+                f"at dispatch (allowed MCP servers: {', '.join(servers) or 'none'}). "
+                "Per-job override: `hermes cron create --read-only` / `hermes cron edit <id> --no-read-only`.",
                 Colors.DIM))
     except Exception:
         pass
@@ -795,7 +796,8 @@ _JOB_ARG_FIELDS = (("name", "name"), ("deliver", "deliver"), ("failure_deliver",
                    ("monitor_script", "monitor_script"), ("monitor_url", "monitor_url"),
                    ("continuity", "continuity"), ("reasoning_effort", "reasoning_effort"),
                    ("interpreter", "interpreter"), ("timezone", "timezone"),
-                   ("grace_minutes", "grace_minutes"), ("catch_up", "catch_up"))
+                   ("grace_minutes", "grace_minutes"), ("catch_up", "catch_up"),
+                   ("read_only", "read_only"))
 
 
 def _job_api_kwargs(args) -> dict[str, Any]:
@@ -811,7 +813,8 @@ _JOB_DETAIL_LINES = (
     ("continuity", "  Continuity: on (each run sees the previous run's output)"),
     ("timezone", "  Timezone: {} (schedule runs on this zone's wall clock)"),
     ("workdir", "  Workdir: {}"),
-    ("interpreter", "  Python: {}"))
+    ("interpreter", "  Python: {}"),
+    ("read_only", "  Read-only: on (runs limited to read-only tools; others refused at dispatch)"))
 
 
 def _print_job_details(job_data: dict[str, Any]) -> None:

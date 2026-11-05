@@ -2372,6 +2372,9 @@ class _CronRunScope:
         self._cron_session_token = None
         self._non_dispatcher_token = None
         self._spend_token = None
+        self._job = job
+        self._initiator_token = None
+        self._policy_token = None
 
     def enter(self) -> None:
         # Scope cron approval policy; exit() RESETS via token (pinning "" would suppress the legacy
@@ -2385,6 +2388,16 @@ class _CronRunScope:
         # Each run is its own MCP spend "chat" (its approval session key is "" for every job).
         from tools.mcp_tool_costs import bind_run
         self._spend_token = bind_run(self.task_id)
+        # Audit ledger: pin the run initiator (cron + task id) so every audit_events row
+        # from this run is attributable — and survives delegation via copy_context.
+        from agent.run_initiator import RunInitiator, bind_run_initiator
+        self._initiator_token = bind_run_initiator(
+            RunInitiator(kind="cron", id=self.task_id, root_kind="cron"))
+        # Per-job read-only flag (job['read_only']): fails closed on malformed values.
+        from tools.read_only_guard import policy_for_cron_job, bind_read_only_policy
+        _job_policy = policy_for_cron_job(self._job)
+        if _job_policy is not None:
+            self._policy_token = bind_read_only_policy(_job_policy)
 
     def exit(self) -> None:
         from gateway.session_context import clear_session_vars
@@ -2399,6 +2412,12 @@ class _CronRunScope:
         if self._spend_token is not None:
             from tools.mcp_tool_costs import unbind_run
             unbind_run(self._spend_token)
+        if self._policy_token is not None:
+            from tools.read_only_guard import unbind_read_only_policy
+            unbind_read_only_policy(self._policy_token)
+        if self._initiator_token is not None:
+            from agent.run_initiator import unbind_run_initiator
+            unbind_run_initiator(self._initiator_token)
         for name in _CRON_DELIVERY_VARS:
             self._var_map[name].set("")
 

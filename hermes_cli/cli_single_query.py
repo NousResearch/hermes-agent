@@ -494,6 +494,10 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
     # isn't engaged) and takes the deterministic approvals.single_query_mode path instead of waiting the
     # full timeout. See #86878.
     os.environ["HERMES_SINGLE_QUERY_SESSION"] = "1"
+    # Audit ledger: a -q run is "nobody watching" — pin the initiator (id filled from the
+    # session key at resolve time).
+    from agent.run_initiator import RunInitiator, bind_run_initiator
+    bind_run_initiator(RunInitiator(kind="single_query", root_kind="single_query"))
     from hermes_cli.quiet_single_query import exit_single_query
     if os.environ.get("HERMES_KANBAN_TASK"):
         from tools.kanban_tools import register_current_worker_from_env

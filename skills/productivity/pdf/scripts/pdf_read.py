@@ -7,6 +7,10 @@ import csv
 import json
 import os
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from csv_safe import sanitize_csv_cell
 
 
 def _reconfigure_stdio() -> None:
@@ -46,7 +50,9 @@ def read_tables(path: str, password: str | None, csv_dir: str | None) -> dict:
                     os.makedirs(csv_dir, exist_ok=True)
                     csv_path = os.path.join(csv_dir, f"page{pageno}_table{tidx}.csv")
                     with open(csv_path, "w", encoding="utf-8", newline="") as fh:
-                        csv.writer(fh).writerows([[c if c is not None else "" for c in row] for row in table])
+                        csv.writer(fh).writerows(
+                            [[sanitize_csv_cell(c) if c is not None else "" for c in row] for row in table]
+                        )
                     written.append(csv_path)
     out = {"table_count": len(result), "tables": result}
     if csv_dir:

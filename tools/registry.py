@@ -996,10 +996,23 @@ class ToolRegistry:
             is_read_only_allowed,
             read_only_refusal,
         )
-        _ro_policy = active_read_only_policy()
-        if _ro_policy is not None and not is_read_only_allowed(name, _ro_policy):
-            logger.warning("Read-only unattended run (%s) refused tool %s", _ro_policy.context, name)
-            return read_only_refusal(name, _ro_policy.context)
+        policy = active_read_only_policy()
+        if policy is not None and not is_read_only_allowed(name, policy):
+            logger.warning("Read-only unattended policy (%s) refused tool %s", policy.context, name)
+            return read_only_refusal(name, policy.context)
+
+        # Semantic safety floors (credentials/payments, ported from OpenBot
+        # SAFETY_REQUIREMENTS): unconditional, before any mode/yolo/allowlist —
+        # the handler never runs. Wrapped so a floor bug can never open the gate.
+        try:
+            from tools.approval_semantic_floors import semantic_floor_hit, semantic_floor_refusal
+            _floor = semantic_floor_hit(name, args)
+        except Exception:
+            logger.exception("semantic floor check failed (fail-open on internal error only)")
+            _floor = None
+        if _floor is not None:
+            logger.warning("Semantic safety floor (%s) refused tool %s: %.120s", _floor[0], name, _floor[1])
+            return semantic_floor_refusal(name, *_floor)
         try:
             # Plugin contract (plugins/AGENTS.md): optional context kwargs (task_id, session_id, user_task,
             # parent_agent, ...) are signature-inspected like hook payloads, so a narrow ``handle(args)``

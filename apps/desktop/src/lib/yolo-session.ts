@@ -26,7 +26,11 @@ export async function setSessionYolo(
 
   const active = result?.value === '1'
 
-  setYoloActive(active)
+  // `$yoloActive` describes the chat in front (and arms the next new chat from a draft), so a
+  // toggle for a chat in another pane must not touch it.
+  if ($activeSessionId.get() === sessionId) {
+    setYoloActive(active)
+  }
 
   return active
 }

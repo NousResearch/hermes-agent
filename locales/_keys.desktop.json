@@ -207,6 +207,7 @@
     "assistant.approval.sendFailed",
     "assistant.approval.spend.timedOutSystemLine",
     "assistant.approval.spend.title",
+    "assistant.approval.switchToYolo",
     "assistant.approval.timedOutSystemLine",
     "assistant.catalogInstall.advanced",
     "assistant.catalogInstall.alreadyInstalled",

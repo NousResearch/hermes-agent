@@ -198,6 +198,58 @@ def _resolve_concurrent_tool_timeout() -> float | None:
     )
 
 
+def _sanitize_audit_payload(tool_name: str, args) -> str:
+    """Bounded, secret-masked JSON of tool args for the audit ledger. Defense in depth on
+    top of the display redactor: any key that smells like a credential is masked, and the
+    serialized payload is hard-capped."""
+    try:
+        from agent.display import redact_tool_args_for_display
+        safe = redact_tool_args_for_display(tool_name, args if isinstance(args, dict) else None)
+    except Exception:
+        safe = args if isinstance(args, dict) else None
+    if isinstance(safe, dict):
+        def _mask(v):
+            if isinstance(v, dict):
+                return {k: ("[REDACTED]" if any(p in str(k).lower() for p in
+                            ("key", "token", "secret", "password", "passwd", "authorization", "credential"))
+                            else _mask(x)) for k, x in v.items()}
+            if isinstance(v, list):
+                return [_mask(x) for x in v]
+            return v
+        safe = _mask(safe)
+    try:
+        return json.dumps(safe, ensure_ascii=False, default=str)[:2000]
+    except Exception:
+        return ""
+
+
+def _record_tool_call_audit(agent, function_name, tool_call_id, function_args,
+                            effect_disposition, is_error) -> None:
+    """Write one audit_events row for this tool call (initiator from resolve_run_initiator —
+    a property of the run, never of the model). Never raises: audit must not break a run."""
+    try:
+        from agent.run_initiator import resolve_run_initiator
+        db = getattr(agent, "_session_db", None)
+        record = getattr(db, "record_audit_event", None)
+        if record is None:
+            return
+        init = resolve_run_initiator()
+        record(
+            session_id=str(getattr(agent, "session_id", "") or ""),
+            tool_call_id=tool_call_id,
+            tool_name=function_name,
+            event_type="tool_result",
+            initiator_kind=init.kind,
+            initiator_id=init.id,
+            root_initiator_kind=init.root_kind or init.kind,
+            effect=effect_disposition,
+            is_error=bool(is_error),
+            payload_json=_sanitize_audit_payload(function_name, function_args),
+        )
+    except Exception as exc:
+        logging.debug("audit ledger write skipped for %s: %s", function_name, exc)
+
+
 def _flush_session_db_after_tool_progress(agent, messages: list, *, stage: str) -> bool:
     """Flush tool-call progress to the session DB before projecting it to any UI: tool side
     effects can kill/restart the process before turn-end persistence runs."""
@@ -1144,6 +1196,7 @@ def _commit_tool_result(
     # string-safe fallback so a rejected image result never poisons history.
     _tool_content = agent._tool_result_content_for_active_model(function_name, persisted_result)
     tool_message = make_tool_result_message(function_name, _tool_content, tool_call_id, effect_disposition=effect_disposition)
+    _record_tool_call_audit(agent, function_name, tool_call_id, function_args, effect_disposition, is_error)
     # A plugin that went live during this turn, and late LSP verdicts on this session's earlier edits,
     # are told on this new row (outside any untrusted-data wrapper).
     lsp_deferred.forward_to_agent(agent)

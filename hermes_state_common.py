@@ -286,7 +286,7 @@ def _sql_session_last_active_by_id(session_id_expr: str) -> str:
 # (schema_read_probe_statements), never by this number, and its catch-up is the declarative
 # executescript(SCHEMA_SQL) + _reconcile_columns() every writable open already runs (additive,
 # idempotent). The bump only records that the declared shape changed; a new table or column needs no bump.
-SCHEMA_VERSION = 32
+SCHEMA_VERSION = 33
 
 # Auto-maintenance VACUUMs only above this freelist fraction; below it a rewrite costs more I/O than it returns.
 # Auto-maintenance only VACUUMs when at least this fraction of the database file is reclaimable (``PRAGMA
@@ -767,6 +767,32 @@ CREATE INDEX IF NOT EXISTS idx_session_model_usage_session ON session_model_usag
 CREATE INDEX IF NOT EXISTS idx_session_model_usage_model ON session_model_usage(model);
 CREATE INDEX IF NOT EXISTS idx_async_delegations_delivery
     ON async_delegations(delivery_state, completed_at);
+
+-- Per-tool-call audit ledger (OpenBot "what started a run" pattern): every tool result
+-- records the initiator of the run that made it. initiator_kind vocabulary:
+-- person | cron | single_query | unattended (webhook/api_server-style platforms).
+-- root_initiator_kind preserves the ROOT run's kind across delegation hops, so the
+-- "Nobody watching" query (root_initiator_kind != 'person') finds unattended work.
+-- No FK to sessions: audit rows outlive pruned sessions (retention prunes them instead).
+CREATE TABLE IF NOT EXISTS audit_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    tool_call_id TEXT,
+    tool_name TEXT NOT NULL,
+    event_type TEXT NOT NULL DEFAULT 'tool_result',
+    initiator_kind TEXT NOT NULL,
+    initiator_id TEXT,
+    root_initiator_kind TEXT NOT NULL,
+    effect TEXT,
+    is_error INTEGER NOT NULL DEFAULT 0,
+    payload_json TEXT,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_events_kind_time ON audit_events(initiator_kind, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_events_root_time ON audit_events(root_initiator_kind, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_events_session_time ON audit_events(session_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_events_tool_time ON audit_events(tool_name, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_events_type_time ON audit_events(event_type, created_at DESC);
 """
 
 # Indexes on later-added columns must run AFTER _reconcile_columns(), or executescript fails on legacy DBs.

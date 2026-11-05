@@ -976,6 +976,18 @@ class ToolRegistry:
         entry = self.get_entry(name, scope=scope)
         if not entry:
             return tool_error(f"Unknown tool: {name}")
+        # Read-only boundary for unattended runs (cron/-q/unattended platform with
+        # approvals.*_read_only on): architectural, fail-closed at dispatch — never via the
+        # system prompt. Non-read-only tools get a governed refusal, the handler never runs.
+        from tools.read_only_guard import (
+            active_read_only_policy,
+            is_read_only_allowed,
+            read_only_refusal,
+        )
+        _ro_policy = active_read_only_policy()
+        if _ro_policy is not None and not is_read_only_allowed(name, _ro_policy):
+            logger.warning("Read-only unattended run (%s) refused tool %s", _ro_policy.context, name)
+            return read_only_refusal(name, _ro_policy.context)
         try:
             # Plugin contract (plugins/AGENTS.md): optional context kwargs (task_id, session_id, user_task,
             # parent_agent, ...) are signature-inspected like hook payloads, so a narrow ``handle(args)``

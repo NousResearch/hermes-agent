@@ -1,0 +1,160 @@
+"""Tests for the per-tool-call audit ledger (``audit_events``) with ``initiator_kind`` /
+``root_initiator_kind`` — the OpenBot "what started a run" pattern. "Nobody watching" =
+root_initiator_kind != 'person' (cron / single_query / unattended runs).
+"""
+
+import json
+import time
+from types import SimpleNamespace
+
+import pytest
+
+
+@pytest.fixture
+def db(tmp_path):
+    from hermes_state import SessionDB
+    d = SessionDB(db_path=tmp_path / "state.db")
+    yield d
+    d.close()
+
+
+def _rec(db, **kw):
+    base = dict(session_id="s1", tool_name="read_file",
+                initiator_kind="person", root_initiator_kind="person")
+    base.update(kw)
+    db.record_audit_event(**base)
+
+
+class TestSchema:
+    def test_audit_events_table_created(self, db):
+        row = db._read_one(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='audit_events'")
+        assert row is not None
+
+    def test_indexes_created(self, db):
+        rows = db._read_all(
+            "SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_audit_events%'")
+        names = {r[0] for r in rows}
+        assert "idx_audit_events_root_time" in names
+        assert "idx_audit_events_kind_time" in names
+
+
+class TestRecordAndQuery:
+    def test_roundtrip(self, db):
+        _rec(db, tool_call_id="call_1", tool_name="terminal", effect="external",
+             initiator_kind="cron", initiator_id="job:abc", root_initiator_kind="cron",
+             is_error=False, payload_json='{"command":"ls"}')
+        rows = db.query_audit_events()
+        assert len(rows) == 1
+        r = rows[0]
+        assert r["tool_name"] == "terminal" and r["tool_call_id"] == "call_1"
+        assert r["initiator_kind"] == "cron" and r["initiator_id"] == "job:abc"
+        assert r["root_initiator_kind"] == "cron" and r["effect"] == "external"
+        assert r["is_error"] == 0 and r["payload_json"] == '{"command":"ls"}'
+        assert r["created_at"] > 0
+
+    def test_nobody_watching_filter(self, db):
+        """unattended_only=True returns cron/single_query/unattended rows, never person."""
+        _rec(db, tool_name="t1", initiator_kind="person", root_initiator_kind="person")
+        _rec(db, tool_name="t2", initiator_kind="cron", root_initiator_kind="cron")
+        _rec(db, tool_name="t3", initiator_kind="single_query", root_initiator_kind="single_query")
+        _rec(db, tool_name="t4", initiator_kind="unattended", root_initiator_kind="unattended")
+        rows = db.query_audit_events(unattended_only=True)
+        names = {r["tool_name"] for r in rows}
+        assert names == {"t2", "t3", "t4"}
+        all_rows = db.query_audit_events()
+        assert len(all_rows) == 4
+
+    def test_filters_and_limit(self, db):
+        _rec(db, session_id="s1", tool_name="terminal")
+        _rec(db, session_id="s2", tool_name="terminal")
+        _rec(db, session_id="s2", tool_name="read_file")
+        assert len(db.query_audit_events(session_id="s2")) == 2
+        assert len(db.query_audit_events(tool_name="read_file")) == 1
+        assert len(db.query_audit_events(limit=2)) == 2
+        assert len(db.query_audit_events(initiator_kind="person")) == 3
+
+    def test_prune_retention(self, db, monkeypatch):
+        # isolate the explicit prune from the once-a-day auto-prune that runs after each insert
+        monkeypatch.setattr(db, "_audit_prune_if_due", lambda: None)
+        old = time.time() - 40 * 86400
+        db.record_audit_event(session_id="s1", tool_name="old",
+                              initiator_kind="person", root_initiator_kind="person",
+                              created_at=old)
+        _rec(db, tool_name="new")
+        removed = db.prune_audit_events(older_than_days=30)
+        assert removed == 1
+        assert [r["tool_name"] for r in db.query_audit_events()] == ["new"]
+
+    def test_auto_prune_fires_after_insert(self, db):
+        # first insert of the day triggers the stamped auto-prune (default 30d retention)
+        old = time.time() - 40 * 86400
+        db.record_audit_event(session_id="s1", tool_name="old", initiator_kind="person",
+                              root_initiator_kind="person", created_at=old)
+        assert db.query_audit_events(tool_name="old") == []
+
+    def test_query_on_premigration_db_returns_empty(self, db):
+        # a read-only open on an old db (before the next writable open creates the
+        # table) must read as empty, not crash with "no such table"
+        with db._lock:
+            db._conn.execute("DROP TABLE audit_events")
+        assert db.query_audit_events() == []
+        assert db.query_audit_events(unattended_only=True) == []
+
+    def test_record_on_closed_db_never_raises(self, db):
+        db.close()
+        db.record_audit_event(session_id="s1", tool_name="x",
+                              initiator_kind="person", root_initiator_kind="person")
+
+
+class TestRunInitiator:
+    def test_person_default(self, monkeypatch):
+        monkeypatch.setattr("tools.read_only_guard._detect_unattended_context", lambda: None)
+        from agent.run_initiator import resolve_run_initiator
+        r = resolve_run_initiator()
+        assert r.kind == "person" and r.root_kind == "person"
+
+    def test_cron_context(self, monkeypatch):
+        monkeypatch.setattr("tools.read_only_guard._detect_unattended_context", lambda: "cron")
+        from agent.run_initiator import resolve_run_initiator
+        r = resolve_run_initiator()
+        assert r.kind == "cron" and r.root_kind == "cron"
+        assert r.id  # session key as initiator id
+
+    def test_guard_override_wins(self, monkeypatch):
+        from agent.run_initiator import RunInitiator, resolve_run_initiator, run_initiator_guard
+        monkeypatch.setattr("tools.read_only_guard._detect_unattended_context", lambda: None)
+        with run_initiator_guard(RunInitiator(kind="cron", id="job:1", root_kind="cron")):
+            assert resolve_run_initiator().kind == "cron"
+        assert resolve_run_initiator().kind == "person"
+
+
+class TestExecutorHook:
+    def test_record_tool_call_audit_writes_row(self, db, monkeypatch):
+        from agent.run_initiator import RunInitiator
+        monkeypatch.setattr("agent.run_initiator.resolve_run_initiator",
+                            lambda: RunInitiator(kind="cron", id="job:1", root_kind="cron"))
+        from agent.tool_executor import _record_tool_call_audit
+        agent = SimpleNamespace(_session_db=db, session_id="sess-1")
+        _record_tool_call_audit(agent, "terminal", "call_1",
+                                {"command": "ls", "api_key": "SECRET123"},
+                                "external", False)
+        rows = db.query_audit_events(tool_name="terminal")
+        assert len(rows) == 1
+        r = rows[0]
+        assert r["session_id"] == "sess-1" and r["tool_call_id"] == "call_1"
+        assert r["initiator_kind"] == "cron" and r["root_initiator_kind"] == "cron"
+        assert r["effect"] == "external" and r["is_error"] == 0
+        payload = json.loads(r["payload_json"])
+        assert payload["command"] == "ls"
+        assert "SECRET123" not in r["payload_json"]
+
+    def test_no_db_no_raise(self):
+        from agent.tool_executor import _record_tool_call_audit
+        agent = SimpleNamespace()  # no _session_db
+        _record_tool_call_audit(agent, "terminal", "c1", {}, None, False)
+
+    def test_db_without_method_no_raise(self):
+        from agent.tool_executor import _record_tool_call_audit
+        agent = SimpleNamespace(_session_db=object(), session_id="s")
+        _record_tool_call_audit(agent, "terminal", "c1", {}, None, True)

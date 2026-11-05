@@ -1640,6 +1640,12 @@ DEFAULT_CONFIG = {
         "free_response_rooms": "",  # comma-separated room IDs answered without mention
         "allowed_rooms": "",  # if set, ONLY respond in these room IDs (whitelist)
     },
+    # Per-tool-call audit ledger (audit_events in state.db): each tool result records the
+    # initiator of its run (person / cron / single_query / unattended) — the OpenBot "what
+    # started a run" pattern. Rows are pruned after audit.retention_days days.
+    "audit": {
+        "retention_days": 30,
+    },
     # Approvals for dangerous commands.
     # mode: manual (always prompt) | smart (aux LLM auto-approves low-risk) | off (= --yolo)
     # cron_mode / single_query_mode / unattended_mode: deny | approve — what to do when a
@@ -1666,6 +1672,16 @@ DEFAULT_CONFIG = {
         "cron_mode": "deny",
         "single_query_mode": "deny",
         "unattended_mode": "deny",
+        # Read-only dispatch boundary for unattended runs (fail-closed at tool dispatch, never
+        # via the system prompt): when the flag for a context is on, every tool call from that
+        # context is checked against a positive read-only allowlist; writes, terminal,
+        # execute_code, delegation, messaging, unknown/plugin tools and any MCP server not in
+        # read_only_mcp_servers are refused with a governed refusal. Default off (opt-in).
+        # A present-but-malformed flag fails closed (treated as ON).
+        "cron_read_only": False,
+        "single_query_read_only": False,
+        "unattended_read_only": False,
+        "read_only_mcp_servers": [],
         # Extra rules appended to the smart-approval guardian's SYSTEM prompt, e.g. "Always ESCALATE
         # commands touching /etc".
         "smart_policy": "",

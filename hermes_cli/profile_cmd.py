@@ -300,12 +300,9 @@ def _profile_delete(args):
 
 
 def _describe_target_dir(name: str) -> Path:
-    """Profile dir for ``describe``: ``default`` maps to the CURRENT home (get_hermes_home),
-    everything else to its named directory."""
+    """Profile dir for ``describe``: ``default`` maps to the default HERMES_HOME (the
+    install root, e.g. ``~/.hermes``), everything else to its named directory."""
     from hermes_cli import profiles as _profiles_mod
-    if _profiles_mod.normalize_profile_name(name) == "default":
-        from hermes_constants import get_hermes_home as _hh
-        return Path(_hh())
     return _profiles_mod.get_profile_dir(name)
 
 

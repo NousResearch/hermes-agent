@@ -114,7 +114,7 @@ docker run -d \
 
 Opening any port on an internet facing machine is a security risk. You should not do it unless you understand the risks.
 
-## Running the Webapp {#running-the-webapp}
+## Running the Webapp [#running-the-webapp]
 
 The container image ships the [Webapp](./desktop.md#use-the-desktop-workspace-from-a-browser) (Hermes Desktop in a browser) prebuilt. The gateway serves it on port `9120` when the mounted `config.yaml` enables it (see [Configuration → Webapp](./configuration.mdx#webapp)):
 
@@ -149,7 +149,7 @@ You can also configure sign-in interactively inside the running container and th
 
 Without `public_url`, links printed by `hermes webapp` inside the container point at the container's own address rather than the published host URL.
 
-### Behind a tunnel or reverse proxy {#webapp-behind-a-proxy}
+### Behind a tunnel or reverse proxy [#webapp-behind-a-proxy]
 
 When Cloudflare Tunnel, Caddy, Traefik, or nginx runs in another container and serves the Webapp at an HTTPS address, configure three things in `/opt/data/config.yaml`:
 
@@ -195,15 +195,15 @@ networks:
 
 Point the tunnel's public hostname at `http://hermes:9120`.
 
-### Next to the legacy dashboard {#webapp-next-to-the-dashboard}
+### Next to the legacy dashboard [#webapp-next-to-the-dashboard]
 
 The deprecated dashboard (`HERMES_DASHBOARD=1`, port `9119`) and the gateway Webapp (port `9120`) can run in the same container on separate hostnames: `dashboard.public_url` applies only to the dashboard and `webapp.public_url` applies only to the Webapp. Username/password and OIDC settings are shared between them.
 
 For Nous Portal sign-in on the Webapp, run `docker exec hermes hermes webapp register --public-url https://<webapp-host>`. It saves a dedicated OAuth client in `/opt/data/webapp/sign-in-registration.json` without changing `HERMES_DASHBOARD_OAUTH_CLIENT_ID` in `.env`, so an existing legacy dashboard keeps its own client. See [Webapp Authentication → Nous Research](features/webapp-auth.md#nous-research).
 
-## Running the dashboard (deprecated) {#running-the-dashboard}
+## Running the dashboard (deprecated) [#running-the-dashboard]
 
-:::warning Deprecated — slated for removal
+:::warning[Deprecated — slated for removal]
 The standalone web dashboard (`HERMES_DASHBOARD=1`) is **deprecated and being removed**. For new container deployments, use the [Webapp](#running-the-webapp) instead. If you already run the dashboard in Docker, see [Moving a dashboard backend to the gateway](#moving-a-dashboard-backend-to-the-gateway) below.
 :::
 
@@ -222,7 +222,7 @@ docker run -d \
 
 The dashboard is supervised by s6 — if it crashes, `s6-supervise` restarts it. Startup *refusals* are not crashes: when the dashboard exits with a fatal configuration error (e.g. the auth gate refuses a non-loopback bind with no provider registered — exit code 78), the s6 finish script parks the service instead of restarting, and the refusal message appears in `docker logs <container>`. A parked dashboard stays down until the container restarts: fix the configuration, then run `docker restart <container>`. A refusal a restart may clear (a sign-in plugin that failed to load) exits 1 and keeps restarting. Dashboard stdout/stderr is forwarded to `docker logs <container>` (no prefix; the gateway's own output now lives in a per-agent s6-log file — see [Where the logs go](#where-the-logs-go) below — so the two streams don't clash).
 
-:::note Dashboard session relay and dormant gateway config
+:::note[Dashboard session relay and dormant gateway config]
 When the dashboard's session relay is enabled (`dashboard.sessions: gateway`), a `HERMES_DASHBOARD=1` container that does not already have a running gateway starts one automatically (~12 seconds after startup) so dashboard chats and manual cron runs are owned by the gateway. Starting that gateway persists its running state (`gateway_state.json`) on the mounted `/opt/data` volume, so subsequent containers reusing the same volume also start the gateway even if `HERMES_DASHBOARD` is later turned off.
 
 Once the gateway starts, it activates any scheduled cron jobs and messaging platform tokens present in the mounted `config.yaml` and `.env`. Do not leave a bot or messaging token on a dashboard-only container's volume if another host is already polling that same token.
@@ -248,13 +248,13 @@ The dashboard inside the container defaults to binding `0.0.0.0` so `-p 9119:911
 
 Because the bind is non-loopback, the auth gate engages automatically and requires one of the bundled [sign-in providers](features/webapp-auth.md) (`HERMES_DASHBOARD_BASIC_AUTH_*`, `HERMES_DASHBOARD_OAUTH_CLIENT_ID`, or `HERMES_DASHBOARD_OIDC_*`). Without a provider, the dashboard **fails closed at startup** (`HERMES_DASHBOARD_INSECURE=1` is a deprecated no-op).
 
-:::warning Why `--insecure` was removed
+:::warning[Why `--insecure` was removed]
 An unauthenticated public dashboard was the entry point for the June 2026 MCP-config persistence campaign: internet scanners reached exposed dashboards (and OpenAI API servers) and drove the agent into planting an SSH-key backdoor. The auth gate is now mandatory on every non-loopback bind. For a trusted-LAN / homelab box, the bundled username/password provider (`HERMES_DASHBOARD_BASIC_AUTH_USERNAME` + `_PASSWORD`) is the zero-infra way to satisfy it.
 :::
 
 When a reverse proxy such as Traefik or nginx runs in another container, set `dashboard.public_url` and `dashboard.trusted_proxies` in `/opt/data/config.yaml` (using the proxy's exact IP or a bounded CIDR; `*`, `0.0.0.0/0`, and `::/0` are rejected). Running the dashboard as a separate container **is** supported when it shares the host PID and network namespace (`network_mode: host`, as in the repo's `docker-compose.yml`).
 
-## Moving a dashboard backend to the gateway {#moving-a-dashboard-backend-to-the-gateway}
+## Moving a dashboard backend to the gateway [#moving-a-dashboard-backend-to-the-gateway]
 
 The dashboard (the `dashboard` slot with `HERMES_DASHBOARD=1`, or the `dashboard` service of the repo's Compose files) is a second copy of Hermes beside the gateway: chats started in it run in its own process. The gateway's Webapp can serve the dashboard's address instead, so every chat runs in the gateway. `hermes gateway migrate --backends --apply` does not do this in a container: the slot and the sidecar are declared by the image and the Compose file, which it does not edit, so it exits 6 (also with `--detach`, which starts nothing), changes nothing and says why; an exit 3 means something blocks the move, and it prints no steps until you fix what it names. These are the steps for a container. Run `hermes gateway migrate --backends --dry-run` in the container first to see the backend it found and its address.
 
@@ -402,7 +402,7 @@ Skill CLIs that store credentials under `~` must be initialized against the subp
 Never run two Hermes **gateway** containers against the same data directory simultaneously — session files and memory stores are not designed for concurrent write access.
 :::
 
-## Multi-agent support {#multi-profile-support}
+## Multi-agent support [#multi-profile-support]
 
 Hermes supports [multiple agents](../reference/profile-commands.md) — separate `~/.hermes/` subdirectories, each an independent agent (different SOUL, skills, memory, sessions, credentials) from a single installation. **Inside the official Docker image, the s6 supervision tree treats each agent as a first-class supervised service**, so the recommended deployment is **one container hosting all agents**.
 
@@ -435,7 +435,7 @@ docker exec hermes hermes profile delete coder
 
 Under the hood, `hermes gateway start/stop/restart` inside the container is intercepted and routed to `s6-svc` against the right service directory; you don't need to learn the s6 commands directly. For raw supervisor state, use `/command/s6-svstat /run/hermes-service/gateway-<name>` (note `/command/` is on PATH only for processes spawned by the supervision tree — when calling from `docker exec`, pass the absolute path).
 
-### Reaching more than one agent from outside the container {#reaching-more-than-one-profile-from-outside-the-container}
+### Reaching more than one agent from outside the container [#reaching-more-than-one-profile-from-outside-the-container]
 
 Two different surfaces reach an agent's gateway from outside, and they behave differently — don't conflate them:
 
@@ -458,7 +458,7 @@ docker exec hermes hermes -p work gateway restart
 
 Keep `API_SERVER_PORT` in each agent's **own** `.env`, never in the container-wide `environment:` block — a global value would force every agent onto the same port and they would collide. With bridge networking, publish the extra port in `docker-compose.yml` (`- "8643:8643"`); with `network_mode: host` it is already reachable on the host. The default agent's 8642 connection is untouched.
 
-### Why one container with many agents, not many containers {#why-one-container-with-many-profiles-not-many-containers}
+### Why one container with many agents, not many containers [#why-one-container-with-many-profiles-not-many-containers]
 
 Before the s6 migration, "one container per agent" was the recommended pattern because there was no in-container supervisor to manage multiple gateways. With s6 as PID 1, that's no longer necessary, and the single-container layout is simpler in almost every dimension:
 
@@ -789,7 +789,7 @@ docker exec -e HERMES_DOCKER_EXEC_AS_ROOT=1 hermes <cmd>
 
 The shim accepts `1` / `true` / `yes` (case-insensitive). Anything else — including typos like `=0` — falls through to the drop, so silent opt-outs aren't possible. If `s6-setuidgid` isn't available (custom builds that stripped s6-overlay), the shim refuses to run as root and exits 126 instead, surfacing the broken privilege model loudly rather than regressing to the historical footgun where `docker exec hermes login` would write `auth.json` as `root:root` and break the supervised gateway's auth on every chat platform message.
 
-### Per-agent gateway supervision {#per-profile-gateway-supervision}
+### Per-agent gateway supervision [#per-profile-gateway-supervision]
 
 Each agent created with `hermes profile create <name>` automatically gets an s6-supervised gateway service registered at `/run/hermes-service/gateway-<name>/`, with state-persistent auto-restart across container restarts. See [Multi-agent support](#multi-profile-support) above for the user-facing workflow and the lifecycle commands.
 

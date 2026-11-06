@@ -600,7 +600,13 @@ def _seed_custom_pool(pool_key: str, entries: list[PooledCredential]) -> tuple[b
     return seed.result
 
 
-def hydrate_pool_rows(provider: str, entries: list[PooledCredential], disk_ids: set[str]) -> tuple[bool, Optional[bool]]:
+def hydrate_pool_rows(
+    provider: str,
+    entries: list[PooledCredential],
+    disk_ids: set[str],
+    *,
+    inherited_rows_repaired_in_memory: bool = False,
+) -> tuple[bool, Optional[bool]]:
     """Prepare runtime rows in memory. Only load_pool heals grants or persists the changes."""
     if provider.startswith(CUSTOM_POOL_PREFIX):
         changed, sources = _seed_custom_pool(provider, entries)
@@ -616,7 +622,9 @@ def hydrate_pool_rows(provider: str, entries: list[PooledCredential], disk_ids: 
     changed |= _prune_stale_seeded_entries(candidates, sources | env_sources, prune_env_sources=False)
     if owns_provider is False:
         entries[:] = [e for e in entries if e.id in disk_ids] + candidates
-    changed |= _normalize_pool_priorities(provider, entries)
+    priorities_changed = _normalize_pool_priorities(provider, entries)
+    # Malformed inherited priorities must not trigger a root-store rewrite.
+    changed |= priorities_changed and not (inherited_rows_repaired_in_memory and owns_provider is False)
     return changed, owns_provider
 
 
@@ -651,7 +659,13 @@ def load_pool(provider: str) -> CredentialPool:
         active_entries = active_pool.get(provider) if isinstance(active_pool, dict) else None
         changed |= bool(active_entries)
 
-    seeded, owns_provider = hydrate_pool_rows(provider, entries, disk_ids)
+    seeded, owns_provider = hydrate_pool_rows(
+        provider, entries, disk_ids,
+        inherited_rows_repaired_in_memory=any(
+            isinstance(payload, dict) and not isinstance(payload.get("priority", 0), int)
+            for payload in raw_entries
+        ),
+    )
     changed |= seeded
 
     pool = CredentialPool(provider, entries)

@@ -1342,6 +1342,10 @@ def _read_script_in_worker(path: Path, byte_limit: int) -> tuple[Optional[bytes]
         return None, True
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
     try:
+        # macOS can stall open() on protected directories even with O_NONBLOCK; the parent skips
+        # directories too, but the path can change in between. Keep fstat below for file races.
+        if path.is_dir():
+            return None, False
         descriptor = os.open(path, flags)
     except (OSError, ValueError):
         # OSError: unreadable/missing/over-long. ValueError: embedded NUL in *path*. Either is

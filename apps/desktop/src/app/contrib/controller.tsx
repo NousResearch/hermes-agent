@@ -48,7 +48,11 @@ import {
   togglePaneVisible,
   toggleTargetZoneTabStrip
 } from '@/components/pane-shell/tree/store'
-import { $workspaceOwnerLabels, workspaceOwnerTitle } from '@/components/pane-shell/workspace-scope'
+import {
+  $workspaceOwnerLabels,
+  workspaceOwnerTitle,
+  workspaceSessionBaseTitle
+} from '@/components/pane-shell/workspace-scope'
 import { AppPromptOverlays } from '@/components/prompt-overlays'
 import { Codicon } from '@/components/ui/codicon'
 import { SidebarProvider } from '@/components/ui/sidebar'
@@ -577,6 +581,16 @@ const syncWorkspaceTitle = () => {
   // the NEW_SESSION_TITLE placeholder — a loaded gateway chat titled
   // "New session" in the tab while its sidebar row read correctly.
   const stored = selected ? ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, selected)) : null
+  // A canonical Bot Chat is hidden, so `stored` is null even while it is open.
+  // Its scope still knows the canonical title, which is what lets the caption
+  // resolve to the bot's name instead of "New session".
+  const botScope = selected ? $botChatScopes.get()[selected] : undefined
+  const baseTitle = workspaceSessionBaseTitle(
+    stored ? storedSessionTitle(stored) : undefined,
+    botScope,
+    NEW_SESSION_TITLE
+  )
+  const hasCanonicalBotTitle = Boolean(botScope?.workspaceMode === 'bots' && botScope.workspaceTabTitle)
   // A canonical bot chat's face lives in its tab, so only that main tab gets a
   // lead; every other Portal main tab keeps today's icon-less width.
   const botChatTab = Boolean(selected && isCanonicalBotChatSession(selected))
@@ -588,30 +602,22 @@ const syncWorkspaceTitle = () => {
     // that. Keeping it here would re-register the pane on every keystroke.
     // A bot chat reads as its BOT: every canonical Bot Chat is stored under
     // the same name, which told two open bots apart by nothing (#99152).
-    title: workspaceOwnerTitle(
-      stored ? storedSessionTitle(stored) : NEW_SESSION_TITLE,
-      selected ? $botChatScopes.get()[selected] : undefined
-    ),
+    title: workspaceOwnerTitle(baseTitle, botScope),
     data: {
       // Per Figma 00 · Global: Portal chat tabs carry no leading icon/dot; classic keeps the status dot.
       // A bot-mode agent chat's tab is the one exception: its face replaces
       // the floating identity pill so Advanced mode names the agent once.
       tabLead: $portalShell.get()
         ? botChatTab && selected
-          ? () => (
-              <BotChatTabLead
-                sessionId={selected}
-                title={
-                  stored
-                    ? storedSessionTitle(stored)
-                    : ($botChatScopes.get()[selected]?.workspaceTabTitle ?? NEW_SESSION_TITLE)
-                }
-              />
-            )
+          ? () => <BotChatTabLead sessionId={selected} title={baseTitle} />
           : undefined
         : () => <SessionStatusDot session={stored} storedSessionId={selected} />,
       // A draft's name lives in its composer, not in any session row, so the
-      tabTitle: stored ? undefined : () => <SessionDraftTitle scope={selected} />,
+      // label subscribes to it directly — typing renames the tab without
+      // re-registering the pane. A hidden canonical Bot Chat has no sidebar row
+      // (`stored` is null) but carries its own scope title, so it must not fall
+      // back to the draft placeholder (mirrors `session-tile.tsx`).
+      tabTitle: stored || hasCanonicalBotTitle ? undefined : () => <SessionDraftTitle scope={selected} />,
       // Pages aren't tab-able: the main zone's bar stands down while one shows.
       headerVeto: $workspaceIsPage.get(),
       // Page-owned controls take the vetoed tab row. Deliberately NOT the

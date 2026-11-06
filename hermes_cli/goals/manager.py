@@ -1156,9 +1156,7 @@ def draft_contract(objective: str, *, timeout: Optional[float] = None) -> Option
     if not objective:
         return None
     if timeout is None:
-        # The declared default for this path is the config key, not the module constant — see
-        # _goal_judge_timeout (#91022).
-        # Same config-backed default as judge_goal (#91022).
+        # The config key, as in judge_goal, not the module constant (#91022).
         timeout = _goal_judge_timeout()
 
     try:
@@ -1350,13 +1348,15 @@ class GoalManager:
         )
         return self._save()
 
-    def edit(self, text: str, *, expected_title: str, expected_created_at: float | None = None) -> GoalState:
-        """Edit the current objective without restarting the round or replacing a concurrent update."""
+    def edit(self, text: str, *, expected_title: str | None = None, expected_created_at: float | None = None,
+             contract: Optional[GoalContract] = None) -> GoalState:
+        """Edit the objective (and ``contract``, if given) without restarting the round or replacing a concurrent update."""
         state = self._require_goal(expected_title, expected_created_at)
         if not text.strip():
             raise ValueError("goal text is empty")
         def apply(goal: GoalState) -> None:
             goal.edited_round_key, goal.goal = goal_round_key(goal), text.strip()
+            goal.contract = contract or goal.contract
         return self._mutate(state, apply)
 
     def _mutate(self, state: GoalState, apply: Callable[[GoalState], None], *, guarded: bool = True) -> GoalState:

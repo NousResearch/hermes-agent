@@ -59,7 +59,7 @@ def _surface(surface, mgr, monkeypatch, prompts=None):
     'show', 'draft', 'draft build it', 'drafting docs', 'wait', 'wait nope',
     'wait {pid} build', 'unwait', 'gate add true', 'gate remove 1',
     'gate clear', 'gate list', 'pause', 'resume', 'continue 30', 'clear', 'stop', 'done', 'cancel',
-    'build it\nverify: test passes', 'status', '',
+    'build it\nverify: test passes', 'status', '', 'edit reworded', 'edit',
 ])
 def test_surface_goal_state_matches_cli(surface, command, monkeypatch):
     monkeypatch.setattr('hermes_cli.goals.draft_contract', lambda objective: goals.GoalContract())
@@ -80,6 +80,7 @@ def test_surface_goal_state_matches_cli(surface, command, monkeypatch):
             state = asdict(state)
             # Compare whether a resume happened, not its wall-clock instant across two runs.
             state['resumed_at'] = state['resumed_at'] > 0
+            state['edited_round_key'] = bool(state['edited_round_key'])  # a digest over created_at
             for key in ('created_at', 'updated_at', 'waiting_since'):
                 state.pop(key, None)
         snapshots.append(state)
@@ -221,3 +222,47 @@ def test_cancel_and_any_case_stop_clear_the_goal_instead_of_replacing_it(command
     result = _dispatch(mgr, command)
     state = goals.load_goal(mgr.session_id)
     assert not result.kickoff and (state.goal, state.status) == ('original objective', 'cleared')
+
+
+def test_edit_rewords_goal_in_place_keeping_progress():
+    goals._DB_CACHE.clear()
+    mgr = goals.GoalManager(session_id='edit-in-place')
+    mgr.set('ship the parser', contract=goals.GoalContract(verification='pytest passes'))
+    mgr.add_subgoal('keep the CLI flags')
+    mgr.add_gate('true')
+    mgr.state.turns_used = 4
+    mgr.pause(reason='user-paused')
+    from hermes_cli.goal_command import is_goal_control
+    assert is_goal_control('edit ship the parser and the lexer')  # allowed mid-run on the gateway
+    result = _dispatch(goals.GoalManager(session_id=mgr.session_id), 'edit ship the parser and the lexer')
+    state = goals.load_goal(mgr.session_id)
+    assert (state.goal, state.status, state.turns_used) == ('ship the parser and the lexer', 'paused', 4)
+    assert state.subgoals == ['keep the CLI flags'] and len(state.gates) == 1
+    assert state.contract.verification == 'pytest passes'
+    assert 'was: ship the parser' in result.output
+    _dispatch(goals.GoalManager(session_id=mgr.session_id), 'edit lexer only\nverify: lexer tests pass')
+    assert goals.load_goal(mgr.session_id).contract.verification == 'lexer tests pass'
+    mgr.clear()
+    fresh = goals.GoalManager(session_id=mgr.session_id)
+    assert _dispatch(fresh, 'edit something').error and goals.load_goal(mgr.session_id).status == 'cleared'
+
+
+def test_edit_while_the_judge_runs_survives_and_keeps_the_loop_going(monkeypatch):
+    """A verdict on the old objective must neither overwrite nor finish the edited goal, contract included."""
+    goals._DB_CACHE.clear()
+    mgr = goals.GoalManager(session_id='edit-during-judge')
+    mgr.set('ship the parser')
+
+    def judge(*_args, **_kwargs):
+        edited = _dispatch(goals.GoalManager(session_id=mgr.session_id), 'edit ship the lexer\nverify: lexer tests pass')
+        assert not edited.error
+        return 'done', 'parser shipped', False, None, False
+
+    monkeypatch.setattr('hermes_cli.goals.manager.judge_goal', judge)
+    with mgr.unless_replaced():
+        decision = mgr.evaluate_after_turn('parser shipped')
+        decision = mgr.continue_after_edit(decision) or decision
+    state = goals.load_goal(mgr.session_id)
+    assert (state.goal, state.status, state.turns_used) == ('ship the lexer', 'active', 1)
+    assert state.contract.verification == 'lexer tests pass'
+    assert decision['should_continue'] and 'ship the lexer' in decision['continuation_prompt']

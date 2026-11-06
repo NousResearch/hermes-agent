@@ -23,7 +23,7 @@ from storage_user_copy import error_type_name
 from persistence.core.errors import AuthorityRefusal
 
 _CALLS = {
-    "goal": frozenset({"state", "set", "pause", "resume", "clear", "mark_done", "add_subgoal", "remove_subgoal",
+    "goal": frozenset({"state", "set", "edit", "pause", "resume", "clear", "mark_done", "add_subgoal", "remove_subgoal",
                        "clear_subgoals", "add_gate", "remove_gate", "clear_gates", "wait_on", "wait_on_session",
                        "wait_for_seconds", "stop_waiting", "is_waiting", "evaluate_after_turn", "start_blocker_verify", "abandon_blocker_verify", "command"}),
     "loop": frozenset({"state", "set", "pause", "resume", "clear", "fire_tick", "abandon_tick", "complete_tick",
@@ -107,10 +107,10 @@ def _special(mgr, kind, target, call, args, kwargs):
             mgr.refresh()
             return {"should_continue": False, "message": "", "verdict": "superseded"}
         return decision
-    if kind == "goal" and call == "set" and isinstance(kwargs.get("contract"), dict):
+    if kind == "goal" and call in ("set", "edit") and isinstance(kwargs.get("contract"), dict):
         from hermes_cli.goals import GoalContract
         kwargs = {**kwargs, "contract": GoalContract.from_dict(kwargs["contract"])}
-        return mgr.set(*args, **kwargs)
+        return getattr(mgr, call)(*args, **kwargs)
     if kind == "loop" and call == "goal_blocks_tick":
         from hermes_cli.loops import goal_blocks_loop_tick
         return goal_blocks_loop_tick(target)

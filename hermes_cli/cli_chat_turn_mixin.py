@@ -975,6 +975,22 @@ class CLIChatTurnMixin:
                 (self._stream_started and self._stream_box_opened) or _interrupted_streamed
                 or bool(turn.result and turn.result.get("shown_before_card"))  # its box printed above the job card
             ) and not is_error_response
+            # A tool-call turn may have carried substantive answer text alongside its tool call.
+            # That text survives the tool-call boundary in _streamed_text_this_turn but is NOT part
+            # of final_response (only the last assistant message). When final_response is just a
+            # suffix of the accumulated streamed text (e.g. a footer line appended after the
+            # answer), render the accumulated text so the answer is not silently dropped. Only
+            # applies when the box was not already streamed (otherwise the text is already on
+            # screen and re-rendering would duplicate it).
+            _render_response = response
+            if (not already_streamed and response and not is_error_response):
+                _streamed = getattr(self, "_streamed_text_this_turn", "") or ""
+                _norm_streamed = " ".join(_streamed.split())
+                _norm_response = " ".join(response.split())
+                if (_norm_streamed and _norm_response
+                        and _norm_streamed != _norm_response
+                        and len(_norm_streamed) > len(_norm_response)):
+                    _render_response = _streamed.strip()
             modern = getattr(self, "_modern_layout", False)
             # A gateway refusal is Hermes's own copy (quoted user text, a /discard line to copy):
             # markdown stripping or rendering would rewrite the quote and merge the lines.
@@ -994,7 +1010,7 @@ class CLIChatTurnMixin:
                 if _post_stream_text.strip():
                     _cprint(_post_stream_text)
             else:
-                print_reply_box(self, response, mode=mode)
+                print_reply_box(self, _render_response, mode=mode)
 
             # Billing CTA pins the single action (Nous → /billing topup, others → billing page) so it
             # stays visible instead of scrolling away inside the response prose.

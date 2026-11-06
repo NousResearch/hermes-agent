@@ -74,7 +74,7 @@ import {
   seedKnownModels,
   setModelVisibilityOpen
 } from '@/store/model-visibility'
-import { $collapsedProviders, toggleCollapsedProvider } from '@/store/provider-collapse'
+import { useProviderCollapse } from '@/store/provider-collapse'
 import { $defaultReasoningEffort } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 import type { LocalModelLoadProgress, LocalRuntimeJob } from '@/types/hermes'
@@ -296,7 +296,7 @@ export function ModelCatalogMenu({
   // steps aside until something is typed, and the placeholder says what to
   // type. Typing a slug without this works too; the row just makes it findable.
   const [slugEntry, setSlugEntry] = useState(false)
-  const collapsedProviders = useStoreCollapsed()
+  const providerCollapse = useProviderCollapse(search !== '')
   const defaultEffort = useDefaultEffort()
   // Which models the user curated in Edit Models. Read HERE rather than taken
   // as a prop: it's one global preference, so every surface that shows a
@@ -482,7 +482,7 @@ export function ModelCatalogMenu({
         provider
       })),
       ...groups.flatMap(group =>
-        collapsedProviders.includes(group.provider.slug) && !search
+        providerCollapse.collapsed.includes(group.provider.slug)
           ? []
           : group.families.map((family): KbRow => ({
               family,
@@ -501,7 +501,7 @@ export function ModelCatalogMenu({
           }))
         : [])
     ],
-    [favoriteRows, groups, collapsedProviders, search, shownMoaPresets, customSlug, customProviders]
+    [favoriteRows, groups, providerCollapse.collapsed, shownMoaPresets, customSlug, customProviders]
   )
 
   useModelPickerSearchTelemetry({ pickerOpenId, portal, resultCount: kbRows.length, search })
@@ -796,9 +796,8 @@ export function ModelCatalogMenu({
           {groups.map(group => {
             const slug = group.provider.slug
 
-            // Collapsed when the user stored it (and not while searching, which
-            // spans every model regardless of collapse state).
-            const collapsed = collapsedProviders.includes(slug) && !search
+            // A search opens every group; folding one mid-search lasts for that search only.
+            const collapsed = providerCollapse.collapsed.includes(slug)
 
             return (
               <DropdownMenuGroup className="py-0.5" key={slug}>
@@ -810,7 +809,7 @@ export function ModelCatalogMenu({
                   data-model-picker-heading="true"
                   onSelect={event => {
                     event.preventDefault()
-                    toggleCollapsedProvider(slug)
+                    providerCollapse.toggle(slug)
                   }}
                   textValue=""
                 >
@@ -1542,10 +1541,6 @@ function useFavoriteKeys(providers: readonly ModelOptionProvider[]): string[] {
   const stored = useStore($favoriteModels)
 
   return useMemo(() => foldFavoriteKeys(stored, providers), [stored, providers])
-}
-
-function useStoreCollapsed(): string[] {
-  return useStore($collapsedProviders)
 }
 
 function useDefaultEffort(): string {

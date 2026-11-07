@@ -1013,6 +1013,19 @@ class ToolRegistry:
         if _floor is not None:
             logger.warning("Semantic safety floor (%s) refused tool %s: %.120s", _floor[0], name, _floor[1])
             return semantic_floor_refusal(name, *_floor)
+        # Security risk verdict (tools/security_risk.py, ported from the OpenHands
+        # sdk/security ensemble): computed per call; a HIGH verdict is logged for
+        # audit. Consent prompting itself happens upstream in tools/approval.py,
+        # which now also consults the shell AST audit. A classification error
+        # fails closed (treated as HIGH) but never blocks dispatch on its own.
+        try:
+            from tools.security_risk import SecurityRisk, classify_tool_call
+
+            _risk, _risk_detectors = classify_tool_call(name, args)
+            if _risk is SecurityRisk.HIGH:
+                logger.warning("High security risk on tool %s: %s", name, ",".join(_risk_detectors))
+        except Exception:
+            logger.exception("security risk classification failed (fail-closed -> HIGH)")
         try:
             # Plugin contract (plugins/AGENTS.md): optional context kwargs (task_id, session_id, user_task,
             # parent_agent, ...) are signature-inspected like hook payloads, so a narrow ``handle(args)``

@@ -696,10 +696,37 @@ def _command_findings(command: str) -> list[tuple[str, str]]:
     pipe-to-shell cannot wave through the credential upload in the same command; overlapping verb
     rules keep the first key only."""
     is_dangerous, pattern_key, description = detect_dangerous_command(command)
-    if not is_dangerous:
-        return []
-    return [(pattern_key, description)] + [
-        (key, key) for key in detect_content_rule_keys(command) if key != pattern_key]
+    findings: list[tuple[str, str]] = []
+    if is_dangerous:
+        findings.append((pattern_key, description))
+        findings += [(key, key) for key in detect_content_rule_keys(command) if key != pattern_key]
+    # Structural shell AST audit (tools/shell_ast_audit.py, ported from OpenHands
+    # sdk/security): catches pipeline / substitution / eval chains that the
+    # whole-string regexes evade. A scanner error fails closed (needs consent).
+    try:
+        from tools.shell_ast_audit import scan_shell_command
+
+        # When the whole-string regexes already flagged this command, the AST pipe
+        # detectors describe the same hazard — don't demand a second consent key.
+        skip_when_flagged = (
+            {
+                "shell_ast.exec.net.curl_pipe_exec",
+                "shell_ast.exec.net.wget_pipe_exec",
+                "shell_ast.exec.pipe_to_shell",
+            }
+            if is_dangerous
+            else set()
+        )
+        for det in scan_shell_command(command).detectors:
+            key = f"shell_ast.{det}"
+            if key in skip_when_flagged:
+                continue
+            if key not in {k for k, _ in findings}:
+                findings.append((key, f"shell audit: {det}"))
+    except Exception:
+        logger.exception("shell_ast_audit failed (fail-closed: requires consent)")
+        findings.append(("shell_ast.error", "shell audit error (fail-closed: requires consent)"))
+    return findings
 
 
 def _pending_findings(findings: list[tuple[str, str]], approved) -> tuple[list[str], str] | None:

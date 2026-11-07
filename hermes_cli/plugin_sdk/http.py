@@ -240,7 +240,7 @@ class PluginHttp:
                 failure = HttpError(str(exc), "sign_in_required")
             except (PermissionError, ValueError) as exc:
                 failure = HttpError(str(exc), "refused")
-            except (AuthError, OSError, httpx.HTTPError) as exc:
+            except (AuthError, OSError, RuntimeError, httpx.HTTPError) as exc:
                 failure = HttpError(str(exc), "failed")
         raise failure
 

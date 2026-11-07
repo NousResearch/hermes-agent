@@ -47,7 +47,7 @@ def probe_secret(call: ToolCall, name: str, value: str) -> dict:
 _MANIFEST = {
     "name": "probe", "version": "1.0", "provides_tools": ["probe_fetch", "probe_secret"],
     "requires_env": ["PROBE_KEY", "PINNED_KEY"], "optional_env": ["PROBE_EXTRA", "PROBE_CLIENT_ID"],
-    "requires_auth": ["openai-codex"],
+    "requires_auth": ["openai-codex", "xai-oauth"],
     "oauth": [{"id": "tunes", "authorize_url": "https://idp.example.com/authorize",
                "token_url": "https://idp.example.com/token", "scopes": ["play"],
                "client_id_env": "PROBE_CLIENT_ID", "hosts": ["api.example.com"]}],
@@ -133,6 +133,18 @@ def test_http_request_applies_profile_fetch_policy_and_host_sign_ins(probe):
     nous = _call("probe_fetch", url="https://portal.nousresearch.com/api", auth="nous")
     assert (nous["error"], nous["reason"]) == ("HttpError", "refused")
     assert len(sent) == 2
+
+
+def test_unsent_strict_sign_in_request_reaches_the_plugin_as_http_error(probe, monkeypatch):
+    from hermes_cli import auth_xai
+
+    _home, sent, _pid = probe
+
+    def broken(**_):
+        raise AttributeError("refresh-secret-sentinel")
+    monkeypatch.setattr(auth_xai, "resolve_xai_http_credentials", broken)
+    failed = _call("probe_fetch", url="https://api.x.ai/v1/stt", auth="xai-oauth")
+    assert (failed["error"], failed["reason"]) == ("HttpError", "failed") and sent == []
 
 
 def test_secrets_set_writes_only_declared_names_to_the_plugin_profile(probe, tmp_path, monkeypatch):

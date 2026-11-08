@@ -40,6 +40,7 @@ class SessionAuditMixin:
         initiator_id: Optional[str] = None,
         effect: Optional[str] = None,
         is_error: bool = False,
+        risk: Optional[str] = None,
         payload_json: Optional[str] = None,
         created_at: Optional[float] = None,
     ) -> None:
@@ -50,12 +51,12 @@ class SessionAuditMixin:
                     return
                 self._conn.execute(
                     "INSERT INTO audit_events (session_id, tool_call_id, tool_name, event_type,"
-                    " initiator_kind, initiator_id, root_initiator_kind, effect, is_error,"
-                    " payload_json, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    " initiator_kind, initiator_id, root_initiator_kind, effect, is_error, risk,"
+                    " payload_json, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         session_id, tool_call_id, tool_name, event_type,
                         initiator_kind, initiator_id, root_initiator_kind, effect,
-                        1 if is_error else 0, payload_json,
+                        1 if is_error else 0, risk, payload_json,
                         created_at if created_at is not None else time.time(),
                     ),
                 )
@@ -97,7 +98,7 @@ class SessionAuditMixin:
         try:
             rows = self._read_all(
                 "SELECT id, session_id, tool_call_id, tool_name, event_type, initiator_kind,"
-                " initiator_id, root_initiator_kind, effect, is_error, payload_json, created_at"
+                " initiator_id, root_initiator_kind, effect, is_error, risk, payload_json, created_at"
                 f" FROM audit_events{where} ORDER BY created_at DESC, id DESC LIMIT ?",
                 tuple(params),
             )

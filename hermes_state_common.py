@@ -286,7 +286,9 @@ def _sql_session_last_active_by_id(session_id_expr: str) -> str:
 # (schema_read_probe_statements), never by this number, and its catch-up is the declarative
 # executescript(SCHEMA_SQL) + _reconcile_columns() every writable open already runs (additive,
 # idempotent). The bump only records that the declared shape changed; a new table or column needs no bump.
-SCHEMA_VERSION = 33
+# v34: audit_events.risk TEXT — per-call ensemble security verdict (SecurityAnalysisEvent port);
+# reconciled onto legacy DBs by _reconcile_columns, NULL for pre-v34 rows.
+SCHEMA_VERSION = 34
 
 # Auto-maintenance VACUUMs only above this freelist fraction; below it a rewrite costs more I/O than it returns.
 # Auto-maintenance only VACUUMs when at least this fraction of the database file is reclaimable (``PRAGMA
@@ -785,6 +787,9 @@ CREATE TABLE IF NOT EXISTS audit_events (
     root_initiator_kind TEXT NOT NULL,
     effect TEXT,
     is_error INTEGER NOT NULL DEFAULT 0,
+    -- v34: ensemble security verdict per call (tools/security_risk.classify_tool_call;
+    -- OpenHands SecurityAnalysisEvent pattern). NULL on rows written before v34.
+    risk TEXT,
     payload_json TEXT,
     created_at REAL NOT NULL
 );

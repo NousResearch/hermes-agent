@@ -234,6 +234,17 @@ def _record_tool_call_audit(agent, function_name, tool_call_id, function_args,
         if record is None:
             return
         init = resolve_run_initiator()
+        # Ensemble security verdict for this call (tools/security_risk.py, ported from
+        # the OpenHands SecurityAnalysisEvent). Fail-closed: a classification error is
+        # recorded as "high", never silently as low.
+        risk_name = "unknown"
+        try:
+            from tools.security_risk import classify_tool_call
+
+            args_dict = function_args if isinstance(function_args, dict) else {}
+            risk_name = classify_tool_call(function_name, args_dict)[0].name.lower()
+        except Exception:
+            risk_name = "high"
         record(
             session_id=str(getattr(agent, "session_id", "") or ""),
             tool_call_id=tool_call_id,
@@ -244,6 +255,7 @@ def _record_tool_call_audit(agent, function_name, tool_call_id, function_args,
             root_initiator_kind=init.root_kind or init.kind,
             effect=effect_disposition,
             is_error=bool(is_error),
+            risk=risk_name,
             payload_json=_sanitize_audit_payload(function_name, function_args),
         )
     except Exception as exc:

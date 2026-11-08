@@ -47,7 +47,7 @@ def audit_command(args) -> int:
         label = " unattended (nobody watching)" if unattended else ""
         print(f"No audit events{label}.")
         return 0
-    header = f"{'when':<19} {'initiator':<13} {'root':<13} {'tool':<30} {'effect':<10} {'err':<3} session"
+    header = f"{'when':<19} {'initiator':<13} {'root':<13} {'tool':<30} {'effect':<10} {'risk':<7} {'err':<3} session"
     print(header)
     print("-" * len(header))
     for r in rows:
@@ -57,6 +57,7 @@ def audit_command(args) -> int:
             f"{(r.get('root_initiator_kind') or ''):<13} "
             f"{(r.get('tool_name') or '')[:30]:<30} "
             f"{(r.get('effect') or '')[:10]:<10} "
+            f"{(r.get('risk') or '')[:7]:<7} "
             f"{'!' if r.get('is_error') else '':<3} "
             f"{str(r.get('session_id') or '')[:40]}"
         )

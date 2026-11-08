@@ -448,7 +448,13 @@ export function ModelCatalogMenu({
   const customSlug =
     slugEntry || (!hasList && shownMoaPresets.length === 0) ? customModelCandidate(search, pickerProviders) : null
 
-  const customProviders = useCustomSlugProviders({ currentProvider: current.provider, customSlug, providers: displayedProviders })
+  const customProviders = useCustomSlugProviders({
+    currentProvider: current.provider,
+    customSlug,
+    explicit: slugEntry,
+    providers: displayedProviders,
+    switchedOff
+  })
 
   const selectFamily = useSelectModelFamily({ controller, defaultEffort, recordRecent: portal, trackSelection })
 

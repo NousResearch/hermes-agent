@@ -294,23 +294,28 @@ export function usePickerProviders({
 export function useCustomSlugProviders({
   currentProvider,
   customSlug,
-  providers
+  explicit,
+  providers,
+  switchedOff
 }: {
   currentProvider: string
   customSlug: null | string
+  /** Add custom model was picked: offer every provider, including ones switched off in Edit models. */
+  explicit: boolean
   providers: readonly ModelOptionProvider[]
+  switchedOff: ReadonlySet<string>
 }): ModelOptionProvider[] {
   return useMemo(
     () =>
       customSlug
         ? providers
-            .filter(provider => (provider.models ?? []).length > 0)
+            .filter(provider => (provider.models ?? []).length > 0 && (explicit || !switchedOff.has(provider.slug)))
             .sort(
               (a, b) =>
                 Number(catalogProviderMatches(b, currentProvider)) -
                 Number(catalogProviderMatches(a, currentProvider))
             )
         : [],
-    [customSlug, providers, currentProvider]
+    [customSlug, providers, currentProvider, explicit, switchedOff]
   )
 }

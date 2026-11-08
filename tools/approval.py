@@ -761,6 +761,27 @@ def _allowlisted(command: str) -> dict:
     return allowlisted_result(rule, "; ".join(text for _, text in findings))
 
 
+def _command_matches_scoped_grant(command: str) -> bool:
+    """True iff a live scoped grant (tools/approval_grants.py — goose ToolPermissionStore port)
+    covers this exact command. Store errors fail closed (False -> normal prompt path)."""
+    try:
+        from tools.approval_grants import is_granted
+
+        return is_granted("terminal", {"command": command})
+    except Exception:
+        logger.exception("scoped-grant check failed (fail-closed: falls through to the prompt)")
+        return False
+
+
+def _scoped_grant_result(command: str) -> dict:
+    """Approved result for a command covered by a scoped, expiring grant — keyed to the
+    exact call arguments, never to a command pattern."""
+    findings = _command_findings(command)
+    if not findings:
+        return _approved()
+    return preapproved_result(findings, lambda _key: "scoped_grant")
+
+
 def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
     """Deny-mode handling for one unattended context (cron / -q / webhook); None = allow."""
     if ctx.mode() != "deny":
@@ -1285,6 +1306,8 @@ def check_all_command_guards(command: str, env_type: str,
         return _approved()
     if _command_matches_permanent_allowlist(command):
         return _allowlisted(command)
+    if _command_matches_scoped_grant(command):
+        return _scoped_grant_result(command)
 
     approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
     # Outside CLI/gateway/ask flows we never block on approvals: each

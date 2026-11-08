@@ -374,6 +374,12 @@ def approvals_command(args) -> int:
     if sub == "test":
         from hermes_cli.approvals_test import approvals_test_command
         return approvals_test_command(args)
+    if sub == "grant":
+        from hermes_cli.approvals_grants import grant_command
+        return grant_command(args)
+    if sub == "grants":
+        from hermes_cli.approvals_grants import grants_command
+        return grants_command(args)
     print(
         "usage: hermes approvals <subcommand>\n"
         "\n"
@@ -382,6 +388,9 @@ def approvals_command(args) -> int:
         "             command_allowlist (dry by default; --apply N,M to merge)\n"
         "  test       Dry-run the approval verdict for a command without\n"
         "             executing it (exit 0 allow / 2 ask / 3 deny)\n"
+        "  grant      Grant a scoped, expiring approval for one exact command\n"
+        "             (hermes approvals grant -- rm -rf ./build --minutes 60)\n"
+        "  grants     List / revoke scoped grants (--revoke KEY, --clear)\n"
         "\n"
         "Run `hermes approvals <subcommand> -h` for details."
     )

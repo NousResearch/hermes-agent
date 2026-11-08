@@ -1008,7 +1008,28 @@ class ToolRegistry:
             from tools.approval_semantic_floors import semantic_floor_hit, semantic_floor_refusal
             _floor = semantic_floor_hit(name, args)
         except Exception:
-            logger.exception("semantic floor check failed (fail-open on internal error only)")
+            # Fail closed: a floor that cannot evaluate the call must not let the
+            # call through. Read-only calls are unaffected — the floor never
+            # applies to them — so they continue even if the module is broken.
+            logger.exception("semantic floor check failed - failing closed for side-effecting calls")
+            try:
+                from agent.tool_result_classification import tool_may_have_side_effect
+                _may_write = tool_may_have_side_effect(name)
+            except Exception:
+                _may_write = True
+            if _may_write:
+                return json.dumps(
+                    {
+                        "refusal": "semantic_safety_floor",
+                        "category": "internal_error",
+                        "tool": name,
+                        "error": (
+                            "Blocked by semantic safety floor (internal error): the floor could "
+                            "not evaluate this call. Perform it manually outside the agent."
+                        ),
+                    },
+                    ensure_ascii=False,
+                )
             _floor = None
         if _floor is not None:
             logger.warning("Semantic safety floor (%s) refused tool %s: %.120s", _floor[0], name, _floor[1])

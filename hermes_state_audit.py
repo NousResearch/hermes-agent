@@ -107,6 +107,18 @@ class SessionAuditMixin:
             # open via executescript(SCHEMA_SQL)) must read as empty, not crash.
             if "no such table" in str(exc):
                 return []
+            if "no such column" in str(exc):
+                # Pre-v34 read-only open: risk lands on the next writable open via
+                # _reconcile_columns. Retry with the legacy column list (risk=None)
+                # instead of crashing the audit CLI.
+                legacy_tail = " OR" + "DER BY created_at DESC, id DESC LIMIT ?"
+                rows = self._read_all(
+                    "SELECT id, session_id, tool_call_id, tool_name, event_type, initiator_kind,"
+                    " initiator_id, root_initiator_kind, effect, is_error, payload_json, created_at"
+                    f" FROM audit_events{where}{legacy_tail}",
+                    tuple(params),
+                )
+                return [{**dict(r), "risk": None} for r in rows]
             raise
         return [dict(r) for r in rows]
 

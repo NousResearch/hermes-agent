@@ -236,3 +236,34 @@ class TestRiskColumn:
         rows = {r["tool_call_id"]: r for r in db.query_audit_events()}
         assert rows["call_hi"]["risk"] == "high"
         assert rows["call_lo"]["risk"] == "low"
+
+    def test_read_only_legacy_db_returns_risk_none(self, tmp_path):
+        # read-only open on a pre-v34 db (table exists, no risk column): query must
+        # fall back to the legacy column list with risk=None, not crash
+        import sqlite3
+
+        from hermes_state import SessionDB
+
+        p = tmp_path / "legacy_ro.db"
+        conn = sqlite3.connect(p)
+        conn.execute(
+            "CREATE TABLE audit_events (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " session_id TEXT NOT NULL, tool_call_id TEXT, tool_name TEXT NOT NULL,"
+            " event_type TEXT NOT NULL DEFAULT 'tool_result', initiator_kind TEXT NOT NULL,"
+            " initiator_id TEXT, root_initiator_kind TEXT NOT NULL, effect TEXT,"
+            " is_error INTEGER NOT NULL DEFAULT 0, payload_json TEXT, created_at REAL NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO audit_events (session_id, tool_name, initiator_kind,"
+            " root_initiator_kind, created_at) VALUES ('s1','terminal','person','person',1.0)"
+        )
+        conn.commit()
+        conn.close()
+        d = SessionDB(db_path=p, read_only=True)
+        try:
+            rows = d.query_audit_events()
+            assert len(rows) == 1
+            assert rows[0]["tool_name"] == "terminal"
+            assert rows[0]["risk"] is None
+        finally:
+            d.close()

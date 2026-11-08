@@ -332,6 +332,16 @@ async def execute_admission(authority, ref, row):
         if 'local_automation_v1' in row['payload']:
             from gateway.session_automation import restore_local_automation
             event = restore_local_automation(authority, ref, row)
+        elif 'local_operator_v1' in row['payload']:
+            # #140385/#106742 owner-forward relay: ``check_local_input`` (session_operator.py) has
+            # already proven this admission's authorization via its private ``local_operator_v1``
+            # provenance (profile_id/session_id/principal_id match), not via ``source.user_id`` — a
+            # group/topic session's stored ``live.source`` carries no single user_id at all. Without
+            # this, ``_hm_admit_event``'s generic ``_is_user_authorized_for_source`` gate re-checks
+            # ``source.user_id`` from scratch, finds it None and silently drops the turn (the
+            # Dashboard/TUI write vanishes with no error, no log, no reply). Marking it internal
+            # skips that redundant, already-settled check, mirroring ``local_automation_v1`` above.
+            event.internal = True
     # The claim passed the admission gate, which refuses once a drain begins: a wake claimed here was
     # receipted before any drain and is never re-sent, so a drain starting now runs it rather than
     # answering it with the drain notice and settling it completed unrun (#138123, authority route).

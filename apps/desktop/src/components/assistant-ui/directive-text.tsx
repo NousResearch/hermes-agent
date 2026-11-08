@@ -487,17 +487,39 @@ export const DirectiveChip: FC<{
     activate()
   }
 
+  // Annotation chips (sent-message rendering) open their popover on hover/focus
+  // and close it on leave/blur; other kinds keep the plain click activation.
+  const annotationHandlers =
+    type === 'annotation'
+      ? {
+          onBlur: () => openResponseAnnotations({ value: id, editable: false, interaction: 'leave' }),
+          onPointerDown: (event: MouseEvent) => event.stopPropagation(),
+          onPointerLeave: () => openResponseAnnotations({ value: id, editable: false, interaction: 'leave' })
+        }
+      : {}
+
   // `nested`: a file-only turn renders its chips inside the bubble's own edit button, where a
   // <button> is invalid markup, so the chip is a focusable span with button semantics.
   return nested ? (
     <span
       {...props}
+      {...annotationHandlers}
       onClick={onClickChip}
+      onFocus={event => {
+        if (type === 'annotation') {
+          openResponseAnnotations({ value: id, editable: false, anchor: event.currentTarget.getBoundingClientRect(), interaction: 'focus' })
+        }
+      }}
       onKeyDown={event => {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
           event.stopPropagation()
           activate()
+        }
+      }}
+      onPointerEnter={event => {
+        if (type === 'annotation') {
+          openResponseAnnotations({ value: id, editable: false, anchor: event.currentTarget.getBoundingClientRect(), interaction: 'hover' })
         }
       }}
       role="button"
@@ -506,7 +528,22 @@ export const DirectiveChip: FC<{
       {body}
     </span>
   ) : (
-    <button {...props} onClick={onClickChip} type="button">
+    <button
+      {...props}
+      {...annotationHandlers}
+      onClick={onClickChip}
+      onFocus={event => {
+        if (type === 'annotation') {
+          openResponseAnnotations({ value: id, editable: false, anchor: event.currentTarget.getBoundingClientRect(), interaction: 'focus' })
+        }
+      }}
+      onPointerEnter={event => {
+        if (type === 'annotation') {
+          openResponseAnnotations({ value: id, editable: false, anchor: event.currentTarget.getBoundingClientRect(), interaction: 'hover' })
+        }
+      }}
+      type="button"
+    >
       {body}
     </button>
   )

@@ -29,7 +29,14 @@ interface VoiceRecorderOptions {
  * the release, so a gateway/profile switch mid-recording cannot split them
  * across backends. `warmup` settles when that mic-open warm-up settled.
  */
+export interface DictationDestination {
+  onTranscript: (text: string) => void
+  focusInput: () => void
+  onState?: (status: VoiceStatus) => void
+}
+
 interface Dictation {
+  destination: DictationDestination
   owner: ResolvedOwner
   warmup: Promise<void>
   /** Live STT session (stt.streaming): resolves to null when the host has no live wire. */
@@ -106,7 +113,15 @@ export function useVoiceRecorder({
       }
 
       if (text.trim()) {
-        onTranscript(text)
+        // Route through the dictation's destination: the default destination's
+        // onTranscript is this hook's onTranscript (plain composer dictation),
+        // while a plugin-supplied destination (annotation comment dictation)
+        // receives the transcript instead of the composer.
+        if (dictation) {
+          dictation.destination.onTranscript(text)
+        } else {
+          onTranscript(text)
+        }
       }
     }
 
@@ -118,11 +133,13 @@ export function useVoiceRecorder({
       settle('')
       finish(dictation)
       setVoiceStatus('idle')
+      dictation.destination.onState?.('idle')
 
       return
     }
 
     setVoiceStatus('transcribing')
+    dictation.destination.onState?.('transcribing')
 
     try {
       // Readiness first: let the mic-open warm-up settle before handing the
@@ -155,7 +172,8 @@ export function useVoiceRecorder({
       if (live()) {
         finish(dictation)
         setVoiceStatus('idle')
-        focusInput()
+        dictation.destination.onState?.('idle')
+        dictation.destination.focusInput()
       }
     }
   }
@@ -186,25 +204,35 @@ export function useVoiceRecorder({
     void syncSttLease(VOICE_INPUT_LEASE, false, dictation.owner)
   }
 
-  const start = async () => {
+  const start = async (destination: DictationDestination = { onTranscript, focusInput }) => {
     if (!onTranscribeAudio) {
       notify({ kind: 'warning', title: voiceCopy.unavailable, message: voiceCopy.transcriptionUnavailable })
+      destination.onState?.('idle')
 
       return
     }
 
     if (dictationRef.current) {
+      destination.onState?.('idle')
+
       return
     }
 
     const owner = resolveOwnerNow(ownerRef.current)
     const stream = liveStream(owner)
-    const dictation: Dictation = { live: stream.session, owner, warmup: Promise.resolve() }
+    const dictation: Dictation = { destination, live: stream.session, owner, warmup: Promise.resolve() }
     dictationRef.current = dictation
 
     try {
       await handle.start({
-        onError: error => notifyError(error, voiceCopy.recordingFailed),
+        onError: error => {
+          if (dictationRef.current !== dictation) {return}
+          clearTimers()
+          finish(dictation)
+          setVoiceStatus('idle')
+          destination.onState?.('idle')
+          notifyError(error, voiceCopy.recordingFailed)
+        },
         onPcm: stream.push,
         onPcmRate: stream.open
       })
@@ -222,6 +250,7 @@ export function useVoiceRecorder({
       startedAtRef.current = Date.now()
       setElapsedSeconds(0)
       setVoiceStatus('recording')
+      destination.onState?.('recording')
       recordFeatureUse('voice_dictation')
       intervalRef.current = window.setInterval(() => setElapsedSeconds((Date.now() - startedAtRef.current) / 1000), 250)
       const cap = Math.max(1, Math.min(Math.trunc(maxRecordingSeconds), 600))
@@ -233,6 +262,7 @@ export function useVoiceRecorder({
 
       finish(dictation)
       setVoiceStatus('idle')
+      destination.onState?.('idle')
       notifyError(error, voiceCopy.recordingFailed)
     }
   }
@@ -289,6 +319,7 @@ export function useVoiceRecorder({
     if (dictation) {
       void dictation.live?.().then(session => session?.cancel())
       void syncSttLease(VOICE_INPUT_LEASE, false, dictation.owner)
+      dictation.destination.onState?.('idle')
     }
   }
 
@@ -313,5 +344,5 @@ export function useVoiceRecorder({
     status: voiceStatus
   }
 
-  return { cancel, dictate, stopAndSend, voiceActivityState, voiceStatus }
+  return { cancel, dictate, start, stop, stopAndSend, voiceActivityState, voiceStatus }
 }

@@ -63,7 +63,8 @@ def find_retired_xai_refs(config: dict[str, Any]) -> list[RetirementIssue]:
     Slots scanned: the main model (``model.default``, or its ``model.model`` alias when default is
     unset, or a bare root ``model: <id>`` string; runtime_provider._get_model_config's order),
     ``auxiliary.<any>.model`` (introspective, covers future aux slots), ``delegation.model``,
-    ``tts.xai.model``, ``plugins.image_gen.xai.model``.
+    ``tts.xai.model``, ``image_gen.model`` (when the provider is xAI; ``hermes tools`` writes it there),
+    ``image_gen.xai.model`` (the plugin's own key), legacy ``plugins.image_gen.xai.model``.
     """
     issues: list[RetirementIssue] = []
     if not isinstance(config, dict):
@@ -127,8 +128,10 @@ def find_retired_xai_refs(config: dict[str, Any]) -> list[RetirementIssue]:
     for slot_name, slot_cfg in (_section("auxiliary") or {}).items():
         if isinstance(slot_cfg, dict):
             _check(f"auxiliary.{slot_name}.model", slot_cfg.get("model"))
-    for path in (("delegation",), ("tts", "xai"), ("plugins", "image_gen", "xai")):
+    for path in (("delegation",), ("tts", "xai"), ("image_gen", "xai"), ("plugins", "image_gen", "xai")):
         _check_section(*path)
+    if (_section("image_gen") or {}).get("provider") == "xai":
+        _check_section("image_gen")
     return issues
 
 

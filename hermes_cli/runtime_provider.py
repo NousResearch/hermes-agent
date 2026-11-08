@@ -497,6 +497,10 @@ def _anthropic_token_or_raise(*, model: str | None = None) -> str:
         token = resolve_anthropic_token(model=model)
         blocked = refused()
     if not token:
+        # A sign-in whose refresh just hit a token-endpoint outage is intact: say so, retryably.
+        from agent.credential_pool_refresh_failure import refresh_unavailable_error
+        if (outage := refresh_unavailable_error("anthropic")) is not None:
+            raise outage
         # A benched key is not a missing credential; telling the user to re-authenticate
         # would send them chasing a cooldown that lifts on its own.
         from agent.auxiliary_unavailable import pool_cooldown_message

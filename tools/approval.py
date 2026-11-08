@@ -1196,6 +1196,48 @@ def _user_deny_block(command: str) -> dict | None:
     return _user_deny_block_result(deny_pattern)
 
 
+def _permission_rules_command_decision(command: str) -> tuple[str, str] | None:
+    """The declarative permission-rules decision for a terminal command, or None.
+    Wraps tools.permission_rules so a broken module can never take the gate down:
+    an internal error fails closed (deny) with the reason named as the rule."""
+    try:
+        from tools.permission_rules import command_decision
+        return command_decision(command)
+    except Exception:
+        logger.exception("permission rules check failed - failing closed for this command")
+        return ("deny", "<internal error evaluating permission rules>")
+
+
+def _permission_rule_deny_result(rule: str) -> dict:
+    """Block result for a permissions.deny match (same shape as an approvals.deny block)."""
+    try:
+        from tools.permission_rules import deny_message
+        message = deny_message(rule)
+    except Exception:
+        message = f"BLOCKED: this command matches the permissions.deny rule '{rule}' (config.yaml)."
+    logger.warning("permissions.deny rule %r blocked a command", rule)
+    return {"approved": False, "user_deny": True, "permission_rule": rule, "message": message}
+
+
+def _permission_rule_ask_gate(command: str, rule: str, approval_callback) -> dict:
+    """permissions.ask: the rule survives yolo/off and the allowlist/grant shortcuts —
+    the command goes straight to the human gate, or fails closed with no human surface."""
+    approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
+    if not is_cli and not is_gateway and not is_ask:
+        return {"approved": False, "message": (
+            f"BLOCKED: this command matches the permissions.ask rule '{rule}' (config.yaml) "
+            "but no interactive user or gateway is present to approve it. Run it yourself "
+            "outside the agent, or adjust the rule.")}
+    rule_key = "permission_rule:" + hashlib.sha256(rule.encode("utf-8")).hexdigest()[:12]
+    logger.warning("permissions.ask rule %r requires approval: %s", rule, command[:200])
+    return _human_decision(
+        _COMMAND_GATE, command=command,
+        description=f"permissions.ask rule '{rule}'",
+        pattern_key=rule_key, pattern_keys=[rule_key],
+        session_key=get_current_session_key(), approval_callback=approval_callback,
+        is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask, smart=False)
+
+
 def _floor_block(command: str, *, sudo_guard: bool = False) -> dict | None:
     """Unconditional floors, BEFORE yolo / mode=off / cron approve-mode so no
     session-level setting can bypass them: hardline catastrophic commands,
@@ -1229,12 +1271,22 @@ def check_dangerous_command(command: str, env_type: str,
     a Docker sandbox that bind-mounts host paths must not skip approval.
     Returns ``{"approved": True/False, "message": str or None, ...}``."""
     if _should_skip_container_guards(env_type, has_host_access=has_host_access):
+        _fast_rule = _permission_rules_command_decision(command)
+        if _fast_rule is not None and _fast_rule[0] == "deny":
+            return _permission_rule_deny_result(_fast_rule[1])
         return _user_deny_block(command) or _approved()
     blocked = _floor_block(command)
     if blocked is not None:
         return blocked
+    _rule_decision = _permission_rules_command_decision(command)
+    if _rule_decision is not None and _rule_decision[0] == "deny":
+        return _permission_rule_deny_result(_rule_decision[1])
+    if _rule_decision is not None and _rule_decision[0] == "ask":
+        return _permission_rule_ask_gate(command, _rule_decision[1], approval_callback)
     if _yolo_active() or approval_context._get_approval_mode() == "off":
         return _approved()
+    if _rule_decision is not None and _rule_decision[0] == "allow":
+        return {"approved": True, "message": None, "permission_rule": _rule_decision[1]}
     if _command_matches_permanent_allowlist(command):
         return _allowlisted(command)
     session_key = get_current_session_key()
@@ -1290,11 +1342,20 @@ def check_all_command_guards(command: str, env_type: str,
     want to veto or escalate a command do it from ``pre_tool_call``.
     ``has_host_access``: a Docker sandbox with bind-mounted host paths takes the normal flow."""
     if _should_skip_container_guards(env_type, has_host_access=has_host_access):
+        _fast_rule = _permission_rules_command_decision(command)
+        if _fast_rule is not None and _fast_rule[0] == "deny":
+            return _permission_rule_deny_result(_fast_rule[1])
         return _user_deny_block(command) or _approved()
 
     blocked = _floor_block(command, sudo_guard=True)
     if blocked is not None:
         return blocked
+
+    _rule_decision = _permission_rules_command_decision(command)
+    if _rule_decision is not None and _rule_decision[0] == "deny":
+        return _permission_rule_deny_result(_rule_decision[1])
+    if _rule_decision is not None and _rule_decision[0] == "ask":
+        return _permission_rule_ask_gate(command, _rule_decision[1], approval_callback)
 
     from agent.terminal_approval_batch import consume_prepared_guard
     prepared = consume_prepared_guard(command, env_type, has_host_access)
@@ -1304,6 +1365,8 @@ def check_all_command_guards(command: str, env_type: str,
     approval_mode = approval_context._get_approval_mode()
     if _yolo_active() or approval_mode == "off":
         return _approved()
+    if _rule_decision is not None and _rule_decision[0] == "allow":
+        return {"approved": True, "message": None, "permission_rule": _rule_decision[1]}
     if _command_matches_permanent_allowlist(command):
         return _allowlisted(command)
     if _command_matches_scoped_grant(command):

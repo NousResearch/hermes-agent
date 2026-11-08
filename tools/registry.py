@@ -1034,6 +1034,29 @@ class ToolRegistry:
         if _floor is not None:
             logger.warning("Semantic safety floor (%s) refused tool %s: %.120s", _floor[0], name, _floor[1])
             return semantic_floor_refusal(name, *_floor)
+
+        # Declarative permission rules (permissions.allow/ask/deny): the deny bucket is
+        # unconditional and sits before any mode/yolo/allowlist — the handler never runs.
+        # Fail-closed: a malformed rule denies the tool it names; a malformed deny list
+        # denies every tool. ask/allow are honoured in the approval gate (commands);
+        # dispatch only enforces deny.
+        try:
+            from tools.permission_rules import deny_hit, deny_message
+            _rule_deny = deny_hit(name, args)
+        except Exception:
+            logger.exception("permission rules check failed - failing closed")
+            _rule_deny = "<internal error evaluating permission rules>"
+        if _rule_deny is not None:
+            logger.warning("Permission rule refused tool %s: %.120s", name, str(_rule_deny))
+            return json.dumps(
+                {
+                    "refusal": "permission_rule_deny",
+                    "tool": name,
+                    "rule": str(_rule_deny),
+                    "error": deny_message(str(_rule_deny)),
+                },
+                ensure_ascii=False,
+            )
         # Security risk verdict (tools/security_risk.py, ported from the OpenHands
         # sdk/security ensemble): computed per call; a HIGH verdict is logged for
         # audit. Consent prompting itself happens upstream in tools/approval.py,

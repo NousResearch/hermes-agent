@@ -1644,6 +1644,25 @@ DEFAULT_CONFIG = {
     "audit": {
         "retention_days": 30,
     },
+    # Declarative permission rules (claude-code family): three buckets evaluated
+    # DENY -> ASK -> ALLOW, first match wins; specificity never changes the sequence, so an
+    # allow can never carve into a deny. A rule is "Tool" or "Tool(argument)":
+    #   Bash                     any terminal call
+    #   Bash(npm run *)          terminal commands starting with "npm run " (a trailing " *"
+    #                            also matches the bare prefix)
+    #   Read(~/.ssh/**)          path tools (read_file/write_file/patch/search_files) under ~/.ssh
+    #   Read(!~/notes/draft.md)  every read except that file (negation)
+    #   WebFetch(domain:example.com)  web calls to that host and its subdomains
+    #   Agent(Explore)           delegate_task calls of that agent type
+    # claude-code tool names work as aliases (Bash/Read/Write/Edit/Grep/Glob/WebFetch).
+    # deny is unconditional (fires before --yolo / approvals.mode=off, at tool dispatch and in
+    # the command gate); ask forces the human gate even under yolo. A malformed rule denies the
+    # tool it names; a malformed deny list denies every tool (the refusal names the rule).
+    "permissions": {
+        "allow": [],
+        "ask": [],
+        "deny": [],
+    },
     # Approvals for dangerous commands.
     # mode: manual (always prompt) | smart (aux LLM auto-approves low-risk) | off (= --yolo)
     # cron_mode / single_query_mode / unattended_mode: deny | approve — what to do when a

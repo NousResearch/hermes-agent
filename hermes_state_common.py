@@ -639,6 +639,27 @@ CREATE TABLE IF NOT EXISTS worker_receipts (
     PRIMARY KEY (execution_id, sequence)
 );
 
+-- Resume points for an interrupted run (proposal R). The id is derived from
+-- (run_id, slot), so a replayed step rewrites the row it owns instead of
+-- adding a new one. No FK to sessions on purpose, for the same reason
+-- audit_events has none: a checkpoint may outlive a pruned session.
+CREATE TABLE IF NOT EXISTS run_checkpoints (
+    checkpoint_id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    slot TEXT NOT NULL,
+    session_id TEXT,
+    status TEXT NOT NULL CHECK (status IN ('resumable','resumed','abandoned')),
+    step INTEGER NOT NULL DEFAULT 0 CHECK (step >= 0),
+    resume_count INTEGER NOT NULL DEFAULT 0 CHECK (resume_count >= 0),
+    state TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_run_checkpoints_session
+    ON run_checkpoints(session_id, updated_at);
+CREATE INDEX IF NOT EXISTS idx_run_checkpoints_run
+    ON run_checkpoints(run_id, updated_at);
+
 CREATE TABLE IF NOT EXISTS state_meta (
     key TEXT PRIMARY KEY,
     value TEXT

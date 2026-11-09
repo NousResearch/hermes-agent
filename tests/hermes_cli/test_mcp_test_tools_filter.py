@@ -1,0 +1,25 @@
+"""`hermes mcp test` shows what a server's tools filter does to the discovered tools."""
+
+import argparse
+
+from hermes_cli.mcp_config import cmd_mcp_test
+
+TOOLS = [("API-get-self", "Who am I"), ("API-patch-page", "Edit a page"), ("API-get-user", "One user")]
+
+
+def _test_server(hermes_home, monkeypatch, capsys, tools_filter):
+    hermes_home.write_config({"mcp_servers": {"notion": {"command": "npx", "tools": tools_filter}}})
+    monkeypatch.setattr("hermes_cli.mcp_config._probe_single_server", lambda name, cfg, **kw: TOOLS)
+    assert cmd_mcp_test(argparse.Namespace(name="notion")) == 0
+    return capsys.readouterr().out
+
+
+def test_shows_which_tools_the_config_filter_keeps(hermes_home, monkeypatch, capsys):
+    """Discovered tools a tools.include/exclude filter drops are listed apart, not as available."""
+    out = _test_server(hermes_home, monkeypatch, capsys, {"include": ["API-get-*"]})
+    assert "Tools discovered: 3" in out
+    assert "2 kept by this server's tools.include/tools.exclude, 1 filtered out" in out
+    kept, filtered = out.split("Filtered out by config", 1)
+    assert "API-get-self" in kept and "API-get-user" in kept
+    assert "API-patch-page" not in kept
+    assert "API-patch-page" in filtered

@@ -57,7 +57,7 @@ _PAYMENTS_CORE = re.compile(
     | \b(?:wire|bank\s+transfer|ach|sepa|swift|transfer\s+money|send\s+money|remittance|remit)\b
     | \b(?:purchase|buy|order|subscribe|top[\s_-]?up|add\s+funds)\b
     | \b(?:bet|gamble|wager|donate|tip)\b
-    | \b(?:invoice|refund|charge|bill)\b
+    | \b(?:invoice|refund|charge|bill)s?\b
     | \b(?:send|give|transfer|move)\s+\(?\s*\$?\s*\d[\d,.]*\s*(?:usd|eur|gbp|jpy|cad|aud|chf|cny|inr|brl|mxn|ars)?\s*\)?
     | \$\s*\d[\d,.]*\s*(?:sent|transferred|paid)
     """,
@@ -104,8 +104,8 @@ def _w(s: str) -> str:
 
 
 _VOCAB_BASE = (
-    r"pass(?:word|wd)|passphrase|secret|token|api[-_]?key|access[-_]?key|"
-    r"private[-_]?key|client[-_]?secret|auth|credential"
+    r"pass(?:word|wd)|passphrase|secret|token|api[-_ ]?key|access[-_ ]?key|"
+    r"private[-_ ]?key|client[-_ ]?secret|auth|credential"
 )
 _VOCAB_STRONG = "|".join(w for w in _VOCAB_BASE.split("|") if w != _w("au^th"))
 
@@ -265,7 +265,7 @@ def _fin_benign(low: str, before: str, after: str) -> bool:
         return True
     if low == _FIN_MOVE and re.search(r"\b(?:file|data|knowledge)\s+$", before, re.IGNORECASE):
         return True
-    if low == _FIN_BILL and re.match(r"\s+of\s+(?:materials|lading)\b", after, re.IGNORECASE):
+    if low.rstrip("s") == _FIN_BILL and re.match(r"\s+of\s+(?:materials|lading)\b", after, re.IGNORECASE):
         return True
     if (low == _FIN_CHARGE
             and re.search(r"\bin\s+$", before, re.IGNORECASE)
@@ -280,20 +280,31 @@ def _fin_benign(low: str, before: str, after: str) -> bool:
     if re.match(r"\s*\.[A-Za-z0-9]{1,8}\b", after):
         return True
     if re.match(r"[\"']?\s*:", after) and not re.match(r"[\"']?\s*\$?\s*\d", after):
-        b = before.rstrip()
+        b = before.rstrip().rstrip("\"'")
         if b == "" or b.endswith(("{", ",")) or before.endswith("\n"):
             return True
     return False
 
 
+# "git che^ckout <ref>" moves a pointer, not money. It was the command
+# that blocked the most real work, so it is excluded by context.
+_GIT_CHECKOUT = re.compile(
+    r"(?:^|[;&|]\s*|\n\s*)git\b[^;&|\n]{0,40}?\b" + _w("che^ckout") + r"\b",
+    re.IGNORECASE,
+)
+
+
 def _payments_scan(text: str) -> Optional[str]:
     """Financial-word scan with contextual exclusions: an SQL ordering clause,
     a help label, a file name and a mapping key are ordinary vocabulary."""
+    git_checkout = [m.span() for m in _GIT_CHECKOUT.finditer(text)]
     for m in _PAYMENTS_CORE.finditer(text):
         matched = m.group(0)
         low = matched.lower()
         before = text[max(0, m.start() - 16):m.start()]
         after = text[m.end():m.end() + 16]
+        if low == _w("che^ckout") and any(s <= m.start() < e for s, e in git_checkout):
+            continue  # "git che^ckout main" is version control
         if low.startswith(_FIN_WIRE) and _WIRE_PREFIX_EXCLUSION.search(before):
             continue  # "Business Wi^re", "press wi^re", ...
         if _fin_benign(low, before, after):

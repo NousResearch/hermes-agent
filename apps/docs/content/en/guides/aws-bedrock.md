@@ -71,6 +71,17 @@ bedrock:
   region: us-east-2
 ```
 
+### AWS profile
+
+To sign Bedrock calls with a named profile from `~/.aws/config` (SSO, `aws login`, `credential_process`, or a role to assume), set `bedrock.profile`:
+
+```yaml
+bedrock:
+  profile: my-sso-profile
+```
+
+Every Bedrock client Hermes builds (Converse, Claude, and Mantle) then uses that profile. Leave it empty to use the default AWS credential chain, which includes `AWS_PROFILE`. In a multi-agent gateway, each agent reads its own `bedrock.profile` when its `.env` sets no complete AWS credential. An `AWS_PROFILE`, key pair, or `AWS_BEARER_TOKEN_BEDROCK` in that `.env` still takes precedence.
+
 ### Region
 
 Set the AWS region in any of these ways (highest priority first):
@@ -78,7 +89,8 @@ Set the AWS region in any of these ways (highest priority first):
 1. `bedrock.region` in `config.yaml`
 2. `AWS_REGION` environment variable
 3. `AWS_DEFAULT_REGION` environment variable
-4. Default: `us-east-1`
+4. The `region` of the AWS profile in use: `bedrock.profile`, otherwise `AWS_PROFILE` or `default`
+5. Default: `us-east-1`
 
 ### Ultrafast on Mantle
 

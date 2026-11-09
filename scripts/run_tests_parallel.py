@@ -1571,18 +1571,9 @@ def main() -> int:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument(
-        "-j",
-        "--jobs",
-        type=int,
-        default=_default_job_count(),
-        help=(
-            "Parallel workers (default: $HERMES_TEST_WORKERS, else "
-            "all CPUs on CI, <=8 locally, further clamped to fit a "
-            "detected cgroup memory.max cap, bounded by the shared "
-            "worker-slot pool)"
-        ),
-    )
+    parser.add_argument("-j", "--jobs", type=int,
+                        default=_default_job_count(),
+                        help="Parallel workers (default: $HERMES_TEST_WORKERS, else all CPUs on CI, <=8 locally, clamped to fit a cgroup memory.max, bounded by the shared worker-slot pool)")
     parser.add_argument(
         "--paths",
         default=os.environ.get("HERMES_TEST_PATHS", ":".join(_DEFAULT_ROOTS)),

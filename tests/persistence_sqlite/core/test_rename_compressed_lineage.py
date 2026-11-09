@@ -117,3 +117,29 @@ def test_clearing_through_a_canonical_bot_chat_ancestor_keeps_its_name(db):
     with pytest.raises(ValueError, match="canonical Bot Chat"):
         _rename(db, epoch, "chat", "", "b1")
     assert db.sessions.resolve_by_title(CANONICAL_BOT_CHAT_TITLE) is not None
+
+
+def _listed_fence(row: dict) -> dict:
+    return {"expected_revision": row["runtime_revision"], "expected_generation": row["runtime_generation"]}
+
+
+def test_a_listed_tip_carries_the_counters_its_own_mutation_fence_checks(db):
+    """The listed id is the tip's; the root's counters beside it refused every rename and delete (#151582)."""
+    epoch = _compressed(db)
+    # Turns after the compression advance the tip's counters alone.
+    db.sessions._store.holder()._execute_write(lambda conn: conn.execute(
+        "UPDATE sessions SET runtime_revision=7, runtime_generation=8 WHERE id='chat-2'"))
+    row = _listed(db)
+    assert row["id"] == "chat-2"
+
+    def send(command: Any, request_id: str, fence: dict) -> Any:
+        return db.runtime.mutate(epoch, principal_id="human", session_id=row["id"], request_id=request_id,
+                                 command=command, owner=None, **fence).result
+
+    assert send(rt.Sidebar(title="From the list"), "r2", _listed_fence(row))["title"] == "From the list"
+    # A copy of the row read before that rename is stale: still refused.
+    for request_id, command in (("r3", rt.Sidebar(title="Stale")), ("r4", rt.Delete())):
+        with pytest.raises(AuthorityRefusal, match="revision_conflict"):
+            send(command, request_id, _listed_fence(row))
+    send(rt.Delete(), "r5", _listed_fence(_listed(db)))
+    assert db.sessions.get("chat-2") is None

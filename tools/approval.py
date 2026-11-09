@@ -889,6 +889,27 @@ _ACTION_GATE = _GateSpec(
 )
 
 
+# Coverage of the guardian-LLM step: how many commands it reviewed, how many it
+# approved or denied, how many it escalated to the human, and how many times it
+# was unavailable. "Unavailable" is counted separately because a reviewer that
+# cannot answer must never count as an approval.
+_SMART_POLICY_COUNTERS = {"reviewed": 0, "approved": 0, "denied": 0,
+                          "escalated": 0, "unavailable": 0}
+
+# How many detector categories the reviewer is allowed to see. The reviewer
+# reads the command plus these categories; the cap keeps its input bounded.
+_SMART_PATTERN_BUDGET = 12
+
+
+def smart_policy_stats() -> dict:
+    """A snapshot of the guardian-LLM coverage counters."""
+    stats = dict(_SMART_POLICY_COUNTERS)
+    reviewed = stats.get("reviewed") or 0
+    stats["decided"] = stats.get("approved", 0) + stats.get("denied", 0)
+    stats["coverage"] = round(stats["decided"] / reviewed, 4) if reviewed else None
+    return stats
+
+
 def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: str,
                 pattern_keys: list[str], session_key: str, *,
                 human_present: bool) -> tuple[dict | None, bool]:
@@ -901,13 +922,26 @@ def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: st
     counts toward the denial breaker even when an owner may override it. ESCALATE follows the
     normal, potentially persistent manual behavior.
     """
-    verdict = _smart_verdict(command, description, pattern_key, pattern_keys, session_key)
+    _SMART_POLICY_COUNTERS["reviewed"] += 1
+    try:
+        verdict = _smart_verdict(
+            command, description, pattern_key, pattern_keys[:_SMART_PATTERN_BUDGET], session_key)
+    except Exception:
+        # The reviewer is unavailable: that is never an implicit allow. Fall
+        # through to the human gate, exactly like an ESCALATE verdict.
+        logger.warning("smart approval reviewer failed - escalating to the human gate",
+                       exc_info=True)
+        _SMART_POLICY_COUNTERS["unavailable"] += 1
+        return None, False
     if verdict == "approve":
+        _SMART_POLICY_COUNTERS["approved"] += 1
         _reset_denials(session_key)
         logger.debug(spec.smart_log.format(command=command[:60], description=description, session_key=session_key))
         return {"approved": True, "message": None, "smart_approved": True, "description": description}, False
     if verdict != "deny":
+        _SMART_POLICY_COUNTERS["escalated"] += 1
         return None, False
+    _SMART_POLICY_COUNTERS["denied"] += 1
     _record_denial(session_key)
     if human_present:
         return None, True
@@ -1219,6 +1253,47 @@ def _permission_rule_deny_result(rule: str) -> dict:
     return {"approved": False, "user_deny": True, "permission_rule": rule, "message": message}
 
 
+def _permission_rules_always_gate(command: str, rule: str, approval_callback) -> dict:
+    """permissions.ask_always: a human decides EVERY time.
+
+    Codex calls this shape NeedsHumanApproval: the decision covers one attempt
+    only, so a stored session/always answer must not apply to it. The pattern
+    key therefore carries a per-call nonce, which no stored scope can match.
+
+    The result may carry ``proposed_amendment``: the allow rule that would
+    cover this command in the future (codex proposes the same thing when a
+    human approves a command).
+    """
+    import time
+
+    approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
+    if not is_cli and not is_gateway and not is_ask:
+        return {"approved": False, "message": (
+            f"BLOCKED: this command matches the permissions.ask_always rule '{rule}' (config.yaml) "
+            "and no interactive user or gateway is present to approve it. Run it yourself "
+            "outside the agent, or adjust the rule.")}
+    nonce = hashlib.sha256(
+        f"{rule}\x00{command}\x00{time.time_ns()}".encode()
+    ).hexdigest()[:16]
+    rule_key = "permission_rule_always:" + nonce
+    logger.warning(
+        "permissions.ask_always rule %r requires a fresh approval: %s", rule, command[:200])
+    result = _human_decision(
+        _COMMAND_GATE, command=command,
+        description=f"permissions.ask_always rule '{rule}' (every time)",
+        pattern_key=rule_key, pattern_keys=[rule_key],
+        session_key=get_current_session_key(), approval_callback=approval_callback,
+        is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask, smart=False)
+    try:
+        from tools.permission_rules import propose_amendment
+        amendment = propose_amendment(command)
+    except Exception:
+        amendment = None
+    if amendment and isinstance(result, dict):
+        result["proposed_amendment"] = amendment
+    return result
+
+
 def _permission_rule_ask_gate(command: str, rule: str, approval_callback) -> dict:
     """permissions.ask: the rule survives yolo/off and the allowlist/grant shortcuts —
     the command goes straight to the human gate, or fails closed with no human surface."""
@@ -1274,6 +1349,8 @@ def check_dangerous_command(command: str, env_type: str,
         _fast_rule = _permission_rules_command_decision(command)
         if _fast_rule is not None and _fast_rule[0] == "deny":
             return _permission_rule_deny_result(_fast_rule[1])
+        if _fast_rule is not None and _fast_rule[0] == "ask_always":
+            return _permission_rules_always_gate(command, _fast_rule[1], approval_callback)
         return _user_deny_block(command) or _approved()
     blocked = _floor_block(command)
     if blocked is not None:
@@ -1281,6 +1358,8 @@ def check_dangerous_command(command: str, env_type: str,
     _rule_decision = _permission_rules_command_decision(command)
     if _rule_decision is not None and _rule_decision[0] == "deny":
         return _permission_rule_deny_result(_rule_decision[1])
+    if _rule_decision is not None and _rule_decision[0] == "ask_always":
+        return _permission_rules_always_gate(command, _rule_decision[1], approval_callback)
     if _rule_decision is not None and _rule_decision[0] == "ask":
         return _permission_rule_ask_gate(command, _rule_decision[1], approval_callback)
     if _yolo_active() or approval_context._get_approval_mode() == "off":
@@ -1345,6 +1424,8 @@ def check_all_command_guards(command: str, env_type: str,
         _fast_rule = _permission_rules_command_decision(command)
         if _fast_rule is not None and _fast_rule[0] == "deny":
             return _permission_rule_deny_result(_fast_rule[1])
+        if _fast_rule is not None and _fast_rule[0] == "ask_always":
+            return _permission_rules_always_gate(command, _fast_rule[1], approval_callback)
         return _user_deny_block(command) or _approved()
 
     blocked = _floor_block(command, sudo_guard=True)
@@ -1354,6 +1435,8 @@ def check_all_command_guards(command: str, env_type: str,
     _rule_decision = _permission_rules_command_decision(command)
     if _rule_decision is not None and _rule_decision[0] == "deny":
         return _permission_rule_deny_result(_rule_decision[1])
+    if _rule_decision is not None and _rule_decision[0] == "ask_always":
+        return _permission_rules_always_gate(command, _rule_decision[1], approval_callback)
     if _rule_decision is not None and _rule_decision[0] == "ask":
         return _permission_rule_ask_gate(command, _rule_decision[1], approval_callback)
 

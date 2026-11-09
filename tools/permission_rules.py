@@ -310,8 +310,13 @@ def _rule_matches(rule: Rule, tool_name: str, args) -> bool:
 
 
 def evaluate(tool_name: str, args, *, cfg: dict | None = None) -> tuple[str, Rule] | None:
-    """The first matching bucket for a tool call: ("deny"|"ask"|"allow", rule), or None."""
-    for bucket in ("deny", "ask", "allow"):
+    """The first matching bucket for a tool call, or None.
+
+    The buckets are evaluated deny -> ask_always -> ask -> allow and the first
+    match wins. ``ask_always`` sits above ``ask`` because it asks for a human
+    decision on EVERY attempt, while ``ask`` may be answered for the session.
+    """
+    for bucket in ("deny", "ask_always", "ask", "allow"):
         for rule in _bucket_rules(bucket, cfg):
             if _rule_matches(rule, tool_name, args):
                 return bucket, rule
@@ -332,6 +337,40 @@ def command_decision(command: str, *, cfg: dict | None = None) -> tuple[str, str
     if hit is None:
         return None
     return hit[0], hit[1].raw
+
+
+# Programs whose "prefix" covers arbitrary code: a rule like ``Bash(python *)``
+# would widen the blast radius far beyond the command the user approved, so no
+# prefix rule is ever proposed for them.
+_UNSAFE_PREFIX_PROGRAMS = frozenset({
+    "sh", "bash", "zsh", "fish", "dash", "ksh", "cmd", "command", "powershell",
+    "pwsh", "python", "python3", "py", "node", "nodejs", "deno", "bun", "ruby",
+    "perl", "php", "xargs", "env", "sudo", "doas", "eval", "exec", "find", "awk",
+    "sed", "make", "npx", "pnpm", "yarn", "docker", "kubectl",
+})
+
+
+def propose_amendment(command: str) -> str | None:
+    """The ``permissions.allow`` rule that would cover this command, or None.
+
+    Deterministic and conservative: the rule keeps the program and its first
+    non-flag argument, so ``git push origin main`` proposes ``Bash(git push *)``.
+    A shell or an interpreter can run anything, so for those the answer is None
+    instead of a rule that would silently widen what the agent may do.
+    """
+    text = (command or "").strip()
+    if not text or "\n" in text:
+        return None
+    parts = text.split()
+    if not parts:
+        return None
+    exe = parts[0].rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
+    if not exe or exe in _UNSAFE_PREFIX_PROGRAMS:
+        return None
+    for arg in parts[1:]:
+        if not arg.startswith("-"):
+            return f"Bash({exe} {arg} *)"
+    return f"Bash({exe} *)"
 
 
 def deny_message(rule: str) -> str:

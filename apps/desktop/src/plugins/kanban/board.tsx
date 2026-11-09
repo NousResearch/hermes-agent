@@ -553,6 +553,21 @@ function Field({ children, label }: { children: ReactNode; label: string }) {
   )
 }
 
+// Creating a card directly in `done` needs the same result/summary evidence the
+// backend requires to complete a card. These module-scope helpers keep the gate
+// and PATCH-body shaping out of NewTaskDialog so its cyclomatic complexity stays
+// flat (code-health ratchet).
+const needsCompletionSummaryOnCreate = (target: null | string, completionSummary: string): boolean =>
+  target === 'done' && !completionSummary.trim()
+
+const createMovePatch = (target: null | string, summary: string): Record<string, unknown> =>
+  target === 'done' ? { result: summary, status: target, summary } : { status: target }
+
+// Whether the New-task dialog may not submit yet: no title, a create in flight,
+// no target lane, or a `done` create still missing its completion summary.
+const createBlocked = (title: string, busy: boolean, target: null | string, completionSummary: string): boolean =>
+  !title.trim() || busy || !target || needsCompletionSummaryOnCreate(target, completionSummary)
+
 function NewTaskDialog({
   onClose,
   parents,
@@ -584,6 +599,7 @@ function NewTaskDialog({
   const isTriage = target === 'triage'
   const [title, setTitle] = useState('')
   const [bodyText, setBodyText] = useState('')
+  const [completionSummary, setCompletionSummary] = useState('')
   const [assignee, setAssignee] = useState('')
   const [priority, setPriority] = useState('0')
   const [skills, setSkills] = useState('')
@@ -619,6 +635,7 @@ function NewTaskDialog({
     if (target) {
       setTitle('')
       setBodyText('')
+      setCompletionSummary('')
       setAssignee('')
       setPriority('0')
       setSkills('')
@@ -635,8 +652,9 @@ function NewTaskDialog({
 
   const submit = async () => {
     const trimmed = title.trim()
+    const summary = completionSummary.trim()
 
-    if (!trimmed || !target || busy) {
+    if (createBlocked(title, busy, target, completionSummary)) {
       return
     }
 
@@ -667,7 +685,7 @@ function NewTaskDialog({
       })
 
       if (task && task.status !== target) {
-        await patchTask(task.id, { status: target })
+        await patchTask(task.id, createMovePatch(target, summary))
       }
 
       // Dispatcher-presence warning ("this ready task will sit idle") — not an
@@ -717,6 +735,16 @@ function NewTaskDialog({
             placeholder={k.descPlaceholder}
             value={bodyText}
           />
+          {target === 'done' && (
+            <Field label="Completion summary">
+              <Textarea
+                className="min-h-20"
+                onChange={event => setCompletionSummary(event.target.value)}
+                placeholder="Describe what was done…"
+                value={completionSummary}
+              />
+            </Field>
+          )}
 
           <div className="grid grid-cols-2 gap-3">
             <Field label={k.priority}>
@@ -848,7 +876,7 @@ function NewTaskDialog({
           <Button onClick={onClose} variant="text">
             {k.cancel}
           </Button>
-          <Button disabled={!title.trim() || busy} onClick={() => void submit()}>
+          <Button disabled={createBlocked(title, busy, target, completionSummary)} onClick={() => void submit()}>
             {busy ? k.creating : k.createTask}
           </Button>
         </DialogFooter>

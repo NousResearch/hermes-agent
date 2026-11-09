@@ -14,6 +14,7 @@ from persistence.authority import runtime as rt
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE, SessionQuery, SessionWindow, TitleSource
+from persistence.sqlite.conversation._store.sessions import list_sessions_rich
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_messages, seed_session
 
@@ -143,3 +144,24 @@ def test_a_listed_tip_carries_the_counters_its_own_mutation_fence_checks(db):
             send(command, request_id, _listed_fence(row))
     send(rt.Delete(), "r5", _listed_fence(_listed(db)))
     assert db.sessions.get("chat-2") is None
+
+
+@pytest.mark.parametrize("compact_rows", [True, False])
+def test_every_projected_tip_row_names_one_rows_fence(db, compact_rows):
+    """Full rows (dashboard ``?full=1``) and the pinned back-fill go through the same projector:
+    whatever id a listed row carries, its counters are that row's own (#151582)."""
+    _compressed(db)
+    seed_session(db, "fresh", "desktop")
+    seed_messages(db, "fresh", {"role": "user", "content": "newer, unpinned"})
+    db.sessions.set_pinned("chat", True)
+    holder = db.sessions._store.holder()
+    for sid, started, revision, generation in (("chat", 1000.0, 3, 2), ("chat-2", 1001.0, 9, 5), ("fresh", 5e9, 4, 4)):
+        holder._execute_write(lambda conn, row=(started, revision, generation, sid): conn.execute(
+            "UPDATE sessions SET started_at=?, runtime_revision=?, runtime_generation=? WHERE id=?", row))
+
+    # limit=1 fills the page with "fresh"; the pinned lineage arrives only through the back-fill.
+    rows = list_sessions_rich(holder, compact_rows=compact_rows, include_pinned=True, limit=1)
+    assert [r["id"] for r in rows] == ["fresh", "chat-2"]
+    for row in rows:
+        own = db.sessions.get(row["id"])
+        assert (row["runtime_revision"], row["runtime_generation"]) == (own.runtime_revision, own.runtime_generation)

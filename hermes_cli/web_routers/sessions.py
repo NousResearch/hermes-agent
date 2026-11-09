@@ -621,8 +621,8 @@ async def search_sessions(
                     snippet, None, row.source, row.model, row.started_at, entry.last_active))
 
             # Title matches come SECOND, ahead of message-content hits: a session
-            # title is what the user just read in the sidebar, so an exact/prefix
-            # title hit must outrank a bm25 content hit. This lane used to run
+            # title is what the user just read in the sidebar, so any title
+            # hit must outrank a bm25 content hit. This lane used to run
             # LAST and only when the content lane left slots, which starved it —
             # the content lane alone fills `limit`, so an exact-title query came
             # back with the conversation missing, or appended at the very end.
@@ -645,14 +645,16 @@ async def search_sessions(
                         return 3
                     if title == needle:
                         return 0
-                    return 1 if title.startswith(needle) else 2
+                    if title.startswith(needle):
+                        return 1
+                    return 2 if needle in title else 3
 
                 # sorted() is stable, so equal ranks keep the DB's recency order.
                 ranked_titles = sorted(title_rows, key=_title_rank)
-                strong_titles = [e for e in ranked_titles if _title_rank(e) < 2]
-                weak_titles = [e for e in ranked_titles if _title_rank(e) == 2]
+                title_hits = [e for e in ranked_titles if _title_rank(e) < 3]
+                id_only_hits = [e for e in ranked_titles if _title_rank(e) == 3]
             else:
-                strong_titles, weak_titles = [], []
+                title_hits, id_only_hits = [], []
 
             def add_title_result(entry) -> None:
                 row = entry.session
@@ -661,7 +663,7 @@ async def search_sessions(
                         entry.preview.strip() or f"Session title matched: {q.strip()}",
                         None, row.source, row.model, row.started_at, entry.last_active))
 
-            for entry in strong_titles:
+            for entry in title_hits:
                 if len(seen) >= safe_limit:
                     break
                 add_title_result(entry)
@@ -684,9 +686,8 @@ async def search_sessions(
                     m.session_id,
                     hit_payload(m.snippet, m.role, m.source, m.model, m.session_started))
 
-            # Substring-only title hits fill any remaining slots, as before: a
-            # loose LIKE match must not outrank a real content hit.
-            for entry in weak_titles:
+            # Rows matched only by id (not title) retain their tail slots.
+            for entry in id_only_hits:
                 if len(seen) >= safe_limit:
                     break
                 add_title_result(entry)

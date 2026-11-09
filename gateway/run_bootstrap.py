@@ -330,6 +330,7 @@ async def _start_gateway_start_control_socket(runner):
         from gateway.run_plugin_rewire import reload_plugins_verb
         from gateway.run_platform_reconcile import reconcile_platforms_verb
         from gateway.run_active_work_verb import active_work_verb
+        from gateway.deferred_restart import deferred_restart_verb
         from gateway.relay.link import relay_link_verb
         from gateway.cron_fire import FIRE_VERB, RUN_NOW_VERB, cron_fire_verb, cron_run_now_verb
         from gateway.drain_control import RESTART_WAIT_REASON
@@ -445,6 +446,7 @@ async def _start_gateway_start_control_socket(runner):
             verb_handlers={"pause-for-update": _pause_for_update_handler,
                            "cancel-update-pause": _cancel_update_pause_handler,
                            "identify": _identify_runtime,
+                           "defer-restart": deferred_restart_verb(runner, _main_loop),
                            "rescan-profiles": _rescan_profiles_handler,
                            "migrate-profile-identity": migrate_profile_identity_verb(runner),
                            "unserve-profile": unserve_profile_verb(runner),

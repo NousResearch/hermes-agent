@@ -531,6 +531,52 @@ async def search_sessions(
                 add_lineage_result(sid, hit_payload(
                     snippet, None, row.source, row.model, row.started_at, entry.last_active))
 
+            # Title matches come SECOND, ahead of message-content hits: a session
+            # title is what the user just read in the sidebar, so an exact/prefix
+            # title hit must outrank a bm25 content hit. This lane used to run
+            # LAST and only when the content lane left slots, which starved it —
+            # the content lane alone fills `limit`, so an exact-title query came
+            # back with the conversation missing, or appended at the very end.
+            if len(seen) < safe_limit:
+                try:
+                    title_rows = store.sessions.list_sessions(
+                        SessionQuery(search_text=q.strip(), include_archived=True, order=SessionOrder.LAST_ACTIVE,
+                                     sources=tuple(include_sources) if include_sources else None,
+                                     exclude_sources=tuple(exclude_list)),
+                        SessionWindow(limit=safe_limit))
+                except Exception:  # health: allow BLE001 -- best-effort title lane: an old/odd store that rejects the search_query read must not fail the id results already collected
+                    _log.debug("Title-match lane skipped for %r", q[: 200])
+                    title_rows = []
+
+                needle = " ".join(q.strip().lower().split())
+
+                def _title_rank(entry) -> int:
+                    title = " ".join((entry.session.title or "").lower().split())
+                    if not title:
+                        return 3
+                    if title == needle:
+                        return 0
+                    return 1 if title.startswith(needle) else 2
+
+                # sorted() is stable, so equal ranks keep the DB's recency order.
+                ranked_titles = sorted(title_rows, key=_title_rank)
+                strong_titles = [e for e in ranked_titles if _title_rank(e) < 2]
+                weak_titles = [e for e in ranked_titles if _title_rank(e) == 2]
+            else:
+                strong_titles, weak_titles = [], []
+
+            def add_title_result(entry) -> None:
+                row = entry.session
+                if row.session_id:
+                    add_lineage_result(row.session_id, hit_payload(
+                        entry.preview.strip() or f"Session title matched: {q.strip()}",
+                        None, row.source, row.model, row.started_at, entry.last_active))
+
+            for entry in strong_titles:
+                if len(seen) >= safe_limit:
+                    break
+                add_title_result(entry)
+
             # Prefix wildcards so partial words match ("nimb" -> "nimb*");
             # quoted phrases and existing wildcards are kept as-is.
             prefix_query = " ".join(
@@ -549,35 +595,13 @@ async def search_sessions(
                     m.session_id,
                     hit_payload(m.snippet, m.role, m.source, m.model, m.session_started))
 
-            # Title matches fill any remaining slots (#66242): the FTS index
-            # only covers message content, so a term that lives solely in a
-            # manually-set sessions.title would otherwise return nothing. The
-            # DB layer already knows how to LIKE-match titles across the whole
-            # compression chain (the listing's ``search_text``, the same
-            # helper the sidebar listing uses), so reuse it rather than adding
-            # a second title query path here. Best-effort: an old/odd store
-            # that rejects the call just skips the lane.
-            if len(seen) < safe_limit:
-                try:
-                    title_rows = store.sessions.list_sessions(
-                        SessionQuery(search_text=q.strip(), include_archived=True, order=SessionOrder.LAST_ACTIVE,
-                                     sources=tuple(include_sources) if include_sources else None,
-                                     exclude_sources=tuple(exclude_list)),
-                        SessionWindow(limit=safe_limit))
-                except Exception:  # health: allow BLE001 -- best-effort supplement lane: an old/odd store that rejects the search_query read must not fail the id+content results already collected
-                    _log.debug("Title-match supplement skipped for %r", q[: 200])
-                    title_rows = []
-                for entry in title_rows:
-                    if len(seen) >= safe_limit:
-                        break
-                    row = entry.session
-                    sid = row.session_id
-                    if not sid:
-                        continue
-                    preview = entry.preview.strip()
-                    add_lineage_result(
-                        sid, hit_payload(preview or f"Session title matched: {q.strip()}",
-                                         None, row.source, row.model, row.started_at, entry.last_active))
+            # Substring-only title hits fill any remaining slots, as before: a
+            # loose LIKE match must not outrank a real content hit.
+            for entry in weak_titles:
+                if len(seen) >= safe_limit:
+                    break
+                add_title_result(entry)
+
             return {"results": list(seen.values())}
 
         # FTS over a large state.db is the slowest read here; keep it off the loop (#60747).

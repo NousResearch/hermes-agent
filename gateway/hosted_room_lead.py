@@ -102,18 +102,19 @@ def _first_assign_object(text: str) -> Mapping[str, Any] | None:
 
 def parse_assignment(text: Any, room: DiscussionRoom) -> tuple[str, ...]:
     """Member ids the lead's answer names, in roster order; empty when it names none (or is not JSON)."""
-    from gateway.hosted_room_discussion import _MENTION_RE, resolve_mentions
+    from gateway.hosted_room_discussion import _BROADCAST_HANDLES, _MENTION_RE, mention_handles, resolve_mentions
 
     answer = _first_assign_object(str(text or ""))
     picked = answer.get("assign") if answer is not None else None
     if not isinstance(picked, list):
         return ()
+    known = [name for member in room.members for name in (member.handle, *member.aliases)]
     tokens = [
         f"@{tag}"
         for item in picked
         if isinstance(item, str)
         and (tag := item.strip().lstrip("@"))
-        and tag.casefold() not in {"all", "everyone"}
+        and not _BROADCAST_HANDLES.intersection(mention_handles(f"@{tag}", known))
         and _MENTION_RE.fullmatch(f"@{tag}")
     ]
     return tuple(member.member_id for member in resolve_mentions(tokens, room.members, default_all=False))

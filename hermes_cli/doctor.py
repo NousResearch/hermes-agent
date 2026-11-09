@@ -175,6 +175,9 @@ def _print_summary(should_fix: bool, total: Finding) -> None:
 
 def run_doctor(args):
     """Run diagnostic checks."""
+    if getattr(args, "isolation", False):
+        from tools.isolation_doctor import run_isolation_doctor
+        return run_isolation_doctor()
     should_fix = getattr(args, 'fix', False)
     # Doctor runs from the interactive CLI, so CLI-gated tool checks (e.g. cronjob) see the same context.
     os.environ.setdefault("HERMES_INTERACTIVE", "1")

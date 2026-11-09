@@ -290,14 +290,31 @@ class VoiceLiveSessionRequest(BaseModel):
     ``engine`` names the row in ``speech.voice.live_engines.LIVE_ENGINES`` (``gpt-live`` when
     absent: the original GPT-Live-only body). GPT-Live needs the renderer's WebRTC ``sdp`` offer;
     the WebSocket engines mint a token instead. ``history`` seeds the voice model with prior text
-    turns; ``model``/``voice``/``resume_handle``/``no_search`` are Gemini Live's reconnect knobs."""
+    turns; ``instructions`` and ``voice`` optionally override GPT-Live per-call settings without
+    modifying profile config; ``model``/``voice``/``resume_handle``/``no_search`` are Gemini Live's
+    reconnect knobs."""
     engine: str = "gpt-live"
     sdp: str = ""
     history: Optional[list[Any]] = None
+    instructions: Optional[str] = Field(default=None, max_length=32768)
     model: Optional[str] = None
-    voice: Optional[str] = None
+    voice: Optional[str] = Field(default=None, max_length=128)
     resume_handle: str = ""
     no_search: bool = False
+
+    @field_validator("instructions", "voice")
+    @classmethod
+    def _nonblank_live_override(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and not value.strip():
+            raise ValueError("Live voice session override must not be blank")
+        return value
+
+    @field_validator("voice")
+    @classmethod
+    def _single_line_live_voice(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and (value != value.strip() or not value.isprintable()):
+            raise ValueError("Live voice must be a printable name without surrounding spaces")
+        return value
 
 class VoiceLiveReleaseRequest(BaseModel):
     """POST /api/audio/voice-live/release: the call on ``engine`` hung up; end the session the

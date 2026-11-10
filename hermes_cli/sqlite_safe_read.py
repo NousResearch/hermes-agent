@@ -146,6 +146,12 @@ class _TrackingMixin:
     """
 
     _hermes_tracked_path: str | None = None
+    _hermes_authorizer_callback: Any = None
+
+    def set_authorizer(self, authorizer_callback) -> None:  # type: ignore[misc]
+        """Install and remember the callback so scoped policies can restore it."""
+        super().set_authorizer(authorizer_callback)  # type: ignore[misc]
+        self._hermes_authorizer_callback = authorizer_callback
 
     def close(self) -> None:  # type: ignore[misc]
         with _live_lock:

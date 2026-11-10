@@ -3,7 +3,8 @@
 Runs after the message handler returned, so the routed profile's secret scope that wrapped the
 turn is gone. Under a multiplexed gateway an unscoped provider read (``GEMINI_BASE_URL``, a plugin
 provider's key in ``is_available``) raises ``UnscopedSecretError`` and the voice reply is lost, so
-synthesis re-enters the scope of the profile that serves ``source`` (#145151).
+synthesis re-enters the scope of the profile that serves ``source`` (#145151). The
+``transform_spoken_text`` hook runs in that scope too, so it sees the routed profile's plugins.
 """
 
 import asyncio
@@ -41,16 +42,31 @@ def _synthesize(adapter, text: str, output_path: str) -> tuple[list[str], Option
     return paths, None if paths else "the speech engine wrote no audio file"
 
 
-async def _attempt(adapter, text_content: str, output_path_for) -> tuple[list[str], Optional[str], Optional[str]]:
+def _hook_identity(adapter, session_key: str) -> dict[str, str]:
+    """``platform`` / ``session_id`` kwargs for the spoken-text hooks."""
+    peek = getattr(getattr(adapter, "_session_store", None), "peek_session_id", None)
+    session_id = None
+    with contextlib.suppress(Exception):  # a store hiccup must not cost the voice reply
+        session_id = peek(session_key) if callable(peek) and session_key else None
+    return {"platform": str(getattr(adapter.platform, "value", adapter.platform)),
+            "session_id": session_id if isinstance(session_id, str) else ""}
+
+
+async def _attempt(adapter, text_content: str, output_path_for, session_key: str = "") -> tuple[list[str], Optional[str], Optional[str]]:
     """``(paths, requested_path, error)``: audio, or why there is none; ``([], None, None)`` when the
     reply has nothing speakable (neither a failure nor a recovery)."""
     requested_path = None
     try:
+        from tools.tts_spoken_text_hook import apply_spoken_text_hook
         from tools.tts_tool import check_tts_requirements
         if not check_tts_requirements():  # a dropped voice reply is never silent (#151261)
             logger.warning("[%s] Auto-TTS skipped: TTS provider requirements not met", adapter.name)
             return [], None, "no text-to-speech provider is available"
         speech_text = adapter.prepare_tts_text(text_content)
+        if speech_text:
+            speech_text = await asyncio.to_thread(
+                apply_spoken_text_hook, speech_text, surface="auto_tts",
+                **_hook_identity(adapter, session_key))
         if not speech_text:
             logger.debug("[%s] Auto-TTS skipped: nothing speakable after markdown cleanup", adapter.name)
             return [], None, None
@@ -62,7 +78,7 @@ async def _attempt(adapter, text_content: str, output_path_for) -> tuple[list[st
         return [], requested_path, str(tts_err) or type(tts_err).__name__
 
 
-async def synthesize_auto_tts(adapter, text_content: str, source, output_path_for) -> tuple[list[str], Optional[str]]:
+async def synthesize_auto_tts(adapter, text_content: str, source, output_path_for, session_key: str = "") -> tuple[list[str], Optional[str]]:
     """``(existing_paths, requested_path)``; empty/None on failure (logged, never raised, and the chat
     is told once why its voice reply is missing). ``output_path_for(platform)`` builds the
     platform-aware temp path (``.ogg`` for Opus platforms)."""
@@ -70,7 +86,7 @@ async def synthesize_auto_tts(adapter, text_content: str, source, output_path_fo
     requested_path = None
     try:
         async with _profile_scope(adapter, source):  # the notice renders + masks in this profile too
-            paths, requested_path, error = await _attempt(adapter, text_content, output_path_for)
+            paths, requested_path, error = await _attempt(adapter, text_content, output_path_for, session_key)
             if paths or error is not None:
                 await report_voice_reply(adapter, source, error)
     except Exception as scope_err:  # entering the routed scope failed: same contract, never raised

@@ -523,7 +523,7 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
 
     def _run_agent_start_streaming_tts(
         self, source: SessionSource, message_type: Optional[str],
-        _status_thread_metadata: Optional[dict[str, Any]], streaming_tts_consumer_holder: list,
+        _status_thread_metadata: Optional[dict[str, Any]], streaming_tts_consumer_holder: list, session_id: str = "",
     ) -> None:
         """Start the streaming-TTS consumer for a voice-input turn on an auto-TTS chat.
 
@@ -546,7 +546,7 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
             _stts_consumer = StreamingTTSConsumer(
                 adapter=_stts_adapter, chat_id=source.chat_id, tts_config=_load_tts_config(),
                 loop=self._gateway_loop or asyncio.get_event_loop(),
-                metadata=_status_thread_metadata,
+                metadata=_status_thread_metadata, session_id=session_id or "",
             )
             if _stts_consumer.active:
                 streaming_tts_consumer_holder[0] = _stts_consumer
@@ -619,15 +619,18 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
     def _should_echo_stt_transcripts(self) -> bool:
         return bool(getattr(self.config, "stt_echo_transcripts", True))
 
-    async def _send_voice_reply(self, event: MessageEvent, text: str) -> None:
+    async def _send_voice_reply(self, event: MessageEvent, text: str, session_id: str = "") -> None:
         """Generate TTS audio and send as a voice message before the text reply. The TTS tool
         may return one combined file or several separately valid ones (combination unavailable /
         over a platform limit); legacy single-file results keep working."""
         audio_path, actual_paths, error = None, [], None
         try:
             from speech.synthesis.text_normalize import _strip_markdown_for_tts
+            from tools.tts_spoken_text_hook import apply_spoken_text_hook
             from tools.tts_tool import text_to_speech_tool
-            tts_text = _strip_markdown_for_tts(text)
+            tts_text = await asyncio.to_thread(
+                apply_spoken_text_hook, _strip_markdown_for_tts(text), surface="voice_reply",
+                platform=event.source.platform.value, session_id=session_id)
             if not tts_text:
                 return
             # Platforms whose native voice bubbles require Ogg/Opus (OPUS_VOICE_PLATFORMS) get an

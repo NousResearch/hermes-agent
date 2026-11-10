@@ -1,0 +1,42 @@
+"""``@file:`` audio attachments -> transcript, when ``stt.transcribe_audio_files`` is on.
+
+An audio file attached as an ``@file:`` reference otherwise reaches the model as a binary "use your
+tools" stub, so a profile without a transcription tool gets no words. Media uploads honour the same
+flag in ``gateway/run_inbound.py``. Inspired by ChatGPT's "upload audio, get a transcript"
+(Oct 6 2026 release notes).
+"""
+
+from __future__ import annotations
+
+import mimetypes
+from pathlib import Path
+
+from agent.model_metadata import estimate_tokens_rough
+
+
+def is_audio_reference(ref) -> bool:
+    """A whole-file ``@file:`` ref to an audio file. STT also reads ``.mp4`` / ``.webm``, but the opt-in is for audio."""
+    if ref.kind != "file" or ref.line_start is not None:
+        return False
+    from speech.transcription.settings import SUPPORTED_FORMATS
+    return (Path(ref.target).suffix.lower() in SUPPORTED_FORMATS
+            and not (mimetypes.guess_type(ref.target)[0] or "").startswith("video/"))
+
+
+def transcript_block(ref, path: Path) -> str | None:
+    """The transcript of the audio file *path* (already resolved and allow-checked by the caller), or
+    ``None`` for the ordinary binary stub: flag off, or transcription failed. Blocks for the STT call."""
+    from speech.transcription.transcriber import _load_stt_config, is_stt_enabled, transcribe_audio
+    from utils import is_truthy_value
+    cfg = _load_stt_config()
+    if not is_stt_enabled(cfg) or not is_truthy_value(cfg.get("transcribe_audio_files"), default=False):
+        return None
+    result = transcribe_audio(str(path), source="context_reference")
+    transcript = (result.get("transcript") or "").strip() if result.get("success") else ""
+    if not transcript:
+        return None
+    from agent.context_references import _agent_visible_path, _chip_label
+    visible = _agent_visible_path(path)
+    where = f"`{visible}`" if visible else "(file unavailable in this sandbox)"
+    return (f"🎙️ {_chip_label(ref)} ({estimate_tokens_rough(transcript)} tokens)\n"
+            f"Transcript of audio file {where}:\n\"{transcript}\"")

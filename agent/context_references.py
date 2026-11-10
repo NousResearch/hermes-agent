@@ -12,10 +12,12 @@ import subprocess
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Awaitable, Callable, Iterator, Sequence
 from urllib.parse import unquote, urlsplit
 
+from agent.context_reference_audio import is_audio_reference, transcript_block
 from agent.file_safety import HOME_CREDENTIAL_DIRS, deny_key, deny_path_under, is_project_env_basename
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough
 from utils.path_containment import is_within
@@ -381,8 +383,11 @@ async def _expand_reference(
 ) -> Expansion:
     try:
         if ref.kind in ("file", "folder"):
-            return _expand_path_reference(ref, cwd, allowed_root=allowed_root, max_inline_tokens=max_inline_tokens,
-                                          own_home=own_home)
+            expand = partial(_expand_path_reference, ref, cwd, allowed_root=allowed_root,
+                             max_inline_tokens=max_inline_tokens, own_home=own_home)
+            # Transcribing can take minutes: off the event loop. The copied context keeps the served
+            # profile's home, so its own stt config and keys apply.
+            return await asyncio.to_thread(expand) if is_audio_reference(ref) else expand()
         if ref.kind in _GIT_REFERENCE_ARGS:
             git_args = _GIT_REFERENCE_ARGS[ref.kind](ref)
             return _expand_git_reference(ref, cwd, git_args, "git " + " ".join(git_args), own_home=own_home)
@@ -421,6 +426,8 @@ def _expand_path_reference(ref: ContextReference, cwd: Path, *, allowed_root: Pa
     if is_folder:
         listing = _build_folder_listing(path, cwd, display_base=allowed_root)
         return None, f"📁 {ref.raw} ({estimate_tokens_rough(listing)} tokens)\n{listing}"
+    if is_audio_reference(ref) and (transcript := transcript_block(ref, path)):
+        return None, transcript
     try:
         # Keep admission through every sniff, stat and text read (a connection can start
         # between a check and a later open otherwise), but release it before token

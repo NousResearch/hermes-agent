@@ -125,6 +125,8 @@ When the LLM is still running past `LINE_SLOW_RESPONSE_THRESHOLD` seconds (defau
 
 The user taps **Get answer** when convenient — that postback delivers a *fresh* reply token, which the adapter uses to send the cached answer (still free).
 
+If the user taps **while the turn is still running** (the entry is `PENDING`), that tap is remembered: they were told the work is still going, so when the answer lands the adapter pushes it once instead of leaving it staged behind the button. That delivery is a metered Push (the free reply token went on the button) and it never spends another message's reply token; if the Push fails the answer is left retrievable behind the button.
+
 State machine: `PENDING → READY → DELIVERED`, plus `ERROR` for cancelled runs (the orphan PENDING resolves to "Run was interrupted before completion." after `/stop` so the persistent button doesn't loop).
 
 To disable the postback button and always Push-fallback instead:

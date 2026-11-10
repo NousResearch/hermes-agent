@@ -239,7 +239,15 @@ export function createSessionAttemptController(
               return
             }
 
-            // Only a current process exit removes the persisted tab.
+            // A shell that ended cleanly closes its tab; a failed or killed one keeps its
+            // scrollback (the error is usually the last thing it printed) and Enter starts a new shell.
+            if (exit.code || exit.signal) {
+              resumeOnly = false
+              armRetry(`\r\n${translateNow('rightSidebar.terminalExitedBody', exit.code, exit.signal)}`)
+
+              return
+            }
+
             removeExitedTerminal(id)
           })
         )

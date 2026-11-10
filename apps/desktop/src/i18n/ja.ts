@@ -3769,6 +3769,8 @@ export const jaOverrides = {
     terminalGatewayUnresolvedBody: 'Desktop が保存済みのゲートウェイを読み込めなかったため、このターミナルはまだ開けません。読み込まれると開きます。',
     terminalDisconnectedBody:
       'ターミナルが切断されました。Enter キーで新しいシェルを開始します。スクロールバックは保持されます。',
+    terminalExitedBody: (code: null | number, signal: null | string) =>
+      `シェルが終了しました (${code ? `終了コード ${code}` : `シグナル ${signal}`})。Enter キーで新しいシェルを開始します。スクロールバックは保持されます。`,
     addToChat: 'チャットに追加'
   },
 

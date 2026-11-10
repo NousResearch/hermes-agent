@@ -43,6 +43,13 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 logger = logging.getLogger("gateway.run")
 
 
+def _follow_think_tag_decision(stream_consumer, agent) -> None:
+    """Previews follow the agent's per-response ``literal_think_tags`` decision."""
+    if stream_consumer is not None:
+        stream_consumer.keeps_think_tags = getattr(
+            agent, "_stream_keeps_think_tags", getattr(stream_consumer, "keeps_think_tags", lambda: False))
+
+
 async def run_turn_stream_consumer(stream_consumer_holder: list, task_id: str | None) -> None:
     """Wait up to 10s for run_sync's consumer; bind the task ID in the stream's separate context."""
     for _ in range(200):
@@ -1686,6 +1693,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         self._wire_turn_agent_callbacks(agent, turn_route, reasoning_config, stream_delta_cb, interim_cb, want_interim)
         if turn_abandoned(ctx):  # agent_holder[0] is published: a later close interrupts it instead
             raise TurnAbandoned(ctx.session_key)
+        _follow_think_tag_decision(stream_consumer, agent)
         from gateway.run_turn_progress import local_viewer_turn
         local_sinks = None
         if local_viewer_turn(self) and not ctx.mute_notification_reply:

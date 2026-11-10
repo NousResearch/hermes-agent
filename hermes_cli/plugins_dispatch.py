@@ -49,6 +49,8 @@ _HOOK_TIMEOUT_BOUNDED_HOOKS: set[str] = {
     "on_steer_drained",
     # Fail-open consumer on every inbound gateway message: a hung plugin must not stall the profile.
     "post_gateway_admission",
+    # Async platform observers use the gateway loop; a hung callback must yield to the next observer.
+    "gateway_platform_event",
     # Observer on every local session's commands, fired by the gateway (gateway/session_commands.py).
     "pre_command",
     # Fires inside the compression commit window (lease held): a hung plugin must not wedge the session.

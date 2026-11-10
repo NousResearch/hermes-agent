@@ -310,7 +310,11 @@ def test_platform_event_on_a_cold_profile_waits_off_loop_and_is_delivered(mux, m
     _, source, pulls = _vault_allowlist(mux, monkeypatch)
     delivered = []
     monkeypatch.setattr(lifecycle, "has_hook", lambda name: name == "gateway_platform_event")
-    monkeypatch.setattr(lifecycle, "invoke_hook", lambda name, **kw: delivered.append(kw))
+
+    async def _deliver(name, **kw):
+        delivered.append(kw)
+
+    monkeypatch.setattr(lifecycle, "ainvoke_hook", _deliver)
     handler = mux.runner._make_profile_platform_event_handler("team_b")
 
     async def _run():

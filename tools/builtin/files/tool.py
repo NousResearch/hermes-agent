@@ -48,7 +48,7 @@ from terminal_backends.workspace_paths import (
 from tools.builtin.files.guards import (
     _READ_DEDUP_STATUS_MESSAGE, _approval_required_write_refusal, _check_binary_document_write,
     _check_cross_profile_path, _check_protected_instruction_write, _check_sensitive_path,
-    _is_internal_file_tool_content, _stale_overwrite_blocker, _stale_write_refusal)
+    _is_internal_file_tool_content, _nul_text_error, _stale_overwrite_blocker, _stale_write_refusal)
 from tools.builtin.files.tracking import (
     _bump_consecutive, _cap_read_tracker_data,
     _check_not_found_cache, _dedup_lookup, _dedup_version,
@@ -1140,6 +1140,8 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
     (unadvertised in the schema; the mirror rejection error teaches it — the
     cross-PROFILE guard it was named for no longer exists).
     """
+    if nul_err := _nul_text_error(content):
+        return tool_error(nul_err)
     # write_file checks the binary-document guard before the mirror guard.
     preview = _write_file_preview(path, content, task_id)
     err = (_check_sensitive_path(path, task_id)
@@ -1263,6 +1265,8 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
         _paths_to_check += collected[0]
         _content_write_paths += collected[1]
         _entry_paths = collected[2]
+    if nul_err := _nul_text_error(patch if shape is PatchShape.V4A else new_string):
+        return tool_error(nul_err)
     if precheck := _write_precheck_refusal(
             _paths_to_check, _content_write_paths, task_id, cross_profile,
             _patch_preview(path, old_string, new_string, patch if shape is PatchShape.V4A else None,

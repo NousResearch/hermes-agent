@@ -71,6 +71,7 @@ try:  # sibling modules; support both package and flat plugin-dir import
     from .adapter_socket_lifecycle import SlackSocketLifecycleMixin
     from .adapter_vault_code import SlackVaultCodeMixin
     from .adapter_image_batch import collect_image_uploads
+    from .adapter_message_style import style_public_message
     from .file_urls import is_slack_file_url, is_slack_signin_redirect
     from .adapter_authorship import (
         USER_MENTION_RE, attachment_label, inert_special_labels, not_senders_file, splice_mentions, unfurl_part)
@@ -93,6 +94,7 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
     from adapter_socket_lifecycle import SlackSocketLifecycleMixin  # type: ignore
     from adapter_vault_code import SlackVaultCodeMixin  # type: ignore
     from adapter_image_batch import collect_image_uploads  # type: ignore
+    from adapter_message_style import style_public_message  # type: ignore
     from file_urls import is_slack_file_url, is_slack_signin_redirect  # type: ignore
 
 
@@ -2183,6 +2185,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             stream_result = await self._try_finalize_stream(chat_id, content, metadata)
             if stream_result is not None:
                 return stream_result
+            content = style_public_message(content, metadata, self.config.extra)
             formatted = self.format_message(content)
             if not formatted or not formatted.strip():
                 # Slack returns ``no_text`` for blank posts; still the end of a

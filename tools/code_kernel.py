@@ -68,6 +68,8 @@ _CELL_SPILL_READ_CAP = 4 * _RUNNER_SPILL_CHARS + 4096
 # persistent GLOBALS namespace, build the payload. `__name__` is `__main__` as on the per-call path.
 RUNNER_CELL_SOURCE = '''\
 GLOBALS = {"__name__": "__main__", "__builtins__": __builtins__}
+# Only terminal-initiated cwd changes override Python's own os.chdir between cells.
+_LAST_TERMINAL_CWD = None
 
 
 def _clip(text):
@@ -121,16 +123,22 @@ def _starting_directory():
 
 def run_cell(request, execution_count):
     """Exec one cell; returns (response payload, FULL stdout text)."""
-    started_in = _starting_directory()
+    global _LAST_TERMINAL_CWD
     out, err = io.StringIO(), io.StringIO()
     status, trace = "ok", ""
     # An imported module keeps the code it was loaded with: name the ones edited on disk since
     # the last cell, so a fix that "still fails" is not mistaken for a wrong fix.
     stale_modules = _scan_edited_modules(True)
+    started_in = ""
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            if request.get("cwd"):
-                os.chdir(request["cwd"])
+            # The session's terminal cwd moves the cell, not the kernel. Only a CHANGED terminal
+            # cwd overrides a cell's own os.chdir, so Python-side chdir still persists otherwise.
+            terminal_cwd = request.get("cwd")
+            if terminal_cwd and terminal_cwd != _LAST_TERMINAL_CWD:
+                os.chdir(terminal_cwd)
+                _LAST_TERMINAL_CWD = terminal_cwd
+            started_in = _starting_directory()
             exec(compile(request["code"], "<cell>", "exec"), GLOBALS)
     except SystemExit as exc:
         status, trace = "exit", "SystemExit: " + repr(exc.code)

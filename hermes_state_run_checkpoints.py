@@ -196,3 +196,28 @@ def _checkpoint_row(row) -> Optional[dict[str, Any]]:
     except (TypeError, ValueError):
         data["state"] = {}
     return data
+
+
+def persist_pending_approval(session_key: str, pending: dict[str, Any]) -> Optional[str]:
+    """Persist a queued pending approval as a resumable checkpoint.
+
+    The in-memory approval queue dies with the process; this row does not.
+    The slot is the pattern the user has to answer for, so re-queueing the
+    same question lands on the same row instead of piling up duplicates.
+    """
+    from hermes_state_registry import acquire, release
+
+    pattern_key = str(pending.get("pattern_key") or "pending")
+    state = {"kind": "pending_approval", "session_key": session_key}
+    state.update({k: v for k, v in pending.items() if isinstance(v, (str, int, float, bool, list, dict, type(None)))})
+    db = acquire()
+    try:
+        return db.save_run_checkpoint(
+            run_id=session_key,
+            slot=pattern_key,
+            state=state,
+            session_id=session_key,
+            status="resumable",
+        )
+    finally:
+        release(db)

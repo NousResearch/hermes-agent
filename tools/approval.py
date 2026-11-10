@@ -313,6 +313,24 @@ def submit_pending(session_key: str, approval: dict):
         _pending[session_key] = approval
 
 
+def queue_pending_approval(session_key: str, approval: dict):
+    """Store a pending approval request and leave a durable trace of it.
+
+    The in-memory queue is what the live session reads; the checkpoint is
+    what survives a restart, so a turn stopped on an unanswered approval can
+    be resumed instead of asked again from scratch. Persisting is best
+    effort: a state database that is not reachable must never break the
+    approval path.
+    """
+    submit_pending(session_key, approval)
+    try:
+        from hermes_state_run_checkpoints import persist_pending_approval
+
+        persist_pending_approval(session_key, approval)
+    except Exception:
+        logger.debug("Could not persist the pending approval checkpoint", exc_info=True)
+
+
 def approve_session(session_key: str, pattern_key: str):
     """Approve a pattern for this session only."""
     with _lock:
@@ -651,7 +669,7 @@ def _pending_result(spec, session_key: str, *, command: str, description: str,
     pending["description"] = description
     if smart_denied:
         pending.update(smart_denied=True, allow_permanent=False)
-    submit_pending(session_key, pending)
+    queue_pending_approval(session_key, pending)
     if not spec.pending_keys:
         return {
             "approved": False, "pattern_key": pattern_key, "status": "approval_required",

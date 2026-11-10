@@ -1028,7 +1028,8 @@ def extract_reasoning(agent, assistant_message) -> Optional[str]:
     if not parts and isinstance(content, list):
         from agent.reasoning_carriers import typed_block_reasoning
         return typed_block_reasoning(content, include_signed=True) or None
-    if not parts and isinstance(content, str) and content:
+    # A ``literal_think_tags`` route's think tags are answer text, never reasoning to extract.
+    if not parts and isinstance(content, str) and content and not literal_think_tags_capability(agent):
         for pattern in _INLINE_REASONING_PATTERNS:
             for block in pattern.findall(content):
                 _add(block.strip())

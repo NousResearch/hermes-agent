@@ -782,16 +782,83 @@ class LineAdapter(BasePlatformAdapter):
             self._media_temp_paths.add(resolved)
         return token
 
+    def _owning_profile_home(self) -> Path:
+        """This adapter's profile home: the served secondary's, else the process's."""
+        owner = getattr(self, "_owner_profile", None) or getattr(self, "_shared_listener_profile", None)
+        if owner:
+            from hermes_cli.profiles import get_profile_dir
+            return Path(get_profile_dir(owner))
+        from hermes_constants import get_hermes_home
+        return Path(get_hermes_home())
+
+    def _dotenv_public_base_url(self) -> str:
+        """``LINE_PUBLIC_URL`` as the owning profile's ``.env`` has it now, read-only.
+
+        The process environment is a boot-time snapshot: a standalone gateway's ``os.environ``
+        keeps whatever the startup load published, and a served secondary's value lives in its
+        own ``.env``, never in the launch profile's environment. The parse is memoised and the
+        bytes are not, so a tunnel script that rewrites ``.env`` reaches the next URL even on
+        delivery paths that skip secret hydration.
+        """
+        try:
+            from hermes_cli.env_loader import resolve_home_dotenv
+            value = resolve_home_dotenv(self._owning_profile_home()).get("LINE_PUBLIC_URL") or ""
+            return str(value).strip().rstrip("/")
+        except Exception:
+            logger.debug("LINE: could not re-read LINE_PUBLIC_URL from the profile .env", exc_info=True)
+            return ""
+
+    def _refresh_public_base_url(self) -> str:
+        """Re-read ``LINE_PUBLIC_URL`` on use; the tunnel hostname can change under a live gateway.
+
+        The value is snapshotted in ``__init__``, but quick tunnels (``cloudflared``,
+        ngrok) hand out a NEW hostname whenever they restart, and a long-running
+        gateway outlives them. Outbound media URLs then point at a host that no
+        longer resolves, and LINE's own fetch of the file fails without any error
+        on this side — no delivery failure, no log line — so images silently stop
+        arriving while text keeps working. A miss (unset) never wipes a value
+        supplied by config.
+
+        Sources: the owning profile's ``.env`` on disk first (fresh even where this delivery
+        path skips secret hydration), then the live scoped value. A served secondary with no
+        secret scope bound skips the scoped read: unscoped, it falls back to the launch
+        profile's ``os.environ`` and would borrow another profile's host.
+        """
+        current = self._dotenv_public_base_url()
+        if not current:
+            owner = getattr(self, "_owner_profile", None) or getattr(self, "_shared_listener_profile", None)
+            try:
+                from agent.secret_scope import current_secret_scope
+                scoped_unbound = bool(owner) and current_secret_scope() is None
+            except Exception:
+                logger.debug("LINE: secret scope probe failed; treating the scope as bound", exc_info=True)
+                scoped_unbound = False
+            if not scoped_unbound:
+                try:
+                    current = str(_get_scoped_secret("LINE_PUBLIC_URL") or "").strip().rstrip("/")
+                except Exception:  # unscoped under multiplex: keep what we have
+                    logger.debug(
+                        "LINE: scoped LINE_PUBLIC_URL read failed; keeping %s", self.public_base_url, exc_info=True)
+                    return self.public_base_url
+        if current and current != self.public_base_url:
+            logger.info(
+                "LINE: public base URL changed (%s -> %s); new media links use the new host",
+                self.public_base_url or "unset",
+                current,
+            )
+            self.public_base_url = current
+        return self.public_base_url
+
     def _media_url(self, token: str, filename: str) -> str:
-        if self.public_base_url:
-            base = self.public_base_url
-        elif getattr(self, "_shared_ingress_base", None):
-            base = self._shared_ingress_base  # default listener's /p/<profile> prefix (multiplex secondary)
-        else:
-            # Wildcard/dual-stack binds have no fetchable hostname (the _missing_public_url
-            # guard should have fired); fall back to localhost so the URL is well-formed.
-            host = "127.0.0.1" if self._missing_public_url() else self.webhook_host
-            base = f"https://{host}" if self.webhook_port == 443 else f"https://{host}:{self.webhook_port}"
+        base = self._refresh_public_base_url()
+        if not base:
+            if getattr(self, "_shared_ingress_base", None):
+                base = self._shared_ingress_base  # default listener's /p/<profile> prefix (multiplex secondary)
+            else:
+                # Wildcard/dual-stack binds have no fetchable hostname (the _missing_public_url
+                # guard should have fired); fall back to localhost so the URL is well-formed.
+                host = "127.0.0.1" if self._missing_public_url() else self.webhook_host
+                base = f"https://{host}" if self.webhook_port == 443 else f"https://{host}:{self.webhook_port}"
         return f"{base}{DEFAULT_MEDIA_PATH_PREFIX}/{token}/{_urlquote(filename, safe='')}"
 
     def _serve_file(self, path: Path) -> str:
@@ -823,6 +890,9 @@ class LineAdapter(BasePlatformAdapter):
         path = Path(file_path)
         if not path.is_file():
             return None, SendResult(success=False, error=f"{kind} file not found: {file_path}")
+        # Adopt a rotated LINE_PUBLIC_URL before the guard: a URL that appeared after this
+        # adapter was constructed (tunnel restarted) must let the send through.
+        self._refresh_public_base_url()
         for failed, error in (
             (path.stat().st_size > max_bytes, size_error),
             (not self._client, "LINE adapter not connected"),

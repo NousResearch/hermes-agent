@@ -506,6 +506,114 @@ class TestSlowLLMPostbackRegression:
         assert "Uchat-a" not in adapter._pending_buttons
 
 
+class TestPublicUrlFreshness:
+    """A long-running gateway keeps the LINE_PUBLIC_URL it read at construction.
+
+    Quick tunnels (ngrok, ``cloudflared`` quick tunnels, a reverse proxy that is
+    re-pointed) change their hostname while the process is up. Outbound media URLs
+    then name a host that no longer resolves: LINE's own fetch fails silently — no
+    delivery error, no log line — so images stop arriving while text keeps working.
+    """
+
+    @pytest.fixture
+    def adapter(self, monkeypatch):
+        monkeypatch.delenv("LINE_CHANNEL_ACCESS_TOKEN", raising=False)
+        monkeypatch.delenv("LINE_CHANNEL_SECRET", raising=False)
+        monkeypatch.delenv("LINE_HOST", raising=False)
+        monkeypatch.setenv("LINE_PUBLIC_URL", "https://first-tunnel.example")
+        from gateway.config import PlatformConfig
+        cfg = PlatformConfig(enabled=True, extra={"channel_access_token": "tok", "channel_secret": "sec"})
+        return LineAdapter(cfg)
+
+    def test_rotated_public_url_is_used_for_media_urls(self, adapter, monkeypatch):
+        token = adapter._register_media(__file__)
+        assert adapter._media_url(token, "x.png").startswith("https://first-tunnel.example/")
+        monkeypatch.setenv("LINE_PUBLIC_URL", "https://second-tunnel.example")
+        url = adapter._media_url(token, "x.png")
+        assert url.startswith("https://second-tunnel.example/"), url
+        assert adapter.public_base_url == "https://second-tunnel.example"
+
+    def test_constructed_value_survives_a_scoped_miss(self, adapter, monkeypatch):
+        # A miss (unset env/file) must NOT wipe a value supplied by config: the adapter
+        # would then fall back to a localhost URL and every image would 404.
+        monkeypatch.delenv("LINE_PUBLIC_URL", raising=False)
+        token = adapter._register_media(__file__)
+        assert adapter._media_url(token, "x.png").startswith("https://first-tunnel.example/")
+
+    def test_rotated_dotenv_is_used_without_process_env_reload(self, adapter):
+        """A tunnel script rewriting .env is seen even though os.environ was never reloaded."""
+        from hermes_constants import get_hermes_home
+        home = Path(get_hermes_home())
+        home.mkdir(parents=True, exist_ok=True)
+        env_file = home / ".env"
+        saved = env_file.read_bytes() if env_file.exists() else None
+        try:
+            env_file.write_text("LINE_PUBLIC_URL=https://dotenv-tunnel.example\n", encoding="utf-8")
+            token = adapter._register_media(__file__)
+            url = adapter._media_url(token, "x.png")
+            assert url.startswith("https://dotenv-tunnel.example/"), url
+        finally:
+            if saved is None:
+                env_file.unlink(missing_ok=True)
+            else:
+                env_file.write_bytes(saved)
+
+    def test_config_public_url_survives_a_scoped_miss(self, monkeypatch):
+        """The fallback case initialized from configuration (extra.public_url), not the env."""
+        from gateway.config import PlatformConfig
+        monkeypatch.delenv("LINE_PUBLIC_URL", raising=False)
+        monkeypatch.delenv("LINE_HOST", raising=False)
+        cfg = PlatformConfig(enabled=True, extra={
+            "channel_access_token": "tok", "channel_secret": "sec",
+            "public_url": "https://config-tunnel.example",
+        })
+        ad = LineAdapter(cfg)
+        token = ad._register_media(__file__)
+        assert ad._media_url(token, "x.png").startswith("https://config-tunnel.example/")
+
+    def test_send_accepts_a_url_that_appears_after_construction(self, monkeypatch, tmp_path):
+        """The media preflight must resolve the URL before refusing on the construction snapshot."""
+        from gateway.config import PlatformConfig
+        monkeypatch.delenv("LINE_PUBLIC_URL", raising=False)
+        monkeypatch.delenv("LINE_HOST", raising=False)
+        ad = LineAdapter(PlatformConfig(enabled=True, extra={"channel_access_token": "tok", "channel_secret": "sec"}))
+        ad._client = MagicMock()
+        ad._send_messages = AsyncMock()
+        img = tmp_path / "x.png"
+        img.write_bytes(b"\x89PNG\r\n\x1a\n123")
+        first = asyncio.run(ad.send_image_file("Uchat", str(img)))
+        assert not first.success and "LINE_PUBLIC_URL" in (first.error or "")
+        assert ad._send_messages.await_count == 0
+        monkeypatch.setenv("LINE_PUBLIC_URL", "https://late-tunnel.example")
+        asyncio.run(ad.send_image_file("Uchat", str(img)))
+        assert ad._send_messages.await_count == 1
+        url = ad._send_messages.await_args.args[1][0]["originalContentUrl"]
+        assert url.startswith("https://late-tunnel.example/"), url
+
+    def test_secondary_profile_reads_its_own_dotenv(self, adapter, monkeypatch):
+        """A served secondary resolves LINE_PUBLIC_URL from its own profile .env, never the
+        launch profile's os.environ."""
+        from hermes_cli.profiles import get_profile_dir
+        from gateway.config import PlatformConfig
+        home = get_profile_dir("work")
+        created = not home.exists()
+        home.mkdir(parents=True, exist_ok=True)
+        try:
+            (home / ".env").write_text("LINE_PUBLIC_URL=https://work-tunnel.example\n", encoding="utf-8")
+            ad = LineAdapter(PlatformConfig(enabled=True, extra={
+                "channel_access_token": "tok", "channel_secret": "sec"}))
+            ad._owner_profile = "work"
+            token = ad._register_media(__file__)
+            url = ad._media_url(token, "x.png")
+            assert url.startswith("https://work-tunnel.example/"), url
+        finally:
+            if created:
+                import shutil
+                shutil.rmtree(home, ignore_errors=True)
+            else:
+                (home / ".env").unlink(missing_ok=True)
+
+
 class TestEnvEnablement:
 
     def test_returns_none_without_credentials(self, monkeypatch):
@@ -753,7 +861,6 @@ class TestMediaPublicUrlGuard:
         result = asyncio.run(ad.send_image_file("Uchat", str(img)))
         assert not result.success
         assert "LINE_PUBLIC_URL" in (result.error or "")
-
 
 
 # ---------------------------------------------------------------------------

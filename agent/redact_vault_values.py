@@ -20,7 +20,7 @@ import threading
 _VAULT_REDACTION_MAX_PER_PROFILE = 64
 REDACTED_VAULT_VALUE = "«redacted-vault-secret»"
 _VAULT_REDACTION_VALUES: dict = {}  # profile home → ordered {value: None}
-_VAULT_REDACTION_LOCK = threading.Lock()
+_VAULT_REDACTION_LOCK = threading.RLock()  # GC finalizers can log through this registry again.
 
 
 def vault_scope() -> str:

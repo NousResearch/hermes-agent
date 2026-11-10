@@ -25,6 +25,7 @@ from gateway.platforms.base_media_flags import pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
+from gateway.platforms.base_text_merge import merge_text_burst
 from gateway.platforms.session_model import _SessionModelSettingsMixin
 from utils import normalize_proxy_url, unlink_files_older_than
 from agent.file_safety import is_project_env_basename
@@ -1682,12 +1683,7 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
             return
         both_text = existing_type == MessageType.TEXT and event.message_type == MessageType.TEXT
         if merge_text and both_text:
-            if event.text:
-                existing.text = _append_text(existing.text, event.text)
-            existing.absorb_turn_input(event)
-            existing.absorb_reply_context(event)
-            if event.reply_anchor_override and not event.internal:
-                existing.reply_anchor_override = event.reply_anchor_override
+            merge_text_burst(existing, event)
             return
     pending_messages[session_key] = event
 

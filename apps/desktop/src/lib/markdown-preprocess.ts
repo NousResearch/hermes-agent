@@ -2,6 +2,7 @@ import { normalizeMathDelimiters } from '@assistant-ui/react-streamdown'
 
 import { isLikelyProseFence, sanitizeLanguageTag } from '@/lib/markdown-code'
 import { clampHtmlNestingDepth } from '@/lib/markdown-html-depth'
+import { separateOrderedLists } from '@/lib/markdown-ordered-lists'
 import { isLocalFilesystemImageTarget, mediaImageMarkdownHref, mediaKind, mediaMarkdownHref } from '@/lib/media'
 import { previewMarkdownHref } from '@/lib/preview-targets'
 import { stripPreviewTargets } from '@/lib/preview-targets'
@@ -1473,7 +1474,7 @@ function preprocessProseSegment(part: string, sourceListIds: Set<string>, cachea
     }
   }
 
-  const { text: prose, restore } = liftDirectives(part)
+  const { text: prose, restore } = liftDirectives(separateOrderedLists(part))
   const visible = normalizeVisibleProse(stripPreviewTargets(normalizeProseMath(prose)), sourceListIds)
   const result = restore(visible.includes('<') ? clampHtmlNestingDepth(visible) : visible)
 

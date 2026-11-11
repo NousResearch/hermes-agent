@@ -35,6 +35,10 @@ def build_auth_parser(subparsers, *, cmd_auth: Callable) -> None:
     auth_add.add_argument(
         "--force-consent", action="store_true",
         help="Force the OAuth consent prompt to issue a fresh refresh token")
+    auth_add.add_argument(
+        "--device", action="store_true",
+        help="<plugin>:<id> only: sign in with a code on any device (RFC 8628) instead of the browser "
+             "callback, when the plugin's oauth: entry declares device_authorization_url")
     auth_add.add_argument("--timeout", type=float, help="OAuth/network timeout in seconds")
     auth_add.add_argument(
         "--insecure", action="store_true", help="Disable TLS verification for OAuth login")

@@ -189,3 +189,43 @@ def test_suppression_reason_is_reported_by_the_tick_summary(conn):
     summary = kbd.describe_suppression([result])
 
     assert "skipped_target_locked=1" in summary
+
+
+# --------------------------------------------------------------------------
+# operator surfaces: a deferral nobody can see is a deferral nobody can trust
+# --------------------------------------------------------------------------
+
+def _synthetic(monkeypatch, held):
+    """Make the next CLI dispatch report exactly the deferral under test."""
+    from hermes_cli import kanban_ops
+
+    result = kbd.DispatchResult()
+    result.skipped_target_locked = list(held)
+    monkeypatch.setattr(kbd, "dispatch_once", lambda *a, **k: result)
+    return kanban_ops
+
+
+def test_cli_dispatch_names_the_deferral_and_its_blocker(monkeypatch, capsys, kanban_home):
+    """The one-shot CLI must say why a card did not start."""
+    import argparse
+
+    kanban_ops = _synthetic(
+        monkeypatch, [("t_waiter", "t_holder", "src/Core/Pdf.cs")]
+    )
+    rc = kanban_ops._cmd_dispatch(argparse.Namespace(dry_run=True, json=False))
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "Deferred (target file src/Core/Pdf.cs is held by t_holder): t_waiter" in out
+
+
+def test_cli_json_output_carries_the_deferral(monkeypatch, capsys, kanban_home):
+    """Machine consumers need it too, or dashboards show a stalled queue."""
+    import argparse
+    import json
+
+    kanban_ops = _synthetic(monkeypatch, [("t_waiter", "t_holder", "src/A.cs")])
+    kanban_ops._cmd_dispatch(argparse.Namespace(dry_run=True, json=True))
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["skipped_target_locked"] == [["t_waiter", "t_holder", "src/A.cs"]]

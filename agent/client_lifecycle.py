@@ -128,7 +128,8 @@ def _prepared_pool_key(provider: Any, entry: Any, api_key: str) -> str:
         return api_key
     from providers import get_provider_profile
     profile = get_provider_profile(str(provider))
-    return profile.prepare_pool_entry(entry, api_key) if profile is not None else api_key
+    prepared = profile.prepare_pool_entry(entry, api_key) if profile is not None else api_key
+    return prepared if isinstance(prepared, str) else ""  # a typed pair needs the pool's runtime transaction
 
 
 def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb_base_url: str, fb_api_mode: str) -> None:
@@ -1178,12 +1179,24 @@ class ClientLifecycleMixin:
         if merged:
             self._client_kwargs["default_headers"] = merged
 
-    def _swap_credential(self, entry) -> bool:
+    def _swap_credential(self, entry, *, source_base_url=...) -> bool:
         """Adopt *entry* as the live credential. Returns False, changing nothing, when the entry's
         route cannot serve this conversation's model (a conversation's model is never rewritten by a
         rotation; the caller treats a refused swap as "no entry")."""
+        pool = getattr(self, "_credential_pool", None)
+        prepare = None
+        if pool is not None and callable(getattr(type(pool), "prepare_runtime_entry", None)):
+            prepare = pool.prepare_runtime_entry
+        if callable(prepare):
+            # Rotations use the dispatched route; primary restore deliberately
+            # adopts the selected row's own endpoint instead of the snapshot's.
+            source = self.base_url if source_base_url is ... else source_base_url
+            entry = prepare(entry, source_base_url=source)
+            if entry is None:
+                return False
         runtime_key = getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")
-        runtime_key = _prepared_pool_key(getattr(self, "provider", None), entry, runtime_key)
+        if not callable(prepare):  # the pool's runtime transaction already prepared the row exactly once
+            runtime_key = _prepared_pool_key(getattr(self, "provider", None), entry, runtime_key)
         if _blank_key(runtime_key):  # an exchange that yielded nothing must not install an empty bearer
             logger.info("Credential %s skipped: no usable key after preparation", getattr(entry, "id", "?"))
             return False

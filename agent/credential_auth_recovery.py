@@ -66,6 +66,9 @@ def refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code:
 def _refresh_after_401(agent: Any, retry: Any, status_code: Optional[int]) -> AuthRefresh:
     from agent.conversation_loop import _credential_refresh_profile
 
+    if agent_pool_runtime_refresh_profile(agent) is not None:
+        # The pool owns the dispatched row's renewal. Never spend an ambient login here.
+        return AuthRefresh(False)
     notes: list[tuple[str, str]] = []
     if (agent.api_mode == "codex_responses" and agent.provider in {"openai-codex", "xai-oauth"}
             and not retry.codex_auth_retry_attempted):
@@ -187,6 +190,31 @@ def _retry_after_backoff(agent: Any, pool: Any, episode: dict[str, Any], *, fail
     return True, has_retried_429
 
 
+def pool_runtime_refresh_profile(pool: Any) -> Any:
+    """Only an explicit provider override owns failed-row runtime renewal."""
+    from providers import get_provider_profile
+    from providers.base import ProviderProfile
+
+    profile = get_provider_profile(getattr(pool, "provider", ""))
+    hook = getattr(type(profile), "refresh_pool_runtime_credentials", None)
+    if hook is not None and hook is not getattr(ProviderProfile, "refresh_pool_runtime_credentials", None):
+        return profile
+    return None
+
+
+def agent_pool_runtime_refresh_profile(agent: Any) -> Any:
+    """The active route's scoped renewal owner; ignore a primary pool on fallback."""
+    from agent.custom_entry_pool import pool_matches_runtime
+
+    pool = getattr(agent, "_credential_pool", None)
+    if pool is None or not pool_matches_runtime(
+        pool, getattr(agent, "provider", ""), getattr(agent, "requested_provider", None),
+        getattr(agent, "base_url", None),
+    ):
+        return None
+    return pool_runtime_refresh_profile(pool)
+
+
 def recover_auth_failure(agent, pool, *, status_code, has_retried_429, error_context, api_key_hint,
                          credential_id, rotate_and_swap):
     from agent.agent_runtime_helpers import _is_entitlement_403
@@ -223,7 +251,16 @@ def recover_auth_failure(agent, pool, *, status_code, has_retried_429, error_con
         refresh_kwargs["credential_id"] = entry_id or credential_id
     if capped:
         refresh_kwargs["allow_post"] = False
-    refreshed = pool.try_refresh_matching(**refresh_kwargs)
+    if pool_runtime_refresh_profile(pool) is not None:
+        from agent.credential_pool import CredentialPool
+        from agent.credential_pool_plugin import _scoped_row
+        if isinstance(pool, CredentialPool) and _scoped_row(pool, credential_id, api_key_hint) is None:
+            return False, has_retried_429
+        # A derived bearer has no peer rotation to adopt: at the cap the row is benched, never re-minted.
+        refreshed = None if capped else pool.try_refresh_runtime_matching(
+            credential_id=credential_id, api_key_hint=api_key_hint, reason="unauthorized")
+    else:
+        refreshed = pool.try_refresh_matching(**refresh_kwargs)
     if refreshed is None:
         if capped:
             log.warning(

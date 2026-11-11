@@ -106,6 +106,7 @@ class GatewayBackgroundMixin:
                     platform=platform_key, side_agent=True,
                     **{k: getattr(source, k) for k in (
                         "user_id", "user_id_alt", "user_name", "chat_id", "chat_name", "chat_type", "thread_id",
+                        "parent_chat_id",
                     )},
                     persistence=getattr(self, "persistence", None),
                     # Reload from disk — do not reuse the startup snapshot.

@@ -365,12 +365,6 @@ def _install_sidecar() -> int:
         print(sealed_bundle_deps_missing(_sidecar_dir()), file=sys.stderr)
         return 1
     try:
-        npm = find_node_executable("npm")
-        if npm is None:
-            pm.ensure("npm", explicit=True)
-            installed = pm.installed_package("npm")
-            if installed is None or installed.binary is None:
-                raise pm.InstallError("npm", "ensured but no selected binary was recorded")
         npm, env = pm.npm_command(explicit=True)
     except (pm.InstallError, OSError) as exc:
         print(f"Could not prepare Photon dependencies: {exc}", file=sys.stderr)

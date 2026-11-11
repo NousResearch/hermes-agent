@@ -147,10 +147,11 @@ def test_a_standalone_linked_profile_runs_under_its_profiles_entry(tmp_path, mon
     root, _target, link = _layout(tmp_path, monkeypatch, standalone=True)
     started = []
     monkeypatch.setattr(service, 'discover_existing_gateway_service', lambda *a, **k: None)
+    monkeypatch.setattr(start, 'start_gateway_job', lambda *a, **k: None)  # plain-child fallback: the Popen fake owns the spawn
     monkeypatch.setattr(gateway_windows, 'windowless_gateway_restart_spec',
                         lambda command: (command, None, {'RUNTIME_TEST_OVERLAY': '1'}))
     monkeypatch.setattr(start.subprocess, 'Popen', lambda command, **kwargs: started.append(
-        (command, kwargs['env']['HERMES_HOME'])) or SimpleNamespace(pid=1, poll=lambda: None))
+        (command, kwargs['env']['HERMES_HOME'])) or SimpleNamespace(pid=1, poll=lambda: None, wait=lambda: None))
     ensure_gateway_runtime(link, timeout=0.5)
     [(command, hermes_home)] = started
     # The child's profile override trusts a profiles/<name> home; a bare target would boot as a root.
@@ -179,10 +180,11 @@ def test_a_home_nested_in_a_profile_starts_as_itself(tmp_path, monkeypatch):
     nested = root / 'profiles' / 'alpha' / 'task-home'
     nested.mkdir(parents=True)
     started = []
+    monkeypatch.setattr(start, 'start_gateway_job', lambda *a, **k: None)  # plain-child fallback: the Popen fake owns the spawn
     monkeypatch.setattr(gateway_windows, 'windowless_gateway_restart_spec',
                         lambda command: (command, None, {'RUNTIME_TEST_OVERLAY': '1'}))
     monkeypatch.setattr(start.subprocess, 'Popen', lambda command, **kwargs: started.append(
-        (command, kwargs['env']['HERMES_HOME'])) or SimpleNamespace(pid=1))
+        (command, kwargs['env']['HERMES_HOME'])) or SimpleNamespace(pid=1, wait=lambda: None))
     start.spawn_unmanaged_gateway(nested, deadline=time.monotonic() + 5)
     [(command, hermes_home)] = started
     assert command[command.index('--profile') + 1] == 'default'

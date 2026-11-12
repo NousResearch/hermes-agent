@@ -4942,7 +4942,6 @@ Write only the summary body. Do not include any preamble or prefix."""
             self._summary_placement(compressed, tail_messages, compress_start)
         )
         summarized = messages[compress_start:compress_end]  # their data_use carries onto the summary that replaces them
-        summary_row = None
         if not merge_into_tail:
             # Anchor timestamp to the summarized span so background compaction does not bump MAX(messages.timestamp) to now (#166359).
             summary_ts = max((float(ts) for m in summarized if isinstance(m, dict)
@@ -4963,9 +4962,7 @@ Write only the summary body. Do not include any preamble or prefix."""
                 stamp_data_use(msg, sorted(data_use_requirement([msg, *summarized, *tail_messages[:tail_offset]])))
                 summary_row = msg
             compressed.append(msg)
-        if summary_row is not None:
-            keep_newest_channel_state(messages, compressed, summary_row)
-        return compressed
+        return keep_newest_channel_state_on_summary(messages, compressed, COMPRESSED_SUMMARY_METADATA_KEY)
 
 
 def is_user_originated_turn(message: Any) -> bool:

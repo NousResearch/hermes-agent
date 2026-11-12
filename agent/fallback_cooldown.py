@@ -22,10 +22,17 @@ _FALLBACK_EXHAUSTED_COOLDOWN_S = 5.0
 def _fallback_chain_exhausted(agent, reason: FailoverReason | None) -> bool:
     """Chain exhausted (always False). A non-empty chain walked on a non-rate-limit failure arms a
     short cooldown so next turn's restore_primary_runtime stays gated instead of replaying the whole
-    context across every provider again."""
+    context across every provider again.
+
+    Only arm a fresh window when the existing one has already expired. Repeated calls on an
+    already-exhausted chain previously re-armed via max(), so a sub-window turn cadence kept the
+    gate alive indefinitely and the primary could never restore (#57582). Preserving the cooldown
+    guard keeps the #24996 bounded-replay guarantee: at most one full chain walk per window."""
     if agent._fallback_chain and reason not in _RATE_LIMIT_FAILOVER_REASONS:
-        agent._rate_limited_until = max(
-            getattr(agent, "_rate_limited_until", 0) or 0, hermes_time.deadline_clock() + _FALLBACK_EXHAUSTED_COOLDOWN_S)
+        existing_cooldown = getattr(agent, "_rate_limited_until", 0) or 0
+        now = hermes_time.deadline_clock()
+        if now >= existing_cooldown:
+            agent._rate_limited_until = now + _FALLBACK_EXHAUSTED_COOLDOWN_S
     return False
 
 

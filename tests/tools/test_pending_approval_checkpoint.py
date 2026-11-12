@@ -9,6 +9,8 @@ database is not there.
 """
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from hermes_state import SessionDB
@@ -17,6 +19,18 @@ from hermes_state import SessionDB
 @pytest.fixture()
 def db(tmp_path):
     return SessionDB(tmp_path / "state.db")
+
+
+def _wait_for_rows(db, session_id, expected, timeout=5.0):
+    """The durable trace is written by a background worker, so wait for it."""
+    deadline = time.monotonic() + timeout
+    rows = []
+    while time.monotonic() < deadline:
+        rows = db.list_run_checkpoints(session_id=session_id)
+        if len(rows) >= expected:
+            return rows
+        time.sleep(0.02)
+    return rows
 
 
 def test_queue_pending_approval_persists_a_resumable_checkpoint(db, monkeypatch):
@@ -33,7 +47,7 @@ def test_queue_pending_approval_persists_a_resumable_checkpoint(db, monkeypatch)
         },
     )
 
-    rows = db.list_run_checkpoints(session_id="sess-42")
+    rows = _wait_for_rows(db, "sess-42", 1)
     assert len(rows) == 1, "the pending approval left no checkpoint"
     row = rows[0]
     assert row["status"] == "resumable"
@@ -55,7 +69,7 @@ def test_queue_pending_approval_is_idempotent_for_the_same_pattern(db, monkeypat
     queue_pending_approval("sess-42", pending)
     queue_pending_approval("sess-42", pending)
 
-    rows = db.list_run_checkpoints(session_id="sess-42")
+    rows = _wait_for_rows(db, "sess-42", 1)
     assert len(rows) == 1, "the same pending approval owns one checkpoint"
     assert rows[0]["resume_count"] == 0
 
@@ -73,3 +87,30 @@ def test_queue_pending_approval_survives_a_broken_state_database(monkeypatch):
         "sess-43",
         {"command": "ls", "pattern_key": "Bash(ls)", "description": "list"},
     )
+
+
+def test_queue_pending_approval_does_not_wait_for_the_durable_trace(monkeypatch):
+    """The approval path carries a fail-closed deadline.
+
+    The guard that answers an unanswered approval has to do it in seconds,
+    not in seconds plus a database round trip, so the durable trace must be
+    written off that path.
+    """
+
+    def slow_persist(session_id, approval):
+        time.sleep(2.0)
+
+    monkeypatch.setattr(
+        "hermes_state_run_checkpoints.persist_pending_approval", slow_persist
+    )
+
+    from tools.approval import queue_pending_approval
+
+    started = time.perf_counter()
+    queue_pending_approval(
+        "sess-44",
+        {"command": "ls", "pattern_key": "Bash(ls)", "description": "list"},
+    )
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < 0.5, f"the approval path waited {elapsed:.2f}s for the durable trace"

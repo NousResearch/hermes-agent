@@ -656,3 +656,104 @@ class TestNeverFreeEnviron:
             grown = tracemalloc.get_traced_memory()[0] - before
             assert grown < 64 * 1024, f"20k set/del of 4 names grew the heap by {grown} bytes"
         """)], check=True, cwd=str(Path(__file__).resolve().parents[1]), timeout=120)
+
+
+class TestLibraryImportKeepsTheHostProcess:
+    """A library import of hermes_bootstrap must not take over the importing process.
+
+    ``agent.process_bootstrap`` imports this module for a socket helper, so a plugin that
+    imports a Hermes library from its own interpreter was re-executed under the store
+    Python — pytest, for one, which the store Python does not have. The bootstrap may
+    hand over the process only when the process was started to run a Hermes program.
+    """
+
+    _PROBE = """# A probe that imports hermes_bootstrap the way a foreign program would.
+
+import sys
+import types
+
+sys.path.insert(0, @ROOT@)
+
+calls = []
+
+
+def _prepare_launch(*args, **kwargs):
+    calls.append(args)
+    return None
+
+
+_pm = types.ModuleType("pm")
+_pm.__path__ = []
+_pm_env = types.ModuleType("pm.environments")
+_pm_env.activate_dependencies = lambda root: None
+_pm_env.install_state_permission_message = lambda root, exc: None
+_pm.environments = _pm_env
+sys.modules["pm"] = _pm
+sys.modules["pm.environments"] = _pm_env
+
+_recovery = types.ModuleType("hermes_cli._early_recovery")
+_recovery.recover_if_needed = lambda root, *a, **k: False
+_recovery.restore_interrupted_pull = lambda root: False
+sys.modules["hermes_cli._early_recovery"] = _recovery
+
+_parser = types.ModuleType("hermes_cli._parser")
+_parser.command_argv = lambda argv: []
+sys.modules["hermes_cli._parser"] = _parser
+
+_venv_sync = types.ModuleType("hermes_cli.venv_sync")
+_venv_sync.prepare_launch = _prepare_launch
+_venv_sync.relaunch_command = lambda *a, **k: []
+sys.modules["hermes_cli.venv_sync"] = _venv_sync
+
+_cli = types.ModuleType("hermes_cli")
+_cli.__path__ = []
+_cli._early_recovery = _recovery
+_cli._parser = _parser
+_cli.venv_sync = _venv_sync
+sys.modules["hermes_cli"] = _cli
+
+@MARKER@
+@MAIN@
+import hermes_bootstrap
+
+print("LAUNCH_PREPARED" if calls else "LAUNCH_SKIPPED")
+"""
+
+    def _run_probe(self, tmp_path, *, marker="", main_file=""):
+        root = Path(__file__).resolve().parents[1]
+        script = tmp_path / "foreign_program.py"
+        script.write_text(
+            self._PROBE.replace("@ROOT@", repr(str(root)))
+            .replace("@MARKER@", marker)
+            .replace("@MAIN@", main_file),
+            encoding="utf-8",
+        )
+        result = subprocess.run(
+            [sys.executable, str(script)],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout.strip()
+
+    def test_a_foreign_program_keeps_its_process(self, tmp_path):
+        # No launcher marker and a __main__ outside the install root: a host program.
+        assert self._run_probe(tmp_path) == "LAUNCH_SKIPPED"
+
+    def test_the_launcher_marker_still_prepares_the_launch(self, tmp_path):
+        assert self._run_probe(tmp_path, marker="sys._hermes_launcher = True") == "LAUNCH_PREPARED"
+
+    def test_an_older_launcher_marker_still_prepares_the_launch(self, tmp_path):
+        # Launchers minted before LAUNCHER_FLAG existed set only the pin flag.
+        assert (
+            self._run_probe(tmp_path, marker="sys._hermes_pin_default_home = True")
+            == "LAUNCH_PREPARED"
+        )
+
+    def test_a_hermes_script_still_prepares_the_launch(self, tmp_path):
+        # cli.py, gateway/run.py and the workers run as scripts inside the install root.
+        root = Path(__file__).resolve().parents[1]
+        main_file = "import __main__; __main__.__file__ = " + repr(str(root / "cli.py"))
+        assert self._run_probe(tmp_path, main_file=main_file) == "LAUNCH_PREPARED"

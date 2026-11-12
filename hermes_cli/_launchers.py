@@ -27,6 +27,12 @@ from pm.environments import owning_home_root, store_root
 # install's default root once the launch-time repair ran (``hermes_bootstrap._pin_launcher_home``).
 PIN_DEFAULT_HOME_FLAG = "_hermes_pin_default_home"
 
+# ``sys`` attribute a launcher sets before ``import hermes_bootstrap``: this process is a
+# Hermes launcher, so the bootstrap may hand it over to the managed interpreter
+# (``hermes_bootstrap._is_hermes_entry_program``). A library import of the bootstrap sets
+# nothing and must keep the host process.
+LAUNCHER_FLAG = "_hermes_launcher"
+
 
 def _inline_string_literal(value: str) -> str:
     """Keep inline Python source intact through Windows PowerShell's native argv quoting."""
@@ -64,6 +70,7 @@ def runtime_command(repo_root: Path, args=(), *, module: str = "hermes_cli.main"
         "os.environ.pop('PYTHONHOME', None); os.environ.pop('PYTHONPATH', None); "
         "os.environ.pop('VIRTUAL_ENV', None); "
         f"sys.path.insert(0, {_inline_string_literal(str(root))}); "
+        + f"sys.{LAUNCHER_FLAG} = True; "
         + pin
         + "import hermes_bootstrap; "
         + settle
@@ -495,6 +502,7 @@ def _launcher_script(name: str, repo_root: Path, dependencies: Path | None) -> s
         f"    print_runtime_command(Path({root!r}), sys.argv[2:])\n"
         "    sys.exit(0)\n"
         f"sys.{PIN_DEFAULT_HOME_FLAG} = True\n"
+        f"sys.{LAUNCHER_FLAG} = True\n"
         "try:\n"
         "    import hermes_bootstrap\n"
         "except Exception:\n"

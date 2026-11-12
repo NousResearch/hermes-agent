@@ -489,6 +489,36 @@ except FileNotFoundError:
     os.chdir(_root)
 
 
+def _is_hermes_entry_program() -> bool:
+    """True when this process was started to run a Hermes program.
+
+    A Hermes program may hand this process over: the launch preparation below re-executes
+    the current program under the managed interpreter, and the update repair re-executes it
+    after restoring the tree. A *library* import must never do that — it would replace the
+    host process with a Hermes run of the host's own program. ``agent.process_bootstrap``
+    imports this module for a socket helper, so a plugin that imports a Hermes library from
+    its own interpreter was re-executed under the store Python (pytest, for one, which the
+    store Python does not have).
+
+    Three signals identify a Hermes program:
+      * the minted launcher set ``sys._hermes_launcher`` before importing this module
+        (``hermes_cli._launchers.LAUNCHER_FLAG``);
+      * an older launcher set ``sys._hermes_pin_default_home`` instead
+        (``hermes_cli._launchers.PIN_DEFAULT_HOME_FLAG``);
+      * the running ``__main__`` lives inside this install root, so the program a relaunch
+        would re-execute is a Hermes script (``cli.py``, ``gateway/run.py``, the worker).
+    """
+    if getattr(sys, "_hermes_launcher", False) or getattr(sys, "_hermes_pin_default_home", False):
+        return True
+    main_file = getattr(sys.modules.get("__main__"), "__file__", None)
+    if not main_file:
+        return False
+    try:
+        return Path(main_file).resolve().is_relative_to(_root)
+    except OSError:
+        return False  # an unreadable or vanished path is not a Hermes program
+
+
 def _legacy_post_swap_invocation(argv: list[str]) -> tuple[Path, list[str]] | None:
     """Recognize the exact fresh-checkout command emitted by shipped updaters."""
     if not argv or argv[0] != "update":
@@ -541,7 +571,11 @@ def _settle_interrupted_update() -> None:
         recovery.relaunch_after_restore()
 
 
-_settle_interrupted_update()
+if _is_hermes_entry_program():
+    # Only a Hermes program may be re-executed: the repair below re-runs this command
+    # after restoring a torn tree, which would replace a host process that merely
+    # imported this module.
+    _settle_interrupted_update()
 
 
 def _pin_launcher_home() -> None:
@@ -557,15 +591,16 @@ def _pin_launcher_home() -> None:
 
 _pin_launcher_home()
 
-_legacy_post_swap = _legacy_post_swap_invocation(sys.argv[1:])
-if _legacy_post_swap is not None:
-    # This continuation exists precisely because the replacement tree may not
-    # run under the old release's dependency graph. Take it over before PM
-    # activation, launch preparation, or argparse imports any of that graph.
-    from hermes_cli.update_handoff import _continue_legacy_post_swap
+if _is_hermes_entry_program():
+    _legacy_post_swap = _legacy_post_swap_invocation(sys.argv[1:])
+    if _legacy_post_swap is not None:
+        # This continuation exists precisely because the replacement tree may not
+        # run under the old release's dependency graph. Take it over before PM
+        # activation, launch preparation, or argparse imports any of that graph.
+        from hermes_cli.update_handoff import _continue_legacy_post_swap
 
-    _handoff_path, _argv_tail = _legacy_post_swap
-    raise SystemExit(_continue_legacy_post_swap(_handoff_path, argv_tail=_argv_tail))
+        _handoff_path, _argv_tail = _legacy_post_swap
+        raise SystemExit(_continue_legacy_post_swap(_handoff_path, argv_tail=_argv_tail))
 
 
 class RelaunchExit(SystemExit):
@@ -581,7 +616,11 @@ from hermes_cli._parser import command_argv
 
 # Repair needs only stdlib. Do not activate the damaged tree to reach it.
 _pm_repair = command_argv(sys.argv[1:])[:2] == ["pm", "repair"]
-if not _pm_repair:
+if not _pm_repair and _is_hermes_entry_program():
+    # The launch preparation re-executes the current program under the managed
+    # interpreter. That is right for a Hermes program and wrong for a library
+    # import: the host process would be replaced by a Hermes run of the host's
+    # own program (a plugin's pytest, for one).
     from hermes_cli.venv_sync import prepare_launch, relaunch_command
 
     try:

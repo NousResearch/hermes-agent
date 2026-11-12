@@ -14,7 +14,8 @@ from typing import Any
 
 from agent.message_metadata import MERGED_TURN_PREFIX
 from gateway.message_timestamps import strip_leading_message_timestamps
-from session_rules.turns import HOOK_WAKE_PREFIX
+from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
+from session_rules.turns import HOOK_WAKE_PREFIX, _is_blank_user_turn, _is_context_summary_message
 from tools.todo_tool import TODO_INJECTION_FOOTER, TODO_INJECTION_HEADER
 
 _SYNTHETIC_USER_PREFIXES = (
@@ -53,6 +54,23 @@ def is_user_role_scaffolding(message: dict) -> bool:
         return True
     text = _message_text(message).strip()
     return text.startswith(_SYNTHETIC_USER_PREFIXES) or _TODO_HEADER_LINE.match(text) is not None
+
+
+def live_wake_index(messages: list[dict[str, Any]]) -> int:
+    """Index of the newest user turn when it is a machinery wake (Kanban, background process, delegation), else -1.
+
+    ``display_kind`` decides, not the text: a background-process notice opens with a scaffolding prefix.
+    """
+    for i in range(len(messages) - 1, -1, -1):
+        msg = messages[i]
+        if not isinstance(msg, dict) or msg.get("role") != "user" or _is_blank_user_turn(msg):
+            continue
+        is_wake = (
+            msg.get("display_kind") in MACHINERY_DISPLAY_KINDS
+            and not has_scaffolding_flag(msg) and not _is_context_summary_message(msg)
+        )
+        return i if is_wake else -1
+    return -1
 
 
 # A footer closes the block only on a line of its own, and ``close_todo_snapshot`` indents any such

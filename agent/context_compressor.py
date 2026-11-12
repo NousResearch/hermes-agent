@@ -3502,9 +3502,7 @@ Write only the summary body. Do not include any preamble or prefix."""
                 stamp_data_use(msg, sorted(data_use_requirement([msg, *summarized, *tail_messages[:tail_offset]])))
                 summary_row = msg
             compressed.append(msg)
-        if summary_row is not None:
-            keep_newest_channel_state(messages, compressed, summary_row)
-        return compressed
+        return keep_newest_channel_state_on_summary(messages, compressed, COMPRESSED_SUMMARY_METADATA_KEY)
 
 
 def is_user_originated_turn(message: Any) -> bool:

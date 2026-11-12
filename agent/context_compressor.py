@@ -5074,7 +5074,6 @@ Write only the summary body. Do not include any preamble or prefix."""
             self._summary_placement(compressed, tail_messages, compress_start)
         )
         summarized = messages[compress_start:compress_end]  # their data_use carries onto the summary that replaces them
-        summary_row = None
         if not merge_into_tail:
             # Anchor timestamp to the summarized span so background compaction does not bump MAX(messages.timestamp) to now (#166359).
             summary_ts = max((float(ts) for m in summarized if isinstance(m, dict)
@@ -5083,7 +5082,6 @@ Write only the summary body. Do not include any preamble or prefix."""
                                COMPRESSED_SUMMARY_METADATA_KEY: True, COMPRESSED_SUMMARY_HAS_USER_TURN_KEY: bool(self._summary_has_user_turn),
                                **({"timestamp": summary_ts} if summary_ts is not None else {})})
             stamp_data_use(compressed[-1], sorted(data_use_requirement(summarized)))
-            summary_row = compressed[-1]
         # Default carrier is tail[0]: an exempt row absorbs the summary invisibly; the forced repair path needs a non-empty role=user row.
         merge_target_idx = first_tail_visible_idx if force_user_leading and first_tail_visible_idx is not None else 0
         for tail_idx, msg in enumerate(tail_messages):
@@ -5093,11 +5091,8 @@ Write only the summary body. Do not include any preamble or prefix."""
             if merge_into_tail and tail_idx == merge_target_idx:
                 self._merge_summary_into_tail_row(msg, summary, summary_role, force_user_leading)
                 stamp_data_use(msg, sorted(data_use_requirement([msg, *summarized])))
-                summary_row = msg
             compressed.append(msg)
-        if summary_row is not None:
-            keep_newest_channel_state(messages, compressed, summary_row)
-        return compressed
+        return keep_newest_channel_state_on_summary(messages, compressed, COMPRESSED_SUMMARY_METADATA_KEY)
 
 
 def is_user_originated_turn(message: Any) -> bool:

@@ -37,6 +37,7 @@ import {
   writeDesktopFileText
 } from '@/lib/desktop-fs'
 import { ExternalLink } from '@/lib/external-link'
+import { formatMinifiedJson } from '@/lib/format-json-preview'
 import { parseFrontmatter } from '@/lib/frontmatter'
 import { Check, Pencil, X } from '@/lib/icons'
 import { createMemoizedMathPlugin } from '@/lib/katex-memo'
@@ -1120,6 +1121,54 @@ async function loadOptionalFileDiff(filePath: string, sessionId?: string): Promi
   }
 }
 
+// Which view toggles a text file offers, and which one opens. Minified JSON gets
+// an indented Preview; Source stays the file's own lines so line refs and edits
+// keep pointing at real line numbers.
+function planTextPreview({
+  diff,
+  hasRenderedHandoff,
+  isMarkdown,
+  language,
+  text,
+  userMode
+}: {
+  diff?: string
+  hasRenderedHandoff: boolean
+  isMarkdown: boolean
+  language: string
+  text: string
+  userMode: PreviewViewMode | null
+}) {
+  const formattedJson = language === 'json' ? formattedJsonFor(text) : null
+  const hasDiff = Boolean(diff?.trim())
+  const hasRendered = isMarkdown || Boolean(formattedJson)
+
+  // Order the toggle reads left→right; default lands on the most useful view.
+  const modes: PreviewViewMode[] = [
+    ...(hasRendered || hasRenderedHandoff ? (['rendered'] as const) : []),
+    'source',
+    ...(hasDiff ? (['diff'] as const) : [])
+  ]
+
+  const autoMode: PreviewViewMode = hasDiff ? 'diff' : hasRendered ? 'rendered' : 'source'
+  // The pane hands an HTML file over only once Source was picked; that pick
+  // outranks the diff-first default.
+  const mode = userMode && modes.includes(userMode) ? userMode : hasRenderedHandoff ? 'source' : autoMode
+
+  return { formattedJson: mode === 'rendered' ? formattedJson : null, mode, modes }
+}
+
+let lastJson: { formatted: string | null; text: string } | null = null
+
+// Re-renders (hover, scroll) must not re-scan a 256 KB document each time.
+function formattedJsonFor(text: string): string | null {
+  if (lastJson?.text !== text) {
+    lastJson = { formatted: formatMinifiedJson(text), text }
+  }
+
+  return lastJson.formatted
+}
+
 export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onClose, onSelectRendered, reloadKey, sessionId, tabId = '', target }: {
   autoReloadKey?: number
   initialSource?: boolean
@@ -1629,24 +1678,16 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
   if (isText && state.text !== undefined) {
     const isMarkdown = (state.language || target.language) === 'markdown'
-    const hasDiff = Boolean(state.diff && state.diff.trim())
-    // Order the toggle reads left→right; default lands on the most useful view.
-    const modes: PreviewViewMode[] = []
 
-    if (isMarkdown || onSelectRendered) {
-      modes.push('rendered')
-    }
+    const { formattedJson, mode, modes } = planTextPreview({
+      diff: state.diff,
+      hasRenderedHandoff: Boolean(onSelectRendered),
+      isMarkdown,
+      language: sourceLanguage,
+      text: state.text,
+      userMode
+    })
 
-    modes.push('source')
-
-    if (hasDiff) {
-      modes.push('diff')
-    }
-
-    const autoMode: PreviewViewMode = hasDiff ? 'diff' : isMarkdown ? 'rendered' : 'source'
-    // The pane hands an HTML file over only once Source was picked; that pick
-    // outranks the diff-first default.
-    const mode = userMode && modes.includes(userMode) ? userMode : onSelectRendered ? 'source' : autoMode
     const selectMode = (next: PreviewViewMode) => {
       placeRef.current = null
 
@@ -1678,7 +1719,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
           }
         />
         {/* Find scope for ⌘F while this preview has focus (#174650). */}
-        {mode === 'rendered' ? (
+        {mode === 'rendered' && !formattedJson ? (
           <PreviewSelectAllScroller className="min-h-0 flex-1 overflow-auto outline-none" findScope="preview">
             <MarkdownPreview filePath={filePath} sessionId={sessionId} text={state.text} />
           </PreviewSelectAllScroller>
@@ -1695,6 +1736,9 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
                 path={filePath}
                 showLineNumbers
               />
+            ) : formattedJson ? (
+              // No filePath: line refs into a reformatted copy would point at the wrong lines.
+              <SourceView key="formatted" language="json" text={formattedJson} />
             ) : (
               <SourceView filePath={filePath} language={sourceLanguage} tabId={tabId} text={state.text} />
             )}

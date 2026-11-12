@@ -161,8 +161,9 @@ def carrier_record(assistant_message: Any) -> Optional[dict]:
 
 
 # Fields an adapter relays in its chunk unchanged (the MoA aggregator's one-chunk stream); ``apply`` sets them
-# on the assembled message, where ``normalize_response`` reads them.
-RELAYED_MESSAGE_FIELDS = ("stop_details",)
+# on the assembled message, where ``normalize_response`` reads them: an Anthropic refusal's reason and the
+# ordered blocks of a turn interleaving signed thinking with tool_use.
+RELAYED_MESSAGE_FIELDS = ("stop_details", "anthropic_content_blocks")
 
 
 class StreamCarriers:

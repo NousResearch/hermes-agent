@@ -1822,9 +1822,7 @@ class GatewayInboundMixin(
         # ``@file:`` inside it must never read a local file on the replier's behalf.
         message_text = self._prepend_inbound_reply_context(event, source, message_text)
         return await prepend_turn_context_note(
-            self, event=event, source=source, session_key=session_key, history=history,
-            message_text=message_text,
-        )
+            self, event=event, source=source, session_key=session_key, history=history, message_text=message_text)
 
     async def _prepare_profile_scoped_inbound_message_text(
         self, *, event: MessageEvent, source: SessionSource, history: list[dict[str, Any]],

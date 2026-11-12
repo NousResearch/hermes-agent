@@ -5076,19 +5076,16 @@ Write only the summary body. Do not include any preamble or prefix."""
         compressed = self._assemble_head(messages, compress_start)
         tail_messages = self._assemble_tail(messages, compress_end, scan.tail_start, scan.summary_indices)
         summary, compressed, tail_messages = with_skill_safety_rule(summary, compressed, tail_messages)
-        summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx = (
-            self._summary_placement(compressed, tail_messages, compress_start)
-        )
-        summary_row = None
+        summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx = self._summary_placement(
+            compressed, tail_messages, compress_start)
         if not merge_into_tail:
             # End marker stops weak models treating the quoted summary as fresh input (#11475) or
             # regurgitating it (#33256).
-            summary_row = {
+            compressed.append({
                 "role": summary_role, "content": summary + "\n\n" + _SUMMARY_END_MARKER,
                 COMPRESSED_SUMMARY_METADATA_KEY: True,
                 COMPRESSED_SUMMARY_HAS_USER_TURN_KEY: bool(self._summary_has_user_turn),
-            }
-            compressed.append(summary_row)
+            })
         # Default carrier is tail[0]: an exempt row absorbs the summary invisibly. The forced repair
         # path needs a non-empty role=user row, so it targets the template-visible row.
         merge_target_idx = first_tail_visible_idx if force_user_leading and first_tail_visible_idx is not None else 0
@@ -5099,11 +5096,8 @@ Write only the summary body. Do not include any preamble or prefix."""
                 msg[_COMPACTION_TAIL_MARKER] = True
             if merge_into_tail and tail_idx == merge_target_idx:
                 self._merge_summary_into_tail_row(msg, summary, summary_role, force_user_leading)
-                summary_row = msg
             compressed.append(msg)
-        if summary_row is not None:
-            keep_newest_channel_state(messages, compressed, summary_row)
-        return compressed
+        return keep_newest_channel_state_on_summary(messages, compressed, COMPRESSED_SUMMARY_METADATA_KEY)
 
 
 def is_user_originated_turn(message: Any) -> bool:

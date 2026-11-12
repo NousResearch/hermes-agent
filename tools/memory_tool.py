@@ -54,7 +54,10 @@ def load_on_disk_store() -> MemoryStore:
         mem_cfg = get_builtin_memory_config(config)
         memory_enabled, user_profile_enabled = get_builtin_memory_store_flags(config)
         store = MemoryStore(int(mem_cfg.get("memory_char_limit", 2200)), int(mem_cfg.get("user_char_limit", 1375)),
-                            memory_enabled=memory_enabled, user_profile_enabled=user_profile_enabled)
+                            memory_enabled=memory_enabled, user_profile_enabled=user_profile_enabled,
+                            max_entry_chars=int(mem_cfg.get("max_entry_chars") or 0),
+                            min_entry_chars=int(mem_cfg.get("min_entry_chars") or 0),
+                            protected_patterns=tuple(mem_cfg.get("protected_patterns") or ()))
     except Exception:
         store = MemoryStore()  # config optional — fall back to defaults rather than break /memory
     store.load_from_disk()
@@ -389,6 +392,11 @@ MEMORY_SCHEMA = {
         "stay small.\n\n"
         "IF FULL: an add is rejected with the current entries shown. Reissue as ONE batch that "
         "removes or shortens enough stale entries and adds the new one together.\n\n"
+        "RULES: every entry is checked on write. A per-entry char cap refuses one entry that "
+        "would eat a slice of the budget (split it into several one-fact entries); a minimum "
+        "length refuses a trivial entry (write a complete sentence, or remove it); and an entry "
+        "matching a protected phrase can be neither edited nor removed. Each refusal names the "
+        "limit and the fix, and a batch is all-or-nothing.\n\n"
         "TARGETS: 'user' = who the user is (name, role, preferences, style). 'memory' = your "
         "notes (environment, conventions, tool quirks, lessons).\n\n"
         "SKIP: trivial/obvious info, easily re-discovered facts, raw data dumps, task progress, "

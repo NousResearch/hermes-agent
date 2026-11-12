@@ -27,6 +27,7 @@ import difflib
 import json
 import logging
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -79,6 +80,11 @@ def _pin_environment() -> None:
     socket.socket.connect = refuse  # type: ignore[method-assign]
     socket.create_connection = refuse  # type: ignore[assignment]
     socket.getaddrinfo = refuse  # type: ignore[assignment]
+    # psutil binds its platform module at import time; the fake platform below would
+    # make it import the Linux one (which needs the POSIX-only ``resource`` module).
+    # Importing it first binds the host implementation, so later imports are a no-op.
+    if sys.platform != "linux":
+        import psutil
     sys.platform = "linux"  # skills index ``platforms:`` gate
 
     import hermes_time
@@ -105,6 +111,12 @@ class _ImportFailures(logging.Handler):
             self.failures.append(record.getMessage())
 
 
+def _write_lf(path: Path, text: str) -> None:
+    """Write *text* with LF endings: the snapshot's bytes must not depend on the platform."""
+    with path.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+
+
 def _scrub(text: str, home: Path) -> str:
     import platform as _platform
     for raw, token in sorted({
@@ -113,6 +125,11 @@ def _scrub(text: str, home: Path) -> str:
         f"{_platform.system()} ({_platform.release()})": "<HOST_OS>",
     }.items(), key=lambda kv: -len(kv[0])):
         text = text.replace(raw, token)
+    # The token now carries the rest of the path, which Windows spells with backslashes.
+    # Only the token's own tail is rewritten, so other backslashes (escapes in tool
+    # descriptions) stay untouched.
+    text = re.sub(r"(<HOME>|<HERMES_HOME>)[^\s)\n]*",
+                  lambda m: m.group(0).replace("\\", "/"), text)
     return text
 
 
@@ -176,7 +193,7 @@ def _write_snapshot(out: Path, prompts: dict[str, dict[str, str]], tools_by_surf
     manifest: dict[str, dict] = {}
     for surface, tiers in prompts.items():
         text = "\n\n".join(f"===== {tier} =====\n{tiers[tier]}" for tier in ("stable", "context", "volatile"))
-        (out / "prompts" / f"{surface}.txt").write_text(text + "\n", encoding="utf-8")
+        _write_lf(out / "prompts" / f"{surface}.txt", text + "\n")
         tools = tools_by_surface[surface]
         manifest[surface] = {
             "prompt_tokens": {tier: len(tiers[tier]) // CHARS_PER_TOKEN for tier in tiers},
@@ -187,11 +204,11 @@ def _write_snapshot(out: Path, prompts: dict[str, dict[str, str]], tools_by_surf
         variants = {s: json.dumps(t[name], indent=2, sort_keys=True, ensure_ascii=False) + "\n"
                     for s, t in tools_by_surface.items() if name in t}
         common = Counter(variants.values()).most_common(1)[0][0]
-        (out / "tools" / f"{name}.json").write_text(common, encoding="utf-8")
+        _write_lf(out / "tools" / f"{name}.json", common)
         for surface, text in variants.items():
             if text != common:
-                (out / "tools" / f"{name}.{surface}.json").write_text(text, encoding="utf-8")
-    (out / MANIFEST).write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+                _write_lf(out / "tools" / f"{name}.{surface}.json", text)
+    _write_lf(out / MANIFEST, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
 
 
 def render(out: Path) -> int:
@@ -206,9 +223,16 @@ def render(out: Path) -> int:
             "TZ": "UTC", "LANG": "C.UTF-8", "PYTHONHASHSEED": "0", "PYTHONPATH": str(ROOT),
             "TMPDIR": tmp, "PYTHONDONTWRITEBYTECODE": "1",
         }
-        for key in ("HERMES_RUNTIME_DIR", "SYSTEMROOT"):
+        # Windows: the native hermes binary (and Path.home()) resolve the home from
+        # USERPROFILE/LOCALAPPDATA, not from HOME. Without them the child cannot
+        # determine a home and every render fails with "Could not determine home directory".
+        for key in ("HERMES_RUNTIME_DIR", "SYSTEMROOT", "LOCALAPPDATA", "APPDATA"):
             if os.environ.get(key):
                 env[key] = os.environ[key]
+        if os.name == "nt":
+            # Windows resolves the home from USERPROFILE, not from HOME: point it at the
+            # same temporary home, so the prompt shows <HOME> here as it does on Linux.
+            env["USERPROFILE"] = str(home)
         proc = subprocess.run(
             [sys.executable, str(Path(__file__).resolve()), "_child", str(staging)],
             env=env, cwd=tmp, capture_output=True, text=True, encoding="utf-8", timeout=600, check=False,

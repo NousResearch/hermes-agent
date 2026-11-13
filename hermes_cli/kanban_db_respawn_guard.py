@@ -53,7 +53,8 @@ def check_respawn_guard(
     Called per ready/review row before any claim attempt. Priority order:
     ``"infrastructure_cooldown"`` (latest run is a ``spawn_failed`` the host
     refused — no restart-safe scope — within the cooldown; never counted),
-    ``"rate_limit_cooldown"`` (latest run ``rate_limited`` within the cooldown;
+    ``"rate_limit_cooldown"`` / ``"provider_unavailable_cooldown"`` (latest run
+    ``rate_limited`` / ``provider_unavailable`` within the cooldown;
     checked BEFORE ``blocker_auth`` because the run's own recorded error is
     quota-flavored and would otherwise park the task forever — that path never
     increments ``consecutive_failures``), ``"blocker_auth"`` (the evidence
@@ -95,14 +96,14 @@ def check_respawn_guard(
     ended_at = _kb._to_epoch(latest_run["ended_at"]) if infrastructure else None
     if rl_cooldown > 0 and ended_at is not None and (now - ended_at) < rl_cooldown:
         return "infrastructure_cooldown"
-    if latest_run is not None and latest_run["outcome"] == "rate_limited":
+    if latest_run is not None and latest_run["outcome"] in _PROVIDER_REQUEUE_OUTCOMES:
         if rl_cooldown <= 0:
             # Cooldown disabled — respawn immediately, skipping blocker_auth so
             # the stamped rate-limit text doesn't re-trap the task.
             return None
         ended_at = _kb._to_epoch(latest_run["ended_at"])
         if ended_at is not None and (now - ended_at) < rl_cooldown:
-            return "rate_limit_cooldown"
+            return "provider_unavailable_cooldown" if latest_run["outcome"] == "provider_unavailable" else "rate_limit_cooldown"
         # Cooldown elapsed — return early so blocker_auth doesn't catch the
         # stamped rate-limit text; this path intentionally retries forever
         # (spaced by the cooldown) until quota returns or a real run supersedes it.
@@ -161,6 +162,9 @@ def check_respawn_guard(
 
     return None
 
+
+# Retryable provider requeues: neither counts against the card, both wait out the same cooldown.
+_PROVIDER_REQUEUE_OUTCOMES = frozenset({"rate_limited", "provider_unavailable"})
 
 _GUARD_TIME_COLS = {"task_runs": "ended_at", "task_events": "created_at", "task_comments": "created_at"}
 

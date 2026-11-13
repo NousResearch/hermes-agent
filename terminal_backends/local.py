@@ -1170,6 +1170,25 @@ def _snapshot_descendants(pid: int) -> list:
         return []
 
 
+def _signal_group_frozen(pgid, sig) -> None:
+    """``killpg(pgid, sig)``, with the group stopped around it on macOS. macOS signals a
+    group's members one by one, so a killed foreground child can wake its waiting shell
+    before the shell is signalled, and the shell runs the next command of ``a; b`` during
+    cancellation. Stopped, every member holds ``sig`` pending and takes it on SIGCONT before
+    running another instruction. Linux signals the group under one lock and skips this.
+    The stop is best-effort: a failure there must never block the signal itself."""
+    darwin = sys.platform == "darwin"
+    if darwin:
+        with contextlib.suppress(OSError):
+            os.killpg(pgid, signal.SIGSTOP)  # windows-footgun: ok — darwin only
+    try:
+        os.killpg(pgid, sig)  # windows-footgun: ok — POSIX only (see _IS_WINDOWS gate in caller)
+    finally:
+        if darwin:
+            with contextlib.suppress(OSError):
+                os.killpg(pgid, signal.SIGCONT)  # windows-footgun: ok — darwin only
+
+
 def _start_posix_group_term(proc) -> _PendingPosixGroupKill | None:
     """Phase 1 of POSIX group teardown: snapshot descendants and send SIGTERM without waiting.
     Returns a pending token when the group needs a TERM grace wait + SIGKILL escalation, or
@@ -1189,7 +1208,7 @@ def _start_posix_group_term(proc) -> _PendingPosixGroupKill | None:
         _sweep_escaped_descendants(descendants, pgid)
         return None
     try:
-        os.killpg(pgid, signal.SIGTERM)  # windows-footgun: ok — POSIX only (see _IS_WINDOWS gate in caller)
+        _signal_group_frozen(pgid, signal.SIGTERM)
     except ProcessLookupError:
         _sweep_escaped_descendants(descendants, pgid)
         return None

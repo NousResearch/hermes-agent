@@ -853,6 +853,10 @@ _PROVIDER_CODE_VERDICTS: dict[str, dict[str, Verdict]] = {
 _400_VALIDATION_CODES = {"unknown_parameter", "unsupported_parameter"}
 _5XX_VALIDATION_CODES = _400_VALIDATION_CODES | {"invalid_request_error"}
 _400_VALIDATION_PATTERNS = tuple(p for p in _REQUEST_VALIDATION_PATTERNS if p != "invalid_request_error")
+# 400 wordings that name no reason, so they read as a bare 400: overflow on a large session, format
+# error on a small one. StepFun answers an input + output reservation past the window with
+# "The input you provided is invalid [code=30003]", the same body it uses for a malformed request.
+_UNNAMED_REJECTION_PATTERNS = ("the input you provided is invalid",)
 
 
 # ── Classification pipeline ─────────────────────────────────────────────
@@ -1643,7 +1647,8 @@ def _tail_400(c: _Ctx, size_text: str) -> Verdict:
         return _V_CONTEXT_OVERFLOW
     # Proxy shapes are read so a descriptive rejection is not a "bare" one.
     bare = next((m for m in (str(x or "").strip().lower() for x in _body_message_candidates(c.body)) if m), "")
-    generic = (len(bare) < 30 or bare in {"error", ""}) and c.large_session(0.4, 80000, 80) and (
+    unnamed = len(bare) < 30 or any(p in bare for p in _UNNAMED_REJECTION_PATTERNS)
+    generic = unnamed and c.large_session(0.4, 80000, 80) and (
         size_text == c.msg or not (_BYTE_SIZE_OVERFLOW.search(c.msg) or "larger than" in c.msg))
     return _V_CONTEXT_OVERFLOW if generic else _V_FORMAT_ERROR
 

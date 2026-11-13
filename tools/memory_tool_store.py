@@ -388,6 +388,17 @@ def _is_drifted_whole_entry_paste(entry: str, old_text: str) -> bool:
     return SequenceMatcher(None, old_text, entry).ratio() >= _FUZZY_MIN_SCORE
 
 
+def _display_entry_candidates(old_text: str) -> tuple[str, ...]:
+    """Only strip MEMORY.md display prefixes when identifying a COMPLETE entry.
+
+    The rendered '§' delimiter and '##' header are not stored entry content.
+    Do not strip interior delimiters or fuzzy-match a partial span into a write.
+    """
+    if old_text.startswith("§\n"):
+        bare = old_text[2:]
+        return (bare, bare[3:]) if bare.startswith("## ") else (bare,)
+    return (old_text[3:],) if old_text.startswith("## ") else ()
+
 def _find_unique_match(entries: list[str], old_text: str) -> tuple[Optional[int], bool]:
     """``(index, ambiguous)`` for entries matching *old_text*. A whole-entry
     EXACT match (``old_text == entry``) takes absolute priority — substring
@@ -400,6 +411,10 @@ def _find_unique_match(entries: list[str], old_text: str) -> tuple[Optional[int]
     matches = _whole_matches(entries, old_text) or _substring_matches(entries, old_text)
     if len({entries[i] for i in matches}) > 1:
         return None, True
+    if not matches:
+        for candidate in _display_entry_candidates(old_text):
+            if candidate in entries:
+                return entries.index(candidate), False
     if not matches and len(old_text) > _FUZZY_GATE_CHARS:
         # Drifted whole-entry paste: one fuzzy best-match before declaring no match.
         if (fi := _fuzzy_entry_match(entries, old_text)) is not None:
@@ -495,7 +510,8 @@ def _patch_entry(entry: str, old_text: str, new_text: str, *, singleton: bool,
     whole-entry patch produces; oversized old_text only, see _is_drifted_whole_entry_paste."""
     if (count := _span_occurrences(entry, old_text)) > 1:
         return None, _repeated_span_message(old_text, count), "ambiguous"
-    whole = not count and _quotes_masked_entry(entry, old_text)
+    whole = not count and (_quotes_masked_entry(entry, old_text)
+                           or entry in _display_entry_candidates(old_text))
     # A drifted whole-entry paste (the model re-emitted the entry with wording drift)
     # resolves like an exact whole-entry patch; the mask and threat-scan guards below
     # still apply to its result, so it cannot slip past them.

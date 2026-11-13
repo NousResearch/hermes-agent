@@ -1192,10 +1192,12 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
 
     @staticmethod
     def _exit_fields(session: ProcessSession) -> dict:
+        """The receipt-bearing exit fields of a finished session (shared with completion events)."""
         return {
             "exit_code": session.exit_code,
             "completion_reason": session.completion_reason,
             "termination_source": session.termination_source,
+            "exited_at": session.exited_at or None,
         }
 
     def _release_finished_handles(self, session: ProcessSession):
@@ -1997,9 +1999,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         return frozenset(s.id for s in list(self._running.values()) if s.owner_task_id == task_id and not s.exited)
 
     # Kill sources that are agent-lifecycle cleanup (session end / compression / error
-    # recovery / turn abandon), not a deliberate stop: those must skip persist_on_release
-    # sessions. An explicit stop (process_manage kill, CLI /stop) passes its own source
-    # string and still reaches them.
+    # recovery / turn abandon / gateway restart), not a deliberate stop: those must skip
+    # persist_on_release sessions. An explicit stop (process_manage kill, CLI /stop) passes
+    # its own source string and still reaches them.
     _LIFECYCLE_KILL_SOURCES = frozenset({"kill_all", "gateway_turn_timeout", "agent_close"})
 
     def kill_started_since(self, task_id: str, baseline_ids, *, source: str) -> int:

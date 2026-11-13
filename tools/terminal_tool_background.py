@@ -293,6 +293,13 @@ _YIELDED_NOTE = (
     "process_manage(action='poll'|'wait'|'log', session_id=...) to check on this command."
 )
 
+_TIMED_OUT_YIELD_NOTE = (
+    "The command did not finish within its {timeout}s timeout, so it was moved to the background WITHOUT "
+    "being killed and is still running (terminal.background_on_timeout). Do not start another copy. You "
+    "will be notified when it exits; use process_manage(action='poll'|'wait'|'log'|'kill', session_id=...) "
+    "to check on or stop it."
+)
+
 
 def yield_to_background_handler(
     *, command: str, env_type: str, cwd: Optional[str], effective_task_id: str,
@@ -318,6 +325,26 @@ def yield_to_background_handler(
             "output": output_so_far, "returncode": None, "yielded_session_id": session.id, "pid": session.pid,
         }
     return _handler
+
+
+def foreground_yield_kwargs(command: str, **ctx) -> dict:
+    """``env.execute`` kwargs enabling yield-to-background (local backend only). With
+    ``terminal.background_on_timeout`` a command still running at its timeout is handed over the
+    same way instead of killed, but only where its completion notice can reach the agent."""
+    handler = yield_to_background_handler(command=command, **ctx)
+    if handler is None:
+        return {}
+    from terminal_backends.hosted_scope import hosted_scope
+    from tools.process_registry_wait_policy import _can_deliver_completion
+    from tools.terminal_tool import _tenv_bool
+    if _tenv_bool("TERMINAL_BACKGROUND_ON_TIMEOUT", "false") and hosted_scope() is None and _can_deliver_completion():
+        return {"yield_handler": handler, "background_on_timeout": True}
+    return {"yield_handler": handler}
+
+
+def yielded_note(result: dict, timeout) -> str:
+    """What the model is told about a foreground command that now runs in the background."""
+    return _TIMED_OUT_YIELD_NOTE.format(timeout=timeout) if result.get("timed_out") else _YIELDED_NOTE
 
 
 def _stamp_routing_if_gateway(process_registry, session, session_key) -> None:

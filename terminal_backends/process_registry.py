@@ -39,7 +39,7 @@ from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
 from terminal_backends.process_registry_output_log import ProcessOutputLogMixin, open_output_log, record_exit_command, worker_output_log
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
 from terminal_backends.process_registry_termination import ProcessTerminationMixin
-from terminal_backends.process_registry_results import load_completed_results, output_tail, save_completed_result
+from terminal_backends.process_registry_results import exit_fields, load_completed_results, output_tail, save_completed_result
 from terminal_backends.process_registry_env_log import (
     fallback_exit_code, log_delta_command, parse_log_delta_reply, unreachable_tick)
 from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
@@ -1168,7 +1168,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 **producer_fields(session.sandbox_key),
                 "command": session.command,
                 **({"handoff_note": session.handoff_note} if session.handoff_note else {}),
-                **self._exit_fields(session),
+                **exit_fields(session),
                 # A consumer that relays the output (a bot DM's reply) must know it is not whole.
                 **_completion_output(session),
                 # Stable producer identity across checkpoint recovery (unlike a
@@ -1177,14 +1177,6 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             }
             _redact_process_result(notification)
             self.completion_queue.put(notification)
-
-    @staticmethod
-    def _exit_fields(session: ProcessSession) -> dict:
-        return {
-            "exit_code": session.exit_code,
-            "completion_reason": session.completion_reason,
-            "termination_source": session.termination_source,
-        }
 
     def _release_finished_handles(self, session: ProcessSession):
         """Close a finished session's OS handles (Popen pipes / PTY master). Best-effort and idempotent:
@@ -1587,7 +1579,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             **self._status_head(session), "pid": session.pid,
             "uptime_seconds": int(time.time() - session.started_at), "output_preview": output_preview}
         if exited:
-            result.update(self._exit_fields(session))
+            result.update(exit_fields(session))
             # Read-only unless acknowledged: _poll_observed is CLI inline dedup only; a plain status check must
             # not suppress the watcher's autonomous turn (#10156), an acknowledged handled result must (#94455).
             # A preview taken before the reader's final drain is partial and must not suppress the completion.
@@ -1702,7 +1694,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         """Result dict for an exited session: exit metadata + the completion-sized output tail."""
         return {
             "status": status, "command": session.command,
-            **ProcessRegistry._exit_fields(session), **_completion_output(session)}
+            **exit_fields(session), **_completion_output(session)}
 
     def kill_process(
         self, session_id: str, *, source: str = "process.kill", consume_output: bool = True,
@@ -2074,9 +2066,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         return frozenset(s.id for s in list(self._running.values()) if s.owner_task_id == task_id and not s.exited)
 
     # Kill sources that are agent-lifecycle cleanup (session end / compression / error
-    # recovery / turn abandon), not a deliberate stop: those must skip persist_on_release
-    # sessions. An explicit stop (process_manage kill, CLI /stop) passes its own source
-    # string and still reaches them.
+    # recovery / turn abandon / gateway restart), not a deliberate stop: those must skip
+    # persist_on_release sessions. An explicit stop (process_manage kill, CLI /stop) passes
+    # its own source string and still reaches them.
     _LIFECYCLE_KILL_SOURCES = frozenset({"kill_all", "gateway_turn_timeout", "agent_close"})
 
     def kill_started_since(self, task_id: str, baseline_ids, *, source: str) -> int:

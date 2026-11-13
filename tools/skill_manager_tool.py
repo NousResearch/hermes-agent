@@ -44,13 +44,13 @@ from tools.builtin.files.lint import LINTERS_INPROC
 from tools.skill_manager_guards import (
     _background_review_delete_guard, _background_review_preflight, _background_review_read_before_write_guard,
     _containing_skills_root, _curator_consolidation_delete_guard, _is_path_redirect, _pinned_guard,
-    _validate_delete_target, _is_background_review, _refusal as _err, background_review_digest,
-    background_review_wrote, changed_since_staged, later_writes_follow, pin_staged_targets)
+    _validate_delete_target, _background_origin, _replaying_background_write, _refusal as _err,
+    background_review_digest, background_review_wrote,
+    changed_since_staged, later_writes_follow, pin_staged_targets)
 from tools.skill_manager_batch import (
     _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING, _op_shape_error,
     _batch_history, _provider_changed, _provider_claim, _skill_manage_batch, _stale_match_error)
-from tools.skill_manager_scan import (
-    _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
+from tools.skill_manager_scan import _introduced_findings, _scan_baseline
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
 from tools.skills_tool import _skills_dir
 from tools.skill_usage import _held_locks, skill_file_lock
@@ -702,10 +702,10 @@ def _delete_skill(name: str, absorbed_into: Optional[str] = None) -> dict[str, A
     # Curator consolidations must be RECOVERABLE (`hermes curator restore`): archive instead
     # of rmtree. Foreground deletes keep hard-delete semantics.
     absorbed_note = f" Content absorbed into '{absorbed_target}'." if absorbed_target else ""
-    if _is_background_review():
+    if _background_origin():
         try:
             from tools.skill_usage import archive_skill
-            ok, archive_msg = archive_skill(name)
+            ok, archive_msg = archive_skill(name, expected_dir=skill_dir)
         except Exception as e:
             return _err(f"failed to archive '{name}': {e}")
         if not ok:
@@ -914,14 +914,13 @@ def _skill_manage_from(payload: dict[str, Any], **extra) -> str:
 
 
 def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> str:
-    """Replay a staged skill write, bypassing the gate (the /skills approve handler). A write the
-    background-review fork staged keeps its mandatory scan; only the scan, not the fork's other
-    guards, follows it, since the approving user has not skill_view'd the target. Refused when a file
-    it would replace was edited after it was staged: approving would discard that newer edit."""
-    from tools.skill_provenance import BACKGROUND_REVIEW
-    token = _skill_gate_bypass.set(True)
-    bg_token = _replaying_background_write.set(origin == BACKGROUND_REVIEW)
-    try:
+    """Keep the mandatory scan, curator policy and audit actor, not transient review read marks."""
+    curator = origin == skill_provenance.BACKGROUND_REVIEW
+    with ExitStack() as scope:
+        scope.callback(_skill_gate_bypass.reset, _skill_gate_bypass.set(True))
+        scope.callback(_replaying_background_write.reset, _replaying_background_write.set(curator))
+        if curator:
+            scope.callback(skill_ledger.reset_ledger_actor, skill_ledger.set_ledger_actor("curator"))
         with _skill_mutation_locks(sorted({pin["name"] for pin in payload.get("replaces") or ()})):
             if changed := changed_since_staged(payload):
                 return tool_error(
@@ -933,9 +932,6 @@ def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> 
             if json.loads(result).get("success"):
                 follow()
             return result
-    finally:
-        _replaying_background_write.reset(bg_token)
-        _skill_gate_bypass.reset(token)
 
 
 def _act_patch(a):

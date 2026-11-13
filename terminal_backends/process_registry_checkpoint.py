@@ -32,7 +32,7 @@ class ProcessCheckpointMixin:
         """Arm one death-notice watcher per undelivered interruption record.
 
         A process killed by lifecycle cleanup (``agent_close`` / ``kill_all`` /
-        ``gateway_shutdown``) or found dead at boot carried a completion
+        ``gateway_shutdown`` / ``gateway_restart``) or found dead at boot carried a completion
         contract (``notify_on_complete`` / ``persist_on_release``): its death must reach the agent
         instead of silently disappearing with the killed watcher. Each pending receipt becomes a
         one-shot synthetic watcher (``interrupted_death`` + ``dead_session``) that delivers through

@@ -101,10 +101,12 @@ def _reuse_guard_harness(
             else:
                 Result.stdout = "existing-container-id\trunning\n"
         elif len(cmd) > 1 and cmd[1] == "inspect":
-            # Three probes share `inspect`: mounts (cwd binds checked before reuse), image identity
-            # (must match for reuse) and network mode.
+            # Four probes share `inspect`: mounts (cwd binds checked before reuse), reuse owner, image
+            # identity (must match for reuse) and network mode.
             if "{{json .Mounts}}" in cmd:
                 Result.stdout = "[]\n"
+            elif '.Config.Labels "hermes-reuse-owners"' in cmd[3]:
+                Result.stdout = candidate_labels.get(docker_env.OWNER_LABEL, "")
             else:
                 Result.stdout = f"{existing_image}\n" if ".Config.Image" in cmd[3] else f"{existing_mode}\n"
         elif len(cmd) > 2 and cmd[1:3] == ["image", "inspect"]:
@@ -134,6 +136,7 @@ def _reuse_guard_harness(
         network=network,
         extra_args=extra_args,
         persist_across_processes=True,
+        shared_container_key="legacy-network-guard",
         image_pinned=image_pinned,
     )
     return commands

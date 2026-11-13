@@ -25,6 +25,7 @@ import shutil
 import stat
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Literal, NamedTuple
 
@@ -48,6 +49,10 @@ _GIT_ORIGIN = re.compile(r'\[remote "origin"\][^[]*?url\s*=\s*(\S+)')
 #: Public: ``desktop_plugin_install`` takes it too, so a clone-publish never interleaves with a
 #: reconcile pass copying the same package's folder.
 ROOT_WRITER = threading.Lock()
+# mkdtemp's eight-character suffix; the hidden prefix is reserved for temporary publishes.
+_STAGING_NAME = re.compile(r"^\..+\.staging-[a-z0-9_]{8}$")
+# Electron publishes into this root too, outside ROOT_WRITER; allow ample time for in-flight copies.
+_ABANDONED_STAGING_AGE_S = 60 * 60
 
 
 def _is_link(path: Path) -> bool:
@@ -492,6 +497,26 @@ def adopt_desktop_half(hermes_root: Path, app_root: Path, profile: str, name: st
     return {"published": [str(published)] if published is not None else [], "refused": []}
 
 
+def _prune_abandoned_staging(app_root: Path) -> None:
+    """Reclaim old hidden staging copies from failed reconciles, without touching active publishers."""
+    cutoff = time.time() - _ABANDONED_STAGING_AGE_S
+    try:
+        with os.scandir(app_root) as entries:
+            candidates = [entry for entry in entries if _STAGING_NAME.fullmatch(entry.name)]
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        logger.warning("desktop-plugins: cannot list staging folders in %s: %s", app_root, exc)
+        return
+
+    for entry in candidates:
+        try:
+            if entry.is_dir(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_mtime <= cutoff:
+                rmtree_readonly(entry.path)
+        except OSError as exc:
+            logger.warning("desktop-plugins: cannot remove abandoned staging %s: %s", entry.path, exc)
+
+
 def reconcile_desktop_halves(hermes_root: Path, app_root: Path) -> list[str]:
     """Materialize every local home's desktop halves into *app_root*, one copy per name: a copy keeps
     following the package it was taken from, and a name with no copy yet takes the first home that has it
@@ -546,4 +571,5 @@ def reconcile_desktop_halves_report(hermes_root: Path, app_root: Path) -> dict:
                 else:
                     shutil.rmtree(folder, ignore_errors=True)
                 touched.append(str(folder))
+        _prune_abandoned_staging(app_root)
         return {"touched": touched, "refused": [entry for entry in refused if entry["name"] not in seen]}

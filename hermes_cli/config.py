@@ -564,6 +564,7 @@ from hermes_cli.config_defaults import DEFAULT_CONFIG, OPTIONAL_ENV_VARS
 from hermes_cli import config_provider_env as _config_provider_env
 from hermes_cli.config_provider_env import core_declared_env_names
 from hermes_cli.config_model_section import _normalize_root_model_keys  # re-exported: frozen compat name
+from hermes_cli.config_section_guard import _exit_if_key_managed, _guard_section_overwrite
 from hermes_cli.config_providers import (
     _API_MODE_ALIASES, _CAMEL_ALIASES, _KNOWN_PROVIDER_KEYS, _PROVIDER_NORMALIZE_WARNED,
     _canonical_api_mode, _coerce_ssl_verify, _custom_provider_entry_to_provider_config,
@@ -2782,23 +2783,6 @@ def _legacy_gateway_platforms_key(requested_key: str) -> Optional[str]:
     return None
 
 
-def _exit_if_key_managed(key: str, action: str) -> None:
-    """A key pinned by the managed layer cannot be set/unset (the next load would reinstate it):
-    hard-reject and name the source. Distinct from ``is_managed()``; env-shaped keys route to the
-    .env writers, which carry their own guard."""
-    from hermes_cli.config_backend import ConfigLockedError
-    from hermes_cli.config_store import check_key_write_locks
-
-    try:
-        if action == "unset":
-            check_key_write_locks(get_config_path().parent, unsets=(key,))
-        else:
-            check_key_write_locks(get_config_path().parent, sets=(key,))
-    except ConfigLockedError as exc:
-        print(str(exc), file=sys.stderr)
-        sys.exit(1)
-
-
 def _touch_skin_file(key: str, value: Any) -> None:
     """``display.skin`` set means "apply NOW": bump the skin file's mtime so the gateway watcher's
     (name, mtime) signature moves even when the name is unchanged. Best-effort."""
@@ -2898,6 +2882,7 @@ def set_config_value(key: str, value: str, force: bool = False):
     key, _redirect_note = _redirect_platform_display_key(key)
     if _redirect_note:
         print(_redirect_note)
+        _exit_if_key_managed(key, "set")
     is_known, suggestion = _validate_config_key(key)
     # DEFAULT_CONFIG is an incomplete schema: runtime-read settings may deliberately have no
     # seeded default. Refuse only the positive wrong-prefix case from #112003; other unknown
@@ -2942,7 +2927,6 @@ def _set_user_key(config_path: Path, user_config: dict, key: str, value: str,
     _model_val = user_config.get("model")
     if key.strip().lower().startswith("model.") and isinstance(_model_val, str) and _model_val:
         user_config["model"] = {"default": _model_val}
-    from hermes_cli.config_section_guard import _guard_section_overwrite
     key = _guard_section_overwrite(key, value, user_config, force)
     value = _refuse_container_type_mismatch(key, value, user_config, force)
     from hermes_cli.config_secret_refs import config_set_secret_value
@@ -3070,6 +3054,7 @@ def _unset_user_key(config_path: Path, user_config: dict, key: str) -> str:
     if _redirect_note:
         # Mirror set_config_value's display.platforms canonicalization (#71047).
         print(_redirect_note.replace("saved as", "resolved as"))
+        _exit_if_key_managed(key, "unset")
     removed = _unset_nested(user_config, key)
     if legacy_key:
         removed = _unset_nested(user_config, legacy_key) or removed

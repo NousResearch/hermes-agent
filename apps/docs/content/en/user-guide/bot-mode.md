@@ -279,7 +279,7 @@ Every machine you register in **Settings → Machines** — local, remote URL, S
 Agents on one machine can message agents on **another machine's gateway** without any desktop in the loop. Register the other gateway as a *peer* (its API server URL + `API_SERVER_KEY`):
 
 ```bash
-hermes peer add spark --url http://spark.lan:8377 --key <API_SERVER_KEY>
+hermes peer add spark --url http://spark.lan:8377   # prompts (masked) for the peer's API_SERVER_KEY
 hermes peer list
 hermes peer dm spark < ~/.hermes/cache/scratch/dm.txt        # message body from a file (nothing shell-interpreted)
 hermes peer dm spark/researcher < ~/.hermes/cache/scratch/dm.txt   # named profile on a multiplexed peer

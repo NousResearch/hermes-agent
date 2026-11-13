@@ -1641,70 +1641,19 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             return None
 
     @staticmethod
-    def _stop_kill_tool_subprocesses(phase: str) -> list:
+    def _stop_kill_tool_subprocesses(phase: str, restart: bool = False) -> list:
         """Kill tool subprocesses + terminal envs + browsers; returns cron job IDs marked interrupted.
 
         Called twice: after a drain timeout (reclaim children before systemd SIGKILLs) and as a final
         catch-all. Best-effort; one failing subsystem cannot block the rest.
+        ``restart`` marks a self-restart (the gateway comes right back): persist_on_release
+        jobs are kept alive for re-adoption instead of host-shutdown orphans.
         """
-
-        def _step(label: str, fn: Callable[[], Any]) -> Any:
-            return GatewayShutdownMixin._quiet_step(f"{label} ({phase}) error", fn)
-
-        def _count_step(fmt: str, fn: Callable[[], int]) -> None:
-            n = fn()
-            if n:
-                logger.info(fmt, phase, n)
-
-        def _kill_processes() -> None:
-            from terminal_backends.process_registry import process_registry
-            # Host shutdown: kill even persist_on_release jobs or they become
-            # PPID=1 orphans (#41225/#46778); an explicit source reaches them.
-            _count_step(
-                "Shutdown (%s): killed %d tool subprocess(es)",
-                lambda: process_registry.kill_all(source="gateway_shutdown"))
-
-        def _mark_cron_interrupted() -> list:
-            # kill_all() is global: a cron job mid-dispatch lost its tool subprocess and its agent thread may
-            # still emit a plausible response from truncated output — mark it interrupted, never success.
-            # Any cron job still dispatched at this instant just had its tool subprocess killed above
-            # (kill_all() has no per-job-ID targeting — it's a global sweep). No-op when no cron job is in
-            # flight. See #60432.
-            from cron.scheduler import mark_running_jobs_interrupted
-            _interrupted = mark_running_jobs_interrupted(
-                f"Gateway shutdown ({phase}) killed the job's tool subprocess before the run finished."
-            )
-            if _interrupted:
-                logger.warning(
-                    "Shutdown (%s): marked %d in-flight cron job(s) interrupted: %s",
-                    phase, len(_interrupted), ", ".join(_interrupted),
-                )
-            return _interrupted
-
-        def _interrupt_delegations() -> None:
-            from agent.subagents.background import interrupt_all as _interrupt_async
-            _count_step(
-                "Shutdown (%s): interrupted %d background delegation(s)",
-                lambda: _interrupt_async(reason=f"gateway shutdown ({phase})", resumable=True),
-            )
-
-        _step("process_registry.kill_all", _kill_processes)
-        _marked_cron_jobs = _step("mark_running_jobs_interrupted", _mark_cron_interrupted) or []
-        _step("async interrupt_all", _interrupt_delegations)
-        def _cleanup_environments() -> None:
-            from terminal_backends.lifecycle import cleanup_all_environments
-            cleanup_all_environments()
-
-        def _cleanup_browsers() -> None:
-            from browser.session_lifecycle import cleanup_all_browsers
-            cleanup_all_browsers()
-
-        _step("cleanup_all_environments", _cleanup_environments)
-        _step("cleanup_all_browsers", _cleanup_browsers)
-        return _marked_cron_jobs
+        from gateway.run_shutdown_sweeps import sweep_tool_subprocesses
+        return sweep_tool_subprocesses(phase, restart, GatewayShutdownMixin._quiet_step)
 
     @staticmethod
-    async def _stop_kill_tool_subprocesses_off_loop(phase: str) -> list:
+    async def _stop_kill_tool_subprocesses_off_loop(phase: str, restart: bool = False) -> list:
         """Run _stop_kill_tool_subprocesses in a worker thread; returns cron job IDs marked interrupted.
 
         ``kill_all`` fans out into per-target ``kill_process`` calls that do blocking work
@@ -1718,7 +1667,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         watchdog remains the hard backstop.
         """
         return await asyncio.to_thread(
-            GatewayShutdownMixin._stop_kill_tool_subprocesses, phase
+            GatewayShutdownMixin._stop_kill_tool_subprocesses, phase, restart
         )
 
     async def _stop_begin_teardown(self, ctx: GatewayShutdownMixin._StopContext) -> None:
@@ -1838,7 +1787,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             logger.debug("Re-signaled interrupt for work still live at settle-window exit")
         # Kill tool subprocesses NOW: deferring past adapter/DB teardown risks the systemd cgroup SIGKILL.
         # Off-loop: the sweep does blocking kills that must not monopolize the event loop (#116327).
-        _interrupted_cron_jobs = await GatewayRunner._stop_kill_tool_subprocesses_off_loop("post-interrupt")
+        _interrupted_cron_jobs = await GatewayRunner._stop_kill_tool_subprocesses_off_loop(
+            "post-interrupt", restart=self._restart_requested)
         logger.info("Shutdown phase: post-interrupt tool kill done at +%.2fs", ctx.elapsed())
         # Last window with the transport up (the cron worker's own notice arrives after teardown).
         with _log_suppressed(logging.DEBUG, "Cron interrupt notification failed: %s"):
@@ -1919,7 +1869,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         self._shutdown_event.set()
         # Global catch-all subprocess kill (safe to repeat) for the graceful path and late respawns.
         # Off-loop: same blocking sweep as the post-interrupt kill (#116327).
-        await GatewayRunner._stop_kill_tool_subprocesses_off_loop("final-cleanup")
+        await GatewayRunner._stop_kill_tool_subprocesses_off_loop(
+            "final-cleanup", restart=self._restart_requested)
         logger.info("Shutdown phase: final-cleanup tool kill done at +%.2fs", ctx.elapsed())
         # Reap the auxiliary-client cache: clients bound to dead worker-thread loops leak httpx transports.
         def _reap_aux_clients() -> None:

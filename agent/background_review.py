@@ -70,6 +70,7 @@ class _BackgroundReviewRun:
     def __init__(self) -> None:
         self.cancel_requested = threading.Event()
         self.request_done = threading.Event()
+        self.stopped = False  # cancelled by Stop or teardown, not by a new live turn
         self._lock = threading.Lock()
         self._review_agent = None
         self._request_finished = self._cancel_dispatched = False
@@ -85,9 +86,10 @@ class _BackgroundReviewRun:
             self._review_agent = review_agent
             return True
 
-    def cancel(self) -> Any:
+    def cancel(self, *, stopped: bool = False) -> Any:
         """Fence startup and return the running fork, if one was admitted."""
         with self._lock:
+            self.stopped = self.stopped or stopped
             self.cancel_requested.set()
             if self._review_agent is None or self._cancel_dispatched:
                 return None
@@ -217,11 +219,14 @@ def _await_background_work(agent: Any, wait: _TurnWait) -> None:
                 return
 
 
+_SUPERSEDED = "background review superseded"
+
+
 def cancel_background_review_for_live_turn(
     agent: Any,
     *,
     message: str = "superseded by a new live turn",
-    tool_reason: str = "background review superseded",
+    tool_reason: str = _SUPERSEDED,
 ) -> None:
     """Cancel the current review and await its request-phase acknowledgement. Foreground priority:
     past the bounded deadline, warn and let the live turn proceed — self-improvement work must
@@ -253,7 +258,7 @@ def cancel_background_review_for_live_turn(
     with _optional_lock(agent, "_background_review_lock"):
         run = getattr(agent, "_background_review_run", None)
         legacy_agent = getattr(agent, "_background_review_agent", None)
-    review_agent = legacy_agent if run is None else run.cancel()
+    review_agent = legacy_agent if run is None else run.cancel(stopped=tool_reason != _SUPERSEDED)
     # Attribute the review fork's usage to the PARENT session. Snapshot BEFORE unregister/close so counters
     # survive teardown. Placed in this finally so a fork that consumed tokens and THEN raised is still
     # attributed (issue #87250). Best-effort: the recorder never raises into the review thread.

@@ -928,6 +928,8 @@ class AIAgent(
                 logger.info("Preempted background review dropped after %d requeues", self._REVIEW_REQUEUE_MAX_ATTEMPTS)
                 return
             if not _review_should_defer(self, kwargs.get("task_cfg")):
+                if review_run.stopped:  # Stop, or the session closing, ended the review for good
+                    return
                 # The live turn that cancelled it is the conversation continuing: owe the review to
                 # that turn's end, which replays a superset of this snapshot (owe_background_review).
                 from agent.background_review import owe_background_review

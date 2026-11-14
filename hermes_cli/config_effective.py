@@ -137,6 +137,16 @@ def _recover_user_raw(
     return copy.deepcopy(raw) if want_deepcopy else raw
 
 
+def effective_config_version(config_path: Optional[Path] = None) -> Optional[tuple[Any, ...]]:
+    """The file signature :func:`load_user_config_effective` caches on (user ``config.yaml`` plus
+    the managed overlay; a fixed value when neither file exists). It changes on every rewrite of
+    either file, including one made by another process, so a cache of a derived value can key on
+    it. Takes no lock, like a warm read."""
+    if config_path is None:
+        config_path = _config.get_config_path()
+    return _config._load_config_cache_sig(config_path)[1]
+
+
 @one_override_scope_per_read
 def load_user_config_effective(config_path: Optional[Path] = None, *, fail_closed: bool = False,
                                backup: bool = True, allow_backup: Optional[bool] = None,

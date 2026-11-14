@@ -63,7 +63,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
-from typing import Optional
+from typing import Any, Optional
 
 from utils import env_var_enabled
 
@@ -524,7 +524,10 @@ class CallIds:
     turn_id: Optional[str] = None
     api_request_id: Optional[str] = None
     conversation_id: Optional[str] = None  # compression-stable root (agent.prompt_cache_scope.conversation_id)
+    detached: bool = False  # call made by a detached fork (agent.inline_tool_executors.detached_hook_kwargs)
 
-    def hook_kwargs(self) -> dict[str, str]:
-        """Same fields with None -> "" (hook/middleware wire contract)."""
-        return {k: v or "" for k, v in asdict(self).items()}
+    def hook_kwargs(self) -> dict[str, Any]:
+        """Id fields with None -> "" (hook/middleware wire contract); ``detached`` only when True."""
+        fields = asdict(self)
+        detached = fields.pop("detached")
+        return {k: v or "" for k, v in fields.items()} | ({"detached": True} if detached else {})

@@ -90,10 +90,11 @@ def _expected_profile(profile: Optional[str]) -> str:
 
 
 class DeliveryObligationVerbs:
-    """The obligation verbs; the host class provides ``_ledger_write``, ``_ledger_read`` and ``_ledger_setup``."""
+    """The obligation verbs; the host class provides ``_ledger_write``, ``_ledger_read``, ``_ledger_probe_read`` and ``_ledger_setup``."""
 
     _ledger_write: Callable[..., Any]
     _ledger_read: Callable[..., Any]
+    _ledger_probe_read: Callable[..., Any]
     _ledger_setup: Callable[..., Any]
 
     def _obligation_write(self, fn: Callable[[sqlite3.Connection], T]) -> T:
@@ -245,7 +246,8 @@ class DeliveryObligationVerbs:
                     # A never-claimed pending row was never sent: redeliver plainly; anything else carries a marker.
                     claimed.append(_claimed_row(oid, session_key, platform, chat_id, thread_id, content, attempts,
                                                 adapter_profile or "default",
-                                                needs_marker=state != "pending" or attempts > 0, flood=flood_row))
+                                                needs_marker=state != "pending" or attempts > 0, flood=flood_row,
+                                                last_error=last_error))
             return tuple(claimed)
         with translated():
             return self._obligation_write(_do)
@@ -353,3 +355,17 @@ class DeliveryObligationVerbs:
                      for (oid, _session_key, _platform, _chat_id, _thread_id, _content, attempts, _created_at,
                           owner_pid, owner_started_at, last_error, adapter_profile, updated_at) in rows
                      if adapter_profile == expected_profile and owner_pid == pid and owner_started_at == started)
+
+    # Non-creating probe read: sessions with an undelivered obligation, keeping the handle's own lock wait.
+    def list_pending_obligation_sessions(self) -> frozenset[str]:
+        def _read(conn):
+            if not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='delivery_obligations'"
+            ).fetchone():
+                return ()
+            return conn.execute(
+                """SELECT DISTINCT session_key FROM delivery_obligations
+                   WHERE state IN ('pending', 'attempting', 'failed')""").fetchall()
+        with translated():
+            rows = self._ledger_probe_read(_read)
+        return frozenset(key for (key,) in rows)

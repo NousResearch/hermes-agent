@@ -23,8 +23,21 @@ from tools.registry import registry
 logger = logging.getLogger(__name__)
 
 
-def tool_hook_ids(agent, effective_task_id: str, tool_call_id: Optional[str]) -> dict[str, str]:
-    """Identity kwargs every tool hook/middleware call carries (all coerced to ``""``)."""
+def is_detached_fork(agent) -> bool:
+    """True for a detached fork (``_persist_disabled``: background review, ``/btw``, plugin session
+    fork), which shares its parent's ``session_id``. ``is True``: only the real flag counts, not any
+    truthy attribute."""
+    return getattr(agent, "_persist_disabled", False) is True
+
+
+def detached_hook_kwargs(agent) -> dict[str, bool]:
+    """``{"detached": True}`` for a detached fork; ``{}`` otherwise, so live-turn hooks see no new kwarg."""
+    return {"detached": True} if is_detached_fork(agent) else {}
+
+
+def tool_hook_ids(agent, effective_task_id: str, tool_call_id: Optional[str]) -> dict[str, Any]:
+    """Identity kwargs every tool hook/middleware call carries (ids coerced to ``""``), plus
+    ``detached=True`` when *agent* is a detached fork."""
     return {
         "task_id": effective_task_id or "",
         "session_id": getattr(agent, "session_id", "") or "",
@@ -32,6 +45,7 @@ def tool_hook_ids(agent, effective_task_id: str, tool_call_id: Optional[str]) ->
         "turn_id": getattr(agent, "_current_turn_id", "") or "",
         "api_request_id": getattr(agent, "_current_api_request_id", "") or "",
         "conversation_id": conversation_id(agent),
+        **detached_hook_kwargs(agent),
     }
 
 

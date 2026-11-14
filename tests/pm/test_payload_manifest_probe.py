@@ -71,6 +71,67 @@ def test_a_payload_beside_its_repo_tree_still_resolves(tmp_path, monkeypatch):
     assert environments.store_root(tree) == (payload / "tools").resolve()
 
 
+def test_a_tree_in_a_home_the_sandbox_no_longer_names_is_not_probed(tmp_path, monkeypatch):
+    """The suite's fixtures rebind HOME/Path.home/HERMES_HOME for every test.
+
+    The home guard pins its refusal roots once, before that, and refuses lexically — so the probe
+    has to recognise the same home or it goes blind and reads the real ``manifest.json``. The tree
+    here is the fleet layout: one level inside a home, under a parent not named ``.hermes``.
+    """
+    from pm import environments
+
+    account = tmp_path / "account"
+    home = account / ".hermes"
+    tree = home / "hermes-agent" / ".worktrees" / "t_1234"
+    tree.mkdir(parents=True)
+    _payload(tree.parent, "t_1234")
+    monkeypatch.setattr(environments, "launch_hermes_homes", lambda: (home,))
+    sandbox = tmp_path / "sandbox"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: sandbox))
+    monkeypatch.setenv("HOME", str(sandbox))
+    monkeypatch.setenv("HERMES_HOME", str(sandbox / ".hermes"))
+
+    read: list[Path] = []
+    original = Path.read_text
+
+    def recording_read(self, *args, **kwargs):
+        read.append(self)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", recording_read)
+    assert environments.payload_venv(tree) is None
+    assert tree.parent / "manifest.json" not in read
+    assert tree / "manifest.json" in read  # the tree's own probe still runs
+
+
+def test_the_launch_homes_are_pinned_before_a_test_can_move_them(tmp_path):
+    """A rebind after import must not change which directories count as homes."""
+    import json
+    import os
+    import subprocess
+    import sys
+
+    from pm.paths import repo_root
+
+    script = (
+        "import json, os\n"
+        "import hermes_constants as h\n"
+        "before = [str(p) for p in h.launch_hermes_homes()]\n"
+        "os.environ['HOME'] = os.environ['HERMES_HOME'] = os.path.join(os.getcwd(), '.nope')\n"
+        "after = [str(p) for p in h.launch_hermes_homes()]\n"
+        "print(json.dumps([before, after]))\n"
+    )
+    # A launch environment of its own: the pins must come from the env the process started with.
+    env = {key: value for key, value in os.environ.items() if key != "HERMES_HOME"}
+    env["HOME"] = str(tmp_path)
+    env["PYTHONPATH"] = str(repo_root())
+    output = subprocess.run([sys.executable, "-B", "-c", script], cwd=repo_root(), env=env,
+                            capture_output=True, text=True, check=True, timeout=300)
+    before, after = json.loads(output.stdout)
+    assert before == after
+    assert before == [str(tmp_path / ".hermes")]  # pinned from the launch HOME, not the rebound one
+
+
 @pytest.mark.parametrize("name", ["hermes-agent", "checkout"])
 def test_a_tree_inside_a_custom_home_root_is_not_a_payload_repo(tmp_path, monkeypatch, name):
     """A custom root (Docker's ``/opt/data``) has no ``.hermes`` name to give it away."""

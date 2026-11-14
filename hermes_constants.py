@@ -81,6 +81,46 @@ def _get_platform_default_hermes_home() -> Path:
     return _platform_default_hermes_home(os.environ, Path.home)
 
 
+def _capture_launch_homes() -> tuple[Path, ...]:
+    """The Hermes homes this process was launched with, read once at import.
+
+    A layout decision that must not read a home still has to recognise one after something
+    rebinds the environment it is asked under. The test suite is the case: its home guard pins
+    its roots at conftest import — this platform's default ``~/.hermes`` and a genuinely custom
+    ``HERMES_HOME`` — and then refuses every read under them lexically, before any fixture can
+    move ``HOME``. A fixture stack that sandboxes ``HOME``/``HERMES_HOME`` therefore leaves the
+    live resolvers naming the sandbox only, so a probe consulting them goes blind while the
+    guard still bites, and the read it was trying to avoid lands on the real home.
+
+    These pins are exactly those two values, captured before any such rebind. They locate no
+    state — that is still resolved from the live environment — they only answer "is this
+    directory a Hermes home?".
+    """
+    pins: list[Path] = []
+    try:
+        pins.append(_get_platform_default_hermes_home())
+    except (OSError, RuntimeError, KeyError):
+        pass
+    inherited = os.environ.get("HERMES_HOME", "").strip()
+    if inherited:
+        try:
+            pins.append(_expand_hermes_home(inherited))
+        except (OSError, RuntimeError, ValueError):
+            pass
+    return tuple(dict.fromkeys(pins))
+
+
+_LAUNCH_HOMES: tuple[Path, ...] = _capture_launch_homes()
+
+
+def launch_hermes_homes() -> tuple[Path, ...]:
+    """Hermes homes this process was launched with, pinned at import (:func:`_capture_launch_homes`).
+
+    For "must not read this directory" decisions only — never for locating state.
+    """
+    return _LAUNCH_HOMES
+
+
 def _account_home() -> Path:
     """The OS account's home from the password database, never ``$HOME``: harnesses and profile isolation
     repoint HOME (root under ``sudo`` has uid 0 too, which keeps the #108674 remap). Falls back to the

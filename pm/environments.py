@@ -14,7 +14,12 @@ import re
 import shlex
 from pathlib import Path
 
-from hermes_constants import get_default_hermes_root, get_process_hermes_home, project_venv_dir
+from hermes_constants import (
+    get_default_hermes_root,
+    get_process_hermes_home,
+    launch_hermes_homes,
+    project_venv_dir,
+)
 
 
 def install_key(project_root: Path) -> str:
@@ -150,11 +155,17 @@ def record_activation_inputs(stamps: Path, mtimes: dict[str, int], project_root:
 def _hermes_home_candidates() -> tuple[Path, ...]:
     """The Hermes homes a tree could be installed under, decided without touching the disk.
 
-    ``get_default_hermes_root`` follows a sandboxed ``HERMES_HOME``; ``HOME`` is read live so a
-    test that moved ``HERMES_HOME`` but not ``HOME`` still recognises the real home; the extra
-    ``~/.hermes`` covers a custom root or a profile home the environment no longer names.
+    Two sources, because a home can stop being named by the environment without stopping being a
+    home. The live environment covers the sandbox in force right now: ``get_default_hermes_root``
+    follows a sandboxed ``HERMES_HOME``, ``HOME`` is read live so a test that moved ``HERMES_HOME``
+    but not ``HOME`` still recognises the real home, and the extra ``~/.hermes`` covers a custom
+    root or a profile home. :func:`launch_hermes_homes` covers the homes this process was launched
+    with, pinned at import, before any fixture could rebind them — the same values the suite's home
+    guard pins its refusal roots to. Without the pins a test that sandboxes ``HOME`` makes this go
+    blind to the real home while the guard still refuses reads under it, so the probe reads the
+    very directory it was trying to leave alone.
     """
-    homes = [get_default_hermes_root(), get_process_hermes_home()]
+    homes = [get_default_hermes_root(), get_process_hermes_home(), *launch_hermes_homes()]
     try:
         homes.append(Path.home() / ".hermes")
     except (OSError, RuntimeError):
@@ -168,7 +179,8 @@ def _inside_hermes_home(path: Path) -> bool:
     Lexical on purpose: the caller probes a layout and must not read a directory it is trying to
     establish is none of its business. A directory named ``.hermes`` counts whatever the
     environment says, because that is the native home even while a test has sandboxed
-    ``HERMES_HOME`` past it.
+    ``HERMES_HOME`` past it; a home the environment no longer names still counts through the
+    launch pins (see :func:`_hermes_home_candidates`).
     """
     if path.name == ".hermes":
         return True

@@ -314,6 +314,22 @@ def test_native_tail_matches_counted_read(tmp_path, monkeypatch):
             assert (offset, page.to_dict(), page._snapshot) == (start, counted.to_dict(), counted._snapshot), (n, lines)
 
 
+@pytest.mark.parametrize("native", [True, False], ids=["native", "shell"])
+def test_mostly_ascii_columnar_data_is_refused_and_text_with_that_suffix_still_reads(tmp_path, monkeypatch, native):
+    """A plain-encoded string column has no NUL in its first KB, so only the format's magic keeps read_file from
+    paging raw column bytes as text. A text file with the same suffix (a git-lfs pointer) must keep reading."""
+    _bind_local(monkeypatch, tmp_path)
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "1" if native else "0")
+    rows = b"".join(f"user_{i:05d},a@example.com;".encode() for i in range(200))
+    for name, magic in (("u.parquet", b"PAR1"), ("u.parq", b"PAR1"), ("u.orc", b"ORC"), ("u.feather", b"FEA1")):
+        (tmp_path / name).write_bytes(magic + rows + magic)
+        refused = _j(read_file_tool(str(tmp_path / name), task_id=f"bin-{name}"))
+        assert not refused["content"] and "Binary file" in refused["error"], refused
+    for name in ("lfs.parquet", "lfs.avif", "lfs.whl", "synth.orc"):
+        (tmp_path / name).write_text("version https://git-lfs.github.com/spec/v1\nsize 12\n", encoding="utf-8")
+        assert _j(read_file_tool(str(tmp_path / name), task_id=f"text-{name}"))["content"].startswith("1|version")
+
+
 @settings(max_examples=20)
 @given(
     prefix_len=st.integers(min_value=995, max_value=1002),

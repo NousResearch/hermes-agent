@@ -2018,6 +2018,7 @@ Subcommands:
 | `adopt` | Bring this agent's chats from before the gateway took over under its gateway (run on the host). `--dry-run` only counts. |
 | `import [path] [--from claude-code\|codex]` | Import a Claude Code or Codex CLI session into Hermes. |
 | `stats` | Show session-store statistics. |
+| `cost [--session ID] [--limit N] [--source S]` | Per-session prompt-cache hit rate, estimated cost, and the estimated cost had the cache never hit. See [Sessions → Cache Hit and Cost Report](../user-guide/sessions.md#cache-hit-and-cost-report). |
 | `rename <session-id> <title>` | Set or change a session title. |
 | `optimize` | Reclaim disk space: merge FTS5 index segments + VACUUM. Non-destructive — no session data changes. |
 | `optimize-storage` | Migrate the full-text search index to the compact v23 external-content layout; on large databases this reclaims a large fraction of `state.db`. |

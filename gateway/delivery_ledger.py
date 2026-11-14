@@ -364,6 +364,28 @@ def sweep_failed_for_runtime(platform: str, now: Optional[float] = None, *,
     return [_claimed_dict(row) for row in claimed]
 
 
+def pending_resume_sessions() -> set[str]:
+    """Sessions whose turn already has a saved reply that is not delivered yet.
+
+    Auto-resume must leave these alone: resuming would generate a second answer while recovery
+    still owes the first. Covers in-flight claims and flood waits as well as failed rows.
+    Read-only and non-blocking, for the synchronous resume pass: it never creates the database
+    and never waits on a writer. A failure is uncertainty, so callers defer the resume.
+    """
+    from persistence_assembly import open_persistence_reader, store_exists
+
+    scope = _scope()
+    if not store_exists(scope):
+        return set()
+    if not _DB_LOCK.acquire(blocking=False):
+        raise RuntimeError("delivery recovery ledger is busy")
+    try:
+        with open_persistence_reader(scope.profile_dir, patience_s=0.0) as reader:
+            return set(reader.coordination.list_pending_obligation_sessions())
+    finally:
+        _DB_LOCK.release()
+
+
 def pending_retries(now: Optional[float] = None) -> list[dict[str, Any]]:
     """This process's failed rows that still await redelivery, one entry per adapter identity with the
     earliest deadline (``not_before``). The runner arms one redelivery timer per entry, so a row adopted

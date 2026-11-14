@@ -100,3 +100,9 @@ def test_local_and_generic_fuse_filesystems_never_flagged(tmp_path, fstype):
 
 def test_missing_mountinfo_conservative_false(tmp_path):
     assert _detect_network_fs("/srv/nas", mountinfo_path=str(tmp_path / "nope")) is False
+
+
+@pytest.mark.platforms("not linux")  # detection reads Linux mountinfo only
+def test_off_linux_an_nfs_row_is_not_flagged(tmp_path):
+    mi = _mountinfo(tmp_path, [ROOT_EXT4, BIND_NFS])
+    assert _detect_network_fs("/srv/nas/agent", mountinfo_path=mi) is False

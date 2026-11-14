@@ -8,6 +8,7 @@ current build takes those turns out of the model context once, keeps the asks on
 refused rows, and leaves alone every chat it cannot prove locked.
 """
 import json
+import os
 
 from agent.turn_failure_copy import CONTENT_REFUSED_DISPLAY_KIND
 from persistence.conversation.messages import ConversationRequest, TranscriptView
@@ -106,7 +107,8 @@ def test_refusal_folded_into_a_summary_is_left_alone_and_a_busy_chat_waits(tmp_p
     summary_view = _model(db, "compacted")
     seed_session(db, "busy", "cli")
     _refused_turn(db, "busy", "the blocked ask")
-    assert db.coordination.try_acquire_turn_lease(session_id="busy", holder="pid=1:turn=live", ttl_seconds=300.0)
+    live_turn = f"pid={os.getpid()}:turn=live"  # a holder alive on every host
+    assert db.coordination.try_acquire_turn_lease(session_id="busy", holder=live_turn, ttl_seconds=300.0)
     _as_legacy_store(db)
 
     db = _open(tmp_path)
@@ -117,7 +119,7 @@ def test_refusal_folded_into_a_summary_is_left_alone_and_a_busy_chat_waits(tmp_p
         assert _model(db, "busy") == [("user", "the blocked ask"), ("assistant", _BOUNDARY)]
         assert db.state_meta.get(LEGACY_REFUSAL_REPAIR_DONE) is None
         assert json.loads(db.state_meta.get("legacy_refusal_repair_pending")) == ["busy"]
-        db.coordination.release_turn_lease(session_id="busy", holder="pid=1:turn=live")
+        db.coordination.release_turn_lease(session_id="busy", holder=live_turn)
     finally:
         db.close()
     db = _open(tmp_path)

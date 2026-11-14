@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shlex
+from collections.abc import Iterator
 from pathlib import Path
 
 from hermes_constants import (
@@ -284,6 +285,28 @@ def base_venv(project_root: Path) -> Path:
     return payload_venv(project_root) or project_venv_dir(Path(project_root).resolve()) or Path(project_root).resolve() / "venv"
 
 
+def _stamp_walk(root: Path) -> Iterator[Path]:
+    """The directories whose ``install-stamp.json`` can state *root*'s store, nearest first.
+
+    The tree's own directory always counts; the ancestors count only while they are outside a
+    Hermes home. A home is not a payload root and never stamps a tree nested inside it: the
+    checkout the default installer puts at ``<home>/hermes-agent`` -- and any worktree beneath it
+    -- is owned by that home's install, so the walk ends at the home boundary and the caller falls
+    back to the default store (the same store the home checkout's own source stamp resolves to,
+    since a source stamp names no ``runtimeDir``). Probing past the boundary reads Hermes state:
+    the suite's home guard refuses it lexically, before it could see the stamp is absent.
+
+    Bounding at the home, not at the first ancestor, keeps every deployment layout the walk
+    exists for -- a payload or app bundle stamps above its ``<repo>`` tree, and no payload lives
+    in a home.
+    """
+    yield root
+    for directory in root.parents:
+        if _inside_hermes_home(directory):
+            return
+        yield directory
+
+
 def store_root(project_root: Path, *, honor_runtime_override: bool = True) -> Path:
     """Resolve a payload-relative or stamped store before PM imports.
 
@@ -304,7 +327,7 @@ def store_root(project_root: Path, *, honor_runtime_override: bool = True) -> Pa
         return _payload_path(payload[1], store, "store")
     from pm.paths import install_stamp_path
 
-    for directory in (root, *root.parents):
+    for directory in _stamp_walk(root):
         stamp = install_stamp_path(directory)
         if stamp.is_file():
             try:

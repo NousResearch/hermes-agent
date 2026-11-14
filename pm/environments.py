@@ -14,7 +14,7 @@ import re
 import shlex
 from pathlib import Path
 
-from hermes_constants import get_default_hermes_root, project_venv_dir
+from hermes_constants import get_default_hermes_root, get_process_hermes_home, project_venv_dir
 
 
 def install_key(project_root: Path) -> str:
@@ -147,6 +147,60 @@ def record_activation_inputs(stamps: Path, mtimes: dict[str, int], project_root:
         os.utime(stamp, ns=(mtime, mtime))
 
 
+def _hermes_home_candidates() -> tuple[Path, ...]:
+    """The Hermes homes a tree could be installed under, decided without touching the disk.
+
+    ``get_default_hermes_root`` follows a sandboxed ``HERMES_HOME``; ``HOME`` is read live so a
+    test that moved ``HERMES_HOME`` but not ``HOME`` still recognises the real home; the extra
+    ``~/.hermes`` covers a custom root or a profile home the environment no longer names.
+    """
+    homes = [get_default_hermes_root(), get_process_hermes_home()]
+    try:
+        homes.append(Path.home() / ".hermes")
+    except (OSError, RuntimeError):
+        pass
+    return tuple(homes)
+
+
+def _inside_hermes_home(path: Path) -> bool:
+    """Whether *path* is a Hermes home or sits inside one.
+
+    Lexical on purpose: the caller probes a layout and must not read a directory it is trying to
+    establish is none of its business. A directory named ``.hermes`` counts whatever the
+    environment says, because that is the native home even while a test has sandboxed
+    ``HERMES_HOME`` past it.
+    """
+    if path.name == ".hermes":
+        return True
+    try:
+        target = os.path.normcase(os.path.abspath(path))
+    except (OSError, TypeError):
+        return False
+    for home in _hermes_home_candidates():
+        try:
+            candidate = os.path.normcase(os.path.abspath(home))
+        except (OSError, TypeError):
+            continue
+        if target == candidate or target.startswith(candidate + os.sep):
+            return True
+    return False
+
+
+def _beside_tree_manifest(root: Path) -> Path | None:
+    """Where a sealed payload keeps the manifest naming *root* as its ``repo`` tree, or ``None``.
+
+    A payload is a deployment layout: ``<payload>/manifest.json`` sits one level above the
+    ``<payload>/<repo>`` tree. A Hermes home is not a payload root, yet the default source
+    installer checks the tree out AT ``$HERMES_HOME/hermes-agent`` — so there "the directory
+    beside the tree" is the home itself, and ``<home>/manifest.json`` is either absent or Hermes
+    state, never a launch contract for this tree. Probing it reads the home (and the test suite's
+    home guard refuses it lexically, before it can see the file is missing). No payload ships
+    inside a home, so the probe is skipped there.
+    """
+    parent = root.parent
+    return None if _inside_hermes_home(parent) else parent / "manifest.json"
+
+
 def _payload_manifest(root: Path) -> tuple[dict, Path] | None:
     """The manifest of the sealed payload whose tree is the resolved *root*, with the
     payload directory its entries resolve from, or ``None``.
@@ -157,7 +211,8 @@ def _payload_manifest(root: Path) -> tuple[dict, Path] | None:
     checkout, or one with a mistyped field, must read as "not a payload", never as an
     error. Readers then take each field with ``.get`` and treat an absent one as unset.
     """
-    for path in (root.parent / "manifest.json", root / "manifest.json"):
+    beside = _beside_tree_manifest(root)
+    for path in ((beside,) if beside is not None else ()) + (root / "manifest.json",):
         try:
             manifest = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):

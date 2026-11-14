@@ -61,10 +61,14 @@ def is_runtime() -> bool:
 
 
 def _resident_runtime() -> tuple[Path, Path] | None:
+    from pm.environments import _beside_tree_manifest
     from pm.paths import repo_root
 
     project = repo_root()
-    payload = project.parent if (project.parent / "manifest.json").is_file() else None
+    # The beside-the-tree manifest probe asks "is this tree a payload's repo?"; it is skipped
+    # inside a Hermes home, where the default install puts the checkout and no payload lives.
+    beside = _beside_tree_manifest(project)
+    payload = beside.parent if beside is not None and beside.is_file() else None
     if payload is not None:
         runtime = payload / "pm-runtime"
     else:

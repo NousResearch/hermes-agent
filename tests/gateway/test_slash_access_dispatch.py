@@ -745,6 +745,18 @@ async def test_help_lists_the_write_approval_switch_to_who_may_use_it(tmp_path, 
 
 
 @pytest.mark.asyncio
+async def test_memory_help_hides_background_mode_without_approval_grant():
+    async def memory_hint(grants):
+        runner = _gated(grants)
+        event = _make_event("/help", _make_source(user_id="999"))
+        help_text = await runner._handle_message(event)
+        return next((line.split("`")[1] for line in help_text.splitlines() if line.startswith("`/memory [")), "")
+
+    assert (await memory_hint(["memory", "memory approval"])).endswith("[id|on|off|background]")
+    assert (await memory_hint(["memory"])).endswith("[id]")
+
+
+@pytest.mark.asyncio
 async def test_denial_and_whoami_name_folded_grants_by_their_invocation():
     runner = _gated(["subgoal", "codex-runtime"])
     src = _make_source(user_id="999")

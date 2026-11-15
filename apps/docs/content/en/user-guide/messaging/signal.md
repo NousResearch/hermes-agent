@@ -156,7 +156,7 @@ signal:
   group_allowed_chats: ["groupId1"]
 ```
 
-In an allowed group the bot answers every message by default. Set `SIGNAL_REQUIRE_MENTION=true` (or `require_mention: true` under `platforms.signal.extra` in `config.yaml`) to answer only messages that @mention it.
+In an allowed group the bot answers every message by default. Set `SIGNAL_REQUIRE_MENTION=true` (or `require_mention: true` under `platforms.signal.extra` in `config.yaml`) to answer only messages that @mention it, reply to one of its messages, or start with a `/command`.
 
 ---
 

@@ -2923,7 +2923,7 @@ def _set_user_key(config_path: Path, user_config: dict, key: str, value: str,
     _model_val = user_config.get("model")
     if key.strip().lower().startswith("model.") and isinstance(_model_val, str) and _model_val:
         user_config["model"] = {"default": _model_val}
-    from hermes_cli.config_section_guard import _guard_section_overwrite
+    from hermes_cli.config_section_guard import _exit_if_key_managed, _guard_section_overwrite
     key = _guard_section_overwrite(key, value, user_config, force)
     value = _refuse_container_type_mismatch(key, value, user_config, force)
     from hermes_cli.config_secret_refs import config_set_secret_value
@@ -2942,6 +2942,7 @@ def _set_user_key(config_path: Path, user_config: dict, key: str, value: str,
     for _note in _dropped_shadow_notes(user_config, key, legacy_key, drop_legacy_disabled_for_key):
         print(_note)
     if key.strip().lower() in ("model.api_base", "api_base"):
+        _exit_if_key_managed("model.base_url", "set")
         # Normalize the api_base → base_url alias at set-time too (issue #8919), so a fresh `hermes config
         # set model.api_base ...` lands on the canonical key the runtime resolver actually reads, instead of
         # being silently ignored.

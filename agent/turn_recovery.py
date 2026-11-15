@@ -1013,6 +1013,7 @@ def _welcome_outage_copy(agent: Any, base_url: Any, classified: Any) -> str:
 
 # Terminal status label per non-retryable reason (default names the HTTP status).
 _NONRETRYABLE_LABELS = {
+    FailoverReason.reasoning_configuration: "Reasoning configuration rejected; configure an available reasoning effort",
     FailoverReason.content_policy_blocked: "The provider's safety filter refused this request",
     FailoverReason.upstream_blocked: "A firewall/CDN in front of the provider blocked this request",
     FailoverReason.region_blocked: "The provider does not serve requests from your region",

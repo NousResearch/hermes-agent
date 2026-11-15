@@ -51,7 +51,7 @@ from gateway.platforms._shared import (
 from gateway.platforms.base_log_safety import safe_url_for_log
 from gateway.platforms.helpers import (
     MessageDeduplicator, authorization_ready, clarify_text_with_choices, inline_document_text, skipped_attachment_notice,
-    capped_attachment_notice)
+    capped_attachment_notice, is_fence_delimiter)
 from plugins.platforms.slack.adapter_config_readers import (
     _extra_or_env_channel_set_getter, _extra_or_env_flag_getter)
 from gateway.platforms.base import (
@@ -266,7 +266,7 @@ def _wrap_markdown_tables(text: str) -> str:
     i = 0
     while i < len(lines):
         line = lines[i]
-        if line.lstrip().startswith("```"):
+        if is_fence_delimiter(line.lstrip()):
             in_fence = not in_fence
         elif (
             not in_fence and "|" in line and i + 1 < len(lines)

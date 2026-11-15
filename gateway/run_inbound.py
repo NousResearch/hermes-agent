@@ -1803,6 +1803,8 @@ class GatewayInboundMixin(
         # First, on the sender's own text: nothing added below (history, notes, quotes) is read for references.
         if (attached := await authored_reference_context(self, event, source, session_key)) is None:
             return None
+        # Settle owner status before the sender label renders it.
+        self._resolve_owner_status(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         message_text = self._prefix_inbound_sender_context(event, source, message_text)
         image_paths, audio_paths, audio_file_paths, video_paths = self._classify_inbound_media(event, _pending_stt_prepared)
         if image_paths:

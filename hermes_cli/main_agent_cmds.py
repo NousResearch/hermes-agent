@@ -73,13 +73,21 @@ def cmd_memory(args):
 def _cmd_memory_ledger(args):
     """Inspector for the built-in memory audit ledger (.memory_ledger.jsonl)."""
     from tools.memory_ledger import format_entries, ledger_path, read_entries
+    from tools.memory_tool import memory_dir_for_scope
+    scope = getattr(args, "scope", None) or "profile"
+    try:
+        mdir = memory_dir_for_scope(scope)
+    except ValueError as exc:
+        print(f"error: {exc}")
+        return
     rows = read_entries(
         target=getattr(args, "target", None),
         action=getattr(args, "action", None),
         actor=getattr(args, "actor", None),
         limit=getattr(args, "limit", 20),
+        memory_dir=mdir,
     )
-    print(f"Ledger: {ledger_path()}")
+    print(f"Ledger: {ledger_path(mdir)}  (scope: {scope})")
     print(format_entries(rows, verbose=getattr(args, "verbose", False)))
     print(f"\n({len(rows)} row(s) shown)")
 

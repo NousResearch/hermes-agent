@@ -1177,6 +1177,12 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
         and "memory" not in (agent.disabled_toolsets or [])
     )
     if not skip_memory or _memory_toolset_requested:
+        # P3: pin this session's memory scope now (profile, or project:<slug> when the
+        # session workspace belongs to a desktop Project and memory.scope == "project"),
+        # so prompt reads and writes resolve the same store for the whole session.
+        with suppress(Exception):
+            from tools.memory_tool import pin_memory_scope_for_task
+            pin_memory_scope_for_task(getattr(agent, "session_id", None))
         # Memory is optional — don't break agent init
         with suppress(Exception):
             from tools.memory_tool import (

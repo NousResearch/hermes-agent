@@ -85,8 +85,9 @@ def _memory_dir() -> Path:
     return memory_tool.get_memory_dir()
 
 
-def ledger_path() -> Path:
-    return _memory_dir() / LEDGER_FILENAME
+def ledger_path(memory_dir: Optional[Path] = None) -> Path:
+    """Ledger file for *memory_dir* (defaults to the active scope's memories dir)."""
+    return (memory_dir if memory_dir is not None else _memory_dir()) / LEDGER_FILENAME
 
 
 def _ledger_lock():
@@ -207,11 +208,13 @@ def _maintain_size() -> None:
 
 def read_entries(*, target: Optional[str] = None, action: Optional[str] = None,
                  actor: Optional[str] = None, limit: int = 50,
-                 since_id: Optional[str] = None) -> list[dict[str, Any]]:
+                 since_id: Optional[str] = None,
+                 memory_dir: Optional[Path] = None) -> list[dict[str, Any]]:
     """Parsed ledger rows, oldest first; filters are exact matches. ``limit`` caps
-    the returned rows (taken from the END = newest). Missing/unreadable -> []."""
+    the returned rows (taken from the END = newest). Missing/unreadable -> [].
+    *memory_dir* overrides the active scope (inspector --scope)."""
     try:
-        raw = ledger_path().read_bytes().decode("utf-8-sig")
+        raw = ledger_path(memory_dir).read_bytes().decode("utf-8-sig")
     except (OSError, UnicodeError):
         return []
     rows: list[dict[str, Any]] = []

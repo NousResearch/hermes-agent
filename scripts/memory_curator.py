@@ -37,6 +37,33 @@ from utils import atomic_write_text
 ENTRY_DELIMITER = "\n§\n"
 SNAPSHOT_DIRNAME = ".snapshots"
 
+_SCOPE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+def scope_dir(home: Path, scope: str) -> Path:
+    """Memories dir for a scope: 'profile' -> <home>/memories, 'project:<slug>' ->
+    <home>/projects/<slug>/memories. ValueError on anything else (no traversal)."""
+    scope = (scope or "profile").strip()
+    if scope == "profile":
+        return Path(home) / "memories"
+    if scope.startswith("project:"):
+        slug = scope.split(":", 1)[1]
+        if _SCOPE_SLUG_RE.match(slug):
+            return Path(home) / "projects" / slug / "memories"
+    raise ValueError(f"invalid scope {scope!r}: expected 'profile' or 'project:<slug>'")
+
+
+def list_scopes(home: Path) -> list[str]:
+    """Scopes present on disk under *home*: 'profile' plus one 'project:<slug>' per
+    <home>/projects/<slug>/memories."""
+    scopes = ["profile"]
+    pdir = Path(home) / "projects"
+    if pdir.is_dir():
+        for child in sorted(pdir.iterdir()):
+            if child.is_dir() and _SCOPE_SLUG_RE.match(child.name) and (child / "memories").is_dir():
+                scopes.append(f"project:{child.name}")
+    return scopes
+
 # Function words carry no fact, so they are not evidence of "new content" in a
 # replacement. Everything else (>= 4 letters) must already exist in the entries the
 # plan changes.
@@ -204,7 +231,7 @@ def snapshot_path(path: Path) -> Path:
 
 def apply_plan(plan_path: str | Path, home: Path, policy: Policy, *,
                yes: bool = False, min_usage: float = 0.0,
-               max_usage: float = 80.0) -> tuple[bool, str]:
+               max_usage: float = 80.0, scope: str = "profile") -> tuple[bool, str]:
     """Apply the plan at *plan_path* to the store under *home*.
 
     Returns ``(written, message)``. Nothing is written unless every guard passes AND
@@ -223,7 +250,10 @@ def apply_plan(plan_path: str | Path, home: Path, policy: Policy, *,
         return False, "the plan target must be 'memory' or 'user'"
 
     name = "USER.md" if target == "user" else "MEMORY.md"
-    path = Path(home) / "memories" / name
+    try:
+        path = scope_dir(home, scope) / name
+    except ValueError as exc:
+        return False, str(exc)
     entries = read_entries(path)
     limit = policy.user_char_limit if target == "user" else policy.memory_char_limit
     new_entries, error = validate_plan(plan, entries, policy, limit=limit)
@@ -256,8 +286,8 @@ def apply_plan(plan_path: str | Path, home: Path, policy: Policy, *,
     else:
         snapshot.write_text("", encoding="utf-8")
     write_entries(path, new_entries)
-    return True, (f"applied the plan ({len(entries)} -> {len(new_entries)} entries); "
-                  f"snapshot: {snapshot}")
+    return True, (f"applied the plan to scope {scope} "
+                  f"({len(entries)} -> {len(new_entries)} entries); snapshot: {snapshot}")
 
 
 def _hermes_home() -> Path:
@@ -290,19 +320,21 @@ def policy_from_config() -> Policy:
     )
 
 
-def _report(home: Path, policy: Policy, target: str, as_json: bool) -> int:
+def _report(home: Path, policy: Policy, target: str, as_json: bool, *,
+            scope: str = "profile") -> int:
     payloads = []
     for name in ("MEMORY.md", "USER.md"):
         which = "memory" if name == "MEMORY.md" else "user"
         if target not in ("both", which):
             continue
-        path = home / "memories" / name
+        path = scope_dir(home, scope) / name
         entries = read_entries(path)
         limit = policy.memory_char_limit if which == "memory" else policy.user_char_limit
         total = len(ENTRY_DELIMITER.join(entries))
         report = analyze(entries, policy)
         payloads.append({
             "target": which,
+            "scope": scope,
             "path": str(path),
             "entries": len(entries),
             "chars": total,
@@ -340,6 +372,10 @@ def main(argv: list[str] | None = None) -> int:
     report = sub.add_parser("report", help="show the cleanup candidates")
     report.add_argument("--target", choices=("memory", "user", "both"), default="both")
     report.add_argument("--json", action="store_true")
+    report.add_argument("--scope", default="profile",
+                        help="memory scope to report: 'profile' (default) or 'project:<slug>'")
+    report.add_argument("--list-scopes", action="store_true",
+                        help="list the scopes present on disk and exit")
     apply_cmd = sub.add_parser("apply", help="apply a reviewed plan")
     apply_cmd.add_argument("--plan", required=True)
     apply_cmd.add_argument("--yes", action="store_true", help="write the plan (without it: dry-run)")
@@ -347,14 +383,27 @@ def main(argv: list[str] | None = None) -> int:
                            help="only act when the store is at least this percentage full")
     apply_cmd.add_argument("--max-usage", type=float, default=80.0,
                            help="refuse the plan unless it leaves the store under this percentage")
+    apply_cmd.add_argument("--scope", default="profile",
+                           help="memory scope to curate: 'profile' (default) or 'project:<slug>'; "
+                                "the default never sweeps other scopes")
     args = parser.parse_args(argv)
 
     home = _hermes_home()
     policy = policy_from_config()
+    try:
+        scope_dir(home, args.scope)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     if args.command == "report":
-        return _report(home, policy, args.target, args.json)
+        if getattr(args, "list_scopes", False):
+            for name in list_scopes(home):
+                print(name)
+            return 0
+        return _report(home, policy, args.target, args.json, scope=args.scope)
     written, message = apply_plan(args.plan, home, policy, yes=args.yes,
-                                  min_usage=args.min_usage, max_usage=args.max_usage)
+                                  min_usage=args.min_usage, max_usage=args.max_usage,
+                                  scope=args.scope)
     print(message)
     return 0 if written else 1
 

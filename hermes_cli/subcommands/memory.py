@@ -43,4 +43,6 @@ def build_memory_parser(subparsers, *, cmd_memory: Callable) -> None:
                                 help="Filter by actor (agent|curator|user|system|cron)")
     _ledger_parser.add_argument("-v", "--verbose", action="store_true",
                                 help="Show the per-entry diff of each row")
+    _ledger_parser.add_argument("--scope", default=None,
+                                help="Memory scope to inspect: 'profile' (default) or 'project:<slug>'")
     memory_parser.set_defaults(func=cmd_memory)

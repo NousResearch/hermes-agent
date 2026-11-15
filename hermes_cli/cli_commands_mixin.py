@@ -34,7 +34,7 @@ from agent.turn_context import extract_api_content_sidecar
 from hermes_cli.cli_agent_setup_mixin import _gateway_open, _retire_agent
 from hermes_cli.cli_commands_session_tools import (
     CLICommandsSessionToolsMixin, _TTYBuf, _accent, _accent_line, _command_arg, _cp, _dim,
-    _dim_line, _gt, _lines, _pr, _probe, _rollback_kept, _save, _say_block, _shlex_args, _t, _tn)
+    _dim_line, _gt, _lines, _pr, _probe, _rollback_kept, _save, _save_many, _say_block, _shlex_args, _t, _tn)
 from hermes_cli.cli_session_switch import (
     _end_current_session, _sync_agent_to_session)
 from hermes_cli.browser_connect import (
@@ -1092,10 +1092,10 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         args = cmd.strip().split()[1:]
         review_words = {"pending", "approve", "apply", "reject", "deny", "drop", "diff", "approval", "mode"}
         if args and args[0].lower() in review_words:
-            from hermes_cli.write_approval_commands import handle_pending_subcommand
+            from hermes_cli.write_approval_commands import handle_pending_subcommand, settings_saver
             from approval import write_approval as wa
             out = handle_pending_subcommand(
-                wa.SKILLS, args, set_mode_fn=lambda enabled: self._save_write_approval("skills", enabled),
+                wa.SKILLS, args, set_mode_fn=settings_saver(_save_many, "skills"),
             )
             if out is not None:
                 return print(out)
@@ -1104,7 +1104,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
 
     def _handle_memory_command(self, cmd: str):
         """Handle /memory slash command — pending review + approval-gate toggle."""
-        from hermes_cli.write_approval_commands import handle_pending_subcommand
+        from hermes_cli.write_approval_commands import handle_pending_subcommand, settings_saver
         from approval import write_approval as wa
         args = cmd.strip().split()[1:]
         store = getattr(self.agent, "_memory_store", None) if getattr(self, "agent", None) else None
@@ -1119,12 +1119,8 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             store = load_on_disk_store()
         out = handle_pending_subcommand(
             wa.MEMORY, args, memory_store=store,
-            set_mode_fn=lambda enabled: self._save_write_approval("memory", enabled))
+            set_mode_fn=settings_saver(_save_many, "memory"))
         print(out if out is not None else _t("memory.unknown_subcommand"))
-
-    def _save_write_approval(self, subsystem: str, enabled: bool):
-        """Persist <subsystem>.write_approval to config (for /memory|/skills approval)."""
-        return _save(f"{subsystem}.write_approval", bool(enabled))
 
     # ---- prompt-queueing handlers: /learn, /plan, /init -----------------------------------
     def _queue_prompt_turn(self, msg: str, command: str, ack: str = "") -> None:

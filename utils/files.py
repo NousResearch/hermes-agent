@@ -2,6 +2,7 @@
 owner, file signatures for caches, and the JSON and YAML file helpers."""
 
 import errno
+import io
 import hashlib
 import json
 import logging
@@ -14,6 +15,7 @@ import threading
 import time
 from contextlib import suppress
 from pathlib import Path
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 import hermes_yaml as yaml
@@ -587,18 +589,34 @@ def _roundtrip_dump(path: Path, yaml_rt, config, *, extra_content: str | None = 
 
 
 def atomic_roundtrip_yaml_update(path: str | Path, key_path: str, value: Any) -> None:
-    """Update one dotted YAML key while preserving comments, ordering, quoting and Unicode.
+    """Update one dotted YAML key; see :func:`atomic_roundtrip_yaml_update_many`."""
+    atomic_roundtrip_yaml_update_many(path, {key_path: value})
+
+
+def atomic_roundtrip_yaml_update_many(
+        path: str | Path, updates: Mapping[str, Any] | Iterable[tuple[str, Any]], *,
+        exact: bool = False) -> None:
+    """Update dotted YAML keys in ONE file replacement, preserving comments, ordering, quoting
+    and Unicode. *updates* is a mapping or ``(key, value)`` pairs, applied in order with the
+    result of the same keys written one by one BY CONSTRUCTION: each key is one single-key write
+    (load, set, dump) replayed in memory on the previous step's text, so YAML anchors, aliases
+    and ``<<`` merge keys resolve exactly as separate writes would resolve them. Only the final
+    text is published, once, and only if one of those writes would have published (removing a
+    key under a missing parent writes nothing).
+
+    *exact*: before publishing, compare the document AS READERS SEE IT (safe-load: anchors, aliases
+    and ``<<`` merges resolved) before and after: it must differ only by the requested keys at their
+    plain nested paths (``a.b`` -> ``a: {b: ...}``). Anything else changing (a shared or merged
+    mapping) or a key landing elsewhere (an existing literal ``"a.b"`` key) raises
+    :class:`RoundtripLayoutError` and nothing is written. The check runs on the exact text this
+    write would publish, so a layout edit landing before the write's own load is caught too.
 
     Narrower than :func:`atomic_yaml_write` on purpose: for user-edited config files where a
-    single setting mutation must not disturb the rest. Still writes via temp file + atomic replace.
-    ``value=None`` removes the key (a ``key: null`` leftover reads as absent everywhere but
-    litters the file and diverges from whole-document writers that drop the key).
+    setting mutation must not disturb the rest. One load, one temp file + atomic replace, so a
+    reader or another writer never sees some of *updates* without the others. ``None`` removes a
+    key (a ``key: null`` leftover reads as absent everywhere but litters the file and diverges
+    from whole-document writers that drop the key).
     """
-    from ruamel.yaml.comments import CommentedMap
-    # Honor escaped dots and prefer existing literal dotted keys (model IDs like ``glm-5.3``) over
-    # blind splitting — same navigation as ``hermes config set``'s ``_set_nested``; otherwise
-    # /model + TUI persistence wrote ``glm-5: {'3': ...}`` phantom siblings.
-    # See #91607.
     # health: allow HX018 -- the config writer's round-trip YAML path; it leaves utils when the YAML helpers get an owner
     from hermes_cli.config import _greedy_literal_match, _split_key_path
 
@@ -606,28 +624,129 @@ def atomic_roundtrip_yaml_update(path: str | Path, key_path: str, value: Any) ->
     from hermes_constants import mkdir_under_hermes_home
 
     mkdir_under_hermes_home(path.parent)
-    yaml_rt, config = _roundtrip_load(path)
-    current = config
-    keys = _split_key_path(key_path)
-    i = 0
+    from ruamel.yaml.comments import CommentedMap
+
+    text = path.read_text(encoding="utf-8") if path.exists() else None
+    pairs = updates.items() if isinstance(updates, Mapping) else updates
+    last = None  # (yaml_rt, config) of the latest step that would have published
+    original, pairs = text, list(pairs)
+    if exact:
+        _require_mapping_root(original)
+    for key_path, value in pairs:
+        yaml_rt = yaml.roundtrip_yaml()
+        data = yaml_rt.load(text) if text is not None else None
+        config = data if isinstance(data, CommentedMap) else CommentedMap(data or {})
+        if _set_roundtrip_key(config, _split_key_path(key_path), value, _greedy_literal_match):
+            buf = io.StringIO()
+            yaml_rt.dump(config, buf)
+            text, last = buf.getvalue(), (yaml_rt, config)
+    if exact:  # also when nothing would publish: a no-op must be the requested effect, too
+        _require_exact_effect(original, text, pairs, _split_key_path)
+    if last is not None:
+        _roundtrip_dump(path, *last)
+
+
+def _kind(value) -> type:
+    """Scalar class as readers distinguish it: bool is not int (``True == 1`` in Python, but a gate
+    reads ``True`` and ``1`` differently); str subclasses (ruamel scalar styles) are str."""
+    for base in (bool, int, float, str):
+        if isinstance(value, base):
+            return base
+    return type(value)
+
+
+def _same(a, b) -> bool:
+    """Deep equality that also requires every scalar to keep its kind (see :func:`_kind`)."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    if _kind(a) is float and _kind(b) is float and a != a and b != b:
+        return True  # NaN, unchanged (NaN != NaN)
+    return _kind(a) is _kind(b) and a == b
+
+
+def _unshared(value):
+    """Copy of nested dicts/lists with every node fresh (aliases split), leaves as they are: what
+    ``expected`` needs, since a plain nested write changes exactly one place."""
+    if isinstance(value, dict):
+        return {k: _unshared(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_unshared(v) for v in value]
+    return value
+
+
+class RoundtripLayoutError(ValueError):
+    """An ``exact`` keyed write would change more (or other) settings than the keys it was given."""
+
+
+def _require_mapping_root(text) -> None:
+    """A top-level list/scalar cannot take a nested key without replacing the whole document
+    (main's single-key write would fail on it or discard it): refuse before any edit."""
+    root = yaml.safe_load(text) if text is not None else None
+    if root is not None and not isinstance(root, dict):
+        raise RoundtripLayoutError("config.yaml's top level is not a mapping; nothing was written")
+
+
+def _require_exact_effect(before_text, after_text, pairs, split_key_path) -> None:
+    """Raise :class:`RoundtripLayoutError` unless the resolved document after the write equals the
+    resolved document before it with exactly *pairs* applied at their plain nested paths."""
+    def resolved(text):
+        data = yaml.safe_load(text) if text is not None else None
+        return data if isinstance(data, dict) else {}
+
+    expected = _unshared(resolved(before_text))  # NOT deepcopy: its memo keeps aliases shared
+    for key_path, value in pairs:
+        *parents, leaf = split_key_path(key_path)
+        node = expected
+        for seg in parents:
+            if not isinstance(node.get(seg), dict):
+                if value is None or seg in node:
+                    # Nothing to remove, or an EXISTING non-mapping parent (a list, a scalar): a plain
+                    # nested write cannot pass through it, so the expected document keeps it as is
+                    # and a writer that replaced it is caught as a difference.
+                    break
+                node[seg] = {}
+            node = node[seg]
+        else:
+            if value is None:
+                node.pop(leaf, None)
+            else:
+                node[leaf] = _unshared(value)
+    actual = resolved(after_text)
+    if not _same(actual, expected):
+        differ = sorted(str(k) for k in set(actual) | set(expected)
+                        if k not in actual or k not in expected or not _same(actual[k], expected[k]))
+        raise RoundtripLayoutError(
+            "config.yaml's layout (a top-level dotted key, a YAML anchor/alias or a '<<' merge) would make "
+            f"this write change other settings or miss its own (differs under: {', '.join(differ)}); "
+            "nothing was written")
+
+
+def _set_roundtrip_key(config, keys: list, value: Any, greedy_match) -> bool:
+    """Set (``None`` removes) one key path in a round-trip map. Honors escaped dots and prefers
+    existing literal dotted keys (model IDs like ``glm-5.3``) over blind splitting, the same
+    navigation as ``hermes config set``'s ``_set_nested`` (#91607). Returns False only when a
+    single-key write would not publish at all (a removal under a missing or scalar parent)."""
+    from ruamel.yaml.comments import CommentedMap
+    current, i = config, 0
     while True:
         remaining = keys[i:]
-        seg, consumed = _greedy_literal_match(dict(current), remaining) or (remaining[0], 1)
+        seg, consumed = greedy_match(dict(current), remaining) or (remaining[0], 1)
         if i + consumed == len(keys):
             if value is None:
                 current.pop(seg, None)
             else:
                 current[seg] = value
-            break
+            return True
         next_value = current.get(seg)
         if not isinstance(next_value, CommentedMap):
             if value is None:
-                return  # nothing to remove under a missing/scalar parent
+                return False  # nothing to remove under a missing/scalar parent: no write
             next_value = CommentedMap()
             current[seg] = next_value
         current = next_value
         i += consumed
-    _roundtrip_dump(path, yaml_rt, config)
 
 
 # ruamel's round-trip dumper resolves plain scalars under YAML 1.2, where only true/false/null are

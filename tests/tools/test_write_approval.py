@@ -32,6 +32,14 @@ def _set_approval(subsystem, enabled):
     c.setdefault(subsystem, {})["write_approval"] = enabled
     cfg.save_config(c)
 
+def _save_mode(subsystem, settings, captured):
+    """A set_mode_fn that records the mode and saves it, so the command's read-back sees it."""
+    import hermes_cli.config as cfg
+    captured.update(settings)
+    c = cfg.load_config()
+    c.setdefault(subsystem, {}).update(settings)
+    cfg.save_config(c)
+
 # ---------------------------------------------------------------------------
 # Config resolution
 # ---------------------------------------------------------------------------
@@ -274,21 +282,22 @@ def test_handle_approval_on(hermes_home):
     captured = {}
     out = handle_pending_subcommand(
         wa.MEMORY, ["approval", "on"],
-        set_mode_fn=lambda enabled: captured.update(enabled=enabled),
+        set_mode_fn=lambda settings: _save_mode(wa.MEMORY, settings, captured),
     )
-    assert captured["enabled"] is True
-    assert "on" in out
+    assert captured == {"write_approval_scope": "all", "write_approval": True}
+    assert out.startswith("memory.write_approval set to 'on' ("), out
 
 def test_handle_approval_off(hermes_home):
     from hermes_cli.write_approval_commands import handle_pending_subcommand
     from approval import write_approval as wa
+    _set_approval(wa.SKILLS, True)
     captured = {}
     out = handle_pending_subcommand(
         wa.SKILLS, ["approval", "off"],
-        set_mode_fn=lambda enabled: captured.update(enabled=enabled),
+        set_mode_fn=lambda settings: _save_mode(wa.SKILLS, settings, captured),
     )
-    assert captured["enabled"] is False
-    assert "off" in out
+    assert captured == {"write_approval": False}
+    assert out == "skills.write_approval set to 'off'.", out
 
 # ---------------------------------------------------------------------------
 # Inline (interactive CLI) approval path — regression for the bug where the

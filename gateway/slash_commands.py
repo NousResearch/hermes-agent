@@ -269,25 +269,28 @@ class GatewaySlashCommandsMixin(
         return CheckpointManager(enabled=True, **fields)
 
     def _write_approval_setter(self, section: str, event: MessageEvent):
-        """``set_mode_fn`` for /memory and /skills: persist ``<section>.write_approval``. Raw read is
-        correct for the write-back round-trip (merged defaults must not be persisted back to the
-        user's file); the cached agent is dropped so the setting takes effect next message."""
+        """``set_mode_fn`` for /memory and /skills: persist the ``<section>.write_approval*`` settings
+        it is handed (the gate boolean and its scope) as ONE ``ConfigStore.patch_keys`` write
+        (``store_saver``): a managed or locked key refuses the whole mode before anything is written.
+        The cached agent is dropped so the setting takes effect next message."""
         from gateway.run import _gateway_config_home
-        # Persist to config (default) unless --session opted out, mirroring the text /model command path
-        # above so a picked model survives across sessions like a typed one (#49066).
-        from hermes_cli.config import read_user_config_raw
+        from hermes_cli.config_store import ConfigStore
+        from hermes_cli.write_approval_commands import store_saver
         config_path = _gateway_config_home() / "config.yaml"
         session_key = self._session_key_for_source(event.source)
+        save = store_saver(section, lambda: ConfigStore.for_path(config_path))
 
-        def _set_approval(enabled: bool):
-            user_config = read_user_config_raw(config_path)
-            user_config.setdefault(section, {})["write_approval"] = bool(enabled)
-            atomic_config_write(config_path, user_config)
+        def _set_approval(settings: dict):
+            save(settings)
             # Evict any cached agent for this session so the next message rebuilds with the correct
             # session_id end-to-end — mirrors /branch and /reset. Without this, the cached AIAgent (and its
             # memory provider, which cached `_session_id` during initialize()) keeps writing into the wrong
-            # session's record. See #6672.
-            self._evict_cached_agent(session_key)
+            # session's record. See #6672. The mode is already saved: an eviction failure is logged, never
+            # reported as a failed (unsaved) mode change.
+            try:
+                self._evict_cached_agent(session_key)
+            except Exception:
+                logger.warning("Saved %s approval mode but could not evict the cached agent", section, exc_info=True)
         return _set_approval
 
     async def _deliver_approval_confirmation(self, event: MessageEvent, confirmation_text: str, verb: str):

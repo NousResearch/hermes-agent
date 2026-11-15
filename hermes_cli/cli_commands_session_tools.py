@@ -38,6 +38,12 @@ def _save(key: str, value) -> bool:
     return save_config_value(key, value)
 
 
+def _save_many(updates: dict, **kwargs) -> bool:
+    """cli.save_config_values (one write for several keys), resolved lazily."""
+    from cli import save_config_values
+    return save_config_values(updates, **kwargs)
+
+
 def _dim(text: str) -> str:
     """Wrap ``text`` in the dim ANSI escape."""
     from cli import _DIM, _RST

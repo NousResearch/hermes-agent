@@ -38,13 +38,13 @@ class TestSaveConfigValueAtomic:
         assert result["auxiliary"]["compression"]["model"] == "google/gemini-3-flash-preview"
 
     def test_file_not_truncated_on_error(self, config_env, monkeypatch):
-        """If atomic_yaml_write raises, the original file is untouched."""
+        """If the config writer raises, the original file is untouched."""
         original_content = config_env.read_text()
 
         def exploding_write(*args, **kwargs):
             raise OSError("disk full")
 
-        monkeypatch.setattr("utils.atomic_roundtrip_yaml_update", exploding_write)
+        monkeypatch.setattr("utils.atomic_roundtrip_yaml_update_many", exploding_write)
 
         from cli import save_config_value
         result = save_config_value("display.skin", "broken")

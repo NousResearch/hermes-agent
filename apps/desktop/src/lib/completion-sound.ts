@@ -4,7 +4,7 @@
 
 import { getAudioContext } from '@/lib/audio-context'
 import { isBrowserHostedDesktop } from '@/lib/platform'
-import { ownsAmbientCue } from '@/store/ambient'
+import { doNotDisturbActive, ownsAmbientCue } from '@/store/ambient'
 import {
   $completionSoundVariantId,
   $completionSoundVolume,
@@ -512,18 +512,28 @@ export function playCompletionSound(dedupeKey?: string) {
   if ($completionSoundVariantId.get() === NO_COMPLETION_SOUND_VARIANT_ID || $completionSoundVolume.get() <= 0) {
     return
   }
+
   const play = () => playVariant($completionSoundVariantId.get())
 
-  if (!dedupeKey) {
+  if (!dedupeKey && !window.hermesDesktop?.doNotDisturbActive) {
     return play()
   }
 
-  if (isBrowserHostedDesktop() && !canPlayBrowserWebAudio()) {
+  if (dedupeKey && isBrowserHostedDesktop() && !canPlayBrowserWebAudio()) {
     return
   }
 
-  // A user can mute this window while the ownership request is in flight.
-  void ownsAmbientCue(`sound:${dedupeKey}`).then(owns => owns && !$hapticsMuted.get() && play())
+  void (async () => {
+    // Claim first: a window kept quiet by Do Not Disturb still owns the cue, so no peer plays it instead.
+    if (dedupeKey && !(await ownsAmbientCue(`sound:${dedupeKey}`))) {
+      return
+    }
+
+    // A user can mute this window while either request is in flight.
+    if (!(await doNotDisturbActive()) && !$hapticsMuted.get()) {
+      play()
+    }
+  })()
 }
 
 interface AirPuffSpec {

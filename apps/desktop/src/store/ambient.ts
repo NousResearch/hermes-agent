@@ -16,3 +16,13 @@ export async function ownsAmbientCue(key: string): Promise<boolean> {
     return true
   }
 }
+
+// Sounds the app synthesizes bypass the OS notification centre, so Do Not
+// Disturb / Focus cannot mute them on its own. Fails open (plays) off Electron.
+export async function doNotDisturbActive(): Promise<boolean> {
+  try {
+    return (await window.hermesDesktop?.doNotDisturbActive?.()) === true
+  } catch {
+    return false
+  }
+}

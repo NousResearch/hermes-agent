@@ -30,7 +30,6 @@ import {
   globalShortcut,
   ipcMain,
   type IpcMainEvent,
-  type IpcMainInvokeEvent,
   Menu,
   type MenuItemConstructorOptions,
   nativeTheme,
@@ -46,6 +45,7 @@ import {
 import type { BrowserWindowConstructorOptions, Session } from 'electron'
 
 import { type ActiveRuntimeState, classifyActiveRuntime } from './active-runtime-state'
+import { registerAmbientCueIpc } from './ambient-ipc'
 import { ExpectedApiNotFound } from './api-expected-404'
 import {
   destroyKeepaliveAgents,
@@ -273,7 +273,6 @@ import { preReadyDockLaunchSteps } from './dock-launch-order'
 import { editMenuTemplate } from './edit-menu'
 import { embedHostOrigin } from './embed-host'
 import { installEmbedReferer } from './embed-referer'
-import { createAmbientClaimArbiter } from './event-dedupe'
 import { openExternalUrl as externalOpen, type ExternalOpenDeps, reportPreOpenStatFailure } from './external-open'
 import {
   buildTerminalScript,
@@ -15119,11 +15118,7 @@ ipcMain.handle('hermes:api', withCloudSignInSentinel(async (_event, request) => 
   }
 }))
 
-// Speech claims outlive instant cues so throttled peer windows cannot replay a reply.
-const ownsAmbientCue: ReturnType<typeof createAmbientClaimArbiter> = createAmbientClaimArbiter()
-ipcMain.handle('hermes:ambient:claim', (_event: IpcMainInvokeEvent, key: unknown): boolean =>
-  ownsAmbientCue(String(key ?? ''))
-)
+registerAmbientCueIpc()
 
 const nativeNotifications = registerNativeNotifications({
   getMainWindow: (): BrowserWindow | null => mainWindow,

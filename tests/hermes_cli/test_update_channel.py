@@ -298,13 +298,14 @@ class TestSetChannelCLI:
         assert cfg.read_bytes() == before
 
         writes = []
-        original = utils.atomic_roundtrip_yaml_update
+        original = utils.atomic_roundtrip_yaml_update_many
 
-        def write(path, key, value):
-            writes.append((path, key))
-            return original(path, key, value)
+        def write(path, updates):
+            pairs = updates.items() if hasattr(updates, "items") else updates
+            writes.extend((path, key) for key, _value in pairs)
+            return original(path, updates)
 
-        monkeypatch.setattr(utils, "atomic_roundtrip_yaml_update", write)
+        monkeypatch.setattr(utils, "atomic_roundtrip_yaml_update_many", write)
         with pytest.raises(SystemExit) as exc:
             main.cmd_update(self._args(set_channel="canary"))
         assert exc.value.code == 0

@@ -56,6 +56,10 @@ class Changes:
     set: Mapping[str, Any] = field(default_factory=dict)
     unset: tuple[str, ...] = ()
     extra_content_on_create: Optional[str] = None
+    # File backend: refuse (ConfigLayoutError, nothing written) unless the resolved document changes
+    # by exactly these keys at their plain nested paths (see atomic_roundtrip_yaml_update_many's
+    # ``exact``). Backends without a YAML file have no layout to check and ignore it.
+    exact: bool = False
 
 
 @runtime_checkable
@@ -172,6 +176,14 @@ class ConfigValueError(ConfigWriteError):
         super().__init__(message, code=code)
 
 
+class ConfigLayoutError(ConfigValueError):
+    """An exact keyed write refused: the file's YAML layout would make it change other settings or
+    miss the entry readers use; nothing was written."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, code="config_layout_ambiguous")
+
+
 def user_config_ignored() -> bool:
     """``--ignore-user-config`` / ``HERMES_IGNORE_USER_CONFIG=1``."""
     return os.environ.get("HERMES_IGNORE_USER_CONFIG") == "1"
@@ -236,13 +248,22 @@ class FileBackend:
 
     @staticmethod
     def write_path(path: Path, changes: Changes) -> None:
-        from utils import atomic_roundtrip_yaml_save, atomic_roundtrip_yaml_update
+        from utils import atomic_roundtrip_yaml_save, atomic_roundtrip_yaml_update_many
+        if changes.exact and changes.document is not None:  # refused BEFORE anything is published
+            raise ConfigValueError("an exact write takes keyed sets/unsets only, not a document; nothing was written")
         if changes.document is not None:
             atomic_roundtrip_yaml_save(path, changes.document, extra_content_on_create=changes.extra_content_on_create)
-        for key, value in changes.set.items():
-            atomic_roundtrip_yaml_update(path, key, value)
-        for key in changes.unset:
-            atomic_roundtrip_yaml_update(path, key, None)
+        # Sets, then unsets, in the order separate writes applied them, but ONE file replacement:
+        # a concurrent writer never lands between two of these keys.
+        updates = [*changes.set.items(), *((key, None) for key in changes.unset)]
+        if updates and changes.exact:
+            from utils.files import RoundtripLayoutError
+            try:
+                atomic_roundtrip_yaml_update_many(path, updates, exact=True)
+            except RoundtripLayoutError as e:
+                raise ConfigLayoutError(str(e)) from e
+        elif updates:  # every other write keeps main's exact call
+            atomic_roundtrip_yaml_update_many(path, updates)
         drop_other_access(path)
 
     def config_path(self, home: Path) -> Path:
@@ -552,15 +573,18 @@ def write_config_key(config_path: PathLike, key_path: str, value: Any) -> None:
     write_config_keys(config_path, {key_path: value})
 
 
-def write_config_keys(config_path: PathLike, updates: Mapping[str, Any]) -> None:
+def write_config_keys(config_path: PathLike, updates: Mapping[str, Any], *, exact: bool = False) -> None:
     """Set several related dotted keys (``None`` removes one) as ONE write.
 
     A remote backend sends them as one CAS PATCH, so a refusal of any of them (a lock, a value
     check) changes none of them: a grouped edit such as a model switch (default + provider + ...)
-    never lands half-applied. The file backend applies them key by key, as before."""
+    never lands half-applied. The file backend applies them in one file replacement, so a
+    concurrent read-modify-write of the same file keeps all of them or none of them.
+    *exact*: see :attr:`Changes.exact` (file backend only)."""
     _refuse_redacted_sets(config_path, {k: v for k, v in updates.items() if v is not None})
     _write(config_path, Changes(set={k: v for k, v in updates.items() if v is not None},
-                                unset=tuple(k for k, v in updates.items() if v is None)))
+                                unset=tuple(k for k, v in updates.items() if v is None),
+                                exact=exact))
 
 
 def _refuse_redacted_sets(config_path: PathLike, sets: Mapping[str, Any]) -> None:

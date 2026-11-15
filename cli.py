@@ -775,23 +775,30 @@ def save_config_value(key_path: str, value: any) -> bool:
 
     Never the repo's cli-config.yaml: no config reader loads it, so the value would vanish.
     """
+    return save_config_values({key_path: value})
+
+
+def save_config_values(updates: dict, *, exact: bool = False) -> bool:
+    """Persist several dot-separated keys as ONE write (see ``write_config_keys``; *exact* refuses a
+    write the file's YAML layout would spread or misdirect); True on success. A refusal or error
+    writes none of them and says why, like :func:`save_config_value`."""
     config_path = get_hermes_home() / 'config.yaml'
 
-    from hermes_cli.config_backend import ConfigIgnoredError, write_config_key
+    from hermes_cli.config_backend import ConfigIgnoredError, ConfigLayoutError, write_config_keys
     try:
         from hermes_constants import mkdir_under_hermes_home
         mkdir_under_hermes_home(config_path.parent)
-        write_config_key(config_path, key_path, value)
+        write_config_keys(config_path, updates, exact=exact)
         try:  # owner-only: config files contain API keys
             os.chmod(config_path, 0o600)
         except (OSError, NotImplementedError):
             pass
         return True
-    except ConfigIgnoredError as e:
+    except (ConfigIgnoredError, ConfigLayoutError) as e:  # a refusal: say why, nothing was written
         print(f"  {e}")
         return False
-    except Exception as e:
-        logger.error("Failed to save config: %s", e)
+    except Exception as e:  # the settings commands report False; keep the message and the traceback
+        logger.exception("Failed to save config: %s", e)
         return False
 
 

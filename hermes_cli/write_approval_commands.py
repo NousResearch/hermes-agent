@@ -7,11 +7,18 @@ import json
 from typing import List, Optional
 
 from approval import write_approval as wa
+from hermes_cli.config_backend import ConfigIgnoredError, ConfigLockedError, ConfigValueError
 
 
 def _fmt_state(subsystem: str) -> str:
-    on = wa.write_approval_enabled(subsystem)
-    return f"{subsystem}.write_approval = {'on' if on else 'off'}"
+    enabled, scope = wa.write_approval_mode(subsystem)  # one read: a mode that was actually saved
+    if not enabled:
+        return f"{subsystem}.write_approval = off"
+    return f"{subsystem}.write_approval = on ({_scope_label(scope)})"
+
+
+def _scope_label(scope: object) -> str:
+    return "background writes only; your own turns apply directly" if scope == wa.SCOPE_BACKGROUND else "all writes"
 
 
 def _fmt_pending_list(subsystem: str) -> str:
@@ -37,7 +44,8 @@ def handle_pending_subcommand(
     """Dispatch a /memory or /skills write-approval subcommand.
 
     ``memory_store`` applies approved memory writes (CLI passes its live store; gateway a freshly
-    loaded one); ``set_mode_fn`` persists the write_approval boolean. Returns text for the user,
+    loaded one); ``set_mode_fn(settings)`` persists exactly the ``{key: value}`` settings it is given
+    (``write_approval`` and, when turning the gate on, ``write_approval_scope``). Returns text for the user,
     or None when the args are not a write-approval subcommand so the caller falls through to its
     other handling (e.g. /skills search).
     """
@@ -163,27 +171,84 @@ def _diff(rest: list[str]) -> str:
     return f"# Pending skill write {rec['id']}: {rec.get('summary', '')}\n\n" + wa.skill_pending_diff(rec)
 
 
-_APPROVAL_VALUES = {
-    **dict.fromkeys(("on", "true", "yes", "1", "enable", "enabled"), True),
-    **dict.fromkeys(("off", "false", "no", "0", "disable", "disabled"), False)}
+# Settings per word, scope first: a setter that persists key by key and fails half way leaves the
+# old gate with the new scope, never a gate narrower than both the old and the requested state.
+_ON = {wa.SCOPE_KEY: wa.SCOPE_ALL, wa.CONFIG_KEY: True}
+_BACKGROUND = {wa.SCOPE_KEY: wa.SCOPE_BACKGROUND, wa.CONFIG_KEY: True}
+_OFF = {wa.CONFIG_KEY: False}  # the scope is kept for the next "on"
+_APPROVAL_SETTINGS = {
+    **dict.fromkeys(("on", "true", "yes", "1", "enable", "enabled"), _ON),
+    **dict.fromkeys(wa.BACKGROUND_SCOPE_WORDS, _BACKGROUND),
+    **dict.fromkeys(("off", "false", "no", "0", "disable", "disabled"), _OFF)}
+
+
+def settings_saver(save_many_fn, subsystem: str):
+    """A ``set_mode_fn`` over ``save_many_fn({dotted_key: value}) -> bool`` (the classic CLI's
+    ``save_config_values``): saves every key of the mode in ONE write, so a concurrent
+    read-modify-write of config.yaml keeps the whole mode or none of it (never a scope from one
+    request with the gate of another). Returns the writer's result: False means nothing was saved
+    and the writer already said why."""
+    def _save_settings(settings: dict) -> bool:
+        return bool(save_many_fn({f"{subsystem}.{key}": value for key, value in settings.items()}, exact=True))
+    return _save_settings
+
+
+def _managed_refusal(subsystem: str, settings: dict) -> Optional[str]:
+    """Refuse the whole mode change when the managed scope pins any key it writes (every setter:
+    CLI, gateway, TUI). A pinned key overrides the user's file, so saving the others would confirm a
+    mode that is not in effect. Same wording as ``hermes config set`` for a managed key."""
+    from hermes_cli import managed_scope
+    from hermes_cli.config import _managed_source
+
+    for key in settings:
+        key_path = f"{subsystem}.{key}"
+        if managed_scope.is_key_managed(key_path):
+            return (f"Cannot set '{key_path}': it is managed by your administrator "
+                    f"({_managed_source('config.yaml')}) and cannot be changed. "
+                    f"{subsystem}.write_approval was not changed.")
+    return None
+
+
+def _not_in_effect(subsystem: str, settings: dict) -> Optional[str]:
+    """After a save: the mode the gate now uses if it is NOT the requested one, or None. The write
+    itself is exact (it lands on the entry the gate reads, changes nothing else), so a mismatch here
+    means a later writer won (last-writer-wins) or a layer above the file overrides it. Read back
+    through the gate's own reader, so a confirmation always describes the mode in effect."""
+    enabled, scope = wa.write_approval_mode(subsystem)
+    want_enabled = settings[wa.CONFIG_KEY]
+    if enabled != want_enabled or (want_enabled and scope != settings[wa.SCOPE_KEY]):
+        state = "off" if not enabled else f"on ({_scope_label(scope)})"
+        return f"{subsystem}.write_approval was saved, but the mode in effect is {state}. Check config.yaml."
+    return None
 
 
 def _set_approval(subsystem: str, rest: list[str], set_mode_fn) -> str:
-    """Turn the approval gate on/off for a subsystem."""
+    """Turn the approval gate on (every write), on for background writes only, or off."""
     if not rest:
         return (f"{_fmt_state(subsystem)}\n"
-                f"Set with: /{subsystem} approval <on|off>")
+                f"Set with: /{subsystem} approval <on|off|background>")
     arg = rest[0].strip().lower()
-    enabled = _APPROVAL_VALUES.get(arg)
-    if enabled is None:
-        return f"Invalid value '{arg}'. Use: on or off."
+    settings = _APPROVAL_SETTINGS.get(arg)
+    if settings is None:
+        return (f"Invalid value '{arg}'. Use: on, off, or background "
+                "(gate only background writes; your own turns apply directly).")
     if set_mode_fn is None:
-        val = "true" if enabled else "false"
-        return (f"To change the {subsystem} approval gate, run:\n"
-                f"  hermes config set {subsystem}.write_approval {val}")
+        commands = "\n".join(f"  hermes config set {subsystem}.{key} {str(value).lower()}"
+                             for key, value in settings.items())
+        return f"To change the {subsystem} approval gate, run:\n{commands}"
+    pinned = _managed_refusal(subsystem, settings)
+    if pinned:
+        return pinned
     try:
-        if set_mode_fn(enabled) is False:  # the setter already said why
+        if set_mode_fn(dict(settings)) is False:  # refused before writing; the setter already said why
             return f"{subsystem}.write_approval was not changed."
-    except Exception as e:
+    except (ConfigLockedError, ConfigValueError, ConfigIgnoredError) as e:  # refusals, raised before any write
+        return f"Failed to set {subsystem}.write_approval: {e}. {subsystem}.write_approval was not changed."
+    except Exception as e:  # anything else (I/O): main's reply, no claim about the file
         return f"Failed to set {subsystem}.write_approval: {e}"
-    return f"{subsystem}.write_approval set to '{'on' if enabled else 'off'}'."
+    drift = _not_in_effect(subsystem, settings)
+    if drift:
+        return drift
+    if not settings[wa.CONFIG_KEY]:
+        return f"{subsystem}.write_approval set to 'off'."
+    return f"{subsystem}.write_approval set to 'on' ({_scope_label(settings[wa.SCOPE_KEY])})."

@@ -2946,6 +2946,7 @@ def _set_user_key(config_path: Path, user_config: dict, key: str, value: str,
         print(_note)
     # api_base -> base_url alias at set-time too (mirrors _normalize_root_model_keys).
     if key.strip().lower() in ("model.api_base", "api_base"):
+        _exit_if_key_managed("model.base_url", "set")
         # Normalize the api_base → base_url alias at set-time too (issue #8919), so a fresh `hermes config
         # set model.api_base ...` lands on the canonical key the runtime resolver actually reads, instead of
         # being silently ignored.

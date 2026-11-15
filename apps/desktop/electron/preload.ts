@@ -480,6 +480,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   api: request => ipcRenderer.invoke('hermes:api', request).then(unwrapCloudSignInIpc),
   notify: payload => ipcRenderer.invoke('hermes:notify', payload),
   notifySupported: () => ipcRenderer.invoke('hermes:notify:supported'),
+  doNotDisturb: process.platform === 'linux' ? () => ipcRenderer.invoke('hermes:do-not-disturb') : undefined,
   claimStartupLatency: () => ipcRenderer.invoke('hermes:startup-latency:claim'),
   gatewayConnected: () => ipcRenderer.send('hermes:gateway:connected'),
   requestMicrophoneAccess: () => ipcRenderer.invoke('hermes:requestMicrophoneAccess'),

@@ -55,6 +55,47 @@ def stamp_entry(client: Any, entry: Any, api_key: str) -> Any:
     return client
 
 
+def stamp_chosen_client(client: Any, picked: Any) -> Any:
+    """Keep a derived credential's row identity on the client that sends it."""
+    if client is not None and picked is not None and uses_runtime_credentials(picked.pool):
+        stamp_entry(client, picked.entry, picked.api_key)
+    return client
+
+
+def cached_client_pool_key(pool: Any, provider: str, main_runtime: Any, model: Optional[str],
+                           base_url: Optional[str]) -> Any:
+    """The ``PoolKey`` a cached auxiliary client sends: the main turn's row while it is in rotation (a side task
+    bills its conversation's account, and the cache key follows it), else the pool's peek. A derived pair is
+    admitted for ``base_url`` and keeps its endpoint; None when no key may be sent."""
+    from agent import auxiliary_client as aux
+    from agent.credential_pool_plugin import active_runtime_override, main_pool_row
+    from hermes_cli.runtime_provider import PoolKey, choose_pool_key
+    if (row := main_pool_row(provider, main_runtime, pool)) is None:
+        model = aux._normalize_resolved_model(model, provider) if model else None
+        return choose_pool_key(pool, provider, model=model, mode="peek", admit_for=base_url or None)
+    prepared = prepare_entry(pool, row, source_base_url=base_url or None)
+    key = aux._pool_runtime_api_key(prepared) if prepared is not None else ""
+    if not key:
+        return None
+    override = active_runtime_override(prepared)
+    return PoolKey(pool, prepared, key, override.base_url if override is not None else None)
+
+
+def resolve_chosen_api_key_client(req: Any, pconfig: Any, api_key: Any, raw_base_url: str) -> Any:
+    """Build the auxiliary API-key client with an admitted pool credential pair, if chosen."""
+    from agent import auxiliary_client as aux
+    picked = None
+    if req.pool_choice is not None and not req.explicit_api_key:
+        picked = req.pool_choice.choose(req.original_provider, req.provider, req.model, raw_base_url)
+        if picked is not None:
+            api_key = picked.api_key
+            # A derived pair travels together; an explicitly admitted relay stays authoritative.
+            if picked.base_url and not req.explicit_base_url:
+                raw_base_url = picked.base_url
+    client, model = aux._resolve_api_key_client(req, pconfig, req.provider, api_key, raw_base_url)
+    return stamp_chosen_client(client, picked), model
+
+
 def api_key_chain_credentials(provider_id: str, pconfig: Any, model: str,
                               resolve_ambient: Callable[[str], dict]) -> Optional[tuple[str, str, Any, str]]:
     """``(api_key, raw_base_url, pool_entry, via)`` for the auto api-key chain, or None to skip the provider.

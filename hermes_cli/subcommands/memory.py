@@ -31,4 +31,16 @@ def build_memory_parser(subparsers, *, cmd_memory: Callable) -> None:
     _reset_parser.add_argument(
         "--target", choices=["all", "memory", "user"], default="all",
         help="Which store to reset: 'all' (default), 'memory', or 'user'")
+    _ledger_parser = memory_sub.add_parser(
+        "ledger", help="Show the append-only audit ledger of built-in memory writes")
+    _ledger_parser.add_argument("-n", "--limit", type=int, default=20,
+                                help="How many recent rows to show (default 20, 0 = all)")
+    _ledger_parser.add_argument("--target", choices=["memory", "user"], default=None,
+                                help="Filter by store target")
+    _ledger_parser.add_argument("--action", default=None,
+                                help="Filter by action (add|replace|patch|remove|batch)")
+    _ledger_parser.add_argument("--actor", default=None,
+                                help="Filter by actor (agent|curator|user|system|cron)")
+    _ledger_parser.add_argument("-v", "--verbose", action="store_true",
+                                help="Show the per-entry diff of each row")
     memory_parser.set_defaults(func=cmd_memory)

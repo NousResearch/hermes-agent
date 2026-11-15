@@ -453,6 +453,12 @@ class MemoryStore:
 
             mkdir_under_hermes_home(path.parent)
             self._write_file(path, result[0])
+            try:
+                from tools.memory_ledger import append_entry
+                append_entry(target=target, action=getattr(mutate, "_ledger_action", "write"),
+                             before=before, after=result[0])
+            except Exception as _ledger_err:  # telemetry never gates a memory write
+                logger.debug("memory store: ledger append skipped (%s)", _ledger_err)
             return self._success_response(target, result[1], **extra_fields)
 
     def add(self, target: str, content: str) -> dict[str, Any]:
@@ -471,6 +477,7 @@ class MemoryStore:
             if len(ENTRY_DELIMITER.join(entries + [content])) > limit:
                 return self._add_overflow(target, content, limit)
             return entries + [content], "Entry added."
+        _add._ledger_action = "add"  # type: ignore[attr-defined]
         # Append-only: skip the drift guard (appending never clobbers foreign
         # content) but still refuse a failed read — add rewrites the WHOLE file.
         return self._mutate(target, _add, skip_drift=True)
@@ -526,6 +533,7 @@ class MemoryStore:
                     f"(see current_entries below), then retry — all in this turn."))
             return patched, "Entry patched.", {
                 "patched_entry_before": before, "patched_entry_after": after}
+        _apply._ledger_action = "patch"  # type: ignore[attr-defined]
         return self._mutate(target, _apply)
 
     def remove(self, target: str, old_text: str, matched_entry: Optional[str] = None) -> dict[str, Any]:
@@ -581,6 +589,7 @@ class MemoryStore:
                     f"'operations' batch with this replace plus removes/shortenings of other stale entries "
                     f"(see current_entries below) — the limit is checked only on the batch result."))
             return replaced, "Entry replaced.", {"replaced_entry": entries[idx]}
+        _apply._ledger_action = "replace" if new_content is not None else "remove"  # type: ignore[attr-defined]
         return self._mutate(target, _apply)
 
     def _apply_batch_op(self, working: list[str], act: str, content: str, old_text: str, pos: str,
@@ -725,6 +734,7 @@ class MemoryStore:
             if removed:
                 replaced_fields["removed_entries"] = removed
             return working, f"Applied {len(operations)} operation(s).", replaced_fields
+        _apply._ledger_action = "batch"  # type: ignore[attr-defined]
         return self._mutate(target, _apply, skip_drift=not commit)
 
     def format_for_system_prompt(self, target: str) -> Optional[str]:

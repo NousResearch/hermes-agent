@@ -1307,6 +1307,11 @@ DEFAULT_CONFIG = {
         "max_entry_chars": 1200,
         "min_entry_chars": 15,
         "protected_patterns": [],
+        # Append-only audit ledger of every persisted write: memories/.memory_ledger.jsonl
+        # (one JSONL row per write with before/after fingerprints and a per-entry diff).
+        # Telemetry only — a failed append never blocks the memory write. False disables.
+        "ledger": True,
+        "ledger_max_bytes": 2097152,  # 2 MiB; oldest rows trimmed to 80% when exceeded. 0 = unbounded
         # Periodic built-in memory review; 0 when an external provider auto-extracts.
         "nudge_interval": 10,
         # One external provider: bundled (retaindb, byterover) or catalog-installed (honcho,

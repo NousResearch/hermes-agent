@@ -946,7 +946,8 @@ def _record_success(action, name, result, *, file_path, absorbed_into, task_id,
         # never reached that record, and a skill reviews keep improving aged out as unused.
         edited = skill_usage.read_skill_name(Path(folder) / "SKILL.md", fallback=Path(name).name)
     with suppress(Exception):
-        after = skill_ledger.capture_before(None if action == "delete" else folder)
+        # An orphan restore has no ``folder`` (the skill did not resolve before it): record the file it wrote.
+        after = skill_ledger.capture_before(None if action == "delete" else folder or Path(result["path"]))
     with suppress(Exception):
         # health: allow PLC0415 -- loads the prompt stack, needed only after a write
         from agent.prompt_builder import clear_skills_system_prompt_cache

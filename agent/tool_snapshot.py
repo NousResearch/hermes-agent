@@ -10,7 +10,6 @@ from typing import Optional
 
 from agent import agent_init_session, delegation_backends
 from agent.memory_manager_tools import (
-    memory_provider_tools_enabled,
     memory_provider_tools_exposed,
     memory_tool_name_reserved_by_registry,
     normalize_tool_schema,
@@ -59,6 +58,8 @@ def _resolve_refresh_toolsets(agent, enabled_override, disabled_override):
             from agent.oneshot_footprint import agent_is_oneshot
             from tools.toolsets import session_disabled_toolsets
             agent._configured_disabled_toolsets = disabled_override
+            if "memory" in disabled_override:
+                agent.memory_read_grant = False
             disabled = session_disabled_toolsets(
                 disabled_override, getattr(agent, "platform", None), oneshot=agent_is_oneshot(agent))
         agent.enabled_toolsets, agent.disabled_toolsets = enabled, disabled
@@ -681,7 +682,7 @@ def _reinject_post_build_tools(agent, tools_list: list, name_set: set) -> tuple[
     try:
         get_mem_schemas = _schema_getter("_memory_manager", "get_all_tool_schemas")
         if get_mem_schemas is not None:
-            if memory_provider_tools_enabled(enabled, disabled, memory_tool_present="memory" in name_set):
+            if memory_provider_tools_exposed(agent, memory_tool_present="memory" in name_set):
                 mem_mgr = agent._memory_manager
                 selected_names, disabled_names, all_disabled = registry_reservation_sets(enabled, disabled)
                 for raw_schema in get_mem_schemas():

@@ -531,8 +531,11 @@ def resolve_home_dotenv(home: Path, *, lookup_env: dict[str, str] | None = None,
     With it, *live_names* marks the names that read the process's own environment instead: a line naming one
     sees its live value, set or unset, and one a line assigns takes what the live resolution gives it (what a
     load published), which later lines then see. ``HERMES_HOME`` reads *home* in both, as the load of *home*
-    saw it: an embedding host mirrors the active turn's profile into the live env's."""
+    saw it: an embedding host mirrors the active turn's profile into the live env's.
+    With a secret store that keeps the profile's secrets off disk, the home's layer is what the
+    launch load publishes for it instead: the file's bootstrap names plus the store's view, as is."""
     from hermes_cli import managed_scope
+    from hermes_secret_routing import routed_profile_env
 
     managed_dir = managed_scope.get_managed_dir()
     layers = [home / ".env", *([managed_dir / ".env"] if managed_dir is not None else [])]
@@ -550,12 +553,13 @@ def resolve_home_dotenv(home: Path, *, lookup_env: dict[str, str] | None = None,
             lookup_env = _dotenv_lookup_env(None)
     out: dict[str, str] = {}
     for path in layers:
+        routed = routed_profile_env(path)
         try:
-            assignments = _parse_dotenv_file(path)
+            assignments = _parse_dotenv_file(path) if routed is None else {}
         except OSError:
             continue
-        resolved = _resolve_dotenv_assignments(assignments, lookup_env, override=True, live_env=live_env,
-                                               live_names=live_names)
+        resolved = routed if routed is not None else _resolve_dotenv_assignments(
+            assignments, lookup_env, override=True, live_env=live_env, live_names=live_names)
         for name, value in resolved.items():
             if value is not None:
                 lookup_env[name] = out[name] = value

@@ -485,8 +485,8 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
     except provenance.CatalogError as exc:
         return _err(str(exc))
     scan_error = _security_scan_skill(skill_dir, baseline, scope)
-    if not scan_error:
-        _refresh_background_review_read_mark(target, mark)
+    if not scan_error:  # the bytes atomic_write_text published (text mode: "\n" -> os.linesep, utf-8)
+        _refresh_background_review_read_mark(target, mark, content.replace("\n", os.linesep).encode("utf-8"))
         return None
     try:
         with skill_file_lock(provenance.lock_path()):
@@ -753,7 +753,7 @@ def _remove_file(name: str, file_path: str) -> dict[str, Any]:
         with skill_file_lock(provenance.lock_path()):
             provenance.refuse(skill_dir, target)
             target.unlink()
-            _refresh_background_review_read_mark(target, mark)  # gone: drops the fork's read mark
+            _refresh_background_review_read_mark(target, mark, None)  # removed: drops the fork's read mark
             _rmdir_if_empty(target.parent, skill_dir)
     except provenance.CatalogError as exc:
         return _err(str(exc))

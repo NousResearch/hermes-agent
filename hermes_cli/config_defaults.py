@@ -1268,6 +1268,22 @@ DEFAULT_CONFIG = {
         "write_approval": False,
         "memory_char_limit": 2200,   # ~800 tokens at 2.75 chars/token
         "user_char_limit": 1375,     # ~500 tokens at 2.75 chars/token
+        # Write-time quality policy for ONE entry: a cap so a single entry cannot eat the
+        # budget, a floor so a trivial entry is refused, and the phrases whose entries no
+        # write may edit or remove. 0 disables a length rule.
+        "max_entry_chars": 1200,
+        "min_entry_chars": 15,
+        "protected_patterns": [],
+        # Append-only audit ledger of every persisted write: memories/.memory_ledger.jsonl
+        # (one JSONL row per write with before/after fingerprints and a per-entry diff).
+        # Telemetry only — a failed append never blocks the memory write. False disables.
+        "ledger": True,
+        "ledger_max_bytes": 2097152,  # 2 MiB; oldest rows trimmed to 80% when exceeded. 0 = unbounded
+        # Memory scope: "profile" (default) = one store at <home>/memories for the whole
+        # profile; "project" = sessions whose workspace belongs to a desktop Project use
+        # <home>/projects/<slug>/memories. The curator only touches the scope it is given
+        # (--scope, default "profile") and never sweeps other scopes.
+        "scope": "profile",
         # Periodic built-in memory review; 0 when an external provider auto-extracts.
         "nudge_interval": 10,
         # One external provider: bundled (retaindb, byterover) or catalog-installed (honcho,

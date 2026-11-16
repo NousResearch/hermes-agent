@@ -16,6 +16,7 @@ import hashlib
 import importlib
 import logging
 import os
+import queue
 import threading
 from typing import Any, Iterable, Optional
 
@@ -323,6 +324,71 @@ def submit_pending(session_key: str, approval: dict):
     """Store a pending approval request for a session."""
     with _lock:
         _pending[session_key] = approval
+
+
+# --- Durable trace of a pending approval ------------------------------------
+# The approval path carries a hard fail-closed deadline: the guard that
+# answers an unanswered approval must do it in seconds, not in seconds plus
+# a database round trip. The durable trace is therefore handed to a daemon
+# worker. The in-memory queue stays authoritative for the live session and
+# the trace lands a moment later, off the path that has to answer now.
+_checkpoint_jobs: "queue.Queue[tuple[str, dict] | None]" = queue.Queue(maxsize=256)
+_checkpoint_worker: Optional[threading.Thread] = None
+
+
+def _persist_pending_approval_job(session_key: str, approval: dict) -> None:
+    """Write the durable trace of one pending approval. Never raises."""
+    try:
+        from hermes_state_run_checkpoints import persist_pending_approval
+
+        persist_pending_approval(session_key, approval)
+    except Exception:
+        logger.debug("Could not persist the pending approval checkpoint", exc_info=True)
+
+
+def _checkpoint_worker_loop() -> None:
+    while True:
+        job = _checkpoint_jobs.get()
+        try:
+            if job is None:
+                return
+            _persist_pending_approval_job(*job)
+        finally:
+            _checkpoint_jobs.task_done()
+
+
+def _schedule_pending_approval_checkpoint(session_key: str, approval: dict) -> None:
+    """Hand the durable trace to the background worker. Never blocks."""
+    global _checkpoint_worker
+    with _lock:
+        if _checkpoint_worker is None or not _checkpoint_worker.is_alive():
+            _checkpoint_worker = threading.Thread(
+                target=_checkpoint_worker_loop,
+                name="approval-checkpoint",
+                daemon=True,
+            )
+            _checkpoint_worker.start()
+    try:
+        _checkpoint_jobs.put_nowait((session_key, approval))
+    except queue.Full:
+        logger.debug("Pending approval checkpoint queue is full; skipping the durable trace")
+
+
+def queue_pending_approval(session_key: str, approval: dict):
+    """Store a pending approval request and leave a durable trace of it.
+
+    The in-memory queue is what the live session reads; the checkpoint is
+    what survives a restart, so a turn stopped on an unanswered approval can
+    be resumed instead of asked again from scratch.
+
+    The durable trace is written by a background worker, never on this path:
+    the approval flow has to answer an unanswered request within a fail-closed
+    deadline, and a database round trip there could turn a prompt into a
+    stall. Persistence also stays best effort -- a state database that is not
+    reachable must not break the approval path.
+    """
+    submit_pending(session_key, approval)
+    _schedule_pending_approval_checkpoint(session_key, approval)
 
 
 def approve_session(session_key: str, pattern_key: str):
@@ -721,7 +787,7 @@ def _pending_result(spec, session_key: str, *, command: str, description: str,
         pending.update(smart_denied=True, allow_permanent=False)
     if one_shot:
         pending.update(allow_session=False, allow_permanent=False)
-    submit_pending(session_key, pending)
+    queue_pending_approval(session_key, pending)
     if not spec.pending_keys:
         return {
             "approved": False, "pattern_key": pattern_key, "status": "approval_required",

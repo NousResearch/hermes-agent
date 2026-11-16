@@ -1107,7 +1107,6 @@ class ToolRegistry:
         refusal, unknown, valid = check_tool_args(entry, args)
         if refusal is not None:
             return refusal
-
         # Read-only boundary for unattended runs (cron/-q/unattended platform with
         # approvals.*_read_only on): architectural, fail-closed at dispatch — never via the
         # system prompt. Non-read-only tools get a governed refusal, the handler never runs.

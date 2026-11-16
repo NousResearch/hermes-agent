@@ -423,13 +423,18 @@ def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[
         if cached is not None and cached[0] == raw:
             _ENV_FILE_CACHE.move_to_end(key)
             return dict(cached[1])
-    secrets = _parse_env_text(_decode_env_bytes(raw))
+    secrets = parse_env_bytes(raw)
     with _ENV_FILE_CACHE_LOCK:
         _ENV_FILE_CACHE[key] = (raw, dict(secrets))
         _ENV_FILE_CACHE.move_to_end(key)
         while len(_ENV_FILE_CACHE) > _ENV_FILE_CACHE_MAX:
             _ENV_FILE_CACHE.popitem(last=False)
     return secrets
+
+
+def parse_env_bytes(raw: bytes) -> dict[str, str]:
+    """A ``.env``'s *raw* bytes as :func:`load_env_file` reads them."""
+    return _parse_env_text(_decode_env_bytes(raw))
 
 
 def build_profile_secret_scope(hermes_home: Path, *, process_home: Optional[bool] = None,
@@ -453,8 +458,9 @@ def build_profile_secret_scope(hermes_home: Path, *, process_home: Optional[bool
 
 
 def _build_profile_secret_scope(hermes_home: Path, *, process_home: Optional[bool] = None,
-                                template_env: Optional[dict[str, str]] = None) -> dict[str, str]:
-    """The file-backed builder; stores replace only its raw profile read."""
+                                template_env: Optional[dict[str, str]] = None, overlays: bool = True) -> dict[str, str]:
+    """The file-backed builder; stores replace only its raw profile read. Without *overlays*: the
+    profile ``.env`` layer alone, as served where no external source or managed ``.env`` covers a name."""
     from hermes_secret_routing import read_profile_env
     secrets = read_profile_env(Path(hermes_home) / ".env")
     # Launch-only keys are never profile secrets (#135200): get_secret consults
@@ -465,6 +471,10 @@ def _build_profile_secret_scope(hermes_home: Path, *, process_home: Optional[boo
     from hermes_constants import is_launch_only_env_key
     secrets = {k: v for k, v in secrets.items() if not is_launch_only_env_key(k)}
     dotenv = dict(secrets)
+    if not overlays:
+        _expand_dotenv_templates(secrets, hermes_home, dotenv, process_home=process_home, template_env=template_env,
+                                 managed=False)
+        return secrets
     try:
         from hermes_cli.env_loader import get_secret_source_values
         external_secrets = get_secret_source_values(Path(hermes_home))
@@ -501,7 +511,8 @@ def _owns(hermes_home: Path, process_home: Optional[bool]) -> bool:
 
 
 def _expand_dotenv_templates(secrets: dict[str, str], hermes_home: Path, raw: dict[str, str], *,
-                             process_home: Optional[bool], template_env: Optional[dict[str, str]]) -> None:
+                             process_home: Optional[bool], template_env: Optional[dict[str, str]],
+                             managed: bool = True) -> None:
     """Resolve ``${VAR}`` / ``${VAR:-default}`` in values that came from the dotenv layers, with
     ``load_hermes_dotenv``'s own resolver, so the scope and ``os.environ`` agree on what a file says:
     ``TELEGRAM_HOME_CHANNEL=${TELEGRAM_USER_ID}`` otherwise reached cron delivery as the literal
@@ -523,7 +534,7 @@ def _expand_dotenv_templates(secrets: dict[str, str], hermes_home: Path, raw: di
     # a template env it keeps that expansion, and a later line naming it sees it (a value config.yaml bridged over
     # it still differs, as on main).
     pinned = _is_global_env if owned and template_env is not None else None
-    resolved = resolve_home_dotenv(Path(hermes_home), lookup_env=lookup, live_names=pinned)
+    resolved = resolve_home_dotenv(Path(hermes_home), lookup_env=lookup, live_names=pinned, managed=managed)
     secrets.update((k, resolved[k]) for k in templated if k in resolved)
 
 

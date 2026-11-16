@@ -268,20 +268,13 @@ def launch_secret_scope(launch_home: str | Path, *, template_env: Optional[dict[
     *launch_home* is the launch profile's by another rule (the plugin host's launcher, by the key the
     process remembered for its own path, where a renamed link no longer leads).
     """
-    from agent.secret_scope import _is_global_env, build_profile_secret_scope
-    from gateway.bridged_env import follow_bridged_env
-    scope = {k: v for k, v in _launch_env().items() if not _is_global_env(k)}
-    # The frozen env's config.yaml-bridged lists follow the live bridge, or a user removed from the
-    # launch profile's config.yaml stays admitted until a restart; operator values stay frozen.
-    follow_bridged_env(scope)
-    profile = build_profile_secret_scope(Path(launch_home), process_home=process_home, template_env=template_env)
     from agent.secret_scope import LiveSecretScope
     from hermes_secret_routing import routed_provider
     provider = routed_provider()
     if provider is not None:
-        return LiveSecretScope.for_profile(Path(launch_home), provider, _build_launch_secret_scope)
-    scope.update(profile)
-    return scope
+        return LiveSecretScope.for_profile(Path(launch_home), provider, lambda home: _build_launch_secret_scope(
+            home, process_home=process_home, template_env=template_env))
+    return _build_launch_secret_scope(Path(launch_home), process_home=process_home, template_env=template_env)
 
 
 def follow_launch_bridged_env() -> None:
@@ -299,12 +292,17 @@ def follow_launch_bridged_env() -> None:
         scope.update(build_profile_secret_scope(get_hermes_home()))  # .env / sources still win, as at build
 
 
-def _build_launch_secret_scope(home):
+def _build_launch_secret_scope(home, *, process_home: Optional[bool] = None,
+                               template_env: Optional[dict[str, str]] = None):
     from agent.secret_scope import _is_global_env, _build_profile_secret_scope
-    from hermes_secret_routing import published_env_names
-    owned = published_env_names(home)
+    from hermes_secret_routing import published_env_names, routed_provider
+    owned = published_env_names(home) if routed_provider() is not None else ()
+    from gateway.bridged_env import follow_bridged_env
     scope = {k: v for k, v in _launch_env().items() if not _is_global_env(k) and k not in owned}
-    scope.update(_build_profile_secret_scope(home))
+    # The frozen env's config.yaml-bridged lists follow the live bridge, or a user removed from the
+    # launch profile's config.yaml stays admitted until a restart; operator values stay frozen.
+    follow_bridged_env(scope)
+    scope.update(_build_profile_secret_scope(home, process_home=process_home, template_env=template_env))
     return scope
 
 

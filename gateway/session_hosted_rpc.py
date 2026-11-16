@@ -149,6 +149,10 @@ class HostedRoomAuthorityRPC:
         await self.authority.resolve(self.principal, self.ref)
         return {'session_id': self.ref.session_id, 'title': f'Group: {self.room_id}'}
 
+    async def _yolo(self, params):
+        from gateway.session_hosted_yolo import session_yolo
+        return await session_yolo(self, params)
+
     def _rows(self, *, pending_only=False):
         """The member session's hosted admissions, oldest first. Finished ones stay for good, so a poll
         asks for the pending ones and reads any finished one it needs by id (``_finished``)."""

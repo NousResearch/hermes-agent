@@ -413,8 +413,8 @@ def _parse_dotenv_file(path: Path) -> list[tuple[str, str | None]]:
     """``(name, raw value)`` assignments of one dotenv file, uninterpolated, in file order. For a
     profile ``.env`` a secret store serves: its view, and for a store of literal values the store's
     values as :class:`StoredValue` (a later layer may still expand them like any value), then the
-    file's own kept-local lines, which resolve references to the store's names as the file did before
-    its values were imported (they followed the assignments they reference)."""
+    file's own kept-local lines. The import froze each kept line that referenced an imported name to
+    its value then, so only a kept line added after the import sees the store's names."""
     from hermes_secret_routing import routed_profile_env, routed_provider, routed_store_env, stays_local
     stored = routed_store_env(path)
     if stored is None:
@@ -492,6 +492,15 @@ def _resolve_dotenv_assignments(
     *override*, the environment otherwise). With *live_env* (and *override*), each line is also expanded as
     a load against *live_env* would expand it, a name *live_names* marks takes that value, which later lines
     then see, and *live_env* takes the file's live values, as the caller does with *lookup_env*."""
+    return dict(resolve_dotenv_lines(assignments, lookup_env, override=override, live_env=live_env,
+                                     live_names=live_names))
+
+
+def resolve_dotenv_lines(
+    assignments: list[tuple[str, str | None]], lookup_env: dict[str, str], *, override: bool,
+    live_env: dict[str, str] | None = None, live_names: Callable[[str], bool] | None = None,
+) -> list[tuple[str, str | None]]:
+    """:func:`_resolve_dotenv_assignments` per assignment: each line's own value, in file order."""
     from dotenv.variables import parse_variables
 
     def expand(value: str, lookup: dict[str, str | None]) -> str:
@@ -499,22 +508,23 @@ def _resolve_dotenv_assignments(
 
     resolved: dict[str, str | None] = {}
     live: dict[str, str | None] = {}
+    lines: list[tuple[str, str | None]] = []
     for name, value in assignments:
         if value is None:  # a bare key: nothing to expand
             live[name] = resolved[name] = None
-            continue
-        if isinstance(value, StoredValue):  # a secret store's value is literal, in either resolution
+        elif isinstance(value, StoredValue):  # a secret store's value is literal, in either resolution
             live[name] = resolved[name] = str(value)
-            continue
-        if live_env is not None:
-            live[name] = expand(value, {**live_env, **live})
-        if live_env is not None and live_names(name):
-            resolved[name] = live[name]
         else:
-            resolved[name] = expand(value, {**lookup_env, **resolved} if override else {**resolved, **lookup_env})
+            if live_env is not None:
+                live[name] = expand(value, {**live_env, **live})
+            if live_env is not None and live_names(name):
+                resolved[name] = live[name]
+            else:
+                resolved[name] = expand(value, {**lookup_env, **resolved} if override else {**resolved, **lookup_env})
+        lines.append((name, resolved[name]))
     if live_env is not None:
         live_env.update((k, v) for k, v in live.items() if v is not None)
-    return resolved
+    return lines
 
 
 def environ_before_dotenv(name: str) -> str | None:

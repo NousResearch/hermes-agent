@@ -129,6 +129,8 @@ async def _prepare_operation(authority, schedule, initial):
     # This whole operation is tracked (or joined before an unpublished build can unwind).
     # Compression adoption retains the expected-receipt and owner-epoch fences.
     await adopt_local_compressions(authority, tracked=not initial)
+    from gateway.session_viewer_close import forget_finished_closes
+    await asyncio.to_thread(forget_finished_closes, authority)
     failed = set()
     while not _stopping(authority):
         bundle = await asyncio.to_thread(_prepare, authority, schedule)

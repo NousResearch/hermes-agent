@@ -150,6 +150,22 @@ def rearm_persisted_closes(authority):
     return armed
 
 
+def forget_finished_closes(authority):
+    """Blocking, at boot before the receipts are read: drop in one write every stored close with
+    nothing left to finish (its row already ended, no input or worker pending). Settling one only
+    forgets it (``_requeue_if_busy``), yet boot restores every session that has a stored close
+    before anything settles: tens of thousands of skipped cron fires never booted. Returns how
+    many went."""
+    try:
+        forgotten = authority_persistence(authority).runtime.forget_finished_viewer_closes(authority.epoch)
+    except AuthorityRefusal as exc:
+        logger.info('Finished stored closes left in place: %s', exc)
+        return 0
+    if forgotten:
+        logger.info('Dropped %d stored close(s) whose session had already ended', forgotten)
+    return forgotten
+
+
 def _seconds(raw, default):
     with contextlib.suppress(ValueError, TypeError):
         return max(0.0, float(raw))

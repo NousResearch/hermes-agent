@@ -489,6 +489,8 @@ def local_receipt_ids(authority):
 
 
 def recover_local_sessions(authority, *, schedule=False):
+    from gateway.session_viewer_close import forget_finished_closes
+    forget_finished_closes(authority)
     orphans = []
     for sid in local_receipt_ids(authority):
         try:

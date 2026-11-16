@@ -100,12 +100,24 @@ def _shared_key(env, udd: str) -> str:
 _START_TIME_OF_P = 's=$(cat /proc/"$p"/stat 2>/dev/null) && s=${s##*")"} && set -- $s && printf %s "${20}"'
 # Exit code of the stop script when the pid is gone or no longer the browser this process launched.
 _NOT_OURS_RC = 4
+
+# Chromium can rewrite its Linux cmdline into one space-joined entry. Use the same profile-token
+# check for stop and singleton liveness, falling back to a space-delimited match only for one entry.
+_CMDLINE_PROFILE_MATCH = (
+    'cmdline_names_profile() { local arg only= count=0; '
+    'while IFS= read -r -d "" arg; do '
+    '[ "$arg" = "$2" ] && return 0; count=$((count+1)); only=$arg; '
+    'done < /proc/"$1"/cmdline; '
+    '[ "$count" = 1 ] || return 1; '
+    'case " $only " in *" $2 "*) return 0 ;; *) return 1 ;; esac; }; '
+)
+
 # Signal "$1" only while it is still the launched browser: same start time ("$2"), and its argv carries the
 # launch's exact --user-data-dir token ("$3"). Check and signal in one exec inside the sandbox.
 _STOP_SCRIPT = (
-    f'p=$1; t=$({_START_TIME_OF_P}); [ -n "$t" ] && [ "$t" = "$2" ] || exit {_NOT_OURS_RC}; '
-    f'ok=; while IFS= read -r -d "" a; do [ "$a" = "$3" ] && ok=1; done < /proc/"$p"/cmdline; '
-    f'[ -n "$ok" ] || exit {_NOT_OURS_RC}; kill -TERM "$p"'
+    _CMDLINE_PROFILE_MATCH
+    + f'p=$1; t=$({_START_TIME_OF_P}); [ -n "$t" ] && [ "$t" = "$2" ] || exit {_NOT_OURS_RC}; '
+    f'cmdline_names_profile "$p" "$3" || exit {_NOT_OURS_RC}; kill -TERM "$p"'
 )
 
 
@@ -114,12 +126,12 @@ _STOP_SCRIPT = (
 # Keeps the lock intact when a live Chromium on THIS host still holds the profile, and never invokes rm
 # unless a stale SingletonLock symlink was actually observed and still points to the same stale target.
 _CLEAR_STALE_SINGLETON = (
-    'if lk=$(readlink "$u/SingletonLock" 2>/dev/null); then '
+    _CMDLINE_PROFILE_MATCH
+    + 'if lk=$(readlink "$u/SingletonLock" 2>/dev/null); then '
     'live=; lh=${lk%-*}; lp=${lk##*-}; '
     'case "$lp" in ""|*[!0-9]*) ;; *) '
-    'if [ "$lh" = "$(uname -n)" ] && [ -r "/proc/$lp/cmdline" ]; then '
-    'while IFS= read -r -d "" a; do [ "$a" = "--user-data-dir=$u" ] && live=1 && break; done < "/proc/$lp/cmdline"; '
-    'fi ;; esac; '
+    'if [ "$lh" = "$(uname -n)" ] && [ -r "/proc/$lp/cmdline" ] '
+    '&& cmdline_names_profile "$lp" "--user-data-dir=$u"; then live=1; fi ;; esac; '
     'if [ -z "$live" ] && [ "$(readlink "$u/SingletonLock" 2>/dev/null)" = "$lk" ]; then '
     'rm -f "$u/SingletonLock" "$u/SingletonCookie" "$u/SingletonSocket"; '
     'fi; fi'

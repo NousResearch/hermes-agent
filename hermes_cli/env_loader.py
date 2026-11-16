@@ -949,9 +949,8 @@ def _load_user_dotenv(path: Path, *, load_pass: int, override: bool = True) -> b
 
 
 def _boot_stores(home_path: Path, project_env_path: Path | None, *,
-                 home_elsewhere: bool | None = None) -> dict[str, str] | None:
-    """Boot the config backend, then the secret store, for *home_path*; publish and return the
-    store's env view (None with the local store).
+                 home_elsewhere: bool | None = None) -> None:
+    """Boot the config backend, then the secret store, for *home_path*.
 
     The config backend is selected here — after the .env files, before the first config.yaml read
     (``_apply_external_secret_sources`` reads ``secrets:``) — so an unavailable backend stops the
@@ -972,8 +971,7 @@ def _boot_stores(home_path: Path, project_env_path: Path | None, *,
 
     bootstrap_deployment(home_path, project_env_path, home_elsewhere=home_elsewhere)
     get_config_backend().boot(home_path)
-    routed_view = boot_secret_store(home_path)
-    return routed_view
+    boot_secret_store(home_path)
 
 
 def load_hermes_dotenv(*, hermes_home=None, project_env=None, load_external_secrets=True, home_elsewhere=None):

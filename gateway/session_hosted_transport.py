@@ -24,7 +24,7 @@ from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
 
 _OPERATIONS = frozenset({'resolve_exact', 'create', 'resume', 'submit', 'history', 'results',
-                         'info', 'interrupt', 'discard', 'approve', 'withdraw'})
+                         'info', 'interrupt', 'discard', 'approve', 'withdraw', 'yolo'})
 # One chunk per private-socket exchange. The response is a single JSON line capped at
 # gateway.control_socket._MAX_RESPONSE_BYTES (512 KiB) on both the POSIX socket and the
 # Windows pipe: 360 KiB raw -> 480 KiB base64, leaving 32 KiB for the envelope (owner
@@ -74,8 +74,8 @@ def owner_request(home, verb, params, *, timeout=30):
     if response.get('ok') is not True:
         reason = str(response.get('error', '')).split(': ')[-1]
         if reason not in {'permission_denied', 'profile_mismatch', 'invalid_params', 'unknown_execution',
-                          'stale_generation', 'admission_conflict', 'stale_hosted_task', 'response_too_large',
-                          'request_too_large'}:
+                          'not_found', 'storage_unavailable', 'stale_generation', 'admission_conflict',
+                          'stale_hosted_task', 'response_too_large', 'request_too_large'}:
             reason = 'runtime_draining'
         raise AuthorityRefusal(reason)
     if response.get('protocol') != 1 or response.get('id') != 1:

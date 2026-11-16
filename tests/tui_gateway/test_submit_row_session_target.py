@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from agent.turn_context import _stage_turn_user_message
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import (
-    ConversationRequest, NewMessage, TranscriptRead, TranscriptView,
+    ConversationRequest, NewMessage, TranscriptView,
 )
 from persistence_assembly import open_persistence, profile_scope
 from run_agent import AIAgent
@@ -190,11 +190,11 @@ def test_model_switch_marker_lands_in_the_live_session(monkeypatch, tmp_path):
         db.close()
 
 
-def test_model_switch_markers_do_not_accumulate_across_switches(monkeypatch, tmp_path):
-    """The in-memory path is self-replacing: each switch strips the prior marker so N switches leave ONE
-    marker, not N re-sent on every API call (#65891). The DURABLE write had no counterpart, so N switches
-    left N active rows that all replay on resume — the invariant held in memory only. Filed in the live
-    session (see the test above), those rows are exactly the reporter's 130 stray markers."""
+def test_each_model_switch_appends_one_live_durable_marker(monkeypatch, tmp_path):
+    """The durable rows mirror the in-memory transcript, append-only: a resume replays exactly what the
+    conversation already sent, so earlier markers stay live (deactivating one would drop a turn from the
+    middle of the replayed transcript, which breaks the cached prefix and every later preserved thinking
+    block)."""
     db = open_persistence(profile_scope(home=tmp_path))
     sid, key = _desktop_session(monkeypatch, db)
     session = server._sessions[sid]
@@ -210,14 +210,8 @@ def test_model_switch_markers_do_not_accumulate_across_switches(monkeypatch, tmp
         prefix = server._MODEL_SWITCH_MARKER_PREFIX
         # LIVE rows only (the transcript read defaults to the active view), and full content: the marker
         # prefix is longer than the _rows() helper's 48-char preview.
-        live = [r for r in transcript_rows(db, key) if prefix in str(r.get("content") or "")]
-        assert len(live) == 1, (
-            f"3 switches must leave 1 live durable marker, not {len(live)}: "
-            f"{[str(r.get('content'))[:60] for r in live]}")
-        # The superseded rows are preserved inactive, never deleted (same contract as deactivate_message).
-        kept = [r for r in transcript_rows(db, key, TranscriptRead(view=TranscriptView.ALL))
-                if prefix in str(r.get("content") or "")]
-        assert len(kept) == 3, f"superseded markers must be kept inactive, not deleted: {len(kept)}"
+        live = [str(r.get("content")) for r in transcript_rows(db, key) if prefix in str(r.get("content") or "")]
+        assert [f"model-{i} via provider test-provider" in row for i, row in enumerate(live)] == [True] * 3, live
     finally:
         server._sessions.pop(sid, None)
         db.close()

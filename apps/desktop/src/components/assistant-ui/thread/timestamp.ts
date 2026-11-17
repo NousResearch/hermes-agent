@@ -1,7 +1,7 @@
 import {
   type ClockHourCycle,
-  formatClock,
-  formatDayTime,
+  formatClockWithHourCycle,
+  formatDayTimeWithHourCycle,
   formatTimelineClock
 } from '@/lib/time'
 
@@ -60,12 +60,12 @@ export function formatMessageTimestamp(
   const dayDelta = Math.round((startOfDay(new Date()) - startOfDay(date)) / 86_400_000)
 
   if (dayDelta === 0) {
-    return labels.today(formatClock(date, hourCycle))
+    return labels.today(formatClockWithHourCycle(date, hourCycle))
   }
 
   if (dayDelta === 1) {
-    return labels.yesterday(formatClock(date, hourCycle))
+    return labels.yesterday(formatClockWithHourCycle(date, hourCycle))
   }
 
-  return formatDayTime(date, hourCycle)
+  return formatDayTimeWithHourCycle(date, hourCycle)
 }

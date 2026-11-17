@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
+  $timestampHourCycle,
   calendarBucket,
   DAY,
   fmtClock,
@@ -52,11 +53,29 @@ describe('setTimestampFormatFromConfig', () => {
     }
   })
 
+  it.each(['%R', '%T', '%-H:%M', '%_H:%M', '%0H:%M', '%EH:%M', '%OH:%M'])(
+    'recognizes the 24-hour strftime form %s',
+    format => {
+      setTimestampFormatFromConfig(format)
+      expect($timestampHourCycle.get()).toBe('h23')
+      expect(fmtClock.resolvedOptions().hourCycle).toBe('h23')
+    }
+  )
+
+  it.each(['%r', '%-I:%M %p', '%_I:%M %p', '%0I:%M %p', '%EI:%M %p', '%OI:%M %p'])(
+    'recognizes the 12-hour strftime form %s',
+    format => {
+      setTimestampFormatFromConfig(format)
+      expect($timestampHourCycle.get()).toBe('h12')
+      expect(fmtClock.resolvedOptions().hourCycle).toBe('h12')
+    }
+  )
+
   it('ignores escaped percent directives and follows the first real hour directive', () => {
-    setTimestampFormatFromConfig('literal %%H, then %I:%M %p')
+    setTimestampFormatFromConfig('literal %%H and %%R, then %I:%M %p')
     expect(fmtClock.resolvedOptions().hourCycle).toBe('h12')
 
-    setTimestampFormatFromConfig('literal %%I, then %H:%M')
+    setTimestampFormatFromConfig('literal %%I and %%r, then %T')
     expect(fmtClock.resolvedOptions().hourCycle).toBe('h23')
   })
 })

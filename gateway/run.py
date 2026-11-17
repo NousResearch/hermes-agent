@@ -2812,8 +2812,8 @@ def _format_gateway_process_notification(evt: dict) -> str | None:
         text += "]"
         return text
 
-    if evt_type in ("async_delegation", "heartbeat"):
-        from agent.completion_notices.rendering import format_process_notification
+    from agent.completion_notices.rendering import WAKE_NOTICE_KINDS, format_process_notification
+    if evt_type in ("async_delegation", "heartbeat", *WAKE_NOTICE_KINDS):
         return format_process_notification(evt)
 
     return None
@@ -2824,6 +2824,7 @@ def _drain_gateway_watch_events(completion_queue) -> list[dict]:
     still holds them, so a stop gate counting pending notices never sees one as gone."""
     from agent.completion_notices.awaiting import release, take_ready
     from gateway.session_finite import held_for_finite_turn
+    from agent.completion_notices.rendering import WAKE_NOTICE_KINDS
     from terminal_backends.hosted_scope import event_visible
     watch_events: list[dict] = []
     ready = take_ready(completion_queue, 0)
@@ -2833,7 +2834,7 @@ def _drain_gateway_watch_events(completion_queue) -> list[dict]:
             if not event_visible(evt) or evt_type == "async_delegation" or held_for_finite_turn(str(evt.get("session_id") or "")):
                 completion_queue.put(evt)  # its own scope / watcher / one-shot turn delivers it; other completions: the watcher task
             elif evt_type in {"watch_match", "watch_disabled", "watch_overflow_tripped", "watch_overflow_released",
-                              "heartbeat"}:
+                              "heartbeat", *WAKE_NOTICE_KINDS}:
                 watch_events.append(evt)
     finally:
         release(ready)
@@ -4872,11 +4873,13 @@ def _exit_after_graceful_shutdown(exit_code: int) -> None:
     PID/lock release, CPU profile and bounded log drain (``QueueListener`` thread) are done here explicitly.
     The atexit ``remove_pid_file`` / ``release_gateway_runtime_lock`` (``start_gateway``) never run either:
     ``_stop_impl`` releases both on full shutdown, but the EARLY exits (clean-fatal-config #51228,
-    startup-aborted) raise ``SystemExit`` without it, so this idempotent backstop does (#53107).
-    """
+    startup-aborted) raise ``SystemExit`` without it, so this idempotent backstop does (#53107)."""
     for stream in (sys.stdout, sys.stderr):
         with suppress(Exception):
             stream.flush()
+    def _stop_shell_hooks() -> None:  # a turn that outlived the drain may have started one after the sweep
+        from terminal_backends.environment_foreground import stop_shell_hook_runs
+        stop_shell_hook_runs(fence=True)
     def _release_locks() -> None:
         # BEFORE the log drain (bounded, but could take its full timeout on a wedged disk); idempotent.
         from gateway.status import remove_pid_file, release_gateway_runtime_lock
@@ -4905,7 +4908,7 @@ def _exit_after_graceful_shutdown(exit_code: int) -> None:
         from hermes_logging import drain_log_queue
         drain_log_queue(timeout=1.0)
 
-    for _step in (_release_locks, _mark_exited, _flush_metrics, _write_cpu_profile, _drain_logs):
+    for _step in (_stop_shell_hooks, _release_locks, _mark_exited, _flush_metrics, _write_cpu_profile, _drain_logs):
         _best_effort(_step)
     os._exit(exit_code)
 

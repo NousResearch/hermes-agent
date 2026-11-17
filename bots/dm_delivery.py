@@ -387,6 +387,7 @@ class LiveTargetRegistryUnprovableError(LiveTargetHeldError):
 
     @property
     def reason(self) -> str:
+        # health: allow PLC0415 -- this module runs directly as the DM runner; top-level imports stay stdlib-only
         from bots.failure_reasons import COORDINATION_UNAVAILABLE
         return COORDINATION_UNAVAILABLE
 

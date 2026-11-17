@@ -466,6 +466,9 @@ MAX_ITERATIONS_SUMMARY_REQUEST = (
     "summarizing what you've found and accomplished so far, without calling any more tools."
 )
 _BACKGROUND_PROCESS_NOTIFICATION_PREFIX = "[IMPORTANT: Background process "
+# Opening of an async_rewake hook's wake notice (agent/completion_notices/rendering.py renders it).
+# The one source for every check that must never read the hook's text as words the user typed.
+HOOK_WAKE_PREFIX = "[IMPORTANT: Shell hook wake."
 
 
 # Explicit end boundary: weak models otherwise read quoted headers as fresh
@@ -652,7 +655,8 @@ def _is_synthetic_compression_user_turn(message: Any) -> bool:
         _LENGTH_CONTINUATION_NETWORK_STUB, _LEGACY_LENGTH_CONTINUATION_NETWORK_STUB,
         _LENGTH_CONTINUATION_OUTPUT_LIMIT,
     } or text.startswith((
-        _BACKGROUND_PROCESS_NOTIFICATION_PREFIX, TODO_INJECTION_HEADER + "\n", _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX,
+        _BACKGROUND_PROCESS_NOTIFICATION_PREFIX, HOOK_WAKE_PREFIX, TODO_INJECTION_HEADER + "\n",
+        _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX,
     ))
 
 

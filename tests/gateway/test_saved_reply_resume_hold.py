@@ -195,3 +195,56 @@ async def test_a_boot_claimed_flood_row_keeps_its_wait_when_no_adapter_can_send_
     released = read()
     assert (released["state"], released["attempts"], released["last_error"]) == ("failed", 0, "flood_control:60")
     assert ledger.pending_retries()[0]["not_before"] > released["updated_at"]
+
+
+def test_clear_resume_pending_uses_reconciled_route(tmp_path, monkeypatch):
+    """A recovered DB route must win over a stale sessions.json copy during clear."""
+    import json
+
+    from persistence.core.errors import StoreContention
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    store = SessionStore(sessions_dir=tmp_path / "sessions", config=GatewayConfig())
+    stale = pending_session(Mock(session_store=store))
+    store._entries.clear()
+    newer = SessionEntry.from_dict({**stale.to_dict(), "session_id": "sid-newer"})
+    routing_store = store._routing_persistence
+    assert routing_store is not None
+    routing_store.routing.replace_routing_entries(
+        {SESSION_KEY: json.dumps(newer.to_dict())}, routing_scope=store._routing_scope()
+    )
+    store.sessions_dir.mkdir(parents=True, exist_ok=True)
+    (store.sessions_dir / "sessions.json").write_text(
+        json.dumps({SESSION_KEY: stale.to_dict()}), encoding="utf-8"
+    )
+
+    real_load = routing_store.routing.load_routing_entries
+
+    def unavailable(**_kwargs):
+        raise StoreContention("temporarily unavailable")
+
+    monkeypatch.setattr(routing_store.routing, "load_routing_entries", unavailable)
+    with store._lock:
+        store._ensure_loaded_locked()
+    assert store._routing_db_loaded is False
+    assert store._entries[SESSION_KEY].session_id == stale.session_id
+
+    # The first reconciliation fails; the snapshot's second read succeeds.
+    fail_once = iter((True, False))
+
+    def recovering(**kwargs):
+        if next(fail_once):
+            raise StoreContention("temporarily unavailable")
+        return real_load(**kwargs)
+
+    monkeypatch.setattr(routing_store.routing, "load_routing_entries", recovering)
+    assert store.clear_resume_pending(SESSION_KEY) is True
+
+    current = store._entries[SESSION_KEY]
+    persisted = json.loads(
+        real_load(routing_scope=store._routing_scope())[SESSION_KEY]
+    )
+    assert current.session_id == newer.session_id
+    assert current.resume_pending is False
+    assert persisted["session_id"] == newer.session_id
+    assert persisted["resume_pending"] is False

@@ -989,6 +989,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # under the ~100 s tunnel cap (web_server_keepalive). Remote: 60/40. null or 0 = pings off.
         "ws_ping_interval": 20.0,
         "ws_ping_timeout": 20.0,
+        "replay_coalesce_deltas": False,  # reconnect replay: one entry per streamed block, not per token
         # Grace (seconds) before a WS-orphaned gateway session is interrupted/reaped after its
         # client disconnects. 0 = park forever. Env: HERMES_TUI_WS_ORPHAN_REAP_GRACE_S.
         "ws_orphan_reap_grace_s": 20.0,

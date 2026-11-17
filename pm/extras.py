@@ -48,6 +48,8 @@ ANCHORS: dict[str, str | tuple[str, ...]] = {
     # package `mautrix[encryption]` adds, with vodozemac in place of python-olm,
     # since `mautrix.crypto` (OlmMachine) imports them all. `matrix` already proves mautrix.
     "matrix-e2ee": ("vodozemac", "unpaddedbase64", "Crypto", "base58"),
+    # The deprecated libolm fallback (MATRIX_E2EE_BACKEND=libolm).
+    "matrix-libolm": ("olm", "unpaddedbase64", "Crypto", "base58"),
     "feishu": "lark_oapi",
     "keychain": "keyring",
     "teams": "microsoft_teams.apps",

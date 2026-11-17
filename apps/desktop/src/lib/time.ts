@@ -82,7 +82,7 @@ export let fmtFullDateTime = clocks.fullDateTime
 export let fmtPreciseDateTime = clocks.preciseDateTime
 export let fmtTimelineClock = clocks.timelineClock
 
-export function formatFullDateTime(value: Date | number, hourCycle = $timestampHourCycle.get()): string {
+export function formatFullDateTimeWithHourCycle(value: Date | number, hourCycle = $timestampHourCycle.get()): string {
   return clockFormatters(hourCycle).fullDateTime.format(value)
 }
 
@@ -90,11 +90,11 @@ export function formatPreciseDateTime(value: Date | number, hourCycle = $timesta
   return clockFormatters(hourCycle).preciseDateTime.format(value)
 }
 
-export function formatClock(value: Date | number, hourCycle = $timestampHourCycle.get()): string {
+export function formatClockWithHourCycle(value: Date | number, hourCycle = $timestampHourCycle.get()): string {
   return clockFormatters(hourCycle).clock.format(value)
 }
 
-export function formatDayTime(value: Date | number, hourCycle = $timestampHourCycle.get()): string {
+export function formatDayTimeWithHourCycle(value: Date | number, hourCycle = $timestampHourCycle.get()): string {
   return clockFormatters(hourCycle).dayTime.format(value)
 }
 
@@ -104,8 +104,16 @@ export function formatTimelineClock(value: Date | number, hourCycle = $timestamp
 
 /** Keep Desktop clocks consistent with the CLI/TUI `display.timestamp_format`. */
 export function setTimestampFormatFromConfig(value: unknown): void {
-  const directive = typeof value === 'string' ? value.replaceAll('%%', '').match(/%(?:E|O)?([HI])/)?.[1] : undefined
-  const hourCycle = directive === 'H' ? 'h23' : directive === 'I' ? 'h12' : undefined
+  const directive =
+    typeof value === 'string'
+      ? value.replaceAll('%%', '').match(/%(?:[-_0^#]*\d*)?(?:E|O)?([HIRT]|r)/)?.[1]
+      : undefined
+  const hourCycle =
+    directive === 'H' || directive === 'R' || directive === 'T'
+      ? 'h23'
+      : directive === 'I' || directive === 'r'
+        ? 'h12'
+        : undefined
 
   clocks = clockFormatters(hourCycle)
   fmtClock = clocks.clock

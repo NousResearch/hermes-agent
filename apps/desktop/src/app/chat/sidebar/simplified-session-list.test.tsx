@@ -10,6 +10,7 @@ import { RootTooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { PROFILE_SWATCHES } from '@/lib/profile-color'
+import { $timestampHourCycle } from '@/lib/time'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { $liveWorkRoster } from '@/store/live-work-roster'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -95,7 +96,34 @@ afterEach(() => {
   $sessions.set([])
   $sessionTiles.set([])
   $sessionColorOverrides.set({})
+  $timestampHourCycle.set(undefined)
   $apiRequestScope.set({ connectionId: null, profile: null })
+})
+
+describe('the redesigned sidebar timestamp', () => {
+  it('updates while mounted when the configured hour cycle changes', () => {
+    $timestampHourCycle.set('h12')
+    const timestamp = new Date()
+
+    timestamp.setHours(13, 5, 0, 0)
+    const session = makeCwdSession('/www/app', {
+      id: 'clock-session',
+      last_active: Math.floor(timestamp.getTime() / 1000),
+      started_at: Math.floor(timestamp.getTime() / 1000),
+      title: 'Clock session'
+    })
+    const { container } = mount([session])
+    const time = container.querySelector('time')!
+
+    expect(time.getAttribute('aria-label')).toContain('1:05 PM')
+
+    act(() => {
+      $timestampHourCycle.set('h23')
+    })
+
+    expect(time.getAttribute('aria-label')).toContain('13:05')
+    expect(time.getAttribute('aria-label')).not.toContain('PM')
+  })
 })
 
 describe('the settled row mark', () => {

@@ -4,7 +4,7 @@ import type { FC } from 'react'
 
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { $timestampHourCycle, DAY, formatFullDateTime, relativeTime } from '@/lib/time'
+import { $timestampHourCycle, DAY, formatFullDateTimeWithHourCycle, relativeTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { $displayTimestamps } from '@/store/display-timestamps'
 
@@ -29,7 +29,7 @@ const useMessageTime = (): number | undefined =>
  *  calendar "Yesterday". */
 const HoverTimeDetail: FC<{ ms: number }> = ({ ms }) => {
   const hourCycle = useStore($timestampHourCycle)
-  const full = formatFullDateTime(new Date(ms), hourCycle)
+  const full = formatFullDateTimeWithHourCycle(new Date(ms), hourCycle)
 
   return <span className="tabular-nums">{Date.now() - ms < DAY ? `${relativeTime(ms)} · ${full}` : full}</span>
 }

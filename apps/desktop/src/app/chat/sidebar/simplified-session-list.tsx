@@ -39,7 +39,7 @@ import { displayPath } from '@/lib/display-path'
 import { CornerDownRight, MoreHorizontal } from '@/lib/icons'
 import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
 import { messagingSessionSource, sessionSourceLabel } from '@/lib/session-source'
-import { coarseElapsed } from '@/lib/time'
+import { $timestampHourCycle, type ClockHourCycle, coarseElapsed } from '@/lib/time'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
@@ -466,13 +466,22 @@ function BranchArrow({ branchParent }: { branchParent?: SessionInfo | null }) {
   )
 }
 
-function formatRowAge(row: SessionInfo, now: number, t: Translations): { absolute: string; age: string; iso: string } {
+function formatRowAge(
+  row: SessionInfo,
+  now: number,
+  t: Translations,
+  hourCycle?: ClockHourCycle
+): { absolute: string; age: string; iso: string } {
   const timestamp = new Date((row.last_active || row.started_at) * 1000)
   const { unit, value } = coarseElapsed(now - timestamp.getTime())
   const units = { day: t.sidebar.row.ageDay, hour: t.sidebar.row.ageHour, minute: t.sidebar.row.ageMin }
   const age = unit === 'second' ? t.sidebar.row.ageNow : `${value}${units[unit]}`
 
-  return { absolute: formatMessageTimestamp(timestamp, t.assistant.thread), age, iso: timestamp.toISOString() }
+  return {
+    absolute: formatMessageTimestamp(timestamp, t.assistant.thread, hourCycle),
+    age,
+    iso: timestamp.toISOString()
+  }
 }
 
 interface SessionRowTrailingMetaProps {
@@ -528,7 +537,8 @@ function SessionRowTrailingMeta({
   showAgent
 }: SessionRowTrailingMetaProps) {
   const { t } = useI18n()
-  const { absolute, age, iso } = formatRowAge(row, now, t)
+  const hourCycle = useStore($timestampHourCycle)
+  const { absolute, age, iso } = formatRowAge(row, now, t, hourCycle)
   const live = hasLiveTurn(dotState)
   const segments = buildRowStatusSegments(dotState, activeSubagents, mode, age, t.sidebar.row)
   const profile =

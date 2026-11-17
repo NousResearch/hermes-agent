@@ -1208,7 +1208,10 @@ class MatrixAdapter(BasePlatformAdapter):
         # adapter (``hermes send``, cron) answers nothing and must work beside the running gateway.
         inbound = self._message_handler is not None
         account = self._user_id or self._access_token
-        if inbound and not self._acquire_platform_lock("matrix-account", f"{self._homeserver}|{account}",
+        # URL hostnames are case-insensitive: case-only variants must contend for the same lock.
+        homeserver_url = urlsplit(self._homeserver)
+        lock_homeserver = homeserver_url._replace(netloc=homeserver_url.netloc.lower()).geturl()
+        if inbound and not self._acquire_platform_lock("matrix-account", f"{lock_homeserver}|{account}",
                                                        f"Matrix account {self._user_id or 'for this access token'}"):
             return await self._abort_connect(api)
         self._catch_up.prepare_store(client, self._store_dir, self._user_id, inbound=inbound)

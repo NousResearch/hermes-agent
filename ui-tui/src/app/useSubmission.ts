@@ -20,7 +20,7 @@ import { applyQueuePlan, planQueueSlash } from './queueSlash.js'
 import { findSlashCommand } from './slash/registry.js'
 import { $slashCatalog } from './slashCatalog.js'
 import { isRegistrySlashCommand } from './slashOffer.js'
-import { submitPrompt } from './submissionCore.js'
+import { readmitAsPrompt, submitPrompt } from './submissionCore.js'
 import { captureDestination, isCurrentDestination, type SubmissionDestination } from './submissionDestination.js'
 import { turnController } from './turnController.js'
 import { getUiState, patchUiState } from './uiStore.js'
@@ -296,7 +296,20 @@ export function useSubmission(opts: UseSubmissionOptions) {
         }
       }
 
-      if (gw.isCanonical && mode !== 'queue') {
+      // Busy corrections (session.steer / session.redirect) carry text only, so input with an
+      // image always runs as the next turn, caption and image together (never split: the text
+      // would arrive twice). A control without a receipt is never resent, so staging one here
+      // used to leave the row unconfirmed forever.
+      const imageBehindTurn = gw.isCanonical && mode !== 'queue' && Boolean(item.attachments?.length)
+
+      if (imageBehindTurn) {
+        // A retained row may still name a control it never sent (the old refusal path).
+        if (item.controlMethod) {
+          readmitAsPrompt(item)
+        }
+
+        sys(t('canonical.submit.busyTextOnly'))
+      } else if (gw.isCanonical && mode !== 'queue') {
         const staged = item.settle ? item : composerActions.stage?.(item.text, item.display, destination)
 
         if (!staged) { return }
@@ -308,7 +321,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
           destination, behindTurn: true, queueItem: staged, attachments: item.attachments })
       }
 
-      if (mode === 'queue') {
+      if (mode === 'queue' || imageBehindTurn) {
         // Canonical authority: admit now so the input is crash-durable and in
         // every viewer's pending list; the server FIFO orders it behind the
         // running turn. Legacy gateways keep the renderer-side queue.
@@ -330,7 +343,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
       // and file-drop interpolation exactly once.
       send(item.text, true, item.display, value => value, { destination, queueItem: item.settle ? item : undefined, attachments: item.attachments })
     },
-    [composerActions, gw, send]
+    [composerActions, gw, send, sys]
   )
 
   const dispatchSubmission = useCallback(

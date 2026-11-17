@@ -54,8 +54,9 @@ Image paths, startup images and clipboard images are staged on the Ink host.
 Local-owner files go into the captured profile's private `cache/images`; explicit
 remote connections upload bytes and require an owner-readable returned path.
 Identified `prompt.submit` carries `{path,mime}` attachments, including journal
-retries. Clipboard extraction never reads a remote owner's clipboard. Image busy
-corrections are refused and retained: use queue mode for an image-bearing turn.
+retries. Clipboard extraction never reads a remote owner's clipboard. Steer and
+redirect carry text only, so busy input with an image is admitted whole (caption
+and image together) as a queued prompt behind the running turn, in every busy mode.
 
 ## Current gaps
 

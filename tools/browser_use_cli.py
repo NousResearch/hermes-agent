@@ -1341,8 +1341,11 @@ _HEADER_LIGHTPANDA = (
 # ``browser-use skill`` fetch (uncontrolled third-party text in every schema: version
 # drift, supply-chain exposure, byte-unstable prompt). A/B benchmarked ~equal.
 _HELPERS_DIGEST = (
-    "\n\nHELPERS (pre-imported): new_tab(url) opens/navigates (use for the FIRST navigation), goto_url(url) "
-    "navigates the current tab, wait_for_load() after navigation, page_info() summarizes the current page "
+    "\n\nHELPERS (pre-imported): unless told otherwise above, use goto_url(url) on the attached tab and "
+    "new_tab(url) only for a genuinely separate page. tid = new_tab(url) reuses a blank attached tab, so first "
+    "save before = current_tab()['targetId'], and in a finally block, only if tid != before and the page is no "
+    "longer needed: close_tab(tid); switch_tab(before). Never close a reused or initial tab, or one you did not open. "
+    "wait_for_load() after navigation, page_info() summarizes the current page "
     "state, js(expr) evaluates a JS expression and returns its value (js('document.title'); wrap function "
     "bodies as js('(() => {...})()') — a bare '() => {...}' returns the function itself, uncalled), "
     "fill_input(selector, text) types into inputs, click_at_xy(x, y) clicks viewport coordinates, "

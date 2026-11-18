@@ -858,6 +858,8 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
             _discard_built_children(children, parent_agent)
             _settle_refused_transcripts(entries, live_deleg_id, live_writers, _live_home, completed=True)
             raise
+    from agent.subagents.peers import wire_batch_peers
+    wire_batch_peers(children)
     batch = _Batch(
         task_list, children, parent_agent, creds, context, top_role, max_children,
         live_deleg_id, live_writers, live_paths, *origin, overall_start,

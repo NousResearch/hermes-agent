@@ -1284,6 +1284,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "prefix_stagger_seconds": 0,  # max s a cache group waits for its 1st child's 1st chunk; 0 = off
         # Return one message per call unless each task (or group) should wake the orchestrator separately.
         "independent_completions": False,
+        "peer_messages": False,  # true = batch siblings get message_peer to share findings mid-run
         "gateway_mode": "auto",  # gateway: inline (join in the turn) | background | auto = inline where interim msgs are off
         # Orchestrator role controls. Depth floored at 1, no ceiling; each level multiplies cost.
         "max_spawn_depth": 1,  # 1 = flat, 2 = orchestrator→leaf, 3+ = deeper

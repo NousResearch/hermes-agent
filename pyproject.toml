@@ -764,6 +764,8 @@ include = [
   "bots.*",
   "terminal_backends",
   "terminal_backends.*",
+  "hermes_conformance",
+  "hermes_conformance.*",
 ]
 
 [tool.setuptools.package-data]

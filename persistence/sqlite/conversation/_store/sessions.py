@@ -378,10 +378,11 @@ def _own_profile_name(holder: _HasDbPath) -> Optional[str]:
     profile's store. None outside the profile tree — NULL beats a fabricated owner."""
     try:
         from hermes_constants import PROFILE_ID_RE, get_default_hermes_root
-        from persistence.sqlite.conversation._store.linked_profile_homes import linked_profile_name
+        from persistence.sqlite.conversation._store.linked_profile_homes import (
+            _platform_default_roots, linked_profile_name)
         root = get_default_hermes_root().resolve()
         parent = Path(holder.db_path).resolve().parent
-        linked = linked_profile_name(parent, root)
+        linked = linked_profile_name(parent, root, _platform_default_roots())
         if parent == root:
             return linked or "default"
         is_profile_dir = parent.parent == root / "profiles"

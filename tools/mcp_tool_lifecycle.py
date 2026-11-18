@@ -87,18 +87,53 @@ _NON_MCP_CHILD_CMDLINE_MARKERS: tuple[str, ...] = (
 )
 
 
+def _our_pgid() -> Optional[int]:
+    """This process's pgid, or None on Windows / restricted environments."""
+    try:
+        return os.getpgrp()
+    except (AttributeError, OSError):
+        return None
+
+
+def _pid_shares_our_pgroup(pid: int, my_pgid: Optional[int]) -> bool:
+    """True when *pid* is still in *my_pgid*. MCP stdio children are spawned with
+    ``start_new_session=True``, so a shared-group pid cannot be that child — it is a
+    concurrent gateway sibling (buzz CLI, kernel, cron helper) that raced into the
+    spawn-window snapshot. ``False`` when getpgid fails: callers fall through to
+    cmdline filtering (tests use fake pids; a reaped child is dropped by psutil)."""
+    if my_pgid is None:
+        return False
+    try:
+        return os.getpgid(pid) == my_pgid
+    except (ProcessLookupError, PermissionError, OSError, AttributeError):
+        return False
+
+
 def _filter_mcp_children(pids: set) -> set:
     """Drop non-MCP children from a PID snapshot delta. Tracking a stray child in _stdio_pgids
     is catastrophic if it lacks start_new_session: its pgid can be the TUI parent's, so the
-    shutdown killpg() would kill the TUI itself."""
+    shutdown killpg() would kill the TUI itself.
+
+    Two independent filters: (1) drop pids that still share this process's pgroup — the SDK
+    detaches every stdio server, so a shared-group sibling is never the server; (2) the argv
+    denylist for known gateway helpers that *do* detach (slash_worker, jdtls) and would
+    otherwise look like a fresh session-leader child."""
     if not pids:
         return pids
+    my_pgid = _our_pgid()
     try:
         import psutil
     except ImportError:
+        psutil = None
+    if psutil is None and my_pgid is None:
         return pids  # keep all PIDs (prior behavior)
     kept = set()
     for pid in pids:
+        if _pid_shares_our_pgroup(pid, my_pgid):
+            continue
+        if psutil is None:
+            kept.add(pid)
+            continue
         try:
             argv = psutil.Process(pid).cmdline()
         except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):

@@ -4,7 +4,7 @@ import { type McpOAuthFlow, mcpOAuthRpc } from '@/api/mcp'
 import { isMissingRpcMethod } from './gateway-rpc'
 import { hostHas } from './host-capabilities'
 
-interface CompleteOptions {
+export interface CompleteOptions {
   serverName: string
   profile?: ProfileScope
   cancelled?: () => boolean

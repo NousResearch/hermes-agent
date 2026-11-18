@@ -1980,8 +1980,8 @@ class TestMatrixSystemBridgeFilter:
         self.adapter = _make_adapter()
 
     def test_empty_sender_is_system(self):
-        assert self.adapter._is_system_or_bridge_sender("") is True
-        assert self.adapter._is_system_or_bridge_sender("   ") is True
+        assert self.adapter._identity.is_system_or_bridge_sender("") is True
+        assert self.adapter._identity.is_system_or_bridge_sender("   ") is True
 
 
 class TestMatrixOnRoomMessageFilter:

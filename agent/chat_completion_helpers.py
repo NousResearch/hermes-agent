@@ -1844,7 +1844,10 @@ def _log_fallback_activated(agent, reason, old_model, old_provider, fb_model, fb
     persists the turn as a transient failure otherwise, and nothing in the log says the paid
     model was refused for credits or how to fix it (#115702). Other reasons stay INFO."""
     if reason != FailoverReason.billing:
-        logger.info("Fallback activated: %s → %s (%s)", old_model, fb_model, fb_provider)
+        logger.info(
+            "Fallback activated: %s → %s (%s) — reason: %s",
+            old_model, fb_model, fb_provider, _fallback_reason_text(reason),
+        )
         return
     from hermes_constants import get_hermes_home, profile_name_for_home
     profile = profile_name_for_home(get_hermes_home()) or "default"

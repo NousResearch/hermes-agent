@@ -17,6 +17,7 @@ from typing import Any, Dict, Optional
 
 from agent.api_error_summary import is_provider_stream_parse_error
 from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, classify_api_error
+from agent.redact import redact_sensitive_text
 from agent.route_verdicts import route_visit
 from agent.turn_overflow import recover_from_overflow
 from agent.turn_recovery import (
@@ -356,6 +357,13 @@ def settle_unrecovered_error(
                 _label = _NONRETRYABLE_LABELS.get(classified.reason, f"Non-retryable error (HTTP {status_code})")
                 agent._buffer_diagnostic_status(f"⚠️ {_label} — trying fallback...")
             reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
+            logger.info(
+                "Primary attempt failed before fallback: %s (HTTP %s): %.200s",
+                type(api_error).__name__, classified.status_code or status_code or "unknown",
+                redact_sensitive_text(
+                    str(api_error), force=True, redact_url_credentials=True,
+                ).replace("\r", " ").replace("\n", " "),
+            )
             if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
                 # Direct ``return _verdict("break")`` is load-bearing: the restart handler
                 # re-runs the pre-API preflight against the fallback's context window.
@@ -395,6 +403,13 @@ def settle_unrecovered_error(
         if agent._has_pending_fallback():
             agent._buffer_diagnostic_status(f"⚠️ Max retries ({max_retries}) exhausted — trying fallback...")
         reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
+        logger.info(
+            "Primary attempt failed before fallback: %s (HTTP %s): %.200s",
+            type(api_error).__name__, classified.status_code or status_code or "unknown",
+            redact_sensitive_text(
+                str(api_error), force=True, redact_url_credentials=True,
+            ).replace("\r", " ").replace("\n", " "),
+        )
         if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
             # Direct ``return _verdict("break")`` is load-bearing: the restart handler
             # re-runs the pre-API preflight against the fallback's context window.

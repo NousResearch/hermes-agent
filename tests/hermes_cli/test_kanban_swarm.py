@@ -228,6 +228,7 @@ def test_swarm_verifier_and_synthesis_are_dependency_gated(tmp_path):
         kb.complete_task(
             conn,
             created.worker_ids[0],
+            result="A completed",
             summary="A done",
             metadata={"confidence": 0.8},
         )
@@ -239,7 +240,7 @@ def test_swarm_verifier_and_synthesis_are_dependency_gated(tmp_path):
         assert verifier.status == "todo"
         assert synthesizer.status == "todo"
 
-        kb.complete_task(conn, created.worker_ids[1], summary="B done")
+        kb.complete_task(conn, created.worker_ids[1], result="B completed", summary="B done")
         kb.recompute_ready(conn)
         verifier = kb.get_task(conn, created.verifier_id)
         synthesizer = kb.get_task(conn, created.synthesizer_id)
@@ -251,6 +252,7 @@ def test_swarm_verifier_and_synthesis_are_dependency_gated(tmp_path):
         kb.complete_task(
             conn,
             created.verifier_id,
+            result="verification passed",
             summary="Verified both branches",
             metadata={"gate": "pass"},
         )

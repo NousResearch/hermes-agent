@@ -73,5 +73,5 @@ def test_reject_then_succeed(conn):
     tid = _ready_task(conn)
     with pytest.raises(kb.EmptyCompletionError):
         kb.complete_task(conn, tid, summary="   ")
-    assert kb.complete_task(conn, tid, summary="fixed empty complete") is True
+    assert kb.complete_task(conn, tid, result="fixed empty complete") is True
     assert conn.execute("SELECT status FROM tasks WHERE id = ?", (tid,)).fetchone()["status"] == "done"

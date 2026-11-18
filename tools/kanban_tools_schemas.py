@@ -58,7 +58,7 @@ KANBAN_SHOW_SCHEMA = _schema(
     {
         "task_id": _prop("string", _DESC_TASK_ID_DEFAULT),
     },
-    [],
+    ["result"],
 )
 
 KANBAN_LIST_SCHEMA = _schema(
@@ -89,11 +89,10 @@ KANBAN_LIST_SCHEMA = _schema(
 KANBAN_COMPLETE_SCHEMA = _schema(
     "kanban_complete",
     (
-        "Mark your current task done with a structured handoff for others. Prefer ``summary`` for a "
-        "human-readable 1-3 sentence description of what you did; put "
+        "Mark your current task done with a structured handoff for others. ``result`` must contain "
+        "non-empty completion evidence; use ``summary`` for a human-readable 1-3 sentence handoff. Put "
         "machine-readable facts in ``metadata`` (changed_files, "
-        "tests_run, decisions, findings, etc). At least one of "
-        "``summary`` or ``result`` is required. If you created new "
+        "tests_run, decisions, findings, etc). If you created new "
         "tasks via ``kanban_create`` during this run, list their ids "
         "in ``created_cards`` — the kernel verifies them so phantom "
         "references are caught before they leak into downstream "
@@ -118,10 +117,7 @@ KANBAN_COMPLETE_SCHEMA = _schema(
                 "workers alongside ``summary``."
         )),
         "result": _prop("string", (
-                "Short result log line (legacy field, maps to "
-                "task.result). Use ``summary`` instead when "
-                "possible; this exists for compatibility with "
-                "callers that still set --result on the CLI."
+                "Required non-empty completion evidence (maps to task.result)."
         )),
         "created_cards": {
             "type": "array",

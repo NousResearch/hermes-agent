@@ -178,6 +178,7 @@ def test_list_filters_tasks(monkeypatch, worker_env):
 def test_complete_happy_path(worker_env):
     from tools import kanban_tools as kt
     out = kt._handle_complete({
+        "result": "completion evidence",
         "summary": "got the thing done",
         "metadata": {"files": 2},
     })
@@ -207,6 +208,7 @@ def test_complete_retry_with_empty_created_cards_succeeds(worker_env):
 
     # Hit the gate first.
     rejected = json.loads(kt._handle_complete({
+        "result": "completion evidence",
         "summary": "oops",
         "created_cards": ["t_phantomdeadbeef"],
     }))
@@ -214,6 +216,7 @@ def test_complete_retry_with_empty_created_cards_succeeds(worker_env):
 
     # Retry with the escape hatch.
     ok = json.loads(kt._handle_complete({
+        "result": "completion evidence",
         "summary": "retry without claims",
         "created_cards": [],
     }))
@@ -224,6 +227,13 @@ def test_complete_retry_with_empty_created_cards_succeeds(worker_env):
         assert kb.get_task(conn, worker_env).status == "done"
     finally:
         conn.close()
+
+
+def test_claimed_reviewer_complete_with_summary_only_is_refused(worker_env):
+    from tools import kanban_tools as kt
+
+    response = json.loads(kt._handle_complete({"summary": "reviewed"}))
+    assert "result evidence" in response["error"]
 
 
 def test_complete_reports_registered_attachments(worker_env):
@@ -245,6 +255,7 @@ def test_complete_reports_registered_attachments(worker_env):
     artifact.write_bytes(b"{}")
 
     out = kt._handle_complete({
+        "result": "artifact delivery completed",
         "summary": "done",
         "artifacts": [str(artifact)],
     })
@@ -333,7 +344,7 @@ def test_unbound_worker_cannot_mutate_card(monkeypatch, worker_env):
     with kbc.connect() as conn:
         run_id = kb.get_task(conn, worker_env).current_run_id
     monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(run_id))
-    out = json.loads(kt._handle_complete({"summary": "bound worker done"}))
+    out = json.loads(kt._handle_complete({"result": "bound worker done"}))
     assert out.get("ok") is True
     with kbc.connect() as conn:
         assert kb.get_task(conn, worker_env).status == "done"
@@ -404,7 +415,7 @@ def test_complete_goal_mode_rejected_by_judge(monkeypatch, tmp_path):
     monkeypatch.setattr("tools.kanban_tools._goal_judge_available", lambda: True)
 
     # Attempt to complete should be rejected
-    out = kt._handle_complete({"summary": "I did some stuff but not X"})
+    out = kt._handle_complete({"result": "I did some stuff but not X"})
     d = json.loads(out)
     assert "error" in d
     assert "Goal completion rejected by judge" in d["error"]
@@ -886,6 +897,7 @@ def test_worker_lifecycle_through_tools(worker_env):
 
     # 5. complete with structured handoff
     comp = json.loads(kt._handle_complete({
+        "result": "implementation completed",
         "summary": "implemented + spawned QA follow-up",
         "metadata": {"child_task": child_out["task_id"]},
     }))
@@ -1057,7 +1069,7 @@ def test_orchestrator_complete_any_task_allowed(monkeypatch, tmp_path):
         conn.close()
 
     from tools import kanban_tools as kt
-    out = kt._handle_complete({"task_id": tid, "summary": "orchestrator close"})
+    out = kt._handle_complete({"task_id": tid, "result": "orchestrator close"})
     d = json.loads(out)
     assert d.get("ok") is True and d.get("task_id") == tid
 

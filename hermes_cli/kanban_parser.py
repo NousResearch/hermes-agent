@@ -294,7 +294,7 @@ _SPECS = [
     _cmd("attach-rm", [_arg("attachment_id", type=int)], help="Delete an attachment by id"),
     _cmd("complete", [
         _arg("task_ids", nargs="+", help="One or more task ids (only --result applies to all of them)"),
-        _arg("--result", help="Result summary"),
+        _arg("--result", help="Required completion evidence for non-review tasks"),
         _arg("--summary",
              help="Structured handoff summary for downstream tasks. Falls back to --result if omitted."),
         _arg("--metadata",

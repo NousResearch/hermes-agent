@@ -56,7 +56,7 @@ def test_complete_names_unsatisfied_parent(running_child_with_parent):
 
     parent_id, child_id = running_child_with_parent
     out = json.loads(kt._handle_complete(
-        {"task_id": child_id, "summary": "genuinely done work"}))
+        {"task_id": child_id, "result": "genuinely done work"}))
     assert out.get("error")
     assert parent_id in out["error"]
     assert "parent" in out["error"].lower()

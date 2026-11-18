@@ -599,7 +599,7 @@ def test_active_pr_guard_lifts_for_implementer_after_changes_requested(
 
         done_id = kb.create_task(conn, title="recent success", assignee="dev")
         kb.claim_task(conn, done_id)
-        assert kb.complete_task(conn, done_id, summary="done") is True
+        assert kb.complete_task(conn, done_id, result="done") is True
         with kb.write_txn(conn):
             conn.execute("UPDATE tasks SET status = 'ready' WHERE id = ?", (done_id,))
         assert kbd.check_respawn_guard(conn, done_id) == "recent_success"

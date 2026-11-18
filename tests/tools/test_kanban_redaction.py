@@ -213,6 +213,7 @@ def test_kanban_complete_corrupting_metadata_stays_structured(worker_env):
     secret = "DB_PASSWORD=pw1longer" + "value99"
     response = json.loads(kt._handle_complete({
         "summary": "done",
+        "result": "completion evidence",
         "metadata": {"headers": secret, "safe": "keep"},
     }))
     assert response["ok"] is True
@@ -261,6 +262,7 @@ def test_kanban_complete_list_held_secret_keeps_sibling_fields(worker_env):
     secret = "DB_PASSWORD=pw1longer" + "value99"
     response = json.loads(kt._handle_complete({
         "summary": "done",
+        "result": "completion evidence",
         "metadata": {"commands_run": [secret, "ls"], "safe": "keep"},
     }))
     assert response["ok"] is True

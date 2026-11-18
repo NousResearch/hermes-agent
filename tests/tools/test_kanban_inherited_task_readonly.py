@@ -113,6 +113,6 @@ def test_dispatcher_worker_still_completes_own_card(worker_board):
     from tools import kanban_tools as kt
 
     worker_tid, _ = worker_board
-    out = json.loads(kt._handle_complete({"task_id": worker_tid, "summary": "done"}))
+    out = json.loads(kt._handle_complete({"task_id": worker_tid, "result": "done"}))
     assert out.get("ok") is True, out
     assert _status(worker_tid) == "done"

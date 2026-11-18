@@ -87,13 +87,20 @@
   }
 
   // Board column display order; any backend status not listed here renders after these.
-  const COLUMN_ORDER = ["triage", "todo", "ready", "running", "blocked", "review", "done"];
+  const COLUMN_ORDER = ["triage", "todo", "scheduled", "ready", "running", "blocked", "review", "done"];
+  // Локальный патч 16.10 (владелец, «го» 17:4x): скрыть неиспользуемые флотом колонки из вида доски.
+  // Статусы движка не меняются; карточка в скрытом статусе видна через `hermes kanban ls/show`.
+  // Патч перезаписывается при обновлении ядра — см. список локальных патчей (ПАТЧ 14/17).
+  // 20.10 (владелец, «верни колонку scheduled»): scheduled из скрытия УБРАН (ПАТЧ 19) —
+  // датируемые парковочные карты живут в scheduled и должны быть видны. Triage остаётся скрыт.
+  const HIDDEN_COLUMNS = ["triage"];
   // English fallback dictionaries — used when the i18n catalog is missing
   // a key, and as defaults for the get*() helpers below so callers running
   // outside any React component (where there's no `t`) still get sane text.
   const FALLBACK_COLUMN_LABEL = {
     triage: "Triage",
     todo: "Todo",
+    scheduled: "Scheduled",
     ready: "Ready",
     running: "In Progress",
     blocked: "Blocked",
@@ -104,6 +111,7 @@
   const FALLBACK_COLUMN_HELP = {
     triage: "Raw ideas — a specifier will flesh out the spec",
     todo: "Waiting on dependencies or unassigned",
+    scheduled: "Parked until its time window — the dispatcher will not pick it up",
     ready: "Dependencies satisfied; assign a profile to dispatch",
     running: "Claimed by a worker — in-flight",
     blocked: "Worker asked for human input",
@@ -2920,7 +2928,7 @@
       onDragEnd: handleDragEnd,
       onMouseDown: handleMouseDown,
     },
-      props.board.columns.map(function (col) {
+      props.board.columns.filter(function (col) { return HIDDEN_COLUMNS.indexOf(col.name) === -1; }).map(function (col) {
         return h(Column, {
           key: col.name,
           column: col,

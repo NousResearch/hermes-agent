@@ -570,10 +570,18 @@ it.skipIf(IS_WINDOWS)('a legacy script gets no bridge and no --handoff-run', asy
   }
 })
 
-// Windows protocol 2: the run id rides the wrapped PowerShell argv.
-it('the Windows protocol-2 hand-off passes -HandoffRun with the bridged run id', async (): Promise<void> => {
+// Locale forwarding shares the encoded hand-off payload with the bridge identity.
+it.each([
+  { protocol: 2, locale: 'ru-RU', expectedLocale: undefined },
+  { protocol: 3, locale: 'ru-RU', expectedLocale: 'ru-RU' },
+  { protocol: 3, locale: 'en', expectedLocale: 'en' },
+  { protocol: 3, locale: 42, expectedLocale: undefined },
+  { protocol: 3, locale: 'ru&echo', expectedLocale: undefined }
+])('hands off to Windows protocol $protocol with locale $locale', async ({
+  protocol, locale, expectedLocale
+}): Promise<void> => {
   const { root, deps } = handoffFixture(false)
-  fs.writeFileSync(path.join(root, 'scripts', 'desktop-update', 'windows.ps1'), '# hermes-handoff-protocol: 2\r\n')
+  fs.writeFileSync(path.join(root, 'scripts', 'desktop-update', 'windows.ps1'), `# hermes-handoff-protocol: ${protocol}\r\n`)
   const resolveHandoff: typeof updaterProcess.resolveUpdateScriptHandoff = updaterProcess.resolveUpdateScriptHandoff
   vi.spyOn(updaterProcess, 'resolveUpdateScriptHandoff').mockImplementation(
     (updateRoot: string): updaterProcess.UpdateScriptHandoff | null => resolveHandoff(updateRoot, { isWindows: true })
@@ -597,7 +605,9 @@ it('the Windows protocol-2 hand-off passes -HandoffRun with the bridged run id',
   vi.stubEnv('HERMES_UPDATE_CORRELATION_ID', 'desk-1-previous-run')
 
   try {
-    await createCheckoutStrategy({ ...deps, isWindows: true, markerHelper: helper, handoffClaimTimeoutMs: 200 }).apply()
+    await createCheckoutStrategy({
+      ...deps, isWindows: true, uiLocale: locale, markerHelper: helper, handoffClaimTimeoutMs: 200
+    }).apply()
     expect(runs[0]).not.toContain(branch)
     expect(runs[0]).not.toContain(root)
     const { parameters } = JSON.parse(envs[0]!.HERMES_UPDATE_HANDOFF!)
@@ -611,7 +621,8 @@ it('the Windows protocol-2 hand-off passes -HandoffRun with the bridged run id',
       Branch: branch,
       DesktopPid: process.pid,
       RelaunchExe: process.execPath,
-      HandoffRun: runId
+      HandoffRun: runId,
+      ...(expectedLocale ? { UiLocale: expectedLocale } : {})
     })
     // Nothing adopted it: the bridge is withdrawn through the helper, with the run.
     expect(helper).toHaveBeenCalledWith(

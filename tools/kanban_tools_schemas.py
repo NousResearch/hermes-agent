@@ -58,7 +58,7 @@ KANBAN_SHOW_SCHEMA = _schema(
     {
         "task_id": _prop("string", _DESC_TASK_ID_DEFAULT),
     },
-    ["result"],
+    [],
 )
 
 KANBAN_LIST_SCHEMA = _schema(

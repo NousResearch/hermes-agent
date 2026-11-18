@@ -15,6 +15,16 @@ import pytest
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
+def test_kanban_show_and_complete_schema_required_contract():
+    from tools.kanban_tools_schemas import KANBAN_COMPLETE_SCHEMA, KANBAN_SHOW_SCHEMA
+
+    show_parameters = KANBAN_SHOW_SCHEMA["parameters"]
+    complete_parameters = KANBAN_COMPLETE_SCHEMA["parameters"]
+    assert show_parameters["required"] == []
+    assert "result" in complete_parameters["properties"]
+    assert "result" not in complete_parameters["required"]
+
+
 # ---------------------------------------------------------------------------
 # Gating
 # ---------------------------------------------------------------------------

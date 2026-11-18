@@ -37,6 +37,7 @@ def test_create_swarm_builds_parallel_workers_verifier_and_synthesizer(tmp_path)
         assert verifier is not None
         assert synthesizer is not None
         assert root.status == "done"
+        assert root.result == "Swarm topology planned; root remains the shared blackboard."
         assert root.assignee == "orchestrator"
         assert [task.status for task in workers] == ["ready", "ready"]
         assert [task.assignee for task in workers] == ["researcher-a", "researcher-b"]
@@ -45,6 +46,41 @@ def test_create_swarm_builds_parallel_workers_verifier_and_synthesizer(tmp_path)
         assert set(kb.parent_ids(conn, created.verifier_id)) == set(created.worker_ids)
         assert kb.parent_ids(conn, created.synthesizer_id) == [created.verifier_id]
         assert all(created.root_id in (task.body or "") for task in workers)
+    finally:
+        conn.close()
+
+
+def test_create_swarm_refuses_real_adapter_idempotency_hijack(tmp_path):
+    conn = kbc.connect(tmp_path / "kanban.db")
+    try:
+        root_id = kb.create_task(
+            conn,
+            title="Existing blocked card",
+            assignee="owner",
+            initial_status="blocked",
+            idempotency_key="existing-root",
+            completion_contract="require_real_adapter: true",
+        )
+
+        with pytest.raises(kb.RealAdapterEvidenceError):
+            create_swarm(
+                conn,
+                goal="Must not repurpose the existing card.",
+                workers=[SwarmWorkerSpec(profile="worker", title="Worker", body="Work")],
+                verifier_assignee="reviewer",
+                synthesizer_assignee="writer",
+                idempotency_key="existing-root",
+            )
+
+        root = kb.get_task(conn, root_id)
+        assert root is not None
+        assert root.status == "blocked"
+        assert root.result is None
+        assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 1
+        assert any(
+            event.kind == "completion_blocked_real_adapter"
+            for event in kb.list_events(conn, root_id)
+        )
     finally:
         conn.close()
 

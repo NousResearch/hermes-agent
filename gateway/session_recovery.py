@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 import json
 import math
+import re
 import threading
 from dataclasses import replace
 from datetime import datetime
@@ -28,6 +29,109 @@ def _origin_json(source) -> Optional[str]:
         return json.dumps(source.to_dict())
     except Exception:
         return None
+
+
+_RESET_SEED_MIN_CHARS = 12_000
+_RESET_SEED_USER_MESSAGES_LIMIT = 2500
+_RESET_SEED_DROP_HEADINGS = (
+    "## Completed Actions",
+    "## Errors & Fixes",
+    "## Resolved Questions",
+    "## Detailed Session Log",
+    "## Pruned Skills",
+)
+_RESET_SEED_USER_MESSAGES_PREFIX = "## User Messages (verbatim"
+_RESET_SEED_CONTEXT_RECOVERY_PREFIX = "## Context Recovery"
+_RESET_SEED_USER_TRIM_NOTICE = "> …(older messages trimmed on reset)"
+_RESET_SEED_END_MARKER_FALLBACK = "--- END OF CONTEXT SUMMARY"
+_H2_SPLIT_RE = re.compile(r"(?=^## )", re.MULTILINE)
+
+
+def _reset_seed_section_name(heading: str) -> str:
+    name = heading[3:].strip() if heading.startswith("## ") else heading.strip()
+    cut = name.find(" (")
+    return name[:cut] if cut > 0 else name
+
+
+def _trim_reset_seed_user_messages(section: str) -> tuple[str, bool]:
+    if "\n" not in section:
+        return section, False
+    heading, body = section.split("\n", 1)
+    if len(body) <= _RESET_SEED_USER_MESSAGES_LIMIT:
+        return section, False
+    clipped = body[:_RESET_SEED_USER_MESSAGES_LIMIT]
+    if not clipped.endswith("\n"):
+        nl = clipped.rfind("\n")
+        if nl >= 0:
+            clipped = clipped[: nl + 1]
+        else:
+            clipped += "\n"
+    return f"{heading}\n{clipped}{_RESET_SEED_USER_TRIM_NOTICE}\n\n", True
+
+
+def trim_reset_seed(content: str) -> str:
+    """Return a token-saving copy of a compaction summary for a reset seed.
+
+    Inputs that are not ``str`` or are under 12000 chars are returned unchanged.
+    Never raises: any exception falls back to ``content``.
+    """
+    if not isinstance(content, str) or len(content) < _RESET_SEED_MIN_CHARS:
+        return content
+    try:
+        try:
+            from agent.context_compressor import _SUMMARY_END_MARKER as end_marker
+        except Exception:
+            end_marker = _RESET_SEED_END_MARKER_FALLBACK
+        marker_at = content.find(end_marker)
+        if marker_at < 0 and end_marker != _RESET_SEED_END_MARKER_FALLBACK:
+            marker_at = content.find(_RESET_SEED_END_MARKER_FALLBACK)
+        if marker_at < 0:
+            body, tail = content, ""
+        else:
+            body, tail = content[:marker_at], content[marker_at:]
+
+        chunks = _H2_SPLIT_RE.split(body)
+        prefix = chunks[0] if chunks else ""
+        sections = chunks[1:] if len(chunks) > 1 else []
+
+        omitted: list[str] = []
+        kept: list[str] = []
+        for section in sections:
+            heading = section.split("\n", 1)[0].rstrip("\r")
+            if any(heading.startswith(drop) for drop in _RESET_SEED_DROP_HEADINGS):
+                omitted.append(_reset_seed_section_name(heading))
+                continue
+            if heading.startswith(_RESET_SEED_USER_MESSAGES_PREFIX):
+                trimmed, did_trim = _trim_reset_seed_user_messages(section)
+                if did_trim:
+                    omitted.append(_reset_seed_section_name(heading))
+                kept.append(trimmed)
+                continue
+            kept.append(section)
+
+        if not omitted:
+            return content
+
+        note = (
+            "## Trimmed On Reset\n"
+            "Sections omitted from this seed to save tokens: "
+            f"{', '.join(omitted)}. Full text is in the parent session — use session_search.\n\n"
+        )
+        recovery_at = next(
+            (
+                i
+                for i, section in enumerate(kept)
+                if section.startswith(_RESET_SEED_CONTEXT_RECOVERY_PREFIX)
+            ),
+            None,
+        )
+        if recovery_at is None:
+            kept.append(note)
+        else:
+            kept.insert(recovery_at, note)
+        return prefix + "".join(kept) + tail
+    except Exception:
+        return content
 
 
 class SessionRecoveryMixin:
@@ -439,7 +543,7 @@ class SessionRecoveryMixin:
                 db.append_message(
                     session_id,
                     role=summary.get("role", "user"),
-                    content=summary.get("content"),
+                    content=trim_reset_seed(summary.get("content")),
                     _compressed_summary=True,
                 )
         except Exception as exc:

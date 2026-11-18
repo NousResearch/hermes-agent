@@ -169,15 +169,13 @@ The agent can send media files via `MEDIA:` tags in responses. The following del
 - **Video** — `send_video` sends MP4 video files
 - **Documents** — `send_document` sends any file type (PDF, ZIP, etc.)
 
-All other outgoing media goes through Signal's standard attachment API. Media sent alongside a voice note still rides as a regular attachment rather than rendering as a voice bubble.
-
-Attachment size limit: **100 MB** (both directions).
+The attachment size limit is **100 MB** in both directions.
 
 ### Voice Notes
 
-Hermes marks voice replies with signal-cli’s `voiceNote` flag. It sends M4A voice recordings directly and uses **ffmpeg** to convert formats such as Ogg/Opus to AAC in an M4A container for playback on iPhone. Raw AAC can be wrapped in M4A without re-encoding.
+Hermes uses signal-cli's `voiceNote` flag for voice replies. It sends M4A recordings directly. For playback on iPhone, install **FFmpeg** so Hermes can convert Ogg/Opus and other supported formats to AAC in an M4A file. FFmpeg can also wrap raw AAC in M4A without re-encoding it.
 
-If conversion is unavailable, Hermes sends the original audio as a file. A standalone send containing both a voice note and another type of attachment also delivers the original files, because Signal applies the voice-note flag to the whole message.
+Signal applies the flag to the whole message. If a batch mixes voice notes with other attachments, requests document delivery, or needs a conversion that fails or is unavailable, Hermes sends the original files as ordinary attachments.
 
 :::warning
 **Signal servers will rate-limit attachment uploads**, the adapter uses a scheduler for multiple image sending that batches images in groups of 32 and throttles uploads to match the Signal server policy.

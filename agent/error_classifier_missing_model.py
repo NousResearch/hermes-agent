@@ -11,7 +11,8 @@ import re
 # "no endpoints found that support tool use" is OpenRouter's 404 when no endpoint supports tool
 # calling: model_not_found triggers fallback instead of burning retries.
 _MODEL_NOT_FOUND_PATTERNS = (
-    "is not a valid model", "invalid model", "model not found", "model_not_found", "does not exist",
+    "is not a valid model", "invalid model", "model not found", "model is not found",
+    "model_not_found", "does not exist",
     "no such model", "unknown model", "unsupported model", "no endpoints found that support tool use",
     "openrouter catalog",
     # Nous 404 when the provider retires a :free route — the slug is dead for every

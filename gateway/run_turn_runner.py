@@ -1593,6 +1593,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         pr = session_routing(active_authority(runner), policy) if policy else runner._provider_routing
         reasoning_config = (policy.current_reasoning_config(runner, ctx.session_key, model=model) if policy else
             runner._resolve_session_reasoning_config(source=ctx.source, session_key=ctx.session_key, model=model))
+        # The session's own value, kept apart from this admission's one-turn
+        # (`--once --reasoning`) or API request override: only the former may be
+        # assigned to a cached agent as a session edit.
+        session_reasoning_config = reasoning_config
         from gateway.session_cli_turn import one_turn_reasoning
         reasoning_config = one_turn_reasoning(self, reasoning_config)  # `/model --once --reasoning X`
         service_tier = (policy.current_service_tier(runner, ctx.session_key) if policy else
@@ -1613,7 +1617,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         turn_route = runner._resolve_turn_agent_config(ctx.message, model, runtime_kwargs, tier=service_tier)
         _build_started = time.monotonic()
         agent, reused_cached_agent = self._resolve_turn_agent(
-            turn_route, platform_key, combined_ephemeral, max_iterations, reasoning_config, pr,
+            turn_route, platform_key, combined_ephemeral, max_iterations, session_reasoning_config, pr,
         )
         turn_trace_span("agent_build", _build_started, agent="cached" if reused_cached_agent else "built")
         turn_trace_mark("agent_ready")
@@ -1630,10 +1634,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from agent.primary_auth_fallback import attach_primary_auth_failure
         attach_primary_auth_failure(agent, pending_primary_auth)
         self._wire_turn_agent_callbacks(
-            agent, turn_route, reasoning_config, stream_delta_cb, interim_cb, want_interim,
+            agent, turn_route, session_reasoning_config, stream_delta_cb, interim_cb, want_interim,
             # Gateway policy/one-turn/API resolvers encode explicit "none" as a
             # dict; a None here is an unset profile, not a new session edit.
-            profile_reasoning_unset=reasoning_config is None,
+            profile_reasoning_unset=session_reasoning_config is None,
         )
         from gateway.run_turn_progress import local_viewer_turn
         local_sinks = None
@@ -1645,6 +1649,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             setattr(agent, TURN_BASE_ATTR, int(getattr(agent, "session_output_tokens", 0) or 0))
         from gateway import user_device_bridge
         device_token = user_device_bridge.bind_turn(self)  # device="user" calls of this turn reach the session's device
+        from contextlib import nullcontext
+        from agent.route_binding import turn_reasoning_override
+        # A one-turn level is scoped to this execution, not written onto the cached
+        # agent as a session edit (which would outlive the turn on a fallback route).
+        reasoning_scope = (turn_reasoning_override(agent, reasoning_config)
+                           if reasoning_config is not session_reasoning_config else nullcontext())
+        reasoning_scope.__enter__()
         try:
             _history_started = time.monotonic()
             agent_history, observed_group_context, history_media_paths = self._load_turn_history(agent, reused_cached_agent)
@@ -1659,6 +1670,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 result = run_classic_cli_turn(self, lambda: self._run_conversation_with_approval(
                     agent, agent_history, observed_group_context, persist_msg, persist_ts))
         finally:
+            reasoning_scope.__exit__(None, None, None)
             user_device_bridge.release_turn(device_token)
             if local_sinks is not None:
                 from gateway import local_viewer_events

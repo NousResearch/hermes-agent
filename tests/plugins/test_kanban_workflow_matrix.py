@@ -61,7 +61,7 @@ def _task_in(client, src: str) -> str:
         elif src == "review":
             assert kb.request_review(conn, tid, summary="s", force=True)
         elif src == "done":
-            assert kb.complete_task(conn, tid, summary="s", force=True)
+            assert kb.complete_task(conn, tid, result="done", summary="s", force=True)
         elif src == kw.ARCHIVED:
             assert kb.archive_task(conn, tid)
         assert kb.get_task(conn, tid).status == src
@@ -76,7 +76,7 @@ def test_manual_moves_match_server(client, src):
             continue
         tid = _task_in(client, src)
         # ``done`` needs completion evidence; that is a verb gate, not a transition rule.
-        body = {"status": dst, **({"summary": "s"} if dst == "done" else {})}
+        body = {"status": dst, **({"result": "done", "summary": "s"} if dst == "done" else {})}
         r = client.patch(f"/k/tasks/{tid}", json=body)
         with kbc.connect_closing() as conn:
             landed = kb.get_task(conn, tid).status

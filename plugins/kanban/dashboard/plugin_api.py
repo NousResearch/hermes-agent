@@ -641,7 +641,8 @@ def _patch_status(conn, task_id: str, payload: UpdateTaskBody, review_assignee_d
         ok = kanban_db.archive_task(conn, task_id)
     else:
         with _map_errors(400, _StatusRejected, ValueError):
-            ok = _apply_status(conn, task_id, s, payload, f"unknown status: {s}")
+            with _map_errors(409, kanban_db.EmptyCompletionError, kanban_db.RealAdapterEvidenceError):
+                ok = _apply_status(conn, task_id, s, payload, f"unknown status: {s}")
         if s == "review" and ok and review_assignee_deferred and not payload.assignee:
             ok = kanban_db.assign_task(conn, task_id, None)
     if ok:
@@ -832,7 +833,12 @@ def _bulk_apply_one(conn, tid: str, payload: BulkTaskBody, board: Optional[str],
         entry.update(ok=False, error="archive refused")
     if payload.status is not None and not payload.archive:
         s = payload.status
-        if not _apply_status(conn, tid, s, payload, f"unknown status {s!r}"):
+        try:
+            ok = _apply_status(conn, tid, s, payload, f"unknown status {s!r}")
+        except (kanban_db.EmptyCompletionError, kanban_db.RealAdapterEvidenceError) as exc:
+            entry.update(ok=False, error=str(exc))
+            return
+        if not ok:
             entry.update(ok=False, error=_open_parent_refusal(conn, tid, s) or f"transition to {s!r} refused")
     if payload.assignee is not None:
         try:

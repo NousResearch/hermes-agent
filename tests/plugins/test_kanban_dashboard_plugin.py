@@ -327,7 +327,12 @@ def test_reopening_parent_retracts_review_and_blocks_approval(client):
         assert reclaimed is not None
         assert reclaimed.outcome == "reclaimed"
         assert kb.claim_review_task(conn, child_id) is None
-        assert not kb.complete_task(conn, child_id, summary="must not approve")
+        assert not kb.complete_task(
+            conn,
+            child_id,
+            result="must not approve",
+            summary="must not approve",
+        )
         grandchild = kb.get_task(conn, grandchild_id)
         assert grandchild is not None
         assert grandchild.status == "todo"
@@ -347,6 +352,7 @@ def test_reopening_parent_retracts_review_and_blocks_approval(client):
         assert kb.complete_task(
             conn,
             child_id,
+            result="approved after parent stabilized",
             summary="approved after parent stabilized",
             expected_run_id=review.current_run_id,
         )
@@ -747,6 +753,30 @@ def test_dashboard_confirm_dispatches_expected_patch_body(client):
     assert body["status"] == "done"
     assert body.get("result") == "shipped"
 
+def test_patch_done_requires_result_evidence(client):
+    task = client.post(
+        "/api/plugins/kanban/tasks",
+        json={"title": "requires evidence"},
+    ).json()["task"]
+
+    response = client.patch(
+        f"/api/plugins/kanban/tasks/{task['id']}",
+        json={"status": "done", "summary": "summary is not evidence"},
+    )
+
+    assert response.status_code == 409, response.text
+    assert "result" in response.json()["detail"]
+    unchanged = client.get(f"/api/plugins/kanban/tasks/{task['id']}").json()["task"]
+    assert unchanged["status"] != "done"
+
+    response = client.patch(
+        f"/api/plugins/kanban/tasks/{task['id']}",
+        json={"status": "done", "result": "implemented and verified"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["task"]["status"] == "done"
+
 def test_bulk_archive(client):
     a = client.post("/api/plugins/kanban/tasks", json={"title": "a"}).json()["task"]
     b = client.post("/api/plugins/kanban/tasks", json={"title": "b"}).json()["task"]
@@ -844,7 +874,7 @@ def test_event_dict_includes_run_id(client):
     try:
         kb.claim_task(conn, tid)
         run_id = kb.latest_run(conn, tid).id
-        kb.complete_task(conn, tid, summary="wss")
+        kb.complete_task(conn, tid, result="websocket event recorded", summary="wss")
     finally:
         conn.close()
 

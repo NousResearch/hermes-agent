@@ -1472,8 +1472,16 @@ class LocalEnvironment(BaseEnvironment):
     def _snapshot_excluded_passthrough_names(self) -> tuple[str, ...]:
         """Plus the plugins' session env names: each command gets its own session's values. Plus the
         config-declared key holders, secret-source bootstrap tokens and plugin strip keys: a key the
-        snapshot captured before its declaration (or the plugin's registration) stays out."""
+        snapshot captured before its declaration (or the plugin's registration) stays out. Plus this
+        session's client environment names, seen while bound and kept from then on: a listed
+        ``HERMES_`` pin (``client_env_passthrough``) is the client's per-session value for this
+        backend's commands only, so the first session's must not ride the shared snapshot into a
+        later one's."""
+        from agent.session_client_env import bound_client_env
         from hermes_cli.plugins_session_env import session_env_names
+        bound = bound_client_env()
+        if bound:
+            self._client_env_names_seen.update(bound)
         # These names match in any case, and the declared ones and the tokens with a numbered
         # suffix too (``_filter_secret_env``, ``_is_provider_env_blocklisted``), so every such
         # spelling the env or the captured shell state holds is excluded: a login profile may
@@ -1483,7 +1491,8 @@ class LocalEnvironment(BaseEnvironment):
         live = {n for n in self._captured_env_names()
                 if n.upper() in folded or _NUMBERED_SIBLING_RE.sub("", n.upper()) in registered}
         declared = (n for n in folded | live if _SHELL_ENV_NAME_RE.fullmatch(n))
-        return tuple(sorted({*super()._snapshot_excluded_passthrough_names(), *session_env_names(), *declared}))
+        return tuple(sorted({*super()._snapshot_excluded_passthrough_names(), *session_env_names(),
+                             *declared, *self._client_env_names_seen}))
 
     def _captured_env_names(self) -> set[str]:
         """Every env name this terminal's commands may get: the process and backend env, the secret
@@ -1501,6 +1510,7 @@ class LocalEnvironment(BaseEnvironment):
 
     def __init__(self, cwd: str = "", timeout: int = 60, env: dict | None = None, persistent: bool = True):
         super().__init__(cwd=_resolve_local_initial_cwd(cwd), timeout=timeout, env=env, persist_env=persistent)
+        self._client_env_names_seen: set[str] = set()
         self._secret_handoff = SecretHandoff()
         self.init_session()
 

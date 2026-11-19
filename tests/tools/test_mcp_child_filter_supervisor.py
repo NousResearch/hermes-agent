@@ -25,7 +25,11 @@ def test_an_owned_spawn_racing_mcp_discovery_does_not_hand_mcp_the_supervisor(mo
     # Another family's first owned spawn lands inside MCP's before/after window: it starts the supervisor.
     worker = process_identity.spawn_owned([sys.executable, "-c", "import sys; sys.stdin.read()"],
                                           purpose="test", stdin=subprocess.PIPE)
-    mcp_server = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+    mcp_server = subprocess.Popen(
+        [sys.executable, "-c", "import sys; sys.stdin.read()"],
+        stdin=subprocess.PIPE,
+        start_new_session=True,
+    )
     try:
         supervisor = process_identity._supervisor
         assert supervisor is not None

@@ -57,7 +57,7 @@ async def test_kanban_wake_during_restart_drain_runs_after_restart(
             chat_type="dm",
             delivery_mode="notify+wake",
         )
-        kb.complete_task(conn, tid, summary="PR merged")
+        kb.complete_task(conn, tid, summary="PR merged", result="merge verified")
 
     async def notifier_tick():
         deliveries = await asyncio.to_thread(

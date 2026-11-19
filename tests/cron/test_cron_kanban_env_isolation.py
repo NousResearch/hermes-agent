@@ -379,7 +379,7 @@ def test_dispatcher_grants_only_the_assigned_worker_scope(tmp_path, monkeypatch)
         f"#!{sys.executable}\nimport sys, os, json;sys.path.insert(0, {root!r})\n"
         "from tools.kanban_tools import _handle_complete, heartbeat_current_worker_from_env\n"
         "beat=heartbeat_current_worker_from_env()\n"
-        f"result=json.loads(_handle_complete({{'summary':'assigned worker'}}));result['beat']=beat\n"
+        f"result=json.loads(_handle_complete({{'summary':'assigned worker','result':'work completed'}}));result['beat']=beat\n"
         f"open({str(output)!r}, 'w').write(json.dumps(result))\n"
     )
     worker.chmod(0o700)

@@ -93,7 +93,7 @@ def test_notifier_pings_run_under_the_subscribers_profile(served, monkeypatch):
     try:
         tid = kb.create_task(conn, title="notify parity", assignee="alpha")
         kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="1001", notifier_profile="alpha")
-        kb.complete_task(conn, tid, summary="done")
+        kb.complete_task(conn, tid, summary="done", result="work completed")
     finally:
         conn.close()
 

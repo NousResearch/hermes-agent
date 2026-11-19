@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from hermes_cli.model_catalog import manifest_model_metadata
 from utils import atomic_json_write, atomic_write_text
 
 from hermes_constants import openrouter_variant_base
@@ -971,10 +972,11 @@ def provider_facts(provider: str, *, config: Optional[dict[str, Any]] = None) ->
 def _builtin_model_metadata(
     provider: str, model: str, *, config: Optional[dict[str, Any]] = None, facts: Optional[ProviderFacts] = None,
 ) -> Optional[dict[str, Any]]:
-    """Built-in metadata for a provider/model pair, if Hermes has a vendor-specific entry."""
+    """Built-in metadata for a provider/model pair, if Hermes has a vendor-specific entry; else the
+    entry the cached model catalog publishes for a model added after this release."""
     mdev_id = facts.models_dev_id if facts is not None else _models_dev_id(provider, config=config)
-    provider_key = mdev_id or (provider or "").strip()
-    return _BUILTIN_MODEL_METADATA.get((provider_key, (model or "").strip().lower()))
+    key = (mdev_id or (provider or "").strip(), (model or "").strip().lower())
+    return _BUILTIN_MODEL_METADATA.get(key) or manifest_model_metadata(*key)
 
 
 def _relay_vision_marker_metadata(provider: str, model: str) -> Optional[dict[str, Any]]:
@@ -1060,8 +1062,7 @@ def _apply_overrides(
     ``_UNKNOWN_MODEL_BASE`` is the base on a catalog miss; a fill-gap ``_default`` applies only when no
     source knows the model. None when nothing knows it."""
     facts = facts if facts is not None else provider_facts(provider, config=config)
-    builtin = _builtin_model_metadata(provider, model, facts=facts)
-    base = entry if entry is not None else builtin
+    base = entry if entry is not None else _builtin_model_metadata(provider, model, facts=facts)
     declared = facts.declared.get(model, {})
     if declared:
         base = _merge_catalog_entry_with_override(base if base is not None else _UNKNOWN_MODEL_BASE, declared)

@@ -5279,6 +5279,7 @@ export const frOverrides = {
     unknownSize: 'taille inconnue',
     binaryTitle: 'Cela ressemble à un fichier binaire',
     binaryBody: label => `L'aperçu de ${label} peut afficher du texte illisible.`,
+    audioUnavailable: 'Impossible de charger ce fichier audio pour la lecture.',
     largeTitle: 'Ce fichier est volumineux',
     largeBody: (label, size) => `${label} fait ${size}. Les fichiers volumineux peuvent mettre un instant à charger.`,
     previewAnyway: 'Aperçu quand même',

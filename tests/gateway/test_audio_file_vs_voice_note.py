@@ -33,6 +33,54 @@ async def test_signal_audio_file_vs_voice_note(monkeypatch, flag, expected):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("note_state", ["missing", "oversize", "cached"])
+async def test_signal_routes_only_cached_audio(monkeypatch, note_state):
+    from gateway.run_inbound import GatewayInboundMixin
+
+    note = {"id": "note", "contentType": "audio/ogg", "isVoiceNote": True}
+    if note_state == "oversize":
+        note["size"] = 1024**3
+    upload = {"id": "upload", "contentType": "audio/ogg", "isVoiceNote": False}
+    adapter = _make_signal_adapter(monkeypatch)
+    adapter.handle_message = AsyncMock()
+    files = {"note": None if note_state == "missing" else "note.ogg", "upload": "upload.ogg"}
+    adapter._fetch_attachment = AsyncMock(side_effect=lambda key: (files[key], ".ogg"))
+
+    await adapter._handle_envelope(_make_dm_envelope("+15559876543", [note, upload]))
+
+    event = adapter.handle_message.await_args.args[0]
+    _, speech, audio_files, _ = GatewayInboundMixin._classify_inbound_media(event, False)
+    if note_state == "cached":
+        # Signal classifies a mixed message with a recorded note as voice.
+        assert event.message_type == MessageType.VOICE
+        assert speech == ["note.ogg", "upload.ogg"] and not audio_files
+    else:
+        assert event.message_type == MessageType.AUDIO
+        assert audio_files == ["upload.ogg"] and not speech
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mime", "flag", "expected"), [
+    ("application/octet-stream", True, MessageType.VOICE),
+    ("application/octet-stream", False, MessageType.AUDIO),
+    (None, False, MessageType.AUDIO),
+])
+async def test_signal_audio_identified_from_cached_bytes(monkeypatch, mime, flag, expected):
+    import base64
+
+    att = {"id": "clip", "contentType": mime, "isVoiceNote": flag}
+    adapter = _make_signal_adapter(monkeypatch)
+    adapter._rpc, _ = _stub_rpc({"data": base64.b64encode(b"OggS" + bytes(64)).decode()})
+    adapter.handle_message = AsyncMock()
+
+    await adapter._handle_envelope(_make_dm_envelope("+15559876543", [att]))
+
+    event = adapter.handle_message.await_args.args[0]
+    assert event.message_type == expected
+    assert event.media_types == ["audio/ogg"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("voice,expected", [(False, MessageType.AUDIO), (True, MessageType.VOICE), (None, MessageType.VOICE)])
 async def test_whatsapp_cloud_audio_file_vs_voice_message(voice, expected):
     adapter = _make_wa_cloud_adapter()

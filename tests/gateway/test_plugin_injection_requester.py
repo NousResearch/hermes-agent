@@ -11,7 +11,16 @@ from hermes_cli.plugins import PluginContext
 from tests.gateway.test_automation_notification_category import _SOURCE, _native_owner
 
 
-def test_plugin_context_forwards_requester_for_keyed_gateway_injection():
+@pytest.mark.parametrize(
+    ("requester_user_id", "expected_kwargs"),
+    [
+        (None, {}),
+        (" 42 ", {"requester_user_id": "42"}),
+    ],
+)
+def test_plugin_context_forwards_only_nonempty_requester_for_keyed_gateway_injection(
+    requester_user_id, expected_kwargs,
+):
     manager = SimpleNamespace(
         _cli_ref=None,
         has_gateway_message_injector=True,
@@ -25,13 +34,17 @@ def test_plugin_context_forwards_requester_for_keyed_gateway_injection():
         _gateway_injection_allowed=lambda: True,
     )
 
-    assert PluginContext.inject_message(
-        ctx,
-        "plugin notice",
+    kwargs = {"session_key": "agent:main:telegram:group:42"}
+    if requester_user_id is not None:
+        kwargs["requester_user_id"] = requester_user_id
+    assert PluginContext.inject_message(ctx, "plugin notice", **kwargs)
+    manager.inject_gateway_message.assert_called_once_with(
         session_key="agent:main:telegram:group:42",
-        requester_user_id="42",
+        plugin_home=None,
+        content="plugin notice",
+        plugin_id="notify-plugin",
+        **expected_kwargs,
     )
-    assert manager.inject_gateway_message.call_args.kwargs["requester_user_id"] == "42"
 
 
 @pytest.mark.asyncio

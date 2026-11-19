@@ -63,8 +63,10 @@ def inject_plugin_message(
         target = {
             "session_key": session_key,
             "plugin_home": manager.home_path,
-            "requester_user_id": requester_user_id,
         }
+        requester = "" if requester_user_id is None else str(requester_user_id).strip()
+        if requester:
+            target["requester_user_id"] = requester
     else:
         target = {"origin": dict(origin), "plugin_home": manager.home_path}
     try:

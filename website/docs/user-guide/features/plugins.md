@@ -1079,6 +1079,7 @@ ctx.inject_message(
     "New data arrived from the webhook",
     role="user",
     session_key="agent:main:telegram:dm:123456789",
+    requester_user_id="123456789",  # optional: identifies the requesting user on a shared route
 )
 
 # Start (or continue) the session for a chat/thread, e.g. a Discord forum post the plugin just opened
@@ -1095,7 +1096,7 @@ ctx.inject_message(
 )
 ```
 
-**Signature:** `ctx.inject_message(content: str, role: str = "user", *, session_key: str | None = None, origin: Mapping[str, Any] | None = None) -> bool`
+**Signature:** `ctx.inject_message(content: str, role: str = "user", *, session_key: str | None = None, origin: Mapping[str, Any] | None = None, requester_user_id: str | None = None) -> bool`
 
 Plugins run in the gateway on every local surface (classic CLI, TUI and Desktop), so an injected message never cancels work in progress:
 
@@ -1119,6 +1120,7 @@ In gateway mode with a key:
 - The session must belong to the plugin's own profile: the key of another profile's chat or local session gets `False` right away, with the reason in the gateway log.
 - Hermes rechecks the stored route against the gateway's current authorisation rules before dispatch.
 - Routes that relied only on an adapter-time or upstream authorisation decision are rejected unless Hermes can revalidate them from current core allowlists, pairing, or explicit allow-all configuration.
+- On a shared group route, pass `requester_user_id` when the injection belongs to a specific user. If the current conversation has no committed human turn after a reset or compression, the session authority may then borrow only that user's connector envelope from the predecessor conversation and revalidates it normally. Empty values are ignored. The option has no effect for key-less, `origin`, classic CLI, TUI, or Desktop injection.
 - Injected text is always conversational input. It cannot invoke slash commands, approve tools, or resolve pending confirmation and clarification prompts.
 - The route and conversation are pinned while dispatch is pending. Hermes drops the request if topic recovery changes the route or the session rotates before handling starts.
 - The request enters the platform adapter's normal message path. Active sessions use the existing busy-session queue rather than starting a competing turn.

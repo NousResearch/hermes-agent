@@ -519,7 +519,7 @@ _EMPTY_PROVIDER_RESPONSE_PATTERNS = (
     "returned an empty response", "empty response despite retries", "provider returned an empty response",
     "model returning empty responses", "empty response stream",
 )
-
+_REASONING_BUDGET_EXHAUSTED_PATTERNS = ("budget was exhausted during reasoning",)
 # Timeout wording from generic exception types the type heuristics would miss.
 _TIMEOUT_MESSAGE_PATTERNS = (
     "timed out", "turn timed out", "request timed out", "deadline exceeded", "operation timed out",
@@ -631,7 +631,7 @@ _V_CONTENT_BLOCKED = _v(_R.content_policy_blocked, **_ABORT_FALLBACK)
 _V_GUARDRAIL_BLOCKED = _v(_R.guardrail_blocked, **_ABORT_FALLBACK)
 # Another account in the same pool may hold the entitlement; the credential itself is healthy.
 _V_MODEL_ENTITLEMENT = _v(_R.model_entitlement, retryable=False, **_ROTATE_FALLBACK)
-_V_FORMAT_ERROR = _v(_R.format_error, **_ABORT_FALLBACK)
+_V_FORMAT_ERROR, _V_INCOMPLETE_RESPONSE = (_v(_R.format_error, **_ABORT_FALLBACK), _v(_R.incomplete_response, **_ABORT_FALLBACK))
 # A different provider (direct instead of the aggregator; another host's TLS chain) can fix these.
 _V_POLICY_BLOCKED = _v(_R.provider_policy_blocked, **_ABORT_FALLBACK)
 _V_SSL_CERT = _v(_R.ssl_cert_verification, **_ABORT_FALLBACK)
@@ -796,9 +796,9 @@ _IMAGE_TOOL_RULES = (
     (_IMAGE_TOO_LARGE_PATTERNS, _V_IMAGE_TOO_LARGE),
 )
 
-# Overflow signals arriving as 5xx (llama.cpp reports overflow as 500; busy /
-# model-load OOM as 503). Empty-response advisories must not enter compression.
+# Overflow as 5xx (llama.cpp); empty responses and reasoning exhaustion must not compress.
 _OVERFLOW_AS_5XX_RULES = (
+    (_REASONING_BUDGET_EXHAUSTED_PATTERNS, _V_INCOMPLETE_RESPONSE),
     (_EMPTY_PROVIDER_RESPONSE_PATTERNS, _V_SERVER_ERROR), (_MEMORY_CEILING_PATTERNS, _V_OVERLOADED),
     (_CONTEXT_OVERFLOW_PATTERNS, _V_CONTEXT_OVERFLOW),
 )
@@ -827,11 +827,11 @@ _MESSAGE_HEAD_RULES = ((_MEMORY_CEILING_PATTERNS, _V_OVERLOADED),
                        (_ROLE_ALTERNATION_PATTERNS, _V_ROLE_ALTERNATION),
                        (_STREAM_RENDER_ERROR_PATTERNS, _V_FORMAT_ERROR)) + _IMAGE_TOOL_RULES
 
-# Status-less tail. Overload before rate_limit/billing so "overloaded" backs off
-# instead of rotating; policy block before model_not_found; timeout/connection
-# wording last, classified as transport (never compression).
+# Status-less tail: overload backs off before rate_limit/billing; policy precedes model_not_found.
+# Timeout/connection wording is last, classified as transport (never compression).
 _MESSAGE_TAIL_RULES = (
-    (_OVERLOADED_PATTERNS, _V_OVERLOADED), (_ACCOUNT_WALL_PATTERNS, _billing_hints),
+    (_REASONING_BUDGET_EXHAUSTED_PATTERNS, _V_INCOMPLETE_RESPONSE), (_OVERLOADED_PATTERNS, _V_OVERLOADED),
+    (_ACCOUNT_WALL_PATTERNS, _billing_hints),
     (_RATE_LIMIT_PATTERNS, _V_RATE_LIMIT), (_EMPTY_PROVIDER_RESPONSE_PATTERNS, _V_SERVER_ERROR),
     (_CONTEXT_OVERFLOW_PATTERNS, _V_CONTEXT_OVERFLOW), (_AUTH_PATTERNS, _V_AUTH_ROTATE),
     (_PROVIDER_POLICY_BLOCKED_PATTERNS, _V_POLICY_BLOCKED), (_MODEL_NOT_FOUND_PATTERNS, _V_MODEL_NOT_FOUND),
@@ -1124,7 +1124,7 @@ def _moa_special_cases(c: _Ctx) -> Optional[Verdict]:
         return _v(_R.format_error, retryable=False)
     from agent.errors import InvalidProviderResponseError, MoAPresetNotFoundError, RedirectRefusedError
     typed = ((MoAPresetNotFoundError, _v(_R.model_not_found, retryable=False)),  # renamed/deleted preset: config error
-             (InvalidProviderResponseError, _v(_R.incomplete_response, **_ABORT_FALLBACK)),
+             (InvalidProviderResponseError, _V_INCOMPLETE_RESPONSE),
              (RedirectRefusedError, _v(_R.unknown, **_ABORT_FALLBACK)))  # every resend meets the same redirect
     return next((verdict for kind, verdict in typed if isinstance(c.error, kind)), None)
 

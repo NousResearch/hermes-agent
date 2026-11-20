@@ -98,10 +98,13 @@ class RuntimeSessionCompressionMixin:
         # persistence marker the CAS compare reads; anything else stays worker-local.
         cas = None if held_for_cas is None else [
             _held_cas_row(m) for m in held_for_cas if isinstance(m, dict) and m.get('_db_persisted')]
-        result = self._apply('compression.archive', dict(messages=_handoff_rows(compacted_messages),
+        payload = dict(messages=_handoff_rows(compacted_messages),
             model_config_patch=model_config_patch, watermark=watermark, lock_holder=lock_holder,
             tail_count=tail_count, carried_messages=carried, covered_ids=covered_ids,
-            unresolved_held=unresolved, held_for_cas=cas, system_prompt=system_prompt))
+            unresolved_held=unresolved, held_for_cas=cas)
+        if system_prompt is not None:
+            payload['system_prompt'] = system_prompt
+        result = self._apply('compression.archive', payload)
         from agent.runtime_session_store import apply_row_annotations
         apply_row_annotations(compacted_messages, result['annotations'])
         # The worker's local context version (the prompt-cache clock's compaction witness): every

@@ -604,7 +604,10 @@ class CLIStreamMixin:
             blanked = self._drop_stream_preview()
             # Table rows are held and re-padded as a block once it ends (already-printed rows
             # can't be re-aligned), so a table appears in one batch when the block closes.
-            if self._in_stream_table:
+            # Inside a fenced code block nothing is held: table-shaped code stays byte-exact.
+            if self._stream_row_fenced:
+                pass
+            elif self._in_stream_table:
                 if looks_like_table_row(line) or is_table_divider(line):
                     self._stream_table_buf.append(line)
                     continue

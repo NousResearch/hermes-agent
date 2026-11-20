@@ -31,6 +31,7 @@ from hermes_cli.plugin_validate_locales import check_language_packs
 from hermes_cli.plugin_identity import _same_dir, bundled_plugins_dir, tree_key
 from hermes_cli.plugins_manifest import _CONFIG_SCHEMA_TYPES, MANIFEST_FILES, companion_providers, legacy_config_key
 from hermes_cli._startup_fast import project_root_str
+from utils.files import read_regular_text
 
 if TYPE_CHECKING:
     from hermes_cli.plugin_catalog import PluginCatalogEntry
@@ -724,9 +725,7 @@ def validate_plugin_dir(
     import hermes_yaml as yaml
 
     try:
-        manifest = yaml.safe_load(
-            manifest_file.read_text(encoding="utf-8-sig")
-        )
+        manifest = yaml.safe_load(read_regular_text(manifest_file))
     except Exception as exc:
         report.add("manifest", False, f"plugin.yaml failed to parse: {exc}")
         return report

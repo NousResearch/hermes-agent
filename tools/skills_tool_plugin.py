@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from tools.skills_tool_setup import SkillReadinessStatus
+from utils.files import read_regular_text
 
 logger = logging.getLogger("tools.skills_tool")
 
@@ -33,7 +34,7 @@ def _fail(error: str, **extra) -> str:
 def _read_skill_text(path: Path) -> str:
     """utf-8-sig + errors="replace": user-authored SKILL.md may carry a Notepad BOM or stray
     bytes; pinning UTF-8 keeps skill_view deterministic across host locales."""
-    return path.read_text(encoding="utf-8-sig", errors="replace")
+    return read_regular_text(path, errors="replace")
 
 
 def _truncate_description(description: str) -> str:

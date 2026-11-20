@@ -34,7 +34,7 @@ def legacy_display_page(
             ).fetchone() is not None
             index_hint = "INDEXED BY idx_messages_session_id" if has_session_index else "NOT INDEXED"
             rows = conn.execute(
-                "SELECT id, role, content, timestamp, tool_call_id, tool_calls, tool_name, active, "
+                "SELECT id, role, content, timestamp, tool_call_id, tool_calls, tool_name, active, api_content, "
                 f"display_kind, display_metadata FROM messages {index_hint} "
                 f"WHERE session_id = ?{active_clause} ORDER BY id ASC",
                 (session_id,))

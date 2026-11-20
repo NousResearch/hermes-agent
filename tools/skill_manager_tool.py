@@ -50,6 +50,7 @@ from tools.skill_manager_scan import (
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
 from tools.skills_tool import _skills_dir
 from tools.skill_usage import _held_locks, skill_file_lock
+from utils.files import read_regular_text
 
 logger = logging.getLogger(__name__)
 
@@ -265,7 +266,7 @@ def _read_frontmatter_name(skill_md: Path, wanted: Optional[str] = None) -> Opti
     With ``wanted``, a header that cannot declare that name is None without a YAML parse.
     """
     try:
-        content = skill_md.read_text(encoding="utf-8-sig", errors="replace")
+        content = read_regular_text(skill_md, errors="replace")
         return None if wanted is not None and not may_declare_name(content[:4000], wanted) else _frontmatter_name(content)
     except OSError:
         logger.debug("frontmatter read failed for %s", skill_md, exc_info=True)

@@ -21,6 +21,7 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set,
 from hermes_constants import get_hermes_home
 from agent.skill_utils import is_excluded_skill_path, is_external_skill_path
 from utils import atomic_write_text
+from utils.files import read_regular_text
 
 logger = logging.getLogger(__name__)
 
@@ -252,7 +253,7 @@ def list_archived_skill_names() -> list[str]:
 def read_skill_name(skill_md: Path, fallback: str) -> str:
     """The frontmatter ``name:`` field of a SKILL.md (first 4000 chars), else *fallback*."""
     try:
-        lines = [line.strip() for line in skill_md.read_text(encoding="utf-8-sig", errors="replace")[:4000].split("\n")]
+        lines = [line.strip() for line in read_regular_text(skill_md, errors="replace")[:4000].split("\n")]
     except OSError:
         return fallback
     if "---" not in lines:

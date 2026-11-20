@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import re
 from pathlib import Path
 
@@ -80,18 +81,19 @@ def test_unreadable_profile_state_is_not_an_empty_selection(homes, monkeypatch, 
         "profile-listing": ("iterdir", profile_home.parent),
         "profile-stat": ("stat", profile_home),
         "plugin-stat": ("stat", plugin),
-        "manifest-read": ("read_text", manifest),
+        "manifest-read": ("open", manifest),
         "manifest-stat": ("stat", manifest),
         "provider-stat": ("stat", plugin),
     }[boundary]
-    original = getattr(Path, method)
+    owner = builtins if method == "open" else Path
+    original = getattr(owner, method)
 
     def unreadable(path, *args, **kwargs):
         if path == target:
             raise PermissionError("access denied by fixture")
         return original(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, method, unreadable)
+    monkeypatch.setattr(owner, method, unreadable)
     with pytest.raises(ValueError, match=re.escape(str(target))):
         enabled_member_dirs()
 

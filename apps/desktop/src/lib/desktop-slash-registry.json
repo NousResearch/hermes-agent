@@ -73,6 +73,7 @@
   "/proactive": null,
   "/profile": null,
   "/prompt": null,
+  "/prompts": "terminal",
   "/q": null,
   "/queue": null,
   "/quit": "terminal",

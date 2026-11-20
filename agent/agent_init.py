@@ -86,6 +86,30 @@ def _provider_default_routes(provider: str) -> set[str]:
     return routes
 
 
+def _guard_provider_base_url(agent, base_url: Any) -> None:
+    """Fail-closed SSRF guard for a custom LLM ``base_url`` (AFFiNE BYOK endpoint policy analog):
+    a custom endpoint resolving to a private/internal address is refused before the first request.
+    Loopback (local model servers) and known provider default routes pass without DNS; cloud
+    metadata endpoints stay blocked regardless. Opt out of private-IP blocking with
+    ``security.allow_private_urls: true`` in config.yaml."""
+    url = str(base_url or "").strip()
+    if not url:
+        return
+    if normalize_route_base_url(url) in _provider_default_routes(getattr(agent, "provider", "") or ""):
+        return
+    from tools.url_safety import is_safe_provider_base_url
+    if is_safe_provider_base_url(url):
+        return
+    from urllib.parse import urlsplit
+    parts = urlsplit(url)
+    host = parts.hostname or url
+    raise RuntimeError(
+        f"Blocked custom provider base_url '{parts.scheme}://{host}' (SSRF guard): it resolves to a "
+        "private/internal address. Use a public endpoint or loopback for local models; to override, "
+        "set security.allow_private_urls: true in config.yaml (cloud metadata endpoints stay blocked)."
+    )
+
+
 def _context_route_mismatch(
     configured_base_url: Any, active_base_url: Any, configured_provider: Any, active_provider: Any,
     *, already_normalized: bool = False,
@@ -643,6 +667,7 @@ def _init_anthropic_client(agent, api_key, base_url, _provider_timeout):
     from agent.anthropic_credentials import native_anthropic_fallback_token
     agent.client = None
     agent._client_kwargs = {}
+    _guard_provider_base_url(agent, base_url)
     agent._anthropic_base_url = base_url
     if agent.provider == "bedrock":
         # AnthropicBedrock SDK for full feature parity (prompt caching, thinking budgets).
@@ -908,6 +933,7 @@ def _init_openai_client(agent, api_key, base_url, fallback_model, _provider_time
         if agent.provider == "bedrock" and "bedrock-mantle." in str(client_kwargs.get("base_url", "")):
             raise
 
+    _guard_provider_base_url(agent, client_kwargs.get("base_url", ""))
     agent._client_kwargs = client_kwargs  # stored for rebuilding after interrupt
     _apply_openai_header_policy(agent, client_kwargs)
     agent.api_key = client_kwargs.get("api_key", "")
@@ -2134,6 +2160,7 @@ def init_agent(
     agent.base_url = base_url or ""
     provider_name = provider.strip().lower() if isinstance(provider, str) and provider.strip() else None
     agent.provider = provider_name or ""
+    _guard_provider_base_url(agent, base_url)
     agent.requested_provider = (
         requested_provider.strip().lower()
         if isinstance(requested_provider, str) and requested_provider.strip()

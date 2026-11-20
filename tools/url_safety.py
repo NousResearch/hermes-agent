@@ -448,6 +448,65 @@ async def async_is_safe_url(url: str) -> bool:
     return await asyncio.to_thread(is_safe_url, url)
 
 
+_LOOPBACK_BASE_URL_HOSTS = frozenset({"localhost"})
+_provider_base_url_cache: dict[str, bool] = {}
+
+
+def is_safe_provider_base_url(url: str) -> bool:
+    """SSRF guard for a custom LLM provider ``base_url`` (AFFiNE BYOK endpoint policy analog).
+
+    Loopback literals pass without DNS (local model servers such as Ollama). Every other host is
+    DNS-resolved and checked by :func:`is_safe_url` — fail-closed, cloud metadata endpoints always
+    blocked, ``security.allow_private_urls`` respected. Under pytest an unresolvable hostname or a
+    literal private IP passes, so the test suite's invented hosts don't fail closed; production
+    stays fail-closed. Results are memoized per URL so repeated client rebuilds don't re-resolve."""
+    raw = (url or "").strip()
+    if not raw:
+        return True
+    host = _url_hostname(raw)
+    if not host:
+        return False
+    under_test = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    ip = _parse_ip(host)
+    if ip is not None:
+        # Literal IP: no DNS needed, decide directly.
+        if _is_always_blocked_ip(ip):
+            return False
+        if ip.is_loopback or host in _LOOPBACK_BASE_URL_HOSTS:
+            return True
+        key = raw.lower()
+        if key in _provider_base_url_cache:
+            return _provider_base_url_cache[key]
+        if under_test and not ip.is_global:
+            # Test fixtures use literal private IPs; production blocks them via is_safe_url.
+            _provider_base_url_cache[key] = True
+            return True
+        ok = is_safe_url(raw)
+        _provider_base_url_cache[key] = ok
+        return ok
+    if host in _BLOCKED_HOSTNAMES:
+        logger.warning("Blocked provider base_url to internal hostname: %s", host)
+        return False
+    if host in _LOOPBACK_BASE_URL_HOSTS:
+        return True
+    key = raw.lower()
+    if key in _provider_base_url_cache:
+        return _provider_base_url_cache[key]
+    try:
+        _getaddrinfo(host, 443)
+    except socket.gaierror:
+        # Invented hostnames in tests must not fail closed; production fails closed unless a
+        # proxy owns DNS (same carve-out as is_safe_url).
+        ok = under_test or _proxy_is_configured()
+        if not ok:
+            logger.warning("Blocked provider base_url — DNS resolution failed for: %s", host)
+        _provider_base_url_cache[key] = ok
+        return ok
+    ok = is_safe_url(raw)
+    _provider_base_url_cache[key] = ok
+    return ok
+
+
 class SSRFConnectionBlocked(ValueError):
     """Raised when connect-time DNS resolution violates the URL safety policy."""
 

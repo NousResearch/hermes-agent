@@ -69,6 +69,7 @@ import {
   describeRpcError,
   describeTurnFailure,
   isBareErrorText,
+  markFailureNoAnswer,
   promptTimeoutNotice,
   stderrLooksLikeProblem,
   stderrProblemActivity
@@ -1950,7 +1951,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
               ? finalMessages
               : [{ role: 'assistant', text: finalText }]
 
-          msgs.forEach(appendMessage)
+          markFailureNoAnswer(msgs, payload).forEach(appendMessage)
 
           readReplyAloud(gw, rpc, failed ? '' : spokenText, onVoiceError)
 

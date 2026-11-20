@@ -11,7 +11,7 @@ from session_rules.turns import (
     _DB_PERSISTED_MARKER as _DB_PERSISTED_MARKER_KEY, MODEL_ONLY_DISPLAY_METADATA_KEY, split_user_originated_turn,
     sanitize_context, MESSAGE_UID, TOOL_CALL_UIDS, index_tool_call_uids, message_uid_or_none, resolve_tool_call_uid,
     mint_uid, coalesce_tool_call_id, COMPRESSED_SUMMARY_METADATA_KEY, INFLIGHT_TASK_RESTATEMENT, _INFLIGHT_TASK_REPLAY_HEADER,
-    restates_inflight_request,
+    restates_inflight_request, sidecar_steer_text, STEER_DISPLAY_KIND,
 )
 from persistence.sqlite._state.common import _ended_by_compression, _json_or
 from persistence.sqlite._holder import ReadHolder, StoreHolder
@@ -212,7 +212,7 @@ def _message_row_params(holder: StoreHolder, session_id: str, role: str, msg: di
         "role": role, "content": encoded_content, "timestamp": message_timestamp,
         "tool_call_id": msg.get("tool_call_id"), "tool_calls": encoded_tool_calls,
         "tool_name": encoded_tool_name, "display_kind": msg.get("display_kind"),
-        "display_metadata": display_metadata,
+        "display_metadata": display_metadata, "api_content": _str_or_none(msg.get("api_content")),
     }
     return (session_id, role, encoded_content, msg.get("tool_call_id"),
         encoded_tool_calls, encoded_tool_name,
@@ -1066,9 +1066,16 @@ def deactivate_messages_by_display_kind(holder: StoreHolder, session_id: str, di
 
 
 def _display_dedupe_key(holder: StoreHolder, row) -> tuple[Any, ...]:
-    """Historical display identity, including normalized live content from user handoff carriers."""
+    """Historical display identity, including normalized live content from user handoff carriers.
+
+    A steer row whose content holds the turn's prompt (#132165) shares the prompt's content and timestamp, so it
+    is keyed on the steer words in its ``api_content`` sidecar: that column is read only for a ``steer`` row."""
     dedupe_content = row["content"]
-    if row["role"] == "user":
+    if row["role"] == "user" and row["display_kind"] == STEER_DISPLAY_KIND and (steer := sidecar_steer_text({
+            "role": "user", "content": _decode_content(row["content"]), "display_kind": row["display_kind"],
+            "api_content": row["api_content"]})):
+        dedupe_content = _encode_content(steer)
+    elif row["role"] == "user":
         handoff, live_view = split_user_originated_turn({
             "role": "user", "content": _decode_content(row["content"]),
             "display_kind": row["display_kind"],
@@ -1163,8 +1170,9 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
         copies, key = None, None
         if drop_removed:
             # A removed row is read without its body (``_removed_identity_rows``): its stored display identity.
+            # A steer row is keyed again: one stored before its sidecar was keyed holds the prompt's identity.
             gone = not row["active"] and not row["compacted"]
-            stored = row["display_identity"] if gone else None
+            stored = row["display_identity"] if gone and row["display_kind"] != STEER_DISPLAY_KIND else None
             key = None if stored else _display_dedupe_key(holder, row)
             hashed = stored or (_display_identity(key) if key is not None and (
                 gone or row["timestamp"] in removed_ts) else None)
@@ -1205,23 +1213,31 @@ def _reconcile_display_orders(holder: StoreHolder, conn, session_id: str) -> Non
     and ``GROUP BY display_order`` then projects it twice (#122167). Folding by the same
     recomputed key :meth:`_dedupe_display_generations` uses keeps every display projection
     on one definition of a logical message; the live copy wins its group via the read
-    path's ``ORDER BY candidate.active DESC, candidate.id DESC``. Writes only on drift."""
+    path's ``ORDER BY candidate.active DESC, candidate.id DESC``. Writes only on drift.
+
+    A removed steer row gets its identity again too (its slot is never read): one stored before the
+    steer sidecar was keyed holds the prompt's identity, which the removed-row reads compare by."""
     first_id: dict[bytes, int] = {}
     uid_identity: dict[str, bytes] = {}  # message_uid -> its first copy's identity (the carrier rule)
     last_id = 0
     while True:
         rows = conn.execute(
-            "SELECT id, role, content, timestamp, tool_call_id, tool_calls, tool_name, "
+            "SELECT id, role, content, timestamp, tool_call_id, tool_calls, tool_name, api_content, "
             "display_kind, display_metadata, display_order, display_identity, message_uid, absorbed_message_uids, "
-            "_compressed_summary "
+            "_compressed_summary, active, compacted "
             "FROM messages INDEXED BY idx_messages_session_id "
-            "WHERE session_id = ? AND id > ? AND (active = 1 OR compacted = 1) "
+            f"WHERE session_id = ? AND id > ? AND (active = 1 OR compacted = 1 OR display_kind = '{STEER_DISPLAY_KIND}') "
             "ORDER BY id LIMIT 1000",
             (session_id, last_id))
         batch_start = last_id
         updates = []
         for row in rows:
             last_id = row["id"]
+            if not row["active"] and not row["compacted"]:
+                identity = _display_identity(_display_dedupe_key(holder, row))
+                if identity != row["display_identity"]:
+                    updates.append((row["display_order"], identity, last_id))
+                continue
             identity = _fold_summary_carrier(
                 row, _display_identity(_display_dedupe_key(holder, row)), uid_identity)
             # A row already holding this identity keeps its stored slot (an in-place prune changes a
@@ -1498,13 +1514,15 @@ def _fetch_conversation_rows(holder: StoreHolder, session_ids: list[str], active
 _REMOVED_IDENTITY_COLUMNS = (
     "session_id, id, role, timestamp, tool_call_id, tool_calls, tool_name, display_kind, display_metadata, "
     "message_uid, absorbed_message_uids, display_identity, active, compacted, "
-    "CASE WHEN display_identity IS NULL THEN content END AS content")
+    f"CASE WHEN display_identity IS NULL OR display_kind = '{STEER_DISPLAY_KIND}' THEN content END AS content, "
+    f"CASE WHEN display_identity IS NULL OR display_kind = '{STEER_DISPLAY_KIND}' THEN api_content END AS api_content")
 
 
 def _with_removed_identities(holder: ReadHolder, rows, session_ids: list[str], conn=None) -> list[Any]:
     """*rows* (ordered by id) merged with the identities of *session_ids*' removed rows (``active=0,
     compacted=0``), which ``_dedupe_display_generations(drop_removed=True)`` needs only to hide a copy, never
-    to show: no body (a legacy row without a stored display identity keeps its content for the key).
+    to show: no body (a legacy row without a stored display identity keeps its content for the key, and so
+    does a steer row, keyed again: one stored before its sidecar was keyed holds the prompt's identity).
     *conn*: read on the caller's transaction, else on a read of its own (*holder* is a store holder or a
     worker's compression view)."""
     sql = _lineage_rows_sql(_REMOVED_IDENTITY_COLUMNS, session_ids, " AND active = 0 AND compacted = 0")

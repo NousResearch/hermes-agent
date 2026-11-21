@@ -205,12 +205,13 @@ def persist_pending_approval(session_key: str, pending: dict[str, Any]) -> Optio
     The slot is the pattern the user has to answer for, so re-queueing the
     same question lands on the same row instead of piling up duplicates.
     """
-    from hermes_state_registry import acquire, release
+    from persistence_assembly import open_persistence, profile_scope
 
     pattern_key = str(pending.get("pattern_key") or "pending")
     state = {"kind": "pending_approval", "session_key": session_key}
     state.update({k: v for k, v in pending.items() if isinstance(v, (str, int, float, bool, list, dict, type(None)))})
-    db = acquire()
+    _handle = open_persistence(profile_scope())
+    db = _handle._bound_store().holder()
     try:
         return db.save_run_checkpoint(
             run_id=session_key,
@@ -220,4 +221,4 @@ def persist_pending_approval(session_key: str, pending: dict[str, Any]) -> Optio
             status="resumable",
         )
     finally:
-        release(db)
+        _handle.close()

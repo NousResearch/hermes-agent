@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import time
-from contextlib import closing
 
 
 def _fmt_ts(ts) -> str:
@@ -20,18 +19,20 @@ def _fmt_ts(ts) -> str:
 
 
 def audit_command(args) -> int:
-    from hermes_state import SessionDB
+    from persistence_assembly import open_persistence_reader, profile_scope, store_location
 
     unattended = bool(getattr(args, "unattended", False))
     limit = max(1, min(int(getattr(args, "limit", 50) or 50), 1000))
     as_json = bool(getattr(args, "json", False))
 
     try:
-        db = SessionDB(read_only=True)
+        _reader = open_persistence_reader(store_location(profile_scope()))
+        _handle = _reader.__enter__()
+        db = _handle._bound_store().holder()
     except Exception as e:
         print(f"Could not open state.db: {e}")
         return 1
-    with closing(db):
+    try:
         rows = db.query_audit_events(
             unattended_only=unattended,
             limit=limit,
@@ -39,6 +40,11 @@ def audit_command(args) -> int:
             tool_name=getattr(args, "tool", None) or None,
             initiator_kind=getattr(args, "initiator", None) or None,
         )
+    finally:
+        try:
+            db.close()
+        finally:
+            _reader.__exit__(None, None, None)
 
     if as_json:
         print(json.dumps(rows, ensure_ascii=False, indent=2, default=str))

@@ -714,12 +714,13 @@ def restore_local_automation(authority, ref, row):
     return restore_origin(event, descriptor)
 
 
-async def admit_automation(authority, adapter, event, identity, replaces=None, fold=None, *, replay=None):
+async def admit_automation(authority, adapter, event, identity, replaces=None, fold=None, *, replay=None, check=None):
     """``replaces``: a queued automation row of the same session this input supersedes (a liveness
     tick carrying the output of the one still waiting). Its cancellation commits in this admission's
     own transaction, so neither lands without the other. ``fold``: ``replaces`` is a completion this
     batch absorbs (``QueuedFold``), given the tick admission ids it may sit behind. ``replay``: an
-    ``AdmissionReplay`` the write stamps with created-versus-existing."""
+    ``AdmissionReplay`` the write stamps with created-versus-existing. ``check`` fences the producer
+    at the admission gate inside the write transaction."""
     authority._require_admission_open()
     payload, entry = snapshot_automation(authority, adapter, event, identity)
     from gateway.session_authority import LiveSession
@@ -749,7 +750,7 @@ async def admit_automation(authority, adapter, event, identity, replaces=None, f
         # (its output already ran) refuses the replacement. A folded completion must also still be the
         # queued tail but for the finishing process's ticks. An existing-only replay's gate refuses the
         # new write the store would otherwise make; the gate is bypassed only by an exact existing row.
-        gate = authority.gate_refusal()
+        gate = authority.gate_refusal(check)
         if gate is None and replay is not None and replay.existing_only:
             gate = _EXISTING_ONLY
         row, created = store.admissions.admit(

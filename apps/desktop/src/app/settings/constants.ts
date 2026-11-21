@@ -491,6 +491,7 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
     voiceChatMode: 'Voice Chat Mode',
     gptLive: {
       voice: 'GPT-Live Voice',
+      greeting: 'Greeting message',
       instructions: 'GPT-Live Persona'
     },
     geminiLive: {
@@ -688,6 +689,7 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
       'chained: speech-to-text → Hermes → text-to-speech with the providers below. gpt-live: one full-duplex OpenAI voice model (gpt-live-1) listens and talks, and hands every real request to Hermes — needs an OpenAI API key ($0.05/min). gemini-live: Google Gemini Live native-audio voice model delegates real requests to Hermes — needs a Gemini API key.',
     gptLive: {
       voice: 'Voice for GPT-Live mode. Custom voice IDs are accepted.',
+      greeting: 'Said as soon as a live call connects. Leave empty for no greeting.',
       instructions:
         'Extra sentences for the live voice persona (tone, pace, language). Hermes keeps its own system prompt.'
     },
@@ -819,6 +821,7 @@ export const SECTIONS: DesktopConfigSection[] = [
       'voice.voice_chat_mode',
       'voice.gpt_live.voice',
       'voice.gpt_live.instructions',
+      'voice.gpt_live.greeting',
       'voice.gemini_live.model',
       'voice.gemini_live.voice',
       'voice.gemini_live.instructions',

@@ -889,6 +889,19 @@ def _whole_file_rewrite_hint(task_id: str, resolved: str | None, new_content: st
     )
 
 
+def _dag_scope_guard_error(tool_name: str, paths: list[str], task_id: str, session_id: str | None) -> str | None:
+    """DAG write-scope guard (tools/dag_scope_guard.py): refuse a dag-bound child session
+    writing outside its node's write_scope. Lazy import — a broken guard module must not
+    take file writes down with it (fail-open with a debug log, same as upstream's
+    unresolvable-lookup rule)."""
+    try:
+        from tools.dag_scope_guard import check_write_scope
+        return check_write_scope(tool_name, paths, task_id, session_id)
+    except Exception:
+        logger.debug("dag scope guard skipped", exc_info=True)
+        return None
+
+
 def write_file_tool(path: str, content: str, task_id: str = "default",
                     cross_profile: bool = False,
                     session_id: str | None = None) -> str:
@@ -903,7 +916,8 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
            or _check_binary_document_write(path, task_id)
            or _check_protected_instruction_write([path], task_id)
            or _check_approval_required_write([path], task_id)
-           or (None if cross_profile else _check_cross_profile_path(path, task_id)))
+           or (None if cross_profile else _check_cross_profile_path(path, task_id))
+           or _dag_scope_guard_error("write_file", [path], task_id, session_id))
     if not err and _is_internal_file_tool_content(content):
         err = ("Refusing to write internal read_file display text as file content. "
                "Strip read_file line-number prefixes or reconstruct the intended "
@@ -1005,6 +1019,8 @@ def patch_tool(mode: str = "replace", path: str | None = None, old_string: str |
         _content_write_paths += collected[1]
         _entry_paths = collected[2]
     precheck_err = _write_precheck_error(_paths_to_check, _content_write_paths, task_id, cross_profile)
+    if not precheck_err:
+        precheck_err = _dag_scope_guard_error("patch", _paths_to_check, task_id, session_id)
     if precheck_err:
         return tool_error(precheck_err)
     try:

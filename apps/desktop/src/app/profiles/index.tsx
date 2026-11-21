@@ -304,6 +304,9 @@ function SoulEditor({ profileName }: { profileName: string }) {
   const [error, setError] = useState<null | string>(null)
   const [conflict, setConflict] = useState(false)
   const [reload, setReload] = useState(0)
+  // A failed read leaves no editor: an empty one could be saved over the
+  // SOUL.md we could not read. Retry re-runs the read.
+  const [loadFailed, setLoadFailed] = useState(false)
   const requestRef = useRef<string>(profileName)
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
@@ -311,6 +314,7 @@ function SoulEditor({ profileName }: { profileName: string }) {
     requestRef.current = profileName
     setLoading(true)
     setError(null)
+    setLoadFailed(false)
     setContent('')
     setOriginal('')
     setMissing(false)
@@ -327,6 +331,7 @@ function SoulEditor({ profileName }: { profileName: string }) {
         }
       } catch (err) {
         if (requestRef.current === profileName) {
+          setLoadFailed(true)
           setError(err instanceof Error ? err.message : p.failedLoadSoul)
         }
       } finally {
@@ -383,7 +388,7 @@ function SoulEditor({ profileName }: { profileName: string }) {
 
       {loading ? (
         <PageLoader className="min-h-44" label={p.loadingSoul} />
-      ) : (
+      ) : loadFailed ? null : (
         <div className="min-h-48">
           <CodeEditor
             filePath="SOUL.md"
@@ -399,12 +404,17 @@ function SoulEditor({ profileName }: { profileName: string }) {
       {error && (
         <div className="flex items-start gap-2 rounded bg-destructive/10 px-3 py-2 text-xs text-destructive">
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-          <span>{error}</span>
+          <span className="flex-1">{error}</span>
+          {loadFailed && (
+            <Button onClick={() => setReload(value => value + 1)} size="xs" variant="ghost">
+              {t.common.retry}
+            </Button>
+          )}
         </div>
       )}
 
       <div className="flex justify-end">
-        <Button disabled={!dirty || saving || loading} onClick={() => void handleSave()} size="sm">
+        <Button disabled={!dirty || saving || loading || loadFailed} onClick={() => void handleSave()} size="sm">
           <Save />
           {saving ? p.saving : p.saveSoul}
         </Button>

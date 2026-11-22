@@ -14,6 +14,16 @@ def test_is_protected_path_matches_system_locations():
     assert protected_paths.is_protected_path("/System/Library")
 
 
+def test_is_protected_path_leaves_application_data_alone():
+    """A bare /var (or /var/data) is application data, not an OS-owned tree:
+    blocking it would refuse ordinary work the human gate already covers."""
+    assert not protected_paths.is_protected_path("/var/data")
+    assert not protected_paths.is_protected_path("/var/www")
+    assert not protected_paths.is_protected_path("/var/lib/postgresql")
+    assert protected_paths.is_protected_path("/var/log")
+    assert protected_paths.is_protected_path("/var/lib/docker")
+
+
 def test_find_protected_in_command_flags_destructive_uses():
     assert len(protected_paths.find_protected_in_command("rm -rf C:\\Windows\\System32")) == 1
     assert protected_paths.find_protected_in_command("dir C:\\Windows") == []

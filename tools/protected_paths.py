@@ -15,7 +15,11 @@ DEFAULT_PROTECTED_PATH_PATTERNS: list[str] = [
     r"^[a-zA-Z]:[\\/](windows|efi|recovery|\$winreagent|program files|program files \(x86\)|system volume information|winsxs|perflogs)([\\/]|$)",
     r"^[a-zA-Z]:[\\/](hiberfil|pagefile|swapfile)\.sys$",
     r"^/(boot|etc|usr|bin|sbin|lib|lib64|opt|root|sys|proc|dev|var/log|var/lib/docker|swap)(/|$)",
-    r"^/(system|usr|bin|sbin|etc|var|library|applications|cores)(/|$)",
+    # macOS system trees. ``/var`` is a symlink to ``/private/var`` there, and only
+    # the OS-owned subtrees count: a bare ``/var`` (or /var/data, /var/www) would
+    # also cover ordinary application data, which is NOT a system path.
+    r"^/(system|library|applications|cores|private/var)(/|$)",
+    r"^/var/(db|root|vm|spool|run)(/|$)",
 ]
 
 _DRIVE_RE = re.compile(r"^[a-zA-Z]:[\\/]")

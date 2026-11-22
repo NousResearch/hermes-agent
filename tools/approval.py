@@ -1493,6 +1493,65 @@ def _permission_rule_deny_result(rule: str) -> dict:
     return {"approved": False, "user_deny": True, "permission_rule": rule, "message": message}
 
 
+def _protected_paths_config() -> dict:
+    """Effective config for the protected_paths guard (top-level keys).
+
+    The whole config dict is read, not a section: ``protected_paths`` and
+    ``protected_paths_enabled`` are top-level keys, like ``file_read_max_chars``.
+    """
+    try:
+        from hermes_cli.config import load_config_readonly
+        config = load_config_readonly()
+    except Exception:
+        logger.exception("protected_paths: config read failed - using defaults")
+        return {}
+    return config if isinstance(config, dict) else {}
+
+
+def _protected_paths_block_result(message: str, hit: str = "") -> dict:
+    """Standard block result for a protected_paths hit.
+
+    Same shape as the other unconditional floors (``hardline`` / ``approvals.deny``):
+    a plain refusal with no consent keys, because no human was asked.
+    """
+    result = {
+        "approved": False,
+        "protected_path": hit,
+        "message": message,
+        "outcome": "blocked",
+        "user_consent": False,
+    }
+    return result
+
+
+def _protected_paths_command_block(command: str) -> dict | None:
+    """Deny-level guard: a command that touches a protected system path is blocked
+    DETERMINISTICALLY, before any approval prompt, allowlist shortcut or LLM judge runs.
+
+    Fail-closed like the sibling permission-rules gate: when the guard itself cannot be
+    evaluated (broken module, unreadable config) the command is refused instead of
+    waved through. Config read failures still fall back to the default patterns, so the
+    guard is ON unless the operator turns it off explicitly.
+    """
+    try:
+        from tools.protected_paths import (
+            block_message, find_protected_in_command, load_protected_config)
+        enabled, patterns = load_protected_config(_protected_paths_config())
+        if not enabled:
+            return None
+        hits = find_protected_in_command(command, patterns)
+    except Exception:
+        logger.exception("protected_paths guard failed - failing closed for this command")
+        return _protected_paths_block_result(
+            "BLOCKED: the protected_paths guard could not be evaluated "
+            "(internal error). Fix the configuration and retry.")
+    if not hits:
+        return None
+    message = block_message(hits)
+    logger.warning("protected_paths rule blocked a command: %s", hits)
+    return _protected_paths_block_result(message, hits[0])
+
+
 def _permission_rules_always_gate(command: str, rule: str, approval_callback) -> dict:
     """permissions.ask_always: a human decides EVERY time.
 
@@ -1576,6 +1635,11 @@ def _floor_block(command: str, *, sudo_guard: bool = False) -> dict | None:
         if is_sudo_guess:
             logger.warning("Sudo stdin guard block: %s (command: %s)", sudo_guess_desc, command[:200])
             return _sudo_stdin_block_result(sudo_guess_desc)
+    # Protected system paths: a deterministic deny that no approval mode, allowlist
+    # entry or LLM judge can wave through (it runs before yolo / mode=off below).
+    protected = _protected_paths_command_block(command)
+    if protected is not None:
+        return protected
     return _user_deny_block(command)
 
 

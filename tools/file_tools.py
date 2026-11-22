@@ -797,6 +797,57 @@ def _resolve_or_none(filepath: str, task_id: str, *, entry: bool = False) -> str
         return None
 
 
+def _protected_paths_config() -> dict:
+    """Effective config for the protected_paths guard (top-level keys).
+
+    The whole config dict is read, not a section: ``protected_paths`` and
+    ``protected_paths_enabled`` are top-level keys, like ``file_read_max_chars``.
+    """
+    try:
+        from hermes_cli.config import load_config_readonly
+        config = load_config_readonly()
+    except Exception:
+        logger.exception("protected_paths: config read failed - using defaults")
+        return {}
+    return config if isinstance(config, dict) else {}
+
+
+def _protected_path_error(paths: list[str], task_id: str) -> str | None:
+    """Refuse a write/patch/delete whose RESOLVED target lands in a protected
+    system path (C:\\Windows\\System32, /etc, /usr, ...).
+
+    Deterministic deny, evaluated BEFORE any file is created, modified or removed.
+    The target is resolved against the task base dir and normalized first, so a
+    relative path or a ``..`` hop cannot smuggle the write past the guard.
+    Fail-closed: a guard that cannot be evaluated refuses the write.
+    """
+    try:
+        from tools.protected_paths import (
+            block_message, is_protected_path, load_protected_config, normalize_path)
+        enabled, patterns = load_protected_config(_protected_paths_config())
+        if not enabled:
+            return None
+    except Exception:
+        logger.exception("protected_paths guard failed - failing closed for this write")
+        return ("Refusing to write: the protected_paths guard could not be evaluated "
+                "(internal error).")
+    for raw in paths or []:
+        if not raw:
+            continue
+        resolved = str(_resolve_or_none(raw, task_id) or raw)
+        candidates = [resolved]
+        try:
+            real = os.path.realpath(resolved)
+        except (OSError, ValueError):
+            real = ""
+        if real and real != resolved:
+            candidates.append(real)
+        for candidate in candidates:
+            if is_protected_path(normalize_path(candidate), patterns):
+                return block_message([resolved])
+    return None
+
+
 def _write_precheck_error(paths: list[str], content_paths: list[str], task_id: str,
                           cross_profile: bool) -> str | None:
     """Run the shared write/patch guards in order; return the first error string.
@@ -810,6 +861,9 @@ def _write_precheck_error(paths: list[str], content_paths: list[str], task_id: s
             None if cross_profile else _check_cross_profile_path(p, task_id))
         if err:
             return err
+    protected_err = _protected_path_error(list(paths) + list(content_paths), task_id)
+    if protected_err:
+        return protected_err
     for p in content_paths:
         err = _check_binary_document_write(p, task_id)
         if err:
@@ -913,6 +967,7 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
     """
     # write_file checks the binary-document guard before the mirror guard.
     err = (_check_sensitive_path(path, task_id)
+           or _protected_path_error([path], task_id)
            or _check_binary_document_write(path, task_id)
            or _check_protected_instruction_write([path], task_id)
            or _check_approval_required_write([path], task_id)

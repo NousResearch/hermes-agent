@@ -719,6 +719,41 @@ def _execute_remote(code: str, task_id: Optional[str], enabled_tools: Optional[l
 # ---- Main entry point ----
 
 
+def _protected_paths_config() -> dict:
+    """Effective config for the protected_paths guard (top-level keys)."""
+    try:
+        from hermes_cli.config import load_config_readonly
+        config = load_config_readonly()
+    except Exception:
+        logger.exception("protected_paths: config read failed - using defaults")
+        return {}
+    return config if isinstance(config, dict) else {}
+
+
+def _protected_code_error(code: str) -> str | None:
+    """Refuse code that writes into or deletes a protected system path.
+
+    Deterministic deny, evaluated BEFORE the script runs and independent of the
+    approval mode (yolo / mode=off included). Fail-closed: a guard that cannot
+    be evaluated refuses the script.
+    """
+    try:
+        from tools.protected_paths import (
+            block_message, find_protected_in_code, load_protected_config)
+        enabled, patterns = load_protected_config(_protected_paths_config())
+        if not enabled:
+            return None
+        hits = find_protected_in_code(code, patterns)
+    except Exception:
+        logger.exception("protected_paths guard failed - failing closed for this code")
+        return ("BLOCKED: the protected_paths guard could not be evaluated "
+                "(internal error).")
+    if not hits:
+        return None
+    logger.warning("protected_paths rule blocked an execute_code script: %s", hits)
+    return block_message(hits)
+
+
 def execute_code(
     code: str,
     task_id: Optional[str] = None,
@@ -745,6 +780,11 @@ def execute_code(
     if not code or not code.strip():
         return tool_error("No code provided. execute_code requires a non-empty 'code' "
                           "parameter containing Python source. To run shell commands, use terminal(command=...) instead.")
+    # Protected system paths: a deterministic deny BEFORE the script runs and
+    # independent of the approval mode (yolo / mode=off included).
+    protected_err = _protected_code_error(code)
+    if protected_err:
+        return _error_result(protected_err)
     # Gated on PID-file ownership, not the inherited env marker.
     # Hard-block gateway-lifecycle commands, mirroring the terminal_tool guard (#68289): without this,
     # execute_code is a straight bypass — the terminal() path refuses `launchctl bootout ai.hermes.gateway`,

@@ -137,6 +137,7 @@ import {
 } from './bundle-swap'
 import { CHALLENGE_PARTITION } from './challenge-window'
 import { registerChallengeWindowIpc } from './challenge-window-ipc'
+import { readClipboardFilePaths } from './clipboard-files'
 import { readClipboardImagePng } from './clipboard-image'
 import { registerClipboardTextIpc } from './clipboard-ipc'
 import { closeStopFailureMessage, finishWindowsCloseStop, type RuntimeLock } from './close-stop-kill'
@@ -15476,6 +15477,13 @@ registerSaveDialogIpc(ipcMain, {
   defaultDir: () => app.getPath('documents'),
   showSaveDialog: options => (mainWindow ? dialog.showSaveDialog(mainWindow, options) : dialog.showSaveDialog(options))
 })
+
+// Native file-list clipboard read (CF_HDROP on Windows / NSPasteboard on macOS
+// / text/uri-list on Linux). The DOM paste event's File objects are clones —
+// webUtils.getPathForFile returns '' for them — so the renderer asks main to
+// recover the original paths synchronously enough to attach by reference
+// (#118181).
+ipcMain.handle('hermes:readClipboardFilePaths', () => readClipboardFilePaths())
 
 ipcMain.handle('hermes:saveGatewayFile', (_event, payload) => saveGatewayFile(payload))
 

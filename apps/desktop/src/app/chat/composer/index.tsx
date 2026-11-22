@@ -10,7 +10,7 @@ import {
   useRef
 } from 'react'
 
-import { clipboardMediaDrops } from '@/app/chat/hooks/use-composer-actions'
+import { clipboardMediaDrops, type DroppedFile, extractDroppedFiles } from '@/app/chat/hooks/use-composer-actions'
 import { useTourMarker } from '@/app/chat/tour-marker'
 import { useHudComposerDrag } from '@/app/hud/composer-drag'
 import { ComposerSurfaceBacking } from '@/app/redesign/composer-surface-backing'
@@ -51,6 +51,7 @@ import { useTheme } from '@/themes'
 
 import { deriveBusySubmitState } from './busy-submit-state'
 import { ComposerDockGlow, ComposerPopoutChrome, QueuedEditBanner } from './chat-bar-parts'
+import { resolvePastedFileCandidates } from './clipboard-files'
 import { ComposerCodingStatus } from './coding-status'
 import { useCompactControlsSheet } from './compact-controls-sheet'
 import { ComposerTopSlot } from './composer-top-slot'
@@ -68,7 +69,12 @@ import { ComposerControls } from './controls'
 import { ComposerDirectiveActions } from './directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from './drop-affordance'
 import { escapeHaltsTurn } from './escape-halts-turn'
-import { markActiveComposer } from './focus'
+import {
+  markActiveComposer,
+  onComposerAttachFilesRequest,
+  requestComposerAttachImages,
+  requestComposerInsert
+} from './focus'
 import { HelpHint } from './help-hint'
 import { HistoryGhost, useHistorySuggestion } from './history-ghost'
 import { useAtCompletions } from './hooks/use-at-completions'
@@ -852,6 +858,49 @@ export function ChatBar({
     recordUndoPoint({ coalesce: inputType === 'insertText' || inputType === 'deleteContentBackward' })
   }
 
+  // Pair a paste's DOM snapshot with the OS file-list the user actually copied.
+  // The cloned File objects carry no path; the IPC roundtrip restores it so the
+  // drop pipeline can attach by reference instead of uploading an opaque blob
+  // (#118181). Image-only pastes still surface through onAttachImageBlob.
+  const attachPastedFiles = useCallback(async (snapshot: DroppedFile[], imageBlobs: Blob[], text: string, hasMedia: boolean): Promise<boolean> => {
+    const candidates = await resolvePastedFileCandidates(snapshot, () =>
+      window.hermesDesktop?.readClipboardFilePaths?.() ?? Promise.resolve({ status: 'unsupported', files: [] })
+    )
+
+    if (candidates.some(item => item.path) && await onAttachDroppedItems?.(candidates)) {
+      requestMainFocus()
+
+      return true
+    }
+
+    if (!hasMedia && imageBlobs.length === 0 && !text) {
+      // WSL screenshots can carry neither native paths nor DOM image bytes.
+      // Media clips still take the drop pipeline below, so they are not an empty paste.
+      void onPasteClipboardImage?.({ silent: true })
+    }
+
+    return false
+  }, [onAttachDroppedItems, onPasteClipboardImage, requestMainFocus])
+
+  // Paste-to-focus route: clipboard files from an unfocused ⌘V ride the bus
+  // and the active composer resolves them, just like a focused paste.
+  useEffect(() => onComposerAttachFilesRequest(({ snapshot, imageBlobs, text = '', target }) => {
+    if (target === scope.target) {
+      triggerHaptic('selection')
+      void attachPastedFiles(snapshot, imageBlobs, text, false).then(handled => {
+        if (handled) {
+          return
+        }
+
+        requestComposerAttachImages(imageBlobs, { target })
+
+        if (text && !DATA_IMAGE_URL_RE.test(text)) {
+          requestComposerInsert(pathifyRefs(linkifyUrls(text)), { mode: 'inline', target })
+        }
+      })
+    }
+  }), [attachPastedFiles, scope.target])
+
   // Cut never reaches the handler above: React's onBeforeInput is a
   // keypress/textInput polyfill and does not observe the native
   // `beforeinput` event, so Chromium's deleteByCut input type is invisible to
@@ -862,140 +911,157 @@ export function ChatBar({
   }
 
   const handlePaste = (event: ClipboardEvent<HTMLDivElement>) => {
+    // Chromium strips the native identity from pasted File objects (#118181).
+    // Capture every fallback payload before DataTransfer detaches, then decide
+    // whether native paths handled the paste after the IPC roundtrip.
+    const snapshot = event.clipboardData.files.length > 0 ? extractDroppedFiles(event.clipboardData) : null
     const clips = onAttachDroppedItems ? clipboardMediaDrops(event.clipboardData) : []
-
-    if (clips.length > 0) {
-      event.preventDefault()
-      triggerHaptic('selection')
-      void onAttachDroppedItems?.(clips)
-
-      return
-    }
-
     const imageBlobs = extractClipboardImageBlobs(event.clipboardData)
-
-    if (imageBlobs.length > 0 && onAttachImageBlob) {
-      triggerHaptic('selection')
-
-      // Capture the surface and session this paste was aimed at. A paste can
-      // yield the editor before its images finish saving; the remaining blobs
-      // must not land in the composer of another session (or a dead editor).
-      const editor = event.currentTarget
-      const pastedSessionKey = activeQueueSessionKeyRef.current
-      const isCurrent = () => editor.isConnected && activeQueueSessionKeyRef.current === pastedSessionKey
-
-      // Serialize a multi-image paste so chips keep clipboard order: attach
-      // writes the chip only after its bytes are saved, so firing the saves in
-      // parallel lets whichever IPC settles first jump ahead. One refused
-      // image must not drop the rest.
-      void (async () => {
-        for (const blob of imageBlobs) {
-          if (!isCurrent()) {
-            return
-          }
-
-          try {
-            await onAttachImageBlob(blob, isCurrent)
-          } catch {
-            // The attach path reports its own failure; keep ingesting the batch.
-          }
-        }
-      })()
-    }
-
     // Trim surrounding whitespace so a copy that dragged along leading/trailing
     // blank lines (common when selecting from terminals, code blocks, web pages)
     // doesn't dump multiline padding into the composer. Internal newlines are
     // preserved — only the edges are cleaned up.
     const pastedText = sanitizeComposerInput(event.clipboardData.getData('text').trim())
-
-    if (!pastedText) {
-      event.preventDefault()
-
-      if (imageBlobs.length > 0) {
-        return
-      }
-
-      // Under WSL2/WSLg the Windows host clipboard doesn't bridge *images* to
-      // the Linux clipboard the DOM paste event reads, so a host screenshot
-      // arrives as an empty paste (no blobs, no text). Fall back to the main
-      // process, which pulls the image straight off the Windows clipboard.
-      // Silent so a genuinely-empty paste doesn't pop a "no image" warning.
-      if (onPasteClipboardImage) {
-        triggerHaptic('selection')
-        void onPasteClipboardImage({ silent: true })
-      }
-
-      return
-    }
-
-    if (DATA_IMAGE_URL_RE.test(pastedText)) {
-      event.preventDefault()
-
-      return
-    }
-
+    const editor = event.currentTarget
     event.preventDefault()
 
-    // Pasting exactly one link while composer text is selected turns that text
-    // into a markdown link instead of replacing it — the behavior every rich
-    // editor ships (ported from block/buzz#6684). Selections that span chips
-    // or lines fall through to the normal replace-with-chip path.
-    const exactLink = resolveExactLinkPaste(pastedText)
+    const pasteMediaImagesAndText = () => {
 
-    if (exactLink) {
-      const label = selectionLinkLabel(event.currentTarget)
-
-      if (label) {
-        recordUndoPoint()
-        insertComposerContentsAtCaret(event.currentTarget, markdownLinkFor(label, exactLink))
-        scheduleFlushEditorToDraft(event.currentTarget)
+      if (clips.length > 0) {
+        triggerHaptic('selection')
+        void onAttachDroppedItems?.(clips)
 
         return
       }
+
+
+      if (imageBlobs.length > 0 && onAttachImageBlob) {
+        triggerHaptic('selection')
+
+        // Capture the surface and session this paste was aimed at. A paste can
+        // yield the editor before its images finish saving; the remaining blobs
+        // must not land in the composer of another session (or a dead editor).
+        const pastedSessionKey = activeQueueSessionKeyRef.current
+        const isCurrent = () => editor.isConnected && activeQueueSessionKeyRef.current === pastedSessionKey
+
+        // Serialize a multi-image paste so chips keep clipboard order: attach
+        // writes the chip only after its bytes are saved, so firing the saves in
+        // parallel lets whichever IPC settles first jump ahead. One refused
+        // image must not drop the rest.
+        void (async () => {
+          for (const blob of imageBlobs) {
+            if (!isCurrent()) {
+              return
+            }
+
+            try {
+              await onAttachImageBlob(blob, isCurrent)
+            } catch {
+              // The attach path reports its own failure; keep ingesting the batch.
+            }
+          }
+        })()
+      }
+
+
+      if (!pastedText) {
+
+        if (imageBlobs.length > 0) {
+          return
+        }
+
+        // Under WSL2/WSLg the Windows host clipboard doesn't bridge *images* to
+        // the Linux clipboard the DOM paste event reads, so a host screenshot
+        // arrives as an empty paste (no blobs, no text). Fall back to the main
+        // process, which pulls the image straight off the Windows clipboard.
+        // Silent so a genuinely-empty paste doesn't pop a "no image" warning.
+        if (onPasteClipboardImage) {
+          triggerHaptic('selection')
+          void onPasteClipboardImage({ silent: true })
+        }
+
+        return
+      }
+
+      if (DATA_IMAGE_URL_RE.test(pastedText)) {
+
+        return
+      }
+
+
+      // Pasting exactly one link while composer text is selected turns that text
+      // into a markdown link instead of replacing it — the behavior every rich
+      // editor ships (ported from block/buzz#6684). Selections that span chips
+      // or lines fall through to the normal replace-with-chip path.
+      const exactLink = resolveExactLinkPaste(pastedText)
+
+      if (exactLink) {
+        const label = selectionLinkLabel(editor)
+
+        if (label) {
+          recordUndoPoint()
+          insertComposerContentsAtCaret(editor, markdownLinkFor(label, exactLink))
+          scheduleFlushEditorToDraft(editor)
+
+          return
+        }
+      }
+
+      // A paste past the large-paste threshold becomes a `.txt` attachment chip
+      // instead of flooding the composer.
+      // The instruction the user types stays in the input; the pasted source
+      // material rides along as a file. Falls back to inline insertion if the
+      // attachment can't be created (missing bridge, write failure) so the
+      // paste is never lost; a paste rejected as too large is dropped after the
+      // error toast rather than flooding the editor.
+      if (onAttachPastedText && shouldConvertPasteToAttachment(pastedText)) {
+        const pastedSessionKey = activeQueueSessionKeyRef.current
+
+        void Promise.resolve(onAttachPastedText(pastedText)).then(attached => {
+          if (attached) {
+            triggerHaptic('selection')
+
+            return
+          }
+
+          if (!editor.isConnected || activeQueueSessionKeyRef.current !== pastedSessionKey) {
+            return
+          }
+
+          recordUndoPoint()
+          insertComposerContentsAtCaret(editor, pathifyRefs(linkifyUrls(pastedText)), openDirectiveScope(editor))
+          scheduleFlushEditorToDraft(editor)
+        })
+
+        return
+      }
+
+      // Links in the paste land as `@url:` chips rather than a wall of URL text —
+      // the same reference the "Add URL" dialog inserts, parsed in place so a link
+      // mid-sentence keeps its position. Bare `@path` tokens promote the same way.
+      // A paste into an open `@url:`/`@file:` scope CONSUMES that scope instead of
+      // stacking on it — the scope is the browse mode the user is pasting into,
+      // not text they typed and want to keep (`@url:@url:\`https://…\``).
+      const scope = openDirectiveScope(editor)
+
+      recordUndoPoint()
+      insertComposerContentsAtCaret(editor, pathifyRefs(linkifyUrls(pastedText)), scope)
+      scheduleFlushEditorToDraft(editor)
     }
 
-    // A paste past the large-paste threshold becomes a `.txt` attachment chip
-    // instead of flooding the composer.
-    // The instruction the user types stays in the input; the pasted source
-    // material rides along as a file. Falls back to inline insertion if the
-    // attachment can't be created (missing bridge, write failure) so the
-    // paste is never lost; a paste rejected as too large is dropped after the
-    // error toast rather than flooding the editor.
-    if (onAttachPastedText && shouldConvertPasteToAttachment(pastedText)) {
-      const editor = event.currentTarget
-      const pastedSessionKey = activeQueueSessionKeyRef.current
-
-      void Promise.resolve(onAttachPastedText(pastedText)).then(attached => {
-        if (attached) {
-          triggerHaptic('selection')
-
-          return
+    if (snapshot) {
+      triggerHaptic('selection')
+      void attachPastedFiles(snapshot, imageBlobs, pastedText, clips.length > 0).then(handled => {
+        // Empty file pastes already tried the host screenshot fallback above.
+        if (!handled && (clips.length > 0 || imageBlobs.length > 0 || pastedText)) {
+          pasteMediaImagesAndText()
         }
-
-        if (!editor.isConnected || activeQueueSessionKeyRef.current !== pastedSessionKey) {
-          return
-        }
-
-        recordUndoPoint()
-        insertComposerContentsAtCaret(editor, pathifyRefs(linkifyUrls(pastedText)), openDirectiveScope(editor))
-        scheduleFlushEditorToDraft(editor)
       })
 
       return
     }
 
-    // Links in the paste land as `@url:` chips rather than a wall of URL text —
-    // the same reference the "Add URL" dialog inserts, parsed in place so a link
-    // mid-sentence keeps its position. Bare `@path` tokens promote the same way.
-    // A paste into an open `@url:`/`@file:` scope CONSUMES that scope instead of
-    // stacking on it — the scope is the browse mode the user is pasting into,
-    // not text they typed and want to keep (`@url:@url:\`https://…\``).
-    const scope = openDirectiveScope(event.currentTarget)
-
-    recordUndoPoint()
-    insertComposerContentsAtCaret(event.currentTarget, pathifyRefs(linkifyUrls(pastedText)), scope)
-    scheduleFlushEditorToDraft(event.currentTarget)
+    pasteMediaImagesAndText()
   }
 
   const handleEditorKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {

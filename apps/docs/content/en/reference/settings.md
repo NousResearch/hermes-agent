@@ -681,6 +681,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `display.timestamps` | `false` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `display.tool_preview_length` | `0` |  |  | [CLI Interface](../user-guide/cli.mdx) |
 | `display.tool_progress_command` | `false` |  |  | [Discord](../user-guide/messaging/discord.md) |
+| `display.tool_progress_fold` | `"off"` |  |  | [Messaging Gateway](../user-guide/messaging/index.md) |
 | `display.tool_progress_grouping` | `"accumulate"` |  |  | [Messaging Gateway](../user-guide/messaging/index.md) |
 | `display.tui_agents_nudge` | `true` |  |  | [Advanced settings](./advanced-settings.md) |
 | `display.tui_auto_resume_recent` | `false` |  |  | [Advanced settings](./advanced-settings.md) |

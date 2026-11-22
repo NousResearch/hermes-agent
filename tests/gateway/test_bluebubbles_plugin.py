@@ -302,14 +302,21 @@ class TestBlueBubblesAttachmentSend:
 
 
 class TestBlueBubblesWebhookUrl:
-    """_webhook_url property normalises local hosts to 'localhost'."""
+    """_webhook_url registers a literal loopback of the bind's address family for local binds:
+    the BlueBubbles server resolves the host itself, and "localhost" → ::1 never reaches an
+    IPv4 bind."""
 
     def test_default_host(self, monkeypatch):
         adapter = _make_adapter(monkeypatch)
-        # Default webhook_host is 0.0.0.0 → normalized to localhost
-        assert "localhost" in adapter._webhook_url
-        assert str(adapter.webhook_port) in adapter._webhook_url
-        assert adapter.webhook_path in adapter._webhook_url
+        assert adapter._webhook_url == f"http://127.0.0.1:{adapter.webhook_port}{adapter.webhook_path}"
+
+    @pytest.mark.parametrize("bind, registered", [
+        ("127.0.0.1", "127.0.0.1"), ("0.0.0.0", "127.0.0.1"), ("localhost", "127.0.0.1"),
+        ("::", "[::1]"), ("::1", "[::1]"), ("192.168.1.20", "192.168.1.20"),
+    ])
+    def test_bind_registers_a_host_that_reaches_it(self, monkeypatch, bind, registered):
+        adapter = _make_adapter(monkeypatch, webhook_host=bind)
+        assert adapter._webhook_url == f"http://{registered}:{adapter.webhook_port}{adapter.webhook_path}"
 
 
     def test_register_url_omits_query_when_no_password(self, monkeypatch):
@@ -900,3 +907,28 @@ async def test_moving_to_a_tunnel_replaces_the_kept_local_webhook(monkeypatch, s
     assert await adapter._register_webhook() is (status == 200)
     await adapter.client.aclose()
     assert deleted == (["/api/v1/webhook/1"] if status == 200 else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [200, 400], ids=["accepted", "refused"])
+@pytest.mark.parametrize("already", [False, True], ids=["first-start", "next-start"])
+async def test_update_replaces_the_localhost_webhook_of_older_releases(monkeypatch, status, already):
+    """Older releases registered ``localhost`` and the row is kept across restarts: it goes once the literal
+    loopback is registered (two rows deliver twice), and stays when the server refuses the new one."""
+    adapter = _make_adapter(monkeypatch)
+    token = adapter._webhook_secret
+    listed = [{"id": 1, "url": f"http://localhost:8645/bluebubbles-webhook?password={token}"},
+              {"id": 2, "url": f"http://localhost:8645/p/work/bluebubbles-webhook?password={token}"}]  # another agent
+    if already:
+        listed.append({"id": 3, "url": adapter._webhook_register_url})
+    deleted = []
+
+    def server(request):
+        if request.method == "DELETE":
+            deleted.append(request.url.path)
+        return httpx.Response(status if request.method == "POST" else 200, json={"status": 200, "data": listed})
+    adapter.client = httpx.AsyncClient(transport=httpx.MockTransport(server))
+    registered = already or status == 200
+    assert await adapter._register_webhook() is registered
+    await adapter.client.aclose()
+    assert deleted == (["/api/v1/webhook/1"] if registered else [])

@@ -69,7 +69,11 @@ _PAGINATION_SUFFIX_RE = re.compile(r"\s*\(\d+/\d+\)$")
 _ADDRESS_RE = re.compile(r"^\+\d+")
 
 _GUID_CACHE_SIZE = 500  # LRU cap for resolved chat-GUID lookups
-_LOCAL_HOSTS = {"0.0.0.0", "127.0.0.1", "localhost", "::"}
+# Loopback URL to register for a local bind. BlueBubbles resolves the registered host itself, and
+# on a dual-stack host "localhost" resolves to ::1 first, which an IPv4 bind (the 127.0.0.1 default)
+# never answers. asyncio binds "::" IPv6-only, so that bind is reachable on ::1 only.
+_LOOPBACK_FOR_BIND = {"0.0.0.0": "127.0.0.1", "127.0.0.1": "127.0.0.1", "localhost": "127.0.0.1",
+                      "::": "[::1]", "::1": "[::1]"}
 
 
 def _redact(text: str) -> str:
@@ -321,12 +325,12 @@ class BlueBubblesAdapter(BasePlatformAdapter):
 
     @property
     def _listener_url(self) -> str:
-        """The listener's own URL (local binds → localhost). In shared-listener mode it is the
+        """The listener's own URL (local binds → their loopback). In shared-listener mode it is the
         default listener's ``/p/<profile>/`` URL."""
         shared = getattr(self, "_shared_ingress_url", None)
         if shared:
             return shared
-        host = "localhost" if self.webhook_host in _LOCAL_HOSTS else self.webhook_host
+        host = _LOOPBACK_FOR_BIND.get(self.webhook_host, self.webhook_host)
         return f"http://{host}:{self.webhook_port}{self.webhook_path}"
 
     def _webhook_register_url_with(self, password_param: str) -> str:
@@ -377,14 +381,18 @@ class BlueBubblesAdapter(BasePlatformAdapter):
                 logger.warning("[bluebubbles] could not remove old webhook registration: %s", _safe_error(exc, self.server_url))
 
     async def _remove_replaced_webhook(self, registrations: list) -> None:
-        """Once an advertised callback is registered, drop the one kept for this listener's own address:
-        BlueBubbles posts to every row, so both would deliver each message."""
-        own = f"{self._listener_url}?password={self._webhook_secret}"
+        """Once the callback is registered, drop the ones kept for this listener's own address: the one an
+        advertised callback replaces, and the ``localhost`` form older releases registered for a local bind.
+        BlueBubbles posts to every row, so each message could be delivered twice."""
+        own = {self._listener_url}
+        if not getattr(self, "_shared_ingress_url", None) and self.webhook_host in _LOOPBACK_FOR_BIND:
+            own.add(f"http://localhost:{self.webhook_port}{self.webhook_path}")
+        replaced = {f"{url}?password={self._webhook_secret}" for url in own} - {self._webhook_register_url}
         client = self.client
-        if client is None or own == self._webhook_register_url:
+        if client is None:
             return
         for wh in registrations:
-            if wh.get("id") and wh.get("url") == own:
+            if wh.get("id") and wh.get("url") in replaced:
                 try:
                     (await client.delete(self._api_url(f"/api/v1/webhook/{wh['id']}"))).raise_for_status()
                 except httpx.HTTPError as exc:

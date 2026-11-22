@@ -955,6 +955,27 @@ def route_wake_identity(runner, source, producer, request_id=None) -> str:
     return json.dumps([producer, key, request_id or uuid.uuid4().hex], separators=(',', ':'))
 
 
+def queued_route_wake(runner, source, producer):
+    """Whether ``source``'s route already holds a ``producer`` wake (``admit_route_wake``) that is
+    still queued, i.e. not yet claimed. Blocking store read: call off the event loop."""
+    from gateway.session_authorities import active_authority
+    from gateway.session_detached import route_entry
+    authority = active_authority(runner)
+    entry = route_entry(authority, runner._session_key_for_source(source)) if authority is not None else None
+    if entry is None:
+        return False
+    for row in authority_persistence(authority).admissions.list(session_id=_route_owner(authority, entry)):
+        if row.status != 'queued':
+            continue
+        try:
+            identity = json.loads(row.request_id)
+        except ValueError:
+            continue
+        if isinstance(identity, list) and identity[:1] == [producer]:
+            return True
+    return False
+
+
 async def admit_route_wake(runner, adapter, source, text, producer, metadata=None, *, request_id=None, replay=None,
                            heartbeat_session_id=None):
     """Commit a producer wake (Kanban push wake, /loop tick) for ``source``'s route into the

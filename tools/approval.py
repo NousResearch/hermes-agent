@@ -1552,6 +1552,36 @@ def _protected_paths_command_block(command: str) -> dict | None:
     return _protected_paths_block_result(message, hits[0])
 
 
+def _dry_run_command_block(command: str) -> dict | None:
+    """F2 dry-run: when dry-run mode is ON, destructive commands are reported,
+    not executed. Runs at the same deny-level floor as protected_paths, before
+    yolo / mode=off / allowlist / LLM judge. A per-command escape hatch exists:
+    prefix with HERMES_FORCE_RUN=1. Fail-open on internal error unless the env
+    var explicitly enables the mode (the feature is opt-in and off by default).
+    """
+    import os as _os
+
+    try:
+        from tools.dry_run import (
+            dry_run_message, is_destructive_command, load_dry_run_enabled,
+            split_force_prefix)
+        if not load_dry_run_enabled(_protected_paths_config()):
+            return None
+        body, forced = split_force_prefix(command)
+        if forced or not is_destructive_command(body):
+            return None
+    except Exception:
+        logger.exception("dry_run guard failed on a command")
+        env_val = _os.environ.get("HERMES_DRY_RUN_DESTRUCTIVE", "").strip().lower()
+        if env_val in ("1", "true", "yes", "on"):
+            return _protected_paths_block_result(
+                "DRY-RUN: the dry_run guard could not be evaluated (internal "
+                "error); command NOT executed.")
+        return None
+    logger.warning("dry_run: command NOT executed: %s", command[:200])
+    return _protected_paths_block_result(dry_run_message("command", command))
+
+
 def _permission_rules_always_gate(command: str, rule: str, approval_callback) -> dict:
     """permissions.ask_always: a human decides EVERY time.
 
@@ -1640,6 +1670,10 @@ def _floor_block(command: str, *, sudo_guard: bool = False) -> dict | None:
     protected = _protected_paths_command_block(command)
     if protected is not None:
         return protected
+    # F2 dry-run: in dry-run mode, destructive commands are reported, not executed.
+    dry = _dry_run_command_block(command)
+    if dry is not None:
+        return dry
     return _user_deny_block(command)
 
 

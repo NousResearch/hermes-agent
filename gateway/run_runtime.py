@@ -355,9 +355,25 @@ def stop_authority_turns(authority, *, in_process=False, reason=None):
     still being spawned gets the same Stop and cause through latches (``_stop_spawning_managed``)."""
     signalled = 0
     workers = getattr(authority, '_managed_workers', {})
-    for worker in list(workers.values()):
+    for sid, worker in list(workers.items()):
+        if worker.closed.is_set() or (getattr(worker, 'stop', None) is not None and worker.stop.is_set()):
+            continue
+        if getattr(worker, 'detachable', False):
+            # gateway.detached_workers: the turn keeps running and the next owner re-adopts it.
+            if not worker.handed_off:
+                live = authority.sessions.get(sid)
+                if live is not None:
+                    live.handed_off_generation = live.event_stream.execution.get('execution_generation')
+                worker.hand_off()
+            signalled += 1
+            continue
         signalled += _stop_managed_worker(worker, reason)
     signalled += _stop_spawning_managed(authority, workers, reason)
+    reattaching = getattr(authority, '_managed_reattaching', {})
+    # Do not turn a shutdown during a live worker handshake into a user Stop.
+    for sid in reattaching:
+        reattaching[sid] = True
+        signalled += 1
     if not in_process:
         return signalled
     from gateway.run import _AGENT_PENDING_SENTINEL
@@ -368,7 +384,9 @@ def stop_authority_turns(authority, *, in_process=False, reason=None):
     running = getattr(authority.runner, '_running_agents', {})
     for sid, live in list(authority.sessions.items()):
         generation = live.event_stream.execution.get('execution_generation')
-        if generation is None or sid in workers or sid in getattr(authority, '_managed_spawning', {}):
+        if (generation is None or sid in workers or sid in reattaching
+                or sid in getattr(authority, '_managed_spawning', {})
+                or generation == getattr(live, 'handed_off_generation', None)):
             continue
         adopted_generation, agent = authority.adopted.get(sid, (None, None))
         if adopted_generation != generation:
@@ -407,10 +425,11 @@ def fire_latched_stop(authority, session_id, generation, agent):
 
 
 def _stop_managed_worker(worker, reason):
-    """One shutdown Stop for a managed worker; a closed or already-stopped one is skipped (the stop
-    join re-polls). Returns 0 or 1."""
+    """One shutdown Stop for a managed worker; a closed, handed-off or already-stopped one is skipped
+    (the stop join re-polls). Returns 0 or 1."""
     from persistence.core.errors import AuthorityRefusal
-    if worker.closed.is_set() or (getattr(worker, 'stop', None) is not None and worker.stop.is_set()):
+    if (worker.closed.is_set() or getattr(worker, 'handed_off', False)
+            or (getattr(worker, 'stop', None) is not None and worker.stop.is_set())):
         return 0
     worker.stop_cause = reason
     try:
@@ -546,12 +565,13 @@ async def serve_profile_runtime(runner, name, home):
             _recover_published_api_turns(runner, authority)
         if getattr(runner, 'session_control_server', None) is not None:
             await _ensure_hosted_service(runner, authority)
+        _publish_served_set(runner)
+        _start_detached_resumes(runner, authority)
+        start_ready_hosted_services(runner)
     except BaseException:
         if await _retire_profile_authority(authority):
             registry.remove(home)
         raise
-    _publish_served_set(runner)
-    start_ready_hosted_services(runner)
     return authority
 
 
@@ -744,6 +764,20 @@ async def recover_profile_native_sessions(runner, authority):
     return outcome
 
 
+def _start_detached_resumes(runner, authority):
+    if not getattr(authority, 'detached_resume_slots', None):
+        return
+    from gateway.session_authorities import owner_scope
+    from gateway.session_detached_workers import start_reserved_resume_slots
+    if (runner.session_runtime_descriptor['state'] == 'ready'
+            and runner._running and not runner._draining
+            and not runner.session_api.task.done() and not authority.retiring
+            and any(candidate is authority for candidate in _authorities(runner))
+            and authority.profile_id in runner.session_ticket_store.profile_ids):
+        with owner_scope(authority):
+            start_reserved_resume_slots(authority)
+
+
 def publish_gateway_runtime_ready(runner):
     descriptor = runner.session_runtime_descriptor
     if runner.session_api.task.done() or not runner._running or runner._draining:
@@ -752,6 +786,8 @@ def publish_gateway_runtime_ready(runner):
         'session-authority-v1', 'durable-admission-v1', 'event-replay-v1'])
     from gateway.session_hosted_service import start_ready_hosted_services
     start_ready_hosted_services(runner)
+    for authority in _authorities(runner):
+        _start_detached_resumes(runner, authority)
 
 
 async def wait_gateway_runtime(runner):
@@ -823,7 +859,8 @@ async def settle_gateway_runtime(runner, budget=None, reason=None):
     """Keep authority tasks alive until their last durable settlement write, within a bound.
 
     A managed turn still running here gets its Stop first (its worker acknowledges or is
-    terminated, and the admission settles interrupted or ``unknown``); a task that still misses
+    terminated, and the admission settles interrupted or ``unknown``; a ``gateway.detached_workers``
+    worker is handed off instead); a task that still misses
     TURN_SETTLE_SECONDS (clamped to ``budget``, what the stop's watchdog leash has left, minus
     STOP_TAIL_RESERVE_SECONDS) is logged and left running for recovery. The stop sequence continues:
     the executor quiesce skips the DB close while a writer is live, and process exit releases

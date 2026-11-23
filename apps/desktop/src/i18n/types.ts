@@ -2096,6 +2096,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         deepLinkCatalogUnknown: (name: string) => string
         deepLinkCatalogUnavailable: string
         settingsToggle: (name: string) => string
+        shareTip: (name: string) => string
+        publish: (name: string) => string
+        publishTip: (name: string) => string
         settingsForm: {
           save: string
           saved: (name: string) => string

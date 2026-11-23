@@ -1,3 +1,4 @@
+import { pluginInstallShareUrl } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { createElement, memo, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 
@@ -5,6 +6,7 @@ import { settingsOwnerElsewhere } from '@/app/settings/profile-scope'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { CopyButton } from '@/components/ui/copy-button'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -20,8 +22,12 @@ import { useContributions } from '@/contrib/react/use-contributions'
 import { pluginSettingsRouteHref, SETTINGS_PLUGINS_AREA } from '@/contrib/settings-pages'
 import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { DESKTOP_PLUGIN_TOOLSETS } from '@/lib/desktop-toolsets'
+import { openExternalLink } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
-import { AlertTriangle, CheckCircle2, FolderOpen, Loader2, Monitor, MoreHorizontal, Package, RefreshCw, Trash2 } from '@/lib/icons'
+import { AlertTriangle, CheckCircle2, FolderOpen, Loader2, Monitor, MoreHorizontal, Package, RefreshCw, Trash2, Upload } from '@/lib/icons'
+import { isBrowserHostedDesktop } from '@/lib/platform'
+import { SUBMIT_MOD_URL } from '@/lib/plugin-catalog'
 import { queryClient } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
 import {
@@ -466,6 +472,17 @@ function PackageRow({
   // package installed on a remote backend can never materialize here (#114079).
   const remoteBackend = useStore($connection)?.mode === 'remote'
 
+  // Share: a catalog package hands its curated name (the recipient's backend
+  // resolves the reviewed pin), a git package its repo. A hand-copied folder
+  // has neither origin, so its share affordance is the catalog publish flow.
+  const shareUrl = pluginInstallShareUrl({
+    catalogName: agent?.catalog_name ?? desktop?.packageOrigin?.catalogName,
+    repo: desktop?.packageOrigin?.repo
+  })
+
+  const publishable =
+    !shareUrl && (agent?.source === 'user' || (desktop?.kind === 'disk' && !desktop.packageName && !desktop.packageOrigin))
+
   return (
     <>
       <div
@@ -523,6 +540,26 @@ function PackageRow({
             )}
           </span>
           <PackageSettingsButton pkg={pkg} scope={scope} />
+          {/* Fixed slot for the share hand-off: an origin (catalog or git)
+            copies an install link any Hermes user can open; a hand-copied
+            local folder is pointed at the catalog's publish flow. Bundled
+            plugins have neither. */}
+          <span className="flex size-7 shrink-0 items-center justify-center">
+            {shareUrl ? (
+              <CopyButton appearance="icon" label={p.shareTip(pkg.name)} text={shareUrl} />
+            ) : publishable ? (
+              <Tip label={p.publishTip(pkg.name)}>
+                <Button
+                  aria-label={p.publish(pkg.name)}
+                  onClick={() => openExternalLink(SUBMIT_MOD_URL)}
+                  size="icon"
+                  variant="ghost"
+                >
+                  <Upload className="size-[0.85rem]" />
+                </Button>
+              </Tip>
+            ) : null}
+          </span>
         </div>
 
         <PluginFolderAccess name={pkg.name} plugin={desktop} />

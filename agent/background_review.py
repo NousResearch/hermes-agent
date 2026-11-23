@@ -1732,10 +1732,12 @@ __all__ = [
     "PreparedReviewMedia",
     "ReviewMediaUnavailable",
     "ReviewMediaUnsupported",
+    "background_review_exit_wait_s",
     "build_memory_write_metadata",
     "check_review_media",
     "load_background_review_settings",
     "prepare_review_media",
     "spawn_background_review_thread",
     "summarize_background_review_actions",
+    "wait_for_background_review",
 ]

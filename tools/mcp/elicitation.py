@@ -18,6 +18,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Iterator, Optional
 
+from approval.clarify_gateway import ClarifyWaitAbandoned, check_wait_scope
 from tools.clarify_tool import MAX_CHOICES, MAX_QUESTIONS
 from tools.mcp.schema import _normalize_mcp_input_schema, strip_schema_annotations
 from tools.mcp.models import (
@@ -706,7 +707,11 @@ class ElicitationHandler:
 
         asker = current_form_asker()
         if asker is not None and not _ctx._no_user_can_answer():
-            return ask_form(asker, self.server_name, message, schema, ended)
+            try:  # an abandoned tool call answers the server cancel, never unwinds into its SDK
+                check_wait_scope()  # before the form opens, so observers see no prompt
+                return ask_form(asker, self.server_name, message, schema, ended)
+            except ClarifyWaitAbandoned:
+                return FormOutcome("cancel")
         answer = request_elicitation_consent(
             message,
             _format_elicitation_schema_summary(schema, self.server_name),

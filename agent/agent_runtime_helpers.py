@@ -1966,7 +1966,7 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
     middleware_trace = list(tool_request_middleware_trace or [])
     _route, executor = resolve_tool_executor(agent, function_name)
     if executor is None:
-        from tools import calls as call_path
+        from tools import calls as call_path, outer_call
         hook_ids = tool_hook_ids(agent, effective_task_id, tool_call_id)
         return call_path.handle_function_call(
             function_name, function_args, effective_task_id,
@@ -1977,7 +1977,7 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
             tool_policy_checked=True,  # _dispatch_authorized_once enforced approvals.tools on these args
             enabled_toolsets=getattr(agent, "enabled_toolsets", None),
             disabled_toolsets=getattr(agent, "disabled_toolsets", None),
-            tool_request_middleware_trace=middleware_trace,
+            tool_request_middleware_trace=middleware_trace, **outer_call.clarify_kwargs(call_path.handle_function_call, agent),
         )
     tool_start_time = time.monotonic()
     result = executor(agent, function_args, InlineToolContext(

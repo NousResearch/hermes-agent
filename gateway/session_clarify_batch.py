@@ -16,11 +16,16 @@ _QUESTION_KEYS = ("qid", "question", "choices", "multi_select")
 def ask_clarify_batch(turn, questions) -> dict:
     from gateway.session_server_requests import ask_viewer_result
     from approval.clarify_gateway import get_clarify_timeout
+    from approval.clarify_scope import _wait_scope
     authority, session_id, _generation = turn._approval_owner
     live = authority.sessions.get(session_id)
     agent = (getattr(turn._ctx, "agent_holder", None) or [None])[0]
-    interrupted = (lambda: bool(getattr(agent, "_interrupt_requested", False))) if agent is not None else (
-        lambda: False)
+    # The panel waits outside ``clarify_gateway``'s queue, so it asks the scope itself whether its tool call was
+    # abandoned: a card someone keeps filling in would otherwise renew that dead wait without end.
+    scope = _wait_scope.get()
+
+    def interrupted():
+        return bool(getattr(agent, "_interrupt_requested", False)) or (scope is not None and scope.cancelled)
     if live is None:
         return {"answers": {}, "outcome": "cancelled"}
     wire = [{key: entry.get(key) for key in _QUESTION_KEYS if entry.get(key) is not None} for entry in questions]

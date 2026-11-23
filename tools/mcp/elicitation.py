@@ -21,6 +21,7 @@ from typing import Any, Callable, Generator, Optional, TypeVar
 _T = TypeVar("_T")
 
 from approval import preapproved
+from approval.clarify_scope import ClarifyWaitAbandoned, _wait_scope, check_wait_scope
 from tools.clarify_tool import MAX_CHOICES, MAX_QUESTIONS
 from tools.mcp.schema import _normalize_mcp_input_schema, strip_schema_annotations
 from tools.mcp.models import (
@@ -739,15 +740,21 @@ class ElicitationHandler:
         permission = _permission_form(schema) if in_chat else None
         asker = current_form_asker() if permission is None else None
         if asker is not None and not _ctx._no_user_can_answer():
-            return ask_form(asker, self.server_name, message, schema, ended)
+            try:  # an abandoned tool call answers the server cancel, never unwinds into its SDK
+                check_wait_scope()  # before the form opens, so observers see no prompt
+                return ask_form(asker, self.server_name, message, schema, ended)
+            except ClarifyWaitAbandoned:
+                return FormOutcome("cancel")
         # The question goes in the card's body, which is shown whole or offers only Deny; the reason can be cut.
         grant, wording = permission or (None, "")
+        # A plugin can run the call on its own thread, where no interrupt ends it: its scope says it was abandoned.
+        scope = _wait_scope.get()
         answer = request_elicitation_consent(
             f"{message}\n\n{wording}" if wording else message,
             _format_elicitation_schema_summary(schema if grant is None else {}, self.server_name),
             timeout_seconds=int(self.timeout),
             surface=f"mcp-elicitation/{self.server_name}",
-            ended=ended,
+            ended=lambda: ended() or (scope is not None and scope.cancelled),
         )
         if answer != "accept":
             return FormOutcome("cancel" if answer == "cancel" else "decline")

@@ -163,8 +163,16 @@ def _rewrite_v4a_patch_paths_for_host(patch: str, path_to_resolved: dict, path_t
     def _as_written(m: re.Match) -> bool:
         return hosted and not any(g.strip().startswith("~") for g in m.groups()[1:])
 
+    def _strip_confirm(m: "re.Match") -> str:
+        # F4: a Delete header may carry `` # confirm=<nonce>``; the nonce is not
+        # part of the path, so strip it before resolving/rewriting.
+        if m.group(2) == "Delete":
+            from tools.delete_confirm import split_delete_confirm
+            return split_delete_confirm(m.group(3))[0]
+        return m.group(3)
+
     patch = _V4A_SINGLE_HEADER_RE.sub(
-        lambda m: m.group(0) if _as_written(m) else f"{m.group(1)}{_res(m.group(3), entry=m.group(2) == 'Delete')}",
+        lambda m: m.group(0) if _as_written(m) else f"{m.group(1)}{_res(_strip_confirm(m), entry=m.group(2) == 'Delete')}",
         patch)
     return _V4A_MOVE_HEADER_RE.sub(
         lambda m: m.group(0) if _as_written(m)
@@ -1036,7 +1044,12 @@ def _collect_v4a_header_paths(patch: str) -> tuple[list[str], list[str], list[st
     """
     from tools.path_security import has_traversal_component
 
-    headers = [(m.group(3), m.group(2) in ("Update", "Add")) for m in _V4A_SINGLE_HEADER_RE.finditer(patch)]
+    from tools.delete_confirm import split_delete_confirm
+    headers = [
+        (split_delete_confirm(m.group(3))[0] if m.group(2) == "Delete" else m.group(3),
+         m.group(2) in ("Update", "Add"))
+        for m in _V4A_SINGLE_HEADER_RE.finditer(patch)
+    ]
     headers += [(g, False) for m in _V4A_MOVE_HEADER_RE.finditer(patch) for g in (m.group(2), m.group(3))]
     paths: list[str] = []
     content_paths: list[str] = []

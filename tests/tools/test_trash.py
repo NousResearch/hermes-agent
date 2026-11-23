@@ -187,7 +187,14 @@ def test_delete_disabled_hard_deletes(ops, tmp_path, monkeypatch):
     target = tmp_path / "gone.txt"
     target.write_text("bye", encoding="utf-8")
 
-    result = ops.delete_file(str(target))
+    # F4: trash off = irreversible -> first call only issues a nonce
+    r1 = ops.delete_file(str(target))
+    assert r1.error and "IRREVERSIBLE DELETE" in r1.error
+    assert target.exists()
+    import re as _re
+    nonce = _re.search(r"# confirm=([0-9a-f]{16})", r1.error).group(1)
+
+    result = ops.delete_file(str(target), confirm=nonce)
 
     assert result.error is None
     assert result.warning is None
@@ -202,7 +209,14 @@ def test_delete_env_disable_wins(ops, tmp_path, monkeypatch):
     target = tmp_path / "envgone.txt"
     target.write_text("x", encoding="utf-8")
 
-    result = ops.delete_file(str(target))
+    # F4: env-disabled trash -> irreversible -> nonce required (see test_delete_confirm)
+    r1 = ops.delete_file(str(target))
+    assert r1.error and "IRREVERSIBLE DELETE" in r1.error
+    assert target.exists()
+    import re as _re
+    nonce = _re.search(r"# confirm=([0-9a-f]{16})", r1.error).group(1)
+
+    result = ops.delete_file(str(target), confirm=nonce)
 
     assert result.error is None
     assert not target.exists()

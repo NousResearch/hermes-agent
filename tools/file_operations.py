@@ -134,8 +134,9 @@ class FileOperations(ABC):
         """Apply a V4A format patch."""
 
     @abstractmethod
-    def delete_file(self, path: str) -> WriteResult:
-        """Delete a file. Returns WriteResult with .error set on failure."""
+    def delete_file(self, path: str, confirm: Optional[str] = None) -> WriteResult:
+        """Delete a file. Returns WriteResult with .error set on failure.
+        ``confirm`` is the F4 nonce required when the delete is irreversible."""
 
     @abstractmethod
     def move_file(self, src: str, dst: str) -> WriteResult:
@@ -1329,13 +1330,18 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             return ReadResult(error=f"Backend returned invalid binary data for: {path}")
         return ReadResult(base64_content=compact, file_size=file_size, is_binary=True)
 
-    def delete_file(self, path: str) -> WriteResult:
+    def delete_file(self, path: str, confirm: Optional[str] = None) -> WriteResult:
         """Delete a single file (directories rejected) via the backend's ``python -c``
         so one code path works on local/docker/ssh AND Windows shells (no ``rm``).
 
         F3 (trash-before-delete, ported from fix-storage): when enabled (default),
         the file is moved into the trash dir with a ``.trashinfo`` sidecar instead
         of being unlinked; a failed trash move is an error, never a silent hard delete.
+
+        F4 (double-confirmation nonce, ported from fix-storage): when trash is OFF
+        the delete is irreversible, so the first call issues a nonce and deletes
+        nothing; the caller must resend with ``confirm=<nonce>`` (see
+        ``*** Delete File: <path>  # confirm=<nonce>``).
         """
         path = self._expand_path(path)
         # Delete removes the directory entry (a symlink itself, not its target), so
@@ -1348,6 +1354,15 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         if trash_enabled(cfg):
             snippet = build_trash_snippet(path, trash_root(cfg))
         else:
+            # F4: irreversible delete requires a single-use nonce bound to this path.
+            from tools.delete_confirm import consume_nonce, request_confirmation
+            if confirm is None:
+                return WriteResult(error=request_confirmation(path))
+            if not consume_nonce(path, confirm):
+                return WriteResult(error=(
+                    f"Invalid or expired confirm nonce for {path}; nothing was deleted. "
+                    "Resend the delete without confirm= to get a fresh nonce."))
+            # Path baked in via repr() for shell-independent quoting; no
             # Path baked in via repr() for shell-independent quoting; no
             # ``unlink(missing_ok=True)`` (a 3.7 remote interpreter lacks it).
             snippet = (

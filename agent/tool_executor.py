@@ -54,6 +54,8 @@ from agent.tool_dispatch_helpers import (
     make_tool_result_message, untrusted_bridge_entry,
 )
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
+from agent.tool_executor_deadline import StartOrderGate
+from approval.clarify_gateway import ClarifyWaitAbandoned, ClarifyWaitScope, bind_wait_scope
 from terminal_backends.lifecycle import get_active_env
 from tools.connectors.dispatch_facts import DispatchFacts, collect_dispatch_facts
 from tools.context import propagate_context_to_thread
@@ -928,9 +930,11 @@ def _run_sequential_tool_execution_middleware(
         authorization_gate = _ConcurrentToolAuthorizationGate()
         worker_tid: list[int] = []
         post_claim = _TerminalPostClaim()
+    clarify_scope = prepared.clarify_scope if prepared is not None else ClarifyWaitScope()
 
-    def _run() -> _ManagedToolResult:
-        with _registered_tool_worker(agent) as tid, _bound_post_claim(post_claim):
+    def _run() -> _ManagedToolResult | None:
+        # An abandoned Clarify unwinds to None: only the abandoning executor owns the result/terminal event.
+        with _registered_tool_worker(agent) as tid, _bound_post_claim(post_claim), bind_wait_scope(clarify_scope), contextlib.suppress(ClarifyWaitAbandoned):
             worker_tid.append(tid)
             return _run_agent_tool_execution_middleware(agent, authorization_gate=authorization_gate, **kwargs)
 
@@ -972,6 +976,7 @@ def _run_sequential_tool_execution_middleware(
             )
         abandoned = True
         dispatched, report = post_claim.abandon()
+        clarify_scope.cancel()
         cause = cancellation_cause(agent, started=dispatched, issuer="timeout" if state == "timeout" else None)
         if prepared is not None:
             # A timed-out shell may still be unwinding. Never release a later
@@ -1274,52 +1279,12 @@ def _start_order_gate_timeout(batch_timeout: float | None) -> float:
     return min(_START_ORDER_GATE_TIMEOUT_S, batch_timeout / 2)
 
 
-class _StartOrderGate:
-    """Serialize worker dispatch by submit order (prompts appear in call order); ``abandon()``
-    releases every parked worker so none dispatches a tool the turn already gave up on."""
-
-    def __init__(self, timeout: float) -> None:
-        self._condition = threading.Condition()
-        self._next_order = 0
-        self._timeout = timeout
-        self.abandoned = threading.Event()
-
-    def abandon(self) -> None:
-        self.abandoned.set()
-        with self._condition:
-            self._condition.notify_all()
-
-    def begin_in_order(self, order: int, callback=None, *, tool_name: str = "") -> bool:
-        """Wait for ``order``, run ``callback``, advance. Returns False if abandoned."""
-        with self._condition:
-            # Bounded wait so one wedged dispatch can't starve later-ordered workers; on
-            # expiry proceed out of order (interleaved prompts beat starvation). ``>=`` (not
-            # ``==``) releases every skipped worker at once; abandoned short-circuits.
-            in_order = self._condition.wait_for(
-                lambda: self._next_order >= order or self.abandoned.is_set(), timeout=self._timeout,
-            )
-            if self.abandoned.is_set():
-                return False  # the turn already synthesized this result; don't advance
-            if not in_order:
-                logger.warning(
-                    "start-order gate timed out for %s (order=%d next=%d); proceeding out of order",
-                    tool_name or "tool", order, self._next_order,
-                )
-            try:
-                if callback is not None:
-                    callback()
-            finally:
-                self._next_order = max(self._next_order, order + 1)
-                self._condition.notify_all()
-        return True
-
-
 class _WorkerStartOnce:
     """One worker's handle on the start-order gate: advances at most once, raising
     ``_BatchAbandoned`` when the batch was abandoned. A callback means a real dispatch begins.
     The deadline check records it under the lock ``abandon()`` takes, so an unrecorded slot never ran."""
 
-    def __init__(self, gate: _StartOrderGate, order: int, tool_name: str) -> None:
+    def __init__(self, gate: StartOrderGate, order: int, tool_name: str) -> None:
         self._gate, self._order, self.tool_name, self._advanced = gate, order, tool_name, False
 
     def advance(self, callback=None) -> None:
@@ -1346,12 +1311,15 @@ class _ConcurrentBatch:
         for i, pc in enumerate(parsed_calls):
             if pc.parse_error is not None:
                 self.results[i] = _ToolOutcome(pc.ref(effective_task_id), pc.parse_error, 0.0, True, True)
-        self.gate = _StartOrderGate(_start_order_gate_timeout(timeout_s))
+        self.gate = StartOrderGate(_start_order_gate_timeout(timeout_s))
         self.authorization_gate = _ConcurrentToolAuthorizationGate()
         self.timed_out_indices: set[int] = set()
         self.started_indices: set[int] = set()
         self.deadline: float | None = None  # monotonic; human approval waits extend it
         self.on_progress: Optional[Callable[[], None]] = None  # the calling thread, after every wait
+        self.clarify_scopes = [ClarifyWaitScope() for _ in parsed_calls]
+        from tools.calls import PostToolCallOnce
+        self.post_owners = [PostToolCallOnce(pc.ref(effective_task_id).call_id) for pc in parsed_calls]
 
     def past_deadline(self) -> bool:
         return self.deadline is not None and time.monotonic() >= self.deadline + self.authorization_gate.excluded_seconds()
@@ -1430,16 +1398,19 @@ class _ConcurrentBatch:
     def run_worker(self, index: int, start_order: int) -> None:
         """Worker function executed in a thread."""
         agent, pc = self.agent, self.parsed_calls[index]
-        with _registered_tool_worker(agent) as _worker_tid:
+        with _registered_tool_worker(agent) as _worker_tid, bind_wait_scope(self.clarify_scopes[index]):
             # An interrupt may have fanned out before our registration; apply it to our tid.
             if agent._interrupt_requested:
                 _interrupt_worker_tids(agent, [_worker_tid], reason=getattr(agent, "_tool_interrupt_reason", None))
             _set_worker_activity_callback(agent)
             start_gate = _WorkerStartOnce(self.gate, start_order, pc.name)
             try:
-                outcome = self._dispatch_worker(index, pc.ref(self.effective_task_id), pc.scope_block, start_gate)
-                if outcome is not None:
-                    self.results[index] = outcome
+                from tools.calls import bind_post_tool_call_once
+                # An abandoned Clarify unwinds here: the abandoning executor owns the result/terminal event.
+                with bind_post_tool_call_once(self.post_owners[index]), contextlib.suppress(ClarifyWaitAbandoned):
+                    outcome = self._dispatch_worker(index, pc.ref(self.effective_task_id), pc.scope_block, start_gate)
+                    if outcome is not None:
+                        self.results[index] = outcome
             finally:
                 with contextlib.suppress(_BatchAbandoned):
                     start_gate.advance()  # keep later-ordered workers moving
@@ -1528,12 +1499,16 @@ class _ConcurrentBatch:
             # dispatches a tool the turn already reported as timed out / interrupted.
             self.gate.abandon()
             if timed_out:
+                for f in not_done:
+                    self.clarify_scopes[future_to_index[f]].cancel()
                 with agent._tool_worker_threads_lock:
                     worker_tids = list(agent._tool_worker_threads)
                 _interrupt_worker_tids(agent, worker_tids)
             else:
                 # Give running tools a moment to notice the per-thread interrupt and exit gracefully.
                 concurrent.futures.wait(not_done, timeout=3.0)
+                for f in (f for f in not_done if not f.done()):  # still running after the grace
+                    self.clarify_scopes[future_to_index[f]].cancel()
             return True
 
     def run(self) -> None:
@@ -1749,6 +1724,7 @@ def _resolve_sequential_dispatch(agent, ref: _ToolCallRef, messages: list) -> _S
                 tool_request_middleware_trace=list(middleware_trace),
                 enabled_toolsets=getattr(agent, "enabled_toolsets", None),
                 disabled_toolsets=getattr(agent, "disabled_toolsets", None),
+                clarify_callback=getattr(agent, "clarify_callback", None),
             )
 
     return _SequentialDispatch(

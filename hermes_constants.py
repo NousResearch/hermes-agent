@@ -490,6 +490,19 @@ _PROFILE_IDENTITY_MARKERS = ("config.yaml", ".env", "SOUL.md", "profile.yaml", "
 # ``\Z``, not ``$``: ``$`` also matches before a trailing newline, and the id reaches shell
 # command lines (the dashboard's open-terminal) and wrapper/unit names.
 PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")
+# These pass the grammar, but Windows opens the device instead of a directory of that name.
+_WINDOWS_DEVICE_PROFILE_NAMES = frozenset({
+    "con", "prn", "aux", "nul",
+    *(f"com{number}" for number in range(1, 10)),
+    *(f"lpt{number}" for number in range(1, 10)),
+})
+
+
+def reject_windows_device_profile_name(name: str) -> None:
+    if sys.platform == "win32" and name in _WINDOWS_DEVICE_PROFILE_NAMES:
+        raise ValueError(
+            f"Profile name {name!r} is a reserved Windows device name. Pick a different name."
+        )
 
 
 def named_profile_has_identity(profile_home: str | Path) -> bool:

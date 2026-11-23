@@ -28,6 +28,8 @@ from gateway import delivery_ledger as dl
 from persistence_assembly import profile_scope
 from tests.fixtures.storage_holder import raw_holder
 from tests.gateway.fixtures.storage_handles import storage_handle
+# Activates the autouse fixture that closes storage handles opened via ``storage_handle``.
+from tests.gateway.fixtures.storage_handles import close_storage_handles  # noqa: F401
 
 from cron import scheduler_delivery as sched_delivery
 from cron.scheduler import _deliver_result
@@ -428,14 +430,15 @@ class TestStandaloneSendIsBounded:
         assert f"delivered to telegram:{CHAT_ID}" in caplog.text
 
 
-@pytest.mark.parametrize("cron_cfg,expected", [(None, True), ({"delivery": {"notify": False}}, False)])
-def test_standalone_fallback_carries_the_cron_notify_choice(cron_cfg, expected):
-    """The live lane sends ``metadata["notify"] = cron.delivery.notify``; the standalone fallback
-    must pass the same choice, or a brief that buzzes in-process lands silently out of process."""
-    _, _, standalone_calls = _run(_job(), "Nightly report.", {"success": True, "filtered": "x", "delivered": False},
-                                  cron_cfg=cron_cfg)
-
-    assert [call["kwargs"]["notify"] for call in standalone_calls] == [expected]
+def _ledger_rows(select):
+    """Rows of the launch home's ``delivery_obligations`` table; ``[]`` when nothing was ledgered
+    yet (the store creates the table on first use). Raw SQL beside the storage interface, the
+    idiom upstream tests use since the ledger moved behind ``persistence_assembly``."""
+    with raw_holder(storage_handle(dl._scope().profile_dir))._read_ctx() as conn:
+        if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = 'delivery_obligations'").fetchone() is None:
+            return []
+        return conn.execute(f"SELECT {select} FROM delivery_obligations").fetchall()
 
 
 class TestLostCronDeliveryIsLedgered:
@@ -452,46 +455,61 @@ class TestLostCronDeliveryIsLedgered:
         monkeypatch.setattr(dl, "_scope", lambda: profile_scope(home=home))
         monkeypatch.setattr(dl, "ledger_enabled", lambda config=None: True)
 
-    @staticmethod
-    def _ledger_rows():
-        holder = raw_holder(storage_handle(dl._scope().profile_dir))
-        with holder._read_ctx() as conn:
-            if conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE name = 'delivery_obligations'").fetchone() is None:
-                return []
-            cols = ("obligation_id", "platform", "chat_id", "content", "state", "last_error")
-            return [dict(zip(cols, row)) for row in conn.execute(
-                f"SELECT {', '.join(cols)} FROM delivery_obligations").fetchall()]
-
     def test_both_lanes_failed_records_a_failed_reconnect_only_obligation(self):
         send_result = _SendResult(success=False, error="send_path_degraded")
 
+        # The never-sent shape a contract-conforming sender stamps (``retryable`` marks the
+        # ``delivery_state`` NONE proven nothing left): the reconnect-only payload must land in
+        # exactly one row — ours skips it, ``_queue_for_live_reconnect`` keeps it, no double claim.
         with patch("cron.scheduler_delivery._standalone_send",
-                   return_value=(None, f"delivery to telegram:{CHAT_ID} failed: send_path_degraded")):
+                   return_value=({"success": False, "error": "WeCom send failed: send_path_degraded",
+                                  "retryable": True}, None)):
             error, _, standalone_calls = _run(_job(), "inspection report", send_result)
         assert error is not None and "send_path_degraded" in error
 
-        rows = self._ledger_rows()
+        rows = _ledger_rows("obligation_id, platform, chat_id, content, state, last_error")
         assert len(rows) == 1
-        row = rows[0]
-        assert row["platform"] == "telegram" and row["chat_id"] == CHAT_ID
-        assert row["content"] == "inspection report"
-        assert row["state"] == "failed"
-        assert row["last_error"] == "send_path_degraded"
-        assert dl.is_reconnect_only(row["last_error"])
-        assert dl.retry_not_before(0.0, row["last_error"], 0) == 0.0
+        oid, platform, chat_id, content, state, last_error = rows[0]
+        assert platform == "telegram" and chat_id == CHAT_ID
+        assert content == "inspection report"
+        assert state == "failed"
+        assert last_error == "send_path_degraded"
+        assert dl.is_reconnect_only(last_error)
+        assert dl.retry_not_before(0.0, last_error, 0) == 0.0
 
     def test_successful_delivery_records_nothing(self):
         error, _, _ = _run(_job(), "all good", _SendResult(success=True, message_id=9))
         assert error is None
-        assert self._ledger_rows() == []
+        # The table only exists once something was ledgered; absent == nothing recorded.
+        assert _ledger_rows("obligation_id") == []
 
     def test_generic_error_is_ledgered_with_its_own_text(self):
         with patch("cron.scheduler_delivery._standalone_send",
                    return_value=(None, f"delivery to telegram:{CHAT_ID} failed: boom")):
             error, _, _ = _run(_job(), "payload", _SendResult(success=False, error="adapter down"))
         assert error is not None
-        rows = self._ledger_rows()
+        rows = _ledger_rows("state, last_error")
         assert len(rows) == 1
-        assert rows[0]["state"] == "failed"
-        assert "boom" in rows[0]["last_error"] and rows[0]["last_error"] != "send_path_degraded"
+        assert rows[0][0] == "failed"
+        assert "boom" in rows[0][1] and rows[0][1] != "send_path_degraded"
+
+    def test_maybe_delivered_standalone_failure_ledgers_nothing(self):
+        """A standalone failure the contract cannot prove unsent (no ``retryable``/``delivery``
+        stamp: legacy sender, timeout, lost answer) may already be on screen. A ledger row there
+        would let the sweep post the payload twice, so nothing is ledgered — possible loss over
+        certain duplication, the same fail-safe ``_queue_for_live_reconnect`` gets."""
+        with patch("cron.scheduler_delivery._standalone_send",
+                   return_value=({"success": False, "error": "telegram send failed: boom"}, None)):
+            error, _, _ = _run(_job(), "payload", _SendResult(success=False, error="adapter down"))
+        assert error is not None
+        assert _ledger_rows("obligation_id") == []
+
+
+@pytest.mark.parametrize("cron_cfg,expected", [(None, True), ({"delivery": {"notify": False}}, False)])
+def test_standalone_fallback_carries_the_cron_notify_choice(cron_cfg, expected):
+    """The live lane sends ``metadata["notify"] = cron.delivery.notify``; the standalone fallback
+    must pass the same choice, or a brief that buzzes in-process lands silently out of process."""
+    _, _, standalone_calls = _run(_job(), "Nightly report.", {"success": True, "filtered": "x", "delivered": False},
+                                  cron_cfg=cron_cfg)
+
+    assert [call["kwargs"]["notify"] for call in standalone_calls] == [expected]

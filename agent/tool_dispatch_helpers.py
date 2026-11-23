@@ -26,6 +26,7 @@ from typing import Any, Dict, List, NamedTuple, Optional
 from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION_MARKER_PREFIX
 from agent.message_metadata import stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
+from approval.clarify_gateway import _wait_scope, bind_wait_scope
 from tools.builtin.files.v4a import PatchShape, patch_shape
 from tools.context import acting_for_tid, bound_call_abandoned
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
@@ -184,18 +185,18 @@ def _bound_post_claim(claim: _TerminalPostClaim):
 
 def _bind_worker_dispatch(dispatch):
     """Middleware that runs the dispatch callback on its own thread must keep the sequential worker's deadline
-    (the runner interrupts only the worker's tid) and its one-shot terminal report."""
+    (the runner interrupts only the worker's tid), its one-shot terminal report and its clarify wait scope."""
     claim = _worker_post_claim.get()
     if claim is None:
         return dispatch
-    owner_tid = threading.get_ident()
+    owner_tid, scope = threading.get_ident(), _wait_scope.get()
 
     def invoke(*args, **kwargs):
         if threading.get_ident() == owner_tid:
             return dispatch(*args, **kwargs)
         token = acting_for_tid.set(owner_tid)
         try:
-            with _bound_post_claim(claim):
+            with _bound_post_claim(claim), bind_wait_scope(scope):
                 return dispatch(*args, **kwargs)
         finally:
             acting_for_tid.reset(token)

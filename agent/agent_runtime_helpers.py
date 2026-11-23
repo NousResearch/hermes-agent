@@ -2042,7 +2042,7 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
             # This path is already inside the execution wrapper or its caller explicitly skipped it.
             dispatch_kwargs["skip_tool_execution_middleware"] = True
             from tools import calls as call_path
-            return call_path.handle_function_call(function_name, next_args, effective_task_id, **dispatch_kwargs)
+            return call_path.handle_function_call(function_name, next_args, effective_task_id, clarify_callback=getattr(agent, "clarify_callback", None), **dispatch_kwargs)
     from hermes_cli.middleware import run_checked_tool_execution
     with enforcing(approved):
         if skip_tool_execution_middleware:

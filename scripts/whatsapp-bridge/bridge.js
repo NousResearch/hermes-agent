@@ -898,6 +898,7 @@ async function startSocket() {
           audio: AUDIO_CACHE_DIR,
         },
         lookupQuotedMedia: (quotedChatId, quotedMessageId) => quotedMediaCache.get(quotedChatId, quotedMessageId),
+        messageStore,
       });
       inboundExtractions.remember({ key: { id: `${chatId}:${msg.key.id}` }, extraction });
       const event = await extraction;

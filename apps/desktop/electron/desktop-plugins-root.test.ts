@@ -5,11 +5,14 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  claimDesktopHalf,
   materializeDesktopHalf,
   migrateProfileScopedDesktopPlugins,
   PACKAGE_MARKER,
+  readDesktopHalfMarker,
   reconcileDesktopHalvesReport,
-  reconcileUnifiedDesktopHalves
+  reconcileUnifiedDesktopHalves,
+  releaseDesktopHalf
 } from './desktop-plugins-root'
 
 const homes: string[] = []
@@ -335,19 +338,22 @@ describe('reconcileUnifiedDesktopHalves', () => {
     }
   )
 
-  it.skipIf(process.platform === 'win32')('never stamps a marker into a plugin the user linked into the app root', async () => {
-    const home = makeHome()
-    const appRoot = path.join(home, 'desktop-plugins')
-    const own = path.join(home, 'src', 'pkg')
-    write(path.join(own, 'plugin.js'), 'same')
-    write(path.join(home, 'plugins', 'pkg', 'desktop', 'plugin.js'), 'same')
-    fs.mkdirSync(appRoot, { recursive: true })
-    fs.symlinkSync(own, path.join(appRoot, 'pkg'))
+  it.skipIf(process.platform === 'win32')(
+    'never stamps a marker into a plugin the user linked into the app root',
+    async () => {
+      const home = makeHome()
+      const appRoot = path.join(home, 'desktop-plugins')
+      const own = path.join(home, 'src', 'pkg')
+      write(path.join(own, 'plugin.js'), 'same')
+      write(path.join(home, 'plugins', 'pkg', 'desktop', 'plugin.js'), 'same')
+      fs.mkdirSync(appRoot, { recursive: true })
+      fs.symlinkSync(own, path.join(appRoot, 'pkg'))
 
-    expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([])
-    expect(fs.existsSync(path.join(own, PACKAGE_MARKER))).toBe(false)
-    expect(fs.lstatSync(path.join(appRoot, 'pkg')).isSymbolicLink()).toBe(true)
-  })
+      expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([])
+      expect(fs.existsSync(path.join(own, PACKAGE_MARKER))).toBe(false)
+      expect(fs.lstatSync(path.join(appRoot, 'pkg')).isSymbolicLink()).toBe(true)
+    }
+  )
 
   it('never overwrites a standalone plugin the user installed under the same name', async () => {
     const home = makeHome()
@@ -440,6 +446,159 @@ describe('reconcileUnifiedDesktopHalves', () => {
   })
 })
 
+describe('desktop ownership', () => {
+  it('preserves a legacy half owned by a later known profile during reconciliation', async () => {
+    const home = makeHome()
+    const profile = path.join(home, 'profiles', 'work')
+    const root = path.join(home, 'desktop-plugins')
+    const target = path.join(root, 'media')
+    const source = path.join(profile, 'plugins', 'media', 'desktop')
+    write(path.join(home, 'plugins', 'media', 'desktop', 'plugin.js'), 'default')
+    write(path.join(source, 'plugin.js'), 'profile')
+    write(path.join(target, 'plugin.js'), 'profile')
+    const legacy = JSON.stringify({ package: 'media', source, sourceMtimeMs: Date.now() + 60_000 })
+    write(path.join(target, PACKAGE_MARKER), legacy)
+
+    const report = await reconcileDesktopHalvesReport(home, root)
+    expect(report.published).toEqual([])
+    expect(report.unknownOwners).toEqual([])
+    expect(fs.readFileSync(path.join(target, 'plugin.js'), 'utf8')).toBe('profile')
+    expect(fs.readFileSync(path.join(target, PACKAGE_MARKER), 'utf8')).toBe(legacy)
+    expect((await readDesktopHalfMarker(target, [home, profile]))?.owner).toEqual({ kind: 'local', home: profile })
+  })
+
+  it('refuses a local claim when a different standalone tree occupies the name', async () => {
+    const home = makeHome()
+    const root = path.join(home, 'desktop-plugins')
+    write(path.join(home, 'plugins/media/desktop/plugin.js'), 'local')
+    write(path.join(root, 'media/plugin.js'), 'standalone')
+    expect((await claimDesktopHalf(home, root, 'media')).refused).toEqual([
+      { name: 'media', reason: expect.stringMatching(/ownership/i) }
+    ])
+    expect(fs.readFileSync(path.join(root, 'media/plugin.js'), 'utf8')).toBe('standalone')
+  })
+
+  it('refuses a local claim when no local desktop source exists', async () => {
+    const home = makeHome()
+    const root = path.join(home, 'desktop-plugins')
+    const target = path.join(root, 'media')
+    write(path.join(target, 'plugin.js'), 'remote')
+    write(
+      path.join(target, PACKAGE_MARKER),
+      JSON.stringify({ package: 'media', source: target, owner: { kind: 'remote', backend: 'vps' } })
+    )
+
+    const report = await claimDesktopHalf(home, root, 'media')
+    expect(report.refused).toEqual([{ name: 'media', reason: expect.stringMatching(/local.*desktop/i) }])
+    expect(fs.readFileSync(path.join(target, 'plugin.js'), 'utf8')).toBe('remote')
+  })
+
+  it('never claims, releases into, or reconciles from a launched profile home', async () => {
+    const home = makeHome()
+    const root = path.join(home, 'desktop-plugins')
+    const target = path.join(root, 'media')
+    const isLaunched = (profile: string) => profile === 'work'
+    write(path.join(home, 'profiles/work/plugins/media/desktop/plugin.js'), 'sandbox')
+    write(path.join(target, 'plugin.js'), 'remote')
+    write(
+      path.join(target, PACKAGE_MARKER),
+      JSON.stringify({ package: 'media', source: target, owner: { kind: 'remote', backend: 'vps', sha: 'abc' } })
+    )
+
+    const report = await claimDesktopHalf(home, root, 'media', isLaunched)
+    expect(report.refused).toEqual([{ name: 'media', reason: expect.stringMatching(/local.*desktop/i) }])
+    expect(fs.readFileSync(path.join(target, 'plugin.js'), 'utf8')).toBe('remote')
+
+    await releaseDesktopHalf(home, root, 'media', { kind: 'remote', backend: 'vps' }, isLaunched)
+    expect(fs.existsSync(path.join(target, 'plugin.js'))).toBe(false)
+    expect(fs.existsSync(path.join(root, 'media'))).toBe(false)
+  })
+
+  it('claims a remote half from the first local home and releases only a matching owner', async () => {
+    const home = makeHome()
+    const root = path.join(home, 'desktop-plugins')
+    const target = path.join(root, 'media')
+    write(path.join(home, 'plugins/media/desktop/plugin.js'), 'local')
+    write(path.join(home, 'profiles/work/plugins/media/desktop/plugin.js'), 'profile')
+    write(path.join(target, 'plugin.js'), 'remote')
+    write(
+      path.join(target, PACKAGE_MARKER),
+      JSON.stringify({ package: 'media', source: target, owner: { kind: 'remote', backend: 'vps', sha: 'abc' } })
+    )
+    await releaseDesktopHalf(home, root, 'media', { kind: 'remote', backend: 'other' })
+    expect(fs.readFileSync(path.join(target, 'plugin.js'), 'utf8')).toBe('remote')
+    await claimDesktopHalf(home, root, 'media')
+    expect(fs.readFileSync(path.join(target, 'plugin.js'), 'utf8')).toBe('local')
+    expect((await readDesktopHalfMarker(target))?.owner).toEqual({ kind: 'local', home })
+    await reconcileDesktopHalvesReport(home, root)
+    expect(fs.readFileSync(path.join(target, 'plugin.js'), 'utf8')).toBe('local')
+    await releaseDesktopHalf(home, root, 'media', { kind: 'local', home })
+    expect(fs.readFileSync(path.join(target, 'plugin.js'), 'utf8')).toBe('local')
+    await expect(releaseDesktopHalf(home, root, '../escape', { kind: 'local', home })).rejects.toThrow()
+  })
+
+  it('releases a remote owner and republishes the local package in the same operation', async () => {
+    const home = makeHome()
+    const root = path.join(home, 'desktop-plugins')
+    const target = path.join(root, 'media')
+    write(path.join(home, 'plugins/media/desktop/plugin.js'), 'local')
+    write(path.join(target, 'plugin.js'), 'remote')
+    write(
+      path.join(target, PACKAGE_MARKER),
+      JSON.stringify({ package: 'media', source: target, owner: { kind: 'remote', backend: 'legacy' } })
+    )
+    await releaseDesktopHalf(home, root, 'media', { kind: 'remote', backend: 'vps' })
+    expect(fs.readFileSync(path.join(target, 'plugin.js'), 'utf8')).toBe('local')
+    expect((await readDesktopHalfMarker(target))?.owner).toEqual({ kind: 'local', home })
+  })
+
+  it('reports an unknown legacy local owner even when it is refreshed', async () => {
+    const home = makeHome()
+    const root = path.join(home, 'desktop-plugins')
+    const target = path.join(root, 'media')
+    write(path.join(home, 'plugins/media/desktop/plugin.js'), 'local')
+    write(path.join(target, 'plugin.js'), 'old')
+    write(
+      path.join(target, PACKAGE_MARKER),
+      JSON.stringify({ package: 'media', source: path.join(home, 'elsewhere'), sourceMtimeMs: 0 })
+    )
+    expect((await reconcileDesktopHalvesReport(home, root)).unknownOwners).toEqual(['media'])
+  })
+
+  it('infers legacy owners and preserves remote trees when the source disappears', async () => {
+    const home = makeHome()
+    const root = path.join(home, 'desktop-plugins')
+    const target = path.join(root, 'media')
+
+    const marker = (source: string) =>
+      write(path.join(target, PACKAGE_MARKER), JSON.stringify({ package: 'media', source, sha: 'abc' }))
+
+    write(path.join(target, 'plugin.js'), 'remote')
+    marker(target)
+    expect((await readDesktopHalfMarker(target, [home]))?.owner).toEqual({
+      kind: 'remote',
+      backend: 'legacy',
+      sha: 'abc'
+    })
+    marker(path.join(home, 'plugins/media/desktop'))
+    expect((await readDesktopHalfMarker(target, [home]))?.owner).toEqual({ kind: 'local', home })
+    marker(path.join(home, 'unrelated'))
+    expect((await readDesktopHalfMarker(target, [home]))?.owner).toEqual({ kind: 'local', home: '' })
+    write(
+      path.join(target, PACKAGE_MARKER),
+      JSON.stringify({
+        package: 'media',
+        source: path.join(home, 'missing'),
+        owner: { kind: 'remote', backend: 'vps' }
+      })
+    )
+    await reconcileDesktopHalvesReport(home, root)
+    expect(fs.existsSync(target)).toBe(true)
+    await releaseDesktopHalf(home, root, 'media', { kind: 'remote', backend: 'vps', sha: 'different' })
+    expect(fs.existsSync(target)).toBe(false)
+  })
+})
+
 describe('desktop tree publication', () => {
   it.skipIf(process.platform === 'win32')(
     'refuses an installed combined package whose desktop half links elsewhere in the package',
@@ -518,7 +677,7 @@ describe('desktop tree publication', () => {
       const pkg = path.join(home, 'plugins', 'media')
       write(path.join(pkg, 'Desktop', 'plugin.js'), 'export default {}')
 
-      await expect(reconcileDesktopHalvesReport(home, appRoot)).resolves.toEqual({
+      await expect(reconcileDesktopHalvesReport(home, appRoot)).resolves.toMatchObject({
         published: [path.join(appRoot, 'media')],
         refused: []
       })
@@ -557,7 +716,7 @@ describe('desktop tree publication', () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 
       try {
-        expect(await reconcileDesktopHalvesReport(home, appRoot)).toEqual({
+        expect(await reconcileDesktopHalvesReport(home, appRoot)).toMatchObject({
           published: [path.join(appRoot, 'good')],
           refused: [
             { name: 'media', reason: 'The desktop plugin contains a symbolic link (asset.txt); it is not installed.' }
@@ -582,7 +741,7 @@ describe('desktop tree publication', () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 
       try {
-        expect(await reconcileDesktopHalvesReport(home, appRoot)).toEqual({
+        expect(await reconcileDesktopHalvesReport(home, appRoot)).toMatchObject({
           published: [path.join(appRoot, 'media')],
           refused: []
         })

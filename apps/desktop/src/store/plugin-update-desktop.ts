@@ -3,6 +3,13 @@ import type { PluginsManageResult } from '@hermes/shared'
 import { $pluginRecords } from '@/contrib/plugins-store'
 import { discoverRuntimePlugins } from '@/contrib/runtime-loader'
 import { isBrowserHostedDesktop } from '@/lib/platform'
+import { $connection } from '@/store/session'
+
+export function desktopBackendKey(): string | undefined {
+  const connection = $connection.get()
+
+  return connection?.connectionId || connection?.remoteIdentity || connection?.remoteHost || connection?.baseUrl
+}
 
 type Provenance = Pick<PluginsManageResult, 'has_desktop_half' | 'installed_repo' | 'installed_subdir' | 'installed_sha'>
 
@@ -11,10 +18,31 @@ export async function refreshUpdatedDesktopHalf(
   provenance: Provenance,
   remote: boolean,
   fallbackHalf?: boolean,
-  catalogName?: string
+  catalogName?: string,
+  name?: string,
+  overrideLinked = false
 ): Promise<boolean> {
-  if (!remote || isBrowserHostedDesktop()) {
-    return true
+  if (isBrowserHostedDesktop()) {return true}
+
+  if (!remote) {
+    if (!name || (provenance.has_desktop_half !== true && fallbackHalf !== true)) {return true}
+    const claim = window.hermesDesktop?.claimDesktopHalf
+
+    if (!claim) {return false}
+
+    try {
+      const report = await claim({ name, owner: 'local' })
+
+      if (report.refused.some(entry => entry.name === name) || report.conflicts.some(entry => entry.name === name)) {return false}
+      await discoverRuntimePlugins()
+
+      return Object.values($pluginRecords.get()).some(record =>
+        record.packageName === name && record.packageOwner?.kind === 'local' &&
+        (record.status === 'loaded' || record.status === 'disabled') && !record.error
+      )
+    } catch {
+      return false
+    }
   }
 
   if (provenance.has_desktop_half === false) {
@@ -34,7 +62,10 @@ export async function refreshUpdatedDesktopHalf(
   }
 
   try {
-    const result = await install({ identifier: subdir ? `${repo}#${subdir}` : repo, force: true, sha, catalogName })
+    const backend = desktopBackendKey()
+
+    if (!backend) {return false}
+    const result = await install({ identifier: subdir ? `${repo}#${subdir}` : repo, force: true, sha, catalogName, backend, ...(overrideLinked ? { overrideLinked: true } : {}) })
 
     if (!result.ok) {
       return false
@@ -45,6 +76,7 @@ export async function refreshUpdatedDesktopHalf(
     return Boolean(result.pluginName && Object.values($pluginRecords.get()).some(record =>
       record.packageName === result.pluginName &&
       (record.status === 'loaded' || record.status === 'disabled') &&
+      (!record.packageOwner || (record.packageOwner.kind === 'remote' && record.packageOwner.backend === backend)) &&
       !record.error && record.packageOrigin?.sha?.toLowerCase() === sha.toLowerCase()
     ))
   } catch {

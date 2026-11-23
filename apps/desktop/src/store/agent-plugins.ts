@@ -48,6 +48,8 @@ export interface AgentPluginRow {
   catalog_name?: string
   catalog_tier?: string
   installed_sha?: string
+  installed_repo?: string | null
+  installed_subdir?: string | null
   /** Current catalog pin for this entry (backend-computed). */
   catalog_sha?: string
   /** Human label the catalog attaches to that pin ("1.4.0"); shown on the Update button when present. */

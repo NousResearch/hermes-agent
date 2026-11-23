@@ -24,7 +24,10 @@ export { INSTALL_ORIGIN, PACKAGE_MARKER }
 
 export const DESKTOP_PLUGINS_DIR = 'desktop-plugins'
 
+export type DesktopHalfOwner = { kind: 'local'; home: string } | { kind: 'remote'; backend: string; sha?: string }
+
 export interface DesktopHalfMarker {
+  owner?: DesktopHalfOwner
   /** Agent package folder name (the `plugins/<name>` key). */
   package: string
   /** Where the half was copied from — refreshed whenever that source changes. */
@@ -215,12 +218,31 @@ async function migrateProfileScoped(
   return moved
 }
 
-async function readMarker(dir: string): Promise<DesktopHalfMarker | null> {
+export async function readDesktopHalfMarker(dir: string, homes: string[] = []): Promise<DesktopHalfMarker | null> {
   try {
     const raw = await fs.promises.readFile(path.join(dir, PACKAGE_MARKER), 'utf8')
     const parsed = JSON.parse(raw) as Partial<DesktopHalfMarker>
 
-    return parsed.package && parsed.source ? (parsed as DesktopHalfMarker) : null
+    if (!parsed.package || !parsed.source) {
+      return null
+    }
+
+    if (!parsed.owner) {
+      if (path.resolve(parsed.source) === path.resolve(dir)) {
+        parsed.owner = { kind: 'remote', backend: 'legacy', ...(parsed.sha ? { sha: parsed.sha } : {}) }
+      } else {
+        const home = homes.find(h => {
+          const root = path.resolve(h, 'plugins', parsed.package!)
+          const source = path.resolve(parsed.source!)
+
+          return source === root || source.startsWith(root + path.sep)
+        })
+
+        parsed.owner = { kind: 'local', home: home ?? '' }
+      }
+    }
+
+    return parsed as DesktopHalfMarker
   } catch {
     return null
   }
@@ -345,8 +367,11 @@ export const rootLayoutFilter = (src: string) => !ROOT_LAYOUT_SKIP.has(path.base
 export async function materializeDesktopHalf(
   packageDir: string,
   appRoot: string,
-  packageName = path.basename(packageDir)
+  packageName = path.basename(packageDir),
+  options: { claim?: boolean; homes?: string[] } = {}
 ): Promise<null | string> {
+  assertPackageName(packageName)
+  const home = path.dirname(path.dirname(packageDir))
   const found = await desktopHalfEntry(packageDir, packageName)
 
   if (!found) {
@@ -358,7 +383,17 @@ export async function materializeDesktopHalf(
   const rootLayout = sourceDir === path.join(packageDir, '.')
 
   const target = path.join(appRoot, packageName)
-  const existing = await readMarker(target)
+  const existing = await readDesktopHalfMarker(target, options.homes ?? [home])
+
+  if (
+    !options.claim &&
+    existing?.owner &&
+    (existing.owner.kind === 'remote' ||
+      (existing.owner.home && path.resolve(existing.owner.home) !== path.resolve(home)))
+  ) {
+    return null
+  }
+
   const linked = (await fs.promises.lstat(packageDir)).isSymbolicLink()
   // A link at `<appRoot>/<name>` is never a copy this pass may keep or stamp: a marker-less one is
   // the user's own linked plugin, and one carrying a marker is an earlier copy of a linked checkout
@@ -371,6 +406,7 @@ export async function materializeDesktopHalf(
 
   const marker: DesktopHalfMarker = {
     package: packageName,
+    owner: { kind: 'local', home },
     source: sourceDir,
     sourceMtimeMs: stat.mtimeMs,
     ...(linked ? { linked } : {}),
@@ -409,6 +445,7 @@ export async function materializeDesktopHalf(
     // that lands an older timestamp, and the copy would stay stale silently.
     if (
       existing &&
+      (!options.claim || (existing.owner?.kind === 'local' && existing.owner.home === home)) &&
       !targetIsLink &&
       existing.source === sourceDir &&
       Boolean(existing.linked) === linked &&
@@ -592,6 +629,8 @@ export interface RefusedDesktopHalf {
 export interface DesktopReconcileReport {
   published: string[]
   refused: RefusedDesktopHalf[]
+  conflicts: { name: string; owner: DesktopHalfOwner; localSource: string; linked: boolean }[]
+  unknownOwners: string[]
 }
 
 /** `reconcileUnifiedDesktopHalves`, also naming each package it refused, so an install that just put one
@@ -604,6 +643,93 @@ export function reconcileDesktopHalvesReport(
   return withDesktopPluginsRoot(appRoot, () => reconcilePass(hermesHome, appRoot, isLaunched))
 }
 
+function assertPackageName(name: string): void {
+  if (
+    !name ||
+    name.startsWith('.') ||
+    name.endsWith('.') ||
+    /[/\\:]/.test(name) ||
+    [...name].some(char => char.charCodeAt(0) < 32) ||
+    name.trim() !== name ||
+    [...name].length > 128
+  ) {
+    throw new Error(`Invalid desktop package name: ${name}`)
+  }
+}
+
+export function claimDesktopHalf(
+  hermesHome: string,
+  appRoot: string,
+  name: string,
+  isLaunched: LaunchedProfilePredicate = NOT_LAUNCHED
+): Promise<DesktopReconcileReport> {
+  return withDesktopPluginsRoot(appRoot, async () => {
+    assertPackageName(name)
+
+    const homes = await localHomes(hermesHome, isLaunched)
+
+    for (const home of homes) {
+      const pkg = path.join(home, 'plugins', name)
+
+      if (desktopHalfSource(pkg)) {
+        const published = await materializeDesktopHalf(pkg, appRoot, name, { claim: true, homes })
+        const report = await reconcilePass(hermesHome, appRoot, isLaunched)
+        const owner = (await readDesktopHalfMarker(path.join(appRoot, name), homes))?.owner
+
+        if (owner?.kind !== 'local' || owner.home !== home) {
+          report.refused.push({ name, reason: 'Desktop half ownership could not be claimed from the local package.' })
+        }
+
+        if (published) {
+          report.published.unshift(published)
+        }
+
+        return report
+      }
+    }
+
+    const report = await reconcilePass(hermesHome, appRoot, isLaunched)
+    report.refused.push({ name, reason: 'No local desktop half source was found.' })
+
+    return report
+  })
+}
+
+export function releaseDesktopHalf(
+  hermesHome: string,
+  appRoot: string,
+  name: string,
+  owner: DesktopHalfOwner,
+  isLaunched: LaunchedProfilePredicate = NOT_LAUNCHED
+): Promise<DesktopReconcileReport> {
+  return withDesktopPluginsRoot(appRoot, async () => {
+    assertPackageName(name)
+    const dir = path.join(appRoot, name)
+    const marker = await readDesktopHalfMarker(dir, await localHomes(hermesHome, isLaunched))
+    const current = marker?.owner
+
+    const matches =
+      current?.kind === 'local' && owner.kind === 'local'
+        ? current.home === owner.home
+        : current?.kind === 'remote' &&
+          owner.kind === 'remote' &&
+          (current.backend === 'legacy' || current.backend === owner.backend)
+
+    if (!matches) {
+      return { published: [], refused: [], conflicts: [], unknownOwners: [] }
+    }
+
+    await fs.promises.rm(dir, { force: true, recursive: true })
+    const report = await reconcilePass(hermesHome, appRoot, isLaunched)
+
+    if (!report.published.includes(dir)) {
+      report.published.unshift(dir)
+    }
+
+    return report
+  })
+}
+
 async function reconcilePass(
   hermesHome: string,
   appRoot: string,
@@ -612,8 +738,11 @@ async function reconcilePass(
   const touched: string[] = []
   const refused: RefusedDesktopHalf[] = []
   const seen = new Set<string>()
+  const conflicts: DesktopReconcileReport['conflicts'] = []
+  const unknownOwners: string[] = []
+  const homes = await localHomes(hermesHome, isLaunched)
 
-  for (const home of await localHomes(hermesHome, isLaunched)) {
+  for (const home of homes) {
     const pluginsRoot = path.join(home, 'plugins')
 
     for (const name of await listDirs(pluginsRoot, true)) {
@@ -624,7 +753,28 @@ async function reconcilePass(
       let result: null | string
 
       try {
-        result = await materializeDesktopHalf(path.join(pluginsRoot, name), appRoot, name)
+        const packageDir = path.join(pluginsRoot, name)
+        const source = desktopHalfSource(packageDir)
+        const marker = await readDesktopHalfMarker(path.join(appRoot, name), homes)
+
+        if (marker?.owner?.kind === 'local' && !marker.owner.home && !unknownOwners.includes(name)) {
+          unknownOwners.push(name)
+        }
+
+        if (
+          source &&
+          marker?.owner?.kind === 'remote' &&
+          !(await sameFile(path.join(source, 'plugin.js'), path.join(appRoot, name, 'plugin.js')))
+        ) {
+          conflicts.push({
+            name,
+            owner: marker.owner,
+            localSource: source,
+            linked: (await fs.promises.lstat(packageDir)).isSymbolicLink()
+          })
+        }
+
+        result = await materializeDesktopHalf(packageDir, appRoot, name, { homes })
       } catch (error) {
         // One package the app cannot read (Windows ACL EPERM on lstat/copy, a
         // mode-000 folder) must not reject the whole reconcile — the root would
@@ -650,14 +800,18 @@ async function reconcilePass(
   // link, and `rm` drops only the link, never the folder it points at.
   for (const name of await listDirs(appRoot, true)) {
     const dir = path.join(appRoot, name)
-    const marker = await readMarker(dir)
+    const marker = await readDesktopHalfMarker(dir, homes)
 
-    if (marker && (await sourceGone(name, path.join(marker.source, 'plugin.js')))) {
+    if (marker?.owner?.kind === 'local' && !marker.owner.home && !unknownOwners.includes(name)) {
+      unknownOwners.push(name)
+    }
+
+    if (marker && marker.owner?.kind !== 'remote' && (await sourceGone(name, path.join(marker.source, 'plugin.js')))) {
       await fs.promises.rm(dir, { force: true, recursive: true })
       touched.push(dir)
     }
   }
 
   // A same-named package in a later home that did publish owns the root copy; its refused twin is moot.
-  return { published: touched, refused: refused.filter(entry => !seen.has(entry.name)) }
+  return { published: touched, refused: refused.filter(entry => !seen.has(entry.name)), conflicts, unknownOwners }
 }

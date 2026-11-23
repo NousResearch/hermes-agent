@@ -12,7 +12,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const electron = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
-  showItemInFolder: vi.fn()
+  showItemInFolder: vi.fn(),
+  claim: vi.fn(),
+  release: vi.fn(),
+  install: vi.fn()
 }))
 
 vi.mock('electron', () => ({
@@ -28,10 +31,12 @@ vi.mock('electron', () => ({
   }
 }))
 
-vi.mock('./desktop-plugin-install', () => ({ installDesktopPluginFromGit: vi.fn(), probePluginRepo: vi.fn() }))
+vi.mock('./desktop-plugin-install', () => ({ installDesktopPluginFromGit: electron.install, probePluginRepo: vi.fn() }))
 vi.mock('./desktop-plugins-root', () => ({
   DESKTOP_PLUGINS_DIR: 'desktop-plugins',
   ensureDir: vi.fn(async (dir: string) => dir),
+  claimDesktopHalf: electron.claim,
+  releaseDesktopHalf: electron.release,
   migrateProfileScopedDesktopPlugins: vi.fn(),
   reconcileUnifiedDesktopHalves: vi.fn()
 }))
@@ -52,6 +57,17 @@ registerFsIpc({
 })
 
 const reveal = (target: string) => electron.handlers.get('hermes:fs:reveal')!({}, target)
+
+it('wires owner actions and install ownership options through IPC', async () => {
+  const root = path.join(scratch, 'desktop-plugins')
+  const owner = { kind: 'remote', backend: 'vps' }
+  await electron.handlers.get('hermes:fs:claimDesktopHalf')!({}, { name: 'media', owner: 'local' })
+  await electron.handlers.get('hermes:fs:releaseDesktopHalf')!({}, { name: 'media', owner })
+  await electron.handlers.get('hermes:plugin:installDesktop')!({}, { identifier: 'repo', backend: 'vps', overrideLinked: true })
+  expect(electron.claim).toHaveBeenCalledWith(scratch, root, 'media', expect.any(Function))
+  expect(electron.release).toHaveBeenCalledWith(scratch, root, 'media', owner, expect.any(Function))
+  expect(electron.install).toHaveBeenCalledWith('git', 'repo', root, expect.objectContaining({ backend: 'vps', overrideLinked: true }))
+})
 
 afterEach(() => {
   electron.showItemInFolder.mockClear()

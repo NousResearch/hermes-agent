@@ -13,6 +13,7 @@ import type { UpdateHoldWire } from '../electron/update-hold-types'
 import type { UpdateRunReport } from '../electron/updater/update-metrics'
 import type { WindowSizeMode } from '../electron/window-size-types'
 
+import type { PackageOwner } from './contrib/plugins-store'
 import type { UiPreferencesBridge } from './lib/ui-preferences/sync'
 import type { WakeIndicatorState } from './lib/wake-indicator'
 import type {
@@ -550,6 +551,20 @@ declare global {
       reconcileDesktopPluginsReport?: () => Promise<{
         published: string[]
         refused: { name: string; reason: string }[]
+        conflicts?: { name: string; owner: PackageOwner; localSource: string; linked: boolean }[]
+        unknownOwners?: string[]
+      }>
+      claimDesktopHalf?: (payload: { name: string; owner: 'local' }) => Promise<{
+        published: string[]
+        refused: { name: string; reason: string }[]
+        conflicts: { name: string; owner: PackageOwner; localSource: string; linked: boolean }[]
+        unknownOwners: string[]
+      }>
+      releaseDesktopHalf?: (payload: { name: string; owner: PackageOwner }) => Promise<{
+        published: string[]
+        refused: { name: string; reason: string }[]
+        conflicts: { name: string; owner: PackageOwner; localSource: string; linked: boolean }[]
+        unknownOwners: string[]
       }>
       /** LOCAL `<HERMES_HOME>/logs` of `profile` (default: the active Desktop
        *  profile) — error card "Open Logs". */
@@ -715,6 +730,8 @@ declare global {
         identifier?: string
         repo?: string
         force?: boolean
+        backend?: string
+        overrideLinked?: boolean
         /** The commit the dialog reviewed; Electron installs exactly that tree or refuses. */
         sha?: string
         /** The catalog entry being installed: a standalone plugin records it so its card shows it installed. */
@@ -728,6 +745,8 @@ declare global {
         sourceMoved?: boolean
         /** A plugin of that name is installed: Force replaces it. */
         exists?: boolean
+        ownerConflict?: boolean
+        ownerChanged?: { from?: PackageOwner; to: PackageOwner }
       }>
       /** Delete a STANDALONE desktop plugin folder (`<desktop-plugins root>/<name>`);
        *  Electron re-checks containment and refuses unified-package halves. */

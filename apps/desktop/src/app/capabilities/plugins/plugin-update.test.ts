@@ -1,10 +1,14 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $pluginRecords } from '@/contrib/plugins-store'
 import { discoverRuntimePlugins } from '@/contrib/runtime-loader'
 import { en } from '@/i18n/en'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 import { $notifications } from '@/store/notifications'
+import { $connection } from '@/store/session'
+
+beforeEach(() => $connection.set({ mode: 'remote', connectionId: 'test-backend' } as never))
+afterEach(() => $connection.set(null))
 
 import { runPluginUpdate } from './plugin-update'
 
@@ -40,7 +44,7 @@ describe('runPluginUpdate scan override', () => {
 
     expect((await runPluginUpdate(request, { ...tern, has_desktop_half: true }, null, p, true)).kind).toBe('applied')
     expect($notifications.get().some(n => n.kind === 'success')).toBe(true)
-    expect(install).toHaveBeenCalledWith({ identifier: 'https://example.com/repo.git#pkg', force: true, sha, catalogName: undefined })
+    expect(install).toHaveBeenCalledWith({ identifier: 'https://example.com/repo.git#pkg', force: true, sha, catalogName: undefined, backend: 'test-backend' })
     expect(vi.mocked(discoverRuntimePlugins).mock.invocationCallOrder[0]).toBeGreaterThan(install.mock.invocationCallOrder[0])
   })
   it('warns when discovery resolves without the installed plugin', async () => {

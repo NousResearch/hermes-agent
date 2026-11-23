@@ -89,7 +89,7 @@ export async function runPluginUpdate(
     if (outcome.kind === 'scan') {
       notifyError(new Error(p.updateScanBlocked(name)), p.updateFailed(name))
     } else if (outcome.kind === 'applied') {
-      if (!(await refreshUpdatedDesktopHalf(outcome.provenance ?? {}, remote, row.has_desktop_half, row.catalog_name))) {
+      if (!(await refreshUpdatedDesktopHalf(outcome.provenance ?? {}, remote, row.has_desktop_half, row.catalog_name, name))) {
         notify({ kind: 'warning', message: p.updateDesktopPartial(name) })
 
         return { kind: 'partial' }

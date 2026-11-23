@@ -18,6 +18,13 @@ export const enPluginUpdate: PluginUpdateTranslations = {
   updateToPin: (sha: string) => `Update to ${sha}`,
   updateFailed: (name: string) => `Could not update ${name}`,
   updateDesktopPartial: (name: string) => `${name} was updated on the agent, but its Desktop half could not be refreshed. Reinstall the Desktop half and try again.`,
+  desktopOwnerMismatch: (owner, actual, expected) => `Desktop half is from ${owner} @ ${actual}; this backend runs ${expected}.`,
+  desktopByteConflict: owner => `The desktop half from ${owner} differs from this computer’s copy.`,
+  desktopLinkedConflict: owner => `The desktop half is a linked local copy (${owner}); it may differ from this backend.`,
+  desktopUseLocal: "Use this computer's copy",
+  desktopReinstall: backend => `Reinstall from ${backend}`,
+  desktopReplaceLinked: backend => `Replace my linked copy with ${backend}'s`,
+  desktopRemoveOrphan: 'Remove orphaned desktop half',
   updated: (name: string) => `${name} updated to the current catalog pin. Restart the gateway to apply.`,
   updateConsentTitle: (name: string) => `${name} asks for more`,
   updateConsentBody: (name: string, sha: string) =>

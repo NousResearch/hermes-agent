@@ -14,11 +14,13 @@ import { platformDefaultHermesHome } from './data-paths'
 import { installDesktopPluginFromGit, probePluginRepo } from './desktop-plugin-install'
 import { removeDesktopPlugin } from './desktop-plugin-remove'
 import {
+  claimDesktopHalf,
   DESKTOP_PLUGINS_DIR,
   ensureDir,
   migrateProfileScopedDesktopPlugins,
   reconcileDesktopHalvesReport,
-  reconcileUnifiedDesktopHalves
+  reconcileUnifiedDesktopHalves,
+  releaseDesktopHalf
 } from './desktop-plugins-root'
 import { DESKTOP_PROFILE_NAME_RE } from './desktop-profile'
 import { readDirForIpc } from './fs-read-dir'
@@ -168,6 +170,27 @@ export function registerFsIpc({
     return reconcileDesktopHalvesReport(hermesHome, root, isLaunchedProfile)
   })
 
+  ipcMain.handle('hermes:fs:claimDesktopHalf', async (_event, payload) => {
+    if (typeof payload?.name !== 'string' || payload.owner !== 'local') {throw new Error('Invalid claim')}
+    const root = await ensureDir(path.join(hermesHome, DESKTOP_PLUGINS_DIR))
+
+    return claimDesktopHalf(hermesHome, root, payload.name, isLaunchedProfile)
+  })
+
+  ipcMain.handle('hermes:fs:releaseDesktopHalf', async (_event, payload) => {
+    const owner = payload?.owner
+
+    if (typeof payload?.name !== 'string' || !owner ||
+      !((owner.kind === 'local' && typeof owner.home === 'string') ||
+        (owner.kind === 'remote' && typeof owner.backend === 'string' && owner.backend))) {
+      throw new Error('Invalid release')
+    }
+
+    const root = await ensureDir(path.join(hermesHome, DESKTOP_PLUGINS_DIR))
+
+    return releaseDesktopHalf(hermesHome, root, payload.name, owner, isLaunchedProfile)
+  })
+
   // The LOCAL logs root (`<HERMES_HOME>/logs`, profile-aware) — the error
   // card's "Open Logs" action reveals agent.log/gateway.log without the user
   // knowing where HERMES_HOME lives. Same Electron-local resolution as the
@@ -200,6 +223,8 @@ export function registerFsIpc({
 
     return installDesktopPluginFromGit(resolveGitBinary(), identifier, await desktopPluginsRoot(), {
       force: Boolean(payload?.force),
+      backend: typeof payload?.backend === 'string' && payload.backend ? payload.backend : undefined,
+      overrideLinked: payload?.overrideLinked === true,
       sha: typeof payload?.sha === 'string' ? payload.sha : undefined,
       // Recorded on disk as the plugin's catalog entry: only a name the catalog could carry.
       catalogName: PLUGIN_CATALOG_NAME_RE.test(catalogName) ? catalogName : undefined

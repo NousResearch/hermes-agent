@@ -1,8 +1,12 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $pluginRecords } from '@/contrib/plugins-store'
 import { discoverRuntimePlugins } from '@/contrib/runtime-loader'
 import { $notifications } from '@/store/notifications'
+import { $connection } from '@/store/session'
+
+beforeEach(() => $connection.set({ mode: 'remote', connectionId: 'test-backend' } as never))
+afterEach(() => $connection.set(null))
 
 import { $pluginUpdateAllRunning, isPluginUpdateAllRunning, updateAllAgentPlugins } from './plugin-update-all'
 
@@ -90,14 +94,17 @@ describe('plugin update-all running state', () => {
     const summary = await updateAllAgentPlugins(request, 'work', true)
 
     expect(install).toHaveBeenCalledTimes(2)
-    expect(install).toHaveBeenNthCalledWith(1, { identifier: 'repo-one#sub', force: true, sha, catalogName: 'catalog-id' })
-    expect(install).toHaveBeenNthCalledWith(2, { identifier: 'repo-two', force: true, sha, catalogName: undefined })
+    expect(install).toHaveBeenNthCalledWith(1, { identifier: 'repo-one#sub', force: true, sha, catalogName: 'catalog-id', backend: 'test-backend' })
+    expect(install).toHaveBeenNthCalledWith(2, { identifier: 'repo-two', force: true, sha, catalogName: undefined, backend: 'test-backend' })
     expect(summary).toMatchObject({ updated: 3, failed: 1, review: 1 })
   })
 
   it.each(['local', 'browser'])('skips cloning in %s mode', async mode => {
     const install = vi.fn()
-    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { installDesktopPlugin: install } })
+    vi.mocked(discoverRuntimePlugins).mockImplementationOnce(async () => {
+      $pluginRecords.set({ one: { id: 'one', name: 'one', kind: 'disk', status: 'disabled', packageName: 'one', packageOwner: { kind: 'local', home: '/local' } } })
+    })
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { installDesktopPlugin: install, claimDesktopHalf: vi.fn().mockResolvedValue({ published: [], refused: [], conflicts: [] }) } })
 
     if (mode === 'browser') {
       document.documentElement.dataset.hermesDesktopHost = 'browser'

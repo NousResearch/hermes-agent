@@ -38,6 +38,7 @@ import { confirm } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
 import { openCatalogPluginInstall } from '@/store/plugin-catalog-install'
 import { openPluginInstallRequest } from '@/store/plugin-install-request'
+import { desktopBackendKey, refreshUpdatedDesktopHalf } from '@/store/plugin-update-desktop'
 import { $connection, $gatewayState } from '@/store/session'
 
 import { Pill } from '../../settings/primitives'
@@ -270,8 +271,10 @@ function PackageRow({
   onAgentToggle,
   onAgentUpdate,
   onAgentRemove,
-  onDesktopRemove
+  onDesktopRemove,
+  inventoryReady
 }: {
+  inventoryReady: boolean
   pkg: PluginPackage
   scope: null | string
   profile: ProfileScope
@@ -289,6 +292,11 @@ function PackageRow({
   const d = t.settings.plugins
   const desktop = pkg.desktop
   const agent = pkg.agent
+  const owner = desktop?.packageOwner
+  const desktopSha = owner?.kind === 'remote' ? (owner.sha ?? desktop?.packageOrigin?.sha) : desktop?.packageOrigin?.sha
+  const agentSha = agent?.installed_sha
+  const shaMismatch = Boolean(desktopSha && agentSha && desktopSha.toLowerCase() !== agentSha.toLowerCase())
+  const ownerLabel = owner?.kind === 'remote' ? owner.backend : owner?.kind === 'local' ? owner.home : 'unknown'
   // Settings live in Settings ▸ Plugins: a manifest `config_schema` gets an
   // automatic page there, a desktop half may register its own. The gear is
   // the shortcut to that page (#46600, #87934).
@@ -323,6 +331,19 @@ function PackageRow({
   // Electron's desktop-half reconcile only walks THIS machine's homes, so a
   // package installed on a remote backend can never materialize here (#114079).
   const remoteBackend = useStore($connection)?.mode === 'remote'
+  const backend = remoteBackend ? desktopBackendKey() : undefined
+  const linkedRemote = Boolean(remoteBackend && agent && owner?.kind === 'local' && desktop?.packageLinked)
+  const ownerMismatch = shaMismatch || Boolean(desktop?.packageConflict) || linkedRemote
+  const orphan = inventoryReady && !agent && owner?.kind === 'remote' && backend && (owner.backend === backend || owner.backend === 'legacy')
+
+  const reinstall = (overrideLinked: boolean) => {
+    if (!agent) {return}
+    setDesktopBusy(true)
+    void refreshUpdatedDesktopHalf(agent, true, true, agent.catalog_name, agent.name, overrideLinked)
+      .then(ok => { if (!ok) {notify({ kind: 'warning', message: p.updateDesktopPartial(pkg.name) })} })
+      .catch(error => notifyError(error, p.updateFailed(pkg.name)))
+      .finally(() => setDesktopBusy(false))
+  }
 
   // #96969: when the feature's agent-side tools live in a toolset (the
   // built-in Kanban board has no agent-plugin half), the Desktop switch flips
@@ -405,6 +426,49 @@ function PackageRow({
               >
                 {desktop?.status === 'error' ? desktop.error : pkg.description}
               </div>
+            )}
+            {ownerMismatch && (
+              <div className="text-xs text-(--ui-danger,#f87171)" role="alert">
+                {shaMismatch && desktopSha && agentSha ? p.desktopOwnerMismatch(ownerLabel, desktopSha.slice(0, 8), agentSha.slice(0, 8)) : desktop?.packageConflict ? p.desktopByteConflict(ownerLabel) : p.desktopLinkedConflict(ownerLabel)}
+                {desktop?.packageName && window.hermesDesktop?.claimDesktopHalf && (
+                  <Button disabled={desktopBusy} onClick={() => {
+                    setDesktopBusy(true)
+                    void window.hermesDesktop!.claimDesktopHalf!({ name: desktop.packageName!, owner: 'local' })
+                      .then(async report => {
+                        const refusal = report.refused.find(entry => entry.name === desktop.packageName)
+
+                        if (refusal) {throw new Error(refusal.reason)}
+                        await discoverRuntimePlugins()
+                        const claimed = Object.values($pluginRecords.get()).find(record => record.packageName === desktop.packageName)
+
+                        if (claimed?.packageOwner?.kind !== 'local') {throw new Error('Desktop half is not locally owned after claim')}
+                      })
+                      .catch(error => notifyError(error, p.updateFailed(pkg.name)))
+                      .finally(() => setDesktopBusy(false))
+                  }} size="xs" variant="outline">{p.desktopUseLocal}</Button>
+                )}
+                {agent && backend && agent.installed_repo && window.hermesDesktop?.installDesktopPlugin && (
+                  <>
+                    <Button disabled={desktopBusy} onClick={() => reinstall(false)} size="xs" variant="outline">{p.desktopReinstall(backend)}</Button>
+                    {owner?.kind === 'local' && <Button disabled={desktopBusy} onClick={() => reinstall(true)} size="xs" variant="outline">{p.desktopReplaceLinked(backend)}</Button>}
+                  </>
+                )}
+              </div>
+            )}
+            {orphan && desktop?.packageName && window.hermesDesktop?.releaseDesktopHalf && (
+              <Button disabled={desktopBusy} onClick={() => {
+                setDesktopBusy(true)
+                void window.hermesDesktop!.releaseDesktopHalf!({ name: desktop.packageName!, owner: { kind: 'remote', backend } })
+                  .then(async report => {
+                    const refusal = report.refused.find(entry => entry.name === desktop.packageName)
+
+                    if (refusal) {throw new Error(refusal.reason)}
+                    await discoverRuntimePlugins()
+                    await revokeGrantsIfUninstalled(desktop.id)
+                  })
+                  .catch(error => notifyError(error, p.uninstallFailed(pkg.name)))
+                  .finally(() => setDesktopBusy(false))
+              }} size="xs" variant="outline">{p.desktopRemoveOrphan}</Button>
             )}
             <PluginPageAccess plugin={desktop} pluginName={pkg.name} />
             {unavailableServers.map(server =>
@@ -708,8 +772,21 @@ export const PluginsTab = memo(function PluginsTab({
           return
         }
 
+        const backend = $connection.get()?.mode === 'remote' && !isBrowserHostedDesktop() ? desktopBackendKey() : undefined
+
         if (await removeAgentPlugin(requestGateway, row.name, p.uninstallFailed(row.name), scope)) {
           notify({ kind: 'success', message: p.uninstalled(row.name) })
+
+          if (backend && window.hermesDesktop?.releaseDesktopHalf) {
+            try {
+              const report = await window.hermesDesktop.releaseDesktopHalf({ name: row.name, owner: { kind: 'remote', backend } })
+              const refusal = report.refused.find(entry => entry.name === row.name)
+
+              if (refusal) {notifyError(refusal.reason, p.uninstallFailed(row.name))}
+            } catch (error) {
+              notifyError(error, p.uninstallFailed(row.name))
+            }
+          }
 
           // Prunes the app-level desktop half whose source package just went
           // away; its folder grants go with it, and only then (another profile
@@ -823,6 +900,7 @@ export const PluginsTab = memo(function PluginsTab({
         return (
           <PackageRow
             busy={pkg.agent ? agentBusy(pkg.agent) : false}
+            inventoryReady={status === 'ready'}
             key={pkg.key}
             onAgentRemove={handleAgentRemove}
             onAgentToggle={(row, enable) => {

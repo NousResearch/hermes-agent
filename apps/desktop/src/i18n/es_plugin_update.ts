@@ -3,6 +3,13 @@ import type { PluginUpdateTranslations } from './types_plugin_update'
 /** Copy for updating an installed plugin (Plugins tab): catalog re-pin consent and the security-scan override. */
 export const esPluginUpdate: PluginUpdateTranslations = {
   updateDesktopPartial: name => `${name} se actualizó en el agente, pero no se pudo actualizar su parte Desktop. Vuelve a instalarla.`,
+  desktopOwnerMismatch: (owner, actual, expected) => `La parte Desktop procede de ${owner} @ ${actual}; este servidor usa ${expected}.`,
+  desktopByteConflict: owner => `La parte Desktop de ${owner} difiere de la copia de este ordenador.`,
+  desktopLinkedConflict: owner => `La parte Desktop es una copia local enlazada (${owner}); puede diferir de este servidor.`,
+  desktopUseLocal: 'Usar la copia de este ordenador',
+  desktopReinstall: backend => `Reinstalar desde ${backend}`,
+  desktopReplaceLinked: backend => `Reemplazar mi copia enlazada por la de ${backend}`,
+  desktopRemoveOrphan: 'Eliminar la parte Desktop huérfana',
   folderAccess: {
     title: 'Acceso a carpetas',
     hint: (name: string) => `${name} puede leer y modificar archivos en estas carpetas. Revocar el acceso surte efecto al instante.`,

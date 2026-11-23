@@ -83,7 +83,7 @@ export async function updateAllAgentPlugins(
     for (const row of result?.results ?? []) {
       const previous = initial?.plugins?.find(plugin => plugin.name === row.name)
 
-      if (row.status === 'updated' && !(await refreshUpdatedDesktopHalf(row, remote, previous?.has_desktop_half, previous?.catalog_name ?? undefined))) {
+      if (row.status === 'updated' && !(await refreshUpdatedDesktopHalf(row, remote, previous?.has_desktop_half, previous?.catalog_name ?? undefined, row.name))) {
         const detail = translateNow('skills.plugins.updateDesktopPartial', row.name)
         notify({ kind: 'warning', message: detail })
         rows.push({ ...row, status: 'failed', detail })

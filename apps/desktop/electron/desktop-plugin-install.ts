@@ -13,11 +13,13 @@ import path from 'node:path'
 import { parse as parseYaml } from 'yaml'
 
 import {
+  type DesktopHalfOwner,
   desktopHalfSource,
   type InstallOrigin,
   isAdoptableStandalone,
   PACKAGE_MARKER,
   publishDesktopTree,
+  readDesktopHalfMarker,
   rootLayoutFilter,
   withDesktopPluginsRoot,
   writeDesktopHalfMarker,
@@ -63,6 +65,8 @@ export interface DesktopPluginInstallResult {
   sourceMoved?: boolean
   /** Refused: a plugin of that name is installed. Force replaces it. */
   exists?: boolean
+  ownerChanged?: { from?: DesktopHalfOwner; to: DesktopHalfOwner }
+  ownerConflict?: boolean
 }
 
 /** `checkoutReviewedCommit`'s refusal, told apart by class rather than by its message. */
@@ -571,6 +575,8 @@ async function installOrigin(
 }
 
 export interface DesktopPluginInstallOptions {
+  backend?: string
+  overrideLinked?: boolean
   force?: boolean
   /** The commit the install dialog reviewed (`probePluginRepo`'s `sha`): the half is installed from
    *  exactly that tree or refused. */
@@ -584,7 +590,7 @@ export async function installDesktopPluginFromGit(
   gitBin: string,
   identifier: string,
   desktopPluginsRoot: string,
-  { force = false, sha, catalogName }: DesktopPluginInstallOptions = {}
+  { force = false, sha, catalogName, backend = 'legacy', overrideLinked = false }: DesktopPluginInstallOptions = {}
 ): Promise<DesktopPluginInstallResult> {
   try {
     const { gitUrl, subdir } = resolvePluginGitUrl(identifier)
@@ -624,6 +630,20 @@ export async function installDesktopPluginFromGit(
       // Under the root's writer lock: the exists check and the publish must not
       // interleave with a reconcile pass copying the same package folder.
       return await withDesktopPluginsRoot<DesktopPluginInstallResult>(desktopPluginsRoot, async () => {
+        const previous = await readDesktopHalfMarker(targetDir)
+
+        if (packageName && previous?.linked && previous.owner?.kind === 'local' && !overrideLinked) {
+          return { ok: false, ownerConflict: true, error: `Desktop plugin '${pluginName}' is a linked local checkout.` }
+        }
+
+        const commit = packageName ? (head ?? (await headSha(gitBin, cloneRoot))) : undefined
+        const owner: DesktopHalfOwner = { kind: 'remote', backend, ...(commit ? { sha: commit } : {}) }
+
+        const ownerChanged =
+          packageName && (previous?.owner?.kind !== 'remote' || previous.owner.backend !== backend)
+            ? { from: previous?.owner, to: owner }
+            : undefined
+
         // A standalone plugin already installed from this very tree (a card that never showed it
         // installed sent the user back to Install) is adopted: its origin is recorded and nothing
         // is replaced. Any other folder is the user's, and still needs Force.
@@ -669,14 +689,11 @@ export async function installDesktopPluginFromGit(
             await writeDesktopHalfMarker(staged, {
               package: pluginName,
               repo: gitUrl,
-              sha: head ?? await headSha(gitBin, cloneRoot),
+              sha: commit,
+              owner,
               ...(catalogName ? { catalogName } : {}),
-              // The published folder, not the temp clone. The clone is deleted
-              // below; a source that disappears is ghost-pruned on the next
-              // reconcile when no local `plugins/<name>/desktop` exists to
-              // re-copy from (remote backend, or Desktop UI only). A later pass
-              // that does find the agent package still replaces this copy,
-              // because this path is not that package's `desktop/` dir.
+              // The clone is temporary; the published folder is the durable source.
+              // Reconcile preserves the explicit remote owner.
               source: targetDir,
               sourceMtimeMs: (await fsp.stat(path.join(staged, 'plugin.js'))).mtimeMs
             })
@@ -688,7 +705,7 @@ export async function installDesktopPluginFromGit(
           return { ok: false, error: `Install completed but ${targetPlugin} is missing.` }
         }
 
-        return { ok: true, pluginName, path: targetDir }
+        return { ok: true, pluginName, path: targetDir, ...(ownerChanged ? { ownerChanged } : {}) }
       })
     } finally {
       await fsp.rm(cloneRoot, { recursive: true, force: true }).catch(() => undefined)

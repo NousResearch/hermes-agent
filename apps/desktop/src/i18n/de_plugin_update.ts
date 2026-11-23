@@ -3,6 +3,13 @@ import type { PluginUpdateTranslations } from './types_plugin_update'
 /** Copy for updating an installed plugin (Plugins tab): catalog re-pin consent and the security-scan override. */
 export const dePluginUpdate: PluginUpdateTranslations = {
   updateDesktopPartial: name => `${name} wurde auf dem Agenten aktualisiert, aber die Desktop-Hälfte konnte nicht aktualisiert werden. Installiere sie erneut.`,
+  desktopOwnerMismatch: (owner, actual, expected) => `Die Desktop-Hälfte stammt von ${owner} @ ${actual}; dieses Backend verwendet ${expected}.`,
+  desktopByteConflict: owner => `Die Desktop-Hälfte von ${owner} unterscheidet sich von der Kopie dieses Computers.`,
+  desktopLinkedConflict: owner => `Die Desktop-Hälfte ist eine verknüpfte lokale Kopie (${owner}); sie kann von diesem Backend abweichen.`,
+  desktopUseLocal: 'Kopie dieses Computers verwenden',
+  desktopReinstall: backend => `Erneut von ${backend} installieren`,
+  desktopReplaceLinked: backend => `Meine verknüpfte Kopie durch ${backend} ersetzen`,
+  desktopRemoveOrphan: 'Verwaiste Desktop-Hälfte entfernen',
   folderAccess: {
     title: 'Ordnerzugriff',
     hint: (name: string) => `${name} darf Dateien in diesen Ordnern lesen und ändern. Ein Widerruf gilt sofort.`,

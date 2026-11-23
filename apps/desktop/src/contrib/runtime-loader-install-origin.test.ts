@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesReadDirResult } from '@/global'
 
-import { $pluginRecords, enableCatalogDesktopPlugin, publishPlugin } from './plugins-store'
+import { $pluginDecisions, $pluginRecords, enableCatalogDesktopPlugin, publishPlugin } from './plugins-store'
 import { discoverRuntimePlugins } from './runtime-loader'
 import { routeBlobImportsToDataUrls } from './runtime-loader.test-helpers'
 
@@ -69,6 +69,47 @@ afterEach(() => {
 const OFF_BY_DEFAULT = 'export default { id: "accent", defaultEnabled: false, register() {} }'
 
 describe('a standalone plugin installed from the catalog', () => {
+  it('exposes and clears reconcile byte conflicts on discovery', async () => {
+    const owner = { kind: 'remote' as const, backend: 'vps' }
+    const conflict = { name: 'accent-pkg', owner, localSource: '/local/plugins/accent-pkg/desktop', linked: true }
+    const report = vi.fn().mockResolvedValue({ published: [], refused: [], conflicts: [conflict] })
+    Object.assign(window.hermesDesktop, { reconcileDesktopPluginsReport: report })
+    stubDisk([folder('accent-picker', { 'plugin.js': OFF_BY_DEFAULT, '.hermes-package.json': JSON.stringify({ package: 'accent-pkg', owner }) })])
+    await discoverRuntimePlugins()
+    expect($pluginRecords.get().accent.packageConflict).toEqual(conflict)
+    report.mockResolvedValue({ published: [], refused: [], conflicts: [] })
+    await discoverRuntimePlugins()
+    expect($pluginRecords.get().accent.packageConflict).toBeUndefined()
+  })
+  it.each([false, true])('preserves explicit enabled=%s across owner changes in both directions', async enabled => {
+    $pluginDecisions.set({ accent: enabled })
+    const files: Record<string, string> = { 'plugin.js': OFF_BY_DEFAULT }
+    stubDisk([folder('accent-picker', files)])
+
+    for (const owner of [{ kind: 'local', home: '/home/user' }, { kind: 'remote', backend: 'vps' }, { kind: 'local', home: '/home/user' }]) {
+      files['.hermes-package.json'] = JSON.stringify({ package: 'accent-pkg', owner })
+      await discoverRuntimePlugins()
+      expect($pluginRecords.get().accent.packageOwner).toEqual(owner)
+      expect($pluginRecords.get().accent.status).toBe(enabled ? 'loaded' : 'disabled')
+      expect($pluginDecisions.get().accent).toBe(enabled)
+    }
+
+    $pluginDecisions.set({})
+  })
+
+  it('loads and refreshes the desktop half owner from its package marker', async () => {
+    const files: Record<string, string> = {
+      'plugin.js': OFF_BY_DEFAULT,
+      '.hermes-package.json': JSON.stringify({ package: 'accent-pkg', owner: { kind: 'remote', backend: 'vps', sha: ORIGIN.sha } })
+    }
+
+    stubDisk([folder('accent-picker', files)])
+    await discoverRuntimePlugins()
+    expect($pluginRecords.get().accent.packageOwner).toEqual({ kind: 'remote', backend: 'vps', sha: ORIGIN.sha })
+    files['.hermes-package.json'] = JSON.stringify({ package: 'accent-pkg', owner: { kind: 'local', home: '/home/user' } })
+    await discoverRuntimePlugins()
+    expect($pluginRecords.get().accent.packageOwner).toEqual({ kind: 'local', home: '/home/user' })
+  })
   it('carries its catalog entry on its record and stays standalone', async () => {
     stubDisk([folder('accent-picker', { 'plugin.js': OFF_BY_DEFAULT, '.hermes-origin.json': JSON.stringify(ORIGIN) })])
 

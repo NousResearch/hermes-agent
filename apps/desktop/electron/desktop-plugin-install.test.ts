@@ -16,7 +16,12 @@ import {
   resolvePluginGitUrl,
   resolveSubdirWithin
 } from './desktop-plugin-install'
-import { PACKAGE_MARKER, reconcileUnifiedDesktopHalves } from './desktop-plugins-root'
+import {
+  claimDesktopHalf,
+  PACKAGE_MARKER,
+  reconcileDesktopHalvesReport,
+  reconcileUnifiedDesktopHalves
+} from './desktop-plugins-root'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 
@@ -285,19 +290,77 @@ describe('installDesktopPluginFromGit', () => {
     return repo
   }
 
+  it.skipIf(process.platform === 'win32')(
+    'remote force reports ownership change and protects linked local checkouts until explicitly overridden',
+    async () => {
+      const repo = pluginRepo('media')
+      const home = mkdtemp('hermes-owner-home-')
+      roots.push(home)
+      const root = path.join(home, 'desktop-plugins')
+      const checkout = path.join(home, 'checkout')
+      fs.mkdirSync(path.join(checkout, 'desktop'), { recursive: true })
+      fs.writeFileSync(path.join(checkout, 'desktop', 'plugin.js'), 'linked')
+      fs.mkdirSync(path.join(home, 'plugins'), { recursive: true })
+      fs.symlinkSync(checkout, path.join(home, 'plugins', 'media'))
+      await reconcileUnifiedDesktopHalves(home, root)
+      const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo }).toString().trim()
+      const options = { force: true, sha, backend: 'vps' }
+      expect(await installDesktopPluginFromGit('git', pathToFileURL(repo).href, root, options)).toMatchObject({
+        ok: false,
+        ownerConflict: true
+      })
+      expect(fs.readFileSync(path.join(root, 'media', 'plugin.js'), 'utf8')).toBe('linked')
+      expect(
+        await installDesktopPluginFromGit('git', pathToFileURL(repo).href, root, { ...options, overrideLinked: true })
+      ).toMatchObject({
+        ok: true,
+        ownerChanged: { from: { kind: 'local', home }, to: { kind: 'remote', backend: 'vps', sha } }
+      })
+      expect(JSON.parse(fs.readFileSync(path.join(root, 'media', PACKAGE_MARKER), 'utf8')).owner).toEqual({
+        kind: 'remote',
+        backend: 'vps',
+        sha
+      })
+    }
+  )
+
+  it('an explicit remote update takes a non-linked local copy and survives local removal', async () => {
+    const repo = pluginRepo('media')
+    const home = mkdtemp('hermes-local-owner-')
+    roots.push(home)
+    const root = path.join(home, 'desktop-plugins')
+    const local = path.join(home, 'plugins', 'media')
+    fs.mkdirSync(path.join(local, 'desktop'), { recursive: true })
+    fs.writeFileSync(path.join(local, 'desktop', 'plugin.js'), 'local')
+    await reconcileUnifiedDesktopHalves(home, root)
+    expect(fs.readFileSync(path.join(root, 'media', 'plugin.js'), 'utf8')).toBe('local')
+    const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo }).toString().trim()
+    expect(await installDesktopPluginFromGit('git', pathToFileURL(repo).href, root, { force: true, sha, backend: 'vps' })).toMatchObject({
+      ok: true, ownerChanged: { from: { kind: 'local', home }, to: { kind: 'remote', backend: 'vps', sha } }
+    })
+    fs.rmSync(local, { recursive: true })
+    await reconcileUnifiedDesktopHalves(home, root)
+    expect(JSON.parse(fs.readFileSync(path.join(root, 'media', PACKAGE_MARKER), 'utf8')).owner).toEqual({ kind: 'remote', backend: 'vps', sha })
+    expect(fs.readFileSync(path.join(root, 'media', 'plugin.js'), 'utf8')).toBe('export function register() {}\n')
+  })
+
   it('stamps the checked-out unified package commit and catalog name', async () => {
     const repo = pluginRepo('media')
     const appRoot = mkdtemp('hermes-plugin-root-')
     roots.push(appRoot)
     const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo }).toString().trim()
-    const result = await installDesktopPluginFromGit('git', pathToFileURL(repo).href, appRoot, { sha, catalogName: 'catalog-media' })
+
+    const result = await installDesktopPluginFromGit('git', pathToFileURL(repo).href, appRoot, {
+      sha,
+      catalogName: 'catalog-media'
+    })
 
     expect(result.ok).toBe(true)
     const marker = JSON.parse(fs.readFileSync(path.join(appRoot, result.pluginName!, PACKAGE_MARKER), 'utf8'))
     expect(marker).toMatchObject({ package: 'media', sha, catalogName: 'catalog-media' })
   })
 
-  it('exposes a SHA mismatch when local reconciliation replaces a remote install', async () => {
+  it('preserves a remote install across local reconciliation and reports the conflict', async () => {
     const repo = pluginRepo('media')
     const home = mkdtemp('hermes-plugin-home-')
     roots.push(home)
@@ -311,10 +374,24 @@ describe('installDesktopPluginFromGit', () => {
     const local = path.join(home, 'plugins', 'media')
     fs.mkdirSync(path.join(local, 'desktop'), { recursive: true })
     fs.writeFileSync(path.join(local, 'desktop', 'plugin.js'), 'local copy')
-    fs.writeFileSync(path.join(local, '.hermes-catalog.json'), JSON.stringify({ catalog_name: 'media', repo: 'https://example.com/local', sha: 'b'.repeat(40) }))
-    await reconcileUnifiedDesktopHalves(home, appRoot)
-    expect(fs.readFileSync(path.join(appRoot, 'media', 'plugin.js'), 'utf8')).toBe('local copy')
-    expect(JSON.parse(fs.readFileSync(markerPath, 'utf8')).sha).not.toBe(sha)
+    fs.writeFileSync(
+      path.join(local, '.hermes-catalog.json'),
+      JSON.stringify({ catalog_name: 'media', repo: 'https://example.com/local', sha: 'b'.repeat(40) })
+    )
+
+    for (let i = 0; i < 2; i++) {
+      const report = await reconcileDesktopHalvesReport(home, appRoot)
+      expect(report.conflicts).toMatchObject([
+        {
+          name: 'media',
+          owner: { kind: 'remote', backend: 'legacy', sha },
+          localSource: path.join(local, 'desktop'),
+          linked: false
+        }
+      ])
+      expect(fs.readFileSync(path.join(appRoot, 'media', 'plugin.js'), 'utf8')).toBe('export function register() {}\n')
+      expect(JSON.parse(fs.readFileSync(markerPath, 'utf8')).sha).toBe(sha)
+    }
   })
 
   it('installs the commit the dialog reviewed after the branch moved, and refuses one the source lacks', async () => {
@@ -570,7 +647,7 @@ describe('installDesktopPluginFromGit', () => {
     expect(touched).not.toContain(published)
   })
 
-  it('lets a local agent package replace the git-installed half on reconcile', async () => {
+  it('lets an explicit local claim replace the git-installed half', async () => {
     const repo = pluginRepo('hermes-talk')
     const home = mkdtemp('hermes-plugin-home-')
     roots.push(home)
@@ -582,7 +659,7 @@ describe('installDesktopPluginFromGit', () => {
     fs.mkdirSync(packageDesktop, { recursive: true })
     fs.writeFileSync(path.join(packageDesktop, 'plugin.js'), 'from the agent package\n')
 
-    await reconcileUnifiedDesktopHalves(home, appRoot)
+    await claimDesktopHalf(home, appRoot, 'hermes-talk')
 
     expect(fs.readFileSync(path.join(appRoot, 'hermes-talk', 'plugin.js'), 'utf8')).toBe('from the agent package\n')
     const marker = JSON.parse(fs.readFileSync(path.join(appRoot, 'hermes-talk', PACKAGE_MARKER), 'utf8'))

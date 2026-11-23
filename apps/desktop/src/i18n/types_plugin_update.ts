@@ -20,6 +20,13 @@ export interface PluginUpdateTranslations {
   updateToPin: (sha: string) => string
   updateFailed: (name: string) => string
   updateDesktopPartial: (name: string) => string
+  desktopOwnerMismatch: (owner: string, actual: string, expected: string) => string
+  desktopByteConflict: (owner: string) => string
+  desktopLinkedConflict: (owner: string) => string
+  desktopUseLocal: string
+  desktopReinstall: (backend: string) => string
+  desktopReplaceLinked: (backend: string) => string
+  desktopRemoveOrphan: string
   updated: (name: string) => string
   updateConsentTitle: (name: string) => string
   updateConsentBody: (name: string, sha: string) => string

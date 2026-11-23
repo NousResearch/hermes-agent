@@ -401,6 +401,50 @@ async def test_progress_send_in_flight_at_handoff_never_leaves_a_bubble(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_happy_path_schedules_live_thinking_bubble_deletion(monkeypatch):
+    """REG-2026-11-23: the live-thinking bubble must be scheduled for deletion on the
+    normal (happy) final-delivery path.
+
+    A PR#54230 rebase orphaned the wiring: the happy path only registered the temp
+    *progress*-bubble cleanup (``register_bubble_cleanup``), which deletes
+    ``_cleanup_msg_ids`` — never ``_live_thinking_post_ids``. The method that also
+    schedules live-thinking bubble deletion (``_run_agent_schedule_live_thinking_cleanup``)
+    had no caller, so the ``💭`` bubble persisted after the final answer. Revert this fix
+    and this test fails (the live-thinking id is never deleted)."""
+    adapter = CleanupCaptureAdapter()
+    runner = _make_runner(adapter)
+
+    # Live-thinking bubble already minted during the turn; the final answer is a fresh
+    # non-streamed deliverable (already_sent False at the happy-path cleanup point).
+    turn_ctx = SimpleNamespace(
+        _cleanup_adapter=adapter, _cleanup_msg_ids=["temp-1"], session_key="live-k",
+        _cleanup_progress=True,
+        _live_thinking_enabled=True, _live_thinking_adapter=adapter,
+        _live_thinking_post_ids=["bubble-think-9"],
+        run_generation=1, source=SimpleNamespace(chat_id="-1001"))
+    response = {"final_response": "done", "already_sent": False}
+
+    # The happy path must route through the superset method that schedules BOTH
+    # temp-progress and live-thinking bubble deletion.
+    runner._run_agent_schedule_bubble_cleanup(response, adapter, turn_ctx)
+
+    # Fire every registered post-delivery callback for this session.
+    while adapter._post_delivery_callbacks:
+        _, cb = adapter.pop_post_delivery_callback("live-k")
+        res = cb()
+        if _inspect.isawaitable(res):
+            await res
+
+    deleted_ids = [d["message_id"] for d in adapter.deleted]
+    assert "bubble-think-9" in deleted_ids, (
+        "the live-thinking bubble must be deleted after the happy-path final — "
+        "the cleanup registered only temp ids" if deleted_ids == ["temp-1"] else
+        "the live-thinking bubble was not scheduled for deletion"
+    )
+    assert "temp-1" in deleted_ids
+
+
+@pytest.mark.asyncio
 async def test_one_slow_delete_does_not_strand_the_other_bubbles(monkeypatch):
     """Cleanup runs under the post-delivery timeout; a hung delete must not use it all."""
     from gateway import run_turn_bubble_cleanup as cleanup

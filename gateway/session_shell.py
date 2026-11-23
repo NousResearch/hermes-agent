@@ -26,6 +26,13 @@ def handlers(connection):
     return {'shell.exec': partial(shell_exec, connection)}
 
 
+def _refused(command):
+    from approval.detection.patterns import detect_dangerous_command, detect_hardline_command
+    # No prompt here, so anything the agent's gate would ask about is refused, including a command
+    # the scanners could not read to the end (detect_dangerous_command reports that too).
+    return detect_hardline_command(command)[0] or detect_dangerous_command(command)[0]
+
+
 async def shell_exec(connection, ref, params):
     command = params.get('command')
     session_id = ref.session_id or ''
@@ -41,11 +48,12 @@ async def shell_exec(connection, ref, params):
         # profile scope still gate the call, without a session to look up.
         authorize_unscoped(connection, ref, params, 'session:control')
     authority._require_admission_open()
-    from approval.detection.patterns import detect_dangerous_command, detect_hardline_command
     cwd = _session_cwd(authority, ref) if session_id else _owner_cwd()
-    # No prompt here, so anything the agent's gate would ask about is refused, including a command
-    # the scanners could not read to the end (detect_dangerous_command reports that too).
-    if detect_hardline_command(command)[0] or detect_dangerous_command(command)[0]:
+    # The scan is pure Python and takes seconds on some inputs (#140091), so it runs off the loop:
+    # inline it stalled every session this owner serves. Admission can close while it runs.
+    refused = await asyncio.to_thread(_refused, command)
+    authority._require_admission_open()
+    if refused:
         raise AuthorityRefusal('dangerous_command')
     return await asyncio.to_thread(_run, command, cwd)
 

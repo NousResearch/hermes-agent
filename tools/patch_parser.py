@@ -43,6 +43,7 @@ class PatchOperation:
     operation: OperationType
     file_path: str
     new_path: Optional[str] = None  # MOVE only
+    confirm: Optional[str] = None  # DELETE only (F4 nonce: ``# confirm=<hex>`` suffix)
     hunks: list[Hunk] = field(default_factory=list)
 
 
@@ -88,10 +89,17 @@ def parse_v4a_patch(patch_content: str) -> tuple[list[PatchOperation], Optional[
         if op_match:
             kind, m = op_match
             _flush()
+            raw_path = m.group(1).strip()
+            confirm = None
+            if kind is OperationType.DELETE:
+                # F4: optional `` # confirm=<nonce>`` suffix on the Delete header.
+                from tools.delete_confirm import split_delete_confirm
+                raw_path, confirm = split_delete_confirm(raw_path)
             current_op = PatchOperation(
                 operation=kind,
-                file_path=m.group(1).strip(),
-                new_path=m.group(2).strip() if kind is OperationType.MOVE else None)
+                file_path=raw_path,
+                new_path=m.group(2).strip() if kind is OperationType.MOVE else None,
+                confirm=confirm)
             # UPDATE hunks start lazily ('@@' or first hunk line); ADD collects all '+' lines
             # into one hunk; DELETE/MOVE are complete.
             current_hunk = Hunk() if kind is OperationType.ADD else None
@@ -429,13 +437,27 @@ def _apply_add(op: PatchOperation, file_ops: Any) -> ApplyResult:
     return _written(result, diff, op.file_path, "")
 
 
+def _delete_file_accepts_confirm(file_ops: Any) -> bool:
+    """Whether ``file_ops.delete_file`` accepts ``confirm`` — read from the signature, not by
+    catching TypeError around the call, so a TypeError raised *inside* it can't double-delete."""
+    try:
+        params = inspect.signature(file_ops.delete_file).parameters
+    except (TypeError, ValueError):
+        return False
+    return "confirm" in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 def _apply_delete(op: PatchOperation, file_ops: Any) -> ApplyResult:
     """Delete a file, producing a real unified diff of the removed content."""
     read_result = file_ops.read_file_raw(op.file_path)  # re-read guards validate/apply races
     too_large = getattr(read_result, "_too_large", False)  # exists, just past the read cap: no diff
     if read_result.error and not too_large:
         return _fail(f"Cannot delete {op.file_path}: file not found")
-    result = file_ops.delete_file(op.file_path)
+    if op.confirm and _delete_file_accepts_confirm(file_ops):
+        result = file_ops.delete_file(op.file_path, confirm=op.confirm)
+    else:
+        result = file_ops.delete_file(op.file_path)
     diff = (None if too_large else _unified_diff(op.file_path, read_result.content, None)) \
         or f"# Deleted: {op.file_path}"
     return _fail(result.error) if result.error else ApplyResult(True, diff)

@@ -35,6 +35,20 @@ from tools import file_operations_native as _native_io
 
 logger = logging.getLogger(__name__)
 
+
+def _trash_config() -> dict:
+    """F3 config for trash-before-delete. Fail-safe: any loader error -> {}
+    (defaults: trash ON, default trash root), never a silent hard delete."""
+    try:
+        from hermes_cli.config import load_config_readonly
+
+        cfg = load_config_readonly()
+        return cfg if isinstance(cfg, dict) else {}
+    except Exception:
+        logger.debug("trash config load failed; using defaults", exc_info=True)
+        return {}
+
+
 # Controller home; SearchMixin reads it (tests monkeypatch it here).
 _HOME = str(Path.home())
 
@@ -120,8 +134,9 @@ class FileOperations(ABC):
         """Apply a V4A format patch."""
 
     @abstractmethod
-    def delete_file(self, path: str) -> WriteResult:
-        """Delete a file. Returns WriteResult with .error set on failure."""
+    def delete_file(self, path: str, confirm: Optional[str] = None) -> WriteResult:
+        """Delete a file. Returns WriteResult with .error set on failure.
+        ``confirm`` is the F4 nonce required when the delete is irreversible."""
 
     @abstractmethod
     def move_file(self, src: str, dst: str) -> WriteResult:
@@ -1315,34 +1330,58 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             return ReadResult(error=f"Backend returned invalid binary data for: {path}")
         return ReadResult(base64_content=compact, file_size=file_size, is_binary=True)
 
-    def delete_file(self, path: str) -> WriteResult:
+    def delete_file(self, path: str, confirm: Optional[str] = None) -> WriteResult:
         """Delete a single file (directories rejected) via the backend's ``python -c``
-        so one code path works on local/docker/ssh AND Windows shells (no ``rm``)."""
+        so one code path works on local/docker/ssh AND Windows shells (no ``rm``).
+
+        F3 (trash-before-delete, ported from fix-storage): when enabled (default),
+        the file is moved into the trash dir with a ``.trashinfo`` sidecar instead
+        of being unlinked; a failed trash move is an error, never a silent hard delete.
+
+        F4 (double-confirmation nonce, ported from fix-storage): when trash is OFF
+        the delete is irreversible, so the first call issues a nonce and deletes
+        nothing; the caller must resend with ``confirm=<nonce>`` (see
+        ``*** Delete File: <path>  # confirm=<nonce>``).
+        """
         path = self._expand_path(path)
         # Delete removes the directory entry (a symlink itself, not its target), so
         # the guards vet the entry as well as the target it resolves to.
         denied = get_write_denied_error(path, verb="Delete", entry=True)
         if denied:
             return WriteResult(error=denied)
-        # Path baked in via repr() for shell-independent quoting; no
-        # ``unlink(missing_ok=True)`` (a 3.7 remote interpreter lacks it).
-        snippet = (
-            "import shutil, pathlib, sys\n"
-            f"p = pathlib.Path({json.dumps(path)})\n"
-            "recursive = False\n"
-            "try:\n"
-            "    if p.is_dir() and not p.is_symlink():\n"
-            "        if recursive:\n"
-            "            shutil.rmtree(p)\n"
-            "        else:\n"
-            "            print('is a directory: ' + str(p), file=sys.stderr); sys.exit(2)\n"
-            "    else:\n"
-            "        p.unlink()\n"
-            "except FileNotFoundError:\n"
-            "    pass\n"
-            "except Exception as exc:\n"
-            "    print(str(exc), file=sys.stderr); sys.exit(1)\n"
-        )
+        from tools.trash import build_trash_snippet, parse_trashed_path, trash_enabled, trash_root
+        cfg = _trash_config()
+        if trash_enabled(cfg):
+            snippet = build_trash_snippet(path, trash_root(cfg))
+        else:
+            # F4: irreversible delete requires a single-use nonce bound to this path.
+            from tools.delete_confirm import consume_nonce, request_confirmation
+            if confirm is None:
+                return WriteResult(error=request_confirmation(path))
+            if not consume_nonce(path, confirm):
+                return WriteResult(error=(
+                    f"Invalid or expired confirm nonce for {path}; nothing was deleted. "
+                    "Resend the delete without confirm= to get a fresh nonce."))
+            # Path baked in via repr() for shell-independent quoting; no
+            # Path baked in via repr() for shell-independent quoting; no
+            # ``unlink(missing_ok=True)`` (a 3.7 remote interpreter lacks it).
+            snippet = (
+                "import shutil, pathlib, sys\n"
+                f"p = pathlib.Path({json.dumps(path)})\n"
+                "recursive = False\n"
+                "try:\n"
+                "    if p.is_dir() and not p.is_symlink():\n"
+                "        if recursive:\n"
+                "            shutil.rmtree(p)\n"
+                "        else:\n"
+                "            print('is a directory: ' + str(p), file=sys.stderr); sys.exit(2)\n"
+                "    else:\n"
+                "        p.unlink()\n"
+                "except FileNotFoundError:\n"
+                "    pass\n"
+                "except Exception as exc:\n"
+                "    print(str(exc), file=sys.stderr); sys.exit(1)\n"
+            )
 
         result = self._exec_python_snippet(snippet)
 
@@ -1353,6 +1392,10 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
 
         if result.exit_code != 0:
             return WriteResult(error=f"Failed to delete {path}: {(result.stdout or '').strip() or 'unknown error'}")
+        trashed = parse_trashed_path(result.stdout or "")
+        if trashed:
+            logger.info("F3 trash-before-delete: %s -> %s", path, trashed)
+            return WriteResult(warning=f"moved to trash: {trashed}")
         return WriteResult()
 
     def move_file(self, src: str, dst: str) -> WriteResult:

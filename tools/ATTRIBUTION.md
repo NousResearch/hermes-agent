@@ -31,3 +31,25 @@ License: **MIT** — verbatim copying and adaptation permitted with attribution 
 ## Not ported (deliberately)
 
 OMH's CLI/TUI/Tauri surfaces, `omh_dag` TUI views/pagers, codegraph, LSP, and the `omh runtime record` harness blocks — Hermes already has delegate_task parallelism, desktop app, memory and skill retrieval; see `Desktop/programa-analisis-repos.md` (Ronda 11) for the full portability verdicts.
+
+
+# ATTRIBUTION — fix-storage deletion-safety guards (F1-F4)
+
+Source project: **fix-storage** by govijr — https://github.com/govijr/fix-storage
+Pinned commit: `c5911bb2b0f7354d1bca5acc725631c0ef8234a2` (branch `main`, 2026-11-22)
+License: **MIT** — adaptation permitted with attribution (this file).
+
+## Mechanisms ported (logic adapted, not verbatim: TypeScript CLI -> Hermes Python tools)
+
+| Upstream (at pin) | Ported to | Adaptation |
+| --- | --- | --- |
+| `SYSTEM_REASONS` per-OS regex in `classify.ts` | `tools/protected_paths.py` `DEFAULT_PROTECTED_PATH_PATTERNS` | Regex set ported; config `protected_paths.patterns` override; fail-closed on internal error |
+| `cannotRemove`/`protectedPaths` check in `browse.ts` | F1 wiring in `tools/approval.py` (`_floor_block`), `tools/file_tools.py`, `tools/code_execution_tool.py` | Deny-level floor before yolo/allowlist/LLM judge |
+| dry-run flag in `clean.ts` | `tools/dry_run.py` + wiring in `approval.py`/`code_execution_tool.py` | Opt-in (`dry_run_destructive` / `HERMES_DRY_RUN_DESTRUCTIVE=1`), default OFF; escape hatches `HERMES_FORCE_RUN=1` and `# hermes-force-run` |
+| trash with `.trashinfo` in `clean.ts` | `tools/trash.py` + `ShellFileOperations.delete_file` | freedesktop `.trashinfo` sidecar; fail-closed (failed move = error); default ON, `trash_on_delete: false` / `HERMES_TRASH_ON_DELETE=0` to disable |
+| double-press confirmation | `tools/delete_confirm.py` + `# confirm=<nonce>` suffix on V4A `*** Delete File:` | Single-use nonce per path, TTL 120s, in-memory store; required only when trash is off (irreversible) |
+
+## Deliberately NOT ported
+
+- `lookOnly` for foreign disks, `browse.ts` TUI, layout.ts ordering — UI concerns with no Hermes equivalent.
+- fix-storage's interactive double-press UI gesture -> replaced by the nonce echo an agent can actually perform.

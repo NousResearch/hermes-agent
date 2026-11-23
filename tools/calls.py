@@ -9,11 +9,12 @@ connector batches). The three Tool Search bridge tools are caught here by name. 
 import importlib
 import json
 import logging
+import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from tools import context as tool_context, schemas
 from tools.arg_coercion import coerce_tool_args
@@ -47,6 +48,40 @@ logger = logging.getLogger(__name__)
 
 _post_tool_call_hook_suppressed: ContextVar[bool] = ContextVar("post_tool_call_hook_suppressed", default=False)
 _validate_deferred_after_revival: ContextVar[bool] = ContextVar("validate_deferred_after_revival", default=False)
+
+
+class PostToolCallOnce:
+    """One outer call's first terminal event wins, without reordering its hooks.
+
+    Shared by the worker and its executor; never a global call-id ledger. An
+    event already delivered before outer middleware stalls cannot be retracted.
+    """
+
+    def __init__(self, tool_call_id):
+        self.tool_call_id = tool_call_id or ""
+        self._lock = threading.Lock()
+        self._emitted = False
+
+    def claim(self, tool_call_id):
+        if (tool_call_id or "") != self.tool_call_id:
+            return True  # Nested dispatch with its own identity is independent.
+        with self._lock:
+            if self._emitted:
+                return False
+            self._emitted = True
+            return True
+
+
+_post_tool_call_once: ContextVar[Optional[PostToolCallOnce]] = ContextVar("post_tool_call_once", default=None)
+
+
+@contextmanager
+def bind_post_tool_call_once(owner):
+    token = _post_tool_call_once.set(owner)
+    try:
+        yield
+    finally:
+        _post_tool_call_once.reset(token)
 
 
 @contextmanager
@@ -120,6 +155,9 @@ def _emit_post_tool_call_hook(
     """Emit the ``post_tool_call`` observer hook; gated on has_hook, and ok/error
     fields are derived from the result only past that gate when status is None."""
     if _post_tool_call_hook_suppressed.get():
+        return
+    owner = _post_tool_call_once.get()
+    if owner is not None and not owner.claim(tool_call_id):
         return
     try:
         from hermes_cli.lifecycle import has_hook, invoke_hook
@@ -309,7 +347,7 @@ def _approval_observability(ids: CallIds):
 def _execute_tool(function_name: str, function_args: dict[str, Any], original_args: dict[str, Any], ids: CallIds,
                   *, user_task: Optional[str], enabled_tools: Optional[list[str]], skip_tool_execution_middleware: bool,
                   enabled_toolsets: Optional[list[str]] = None, disabled_toolsets: Optional[list[str]] = None,
-                  validate_deferred_after_revival: bool = False) -> Any:
+                  validate_deferred_after_revival: bool = False, clarify_callback: Optional[Callable] = None) -> Any:
     """Run the registry handler (through tool-execution middleware unless skipped)
     with the approval observability context bound for the duration."""
     dispatch_kwargs: dict[str, Any] = {
@@ -321,6 +359,11 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
         dispatch_kwargs["enabled_tools"] = enabled_tools if enabled_tools is not None else schemas._last_resolved_tool_names
     else:
         dispatch_kwargs["user_task"] = user_task
+    # Framework execution context, never sourced from function_args: lets
+    # registry-dispatched (plugin) handlers nested-dispatch clarify. A session
+    # fork's agent is built without one, so its handlers get none.
+    if clarify_callback is not None:
+        dispatch_kwargs["clarify_callback"] = clarify_callback
     from agent.plugin_session_fork import current_turn_origin
     if (turn_origin := current_turn_origin()) is not None:
         # Only inside a plugin session fork ("plugin_fork:<plugin id>"), so a plugin's tool can
@@ -392,6 +435,7 @@ def handle_function_call(
     skip_tool_execution_middleware: bool = False, tool_request_middleware_trace: Optional[list[dict[str, Any]]] = None,
     enabled_toolsets: Optional[list[str]] = None, disabled_toolsets: Optional[list[str]] = None,
     conversation_id: Optional[str] = None,
+    clarify_callback: Optional[Callable] = None,
 ) -> str:
     """Route a tool call through hooks/middleware to the registry; returns a JSON string.
 
@@ -400,6 +444,15 @@ def handle_function_call(
     ``schemas._last_resolved_tool_names``). skip_pre_tool_call_hook: caller already fired
     it (single-fire contract). enabled/disabled_toolsets scope the Tool Search
     bridge catalog to this session's grant (None = unrestricted).
+    clarify_callback is the platform's clarify UI callback
+    (``callback(questions) -> reply``, see ``tools.clarify_tool``), threaded
+    down from the agent as framework execution context -- a dedicated
+    parameter, never sourced from ``function_args``, so the model cannot spoof
+    it. It is forwarded verbatim into every registry dispatch (and across the
+    ``tool_call`` bridge) so registry-dispatched tools -- notably plugin
+    handlers -- can nested-dispatch ``clarify`` and reach the real user. None
+    (the default) keeps clarify failing closed, exactly as when no platform
+    callback is wired.
     """
     function_args = coerce_tool_args(function_name, function_args)
     if not isinstance(function_args, dict):
@@ -449,6 +502,7 @@ def handle_function_call(
                 skip_pre_tool_call_hook=False, skip_tool_request_middleware=False,
                 skip_tool_execution_middleware=False, tool_request_middleware_trace=list(trace),
                 enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
+                clarify_callback=clarify_callback,
             )
         finally:
             _validate_deferred_after_revival.reset(validate_token)
@@ -493,7 +547,8 @@ def handle_function_call(
         result = _execute_tool(function_name, function_args, original_args, ids, user_task=user_task,
                                enabled_tools=enabled_tools, skip_tool_execution_middleware=skip_tool_execution_middleware,
                                enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
-                               validate_deferred_after_revival=_validate_deferred_after_revival.get())
+                               validate_deferred_after_revival=_validate_deferred_after_revival.get(),
+                               clarify_callback=clarify_callback)
         duration_ms = _elapsed_ms(start)
         _emit(result, duration_ms=duration_ms)
         return _apply_transform_tool_result_hook(function_name, function_args, result, duration_ms, ids)

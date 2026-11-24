@@ -263,7 +263,6 @@ class Platform(Enum):
     MSGRAPH_WEBHOOK = "msgraph_webhook"
     FEISHU = "feishu"
     BLUEBUBBLES = "bluebubbles"
-    QQBOT = "qqbot"
     RELAY = "relay"  # generic relay adapter fronted by the connector (EXPERIMENTAL)
 
     @classmethod

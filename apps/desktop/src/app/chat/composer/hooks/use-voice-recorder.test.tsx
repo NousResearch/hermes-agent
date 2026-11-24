@@ -56,7 +56,6 @@ function mount(handlers: {
     () =>
       useVoiceRecorder({
         focusInput: vi.fn(),
-        maxRecordingSeconds: 120,
         onTranscribeAudio: handlers.onTranscribeAudio ?? vi.fn().mockResolvedValue(''),
         onTranscript: handlers.onTranscript ?? vi.fn(),
         onTranscriptAndSend: handlers.onTranscriptAndSend

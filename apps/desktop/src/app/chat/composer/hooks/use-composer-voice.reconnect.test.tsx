@@ -149,7 +149,6 @@ function renderVoice() {
         disabled,
         focusInput: vi.fn(),
         insertText: vi.fn(),
-        maxRecordingSeconds: 60,
         onSubmit: vi.fn(async () => true),
         onTranscribeAudio: vi.fn(async () => ''),
         sessionId: 'session-1',

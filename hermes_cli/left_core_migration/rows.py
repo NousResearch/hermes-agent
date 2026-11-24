@@ -12,9 +12,8 @@ from typing import Callable
 
 from hermes_cli.left_core_migration.homes import _isolation_notice
 from hermes_cli.left_core_migration.platform_use import (
-    _core_platforms_except, _dingtalk_notice, _labs_notice, _wecom_notice, _weixin_notice, _yuanbao_notice,
-    dingtalk_in_use, homeassistant_in_use, qqbot_in_use, wecom_callback_in_use, wecom_in_use, weixin_in_use,
-    yuanbao_in_use,
+    _core_platforms_except, _dingtalk_notice, _labs_notice, _wecom_notice, _weixin_notice, dingtalk_in_use,
+    homeassistant_in_use, qqbot_in_use, wecom_callback_in_use, wecom_in_use, weixin_in_use, yuanbao_in_use,
 )
 from hermes_cli.left_core_migration.feature_use import (
     agent_imports_in_use, camofox_in_use, google_meet_in_use, langfuse_in_use, singularity_in_use, spotify_in_use,
@@ -226,7 +225,7 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
                      "YUANBAO_HOME_CHANNEL_NAME"),
         toolsets=("yuanbao",), own_platform_only=True,
         legacy_toolsets=("hermes-yuanbao", "hermes-gateway"),
-        platform="yuanbao", enable_env=("YUANBAO_APP_ID", "YUANBAO_APP_SECRET"), notice=_yuanbao_notice,
+        platform="yuanbao", enable_env=("YUANBAO_APP_ID", "YUANBAO_APP_SECRET"), notice=_labs_notice("yuanbao", "Yuanbao"),
     ),
     LeftCoreFeature(
         # The strip set is core's: CLIENT_SECRET as a secret, the rest as provider env (Tier 2), as on main.

@@ -105,7 +105,10 @@ _RESETS_AT_RE = re.compile(
 # Z.AI's plan limits state their reset in China time without saying so: "Usage limit reached for 5 hour. Your
 # limit will reset at 2026-09-04 19:01:25" (codes 1308/1310, docs.z.ai/api-reference/api-code, #103038).
 _ZAI_PLAN_LIMIT_RE = re.compile(r"limit (?:reached for [^.]{1,40}|exhausted)\.\s*your limit will $", re.IGNORECASE)
-_RETRY_AFTER_SECONDS_RE = re.compile(r"retry\s+(?:after\s+)?(\d+(?:\.\d+)?)\s*(?:sec|secs|seconds|s\b)", re.IGNORECASE)
+# "retry after 42 s", "retry 42 seconds", and OpenCode Go's capacity 429 "retry shortly (after 42 s)".
+_RETRY_AFTER_SECONDS_RE = re.compile(
+    r"\bretry\s+(?:shortly\s*\(?\s*)?(?:after\s+)?(\d+(?:\.\d+)?)\s*(?:seconds?|secs?|s)\b", re.IGNORECASE,
+)
 # The plan usage-limit body field as it appears once stringified: ``'resets_in_seconds': 30995``.
 # Match a whole field, never the magnitude of a negative or the prefix of a malformed value.
 _RESETS_IN_SECONDS_FIELD_RE = re.compile(
@@ -569,9 +572,11 @@ def in_flight_credit_hold(error: Any) -> Optional[dict[str, Any]]:
 
 def provider_retry_after_seconds(error: Any) -> Optional[float]:
     """Provider-declared cooldown: the ``Retry-After`` header, else a ``retry_after`` body field
-    (top level or nested under ``error``), else the header OpenRouter repeats in a credit hold's metadata.
-    None when absent, unparseable or zero: a zero or expired cooldown carries no usable wait, and treating
-    it as one would hot-loop the provider."""
+    (top level or nested under ``error``), else the header OpenRouter repeats in a credit hold's metadata,
+    else an explicit "retry [shortly] (after) N s" in the error text (OpenCode Go puts its capacity wait
+    only there, #145899). A "resets in" quota window is not a retry request and stays out. None when absent,
+    unparseable or zero: a zero or expired cooldown carries no usable wait, and treating it as one would
+    hot-loop the provider."""
     error = retry_error_source(error)
     value = parse_retry_after_seconds(getattr(getattr(error, "response", None), "headers", None))
     if not value:
@@ -583,4 +588,6 @@ def provider_retry_after_seconds(error: Any) -> Optional[float]:
                 # A top-level retry_after can coexist with a nested error object.
                 value = parse_retry_after_seconds(body.get("retry_after"))
             value = value or parse_retry_after_seconds((in_flight_credit_hold(body) or {}).get("headers"))
+    if not value and (hint := _RETRY_AFTER_SECONDS_RE.search(_error_text(error))):
+        value = float(hint.group(1))
     return value if value is not None and value > 0 else None

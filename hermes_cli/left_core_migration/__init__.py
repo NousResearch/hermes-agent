@@ -57,7 +57,9 @@ from hermes_cli.left_core_migration.feature_use import (
 from hermes_cli.left_core_migration.provider_use import (
     copilot_in_use, copilot_relogin_notice, google_in_use, providers_selected, routes_at_hosts,
 )
-from hermes_cli.left_core_migration.rows import LEFT_CORE, LEFT_CORE_TERMINAL_KEYS, LeftCoreFeature, feature_in_use
+from hermes_cli.left_core_migration.rows import (
+    LEFT_CORE, LEFT_CORE_TERMINAL_KEYS, LeftCoreFeature, feature_in_use, legacy_bundle_toolsets,
+)
 from hermes_cli.left_core_migration.hints import (
     host_install_hint, launch_env_names, legacy_plugin_alias, legacy_plugin_keys, moved_command_hint,
     moved_plugin_hint, platform_home_env_var, platform_install_command, platform_install_hint, profile_env_names,
@@ -94,6 +96,7 @@ __all__ = [
     "langfuse_in_use",
     "launch_env_names",
     "left_core_unfinished",
+    "legacy_bundle_toolsets",
     "legacy_plugin_alias",
     "legacy_plugin_keys",
     "migrate_all_homes",

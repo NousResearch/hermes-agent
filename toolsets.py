@@ -231,7 +231,8 @@ TOOLSETS = {
 # A saved selection naming one (a cron job's ``enabled_toolsets``, a ``platform_toolsets`` row, delegation) still
 # resolves to the core tools it carried; they stay out of TOOLSETS, ``hermes-gateway`` and every listing so no
 # surface advertises an adapter core no longer ships.
-RETIRED_CORE_BUNDLES = {"hermes-weixin": _bundle("Weixin toolset (retired; Weixin is the weixin plugin)")}
+RETIRED_CORE_BUNDLES = {"hermes-weixin": _bundle("Weixin toolset (retired; Weixin is the weixin plugin)"),
+                        "hermes-qqbot": _bundle("QQBot toolset (retired; QQ Bot is the qqbot plugin)")}
 
 # Toolset -> the session platforms it exists for, from the specs that carry ``platforms``.
 TOOLSET_SESSION_PLATFORMS = {name: spec["platforms"] for name, spec in TOOLSETS.items() if "platforms" in spec}

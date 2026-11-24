@@ -72,7 +72,6 @@ function assistantMessage(id: string, text: string): ChatMessage {
 function chatProps() {
   return {
     gateway: null,
-    maxVoiceRecordingSeconds: 120,
     onAddContextRef: vi.fn(),
     onAddUrl: vi.fn(),
     onAttachDroppedItems: vi.fn(),

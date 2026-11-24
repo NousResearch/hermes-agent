@@ -47,8 +47,8 @@ from __future__ import annotations
 
 from hermes_cli.left_core_migration.homes import platform_configured_on, plugin_present
 from hermes_cli.left_core_migration.platform_use import (
-    CredField, dingtalk_in_use, homeassistant_in_use, platform_in_use, wecom_callback_in_use, wecom_in_use,
-    weixin_in_use, yuanbao_in_use,
+    CredField, dingtalk_in_use, homeassistant_in_use, platform_in_use, qqbot_in_use, wecom_callback_in_use,
+    wecom_in_use, weixin_in_use, yuanbao_in_use,
 )
 from hermes_cli.left_core_migration.feature_use import (
     agent_imports_in_use, camofox_in_use, google_meet_in_use, langfuse_in_use, singularity_in_use, spotify_in_use,
@@ -105,6 +105,7 @@ __all__ = [
     "provider_install_hint",
     "provider_left_core",
     "providers_selected",
+    "qqbot_in_use",
     "record_core_use",
     "recover_at_startup",
     "recover_for_command",

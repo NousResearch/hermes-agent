@@ -136,6 +136,15 @@ def _weixin_notice(home: Path, *, process_env: bool = False) -> str:
     return ""
 
 
+# QQ Bot: core's is_connected took app_id + client_secret from the block's extra, else QQ_APP_ID + QQ_CLIENT_SECRET.
+# ``hermes-qqbot`` carried only core tools; selected for another platform it is still use, as hermes-homeassistant
+# was: it resolves again once the plugin registers the platform.
+qqbot_in_use = platform_in_use(
+    "qqbot", plugin_keys=("platforms/qqbot", "qqbot-platform"),
+    cred_sets=((("app_id", "QQ_APP_ID"), ("client_secret", "QQ_CLIENT_SECRET")),),
+    toolsets=("hermes-qqbot",))
+
+
 # DingTalk: core's ``_is_connected`` / env gate needed Client ID + Client Secret (block ``extra`` or env). Its
 # ``hermes-dingtalk`` bundle carried only core tools; a platform that selected it keeps resolving it once the
 # plugin registers the platform. A bare ``dingtalk`` in plugins.disabled did not stop core's adapter. The
@@ -220,3 +229,17 @@ def _dingtalk_notice(home: Path, *, process_env: bool = False) -> str:
     # As for Yuanbao: the automatic install keeps a bare ``dingtalk`` in plugins.disabled (which core's adapter
     # ignored), and its kept-off notice (_install_locked) names the enable command.
     return _DINGTALK_NOTICE
+
+
+def _labs_notice(plugin: str, label: str) -> Callable[..., str]:
+    """A Labs plugin's migration notice, plus the sentence for a bare *plugin* left in ``plugins.disabled``
+    after the install (core's adapter ignored that name; the catalog plugin does not), as Yuanbao's."""
+    base = (f"{label} is now a Hermes Labs plugin: built by Nous Research, not supported, and likely not "
+            "maintained going forward. Fixes from the community are welcome.")
+
+    def notice(home: Path, *, process_env: bool = False) -> str:
+        if plugin_present(plugin, home) and _plugins_listed(home, (plugin,))[1]:
+            return (f"{base} plugins.disabled lists '{plugin}', which now turns {label} off; "
+                    f"remove it to keep using {label}.")
+        return base
+    return notice

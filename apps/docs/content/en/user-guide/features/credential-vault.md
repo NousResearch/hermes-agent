@@ -120,6 +120,29 @@ cannot spend. Address fills need no confirmation. Card and address values are
 written straight into their fields like the password; only a login's identifier
 is ever typed as browser input.
 
+## Asking before a login fills
+
+Logins fill without a prompt by default. To be asked first on sensitive sites,
+list them under `vault.confirm_logins`; every fill there shows the same approval
+prompt as a card, and declining writes nothing.
+
+```bash
+hermes vault confirm bank.example mail.example   # add sites (subdomains included)
+hermes vault confirm                             # show the list
+hermes vault confirm --remove mail.example
+hermes vault confirm "*"                         # ask before every login
+hermes vault confirm --all-profiles bank.example # the default profile and every profile
+```
+
+```yaml
+vault:
+  confirm_logins: ["https://bank.example", "*"]
+```
+
+A listed site covers its subdomains (`bank.example` also covers
+`www.bank.example`). Headless sessions cannot approve, so a listed login is
+refused there. The list is read on every fill, so edits apply without a restart.
+
 ## Managing what's saved
 
 - **Desktop or Webapp → Settings → Passwords & Logins**: view saved items, add or
@@ -130,7 +153,7 @@ is ever typed as browser input.
   Settings checks the lock state every 30 seconds and when the window regains
   focus. Locking a manager hides only its logins, not local, browser or plugin logins.
 - **CLI**: `hermes vault list`, `hermes vault add`, `hermes vault rm <handle>`,
-  `hermes vault sources`, `hermes vault key`.
+  `hermes vault sources`, `hermes vault key`, `hermes vault confirm`.
 
 Items live encrypted under `~/.hermes/vault/`, scoped to the agent. Labels,
 site origins and login identifiers are visible metadata; passwords and card
@@ -190,7 +213,8 @@ That is why keychain storage is opt-in rather than the default.
 ## Headless sessions
 
 Cron jobs, webhooks, the API server and `hermes chat -q` have nobody to answer a
-prompt. Saved local logins keep working there; a locked password manager reports
+prompt. Saved local logins keep working there (except sites in
+`vault.confirm_logins`, which are refused); a locked password manager reports
 `unavailable_in_this_session` and a missing login reports `prompt_unavailable`.
 For jobs in the same gateway, unlock Bitwarden in Settings first. An unlock
 is not shared with a separate process.

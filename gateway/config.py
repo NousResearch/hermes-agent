@@ -370,7 +370,7 @@ def _plugin_platform_trait(platform_value: str, home: Optional[Path], discover: 
     """*read(entry)* of the registered plugin ``PlatformEntry`` for *platform_value*, else ``read(None)``.
     Plugins register per profile home, so a caller outside the owning profile's scope (a multiplexed
     secondary, another profile's dashboard row) passes *home*: the lookup then runs in that home's registry
-    scope. *discover* also runs that home's plugin discovery first (a migration preflight that may never
+    scope, and only there. *discover* also runs that home's plugin discovery first (a migration preflight that may never
     have loaded it); never for a parked profile, whose plugins must not run in this process. A lookup by
     name imports a deferred adapter, as every registry read does."""
     from agent.runtime_scope import bind_profile_scope
@@ -380,7 +380,12 @@ def _plugin_platform_trait(platform_value: str, home: Optional[Path], discover: 
         from gateway.platform_registry import platform_registry
         if discover:
             discover_plugins()  # idempotent per profile scope
-        return read(platform_registry.get(platform_value))
+        entry = platform_registry.get(platform_value)
+        if entry is None and home is None:
+            # No owner named: the trait describes the adapter, so an entry another profile loaded answers
+            # (a plugin only a secondary installed, read while wiring that secondary from the launch scope).
+            entry = platform_registry.loaded_entry_any_scope(platform_value)
+        return read(entry)
     try:
         if home is None:
             return lookup()
@@ -402,10 +407,15 @@ def platform_binds_port(platform_value: str, extra: Optional[dict] = None, *, ho
 
     def read(entry) -> bool:
         binds = getattr(entry, "binds_port_fn", None)
-        if binds is not None:
+        if binds is None:
+            port = tuple(getattr(entry, "listen_port", ()) or ())
+            return len(port) == 2
+        try:
             return bool(binds(extra or {}))
-        port = tuple(getattr(entry, "listen_port", ()) or ())
-        return len(port) == 2
+        except Exception:  # plugin code: a broken check must not stop the other adapters' startup
+            logger.warning("binds_port_fn for %s raised; treating it as not binding a port", platform_value,
+                           exc_info=True)
+            return False
     return bool(_plugin_platform_trait(platform_value, home, discover, read))
 
 _DISCORD_CHANNEL_LINK_RE = re.compile(

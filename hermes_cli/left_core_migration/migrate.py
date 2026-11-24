@@ -216,6 +216,8 @@ def _record_migration(home: Path, feature: LeftCoreFeature) -> None:
         for platform, selection in selections.items():
             if selection is None and platform not in feature.off_platforms:
                 continue  # no (valid) saved list: core's default composite carried the toolsets
+            if feature.native_on_own_platform and platform == feature.platform:
+                continue
             carried = _core_carried(feature, selection) if selection is not None else set()
             current = known.get(platform) if isinstance(known.get(platform), list) else []
             if missing := [ts for ts in feature.toolsets if ts not in current and ts not in carried]:

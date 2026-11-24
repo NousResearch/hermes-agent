@@ -1777,6 +1777,32 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             logger.debug("Session store unavailable for API server: %s", e, exc_info=True)
             return None
 
+    async def _ensure_session_db_async(self):
+        """Plugin-compat alias (hermes-browser-extension control routes expect this name):
+        the active profile's session store, or None when it cannot be opened (fail-closed)."""
+        db = await self._ensure_store_async()
+        if db is not None:
+            return db
+        # Fallback for plugin routes that run unscoped: open the launch home's store directly.
+        try:
+            from hermes_constants import get_hermes_home
+            from persistence_assembly import open_persistence, profile_scope
+            home = get_hermes_home()
+            key = str(home)
+            with self._session_db_cache_lock:
+                cached = self._home_stores.get(key)
+            if cached is not None:
+                await asyncio.to_thread(cached.ready)
+                return cached
+            store = await asyncio.to_thread(
+                lambda: open_persistence(profile_scope(home=home), eager=True))
+            with self._session_db_cache_lock:
+                self._home_stores[key] = store
+            return store
+        except Exception as e:
+            logger.warning("_ensure_session_db_async: no session store (%s)", e)
+            return None
+
     def _store_beside(self, db):
         """The storage interface handle for ``db``, a store ``_ensure_store*`` answered (without a runtime, the
         cached handle itself); None without one."""

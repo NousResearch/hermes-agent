@@ -211,16 +211,6 @@ def _core_platforms_except(platform: str, *others: str) -> tuple[str, ...]:
     return tuple(sorted({*PLATFORMS, *bundled, *_GATEWAY_ONLY_PLATFORMS, "acp", *others} - {platform}))
 
 
-_YUANBAO_NOTICE = ("Yuanbao is now a Hermes Labs plugin: built by Nous Research, not supported, and likely not "
-                   "maintained going forward. Fixes from the community are welcome.")
-
-
-def _yuanbao_notice(home: Path, *, process_env: bool = False) -> str:
-    # Core's adapter ignored a bare ``yuanbao`` in plugins.disabled; the catalog plugin does not, and the
-    # automatic install keeps the entry: its kept-off notice (_install_locked) names the enable command.
-    return _YUANBAO_NOTICE
-
-
 _DINGTALK_NOTICE = ("DingTalk is now a Hermes Labs plugin: built by Nous Research, not supported, and likely not "
                     "maintained going forward. Fixes from the community are welcome.")
 
@@ -232,14 +222,12 @@ def _dingtalk_notice(home: Path, *, process_env: bool = False) -> str:
 
 
 def _labs_notice(plugin: str, label: str) -> Callable[..., str]:
-    """A Labs plugin's migration notice, plus the sentence for a bare *plugin* left in ``plugins.disabled``
-    after the install (core's adapter ignored that name; the catalog plugin does not), as Yuanbao's."""
+    """A Labs plugin's migration notice. Core's adapter ignored a bare *plugin* in ``plugins.disabled``; the
+    catalog plugin does not, and the automatic install keeps the entry: its kept-off notice (_install_locked)
+    names the enable command."""
     base = (f"{label} is now a Hermes Labs plugin: built by Nous Research, not supported, and likely not "
             "maintained going forward. Fixes from the community are welcome.")
 
     def notice(home: Path, *, process_env: bool = False) -> str:
-        if plugin_present(plugin, home) and _plugins_listed(home, (plugin,))[1]:
-            return (f"{base} plugins.disabled lists '{plugin}', which now turns {label} off; "
-                    f"remove it to keep using {label}.")
         return base
     return notice

@@ -48,7 +48,7 @@ from agent.session_activity import ActivityProvenance, AwakeIdleMeter
 from hermes_cli.config import config_exists
 from hermes_cli.terminal_env import apply_terminal_env
 from gateway.run_common import _csv_or_list_to_set
-from gateway.response_filters import storage_failure_reply
+from gateway.response_filters import is_machinery_display_kind, storage_failure_reply
 from gateway.run_resume_evidence import unanswered_tool_calls_record
 from hermes_cli.fallback_config import pre_agent_fallback_notice
 from gateway.turn_executor import drain_workers
@@ -1246,7 +1246,6 @@ def _build_gateway_agent_history(
     agent_history: list[dict[str, Any]] = []
     observed_group_context: list[str] = []
     separate_observed_context = _uses_telegram_observed_group_context(channel_prompt)
-
     for msg in history or []:
         role = msg.get("role")
         # session_meta rows are transcript logging, not LLM input; the agent rebuilds its own system prompt.
@@ -1282,7 +1281,8 @@ def _build_gateway_agent_history(
                     continue
             # Keep user timestamps for the stale-dangerous-confirmation stripper in agent/compaction/assembly.py.
             entry = _build_replay_entry(role, content, msg, preserve_timestamp=(role == "user"))
-            if inject_timestamps and role == "user" and isinstance(content, str) and not is_compaction_scaffolding(msg):
+            if (inject_timestamps and role == "user" and isinstance(content, str) and not is_compaction_scaffolding(msg)
+                    and not is_machinery_display_kind(msg.get("display_kind"))):
                 rendered = _render_msg_ts(content, replay_timestamp, tz=_msg_tz)
                 # Keep a sidecar sent under this stamp; re-stamp one holding the only copy of a vision note.
                 sidecar, stamp = entry.get("api_content"), rendered.removesuffix(content)

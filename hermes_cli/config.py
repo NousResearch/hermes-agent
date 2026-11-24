@@ -2789,7 +2789,7 @@ _OPEN_DICT_TOP_LEVEL_KEYS = frozenset({
 _SCHEMA_DEFINED_DICT_KEYS = frozenset({
     # Platform configs — PlatformConfig dataclass + dynamic extras
     "discord", "telegram", "slack", "whatsapp", "signal", "mattermost",
-    "matrix", "feishu", "bluebubbles", "qqbot",
+    "matrix", "feishu", "weixin", "bluebubbles", "qqbot",
     "email", "sms",
     # MCP server template / dynamic auth dicts
     "sessions", "checkpoints",

@@ -1253,6 +1253,43 @@ class TestSecondaryProfileHookRegistration:
         assert ("webhook", profile_cfg) in seen
 
 
+class TestTransportTraitsAcrossProfiles:
+    """A transport trait describes the adapter, not a profile: an entry loaded only in one profile's scope
+    answers from every scope (the launch profile wiring a secondary's adapter, a turn routed elsewhere)."""
+
+    def test_an_entry_loaded_only_in_a_secondary_answers_from_the_launch_scope(self, tmp_path):
+        from gateway.config import platform_binds_port
+        from gateway.platform_registry import PlatformEntry, platform_registry, registered_trait
+        from hermes_constants import hermes_home_key
+
+        secondary = tmp_path / "profiles" / "reviewer"
+        secondary.mkdir(parents=True)
+        platform_registry.register(PlatformEntry(
+            name="modebinder", label="Mode binder", adapter_factory=lambda cfg: None, check_fn=lambda: True,
+            binds_port_fn=lambda extra: extra.get("connection_mode") == "webhook", thread_reply_anchor=True),
+            scope=hermes_home_key(secondary))
+        try:
+            assert platform_binds_port("modebinder", {"connection_mode": "webhook"}) is True
+            assert registered_trait("modebinder", "thread_reply_anchor", False) is True
+        finally:
+            platform_registry.unregister("modebinder", scope=hermes_home_key(secondary))
+
+    def test_a_raising_binds_port_fn_reads_as_no_port(self):
+        from gateway.config import platform_binds_port
+        from gateway.platform_registry import PlatformEntry, platform_registry
+
+        def broken(extra):
+            raise RuntimeError("plugin bug")
+
+        platform_registry.register(PlatformEntry(
+            name="brokenbinder", label="Broken", adapter_factory=lambda cfg: None, check_fn=lambda: True,
+            binds_port_fn=broken))
+        try:
+            assert platform_binds_port("brokenbinder", {"connection_mode": "webhook"}) is False
+        finally:
+            platform_registry.unregister("brokenbinder")
+
+
 class TestPluginPortBindingConditional:
     """A plugin platform that binds a port only in one connection mode declares it on its PlatformEntry
     (``binds_port_fn``); core keeps no per-name table (#52563's websocket-vs-webhook rule)."""

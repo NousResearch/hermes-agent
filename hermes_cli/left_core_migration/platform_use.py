@@ -262,8 +262,13 @@ _FEISHU_NOTICE = ("Feishu / Lark is now a Hermes Labs plugin: built by Nous Rese
 
 
 def _feishu_notice(home: Path, *, process_env: bool = False) -> str:
+    from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
+    notice = _FEISHU_NOTICE
     # Core's adapter ignored a bare ``feishu`` in plugins.disabled; the catalog plugin does not (see _yuanbao_notice).
     if plugin_present("feishu", home) and _plugins_listed(home, ("feishu",))[1]:
-        return (f"{_FEISHU_NOTICE} plugins.disabled lists 'feishu', which now turns Feishu off; "
-                "remove it to keep using Feishu.")
-    return _FEISHU_NOTICE
+        notice += " plugins.disabled lists 'feishu', which now turns Feishu off; remove it to keep using Feishu."
+    # The bundled adapter was exempt from host isolation; a catalog platform adapter cannot run in the host.
+    if isolation_mode(_read_config(home)) == ISOLATION_HOST:
+        notice += (" This profile sets plugins.isolation: host, where platform adapters cannot load: Feishu "
+                   "stays off until the profile loads plugins in-process.")
+    return notice

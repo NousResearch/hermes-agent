@@ -70,6 +70,9 @@ class LeftCoreFeature:
     # naming one disabled those tools; neither name reaches them now, so the one-time scope conversion disables
     # the plugin's toolsets there too. Unlike *replaces_toolsets*, nothing else is turned off.
     legacy_toolsets: tuple[str, ...] = ()
+    # The toolsets were not in core's CONFIGURABLE_TOOLSETS, so ``_recover_platform_native_toolsets`` re-added
+    # them to *platform*'s own saved list whatever it named: they stay on there.
+    native_on_own_platform: bool = False
     # Gateway platform the plugin ships: a running gateway serves it only after a restart.
     platform: str = ""
     # Channel ownership core declared for that platform, kept while the plugin is absent (migration
@@ -292,7 +295,7 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
         secret_env=("FEISHU_APP_SECRET", "FEISHU_ENCRYPT_KEY", "FEISHU_VERIFICATION_TOKEN"),
         private_env=FEISHU_PRIVATE_ENV,
         toolsets=("feishu_doc", "feishu_drive"), off_platforms=_FEISHU_OFF_PLATFORMS,
-        legacy_toolsets=("hermes-feishu", "hermes-gateway"),
+        legacy_toolsets=("hermes-feishu", "hermes-gateway"), native_on_own_platform=True,
         platform="feishu", enable_env=("FEISHU_APP_ID", "FEISHU_APP_SECRET"), notice=_feishu_notice,
     ),
 )

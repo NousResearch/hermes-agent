@@ -279,7 +279,9 @@ class RepetitionTurn:
     cuts: int = 0
     recoveries: int = 0
     cut_at_chars: list[int] = field(default_factory=list)
-    repeated: list[str] = field(default_factory=list)
+    # Counts only: the turn result is stored and forwarded, and reasoning is private on most routes
+    # (the folded text would also slip past the case-sensitive secret redaction).
+    repeated_counts: list[int] = field(default_factory=list)
 
     def note_cut(self, cut: RepetitionCut | None) -> None:
         self.cuts += 1
@@ -287,12 +289,11 @@ class RepetitionTurn:
             return
         if cut.chars is not None:
             self.cut_at_chars.append(cut.chars)
-        units = (unit[:_FEEDBACK_UNIT_CHARS] for _, unit in cut.repeated[:2])
-        self.repeated.extend(unit for unit in units if unit not in self.repeated)
+        self.repeated_counts.extend(count for count, _ in cut.repeated[:2])
 
     def summary(self) -> dict[str, Any]:
         return {"cuts": self.cuts, "recoveries": self.recoveries, "cut_at_chars": list(self.cut_at_chars),
-                "repeated": list(self.repeated)}
+                "repeated_counts": list(self.repeated_counts)}
 
 
 def repetition_turn(agent: Any) -> RepetitionTurn:
@@ -306,9 +307,6 @@ def repetition_result(agent: Any) -> dict[str, Any]:
     """``{"repetition": ...}`` to merge into the turn result when the turn had a repetition cut, else {}."""
     turn = getattr(agent, "_repetition_turn", None)
     return {"repetition": turn.summary()} if isinstance(turn, RepetitionTurn) else {}
-
-
-_FEEDBACK_UNIT_CHARS = 160
 
 
 def recovery_feedback(repeated: Sequence[tuple[int, str]] | None) -> str:

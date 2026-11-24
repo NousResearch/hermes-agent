@@ -220,7 +220,9 @@ def test_circling_reasoning_is_cut_and_the_turn_recovers_with_feedback(endpoint,
     repetition = result["repetition"]
     assert (repetition["cuts"], repetition["recoveries"]) == (1, 1)
     assert 8_000 <= repetition["cut_at_chars"][0] < len(_restated_plan(80))
-    assert any(statement.lower() in unit for unit in repetition["repeated"] for statement in _PLAN)
+    # Counts only: the result is stored and forwarded, and the reasoning is private.
+    assert not any(statement.lower() in json.dumps(repetition).lower() for statement in _PLAN)
+    assert max(repetition["repeated_counts"]) >= 3
     assert guard_decisions == [("block", "circling_reasoning_cut"), ("retry", "repetition_recovery")]
 
 

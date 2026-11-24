@@ -155,6 +155,26 @@ class TestReasoningStreamWatch:
         assert any(watch.feed(f"step {i}. ", loop * 10) for i in range(2_000))
 
 
+def test_the_turn_summary_keeps_a_repeated_secret_out_of_the_stored_result():
+    """The summary is merged into the turn result, which the gateway stores after a case-sensitive
+    secret redaction: folded reasoning text would carry a lowercased key straight past it."""
+    from gateway.session_results import _redacted
+
+    from agent.circling_guard import RepetitionTurn
+
+    key = "AKIAIOSFODNN7EXAMPLE"
+    lap = f"The credential in the env file is {key} and I need to check it once more.\n" + "".join(
+        f"Step {i}: re-read the configuration loader and compare the values again.\n" for i in range(4))
+    watch = ReasoningStreamWatch()
+    assert _fired_at(watch, lap * 200) is not None
+    turn = RepetitionTurn()
+
+    turn.note_cut(watch.cut("reasoning"))
+
+    assert key.lower() not in str(_redacted(turn.summary())).lower()
+    assert max(turn.summary()["repeated_counts"]) >= 3
+
+
 class TestConfig:
     def test_missing_section_gives_the_defaults(self):
         agent = SimpleNamespace()

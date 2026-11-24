@@ -26,7 +26,7 @@ description: "通过 Telegram、Discord、Slack、WhatsApp、Signal、SMS、Emai
 | Mattermost | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
 | Matrix | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | DingTalk（Labs 插件） | — | ✅ | ✅ | — | ✅ | — | ✅ |
-| Feishu/Lark（Labs 插件） | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Feishu/Lark（插件） | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | WeCom（官方插件） | ✅ | ✅ | ✅ | — | — | — | — |
 | WeCom Callback（官方插件） | — | — | — | — | — | — | — |
 | Weixin（插件） | ✅ | ✅ | ✅ | — | — | ✅ | ✅ |
@@ -438,7 +438,7 @@ launchd plist 是静态的——如果你在配置网关后安装了新工具（
 | Mattermost | `hermes-mattermost` | 完整工具，包括终端 |
 | Matrix | `hermes-matrix` | 完整工具，包括终端 |
 | DingTalk（Labs 插件） | `hermes-dingtalk` | 完整工具，包括终端，由 `dingtalk` Hermes Labs 插件提供 |
-| Feishu/Lark（Labs 插件） | `hermes-feishu` | 完整工具 + `feishu` Hermes Labs 插件提供的 `feishu_doc` / `feishu_drive` 文档评论工具 |
+| Feishu/Lark（插件） | `hermes-feishu` | 完整工具 + 官方 `feishu` 插件提供的 `feishu_doc` / `feishu_drive` 文档评论工具 |
 | WeCom（官方插件） | `hermes-wecom` | 完整工具，包括终端，由 `wecom` 插件提供 |
 | WeCom Callback（官方插件） | `hermes-wecom-callback` | 完整工具，包括终端，由 `wecom` 插件提供 |
 | Weixin（插件） | `hermes-weixin` | 完整工具，包括终端，由官方 `weixin` 插件提供（默认安装） |
@@ -562,7 +562,7 @@ display:
 - [Mattermost 配置](mattermost.md)
 - [Matrix 配置](matrix.md)
 - [DingTalk](dingtalk.md)（Hermes Labs 插件）
-- [Feishu/Lark](feishu.md)（Hermes Labs 插件）
+- [Feishu/Lark](feishu.md)（官方插件）
 - [WeCom](wecom.md)（官方插件）
 - [WeCom Callback](wecom-callback.md)（官方插件）
 - [Weixin（微信）](weixin.md)（官方插件，默认安装）

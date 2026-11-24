@@ -1911,11 +1911,6 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, GroupAccessGrants, VoiceRe
     fatal_error_code = property(lambda self: self._fatal_error_code)
     fatal_error_retryable = property(lambda self: self._fatal_error_retryable)
 
-    def _should_auto_tts_for_chat(self, chat_id: str) -> bool:
-        """Explicit /voice on|tts wins over off, then fall back to voice.auto_tts (#16007)."""
-        return chat_id in self._auto_tts_enabled_chats or (
-            chat_id not in self._auto_tts_disabled_chats and bool(self._auto_tts_default))
-
     def set_fatal_error_handler(self, handler: "Callable[[BasePlatformAdapter], Awaitable[None] | None]") -> None:
         self._fatal_error_handler = handler
 

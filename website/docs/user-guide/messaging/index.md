@@ -45,7 +45,7 @@ connected. An enabled platform can correctly show **Messaging gateway stopped**.
 | Mattermost | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
 | Matrix | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | DingTalk (Labs plugin) | — | ✅ | ✅ | — | ✅ | — | ✅ |
-| Feishu/Lark | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Feishu/Lark (Labs plugin) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | WeCom (Labs plugin) | ✅ | ✅ | ✅ | — | — | — | — |
 | WeCom Callback (Labs plugin) | — | — | — | — | — | — | — |
 | Weixin (plugin) | ✅ | ✅ | ✅ | — | — | ✅ | — |
@@ -85,7 +85,7 @@ flowchart TB
             mm[Mattermost]
             mx[Matrix]
             dt["DingTalk (plugin)"]
-    fs[Feishu/Lark]
+    fs["Feishu/Lark (plugin)"]
     wc[WeCom]
     wcb[WeCom Callback]
     wx["Weixin (plugin)"]
@@ -842,7 +842,7 @@ Each platform has its own toolset:
 | Mattermost | `hermes-mattermost` | Full tools including terminal |
 | Matrix | `hermes-matrix` | Full tools including terminal |
 | DingTalk (Labs plugin) | `hermes-dingtalk` | Full tools including terminal, from the `dingtalk` Hermes Labs plugin |
-| Feishu/Lark | `hermes-feishu` | Full tools including terminal |
+| Feishu/Lark (Labs plugin) | `hermes-feishu` | Full tools + the `feishu_doc` / `feishu_drive` document-comment tools from the `feishu` Hermes Labs plugin |
 | WeCom (Labs plugin) | `hermes-wecom` | Full tools including terminal, from the `wecom` Hermes Labs plugin |
 | WeCom Callback (Labs plugin) | `hermes-wecom-callback` | Full tools including terminal, from the `wecom` Hermes Labs plugin |
 | Weixin (plugin) | `hermes-weixin` | Full tools including terminal, from the official `weixin` plugin (installed by default) |
@@ -1100,7 +1100,7 @@ Defaults to `false`. Only platforms whose adapter implements `delete_message` ho
 - [Mattermost Setup](mattermost.md)
 - [Matrix Setup](matrix.md)
 - [DingTalk](dingtalk.md) (Hermes Labs plugin)
-- [Feishu/Lark Setup](feishu.md)
+- [Feishu/Lark](feishu.md) (Hermes Labs plugin)
 - [WeCom](wecom.md) (Hermes Labs plugin)
 - [WeCom Callback](wecom-callback.md) (Hermes Labs plugin)
 - [Weixin (WeChat)](weixin.md) (official plugin, installed by default)

@@ -240,3 +240,30 @@ def _qqbot_notice(home: Path, *, process_env: bool = False) -> str:
         return ("This profile sets plugins.isolation: host, where platform adapters cannot load: QQ Bot "
                 "stays off until the profile loads plugins in-process.")
     return ""
+
+
+# Feishu: core ran the adapter on FEISHU_APP_ID + FEISHU_APP_SECRET in env (its EnvCred row), or on a
+# ``platforms.feishu`` block whose extra carried ``app_id`` (its ``is_connected``). The feishu_doc /
+# feishu_drive tools are use wherever they were selected outside Feishu's own row.
+# The non-secret FEISHU_* names core's blocklist held (its manifest's optional_env + the enable pair).
+FEISHU_PRIVATE_ENV = ("FEISHU_APP_ID", "FEISHU_DOMAIN", "FEISHU_ALLOWED_USERS", "FEISHU_ALLOW_ALL_USERS",
+                      "FEISHU_HOME_CHANNEL", "FEISHU_HOME_CHANNEL_NAME")
+
+feishu_in_use = platform_in_use(
+    "feishu", plugin_keys=("platforms/feishu", "feishu-platform"),
+    cred_sets=((("", "FEISHU_APP_ID"), ("", "FEISHU_APP_SECRET")), (("app_id",),)),
+    toolsets=("feishu_doc", "feishu_drive", "hermes-feishu"))
+
+# Core put the feishu_* tools in ``hermes-feishu`` only (and ``hermes-gateway``, which included it).
+_FEISHU_OFF_PLATFORMS = _core_platforms_except("feishu", "homeassistant", "yuanbao")
+
+_FEISHU_NOTICE = ("Feishu / Lark is now a Hermes Labs plugin: built by Nous Research, not supported. "
+                  "Fixes from the community are welcome.")
+
+
+def _feishu_notice(home: Path, *, process_env: bool = False) -> str:
+    # Core's adapter ignored a bare ``feishu`` in plugins.disabled; the catalog plugin does not (see _yuanbao_notice).
+    if plugin_present("feishu", home) and _plugins_listed(home, ("feishu",))[1]:
+        return (f"{_FEISHU_NOTICE} plugins.disabled lists 'feishu', which now turns Feishu off; "
+                "remove it to keep using Feishu.")
+    return _FEISHU_NOTICE

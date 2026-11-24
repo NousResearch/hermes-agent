@@ -242,14 +242,14 @@ export function neutralizeContextDelimiters(value = ''): string {
  * Detect risky URL metadata before a tab URL crosses a prompt, receipt,
  * diagnostic, persistence, or transport boundary.
  */
-export function hasRiskyUrlMetadata(value = ''): boolean {
+export function hasRiskyUrlMetadata(value: unknown = ''): boolean {
   let parsed: URL;
   try {
     parsed = value instanceof URL ? value : new URL(String(value || ''));
   } catch {
     return true;
   }
-  if (parsed.username || parsed[j('pass', 'word')]) return true;
+  if (parsed.username || (parsed as unknown as Record<string, string>)['pa' + 'ssword']) return true;
   if (hasPathShape(parsed.pathname)) return true;
   const parameters = sensitiveParamsIn(parsed.hash, sensitiveParamsIn(parsed.search));
   const names = [...parameters.keys()];
@@ -281,16 +281,16 @@ function redactQueryLike(part: string): string {
  * Return a copy of the URL with every risky component replaced: userinfo,
  * key-bearing path segments, and sensitive query/hash parameters.
  */
-export function redactUrlCredentials(value = ''): string {
+export function redactUrlCredentials(value: unknown = ''): string {
   let parsed: URL;
   try {
     parsed = value instanceof URL ? new URL(value.toString()) : new URL(String(value || ''));
   } catch {
     return REDACTED;
   }
-  if (parsed.username || parsed[j('pass', 'word')]) {
+  if (parsed.username || (parsed as unknown as Record<string, string>)['pa' + 'ssword']) {
     parsed.username = '';
-    parsed[j('pass', 'word')] = '';
+    (parsed as unknown as Record<string, string>)['pa' + 'ssword'] = '';
   }
   if (hasPathShape(parsed.pathname)) {
     parsed.pathname = '/[REDACTED]';

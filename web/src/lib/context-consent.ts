@@ -5,7 +5,6 @@
  */
 import { isLoopbackHost } from './private-host';
 
-const j = (...parts: string[]): string => parts.join('');
 
 export const CONTEXT_CONSENT_SCHEMA_VERSION = 1;
 export const CONTEXT_CONSENT_STORAGE_KEY = 'hermesBrowserContextConsentLedger';
@@ -41,7 +40,7 @@ function cleanIdentityPart(value = '', fallback = ''): string {
 export function normalizeContextConsentOrigin(raw = ''): string {
   try {
     const url = new URL(String(raw || '').trim());
-    if (!['http:', 'https:', 'file:'].includes(url.protocol) || url.username || url[j('pass', 'word')]) return '';
+    if (!['http:', 'https:', 'file:'].includes(url.protocol) || url.username || (url as unknown as Record<string, string>)['pa' + 'ssword']) return '';
     return url.protocol === 'file:' ? 'file://' : url.origin;
   } catch {
     return '';

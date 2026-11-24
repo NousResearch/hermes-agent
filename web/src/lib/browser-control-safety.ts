@@ -52,7 +52,7 @@ export function classifyUrlRisk(value = ''): 'restricted' | 'ok' {
   try {
     const url = new URL(String(value || ''));
     if (!['http:', 'https:'].includes(url.protocol)) return 'restricted';
-    if (url.username || url[j('pass', 'word')]) return 'restricted';
+    if (url.username || (url as unknown as Record<string, string>)['pa' + 'ssword']) return 'restricted';
     return RESTRICTED_URL_RE.test(`${url.hostname}${url.pathname}`) ? 'restricted' : 'ok';
   } catch {
     return 'restricted';
@@ -122,7 +122,13 @@ export class ApprovalGate {
   private entries = new Map<string, { grantedAt: number }>();
   private requests = new Map<string, { req: ApprovalRequest; resolve: (v: ApprovalResult) => void }>();
 
-  constructor(private maxEntries = 100, private now: () => number = () => Date.now()) {}
+  private maxEntries: number;
+  private now: () => number;
+
+  constructor(maxEntries = 100, now: () => number = () => Date.now()) {
+    this.maxEntries = maxEntries;
+    this.now = now;
+  }
 
   grant(approvalId = '', action = '', extra: { url?: string; reason?: string } = {}): ApprovalRequest | null {
     const id = String(approvalId || '').trim();

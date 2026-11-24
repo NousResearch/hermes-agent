@@ -527,7 +527,8 @@ def _end_turn_on_repetition_cut(st: _Trunc) -> TruncationVerdict:
     cut = getattr(st.response, "_repetition_cut", None)
     line, user_response, error = _REPETITION_STREAM_CUT
     recoveries = repetition_turn(agent).recoveries
-    if recoveries and recoveries >= getattr(agent, "_repetition_recovery_limit", DEFAULT_RECOVERY_ATTEMPTS):
+    spent = recoveries and recoveries >= getattr(agent, "_repetition_recovery_limit", DEFAULT_RECOVERY_ATTEMPTS)
+    if spent and (cut is None or cut.channel == "reasoning"):  # a visible-text cut is never recovered
         record_guardrail_decision(agent, "halt", "repetition_recovery_exhausted")
         logger.warning("%sRepetition cut again after %d recovery attempt(s): ending the turn",
                        agent.log_prefix, recoveries)

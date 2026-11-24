@@ -462,6 +462,19 @@ def test_a_visible_text_cut_ends_the_turn_without_counting_as_exhaustion(endpoin
     assert ("halt", "repetition_recovery_exhausted") not in guard_decisions
 
 
+def test_a_visible_text_cut_after_the_only_recovery_is_not_exhaustion(endpoint, guard_decisions):
+    """With the default single attempt already used, a visible-text cut still ends the turn on its own
+    account: it is never recovered, so the recovery budget did not stop it."""
+    loop = "The deploy is still pending; checking the status again now.\n" * 2000
+    server = endpoint(Reply(reasoning=_restated_plan(80)), Reply(content=loop))
+
+    result = _run(_agent(server))
+
+    assert (result["completed"], result["failure_reason"]) == (False, "truncated")
+    assert len(server.bodies) == 2
+    assert guard_decisions == [("block", "circling_reasoning_cut"), ("retry", "repetition_recovery")]
+
+
 def test_recovery_with_reasoning_off_disables_reasoning_on_the_retry_only(endpoint):
     _write_config("agent:\n  reasoning_effort: high\nrepetition_guard:\n  recovery:\n    reasoning: off\n")
     server = endpoint(Reply(reasoning=_restated_plan(80)), Reply(content=_ANSWER), Reply(content=_ANSWER))

@@ -32,6 +32,7 @@ from agent.errors import EmptyStreamError, RedirectRefusedError
 from agent.tool_history_as_text import tool_history_for_request
 
 from hermes_cli.version_info import get_version_info
+from agent.served_model import install_llm_response_hook
 
 
 # ``import anthropic`` is deliberately NOT at module top: the SDK costs ~220 ms of imports and
@@ -533,9 +534,10 @@ def _new_sdk_client(sdk, kwargs: dict[str, Any], headers: dict[str, str], route:
     merged.update(_custom_provider_extra_headers(route or kwargs.get("base_url"), *identity, kwargs.get("api_key") or kwargs.get("auth_token")))
     if merged:
         kwargs["default_headers"] = merged
+    client = install_llm_response_hook(sdk.Anthropic(**kwargs))
     if "http_client" in kwargs:  # the caller's transport (Entra bearer) keeps its own redirect policy
-        return sdk.Anthropic(**kwargs)
-    return _refuse_cross_origin_redirects(sdk.Anthropic(**kwargs))
+        return client
+    return _refuse_cross_origin_redirects(client)
 
 
 def _custom_provider_extra_headers(base_url, provider=None, requested_provider=None, api_key=None) -> dict[str, str]:
@@ -638,7 +640,9 @@ def build_anthropic_bedrock_client(region: str, timeout: float | None = None):
         max_retries=0,  # retry belongs to hermes's outer loop (honors Retry-After)
         default_headers={**_beta_header([*_COMMON_BETAS, _CONTEXT_1M_BETA]), **bedrock_guardrail_headers()},
     ))
-    return _pin_bedrock_auth(client, {"api_key": bearer or None, **aws_kwargs}, sdk.AnthropicBedrock.copy)
+    return install_llm_response_hook(
+        _pin_bedrock_auth(client, {"api_key": bearer or None, **aws_kwargs}, sdk.AnthropicBedrock.copy)
+    )
 
 
 def _pin_bedrock_auth(client: Any, auth: dict[str, Any], sdk_copy: Any) -> Any:

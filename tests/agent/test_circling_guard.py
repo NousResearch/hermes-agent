@@ -229,6 +229,29 @@ class TestConfig:
     def test_disabled_circling_is_none(self, enabled):
         assert settings_from_config({"enabled": enabled}) is None
 
+    @pytest.mark.parametrize("enabled", [0, 0.0])
+    def test_a_numeric_zero_disables_circling(self, enabled):
+        assert settings_from_config({"enabled": enabled}) is None
+        assert settings_from_config({"enabled": 1}) == CirclingSettings()
+
+    def test_the_section_itself_set_to_false_disables_circling(self):
+        agent = SimpleNamespace()
+
+        apply_repetition_guard_config(agent, {"circling": False})  # ``circling: off`` in YAML
+
+        assert agent._circling_settings is None
+
+    @pytest.mark.parametrize("huge", [10**19, 1e19, 1e308, "9999999999999999999999"])
+    def test_a_count_too_large_to_use_falls_back_to_the_default(self, huge):
+        settings = settings_from_config({"window_units": huge, "repeat_count": huge})
+
+        assert settings == CirclingSettings()
+        assert CirclingStreamWatch(settings).feed("a window must be constructible\n") is False
+        assert RecoverySettings.from_mapping({"max_attempts": huge}) == RecoverySettings()
+
+    def test_a_ratio_past_the_float_range_falls_back_to_the_default(self):
+        assert settings_from_config({"stale_ratio": 10**400}) == CirclingSettings()
+
     def test_bad_values_fall_back_to_the_defaults(self):
         d = CirclingSettings()
 
@@ -243,6 +266,44 @@ class TestConfig:
             assert RecoverySettings.from_mapping({"max_attempts": count}) == RecoverySettings()
             assert settings_from_config({"window_units": count}) == d
         assert RecoverySettings.from_mapping([1]) == RecoverySettings()
+
+    def test_bad_values_log_one_warning_naming_each_key_and_its_default(self, caplog):
+        section = {"circling": {"enabled": "maybe", "window_units": "wide", "stale_ratio": 10**400,
+                                "repeat_count": 3},
+                   "recovery": {"max_attempts": float("inf"), "reasoning": "sometimes"}}
+        agent = SimpleNamespace()
+
+        with caplog.at_level("WARNING", logger="agent.circling_guard"):
+            apply_repetition_guard_config(agent, section)
+
+        assert agent._circling_settings == CirclingSettings(repeat_count=3)
+        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        assert len(warnings) == 1
+        d = CirclingSettings()
+        for key, default in (("circling.enabled", True), ("circling.window_units", d.window_units),
+                             ("circling.stale_ratio", d.stale_ratio), ("recovery.max_attempts", 1),
+                             ("recovery.reasoning", "keep")):
+            assert f"repetition_guard.{key} -> {default!r}" in warnings[0]
+        assert "repeat_count" not in warnings[0]
+        assert not any(bad in warnings[0] for bad in ("maybe", "wide", "inf", "sometimes"))  # no config text
+
+    @pytest.mark.parametrize("section", [None, {}, {"circling": {"enabled": "off"}}, {"circling": False},
+                                         {"circling": {"window_units": "40", "min_chars": 0},
+                                          "recovery": {"max_attempts": 0, "reasoning": " OFF "}}])
+    def test_good_or_missing_values_log_nothing(self, section, caplog):
+        with caplog.at_level("WARNING", logger="agent.circling_guard"):
+            apply_repetition_guard_config(SimpleNamespace(), section)
+
+        assert not caplog.records
+
+    def test_a_section_that_is_not_a_mapping_is_named(self, caplog):
+        with caplog.at_level("WARNING", logger="agent.circling_guard"):
+            apply_repetition_guard_config(SimpleNamespace(), {"circling": 5, "recovery": "twice"})
+
+        (warning,) = [r.getMessage() for r in caplog.records]
+        assert "repetition_guard.circling -> the defaults" in warning
+        assert "repetition_guard.recovery -> the defaults" in warning
+        assert "twice" not in warning
 
 
 def test_the_character_floor_does_not_depend_on_how_the_stream_was_chunked():

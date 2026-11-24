@@ -413,6 +413,20 @@ def test_circling_disabled_lets_a_restated_plan_stream_to_the_end(endpoint, guar
     assert guard_decisions == []
 
 
+def test_values_too_large_to_use_fall_back_and_the_turn_still_recovers(endpoint, caplog):
+    """A window over 2**63 raised on every request; a ratio past the float range raised in init_agent."""
+    _write_config("repetition_guard:\n  circling:\n    window_units: 99999999999999999999\n"
+                  f"    stale_ratio: 1{'0' * 400}\n")
+    server = endpoint(Reply(reasoning=_restated_plan(80)), Reply(content=_ANSWER))
+
+    with caplog.at_level("WARNING", logger="agent.circling_guard"):
+        agent = _agent(server)
+    _assert_recovered(server, _run(agent))
+    (warning,) = [r.getMessage() for r in caplog.records if r.name == "agent.circling_guard"]
+    assert "repetition_guard.circling.window_units -> 60" in warning
+    assert "repetition_guard.circling.stale_ratio -> 0.95" in warning
+
+
 def test_zero_recovery_attempts_end_the_turn_on_the_first_cut(endpoint, guard_decisions):
     _write_config("repetition_guard:\n  recovery:\n    max_attempts: 0\n")
     server = endpoint(Reply(reasoning=_restated_plan(80)), Reply(content=_ANSWER))

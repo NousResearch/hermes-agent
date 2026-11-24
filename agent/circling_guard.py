@@ -25,13 +25,16 @@ with ``recovery_feedback`` up to ``repetition_guard.recovery.max_attempts`` time
 
 from __future__ import annotations
 
+import logging
 import re
 from collections import OrderedDict, deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from agent.repetition_guard import RunawayStreamWatch
+
+logger = logging.getLogger(__name__)
 
 # Defaults picked from a grid replayed over 131 recorded agent sessions of one hosted reasoning model
 # (7,625 reasoning channels, 53.6M chars): the three runaway turns are cut at 25k-33k chars.
@@ -152,46 +155,90 @@ class CirclingStreamWatch:
 _BOOL_WORDS = {w: True for w in ("1", "true", "yes", "on")} | {w: False for w in ("0", "false", "no", "off")}
 
 
-def _flag(value: Any, default: bool) -> bool:
+def _flag(value: Any) -> bool | None:
     if isinstance(value, bool):
         return value
-    return _BOOL_WORDS.get(value.strip().lower(), default) if isinstance(value, str) else default
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)  # ``enabled: 0``
+    return _BOOL_WORDS.get(value.strip().lower()) if isinstance(value, str) else None
 
 
-def _int_at_least(value: Any, default: int, minimum: int) -> int:
-    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
-        return default  # YAML ``yes``/``no``, ``.inf`` and fractions are not counts
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        return default
-    return parsed if parsed >= minimum else default
+# Far past any useful setting; a window is a deque(maxlen=...), which raises on values over 2**63.
+_MAX_COUNT = 100_000
 
 
-def _ratio(value: Any, default: float) -> float:
+def _count(minimum: int, maximum: int = _MAX_COUNT) -> Callable[[Any], int | None]:
+    def parse(value: Any) -> int | None:
+        if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+            return None  # YAML ``yes``/``no``, ``.inf``, ``.nan`` and fractions are not counts
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            return None
+        return parsed if minimum <= parsed <= maximum else None
+    return parse
+
+
+def _ratio(value: Any) -> float | None:
     if isinstance(value, bool):
-        return default
+        return None
     try:
         parsed = float(value)
-    except (TypeError, ValueError):
-        return default
-    return parsed if 0.0 < parsed <= 1.0 else default
+    except (TypeError, ValueError, OverflowError):  # OverflowError: an integer past the float range
+        return None
+    return parsed if 0.0 < parsed <= 1.0 else None
 
 
-def settings_from_config(data: Any) -> CirclingSettings | None:
-    """``repetition_guard.circling`` as watch settings, or None when ``enabled`` is false.
+def _reasoning_mode(value: Any) -> Literal["keep", "off"] | None:
+    if isinstance(value, bool):
+        return "keep" if value else "off"  # unquoted YAML ``off`` arrives as False
+    mode = value.strip().lower() if isinstance(value, str) else None
+    return mode if mode in ("keep", "off") else None
 
-    A missing or malformed section, and any bad value, falls back to the default for that value."""
+
+class _Section:
+    """One ``repetition_guard`` subsection. :meth:`get` parses a key (None from ``parse`` = a bad
+    value) and records each bad key with the default used in its place in ``fallbacks``."""
+
+    def __init__(self, name: str, data: Mapping, fallbacks: list[str]) -> None:
+        self._name, self._data, self._fallbacks = name, data, fallbacks
+
+    def get(self, key: str, parse: Callable[[Any], Any], default: Any) -> Any:
+        raw = self._data.get(key)
+        if raw is None:
+            return default
+        parsed = parse(raw)
+        if parsed is None:
+            self._fallbacks.append(f"repetition_guard.{self._name}.{key} -> {default!r}")
+            return default
+        return parsed
+
+
+def _section(name: str, data: Any, fallbacks: list[str]) -> _Section:
+    """``data`` as a section; a value that is no mapping is recorded as bad and read as empty."""
     if not isinstance(data, Mapping):
-        return CirclingSettings()
-    if not _flag(data.get("enabled"), True):
+        if data is not None:
+            fallbacks.append(f"repetition_guard.{name} -> the defaults")
+        data = {}
+    return _Section(name, data, fallbacks)
+
+
+def settings_from_config(data: Any, fallbacks: list[str] | None = None) -> CirclingSettings | None:
+    """``repetition_guard.circling`` as watch settings, or None when it is disabled.
+
+    A missing section gives the defaults; a bad value falls back to the default for that value and
+    is recorded in ``fallbacks``."""
+    if isinstance(data, bool):
+        return CirclingSettings() if data else None  # ``circling: true`` / ``circling: off``
+    section = _section("circling", data, [] if fallbacks is None else fallbacks)
+    if not section.get("enabled", _flag, True):
         return None
     d = CirclingSettings()
     return CirclingSettings(
-        window_units=_int_at_least(data.get("window_units"), d.window_units, 2),
-        stale_ratio=_ratio(data.get("stale_ratio"), d.stale_ratio),
-        repeat_count=_int_at_least(data.get("repeat_count"), d.repeat_count, 2),
-        min_chars=_int_at_least(data.get("min_chars"), d.min_chars, 0),
+        window_units=section.get("window_units", _count(2), d.window_units),
+        stale_ratio=section.get("stale_ratio", _ratio, d.stale_ratio),
+        repeat_count=section.get("repeat_count", _count(2), d.repeat_count),
+        min_chars=section.get("min_chars", _count(0, maximum=10**12), d.min_chars),
     )
 
 
@@ -204,25 +251,31 @@ class RecoverySettings:
     reasoning: Literal["keep", "off"] = "keep"
 
     @classmethod
-    def from_mapping(cls, data: Any) -> RecoverySettings:
-        if not isinstance(data, Mapping):
-            return cls()
-        raw = data.get("reasoning")
-        # Unquoted YAML ``off`` arrives as False.
-        reasoning = {False: "off", True: "keep"}.get(raw) if isinstance(raw, bool) else str(raw or "").strip().lower()
+    def from_mapping(cls, data: Any, fallbacks: list[str] | None = None) -> RecoverySettings:
+        """A bad value falls back to the default for that value and is recorded in ``fallbacks``."""
+        section = _section("recovery", data, [] if fallbacks is None else fallbacks)
         return cls(
-            max_attempts=_int_at_least(data.get("max_attempts"), DEFAULT_RECOVERY_ATTEMPTS, 0),
-            reasoning="off" if reasoning == "off" else "keep",
+            max_attempts=section.get("max_attempts", _count(0), DEFAULT_RECOVERY_ATTEMPTS),
+            reasoning=section.get("reasoning", _reasoning_mode, "keep"),
         )
 
 
 def apply_repetition_guard_config(agent: Any, section: Any) -> None:
-    """Set the agent attributes the stream watch and the length path read from ``repetition_guard``."""
-    section = section if isinstance(section, Mapping) else {}
-    agent._circling_settings = settings_from_config(section.get("circling"))
-    recovery = RecoverySettings.from_mapping(section.get("recovery"))
+    """Set the agent attributes the stream watch and the length path read from ``repetition_guard``.
+
+    Bad values fall back to the defaults, with one WARNING naming each bad key and the default used;
+    the bad values themselves are not logged."""
+    fallbacks: list[str] = []
+    if not isinstance(section, Mapping):
+        if section is not None:
+            fallbacks.append("repetition_guard -> the defaults")
+        section = {}
+    agent._circling_settings = settings_from_config(section.get("circling"), fallbacks)
+    recovery = RecoverySettings.from_mapping(section.get("recovery"), fallbacks)
     agent._repetition_recovery_limit = recovery.max_attempts
     agent._repetition_recovery_reasoning_off = recovery.reasoning == "off"
+    if fallbacks:
+        logger.warning("Invalid repetition_guard config, using the defaults: %s", ", ".join(fallbacks))
 
 
 # ---- one streamed reply ---------------------------------------------------------------------------

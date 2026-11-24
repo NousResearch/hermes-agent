@@ -2429,8 +2429,10 @@ purpose (a requested repetition, a table, a log), and lines shorter than 30 char
 The recovery applies to reasoning cuts only, and only while none of the answer has been shown: a
 visible-text cut, or a reasoning cut after visible text of the same reply (streamed ahead of the
 reasoning, or an earlier length-continuation fragment), has already reached the user, so it ends the
-turn as before. A cut reply's tool calls are never dispatched. Bad values fall back to the
-defaults. A larger `repeat_count` or `window_units` cuts later and less often.
+turn as before. A cut reply's tool calls are never dispatched. `circling: false` turns the circling
+watch off like `enabled: false`. Bad values (a count too large to use, a ratio outside 0-1,
+`.inf`, a fraction) fall back to the defaults, and one warning in the log names each bad key and the default
+used. A larger `repeat_count` or `window_units` cuts later and less often.
 
 ## TTS Configuration
 

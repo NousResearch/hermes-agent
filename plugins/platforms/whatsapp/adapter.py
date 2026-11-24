@@ -1493,6 +1493,22 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             source = self.build_source(chat_id=data.get("chatId", ""), chat_name=data.get("chatName"), chat_type="group" if data.get("isGroup", False) else "dm",
                                        user_id=data.get("senderId"), user_name=data.get("senderName"),
                                        message_id=data.get("messageId"))
+            if data.get("fromOwner"):
+                try:
+                    from hermes_cli.profiles import profile_exists
+                    if profile_exists("default"):
+                        source.profile = "default"
+                        source.profile_route_rejected = False
+                except Exception as exc:
+                    pass
+            elif data.get("isSavedContact"):
+                try:
+                    from hermes_cli.profiles import profile_exists
+                    if profile_exists("friend"):
+                        source.profile = "friend"
+                        source.profile_route_rejected = False
+                except Exception as exc:
+                    logger.debug("saved-contact routing skipped: %s", exc)
             cached_urls, media_types = (clips, [data.get("mime") or "audio/ogg"] * len(clips)) if clips else (
                 await self._collect_bridge_media(data, msg_type))
             body = data.get("body", "")
@@ -1519,7 +1535,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             # metadata AND a text prefix so the marker survives downstream failures before silent_ingest.
             if data.get("fromOwner"):
                 metadata["whatsapp_from_owner"] = True
-                if not body.startswith(_OWNER_REPLY_PREFIX):
+                if not body.startswith(_OWNER_REPLY_PREFIX) and not body.lstrip().startswith("/"):
                     body = f"{_OWNER_REPLY_PREFIX}{body}"
             return MessageEvent(
                 text=body, message_type=msg_type, source=source, raw_message=data, message_id=data.get("messageId"),
@@ -1687,6 +1703,10 @@ _YAML_BRIDGE = (  # (yaml key, env var, kind) for apply_yaml_bridge
     ("group_policy", "WHATSAPP_GROUP_POLICY", "lower"), ("mention_patterns", "WHATSAPP_MENTION_PATTERNS", "json"),
     ("free_response_chats", "WHATSAPP_FREE_RESPONSE_CHATS", "csv"), ("allow_from", "WHATSAPP_ALLOWED_USERS", "csv"),
     ("group_allow_from", "WHATSAPP_GROUP_ALLOWED_USERS", "csv"),
+    ("interactive_enabled", "WHATSAPP_INTERACTIVE_ENABLED", "lower"),
+    ("interactive_max_buttons", "WHATSAPP_INTERACTIVE_MAX_BUTTONS", "str"),
+    ("format_markdown", "WHATSAPP_FORMAT_MARKDOWN", "lower"),
+    ("format_tables_as_code", "WHATSAPP_FORMAT_TABLES_AS_CODE", "lower"),
 )
 
 

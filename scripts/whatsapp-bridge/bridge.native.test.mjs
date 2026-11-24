@@ -16,10 +16,15 @@ import {
   addMentions,
   buildPollPayload,
   buildTextSendPayload,
+  buildSafeQuoted,
   createBoundedMessageStore,
+  appendMediaFailureNote,
   extractBridgeEvent,
+  extractWakeText,
+  openViewOnceEnvelope,
   inboundReadReceiptKeys,
   mediaPayloadForFile,
+  mimeForFile,
   pollCreationMessageFromPayload,
   pollUpdateForAggregation,
 } from './bridge_helpers.js';
@@ -293,6 +298,48 @@ import {
   console.log('  ✓ inbound document metadata preserves MIME and filename');
 }
 
+// -- parse-stage media-key state is surfaced for the capture --------------
+{
+  // The going-forward capture (media_key_capture.js) reads event.mediaKeyInfo
+  // at PARSE time. Prove extractBridgeEvent reports the key state WITHOUT ever
+  // exposing the key bytes, so an empty key and a present-but-undownloadable
+  // key are distinguishable on fresh data.
+  const withEmptyKey = await extractBridgeEvent({
+    msg: {
+      key: { id: 'img-empty-key', remoteJid: '15551234567@s.whatsapp.net', fromMe: false },
+      messageTimestamp: 123,
+      message: { imageMessage: { mediaKey: Buffer.alloc(0), url: 'https://mmg.whatsapp.net/x', mimetype: 'image/jpeg' } },
+    },
+    chatId: '15551234567@s.whatsapp.net',
+    senderId: '15550001111@s.whatsapp.net',
+    senderNumber: '15550001111',
+    downloadMedia: async () => Buffer.from('img'),
+    writeMediaFile: async () => '/tmp/x.jpg',
+  });
+  assert.equal(withEmptyKey.mediaKeyInfo.state, 'zero_length');
+  assert.equal(withEmptyKey.mediaKeyInfo.bytes, 0);
+  assert.equal(withEmptyKey.mediaKeyInfo.hasUrl, true);
+  assert.ok(!JSON.stringify(withEmptyKey.mediaKeyInfo).includes('mediaKey'));
+
+  const withPresentKey = await extractBridgeEvent({
+    msg: {
+      key: { id: 'img-present-key', remoteJid: '15551234567@s.whatsapp.net', fromMe: false },
+      messageTimestamp: 123,
+      message: { imageMessage: { mediaKey: Buffer.alloc(32, 9), url: 'https://mmg.whatsapp.net/y', mimetype: 'image/jpeg' } },
+    },
+    chatId: '15551234567@s.whatsapp.net',
+    senderId: '15550001111@s.whatsapp.net',
+    senderNumber: '15550001111',
+    // Download fails: key present but bad decrypt / expired URL.
+    downloadMedia: async () => { throw new Error('bad decrypt'); },
+    writeMediaFile: async () => '/tmp/y.jpg',
+  });
+  assert.equal(withPresentKey.mediaKeyInfo.state, 'present');
+  assert.equal(withPresentKey.mediaKeyInfo.bytes, 32);
+  assert.deepEqual(withPresentKey.mediaFailures, ['image']);
+  console.log('  ✓ parse-stage media-key state (empty vs present) is surfaced, bytes never exposed');
+}
+
 {
   const cacheDir = mkdtempSync(path.join(tmpdir(), 'hermes-wa-doc-'));
   const event = await extractBridgeEvent({
@@ -387,6 +434,30 @@ import {
   assert.equal(payload.mimetype, 'image/gif');
   assert.equal(payload.caption, 'loop');
   console.log('  ✓ local GIF helper fallback stays truthful; live bridge converts to gifPlayback when possible');
+}
+
+// A document whose extension is missing from MIME_MAP used to fall back to
+// `application/octet-stream`, and WhatsApp renames such bubbles to `<name>.bin`
+// (a .md guide arrived on the phone as `panduan.md.bin`). Plain-text formats
+// must map to a MIME type every client knows.
+{
+  const payload = mediaPayloadForFile({
+    buffer: Buffer.from('# Panduan\n'),
+    filePath: '/tmp/panduan_ssh_vm_muse.md',
+    mediaType: 'document',
+    caption: 'panduan',
+    fileName: 'panduan_ssh_vm_muse.md',
+  });
+
+  assert.equal(payload.mimetype, 'text/plain', '.md is not application/octet-stream (else WhatsApp shows .bin)');
+  assert.equal(payload.fileName, 'panduan_ssh_vm_muse.md', 'the real filename (and .md extension) is preserved');
+  assert.equal(mimeForFile('/tmp/notes.markdown'), 'text/plain');
+  assert.equal(mimeForFile('/tmp/run.sh'), 'text/plain');
+  assert.equal(mimeForFile('/tmp/data.csv'), 'text/plain');
+  assert.equal(mimeForFile('/tmp/report.pdf'), 'application/pdf');
+  assert.equal(mimeForFile('/tmp/blob.unknownext'), 'application/octet-stream', 'truly unknown types stay octet-stream');
+  assert.equal(mimeForFile('no-extension'), 'application/octet-stream');
+  console.log('  ✓ plain-text documents keep their real extension instead of collapsing to .bin');
 }
 
 {
@@ -489,6 +560,22 @@ import {
 }
 
 // -- media download failure containment (port of nanoclaw#2895) -----------
+{
+  assert.equal(appendMediaFailureNote('hello', []), 'hello');
+  assert.equal(
+    appendMediaFailureNote('check this out', ['image']),
+    'check this out\n[image could not be downloaded]',
+  );
+  // Regression guard: an uncaptioned failed image must still produce a
+  // non-empty body, or the empty-message guard drops the whole message.
+  assert.equal(appendMediaFailureNote('', ['image']), '[image could not be downloaded]');
+  assert.equal(
+    appendMediaFailureNote('', ['image', 'document']),
+    '[image could not be downloaded] [document could not be downloaded]',
+  );
+  console.log('  ✓ appendMediaFailureNote formats failure notes');
+}
+
 {
   // A throwing downloadMedia (expired CDN URL) must not reject out of
   // extractBridgeEvent — before this guard the whole upsert batch died and
@@ -624,6 +711,205 @@ import {
   assert.equal(event.hasQuotedMessage, true);
   assert.equal(event.quotedText, 'Example appointment at 11:40');
   console.log('  ✓ nested envelopes: quote text resolves through both layers');
-}
+  }
 
-console.log('\n✅ All WhatsApp native bridge helper tests passed.');
+  // ---- view-once envelopes -------------------------------------------------
+  // WhatsApp ships three different "view once" envelopes. All three must peel
+  // down to the real payload, or the message looks empty and gets dropped —
+  // which is exactly how a view-once photo went missing.
+  {
+    const { getMessageContent } = await import('./bridge_helpers.js');
+    const variants = [
+      ['viewOnceMessage', { viewOnceMessage: { message: { imageMessage: { caption: 'v1' } } } }],
+      ['viewOnceMessageV2', { viewOnceMessageV2: { message: { imageMessage: { caption: 'v2' } } } }],
+      ['viewOnceMessageV2Extension', { viewOnceMessageV2Extension: { message: { imageMessage: { caption: 'v2ext' } } } }],
+    ];
+    for (const [label, payload] of variants) {
+      const content = getMessageContent({ message: payload });
+      assert.ok(content.imageMessage, `${label} must peel to imageMessage`);
+      assert.equal(content.imageMessage.caption, payload[label].message.imageMessage.caption);
+    }
+    // Nested: ephemeral wrapping the extension variant (real WhatsApp shape).
+    const nested = getMessageContent({
+      message: { ephemeralMessage: { message: { viewOnceMessageV2Extension: { message: { videoMessage: { caption: 'deep' } } } } } },
+    });
+    assert.ok(nested.videoMessage, 'nested ephemeral+viewOnceV2Extension must peel');
+    assert.equal(nested.videoMessage.caption, 'deep');
+    console.log('  ✓ view-once: all three envelopes peel to the real payload');
+  }
+
+  // -- wake text from captions (owner_online_silent gate) -------------------
+  // Regression: a wake call ("!...") sent as the CAPTION of a photo / view-once
+  // was invisible to the owner-presence gate, which only read `conversation`
+  // and `extendedTextMessage.text`. The message was dropped as
+  // owner_online_silent: the owner saw no reply and no reason. The gate must
+  // read captions too.
+  {
+    assert.equal(extractWakeText({ conversation: '!riii' }), '!riii');
+    assert.equal(extractWakeText({ extendedTextMessage: { text: '!halo' } }), '!halo');
+    assert.equal(extractWakeText({ imageMessage: { caption: '!gambar apa ini' } }), '!gambar apa ini',
+      'a caption on a plain image is a wake call');
+    assert.equal(extractWakeText({ videoMessage: { caption: '!cek video' } }), '!cek video');
+    assert.equal(extractWakeText({ documentMessage: { caption: '!baca ini' } }), '!baca ini');
+    assert.equal(extractWakeText({ imageMessage: {} }), '', 'image with no caption yields no text');
+    assert.equal(extractWakeText(null), '');
+    assert.equal(extractWakeText(undefined), '');
+    // A view-once envelope must be peeled BEFORE reading its caption — this is
+    // the exact combination that failed in production.
+    const { getMessageContent } = await import('./bridge_helpers.js');
+    const peeled = getMessageContent({
+      message: { viewOnceMessageV2Extension: { message: { imageMessage: { caption: '!gambar apa ini' } } } },
+    });
+    assert.equal(extractWakeText(peeled), '!gambar apa ini',
+      'view-once V2 extension caption must survive peeling and reach the gate');
+    console.log('  ✓ wake text: captions on image/video/document/view-once reach the gate');
+  }
+
+  // -- view-once bypass (openViewOnceEnvelope) ------------------------------
+  // Regression: a view-once message is an ordinary media message with the
+  // `viewOnce` flag set. Other Baileys bots ("!rvo"/"#dvo") surface it by
+  // opening the envelope and clearing that flag; we must do the same, otherwise
+  // the caption on a view-once photo is lost even when the payload arrives.
+  {
+    const v2ext = openViewOnceEnvelope({
+      viewOnceMessageV2Extension: {
+        message: { imageMessage: { url: 'u', mediaKey: 'k', caption: '!rvo rahasia', viewOnce: true } },
+      },
+    });
+    assert.equal(v2ext.mediaType, 'image');
+    assert.equal(v2ext.message.imageMessage.viewOnce, false, 'viewOnce flag must be cleared');
+    assert.equal(v2ext.caption, '!rvo rahasia', 'caption must survive the bypass');
+
+    const v2 = openViewOnceEnvelope({
+      viewOnceMessageV2: { message: { videoMessage: { url: 'u', mediaKey: 'k', viewOnce: true } } },
+    });
+    assert.equal(v2.mediaType, 'video');
+    assert.equal(v2.message.videoMessage.viewOnce, false);
+
+    const v1 = openViewOnceEnvelope({
+      viewOnceMessage: { message: { imageMessage: { url: 'u', mediaKey: 'k', viewOnce: true } } },
+    });
+    assert.equal(v1.message.imageMessage.viewOnce, false);
+
+    const gif = openViewOnceEnvelope({
+      viewOnceMessageV2: { message: { videoMessage: { url: 'u', gifPlayback: true, viewOnce: true } } },
+    });
+    assert.equal(gif.mediaType, 'gif');
+
+    const audio = openViewOnceEnvelope({
+      viewOnceMessageV2: { message: { audioMessage: { url: 'u', viewOnce: true } } },
+    });
+    assert.equal(audio.mediaType, 'audio');
+
+    // No envelope / no media -> null (never a partial object).
+    assert.equal(openViewOnceEnvelope({ conversation: 'hello' }), null);
+    assert.equal(openViewOnceEnvelope(null), null);
+    assert.equal(openViewOnceEnvelope(undefined), null);
+    console.log('  ✓ view-once bypass: envelope opens, viewOnce cleared, caption kept');
+
+    // -- view-once RECEIVE identity (SMB_ANDROID) ----------------------------
+    //
+    // WhatsApp only hands a linked device the REAL view-once payload when the
+    // client declared the SMB_ANDROID platform identity at pairing. A plain
+    // WEB/CHROME companion gets `<unavailable type="view_once"/>` and no bytes,
+    // which is exactly why view-once used to arrive as `message === null`.
+    //
+    // Verified against Baileys PR #2201 / #2393 and issue #2782 (7.0.0-rc14):
+    //   ANDROID (0)     -> pairing rejected
+    //   MACOS   (24)    -> pairing OK, view-once EMPTY
+    //   SMB_ANDROID(10) -> pairing OK, view-once WITH CONTENT
+    //
+    // The patch lives in the vendored Baileys and is env-gated, so this test
+    // guards BOTH the default (must stay WEB, lose nothing) and the opt-in.
+    {
+      const { spawnSync } = await import('node:child_process');
+      const probe = `
+        const cfg = { version: [2,3000,0], browser: ["Hermes Agent","Chrome","120.0"], countryCode: "ID" };
+        (async () => {
+          const m = await import("./node_modules/@whiskeysockets/baileys/lib/Utils/validate-connection.js");
+          const { proto } = await import("./node_modules/@whiskeysockets/baileys/WAProto/index.js");
+          const node = m.generateLoginNode("6281234567890:1@s.whatsapp.net", cfg);
+          const n = proto.ClientPayload.fromObject(node);
+          console.log(JSON.stringify({
+            platform: n.userAgent.platform,
+            webInfo: Boolean(n.webInfo),
+          }));
+        })();
+      `;
+      const run = (envVal) => {
+        const env = { ...process.env };
+        if (envVal === undefined) delete env.WHATSAPP_SMB_ANDROID_IDENTITY;
+        else env.WHATSAPP_SMB_ANDROID_IDENTITY = envVal;
+        const bridgeDir = new URL('.', import.meta.url).pathname;
+        const r = spawnSync(process.execPath, ['--input-type=module', '-e', probe], {
+          cwd: bridgeDir,
+          env,
+          encoding: 'utf8',
+        });
+        if (r.status !== 0) throw new Error(r.stderr || 'probe failed');
+        return JSON.parse(r.stdout.trim().split('\n').pop());
+      };
+
+      const dflt = run(undefined);
+      assert.equal(dflt.platform, 14, 'default must stay WEB (14) — never change the identity silently');
+      assert.equal(dflt.webInfo, true, 'webInfo must stay present');
+
+      const on = run('true');
+      assert.equal(on.platform, 10, 'opt-in must declare SMB_ANDROID (10) to receive view-once');
+      assert.equal(on.webInfo, true, 'webInfo must STAY present with SMB_ANDROID (omitting it breaks registration)');
+
+      const off = run('false');
+      assert.equal(off.platform, 14, 'explicit off must fall back to WEB (14)');
+
+      console.log('  ✓ view-once identity: default=WEB, opt-in=SMB_ANDROID, webInfo always kept');
+    }
+  }
+
+  // -- safe quoted builder (view-once stub envelope fix) --------------------
+  {
+    const nullMsg = {
+      key: { id: 'vo-stub-1', remoteJid: '15551234567@s.whatsapp.net', fromMe: false },
+      message: null,
+    };
+    const safeNull = buildSafeQuoted(nullMsg);
+    assert.ok(safeNull);
+    assert.deepEqual(safeNull.key, nullMsg.key);
+    assert.equal(safeNull.message?.conversation, '📷 [Pesan sekali lihat]');
+
+    const emptyMsg = {
+      key: { id: 'vo-stub-2', remoteJid: '15551234567@s.whatsapp.net', fromMe: false },
+      message: {},
+    };
+    const safeEmpty = buildSafeQuoted(emptyMsg);
+    assert.equal(safeEmpty.message?.conversation, '📷 [Pesan sekali lihat]');
+
+    const realMsg = {
+      key: { id: 'real-1', remoteJid: '15551234567@s.whatsapp.net', fromMe: false },
+      message: { conversation: 'Halo bro' },
+    };
+    const safeReal = buildSafeQuoted(realMsg);
+    assert.equal(safeReal.message?.conversation, 'Halo bro');
+
+    assert.equal(buildSafeQuoted(null), null);
+    assert.equal(buildSafeQuoted(undefined), null);
+
+    // Verify Baileys generateWAMessage works without throwing TypeError
+    const { generateWAMessage } = await import('@whiskeysockets/baileys');
+    const gen = await generateWAMessage(
+      nullMsg.key.remoteJid,
+      { text: 'view-once notification' },
+      {
+        userJid: '15559999999@s.whatsapp.net',
+        quoted: safeNull,
+      }
+    );
+    assert.ok(gen?.message?.extendedTextMessage?.contextInfo);
+    assert.equal(gen.message.extendedTextMessage.contextInfo.stanzaId, 'vo-stub-1');
+    assert.equal(
+      gen.message.extendedTextMessage.contextInfo.quotedMessage?.conversation,
+      '📷 [Pesan sekali lihat]'
+    );
+    console.log('  ✓ buildSafeQuoted: envelopes synthesized safely, Baileys quote succeeds');
+  }
+
+  console.log('\n✅ All WhatsApp native bridge helper tests passed.');

@@ -2914,10 +2914,15 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         """Extract ``![alt](url)`` and ``<img src=...>`` image URLs from a response;
         returns ``([(url, alt_text), ...], content with those tags removed)``."""
         md_pattern, html_pattern = MD_IMAGE_TAG_PATTERN, HTML_IMAGE_TAG_PATTERN
+        standalone_pattern = r'(?:🖼️\s*|(?<=\s)|^)(https?://[^\s<>]+\.(?:png|jpg|jpeg|webp|gif)(?:\?[^\s<>]*)?)'
         images = [(m.group(2), m.group(1)) for m in re.finditer(md_pattern, content)
                   if any(m.group(2).lower().endswith(ext) or ext in m.group(2).lower()
                          for ext in _IMAGE_URL_MARKERS)]  # only URLs that look like actual images
         images.extend((match.group(1), "") for match in re.finditer(html_pattern, content))
+        for m in re.finditer(standalone_pattern, content, re.IGNORECASE):
+            url = m.group(1)
+            if url not in [img[0] for img in images]:
+                images.append((url, ""))
         if not images:
             return images, content
         # Remove only the tags we extracted, not every markdown image.
@@ -2927,7 +2932,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             url = match.group(2) if match.lastindex >= 2 else match.group(1)
             return '' if url in extracted_urls else match.group(0)
         cleaned = content
-        for pattern in (md_pattern, html_pattern):
+        for pattern in (md_pattern, html_pattern, standalone_pattern):
             cleaned = re.sub(pattern, _remove_if_extracted, cleaned)
         return images, re.sub(r'\n{3,}', '\n\n', cleaned).strip()  # leftover blank lines
 

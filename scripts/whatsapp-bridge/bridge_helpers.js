@@ -2,17 +2,97 @@ import path from 'path';
 import { mkdirSync, writeFileSync } from 'fs';
 import { randomBytes } from 'crypto';
 import { format } from 'util';
+import { MEDIA_FIELDS, mediaKeyBytes, mediaKeyState } from './media_key_capture.js';
 
 export const MIME_MAP = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png',
-  webp: 'image/webp', gif: 'image/gif',
+  webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp', heic: 'image/heic', heif: 'image/heif',
   mp4: 'video/mp4', mov: 'video/quicktime', avi: 'video/x-msvideo',
-  mkv: 'video/x-matroska', '3gp': 'video/3gpp',
+  mkv: 'video/x-matroska', '3gp': 'video/3gpp', webm: 'video/webm',
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', opus: 'audio/opus',
+  wav: 'audio/wav', aac: 'audio/aac', flac: 'audio/flac',
   pdf: 'application/pdf',
   doc: 'application/msword',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  zip: 'application/zip',
+  rar: 'application/vnd.rar',
+  '7z': 'application/x-7z-compressed',
+  tar: 'application/x-tar',
+  gz: 'application/gzip',
+  epub: 'application/epub+zip',
+  apk: 'application/vnd.android.package-archive',
+  py: 'text/plain',
+  txt: 'text/plain',
+  // WhatsApp clients pick the file extension from the MIME type, NOT from
+  // `fileName`. An unmapped extension fell through to `application/octet-stream`
+  // and every `.md` guide arrived on the phone as `<name>.md.bin`. Markdown (and
+  // every other plain-text format) is sent as `text/plain`: universally known,
+  // so the bubble keeps the real filename instead of collapsing to `.bin`.
+  // Do NOT use `text/markdown` here — Android's MimeTypeMap does not ship it and
+  // falls back to `bin` again.
+  md: 'text/plain',
+  markdown: 'text/plain',
+  mdown: 'text/plain',
+  log: 'text/plain',
+  csv: 'text/plain',
+  tsv: 'text/plain',
+  yaml: 'text/plain',
+  yml: 'text/plain',
+  ini: 'text/plain',
+  cfg: 'text/plain',
+  conf: 'text/plain',
+  env: 'text/plain',
+  srt: 'text/plain',
+  vtt: 'text/plain',
+  tex: 'text/plain',
+  r: 'text/plain',
+  sql: 'text/plain',
+  js: 'text/plain',
+  mjs: 'text/plain',
+  cjs: 'text/plain',
+  ts: 'text/plain',
+  tsx: 'text/plain',
+  jsx: 'text/plain',
+  css: 'text/plain',
+  scss: 'text/plain',
+  html: 'text/plain',
+  htm: 'text/plain',
+  xml: 'text/plain',
+  sh: 'text/plain',
+  bash: 'text/plain',
+  zsh: 'text/plain',
+  ps1: 'text/plain',
+  bat: 'text/plain',
+  go: 'text/plain',
+  rs: 'text/plain',
+  java: 'text/plain',
+  kt: 'text/plain',
+  c: 'text/plain',
+  h: 'text/plain',
+  cpp: 'text/plain',
+  hpp: 'text/plain',
+  rb: 'text/plain',
+  php: 'text/plain',
+  lua: 'text/plain',
+  toml: 'text/plain',
+  diff: 'text/plain',
+  patch: 'text/plain',
+  json: 'application/json',
 };
+
+/**
+ * MIME type for an outgoing attachment. Unknown extensions fall back to
+ * `application/octet-stream`, which makes WhatsApp render the file as `.bin`,
+ * so every plain-text extension above must stay mapped.
+ */
+export function mimeForFile(filePath) {
+  const ext = String(filePath || '').toLowerCase().split('.').pop();
+  return MIME_MAP[ext] || 'application/octet-stream';
+}
 
 export function normalizeWhatsAppId(value) {
   if (!value) return '';
@@ -27,32 +107,156 @@ function unwrapMessageEnvelopes(content) {
   let cur = content;
   // Envelopes nest (ephemeral wrapping viewOnce wrapping the payload); peel
   // until an inner message is reached so nested quotes resolve too.
-  for (let i = 0; i < 8 && cur; i++) {
+  for (let i = 0; i < 10 && cur && typeof cur === 'object'; i++) {
     const next =
       cur.ephemeralMessage?.message ??
       cur.viewOnceMessage?.message ??
       cur.viewOnceMessageV2?.message ??
-      cur.documentWithCaptionMessage?.message;
-    if (next === undefined) break;
+      cur.viewOnceMessageV2Extension?.message ??
+      cur.documentWithCaptionMessage?.message ??
+      cur.editedMessage?.message ??
+      cur.editedMessage ??
+      cur.protocolMessage?.editedMessage?.message ??
+      cur.protocolMessage?.editedMessage ??
+      cur.associatedChildMessage?.message ??
+      cur.groupStatusMessage?.message ??
+      cur.groupStatusMessageV2?.message;
+    if (next === undefined || next === null) break;
     cur = next;
   }
   return cur;
 }
 
 export function getMessageContent(msg) {
-  const raw = msg?.message || {};
-  const content = unwrapMessageEnvelopes(raw);
-  // A peeled envelope returns its inner message immediately: the payload
-  // shape (template/buttons/list/etc.) applies to unenveloped messages.
-  if (content !== raw) return content;
-  if (content.templateMessage?.hydratedTemplate) return content.templateMessage.hydratedTemplate;
-  if (content.buttonsMessage) return content.buttonsMessage;
-  if (content.listMessage) return content.listMessage;
+  const raw = (msg && typeof msg === 'object' && 'message' in msg) ? (msg.message || {}) : (msg || {});
+  let content = unwrapMessageEnvelopes(raw);
+  if (content?.templateMessage?.hydratedTemplate) return content.templateMessage.hydratedTemplate;
+  if (content?.templateMessage?.hydratedFourRowTemplate) return content.templateMessage.hydratedFourRowTemplate;
+  if (content?.buttonsMessage) return content.buttonsMessage;
+  if (content?.listMessage) return content.listMessage;
   return content;
+}
+
+/**
+ * Extract button/list response text from interactive replies.
+ * Handles interactiveResponseMessage (nativeFlow quick_reply / single_select),
+ * buttonsResponseMessage, templateButtonReplyMessage, and listResponseMessage.
+ */
+export function extractButtonResponse(messageContent) {
+  if (!messageContent || typeof messageContent !== 'object') return null;
+
+  if (messageContent.interactiveResponseMessage) {
+    const irm = messageContent.interactiveResponseMessage;
+    let selectedId = '';
+    let displayText = '';
+
+    if (irm.nativeFlowResponseMessage) {
+      const nfm = irm.nativeFlowResponseMessage;
+      if (nfm.paramsJson) {
+        try {
+          const parsed = JSON.parse(nfm.paramsJson);
+          selectedId = String(parsed.id || parsed.selectedId || '');
+          displayText = String(parsed.display_text || parsed.title || '');
+        } catch {}
+      }
+      if (!selectedId && nfm.name) {
+        selectedId = String(nfm.name);
+      }
+    }
+    if (!displayText && irm.body?.text) {
+      displayText = String(irm.body.text);
+    }
+    const text = selectedId || displayText;
+    if (text) {
+      return {
+        type: 'interactiveResponseMessage',
+        selectedId: selectedId || text,
+        displayText: displayText || text,
+        text,
+      };
+    }
+  }
+
+  if (messageContent.buttonsResponseMessage) {
+    const brm = messageContent.buttonsResponseMessage;
+    const selectedId = String(brm.selectedButtonId || '');
+    const displayText = String(brm.selectedDisplayText || '');
+    const text = selectedId || displayText;
+    if (text) {
+      return {
+        type: 'buttonsResponseMessage',
+        selectedId: selectedId || text,
+        displayText: displayText || text,
+        text,
+      };
+    }
+  }
+
+  if (messageContent.templateButtonReplyMessage) {
+    const tbrm = messageContent.templateButtonReplyMessage;
+    const selectedId = String(tbrm.selectedId || '');
+    const displayText = String(tbrm.selectedDisplayText || '');
+    const text = selectedId || displayText;
+    if (text) {
+      return {
+        type: 'templateButtonReplyMessage',
+        selectedId: selectedId || text,
+        displayText: displayText || text,
+        text,
+      };
+    }
+  }
+
+  if (messageContent.listResponseMessage) {
+    const lrm = messageContent.listResponseMessage;
+    const selectedId = String(lrm.singleSelectReply?.selectedRowId || '');
+    const displayText = String(lrm.title || lrm.description || '');
+    const text = selectedId || displayText;
+    if (text) {
+      return {
+        type: 'listResponseMessage',
+        selectedId: selectedId || text,
+        displayText: displayText || text,
+        text,
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Local patch (NOT upstream): the single source of truth for "what text does
+ * this message carry". A wake call ("!...") can arrive as plain text OR as the
+ * CAPTION on a photo / view-once / video / document. Every gate that decides
+ * whether the owner called the assistant must read captions too, otherwise a
+ * caption wake call is silently dropped as owner_online_silent and the owner
+ * sees no reply and no reason.
+ *
+ * Returns the trimmed text, or '' when the message carries none.
+ */
+export function extractWakeText(content) {
+  if (!content || typeof content !== 'object') return '';
+  const btn = extractButtonResponse(content);
+  if (btn?.text) return btn.text;
+  return String(
+    content.conversation
+    || content.extendedTextMessage?.text
+    || content.imageMessage?.caption
+    || content.videoMessage?.caption
+    || content.documentMessage?.caption
+    || content.contentText
+    || content.hydratedContentText
+    || content.title
+    || '',
+  ).trim();
 }
 
 export function getContextInfo(messageContent) {
   if (!messageContent || typeof messageContent !== 'object') return {};
+  if (messageContent.contextInfo && typeof messageContent.contextInfo === 'object') {
+    return messageContent.contextInfo;
+  }
   for (const value of Object.values(messageContent)) {
     if (value && typeof value === 'object' && value.contextInfo) {
       return value.contextInfo;
@@ -83,7 +287,12 @@ export function createBoundedMessageStore(limit = 512) {
     return msg;
   }
 
-  return { remember, get };
+  // Local patch (NOT upstream): enumerate cached entries (used by GET /rvo).
+  function list() {
+    return Array.from(byId.entries()).map(([id, value]) => ({ id, value }));
+  }
+
+  return { remember, get, list };
 }
 
 /**
@@ -123,6 +332,51 @@ export function createQuotedMediaCache(limit = 512) {
   }
 
   return { remember, get };
+}
+
+/**
+ * Local patch (NOT upstream): open a view-once envelope and clear its
+ * "view once" flags so the media becomes an ordinary, downloadable message.
+ *
+ * This is the technique the "!rvo" / "#dvo" Baileys bots use. A view-once
+ * message is technically identical to a normal media message with a
+ * `viewOnce: true` flag; WhatsApp's own clients hide it, but the payload
+ * (url + mediaKey + caption) is intact. Flipping the flag back to false makes
+ * `downloadMediaMessage` treat it as normal media.
+ *
+ * Returns `{ message, mediaType }` where `message` is the inner message
+ * (e.g. `{ imageMessage: {...} }`) with `viewOnce` cleared, or null when the
+ * payload carries no view-once media at all.
+ */
+export function openViewOnceEnvelope(rawMessage) {
+  if (!rawMessage || typeof rawMessage !== 'object') return null;
+  let cur = rawMessage;
+  for (let i = 0; i < 8 && cur; i++) {
+    const next =
+      cur.viewOnceMessage?.message ??
+      cur.viewOnceMessageV2?.message ??
+      cur.viewOnceMessageV2Extension?.message;
+    if (next === undefined) break;
+    cur = next;
+  }
+  // `cur` is now the inner message (imageMessage/videoMessage/...) or the
+  // original object when there was no envelope at all.
+  const inner = cur;
+  const mediaKeyName = ['imageMessage', 'videoMessage', 'audioMessage'].find(
+    (name) => inner?.[name],
+  );
+  if (!mediaKeyName) return null;
+  const media = { ...inner[mediaKeyName] };
+  // The flag lives on the media object; clearing it is what makes the payload
+  // downloadable/forwardable as ordinary media.
+  if (media.viewOnce !== undefined) media.viewOnce = false;
+  const message = { [mediaKeyName]: media };
+  const mediaType = mediaKeyName === 'imageMessage'
+    ? 'image'
+    : mediaKeyName === 'videoMessage'
+      ? (media.gifPlayback ? 'gif' : 'video')
+      : 'audio';
+  return { message, mediaType, caption: media.caption || '' };
 }
 
 export function pollCreationMessageSecret(pollCreation) {
@@ -259,11 +513,16 @@ export function buildLocationPayload({ latitude, longitude, name, address } = {}
 function textFromQuotedMessage(quotedMessage) {
   const content = unwrapMessageEnvelopes(quotedMessage);
   if (!content) return '';
+  const btn = extractButtonResponse(content);
+  if (btn?.text) return btn.text;
   if (content.conversation) return content.conversation;
   if (content.extendedTextMessage?.text) return content.extendedTextMessage.text;
   if (content.imageMessage?.caption) return content.imageMessage.caption;
   if (content.videoMessage?.caption) return content.videoMessage.caption;
   if (content.documentMessage?.caption) return content.documentMessage.caption;
+  if (content.contentText) return content.contentText;
+  if (content.hydratedContentText) return content.hydratedContentText;
+  if (content.title && !content.pollCreationMessage) return content.title;
   if (content.documentMessage?.fileName) return `[Document: ${content.documentMessage.fileName}]`;
   if (content.locationMessage) return formatLocationText(content.locationMessage, false);
   if (content.contactMessage) return formatContactText(content.contactMessage);
@@ -271,7 +530,7 @@ function textFromQuotedMessage(quotedMessage) {
   return '';
 }
 
-function mediaExtForMime(mime, fallback) {
+export function mediaExtForMime(mime, fallback) {
   const normalized = String(mime || '').split(';', 1)[0].toLowerCase();
   const extMap = {
     'image/jpeg': '.jpg',
@@ -289,7 +548,7 @@ function mediaExtForMime(mime, fallback) {
   return extMap[normalized] || fallback;
 }
 
-function defaultWriteMediaFile({ buffer, dir, prefix, ext, fileName }) {
+export function defaultWriteMediaFile({ buffer, dir, prefix, ext, fileName }) {
   mkdirSync(dir, { recursive: true });
   let safeName = fileName ? `_${path.basename(fileName).replace(/[^a-zA-Z0-9._-]/g, '_')}` : '';
   if (safeName && ext && !path.extname(safeName)) {
@@ -375,6 +634,7 @@ export async function extractBridgeEvent({
   writeMediaFile,
   cacheDirs = {},
   lookupQuotedMedia,
+  onDownloadFailure,
 }) {
   const messageContent = getMessageContent(msg);
   const contextInfo = getContextInfo(messageContent);
@@ -394,7 +654,7 @@ export async function extractBridgeEvent({
   // reply to an uncaptioned photo/video/document/voice note still gives the
   // agent the original file, not just silence.
   if (quotedMessageId && typeof lookupQuotedMedia === 'function') {
-    const original = lookupQuotedMedia(quotedRemoteJid || chatId, quotedMessageId);
+    const original = await lookupQuotedMedia(quotedRemoteJid || chatId, quotedMessageId, contextInfo?.quotedMessage);
     if (original) {
       if (original.hasMedia && original.mediaUrls?.length) {
         quotedMediaUrls = original.mediaUrls;
@@ -446,15 +706,47 @@ export async function extractBridgeEvent({
       try {
         console.warn(`[bridge] failed to download inbound ${type || 'media'}:`, err?.message || err);
       } catch {}
+      // Download-side instrumentation (media_download_probe.js): hand the raw
+      // error up so the caller persists the ATTEMPT TIMESTAMP and the CDN HTTP
+      // STATUS as separate fields. The status is extracted here (not folded
+      // into the error string) so a 403/410 lands in its own bucket instead of
+      // being smeared into "bad decrypt". Fire-and-forget: a probe failure must
+      // never affect the message pipeline.
+      try {
+        onDownloadFailure?.({
+          type: type || 'media',
+          mediaMessage,
+          err,
+          messageTs: msg?.messageTimestamp,
+        });
+      } catch {}
     }
   };
 
-  if (messageContent.conversation) {
+  const btn = extractButtonResponse(messageContent);
+  if (btn?.text) {
+    body = btn.text;
+    nativeType = btn.type;
+    nativeMetadata.buttonResponse = {
+      type: btn.type,
+      selectedId: btn.selectedId,
+      displayText: btn.displayText,
+    };
+  } else if (messageContent.conversation) {
     body = messageContent.conversation;
     nativeType = 'conversation';
   } else if (messageContent.extendedTextMessage?.text) {
     body = messageContent.extendedTextMessage.text;
     nativeType = 'extendedTextMessage';
+  } else if (messageContent.contentText) {
+    body = messageContent.contentText;
+    nativeType = 'buttonsMessage';
+  } else if (messageContent.hydratedContentText) {
+    body = messageContent.hydratedContentText;
+    nativeType = 'templateMessage';
+  } else if (messageContent.title && !messageContent.pollCreationMessage) {
+    body = messageContent.title;
+    nativeType = 'listMessage';
   } else if (messageContent.imageMessage) {
     const item = messageContent.imageMessage;
     body = item.caption || '';
@@ -561,6 +853,24 @@ export async function extractBridgeEvent({
     body = `[${mediaType} received]`;
   }
 
+  // Local patch (NOT upstream): record the media-key state at PARSE time.
+  // The ingest hook (media_key_capture.js) sees the raw envelope the moment it
+  // arrives; this is the second observation point, taken after the message has
+  // been classified — so a key that was present at ingest but whose download
+  // later failed (bad decrypt / expired URL) is visible as `present + failure`
+  // rather than being lumped into the empty-key bucket. Only the key STATE and
+  // byte length are exposed, never the key bytes.
+  const _mediaField = MEDIA_FIELDS.find((f) => messageContent?.[f]);
+  const _mediaObj = _mediaField ? messageContent[_mediaField] : null;
+  const mediaKeyInfo = _mediaObj
+    ? {
+      field: _mediaField,
+      state: mediaKeyState(_mediaObj.mediaKey),
+      bytes: mediaKeyBytes(_mediaObj.mediaKey),
+      hasUrl: Boolean(_mediaObj.url || _mediaObj.directPath),
+    }
+    : null;
+
   return {
     messageId: msg.key.id,
     chatId,
@@ -576,6 +886,8 @@ export async function extractBridgeEvent({
     nativeType,
     nativeMetadata,
     mediaUrls,
+    mediaKeyInfo,
+    mediaFailures,
     mentionedIds,
     quotedMessageId,
     quotedParticipant,
@@ -592,6 +904,7 @@ export async function extractBridgeEvent({
       fromMe: Boolean(msg.key.fromMe),
     },
     timestamp: msg.messageTimestamp,
+    isButtonResponse: Boolean(btn?.text),
   };
 }
 
@@ -768,6 +1081,109 @@ export function createVersionResolver(fetchVersionFn, {
   };
 }
 
+/**
+ * Check if a message is an explicit direct bot command.
+ * Requires prefix (!, ., /) OR explicit mention @jarvis.
+ * Prevents casual group chatter from accidentally triggering commands.
+ */
+export function isDirectBotCommand(text) {
+  const raw = String(text || '').trim();
+  if (/^[!./]\w+/i.test(raw)) return true;
+  if (/^(?:@?jarvis)\b/i.test(raw)) return true;
+  return false;
+}
+
+/**
+ * Does this text address the bot by its DISPLAY HANDLE ("@jarvis") or name ("jarvis")?
+ *
+ * WHY NOT mentionedJid / the owner's LID
+ * --------------------------------------
+ * The bot is a LINKED DEVICE of the owner's own WhatsApp account, so its
+ * `sock.user.id` / `sock.user.lid` ARE the owner's number and LID. Matching
+ * those against `mentionedJid` therefore fires whenever a member tags PAHRI
+ * ("@99179921686567 cuy") — the assistant answered conversations that were
+ * addressed to the human. In a group the only reliable address to the assistant
+ * is its display handle/name ("@jarvis" or "jarvis").
+ *
+ * @param {string} text message body
+ * @returns {boolean}
+ */
+export function isBotHandleMentioned(text) {
+  const t = String(text || '').trim();
+  if (!t) return false;
+  // Explicit tag @jarvis always wakes
+  if (/@jarvis\b/i.test(t)) return true;
+  // Starting with jarvis (direct address)
+  if (/^jarvis\b/i.test(t)) return true;
+  // Direct greeting/call
+  if (/^(?:eh|halo|hai|oi|woi|cuy|bro|om|bang|min)\s+jarvis\b/i.test(t)) return true;
+  // Trailing address: '..., jarvis' or '...jarvis?'
+  if (/(?:,|\?)\s*jarvis\b/i.test(t)) return true;
+
+  // Third-person talk ABOUT jarvis to others (e.g. 'kata si jarvis', 'si jarvis mah', 'jangan sebut jarvis')
+  if (/\b(?:kata|si|tentang|ngomongin|nyebut|sebut|jangan sebut|namanya|botnya|sama|ke|dari|di|buat)\s+(?:si\s+)?jarvis\b/i.test(t)) {
+    return false;
+  }
+
+  // Bare jarvis or word boundary mention
+  return /(?:^|[^\w@])jarvis\b(?![@.])/i.test(t);
+}
+
+/**
+ * Detect pure passive conversational closures in 1-on-1 DM away replies.
+ * (e.g. "oke", "siap mas", "makasih yaa", "wkwk", emoji only)
+ * These should NOT trigger auto-reply ping-pongs when owner is away.
+ */
+export function isPassiveConversationalClosure(text) {
+  if (!text || typeof text !== 'string') return false;
+  const clean = text.trim().toLowerCase();
+  if (!clean || clean.length > 50) return false;
+  // If there's an explicit question or action request, never drop
+  if (clean.includes('?') || /\b(?:apa|kenapa|mengapa|bagaimana|gimana|kapan|dimana|dmana|siapa|tolong|minta|bantu|coba|bisa|bisakah|mau|pengen|titip)\b/i.test(clean)) {
+    return false;
+  }
+  const rootWords = 'oke+|ok+|okee+|sip+|siap+|siapp+|yoi|iya+|iyee+|hooh|yo+|y+|mantap+|mantul|makasih+|makasi+|terima\\s*kasih|tengkyu|thanks+|thx+|ty|roger|noted|wkwk+|wk+|haha+|he?he+|gpp|gapapa|aman+|siip+|enya+|heug|muhun|atuh|acan|nuhun';
+  const fillers = 'mas|bang|kak|cuy|bro|ri|pahr|pahri|om|gan|min|deh|ya|yaa|y|siap|makasih|makasi|banyak|mah|teh|geus';
+  const pattern = new RegExp('^(?:' + rootWords + ')(?:\\s+(?:' + fillers + ')){0,3}[.!\\s~\\p{Emoji}\\p{Extended_Pictographic}]*$', 'iu');
+  const emojiOnly = /^[\p{Emoji}\p{Extended_Pictographic}\s.!,]+$/u;
+  return pattern.test(clean) || (clean.length <= 10 && emojiOnly.test(clean));
+}
+
+export function extractMediaCommand(text) {
+  const raw = String(text || '').trim();
+  const m = raw.match(/^(?:[!/.](play|lagu|music|video|ytmp4|vn|yhtml|ytplay)|@?jarvis\b\s*[!/.]?(play|lagu|music|video|ytmp4|vn|yhtml|ytplay))\s+(.+)$/i);
+  if (!m) return null;
+  const cmd = (m[1] || m[2]).toLowerCase();
+  const query = m[3].trim();
+  return { cmd, query };
+}
+
+export function extractYhtmlQuery(text) {
+  const raw = String(text || '').trim();
+  const m = raw.match(/^(?:[!/.](?:yhtml|ytplay|playvideo)|@?jarvis\b\s*[!/.]?(?:yhtml|ytplay|playvideo))\s+(.+)$/i);
+  return m ? m[1].trim() : null;
+}
+
+export function isTombolCommand(text) {
+  const raw = String(text || '').trim();
+  return /^(?:[!/.](?:test\s*tombol|tombol|test\s*button|button)|@?jarvis\b\s*[!/.]?(?:test\s*tombol|tombol|test\s*button|button))\b/i.test(raw);
+}
+
+/**
+ * Safe quoted-message builder.
+ * Synthesizes a valid message payload when the original envelope is empty or
+ * missing content (such as a view-once stub), preventing Baileys from throwing
+ * "Cannot read properties of undefined (reading 'undefined')".
+ */
+export function buildSafeQuoted(msg) {
+  if (!msg || typeof msg !== 'object') return null;
+  const hasContent = msg.message && typeof msg.message === 'object' && Object.keys(msg.message).length > 0;
+  return {
+    ...msg,
+    message: hasContent ? msg.message : { conversation: '📷 [Pesan sekali lihat]' },
+  };
+}
+
 const pad = (value, width = 2) => String(value).padStart(width, '0');
 
 /** `2026-09-28 13:18:46,062` in local time: the asctime shape every file in logs/ uses. */
@@ -803,3 +1219,4 @@ export function installConsoleStamps(target = console) {
 export function writeJsonLine(payload, stream = process.stdout) {
   stream.write(`${JSON.stringify(payload)}\n`);
 }
+

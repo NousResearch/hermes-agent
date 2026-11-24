@@ -508,11 +508,10 @@ def _recover_from_repetition_cut(st: _Trunc, _retry: TurnRetryState) -> Optional
         f"({turn.recoveries}/{limit})...", force=True, diagnostic=True)
     if getattr(agent, "_repetition_recovery_reasoning_off", False):
         agent._ephemeral_reasoning_off = True  # consumed by the re-issued call only
-    append_message(st.messages, {
-        "role": "user", "content": recovery_feedback(cut.repeated if cut is not None else None),
-        "_length_continuation_nudge": True,
-    })
-    agent._session_messages = st.messages
+    # Request-local, like the empty-response retry hint: it decorates the outgoing tail of the
+    # re-issued call only. A stored row would be merged into the user's own message (shown as their
+    # words on resume, re-sent by /retry, once per attempt) and replayed in every later request.
+    agent._empty_response_retry_hint = recovery_feedback(cut.repeated if cut is not None else None)
     _retry.restart_with_repetition_feedback = True
     return st.done("break")
 

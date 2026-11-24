@@ -338,6 +338,65 @@ def test_text_streamed_ahead_of_the_cut_reasoning_is_not_followed_by_a_second_an
     assert result["repetition"]["recoveries"] == 0
 
 
+# The instruction is request-local. As a stored user row it was merged into the user's own row (shown
+# as their words on resume, re-sent by /retry, one copy per attempt) and replayed in every later request.
+
+def _user_rows(messages: list[dict]) -> list[str]:
+    return [json.dumps(m.get("content"), ensure_ascii=False) for m in messages if m.get("role") == "user"]
+
+
+def test_the_users_row_keeps_only_what_they_typed(endpoint):
+    server = endpoint(Reply(reasoning=_restated_plan(80)), Reply(content=_ANSWER), Reply(content=_ANSWER))
+    agent = _agent(server)
+
+    first = _run(agent)
+    _run(agent, "And the next cell?", history=first["messages"])
+
+    assert first["final_response"] == _ANSWER
+    assert _FEEDBACK_MARK in server.requests[1]  # the re-issued call carries it
+    assert _user_rows(first["messages"]) == ['"Count the molecules."']
+    assert _FEEDBACK_MARK not in server.requests[2]  # and the next turn does not replay it
+
+
+def test_a_second_attempt_sends_one_copy(endpoint):
+    _write_config("repetition_guard:\n  recovery:\n    max_attempts: 2\n")
+    plan = Reply(reasoning=_restated_plan(80))
+    server = endpoint(plan, plan, Reply(content=_ANSWER))
+
+    result = _run(_agent(server))
+
+    assert result["final_response"] == _ANSWER
+    assert [request.count(_FEEDBACK_MARK) for request in server.requests] == [0, 1, 1]
+
+
+def test_an_exhausted_turn_stores_no_instruction(endpoint):
+    plan = Reply(reasoning=_restated_plan(80))
+    server = endpoint(plan, plan, Reply(content=_ANSWER))
+    agent = _agent(server)
+
+    first = _run(agent)
+    _run(agent, "Try something else.", history=first["messages"])
+
+    assert "Repetition Detected" in first["final_response"]
+    assert not any(_FEEDBACK_MARK in row for row in _user_rows(first["messages"]))
+    assert _FEEDBACK_MARK not in server.requests[2]
+
+
+def test_after_a_tool_round_the_instruction_is_not_stored_as_a_user_row(endpoint, tmp_path):
+    """A standalone stored row after a tool result was classified as user-typed by compression."""
+    target = tmp_path / "notes.txt"
+    target.write_text("seven molecules\n", encoding="utf-8")
+    server = endpoint(Reply(tool_call=("read_file", {"path": str(target)})),
+                      Reply(reasoning=_restated_plan(80)), Reply(content=_ANSWER))
+
+    result = _run(_agent(server, toolsets=["file"]))
+
+    assert result["final_response"] == _ANSWER
+    assert _FEEDBACK_MARK in server.requests[2]
+    assert [m["role"] for m in result["messages"]] == ["user", "assistant", "tool", "assistant"]
+    assert not any(_FEEDBACK_MARK in json.dumps(m, ensure_ascii=False) for m in result["messages"])
+
+
 # ---- configuration (repetition_guard in config.yaml) ---------------------------------------------
 
 def test_circling_disabled_lets_a_restated_plan_stream_to_the_end(endpoint, guard_decisions):

@@ -2405,7 +2405,9 @@ A reasoning model can spend a whole reply restating the same plan without acting
 statements come back every few thousand characters with other text in between. Hermes watches the
 reasoning stream while it arrives and cuts it once the reply is circling, then re-issues the call
 with a short message that says how often the reply restated itself and asks for one different
-concrete action or a blocker report. The cut reasoning is dropped, never replayed or quoted. If the
+concrete action or a blocker report. That message goes out with the re-issued call only: it is
+never stored in the conversation, so it never shows as your words, `/retry` never re-sends it and
+later requests never replay it. The cut reasoning is dropped, never replayed or quoted. If the
 re-issued call is cut too, the turn ends with "Response Stopped — Repetition Detected" and how often
 the reasoning repeated itself.
 

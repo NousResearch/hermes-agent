@@ -315,9 +315,9 @@ def recovery_feedback(repeated: Sequence[tuple[int, str]] | None) -> str:
     """The message sent in place of a reply that was cut for circling.
 
     It says how often a statement came back and asks for one different concrete action or a blocker
-    report. It quotes none of the reasoning: this row is stored with the turn (merged into the user's
-    own row when it follows it), shown on resume and replayed in every later request. The cut reply
-    itself is never replayed: looped text in the next request re-seeds the loop (#112764).
+    report, and quotes none of the reasoning. It is request-local: it decorates the outgoing tail of
+    the re-issued call only and is never stored as, or merged into, a user row. The cut reply itself
+    is never replayed: looped text in the next request re-seeds the loop (#112764).
     """
     restated = f" (one of them {repeated[0][0]} times)" if repeated else ""
     return (

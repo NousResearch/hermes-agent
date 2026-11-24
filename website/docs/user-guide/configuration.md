@@ -2424,8 +2424,10 @@ repetition_guard:
 
 Only the reasoning channel is watched this way: visible text and tool output often repeat lines on
 purpose (a requested repetition, a table, a log), and lines shorter than 30 characters are ignored.
-The recovery applies to reasoning cuts only: a visible-text cut has already reached the user, so it
-ends the turn as before. A cut reply's tool calls are never dispatched. Bad values fall back to the
+The recovery applies to reasoning cuts only, and only while none of the answer has been shown: a
+visible-text cut, or a reasoning cut after visible text of the same reply (streamed ahead of the
+reasoning, or an earlier length-continuation fragment), has already reached the user, so it ends the
+turn as before. A cut reply's tool calls are never dispatched. Bad values fall back to the
 defaults. A larger `repeat_count` or `window_units` cuts later and less often.
 
 ## TTS Configuration

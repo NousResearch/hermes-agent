@@ -468,6 +468,13 @@ def _has_iteration_left(agent: Any, api_call_count: int) -> bool:
     )
 
 
+def _cut_reply_has_visible_text(st: _Trunc) -> bool:
+    """Whether the cut reply streamed visible text before its reasoning was cut."""
+    message = normalize_response_for_agent(st.agent, st.response)
+    content = getattr(message, "content", None) if message else None
+    return isinstance(content, str) and bool(st.agent._strip_think_blocks(content).strip())
+
+
 def _recover_from_repetition_cut(st: _Trunc, _retry: TurnRetryState) -> Optional[TruncationVerdict]:
     """Re-issue the call with feedback counting the repeated statements, up to
     ``repetition_guard.recovery.max_attempts`` times per turn; None once they are spent. The cut
@@ -484,6 +491,11 @@ def _recover_from_repetition_cut(st: _Trunc, _retry: TurnRetryState) -> Optional
     limit = getattr(agent, "_repetition_recovery_limit", DEFAULT_RECOVERY_ATTEMPTS)
     # A visible-text cut already reached the user, and append-only streams cannot take it back.
     if turn.recoveries >= limit or (cut is not None and cut.channel != "reasoning"):
+        return None
+    if st.truncated_response_parts or _cut_reply_has_visible_text(st):
+        # Same rule for text shown before a reasoning cut: earlier length-continuation fragments
+        # would be stitched in front of the re-issued answer, and text streamed ahead of the
+        # reasoning in the cut reply cannot be taken back either.
         return None
     if not _has_iteration_left(agent, st.api_call_count):
         return None  # the loop would end on the iteration-limit summary, not the re-issued call

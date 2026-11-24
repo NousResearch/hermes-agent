@@ -27,11 +27,14 @@ _FEEDBACK_MARK = "kept restating the same statements"
 
 @dataclass
 class Reply:
-    """One streamed reply: an optional tool call (streamed first), then reasoning, then text."""
+    """One streamed reply: an optional tool call (streamed first), then reasoning, then text
+    (``content_first`` streams the text ahead of the reasoning; chat wire only)."""
 
     reasoning: str = ""
     content: str = ""
     tool_call: tuple[str, dict] | None = None
+    finish: str = ""
+    content_first: bool = False
 
 
 @dataclass
@@ -103,10 +106,10 @@ def _chat_frames(reply: Reply):
         name, args = reply.tool_call
         yield chunk({"tool_calls": [{"index": 0, "id": "call_fixture_1", "type": "function",
                                      "function": {"name": name, "arguments": json.dumps(args)}}]})
-    yield from (chunk({"reasoning_content": piece}) for piece in _pieces(reply.reasoning))
-    if reply.content:
-        yield chunk({"content": reply.content})
-    yield chunk({}, "tool_calls" if reply.tool_call else "stop")
+    reasoning = [chunk({"reasoning_content": piece}) for piece in _pieces(reply.reasoning)]
+    content = [chunk({"content": reply.content})] if reply.content else []
+    yield from (content + reasoning if reply.content_first else reasoning + content)
+    yield chunk({}, reply.finish or ("tool_calls" if reply.tool_call else "stop"))
     yield "data: [DONE]\n\n"
 
 
@@ -174,12 +177,13 @@ def _agent(server: _Endpoint, api_mode: str = _CHAT, toolsets: list[str] | None 
     )
 
 
-def _run(agent, message: str = "Count the molecules.", history: list | None = None) -> dict:
+def _run(agent, message: str = "Count the molecules.", history: list | None = None, stream_callback=None) -> dict:
     outcome: dict = {}
 
     def run():
         try:
-            outcome["result"] = agent.run_conversation(message, conversation_history=history)
+            outcome["result"] = agent.run_conversation(message, conversation_history=history,
+                                                       stream_callback=stream_callback)
         except BaseException as exc:  # surfaced below, on the test thread
             outcome["error"] = exc
 
@@ -305,6 +309,33 @@ def test_a_tool_call_streamed_before_the_cut_is_never_dispatched(endpoint, tmp_p
     _assert_recovered(server, result)
     assert not sentinel.exists()
     assert not any(m.get("tool_calls") or m.get("role") == "tool" for m in result["messages"])
+
+
+# Visible text cannot be taken back: a re-issued answer would follow it, or be stitched onto it.
+
+def test_a_cut_after_a_length_continuation_fragment_is_not_reissued(endpoint):
+    server = endpoint(Reply(content="PARTIAL-FRAGMENT of a long answer", finish="length"),
+                      Reply(reasoning=_restated_plan(80)), Reply(content=_ANSWER))
+
+    result = _run(_agent(server))
+
+    assert len(server.bodies) == 2  # the truncated call and its continuation, which was cut; no third call
+    assert (result["completed"], result["failure_reason"]) == (False, "truncated")
+    assert "Repetition Detected" in result["final_response"]
+    assert _ANSWER not in result["final_response"]  # never "PARTIAL-FRAGMENT ...\n<a different answer>"
+    assert result["repetition"]["recoveries"] == 0
+
+
+def test_text_streamed_ahead_of_the_cut_reasoning_is_not_followed_by_a_second_answer(endpoint):
+    server = endpoint(Reply(content="I will now count. ", reasoning=_restated_plan(80), content_first=True),
+                      Reply(content=_ANSWER))
+    shown: list = []
+
+    result = _run(_agent(server), stream_callback=shown.append)
+
+    assert len(server.bodies) == 1
+    assert _ANSWER not in "".join(piece for piece in shown if isinstance(piece, str))
+    assert result["repetition"]["recoveries"] == 0
 
 
 # ---- configuration (repetition_guard in config.yaml) ---------------------------------------------

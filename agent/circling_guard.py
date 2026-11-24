@@ -12,7 +12,7 @@ and whitespace folding. The watch fires when the latest ``window_units`` units a
 restatements of units already written in the same reply, and at least half of them were already
 written ``repeat_count`` times or more. Text that is new keeps the watch quiet however long the
 reply grows; short units ("Let me check.", "}", "else:") are ignored. State is bounded: one
-counter per distinct unit, up to a cap.
+counter per distinct unit, up to a cap past which the least recently seen unit is forgotten.
 
 It is meant for the reasoning channel only. Visible text and tool output repeat lines for good
 reasons (a sentence the user asked for 500 times, a log): 4 of 304 recorded tool results over
@@ -26,7 +26,7 @@ with ``recovery_feedback`` up to ``repetition_guard.recovery.max_attempts`` time
 from __future__ import annotations
 
 import re
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -72,7 +72,7 @@ class CirclingStreamWatch:
 
     def __init__(self, settings: CirclingSettings | None = None) -> None:
         self._settings = settings or CirclingSettings()
-        self._counts: dict[str, int] = {}
+        self._counts: OrderedDict[str, int] = OrderedDict()
         self._recent: deque[tuple[bool, bool]] = deque(maxlen=self._settings.window_units)
         self._buffer = ""
         self._stale = self._heavy = 0
@@ -82,18 +82,27 @@ class CirclingStreamWatch:
     def feed(self, text: str) -> bool:
         if not text:
             return False
+        # Judge the units that end below the floor before crediting the rest of a large delta,
+        # so the floor does not depend on how the transport chunked the stream.
+        before_floor = self._settings.min_chars - self.chars - 1
+        if 0 < before_floor < len(text):
+            self.feed(text[:before_floor])
+            return self.feed(text[before_floor:])
         self.chars += len(text)
         self._buffer += text
+        if "\n" not in text and len(self._buffer) <= _MAX_BUFFER_CHARS:
+            return False  # nothing to release yet: the pending text is not re-scanned on every delta
         lines = _LINE_BREAK.split(self._buffer)
         self._buffer = lines.pop()
         if len(self._buffer) > _MAX_BUFFER_CHARS:
-            # No line break for a long stretch: release the complete sentences, or a slice if there are none.
+            # No line break for a long stretch: release the complete sentences, or slices if there are none.
             sentences = _SENTENCE_BREAK.split(self._buffer)
-            self._buffer = sentences.pop()
+            pending = sentences.pop()
             lines.extend(sentences)
-            if len(self._buffer) > _MAX_BUFFER_CHARS:
-                lines.append(self._buffer[:_MAX_BUFFER_CHARS])
-                self._buffer = self._buffer[_MAX_BUFFER_CHARS:]
+            # Every full slice at once, so a delta larger than one slice leaves no backlog to re-scan.
+            held_from = len(pending) - len(pending) % _MAX_BUFFER_CHARS if len(pending) > _MAX_BUFFER_CHARS else 0
+            lines.extend(pending[i:i + _MAX_BUFFER_CHARS] for i in range(0, held_from, _MAX_BUFFER_CHARS))
+            self._buffer = pending[held_from:]
         fired = False
         for line in lines:
             # A line is one unit, so rows that differ only in a leading field stay distinct; a long
@@ -111,8 +120,11 @@ class CirclingStreamWatch:
         if len(unit) < settings.min_unit_chars:
             return False
         count = self._counts.get(unit, 0) + 1
-        if count > 1 or len(self._counts) < _MAX_DISTINCT_UNITS:
-            self._counts[unit] = count
+        if count == 1 and len(self._counts) >= _MAX_DISTINCT_UNITS:
+            # Full: forget the least recently seen unit so a loop that starts late is still counted.
+            self._counts.popitem(last=False)
+        self._counts[unit] = count
+        self._counts.move_to_end(unit)
         recent = self._recent
         if len(recent) == settings.window_units:
             was_stale, was_heavy = recent[0]

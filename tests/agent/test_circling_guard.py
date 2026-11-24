@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent.circling_guard import (
+    _MAX_DISTINCT_UNITS,
     DEFAULT_MIN_CHARS,
     CirclingSettings,
     CirclingStreamWatch,
@@ -33,6 +34,14 @@ def _fired_at(watch, text: str, step: int = 37):
         if watch.feed(text[i:i + step]):
             return i + step
     return None
+
+
+def test_a_plan_that_starts_after_the_counter_fills_is_still_circling():
+    watch = CirclingStreamWatch()
+    for i in range(_MAX_DISTINCT_UNITS):
+        assert not watch.feed(f"Observation {i}: checked a distinct sample in the input.\n")
+    assert _fired_at(watch, restated_plan(80)) is not None
+    assert len(watch._counts) <= _MAX_DISTINCT_UNITS
 
 
 class TestCirclingStreamWatch:
@@ -77,6 +86,16 @@ class TestCirclingStreamWatch:
         fired = _fired_at(CirclingStreamWatch(), glued)
 
         assert fired is not None and fired < 30_000  # judged as it streams, not at the closing newline
+
+    @pytest.mark.parametrize("step", [37, 8_192, 65_536, 400_000])
+    def test_unbroken_text_is_judged_whatever_the_delta_size(self, step):
+        """No line or sentence break (minified JSON, CJK prose): released in slices, never held back."""
+        unit = "abcdefghijklmnopqrstuvwxyz0123456789ABCD"  # 40 chars: every 4,000-char slice is the same
+        watch = CirclingStreamWatch()
+
+        fired = _fired_at(watch, unit * 10_000, step)
+
+        assert fired is not None and fired <= 61 * 4_000 + step  # 60 slices fill the window
 
     def test_settings_trade_latency_for_strictness(self):
         text = restated_plan(80)
@@ -224,3 +243,13 @@ class TestConfig:
             assert RecoverySettings.from_mapping({"max_attempts": count}) == RecoverySettings()
             assert settings_from_config({"window_units": count}) == d
         assert RecoverySettings.from_mapping([1]) == RecoverySettings()
+
+
+def test_the_character_floor_does_not_depend_on_how_the_stream_was_chunked():
+    quote = "The worker is waiting for the next heartbeat.\n"
+    prefix = quote * 80
+    text = prefix + "".join(f"Observation {i}: this sample has its own distinct measurement.\n" for i in range(200))
+    assert len(prefix) < DEFAULT_MIN_CHARS < len(text)
+    streamed = CirclingStreamWatch()
+    assert not any(streamed.feed(line) for line in text.splitlines(keepends=True))
+    assert not CirclingStreamWatch().feed(text)

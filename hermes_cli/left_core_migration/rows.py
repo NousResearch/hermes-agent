@@ -12,9 +12,9 @@ from typing import Callable
 
 from hermes_cli.left_core_migration.homes import _isolation_notice
 from hermes_cli.left_core_migration.platform_use import (
-    _core_platforms_except, _dingtalk_notice, _qqbot_notice, _wecom_notice, _weixin_notice, _yuanbao_notice,
-    dingtalk_in_use, homeassistant_in_use, qqbot_in_use, wecom_callback_in_use, wecom_in_use, weixin_in_use,
-    yuanbao_in_use,
+    FEISHU_PRIVATE_ENV, _FEISHU_OFF_PLATFORMS, _core_platforms_except, _dingtalk_notice, _feishu_notice,
+    _qqbot_notice, _wecom_notice, _weixin_notice, _yuanbao_notice, dingtalk_in_use, feishu_in_use,
+    homeassistant_in_use, qqbot_in_use, wecom_callback_in_use, wecom_in_use, weixin_in_use, yuanbao_in_use,
 )
 from hermes_cli.left_core_migration.feature_use import (
     agent_imports_in_use, camofox_in_use, google_meet_in_use, langfuse_in_use, singularity_in_use, spotify_in_use,
@@ -282,6 +282,18 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
                      "QQBOT_HOME_CHANNEL", "QQBOT_HOME_CHANNEL_NAME", "QQBOT_HOME_CHANNEL_THREAD_ID",
                      "QQ_MARKDOWN_SUPPORT", "QQ_SANDBOX", "QQ_PORTAL_HOST", "QQ_STT_BASE_URL", "QQ_STT_MODEL"),
         platform="qqbot", enable_env=("QQ_APP_ID", "QQ_CLIENT_SECRET"), notice=_qqbot_notice,
+    ),
+    LeftCoreFeature(
+        # FEISHU_ENCRYPT_KEY / FEISHU_VERIFICATION_TOKEN stay on local_env_policy's own short list, as core had them.
+        plugin="feishu", label="Feishu / Lark", in_use=feishu_in_use, plugin_key="platforms/feishu",
+        plugin_names=("feishu-platform",),
+        unchanged=("FEISHU_* settings, platforms.feishu, FEISHU_HOME_CHANNEL and the feishu_doc_read / "
+                   "feishu_drive_* tool names are unchanged"),
+        secret_env=("FEISHU_APP_SECRET", "FEISHU_ENCRYPT_KEY", "FEISHU_VERIFICATION_TOKEN"),
+        private_env=FEISHU_PRIVATE_ENV,
+        toolsets=("feishu_doc", "feishu_drive"), off_platforms=_FEISHU_OFF_PLATFORMS,
+        legacy_toolsets=("hermes-feishu", "hermes-gateway"),
+        platform="feishu", enable_env=("FEISHU_APP_ID", "FEISHU_APP_SECRET"), notice=_feishu_notice,
     ),
 )
 

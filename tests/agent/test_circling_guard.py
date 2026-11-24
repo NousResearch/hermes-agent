@@ -314,3 +314,66 @@ def test_the_character_floor_does_not_depend_on_how_the_stream_was_chunked():
     streamed = CirclingStreamWatch()
     assert not any(streamed.feed(line) for line in text.splitlines(keepends=True))
     assert not CirclingStreamWatch().feed(text)
+
+
+# ---- behaviours no test pinned (mutation survivors of the circling-guard change) ------------------
+
+def _numbered(tag: str, count: int) -> list[str]:
+    return [f"{tag} statement {i:04d} about the queue worker and its restart policy.\n" for i in range(count)]
+
+
+def test_an_empty_delta_never_cuts():
+    assert CirclingStreamWatch().feed("") is False
+    assert ReasoningStreamWatch().feed("", "") is False
+
+
+def test_distinct_units_are_capped():
+    watch = CirclingStreamWatch()
+    for line in _numbered("Distinct", _MAX_DISTINCT_UNITS + 50):
+        watch.feed(line)
+
+    assert len(watch._counts) == _MAX_DISTINCT_UNITS
+
+
+def test_one_restatement_after_an_earlier_loop_is_not_circling():
+    """The heavy share is judged over the window, not over the whole reply."""
+    watch = CirclingStreamWatch(CirclingSettings(min_chars=20_000, repeat_count=3))
+    earlier_loop = "".join(_numbered("Earlier", 40)) * 3
+    fresh = "".join(_numbered("Fresh", 100))
+    restated_once = "".join(_numbered("Later", 60)) * 2
+
+    assert _fired_at(watch, earlier_loop + fresh + restated_once) is None
+
+
+def test_repeated_units_lead_with_the_most_repeated():
+    watch = CirclingStreamWatch()
+    often, twice = _numbered("Often", 1)[0], _numbered("Twice", 1)[0]
+    for line in [often] * 5 + [twice] * 2:
+        watch.feed(line)
+
+    assert [count for count, _ in watch.repeated_units()] == [5, 2]
+    assert watch.repeated_units(limit=1)[0][0] == 5
+
+
+@pytest.mark.parametrize("enabled", ["true", "yes", "on", "1", " ON "])
+def test_enabled_words_keep_circling_on(enabled):
+    assert settings_from_config({"enabled": enabled}) == CirclingSettings()
+
+
+def test_a_boolean_ratio_falls_back_to_the_default():
+    assert settings_from_config({"stale_ratio": True}) == CirclingSettings()
+
+
+@pytest.mark.parametrize("value", ["off", " OFF "])
+def test_quoted_off_turns_recovery_reasoning_off(value):
+    assert RecoverySettings.from_mapping({"reasoning": value}).reasoning == "off"
+
+
+def test_a_visible_text_cut_carries_no_reasoning_detail():
+    watch = ReasoningStreamWatch()
+    for i in range(0, 12_000, 200):
+        watch.feed(restated_plan(80)[i:i + 200])
+
+    cut = watch.cut("content")
+
+    assert (cut.detector, cut.chars, cut.repeated) == ("exact_loop", None, ())

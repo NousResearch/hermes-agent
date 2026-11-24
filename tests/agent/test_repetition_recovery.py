@@ -14,9 +14,11 @@ import threading
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from agent.turn_truncation import _has_iteration_left
 from tests.fakes.circling_text import ANSWER as _ANSWER
 from tests.fakes.circling_text import PLAN as _PLAN
 from tests.fakes.circling_text import restated_plan as _restated_plan
@@ -311,6 +313,29 @@ def test_a_tool_call_streamed_before_the_cut_is_never_dispatched(endpoint, tmp_p
     _assert_recovered(server, result)
     assert not sentinel.exists()
     assert not any(m.get("tool_calls") or m.get("role") == "tool" for m in result["messages"])
+
+
+def test_an_exact_loop_cut_is_not_counted_as_circling(endpoint, guard_decisions):
+    loop = "Checking the queue again.\n" * 3_000  # units under 30 chars: only the exact-loop watch sees it
+    server = endpoint(Reply(reasoning=loop), Reply(content=_ANSWER))
+
+    result = _run(_agent(server))
+
+    assert result["completed"] is True and result["final_response"] == _ANSWER
+    assert guard_decisions == [("retry", "repetition_recovery")]
+
+
+@pytest.mark.parametrize(("max_iterations", "remaining", "grace", "calls", "expected"), [
+    (10, 5, False, 3, True),
+    (10, 0, False, 3, False),   # shared budget spent before the iteration cap
+    (3, 5, False, 3, False),    # iteration cap reached with budget left
+    (3, 0, True, 3, True),      # the grace call
+])
+def test_iteration_left_needs_both_the_cap_and_the_budget(max_iterations, remaining, grace, calls, expected):
+    agent = SimpleNamespace(max_iterations=max_iterations, iteration_budget=SimpleNamespace(remaining=remaining),
+                            _budget_grace_call=grace)
+
+    assert bool(_has_iteration_left(agent, calls)) is expected
 
 
 # Visible text cannot be taken back: a re-issued answer would follow it, or be stitched onto it.

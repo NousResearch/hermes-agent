@@ -483,7 +483,7 @@ def _configurable_keys() -> set[str]:
 
 
 def _left_core_core_bundles() -> set[str]:
-    """``toolsets.RETIRED_CORE_BUNDLES`` (``hermes-weixin``): core's bundle carried only core tools, so it still
+    """``toolsets.RETIRED_CORE_BUNDLES`` (``hermes-weixin``, ``hermes-qqbot``): core's bundle carried only core tools, so it still
     reads as them and the picker still treats it as a preset."""
     from toolsets import RETIRED_CORE_BUNDLES
     return set(RETIRED_CORE_BUNDLES)

@@ -313,6 +313,13 @@ def _derive_off_platforms(rows: tuple[LeftCoreFeature, ...]) -> tuple[LeftCoreFe
 LEFT_CORE = _derive_off_platforms(LEFT_CORE)
 
 
+def legacy_bundle_toolsets(name: str) -> tuple[str, ...]:
+    """The plugin toolsets core's ``hermes-<platform>`` bundle *name* carried for a platform that left core
+    with tools (``hermes-feishu`` -> feishu_doc, feishu_drive); () for any other name."""
+    return next((f.toolsets for f in LEFT_CORE
+                 if f.platform and f.toolsets and f"hermes-{f.platform}" == name and name in f.legacy_toolsets), ())
+
+
 def feature_in_use(feature: LeftCoreFeature, home: Path, *, process_env: bool = False) -> bool:
     """*home* uses *feature*: its :attr:`~LeftCoreFeature.in_use` predicate, or a configured route at one of
     its :attr:`~LeftCoreFeature.hosts` (:func:`routes_at_hosts`)."""

@@ -498,6 +498,13 @@ def _resolve_preset(name: str) -> list[str]:
     return list(retired["tools"]) if retired else resolve_toolset(name)
 
 
+def _resolve_preset(name: str) -> list[str]:
+    """``resolve_toolset``, plus a left-core core-tools bundle (:func:`_left_core_core_bundles`) read as the
+    core tools it carried whether or not the plugin is loaded: both picker paths read it the same way."""
+    from toolsets import _HERMES_CORE_TOOLS, resolve_toolset
+    return resolve_toolset(name) or (list(_HERMES_CORE_TOOLS) if name in _left_core_core_bundles() else [])
+
+
 def _platform_default_keys() -> set[str]:
     return {p["default_toolset"] for p in PLATFORMS.values()} | _left_core_core_bundles()
 

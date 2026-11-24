@@ -895,7 +895,7 @@ class ClientLifecycleMixin:
         self._apply_client_headers_for_base_url(str(self.base_url or ""))
         return self._replace_primary_openai_client(reason=f"{profile.name}_credential_{reason}")
 
-    def _try_refresh_anthropic_client_credentials(self) -> bool:
+    def _try_refresh_anthropic_client_credentials(self, *, after_401: bool = False) -> bool:
         # Only native Anthropic rotates OAuth tokens; other anthropic_messages providers (MiniMax, Alibaba, ...)
         # and Azure use static keys — a refresh would pick up the ~/.claude OAuth token and break auth.
         anthropic_base_url = getattr(self, "_anthropic_base_url", "") or ""
@@ -928,12 +928,21 @@ class ClientLifecycleMixin:
         if pool is not None and getattr(pool, "provider", None) == "anthropic":
             return self._refresh_bound_anthropic_pool_entry(pool)
         try:
-            from agent.anthropic_credentials import resolve_anthropic_token
+            from agent.anthropic_credentials import refresh_anthropic_token_for_failed_key, resolve_anthropic_token
             new_token = resolve_anthropic_token(model=self.model)
         except Exception as exc:
             logger.debug("Anthropic credential refresh failed: %s", exc)
             return False
-        return self._adopt_anthropic_token(new_token.strip() if isinstance(new_token, str) else "")
+        new_token = new_token.strip() if isinstance(new_token, str) else ""
+        if after_401 and new_token == current_key.strip():
+            # The resolver does not refresh pool rows, so the expired token comes straight back and the 401 is
+            # final (#149065). Refresh the credential that issued it, or adopt a peer's rotation that already landed.
+            try:
+                new_token = refresh_anthropic_token_for_failed_key(new_token) or (
+                    resolve_anthropic_token(model=self.model) or "").strip()
+            except Exception:
+                logger.debug("Anthropic credential refresh after 401 failed", exc_info=True)
+        return self._adopt_anthropic_token(new_token)
 
     def _refresh_explicit_route_key(self, explicit_key: str) -> bool:
         """Re-read an explicit fallback key from its own source: a rotated ``key_env`` value goes out on the

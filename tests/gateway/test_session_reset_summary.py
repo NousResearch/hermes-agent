@@ -13,6 +13,11 @@ def _store(tmp_path):
     with patch("gateway.session.SessionStore._ensure_loaded"):
         store = SessionStore(sessions_dir=tmp_path / "sessions", config=GatewayConfig())
     store._db = SessionDB(db_path=tmp_path / "state.db")
+    # v0.23.4: session rows are created through the storage interface beside the pinned store;
+    # a bare SessionDB pin has none, so give it the Persistence handle on the same state.db.
+    from persistence_assembly import open_persistence, profile_scope
+    persistence = open_persistence(profile_scope(home=tmp_path))
+    store._persistence_beside = lambda pinned: persistence
     store._loaded = True
     return store
 

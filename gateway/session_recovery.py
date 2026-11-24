@@ -530,22 +530,20 @@ class SessionRecoveryMixin:
 
     def _seed_reset_summary(self, session_key: str, parent_session_id: str, session_id: str) -> None:
         """Seed a reset child with its parent's latest compaction handoff, when one exists."""
-        db = self._db_for_key(session_key)
+        persistence = self._persistence_for_key(session_key)
+        if persistence is None:
+            return
         try:
-            messages = db.get_messages(
-                parent_session_id, include_inactive=True, include_ancestors=True,
-            )
-            summary = next(
-                (message for message in reversed(messages) if message.get("_compressed_summary")),
-                None,
-            )
+            from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptView
+            rows = persistence.messages.read_transcript(
+                parent_session_id, TranscriptRead(view=TranscriptView.ALL, include_lineage=True))
+            summary = next((row for row in reversed(rows) if row.compressed_summary), None)
             if summary is not None:
-                db.append_message(
-                    session_id,
-                    role=summary.get("role", "user"),
-                    content=trim_reset_seed(summary.get("content")),
-                    _compressed_summary=True,
-                )
+                persistence.messages.append(session_id, NewMessage(
+                    role=summary.role or "user",
+                    content=trim_reset_seed(summary.content),
+                    compressed_summary=True,
+                ))
         except Exception as exc:
             logger.warning(
                 "Failed to seed reset session %s from parent %s: %s",

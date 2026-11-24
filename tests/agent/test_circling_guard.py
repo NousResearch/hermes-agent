@@ -148,6 +148,17 @@ class TestReasoningStreamWatch:
     def test_disabled_circling_lets_a_restated_plan_through(self):
         assert _fired_at(ReasoningStreamWatch(SimpleNamespace(_circling_settings=None)), restated_plan(80)) is None
 
+    @pytest.mark.parametrize("plain", [lambda i: ".", lambda i: f"Summary of part {i}: weighing the inputs."],
+                             ids=["sparse-fragment", "distinct-summary"])
+    def test_circling_in_the_details_is_cut_whatever_the_plain_field_carries(self, plain):
+        watch = ReasoningStreamWatch()
+        text = restated_plan(80)
+
+        fired = any(watch.feed(plain(i), text[i:i + 200]) for i in range(0, len(text), 200))
+
+        assert fired and watch.cut("reasoning").detector == "circling"
+        assert 8_000 <= watch.cut("reasoning").chars < 30_000  # the size of what the user was shown
+
     def test_a_loop_in_the_details_alone_is_cut(self):
         watch = ReasoningStreamWatch()
         loop = "Weighing the same option again and again until something changes.\n"

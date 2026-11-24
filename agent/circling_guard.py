@@ -251,10 +251,13 @@ class ReasoningStreamWatch:
 
     def feed(self, reasoning_text: str | None, detail_text: str | None = None) -> bool:
         """Add one chunk's reasoning; True once the channel is a runaway loop or circling."""
-        self.chars += len(reasoning_text or detail_text or "")
+        # The fuller representation of the chunk: some routes carry the full text in the details and
+        # only a sparse fragment in the plain field (the display takes the details first, too).
+        fuller = max(reasoning_text or "", detail_text or "", key=len)
+        self.chars += len(fuller)
         if self._plain.feed(reasoning_text or "") or self._detail.feed(detail_text or ""):
             self.detector = "exact_loop"
-        elif self._circling is not None and self._circling.feed(reasoning_text or detail_text or ""):
+        elif self._circling is not None and self._circling.feed(fuller):
             self.detector = "circling"
         return self.detector is not None
 

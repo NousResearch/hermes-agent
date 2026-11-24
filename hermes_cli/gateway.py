@@ -3161,8 +3161,8 @@ def generate_systemd_unit(system: bool = False, run_as_user: str | None = None) 
                               python=python_path, home=hermes_home)
     stop_mark = installation_command(project_root, module="gateway.systemd_stop_mark",
                                 python=python_path, home=hermes_home)
-    from hermes_cli.gateway_bundled_env import systemd_bundled_env_block
-    bundled_env_block = systemd_bundled_env_block(get_systemd_unit_path(system=system))  # #85357
+    from hermes_cli.gateway_bundled_env import systemd_extra_env_block
+    extra_env_block = systemd_extra_env_block(get_systemd_unit_path(system=system))  # #85357 + GUI session env
     return f"""[Unit]
 Description={SERVICE_DESCRIPTION}
 After=network-online.target
@@ -3177,7 +3177,7 @@ WorkingDirectory={working_dir}
 
 Environment="HERMES_HOME={hermes_home}"
 Environment="HERMES_SUPERVISED_CHILD=1"
-{bundled_env_block}Restart=always
+{extra_env_block}Restart=always
 RestartSec=5
 RestartForceExitStatus={GATEWAY_SERVICE_RESTART_EXIT_CODE}
 SuccessExitStatus={GATEWAY_SERVICE_RESTART_EXIT_CODE}

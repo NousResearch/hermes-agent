@@ -12,8 +12,9 @@ from typing import Callable
 
 from hermes_cli.left_core_migration.homes import _isolation_notice
 from hermes_cli.left_core_migration.platform_use import (
-    _core_platforms_except, _dingtalk_notice, _wecom_notice, _weixin_notice, _yuanbao_notice, dingtalk_in_use,
-    homeassistant_in_use, wecom_callback_in_use, wecom_in_use, weixin_in_use, yuanbao_in_use,
+    _core_platforms_except, _dingtalk_notice, _labs_notice, _wecom_notice, _weixin_notice, _yuanbao_notice,
+    dingtalk_in_use, homeassistant_in_use, qqbot_in_use, wecom_callback_in_use, wecom_in_use, weixin_in_use,
+    yuanbao_in_use,
 )
 from hermes_cli.left_core_migration.feature_use import (
     agent_imports_in_use, camofox_in_use, google_meet_in_use, langfuse_in_use, singularity_in_use, spotify_in_use,
@@ -269,6 +270,18 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
                      "WEIXIN_CDN_BASE_URL", "WEIXIN_DM_POLICY", "WEIXIN_GROUP_ALLOWED_USERS", "WEIXIN_GROUP_POLICY",
                      "WEIXIN_HOME_CHANNEL", "WEIXIN_HOME_CHANNEL_NAME", "WEIXIN_SPLIT_MULTILINE_MESSAGES"),
         platform="weixin", enable_env=("WEIXIN_ACCOUNT_ID", "WEIXIN_TOKEN"), notice=_weixin_notice,
+    ),
+    LeftCoreFeature(
+        # QQ_STT_API_KEY stays on local_env_policy's own short list, as core had it. QQ_* channel ownership
+        # stays profile_channels' ``qqbot`` alias prefix: no tool shares it.
+        plugin="qqbot", label="QQ Bot", in_use=qqbot_in_use, plugin_key="platforms/qqbot",
+        plugin_names=("qqbot-platform",),
+        unchanged="QQ_*/QQBOT_* settings, platforms.qqbot and QQBOT_HOME_CHANNEL are unchanged",
+        secret_env=("QQ_CLIENT_SECRET",),
+        private_env=("QQ_APP_ID", "QQ_ALLOWED_USERS", "QQ_GROUP_ALLOWED_USERS", "QQ_ALLOW_ALL_USERS",
+                     "QQBOT_HOME_CHANNEL", "QQBOT_HOME_CHANNEL_NAME", "QQBOT_HOME_CHANNEL_THREAD_ID",
+                     "QQ_MARKDOWN_SUPPORT", "QQ_SANDBOX", "QQ_PORTAL_HOST", "QQ_STT_BASE_URL", "QQ_STT_MODEL"),
+        platform="qqbot", enable_env=("QQ_APP_ID", "QQ_CLIENT_SECRET"), notice=_labs_notice("qqbot", "QQ Bot"),
     ),
 )
 

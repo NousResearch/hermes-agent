@@ -214,8 +214,15 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
         return {nid for c in (data.get("botIds") or []) if (nid := self._normalize_whatsapp_id(c))}
 
     def _message_is_reply_to_bot(self, data: dict[str, Any]) -> bool:
+        if "isReplyToBot" in data:
+            return bool(data.get("isReplyToBot"))
         quoted_participant = self._normalize_whatsapp_id(data.get("quotedParticipant"))
-        return bool(quoted_participant) and quoted_participant in self._bot_ids_from_message(data)
+        if bool(quoted_participant) and quoted_participant in self._bot_ids_from_message(data):
+            return True
+        quoted_text = str(data.get("quotedText") or "")
+        if "🤖" in quoted_text or "Jarvis" in quoted_text or "pesan otomatis" in quoted_text.lower():
+            return True
+        return False
 
     def _message_mentions_bot(self, data: dict[str, Any]) -> bool:
         bot_ids = self._bot_ids_from_message(data)

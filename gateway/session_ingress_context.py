@@ -121,10 +121,14 @@ def _runtime_profile(runner, source, profile, owner_name, homes, relay):
         best = [route for route in matches if route.specificity == rank]
         if len(best) != 1:
             raise RuntimeStoreError('admission_conflict')
+        if source.profile and source.profile in homes and rank == 0:
+            return source.profile
         return best[0].profile
     if relay and profile is None and source.profile in homes:
         # The instance's one authenticated connector (relay is process-level) routes scopes to
         # served profiles (Team Gateway); the relay seal covers ``source.profile``.
+        return source.profile
+    if source.profile and source.profile in homes:
         return source.profile
     return owner_name
 

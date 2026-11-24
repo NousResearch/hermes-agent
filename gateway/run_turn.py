@@ -1902,10 +1902,17 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             _lt_send_result_final = None
             for _lt_attempt in range(3):
                 try:
+                    # Anchor the final answer to the same thread as the live-thinking bubble:
+                    # `_status_thread_metadata` carries the resolved root anchor (works even when
+                    # source.thread_id is None, e.g. a top-level DM), while `_thread_metadata_for_source`
+                    # returns None for top-level messages and the fresh post would land in the channel.
+                    _lt_anchor_metadata = turn_ctx._status_thread_metadata or self._thread_metadata_for_source(
+                        source, event_message_id)
                     _lt_send_res = await _live_thinking_adapter.send(
                         source.chat_id,
                         _final,
-                        metadata=self._thread_metadata_for_source(source, event_message_id),
+                        reply_to=event_message_id,
+                        metadata=_lt_anchor_metadata,
                     )
                     _lt_candidate_id = getattr(_lt_send_res, "message_id", None)
                     if (

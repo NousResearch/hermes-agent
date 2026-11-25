@@ -66,7 +66,7 @@ backend on another machine, install one of the packages above and connect it
 from **Settings → Machines**; see
 [Connecting to a remote backend](../user-guide/desktop.md#connecting-to-a-remote-backend).
 
-:::note Desktop bundle OS requirements and fallbacks
+:::note[Desktop bundle OS requirements and fallbacks]
 - **macOS Desktop Bundle:** requires **macOS 13 Ventura or later on Apple Silicon (`arm64`)**. Intel (x86_64) Macs and macOS 12 Monterey or earlier are not supported by the desktop bundle — use the [CLI / source installer (`install.sh`)](#linux--macos--wsl2) below.
 - **Windows Desktop Bundle (Microsoft Store & `.appinstaller` MSIX):** requires **Windows 11 22H2 or later (`10.0.22621.0`)**, x64 or ARM64. On Windows 10 or Windows 11 earlier than 22H2, use the [Windows source installer (`install.ps1`)](#windows-native) below or [WSL2](../user-guide/windows-wsl-quickstart.md).
 - **Linux Desktop AppImage:** requires **Ubuntu 22.04 / Debian 12 (`glibc 2.35+`)** on `x86_64` (CUDA/ROCm local engines need `glibc 2.38+`) or **Ubuntu 24.04 / Debian 13 (`glibc 2.39+`)** on `arm64`, with FUSE (`libfuse2` / FUSE 3) or `--appimage-extract-and-run`. Under `--appimage-extract-and-run` the app runs from a temporary extraction that is deleted when it quits (unless `NO_CLEANUP` is set), so CLI links and the background gateway stop working then. Older glibc systems, musl distros, and headless servers use [`install.sh`](#linux--macos--wsl2) below.

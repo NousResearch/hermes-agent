@@ -35,7 +35,7 @@ from agent.errors import EmptyStreamError
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLifetimeExceeded
-from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
+from agent.transports.chat_completions import _attr_or_model_extra, is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.fast_mode import effective_request_overrides
 from agent.turn_context import substitute_api_content
 from agent.gemini_urls import is_native_gemini_base_url
@@ -54,6 +54,7 @@ from agent.local_prompt_progress import prompt_progress, with_prompt_progress
 from agent.circling_guard import ReasoningStreamWatch
 from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
+from agent.think_scrubber import StreamingThinkScrubber
 from terminal_backends.lifecycle import is_persistent_env
 from utils import base_url_host_matches, base_url_hostname, env_float, env_int
 from session_rules.turns import _IMAGE_PART_TYPES
@@ -2969,6 +2970,8 @@ class _StreamingCall(StreamingWaitMonitor):
         # The raw channels, not the callback-delivered text: cron, subagents and callback-less
         # gateway turns register no stream callback, so nothing else sees a loop mid-stream.
         content_watch, reasoning_watch = RunawayStreamWatch(), ReasoningStreamWatch(self.agent)
+        inline_reasoning = StreamingThinkScrubber()
+        inline_watch = None
         runaway = None
 
         llamacpp = _streams_llamacpp(self.agent)
@@ -3049,21 +3052,14 @@ class _StreamingCall(StreamingWaitMonitor):
             # non-streaming path already keeps them, so dropping them here lost
             # reasoning continuity on nearly every turn. Pydantic parks unknown fields
             # in ``model_extra``.
-            rd_delta = getattr(delta, "reasoning_details", None)
-            if rd_delta is None and isinstance(getattr(delta, "model_extra", None), dict):
-                rd_delta = delta.model_extra.get("reasoning_details")
+            rd_delta = _attr_or_model_extra(delta, "reasoning_details")
             detail_text_parts = []
             for rd in rd_delta if isinstance(rd_delta, (list, tuple)) else ():
                 detail_text_parts.append(streamed_reasoning_detail_text(rd))
                 append_streamed_reasoning_detail(reasoning_details, rd)
-            # Details may carry the full text while ordinary reasoning is only
-            # a sparse fragment or a mirror. Deliver one representation per
-            # chunk, without rewriting either persisted/replayed field.
-            # Summary-part boundaries need the same repair the plain path applies:
-            # de-glue against the detail display's own accumulator (not
-            # ``reasoning_parts`` — with mirrored fields that would insert a
-            # spurious break on the first chunk), so the live box and the
-            # persisted ``reasoning_content`` agree.
+            # Details may carry the full reasoning where the plain field carries a fragment or mirror.
+            # Repair summary-part boundaries against the detail display's own accumulator: comparing
+            # against the mirrored plain field would insert a spurious break on the first chunk.
             detail_text = "".join(detail_text_parts)
             if detail_text:
                 detail_text = separate_glued_reasoning_blocks(
@@ -3077,9 +3073,7 @@ class _StreamingCall(StreamingWaitMonitor):
                     break
             # Not routed to the live display: the transport promotes a sole-payload
             # refusal to content + ``content_filter`` and the loop surfaces it terminally.
-            delta_refusal = getattr(delta, "refusal", None)
-            if delta_refusal is None and isinstance(getattr(delta, "model_extra", None), dict):
-                delta_refusal = delta.model_extra.get("refusal")
+            delta_refusal = _attr_or_model_extra(delta, "refusal")
             if isinstance(delta_refusal, str) and delta_refusal:
                 refusal_parts.append(delta_refusal)
 
@@ -3087,8 +3081,15 @@ class _StreamingCall(StreamingWaitMonitor):
             # buffered until it can be judged.
             delta_content = flatten_message_text(getattr(delta, "content", None), sep="")
             if delta_content:
+                visible_content = inline_reasoning.feed(delta_content)
+                if inline_reasoning.last_hidden:
+                    inline_watch = inline_watch or ReasoningStreamWatch(self.agent)
+                    if inline_watch.feed(inline_reasoning.last_hidden):
+                        reasoning_parts.append(inline_reasoning.last_hidden)
+                        reasoning_watch, runaway = inline_watch, "reasoning"
+                        break
                 content_parts.append(delta_content)
-                if content_watch.feed(delta_content):
+                if content_watch.feed(visible_content):
                     runaway = "content"
                     break
                 if tool_calls_acc:

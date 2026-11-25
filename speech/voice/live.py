@@ -337,8 +337,26 @@ def _open_and_track(cred: LiveCredential, sdp_offer: str, history: Optional[list
     return {**result, "release_id": release_id}
 
 
+def voice_offer_answer(response: Any) -> dict[str, Any]:
+    """Project the provider response to the call ID and SDP; never expose vendor extras."""
+    session = response.get("session") if isinstance(response, dict) else None
+    transport = response.get("transport") if isinstance(response, dict) else None
+    call_id = session.get("id") if isinstance(session, dict) else None
+    sdp = transport.get("sdp") if isinstance(transport, dict) else None
+    if not isinstance(call_id, str) or not call_id or not isinstance(sdp, str) or not sdp.strip():
+        raise RuntimeError("GPT-Live returned an invalid WebRTC answer")
+    return {"session": {"id": call_id}, "transport": {"type": "webrtc", "sdp": sdp}}
+
+
 def create_webrtc_session(sdp_offer: str, history: Optional[list] = None) -> dict[str, Any]:
-    """Exchange the renderer's SDP offer for the Live session answer.
+    result, _sideband = open_webrtc_session(sdp_offer, history)
+    return result
+
+
+def open_webrtc_session(
+    sdp_offer: str, history: Optional[list] = None,
+) -> tuple[dict[str, Any], LiveCredential | None]:
+    """Exchange the SDP offer and lend only the successful project's key to capture.
 
     Returns the vendor response ``{"session": {"id": ...}, "transport": {"type": "webrtc",
     "sdp": ...}}`` (the ChatGPT call is reshaped to match), plus ``auth_fallback`` when the
@@ -355,11 +373,16 @@ def create_webrtc_session(sdp_offer: str, history: Optional[list] = None) -> dic
         status = live_auth.access_status(ACCESS, creds.preference, creds.sign_in, creds.key, NO_CREDENTIAL_REASON,
                                          creds.nous.credential)
         raise MissingLiveCredential(f"GPT-Live needs a credential: {status['reason']}")
-    result, fallback = live_auth.open_with_fallback(
+    (response, credential), fallback = live_auth.open_with_fallback(
         ACCESS, creds.preference, candidates,
-        lambda cred, timeout_s: _open_and_track(cred, sdp_offer, history, timeout_s),
+        lambda cred, timeout_s: (_open_and_track(cred, sdp_offer, history, timeout_s), cred),
         api_key_exists=creds.key is not None, attempt_cap_s=SESSION_REQUEST_TIMEOUT_S)
-    return {**result, **({"auth_fallback": fallback} if fallback else {})}
+    result = voice_offer_answer(response)
+    if fallback:
+        result["auth_fallback"] = fallback
+    if credential.kind == live_auth.KIND_NOUS and (release_id := response.get("release_id")):
+        result["release_id"] = release_id
+    return result, credential if credential.kind == live_auth.KIND_API_KEY else None
 
 
 # What the gateway's close answers: 200 confirmed (with usage), 202 handed off (the gateway keeps

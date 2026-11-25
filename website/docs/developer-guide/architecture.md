@@ -128,7 +128,8 @@ hermes-agent/
 │                             #   buzz, ntfy, photon, raft, simplex, whatsapp_cloud,
 │                             #   signal, weixin, bluebubbles
 │                             #   (Home Assistant: `homeassistant` catalog plugin;
-│                             #    Yuanbao, DingTalk, WeCom, QQ Bot: Hermes Labs plugins)
+│                             #    QQ Bot: official `qqbot` plugin, installed by default;
+│                             #    Yuanbao, DingTalk, WeCom: Hermes Labs plugins)
 │
 ├── acp_adapter/              # ACP server (VS Code / Zed / JetBrains)
 ├── cron/                     # Scheduler (jobs.py, scheduler.py)

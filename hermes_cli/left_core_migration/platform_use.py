@@ -221,13 +221,28 @@ def _dingtalk_notice(home: Path, *, process_env: bool = False) -> str:
     return _DINGTALK_NOTICE
 
 
-def _labs_notice(plugin: str, label: str) -> Callable[..., str]:
-    """A Labs plugin's migration notice. Core's adapter ignored a bare *plugin* in ``plugins.disabled``; the
-    catalog plugin does not, and the automatic install keeps the entry: its kept-off notice (_install_locked)
-    names the enable command."""
-    base = (f"{label} is now a Hermes Labs plugin: built by Nous Research, not supported, and likely not "
-            "maintained going forward. Fixes from the community are welcome.")
+_YUANBAO_NOTICE = ("Yuanbao is now a Hermes Labs plugin: built by Nous Research, not supported, and likely not "
+                   "maintained going forward. Fixes from the community are welcome.")
 
-    def notice(home: Path, *, process_env: bool = False) -> str:
-        return base
-    return notice
+
+def _yuanbao_notice(home: Path, *, process_env: bool = False) -> str:
+    # Core's adapter ignored a bare ``yuanbao`` there; the catalog plugin does not. The install's enable
+    # purges the entry from the user's list, so this fires only when it survived (a managed overlay pin).
+    if plugin_present("yuanbao", home) and _plugins_listed(home, ("yuanbao",))[1]:
+        return (f"{_YUANBAO_NOTICE} plugins.disabled lists 'yuanbao', which now turns Yuanbao off; "
+                "remove it to keep using Yuanbao.")
+    return _YUANBAO_NOTICE
+
+
+def _qqbot_notice(home: Path, *, process_env: bool = False) -> str:
+    """An official plugin like the other official rows: no placement sentence, only what changed for *home*."""
+    from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
+    notes = []
+    # Core's adapter ignored a bare ``qqbot`` in plugins.disabled; the catalog plugin does not (see _yuanbao_notice).
+    if plugin_present("qqbot", home) and _plugins_listed(home, ("qqbot",))[1]:
+        notes.append("plugins.disabled lists 'qqbot', which now turns QQ Bot off; remove it to keep using QQ Bot.")
+    # The bundled adapter was exempt from host isolation; a catalog platform adapter cannot run in the host.
+    if isolation_mode(_read_config(home)) == ISOLATION_HOST:
+        notes.append("This profile sets plugins.isolation: host, where platform adapters cannot load: QQ Bot "
+                     "stays off until the profile loads plugins in-process.")
+    return " ".join(notes)

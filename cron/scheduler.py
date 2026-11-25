@@ -43,6 +43,7 @@ from cron.worker_bootstrap import WORKER_MARKER, finish_worker_boot
 from hermes_constants import get_hermes_home, hermes_home_key
 from hermes_cli.observability.shared_metrics_gateway import note_cron_execution, note_cron_skipped
 from cron.env_settings import cron_env_setting
+from cron.scheduler_failure_copy import failed_run_error
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_cli.config import (
     load_config, load_config_readonly)
@@ -1969,19 +1970,15 @@ def _run_agent_with_watchdog(
 
 
 def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgent) -> str:
-    """Deliverable final response from a ``run_conversation`` result. Raises RuntimeError on
-    `failed=True`/`completed=False`: the error text may sit in `final_response` and would otherwise
-    be delivered as the reply with the job marked ok."""
-    # If the agent itself reported failure (e.g. all retries exhausted on API errors, model abort, mid-run
-    # interrupt), do not silently mark the job as successful. run_agent populates
-    # `failed=True`/`completed=False` on these paths and may put the error into `final_response`, which
-    # would otherwise be delivered as if it were the agent's reply and the job's `last_status` set to "ok".
-    # Raise so the except handler below builds the proper failure tuple. (issue #17855)
+    """Return the deliverable reply or raise so ``run_job`` records the failure.
+
+    A failed turn can put the error in ``final_response``. Delivering it as the reply would
+    mark the job successful and bypass ``failure_deliver`` (#17855, #160062).
+    """
     turn_exit_reason = str(result.get("turn_exit_reason") or "")
-    final_response_text = (result.get("final_response") or "").strip()
     max_iteration_summary = is_max_iteration_handoff(result)
-    if result.get("failed") is True or (result.get("completed") is False and not max_iteration_summary):
-        raise RuntimeError(result.get("error") or final_response_text or "agent reported failure")
+    if (err := failed_run_error(result, max_iteration_summary=max_iteration_summary)):
+        raise RuntimeError(err)
     if (err := refused_turn_error(result, result.get("final_response") or "")):
         raise RuntimeError(err)
     if max_iteration_summary:

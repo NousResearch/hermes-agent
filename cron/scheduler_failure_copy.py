@@ -3,7 +3,8 @@
 The scheduler classifies the failure text through ``agent.error_classifier.classify_api_error``
 (one classifier for the whole app, no cron-local regex ladder) and looks the verdict up here.
 Every notice says WHAT happened and WHAT TO DO, and names the exact ``hermes cron`` command plus
-the real output directory — "cron output" alone sent operators hunting.
+the real output directory — "cron output" alone sent operators hunting. The failure text itself
+starts at ``failed_run_error``, the scheduler's verdict on a finished turn.
 """
 
 from __future__ import annotations
@@ -21,6 +22,23 @@ def cron_output_dir_display(job_id: str) -> str:
 
 _HTTP_STATUS_IN_TEXT = re.compile(r"(?:\bHTTP\b|\bError code\b|\bstatus(?: code)?\b)\W{0,3}(\b[45]\d\d\b)", re.IGNORECASE)
 _LEADING_EXC_TYPE = re.compile(r"^(?:[\w.]+\.)?([A-Z]\w*(?:Error|Timeout|Exception))\s*:")
+
+
+def failed_run_error(result: dict, *, max_iteration_summary: bool) -> Optional[str]:
+    """Return the agent's failure or halt reason, preserving a max-iteration handoff."""
+    if result.get("failed") is True or (result.get("completed") is False and not max_iteration_summary):
+        return result.get("error") or (result.get("final_response") or "").strip() or "agent reported failure"
+    if result.get("turn_exit_reason") != "guardrail_halt":
+        return None
+
+    # The turn completed normally, but nobody can send `continue` to an unattended job.
+    halt = result.get("guardrail") or {}
+    tool = halt.get("tool_name") or "a tool"
+    count = halt.get("count")
+    if not count:
+        return f"the tool-loop guardrail stopped the run because {tool} made no progress"
+    attempts = "once" if count == 1 else f"{count} times"
+    return f"the tool-loop guardrail stopped the run after {tool} ran {attempts} without making progress"
 
 
 def classify_cron_failure_reason(text: str) -> str:

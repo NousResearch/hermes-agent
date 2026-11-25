@@ -23,6 +23,20 @@ _HTTP_STATUS_IN_TEXT = re.compile(r"(?:\bHTTP\b|\bError code\b|\bstatus(?: code)
 _LEADING_EXC_TYPE = re.compile(r"^(?:[\w.]+\.)?([A-Z]\w*(?:Error|Timeout|Exception))\s*:")
 
 
+def guardrail_halt_error(result: dict) -> Optional[str]:
+    """Failure text for a turn the tool-loop guardrail halted, ``None`` for any other turn."""
+    if result.get("turn_exit_reason") != "guardrail_halt":
+        return None
+    # The turn completed normally, but nobody can send `continue` to an unattended job.
+    halt = result.get("guardrail") or {}
+    tool = halt.get("tool_name") or "a tool"
+    count = halt.get("count")
+    if not count:
+        return f"the tool-loop guardrail stopped the run because {tool} made no progress"
+    attempts = "once" if count == 1 else f"{count} times"
+    return f"the tool-loop guardrail stopped the run after {tool} ran {attempts} without making progress"
+
+
 def classify_cron_failure_reason(text: str) -> str:
     """``FailoverReason`` value for a cron failure string (``"unknown"`` when unclassifiable).
 

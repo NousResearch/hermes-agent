@@ -490,15 +490,19 @@ def _recover_from_repetition_cut(st: _Trunc, _retry: TurnRetryState, cut: Repeti
         record_guardrail_decision(agent, "block", "circling_reasoning_cut")
     limit = getattr(agent, "_repetition_recovery_limit", DEFAULT_RECOVERY_ATTEMPTS)
     # A visible-text cut already reached the user, and append-only streams cannot take it back.
-    if turn.recoveries >= limit or cut.channel != "reasoning":
+    if cut.channel != "reasoning":
         return None
     if st.truncated_response_parts or _cut_reply_has_visible_text(st):
         # Same rule for text shown before a reasoning cut: earlier length-continuation fragments
         # would be stitched in front of the re-issued answer, and text streamed ahead of the
         # reasoning in the cut reply cannot be taken back either.
         return None
-    if not _has_iteration_left(agent, st.api_call_count):
-        return None  # the loop would end on the iteration-limit summary, not the re-issued call
+    if turn.recoveries >= limit or not _has_iteration_left(agent, st.api_call_count):
+        if turn.recoveries:
+            record_guardrail_decision(agent, "halt", "repetition_recovery_exhausted")
+            logger.warning("%sRepetition cut again after %d recovery attempt(s): ending the turn",
+                           agent.log_prefix, turn.recoveries)
+        return None
     turn.recoveries += 1
     record_guardrail_decision(agent, "retry", "repetition_recovery")
     logger.warning("%sRepetition cut: recovering with feedback (attempt %d/%d, %s)", agent.log_prefix,
@@ -519,18 +523,10 @@ def _recover_from_repetition_cut(st: _Trunc, _retry: TurnRetryState, cut: Repeti
 def _end_turn_on_repetition_cut(st: _Trunc, cut: RepetitionCut) -> TruncationVerdict:
     """Recoveries spent or off, or a visible-text cut: end the turn, saying how often the model restated
     itself."""
-    from agent.circling_guard import (DEFAULT_RECOVERY_ATTEMPTS, repeated_statements_copy, repetition_result,
-                                      repetition_turn)
-    from hermes_cli.observability.shared_metrics_harness import record_guardrail_decision
+    from agent.circling_guard import repeated_statements_copy, repetition_result
 
     agent = st.agent
     line, user_response, error = _REPETITION_STREAM_CUT
-    recoveries = repetition_turn(agent).recoveries
-    spent = recoveries and recoveries >= getattr(agent, "_repetition_recovery_limit", DEFAULT_RECOVERY_ATTEMPTS)
-    if spent and cut.channel == "reasoning":  # a visible-text cut is never recovered
-        record_guardrail_decision(agent, "halt", "repetition_recovery_exhausted")
-        logger.warning("%sRepetition cut again after %d recovery attempt(s): ending the turn",
-                       agent.log_prefix, recoveries)
     agent._vprint(f"{agent.log_prefix}{line}", force=True, diagnostic=True)
     verdict = st.end_turn(user_response + repeated_statements_copy(cut.repeated_counts), error)
     verdict.result.update(repetition_result(agent))

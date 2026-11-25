@@ -286,6 +286,19 @@ def test_a_cut_on_the_last_allowed_iteration_ends_with_the_repetition_copy(endpo
     assert ("retry", "repetition_recovery") not in guard_decisions
 
 
+@pytest.mark.parametrize("prefix", ["", "Partial answer."], ids=["reasoning-only", "visible-prefix"])
+def test_recovery_exhaustion_at_the_iteration_limit_depends_on_why_the_retry_stopped(endpoint, guard_decisions, prefix):
+    _write_config("repetition_guard:\n  recovery:\n    max_attempts: 4\n")
+    plan = _restated_plan(80)
+    server = endpoint(Reply(reasoning=plan), Reply(content=prefix, content_first=True, reasoning=plan))
+
+    result = _run(_agent(server, max_iterations=2))
+
+    assert result["failure_reason"] == "truncated"
+    assert (len(server.bodies), result["repetition"]["recoveries"]) == (2, 1)
+    assert (("halt", "repetition_recovery_exhausted") in guard_decisions) == (not prefix)
+
+
 def test_each_user_turn_gets_its_own_recovery(endpoint):
     plan = Reply(reasoning=_restated_plan(80))
     server = endpoint(plan, Reply(content=_ANSWER), plan, Reply(content=_ANSWER))

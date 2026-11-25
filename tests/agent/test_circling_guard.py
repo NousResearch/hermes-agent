@@ -320,8 +320,8 @@ class TestConfig:
             apply_repetition_guard_config(SimpleNamespace(), {"circling": 5, "recovery": "twice"})
 
         (warning,) = [r.getMessage() for r in caplog.records]
-        assert "repetition_guard.circling -> the defaults" in warning
-        assert "repetition_guard.recovery -> the defaults" in warning
+        assert "repetition_guard.circling -> {" in warning and "'repeat_count': 5" in warning
+        assert "repetition_guard.recovery -> {" in warning and "'max_attempts': 1" in warning
         assert "twice" not in warning
 
 

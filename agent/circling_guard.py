@@ -35,6 +35,7 @@ from heapq import nlargest
 from typing import Any, Literal
 
 from agent.repetition_guard import RunawayStreamWatch
+from hermes_cli.config_defaults import DEFAULT_CONFIG
 
 logger = logging.getLogger(__name__)
 
@@ -203,10 +204,9 @@ class _Section:
         self._name, self._data, self._fallbacks = name, data, fallbacks
 
     def get(self, key: str, parse: Callable[[Any], Any], default: Any) -> Any:
-        raw = self._data.get(key)
-        if raw is None:
+        if key not in self._data:
             return default
-        parsed = parse(raw)
+        parsed = parse(self._data[key])
         if parsed is None:
             self._fallbacks.append(f"repetition_guard.{self._name}.{key} -> {default!r}")
             return default
@@ -217,7 +217,7 @@ def _section(name: str, data: Any, fallbacks: list[str]) -> _Section:
     """``data`` as a section; a value that is no mapping is recorded as bad and read as empty."""
     if not isinstance(data, Mapping):
         if data is not None:
-            fallbacks.append(f"repetition_guard.{name} -> the defaults")
+            fallbacks.append(f"repetition_guard.{name} -> {DEFAULT_CONFIG['repetition_guard'][name]!r}")
         data = {}
     return _Section(name, data, fallbacks)
 
@@ -267,7 +267,7 @@ def apply_repetition_guard_config(agent: Any, section: Any) -> None:
     fallbacks: list[str] = []
     if not isinstance(section, Mapping):
         if section is not None:
-            fallbacks.append("repetition_guard -> the defaults")
+            fallbacks.append(f"repetition_guard -> {DEFAULT_CONFIG['repetition_guard']!r}")
         section = {}
     agent._circling_settings = settings_from_config(section.get("circling"), fallbacks)
     recovery = RecoverySettings.from_mapping(section.get("recovery"), fallbacks)

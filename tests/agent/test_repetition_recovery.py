@@ -37,6 +37,7 @@ class Reply:
     tool_call: tuple[str, dict] | None = None
     finish: str = ""
     content_first: bool = False
+    rate_limited: bool = False
 
 
 @dataclass
@@ -64,6 +65,15 @@ class _Endpoint:
             def do_POST(self):
                 endpoint.bodies.append(json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0))))
                 reply = endpoint.replies[min(len(endpoint.bodies), len(endpoint.replies)) - 1]
+                if reply.rate_limited:
+                    body = b'{"error":{"type":"rate_limit_error","message":"rate limited"}}'
+                    self.send_response(429)
+                    self.send_header("Retry-After", "0")
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Connection", "close")
@@ -518,3 +528,18 @@ def test_recovery_with_reasoning_off_disables_reasoning_on_the_retry_only(endpoi
 def _reasoning_fields(body: dict) -> dict:
     return {key: value for key, value in body.items() if "reason" in key or key == "thinking"} | {
         key: value for key, value in (body.get("extra_body") or {}).items() if "reason" in key}
+
+
+def test_rate_limited_recovery_keeps_reasoning_off_until_its_tool_reply(endpoint, tmp_path):
+    _write_config("repetition_guard:\n  recovery:\n    reasoning: off\n")
+    target = tmp_path / "sample.txt"
+    target.write_text("seven molecules\n", encoding="utf-8")
+    server = endpoint(Reply(reasoning=_restated_plan(80)), Reply(rate_limited=True),
+                      Reply(tool_call=("read_file", {"path": str(target)})), Reply(content=_ANSWER))
+
+    result = _run(_agent(server, toolsets=["file"]))
+
+    assert result["final_response"] == _ANSWER
+    cut, limited, retried, after_tool = (_reasoning_fields(body) for body in server.bodies)
+    assert limited["reasoning_effort"] == retried["reasoning_effort"] == "none"
+    assert after_tool == cut and cut["reasoning_effort"] != "none"

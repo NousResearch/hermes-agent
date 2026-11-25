@@ -346,6 +346,7 @@ class RepetitionTurn:
 
     cuts: int = 0
     recoveries: int = 0
+    reasoning_off_call: int | None = None
     cut_at_chars: list[int] = field(default_factory=list)
     # Counts only: the turn result is stored and forwarded, and reasoning is private on most routes
     # (the folded text would also slip past the case-sensitive secret redaction).

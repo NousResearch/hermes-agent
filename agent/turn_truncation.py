@@ -507,7 +507,7 @@ def _recover_from_repetition_cut(st: _Trunc, _retry: TurnRetryState) -> Optional
         f"{agent.log_prefix}🔁 Reply cut mid-loop — asking for one different action or a blocker report "
         f"({turn.recoveries}/{limit})...", force=True, diagnostic=True)
     if getattr(agent, "_repetition_recovery_reasoning_off", False):
-        agent._ephemeral_reasoning_off = True  # consumed by the re-issued call only
+        turn.reasoning_off_call = st.api_call_count + 1
     # Request-local, like the empty-response retry hint: it decorates the outgoing tail of the
     # re-issued call only. A stored row would be merged into the user's own message (shown as their
     # words on resume, re-sent by /retry, once per attempt) and replayed in every later request.

@@ -218,19 +218,15 @@ def _flush_session_db_after_tool_progress(agent, messages: list, *, stage: str, 
     written after ``messages`` outside the live transcript; their markers make the flush skip them once they join."""
     from agent.conversation_loop import _maybe_inject_run_budget_wrapup
     from agent.turn_iteration_prep import _maybe_inject_iteration_budget_warning
+    from agent.background_results import flush_with_attached_offers
 
     # Persist exactly the checkpoint text the next model call will see, before stamping
     # this tool result as durable. Already-written rows must never be rewritten later, so
     # an ahead-only write (the live tail is durable) leaves the notices for the next row.
     _maybe_inject_run_budget_wrapup(agent, messages)
     _maybe_inject_iteration_budget_warning(agent, messages)
-    from agent.background_results import attach_to_tool_tail, confirm_attached
-    attached = attach_to_tool_tail(agent, messages)
-    persisted = False
     try:
-        persisted = agent._flush_messages_to_session_db([*messages, *ahead] if ahead else messages) is not False
-        if ahead and isinstance(getattr(agent, "_last_flushed_db_idx", None), int):  # the cursor indexes the live list
-            agent._last_flushed_db_idx = min(agent._last_flushed_db_idx, len(messages))
+        persisted = flush_with_attached_offers(agent, messages, ahead)
         if not persisted:
             agent._incremental_persistence_failed = True
             # The flush recorded any classified cause; default to 'unknown' only if nothing more specific exists.
@@ -243,10 +239,6 @@ def _flush_session_db_after_tool_progress(agent, messages: list, *, stage: str, 
         agent._last_persistence_error_cause = classify_persistence_error(exc)
         logger.warning("Incremental tool-call persistence failed after %s: %s", stage, exc)
         return False
-    finally:
-        # A carried background result is acknowledged only by the flush that wrote its tool row;
-        # otherwise a settlement tick would complete the claim for a result that never persisted.
-        confirm_attached(agent, attached, persisted)
 
 
 def _image_generate_parallel_limit() -> int:

@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional
 from agent.tool_dispatch_helpers import make_tool_result_message
 from tools.results import tool_may_have_side_effect
 from session_rules.turns import drop_stale_api_content, drop_typed_ask
+from session_rules.voice_rows import restore_voice_live_rows, without_voice_live_rows
 from hermes_cli.timefmt import coerce_epoch
 
 logger = logging.getLogger(__name__)
@@ -148,7 +149,9 @@ def sanitize_replay_history(agent_history: list[dict[str, Any]]) -> list[dict[st
     """Both strippers in canonical order (interrupted blocks, then dangling tail); same list object when nothing strips."""
     if not agent_history:
         return agent_history
-    return strip_dangling_tool_call_tail(strip_interrupted_tool_tails(agent_history))
+    ordinary = without_voice_live_rows(agent_history)
+    cleaned = strip_dangling_tool_call_tail(strip_interrupted_tool_tails(ordinary))
+    return cleaned if ordinary is agent_history else restore_voice_live_rows(agent_history, cleaned)
 
 
 def canonicalize_replay_history(
@@ -166,9 +169,7 @@ def canonicalize_replay_history(
         return agent_history
     if now is None:
         now = time.time()
-    cleaned = strip_interrupted_tool_tails(agent_history)
-    cleaned = strip_dangling_tool_call_tail(cleaned)
-    return strip_stale_dangerous_confirmations(cleaned, now=now)
+    return strip_stale_dangerous_confirmations(sanitize_replay_history(agent_history), now=now)
 
 
 # --- Stale dangerous-confirmation text expiry ---

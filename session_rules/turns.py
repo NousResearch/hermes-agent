@@ -16,6 +16,7 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND
+from session_rules.voice_rows import restore_voice_live_rows, without_voice_live_rows
 
 logger = logging.getLogger(__name__)
 
@@ -1727,9 +1728,8 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
     return merged, repairs
 
 
-_SEQUENCE_REPAIR_PASSES = (
+_ASSISTANT_TOOL_REPAIR_PASSES = (
     _merge_consecutive_assistants, _drop_stray_tool_results, _prune_unanswered_tool_calls,
-    _merge_consecutive_users,
 )
 
 def _normalize_sentinel_encoded_content(messages: list[dict]) -> None:
@@ -1759,16 +1759,23 @@ def repair_message_sequence(agent, messages: list[dict]) -> int:
     """
     if not messages:
         return 0
-    _normalize_sentinel_encoded_content(messages)
+    ordinary = without_voice_live_rows(messages)
+    _normalize_sentinel_encoded_content(ordinary)
     repairs = 0
-    current = messages
-    for repair_pass in _SEQUENCE_REPAIR_PASSES:
+    current = ordinary
+    for repair_pass in _ASSISTANT_TOOL_REPAIR_PASSES:
         current, made = repair_pass(current)
         repairs += made
-    if repairs > 0:
-        # Rewrite in place so persistence/return value/DB flush see the repaired sequence.
+    if not repairs:
+        current = messages
+    elif ordinary is not messages:
+        current = restore_voice_live_rows(messages, current)
+    # A spoken reply separates user turns even when there was no Hermes reply.
+    # Restore those boundaries before folding genuinely consecutive users.
+    current, user_repairs = _merge_consecutive_users(current)
+    if repairs or user_repairs:
         messages[:] = current
-    return repairs
+    return repairs + user_repairs
 
 
 def _content_has_payload(content: Any) -> bool:

@@ -21,7 +21,10 @@ from agent.conversation_compression import recover_rotated_compression_session
 from agent.iteration_budget import IterationBudget
 from agent.memory_context import build_memory_context_block, sanitize_context
 from agent.memory_provider import is_trivial_prompt
-from session_rules.turns import VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text
+from session_rules.turns import (
+    VOICE_ASIDE_DISPLAY_METADATA_KEY, _is_codex_interim, carry_summary_into_replay_sidecars, flatten_message_text,
+)
+from session_rules.voice_rows import project_voice_live_for_model
 from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
 from agent.skills_index_delta import stage_skills_index_note
@@ -1638,6 +1641,13 @@ def build_api_messages(
         # 'reasoning_details' is shaped by the replay policy above on chat_completions and
         # left intact for the native adapters (anthropic/bedrock rebuild signed blocks from it).
         api_messages.append(api_msg)
+
+    api_messages = project_voice_live_for_model(
+        canonical_messages, api_messages,
+        flatten_message_text=flatten_message_text,
+        is_codex_interim=_is_codex_interim,
+        carry_summary_into_replay_sidecars=carry_summary_into_replay_sidecars,
+    )
 
     # Rows rebuilt from the session DB carry ``[screenshot]`` lines: re-attach the newest retained
     # images on this wire copy (vision.replay_recent_images; native image input only).

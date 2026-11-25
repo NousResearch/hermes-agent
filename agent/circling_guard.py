@@ -7,12 +7,12 @@ recorded turn restated one plan 8 times over 54k chars and was never flagged), o
 spiral that only tightens into an exact loop after tens of thousands of characters (another
 ran to 409k chars; the tail check would have cut it at 64k, this one at 27k).
 
-The unit here is the line (a long line is split into sentences), compared exactly after case
+The unit here is the line (a long line is split into sentences), fingerprinted after case
 and whitespace folding. The watch fires when the latest ``window_units`` units are almost all
 restatements of units already written in the same reply, and at least half of them were already
 written ``repeat_count`` times or more. Text that is new keeps the watch quiet however long the
 reply grows; short units ("Let me check.", "}", "else:") are ignored. State is bounded: one
-counter per distinct unit, up to a cap past which the least recently seen unit is forgotten.
+fixed-size fingerprint per distinct unit, up to a cap past which the least recently seen is forgotten.
 
 It is meant for the reasoning channel only. Visible text and tool output repeat lines for good
 reasons (a sentence the user asked for 500 times, a log): 4 of 304 recorded tool results over
@@ -30,6 +30,8 @@ import re
 from collections import OrderedDict, deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from hashlib import blake2b
+from heapq import nlargest
 from typing import Any, Literal
 
 from agent.repetition_guard import RunawayStreamWatch
@@ -71,16 +73,15 @@ class CirclingSettings:
 class CirclingStreamWatch:
     """Feed one channel's deltas; :meth:`feed` returns True once the channel is circling."""
 
-    __slots__ = ("_buffer", "_counts", "_heavy", "_recent", "_settings", "_stale", "chars", "fired_at")
+    __slots__ = ("_buffer", "_counts", "_heavy", "_recent", "_settings", "_stale", "chars")
 
     def __init__(self, settings: CirclingSettings | None = None) -> None:
         self._settings = settings or CirclingSettings()
-        self._counts: OrderedDict[str, int] = OrderedDict()
+        self._counts: OrderedDict[bytes, int] = OrderedDict()
         self._recent: deque[tuple[bool, bool]] = deque(maxlen=self._settings.window_units)
         self._buffer = ""
         self._stale = self._heavy = 0
         self.chars = 0
-        self.fired_at: int | None = None
 
     def feed(self, text: str) -> bool:
         if not text:
@@ -113,8 +114,6 @@ class CirclingStreamWatch:
             for unit in (_SENTENCE_BREAK.split(line) if len(line) > self._settings.long_line_chars else (line,)):
                 if unit and self._observe(unit):
                     fired = True
-        if fired and self.fired_at is None:
-            self.fired_at = self.chars
         return fired
 
     def _observe(self, raw: str) -> bool:
@@ -122,12 +121,13 @@ class CirclingStreamWatch:
         unit = _WHITESPACE.sub(" ", raw).strip().lower()
         if len(unit) < settings.min_unit_chars:
             return False
-        count = self._counts.get(unit, 0) + 1
+        fingerprint = blake2b(unit.encode("utf-8", errors="surrogatepass"), digest_size=16).digest()
+        count = self._counts.get(fingerprint, 0) + 1
         if count == 1 and len(self._counts) >= _MAX_DISTINCT_UNITS:
             # Full: forget the least recently seen unit so a loop that starts late is still counted.
             self._counts.popitem(last=False)
-        self._counts[unit] = count
-        self._counts.move_to_end(unit)
+        self._counts[fingerprint] = count
+        self._counts.move_to_end(fingerprint)
         recent = self._recent
         if len(recent) == settings.window_units:
             was_stale, was_heavy = recent[0]
@@ -144,10 +144,9 @@ class CirclingStreamWatch:
             and self._heavy >= settings.heavy_ratio * settings.window_units
         )
 
-    def repeated_units(self, limit: int = 3) -> list[tuple[int, str]]:
-        """The most repeated units so far as ``(count, text)``, for the recovery message and the log."""
-        repeated = sorted(((c, u) for u, c in self._counts.items() if c >= 2), reverse=True)
-        return repeated[:limit]
+    def repeated_counts(self, limit: int = 3) -> list[int]:
+        """The highest counts for units seen at least twice."""
+        return nlargest(limit, (count for count in self._counts.values() if count >= 2))
 
 
 # ---- configuration (``repetition_guard`` in config.yaml) ----------------------------------------
@@ -284,16 +283,15 @@ def apply_repetition_guard_config(agent: Any, section: Any) -> None:
 class RepetitionCut:
     """What the stream watch saw when it cut a reply: the channel, which detector fired
     (``circling`` or the exact-loop ``exact_loop``), the reasoning characters streamed before the
-    cut (None for a visible-text cut) and the most repeated units as ``(count, text)``."""
+    cut (None for a visible-text cut) and the highest repeat counts."""
 
     channel: str
     detector: str
     chars: int | None
-    repeated: tuple[tuple[int, str], ...] = ()
+    repeated_counts: tuple[int, ...] = ()
 
     def describe(self) -> str:
-        counts = [count for count, _ in self.repeated[:2]]  # counts only: reasoning stays out of WARNING logs
-        return f"detector={self.detector}, chars={self.chars}, repeated_counts={counts}"
+        return f"detector={self.detector}, chars={self.chars}, repeated_counts={list(self.repeated_counts[:2])}"
 
 
 class ReasoningStreamWatch:
@@ -329,12 +327,11 @@ class ReasoningStreamWatch:
     def cut(self, channel: str) -> RepetitionCut:
         if channel != "reasoning":
             return RepetitionCut(channel, "exact_loop", None)
-        repeated = tuple(self._circling.repeated_units()) if self._circling is not None else ()
-        return RepetitionCut(channel, self.detector or "exact_loop", self.chars, repeated)
+        counts = tuple(self._circling.repeated_counts()) if self._circling is not None else ()
+        return RepetitionCut(channel, self.detector or "exact_loop", self.chars, counts)
 
     def mark_cut(self, response: Any, channel: str) -> None:
-        """Cut, not finished: the length path recovers or ends the turn on these marks."""
-        response._runaway_repetition = True
+        """Mark a cut so the length path can recover or end the turn."""
         response._repetition_cut = self.cut(channel)
 
 
@@ -352,13 +349,11 @@ class RepetitionTurn:
     # (the folded text would also slip past the case-sensitive secret redaction).
     repeated_counts: list[int] = field(default_factory=list)
 
-    def note_cut(self, cut: RepetitionCut | None) -> None:
+    def note_cut(self, cut: RepetitionCut) -> None:
         self.cuts += 1
-        if cut is None:
-            return
         if cut.chars is not None:
             self.cut_at_chars.append(cut.chars)
-        self.repeated_counts.extend(count for count, _ in cut.repeated[:2])
+        self.repeated_counts.extend(cut.repeated_counts[:2])
 
     def summary(self) -> dict[str, Any]:
         return {"cuts": self.cuts, "recoveries": self.recoveries, "cut_at_chars": list(self.cut_at_chars),
@@ -378,7 +373,7 @@ def repetition_result(agent: Any) -> dict[str, Any]:
     return {"repetition": turn.summary()} if isinstance(turn, RepetitionTurn) else {}
 
 
-def recovery_feedback(repeated: Sequence[tuple[int, str]] | None) -> str:
+def recovery_feedback(counts: Sequence[int]) -> str:
     """The message sent in place of a reply that was cut for circling.
 
     It says how often a statement came back and asks for one different concrete action or a blocker
@@ -386,7 +381,7 @@ def recovery_feedback(repeated: Sequence[tuple[int, str]] | None) -> str:
     the re-issued call only and is never stored as, or merged into, a user row. The cut reply itself
     is never replayed: looped text in the next request re-seeds the loop (#112764).
     """
-    restated = f" (one of them {repeated[0][0]} times)" if repeated else ""
+    restated = f" (one of them {counts[0]} times)" if counts else ""
     return (
         "[System: Your previous reply was stopped because it kept restating the same statements without "
         f"acting{restated}. Do not deliberate over this again. Either make exactly one concrete tool call that "
@@ -395,9 +390,9 @@ def recovery_feedback(repeated: Sequence[tuple[int, str]] | None) -> str:
     )
 
 
-def repeated_statements_copy(repeated: Sequence[tuple[int, str]] | None) -> str:
+def repeated_statements_copy(counts: Sequence[int]) -> str:
     """Appended to the final copy once the recoveries are spent. Counts only: reasoning is private on
     most routes, so none of its text reaches the visible reply (#111761)."""
-    if not repeated:
+    if not counts:
         return ""
-    return f"\n\nThe reasoning restated the same statements up to {repeated[0][0]} times."
+    return f"\n\nThe reasoning restated the same statements up to {counts[0]} times."

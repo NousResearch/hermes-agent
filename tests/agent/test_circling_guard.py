@@ -10,6 +10,7 @@ turn-level recovery is in ``test_repetition_recovery.py``.
 
 from __future__ import annotations
 
+import tracemalloc
 from types import SimpleNamespace
 
 import pytest
@@ -42,6 +43,25 @@ def test_a_plan_that_starts_after_the_counter_fills_is_still_circling():
         assert not watch.feed(f"Observation {i}: checked a distinct sample in the input.\n")
     assert _fired_at(watch, restated_plan(80)) is not None
     assert len(watch._counts) <= _MAX_DISTINCT_UNITS
+
+
+def test_long_lines_are_distinguished_without_retaining_their_text():
+    watch = CirclingStreamWatch(CirclingSettings(min_chars=0))
+    prefix = "x" * 65_536
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        for i in range(128):
+            assert not watch.feed(f"{prefix}{i}\n")
+        retained = tracemalloc.get_traced_memory()[0] - before
+    finally:
+        if not tracing:
+            tracemalloc.stop()
+
+    assert retained < 1_000_000  # 8 MiB of distinct lines differing only in their final characters
+    assert any(watch.feed(f"{prefix}127\n") for _ in range(100))
 
 
 class TestCirclingStreamWatch:
@@ -108,10 +128,10 @@ class TestCirclingStreamWatch:
         watch = CirclingStreamWatch()
         _fired_at(watch, restated_plan(80))
 
-        message = recovery_feedback(watch.repeated_units())
+        message = recovery_feedback(watch.repeated_counts())
 
         assert message.startswith("[System: ")
-        assert f"{watch.repeated_units()[0][0]} times" in message
+        assert f"{watch.repeated_counts()[0]} times" in message
         assert not any(sentence.lower() in message.lower() for sentence in PLAN)
         assert "blocker report" in message
 
@@ -145,7 +165,7 @@ def test_legitimate_repetition_is_not_circling(text):
 
 
 class TestReasoningStreamWatch:
-    def test_cut_names_the_detector_the_size_and_the_repeated_statements(self):
+    def test_cut_names_the_detector_the_size_and_the_repeat_counts(self):
         watch = ReasoningStreamWatch()
         fired = _fired_at(watch, restated_plan(80))
         response = SimpleNamespace()
@@ -153,9 +173,8 @@ class TestReasoningStreamWatch:
         watch.mark_cut(response, "reasoning")
 
         cut = response._repetition_cut
-        assert response._runaway_repetition is True
         assert (cut.channel, cut.detector, cut.chars) == ("reasoning", "circling", fired)
-        assert cut.repeated and all(count >= 3 for count, _ in cut.repeated)
+        assert cut.repeated_counts and all(count >= 3 for count in cut.repeated_counts)
 
     def test_an_exact_loop_is_still_cut_by_the_tail_watch(self):
         watch = ReasoningStreamWatch(SimpleNamespace(_circling_settings=None))
@@ -345,14 +364,14 @@ def test_one_restatement_after_an_earlier_loop_is_not_circling():
     assert _fired_at(watch, earlier_loop + fresh + restated_once) is None
 
 
-def test_repeated_units_lead_with_the_most_repeated():
+def test_repeat_counts_lead_with_the_most_repeated():
     watch = CirclingStreamWatch()
     often, twice = _numbered("Often", 1)[0], _numbered("Twice", 1)[0]
     for line in [often] * 5 + [twice] * 2:
         watch.feed(line)
 
-    assert [count for count, _ in watch.repeated_units()] == [5, 2]
-    assert watch.repeated_units(limit=1)[0][0] == 5
+    assert watch.repeated_counts() == [5, 2]
+    assert watch.repeated_counts(limit=1) == [5]
 
 
 @pytest.mark.parametrize("enabled", ["true", "yes", "on", "1", " ON "])
@@ -376,4 +395,4 @@ def test_a_visible_text_cut_carries_no_reasoning_detail():
 
     cut = watch.cut("content")
 
-    assert (cut.detector, cut.chars, cut.repeated) == ("exact_loop", None, ())
+    assert (cut.detector, cut.chars, cut.repeated_counts) == ("exact_loop", None, ())

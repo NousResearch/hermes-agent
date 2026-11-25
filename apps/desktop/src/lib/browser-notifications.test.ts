@@ -275,6 +275,15 @@ describe('showBrowserNotification', () => {
     expect(events).toEqual([{ id: 'same-id', owner: { connectionId: 'mini', profile: 'research' } }])
     off()
   })
+
+  it('has the notification up when the call returns, in a browser that runs no service worker', () => {
+    // A caller that predicted the notification can check it against what was shown right away.
+    FakeNotification.permission = 'granted'
+
+    void notifications.showBrowserNotification({ kind: 'turnDone', sessionId: 's1', title: 'Done' })
+
+    expect(created.map(entry => entry.title)).toEqual(['Done'])
+  })
 })
 
 describe('installBrowserNotifications', () => {

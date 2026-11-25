@@ -1791,7 +1791,8 @@ def _unresolved_delivery_outcome(job: dict, for_failure: bool, skipped: list) ->
             "skipping delivery (output saved in last_output)",
             job.get("name", job.get("id", "?")))
         return None
-    msg = "; ".join([f"no delivery target resolved for deliver={deliver_value}", *skipped])
+    hints = "".join(moved_platform_hint(part.split(":", 1)[0]) for part in deliver_value.split(","))
+    msg = f"no delivery target resolved for deliver={deliver_value}{hints}"
     logger.warning("Job '%s': %s", job["id"], msg)
     return msg
 

@@ -76,6 +76,49 @@ Works identically under systemd/launchd/s6 supervision, containers, tmux, or
 a plain `hermes gateway run`: the exporter lives in the gateway process, so
 no sidecar, agent, or collector is required on the host.
 
+## Relay traces to your own collector (`telemetry.otlp`)
+
+A second, opt-in plane exports this agent's NeMo Relay spans to an operator
+collector. It is independent of the health plane above and of anonymous shared
+metrics (enabling it never enables or sends `telemetry.shared_metrics`). It is
+read once when the process starts Relay; a Remote Config change restarts the
+gateway when idle.
+
+```yaml
+telemetry:
+  otlp:
+    enabled: false                 # nothing leaves the host until true + endpoint
+    endpoint: https://otel.example.com   # HTTPS; plain http only for loopback
+    headers_env: {}                # header name -> ENV VAR NAME, never a value
+    content_mode: fenced_metadata  # or full_traces (prompts, replies, tool payloads)
+    include_shared_metrics_marks: false  # bounded approval / skill marks only
+    resource_attributes: {}        # e.g. deployment.environment.name: prod
+```
+
+### Collector credentials
+
+`headers_env` names the environment variables that hold header values
+(`Authorization: BYO_COLLECTOR_TOKEN`). When it is empty, both this plane and
+the health plane use the standard `OTEL_EXPORTER_OTLP_HEADERS` variable in
+OpenTelemetry's format, `Name=url-encoded-value[,Name=value]`, for example
+`Authorization=Bearer%20<token>` or `DD-API-KEY=<key>`. Portal's Secrets Plane
+stores the collector credential under exactly that name.
+
+NeMo Relay 0.11 refuses to register any exporter while
+`OTEL_EXPORTER_OTLP_HEADERS` is in the process environment, so Hermes adopts
+the variable when an export starts: it decodes the entries, removes the variable
+from the process environment and keeps the headers in memory. Relay receives them
+through per-header `HERMES_OTLP_HEADER_<n>` variable names (the generated
+`plugins.toml` holds names only); the health exporter receives them as explicit
+headers. A configured `headers_env` always wins. A malformed value disables the
+Relay export with one warning that never quotes the value.
+
+`OTEL_EXPORTER_OTLP_HEADERS`, `HERMES_OTLP_HEADER_<n>`, `HERMES_OTEL_AUTH_HEADER`
+and every `headers_env` variable are stripped from terminal, cron, skill and other
+subprocess environments, even with `inherit_credentials` or an env passthrough.
+`hermes doctor` and `hermes monitoring status` report whether each one is set,
+never its value.
+
 ## Collecting into DataDog
 
 Run a customer-owned OpenTelemetry Collector and forward:

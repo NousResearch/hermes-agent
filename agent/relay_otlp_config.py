@@ -8,6 +8,8 @@ checked with Relay's own ``validate_exact`` before the runtime initializes with 
 
 Secrets never reach the file: headers are written as ``header_env`` (header name -> environment
 variable NAME) and Relay reads the values when it initializes. URLs with credentials are refused.
+With ``headers_env`` empty, the standard ``OTEL_EXPORTER_OTLP_HEADERS`` variable (Portal's Secrets
+Plane stores the collector credential there) supplies the headers; see :func:`adopt_standard_headers`.
 
 ``content_mode``:
 
@@ -32,6 +34,7 @@ hosts. This plane is independent of ``telemetry.shared_metrics`` and never enabl
 
 from __future__ import annotations
 
+import dataclasses
 import ipaddress
 import json
 import logging
@@ -43,6 +46,8 @@ import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
+
+from hermes_cli.config_secret_refs import OTEL_RELAY_HEADER_ENV_PREFIX, OTEL_STANDARD_HEADERS_ENV
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +64,13 @@ _MARK_EXCLUDE_NAMES = ("llm.chunk",)
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _HEADER_NAME_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 _SCHEMES = frozenset({"http", "https"})
+
+#: The standard OTel exporter header variable (``Name=url-encoded-value,...``; Portal's Secrets
+#: Plane stores the collector credential under it) and the per-header env names Relay reads the
+#: adopted values from. Both are stripped from every child (tools/environments/local_env_policy.py).
+STANDARD_HEADERS_ENV = OTEL_STANDARD_HEADERS_ENV
+RELAY_HEADER_ENV_PREFIX = OTEL_RELAY_HEADER_ENV_PREFIX
+_PERCENT_ESCAPE_RE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 
 
 class OtlpConfigError(ValueError):
@@ -134,6 +146,108 @@ def _headers_env(value: Any) -> dict[str, str]:
                 f"telemetry.otlp.headers_env[{header!r}] must be an environment variable NAME")
         headers[header] = env_name.strip()
     return headers
+
+
+# --- the standard OTEL_EXPORTER_OTLP_HEADERS variable ---------------------------------------------
+#
+# Relay 0.11 refuses to register ANY OpenTelemetry endpoint while ``OTEL_EXPORTER_OTLP_HEADERS`` (or
+# a signal-specific ``*_HEADERS``) is set in the process environment ("process-global OTLP headers
+# can leak across endpoints; use the endpoint headers or header_env configuration"), even when the
+# endpoint has its own ``header_env``; Relay also sends ``header_env`` values verbatim (no percent
+# decoding). So Hermes adopts the variable: it parses it once, removes it from ``os.environ`` (no
+# exporter, child or later reader sees it) and keeps the decoded headers in memory. Relay gets them
+# through per-header ``HERMES_OTLP_HEADER_<n>`` env names (``header_env``: names only on disk);
+# the Gateway Health exporter gets them as explicit headers. Both use them only when their own
+# ``headers_env`` is empty.
+
+_STANDARD_LOCK = threading.Lock()
+_STANDARD: dict[str, Any] = {"headers": {}, "problem": None, "relay_env": ()}
+
+
+def parse_otlp_headers(text: Any) -> dict[str, str]:
+    """``Name=url-encoded-value`` entries, comma separated (the OTel exporter env format), decoded.
+    Raises :class:`OtlpConfigError` naming the entry position or header, never a value."""
+    if not isinstance(text, str):
+        raise OtlpConfigError(f"{STANDARD_HEADERS_ENV} is not a string")
+    headers: dict[str, str] = {}
+    seen: set[str] = set()
+    for index, entry in enumerate(text.split(","), start=1):
+        if not entry.strip():
+            continue
+        name, sep, raw = entry.partition("=")
+        name = name.strip()
+        if not sep or not _HEADER_NAME_RE.match(name):
+            raise OtlpConfigError(f"{STANDARD_HEADERS_ENV} entry {index} is not Name=value")
+        if _PERCENT_ESCAPE_RE.search(raw):
+            raise OtlpConfigError(f"{STANDARD_HEADERS_ENV} header {name} has a malformed percent escape")
+        try:
+            value = urllib.parse.unquote(raw.strip(), errors="strict")
+        except UnicodeDecodeError:
+            raise OtlpConfigError(f"{STANDARD_HEADERS_ENV} header {name} is not percent-encoded UTF-8") from None
+        if not value or value != value.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+            raise OtlpConfigError(f"{STANDARD_HEADERS_ENV} header {name} has an empty or invalid value")
+        if name.lower() in seen:
+            raise OtlpConfigError(f"{STANDARD_HEADERS_ENV} names header {name} twice")
+        seen.add(name.lower())
+        headers[name] = value
+    return headers
+
+
+def adopt_standard_headers() -> dict[str, str]:
+    """Take ``OTEL_EXPORTER_OTLP_HEADERS`` out of ``os.environ`` (when set) and return the decoded
+    headers adopted so far; a malformed value adopts as no headers plus :func:`standard_headers_problem`.
+    Idempotent; a value republished later (a rotated secret) replaces the adopted one."""
+    with _STANDARD_LOCK:
+        raw = os.environ.pop(STANDARD_HEADERS_ENV, None)
+        if raw is not None:
+            try:
+                headers, problem = parse_otlp_headers(raw), None
+            except OtlpConfigError as exc:
+                headers, problem = {}, str(exc)
+            del raw
+            _STANDARD.update(headers=headers, problem=problem)
+        return dict(_STANDARD["headers"])
+
+
+def standard_headers_problem(environ: Mapping[str, str] | None = None) -> str | None:
+    """Why the standard header value cannot be used (never quoting it), or None. Checks a value
+    still in the environment; otherwise the adopted one."""
+    environ = os.environ if environ is None else environ
+    raw = environ.get(STANDARD_HEADERS_ENV)
+    if raw is not None:
+        try:
+            parse_otlp_headers(raw)
+        except OtlpConfigError as exc:
+            return str(exc)
+        return None
+    return _STANDARD["problem"] if environ is os.environ else None
+
+
+def standard_headers_present(environ: Mapping[str, str] | None = None) -> bool:
+    """Whether a standard header value is available: still in the environment, or adopted."""
+    environ = os.environ if environ is None else environ
+    return bool(environ.get(STANDARD_HEADERS_ENV)) or (
+        environ is os.environ and (bool(_STANDARD["headers"]) or _STANDARD["problem"] is not None))
+
+
+def _publish_relay_header_env(headers: Mapping[str, str]) -> dict[str, str]:
+    """Expose ``headers`` to Relay as ``HERMES_OTLP_HEADER_<n>`` env vars; return header -> env NAME."""
+    with _STANDARD_LOCK:
+        for stale in _STANDARD["relay_env"]:
+            os.environ.pop(stale, None)
+        mapping = {header: f"{RELAY_HEADER_ENV_PREFIX}{index}" for index, header in enumerate(headers)}
+        for header, env_name in mapping.items():
+            os.environ[env_name] = headers[header]
+        _STANDARD["relay_env"] = tuple(mapping.values())
+        return mapping
+
+
+def forget_standard_headers() -> None:
+    """Drop adopted headers and the Relay env names published for them (process teardown, tests)."""
+    with _STANDARD_LOCK:
+        for stale in _STANDARD["relay_env"]:
+            os.environ.pop(stale, None)
+        _STANDARD.update(headers={}, problem=None, relay_env=())
 
 
 def _resource_attributes(value: Any) -> dict[str, str]:
@@ -329,6 +443,22 @@ def _load_effective_config() -> dict[str, Any]:
     return load_config()
 
 
+def _with_standard_headers(settings: OtlpSettings) -> OtlpSettings:
+    """Adopt ``OTEL_EXPORTER_OTLP_HEADERS`` (always: Relay refuses to activate while it is set) and,
+    when ``headers_env`` is empty, point the endpoint's ``header_env`` at the adopted headers."""
+    standard = adopt_standard_headers()
+    if settings.headers_env:
+        if standard:
+            logger.info("telemetry.otlp.headers_env is set; %s is not used for Relay traces", STANDARD_HEADERS_ENV)
+        return settings
+    problem = standard_headers_problem()
+    if problem:
+        raise OtlpConfigError(problem)
+    if not standard:
+        return settings
+    return dataclasses.replace(settings, headers_env=_publish_relay_header_env(standard))
+
+
 def synthesize(relay: Any, cfg: Any = None) -> SynthesizedPlugins | None:
     """Write the plugins file ``telemetry.otlp`` asks for, or return None (disabled, deferred to a
     discovered Relay file, or refused with one warning). Never raises."""
@@ -343,6 +473,7 @@ def synthesize(relay: Any, cfg: Any = None) -> SynthesizedPlugins | None:
                 "telemetry.otlp is enabled but Relay already loads %s; that file configures Relay and "
                 "telemetry.otlp is ignored. Add an opentelemetry endpoint there instead.", "; ".join(discovered))
             return None
+        settings = _with_standard_headers(settings)
         missing = sorted(env for env in settings.headers_env.values() if not os.environ.get(env))
         if missing:
             raise OtlpConfigError(
@@ -383,10 +514,13 @@ def egress_status(cfg: Any, environ: Mapping[str, str] | None = None) -> dict[st
     def plane(section: Mapping[str, Any]) -> dict[str, Any]:
         raw = section.get("headers_env")
         headers: Mapping[str, Any] = raw if isinstance(raw, Mapping) else {}
+        present = standard_headers_present(environ)
         return {
             "enabled": section.get("enabled") is True,
             "endpoint": sanitized_endpoint(section.get("endpoint")),
             "headers_env": {str(h): {"env": str(v), "present": bool(environ.get(str(v)))} for h, v in headers.items()},
+            "standard_headers": {"env": STANDARD_HEADERS_ENV, "present": present,
+                                 "used": present and not headers, "problem": standard_headers_problem(environ)},
         }
 
     traces = plane(otlp_section(cfg))
@@ -423,6 +557,15 @@ def egress_status_lines(status: Mapping[str, Any]) -> list[tuple[str, str]]:
             present = ref["present"]
             level = "info" if present or not active else "warn"
             rows.append((level, f"header {header} <- {ref['env']}: {'set' if present else 'unset'}"))
+        standard = plane["standard_headers"]
+        if standard["problem"]:
+            rows.append(("info" if plane["headers_env"] else "warn",
+                         f"{standard['env']}: set but unusable ({standard['problem']})"))
+        elif standard["present"]:
+            use = "used (headers_env is empty)" if standard["used"] else "not used (headers_env is set)"
+            rows.append(("info", f"{standard['env']}: set, {use}"))
+        else:
+            rows.append(("info", f"{standard['env']}: unset"))
 
     traces = status["relay_traces"]
     if traces["enabled"]:

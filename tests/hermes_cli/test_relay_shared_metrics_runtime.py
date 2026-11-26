@@ -267,6 +267,36 @@ def real_binding_runtime(tmp_path, monkeypatch):
     relay_runtime._reset_for_tests()
 
 
+def test_hooks_ignore_relay_session_closing_race(direct_runtime, monkeypatch, caplog):
+    runtime = relay_shared_metrics._get_runtime()
+    assert runtime is not None
+    original_mark = runtime._mark
+
+    def close_before_mark(session, task, name, data):
+        session.relay_session.closing = True
+        return original_mark(session, task, name, data)
+
+    monkeypatch.setattr(runtime, "_mark", close_before_mark)
+    events = [
+        ("pre_api_request", {
+            "session_id": "closing-api", "task_id": "task-api", "turn_id": "turn-api",
+            "api_request_id": "request-api", "platform": "cli", "provider": "custom",
+            "model": "model", "request": {},
+        }),
+        ("pre_tool_call", {
+            "session_id": "closing-tool", "task_id": "task-tool", "turn_id": "turn-tool",
+            "api_request_id": "request-tool", "tool_call_id": "call-tool",
+            "tool_name": "terminal", "platform": "cli",
+        }),
+    ]
+
+    with caplog.at_level("WARNING", logger="hermes_cli.observability.relay_shared_metrics"):
+        for hook_name, event in events:
+            relay_shared_metrics.observe_lifecycle(hook_name, **event)
+
+    assert not [record for record in caplog.records if "Hermes shared metrics hook failed" in record.message]
+
+
 def test_direct_runtime_records_without_enabling_a_plugin(direct_runtime, tmp_path):
     base = {
         "session_id": "sensitive-session",

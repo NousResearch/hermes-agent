@@ -2297,7 +2297,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "headers_env": {},
             # fenced_metadata: span structure, names, timings, model/tool names and bounded marks;
             # prompts, responses, tool args/results, scope inputs/outputs and metadata are removed before
-            # any Relay subscriber sees them. full_traces: complete Relay payloads (sensitive content).
+            # any Relay subscriber sees them (refused while telemetry.shared_metrics.enabled is true: the
+            # fence is process-wide). full_traces: complete Relay payloads (sensitive content).
             "content_mode": "fenced_metadata",
             # Also emit bounded approval-outcome / skill-lifecycle marks (the shared-metrics allowlist)
             # onto these spans. Does NOT enable telemetry.shared_metrics or its sender.

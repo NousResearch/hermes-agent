@@ -20,6 +20,10 @@ variable NAME) and Relay reads the values when it initializes. URLs with credent
   events; the provider and the tool still receive the real request.
 - ``full_traces``: complete Relay payloads (prompts, responses, tool payloads).
 
+Relay's sanitize guardrails are process-wide, so the fence would also strip what the in-process
+shared-metrics subscriber counts: ``fenced_metadata`` is refused while
+``telemetry.shared_metrics.enabled`` is true (``full_traces`` has no fence and runs beside it).
+
 Every failure fails open: a bad setting, a Relay rejection or an unset header variable logs one
 warning and Hermes starts Relay exactly as it would without ``telemetry.otlp``. Relay's plugin host
 is process-wide, so the first profile a process starts Relay for decides this for every profile it
@@ -154,6 +158,14 @@ def resolve_settings(cfg: Any) -> OtlpSettings | None:
     mode = section.get("content_mode", FENCED)
     if mode not in CONTENT_MODES:
         raise OtlpConfigError(f"telemetry.otlp.content_mode must be one of {', '.join(CONTENT_MODES)}")
+    telemetry = cfg.get("telemetry") if isinstance(cfg, Mapping) else None
+    shared = telemetry.get("shared_metrics") if isinstance(telemetry, Mapping) else None
+    if mode == FENCED and isinstance(shared, Mapping) and shared.get("enabled") is True:
+        # Relay's sanitize guardrails are process-wide: the fence would also strip the events the
+        # in-process shared-metrics subscriber counts. Read only to protect it; never written.
+        raise OtlpConfigError(
+            "content_mode fenced_metadata cannot run while telemetry.shared_metrics.enabled is true "
+            "(the content fence applies to every Relay subscriber in the process)")
     return OtlpSettings(
         endpoint=check_endpoint(section.get("endpoint")),
         headers_env=_headers_env(section.get("headers_env") or {}),

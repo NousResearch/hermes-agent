@@ -2284,6 +2284,30 @@ DEFAULT_CONFIG = {
             # Non-HTTPS refused unless the host is localhost.
             "endpoint": "https://telemetry.nousresearch.com/v1/telemetry",
         },
+        # Bring-your-own OpenTelemetry trace export of this agent's NeMo Relay spans to an operator
+        # collector. Separate from `shared_metrics` (anonymous, Nous-bound, off): enabling this never
+        # enables or sends shared metrics. Off by default; nothing leaves the host until enabled with an
+        # endpoint. Read once when the process starts Relay (a Remote Config change restarts the gateway
+        # when idle). An explicit HERMES_NEMO_RELAY_PLUGINS_TOML or any Relay-discovered plugins.toml
+        # (user or /etc/nemo-relay) wins and this section is ignored.
+        "otlp": {
+            "enabled": False,
+            # OTLP/HTTP traces URL or origin (an origin resolves to /v1/traces). HTTPS is required
+            # except for localhost / 127.0.0.0/8 / ::1. Credentials in the URL are refused.
+            "endpoint": "",
+            # Header name -> ENVIRONMENT VARIABLE NAME (never a secret value). Relay reads the value
+            # from the environment at export time; the names are stripped from tool subprocesses.
+            "headers_env": {},
+            # fenced_metadata: span structure, names, timings, model/tool names and bounded marks;
+            # prompts, responses, tool args/results, scope inputs/outputs and metadata are removed before
+            # any Relay subscriber sees them. full_traces: complete Relay payloads (sensitive content).
+            "content_mode": "fenced_metadata",
+            # Also emit bounded approval-outcome / skill-lifecycle marks (the shared-metrics allowlist)
+            # onto these spans. Does NOT enable telemetry.shared_metrics or its sender.
+            "include_shared_metrics_marks": False,
+            # Extra OTel resource attributes (string -> string), e.g. deployment.environment.name.
+            "resource_attributes": {},
+        },
     },
 
     "doctor": {

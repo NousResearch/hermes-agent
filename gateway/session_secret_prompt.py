@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import contextlib
 import logging
-import urllib.parse
 
 logger = logging.getLogger(__name__)
 
@@ -66,27 +65,22 @@ def secret_prompt_scope(turn, agent):
 def portal_intake_surface(turn, agent):
     """A local viewer's Portal intake surface: the masked ``secret`` request in ``portal_intake`` mode,
     its answer posted to Portal (never to the local ``.env``)."""
-    from gateway.session_portal_secret_intake import (
-        INTAKE_TIMEOUT_S, IntakeSurface, PortalIntakeSubmitError, submit_portal_secret_intake)
+    from gateway.session_portal_secret_intake import INTAKE_TIMEOUT_S, IntakeSurface
     authority, session_id, _generation = turn._approval_owner
 
     def deliver(request) -> dict:
-        link = request.link
         prompt = request.purpose or f"Enter {request.env_name or 'the secret'}"
         if request.hint:
             prompt = f"{prompt}\n{request.hint}"
         params = {"env_var": request.env_name, "prompt": prompt, "delivery": "portal_intake",
-                  "target_label": f"Portal Secrets Plane ({urllib.parse.urlsplit(link.origin).hostname})"}
+                  "target_label": f"Portal Secrets Plane ({request.portal_host})"}
         value = _ask_secret(authority, session_id, agent, params, INTAKE_TIMEOUT_S)
         if not value:
             # "" is a skip, a timeout or an interrupt alike: the viewer entered nothing.
             return {"status": "cancelled" if getattr(agent, "_interrupt_requested", False) else "skipped"}
         try:
-            receipt = submit_portal_secret_intake(link.origin, link.intent_id, link.token, value)
-        except PortalIntakeSubmitError as exc:
-            return {"status": "failed", "error": exc.code}
+            return request.submit(value)
         finally:
             value = ""
-        return {"status": "stored", "stored_version": receipt.stored_version}
 
     return IntakeSurface(name="local", portal_surface="browser", deliver=deliver)

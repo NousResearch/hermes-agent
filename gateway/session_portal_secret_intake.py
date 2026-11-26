@@ -22,7 +22,9 @@ The surface is bound per turn by :func:`portal_secret_intake_scope`:
       async def send_portal_secret_intake(self, chat_id, request, *, user_id, finish, timeout_s,
                                           metadata=None) -> SendResult
 
-  ``request`` is an :class:`IntakeRequest`; only ``user_id`` (the turn's author) may answer.
+  ``request`` is an :class:`IntakeRequest` (``env_name``, ``purpose``, ``hint``, ``portal_host``;
+  ``url`` for a surface that opens Portal's page; ``submit(value)`` posts a value the surface
+  received, returning an outcome dict). Only ``user_id`` (the turn's author) may answer.
   ``finish({"status": "stored", "stored_version": N})`` (or ``{"status": "failed", "error": code}``)
   settles the wait and returns False when it already ended. Slack posts the value it receives in a
   private modal; Telegram and Teams open Portal's own page (Mini App / dialog), so the value never
@@ -255,6 +257,27 @@ class IntakeRequest:
     @property
     def intent_id(self) -> str:
         return self.link.intent_id
+
+    @property
+    def url(self) -> str:
+        """The full link (token included) for a surface that opens Portal's own page privately."""
+        return self.link.url
+
+    @property
+    def portal_host(self) -> str:
+        return urllib.parse.urlsplit(self.link.origin).hostname or ""
+
+    def submit(self, value: str) -> dict:
+        """Post ``value`` to Portal (blocking; run it off the event loop). Never raises, never echoes it:
+        ``{"status": "stored", "stored_version": N}`` or ``{"status": "failed", "error": code,
+        "retryable": bool}`` (``retryable``: the same link may still work)."""
+        try:
+            receipt = submit_portal_secret_intake(self.link.origin, self.link.intent_id, self.link.token, value)
+        except PortalIntakeSubmitError as exc:
+            return {"status": "failed", "error": exc.code, "retryable": exc.retryable}
+        except PortalIntakeError:
+            return {"status": "failed", "error": "invalid_request", "retryable": False}
+        return {"status": "stored", "stored_version": receipt.stored_version}
 
 
 class IntakeWaiter:

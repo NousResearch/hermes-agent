@@ -604,9 +604,14 @@ class TestSlashOwnerScope:
             if not executing_admission.get():
                 return await handle(event)
             if event.text == "R":
+                # The fake handler replaces turn preparation, which stamps the callback's owner.
+                event._hermes_run_generation = generation = 1
+
                 async def notice():
                     await adapter.send("C1", "goal notice R", metadata={"slack_team_id": "T1"})
-                adapter.register_post_delivery_callback(runner._session_key_for_source(event.source), notice)
+                adapter.register_post_delivery_callback(
+                    runner._session_key_for_source(event.source), notice, generation=generation,
+                )
             await gates[event.text].wait()
             return f"answer {event.text}"
         runner._handle_message = turn

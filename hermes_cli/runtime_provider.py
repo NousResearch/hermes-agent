@@ -22,8 +22,9 @@ logger = logging.getLogger(__name__)
 from hermes_cli import auth as auth_mod
 from agent.credential_pool import (  # custom_provider_pool_key_candidates is read via origin by runtime_provider_custom
     AUTH_TYPE_OAUTH, CredentialPool, PooledCredential, _is_manual_source, credential_pool_matches_provider,
-    custom_provider_pool_key_candidates, load_pool, usage_admission_credential_denied, usage_admission_policy_denied,
+    custom_provider_pool_key_candidates, load_pool,
 )
+from agent.usage_admission.policy import usage_admission_credential_denied, usage_admission_policy_denied
 from agent.secret_scope import get_secret_str
 from hermes_cli.runtime_readiness import runtime_has_credentials
 from hermes_cli.auth import (  # resolve_external_process_provider_credentials is read via origin by runtime_provider_backends

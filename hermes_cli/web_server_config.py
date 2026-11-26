@@ -146,6 +146,11 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     "context.engine": _select("Context management engine", "default", "custom"),
     "human_delay.mode": _select("Simulated typing delay mode", "off", "typing", "fixed"),
     "logging.level": _select("Log level for agent.log", "DEBUG", "INFO", "WARNING", "ERROR"),
+    "telemetry.otlp.content_mode": _select(
+        "BYO OTel trace content: fenced_metadata exports span structure and bounded marks only; "
+        "full_traces exports prompts, responses and tool payloads",
+        "fenced_metadata", "full_traces",
+    ),
     "agent.service_tier": _select(
         "Fast mode: fast = always, auto = first N seconds of each turn, cold = first turn only",
         "", "normal", "fast", "auto", "cold",

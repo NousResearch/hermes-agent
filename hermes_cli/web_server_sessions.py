@@ -258,7 +258,7 @@ async def _mutate_via_gateway_owner(profile, actor, params):
 # (AuthorityRefusal) and the owner forward (GatewayClientError): a storage failure is a
 # server fault (503), never a session conflict.
 _MUTATION_REFUSAL_STATUS = {'permission_denied': 403, 'profile_mismatch': 403, 'not_found': 404,
-                            'invalid_params': 400, 'invalid_project': 422, 'runtime_draining': 503,
+                            'invalid_params': 400, 'invalid_title': 400, 'invalid_project': 422, 'runtime_draining': 503,
                             'storage_unavailable': 503}
 
 
@@ -277,12 +277,13 @@ async def _mutate_session_request(request, profile, session_id, *, request_id,
 
     authority, actor = _session_mutation_context(request, profile)
 
-    def _refuse(status, code):
+    def _refuse(status, code, detail=None):
         """Name the refused write in the server log: a 403/409/503 the client surfaces is otherwise
-        one anonymous toast with no trace of which session/profile the owner rejected."""
+        one anonymous toast with no trace of which session/profile the owner rejected. ``detail`` is
+        the client's sentence when it is more than the code (a refused title); the log keeps the code."""
         _log.warning('session mutation refused for %s (profile %s): %s [%s]',
                      session_id, profile or 'default', code, status)
-        return HTTPException(status_code=status, detail=code)
+        return HTTPException(status_code=status, detail=detail or code)
 
     if operation == 'import' and authority is not None:
         _, errors = validate_import_payload(payload['sessions'])
@@ -312,7 +313,9 @@ async def _mutate_session_request(request, profile, session_id, *, request_id,
         return {'ok': True, **result}
     except AuthorityRefusal as exc:
         # The offline store and a composed authority's session DB refuse with the same class.
-        raise _refuse(_MUTATION_REFUSAL_STATUS.get(exc.reason, 409), exc.reason) from exc
+        # A refused title keeps the store's sentence, as the direct path's ValueError answer does.
+        raise _refuse(_MUTATION_REFUSAL_STATUS.get(exc.reason, 409), exc.reason,
+                      exc.detail if exc.reason == 'invalid_title' else None) from exc
     except GatewayClientError as exc:
         # The owner's own refusal frames (the direct transport's are translated above) carry the
         # same reason vocabulary, so the log names the same code the client will receive.

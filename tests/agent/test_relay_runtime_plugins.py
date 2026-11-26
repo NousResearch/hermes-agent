@@ -954,6 +954,28 @@ manifest = "relay-plugin.toml"
         relay_runtime._PLUGIN_CONFIGURATION.reset_for_tests()
 
 
+def test_close_error_after_completed_teardown_releases_the_configuration(explicit_static_config, caplog):
+    # Relay 0.11 raises from close() when an exporter's last delivery failed (a dead OTLP collector)
+    # even though the host is torn down (is_active False). That must not wedge Relay for the process.
+    relay = _FakeRelay(activation_close_error=RuntimeError("OpenTelemetry trace export failed"))
+    host = relay_runtime.RelayRuntime(relay=relay, profile_key="profile")
+    activation = relay_runtime._PLUGIN_CONFIGURATION._activation
+    activation.is_active = False
+
+    with caplog.at_level("WARNING"):
+        host.shutdown()
+
+    assert relay_runtime._PLUGIN_CONFIGURATION._activation is None
+    assert "export delivery failures" in caplog.text
+    relay.activation_close_error = None
+    replacement = relay_runtime.RelayRuntime(relay=relay, profile_key="replacement")
+    try:
+        assert replacement.managed_execution_enabled()
+        assert relay.events.count(("plugin.initialize", {})) == 2
+    finally:
+        replacement.shutdown()
+
+
 def test_dynamic_records_are_handed_to_relay_unparsed(
     tmp_path,
     monkeypatch,

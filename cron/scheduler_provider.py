@@ -316,7 +316,8 @@ def profile_delivery_adapters(
     """The adapters a run for *profile_name* delivers through (call it under that profile's scope):
     the launch profile's (``None`` or *default_profile*) are *adapters*; any other profile uses its
     OWN, never the launch profile's (wrong bot). A credentialless satellite may ride the launch
-    adapters only for targets an exact enabled route maps to it; else delivery fails closed."""
+    profile's native adapter only for targets an exact enabled route maps to it, and the process
+    Relay for platforms it fronts; else delivery fails closed."""
     from cron.scheduler_preflight import has_credential_platform, shared_route_adapters_for_current_home
 
     if profile_name is None or profile_name == default_profile:

@@ -404,3 +404,33 @@ async def test_branch_keeps_a_reply_merged_by_an_older_version_and_the_new_one(t
         assert 'result' in reply, reply
         assert list(shown(db, reply['result']['branched_session_id'])) == (
             expected if pick else [*expected, 'next', 'delta'])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('title, message', [
+    ('Held Name', "Title 'Held Name' is already in use by session holder"),
+    ('x' * 101, 'Title too long (101 chars, max 100)'),
+])
+async def test_branch_onto_a_refused_title_is_a_readable_refusal(tmp_path, monkeypatch, title, message):
+    """#160463: `/branch <name>` wrote the user's title without the title refusals, so a held name
+    or one past MAX_TITLE_LENGTH crashed the dispatch (`-32603 internal error`). It is an
+    `invalid_title` refusal, and no child is created."""
+    from tests.fixtures.storage_holder import raw_holder
+    from tests.fixtures.storage_seed import seed_session
+    async with _branch_owner(tmp_path, monkeypatch, 'branch-title') as (_authority, db, connection, sid):
+        seed_messages(db, sid, {'role': 'user', 'content': 'question'})
+        seed_session(db, 'holder', 'desktop', title='Held Name')
+        seed_messages(db, 'holder', {'role': 'user', 'content': 'a real chat, not an empty ghost that yields its name'})
+        revision = session_row(db, sid)['runtime_revision']
+
+        def session_count():
+            with raw_holder(db)._read_ctx() as conn:
+                return conn.execute('SELECT COUNT(*) FROM sessions').fetchone()[0]
+        before = session_count()
+
+        refused = await _branch_now(connection, db, sid, 'branch-held', {'title': title})
+        error = refused['error']
+        assert error['message'] == message, refused
+        assert error['data']['reason'] == 'invalid_title', refused
+        assert session_row(db, sid)['runtime_revision'] == revision
+        assert session_count() == before  # no branch child was created

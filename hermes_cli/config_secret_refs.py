@@ -25,8 +25,9 @@ Every name is stripped from terminal / subprocess children (``_is_hermes_interna
 
 The BYO OTel planes (``telemetry.otlp`` and ``monitoring.export.otlp``) never take a credential
 value: their ``headers_env`` maps a header to the NAME of the env var holding it, and
-:func:`otel_header_env_names` lists those names (plus the conventional ``HERMES_OTEL_AUTH_HEADER``)
-for the same internal-tier strip.
+:func:`otel_header_env_names` lists those names (plus the conventional ``HERMES_OTEL_AUTH_HEADER`` and
+the standard ``OTEL_EXPORTER_OTLP_HEADERS``, which Portal's Secrets Plane fills and both planes read
+when ``headers_env`` is empty) for the same internal-tier strip.
 """
 
 from __future__ import annotations
@@ -40,14 +41,19 @@ _ENV_REF_ONLY_RE = re.compile(r"^\$\{[^}]+\}$")
 _PLAIN_AUX_TASK_RE = re.compile(r"[a-z0-9_]+")
 
 OTEL_AUTH_HEADER_ENV = "HERMES_OTEL_AUTH_HEADER"
+OTEL_STANDARD_HEADERS_ENV = "OTEL_EXPORTER_OTLP_HEADERS"
+#: Process-env names Relay reads adopted ``OTEL_EXPORTER_OTLP_HEADERS`` values from (one per header).
+OTEL_RELAY_HEADER_ENV_PREFIX = "HERMES_OTLP_HEADER_"
+#: Names every profile strips, configured or not.
+OTEL_CONVENTIONAL_HEADER_ENVS = frozenset({OTEL_AUTH_HEADER_ENV, OTEL_STANDARD_HEADERS_ENV})
 # (section path, key) of every mapping whose values name a collector-credential env var.
 _OTEL_HEADERS_ENV_PATHS = (("telemetry", "otlp"), ("monitoring", "export", "otlp"))
 
 
 def otel_header_env_names(cfg: Any) -> frozenset[str]:
     """Env var names the BYO OTel exporters read header values from, as written (enabled or not),
-    plus :data:`OTEL_AUTH_HEADER_ENV`. Non-string or blank entries are ignored."""
-    names = {OTEL_AUTH_HEADER_ENV}
+    plus :data:`OTEL_CONVENTIONAL_HEADER_ENVS`. Non-string or blank entries are ignored."""
+    names = set(OTEL_CONVENTIONAL_HEADER_ENVS)
     for path in _OTEL_HEADERS_ENV_PATHS:
         node: Any = cfg
         for part in path:

@@ -8,6 +8,7 @@ value, a URL path/port/query, or credentials embedded in a URL.
 from __future__ import annotations
 
 import argparse
+import os
 
 import pytest
 
@@ -32,9 +33,28 @@ def _cfg(**otlp):
 
 @pytest.fixture
 def env(monkeypatch):
+    from agent.relay_otlp_config import forget_standard_headers
+
     monkeypatch.setenv("BYO_TOKEN", SECRET)
     monkeypatch.setenv("GW_HEALTH_KEY", SECRET)
     monkeypatch.delenv("BYO_TENANT_UNSET", raising=False)
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_HEADERS", raising=False)
+    forget_standard_headers()
+
+
+def test_doctor_reports_standard_header_presence_only(env, monkeypatch, capsys):
+    from hermes_cli import doctor_config
+
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "Authorization=Bearer%20status-secret-5d2e")
+    monkeypatch.setattr(doctor_config, "_egress_config", lambda: _cfg(
+        endpoint="https://otel.example.com", headers_env={}))
+    doctor_config._check_telemetry_egress(False)
+    out = capsys.readouterr().out
+    _assert_safe(out)
+    assert "status-secret-5d2e" not in out
+    assert "OTEL_EXPORTER_OTLP_HEADERS: set, used (headers_env is empty)" in out
+    assert "OTEL_EXPORTER_OTLP_HEADERS: set, not used (headers_env is set)" in out  # the health plane has its own
+    assert os.environ["OTEL_EXPORTER_OTLP_HEADERS"]  # status never adopts or mutates
 
 
 def test_status_reports_presence_not_values(env):
@@ -53,6 +73,8 @@ def test_status_reports_presence_not_values(env):
     gateway = status["gateway_health"]
     assert gateway == {"enabled": True, "endpoint": "https://health.example.net",
                        "headers_env": {"x-api-key": {"env": "GW_HEALTH_KEY", "present": True}},
+                       "standard_headers": {"env": "OTEL_EXPORTER_OTLP_HEADERS", "present": False,
+                                            "used": False, "problem": None},
                        "health_export_enabled": True}
     assert status["shared_metrics"] == {"enabled": False, "send": False}
     assert SECRET not in repr(status)

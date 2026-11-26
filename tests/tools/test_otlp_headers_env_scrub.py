@@ -2,7 +2,9 @@
 
 ``telemetry.otlp.headers_env`` and ``monitoring.export.otlp.headers_env`` map header names to the
 env vars the collector token lives in, under names the operator picks. ``HERMES_OTEL_AUTH_HEADER``
-is the conventional name. Every one is internal tier: stripped on every spawn path, even with
+is the conventional name, ``OTEL_EXPORTER_OTLP_HEADERS`` the standard one Portal's Secrets Plane
+fills, and ``HERMES_OTLP_HEADER_<n>`` the names Relay reads adopted standard headers from. Every
+one is internal tier: stripped on every spawn path, even with
 ``inherit_credentials`` or an env passthrough registration, because no child needs the collector
 credential. Expectations come from the config written here, never from the policy's own sets.
 """
@@ -24,9 +26,10 @@ def isolated_home(_isolated_child_env):  # health: allow F811 -- pytest fixture 
 
 SECRET = "Bearer otel-collector-token-9c1e"
 TRACE_TOKEN, HEALTH_TOKEN, TENANT = "BYO_COLLECTOR_TOKEN", "GW_HEALTH_API_KEY", "OTEL_TENANT_HEADER"
-BLOCKED = [TRACE_TOKEN, HEALTH_TOKEN, TENANT, "HERMES_OTEL_AUTH_HEADER"]
+ALWAYS = ["HERMES_OTEL_AUTH_HEADER", "OTEL_EXPORTER_OTLP_HEADERS", "HERMES_OTLP_HEADER_0", "HERMES_OTLP_HEADER_1"]
+BLOCKED = [TRACE_TOKEN, HEALTH_TOKEN, TENANT, *ALWAYS]
 # Look-alikes that are operator data, not a configured header source.
-OPERATOR_VARS = ["BYO_COLLECTOR_URL", "OTEL_SERVICE_NAME", "HERMES_OTEL_MODE"]
+OPERATOR_VARS = ["BYO_COLLECTOR_URL", "OTEL_SERVICE_NAME", "HERMES_OTEL_MODE", "OTEL_EXPORTER_OTLP_ENDPOINT"]
 
 
 def _write_config(home, monkeypatch, *, with_headers=True):
@@ -90,11 +93,41 @@ def test_names_fold_case_and_follow_config_edits(isolated_home, monkeypatch):
     assert _is_hermes_internal_secret("HERMES_OTEL_AUTH_HEADER")  # the conventional name always strips
 
 
-def test_unconfigured_profile_strips_only_the_conventional_name(isolated_home, monkeypatch):
+def test_unconfigured_profile_strips_only_the_conventional_names(isolated_home, monkeypatch):
     (isolated_home / "hermes").mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("HERMES_HOME", str(isolated_home / "hermes"))
-    assert _is_hermes_internal_secret("HERMES_OTEL_AUTH_HEADER")
+    for name in ALWAYS:
+        assert _is_hermes_internal_secret(name) and _is_hermes_internal_secret(name.lower())
     assert not _is_hermes_internal_secret(TRACE_TOKEN)
+    assert not _is_hermes_internal_secret("OTEL_EXPORTER_OTLP_ENDPOINT")
+
+
+@pytest.mark.parametrize("builder", ["terminal", "subprocess", "inherit_credentials"])
+def test_unconfigured_profile_never_hands_the_standard_header_to_a_child(isolated_home, monkeypatch, builder):
+    (isolated_home / "hermes").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HERMES_HOME", str(isolated_home / "hermes"))
+    for name in ALWAYS:
+        monkeypatch.setenv(name, SECRET)
+    if builder == "terminal":
+        observed = observe_terminal(local.LocalEnvironment(cwd=str(isolated_home), timeout=30), ALWAYS)
+    elif builder == "subprocess":
+        observed = observe_child(local._sanitize_subprocess_env(dict(os.environ)), ALWAYS)
+    else:
+        observed = observe_child(local.hermes_subprocess_env(inherit_credentials=True), ALWAYS)
+    assert observed == dict.fromkeys(ALWAYS)
+
+
+def test_remote_backends_never_forward_the_standard_header_implicitly(isolated_home, monkeypatch):
+    from tools.env_passthrough import register_env_passthrough
+    from tools.environments.remote_common import resolve_passthrough_env
+
+    (isolated_home / "hermes").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HERMES_HOME", str(isolated_home / "hermes"))
+    for name in [*ALWAYS, "OTEL_SERVICE_NAME"]:
+        monkeypatch.setenv(name, SECRET)
+    register_env_passthrough([*ALWAYS, "OTEL_SERVICE_NAME"])
+    forwarded, _unset = resolve_passthrough_env(hermes_env_loader=dict)
+    assert set(forwarded) == {"OTEL_SERVICE_NAME"}
 
 
 def test_header_names_parser_reads_both_planes():
@@ -102,6 +135,7 @@ def test_header_names_parser_reads_both_planes():
 
     cfg = {"telemetry": {"otlp": {"headers_env": {"Authorization": TRACE_TOKEN, "bad": 5}}},
            "monitoring": {"export": {"otlp": {"headers_env": {"x-api-key": f" {HEALTH_TOKEN} "}}}}}
-    assert otel_header_env_names(cfg) == {TRACE_TOKEN, HEALTH_TOKEN, "HERMES_OTEL_AUTH_HEADER"}
-    assert otel_header_env_names(None) == {"HERMES_OTEL_AUTH_HEADER"}
-    assert otel_header_env_names({"telemetry": {"otlp": {"headers_env": ["x"]}}}) == {"HERMES_OTEL_AUTH_HEADER"}
+    conventional = {"HERMES_OTEL_AUTH_HEADER", "OTEL_EXPORTER_OTLP_HEADERS"}
+    assert otel_header_env_names(cfg) == {TRACE_TOKEN, HEALTH_TOKEN, *conventional}
+    assert otel_header_env_names(None) == conventional
+    assert otel_header_env_names({"telemetry": {"otlp": {"headers_env": ["x"]}}}) == conventional

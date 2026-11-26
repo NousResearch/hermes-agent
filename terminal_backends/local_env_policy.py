@@ -11,6 +11,7 @@ from typing import Any, Iterable, Optional
 
 from agent.secret_sources.registry import bootstrap_token_names
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX
+from hermes_cli.config_secret_refs import OTEL_RELAY_HEADER_ENV_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -280,12 +281,12 @@ _OTEL_HEADER_ENV_CACHE: dict[str, tuple] = {}
 def _otel_header_env() -> frozenset:
     """Upper-folded env names holding a BYO OTel collector credential for the bound profile:
     ``telemetry.otlp.headers_env`` / ``monitoring.export.otlp.headers_env`` values in its config
-    (and the managed overlay) plus ``HERMES_OTEL_AUTH_HEADER``
+    (and the managed overlay) plus ``HERMES_OTEL_AUTH_HEADER`` and ``OTEL_EXPORTER_OTLP_HEADERS``
     (:func:`hermes_cli.config_secret_refs.otel_header_env_names`). Recomputed when the read-only
     raw reader or the managed reader hands back a new object; an unreadable file falls back to the
     newest ``good`` backup and keeps the names this home already denied."""
     from hermes_cli.config import FailedConfigRead, get_config_path, read_raw_config_readonly
-    from hermes_cli.config_secret_refs import OTEL_AUTH_HEADER_ENV, otel_header_env_names
+    from hermes_cli.config_secret_refs import OTEL_CONVENTIONAL_HEADER_ENVS, otel_header_env_names
     from hermes_constants import hermes_home_key
 
     try:
@@ -295,7 +296,7 @@ def _otel_header_env() -> frozenset:
 
         managed = load_managed_config()
     except Exception:
-        return frozenset({OTEL_AUTH_HEADER_ENV})
+        return OTEL_CONVENTIONAL_HEADER_ENVS
     cached = _OTEL_HEADER_ENV_CACHE.get(key)
     if cached is not None and cached[0] is raw and cached[1] is managed:
         return cached[2]
@@ -500,8 +501,10 @@ def _is_hermes_internal_secret(key: str, _otel: frozenset | None = None) -> bool
     ``inherit_credentials``. Also the YAML bridge's ``HERMES_BRIDGED_*`` ownership markers
     (``gateway.platforms._shared``): a child that is not the launch profile's own restart has
     no use for them, and ``served_profile_child_env`` puts back the ones whose value the child
-    kept. And the BYO OTel collector credentials (:func:`_otel_header_env`): no child needs them;
-    loops pass ``_otel`` so the profile's config is read once per env, not once per key."""
+    kept. And the BYO OTel collector credentials (:func:`_otel_header_env`, plus the
+    ``HERMES_OTLP_HEADER_<n>`` names Relay reads adopted ``OTEL_EXPORTER_OTLP_HEADERS`` values from):
+    no child needs them; loops pass ``_otel`` so the profile's config is read once per env, not once
+    per key."""
     upper = key.upper()
     if upper.startswith(BRIDGED_ENV_MARKER_PREFIX):
         return True
@@ -511,6 +514,8 @@ def _is_hermes_internal_secret(key: str, _otel: frozenset | None = None) -> bool
             upper.startswith(("HERMES_CUSTOM_", "HERMES_PROVIDER_")) and upper.endswith("_API_KEY")):
         return True
     if upper.startswith("GATEWAY_RELAY_") and upper.endswith(("_SECRET", "_KEY", "_TOKEN")):
+        return True
+    if upper.startswith(OTEL_RELAY_HEADER_ENV_PREFIX):
         return True
     return upper in (_otel_header_env() if _otel is None else _otel)
 

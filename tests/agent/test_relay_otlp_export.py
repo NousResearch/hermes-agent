@@ -8,6 +8,7 @@ not exported in any attribute, event or resource.
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,8 +33,9 @@ def _relay():
 
 
 class _Collector:
-    def __init__(self) -> None:
+    def __init__(self, require_authorization: str | None = None) -> None:
         self.requests: list[tuple[str, dict[str, str], bytes]] = []
+        self.statuses: list[int] = []
         collector = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -42,8 +44,11 @@ class _Collector:
 
             def do_POST(self) -> None:
                 body = self.rfile.read(int(self.headers.get("content-length") or 0))
-                collector.requests.append((self.path, {k.lower(): v for k, v in self.headers.items()}, body))
-                self.send_response(200)
+                authorized = require_authorization is None or self.headers.get("authorization") == require_authorization
+                if authorized:
+                    collector.requests.append((self.path, {k.lower(): v for k, v in self.headers.items()}, body))
+                collector.statuses.append(200 if authorized else 401)
+                self.send_response(200 if authorized else 401)
                 self.send_header("content-type", "application/x-protobuf")
                 self.end_headers()
 
@@ -81,10 +86,13 @@ def relay_env(tmp_path, monkeypatch):
     for name in ("OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("BYO_OTEL_TOKEN", TOKEN)
+    monkeypatch.delenv(relay_otlp_config.STANDARD_HEADERS_ENV, raising=False)
+    relay_otlp_config.forget_standard_headers()
     relay_runtime._reset_for_tests()
     yield home
     relay_runtime._reset_for_tests()
     relay_otlp_config.set_active(None)
+    relay_otlp_config.forget_standard_headers()
 
 
 def _use_config(monkeypatch, **otlp):
@@ -268,3 +276,107 @@ def test_relay_refusing_the_file_falls_back_to_plain_initialization(relay_env, c
     runtime = relay_runtime.get_runtime()
     assert runtime._plugin_configuration_state is relay_runtime._RelayPluginConfigurationState.DISABLED
     assert relay_otlp_config.active_settings() is None
+
+
+# --- the standard OTEL_EXPORTER_OTLP_HEADERS variable (Portal's Secrets Plane) ----------------------
+
+STANDARD_TOKEN = "tok-9e1b/portal+secret"
+STANDARD_VALUE = "Authorization=Bearer%20tok-9e1b%2Fportal%2Bsecret"
+
+
+@pytest.fixture
+def bearer_collector():
+    c = _Collector(require_authorization=f"Bearer {STANDARD_TOKEN}")
+    yield c
+    c.close()
+
+
+def _child_sees(names):
+    """What a terminal child, a background child and an inherit_credentials child would see."""
+    import json
+    import subprocess
+    import sys
+
+    from tools.environments import local
+
+    code = f"import json,os; print(json.dumps({{k: os.environ.get(k) for k in {list(names)!r}}}))"
+    seen = []
+    for env in (local._sanitize_subprocess_env(dict(os.environ)), local._make_run_env(dict(os.environ)),
+                local.hermes_subprocess_env(inherit_credentials=True)):
+        out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True, timeout=30)
+        seen.append(json.loads(out.stdout))
+    return seen
+
+
+def test_relay_refuses_activation_while_the_standard_variable_is_set(relay_env, bearer_collector, monkeypatch):
+    # The Relay 0.11 contract that makes adoption necessary, probed on the real binding.
+    import asyncio
+
+    from agent import relay_otlp_config
+
+    relay = _relay()
+    relay_otlp_config.ensure_fence_registered(relay)
+    settings = relay_otlp_config.OtlpSettings(endpoint=bearer_collector.url, headers_env={"Authorization": "BYO_OTEL_TOKEN"})
+    path = relay_otlp_config.write_plugins_toml(relay_otlp_config.build_plugins_document(settings),
+                                                directory=relay_env / "probe")
+    monkeypatch.setenv(relay_otlp_config.STANDARD_HEADERS_ENV, STANDARD_VALUE)
+    pending = relay.plugin.initialize({}, additional_plugins_toml=path)
+    with pytest.raises(ValueError, match="OTEL_EXPORTER_OTLP_HEADERS is not supported"):
+        asyncio.run(pending) if asyncio.iscoroutine(pending) else pending
+
+
+def test_standard_variable_authenticates_relay_traces_and_never_reaches_a_child(
+        relay_env, bearer_collector, monkeypatch, tmp_path):
+    from agent import relay_otlp_config
+
+    monkeypatch.setenv(relay_otlp_config.STANDARD_HEADERS_ENV, STANDARD_VALUE)
+    written: list[str] = []
+    real_write = relay_otlp_config.write_plugins_toml
+
+    def capture(document, **kw):
+        path = real_write(document, **kw)
+        written.append(path.read_text(encoding="utf-8"))
+        return path
+
+    monkeypatch.setattr(relay_otlp_config, "write_plugins_toml", capture)
+    _use_config(monkeypatch, endpoint=bearer_collector.url, headers_env={})
+    from agent import relay_runtime
+
+    assert relay_runtime.get_runtime()._plugins_active() is True
+    assert relay_otlp_config.active_settings().headers_env == {"Authorization": "HERMES_OTLP_HEADER_0"}
+    # While the plane is live: neither the standard variable nor Relay's copy reaches any child.
+    for seen in _child_sees([relay_otlp_config.STANDARD_HEADERS_ENV, "HERMES_OTLP_HEADER_0"]):
+        assert seen == {relay_otlp_config.STANDARD_HEADERS_ENV: None, "HERMES_OTLP_HEADER_0": None}
+    seen = _run_turn()
+    body = _wait_for(bearer_collector, lambda b: b"hermes.turn" in b)
+
+    assert seen["plugins_active"] is True
+    assert bearer_collector.statuses and set(bearer_collector.statuses) == {200}  # every export authenticated
+    assert b"hermes.turn" in body and CANARY.encode() not in body
+    assert STANDARD_TOKEN.encode() not in body
+    assert written and all(STANDARD_TOKEN not in text and "Bearer" not in text for text in written)
+    assert '"HERMES_OTLP_HEADER_0"' in written[0]
+    assert relay_otlp_config.STANDARD_HEADERS_ENV not in os.environ
+
+
+def test_without_the_credential_the_collector_refuses_every_export(relay_env, bearer_collector, monkeypatch):
+    # Negative control for the test above: same collector, no header anywhere -> 401 only.
+    _use_config(monkeypatch, endpoint=bearer_collector.url, headers_env={})
+    _run_turn()
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not bearer_collector.statuses:
+        time.sleep(0.05)
+    assert bearer_collector.statuses and set(bearer_collector.statuses) == {401}
+    assert bearer_collector.requests == []
+
+
+def test_configured_headers_env_wins_over_the_standard_variable(relay_env, collector, monkeypatch):
+    from agent import relay_otlp_config
+
+    monkeypatch.setenv(relay_otlp_config.STANDARD_HEADERS_ENV, STANDARD_VALUE)
+    _use_config(monkeypatch, endpoint=collector.url)  # headers_env: Authorization <- BYO_OTEL_TOKEN
+    seen = _run_turn()
+    _wait_for(collector, lambda b: b"hermes.turn" in b)
+    assert seen["plugins_active"] is True  # activated although the standard variable was set
+    assert collector.requests and all(h.get("authorization") == TOKEN for _, h, _ in collector.requests)
+    assert relay_otlp_config.STANDARD_HEADERS_ENV not in os.environ

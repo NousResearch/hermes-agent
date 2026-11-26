@@ -318,8 +318,11 @@ async def _mutate_session_request(request, profile, session_id, *, request_id,
                       exc.detail if exc.reason == 'invalid_title' else None) from exc
     except GatewayClientError as exc:
         # The owner's own refusal frames (the direct transport's are translated above) carry the
-        # same reason vocabulary, so the log names the same code the client will receive.
-        raise _refuse(_MUTATION_REFUSAL_STATUS.get(str(exc), 409), str(exc)) from exc
+        # same reason vocabulary, so the log names the same code the client will receive. A refused
+        # title keeps the owner's sentence (bounded error.data), as the direct path does.
+        detail = (getattr(exc, 'data', None) or {}).get('detail') if str(exc) == 'invalid_title' else None
+        raise _refuse(_MUTATION_REFUSAL_STATUS.get(str(exc), 409), str(exc),
+                      detail if isinstance(detail, str) else None) from exc
     except MUTATION_GUARD_REFUSALS as exc:
         raise _refuse(409, 'session_busy') from exc
     except ValueError as exc:

@@ -1006,6 +1006,30 @@ Plugins that load after the adapters connected (install/enable from the CLI, Des
 - **Scope limit** — handlers only. Tools and system-prompt sections of a late plugin wait for the next
   session (prompt-cache invariant); portable MCP servers wait for `mcp.reload`. Nothing un-wires on disable.
 
+## Portal secret intake on the turn's surface
+
+Portal's `secret_intake` MCP tool (`action='create_intent'`) returns a one-time link,
+`https://PORTAL/secrets/intake/<intentId>[?surface=telegram|teams]#intake=<token>`, whose fragment token
+can write one value into the team's Secrets Plane. On a turn whose surface can reach its author privately,
+`gateway/session_portal_secret_intake.py` keeps that link out of the model context, the transcript, the
+hooks and the logs: `model_tools.handle_function_call` fills `surface` (and Telegram's `surface_subject`)
+before the tool runs and replaces its result with metadata only (intent id, env name, status, stored
+version). `portal_secret_intake_scope` binds the surface per turn; the wait is 180 s, beats the inactivity
+watchdog every second and ends on `/stop`.
+
+| Surface | Link `surface` | How the author enters the value |
+|---|---|---|
+| Desktop / TUI | `browser` | the masked `secret` server request with `delivery: "portal_intake"`; Hermes posts the answer to Portal, never to `.env` |
+| Slack | `browser` | author-locked button (opaque correlation id) -> native `views.open` modal; the adapter posts the value to Portal |
+| Telegram | `telegram` | `web_app` button opening Portal's Mini App in the private chat; group turns DM the author, or hand off through an author-only `/start si_<id>` |
+| Microsoft Teams | `teams` | author-locked card -> `task/fetch` URL dialog on Portal's page; `task/submit` carries only `status`, `intentId`, `storedVersion` |
+
+An adapter opts in by implementing `send_portal_secret_intake(chat_id, request, *, user_id, finish,
+timeout_s, metadata=None)`; `request.submit(value)` and `request.read_status()` reach Portal without
+importing gateway internals. Teams needs Portal's origin in the app manifest's `validDomains`;
+`platforms.teams.extra.secret_intake_open_url_fallback: true` adds an `Action.OpenUrl` button in personal
+chats only. Surfaces without the method (and the classic CLI) leave the tool result unchanged.
+
 ## Related Docs
 
 - [Session Storage](./session-storage.md)

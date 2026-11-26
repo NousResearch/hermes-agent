@@ -279,6 +279,11 @@ class IntakeRequest:
             return {"status": "failed", "error": "invalid_request", "retryable": False}
         return {"status": "stored", "stored_version": receipt.stored_version}
 
+    def read_status(self) -> Optional[dict]:
+        """Portal's settled outcome for this link (``{"status": "stored", "stored_version": N}``,
+        ``{"status": "expired"}`` ...), or None while pending or unreadable. Blocking; never raises."""
+        return poll_portal_status(self)
+
 
 class IntakeWaiter:
     """One pending intake: settled once, by the surface's ``finish``, Portal's status, or the wait ending."""

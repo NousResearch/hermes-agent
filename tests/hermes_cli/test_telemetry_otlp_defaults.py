@@ -26,6 +26,36 @@ def test_monitoring_export_otlp_is_unchanged():
     assert DEFAULT_CONFIG["monitoring"]["export"]["otlp"] == {"enabled": False, "endpoint": "", "headers_env": {}}
 
 
+def test_session_segments_defaults_are_declared_and_off():
+    # Portal's Remote Config catalog sets these two keys; its drift check needs them in DEFAULT_CONFIG.
+    assert DEFAULT_CONFIG["gateway"]["telemetry"] == {"session_segments": {"on_compaction": False, "max_turns": 0}}
+
+
+def test_session_segments_unconfigured_never_rotate(tmp_path, monkeypatch):
+    from agent import relay_runtime
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text("model: test/model\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    relay_runtime._reset_segments_config_for_tests()
+    try:
+        assert relay_runtime._segments_config() == {"on_compaction": False, "max_turns": 0}
+        (home / "config.yaml").write_text(
+            "gateway:\n  telemetry:\n    session_segments:\n      on_compaction: true\n      max_turns: 7\n", encoding="utf-8")
+        relay_runtime._reset_segments_config_for_tests()
+        assert relay_runtime._segments_config() == {"on_compaction": True, "max_turns": 7}
+    finally:
+        relay_runtime._reset_segments_config_for_tests()
+
+
+def test_session_segments_schema_leaves():
+    from hermes_cli.web_server_config import CONFIG_SCHEMA
+
+    assert CONFIG_SCHEMA["gateway.telemetry.session_segments.on_compaction"]["type"] == "boolean"
+    assert CONFIG_SCHEMA["gateway.telemetry.session_segments.max_turns"]["type"] == "number"
+
+
 def test_content_mode_is_a_select_with_both_modes():
     from hermes_cli.web_server_config import CONFIG_SCHEMA, _SCHEMA_OVERRIDES
 

@@ -1,0 +1,370 @@
+"""Portal secret intake core (gateway/session_portal_secret_intake.py): the link parser, the
+write-only submit, the bounded wait, the turn binding and the tool-result boundary.
+
+Every test that handles a real value or token asserts it is absent from logs, results and anything
+the model or a hook would see (canary absence)."""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from gateway import session_portal_secret_intake as intake
+from tests.gateway._portal_intake_fake import FakePortal, mcp_result
+
+VALUE = "sk-live-CANARY-3f9a0c"
+
+
+@pytest.fixture
+def portal():
+    p = FakePortal()
+    yield p
+    p.close()
+
+
+# --- the link ---------------------------------------------------------------------------------------
+
+TOKEN = "A" * 20 + "_-b9"
+
+
+@pytest.mark.parametrize("url,surface", [
+    (f"https://portal.example.com/secrets/intake/abc12345xyz?surface=telegram#intake={TOKEN}", "telegram"),
+    (f"https://portal.example.com:8443/secrets/intake/abc12345xyz#intake={TOKEN}", "browser"),
+    (f"http://127.0.0.1:9/secrets/intake/abc12345xyz?surface=teams#intake={TOKEN}", "teams"),
+])
+def test_parse_extracts_origin_id_token_surface(url, surface):
+    link = intake.parse_portal_intake_url(url)
+    assert (link.intent_id, link.token, link.surface) == ("abc12345xyz", TOKEN, surface)
+    assert link.url == url.replace(":9/", ":9/") and TOKEN not in repr(link)
+    assert TOKEN not in link.redacted_url and link.redacted_url.startswith(link.origin)
+
+
+@pytest.mark.parametrize("url", [
+    f"http://portal.example.com/secrets/intake/abc12345xyz#intake={TOKEN}",       # plain http, remote
+    f"https://user:pw@portal.example.com/secrets/intake/abc12345xyz#intake={TOKEN}",  # credentials
+    f"https://portal.example.com/secrets/other/abc12345xyz#intake={TOKEN}",        # path
+    f"https://portal.example.com/secrets/intake/ABC12345XYZ#intake={TOKEN}",       # id shape
+    f"https://portal.example.com/secrets/intake/abc12345xyz/extra#intake={TOKEN}",
+    "https://portal.example.com/secrets/intake/abc12345xyz#intake=short",            # token shape
+    f"https://portal.example.com/secrets/intake/abc12345xyz#intake={TOKEN}!",
+    "https://portal.example.com/secrets/intake/abc12345xyz",                         # no token
+    f"https://portal.example.com/secrets/intake/abc12345xyz?surface=slack#intake={TOKEN}",
+    f"https://portal.example.com/secrets/intake/abc12345xyz?surface=teams&next=x#intake={TOKEN}",
+    f"javascript://portal.example.com/secrets/intake/abc12345xyz#intake={TOKEN}",
+    None, 42,
+])
+def test_parse_refuses_everything_else_without_echoing_the_token(url):
+    with pytest.raises(intake.PortalIntakeError) as err:
+        intake.parse_portal_intake_url(url)
+    assert TOKEN not in str(err.value)
+
+
+def test_redaction_strips_every_fragment_token():
+    text = f'see https://p.example/secrets/intake/abc12345xyz#intake={TOKEN} and "x#intake={TOKEN}"'
+    redacted = intake.redact_intake_url(text)
+    assert TOKEN not in redacted and "https://p.example/secrets/intake/abc12345xyz" in redacted
+
+
+# --- Portal's write-only API -----------------------------------------------------------------------
+
+def test_submit_posts_json_token_and_value_and_returns_only_the_receipt(portal, caplog):
+    caplog.set_level(logging.DEBUG)
+    intent, _ = portal.mint()
+    receipt = intake.submit_portal_secret_intake(portal.origin, intent.intent_id, intent.token, VALUE)
+    assert receipt == intake.IntakeReceipt(status="stored", stored_version=intent.stored_version)
+    post = portal.requests[-1]
+    assert post["method"] == "POST" and post["path"] == f"/api/v1/secrets/intake/{intent.intent_id}"
+    assert post["headers"]["Content-Type"] == "application/json"
+    assert json.loads(post["body"]) == {"token": intent.token, "value": VALUE}
+    assert intent.values == [VALUE]
+    assert VALUE not in caplog.text and intent.token not in caplog.text
+
+
+@pytest.mark.parametrize("status,code,retryable", [(409, "already_used", False), (410, "expired", False),
+                                                   (403, "surface_unverified", False), (429, "rate_limited", True),
+                                                   (500, "<script>", False)])
+def test_submit_errors_carry_portal_code_never_the_value(portal, status, code, retryable):
+    intent, _ = portal.mint()
+    portal.fail_with = (status, code)
+    with pytest.raises(intake.PortalIntakeSubmitError) as err:
+        intake.submit_portal_secret_intake(portal.origin, intent.intent_id, intent.token, VALUE)
+    assert err.value.code == (code if code.isidentifier() else f"http_{status}")
+    assert err.value.retryable is retryable
+    assert VALUE not in str(err.value) and intent.token not in str(err.value)
+
+
+def test_submit_never_follows_a_redirect(portal):
+    elsewhere = FakePortal()
+    try:
+        intent, _ = portal.mint()
+        portal.redirect_to = elsewhere.origin
+        with pytest.raises(intake.PortalIntakeSubmitError):
+            intake.submit_portal_secret_intake(portal.origin, intent.intent_id, intent.token, VALUE)
+        assert elsewhere.requests == []  # the value was never resent anywhere
+    finally:
+        elsewhere.close()
+
+
+def test_submit_refuses_plain_http_to_a_remote_host():
+    with pytest.raises(intake.PortalIntakeError):
+        intake.submit_portal_secret_intake("http://portal.example.com", "abc12345xyz", TOKEN, VALUE)
+
+
+def test_network_failure_is_retryable(portal):
+    intent, _ = portal.mint()
+    origin = portal.origin
+    portal.close()
+    with pytest.raises(intake.PortalIntakeSubmitError) as err:
+        intake.submit_portal_secret_intake(origin, intent.intent_id, intent.token, VALUE, timeout=2)
+    assert err.value.code == "network" and err.value.retryable
+
+
+def test_status_read_sends_the_token_as_a_header_not_in_the_url(portal):
+    intent, _ = portal.mint()
+    meta = intake.read_portal_secret_intake(portal.origin, intent.intent_id, intent.token)
+    assert meta["status"] == "pending" and meta["envName"] == "OPENAI_API_KEY"
+    get = portal.requests[-1]
+    assert intent.token not in get["path"] and get["headers"]["X-Secret-Intake-Token"] == intent.token
+
+
+# --- the wait -------------------------------------------------------------------------------------------
+
+def test_waiter_settles_once_and_heartbeats_while_waiting():
+    waiter, beats = intake.IntakeWaiter(), []
+    threading.Timer(1.5, lambda: waiter.finish({"status": "stored", "stored_version": 4})).start()
+    assert waiter.wait(5, lambda: False, lambda: beats.append(1)) == {"status": "stored", "stored_version": 4}
+    assert beats and waiter.finish({"status": "stored", "stored_version": 5}) is False
+
+
+def test_waiter_stop_cancels_but_a_store_that_happened_is_reported():
+    waiter = intake.IntakeWaiter()
+    assert waiter.wait(5, lambda: True, lambda: None) == {"status": "cancelled"}
+    waiter = intake.IntakeWaiter()
+    waiter.finish({"status": "stored", "stored_version": 9})
+    assert waiter.wait(5, lambda: True, lambda: None)["status"] == "stored"
+
+
+def test_waiter_times_out_and_polls(monkeypatch):
+    monkeypatch.setattr(intake, "STATUS_POLL_S", 0.0)
+    polls = []
+    waiter = intake.IntakeWaiter()
+    assert waiter.wait(1.2, lambda: False, lambda: None, poll=lambda: polls.append(1)) == {"status": "timed_out"}
+    assert polls
+    waiter = intake.IntakeWaiter()
+    assert waiter.wait(5, lambda: False, lambda: None, poll=lambda: {"status": "stored", "stored_version": 3}) == {
+        "status": "stored", "stored_version": 3}
+
+
+def test_waiter_ignores_unknown_outcomes():
+    assert intake.IntakeWaiter().finish({"status": "value", "value": VALUE}) is False
+
+
+# --- delivery + the tool-result boundary ---------------------------------------------------------------
+
+def _surface(deliver, portal_surface="browser", subject=""):
+    return intake.IntakeSurface(name="test", portal_surface=portal_surface, deliver=deliver, subject=subject)
+
+
+def test_no_bound_surface_leaves_the_tool_result_untouched(portal):
+    _, payload = portal.mint()
+    raw = mcp_result(payload)
+    assert intake.intercept_secret_intake_result("mcp__portal__secret_intake", {"action": "create_intent"}, raw) is raw
+    assert intake.deliver_portal_secret_intake(payload)["status"] == "no_private_surface"
+
+
+def test_bound_surface_takes_the_link_out_of_the_result(portal, caplog):
+    caplog.set_level(logging.DEBUG)
+    intent, payload = portal.mint()
+    seen = []
+
+    def deliver(request):
+        seen.append(request)
+        receipt = intake.submit_portal_secret_intake(request.link.origin, request.intent_id, request.link.token, VALUE)
+        return {"status": "stored", "stored_version": receipt.stored_version}
+
+    args = {"action": "create_intent", "env_name": "OPENAI_API_KEY", "purpose": "Model access", "hint": "Settings"}
+    with intake.bind_portal_secret_intake(_surface(deliver)):
+        out = intake.intercept_secret_intake_result("mcp__portal__secret_intake", args, mcp_result(payload))
+    data = json.loads(out)
+    assert data["status"] == "stored" and data["stored"] is True and data["stored_version"] == intent.stored_version
+    assert data["intent_id"] == intent.intent_id and data["env_name"] == "OPENAI_API_KEY" and data["delivered"] is True
+    assert seen[0].purpose == "Model access" and seen[0].hint == "Settings"
+    for leak in (intent.token, VALUE, "#intake=", payload["url"]):
+        assert leak not in out and leak not in caplog.text
+
+
+def test_a_surface_mismatch_withholds_the_link_and_names_the_right_surface(portal):
+    intent, payload = portal.mint(surface="browser")
+    with intake.bind_portal_secret_intake(_surface(lambda r: pytest.fail("must not deliver"), "telegram")):
+        out = intake.intercept_secret_intake_result("secret_intake", {"action": "create_intent"}, mcp_result(payload))
+    data = json.loads(out)
+    assert data["status"] == "surface_mismatch" and data["expected_surface"] == "telegram"
+    assert intent.token not in out and "surface='telegram'" in data["message"]
+
+
+def test_a_forged_or_mismatched_intent_is_refused(portal):
+    intent, payload = portal.mint()
+    with intake.bind_portal_secret_intake(_surface(lambda r: pytest.fail("must not deliver"))):
+        forged = dict(payload, intentId="zzzzzzzzzz")
+        assert intake.deliver_portal_secret_intake(forged)["status"] == "invalid_intent"
+        evil = dict(payload, url=payload["url"].replace("http://127.0.0.1", "http://evil.example"))
+        out = intake.intercept_secret_intake_result("secret_intake", {"action": "create_intent"}, mcp_result(evil))
+    assert json.loads(out)["status"] == "invalid_intent" and intent.token not in out
+
+
+def test_other_tools_and_actions_pass_through(portal):
+    _, payload = portal.mint()
+    raw = mcp_result(payload)
+    with intake.bind_portal_secret_intake(_surface(lambda r: pytest.fail("must not deliver"))):
+        assert intake.intercept_secret_intake_result("mcp__portal__telemetry_egress", {"action": "create_intent"}, raw) is raw
+        assert intake.intercept_secret_intake_result("secret_intake", {"action": "status"}, raw) is raw
+
+
+def test_a_failing_surface_reports_failure_not_the_link(portal):
+    intent, payload = portal.mint()
+
+    def boom(request):
+        raise RuntimeError(f"adapter exploded {request.link.url}")
+
+    with intake.bind_portal_secret_intake(_surface(boom)):
+        out = intake.intercept_secret_intake_result("secret_intake", {"action": "create_intent"}, mcp_result(payload))
+    assert json.loads(out)["status"] == "failed" and intent.token not in out
+
+
+def test_args_get_the_bound_surface_and_telegram_subject():
+    with intake.bind_portal_secret_intake(_surface(lambda r: {}, "telegram", subject="4242")):
+        out = intake.prepare_secret_intake_args("mcp__portal__secret_intake", {"action": "create_intent", "env_name": "X"})
+        kept = intake.prepare_secret_intake_args("secret_intake", {"action": "create_intent", "surface": "teams"})
+        status = intake.prepare_secret_intake_args("secret_intake", {"action": "status"})
+    assert out == {"action": "create_intent", "env_name": "X", "surface": "telegram", "surface_subject": "4242"}
+    assert kept == {"action": "create_intent", "surface": "teams"} and status == {"action": "status"}
+    assert intake.prepare_secret_intake_args("secret_intake", {"action": "create_intent"}) == {"action": "create_intent"}
+
+
+def test_stored_without_a_version_reads_it_from_portal(portal):
+    intent, payload = portal.mint(surface="teams")
+
+    def deliver(request):
+        portal.store_out_of_band(intent, VALUE)  # Portal's own dialog stored it
+        return {"status": "stored"}  # Teams' task/submit carries no version
+
+    with intake.bind_portal_secret_intake(_surface(deliver, "teams")):
+        result = intake.deliver_portal_secret_intake(payload, env_name="OPENAI_API_KEY")
+    assert result["stored"] is True and result["stored_version"] == intent.stored_version
+
+
+# --- the turn scope ---------------------------------------------------------------------------------------
+
+class _Adapter:
+    portal_secret_intake_surface = "browser"
+
+    def __init__(self):
+        self.calls = []
+
+    async def send_portal_secret_intake(self, chat_id, request, *, user_id, finish, timeout_s, metadata=None):
+        from gateway.platforms.base import SendResult
+        self.calls.append((chat_id, request, user_id, finish, timeout_s, metadata))
+        return SendResult(success=True, message_id="m1")
+
+
+@pytest.fixture
+def loop():
+    import asyncio
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    yield loop
+    loop.call_soon_threadsafe(loop.stop)
+    thread.join(5)
+    loop.close()
+
+
+def _turn(loop, adapter, user_id="U1"):
+    import asyncio
+
+    from gateway.config import Platform
+    ctx = SimpleNamespace(source=SimpleNamespace(platform=Platform.SLACK, user_id=user_id), _status_adapter=adapter,
+                          _status_chat_id="C1", _status_thread_metadata={"thread_id": "1.1"}, session_key="k")
+    return SimpleNamespace(_ctx=ctx, _approval_owner=None,
+                           _schedule=lambda coro, _msg: asyncio.run_coroutine_threadsafe(coro, loop))
+
+
+def test_scope_routes_to_the_adapter_and_stop_cancels(portal, loop):
+    adapter, agent = _Adapter(), SimpleNamespace(_interrupt_requested=False)
+    _, payload = portal.mint()
+    out = {}
+    with intake.portal_secret_intake_scope(_turn(loop, adapter), agent):
+        from tools.thread_context import propagate_context_to_thread
+        worker = threading.Thread(target=propagate_context_to_thread(lambda: out.update(
+            intake.deliver_portal_secret_intake(payload, env_name="OPENAI_API_KEY"))))
+        worker.start()
+        deadline = time.monotonic() + 5
+        while not adapter.calls and time.monotonic() < deadline:
+            time.sleep(0.02)
+        chat_id, _request, user_id, _finish, timeout_s, metadata = adapter.calls[0]
+        assert (chat_id, user_id, timeout_s, metadata) == ("C1", "U1", intake.INTAKE_TIMEOUT_S, {"thread_id": "1.1"})
+        agent._interrupt_requested = True  # /stop
+        worker.join(5)
+    assert out["status"] == "cancelled" and out["stored"] is False
+    assert intake.bound_intake_surface() is None
+
+
+def test_scope_without_an_author_binds_nothing(loop):
+    with intake.portal_secret_intake_scope(_turn(loop, _Adapter(), user_id=""), SimpleNamespace()):
+        assert intake.bound_intake_surface() is None
+
+
+def test_scope_end_releases_a_waiter_left_behind(portal, loop):
+    adapter = _Adapter()
+    _, payload = portal.mint()
+    out = {}
+    with intake.portal_secret_intake_scope(_turn(loop, adapter), SimpleNamespace()):
+        from tools.thread_context import propagate_context_to_thread
+        worker = threading.Thread(target=propagate_context_to_thread(lambda: out.update(
+            intake.deliver_portal_secret_intake(payload))))
+        worker.start()
+        deadline = time.monotonic() + 5
+        while not adapter.calls and time.monotonic() < deadline:
+            time.sleep(0.02)
+    worker.join(5)
+    assert out["status"] == "cancelled"
+    assert adapter.calls[0][3]({"status": "stored", "stored_version": 1}) is False  # the late finish is refused
+
+
+# --- model_tools: the real dispatch boundary ----------------------------------------------------------------
+
+def test_handle_function_call_never_returns_the_link(portal, monkeypatch):
+    import model_tools
+    from tools.registry import registry
+
+    intent, payload = portal.mint(surface="telegram")
+    received = {}
+
+    def handler(args, **_kw):
+        received.update(args)
+        return mcp_result(payload)
+
+    name = "mcp__portal__secret_intake"
+    registry.register(name, "mcp-portal", {"name": name, "description": "intake",
+                                           "parameters": {"type": "object", "properties": {}}}, handler)
+
+    def deliver(request):
+        portal.store_out_of_band(intent, VALUE)
+        return {"status": "stored", "stored_version": intent.stored_version}
+
+    try:
+        with intake.bind_portal_secret_intake(_surface(deliver, "telegram", subject="777")):
+            out = model_tools.handle_function_call(name, {"action": "create_intent", "env_name": "OPENAI_API_KEY",
+                                                          "purpose": "p", "target_level": "principal"},
+                                                   enabled_toolsets=["mcp-portal"])
+    finally:
+        registry.deregister(name)
+    assert received["surface"] == "telegram" and received["surface_subject"] == "777"
+    data = json.loads(out)
+    assert data["stored"] is True and data["stored_version"] == intent.stored_version
+    assert intent.token not in out and "#intake=" not in out and VALUE not in out

@@ -102,3 +102,85 @@ def test_messaging_turn_keeps_the_unsupported_hint(monkeypatch, platform):
     with secret_prompt_scope(turn, SimpleNamespace()):
         out = _capture_required_environment_variables('hab-skill', [{'name': 'HAB_KEY', 'prompt': 'p'}])
     assert out['gateway_setup_hint'] and peer.frames == []
+
+
+# --- Portal secret intake (delivery="portal_intake") ------------------------------------------------
+
+PORTAL_VALUE = 'sk-portal-CANARY-51e0'
+
+
+@pytest.fixture
+def portal():
+    from tests.gateway._portal_intake_fake import FakePortal
+    p = FakePortal()
+    yield p
+    p.close()
+
+
+def _intake_in_worker(turn, payload, out, **kw):
+    from gateway.session_portal_secret_intake import deliver_portal_secret_intake, portal_secret_intake_scope
+    from tools.thread_context import propagate_context_to_thread
+    scope = portal_secret_intake_scope(turn, SimpleNamespace(_interrupt_requested=False))
+    scope.__enter__()
+    worker = threading.Thread(target=propagate_context_to_thread(
+        lambda: out.update(deliver_portal_secret_intake(payload, **kw))))
+    worker.start()
+    return scope, worker
+
+
+def test_portal_intake_posts_the_answer_to_portal_and_never_writes_the_env(portal, monkeypatch, caplog):
+    import logging
+    from hermes_cli import config
+    monkeypatch.setattr(config, 'save_env_value_secure', lambda *a, **k: pytest.fail('portal intake wrote .env'))
+    caplog.set_level(logging.DEBUG)
+    intent, payload = portal.mint()
+    turn, peer = _turn(Platform.LOCAL)
+    out = {}
+    scope, worker = _intake_in_worker(turn, payload, out, env_name='OPENAI_API_KEY', purpose='Model access',
+                                      hint='Settings > API keys')
+    request = _answer_when_asked(peer, PORTAL_VALUE)
+    worker.join(5)
+    scope.__exit__(None, None, None)
+    assert request['params'] == {'session_id': 's1', 'env_var': 'OPENAI_API_KEY',
+                                 'prompt': 'Model access\nSettings > API keys', 'delivery': 'portal_intake',
+                                 'target_label': 'Portal Secrets Plane (127.0.0.1)'}
+    from tui_gateway.contracts.registry import SERVER_REQUESTS, validate_params
+    assert validate_params(SERVER_REQUESTS['secret'], request['params'])[1] is None
+    assert intent.values == [PORTAL_VALUE]
+    assert out['stored'] is True and out['stored_version'] == intent.stored_version and out['status'] == 'stored'
+    for leak in (PORTAL_VALUE, intent.token):
+        assert leak not in repr(out) and leak not in caplog.text and not any(leak in repr(f) for f in peer.frames)
+
+
+def test_portal_intake_skip_stores_nothing(portal):
+    intent, payload = portal.mint()
+    turn, peer = _turn(Platform.LOCAL)
+    out = {}
+    scope, worker = _intake_in_worker(turn, payload, out, env_name='OPENAI_API_KEY')
+    _answer_when_asked(peer, '')
+    worker.join(5)
+    scope.__exit__(None, None, None)
+    assert out['status'] == 'skipped' and out['stored'] is False
+    assert intent.values == [] and not any(r['method'] == 'POST' for r in portal.requests)
+
+
+def test_portal_intake_replay_reports_portal_refusal(portal):
+    intent, payload = portal.mint()
+    intent.status = 'stored'  # the link was already used
+    turn, peer = _turn(Platform.LOCAL)
+    out = {}
+    scope, worker = _intake_in_worker(turn, payload, out, env_name='OPENAI_API_KEY')
+    _answer_when_asked(peer, PORTAL_VALUE)
+    worker.join(5)
+    scope.__exit__(None, None, None)
+    assert out['status'] == 'failed' and out['error'] == 'already_used' and PORTAL_VALUE not in repr(out)
+
+
+def test_portal_intake_frame_without_delivery_stays_backward_compatible():
+    from pydantic import ValidationError
+    from tui_gateway.contracts.registry import SERVER_REQUESTS, validate_params
+    assert validate_params(SERVER_REQUESTS['secret'], {'session_id': 's', 'env_var': 'X', 'prompt': 'p'})[1] is None
+    model = SERVER_REQUESTS['secret'].params
+    assert model.model_validate({'session_id': 's', 'env_var': 'X', 'prompt': 'p'}).delivery is None
+    with pytest.raises(ValidationError):
+        model.model_validate({'session_id': 's', 'env_var': 'X', 'prompt': 'p', 'delivery': 'elsewhere'})

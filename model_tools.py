@@ -1006,10 +1006,17 @@ def handle_function_call(
             except Exception:
                 pass  # file_tools may not be loaded yet
 
+        intake = function_name == "secret_intake" or function_name.endswith("__secret_intake")
+        if intake:  # Portal's one-time secret link goes to the author privately, never into context
+            from gateway.session_portal_secret_intake import prepare_secret_intake_args
+            function_args = prepare_secret_intake_args(function_name, function_args)
         # duration_ms (monotonic) is exposed to post_tool_call / transform_tool_result.
         start = time.monotonic()
         result = _execute_tool(function_name, function_args, original_args, ids, user_task=user_task,
                                enabled_tools=enabled_tools, skip_tool_execution_middleware=skip_tool_execution_middleware)
+        if intake:
+            from gateway.session_portal_secret_intake import intercept_secret_intake_result
+            result = intercept_secret_intake_result(function_name, function_args, result)
         duration_ms = _elapsed_ms(start)
         _emit(result, duration_ms=duration_ms)
         return _apply_transform_tool_result_hook(function_name, function_args, result, duration_ms, ids)

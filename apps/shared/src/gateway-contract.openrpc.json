@@ -37289,6 +37289,7 @@
       },
       "SecretRequestParams": {
         "additionalProperties": false,
+        "description": "``delivery`` says where the answer goes: ``local_env`` (absent, the default) saves it in this\nprofile's ``.env``; ``portal_intake`` posts it straight to Portal's write-only secret intake for\nthe team's Secrets Plane and nothing is written locally. ``target_label`` names that destination\nfor the prompt (e.g. ``Portal Secrets Plane (portal.example.com)``).",
         "properties": {
           "session_id": {
             "title": "Session Id",
@@ -37314,6 +37315,34 @@
             ],
             "default": null,
             "title": "Metadata"
+          },
+          "delivery": {
+            "anyOf": [
+              {
+                "enum": [
+                  "local_env",
+                  "portal_intake"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Delivery"
+          },
+          "target_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Label"
           }
         },
         "required": [

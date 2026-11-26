@@ -22,6 +22,11 @@ The derived names carry a hash of the exact endpoint / name: a readable slug alo
 one host's key would be sent to the other.
 
 Every name is stripped from terminal / subprocess children (``_is_hermes_internal_secret``).
+
+The BYO OTel planes (``telemetry.otlp`` and ``monitoring.export.otlp``) never take a credential
+value: their ``headers_env`` maps a header to the NAME of the env var holding it, and
+:func:`otel_header_env_names` lists those names (plus the conventional ``HERMES_OTEL_AUTH_HEADER``)
+for the same internal-tier strip.
 """
 
 from __future__ import annotations
@@ -33,6 +38,24 @@ from typing import Any, Optional
 
 _ENV_REF_ONLY_RE = re.compile(r"^\$\{[^}]+\}$")
 _PLAIN_AUX_TASK_RE = re.compile(r"[a-z0-9_]+")
+
+OTEL_AUTH_HEADER_ENV = "HERMES_OTEL_AUTH_HEADER"
+# (section path, key) of every mapping whose values name a collector-credential env var.
+_OTEL_HEADERS_ENV_PATHS = (("telemetry", "otlp"), ("monitoring", "export", "otlp"))
+
+
+def otel_header_env_names(cfg: Any) -> frozenset[str]:
+    """Env var names the BYO OTel exporters read header values from, as written (enabled or not),
+    plus :data:`OTEL_AUTH_HEADER_ENV`. Non-string or blank entries are ignored."""
+    names = {OTEL_AUTH_HEADER_ENV}
+    for path in _OTEL_HEADERS_ENV_PATHS:
+        node: Any = cfg
+        for part in path:
+            node = node.get(part) if isinstance(node, dict) else None
+        headers = node.get("headers_env") if isinstance(node, dict) else None
+        if isinstance(headers, dict):
+            names.update(v.strip() for v in headers.values() if isinstance(v, str) and v.strip())
+    return frozenset(names)
 
 
 def _env_slug(text: str) -> str:

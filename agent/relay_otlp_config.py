@@ -76,20 +76,6 @@ def otlp_section(cfg: Any) -> dict[str, Any]:
     return dict(section) if isinstance(section, Mapping) else {}
 
 
-def headers_env_names(cfg: Any) -> frozenset[str]:
-    """Every env var NAME the BYO OTel planes read a header from (``telemetry.otlp`` and
-    ``monitoring.export.otlp``), whether or not the plane is enabled. Malformed entries are ignored."""
-    names: set[str] = set()
-    monitoring = cfg.get("monitoring") if isinstance(cfg, Mapping) else None
-    export = monitoring.get("export") if isinstance(monitoring, Mapping) else None
-    monitoring_otlp = export.get("otlp") if isinstance(export, Mapping) else None
-    for section in (otlp_section(cfg), monitoring_otlp):
-        headers = section.get("headers_env") if isinstance(section, Mapping) else None
-        if isinstance(headers, Mapping):
-            names.update(str(v).strip() for v in headers.values() if isinstance(v, str) and v.strip())
-    return frozenset(names)
-
-
 def _is_loopback_host(host: str) -> bool:
     if host.lower() == "localhost":
         return True

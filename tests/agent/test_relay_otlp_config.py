@@ -75,6 +75,21 @@ def test_malformed_headers_env_is_an_error(headers_env):
         otlp.resolve_settings(_cfg(headers_env=headers_env))
 
 
+def test_fenced_mode_refuses_to_run_beside_shared_metrics_collection():
+    # The fence's sanitizers are process-wide; they would starve the shared-metrics subscriber.
+    cfg = _cfg()
+    cfg["telemetry"]["shared_metrics"]["enabled"] = True
+    with pytest.raises(otlp.OtlpConfigError, match="shared_metrics"):
+        otlp.resolve_settings(cfg)
+    assert cfg["telemetry"]["shared_metrics"] == {"enabled": True, "send": False}  # read, never written
+
+
+def test_full_traces_runs_beside_shared_metrics_collection():
+    cfg = _cfg(content_mode="full_traces")
+    cfg["telemetry"]["shared_metrics"]["enabled"] = True
+    assert otlp.resolve_settings(cfg).content_mode == "full_traces"
+
+
 # --- endpoint transport policy -------------------------------------------------------------------
 
 @pytest.mark.parametrize("endpoint", [

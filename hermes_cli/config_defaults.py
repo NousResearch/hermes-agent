@@ -2195,6 +2195,8 @@ DEFAULT_CONFIG = {
             # (default: the capped text is what the model is replayed on the next turn).
             "history_tool_output_max_chars": 0,
         },
+        # Relay session-span rotation (agent/relay_runtime.py; max_turns 0 = never). Off: one span per chat.
+        "telemetry": {"session_segments": {"on_compaction": False, "max_turns": 0}},
     },
     # Real-time token streaming to messaging platforms (gateway; restart after enabling). Off by
     # default: costs extra edit/draft API calls per response.
@@ -2284,12 +2286,10 @@ DEFAULT_CONFIG = {
             # Non-HTTPS refused unless the host is localhost.
             "endpoint": "https://telemetry.nousresearch.com/v1/telemetry",
         },
-        # Bring-your-own OpenTelemetry trace export of this agent's NeMo Relay spans to an operator
-        # collector. Separate from `shared_metrics` (anonymous, Nous-bound, off): enabling this never
-        # enables or sends shared metrics. Off by default; nothing leaves the host until enabled with an
-        # endpoint. Read once when the process starts Relay (a Remote Config change restarts the gateway
-        # when idle). An explicit HERMES_NEMO_RELAY_PLUGINS_TOML or any Relay-discovered plugins.toml
-        # (user or /etc/nemo-relay) wins and this section is ignored.
+        # Bring-your-own OpenTelemetry export of this agent's NeMo Relay spans to an operator collector;
+        # never enables or sends `shared_metrics`. Off: nothing leaves the host. Read when Relay starts (a
+        # Remote Config change restarts the gateway when idle); an explicit HERMES_NEMO_RELAY_PLUGINS_TOML
+        # or a Relay-discovered plugins.toml (user, /etc/nemo-relay) wins and this section is ignored.
         "otlp": {
             "enabled": False,
             # OTLP/HTTP traces URL or origin (an origin resolves to /v1/traces). HTTPS is required

@@ -779,6 +779,8 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         self._bridge_probe_timed_out = False
         self._bridge_holder_unproven = False
         self._session_desync_message = None  # a bridge we spawn instead starts with healthy sessions
+        if not self._bridge_token:
+            self._bridge_token = await self._mint_bridge_token()
         try:
             ok, data = await self._probe_bridge_health()
             if not ok:

@@ -439,7 +439,7 @@ def _run_single_child(
             owner_session_record=owner_session_record,
         )
     except ChildCredentialUnavailable as exc:
-        from tools.delegate_tool_resumable import release_unstarted
+        from tools.delegate_tool_resumable import release_unstarted  # health: allow PLC0415 -- same lazy import as the other release_unstarted call below: the resumable store is only touched on the credential-unavailable path
         release_unstarted(child)
         return {
             "task_index": task_index, "status": "error", "summary": None, "error": str(exc),

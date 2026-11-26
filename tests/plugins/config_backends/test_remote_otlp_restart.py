@@ -19,7 +19,7 @@ import hermes_secret_routing as routing
 from plugins.config_backends import remote as remote_pkg
 from tests.waiting import wait_until
 
-from .test_remote_backend import plane  # noqa: F401  (fixture)
+from .test_remote_backend import plane
 
 BASE = {"display": {"personality": "concise"},
         "telemetry": {"otlp": {"enabled": True, "endpoint": "https://otel-a.example.com",
@@ -45,7 +45,7 @@ def restarts(monkeypatch):
     routing.reset_for_tests()
 
 
-def _boot(plane):  # noqa: F811
+def _boot(plane):
     import copy
 
     from hermes_cli.config import load_config
@@ -55,7 +55,7 @@ def _boot(plane):  # noqa: F811
     return remote_pkg.get_remote_backend()
 
 
-def test_boot_and_unchanged_polls_do_not_restart(plane, restarts):  # noqa: F811
+def test_boot_and_unchanged_polls_do_not_restart(plane, restarts):
     calls, reasons = restarts
     backend = _boot(plane)
     backend.poll_all()
@@ -63,7 +63,7 @@ def test_boot_and_unchanged_polls_do_not_restart(plane, restarts):  # noqa: F811
     assert calls == [] and reasons == []
 
 
-def test_unrelated_change_does_not_restart(plane, restarts):  # noqa: F811
+def test_unrelated_change_does_not_restart(plane, restarts):
     calls, reasons = restarts
     backend = _boot(plane)
     plane.upper = {**BASE, "display": {"personality": "pirate"}}
@@ -79,7 +79,7 @@ def test_unrelated_change_does_not_restart(plane, restarts):  # noqa: F811
     (("monitoring", "export", "otlp", "enabled"), True),
     (("monitoring", "export", "otlp", "headers_env"), {"x-api-key": "GW_KEY"}),
 ])
-def test_otlp_change_restarts_when_idle(plane, restarts, path, value):  # noqa: F811
+def test_otlp_change_restarts_when_idle(plane, restarts, path, value):
     import copy
 
     calls, reasons = restarts
@@ -98,7 +98,7 @@ def test_otlp_change_restarts_when_idle(plane, restarts, path, value):  # noqa: 
         assert secret_ish not in reasons[0]
 
 
-def test_removing_the_section_restarts(plane, restarts):  # noqa: F811
+def test_removing_the_section_restarts(plane, restarts):
     calls, _ = restarts
     backend = _boot(plane)
     plane.upper = {"display": BASE["display"]}
@@ -115,7 +115,7 @@ class _Runner:
         return True
 
 
-def test_the_gateway_handler_takes_it_as_a_planned_restart(plane, monkeypatch):  # noqa: F811
+def test_the_gateway_handler_takes_it_as_a_planned_restart(plane, monkeypatch):
     import gateway.restart as restart_mod
     from gateway.restart_when_idle import install_secret_store_restart
 

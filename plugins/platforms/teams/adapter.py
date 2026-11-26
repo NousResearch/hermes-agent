@@ -61,6 +61,7 @@ from gateway.platforms.base import (
     describe_proxy_error, env_proxy_for_redaction)
 from gateway.platforms.base_exec_approval import approval_timeout_seconds, format_approval_deadline_line
 from agent.i18n import t
+from plugins.platforms.teams.adapter_secret_intake import TeamsSecretIntakeMixin
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms._shared import (
     coerce_port, extra_or_secret as _extra_or_secret, get_scoped_secret as _get_scoped_secret,
@@ -347,7 +348,7 @@ def _approval_body(cmd: str, desc: str, *, always: bool = False) -> list:
     return body
 
 
-class TeamsAdapter(BasePlatformAdapter):
+class TeamsAdapter(TeamsSecretIntakeMixin, BasePlatformAdapter):
     """Microsoft Teams adapter using the microsoft-teams-apps SDK."""
     # Answers /p/<profile>/... on the default listener for a served secondary (shared_ingress).
     serves_profile_prefix: bool = True
@@ -427,6 +428,7 @@ class TeamsAdapter(BasePlatformAdapter):
             ) -> InvokeResponse[AdaptiveCardActionMessageResponse]:
                 return await self._on_card_action(ctx)
 
+            self._register_secret_intake_handlers(self._app)
             self._wire_plugin_handlers(self._app)
             await self._app.initialize()
             # Shared-listener mode (multiplex secondary): no bind; served at /p/<profile>/api/messages.

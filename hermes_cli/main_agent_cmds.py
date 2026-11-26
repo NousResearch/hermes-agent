@@ -152,7 +152,8 @@ def cmd_monitoring(args):
     """Gateway monitoring status: health & diagnostics export posture."""
     from hermes_cli.config import load_config
     action = getattr(args, "monitoring_action", None) or "status"
-    mon = _dict_or_empty(load_config().get("monitoring"))
+    cfg = load_config()
+    mon = _dict_or_empty(cfg.get("monitoring"))
 
     if action == "status":
         from agent.monitoring import otlp_exporter
@@ -172,13 +173,18 @@ def cmd_monitoring(args):
                   "(rendered messages are never exported; not configurable)")
         endpoint = otlp.get("endpoint") or ""
         if otlp.get("enabled") and endpoint:
-            print(f"  OTLP endpoint:  {endpoint}")
+            from agent.relay_otlp_config import sanitized_endpoint
+            print(f"  OTLP endpoint:  {sanitized_endpoint(endpoint)}")
         else:
             print("  OTLP endpoint:  not configured (monitoring.export.otlp)")
         print(f"  OTel SDK:       {'installed' if otlp_exporter.is_available() else 'not installed'} "
               f"(optional extra: hermes-agent[otlp])")
         print("\n  Scope: gateway service health + redacted diagnostics only.")
         print("  No prompts, messages, tool args/results, usage analytics, or traces.")
+        from agent.relay_otlp_config import egress_status, egress_status_lines
+        print("\nTelemetry Egress (BYO OTel)")
+        for level, text in egress_status_lines(egress_status(cfg)):
+            print(f"  {'!' if level == 'warn' else ' ' if level == 'info' else '-'} {text}")
         return
 
     print(f"Unknown monitoring action: {action}", file=sys.stderr)

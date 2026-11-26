@@ -134,6 +134,28 @@ def _relay_info_lines(lines) -> None:
         check_info("\n      ".join(part for part in str(line).strip().splitlines() if part.strip()))
 
 
+def _egress_config() -> dict:
+    from hermes_cli.config import load_config
+
+    return load_config()
+
+
+@doctor_check("Telemetry egress check failed: {e}")
+def _check_telemetry_egress(should_fix: bool, f: Finding) -> None:
+    """BYO OTel egress planes: on/off, scheme+host endpoint, content mode, header-variable presence.
+    Never prints a header value, URL path/port/query or URL credentials."""
+    from agent.relay_otlp_config import egress_status, egress_status_lines
+
+    for level, text in egress_status_lines(egress_status(_egress_config())):
+        if level == "info":
+            check_info(text)
+        elif level == "warn":
+            check_warn(text)
+            f.manual_issues.append(f"Telemetry egress: {text}")
+        else:
+            check_ok(text)
+
+
 def managed_scope_check() -> None:
     """Report the active managed scope (resolved dir + pinned key counts); silent when none. A HERMES_MANAGED_DIR
     override is surfaced too — a redirected scope is the documented foot-gun (docs/design/managed-scope.md §7)."""

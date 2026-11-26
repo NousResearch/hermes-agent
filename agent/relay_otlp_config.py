@@ -399,3 +399,40 @@ def egress_status(cfg: Any, environ: Mapping[str, str] | None = None) -> dict[st
         "gateway_health": gateway,
         "shared_metrics": {"enabled": shared.get("enabled") is True, "send": shared.get("send") is True},
     }
+
+
+def egress_status_lines(status: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """``(level, text)`` rows for :func:`egress_status`; level is ``ok``, ``warn`` or ``info``.
+    Shared by ``hermes doctor`` and ``hermes monitoring status``."""
+    rows: list[tuple[str, str]] = []
+
+    def headers(plane: Mapping[str, Any], active: bool) -> None:
+        for header, ref in plane["headers_env"].items():
+            present = ref["present"]
+            level = "info" if present or not active else "warn"
+            rows.append((level, f"header {header} <- {ref['env']}: {'set' if present else 'unset'}"))
+
+    traces = status["relay_traces"]
+    if traces["enabled"]:
+        rows.append(("warn" if traces["problem"] else "ok", "Relay traces (telemetry.otlp): enabled"))
+        rows.append(("info", f"endpoint: {traces['endpoint'] or '(none)'}"))
+        rows.append(("info", f"content_mode: {traces['content_mode']}"))
+        rows.append(("info", f"shared-metrics marks: {'on' if traces['include_shared_metrics_marks'] else 'off'}"))
+        headers(traces, True)
+        if traces["problem"]:
+            rows.append(("warn", f"not exported: {traces['problem']}"))
+    else:
+        rows.append(("ok", "Relay traces (telemetry.otlp): disabled"))
+    gateway = status["gateway_health"]
+    if gateway["enabled"]:
+        health = "on" if gateway["health_export_enabled"] else "off (monitoring.gateway_health_export.enabled)"
+        rows.append(("ok", "Gateway Health (monitoring.export.otlp): enabled"))
+        rows.append(("info", f"endpoint: {gateway['endpoint'] or '(none)'}"))
+        rows.append(("info", f"health export: {health}"))
+        headers(gateway, True)
+    else:
+        rows.append(("ok", "Gateway Health (monitoring.export.otlp): disabled"))
+    shared = status["shared_metrics"]
+    rows.append(("info", f"Anonymous shared metrics (separate plane): collection {'on' if shared['enabled'] else 'off'}, "
+                         f"send {'on' if shared['send'] else 'off'}"))
+    return rows

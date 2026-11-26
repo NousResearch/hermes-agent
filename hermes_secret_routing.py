@@ -567,8 +567,9 @@ def set_restart_handler(handler) -> None:
 
 
 def request_restart(reason: str) -> bool:
-    """Ask the process to restart gracefully because its secrets changed somewhere else (a store
-    applies its values at start only). *reason* names the change, never a value. The request is a
+    """Ask the process to restart gracefully because its secrets, or a setting read only at start
+    (Remote Config's ``telemetry.otlp`` / ``monitoring.export.otlp``), changed somewhere else (a
+    store applies its values at start only). *reason* names the change, never a value. The request is a
     level, not an event: it stays wanted until a handler takes it, and every later call (a store's
     poller asks again on each tick) or handler registration hands it to the current handler. True
     once a handler has taken it, now or before; False while none has (an interactive CLI never
@@ -587,7 +588,7 @@ def request_restart(reason: str) -> bool:
     if deferred:
         import logging
         logging.getLogger(__name__).warning(
-            "Secrets changed outside this process (%s); they apply when Hermes next starts", reason)
+            "Settings or secrets changed outside this process (%s); they apply when Hermes next starts", reason)
     return taken
 
 
@@ -611,5 +612,5 @@ def _deliver_restart() -> bool:
     if first:
         import logging
         logging.getLogger(__name__).warning(
-            "Secrets changed outside this process (%s); restarting gracefully to apply them", reason)
+            "Settings or secrets changed outside this process (%s); restarting gracefully to apply them", reason)
     return True

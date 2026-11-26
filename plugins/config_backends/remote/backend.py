@@ -903,6 +903,8 @@ class RemoteBackend:
     def poll_one(self, st: _ProfileState) -> bool:
         """One conditional GET (contract §11.3). Never raises and never exits: an error keeps the
         in-memory document and is retried next tick."""
+        with st.lock:
+            before = _start_only_sections(st.doc)
         try:
             changed = self._fetch_into(st, conditional=True)
         except _FetchFailed as exc:
@@ -919,11 +921,46 @@ class RemoteBackend:
         st.next_poll = time.monotonic() + poll_interval() * random.uniform(0.9, 1.1)
         if changed:
             logger.info("Remote Config: profile %r changed (profile level v%d)", st.profile, st.profile_version)
+            with st.lock:
+                after = _start_only_sections(st.doc)
+            moved = [name for name in _START_ONLY_SECTIONS if before.get(name) != after.get(name)]
+            if moved:
+                _request_restart_for(st.profile, moved)
         return changed
 
     def poll_all(self) -> None:
         for st in self._roster():
             self.poll_one(st)
+
+
+# Sections the running process reads once at start (Relay's plugin host and the Gateway Health
+# exporter are configured when they start), so a change can only apply through a restart.
+_START_ONLY_SECTIONS = {
+    "telemetry.otlp": ("telemetry", "otlp"),
+    "monitoring.export.otlp": ("monitoring", "export", "otlp"),
+}
+
+
+def _start_only_sections(doc: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for name, path in _START_ONLY_SECTIONS.items():
+        node = doc
+        for part in path:
+            node = node.get(part) if isinstance(node, dict) else None
+        out[name] = copy.deepcopy(node)
+    return out
+
+
+def _request_restart_for(profile: str, sections: list[str]) -> None:
+    """Ask the process for its graceful restart (the gateway restarts when idle). The reason names
+    the sections, never a value. Never raises: a poll must keep running."""
+    try:
+        import hermes_secret_routing
+
+        hermes_secret_routing.request_restart(
+            f"Remote Config changed {', '.join(sections)} for profile {profile!r}, which apply at start")
+    except Exception:
+        logger.warning("Remote Config: could not request a restart for %s", ", ".join(sections), exc_info=True)
 
 
 def managed_config_file() -> Optional[Path]:

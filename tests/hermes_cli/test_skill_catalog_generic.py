@@ -130,6 +130,19 @@ def test_reconciling_registration_holds_generic_writes_busy(home):
     assert snapshot(target) == before
 
 
+@pytest.mark.platforms('posix')
+def test_symlinked_archive_root_follows_stock_policy_until_provider_registers(home):
+    outside = home / 'archive-volume'
+    outside.mkdir()
+    (home / 'skills/.archive').symlink_to(outside, target_is_directory=True)
+    skill(home, 'mine')
+    with started(home):
+        assert not _archive(home)
+    assert (home / 'skills/mine/SKILL.md').is_file()
+    assert _archive(home)
+    assert (outside / 'mine/SKILL.md').is_file()
+
+
 def test_restore_destination_reserved_by_provider_refuses(home):
     from tools.skill_usage import archive_skill, restore_skill
     skill(home, "mine")

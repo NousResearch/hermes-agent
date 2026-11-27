@@ -490,14 +490,14 @@ class Projection:
         # Providerless stock effects retain stock path policy and take no
         # catalog locks. Foreign-process presence still requires admission.
         if not self._held():
-            yield
+            yield True
             return
         # Once authority exists, only overlapping skill paths exclude writers.
         with FileLease(self.directory / "mutation.lock", shared=True, deadline=deadline, root=self.root):
             if self._absent():
                 with writer_hold(self.home, targets, deadline=deadline, root_exclusive=not targets,
                                  validate_redirects=False):
-                    yield
+                    yield True
                 return
         with self.transaction(deadline=deadline) as doc:
             if any(row["state"] != "ready" for row in doc["registrations"].values()):
@@ -508,7 +508,7 @@ class Projection:
             with writer_hold(self.home, targets, deadline=deadline):
                 for path in targets:
                     _target(self.home, path)
-                yield
+                yield False
 
 
 def _valid_token(value):

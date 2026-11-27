@@ -5,7 +5,9 @@ profile skills root become skills-root-relative targets for ``Projection.generic
 which holds the mutation gate, rejects overlapping live provider claims and
 reservations, takes the writer-hold chain and revalidates final paths. Endpoints under
 a reserved dot root (``.archive``) can never carry a provider claim, so they are only
-checked here for redirects. Paths outside the profile root still hold the gate.
+checked here for redirects while provider authority exists. Providerless effects
+retain stock path policy, including reserved roots. Paths outside the profile
+root still hold the gate when authority is live.
 """
 import os
 import stat
@@ -55,8 +57,8 @@ def generic(*paths, deadline=None):
     live, reserved = _split(root, paths)
     from hermes_cli.skill_catalog.registry import retry_initialization
     retry_initialization(home, deadline=deadline)
-    with Projection(home).generic(live, deadline=deadline):
-        for relative in reserved:
+    with Projection(home).generic(live, deadline=deadline) as stock_only:
+        for relative in () if stock_only else reserved:
             _check_reserved(root, relative)
         yield
 

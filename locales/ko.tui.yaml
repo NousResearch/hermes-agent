@@ -797,6 +797,8 @@ prompt.rewind.prime: "esc를 한 번 더 눌러 이전 메시지 편집"
 rpc.requestFailed: "요청 실패"
 
 secure.secret.forEnvVar: "{0} 용"
+secure.secret.portalFor: "{0} 용 → {1} · 쓰기 전용 · .env에 기록되지 않음 · 에이전트에 표시되지 않음"
+secure.secret.portalTarget: "Portal Secrets Plane"
 secure.sudo.title: "sudo 비밀번호 필요"
 secure.vault.unlockHint: "마스터 비밀번호 · 숨김 · 관리자 CLI에만 전달돼요 · Esc는 잠금 유지"
 secure.vault.unlockTitle: "이 세션 동안 {0} 잠금 해제"

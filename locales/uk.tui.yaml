@@ -797,6 +797,8 @@ prompt.rewind.prime: "ще раз esc, щоб редагувати попере�
 rpc.requestFailed: "запит не вдався"
 
 secure.secret.forEnvVar: "для {0}"
+secure.secret.portalFor: "для {0} → {1} · лише запис · ніколи не записується в .env · агент його не бачить"
+secure.secret.portalTarget: "Portal Secrets Plane"
 secure.sudo.title: "потрібен пароль sudo"
 secure.vault.unlockHint: "головний пароль · приховано · передається лише в CLI менеджера · Esc залишає заблокованим"
 secure.vault.unlockTitle: "Розблокувати {0} на цей сеанс"

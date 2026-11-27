@@ -797,6 +797,8 @@ prompt.rewind.prime: "esc novamente para editar a mensagem anterior"
 rpc.requestFailed: "falha na requisição"
 
 secure.secret.forEnvVar: "para {0}"
+secure.secret.portalFor: "para {0} → {1} · somente gravação · nunca gravado no .env · nunca mostrado ao agente"
+secure.secret.portalTarget: "Portal Secrets Plane"
 secure.sudo.title: "senha de sudo necessária"
 secure.vault.unlockHint: "senha mestra · oculta · vai apenas para a CLI do gerenciador · Esc mantém bloqueado"
 secure.vault.unlockTitle: "Desbloquear {0} nesta sessão"

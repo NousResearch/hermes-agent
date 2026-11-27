@@ -797,6 +797,8 @@ prompt.rewind.prime: "esc مرة أخرى لتحرير الرسالة الساب
 rpc.requestFailed: "فشل الطلب"
 
 secure.secret.forEnvVar: "لـ {0}"
+secure.secret.portalFor: "لـ {0} → {1} · للكتابة فقط · لا يُكتب أبداً في ‎.env · لا يُعرض على الوكيل أبداً"
+secure.secret.portalTarget: "Portal Secrets Plane"
 secure.sudo.title: "كلمة مرور sudo مطلوبة"
 secure.vault.unlockHint: "كلمة المرور الرئيسية · مخفية · تُرسل إلى واجهة سطر أوامر المدير فقط · Esc يُبقيه مقفلًا"
 secure.vault.unlockTitle: "فتح قفل {0} لهذه الجلسة"

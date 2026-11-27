@@ -213,10 +213,12 @@ export function PromptZone({
       <PromptCell cols={cols} id="secret">
         <SecretPrompt
           cols={cols}
+          delivery={overlay.secret.delivery}
           envVar={overlay.secret.envVar}
           onSubmit={onSecretSubmit}
           prompt={overlay.secret.prompt}
           t={theme}
+          targetLabel={overlay.secret.targetLabel}
         />
       </PromptCell>
     )

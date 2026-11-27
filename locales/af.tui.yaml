@@ -797,6 +797,8 @@ prompt.rewind.prime: "esc weer om die vorige boodskap te wysig"
 rpc.requestFailed: "versoek het misluk"
 
 secure.secret.forEnvVar: "vir {0}"
+secure.secret.portalFor: "vir {0} → {1} · slegs skryf · nooit in .env geskryf nie · nooit aan die agent gewys nie"
+secure.secret.portalTarget: "Portal Secrets Plane"
 secure.sudo.title: "sudo-wagwoord vereis"
 secure.vault.unlockHint: "meesterwagwoord · versteek · gaan slegs na die bestuurder se CLI · Esc hou dit gesluit"
 secure.vault.unlockTitle: "Ontsluit {0} vir hierdie sessie"

@@ -797,6 +797,8 @@ prompt.rewind.prime: "esc arís chun an teachtaireacht roimhe a chur in eagar"
 rpc.requestFailed: "theip ar an iarratas"
 
 secure.secret.forEnvVar: "do {0}"
+secure.secret.portalFor: "do {0} → {1} · scríobh amháin · ní scríobhtar riamh i .env é · ní thaispeántar don ghníomhaire é"
+secure.secret.portalTarget: "Portal Secrets Plane"
 secure.sudo.title: "pasfhocal sudo de dhíth"
 secure.vault.unlockHint: "máistirphasfhocal · folaithe · téann sé chuig CLI an bhainisteora amháin · Esc fágann glasáilte é"
 secure.vault.unlockTitle: "Díghlasáil {0} don seisiún seo"

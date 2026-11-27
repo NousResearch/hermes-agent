@@ -797,6 +797,8 @@ prompt.rewind.prime: "erneut esc, um die vorherige Nachricht zu bearbeiten"
 rpc.requestFailed: "Anfrage fehlgeschlagen"
 
 secure.secret.forEnvVar: "für {0}"
+secure.secret.portalFor: "für {0} → {1} · nur schreibbar · nie in .env geschrieben · nie für den Agenten sichtbar"
+secure.secret.portalTarget: "Portal Secrets Plane"
 secure.sudo.title: "sudo-Passwort erforderlich"
 secure.vault.unlockHint: "Master-Passwort · verborgen · geht nur an die Manager-CLI · Esc lässt es gesperrt"
 secure.vault.unlockTitle: "{0} für diese Sitzung entsperren"

@@ -779,6 +779,8 @@
   "prompt.rewind.prime",
   "rpc.requestFailed",
   "secure.secret.forEnvVar",
+  "secure.secret.portalFor",
+  "secure.secret.portalTarget",
   "secure.sudo.title",
   "secure.vault.codeHint",
   "secure.vault.codeTitle",

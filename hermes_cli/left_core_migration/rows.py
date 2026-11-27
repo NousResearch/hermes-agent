@@ -12,9 +12,9 @@ from typing import Callable
 
 from hermes_cli.left_core_migration.homes import _isolation_notice
 from hermes_cli.left_core_migration.platform_use import (
-    FEISHU_PRIVATE_ENV, _core_platforms_except, _dingtalk_notice, _feishu_notice, _qqbot_notice, _wecom_notice,
-    _weixin_notice, _yuanbao_notice, dingtalk_in_use, feishu_in_use, homeassistant_in_use, qqbot_in_use,
-    wecom_callback_in_use, wecom_in_use, weixin_in_use, yuanbao_in_use,
+    FEISHU_PRIVATE_ENV, _core_platforms_except, _dingtalk_notice, _feishu_notice, _feishu_override_notice,
+    _qqbot_notice, _wecom_notice, _weixin_notice, _yuanbao_notice, dingtalk_in_use, feishu_in_use,
+    homeassistant_in_use, qqbot_in_use, wecom_callback_in_use, wecom_in_use, weixin_in_use, yuanbao_in_use,
 )
 from hermes_cli.left_core_migration.feature_use import (
     agent_imports_in_use, camofox_in_use, google_meet_in_use, langfuse_in_use, singularity_in_use, spotify_in_use,
@@ -133,6 +133,9 @@ class LeftCoreFeature:
     # (home, *, process_env=False) -> str: one more sentence for every migration outcome in *home* (a
     # credential source core read that the plugin does not, and the command that replaces it), "" = none.
     notice: Callable[..., str] = _no_notice
+    # Same shape: said once per home, when the row's one-time toolset-scope conversion runs, whatever the install
+    # outcome (a plugin the default installer placed earlier gets no outcome line to carry *notice*).
+    converted_notice: Callable[..., str] = _no_notice
 
 
 LEFT_CORE: tuple[LeftCoreFeature, ...] = (
@@ -297,6 +300,7 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
         toolsets=("feishu_doc", "feishu_drive"), own_platform_only=True,
         legacy_toolsets=("hermes-feishu", "hermes-gateway"), native_on_own_platform=True,
         platform="feishu", enable_env=("FEISHU_APP_ID", "FEISHU_APP_SECRET"), notice=_feishu_notice,
+        converted_notice=_feishu_override_notice,
     ),
 )
 

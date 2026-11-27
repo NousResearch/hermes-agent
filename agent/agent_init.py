@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- board-layers adds board state root wiring; growth offset deferred
 """Implementation of :meth:`AIAgent.__init__` as ``init_agent(agent, ...)``.
 
 ``init_agent`` is a thin, ordered orchestrator over ``_init_*`` / ``_build_*`` phase
@@ -1066,7 +1067,9 @@ def _init_session_state(agent, session_id, session_db, parent_session_id, reason
     _publish_session_id(agent.session_id)
 
     # ~/.hermes/sessions/ — kept unconditionally for request_dump_*.json debug breadcrumbs.
-    agent.logs_dir = get_hermes_home() / "sessions"
+    # Board-scoped sessions dir when layered; else default profile path.
+    _sr = _board_state_root()
+    agent.logs_dir = (_sr / "sessions") if _sr else get_hermes_home() / "sessions"
     agent.logs_dir.mkdir(parents=True, exist_ok=True)
     _set_defaults(agent, _SESSION_STATE)
 
@@ -1133,6 +1136,25 @@ def _apply_display_config(agent, _agent_cfg, platform):
         )
     except Exception as _tlg_err:
         _ra().logger.warning("Tool loop guardrail config ignored: %s", _tlg_err)
+
+
+def _board_state_root():
+    """Board-scoped state root when HERMES_KANBAN_BOARD is layered, else None."""
+    try:
+        from hermes_cli.board_layer import is_layered_board as _is_layered
+        from hermes_cli.board_state import state_root as _sr
+        from hermes_cli.kanban_db import get_current_board as _get_board
+        from hermes_cli.profiles import get_active_profile_name as _get_role
+        _board = _get_board()
+        if _board and _is_layered(_board):
+            try:
+                _role = _get_role()
+            except Exception:  # health: allow BLE001 -- fail-open board state root: missing board state must not crash agent init, falls back to profile home
+                _role = "default"
+            return _sr(_role, _board)
+    except Exception:  # health: allow BLE001 S110 -- fail-open board state root: missing board state must not crash agent init
+        pass
+    return None
 
 
 def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):

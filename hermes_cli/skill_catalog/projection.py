@@ -186,18 +186,32 @@ class Projection:
         self.directory = self.root / "skill-catalog/live-v1"
         self._handles = {}
 
-    def _absent(self):
+    def _registration_names(self):
+        """Registration lease files are never unlinked; a missing directory has none."""
         try:
-            with FileLease(self.directory / "presence.lock", deadline=time.monotonic(), root=self.root):
-                return True
-        except CatalogError as exc:
-            if exc.code != "busy":
-                raise
-            return False
+            return {path.name for path in (self.directory / "registrations").iterdir()}
+        except FileNotFoundError:
+            return set()
+        except OSError:
+            raise _unavailable() from None
+
+    def _registration_held(self, registration_id):
+        try:
+            v._token(registration_id)
+        except (ValueError, UnicodeError):
+            raise _unavailable() from None
+        return lease_held(self.directory / "registrations" / registration_id, root=self.root)
 
     def _held(self):
-        """A writer's presence observed without creating this home's coordination tree."""
-        return lease_held(self.directory / "presence.lock", root=self.root)
+        """A writer's presence observed without creating this home's coordination tree.
+
+        Every live registration holds its own lease exclusively; observers only take
+        shared tries, so probes never contend with one another, only with a holder.
+        """
+        return any(self._registration_held(name) for name in sorted(self._registration_names()))
+
+    def _absent(self):
+        return not self._held()
 
     def _load(self):
         if self._absent():
@@ -212,37 +226,18 @@ class Projection:
         return doc
 
     def _prune(self, doc):
-        live = 0
-        directory = self.directory / "registrations"
-        try:
-            names = {path.name for path in directory.iterdir()}
-        except FileNotFoundError:
-            names = set()
-        except OSError:
-            raise _unavailable() from None
-        for registration_id in names | set(doc["registrations"]):
-            try:
-                v._token(registration_id)
-                with FileLease(self.directory / "registrations" / registration_id, deadline=time.monotonic(), root=self.root):
-                    _drop(doc, registration_id)
-            except CatalogError as exc:
-                if exc.code != "busy":
-                    raise
-                if registration_id not in doc["registrations"]:
-                    raise _unavailable() from None
-                live += 1
-            except (ValueError, UnicodeError):
-                raise _unavailable() from None
-        if not live and not self._absent():
-            raise _unavailable()
+        for registration_id in self._registration_names() | set(doc["registrations"]):
+            if not self._registration_held(registration_id):
+                _drop(doc, registration_id)
+            elif registration_id not in doc["registrations"]:
+                raise _unavailable()
 
     @contextmanager
     def transaction(self, *, deadline=None):
         with FileLease(self.directory / "mutation.lock", deadline=deadline, root=self.root):
             doc = self._load()
             before = copy.deepcopy(doc)
-            if doc["registrations"] or not self._absent():
-                self._prune(doc)
+            self._prune(doc)
             yield doc
             _validate(doc)
             if doc != before:
@@ -296,7 +291,8 @@ class Projection:
                     raise _conflict()
                 leases = ExitStack()
                 handle = _Handle(self, entry, leases)
-                leases.enter_context(FileLease(self.directory / "presence.lock", shared=True, root=self.root))
+                # The registration lease is this writer's presence: held exclusively for
+                # its lifetime, observed by shared probes, released by the kernel on death.
                 leases.enter_context(FileLease(self.directory / "registrations" / entry.registration_id, root=self.root))
                 doc["registrations"][entry.registration_id] = dict(source_id=entry.source_id,
                     plugin_key=entry.plugin_key, generation=entry.generation,

@@ -4,7 +4,6 @@ import time
 import pytest
 
 from hermes_cli.skill_catalog import registry
-from hermes_cli.skill_catalog.locks import FileLease
 from hermes_cli.skill_catalog.projection import Projection
 from hermes_cli.skill_catalog.validation import CatalogError
 from tests.hermes_cli.test_skill_catalog_locks import _held_writer
@@ -25,11 +24,7 @@ def test_busy_unload_retains_ledger_and_can_retry_after_real_writer_exits(tmp_pa
             assert 'fixture-catalog' in manager._plugins
             assert entry.stopped
             assert registry.snapshot(scope=str(tmp_path)) == ()
-            with pytest.raises(CatalogError) as active:
-                with FileLease(entry.projection_handle.projection.directory / 'presence.lock',
-                               deadline=time.monotonic()):
-                    pytest.fail('live writer lost presence barrier')
-            assert active.value.code == 'busy'
+            assert Projection(tmp_path)._held(), 'live writer lost presence lease'
         assert manager.unload(None if all_plugins else 'fixture-catalog')
         assert not catalog_handle.active
         assert Projection(tmp_path).read()['registrations'] == {}

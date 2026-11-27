@@ -128,6 +128,9 @@ def lease_held(path: Path, *, root=None) -> bool:
     Lock files are never unlinked, so a missing file has no holder. Inspection of a
     foreign home stays a pure read: a deleted or incomplete profile is never
     materialized, and only a held lease counts as authority there.
+
+    The probe is a shared try: holders own their lease exclusively, so only a real
+    holder refuses it, and concurrent probes never observe one another.
     """
     try:
         fd = _open_file(Path(path), root, create=False)
@@ -137,7 +140,7 @@ def lease_held(path: Path, *, root=None) -> bool:
         raise _unavailable() from None
     try:
         try:
-            _try_lock(fd, False)
+            _try_lock(fd, True)
         except OSError as exc:
             if exc.errno not in _CONTENTION:
                 raise _unavailable() from None

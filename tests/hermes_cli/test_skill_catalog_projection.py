@@ -287,17 +287,22 @@ def test_cross_process_liveness_missing_corrupt_and_crash(tmp_path, damage):
 
 
 def test_presence_permission_failure_never_proves_absence(tmp_path, monkeypatch):
+    """A registration lease that cannot be inspected is unreadable liveness, not absence."""
     from hermes_cli.skill_catalog import locks
     original = locks._open_file
+    p = projection(tmp_path)
+    stale = p.directory / "registrations" / uuid.uuid4().hex
+    stale.parent.mkdir(parents=True)
+    stale.touch()
 
     def denied(path, root=None, **kwargs):
-        if path.name == "presence.lock":
+        if path.parent.name == "registrations":
             raise PermissionError("private")
         return original(path, root, **kwargs)
 
     monkeypatch.setattr(locks, "_open_file", denied)
     with pytest.raises(CatalogError) as caught:
-        with projection(tmp_path).generic(["local"]):
+        with p.generic(["local"]):
             pytest.fail("unknown absence admitted")
     assert caught.value.code == "ownership_state_unavailable"
 
@@ -376,8 +381,7 @@ def test_stop_saves_and_closes_presence_inside_root_and_gate(tmp_path, monkeypat
     try:
         owner.stopped = True
         p.stop(owner)
-        with FileLease(p.directory / "presence.lock", deadline=time.monotonic()):
-            pass
+        assert not p._held()
     finally:
         monkeypatch.undo()
         handle.close()

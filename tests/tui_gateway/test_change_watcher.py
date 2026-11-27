@@ -517,6 +517,26 @@ def test_no_outbox_dir_never_fires_pending(watcher_home):
     assert not [e for e in events if e[0] == "bot_relay.outbox.pending"]
 
 
+def test_served_sibling_seat_outbox_fires_pending(watcher_home, monkeypatch):
+    """#146035 regression (the 437e3d85d6 half-refactor): relay_operation claims each SERVED
+    profile's bot_relay/outbox — the courier's own contract ('a roster and an outbox per profile
+    home') — so an envelope in a sibling seat's home MUST signal the drain even when the install
+    root mailbox is empty. A root-only scan starves named seats: relay.ts never drains them (the
+    signaledRoutes skip covers push AND interval), and TTL expiry, which runs only at claim,
+    never stamps the pile."""
+    home, events = watcher_home
+    seat = home / "profiles" / "sister"
+    outbox = seat / "bot_relay" / "outbox"
+    outbox.mkdir(parents=True)
+    monkeypatch.setattr(server, "_served_profile_homes", (seat,), raising=False)
+    server._broadcast_watched_changes(now=0.0)
+
+    (outbox / ("e" * 32 + ".json")).write_text('{"id": "' + "e" * 32 + '"}')
+    server._broadcast_watched_changes(now=10.0)
+
+    assert ("bot_relay.outbox.pending", {}) in events
+
+
 def test_broken_probe_never_kills_the_pass(watcher_home, monkeypatch):
     home, events = watcher_home
     server._broadcast_watched_changes(now=0.0)

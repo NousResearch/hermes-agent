@@ -116,6 +116,8 @@ def extend_installed_rows(rows):
     and row decoration share the gate, so a concurrent disable or settlement never
     turns stale provider metadata into current ownership (or editable local rows).
     """
+    if not snapshot():
+        return rows  # No local catalog can decorate stock rows or justify a lock wait.
     home = get_hermes_home()
     from hermes_cli.skill_catalog.projection import Projection
     store = Projection(home)

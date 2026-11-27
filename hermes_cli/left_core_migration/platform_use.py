@@ -9,8 +9,8 @@ from typing import Callable
 
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.left_core_migration.homes import (
-    _block_on, _home_env, _merged_platform_block, _platform_config, _plugins_listed, _read_config, _toolset_listed,
-    platform_configured_on, plugin_present,
+    _block_on, _home_env, _layered_config, _merged_platform_block, _platform_config, _plugins_listed, _read_config,
+    _toolset_listed, platform_configured_on, plugin_present,
 )
 
 
@@ -236,7 +236,7 @@ def _qqbot_notice(home: Path, *, process_env: bool = False) -> str:
     A bare ``qqbot`` in plugins.disabled (core's adapter ignored it) is said by the kept-off sentence."""
     from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
     # The bundled adapter was exempt from host isolation; a catalog platform adapter cannot run in the host.
-    if isolation_mode(_read_config(home)) == ISOLATION_HOST:
+    if isolation_mode(_layered_config(home)) == ISOLATION_HOST:  # an administrator's pin counts
         return ("This profile sets plugins.isolation: host, where platform adapters cannot load: QQ Bot "
                 "stays off until the profile loads plugins in-process.")
     return ""

@@ -6,10 +6,10 @@ from types import SimpleNamespace
 
 from hermes_constants import get_hermes_home
 from tests.hermes_cli.test_skill_catalog_generic import _quarantine
-from tests.hermes_cli.test_skill_catalog_http import client
+from tests.hermes_cli.test_skill_catalog_http import client as http_client
 
 
-def test_providerless_listing_during_paused_stock_install(client, monkeypatch):
+def test_providerless_listing_during_paused_stock_install(http_client, monkeypatch):
     import tools.skills_hub_install as hub
     from hermes_cli.skill_catalog import installed
     from hermes_cli.skill_catalog.projection import Projection
@@ -35,7 +35,7 @@ def test_providerless_listing_during_paused_stock_install(client, monkeypatch):
         try:
             assert entered.wait(5)
             started = time.monotonic()
-            response = client.get('/api/skills')
+            response = http_client.get('/api/skills')
             elapsed = time.monotonic() - started
             assert response.status_code == 200, response.text
             assert elapsed < 2

@@ -4752,6 +4752,10 @@ export const en: Translations = {
     secretTitle: 'Secret required',
     secretDesc: 'Hermes needs a credential to continue.',
     secretPlaceholder: 'secret value',
+    secretPortalTarget: 'Portal Secrets Plane',
+    secretPortalAssurance:
+      "This secret goes straight to your team's write-only Portal Secrets Plane. It is never written to a local .env file and never shown to the agent.",
+    secretPortalSubmit: 'Save to Portal',
     vaultUnlockSendFailed: 'Could not send master password',
     vaultUnlockTitle: name => `Unlock ${name}`,
     vaultUnlockDesc: name =>

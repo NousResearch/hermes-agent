@@ -5442,6 +5442,10 @@ export const frOverrides = {
     secretTitle: 'Secret requis',
     secretDesc: "Hermes a besoin d'un identifiant pour continuer.",
     secretPlaceholder: 'valeur du secret',
+    secretPortalTarget: 'Portal Secrets Plane',
+    secretPortalAssurance:
+      "Ce secret va directement dans le Portal Secrets Plane de votre équipe, en écriture seule. Il n'est jamais écrit dans un fichier .env local ni montré à l'agent.",
+    secretPortalSubmit: 'Enregistrer dans Portal',
     vaultUnlockSendFailed: "Impossible d'envoyer le mot de passe principal",
     vaultUnlockTitle: name => `Déverrouiller ${name}`,
     vaultUnlockDesc: name =>

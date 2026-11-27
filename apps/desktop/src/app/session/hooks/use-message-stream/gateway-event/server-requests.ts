@@ -25,6 +25,7 @@ import type { ScopedServerRequest } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import type { PreviewOwner } from '@/store/preview-ownership'
 import {
+  type SecretDelivery,
   setSecretRequest,
   setSudoRequest,
   setVaultCodeRequest,
@@ -377,17 +378,28 @@ const displayInstallSudo: Handler = ctx => {
   notifyInput(ctx, translateNow('prompts.sudoInstallDesc'))
 }
 
+const SECRET_DELIVERIES: readonly SecretDelivery[] = ['local_env', 'portal_intake']
+
 const secret: Handler = ctx => {
   const p = ctx.request.params
   const envVar = str(p.env_var)
   const promptText = str(p.prompt)
+  const delivery = SECRET_DELIVERIES.find(d => d === p.delivery)
+  const targetLabel = str(p.target_label).trim()
 
   if (declineIfSessionStopped(ctx)) {
     return
   }
 
   rememberServerRequest(ctx.request)
-  setSecretRequest({ envVar, prompt: promptText, requestId: ctx.request.id, sessionId: ctx.sessionId || null })
+  setSecretRequest({
+    envVar,
+    prompt: promptText,
+    requestId: ctx.request.id,
+    sessionId: ctx.sessionId || null,
+    ...(delivery ? { delivery } : {}),
+    ...(targetLabel ? { targetLabel } : {})
+  })
   markNeedsInput(ctx)
   notifyInput(ctx, promptText || envVar || translateNow('notifications.native.inputBody'))
 }

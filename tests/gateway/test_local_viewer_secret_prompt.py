@@ -184,3 +184,16 @@ def test_portal_intake_frame_without_delivery_stays_backward_compatible():
     assert model.model_validate({'session_id': 's', 'env_var': 'X', 'prompt': 'p'}).delivery is None
     with pytest.raises(ValidationError):
         model.model_validate({'session_id': 's', 'env_var': 'X', 'prompt': 'p', 'delivery': 'elsewhere'})
+
+
+def test_portal_intake_fields_reach_the_desktop_and_tui_contract():
+    """Desktop (``store/prompts.ts`` ``SecretRequest.delivery/targetLabel``) and the TUI (``SecretReq``) map
+    these two fields of the generated contract; a regenerated contract without them would silently drop the
+    Portal destination from both masked prompts."""
+    import re
+    from pathlib import Path
+    generated = (Path(__file__).resolve().parents[2] / 'apps/shared/src/gateway-contract.generated.ts').read_text()
+    block = re.search(r'export interface SecretRequestParams \{(.*?)\n\}', generated, re.DOTALL)
+    assert block is not None
+    assert "delivery?: 'local_env' | 'portal_intake' | null" in block.group(1)
+    assert 'target_label?: string | null' in block.group(1)

@@ -377,6 +377,10 @@ export const zhHantChat = {
     secretTitle: '需要密鑰',
     secretDesc: 'Hermes 需要一個憑證才能繼續。',
     secretPlaceholder: '密鑰值',
+    secretPortalTarget: 'Portal Secrets Plane',
+    secretPortalAssurance:
+      '此密鑰會直接送到你團隊唯寫的 Portal Secrets Plane，絕不會寫入本機 .env 檔案，也不會顯示給代理。',
+    secretPortalSubmit: '儲存到 Portal',
     vaultUnlockSendFailed: '無法傳送主密碼',
     vaultUnlockTitle: name => `解鎖 ${name}`,
     vaultUnlockDesc: name =>

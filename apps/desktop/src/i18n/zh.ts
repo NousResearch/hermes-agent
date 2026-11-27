@@ -4633,6 +4633,10 @@ export const zhOverrides = {
     secretTitle: '需要密钥',
     secretDesc: 'Hermes 需要一个凭据才能继续。',
     secretPlaceholder: '密钥值',
+    secretPortalTarget: 'Portal Secrets Plane',
+    secretPortalAssurance:
+      '此密钥会直接发送到你团队只写的 Portal Secrets Plane，绝不会写入本地 .env 文件，也不会展示给智能体。',
+    secretPortalSubmit: '保存到 Portal',
     vaultUnlockSendFailed: '无法发送主密码',
     vaultUnlockTitle: name => `解锁 ${name}`,
     vaultUnlockDesc: name =>

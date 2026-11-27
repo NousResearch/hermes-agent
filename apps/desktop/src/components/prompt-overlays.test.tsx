@@ -140,6 +140,91 @@ describe('PromptOverlays', () => {
     expect(notifyError).not.toHaveBeenCalled()
   })
 
+  it('renders a portal_intake secret request as a Portal Secrets Plane save, end to end', async () => {
+    const respond = vi.fn()
+
+    const deps: ServerRequestContext['deps'] = {
+      activeSessionIdRef: { current: 's1' },
+      sessionInterrupted: () => false,
+      sessionStateByRuntimeIdRef: { current: new Map() },
+      updateSessionState: (_sid, update) => update(createClientSessionState('s1')),
+      upsertToolCall: () => undefined
+    }
+
+    $activeSessionId.set('s1')
+    $gateway.set({ request: vi.fn() } as never)
+    handleServerRequest(
+      {
+        fail: vi.fn(),
+        id: 'secret-portal',
+        method: 'secret',
+        params: {
+          delivery: 'portal_intake',
+          env_var: 'OPENAI_API_KEY',
+          prompt: 'Model access',
+          session_id: 's1',
+          target_label: 'Portal Secrets Plane (portal.nousresearch.com)'
+        },
+        profile: 'default',
+        respond
+      },
+      deps,
+      's1'
+    )
+
+    expect($secretRequest.get()).toMatchObject({
+      delivery: 'portal_intake',
+      envVar: 'OPENAI_API_KEY',
+      requestId: 'secret-portal',
+      targetLabel: 'Portal Secrets Plane (portal.nousresearch.com)'
+    })
+
+    renderPrompts()
+
+    expect(screen.getByText('Portal Secrets Plane (portal.nousresearch.com)')).toBeTruthy()
+    const note = screen.getByRole('note')
+    expect(note.textContent).toContain('write-only Portal Secrets Plane')
+    expect(note.textContent).toContain('never written to a local .env file')
+    expect(note.textContent).toContain('never shown to the agent')
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+
+    fireEvent.change(screen.getByPlaceholderText('OPENAI_API_KEY'), { target: { value: 'sk-test' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save to Portal' }))
+
+    await waitFor(() => expect($secretRequest.get()).toBeNull())
+    expect(respond).toHaveBeenCalledExactlyOnceWith({ value: 'sk-test' })
+  })
+
+  it('keeps the local .env secret dialog unchanged when no delivery is named', () => {
+    $activeSessionId.set('s1')
+    $gateway.set({ request: vi.fn() } as never)
+    setSecretRequest({ envVar: 'TEST_SECRET', prompt: 'Paste a secret', requestId: 'secret-1', sessionId: 's1' })
+
+    renderPrompts()
+
+    expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Save to Portal' })).toBeNull()
+    expect(screen.queryByRole('note')).toBeNull()
+    expect(screen.queryByText(/Portal Secrets Plane/)).toBeNull()
+  })
+
+  it('falls back to a generic Portal destination when the gateway names none', () => {
+    $activeSessionId.set('s1')
+    $gateway.set({ request: vi.fn() } as never)
+    setSecretRequest({
+      delivery: 'portal_intake',
+      envVar: 'TEST_SECRET',
+      prompt: 'Paste a secret',
+      requestId: 'secret-2',
+      sessionId: 's1'
+    })
+
+    renderPrompts()
+
+    expect(screen.getByText('Portal Secrets Plane')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Save to Portal' })).toBeTruthy()
+  })
+
   it('dismisses a stale secret dialog when the gateway no longer has the request open', async () => {
     const request = vi.fn()
 

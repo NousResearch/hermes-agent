@@ -207,8 +207,21 @@ class Projection:
 
         Every live registration holds its own lease exclusively; observers only take
         shared tries, so probes never contend with one another, only with a holder.
+        A holder is positive authority and decides before any entry beside it that
+        cannot be observed; those raise only where no holder exists.
         """
-        return any(self._registration_held(name) for name in sorted(self._registration_names()))
+        unobservable = False
+        for name in sorted(self._registration_names()):
+            try:
+                if self._registration_held(name):
+                    return True
+            except CatalogError as exc:
+                if exc.code != "ownership_state_unavailable":
+                    raise
+                unobservable = True
+        if unobservable:
+            raise _unavailable()
+        return False
 
     def _absent(self):
         return not self._held()

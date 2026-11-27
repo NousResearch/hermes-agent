@@ -75,11 +75,29 @@ def _home(profile):
     return get_hermes_home() if _is_current_profile(profile) else _resolve_profile_dir(profile.strip())
 
 
+def _authority(home):
+    """Positive catalog authority for *home*: in-process entries, else an observed foreign holder.
+
+    A failed observation (unreadable or redirected cache, malformed coordination entries)
+    is not authority. Without a provider known in-process it is served stock; only a
+    known provider's state may refuse with ownership_state_unavailable.
+    """
+    from hermes_cli.skill_catalog.projection import Projection
+    from hermes_cli.skill_catalog.validation import CatalogError
+    if Service(home).entries():
+        return True
+    try:
+        return Projection(home)._held()
+    except CatalogError as exc:
+        if exc.code != 'ownership_state_unavailable':
+            raise
+        return False
+
+
 def _discovery_required(profile, *, manifests):
     """Resolve stock scope and consent before optional manifest discovery."""
-    from hermes_cli.skill_catalog.projection import Projection
     home = _home(profile)
-    if Service(home).entries() or Projection(home)._held():
+    if _authority(home):
         # A foreign process's lease is authority too, even without local entries.
         return True
     try:
@@ -97,18 +115,15 @@ def live_authority_anywhere():
     """An unparsed body can select any profile, regardless of its query selector."""
     from hermes_constants import get_hermes_home
     from hermes_cli.profiles import _get_default_hermes_home, _get_profiles_root
-    from hermes_cli.skill_catalog.projection import Projection
-    from hermes_cli.skill_catalog.validation import CatalogError
     homes = {get_hermes_home(), _get_default_hermes_home()}
     try:
         # A held lease is authority even in an incomplete or tombstoned profile dir, so
         # inspect every dir; the inspection is a pure read that never materializes one.
         homes.update(path for path in _get_profiles_root().iterdir() if path.is_dir())
-    except FileNotFoundError:
-        pass
     except OSError:
-        raise CatalogError('ownership_state_unavailable', 'Catalog coordination is unavailable.') from None
-    return any(Service(home).entries() or Projection(home)._held() for home in homes)
+        # An unreadable profiles root observes no holder there; it is not authority.
+        pass
+    return any(_authority(home) for home in homes)
 
 
 def discovery_possible(profile):
@@ -131,7 +146,14 @@ def lookup(profile, *, deadline=None):
     # may own the actual OS lease. Never send its identifiers to the stock hub.
     from hermes_cli.skill_catalog.projection import Projection
     from hermes_cli.skill_catalog.validation import CatalogError
-    registrations = Projection(home).read(deadline=end)['registrations']
+    try:
+        registrations = Projection(home).read(deadline=end)['registrations']
+    except CatalogError as exc:
+        # Unreadable coordination state decides authority only for a known provider:
+        # in-process entries or a positively observed holder. Otherwise it is stock.
+        if exc.code != 'ownership_state_unavailable' or _authority(home):
+            raise
+        registrations = {}
     if registrations.keys() - {entry.registration_id for entry in entries}:
         raise CatalogError('provider_unavailable', 'Catalog provider is served by another process.')
     if entries:

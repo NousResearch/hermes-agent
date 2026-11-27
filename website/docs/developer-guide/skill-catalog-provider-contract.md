@@ -14,7 +14,7 @@ Companion to [Plugin-served skill catalogs](./skill-catalog-provider.md). Wire f
 
 ### A.1 Identity, validation and common envelope
 
-Provider-aware routing parses request bodies up to 256 KiB. An oversized body can select a profile that is not named in the query. Larger bodies return a core-authored 413 without parsing or starting a stock action whenever any profile has a live catalog registration or lease, including an owner in another serving process. With no live provider authority anywhere, stock receives the original body unchanged.
+Provider-aware routing parses request bodies up to 256 KiB. An oversized body can select a profile that is not named in the query. Larger bodies return a core-authored 413 without parsing or starting a stock action whenever any profile has a live catalog registration or lease, including an owner in another serving process. With no live provider authority anywhere, stock receives the original body unchanged. Provider existence decides first and fails stock: a coordination tree that cannot be observed (unreadable or redirected cache, malformed lease entries, an unreadable profiles root) is not authority, so without a provider known in-process or a positively observed holder the request is stock. `ownership_state_unavailable` decides only where a provider is known; 503 is never a stock response.
 
 All methods accept one request object containing `context` and return `Result`. Required consumed fields are listed below. Unknown request fields refuse. Unknown response fields are ignored only after every consumed field validates.
 

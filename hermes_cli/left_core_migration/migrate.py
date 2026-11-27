@@ -283,6 +283,7 @@ def _pending(home: Path, *, say: Callable[[str], None], process_env: bool = Fals
         # Core ran the feature despite that entry; the plugin the home has honours it, so the upgrade turns
         # it off. The disable stays.
         kept_off = present and _tree_lists(home, feature.plugin)[1]
+        converting = not _scope_kept(config, feature)
         try:
             _record_migration(home, feature)
         except Exception as exc:
@@ -293,6 +294,8 @@ def _pending(home: Path, *, say: Callable[[str], None], process_env: bool = Fals
                                                 "." if present else
                                                 f" and run `{_install_command(feature.plugin, home)}`."))
             continue
+        if converting and (once := feature.converted_notice(home, process_env=process_env)):
+            say(f"  ⚠ {once}")
         if kept_off:  # the row is marked installed now, so the home is told once
             say(_noticed(
                 f"  ⚠ {feature.label} moved out of core into the '{feature.plugin}' plugin, which this profile has, "

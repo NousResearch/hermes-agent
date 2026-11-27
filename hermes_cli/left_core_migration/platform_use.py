@@ -267,3 +267,13 @@ def _feishu_notice(home: Path, *, process_env: bool = False) -> str:
         notes.append("This profile sets plugins.isolation: host, where platform adapters cannot load: Feishu "
                      "stays off until the profile loads plugins in-process.")
     return " ".join(notes)
+
+
+def _feishu_override_notice(home: Path, *, process_env: bool = False) -> str:
+    """The community ``hermes-tag`` plugin overrides Feishu by importing core's bundled adapter, gone here."""
+    if not plugin_present("hermes-tag", home):
+        return ""
+    return ("The community 'hermes-tag' plugin in this profile extends the Feishu adapter Hermes core no longer "
+            "ships, so its Feishu override cannot load: Feishu runs on the official 'feishu' plugin, with the same "
+            "FEISHU_* settings. Update hermes-tag once it supports the feishu plugin, or remove it "
+            "(`hermes plugins remove hermes-tag`).")

@@ -90,6 +90,25 @@ def test_provider_read_failure_does_not_fall_back_to_bundle(client, catalog, mon
     assert response.json()['error']['code'] == ('not_found' if route == 'preview' else 'unsupported')
 
 
+@pytest.mark.platforms('posix')
+@pytest.mark.parametrize('route,method,status', [
+    ('/api/skills/hub/sources', 'GET', 200),
+    ('/api/skills/hub/official', 'GET', 200), ('/api/skills/hub/search?query=x', 'GET', 200),
+    ('/api/skills/hub/install', 'POST', 422),
+])
+def test_providerless_symlinked_cache_routes_match_stock(client, monkeypatch, route, method, status):
+    from hermes_cli.skill_catalog.locks import FileLease
+    home = get_hermes_home()
+    volume = home / 'volume'
+    volume.mkdir()
+    (home / 'cache').symlink_to(volume, target_is_directory=True)
+    def forbidden(*args, **kwargs):
+        pytest.fail('providerless HTTP acquired catalog coordination')
+    monkeypatch.setattr(FileLease, 'acquire', forbidden)
+    response = client.request(method, route, **({'json': {}} if method == 'POST' else {}))
+    assert response.status_code == status, response.text
+
+
 def test_official_and_sources_add_owner_qualified_source(client, catalog):
     entry, _plan = catalog
     official = client.get('/api/skills/hub/official')

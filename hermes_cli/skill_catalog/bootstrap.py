@@ -79,7 +79,7 @@ def _discovery_required(profile, *, manifests):
     """Resolve stock scope and consent before optional manifest discovery."""
     from hermes_cli.skill_catalog.projection import Projection
     home = _home(profile)
-    if Service(home).entries() or not Projection(home)._absent():
+    if Service(home).entries() or Projection(home)._held():
         # A foreign process's lease is authority too, even without local entries.
         return True
     try:

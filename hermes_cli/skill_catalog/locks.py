@@ -226,6 +226,11 @@ def _target_modes(home, targets, *, validate_redirects=True):
     return sorted(modes.items(), key=lambda item: (item[0].count("/"), item[0].encode("utf-8")))
 
 
+def coordination_root(home: Path) -> Path:
+    """Resolve the operator-owned cache root once, preserving its volume symlink."""
+    return Path(os.path.realpath(Path(home) / "cache"))
+
+
 @contextmanager
 def writer_hold(home: Path, targets: Iterable[str] = (), *, deadline=None, root_exclusive=False,
                 validate_redirects=True):
@@ -237,12 +242,13 @@ def writer_hold(home: Path, targets: Iterable[str] = (), *, deadline=None, root_
     home = Path(home).resolve()
     modes = _target_modes(home, targets, validate_redirects=validate_redirects)
     deadline = time.monotonic() + 3 if deadline is None else deadline
-    directory = home / "cache/skill-catalog/live-v1"
+    root = coordination_root(home)
+    directory = root / "skill-catalog/live-v1"
     with ExitStack() as stack:
         stack.enter_context(FileLease(directory / "writer-barrier.lock", shared=not root_exclusive,
-                                      deadline=deadline, root=home))
+                                      deadline=deadline, root=root))
         for target, exclusive in modes:
             name = hashlib.sha256(target.encode("utf-8")).hexdigest()
             stack.enter_context(FileLease(directory / "writers" / name, shared=not exclusive,
-                                          deadline=deadline, root=home))
+                                          deadline=deadline, root=root))
         yield

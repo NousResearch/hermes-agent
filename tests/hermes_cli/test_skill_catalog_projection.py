@@ -290,10 +290,10 @@ def test_presence_permission_failure_never_proves_absence(tmp_path, monkeypatch)
     from hermes_cli.skill_catalog import locks
     original = locks._open_file
 
-    def denied(path, root=None):
+    def denied(path, root=None, **kwargs):
         if path.name == "presence.lock":
             raise PermissionError("private")
-        return original(path, root)
+        return original(path, root, **kwargs)
 
     monkeypatch.setattr(locks, "_open_file", denied)
     with pytest.raises(CatalogError) as caught:
@@ -302,14 +302,21 @@ def test_presence_permission_failure_never_proves_absence(tmp_path, monkeypatch)
     assert caught.value.code == "ownership_state_unavailable"
 
 
-def test_no_provider_generic_still_holds_gate_and_writer_chain(tmp_path):
+def test_providerless_generic_never_creates_coordination_tree(tmp_path):
     p = projection(tmp_path)
     with p.generic(["a/b", "z"]):
-        with pytest.raises(CatalogError):
-            FileLease(p.directory / "mutation.lock", deadline=time.monotonic()).acquire()
-        with pytest.raises(CatalogError):
-            with writer_hold(tmp_path, ["a"], deadline=time.monotonic()):
-                pytest.fail("writer chain absent")
+        assert not p.directory.exists()
+    assert not p.directory.exists()
+
+
+def test_unclaimed_generic_with_live_provider_holds_both_locks(tmp_path):
+    with started(tmp_path) as (p, _owner):
+        with p.generic(["a/b", "z"]):
+            with pytest.raises(CatalogError):
+                FileLease(p.directory / "mutation.lock", deadline=time.monotonic()).acquire()
+            with pytest.raises(CatalogError):
+                with writer_hold(tmp_path, ["a"], deadline=time.monotonic()):
+                    pytest.fail("writer chain absent")
 
 
 @pytest.mark.platforms("posix")

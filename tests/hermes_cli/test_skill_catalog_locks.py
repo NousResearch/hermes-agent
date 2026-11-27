@@ -132,7 +132,7 @@ def test_invalid_targets_fail_before_creating_cache(tmp_path, target):
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize("redirect", ["skills", "skills/a", "cache", "cache/skill-catalog/live-v1/writers"])
+@pytest.mark.parametrize("redirect", ["skills", "skills/a", "cache/skill-catalog", "cache/skill-catalog/live-v1/writers"])
 def test_symlink_targets_and_lock_directories_refuse(tmp_path, redirect):
     outside = tmp_path / "outside"
     outside.mkdir()

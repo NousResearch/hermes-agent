@@ -1,7 +1,7 @@
 """Disposable live coordination, never installation or recovery authority.
 
-Only OS leases prove liveness. All filesystem admission, including the empty
-profile branch, holds the mutation gate and writer-owned exclusion chain.
+Only OS leases prove liveness. With live authority, filesystem admission holds
+the mutation gate and writer-owned exclusion chain. Providerless stock stays stock.
 """
 import copy
 import hashlib
@@ -17,7 +17,7 @@ from pathlib import Path
 import psutil
 
 from hermes_cli.skill_catalog.identity import source_id
-from hermes_cli.skill_catalog.locks import FileLease, lease_held, writer_hold
+from hermes_cli.skill_catalog.locks import FileLease, coordination_root, lease_held, writer_hold
 from hermes_cli.skill_catalog import validation as v
 from hermes_cli.skill_catalog.validation import CatalogError
 
@@ -182,12 +182,13 @@ class _Handle:
 class Projection:
     def __init__(self, home: Path):
         self.home = Path(home).resolve()
-        self.directory = self.home / "cache/skill-catalog/live-v1"
+        self.root = coordination_root(self.home)
+        self.directory = self.root / "skill-catalog/live-v1"
         self._handles = {}
 
     def _absent(self):
         try:
-            with FileLease(self.directory / "presence.lock", deadline=time.monotonic(), root=self.home):
+            with FileLease(self.directory / "presence.lock", deadline=time.monotonic(), root=self.root):
                 return True
         except CatalogError as exc:
             if exc.code != "busy":
@@ -196,7 +197,7 @@ class Projection:
 
     def _held(self):
         """A writer's presence observed without creating this home's coordination tree."""
-        return lease_held(self.directory / "presence.lock", root=self.home)
+        return lease_held(self.directory / "presence.lock", root=self.root)
 
     def _load(self):
         if self._absent():
@@ -222,7 +223,7 @@ class Projection:
         for registration_id in names | set(doc["registrations"]):
             try:
                 v._token(registration_id)
-                with FileLease(self.directory / "registrations" / registration_id, deadline=time.monotonic(), root=self.home):
+                with FileLease(self.directory / "registrations" / registration_id, deadline=time.monotonic(), root=self.root):
                     _drop(doc, registration_id)
             except CatalogError as exc:
                 if exc.code != "busy":
@@ -237,7 +238,7 @@ class Projection:
 
     @contextmanager
     def transaction(self, *, deadline=None):
-        with FileLease(self.directory / "mutation.lock", deadline=deadline, root=self.home):
+        with FileLease(self.directory / "mutation.lock", deadline=deadline, root=self.root):
             doc = self._load()
             before = copy.deepcopy(doc)
             if doc["registrations"] or not self._absent():
@@ -295,8 +296,8 @@ class Projection:
                     raise _conflict()
                 leases = ExitStack()
                 handle = _Handle(self, entry, leases)
-                leases.enter_context(FileLease(self.directory / "presence.lock", shared=True, root=self.home))
-                leases.enter_context(FileLease(self.directory / "registrations" / entry.registration_id, root=self.home))
+                leases.enter_context(FileLease(self.directory / "presence.lock", shared=True, root=self.root))
+                leases.enter_context(FileLease(self.directory / "registrations" / entry.registration_id, root=self.root))
                 doc["registrations"][entry.registration_id] = dict(source_id=entry.source_id,
                     plugin_key=entry.plugin_key, generation=entry.generation,
                     implementation_revision=entry.descriptor.implementation_revision,
@@ -361,7 +362,7 @@ class Projection:
 
     def stop(self, entry, *, deadline=None):
         deadline = time.monotonic() + 3 if deadline is None else deadline
-        with FileLease(self.directory / "mutation.lock", deadline=deadline, root=self.home):
+        with FileLease(self.directory / "mutation.lock", deadline=deadline, root=self.root):
             doc = self._load()
             self._prune(doc)
             row = doc["registrations"].get(entry.registration_id)
@@ -486,9 +487,13 @@ class Projection:
     def generic(self, targets, *, deadline=None):
         targets = tuple(targets)
         deadline = time.monotonic() + 3 if deadline is None else deadline
-        # Stock effects share the authority gate, so registration cannot race
-        # them, but only overlapping skill paths exclude each other.
-        with FileLease(self.directory / "mutation.lock", shared=True, deadline=deadline, root=self.home):
+        # Providerless stock effects retain stock path policy and take no
+        # catalog locks. Foreign-process presence still requires admission.
+        if not self._held():
+            yield
+            return
+        # Once authority exists, only overlapping skill paths exclude writers.
+        with FileLease(self.directory / "mutation.lock", shared=True, deadline=deadline, root=self.root):
             if self._absent():
                 with writer_hold(self.home, targets, deadline=deadline, root_exclusive=not targets,
                                  validate_redirects=False):

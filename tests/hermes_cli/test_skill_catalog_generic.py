@@ -182,6 +182,31 @@ def test_generic_write_allows_symlinked_home_prefix(tmp_path, monkeypatch, shape
     assert (real / 'skills/x/SKILL.md').read_text() == 'approved'
 
 
+@pytest.mark.platforms('posix')
+def test_generic_write_follows_symlinked_cache_with_live_provider(home):
+    volume = home / 'cache-volume'
+    volume.mkdir()
+    (home / 'cache').symlink_to(volume, target_is_directory=True)
+    target = skill(home, 'mine')
+    with started(home):
+        assert _edit(home)
+    assert 'changed' in (target / 'SKILL.md').read_text()
+    assert (volume / 'skill-catalog/live-v1/writer-barrier.lock').is_file()
+
+
+def test_providerless_mutators_never_acquire_catalog_leases(home, monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail('providerless stock mutation acquired catalog coordination')
+    monkeypatch.setattr(FileLease, 'acquire', forbidden)
+    skill(home, 'mine')
+    assert _edit(home) and _write(home) and _remove(home)
+    assert _archive(home)
+    from tools.skill_usage import restore_skill
+    assert restore_skill('mine')[0]
+    assert _delete(home)
+    assert _hub_replace(home)
+
+
 def test_stock_unrelated_edits_do_not_share_exclusive_admission(home):
     from hermes_cli.skill_catalog import admission
     a, b = skill(home, 'a', 'a'), skill(home, 'b', 'b')
@@ -219,7 +244,7 @@ def test_stock_mutators_preserve_symlinked_home_and_unrelated_admission(tmp_path
         assert 'changed' in (target / 'SKILL.md').read_text()
 
 
-def test_stock_no_provider_mutators_succeed_inside_gate(home, monkeypatch):
+def test_stock_mutators_with_live_provider_succeed_inside_gate(home, monkeypatch):
     import shutil
     import tools.skill_manager_tool as manager
     import tools.skills_hub_install as hub
@@ -246,13 +271,13 @@ def test_stock_no_provider_mutators_succeed_inside_gate(home, monkeypatch):
     monkeypatch.setattr(manager, "shutil", SimpleNamespace(rmtree=rmtree))
     monkeypatch.setattr(hub, "shutil", SimpleNamespace(rmtree=rmtree, move=move))
     skill(home, "cat/mine")
-    assert _edit(home) and _write(home) and _remove(home)
-    assert _hub_replace(home)
-    assert "upstream" in (home / "skills/cat/mine/SKILL.md").read_text()
-    assert _delete(home)
+    with started(home):
+        assert _edit(home) and _write(home) and _remove(home)
+        assert _hub_replace(home)
+        assert "upstream" in (home / "skills/cat/mine/SKILL.md").read_text()
+        assert _delete(home)
     assert not (home / "skills/cat/mine").exists()
     assert {"write", "rmtree", "move"} <= set(seen)
-    assert not (home / "cache/skill-catalog/live-v1/claims.json").exists()
 
 
 def test_stock_archive_and_restore_hold_both_endpoints(home, monkeypatch):
@@ -273,9 +298,10 @@ def test_stock_archive_and_restore_hold_both_endpoints(home, monkeypatch):
         return real_rename(self, target)
 
     monkeypatch.setattr(Path, "rename", rename)
-    assert archive_skill("mine")[0]
-    assert (home / "skills/.archive/mine/SKILL.md").is_file()
-    assert restore_skill("mine")[0]
+    with started(home):
+        assert archive_skill("mine")[0]
+        assert (home / "skills/.archive/mine/SKILL.md").is_file()
+        assert restore_skill("mine")[0]
     assert (home / "skills/mine/SKILL.md").is_file()
     assert seen == [("mine", ".archive"), ("mine", "skills")]
 

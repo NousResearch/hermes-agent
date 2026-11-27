@@ -260,7 +260,7 @@ def _feishu_notice(home: Path, *, process_env: bool = False) -> str:
     A bare ``feishu`` in plugins.disabled (core's adapter ignored it) is said by the kept-off sentence."""
     from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
     # The bundled adapter was exempt from host isolation; a catalog platform adapter cannot run in the host.
-    if isolation_mode(_read_config(home)) == ISOLATION_HOST:
+    if isolation_mode(_layered_config(home)) == ISOLATION_HOST:  # an administrator's pin counts
         return ("This profile sets plugins.isolation: host, where platform adapters cannot load: Feishu "
                 "stays off until the profile loads plugins in-process.")
     return ""

@@ -1,6 +1,7 @@
 """Bound pending operations recover under the same real writer exclusion."""
 import hashlib
 import json
+import os
 import time
 
 import pytest
@@ -13,6 +14,27 @@ def tree_digest(files):
     facts = {name: 'sha256:' + hashlib.sha256(data).hexdigest() for name, data in files.items()}
     return hashlib.sha256(json.dumps(facts, sort_keys=True, separators=(',', ':'),
                                      ensure_ascii=True, allow_nan=False).encode()).hexdigest()
+
+
+def _untouched(path):
+    """Recovery reads may advance atime, not file identity, size or write time."""
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+@pytest.fixture
+def advance_atime_on_recovery_read(monkeypatch):
+    from hermes_cli.skill_catalog import recovery
+    original = recovery.observe
+    def observed(target):
+        result = original(target)
+        if target.exists():
+            for path in target.rglob('*'):
+                if path.is_file():
+                    info = path.stat()
+                    os.utime(path, ns=(info.st_atime_ns + 1_000_000_000, info.st_mtime_ns))
+        return result
+    monkeypatch.setattr(recovery, 'observe', observed)
 
 
 def test_unreadable_nested_directory_never_produces_recovery_digest(tmp_path, monkeypatch):
@@ -34,7 +56,7 @@ def test_unreadable_nested_directory_never_produces_recovery_digest(tmp_path, mo
     assert caught.value.code == 'review_changed'
 
 
-def test_post_effect_pre_marker_recovery_records_local_commit_without_second_write(tmp_path):
+def test_post_effect_pre_marker_recovery_records_local_commit_without_second_write(tmp_path, advance_atime_on_recovery_read):
     with admitted(tmp_path) as (projection, owner, api, admission, op):
         target = tmp_path / 'skills/new'
         with pytest.raises(RuntimeError):
@@ -42,14 +64,14 @@ def test_post_effect_pre_marker_recovery_records_local_commit_without_second_wri
                 target.mkdir(parents=True)
                 (target / 'SKILL.md').write_bytes(b'approved')
                 raise RuntimeError('death before marker')
-        before = (target / 'SKILL.md').stat()
+        before = _untouched(target / 'SKILL.md')
         with api.recover(op) as recovery:
             assert recovery.target_relative_path == 'new'
             assert recovery.pre_revision_matches is False
             assert recovery.observed_revision == tree_digest({'SKILL.md': b'approved'})
             recovery.decide(dict(kind='reconciled', journal_digest=recovery.observed_revision,
                                  result=operation(owner, op, state='pending', outcome=None)))
-        assert (target / 'SKILL.md').stat() == before
+        assert _untouched(target / 'SKILL.md') == before
         assert projection.read()['reservations'][admission['reservation_id']]['local_result']['state'] == 'pending'
         assert projection.read()['targets']['new']['installation_revision'] == 'revision-1'
 
@@ -68,19 +90,19 @@ def test_pre_effect_recovery_retries_original_operation_and_settles(tmp_path):
         assert projection.read()['reservations'][admission['reservation_id']]['operation_id'] == op
 
 
-def test_mismatched_reconciliation_fails_without_adopting_replacement(tmp_path):
+def test_mismatched_reconciliation_fails_without_adopting_replacement(tmp_path, advance_atime_on_recovery_read):
     with admitted(tmp_path) as (projection, _owner, api, _admission, op):
         target = tmp_path / 'skills/new'
         target.mkdir(parents=True)
         (target / 'SKILL.md').write_bytes(b'replacement')
-        before = (target / 'SKILL.md').stat()
+        before = _untouched(target / 'SKILL.md')
         with pytest.raises(CatalogError) as caught:
             with api.recover(op) as recovery:
                 recovery.decide(dict(kind='reconciled', journal_digest=tree_digest({'SKILL.md': b'approved'}),
                     result=operation(_owner, op, state='pending', outcome=None)))
         assert caught.value.code == 'review_changed'
         assert (target / 'SKILL.md').read_bytes() == b'replacement'
-        assert (target / 'SKILL.md').stat() == before
+        assert _untouched(target / 'SKILL.md') == before
         assert projection.read()['reservations'] == {}
         assert projection.read()['targets'] == {}
         assert api.settlement(op) == 'settled'

@@ -54,7 +54,10 @@ logger = logging.getLogger(__name__)
 CONTENT_MODES = ("fenced_metadata", "full_traces")
 FENCED, FULL = CONTENT_MODES
 FENCE_PLUGIN_KIND = "hermes.otlp_fence"
-SERVICE_NAME = "hermes-agent"
+# Matches gateway_health_export.py and the 14-Law reference collector's filter/approved_services + filter/relay_only.
+SERVICE_NAME = "hermes-gateway"
+TELEMETRY_SCOPE_RESOURCE_ATTRIBUTE = "telemetry.scope"
+TELEMETRY_SCOPE_VALUE = "relay_lifecycle"
 CONTENT_MODE_RESOURCE_ATTRIBUTE = "hermes.telemetry.content_mode"
 # Marks whose data is a closed shared-metrics dimension set (hermes_cli.observability.shared_metrics_contract).
 SHARED_METRICS_MARKS = ("hermes.skill.lifecycle", "hermes.skill.load", "hermes.tool_approval")
@@ -304,7 +307,11 @@ def build_plugins_document(settings: OtlpSettings) -> dict[str, Any]:
         "mark_exclude_names": list(_MARK_EXCLUDE_NAMES),
         "service_name": SERVICE_NAME,
         "header_env": dict(settings.headers_env),
-        "resource_attributes": {**settings.resource_attributes, CONTENT_MODE_RESOURCE_ATTRIBUTE: settings.content_mode},
+        "resource_attributes": {
+            **settings.resource_attributes,
+            TELEMETRY_SCOPE_RESOURCE_ATTRIBUTE: TELEMETRY_SCOPE_VALUE,
+            CONTENT_MODE_RESOURCE_ATTRIBUTE: settings.content_mode,
+        },
     }
     components: list[dict[str, Any]] = [{
         "kind": "observability",

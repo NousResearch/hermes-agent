@@ -168,7 +168,7 @@ def test_fenced_metadata_exports_spans_with_zero_content(relay_env, collector, m
     assert all(headers.get("authorization") == TOKEN for _, headers, _ in collector.requests)
     for span in (b"hermes.session", b"hermes.turn", b"openai.chat_completions", b"terminal"):
         assert span in body
-    assert b"hermes-agent" in body and b"fenced_metadata" in body
+    assert b"hermes-gateway" in body and b"relay_lifecycle" in body and b"fenced_metadata" in body
     assert CANARY.encode() not in body
     assert TOKEN.encode() not in body
 

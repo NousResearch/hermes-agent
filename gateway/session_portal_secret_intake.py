@@ -30,6 +30,11 @@ The surface is bound per turn by :func:`portal_secret_intake_scope`:
   private modal; Telegram and Teams open Portal's own page (Mini App / dialog), so the value never
   crosses Hermes or the bot platform and the wait also polls Portal's status read.
 
+  An adapter may also implement ``async def settle_portal_secret_intake(self, request, outcome)``: it
+  runs on the adapter's loop as soon as the wait ends (``outcome`` as returned to the tool: ``stored``
+  with ``stored_version``, ``failed``, ``expired``, ``revoked``, ``already_used``, ``cancelled``,
+  ``timed_out``), so the card retires its button and shows the outcome right away.
+
 The wait is bounded (180 s, Portal's link lifetime), beats the inactivity watchdog every second, and
 ends on ``/stop``. Values are never logged, returned or kept; the token stays inside the link object and
 :func:`redact_intake_url` strips ``#intake=`` from anything shown or logged.
@@ -405,6 +410,20 @@ def _intake_adapter(turn):
     return adapter if getattr(type(adapter), "send_portal_secret_intake", None) is not None else None
 
 
+def _settle_on_surface(turn, adapter, request: IntakeRequest, outcome: Mapping[str, Any]) -> None:
+    """Tell the adapter the wait ended (``settle_portal_secret_intake``, when it has one) so its card shows
+    the outcome now instead of when the link's lifetime ends. Fire and forget: the card is cosmetic, the
+    outcome already belongs to the tool result."""
+    if getattr(type(adapter), "settle_portal_secret_intake", None) is None:
+        return
+    try:
+        turn._schedule(adapter.settle_portal_secret_intake(request, dict(outcome)),
+                       "Portal secret intake card failed to settle")
+    except Exception:  # health: allow BLE001 -- a closed loop must not turn a settled outcome into a failure
+        logger.debug("Portal secret intake settle on %s failed to schedule", getattr(adapter, "name", "?"),
+                     exc_info=True)
+
+
 def _adapter_surface(turn, agent, open_waiters, scope_state) -> Optional[IntakeSurface]:
     ctx = turn._ctx
     adapter = _intake_adapter(turn)
@@ -434,8 +453,10 @@ def _adapter_surface(turn, agent, open_waiters, scope_state) -> Optional[IntakeS
             return {"status": "failed", "error": "send_failed"}
         poll = (lambda: poll_portal_status(request)) if request.link.surface in _POLLED_SURFACES else None
         with human_wait_window(ctx.session_key or None):
-            return waiter.wait(INTAKE_TIMEOUT_S, lambda: bool(getattr(agent, "_interrupt_requested", False)),
-                               activity_heartbeat("waiting for a secret"), poll=poll)
+            outcome = waiter.wait(INTAKE_TIMEOUT_S, lambda: bool(getattr(agent, "_interrupt_requested", False)),
+                                  activity_heartbeat("waiting for a secret"), poll=poll)
+        _settle_on_surface(turn, live, request, outcome)
+        return outcome
 
     name = str(getattr(getattr(ctx.source, "platform", None), "value", "") or getattr(adapter, "name", "messaging"))
     subject = user_id if portal_surface == "telegram" and user_id.isdigit() else ""

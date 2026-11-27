@@ -15,6 +15,9 @@ private chat (only theirs: anyone else is refused) receives the card there. The 
 for in the group.
 
 The Mini App closes itself; Hermes learns the outcome from Portal's status read (the gateway polls it).
+As soon as the gateway's wait ends (``settle_portal_secret_intake``), every card sent for that intent
+drops its ``web_app`` button and shows the outcome ("Stored securely (vN)"), and a pending ``/start``
+handoff ends; the link-lifetime timer is only the fallback when no settlement arrives.
 """
 from __future__ import annotations
 
@@ -52,11 +55,25 @@ for _name in ("telegram.Bot", "telegram.ext.ExtBot", "telegram._bot", "telegram.
         _logger.addFilter(_DropIntakeLinkRecords())
 
 
+_SETTLED = frozenset({"stored", "failed", "expired", "revoked", "already_used"})
+
+
 @dataclass
 class _PendingStart:
     request: Any
     user_id: str
     expires_at: float
+
+
+@dataclass
+class _OpenCard:
+    """A sent Mini App card still showing its ``web_app`` button."""
+
+    chat_id: str
+    message_id: Any
+    text: str
+    request: Any
+    fallback: Any = None  # the link-lifetime TimerHandle
 
 
 def _t(key: str, **kwargs: Any) -> str:
@@ -84,6 +101,49 @@ class TelegramSecretIntakeMixin:
         if starts is None:
             starts = self._secret_intake_start_state = {}
         return starts
+
+    def _secret_intake_open_cards(self) -> dict:
+        """intent id -> the :class:`_OpenCard` list still showing a button for it."""
+        cards = getattr(self, "_secret_intake_card_state", None)
+        if cards is None:
+            cards = self._secret_intake_card_state = {}
+        return cards
+
+    def _secret_intake_settled(self) -> dict:
+        """intent id -> outcome, for a card whose send completes after its wait already ended."""
+        settled = getattr(self, "_secret_intake_settled_state", None)
+        if settled is None:
+            settled = self._secret_intake_settled_state = {}
+        return settled
+
+    async def settle_portal_secret_intake(self, request: Any, outcome: dict) -> None:
+        """The gateway's wait ended: retire every card for this intent now and end its ``/start``."""
+        intent_id = request.intent_id
+        settled = self._secret_intake_settled()
+        settled[intent_id] = dict(outcome or {})
+        while len(settled) > _PENDING_MAX:
+            settled.pop(next(iter(settled)))
+        starts = self._secret_intake_starts()
+        for correlation in [k for k, p in starts.items() if p.request.intent_id == intent_id]:
+            starts.pop(correlation, None)
+        for card in self._secret_intake_open_cards().pop(intent_id, []):
+            await self._retire_intake_card(card, outcome)
+
+    async def _retire_intake_card(self, card: _OpenCard, outcome: Optional[dict]) -> None:
+        if card.fallback is not None:
+            card.fallback.cancel()
+        await self._close_intake_card(card.chat_id, card.message_id, card.text, card.request, outcome)
+
+    def _intake_card_fallback(self, card: _OpenCard) -> None:
+        """The link's lifetime ended without a settlement: retire the card from Portal's status read."""
+        cards = self._secret_intake_open_cards()
+        open_for_intent = cards.get(card.request.intent_id) or []
+        if card not in open_for_intent:
+            return  # settled already
+        open_for_intent.remove(card)
+        if not open_for_intent:
+            cards.pop(card.request.intent_id, None)
+        asyncio.ensure_future(self._close_intake_card(card.chat_id, card.message_id, card.text, card.request))
 
     async def send_portal_secret_intake(self, chat_id: str, request: Any, *, user_id: str,
                                         finish: Callable[[dict], bool], timeout_s: float,
@@ -129,8 +189,13 @@ class TelegramSecretIntakeMixin:
         result = await self._send_intake_prompt(chat_id, text, keyboard, metadata,
                                                 remember=lambda msg: sent.update(message_id=msg.message_id))
         if result.success and sent:
-            asyncio.get_running_loop().call_later(timeout_s, lambda: asyncio.ensure_future(
-                self._close_intake_card(str(chat_id), sent["message_id"], text, request)))
+            card = _OpenCard(chat_id=str(chat_id), message_id=sent["message_id"], text=text, request=request)
+            settled = self._secret_intake_settled().get(request.intent_id)
+            if settled is not None:  # the wait ended while this card was in flight
+                await self._close_intake_card(card.chat_id, card.message_id, text, request, settled)
+                return result
+            card.fallback = asyncio.get_running_loop().call_later(timeout_s, self._intake_card_fallback, card)
+            self._secret_intake_open_cards().setdefault(request.intent_id, []).append(card)
         return result
 
     async def _intake_group_notice(self, chat_id, metadata, text: str) -> None:
@@ -138,11 +203,17 @@ class TelegramSecretIntakeMixin:
         if not result.success:
             logger.debug("[%s] secret intake group notice failed", getattr(self, "name", "Telegram"))
 
-    async def _close_intake_card(self, chat_id: str, message_id: Any, text: str, request) -> None:
-        """When the link's lifetime ends: drop the button and say what Portal recorded."""
-        outcome = await asyncio.to_thread(request.read_status) or {}
+    async def _close_intake_card(self, chat_id: str, message_id: Any, text: str, request,
+                                 outcome: Optional[dict] = None) -> None:
+        """Drop the button and say what happened: the settled ``outcome`` when the gateway has one, else
+        (link lifetime over, ``/stop``, a stored outcome without its version) what Portal recorded."""
+        outcome = dict(outcome or {})
+        status = outcome.get("status")
+        if status not in _SETTLED or (status == "stored" and outcome.get("stored_version") is None):
+            outcome = await asyncio.to_thread(request.read_status) or outcome
         if outcome.get("status") == "stored":
-            notice = _t("platform.shared.secret_intake.stored", version=outcome.get("stored_version"))
+            version = outcome.get("stored_version")
+            notice = _t("platform.shared.secret_intake.stored", version=version if version is not None else "?")
         else:
             notice = _t("platform.shared.secret_intake.ended")
         try:

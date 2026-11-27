@@ -327,6 +327,53 @@ def test_scope_routes_to_the_adapter_and_stop_cancels(portal, loop):
     assert intake.bound_intake_surface() is None
 
 
+class _SettlingAdapter(_Adapter):
+    def __init__(self):
+        super().__init__()
+        self.settled = []
+
+    async def settle_portal_secret_intake(self, request, outcome):
+        self.settled.append((request.intent_id, outcome))
+
+
+def test_the_adapter_hears_the_settled_outcome_as_soon_as_the_wait_ends(portal, loop):
+    adapter = _SettlingAdapter()
+    intent, payload = portal.mint()
+    out = {}
+    with intake.portal_secret_intake_scope(_turn(loop, adapter), SimpleNamespace(_interrupt_requested=False)):
+        from tools.thread_context import propagate_context_to_thread
+        worker = threading.Thread(target=propagate_context_to_thread(lambda: out.update(
+            intake.deliver_portal_secret_intake(payload, env_name="OPENAI_API_KEY"))))
+        worker.start()
+        deadline = time.monotonic() + 5
+        while not adapter.calls and time.monotonic() < deadline:
+            time.sleep(0.02)
+        started = time.monotonic()
+        assert adapter.calls[0][3]({"status": "stored", "stored_version": 4}) is True
+        worker.join(5)
+        while not adapter.settled and time.monotonic() < deadline:
+            time.sleep(0.02)
+    assert out["stored"] is True and time.monotonic() - started < 5
+    assert adapter.settled == [(intent.intent_id, {"status": "stored", "stored_version": 4})]
+
+
+def test_the_adapter_hears_a_stop_too(portal, loop):
+    adapter, agent = _SettlingAdapter(), SimpleNamespace(_interrupt_requested=False)
+    intent, payload = portal.mint()
+    with intake.portal_secret_intake_scope(_turn(loop, adapter), agent):
+        from tools.thread_context import propagate_context_to_thread
+        worker = threading.Thread(target=propagate_context_to_thread(lambda: intake.deliver_portal_secret_intake(payload)))
+        worker.start()
+        deadline = time.monotonic() + 5
+        while not adapter.calls and time.monotonic() < deadline:
+            time.sleep(0.02)
+        agent._interrupt_requested = True
+        worker.join(5)
+        while not adapter.settled and time.monotonic() < deadline:
+            time.sleep(0.02)
+    assert adapter.settled == [(intent.intent_id, {"status": "cancelled"})]
+
+
 def test_scope_without_an_author_binds_nothing(loop):
     with intake.portal_secret_intake_scope(_turn(loop, _Adapter(), user_id=""), SimpleNamespace()):
         assert intake.bound_intake_surface() is None

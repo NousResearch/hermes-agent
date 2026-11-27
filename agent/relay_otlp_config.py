@@ -386,8 +386,117 @@ def _bounded_mark_data(name: str, data: Any) -> bool:
     return metric is not None and isinstance(data, dict) and contract.counter_dimensions_are_valid(metric, data)
 
 
+_SAFE_USAGE_KEYS = frozenset({
+    "prompt_tokens", "completion_tokens", "total_tokens",
+    "input_tokens", "output_tokens",
+    "cached_tokens", "cache_read_input_tokens", "cache_creation_input_tokens",
+    "reasoning_tokens",
+})
+_SAFE_USAGE_DETAIL_KEYS = frozenset({
+    "prompt_tokens_details", "completion_tokens_details",
+    "input_tokens_details", "output_tokens_details",
+})
+
+
+def _bounded_model_name(value: Any) -> str | None:
+    if isinstance(value, str):
+        text = value.strip()
+        if 0 < len(text) <= 128 and "\n" not in text and "\r" not in text:
+            return text
+    return None
+
+
+def _sanitize_usage(usage: Any) -> dict[str, Any] | None:
+    if not isinstance(usage, Mapping):
+        return None
+    out: dict[str, Any] = {}
+    for key, val in usage.items():
+        if key in _SAFE_USAGE_KEYS and isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+            out[key] = val
+        elif key in _SAFE_USAGE_DETAIL_KEYS and isinstance(val, Mapping):
+            sub = {
+                str(sk): sv for sk, sv in val.items()
+                if isinstance(sk, str) and len(sk) <= 64 and isinstance(sv, int) and not isinstance(sv, bool) and sv >= 0
+            }
+            if sub:
+                out[key] = sub
+    return out or None
+
+
+def _sanitize_llm_request(request: Any, _context: Any) -> Any:
+    if not isinstance(request, Mapping):
+        return None
+    model = _bounded_model_name(request.get("model"))
+    return {"model": model} if model else None
+
+
+def _sanitize_llm_response(response: Any, _context: Any) -> Any:
+    if not isinstance(response, Mapping):
+        return None
+    out: dict[str, Any] = {}
+    model = _bounded_model_name(response.get("model"))
+    if model:
+        out["model"] = model
+    usage = _sanitize_usage(response.get("usage"))
+    if usage:
+        out["usage"] = usage
+    return out or None
+
+
+_SAFE_SCOPE_OUTCOMES = frozenset({"success", "error", "cancelled", "aborted", "timeout", "interrupted"})
+_SAFE_SCOPE_META_KEYS = frozenset({
+    "api_mode",
+    "hermes.provider",
+    "otel.status_code",
+    "hermes.execution_surface",
+    "hermes.scope_role",
+    "hermes.call_role",
+    "hermes.relay.schema_version",
+})
+
+
+def _sanitize_scope_fields(fields: Any) -> dict[str, Any]:
+    """Allowlist-only sanitizer for scope start/end fields: preserves model, numeric token usage,
+    bounded outcome, and closed operational metadata while dropping all payloads & free-text keys."""
+    if not isinstance(fields, Mapping):
+        return dict(_CLEARED)
+    out_data: dict[str, Any] | None = None
+    raw_data = fields.get("data")
+    if isinstance(raw_data, Mapping):
+        kept_data: dict[str, Any] = {}
+        model = _bounded_model_name(raw_data.get("model"))
+        if model:
+            kept_data["model"] = model
+        usage = _sanitize_usage(raw_data.get("usage"))
+        if usage:
+            kept_data["usage"] = usage
+        outcome = raw_data.get("outcome")
+        if isinstance(outcome, str) and outcome in _SAFE_SCOPE_OUTCOMES:
+            kept_data["outcome"] = outcome
+        if kept_data:
+            out_data = kept_data
+
+    out_meta: dict[str, Any] | None = None
+    raw_meta = fields.get("metadata")
+    if isinstance(raw_meta, Mapping):
+        kept_meta: dict[str, Any] = {}
+        for key, val in raw_meta.items():
+            if key not in _SAFE_SCOPE_META_KEYS:
+                continue
+            if isinstance(val, str):
+                text = val.strip()
+                if 0 < len(text) <= 64 and "\n" not in text and "\r" not in text:
+                    kept_meta[key] = text
+            elif isinstance(val, (int, bool)):
+                kept_meta[key] = val
+        if kept_meta:
+            out_meta = kept_meta
+
+    return {"data": out_data, "category_profile": None, "metadata": out_meta}
+
+
 class FencePlugin:
-    """Relay plugin ``hermes.otlp_fence``: clears content from every emitted event."""
+    """Relay plugin ``hermes.otlp_fence``: clears content from every emitted event while preserving model & numeric token usage."""
 
     def validate(self, plugin_config: Any) -> list[dict[str, Any]] | None:
         config = plugin_config if isinstance(plugin_config, dict) else {}
@@ -408,16 +517,16 @@ class FencePlugin:
                 return {"data": dict(data), "category_profile": None, "metadata": None}
             return dict(_CLEARED)
 
-        def scope(_event: Any, _fields: Any) -> Any:
-            return dict(_CLEARED)
+        def scope(_event: Any, fields: Any) -> Any:
+            return _sanitize_scope_fields(fields)
 
         context.register_mark_sanitize_guardrail("hermes.otlp_fence.mark", 0, mark)
         context.register_scope_sanitize_start_guardrail("hermes.otlp_fence.scope_start", 0, scope)
         context.register_scope_sanitize_end_guardrail("hermes.otlp_fence.scope_end", 0, scope)
         context.register_tool_sanitize_request_guardrail("hermes.otlp_fence.tool_request", 0, lambda _n, _p: None)
         context.register_tool_sanitize_response_guardrail("hermes.otlp_fence.tool_response", 0, lambda _n, _p: None)
-        context.register_llm_sanitize_request_guardrail("hermes.otlp_fence.llm_request", 0, lambda _r, _c: None)
-        context.register_llm_sanitize_response_guardrail("hermes.otlp_fence.llm_response", 0, lambda _r, _c: None)
+        context.register_llm_sanitize_request_guardrail("hermes.otlp_fence.llm_request", 0, _sanitize_llm_request)
+        context.register_llm_sanitize_response_guardrail("hermes.otlp_fence.llm_response", 0, _sanitize_llm_response)
 
 
 _FENCE_LOCK = threading.Lock()

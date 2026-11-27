@@ -60,8 +60,8 @@ from hermes_cli.left_core_migration.provider_use import (
 from hermes_cli.left_core_migration.rows import LEFT_CORE, LEFT_CORE_TERMINAL_KEYS, LeftCoreFeature, feature_in_use
 from hermes_cli.left_core_migration.hints import (
     host_install_hint, launch_env_names, legacy_plugin_alias, legacy_plugin_keys, moved_command_hint,
-    moved_plugin_hint, platform_install_hint, profile_env_names, provider_install_hint, provider_left_core,
-    retired_platform_keys, terminal_backend_install_hint,
+    moved_plugin_hint, platform_home_env_var, platform_install_command, platform_install_hint, profile_env_names,
+    provider_install_hint, provider_left_core, retired_platform_keys, terminal_backend_install_hint,
 )
 from hermes_cli.left_core_migration.locks import gateway_start_lock_budget, installs_held, startup_lock_wait
 from hermes_cli.left_core_migration.notices import claim_kept_notices, defer_startup_notice
@@ -98,7 +98,9 @@ __all__ = [
     "moved_command_hint",
     "moved_plugin_hint",
     "platform_configured_on",
+    "platform_home_env_var",
     "platform_in_use",
+    "platform_install_command",
     "platform_install_hint",
     "plugin_present",
     "profile_env_names",

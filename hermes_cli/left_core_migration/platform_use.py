@@ -226,11 +226,8 @@ _YUANBAO_NOTICE = ("Yuanbao is now a Hermes Labs plugin: built by Nous Research,
 
 
 def _yuanbao_notice(home: Path, *, process_env: bool = False) -> str:
-    # Core's adapter ignored a bare ``yuanbao`` there; the catalog plugin does not. The install's enable
-    # purges the entry from the user's list, so this fires only when it survived (a managed overlay pin).
-    if plugin_present("yuanbao", home) and _plugins_listed(home, ("yuanbao",))[1]:
-        return (f"{_YUANBAO_NOTICE} plugins.disabled lists 'yuanbao', which now turns Yuanbao off; "
-                "remove it to keep using Yuanbao.")
+    # Core's adapter ignored a bare ``yuanbao`` in plugins.disabled; the catalog plugin does not, and the
+    # automatic install keeps the entry: its kept-off notice (_install_locked) names the enable command.
     return _YUANBAO_NOTICE
 
 
@@ -240,7 +237,8 @@ def _qqbot_notice(home: Path, *, process_env: bool = False) -> str:
     notes = []
     # Core's adapter ignored a bare ``qqbot`` in plugins.disabled; the catalog plugin does not (see _yuanbao_notice).
     if plugin_present("qqbot", home) and _plugins_listed(home, ("qqbot",))[1]:
-        notes.append("plugins.disabled lists 'qqbot', which now turns QQ Bot off; remove it to keep using QQ Bot.")
+        notes.append(f"plugins.disabled lists 'qqbot', which now turns QQ Bot off: "
+                     f"`{_enable_command('qqbot', home)}` turns it on.")
     # The bundled adapter was exempt from host isolation; a catalog platform adapter cannot run in the host.
     if isolation_mode(_read_config(home)) == ISOLATION_HOST:
         notes.append("This profile sets plugins.isolation: host, where platform adapters cannot load: QQ Bot "

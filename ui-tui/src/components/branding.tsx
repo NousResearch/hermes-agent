@@ -213,6 +213,38 @@ const SKELETON_ROWS: readonly (readonly [number, number])[] = [
 const SKILLS_MAX = 8
 const TOOLSETS_MAX = 8
 
+function BranchDivergedLine({
+  behind,
+  command,
+  hint,
+  label,
+  t
+}: {
+  behind: unknown
+  command: string | null | undefined
+  hint: string
+  label: string
+  t: Theme
+}) {
+  if (typeof behind !== 'number' || behind !== -2) {
+    return null
+  }
+
+  const shown = command || 'hermes update'
+
+  return (
+    <Text bold color={t.color.warn}>
+      {label}
+      <Text bold={false} color={t.color.warn} dimColor>
+        {hint}
+      </Text>
+      <Text bold color={t.color.warn}>
+        {shown}
+      </Text>
+    </Text>
+  )
+}
+
 export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
   const T = useT().chatBits.branding
   const term = useStdout().stdout?.columns ?? 100
@@ -487,6 +519,14 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
         {' · '}
         <Text color={t.color.muted}>{T.helpHint}</Text>
       </Text>
+
+      <BranchDivergedLine
+        behind={info.update_behind}
+        command={info.update_command}
+        hint={T.branchDivergedHint}
+        label={T.branchDiverged}
+        t={t}
+      />
 
       {typeof info.update_behind === 'number' && info.update_behind > 0 && (
         <Text bold color={t.color.warn}>

@@ -420,7 +420,9 @@ uv_bootstrap_target() {
 # forever and never reaches the mirror fallback in ensure_uv. Below 1 KiB/s
 # for 30s counts as a stall, so curl exits 28 (a fallback status) instead.
 fetch_uv_archive() { # $1 = url, $2 = destination
-    curl -LsSf --connect-timeout 15 --speed-limit 1024 --speed-time 30 -o "$2" "$1"
+    # The shell opens the output file, not curl: a confined curl (the snap Ubuntu
+    # suggests when curl is missing) has a private /tmp and cannot write `-o` paths.
+    curl -LsSf --connect-timeout 15 --speed-limit 1024 --speed-time 30 "$1" > "$2"
 }
 
 # Provision uv for this host from the pinned pm/lock.json artifact. Stages

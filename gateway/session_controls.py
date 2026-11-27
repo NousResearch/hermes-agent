@@ -300,7 +300,7 @@ def preload_handler_modules() -> None:
 
 
 class AuthorityConnection:
-    def __init__(self, authority, transport, identity, *, operator=False):
+    def __init__(self, authority, transport, identity, *, operator=False, acp_launch_env=None):
         self.authority = authority
         self.transport = transport
         capabilities = frozenset({'session:read', 'session:submit', 'session:control',
@@ -323,6 +323,7 @@ class AuthorityConnection:
         from gateway.session_local_migration import bind_native_transport
         bind_native_transport(authority, self.actor, identity)
         self.native_owner = identity.get('native_bootstrap') is True
+        self._acp_launch_env = acp_launch_env if self.native_owner else None
         self.subscriptions = {}
         self._canonical_attachments = False
         # session_id -> [{'path', 'mime'}, ...] staged via image.attach_bytes for non-canonical plain prompt.submit.
@@ -1201,7 +1202,8 @@ class AuthorityConnection:
         # A session closed and restored during those waits is a new ``LiveSession`` with its own Stop count.
         receipt = await self.authority.submit(
             self.actor, submission, queue_while_restarting=self._operator is True, resumes_hold=True,
-            stops=stops if self.authority.sessions.get(ref.session_id) is live else None)
+            stops=stops if self.authority.sessions.get(ref.session_id) is live else None,
+            **({'acp_launch_env': self._acp_launch_env} if self._acp_launch_env else {}))
         if explicit_attachments:
             self.staged_images.pop(ref.session_id, None)
         elif records_staged:

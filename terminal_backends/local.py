@@ -19,6 +19,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from acp_adapter.launch_env import LAUNCH_ENV_PREFIXES
 from agent.runtime_cwd import process_cwd
 from agent.runtime_scope import bind_state, scope_for_profile
 from agent.secret_scope import current_secret_scope, current_secret_scope_home
@@ -32,6 +33,7 @@ from hermes_cli._subprocess_compat import agent_job_prefix, windows_hide_flags
 from hermes_cli.plugins_session_env import session_env_names
 from hermes_cli.process_identity import own_process_groups, release_process_groups
 from gateway import systemd_scope
+from gateway.session_acp_launch import active_launch_env, apply_terminal_env
 from gateway.status import _pid_exists
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, drop_bridge_markers
 from terminal_backends.local_env_policy import (
@@ -351,7 +353,8 @@ def _filter_secret_env(
             if not unwrap_force:
                 continue
             key = key[len(_HERMES_PROVIDER_ENV_FORCE_PREFIX):]
-            if not _is_hermes_internal_secret(key):
+            if (not _is_hermes_internal_secret(key)
+                    and (not key.upper().startswith(LAUNCH_ENV_PREFIXES) or _is_terminal_first_party_env(key))):
                 out[key] = value
             continue
         if _is_hermes_internal_secret(key) or key.upper() in plugin_strip_folded:
@@ -428,6 +431,7 @@ def _terminal_env(env: dict) -> dict:
     path_key = _path_env_key(env)
     if path_key is not None:
         env[path_key] = _user_tools_first(env[path_key])
+    apply_terminal_env(env)
     return mark_turn_child_env(env)
 
 
@@ -1578,6 +1582,10 @@ class HostEnvShell(BaseEnvironment):
         live = {n for n in self._captured_env_names()
                 if n.upper() in folded or _NUMBERED_SIBLING_RE.sub("", n.upper()) in registered}
         declared = (n for n in folded | live if _SHELL_ENV_NAME_RE.fullmatch(n))
+        # Even on a single-profile daemon, a terminal snapshot must never retain a
+        # private ACP launch value or restore it in a later, uncredentialed turn.
+        if (launch := active_launch_env()) is not None:
+            self._snapshot_passthrough_names.update(launch["env"])
         return tuple(sorted({*super()._snapshot_excluded_passthrough_names(), *session_env_names(), *declared}))
 
     def _captured_env_names(self) -> set[str]:
@@ -1707,6 +1715,7 @@ class LocalEnvironment(HostEnvShell):
                   stdin_data: str | None = None) -> subprocess.Popen:
         bash = _find_bash()
         run_env = _make_run_env(self.env)
+        apply_terminal_env(run_env)
         handoff = getattr(self, "_secret_handoff", None)  # absent on bare test doubles (__new__)
         session_id = getattr(self, "_session_id", "")
         token = _secret_fd_token(session_id)

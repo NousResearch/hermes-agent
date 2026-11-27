@@ -26,7 +26,7 @@ REWAKE_EVENTS = frozenset({"on_session_start", "post_tool_call", "post_llm_call"
 # Events whose block directive is honored downstream; exit-2 blocking and fail_closed only apply here.
 _BLOCKING_EVENTS = frozenset({"pre_tool_call"})
 
-_TOOL_EVENTS = frozenset({"pre_tool_call", "on_tool_start", "post_tool_call"})
+_TOOL_EVENTS = frozenset({"pre_tool_call", "on_tool_start", "post_tool_call", "transform_tool_result"})
 
 
 class _ToolMatcherMixin:
@@ -176,7 +176,7 @@ def _parse_single_entry(event: str, index: int, raw: Any, fail_closed_default: b
         matcher = None
     if matcher is not None and event not in _TOOL_EVENTS:
         warn(".matcher=%r will be ignored at runtime — the matcher field is only honored for "
-             "pre_tool_call / post_tool_call.  The hook will fire on every %s event.", matcher, event)
+             "%s.  The hook will fire on every %s event.", matcher, " / ".join(sorted(_TOOL_EVENTS)), event)
         matcher = None
     rewake = _parse_rewake(event, raw, warn)
     if rewake is None:

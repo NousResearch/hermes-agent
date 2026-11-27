@@ -1675,6 +1675,17 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             if count:
                 logger.info("%s %d undelivered async completion(s) for profile %r", verb, count, profile_name)
 
+    async def _run_orphan_sweep(self) -> None:
+        from agent.daemon_pool import DaemonThreadPoolExecutor
+        # A stuck best-effort sweep must not hold asyncio.run() open at shutdown.
+        executor = DaemonThreadPoolExecutor(max_workers=1, thread_name_prefix="orphan-sweep")
+        try:
+            with _log_suppressed(logging.DEBUG, "Orphaned async completion sweep failed: %s"):
+                await asyncio.get_running_loop().run_in_executor(executor, self._sweep_orphaned_completion_ledgers)
+        finally:
+            executor.shutdown(wait=False)
+            self._orphan_sweep_finished_at = time.monotonic()  # Leave time to drain before the next sweep.
+
     async def _async_delegation_watcher(self, interval: float = 2.0) -> None:
         """Drain async completions and pattern notifications even while sessions are idle.
 
@@ -1682,15 +1693,22 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         consumer; both must progress without a later foreground turn.
         """
         await asyncio.sleep(3)  # let platforms finish connecting
-        from agent.subagents.background import ORPHAN_SWEEP_INTERVAL_S
+        from agent.subagents import background as async_delegation
         from terminal_backends.process_registry import process_registry as _pr
-        last_orphan_sweep = None
         while self._running:
+            # Retain the sweep across watcher restarts but exclude it from idle checks.
+            sweep = getattr(self, "_orphan_sweep_task", None)
+            now = time.monotonic()
+            if (sweep is None or sweep.done()) and (
+                now - getattr(self, "_orphan_sweep_finished_at", float("-inf")) >= async_delegation.ORPHAN_SWEEP_INTERVAL_S
+            ):
+                sweep = asyncio.create_task(self._run_orphan_sweep())
+                sweep._hermes_supervised_watcher = True  # type: ignore[attr-defined]
+                self._orphan_sweep_task = self._retain_background_task(sweep)
+                done, _ = await asyncio.wait({sweep}, timeout=1.0)
+                if not done:
+                    logger.warning("Orphaned async completion sweep timed out; continuing queue drain")
             with _log_suppressed(logging.DEBUG, "Async delegation watcher error: %s"):
-                # Completions whose owner process died while this gateway runs (#97202).
-                if last_orphan_sweep is None or time.monotonic() - last_orphan_sweep >= ORPHAN_SWEEP_INTERVAL_S:
-                    last_orphan_sweep = time.monotonic()
-                    await asyncio.to_thread(self._sweep_orphaned_completion_ledgers)
                 # Pattern events also need an idle consumer; foreground turns are optional.
                 await self._drain_watch_notifications(_pr.completion_queue)
                 # Process completions remain owned by their per-process watchers.
@@ -1722,8 +1740,14 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
 
     async def _deliver_async_delegation_groups(self, groups: dict, _pr) -> None:
         """Deliver each route group as one turn; a refused or failed group goes back on the queue."""
+        from agent.subagents.background import is_interim_delegation_event
+        sweep = getattr(self, "_orphan_sweep_task", None)
         for group in groups.values():
-            if any(evt.get("_watch_next_retry_at", 0) > time.monotonic() for evt in group):
+            # Requeue durable groups without spending a retry while the sweep may hold the ledger lock.
+            wait_for_sweep = sweep is not None and not sweep.done() and any(
+                evt.get("delegation_id") and not is_interim_delegation_event(evt) for evt in group
+            )
+            if wait_for_sweep or any(evt.get("_watch_next_retry_at", 0) > time.monotonic() for evt in group):
                 for evt in group:
                     _pr.completion_queue.put(evt)
                 continue

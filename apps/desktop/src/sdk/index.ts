@@ -46,7 +46,14 @@ import {
 import { onGatewayEvent } from '@/contrib/events'
 import { registry } from '@/contrib/registry'
 import type { WorkspaceMode } from '@/contrib/types'
-import { deleteProfile, getLogs, getStatus, hermesApi, type HermesGateway } from '@/hermes'
+import {
+  deleteProfile,
+  getLogs,
+  getSessionMessages,
+  getStatus,
+  hermesApi,
+  type HermesGateway
+} from '@/hermes'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { completeMcpDesktopOAuth } from '@/lib/mcp-dashboard-oauth'
 import {
@@ -1458,6 +1465,41 @@ export const host = {
       path: `/api/profiles/sessions?${query.toString()}`,
       timeoutMs: 60_000
     })
+  },
+
+  /** Read one persisted transcript page without opening or mutating the session.
+   *  This is the plugin-safe companion to listPersistedSessions: it uses the
+   *  same profile-scoped REST owner and always includes compacted rows so a
+   *  read-only viewer cannot silently lose history at a compaction boundary. */
+  getPersistedSessionMessages: async (
+    route: PluginProfileRoute | null,
+    options: {
+      sessionId: string
+      profile: string
+      limit?: number
+      order?: 'latest' | 'oldest'
+    }
+  ) => {
+    if (route && (!route.connectionId.trim() || !route.profile.trim() || !route.targetProfile.trim())) {
+      throw new Error('Profile routes must include connectionId, profile, and targetProfile')
+    }
+
+    const profile = options.profile.trim()
+    const sessionId = options.sessionId.trim()
+
+    if (!profile || !sessionId) {
+      throw new Error('Persisted transcript reads require a profile and session id')
+    }
+
+    const limit = Math.min(500, Math.max(1, options.limit ?? 120))
+    const order = options.order ?? 'latest'
+
+    return getSessionMessages(
+      sessionId,
+      { ...(route ? { connectionId: route.connectionId } : {}), profile },
+      { limit, order, includeCompacted: true },
+      { passive: true }
+    )
   },
 
   /** Mutate the durable hidden flag through the source primary. Keeping the

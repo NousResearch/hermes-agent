@@ -22,7 +22,13 @@ vi.mock('@/components/pane-shell/tree/store', async () => {
   }
 })
 vi.mock('@/contrib/events', () => ({ onGatewayEvent: vi.fn() }))
-vi.mock('@/hermes', () => ({ deleteProfile: vi.fn(), getLogs: vi.fn(), getStatus: vi.fn(), hermesApi: vi.fn() }))
+vi.mock('@/hermes', () => ({
+  deleteProfile: vi.fn(),
+  getLogs: vi.fn(),
+  getSessionMessages: vi.fn(),
+  getStatus: vi.fn(),
+  hermesApi: vi.fn()
+}))
 vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() }))
 vi.mock('@/store/system-actions', () => ({ runGatewayRestart: vi.fn() }))
 vi.mock('@/store/session', async () => {
@@ -140,7 +146,7 @@ vi.mock('@/store/gateway', async () => {
 const { HYDRATION_SYNC_BADGE_TIMEOUT_MS, host } = await import('./index')
 
 const { openSession: openSessionCore } = await import('@/app/open-session')
-const { deleteProfile, hermesApi } = await import('@/hermes')
+const { deleteProfile, getSessionMessages, hermesApi } = await import('@/hermes')
 
 const {
   activeGatewayConnectionId,
@@ -354,6 +360,37 @@ describe('connection-aware plugin host APIs', () => {
         expected_generation: 5, request_id: expect.any(String) }
     })
     expect(vi.mocked(hermesApi).mock.calls.every(([request]) => !('profile' in request))).toBe(true)
+    expect(requestGatewayForAgent).not.toHaveBeenCalled()
+    expect(requestGatewayForProfile).not.toHaveBeenCalled()
+  })
+
+  it('reads a persisted transcript through the source primary without activating the profile', async () => {
+    const route = {
+      connectionId: 'source-a',
+      mode: 'remote' as const,
+      profile: 'remote-worker',
+      targetProfile: 'backend-worker'
+    }
+
+    const page = { messages: [{ id: 'message-1', role: 'user', content: 'hello' }], session_id: 'bot-chat' }
+
+    vi.mocked(getSessionMessages).mockResolvedValueOnce(page as never)
+
+    await expect(
+      host.getPersistedSessionMessages(route, {
+        sessionId: 'bot-chat',
+        profile: 'backend-worker',
+        limit: 42,
+        order: 'oldest'
+      })
+    ).resolves.toBe(page)
+
+    expect(getSessionMessages).toHaveBeenCalledWith(
+      'bot-chat',
+      { connectionId: 'source-a', profile: 'backend-worker' },
+      { limit: 42, order: 'oldest', includeCompacted: true },
+      { passive: true }
+    )
     expect(requestGatewayForAgent).not.toHaveBeenCalled()
     expect(requestGatewayForProfile).not.toHaveBeenCalled()
   })

@@ -10,6 +10,11 @@ import { POWERSHELL_PATH, RELAUNCH_WAITER_SCRIPT } from './relaunch-waiter'
 const scriptPath = path.resolve(__dirname, '..', '..', 'scripts', RELAUNCH_WAITER_SCRIPT)
 const quote = (value: string) => `'${value.replaceAll("'", "''")}'`
 
+// Windows PowerShell defaults to Restricted in the test host. Keep this live
+// contract test environment-only: bypass applies to the child process and does
+// not change any user or machine execution policy.
+const powershellArgs = (script: string) => ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script]
+
 describe.skipIf(process.platform !== 'win32')('real PowerShell waiter control flow', () => {
   it.each([false, true])(
     'activates only after parent exit and package change (%s)',
@@ -53,7 +58,7 @@ exit $LASTEXITCODE
       )
 
       try {
-        const result = spawnSync(POWERSHELL_PATH, ['-NoProfile', '-NonInteractive', '-File', wrapper], {
+        const result = spawnSync(POWERSHELL_PATH, powershellArgs(wrapper), {
           cwd: root,
           encoding: 'utf8',
           windowsHide: true,
@@ -89,7 +94,7 @@ exit $LASTEXITCODE
     )
 
     try {
-      const result = spawnSync(POWERSHELL_PATH, ['-NoProfile', '-NonInteractive', '-File', wrapper], {
+      const result = spawnSync(POWERSHELL_PATH, powershellArgs(wrapper), {
         cwd: root,
         encoding: 'utf8',
         env: { ...process.env, TEMP: root, TMP: root },

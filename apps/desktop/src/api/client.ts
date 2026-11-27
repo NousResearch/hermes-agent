@@ -749,7 +749,13 @@ export function ambientOwnerConnectionId(): string | undefined {
  *  underneath it. (It used to omit the key for 'local', which made the pin
  *  unable to beat the ambient tag; helpers then had to bypass this wrapper.) */
 export function hermesApi<T>(request: HermesApiRequest): Promise<T> {
-  return window.hermesDesktop.api<T>({ ...connectionScoped(), ...request })
+  const bridge = typeof window === 'undefined' ? undefined : window.hermesDesktop
+
+  if (!bridge?.api) {
+    return Promise.reject(new Error('Desktop IPC bridge is unavailable'))
+  }
+
+  return bridge.api<T>({ ...connectionScoped(), ...request })
 }
 
 // ── Capability scope: (connection, profile) routing for the Capabilities

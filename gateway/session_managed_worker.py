@@ -684,6 +684,19 @@ async def _finalize_managed_refusal(authority, session_id, accepted):
             session_id, None, accepted.get('refused_turn_boundary_row_id'))
 
 
+def _accept_input_or_ready_frame(authority, ref, row, scope, frame):
+    """Private worker controls, validated before any reply text is published."""
+    if frame == {'type': 'ready', 'pid': scope['pid']}:
+        return True
+    if frame.get('type') != 'input' or set(frame) != {'type', 'input_id', 'input_row_id', 'input_row'}:
+        return False
+    from tui_gateway.contracts.events import TurnInputPayload
+    projection = TurnInputPayload.model_validate({k: v for k, v in frame.items() if k != 'type'})
+    authority.publish_execution(ref.session_id, row['generation'], 'message.delta',
+                                {'text': None, **projection.model_dump()})
+    return True
+
+
 async def execute_managed(authority, ref, row, policy):
     from gateway.run_turn_progress import publish_worker_tool_event
     # This route never passes the inbound prepare step, so the worker would read ``@`` tokens as typed.
@@ -739,7 +752,7 @@ async def execute_managed(authority, ref, row, policy):
             if frame == {'type': 'error', 'reason': 'managed_worker_failed'}:
                 raise AuthorityRefusal('managed_worker_failed')
             kind = frame.get('type')
-            if kind == 'ready' and set(frame) == {'type', 'pid'} and frame['pid'] == scope['pid']:
+            if _accept_input_or_ready_frame(authority, ref, row, scope, frame):
                 continue
             if kind == 'delta' and set(frame) == {'type', 'text'} and isinstance(frame['text'], str):
                 authority.publish_execution(ref.session_id, row['generation'], 'message.delta', {'text': frame['text']})

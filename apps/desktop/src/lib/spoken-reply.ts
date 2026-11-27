@@ -14,6 +14,8 @@
  * Text is not identity — two turns that both say "Done." are different turns.
  */
 
+import { isSpeechTurnBoundary } from '@/lib/turn-input'
+
 export interface SpokenReplyAnchor {
   id: string
   ordinal: number
@@ -74,7 +76,13 @@ export function assistantTurnIndex(messages: readonly SpokenReplyMessage[], id: 
   let turnIndex = -1
 
   for (const message of messages) {
-    if (message.role === 'user' || message.internalNotification === 'turn') {
+    if (
+      isSpeechTurnBoundary({
+        role: message.role,
+        display_kind: message.internalNotification ? 'internal_notification' : undefined,
+        completion_admission: message.internalNotification === 'note'
+      })
+    ) {
       turnIndex += 1
     }
 

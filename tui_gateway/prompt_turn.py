@@ -826,7 +826,9 @@ def _invoke_agent(
     _usage_stop, _usage_thread = _start_usage_ticker(sid, agent)
     try:
         from agent.notification_presentation import notification_turn, event_presentation_muted
-        with notification_turn(agent, muted=event_presentation_muted("message.delta", sid), session_id=sid):
+        from agent.turn_input import turn_input_sink
+        with notification_turn(agent, muted=event_presentation_muted("message.delta", sid), session_id=sid), turn_input_sink(
+                lambda projection: _emit("message.delta", sid, {"text": None, **projection})):
             st.result = agent.run_conversation(run_message, **st.run_kwargs)
             # A held last line that never became a marker is part of the reply: deliver it.
             if hold is not None and (rest := hold.finish()) and not getattr(agent, "_mute_notification_reply", False):

@@ -6008,9 +6008,18 @@ export interface MessageDeltaPayload {
   text: string | null
   rendered?: string | null
   verbose?: boolean | null
+  input_id?: string | null
+  input_row_id?: number | null
+  input_row?: TurnInputRow | null
   turn_id?: string | null
   segment?: number | null
   offset?: number | null
+}
+/** Content-free provenance of the actual turn-start row, shared with stored hydration. */
+export interface TurnInputRow {
+  role: string
+  display_kind?: string | null
+  completion_admission?: boolean
 }
 /** ``prompt_turn._invoke_agent._stream`` (message.delta: ``text`` + optional ``rendered``), ``agent_callbacks._agent_cbs`` (reasoning.delta / thinking.delta), ``tool_progress._progress_reasoning`` (reasoning.available). ``verbose`` rides only when the session's verbose reasoning mode is on. */
 export interface StreamDeltaPayload {

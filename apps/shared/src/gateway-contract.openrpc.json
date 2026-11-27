@@ -24982,6 +24982,41 @@
             "default": null,
             "title": "Verbose"
           },
+          "input_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Input Id"
+          },
+          "input_row_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Input Row Id"
+          },
+          "input_row": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TurnInputRow"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "turn_id": {
             "anyOf": [
               {
@@ -47869,6 +47904,38 @@
           "role"
         ],
         "title": "TranscriptMessage",
+        "type": "object"
+      },
+      "TurnInputRow": {
+        "additionalProperties": false,
+        "description": "Content-free provenance of the actual turn-start row, shared with stored hydration.",
+        "properties": {
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "display_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Display Kind"
+          },
+          "completion_admission": {
+            "default": false,
+            "title": "Completion Admission",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "title": "TurnInputRow",
         "type": "object"
       },
       "TurnStatus": {

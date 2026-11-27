@@ -6,6 +6,7 @@ import { extractImageRefs } from '@/lib/embedded-images'
 import { parseErrorSurface } from '@/lib/error-surface'
 import { dedupeGeneratedImageEchoesInParts } from '@/lib/generated-images'
 import { isTodoToolName } from '@/lib/todos'
+import { isSpeechTurnBoundary } from '@/lib/turn-input'
 import type { MessageReaction, SessionMessage } from '@/types/hermes'
 
 import {
@@ -398,7 +399,14 @@ function storedDisplayContent(message: SessionMessage, content: unknown): string
 
 function internalNotificationField(message: SessionMessage): Pick<ChatMessage, 'internalNotification'> {
   return message.display_kind === 'internal_notification'
-    ? { internalNotification: parseDisplayMetadata(message.display_metadata)?.completion_admission ? 'note' : 'turn' }
+    ? {
+        internalNotification: isSpeechTurnBoundary({
+          ...message,
+          completion_admission: Boolean(parseDisplayMetadata(message.display_metadata)?.completion_admission)
+        })
+          ? 'turn'
+          : 'note'
+      }
     : {}
 }
 

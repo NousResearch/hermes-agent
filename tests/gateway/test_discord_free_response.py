@@ -1,6 +1,7 @@
 """Tests for Discord free-response defaults and mention gating."""
 
 import asyncio
+import json
 import os
 import time
 from datetime import datetime, timezone, UTC
@@ -1073,3 +1074,148 @@ async def test_flagless_webhook_post_reaches_gateway_as_bot(adapter, monkeypatch
 
     adapter.handle_message.assert_awaited_once()
     assert adapter.handle_message.await_args.args[0].source.is_bot is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fallback", [False, True], ids=["direct", "seed"])
+async def test_auto_thread_followup_only_reaches_creator(adapter, monkeypatch, fallback):
+    adapter.config.extra["thread_owner_routing"] = True
+    monkeypatch.setenv("DISCORD_HISTORY_BACKFILL", "false")
+    parent = FakeTextChannel(channel_id=100)
+    thread = FakeThread(channel_id=456, parent=parent)
+    seed = SimpleNamespace(create_thread=AsyncMock(return_value=thread))
+    parent.send = AsyncMock(return_value=seed)
+    opening = make_message(channel=parent, content="<@999> start")
+    opening.create_thread = (AsyncMock(side_effect=RuntimeError("denied")) if fallback
+                             else AsyncMock(return_value=thread))
+
+    assert await adapter._handle_message(opening)
+    assert adapter.handle_message.await_args.args[0].source.chat_id == "456"
+    assert seed.create_thread.await_count == int(fallback)
+    assert await adapter._handle_message(make_message(channel=thread, content="follow-up"))
+    assert adapter.handle_message.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner_id", [42, 777], ids=["human-thread", "other-bot-thread"])
+async def test_foreign_thread_requires_direct_or_own_role_mention(adapter, monkeypatch, owner_id):
+    adapter.config.extra["thread_owner_routing"] = True
+    monkeypatch.setenv("DISCORD_HISTORY_BACKFILL", "false")
+    thread = FakeThread(channel_id=456)
+    thread.owner_id = owner_id
+    thread.guild.me = SimpleNamespace(roles=[SimpleNamespace(id=888)])
+    for content in ("unaddressed", "<@&333> unrelated", "<@777> someone else"):
+        assert not await adapter._handle_message(make_message(channel=thread, content=content))
+    for ping in ("<@999>", "<@&888>"):
+        assert await adapter._handle_message(make_message(channel=thread, content=f"{ping} please help"))
+        assert adapter.handle_message.await_args.args[0].text == "please help"
+        assert not await adapter._handle_message(make_message(channel=thread, content="ordinary follow-up"))
+    assert adapter.handle_message.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_default_mode_still_drops_bare_direct_ping_in_fresh_thread(adapter, monkeypatch):
+    monkeypatch.setenv("DISCORD_HISTORY_BACKFILL", "false")
+    thread = FakeThread(channel_id=456)
+    assert not await adapter._handle_message(make_message(channel=thread, content="<@999>"))
+    adapter.handle_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner_mode", [False, True], ids=["default-off", "owner-on"])
+async def test_handoff_thread_ownership_does_not_change_legacy_participation(adapter, monkeypatch, owner_mode):
+    adapter.config.extra["thread_owner_routing"] = owner_mode
+    monkeypatch.setenv("DISCORD_HISTORY_BACKFILL", "false")
+    thread = FakeThread(channel_id=456)
+    parent = SimpleNamespace(create_thread=AsyncMock(return_value=thread))
+    adapter._client.get_channel = lambda _id: parent
+    assert await adapter.create_handoff_thread("101", "handoff") == "456"
+    assert await adapter._handle_message(make_message(channel=thread, content="follow-up")) is owner_mode
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fallback", [False, True], ids=["direct", "seed"])
+async def test_slash_creation_direct_and_fallback_register_ownership(adapter, monkeypatch, fallback):
+    adapter.config.extra["thread_owner_routing"] = True
+    monkeypatch.setenv("DISCORD_HISTORY_BACKFILL", "false")
+    parent = FakeTextChannel(channel_id=100)
+    thread = FakeThread(channel_id=456, parent=parent)
+    seed = SimpleNamespace(create_thread=AsyncMock(return_value=thread))
+    parent.create_thread = (AsyncMock(side_effect=RuntimeError("denied")) if fallback
+                            else AsyncMock(return_value=thread))
+    parent.send = AsyncMock(return_value=seed)
+    adapter._check_slash_authorization = AsyncMock(return_value=True)
+    adapter._defer_unless_expired = AsyncMock(return_value=False)
+    await adapter._handle_thread_create_slash(SimpleNamespace(channel=parent), name="plan")
+    assert seed.create_thread.await_count == int(fallback)
+    assert await adapter._handle_message(make_message(channel=thread, content="follow-up"))
+
+
+@pytest.mark.asyncio
+async def test_default_guild_role_does_not_address_the_bot(adapter, monkeypatch):
+    adapter.config.extra["thread_owner_routing"] = True
+    monkeypatch.setenv("DISCORD_HISTORY_BACKFILL", "false")
+    thread = FakeThread(channel_id=456)
+    thread.guild.id = 111
+    thread.guild.me = SimpleNamespace(roles=[SimpleNamespace(id=111)])
+    assert not await adapter._handle_message(make_message(channel=thread, content="<@&111> everyone"))
+    adapter.handle_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("owner_id", "owner_mode", "expected"), [
+    (999, True, True), (777, True, False), (None, True, False), (999, False, False),
+], ids=["own-forum-post", "other-creator", "no-owner-metadata", "default-off"])
+async def test_uncached_forum_post_uses_discord_creator(adapter, monkeypatch, owner_id, owner_mode, expected):
+    # Standalone REST forum sends have no live tracker. Discord identifies the creator of
+    # the resulting thread in the same channel field for JSON and multipart posts.
+    adapter.config.extra["thread_owner_routing"] = owner_mode
+    monkeypatch.setenv("DISCORD_HISTORY_BACKFILL", "false")
+    thread = FakeThread(channel_id=456, parent=FakeForumChannel(channel_id=100))
+    thread.owner_id = owner_id
+    assert await adapter._handle_message(make_message(channel=thread, content="follow-up")) is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message_id", [None, "111111111111111111"], ids=["standalone", "message-anchored"])
+@pytest.mark.parametrize(("creator_id", "owner_mode", "strict", "accepted"), [
+    (999, True, False, True),
+    (777, True, False, False),
+    (42, True, False, False),
+    (None, True, False, False),
+    (999, False, False, False),
+    (999, True, True, False),
+], ids=["creator", "foreign-bot", "human", "missing-owner", "default-off", "strict-mention"])
+async def test_rest_created_text_thread_followup(adapter, monkeypatch, message_id, creator_id, owner_mode, strict, accepted):
+    from tools import discord_tool
+
+    adapter.config.extra["thread_owner_routing"] = owner_mode
+    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "true")
+    monkeypatch.setenv("DISCORD_THREAD_REQUIRE_MENTION", str(strict).lower())
+    monkeypatch.setenv("DISCORD_HISTORY_BACKFILL", "false")
+    channel_id = "333333333333333333"
+    transport = MagicMock(return_value={"id": "222222222222222222", "name": "plan"})
+    monkeypatch.setattr(discord_tool, "_discord_request", transport)
+    created = json.loads(discord_tool._CORE_ACTIONS["create_thread"](
+        "fixture", channel_id, "plan", message_id=message_id,
+    ))
+    assert created["success"] is True
+    parent_path = f"/channels/{channel_id}"
+    if message_id:
+        parent_path += f"/messages/{message_id}"
+    assert transport.call_args.args[:2] == ("POST", f"{parent_path}/threads")
+
+    # The receiving adapter never saw the REST call or populated either tracker.
+    thread_id = created["thread_id"]
+    thread = FakeThread(channel_id=int(thread_id), parent=FakeTextChannel(channel_id=int(channel_id)))
+    if creator_id is not None:
+        monkeypatch.setattr(thread, "owner_id", creator_id, raising=False)
+    assert await adapter._handle_message(make_message(channel=thread, content="follow-up")) is accepted
+    assert adapter.handle_message.await_count == int(accepted)
+    if accepted:
+        assert adapter.handle_message.await_args.args[0].source.chat_id == thread_id
+        adapter.config.extra["thread_owner_routing"] = False
+        assert not await adapter._handle_message(make_message(channel=thread, content="owner routing is off"))
+    if strict or not owner_mode:
+        assert await adapter._handle_message(make_message(channel=thread, content="<@999> please help"))
+        assert await adapter._handle_message(make_message(channel=thread, content="untagged again")) is not strict

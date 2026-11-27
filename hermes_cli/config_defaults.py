@@ -1491,8 +1491,8 @@ DEFAULT_CONFIG = {
         # message in them its own thread (still mention-free). Env: DISCORD_FREE_RESPONSE_AUTO_THREAD.
         "free_response_auto_thread": False,
         "thread_require_mention": False,  # require @mention in threads too (multi-bot threads)
-        # Bot authors must type @thisbot to trigger a reply; Discord reply pings alone do not count.
-        # Set False only for trusted legacy relays. Humans are unaffected.
+        "thread_owner_routing": False,  # only threads this bot created stay mention-free (not ones it replied in)
+        # Bot authors need an inline mention (not a reply ping); disable only for trusted relays.
         "bots_require_inline_mention": True,
         # Prepend recent channel scrollback when triggered (recovers messages gated out by
         # require_mention); limit = max messages scanned.

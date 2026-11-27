@@ -313,6 +313,7 @@ Discord behavior is controlled through two files: **`~/.hermes/.env`** for crede
 | `DISCORD_COMMAND_SYNC_POLICY` | No | `"safe"` | Controls native slash-command startup sync. `"safe"` diffs existing global commands and only updates what changed, recreating commands when Discord metadata changes cannot be applied via patch. `"bulk"` preserves the old `tree.sync()` behavior. `"off"` skips startup sync entirely. |
 | `DISCORD_REQUIRE_MENTION` | No | `true` | When `true`, the bot only responds in server channels when `@mentioned`. Set to `false` to respond to all messages in every channel. |
 | `DISCORD_THREAD_REQUIRE_MENTION` | No | `false` | When `true`, the in-thread mention shortcut is disabled — threads are gated the same as channels, requiring `@mention` even after the bot has already participated. Use this when multiple bots share a thread and you want each to fire only on explicit `@mention`. |
+| `DISCORD_THREAD_OWNER_ROUTING` | No | `false` | When `true`, only threads this bot created itself stay mention-free. Replying once inside a human's or another bot's thread does not claim it. |
 | `DISCORD_FREE_RESPONSE_CHANNELS` | No | — | Comma-separated channel IDs where the bot responds without requiring an `@mention`, even when `DISCORD_REQUIRE_MENTION` is `true`. |
 | `DISCORD_IGNORE_NO_MENTION` | No | `true` | When `true`, the bot stays silent if a message `@mentions` other users but does **not** mention the bot. Prevents the bot from jumping into conversations directed at other people. Only applies in server channels, not DMs. |
 | `DISCORD_AUTO_THREAD` | No | `true` | When `true`, automatically creates a new thread for every `@mention` in a text channel, so each conversation is isolated (similar to Slack behavior). Messages already inside threads or DMs are unaffected. |
@@ -370,6 +371,7 @@ The `discord` section in `~/.hermes/config.yaml` mirrors the env vars above. Con
 discord:
   require_mention: true           # Require @mention in server channels
   thread_require_mention: false   # If true, require @mention in threads too (multi-bot threads)
+  thread_owner_routing: false     # If true, only threads this bot created stay mention-free
   bots_require_inline_mention: true  # Bot authors must type a literal @mention (default: true)
   free_response_channels: ""      # Comma-separated channel IDs (or YAML list)
   auto_thread: true               # Auto-create threads on @mention
@@ -417,6 +419,20 @@ In **multi-bot threads** where users address one bot per turn, this default beco
 discord:
   require_mention: true
   thread_require_mention: true    # multi-bot setup
+```
+
+#### `discord.thread_owner_routing`
+
+**Type:** boolean — **Default:** `false`
+
+A middle ground between the default and `thread_require_mention`: when Discord's mention requirement applies, only threads the bot **created itself** bypass it: `/thread`, auto-threads, session handoff and `/branch` threads, threads opened by the Discord tool using the same bot, and forum posts the bot opened. Answering a mention in a human's or another bot's thread doesn't grant a bypass to later messages there. Free-response channel settings and bot message batching still apply.
+
+This suits a single bot that should carry on its own threads but stay quiet in threads people start, and multi-bot servers where each thread belongs to the bot that opened it. `thread_require_mention: true` still wins when both are set. Independently of ownership routing, pinging one of the bot's roles (`@RoleName`, excluding `@everyone`) counts as mentioning it.
+
+```yaml
+discord:
+  require_mention: true
+  thread_owner_routing: true      # the bot that creates a thread owns it
 ```
 
 #### `discord.free_response_channels`

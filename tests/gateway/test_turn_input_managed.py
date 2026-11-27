@@ -71,25 +71,25 @@ def test_worker_execute_forwards_persisted_marker_before_text_and_restores_scope
     frame, _ = assignment(tmp_path, monkeypatch)
     writes = []
 
-    class Agent:
-        def __init__(self, **kwargs):
-            self.kwargs = kwargs
-        def run_conversation(self, text, **kwargs):
+    def make_agent(**options):
+        def run_conversation(text, **kwargs):
             synthetic._build(core, user_message=text,
                              persist_user_display_kind=kind if not writes else None,
                              persist_user_display_metadata=metadata if not writes else {})
             writes.append([r for r in conversation(db, sid) if r['role'] == 'user'][-1])
-            self.kwargs['stream_delta_callback']('reply')
+            options['stream_delta_callback']('reply')
             return {'final_response': 'reply'}
+        core.run_conversation = run_conversation
+        return core
 
-    monkeypatch.setattr('run_agent.AIAgent', Agent)
+    monkeypatch.setattr('run_agent.AIAgent', make_agent)
     outside = []
     channels = []
     def execute_and_probe(stream):
         worker.execute(frame, worker.WorkerChannel(stream))
-        publish_turn_input({'role': 'user', 'display_kind': 'auto_continue'})
+        publish_turn_input({'role': 'user', 'display_kind': 'auto_continue'}, owner=core)
 
-    with turn_input_sink(outside.append):
+    with turn_input_sink(outside.append, owner=core):
         for _ in range(2):
             stream = io.BytesIO()
             # execute owns a fresh process in production; isolate its runtime ContextVars.
@@ -97,8 +97,8 @@ def test_worker_execute_forwards_persisted_marker_before_text_and_restores_scope
             stream.seek(0)
             channels.append([worker.read_frame(stream) for _ in range(5)])
             assert stream.read() == b''
-        publish_turn_input({'role': 'user', 'display_kind': 'auto_continue'})
-    publish_turn_input({'role': 'user', 'display_kind': 'hidden'})
+        publish_turn_input({'role': 'user', 'display_kind': 'auto_continue'}, owner=core)
+    publish_turn_input({'role': 'user', 'display_kind': 'hidden'}, owner=core)
 
     authority, events, received = _owner()
     try:

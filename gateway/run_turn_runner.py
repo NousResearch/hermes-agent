@@ -1139,7 +1139,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 try:
                     from agent.turn_input import turn_input_sink
                     with turn_input_sink(lambda projection: self._publish_execution(
-                            "message.delta", {"text": None, **projection})):
+                            "message.delta", {"text": None, **projection}), owner=agent):
                         result = agent.run_conversation(api_message, **kwargs)
                 finally:
                     agent._silence_marker_needs_reply = False

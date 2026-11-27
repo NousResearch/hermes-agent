@@ -481,7 +481,7 @@ def execute(frame, channel):
                       getattr(agent, 'session_completion_tokens', 0) or 0)
             # Most failed results name no provider or model; the owner's error card needs the agent's.
             from agent.turn_input import turn_input_sink
-            with turn_input_sink(lambda projection: channel.send('input', **projection)):
+            with turn_input_sink(lambda projection: channel.send('input', **projection), owner=agent):
                 result = {'provider': getattr(agent, 'provider', None), 'model': getattr(agent, 'model', None),
                           **run_worker_turns(agent, frame, history)}
             turn_done.set()

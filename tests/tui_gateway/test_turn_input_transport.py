@@ -38,10 +38,10 @@ def test_prompt_submit_forwards_persisted_input_before_reply_and_resets_scope(
             {'role': 'user', 'content': prompt}, {'role': 'assistant', 'content': 'reply'}]}
 
     outside = []
-    with turn_input_sink(outside.append):
-        frames, _ = _submit_turns(monkeypatch, run_conversation, turns=2)
-        publish_turn_input({'role': 'user', 'display_kind': 'auto_continue'})
-    publish_turn_input({'role': 'user', 'display_kind': 'hidden'})
+    with turn_input_sink(outside.append, owner=core):
+        frames, _ = _submit_turns(monkeypatch, run_conversation, turns=2, agent=core)
+        publish_turn_input({'role': 'user', 'display_kind': 'auto_continue'}, owner=core)
+    publish_turn_input({'role': 'user', 'display_kind': 'hidden'}, owner=core)
 
     deltas = [payload for event, payload in frames if event == 'message.delta']
     assert len(deltas) == 4

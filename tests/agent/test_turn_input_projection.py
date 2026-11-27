@@ -18,7 +18,7 @@ try:
     from agent.turn_input import turn_input_sink
 except ImportError:  # Old core: no input projection is delivered.
     @contextmanager
-    def turn_input_sink(sink):
+    def turn_input_sink(sink, *, owner):
         yield
 
 
@@ -31,7 +31,7 @@ except ImportError:  # Old core: no input projection is delivered.
 def test_projection_matches_the_actual_persisted_input(projected_agent_db, kind, metadata):
     agent, db, sid = projected_agent_db
     frames = []
-    with turn_input_sink(frames.append):
+    with turn_input_sink(frames.append, owner=agent):
         _build(agent, persist_user_display_kind=kind, persist_user_display_metadata=metadata)
     row, = [r for r in conversation(db, sid) if r['role'] == 'user']
     assert len(frames) == 1, 'the common prologue must publish input provenance before returning'
@@ -47,7 +47,7 @@ def test_background_review_cannot_publish_the_foreground_input(projected_agent_d
     from agent.turn_facade import bind_detached_fork_origin
     agent, _, _ = projected_agent_db
     frames = []
-    with turn_input_sink(frames.append), bind_detached_fork_origin('memory-review'):
+    with turn_input_sink(frames.append, owner=agent), bind_detached_fork_origin('memory-review'):
         _build(agent)
     assert frames == []
 
@@ -55,9 +55,9 @@ def test_background_review_cannot_publish_the_foreground_input(projected_agent_d
 def test_projection_scope_does_not_leak_to_the_next_turn(projected_agent_db):
     agent, _, _ = projected_agent_db
     first, second = [], []
-    with turn_input_sink(first.append):
+    with turn_input_sink(first.append, owner=agent):
         _build(agent, persist_user_display_kind='internal_notification')
-        with turn_input_sink(second.append):
+        with turn_input_sink(second.append, owner=agent):
             _build(agent, user_message='human')
         _build(agent, user_message='another human')
     _build(agent, user_message='outside the scope')
@@ -66,3 +66,25 @@ def test_projection_scope_does_not_leak_to_the_next_turn(projected_agent_db):
     assert first[0]['input_row']['display_kind'] == 'internal_notification'
     assert first[1]['input_row']['display_kind'] is None
     assert len({f['input_id'] for f in first + second}) == 3
+
+
+@pytest.mark.parametrize('background', [False, True])
+def test_copied_context_child_cannot_publish_to_parent_sink(projected_agent_db, background):
+    from contextvars import copy_context
+    from concurrent.futures import ThreadPoolExecutor
+    from agent.turn_input import publish_turn_input
+
+    agent, _, _ = projected_agent_db
+    frames = []
+    row = {'role': 'user', 'display_kind': 'internal_notification'}
+    child = object()
+    with turn_input_sink(frames.append, owner=agent):
+        ctx = copy_context()
+        if background:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(ctx.run, publish_turn_input, row, owner=child).result(timeout=10)
+        else:
+            ctx.run(publish_turn_input, row, owner=child)
+        _build(agent, persist_user_display_kind='internal_notification')
+    assert len(frames) == 1
+    assert frames[0]['input_row']['display_kind'] == 'internal_notification'

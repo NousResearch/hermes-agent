@@ -21,7 +21,7 @@ class _ImmediateThread:
         self._target()
 
 
-def _submit_turns(monkeypatch, run_conversation, turns):
+def _submit_turns(monkeypatch, run_conversation, turns, agent=None):
     """Client frames (``write_json``) of ``turns`` in-process prompt.submit turns, and the session."""
     frames = []
     monkeypatch.setattr(srv, "write_json", lambda obj: frames.append(obj["params"]) or True)
@@ -37,7 +37,7 @@ def _submit_turns(monkeypatch, run_conversation, turns):
     fake_title.maybe_auto_title = lambda *args, **kwargs: None
     monkeypatch.setitem(srv.sys.modules, "agent.title_generator", fake_title)
 
-    agent = types.SimpleNamespace(
+    agent = agent or types.SimpleNamespace(
         model="m", provider="p", session_id="session-key", context_compressor=None,
         clear_interrupt=lambda: None)
     agent.run_conversation = lambda prompt, **kwargs: run_conversation(agent, prompt, **kwargs)

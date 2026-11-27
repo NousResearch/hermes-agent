@@ -1413,7 +1413,7 @@ def build_turn_context(
 
     _persist_turn_start(agent, messages, conversation_history, pending_cli_message)
     from agent.turn_input import publish_turn_input
-    publish_turn_input(messages[current_turn_user_idx])
+    publish_turn_input(messages[current_turn_user_idx], owner=agent)
 
     return TurnContext(
         user_message=user_message, original_user_message=original_user_message, messages=messages,

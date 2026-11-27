@@ -1,5 +1,5 @@
-import { INTERNAL_NOTIFICATION_FOOTER_RE } from '@hermes/shared'
 import type { SessionInfo } from '@hermes/shared/gateway-types'
+import { INTERNAL_NOTIFICATION_FOOTER_RE } from '@hermes/shared/notification-display'
 
 import { storedClarifyRows } from '../app/clarifyTranscript.js'
 import { LONG_MSG } from '../config/limits.js'

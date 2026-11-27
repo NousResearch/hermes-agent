@@ -169,6 +169,8 @@ def test_fenced_metadata_exports_spans_with_zero_content(relay_env, collector, m
     for span in (b"hermes.session", b"hermes.turn", b"openai.chat_completions", b"terminal"):
         assert span in body
     assert b"hermes-gateway" in body and b"relay_lifecycle" in body and b"fenced_metadata" in body
+    assert MODEL.encode() in body and b"nemo_relay.model_name" in body
+    assert b"prompt_tokens" in body and b"completion_tokens" in body
     assert CANARY.encode() not in body
     assert TOKEN.encode() not in body
 

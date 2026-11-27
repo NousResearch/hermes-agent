@@ -1,7 +1,7 @@
 """Portal secret intake on the turn's own private surface.
 
 Portal's ``secret_intake`` MCP tool (``action='create_intent'``) returns a one-time link
-``https://PORTAL/secrets/intake/<intentId>[?surface=telegram|teams]#intake=<token>``: whoever holds the
+``https://PORTAL/secrets/intake/<intentId>[?surface=telegram|teams|slack]#intake=<token>``: whoever holds the
 token may write ONE value for one env name into the team's Secrets Plane, through Portal's write-only
 ``POST /api/v1/secrets/intake/<intentId>`` (``{token, value}`` -> ``{status: "stored", storedVersion}``).
 Left alone, that link goes back to the model and into the chat, the transcript and every log. On a turn
@@ -55,7 +55,7 @@ logger = logging.getLogger(__name__)
 INTAKE_TIMEOUT_S = 180  # Portal's link lifetime (SECRET_INTAKE_TTL_SECONDS)
 STATUS_POLL_S = 3.0
 SUBMIT_TIMEOUT_S = 15
-PORTAL_SURFACES = ("browser", "telegram", "teams")
+PORTAL_SURFACES = ("browser", "telegram", "teams", "slack")
 #: Surfaces where the value goes from Portal's page straight to Portal: Hermes learns the outcome by
 #: polling Portal's status read (Teams also reports ``status`` through ``task/submit``).
 _POLLED_SURFACES = frozenset({"telegram", "teams"})

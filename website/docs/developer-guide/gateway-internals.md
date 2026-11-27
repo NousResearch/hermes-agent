@@ -1009,7 +1009,7 @@ Plugins that load after the adapters connected (install/enable from the CLI, Des
 ## Portal secret intake on the turn's surface
 
 Portal's `secret_intake` MCP tool (`action='create_intent'`) returns a one-time link,
-`https://PORTAL/secrets/intake/<intentId>[?surface=telegram|teams]#intake=<token>`, whose fragment token
+`https://PORTAL/secrets/intake/<intentId>[?surface=telegram|teams|slack]#intake=<token>`, whose fragment token
 can write one value into the team's Secrets Plane. On a turn whose surface can reach its author privately,
 `gateway/session_portal_secret_intake.py` keeps that link out of the model context, the transcript, the
 hooks and the logs: `model_tools.handle_function_call` fills `surface` (and Telegram's `surface_subject`)
@@ -1020,7 +1020,7 @@ watchdog every second and ends on `/stop`.
 | Surface | Link `surface` | How the author enters the value |
 |---|---|---|
 | Desktop / TUI | `browser` | the masked `secret` server request with `delivery: "portal_intake"`; Hermes posts the answer to Portal, never to `.env` |
-| Slack | `browser` | author-locked button (opaque correlation id) -> native `views.open` modal; the adapter posts the value to Portal |
+| Slack | `slack` | author-locked button (opaque correlation id) -> native `views.open` modal; the adapter posts the value to Portal |
 | Telegram | `telegram` | `web_app` button opening Portal's Mini App in the private chat; group turns DM the author, or hand off through an author-only `/start si_<id>` |
 | Microsoft Teams | `teams` | author-locked card -> `task/fetch` URL dialog on Portal's page; `task/submit` carries only `status`, `intentId`, `storedVersion` |
 

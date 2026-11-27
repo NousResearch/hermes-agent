@@ -75,8 +75,9 @@ class SlackSecretIntakeMixin:
     """``send_portal_secret_intake``: the capability the gateway detects to offer Portal intake here."""
 
     _app: Any
-    #: The ``surface`` Portal's link carries for Slack: a plain browser link (Hermes posts the value).
-    portal_secret_intake_surface = "browser"
+    #: The ``surface`` Portal's link carries for Slack: Portal records the intent as a Slack modal intake
+    #: (audit and metadata); Hermes still posts the value itself, and the link opens Portal's browser page.
+    portal_secret_intake_surface = "slack"
 
     def _secret_intake_cards(self) -> dict:
         return self._lazy_attr("_secret_intake_requests", dict)

@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from tests.gateway.test_slack_clarify_buttons import _attach_auth_runner, _make_adapter
-from tests.gateway._portal_intake_fake import FakePortal
+from tests.gateway._portal_intake_fake import FakePortal, mcp_result
 from tests.waiting import wait_until
 
 import gateway.run  # import-time probes run before the per-test home I/O guard
@@ -99,13 +99,14 @@ def _card(client):
 def test_author_stores_the_secret_through_the_modal_and_nothing_leaks(loop, portal, caplog):
     caplog.set_level(logging.DEBUG)
     adapter, client = _adapter()
-    intent, payload = portal.mint()
+    intent, payload = portal.mint(surface="slack")
     out = {}
     worker = _start(loop, adapter, payload, out)
     posted, correlation = _card(client)
     card_text = posted["blocks"][0]["text"]["text"]
     assert posted["thread_ts"] == "100.1" and "OPENAI_API_KEY" in card_text and "Model access" in card_text
     assert correlation not in (intent.token, intent.intent_id) and len(correlation) >= 20
+    assert "?surface=slack" in payload["url"]
 
     # Another member (and the author from another workspace) can neither open nor submit.
     _run(loop, adapter._handle_secret_intake_open(AsyncMock(), *_click(OTHER, correlation)))
@@ -144,7 +145,7 @@ def test_author_stores_the_secret_through_the_modal_and_nothing_leaks(loop, port
 
 def test_portal_refusal_retires_the_card_and_reports_the_code(loop, portal):
     adapter, client = _adapter()
-    intent, payload = portal.mint()
+    intent, payload = portal.mint(surface="slack")
     intent.status = "stored"  # used elsewhere already
     out = {}
     worker = _start(loop, adapter, payload, out)
@@ -160,7 +161,7 @@ def test_portal_refusal_retires_the_card_and_reports_the_code(loop, portal):
 
 def test_a_transient_portal_failure_keeps_the_card_for_a_retry(loop, portal):
     adapter, client = _adapter()
-    intent, payload = portal.mint()
+    intent, payload = portal.mint(surface="slack")
     out = {}
     worker = _start(loop, adapter, payload, out)
     _posted, correlation = _card(client)
@@ -177,7 +178,7 @@ def test_a_transient_portal_failure_keeps_the_card_for_a_retry(loop, portal):
 
 def test_stop_ends_the_wait_and_the_card_refuses_later_submits(loop, portal):
     adapter, client = _adapter()
-    _intent, payload = portal.mint()
+    _intent, payload = portal.mint(surface="slack")
     agent = SimpleNamespace(_interrupt_requested=False)
     out = {}
     worker = _start(loop, adapter, payload, out, agent)
@@ -185,6 +186,62 @@ def test_stop_ends_the_wait_and_the_card_refuses_later_submits(loop, portal):
     agent._interrupt_requested = True
     worker.join(10)
     assert out["status"] == "cancelled" and out["stored"] is False
+
+
+def test_a_slack_turn_asks_portal_for_surface_slack_end_to_end(loop, portal):
+    """The real dispatch boundary on a Slack turn: Portal's tool receives ``surface="slack"`` (so Portal's
+    audit records a Slack modal intake), the link it mints for that surface opens the modal, and the model
+    gets only the stored version."""
+    import model_tools
+    from gateway.session_portal_secret_intake import portal_secret_intake_scope
+    from tools.registry import registry
+
+    adapter, client = _adapter()
+    received, minted = {}, {}
+
+    def handler(args, **_kw):
+        received.update(args)
+        minted["intent"], payload = portal.mint(surface=args["surface"])
+        return mcp_result(payload)
+
+    name = "mcp__portal__secret_intake"
+    registry.register(name, "mcp-portal", {"name": name, "description": "intake",
+                                           "parameters": {"type": "object", "properties": {}}}, handler)
+    out = {}
+
+    def run():
+        with portal_secret_intake_scope(_turn(loop, adapter), SimpleNamespace(_interrupt_requested=False)):
+            out["result"] = model_tools.handle_function_call(name, {
+                "action": "create_intent", "env_name": "OPENAI_API_KEY", "purpose": "Model access",
+                "target_level": "principal"}, enabled_toolsets=["mcp-portal"])
+
+    worker = threading.Thread(target=run, daemon=True)
+    try:
+        worker.start()
+        _posted, correlation = _card(client)
+        assert received["surface"] == "slack" and "surface_subject" not in received
+        intent = minted["intent"]
+        assert intent.surface == "slack"
+        _run(loop, adapter._handle_secret_intake_open(AsyncMock(), *_click(AUTHOR, correlation)))
+        view = client.views_open.call_args.kwargs["view"]
+        _run(loop, adapter._handle_secret_intake_submit(AsyncMock(), *_submission(AUTHOR, view, VALUE)))
+        worker.join(10)
+    finally:
+        registry.deregister(name)
+    data = json.loads(out["result"])
+    assert data["status"] == "stored" and data["stored_version"] == intent.stored_version and intent.values == [VALUE]
+    assert data["surface"] == "slack"
+    for leak in (VALUE, intent.token, "#intake="):
+        assert leak not in out["result"]
+
+
+def test_a_browser_link_on_slack_is_refused_with_the_right_surface(loop, portal):
+    adapter, client = _adapter()
+    _intent, payload = portal.mint(surface="browser")
+    out = {}
+    _start(loop, adapter, payload, out).join(10)
+    assert out["status"] == "surface_mismatch" and out["expected_surface"] == "slack"
+    client.chat_postMessage.assert_not_awaited()
 
 
 def test_socket_mode_debug_frames_of_a_submit_are_dropped(caplog):

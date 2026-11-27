@@ -36,6 +36,7 @@ TOKEN = "A" * 20 + "_-b9"
     (f"https://portal.example.com/secrets/intake/abc12345xyz?surface=telegram#intake={TOKEN}", "telegram"),
     (f"https://portal.example.com:8443/secrets/intake/abc12345xyz#intake={TOKEN}", "browser"),
     (f"http://127.0.0.1:9/secrets/intake/abc12345xyz?surface=teams#intake={TOKEN}", "teams"),
+    (f"https://portal.example.com/secrets/intake/abc12345xyz?surface=slack#intake={TOKEN}", "slack"),
 ])
 def test_parse_extracts_origin_id_token_surface(url, surface):
     link = intake.parse_portal_intake_url(url)
@@ -53,7 +54,7 @@ def test_parse_extracts_origin_id_token_surface(url, surface):
     "https://portal.example.com/secrets/intake/abc12345xyz#intake=short",            # token shape
     f"https://portal.example.com/secrets/intake/abc12345xyz#intake={TOKEN}!",
     "https://portal.example.com/secrets/intake/abc12345xyz",                         # no token
-    f"https://portal.example.com/secrets/intake/abc12345xyz?surface=slack#intake={TOKEN}",
+    f"https://portal.example.com/secrets/intake/abc12345xyz?surface=discord#intake={TOKEN}",  # unknown surface
     f"https://portal.example.com/secrets/intake/abc12345xyz?surface=teams&next=x#intake={TOKEN}",
     f"javascript://portal.example.com/secrets/intake/abc12345xyz#intake={TOKEN}",
     None, 42,
@@ -244,6 +245,18 @@ def test_args_get_the_bound_surface_and_telegram_subject():
     assert out == {"action": "create_intent", "env_name": "X", "surface": "telegram", "surface_subject": "4242"}
     assert kept == {"action": "create_intent", "surface": "teams"} and status == {"action": "status"}
     assert intake.prepare_secret_intake_args("secret_intake", {"action": "create_intent"}) == {"action": "create_intent"}
+
+
+def test_portal_surfaces_match_portals_secret_intake_surfaces():
+    # Portal's SECRET_INTAKE_SURFACES (lib/util/client-server-safe/secret-intake-surfaces.ts).
+    assert intake.PORTAL_SURFACES == ("browser", "telegram", "teams", "slack")
+    assert "slack" not in intake._POLLED_SURFACES  # Hermes posts the Slack modal's value itself
+
+
+def test_slack_args_get_surface_slack_and_no_subject():
+    with intake.bind_portal_secret_intake(_surface(lambda r: {}, "slack")):
+        out = intake.prepare_secret_intake_args("mcp__portal__secret_intake", {"action": "create_intent", "env_name": "X"})
+    assert out == {"action": "create_intent", "env_name": "X", "surface": "slack"}
 
 
 def test_stored_without_a_version_reads_it_from_portal(portal):

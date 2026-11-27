@@ -7,7 +7,7 @@ intent or the session). Only the turn's author, in the workspace the card was po
 native modal (``views.open``). On ``view_submission`` the adapter posts ``{token, value}`` straight to
 Portal's write-only ``/api/v1/secrets/intake/<intentId>``: the value is never posted, echoed, logged or
 handed to the agent, which gets only ``stored`` and the stored version. The card then reads "Stored
-securely (vN)".
+securely (vN)"; when the wait ends any other way (``/stop``, the turn ending) the card retires at once.
 """
 from __future__ import annotations
 
@@ -117,6 +117,18 @@ class SlackSecretIntakeMixin:
                 timeout_s, lambda: asyncio.ensure_future(self._retire_secret_intake_card(
                     correlation, t("platform.shared.secret_intake.ended"))))
         return result
+
+    async def settle_portal_secret_intake(self, request: Any, outcome: dict) -> None:
+        """The gateway's wait ended (``/stop``, the turn ending, the link's lifetime): retire the card now,
+        so its button can no longer open a modal for a value the agent stopped waiting for. A submit
+        already in flight retires the card itself with Portal's answer."""
+        status = (outcome or {}).get("status")
+        version = (outcome or {}).get("stored_version")
+        notice = (t("platform.shared.secret_intake.stored", version=version) if status == "stored" and version is not None
+                  else t("platform.shared.secret_intake.ended"))
+        for correlation, card in list(self._secret_intake_cards().items()):
+            if card.request.intent_id == request.intent_id and not card.submitting:
+                await self._retire_secret_intake_card(correlation, notice)
 
     def _live_secret_intake_card(self, correlation: str) -> Optional[_IntakeCard]:
         card = self._secret_intake_cards().get(correlation)

@@ -178,14 +178,23 @@ def test_a_transient_portal_failure_keeps_the_card_for_a_retry(loop, portal):
 
 def test_stop_ends_the_wait_and_the_card_refuses_later_submits(loop, portal):
     adapter, client = _adapter()
-    _intent, payload = portal.mint(surface="slack")
+    intent, payload = portal.mint(surface="slack")
     agent = SimpleNamespace(_interrupt_requested=False)
     out = {}
     worker = _start(loop, adapter, payload, out, agent)
-    _card(client)
+    _posted, correlation = _card(client)
+    _run(loop, adapter._handle_secret_intake_open(AsyncMock(), *_click(AUTHOR, correlation)))
+    view = client.views_open.call_args.kwargs["view"]  # the author opened the modal, then /stop
     agent._interrupt_requested = True
     worker.join(10)
     assert out["status"] == "cancelled" and out["stored"] is False
+    # The card retires at once (not when the 180 s link lifetime ends) and a late submit stores nothing.
+    wait_until(lambda: client.chat_update.await_count, what="card retired on /stop")
+    update = client.chat_update.call_args.kwargs
+    assert "has ended" in json.dumps(update) and all(block["type"] != "actions" for block in update["blocks"])
+    late = AsyncMock()
+    _run(loop, adapter._handle_secret_intake_submit(late, *_submission(AUTHOR, view, VALUE)))
+    assert late.call_args.kwargs["response_action"] == "errors" and intent.values == []
 
 
 def test_a_slack_turn_asks_portal_for_surface_slack_end_to_end(loop, portal):

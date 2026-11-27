@@ -1026,7 +1026,10 @@ watchdog every second and ends on `/stop`.
 
 An adapter opts in by implementing `send_portal_secret_intake(chat_id, request, *, user_id, finish,
 timeout_s, metadata=None)`; `request.submit(value)` and `request.read_status()` reach Portal without
-importing gateway internals. Teams needs Portal's origin in the app manifest's `validDomains`;
+importing gateway internals. An adapter that also implements `settle_portal_secret_intake(request, outcome)`
+hears the outcome the moment the wait ends (stored, failed, expired, `/stop`, timeout): Telegram edits the
+Mini App card to drop its `web_app` button and show "Stored securely (vN)" and ends a pending `/start`
+handoff; Slack retires its card so a late submit cannot store a value nobody is waiting for. Teams needs Portal's origin in the app manifest's `validDomains`;
 `platforms.teams.extra.secret_intake_open_url_fallback: true` adds an `Action.OpenUrl` button in personal
 chats only. Surfaces without the method (and the classic CLI) leave the tool result unchanged.
 

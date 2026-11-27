@@ -90,15 +90,43 @@ function pendingLines({ available, behind, branch, copy, latestTag, rollback, st
     lines.push(copy.releaseAvailable(latestTag))
   }
 
-  if (!stable && behind > 0) {
+  if (!stable && behind === -2) {
+    lines.push('branch diverged from origin/main (not a fast-forward)')
+  } else if (!stable && behind > 0) {
     lines.push(copy.commitsBehind(behind, branch || '...'))
   }
 
-  if (available && (stable ? !latestTag : behind <= 0)) {
+  if (available && behind !== -2 && (stable ? !latestTag : behind <= 0)) {
     lines.push(copy.update)
   }
 
   return lines
+}
+
+function updateIsWaiting(behind: number, updateAvailable: boolean | undefined): boolean {
+  return behind > 0 || !!updateAvailable || behind === -2
+}
+
+function versionHint(
+  busy: boolean,
+  stable: boolean,
+  behind: number,
+  available: boolean,
+  updateWord: string
+): string {
+  if (busy) {
+    return ''
+  }
+
+  if (!stable && behind > 0) {
+    return ` (+${behind})`
+  }
+
+  if (!stable && behind === -2) {
+    return ' (diverged)'
+  }
+
+  return available ? ` (${updateWord})` : ''
 }
 
 export function resolveVersionStatus({
@@ -128,7 +156,8 @@ export function resolveVersionStatus({
   // targets — the client statusbar item is how a shallow desktop install
   // learns it's stale at all.
   const stable = channel === 'stable'
-  const available = behind > 0 || !!updateAvailable
+  const available = updateIsWaiting(behind, updateAvailable)
+  const hint = versionHint(busy, stable, behind, available, copy.update)
 
   // A client with no version still identifies itself by sha; a backend can't.
   const named = version ?? (client ? sha : null) ?? copy.unknown
@@ -138,12 +167,6 @@ export function resolveVersionStatus({
     : remote
       ? copy.clientLabel(named)
       : (version && `v${version}`) || named
-
-  // Main channel: commits behind is the precise diff. Stable channel: a
-  // count of commits is the wrong vocabulary — a release is one step, so
-  // the hint is always the update word. `(update)` also covers a backend
-  // that knows it's stale but can't count (pip, non-git checkout).
-  const hint = busy ? '' : !stable && behind > 0 ? ` (+${behind})` : available ? ` (${copy.update})` : ''
 
   const tooltip = [
     busy && (applyMessage || copy.updateInProgress),

@@ -21,6 +21,9 @@ _MODEL_NOT_FOUND_PATTERNS = (
     "is no longer free",
     # HTTP 410 Gone ("<id> was retired at <date>"): the provider removed the model for everyone.
     "was retired",
+    # Gemini 404 ("models/<id> is not found for API version v1beta, or is not supported for generateContent")
+    # and xAI 404 ("The model <id> was deprecated on <date> and is no longer accessible via the API").
+    "is not found for api version", "no longer accessible via the api",
 )
 # llama.cpp's router (and several OpenAI-compatible servers) put the requested id between "model"
 # and "not found" — ``model 'Foo-Q4_K_M' not found`` — which no plain substring above matches, so

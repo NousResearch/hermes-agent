@@ -433,6 +433,10 @@ function systemNoticeMeta(message: ChatMessage) {
   }
 }
 
+function pluginCardMeta(message: ChatMessage): { pluginCard?: ChatMessage['pluginCard'] } {
+  return message.pluginCard ? { pluginCard: message.pluginCard } : {}
+}
+
 // The thread's stopped mark (AssistantMessage's StoppedNotice). A reply the next
 // turn went on with keeps `interrupted` but is not drawn as stopped.
 const stoppedMark = (message: ChatMessage) => (message.interrupted && !message.continued ? { interrupted: true } : {})
@@ -479,6 +483,7 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
           ...timelineMeta,
           ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
           ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
+          ...pluginCardMeta(message),
           ...systemNoticeMeta(message)
         }
       }

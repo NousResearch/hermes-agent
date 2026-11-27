@@ -51,6 +51,9 @@ const TIMELINE_EVENTS: Record<string, TimelineEventText> = {
     typeof meta?.display_text === 'string' && meta.display_text.trim()
       ? meta.display_text
       : text.replace(INTERNAL_NOTIFICATION_FOOTER_RE, ''),
+  // A plugin's card (ctx.post_card): people read its own text, not the model's factual line.
+  plugin_card: ({ display_metadata: meta }, text) =>
+    typeof meta?.display_text === 'string' && meta.display_text.trim() ? meta.display_text : text,
   process_complete: backgroundFinished
 }
 
@@ -106,11 +109,11 @@ export const toTranscriptMessages = (rows: unknown): Msg[] => {
       continue
     }
 
-    const eventText =
+    const timelineEvent =
       display_kind && Object.hasOwn(TIMELINE_EVENTS, display_kind) ? TIMELINE_EVENTS[display_kind] : undefined
 
-    if (eventText) {
-      out.push({ kind: 'event', role: 'system', text: eventText(row as TranscriptRow, text) })
+    if (timelineEvent) {
+      out.push({ kind: 'event', role: 'system', text: timelineEvent(row as TranscriptRow, text) })
       pending = []
 
       continue

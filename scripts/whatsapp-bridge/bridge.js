@@ -452,8 +452,15 @@ async function startSocket() {
     // Required for Baileys 7.x: without this, incoming messages that need
     // E2EE session re-establishment are silently dropped (msg.message === null)
     getMessage: async (key) => {
-      // We don't maintain a message store, so return a placeholder.
-      // This is enough for Baileys to complete the retry handshake.
+      // Serve the real payload when Baileys asks for a message a retry
+      // receipt refers to (another of the account's devices, typically the
+      // owner's phone, could not decrypt its copy). Answering with an empty
+      // `conversation: ''` re-sends an empty bubble and leaves the chat stuck
+      // on "Waiting for this message". The bounded outbound store already
+      // keeps the last messages we sent; look the message up by id, which is
+      // unique, so the PN/LID mismatch in the retry's remoteJid cannot bite.
+      const stored = key?.id ? messageStore.get(key.id) : null;
+      if (stored?.message) return stored.message;
       return { conversation: '' };
     },
   });

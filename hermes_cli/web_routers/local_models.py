@@ -1034,6 +1034,8 @@ async def local_models_download_browsed(body: BrowsedDownloadBody):
     paths = [p for p in (body.paths or []) if p.lower().endswith(".gguf")]
     if not paths:
         raise HTTPException(status_code=422, detail="no .gguf files given")
+    if not hf_browse.is_complete_gguf_selection(paths):
+        raise HTTPException(status_code=422, detail="select one GGUF or all shards of one split model in order")
     model_id = re.sub(rf"(?:{_SPLIT_PART_RE})?\.gguf$", "", paths[0].rsplit("/", 1)[-1], flags=re.IGNORECASE)
     if model_id in bootstrap.staged_model_ids():
         return {"job_id": None, "already_downloaded": True, "model_id": model_id}

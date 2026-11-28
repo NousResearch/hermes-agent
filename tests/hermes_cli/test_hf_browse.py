@@ -59,6 +59,10 @@ def test_repo_files_groups_splits_and_excludes_companions(monkeypatch):
         {"path": "mmproj-BF16.gguf", "size": 1 * GIB},
         {"path": "UD-Q8/model-00001-of-00002.gguf", "size": 30 * GIB},
         {"path": "UD-Q8/model-00002-of-00002.gguf", "size": 12 * GIB},
+        {"path": "partial-Q8_0-00001-of-00003.gguf", "size": 10 * GIB},
+        {"path": "partial-Q8_0-00003-of-00003.gguf", "size": 10 * GIB},
+        {"path": "mixed-Q5_0-00001-of-00002.gguf", "size": 10 * GIB},
+        {"path": "mixed-Q5_0-00002-of-00003.gguf", "size": 10 * GIB},
         {"path": "README.md", "size": 1000},
         {"path": "dspark-draft-Q8_0.gguf", "size": 9 * GIB},
     ]
@@ -71,6 +75,7 @@ def test_repo_files_groups_splits_and_excludes_companions(monkeypatch):
     split = next(g for g in groups if len(g.paths) == 2)
     assert split.total_bytes == 42 * GIB
     assert split.paths[0].endswith("00001-of-00002.gguf")
+    assert not any(p.startswith(("partial-", "mixed-")) for g in groups for p in g.paths)
     # Companions (mmproj, draft) are not standalone models.
     assert not any("mmproj" in p or "dspark" in p
                    for g in groups for p in g.paths)
@@ -169,3 +174,17 @@ def test_sideload_rejects_non_gguf(client, tmp_path):
     src.write_bytes(b"nope")
     r = client.post("/api/local-models/sideload", json={"path": str(src)})
     assert r.status_code == 422
+
+
+def test_browsed_download_rejects_missing_shards_before_starting(client, monkeypatch):
+    from tests.hermes_cli.test_local_models_routes import _FakeRangeOpener
+
+    # Keep the old acceptance path offline when proving this test red.
+    monkeypatch.setattr("pm.downloader._OPENER", _FakeRangeOpener(b"GGUF" + b"\x00" * 60))
+    monkeypatch.setattr("hermes_cli.local_runtime.bootstrap.refresh_local_runtime", lambda: False)
+    r = client.post("/api/local-models/download-browsed", json={
+        "repo": "someone/Some-GGUF",
+        "paths": ["Some-Q4_K_M-00001-of-00003.gguf", "Some-Q4_K_M-00003-of-00003.gguf"],
+    })
+    assert r.status_code == 422
+    assert "shard" in r.json()["detail"]

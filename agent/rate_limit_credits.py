@@ -214,14 +214,11 @@ class RateLimitCreditsMixin:
             if _is_nous_agent(self):
                 self._emit_credits_notices()
                 return
-            from agent.credits_tracker import forget_session_notices, new_credits_latch
-            latch = getattr(self, "_credits_latch", None)
-            shown = sorted(latch.get("active", ())) if isinstance(latch, dict) else []
+            from agent.credits_tracker import clear_off_route_notices, new_credits_latch
             self._credits_latch = new_credits_latch()
             self._credits_state = self._credits_session_start_micros = None
-            forget_session_notices(getattr(self, "session_id", None))
-            for key in shown:
-                self._emit_notice_clear(key)
+            self._credits_off_route_cleared = False
+            clear_off_route_notices(self)
         except Exception:
             logger.warning("credits notice reset after a model switch failed", exc_info=True)
 

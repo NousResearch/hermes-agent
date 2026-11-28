@@ -19,6 +19,15 @@ logger = logging.getLogger(__name__)
 # ("not supported when using Codex with a ChatGPT account"), so listing them leaked dead picker
 # choices (#52492). If OpenAI re-enables any, live discovery (_fetch_models_from_api) picks them
 # up automatically.
+# Shown when the stored access token has expired: the picker resolves credentials read-only
+# (#68004) and so lists DEFAULT_CODEX_MODELS, which hides models the plan serves and offers ones
+# it does not. Without this the swap is silent and looks like a vendor catalog change.
+EXPIRED_CODEX_TOKEN_WARNING = (
+    "Codex access token is expired; listing the built-in fallback models instead of this "
+    "account's catalog. Run any Codex request to refresh it, or "
+    "`hermes auth login openai-codex` if the refresh token has expired too."
+)
+
 DEFAULT_CODEX_MODELS: list[str] = [
     "gpt-6-sol",  # Implicit default must also work on plans without GPT-6.2.
     "gpt-6-luna",

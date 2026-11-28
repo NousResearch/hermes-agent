@@ -10,7 +10,7 @@ from gateway.session_authority import initialize_session_authority
 from gateway.session_controls import AuthorityConnection
 from gateway.session_local import create_local_session
 from gateway.session_results import execution_result
-from tests.fixtures.storage_read import conversation, session_row
+from tests.fixtures.storage_read import conversation, session_row, transcript_rows
 from tests.fixtures.storage_seed import seed_messages
 from tests.waiting import async_wait_until
 
@@ -25,7 +25,8 @@ CALL = {'id': 'read', 'type': 'function', 'function': {'name': 'read_file', 'arg
 
 
 @pytest.mark.asyncio
-async def test_branch_completed_history_before_the_parent_releases(tmp_path, monkeypatch):
+@pytest.mark.parametrize('snapshot', ['completed', 'progress'])
+async def test_branch_before_the_parent_releases(tmp_path, monkeypatch, snapshot):
     from gateway import run
 
     monkeypatch.setattr(run, '_load_gateway_config', dict)
@@ -40,10 +41,15 @@ async def test_branch_completed_history_before_the_parent_releases(tmp_path, mon
         executed.append((sid, event.text))
         seed_messages(db, sid, {'role': 'user', 'content': event.text})
         if event.text == 'hold parent':
-            (interim,) = seed_messages(db, sid, {'role': 'assistant', 'content': 'parent interim'})
+            seed_messages(db, sid, {'role': 'assistant', 'content': 'safe work', 'tool_calls': [CALL | {'id': 'safe'}]},
+                          {'role': 'tool', 'content': 'safe result', 'tool_call_id': 'safe'})
+            (interim,) = seed_messages(db, sid, {'role': 'assistant', 'content': 'parent interim', 'tool_calls': [
+                CALL | {'id': 'partial-a'}, CALL | {'id': 'partial-b'}]})
             interim_ids.append(interim)
+            seed_messages(db, sid, {'role': 'tool', 'content': 'partial result', 'tool_call_id': 'partial-a'})
             entered.set()
             await asyncio.wait_for(release.wait(), 15)
+            seed_messages(db, sid, {'role': 'tool', 'content': 'late result', 'tool_call_id': 'partial-b'})
         output = 'reply to ' + event.text
         seed_messages(db, sid, {'role': 'assistant', 'content': output})
         ready = execution_result.get()
@@ -84,12 +90,20 @@ async def test_branch_completed_history_before_the_parent_releases(tmp_path, mon
         assert state is not None
         params = dict(session_id=parent, operation='branch', request_id='branch-live',
                       expected_revision=state['runtime_revision'], expected_generation=state['runtime_generation'],
-                      payload={'through_message_id': boundary, 'snapshot': 'completed'})
+                      payload=({'through_message_id': boundary, 'snapshot': 'completed'} if snapshot == 'completed'
+                               else {'snapshot': 'progress'}))
         original = await rpc('session.mutate', **params)
         assert 'result' in original, original
         receipt = original['result']
         child = receipt['branched_session_id']
-        assert contents(child) == ['old question', 'old call', 'old result']
+        expected = ['old question', 'old call', 'old result']
+        if snapshot == 'progress':
+            expected += ['old final', 'hold parent', 'safe work', 'safe result',
+                         'This branch omits unfinished output and pending tools. The source turn is separate; '
+                         'some source actions may already have run.']
+            assert receipt['snapshot_truncated'] is True
+            assert transcript_rows(db, child)[-1]['display_kind'] == 'failed_turn'
+        assert contents(child) == expected
         live_params = params | {'expected_revision': receipt['revision']}
         assert (await rpc('session.mutate', **(live_params | {'request_id': 'whole', 'payload': {}})))['error']['message'] == 'session_busy'
         unsafe = await rpc('session.mutate', **(live_params | {'request_id': 'unsafe', 'payload': {
@@ -102,14 +116,19 @@ async def test_branch_completed_history_before_the_parent_releases(tmp_path, mon
         foreign = await rpc('session.mutate', **(live_params | {'request_id': 'foreign', 'payload': {
             'through_message_id': foreign_id, 'snapshot': 'completed'}}))
         assert foreign['error']['message'] == 'invalid_params', foreign
+        if snapshot == 'progress':
+            # A rewritten active projection cannot use the pre-compaction row ordering as a replay fence.
+            seed_messages(db, parent, {'role': 'user', 'content': 'Continuation summary', '_compressed_summary': True})
+            compacted = await rpc('session.mutate', **(live_params | {'request_id': 'compacted'}))
+            assert compacted['error']['message'] == 'session_busy', compacted
         assert 'result' in await rpc('session.resume', session_id=child)
         await submit(child, 'child question')
         await async_wait_until(lambda: 'reply to child question' in contents(child), timeout=5, what='child reply')
         assert executed == [(parent, 'hold parent'), (child, 'child question')]
         release.set()
         await async_wait_until(lambda: 'reply to queued parent' in contents(parent), timeout=5, what='parent drain')
-        assert contents(child) == ['old question', 'old call', 'old result', 'child metadata', 'child question',
-                                   'reply to child question']
+        assert 'late result' in contents(parent)
+        assert contents(child) == [*expected, 'child metadata', 'child question', 'reply to child question']
         assert (await rpc('session.mutate', **params))['result'] == receipt
     finally:
         release.set()

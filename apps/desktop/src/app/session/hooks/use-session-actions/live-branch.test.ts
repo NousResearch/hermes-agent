@@ -18,9 +18,9 @@ const supported = Promise.resolve({ capabilities: ['branch-completed-v1'] })
 
 describe('a running Desktop chat', () => {
   it('branches through the exact clicked bubble and leaves the foreground parent intact', async () => {
-    const prefix = await resolveLiveBranch({ messages, messageId: 'a', describe: supported, copy })
-    expect(prefix?.map(message => message.source.id)).toEqual(['q', 'a'])
-    expect(branchThroughRowId(prefix!)).toBe(44)
+    const picked = await resolveLiveBranch({ messages, messageId: 'a', describe: supported, copy })
+    expect(picked?.prefix.map(message => message.source.id)).toEqual(['q', 'a'])
+    expect(branchThroughRowId(picked!.prefix)).toBe(44)
     expect(branchUsesForeground('completed', 'parent', 'parent')).toBe(false)
   })
 
@@ -30,5 +30,14 @@ describe('a running Desktop chat', () => {
     }
 
     await expect(resolveLiveBranch({ messages, messageId: 'a', describe: Promise.resolve({}), copy })).resolves.toBeNull()
+  })
+
+  it('requests a server-owned progress snapshot only with its separate capability', async () => {
+    const input = { messages, messageId: undefined, copy }
+
+    await expect(resolveLiveBranch({ ...input, describe: supported })).resolves.toBeNull()
+    await expect(resolveLiveBranch({ ...input, describe: Promise.resolve({ capabilities: ['branch-progress-v1'] }) }))
+      .resolves.toEqual({ prefix: [], snapshot: 'progress' })
+    expect(branchUsesForeground('progress', 'parent', 'parent')).toBe(false)
   })
 })

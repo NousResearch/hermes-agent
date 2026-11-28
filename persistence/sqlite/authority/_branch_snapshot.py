@@ -7,10 +7,10 @@ from ..conversation._store.messages import _check_transcript_write_guards
 from ._runtime_guards import require_idle
 
 
-def settled_ceiling(holder, conn, owner, target):
+def settled_ceiling(holder, conn, owner, target, *, progress=False):
     """A started canonical admission supplies a pre-execution transcript fence, not a live Agent."""
     sessions = (owner, target)
-    turns = conn.execute("SELECT status,transcript_mark,target_session_id FROM session_admissions "
+    turns = conn.execute("SELECT status,transcript_mark,transcript_target,target_session_id FROM session_admissions "
                          "WHERE target_session_id IN (?,?) AND status IN ('started','unknown')", sessions).fetchall()
     workers = conn.execute("SELECT status FROM worker_executions WHERE session_id IN (?,?) "
                            "AND status IN ('registered','running','unknown')", sessions).fetchall()
@@ -20,6 +20,8 @@ def settled_ceiling(holder, conn, owner, target):
         raise AuthorityRefusal('session_busy')
     mark = turns[0]['transcript_mark'] if turns and turns[0]['target_session_id'] == owner else None
     if turns and mark is None:
+        raise AuthorityRefusal('session_busy')
+    if progress and turns and turns[0]['transcript_target'] != target:
         raise AuthorityRefusal('session_busy')
     # With no canonical claim, a lease could belong to a writer we cannot identify.
     _check_transcript_write_guards(holder, conn, target, None, reject_active_turn_lease=not turns,

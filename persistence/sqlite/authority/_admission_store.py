@@ -178,8 +178,11 @@ def claim_session_input(holder, *, epoch: int, session_id: str, gate=None, head=
         conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (generation, session_id))
         # Keep the same pre-execution mark for settlement and for read-only history forks.
         mark = conn.execute('SELECT COALESCE(MAX(id), 0) FROM messages').fetchone()[0]
-        changed = conn.execute("UPDATE session_admissions SET status='started',owner_epoch=?,generation=?,transcript_mark=? "
-                               "WHERE admission_id=? AND status='queued'", (epoch, generation, mark, row['admission_id']))
+        from ._local import local_physical_target
+        target = local_physical_target(conn, session_id)
+        changed = conn.execute("UPDATE session_admissions SET status='started',owner_epoch=?,generation=?,"
+                               "transcript_mark=?,transcript_target=? WHERE admission_id=? AND status='queued'",
+                               (epoch, generation, mark, target, row['admission_id']))
         if changed.rowcount != 1:
             raise AuthorityRefusal('stale_generation')
         claimed = _row(_admission(conn, row['admission_id']))
@@ -212,7 +215,8 @@ def return_session_claim(holder, *, epoch: int, admission_id: str, generation: i
                                 "AND outcome=? AND owner_epoch=? AND generation=? LIMIT 1",
                                 (row['target_session_id'], STEERING, epoch, generation)).fetchone()):
             raise AuthorityRefusal('stale_generation')
-        conn.execute("UPDATE session_admissions SET status='queued',owner_epoch=?,generation=NULL,transcript_mark=NULL "
+        conn.execute("UPDATE session_admissions SET status='queued',owner_epoch=?,generation=NULL,"
+                     "transcript_mark=NULL,transcript_target=NULL "
                      "WHERE admission_id=? AND status='started'", (queued_owner_epoch, admission_id))
         conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (generation - 1, row['target_session_id']))
         return _row(_admission(conn, admission_id))

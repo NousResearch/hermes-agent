@@ -4,6 +4,12 @@ import { notify } from '@/store/notifications'
 import { branchThroughRowId } from './branch-boundary'
 import { toBranchMessages } from './utils'
 
+export type LiveBranchSnapshot = 'completed' | 'progress'
+
+export function branchRpc(count: number | undefined, snapshot: LiveBranchSnapshot | undefined) {
+  return count === undefined && !snapshot ? 'session.branch_whole' : 'session.branch'
+}
+
 export function selectedLiveBranch(messages: ChatMessage[], messageId: string | undefined) {
   const index = messages.findIndex(message => message.id === messageId)
   const prefix = toBranchMessages(messages.slice(0, index + 1))
@@ -28,10 +34,11 @@ interface LiveBranchSelection {
 }
 
 export async function resolveLiveBranch({ messages, messageId, describe, contextDrift, copy }: LiveBranchSelection) {
-  const prefix = selectedLiveBranch(messages, messageId)
+  const snapshot: LiveBranchSnapshot = messageId ? 'completed' : 'progress'
+  const prefix = messageId ? selectedLiveBranch(messages, messageId) : []
   const owner = await describe.catch(() => null)
 
-  if (!Array.isArray(owner?.capabilities) || !owner.capabilities.includes('branch-completed-v1')) {
+  if (!Array.isArray(owner?.capabilities) || !owner.capabilities.includes(`branch-${snapshot}-v1`)) {
     notify({ kind: 'warning', title: copy.sessionBusy, message: copy.branchStopCurrent })
 
     return null
@@ -43,5 +50,5 @@ export async function resolveLiveBranch({ messages, messageId, describe, context
     notify({ kind: 'warning', title: copy.nothingToBranch, message: copy.branchNoText })
   }
 
-  return prefix
+  return prefix ? { prefix, snapshot } : null
 }

@@ -11,6 +11,7 @@ from persistence.core.errors import AuthorityRefusal
 from session_rules.route_entries import Platform, SessionEntry, SessionSource, _now, build_session_key
 
 from .._schema import TITLE_SOURCE_DERIVED, TITLE_SOURCE_USER
+from ._branch_progress import mark_interrupted_fork, progress_boundary
 from ._runtime import _json
 from ._branch_snapshot import check_branch_snapshot
 from ._runtime_guards import require_target_advanceable
@@ -59,9 +60,11 @@ def compress_in_transaction(holder, conn, session_id, payload, prepared):
 
 
 def branch_boundary(holder, conn, owner, target, payload):
+    if payload.get('snapshot') == 'progress':
+        return progress_boundary(holder, conn, owner, target)
     through = _branch_boundary(conn, target, payload.get('through_message_id'))
     check_branch_snapshot(holder, conn, owner, target, payload, through)
-    return through
+    return through, False
 
 
 def _branch_boundary(conn, target, through):
@@ -115,7 +118,7 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
     target = validate_local_lineage(conn, saved)
     if prepared and prepared['snapshot']['target'] != target:
         raise AuthorityRefusal('revision_conflict')
-    boundary = branch_boundary(holder, conn, session_id, target, payload)
+    boundary, interrupted = branch_boundary(holder, conn, session_id, target, payload)
     request_id = prepared['request_id'] if prepared else 'branch:' + uuid.uuid4().hex
     child = local_session_id(saved['profile_id'], saved['principal_id'], request_id)
     policy = _child_policy(saved['policy'], child, prepared)
@@ -140,6 +143,10 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
         [target, boundary])
     _clone_message_rows(holder, conn, ids, session_id=child)
     conn.execute('UPDATE sessions SET message_count=?,tool_call_count=? WHERE id=?', (len(ids), tools, child))
+    projection = {'branched_session_id': child, 'copied_messages': len(ids)}
+    if interrupted:
+        mark_interrupted_fork(holder, conn, child)
+        projection['snapshot_truncated'] = True
     from ..conversation._store.titles import _set_session_title_in_transaction
     if payload.get('title'):
         _set_session_title_in_transaction(holder, conn, child, payload['title'], source=TITLE_SOURCE_USER)
@@ -158,7 +165,7 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
     conn.execute("INSERT INTO gateway_routing(scope,session_key,entry_json,updated_at) VALUES('',?,?,?)",
                  (route, _json(entry.to_dict()), now.timestamp()))
     conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)', (POLICY_PREFIX + child, _json(receipt)))
-    return {session_id}, {'branched_session_id': child, 'copied_messages': len(ids)}
+    return {session_id}, projection
 
 
 def reset_in_transaction(holder, conn, session_id, payload):

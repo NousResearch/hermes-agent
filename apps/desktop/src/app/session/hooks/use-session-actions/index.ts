@@ -161,7 +161,7 @@ import { branchCreateKey } from './branch-create-key'
 import type { SessionCreateOverrides } from './create-overrides'
 import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this-run'
 import { captureDisplayHydration } from './display-hydration'
-import { branchUsesForeground, mayRetryBranchWithLegacyMethod, resolveLiveBranch } from './live-branch'
+import { branchRpc, branchUsesForeground, type LiveBranchSnapshot, mayRetryBranchWithLegacyMethod, resolveLiveBranch } from './live-branch'
 import { reconcilePersistedLiveTurn } from './persisted-live-turn'
 import { provisionalTranscriptPaint, transcriptRestScope } from './provisional-transcript'
 import { rememberedOwnerForResume } from './remembered-owner'
@@ -2558,7 +2558,7 @@ export function useSessionActions({
       branchCount?: number,
       ownerRoute?: SessionOwnerRoute,
       idempotencyKey?: string,
-      snapshot?: 'completed'
+      snapshot?: LiveBranchSnapshot
     ): Promise<boolean> => {
       creatingSessionRef.current = true
 
@@ -2623,7 +2623,7 @@ export function useSessionActions({
           createFlight = (
             sourceSessionId
               ? requestBranchGateway<SessionCreateResponse>(
-                  branchCount === undefined ? 'session.branch_whole' : 'session.branch',
+                  branchRpc(branchCount, snapshot),
                   branchParams
                 ).catch(err => {
                   if (!mayRetryBranchWithLegacyMethod(snapshot, isMissingRpcMethod(err))) {
@@ -2825,16 +2825,8 @@ export function useSessionActions({
         return false
       }
 
-      if (busy && !messageId) {
-        notify({ kind: 'warning', title: copy.sessionBusy, message: copy.branchStopCurrent })
 
-        return false
-      }
-
-      // Message-level branches still need the local message id to choose their
-      // prefix. Whole-chat branches send only the parent identity below; the
-      // backend reads the durable display projection without materializing it in
-      // the renderer.
+      // Only message-level branches need a renderer-selected boundary.
       let authoritativeMessages: ChatMessage[] | null = null
       const profile = await resolveSessionProfile(storedSessionId)
 
@@ -2849,13 +2841,13 @@ export function useSessionActions({
           ? requestGatewayForAgent<{ capabilities?: string[] }>(ownerRoute.connectionId, ownerRoute.profile, 'runtime.describe', {})
           : requestGateway<{ capabilities?: string[] }>('runtime.describe', profile ? { profile } : {})
 
-        const prefix = await resolveLiveBranch({ messages, messageId, describe, contextDrift, copy })
+        const selected = await resolveLiveBranch({ messages, messageId, describe, contextDrift, copy })
 
-        if (!prefix) { return false }
+        if (!selected) { return false }
         clearNotifications()
 
-        return forkBranch(prefix, runtimeId, storedSessionId, cwd?.trim(), profile, prefix.length,
-          ownerRoute, undefined, 'completed')
+        return forkBranch(selected.prefix, runtimeId, storedSessionId, cwd?.trim(), profile, selected.prefix.length || undefined,
+          ownerRoute, undefined, selected.snapshot)
       }
 
       if (messageId && storedSessionId) {

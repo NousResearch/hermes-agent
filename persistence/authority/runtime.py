@@ -148,7 +148,7 @@ class Branch(_Command):
     title: str | None = None
     through_message_id: int | None = None
     mcp_servers_fingerprint: str | None = None
-    snapshot: Literal["completed"] | None = None
+    snapshot: Literal["completed", "progress"] | None = None
     operation: ClassVar[str] = "branch"
 
     def payload(self) -> dict[str, Any]:
@@ -310,12 +310,11 @@ def _parse_branch(operation: str, payload: dict[str, Any]) -> MutationCommand | 
     through = payload.get("through_message_id")
     if "through_message_id" in payload and not (type(through) is int and through > 0):
         return None
-    if "snapshot" in payload:
-        if payload["snapshot"] != "completed" or through is None:
-            return None
-        return Branch(title=payload.get("title"), through_message_id=through,
-                      mcp_servers_fingerprint=fingerprint, snapshot="completed")
-    return Branch(title=payload.get("title"), through_message_id=through, mcp_servers_fingerprint=fingerprint)
+    snapshot = payload.get("snapshot")
+    if "snapshot" in payload and (snapshot, through is not None) not in (("completed", True), ("progress", False)):
+        return None
+    return Branch(title=payload.get("title"), through_message_id=through,
+                  mcp_servers_fingerprint=fingerprint, snapshot=snapshot)
 
 
 def _parse_policy(operation: str, payload: dict[str, Any]) -> MutationCommand | None:

@@ -1,6 +1,7 @@
 import type { SessionOwnerRoute } from '@/store/session-request-router'
 
 import { branchThroughRowId } from './branch-boundary'
+import type { LiveBranchSnapshot } from './live-branch'
 import type { BranchMessage } from './utils'
 
 interface BranchCreateKeyInput {
@@ -10,7 +11,7 @@ interface BranchCreateKeyInput {
   ownerRoute?: SessionOwnerRoute
   parentStoredId: null | string
   profile?: null | string
-  snapshot?: 'completed'
+  snapshot?: LiveBranchSnapshot
   sourceSessionId: null | string
 }
 

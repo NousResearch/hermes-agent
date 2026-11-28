@@ -62,8 +62,7 @@ export interface GatewayEventDeps {
     payload: GatewayEventPayload | undefined,
     phase: 'running' | 'complete',
     sourceEventType?: string,
-    occurredAt?: number,
-    completionKey?: string
+    occurredAt?: number
   ) => void
 }
 
@@ -72,8 +71,6 @@ export interface GatewayEventDeps {
 export interface GatewayEventContext {
   deps: GatewayEventDeps
   event: GatewayEvent
-  /** Scoped identity of a sequenced live completion, not a sequence cutoff. */
-  completionKey?: string
   payload: GatewayEventPayload | undefined
   /** Routed session id (explicit, pinned unscoped stream, or active fallback). */
   sessionId: null | string

@@ -2,40 +2,17 @@ import { type GatewayEvent, registryBackendScopeKey } from '@hermes/shared'
 
 import type { GatewayEventPayload } from '@/lib/chat-messages'
 
-import type { GatewayEventDeps } from './types'
-
-/** Per (backend, session, replay epoch) sequence cursor; `run` counts observed counter resets. */
-export type ToolSequenceRuns = Map<string, { high: number; run: number }>
-
-export interface CompletionOwnership {
-  /** Scoped identity of this sequenced `tool.complete`, stored on the occurrence it completes. */
-  key?: string
-  /** A loaded occurrence already applied this exact completion; drop the copy. */
-  owned: boolean
-}
-
-const UNOWNED: CompletionOwnership = { owned: false }
-
 /**
- * Identify a sequenced live `tool.complete` so a delayed copy cannot complete a
- * newer pending occurrence that reuses the same tool ID. The backend restarts a
- * session's counter at 1 when the session leaves its replay ring, so only an
- * observed `message.start` at/below the high-water mark opens a new run; an old
- * completion never does.
+ * Per (backend, session, replay epoch) sequence cursor. `run` counts observed
+ * counter resets; `completed` holds the completions this run already admitted.
  */
-export function noteCompletionOwnership(
-  runs: ToolSequenceRuns,
-  event: GatewayEvent,
-  payload: GatewayEventPayload | undefined,
-  sessionId: null | string,
-  states: GatewayEventDeps['sessionStateByRuntimeIdRef']['current']
-): CompletionOwnership {
-  const seq = event.seq
+export type ToolSequenceRuns = Map<string, { completed: Set<string>; high: number; run: number }>
 
-  if (!sessionId || typeof seq !== 'number' || !Number.isFinite(seq)) {
-    return UNOWNED
-  }
+// Bounds one run's ledger; the oldest identity is evicted first.
+const COMPLETED_PER_RUN = 1024
 
+/** Advance the scope's cursor; a `message.start` at/below its high-water mark opens a new run. */
+function advanceCursor(runs: ToolSequenceRuns, event: GatewayEvent, sessionId: string, seq: number) {
   const scope = JSON.stringify([
     registryBackendScopeKey(event.connectionId ?? null, event.profile ?? null),
     sessionId,
@@ -45,23 +22,53 @@ export function noteCompletionOwnership(
   const cursor = runs.get(scope)
 
   if (!cursor) {
-    runs.set(scope, { high: seq, run: 0 })
-  } else if (event.type === 'message.start' && seq <= cursor.high) {
+    const opened = { completed: new Set<string>(), high: seq, run: 0 }
+    runs.set(scope, opened)
+
+    return opened
+  }
+
+  if (event.type === 'message.start' && seq <= cursor.high) {
     cursor.run += 1
     cursor.high = seq
+    cursor.completed.clear()
   } else {
     cursor.high = Math.max(cursor.high, seq)
   }
 
+  return cursor
+}
+
+/**
+ * Whether this sequenced live `tool.complete` was already admitted, so a
+ * delayed copy cannot complete a newer pending occurrence that reuses the same
+ * tool ID. The ledger lives here, not on the tool part, because a settled turn
+ * is rebuilt from history and history carries no live event identity. The
+ * backend restarts a session's counter at 1 when the session leaves its replay
+ * ring, so only an observed `message.start` at/below the high-water mark opens
+ * a new run (retiring the old run's identities, which no later event can
+ * produce); an old completion never does.
+ */
+export function isOwnedCompletion(
+  runs: ToolSequenceRuns,
+  event: GatewayEvent,
+  payload: GatewayEventPayload | undefined,
+  sessionId: null | string
+): boolean {
+  const seq = event.seq
+
+  if (!sessionId || typeof seq !== 'number' || !Number.isFinite(seq)) {
+    return false
+  }
+
+  const cursor = advanceCursor(runs, event, sessionId, seq)
   const toolId = payload?.tool_id || payload?.tool_call_id || payload?.id
 
   if (event.type !== 'tool.complete' || !toolId) {
-    return UNOWNED
+    return false
   }
 
   const key = JSON.stringify([
-    scope,
-    runs.get(scope)?.run ?? 0,
     event.authority_epoch ?? null,
     event.execution_generation ?? null,
     event.admission_id ?? null,
@@ -69,13 +76,15 @@ export function noteCompletionOwnership(
     toolId
   ])
 
-  const owned = Boolean(
-    states
-      .get(sessionId)
-      ?.messages.some(message =>
-        message.parts.some(part => part.type === 'tool-call' && part.toolCompletionKey === key)
-      )
-  )
+  if (cursor.completed.has(key)) {
+    return true
+  }
 
-  return { key, owned }
+  cursor.completed.add(key)
+
+  if (cursor.completed.size > COMPLETED_PER_RUN) {
+    cursor.completed.delete(cursor.completed.values().next().value ?? key)
+  }
+
+  return false
 }

@@ -173,14 +173,7 @@ export function handleToolEvent(ctx: GatewayEventContext): boolean {
       const pendingProduction =
         !event.replayed && Boolean(toolCallOwnerMessageId(state?.messages ?? [], payload, 'complete'))
 
-      upsertToolCall(
-        sessionId,
-        toTodoPayload(payload) ?? payload,
-        'complete',
-        event.type,
-        occurredAt,
-        ctx.completionKey
-      )
+      upsertToolCall(sessionId, toTodoPayload(payload) ?? payload, 'complete', event.type, occurredAt)
 
       noteToolOutcome(ctx, sessionId, state?.cwd ?? '', pendingProduction)
 

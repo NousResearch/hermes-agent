@@ -17,7 +17,7 @@ import { isSessionGone } from '@/store/session-gone-latch'
 import { noteSessionEvent } from '@/store/session-states'
 import { setSessionDraftingTool } from '@/store/tool-drafting'
 
-import { noteCompletionOwnership, type ToolSequenceRuns } from './completion-ownership'
+import { isOwnedCompletion, type ToolSequenceRuns } from './completion-ownership'
 import { handleDeferredPickEvent } from './deferred-pick'
 import { handleDesktopBridgeEvent } from './desktop-bridge'
 import { handleFreeTierEvent } from './free-tier'
@@ -275,17 +275,9 @@ export function useGatewayEventHandler(deps: GatewayEventDeps) {
         return
       }
 
-      const completion = noteCompletionOwnership(
-        toolSequenceRuns.current,
-        event,
-        payload,
-        sessionId,
-        sessionStateByRuntimeIdRef.current
-      )
-
       // The finished occurrence owns this copy, even across a user/turn
       // boundary. Reject it before a newer pending reuse can claim it.
-      if (completion.owned) {
+      if (isOwnedCompletion(toolSequenceRuns.current, event, payload, sessionId)) {
         return
       }
 
@@ -319,7 +311,6 @@ export function useGatewayEventHandler(deps: GatewayEventDeps) {
       const ctx: GatewayEventContext = {
         deps,
         event,
-        completionKey: completion.key,
         payload,
         sessionId,
         explicitSid,

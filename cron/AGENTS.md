@@ -146,8 +146,10 @@ non-success attempts on a task (default 2) the dispatcher auto-blocks it to stop
 worker exit of `KANBAN_TERMINAL_PROVIDER_EXIT_CODE` (78 — credential revoked, model gone; the
 worker's own `failure_reason` classification via `cli._TERMINAL_PROVIDER_REASONS`) trips it on
 the first attempt, sticky, because no retry can heal it (#114587). A consent refusal exits
-`KANBAN_NEEDS_INPUT_EXIT_CODE` (79 — an approval prompt or protected-write gate no headless
-worker can answer, typed from the turn's gate-refused tool results) and blocks the card as
+`KANBAN_NEEDS_INPUT_EXIT_CODE` (79 — a human-answer gate no headless worker can clear: an
+approval prompt, a protected-write gate, a denied action or a delivery failure, typed from
+the turn's gate-refused tool results; deny-mode command denials are NOT booked — the config
+answered and the worker routes around them) and blocks the card as
 `needs_input` WITHOUT spending the failure budget: only a human answer heals it (#160963).
 Process-identity note: `kanban --preserve-cache` contains "serve" — never classify processes by argv
 substring (root). Worker liveness is `(worker_pid, worker_started_at)` — the start-time fingerprint

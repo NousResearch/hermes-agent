@@ -104,6 +104,25 @@ class TestVerboseCommand:
             "tool_progress"] == "new"
 
     @pytest.mark.asyncio
+    async def test_help_advertises_only_modes_the_messaging_handler_accepts(self, tmp_path, monkeypatch):
+        """With the gate on, every mode `/help` lists for /verbose sets that mode (no usage reply)."""
+        import re
+
+        from hermes_cli import commands
+        hermes_home = tmp_path / "hermes"
+        hermes_home.mkdir()
+        (hermes_home / "config.yaml").write_text("display:\n  tool_progress_command: true\n", encoding="utf-8")
+        monkeypatch.setattr(gateway_run, "_hermes_home", hermes_home)
+        monkeypatch.setattr(commands, "_resolve_config_gates", lambda: {"verbose"})
+        line = next(line for line in commands.gateway_help_lines() if line.startswith("`/verbose"))
+        modes = re.search(r"\[([^\]]+)\]", line).group(1).split("|")
+        assert modes
+        runner = _make_runner()
+        for mode in modes:
+            result = await runner._handle_verbose_command(_make_event(f"/verbose {mode}"))
+            assert f"**{mode.upper()}**" in result, (mode, result)
+
+    @pytest.mark.asyncio
     async def test_quoted_false_keeps_command_disabled(self, tmp_path, monkeypatch):
         """Quoted false must not enable the /verbose gateway command."""
         hermes_home = tmp_path / "hermes"

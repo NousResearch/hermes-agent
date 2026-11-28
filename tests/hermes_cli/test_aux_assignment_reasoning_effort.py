@@ -50,3 +50,15 @@ def test_unknown_level_is_rejected_and_reset_clears_overrides(saved):
     cfg["auxiliary"]["vision"]["reasoning_effort"] = "high"
     _apply_aux_assignment_sync(cfg, "", "", "__reset__", "", "", reasoning_effort=_UNSET)
     assert all("reasoning_effort" not in slot for slot in cfg["auxiliary"].values())
+
+
+def test_aux_assignment_can_follow_current_session_model(saved):
+    cfg = {"auxiliary": {"compression": {
+        "provider": "custom:douyu", "model": "gpt-6-luna",
+        "base_url": "https://example.test/v1", "api_key": "secret",
+    }}}
+
+    _apply_aux_assignment_sync(cfg, "auto", "", "compression", "", "")
+
+    assert cfg["auxiliary"]["compression"] == {"provider": "auto", "model": ""}
+    assert saved["auxiliary"]["compression"] == {"provider": "auto", "model": ""}

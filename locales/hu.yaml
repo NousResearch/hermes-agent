@@ -165,6 +165,7 @@ gateway:
     codex_incomplete: "⚠️ A Codex app-server tömörítése nem fejeződött be — a szál változatlan. Nézd meg az app-server naplóit, próbáld újra a /compress parancsot, vagy /reset a tiszta munkamenethez."
   debug:
     upload_failed: "✗ Nem sikerült feltölteni a hibakeresési jelentést: {error}"
+    upload_failed_hint: "Futtasd a `hermes debug share --nous` parancsot egy terminálban azon a gépen, amelyen a Hermes fut, hogy inkább a teljes naplókat küldd el privátan (Nous belső tárhely, csak a Nous munkatársai és az engedélyezett Discord-moderátorok láthatják), vagy használd a Send diagnostics funkciót az asztali alkalmazásban. Futtasd ott a `hermes debug share --local` parancsot, hogy feltöltés nélkül kiírd a jelentést."
     header: "**Hibakeresési jelentés feltöltve:**"
     auto_delete: "⏱ A beillesztések 6 óra múlva automatikusan törlődnek."
     full_logs_hint: "Teljes naplók feltöltéséhez használd a `hermes debug share --nous` parancsot a CLI-ből."

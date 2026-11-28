@@ -162,6 +162,7 @@ gateway:
     codex_incomplete: "⚠️ Níor críochnaíodh dlúthú app-server Codex — tá an snáithe gan athrú. Seiceáil logaí an app-server, bain triail eile as /compress, nó /reset le haghaidh seisiún glan."
   debug:
     upload_failed: "✗ Theip ar uaslódáil tuairisce dífhabhtaithe: {error}"
+    upload_failed_hint: "Rith `hermes debug share --nous` i dteirminéal ar an meaisín ina bhfuil Hermes ag rith chun na logaí iomlána a sheoladh go príobháideach ina ionad (stóras inmheánach Nous, ar fáil do fhoireann Nous agus do mhodhnóirí Discord ceadaithe amháin), nó úsáid Send diagnostics san aip deisce. Rith `hermes debug share --local` ansin chun an tuairisc a phriontáil gan í a uaslódáil."
     header: "**Tuairisc dhífhabhtaithe uaslódáilte:**"
     auto_delete: "⏱ Scriosfar na pastes go huathoibríoch i 6 huaire."
     full_logs_hint: "Le haghaidh uaslódálacha logála iomlána, úsáid `hermes debug share --nous` ón CLI."

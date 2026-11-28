@@ -162,6 +162,7 @@ gateway:
     codex_incomplete: "⚠️ لم يكتمل ضغط Codex app-server — السلسلة لم تتغيّر. راجع سجلات الـ app-server، أو أعد المحاولة بـ /compress، أو استخدم /reset لجلسة نظيفة."
   debug:
     upload_failed: "✗ فشل رفع تقرير التصحيح: {error}"
+    upload_failed_hint: "شغّل `hermes debug share --nous` في الطرفية على الجهاز الذي يشغّل Hermes لإرسال السجلات الكاملة بشكل خاص بدلًا من ذلك (تخزين داخلي لدى Nous، لا يراه إلا موظفو Nous ومشرفو Discord المصرّح لهم)، أو استخدم Send diagnostics في تطبيق سطح المكتب. شغّل `hermes debug share --local` هناك لطباعة التقرير دون رفعه."
     header: "**تم رفع تقرير التصحيح:**"
     auto_delete: "⏱ ستُحذف اللصقات تلقائيًا خلال 6 ساعات."
     full_logs_hint: "لرفع السجلات الكاملة، استخدم `hermes debug share --nous` من واجهة الأوامر."

@@ -97,3 +97,23 @@ def test_should_stream_is_off_for_any_external_process_profile(monkeypatch):
 
     assert _should_stream(make("acme-acp")) is False
     assert _should_stream(make("acme-http")) is True
+
+
+def test_acp_marker_streams_only_when_the_profile_declares_support(monkeypatch):
+    """An ``acp://`` marker keeps streaming off unless the profile opts in with
+    ``supports_streaming=True`` — the shared ACP client can only chunk a finished reply,
+    but a profile with its own live transport should not be blocked by the scheme."""
+    from agent.turn_api_call import _should_stream
+    from providers.base import ProviderProfile
+
+    profiles = {
+        "plain-acp": ProviderProfile(name="plain-acp", auth_type="external_process", base_url="acp://plain"),
+        "live-acp": ProviderProfile(name="live-acp", auth_type="external_process", base_url="acp://live",
+                                    supports_streaming=True),
+    }
+    monkeypatch.setattr("providers.get_provider_profile", lambda name: profiles.get(name))
+    make = lambda provider: SimpleNamespace(
+        provider=provider, base_url=profiles[provider].base_url, _has_stream_consumers=lambda: True)
+
+    assert _should_stream(make("plain-acp")) is False
+    assert _should_stream(make("live-acp")) is True

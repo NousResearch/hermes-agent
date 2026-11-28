@@ -1800,8 +1800,8 @@ def recover_for_platform(name: Optional[str]) -> None:
     now (its ``installing`` marker) is waited for on
     the installer lock (bounded, :func:`startup_lock_wait`), then rechecked; one still owed (:func:`_pending` for this row
     only: never over a removal) is installed through :func:`_install_one`, which takes the same lock and
-    rechecks under it. Starts no adapter (the send resolves its config as before). Outcomes print to stderr."""
-    from hermes_cli.default_plugins import installer_lock, installing_marker
+    rechecks under it. Starts no adapter (the send resolves its config as before). Outcomes print to stderr,
+    an unreadable installer lock included, so ``hermes send --json`` still prints the send's own JSON result."""
     from hermes_constants import get_hermes_home
     feature = _platform_feature(str(name or "").strip().lower())
     home = Path(get_hermes_home())
@@ -1812,6 +1812,17 @@ def recover_for_platform(name: Optional[str]) -> None:
 
     def say(message: str) -> None:
         print(message, file=sys.stderr)
+    try:
+        _recover_platform_plugin(home, feature, say=say)
+    except OSError as exc:  # the shared installer lock or its cache dir is unreadable: the send still answers
+        say(f"  ⚠ {feature.label}: could not check on the '{feature.plugin}' plugin install ({exc}); "
+            "sending without it.")
+
+
+def _recover_platform_plugin(home: Path, feature: LeftCoreFeature, *, say: Callable[[str], None]) -> None:
+    """:func:`recover_for_platform`'s wait-then-install for one row; ``OSError`` from the installer lock
+    propagates to the caller."""
+    from hermes_cli.default_plugins import installer_lock, installing_marker
     if installing_marker(home, feature.plugin).exists() and not _installed_for_good(home, feature.plugin):
         try:
             with installer_lock(startup_lock_wait(gateway_start=False)):

@@ -438,7 +438,10 @@ def _verify_and_restore_one_state_db(home: Path, *, label: str, snapshot_id: str
         if ok.get("valid"):
             logger.debug("Post-update state.db integrity OK (%s): %s", label, ok.get("message"))
             return
-        if ok.get("valid") is None:
+        # size=None: the live file's stat() failed after exists() passed (it moved or its parent
+        # lost search permission for a moment), so no bytes were examined. That is no evidence of
+        # corruption and must not roll back rows written after this update's snapshot.
+        if ok.get("valid") is None or ok.get("size") is None:
             print(f"  ⚠ state.db verification deferred ({label}): {ok.get('message', 'unknown error')}")
             return
         print()

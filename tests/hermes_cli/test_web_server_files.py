@@ -1181,6 +1181,62 @@ def test_managed_writes_refuse_sensitive_paths(forced_files_client):
     assert client.request("DELETE", "/api/files", json={"path": str(plain)}).status_code == 200
 
 
+def test_recursive_delete_refuses_a_tree_that_contains_a_sensitive_file(forced_files_client):
+    """Deleting a parent must not remove a credential file the direct delete already refuses."""
+    client, root = forced_files_client
+    root.mkdir(parents=True, exist_ok=True)
+    nested = root / "notes"
+    nested.mkdir()
+    secret = nested / ".env"
+    secret.write_text("SECRET=1")
+    (nested / "plain.txt").write_text("ok")
+    config = root / "proj" / "sub" / "config.yaml"
+    config.parent.mkdir(parents=True)
+    config.write_text("model: safe\n")
+    token = root / "box" / "mcp-tokens" / "github.json"
+    token.parent.mkdir(parents=True)
+    token.write_text("{}\n")
+
+    for parent, survivor in ((nested, secret), (root / "proj", config), (root / "box", token)):
+        deleted = client.request("DELETE", "/api/files", json={"path": str(parent), "recursive": True})
+        assert deleted.status_code == 403, parent
+        assert survivor.is_file()
+
+    scratch = root / "scratch"
+    scratch.mkdir()
+    (scratch / "plain.txt").write_text("ok")
+    deleted = client.request("DELETE", "/api/files", json={"path": str(scratch), "recursive": True})
+    assert deleted.status_code == 200
+    assert not scratch.exists()
+
+
+@pytest.mark.require_symlinks
+def test_recursive_delete_unlinks_a_plain_symlink_and_keeps_its_target(forced_files_client):
+    """rmtree removes the link, not the file it names, so a plain alias does not block the parent."""
+    client, root = forced_files_client
+    root.mkdir(parents=True, exist_ok=True)
+    secret = root / ".env"
+    secret.write_text("SECRET=1")
+    folder = root / "folder"
+    folder.mkdir()
+    (folder / "alias.txt").symlink_to(secret)
+
+    deleted = client.request("DELETE", "/api/files", json={"path": str(folder), "recursive": True})
+    assert deleted.status_code == 200
+    assert not folder.exists()
+    assert secret.read_text() == "SECRET=1"
+
+    named = root / "named"
+    named.mkdir()
+    plain = root / "plain.txt"
+    plain.write_text("ok")
+    (named / ".env").symlink_to(plain)
+    deleted = client.request("DELETE", "/api/files", json={"path": str(named), "recursive": True})
+    assert deleted.status_code == 403
+    assert (named / ".env").is_symlink()
+    assert plain.read_text() == "ok"
+
+
 @pytest.mark.require_symlinks
 def test_managed_writes_refuse_sensitive_paths_through_symlinks(forced_files_client):
     """A link in either direction is refused: an ordinary name pointing at a credential file,

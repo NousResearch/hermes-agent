@@ -4,6 +4,7 @@ delete-with-confirmation; numbered-list fallback when curses is unavailable (Win
 from typing import Optional
 from wcwidth import wcwidth, wcswidth
 
+from hermes_cli.curses_ui import read_key
 from hermes_cli.timefmt import relative_time as _relative_time
 from persistence.core.errors import SessionWriteGuarded
 
@@ -364,7 +365,7 @@ class _CursesBrowser:
                 return
             self._draw(stdscr, max_y, max_x)
             stdscr.refresh()
-            key = self._read_keyboard_key(stdscr) if self.keyboard_navigation else stdscr.getch()
+            key = self._read_keyboard_key(stdscr) if self.keyboard_navigation else read_key(stdscr)
             if self._handle_key(key):
                 return
 

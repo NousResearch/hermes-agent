@@ -19,8 +19,10 @@ def per_wire(monkeypatch):
 
     class PerWire(ProviderProfile):
         def api_mode_for_model(self, model, *, api_key=None):
-            if model.startswith("broken"):
+            if model.startswith("broken") or (model.startswith("keyed") and api_key):
                 raise RuntimeError("live catalog unavailable")
+            if model.startswith("keyed"):
+                return "anthropic_messages"
             return "codex_responses" if model.startswith("gpt-5") else None
 
     providers.list_providers()  # discovery first, so the fake survives it
@@ -44,7 +46,9 @@ def _pin(rp, monkeypatch, api_mode):
     ("chat_completions", "gpt-5.6-sol", "codex_responses"),  # the hook's wire beats the pinned one
     ("codex_responses", "claude-y", "codex_responses"),      # hook None keeps the persisted value
     ("anthropic_messages", "claude-y", "anthropic_messages"),
-    ("codex_responses", "broken-z", "chat_completions"),     # a raising hook degrades to the declared wire
+    ("codex_responses", "broken-z", "codex_responses"),      # a raising hook keeps the persisted value
+    (None, "broken-z", "chat_completions"),                  # ... or degrades to the declared wire
+    ("codex_responses", "keyed-x", "anthropic_messages"),    # a failed keyed lookup keeps the keyless wire
 ])
 def test_persisted_api_mode_yields_to_the_per_model_wire(per_wire, monkeypatch, persisted, model, api_mode):
     _pin(per_wire, monkeypatch, persisted)
@@ -52,14 +56,18 @@ def test_persisted_api_mode_yields_to_the_per_model_wire(per_wire, monkeypatch, 
     assert per_wire.resolve_runtime_provider(requested="perwire", target_model=model)["api_mode"] == api_mode
 
 
-def test_runtime_and_model_switch_agree_on_a_pinned_provider(per_wire, monkeypatch):
+@pytest.mark.parametrize(("persisted", "model", "api_mode"), [
+    ("chat_completions", "gpt-5.5", "codex_responses"),
+    ("codex_responses", "keyed-x", "anthropic_messages"),  # a failed keyed lookup keeps the keyless wire
+])
+def test_runtime_and_model_switch_agree_on_a_pinned_provider(per_wire, monkeypatch, persisted, model, api_mode):
     """``/model`` already ignores the persisted wire for per-model providers; runtime resolution must match."""
     from hermes_cli.model_switch import model_derived_api_mode
 
-    _pin(per_wire, monkeypatch, "chat_completions")
+    _pin(per_wire, monkeypatch, persisted)
 
-    resolved = per_wire.resolve_runtime_provider(requested="perwire", target_model="gpt-5.5")["api_mode"]
-    assert model_derived_api_mode("perwire", "gpt-5.5", "sk-fake") == resolved == "codex_responses"
+    resolved = per_wire.resolve_runtime_provider(requested="perwire", target_model=model)["api_mode"]
+    assert model_derived_api_mode("perwire", model, "sk-fake") == resolved == api_mode
 
 
 def test_pool_credentials_follow_the_per_model_wire(per_wire, monkeypatch):

@@ -274,7 +274,8 @@ def _per_model_profile(provider: str) -> Any:
 def _profile_runtime_api_mode(provider: str, model_cfg: dict[str, Any], api_key: str, *,
                               target_model: Optional[str] = None) -> str:
     """api_mode for a provider that routes per model: the profile's per-model wire (decided with the live
-    key) wins, then a persisted ``model.api_mode``, then the profile's declared ``api_mode``."""
+    key, else keyless when that lookup fails) wins, then a persisted ``model.api_mode``, then the
+    profile's declared ``api_mode``."""
     from agent.provider_route_hooks import model_api_mode
     profile = _per_model_profile(provider)
     configured_mode = _configured_api_mode(provider, model_cfg)
@@ -285,8 +286,10 @@ def _profile_runtime_api_mode(provider: str, model_cfg: dict[str, Any], api_key:
     model_name = str(_effective_model(model_cfg, target_model)).strip()
     # A persisted api_mode was written for whichever model was picked first, so it never overrides the
     # per-model wire: a stale codex_responses silently drops reasoning content (#46527), a stale
-    # chat_completions 400s Responses-only models (#94881). The hook's None keeps it.
-    per_model = model_api_mode(profile, model_name, api_key=api_key) if model_name else None
+    # chat_completions 400s Responses-only models (#94881). The hook's None keeps it, and so does a failed
+    # lookup (after its keyless answer): a raising hook must not turn into the declared wire.
+    per_model = (model_api_mode(profile, model_name, api_key=api_key, declared_on_error=False)
+                 if model_name else None)
     return per_model or configured_mode or profile.api_mode or "chat_completions"
 
 

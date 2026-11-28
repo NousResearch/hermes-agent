@@ -28,6 +28,59 @@ def _admit(store, epoch: int, request_id: str, *, session_id: str = SESSION, pri
     return record
 
 
+def test_durable_steer_admits_and_transfers_atomically_and_replays_after_settlement(backend, scope_a):
+    from persistence.authority.admissions import SteeringTarget
+    store = backend.open(scope_a)
+    epoch = _seed(store)
+    _admit(store, epoch, 'original')
+    claim = store.admissions.claim(epoch=epoch, session_id=SESSION)
+    target = SteeringTarget(epoch, claim.generation, 'steer-candidate')
+    args = dict(epoch=epoch, principal_id=PRINCIPAL, session_id=SESSION, request_id='guide',
+                payload={'text': 'guidance'}, intent='steer', steer=target)
+    transferred, fresh = store.admissions.admit(**args)
+    assert fresh and transferred.admission_id == target.admission_id
+    assert (transferred.status, transferred.outcome, transferred.generation) == ('terminal', 'steering', claim.generation)
+    store.admissions.settle(epoch=epoch, admission_id=claim.admission_id, generation=claim.generation,
+                            outcome='completed', transfers={transferred.admission_id: False})
+    replay, fresh = store.admissions.admit(**args)
+    assert not fresh and replay.admission_id == transferred.admission_id
+    assert replay.status == 'queued'
+    assert store.admissions.claim(epoch=epoch, session_id=SESSION).admission_id == transferred.admission_id
+    with pytest.raises(AuthorityRefusal):
+        store.admissions.admit(**{**args, 'payload': {'text': 'changed'}})
+    restarted_epoch = store.runtime.begin_epoch(instance_id='restarted-owner')
+    replay, fresh = store.admissions.admit(**{**args, 'epoch': restarted_epoch})
+    assert not fresh and replay.admission_id == transferred.admission_id
+
+
+def test_new_durable_steer_stale_target_leaves_no_admission(backend, scope_a):
+    from persistence.authority.admissions import SteeringTarget
+    store = backend.open(scope_a)
+    epoch = _seed(store)
+    for target in (SteeringTarget(epoch, 1, 'idle'), SteeringTarget(epoch + 1, 1, 'epoch')):
+        with pytest.raises(AuthorityRefusal):
+            store.admissions.admit(epoch=epoch, principal_id=PRINCIPAL, session_id=SESSION,
+                                    request_id=target.admission_id, payload={'text': 'guide'}, intent='steer', steer=target)
+    assert store.admissions.list(session_id=SESSION, pending_only=False) == []
+
+
+def test_durable_steer_restart_never_replays_an_uncertain_consumed_ticket(backend, scope_a):
+    from persistence.authority.admissions import SteeringTarget
+    store = backend.open(scope_a)
+    epoch = _seed(store)
+    _admit(store, epoch, 'original')
+    claim = store.admissions.claim(epoch=epoch, session_id=SESSION)
+    args = dict(epoch=epoch, principal_id=PRINCIPAL, session_id=SESSION, request_id='guide',
+                payload={'text': 'guidance'}, intent='steer', steer=SteeringTarget(epoch, claim.generation, 'ticket'))
+    transferred, _ = store.admissions.admit(**args)
+    restarted_epoch = store.runtime.begin_epoch(instance_id='restarted-owner')
+    store.admissions.recover(epoch=restarted_epoch)
+    replay, fresh = store.admissions.admit(**{**args, 'epoch': restarted_epoch})
+    assert not fresh and replay.admission_id == transferred.admission_id
+    assert (replay.status, replay.outcome) == ('terminal', 'interrupted')
+    assert not any(row.status == 'queued' for row in store.admissions.list(session_id=SESSION, pending_only=False))
+
+
 def test_claim_raises_the_gate_after_the_epoch_and_before_the_session(backend, scope_a):
     store = backend.open(scope_a)
     epoch = _seed(store)

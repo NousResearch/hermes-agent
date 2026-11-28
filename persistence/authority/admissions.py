@@ -38,6 +38,7 @@ __all__ = [
     "QueuedFold",
     "QueuedReplacement",
     "RetryRewriteRefused",
+    "SteeringTarget",
     "TranscriptRewrite",
     "TurnBoundary",
     "UnheldMedia",
@@ -47,6 +48,23 @@ __all__ = [
 
 #: Opaque identity of one admission row (the SQLite backend mints ``uuid4().hex``).
 AdmissionId = NewType("AdmissionId", str)
+
+
+@dataclass(frozen=True, slots=True)
+class SteeringTarget:
+    """A new admission transferred atomically to this running claim; identity is allocated before its write."""
+
+    epoch: int
+    generation: int
+    admission_id: str
+
+    def bind(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Keep the original command and target in retry identity after unread text returns to FIFO."""
+        if (type(self.epoch) is not int or type(self.generation) is not int
+                or self.epoch < 1 or self.generation < 1 or not isinstance(self.admission_id, str) or not self.admission_id):
+            raise AuthorityRefusal('invalid_params')
+        return {**payload, 'durable_steer_v1': {'command': 'steer', 'authority_epoch': self.epoch,
+                                             'execution_generation': self.generation}}
 
 
 class AdmissionIntent(StrEnum):
@@ -248,8 +266,12 @@ class AdmissionRepository(Protocol):
 
     # Writes
 
-    def admit(self, *, epoch: int, principal_id: str, session_id: str, request_id: str, payload: Mapping[str, Any], intent: Literal['queue', 'steer', 'redirect'] = 'queue', gate: AdmissionGate = None, replaces: QueuedReplacement | None = None, supersedes: str | None = None, api_target: ApiTargetClaim | None = None, rewrite: TranscriptRewrite | None = None, hosted: HostedMemberGuard | None = None, fold: QueuedFold | None = None) -> tuple[AdmissionRecord, bool]:
+    def admit(self, *, epoch: int, principal_id: str, session_id: str, request_id: str, payload: Mapping[str, Any], intent: Literal['queue', 'steer', 'redirect'] = 'queue', gate: AdmissionGate = None, replaces: QueuedReplacement | None = None, supersedes: str | None = None, api_target: ApiTargetClaim | None = None, rewrite: TranscriptRewrite | None = None, hosted: HostedMemberGuard | None = None, fold: QueuedFold | None = None, steer: SteeringTarget | None = None) -> tuple[AdmissionRecord, bool]:
         """Admit one input; the bool is ``created``.
+
+        ``steer`` fingerprints the command/target and, for a NEW identity only, requires that exact
+        epoch/generation's started claim before inserting terminal/steering in this same transaction.
+        Exact retries bypass the target check and return their original admission's current state.
 
         The digest covers the target, the payload without the owner's ``surface_v1.client`` stamp (``vocabulary.retry_input``) and the intent; the stored payload keeps the stamp.
 

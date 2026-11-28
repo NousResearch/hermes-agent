@@ -22,6 +22,7 @@ from persistence.authority.admissions import (
     RetryRewriteRefused,
     TranscriptRewrite,
     raise_gate,
+    SteeringTarget,
 )
 from persistence.authority.vocabulary import ADMISSION_QUEUE_MAX, ADMITTED_REQUEST_CONFLICT, admission_fingerprint
 from persistence.conversation.messages import NewMessage, ReplaceMode, RewindPlan
@@ -73,11 +74,16 @@ class AdmitMixin:
 
     def admit(self, *, epoch: int, principal_id: str, session_id: str, request_id: str, payload: Mapping[str, Any], intent: str = "queue", gate: AdmissionGate = None,
               replaces: QueuedReplacement | None = None, supersedes: str | None = None, api_target: ApiTargetClaim | None = None,
-              rewrite: TranscriptRewrite | None = None, hosted: Any = None, fold: QueuedFold | None = None) -> tuple[AdmissionRecord, bool]:
+              rewrite: TranscriptRewrite | None = None, hosted: Any = None, fold: QueuedFold | None = None,
+              steer: SteeringTarget | None = None) -> tuple[AdmissionRecord, bool]:
         for value in (principal_id, session_id, request_id):
             rows.text(value)
         if intent not in ("queue", "steer", "redirect"):
             raise AuthorityRefusal("invalid_params")
+        if steer is not None:
+            if intent != 'steer':
+                raise AuthorityRefusal('invalid_params')
+            payload = steer.bind(payload)
         canonical = rows.encode(payload)
         state = self._state()
         retired = self._tombstone_replay(state.snapshot, epoch, principal_id, session_id, request_id, canonical, intent)
@@ -97,6 +103,10 @@ class AdmitMixin:
                     if saved is None or json.loads(saved) != replaces.admission_id:
                         raise AuthorityRefusal("admission_conflict")
                 return rows.record(old), False
+            if steer is not None and (steer.epoch != epoch or not any(
+                    row['status'] == 'started' and row['owner_epoch'] == epoch and row['generation'] == steer.generation
+                    for row in rows.session_rows(authority, session_id))):
+                raise AuthorityRefusal('stale_generation')
             if sum(1 for row in rows.session_rows(authority, session_id) if row["status"] == "queued") >= ADMISSION_QUEUE_MAX:
                 raise AuthorityRefusal("queue_full")
             raise_gate(gate)
@@ -104,12 +114,14 @@ class AdmitMixin:
             authority = state.snapshot
             meta = authority["meta"]
             meta["admissions_seq"] = meta.get("admissions_seq", 0) + 1
-            admission_id = uuid.uuid4().hex
+            admission_id = steer.admission_id if steer is not None else uuid.uuid4().hex
             row = authority["admissions"][admission_id] = {
                 "admission_id": admission_id, "request_id": request_id, "principal_id": principal_id, "target_session_id": session_id,
                 "lineage": [session_id], "payload": canonical, "digest": digest, "intent": intent, "status": "queued", "outcome": None,
                 "owner_epoch": epoch, "generation": None, "seq": meta["admissions_seq"],
             }
+            if steer is not None:
+                row.update(status='terminal', outcome='steering', generation=steer.generation)
             return rows.record(row), True
 
     def _run_extras(self, authority: dict[str, Any], principal_id: str, session_id: str, request_id: str, replaces: QueuedReplacement | None, supersedes: str | None,

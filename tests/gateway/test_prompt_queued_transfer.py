@@ -29,6 +29,125 @@ async def _drained(authority):
 
 
 @pytest.mark.asyncio
+async def test_conflicting_durable_retry_cannot_remove_an_unread_committed_ticket(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence, source='cli')
+    turn = Turn(monkeypatch)
+    repository = authority.persistence.admissions
+    admit = repository.admit
+    fail_ack = True
+
+    def uncertain_admit(**kwargs):
+        nonlocal fail_ack
+        result = admit(**kwargs)
+        if kwargs.get('steer') is not None and fail_ack:
+            fail_ack = False
+            raise OSError('synthetic failure after admission commit')
+        return result
+
+    monkeypatch.setattr(repository, 'admit', uncertain_admit)
+    with db:
+        await _submit(authority, 'original')
+        await asyncio.wait_for(turn.claimed.wait(), 30)
+        params = dict(text='guidance', submission_id='uncertain-guidance',
+                      execution_generation=authority.executing['s'], expected_authority_epoch=authority.epoch)
+        conn = _connection(authority)
+        try:
+            with pytest.raises(OSError, match='after admission commit'):
+                await _call(conn, 'session.steer', **params)
+            ticket = repository.find(principal_id=conn.actor.subject, session_id='s', request_id='uncertain-guidance')
+            expected = (params['execution_generation'], {ticket.admission_id: False})
+            assert authority.steer_transfers['s'] == expected
+            for change in ({'text': 'changed'}, {'execution_generation': params['execution_generation'] + 1},
+                           {'expected_authority_epoch': authority.epoch + 1}):
+                conflict = await _call(conn, 'session.steer', **{**params, **change})
+                assert 'error' in conflict, conflict
+                assert authority.steer_transfers['s'] == expected
+        finally:
+            turn.release.set()
+            await _drained(authority)
+    assert turn.ran == ['original', 'guidance']
+    assert _ledger(authority.persistence) == [('original', 'terminal', 'completed'),
+                                             ('uncertain-guidance', 'terminal', 'completed')]
+
+
+@pytest.mark.asyncio
+async def test_identical_durable_steers_racing_completion_do_not_leave_an_unsettled_transfer(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence, source='cli')
+    turn = Turn(monkeypatch)
+    entered, release_write = threading.Event(), threading.Event()
+    repository = authority.persistence.admissions
+    admit = repository.admit
+
+    def held_admit(**kwargs):
+        if kwargs.get('steer') is not None:
+            entered.set()
+            assert release_write.wait(30)
+        return admit(**kwargs)
+
+    monkeypatch.setattr(repository, 'admit', held_admit)
+    with db:
+        await _submit(authority, 'original')
+        await asyncio.wait_for(turn.claimed.wait(), 30)
+        params = dict(text='guidance', submission_id='racing-guidance',
+                      execution_generation=authority.executing['s'], expected_authority_epoch=authority.epoch)
+        first = asyncio.create_task(_call(_connection(authority), 'session.steer', **params))
+        second = asyncio.create_task(_call(_connection(authority), 'session.steer', **params))
+        try:
+            await async_wait_until(entered.is_set, timeout=5, what='durable steering reached its transaction')
+            turn.release.set()
+            await async_wait_until(lambda: _ledger(authority.persistence) == [('original', 'terminal', 'completed')],
+                                   timeout=5, what='the original claim settled before admission')
+        finally:
+            release_write.set()
+            turn.release.set()
+        replies = await asyncio.gather(first, second)
+        await _drained(authority)
+        assert all('error' in reply for reply in replies), replies
+        assert _ledger(authority.persistence) == [('original', 'terminal', 'completed')]
+        assert not authority.steer_transfers.get('s', (None, {}))[1]
+
+
+@pytest.mark.asyncio
+async def test_disconnected_durable_steer_finishes_its_commit_and_reconnect_replays_once(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence, source='cli')
+    turn = Turn(monkeypatch)
+    entered, release_write = threading.Event(), threading.Event()
+    repository = authority.persistence.admissions
+    admit = repository.admit
+
+    def held_admit(**kwargs):
+        if kwargs.get('steer') is not None:
+            entered.set()
+            assert release_write.wait(30)
+        return admit(**kwargs)
+
+    monkeypatch.setattr(repository, 'admit', held_admit)
+    with db:
+        await _submit(authority, 'original')
+        await asyncio.wait_for(turn.claimed.wait(), 30)
+        params = dict(text='guidance', submission_id='disconnected-guidance',
+                      execution_generation=authority.executing['s'], expected_authority_epoch=authority.epoch)
+        request = asyncio.create_task(_call(_connection(authority), 'session.steer', **params))
+        try:
+            await async_wait_until(entered.is_set, timeout=5, what='durable steering reached its transaction')
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+            release_write.set()
+            await async_wait_until(lambda: turn.agent.steers == ['guidance'], timeout=5, what='disconnected steer delivered')
+            replay = await _call(_connection(authority), 'session.steer', **params)
+            assert replay['result']['admission_id']
+            assert turn.agent.steers == ['guidance']
+        finally:
+            release_write.set()
+            turn.release.set()
+            await _drained(authority)
+
+
+@pytest.mark.asyncio
 async def test_a_steer_before_the_turn_adopts_its_agent_is_refused_and_the_prompt_still_runs(tmp_path, monkeypatch):
     """Reviewer repro: execution held before adoption, steer, then agent construction fails. The text
     must not be reported steered; the durable queued prompt stays queued and runs in FIFO order."""
@@ -95,7 +214,8 @@ class BufferedAgent(InterruptControlMixin):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('consumed', [True, False])
-async def test_a_steer_settles_steered_only_when_a_drain_of_the_turn_took_it(tmp_path, monkeypatch, consumed):
+@pytest.mark.parametrize('durable', [True, False])
+async def test_a_steer_settles_steered_only_when_a_drain_of_the_turn_took_it(tmp_path, monkeypatch, consumed, durable):
     """Reviewer repro (late steer): the text entered the agent's buffer after the turn's last drain. That
     claim never ran it, so it is not steered: the admission goes back to its FIFO place and runs once as
     its own turn, and the cached agent no longer holds it for an unrelated later turn."""
@@ -116,9 +236,14 @@ async def test_a_steer_settles_steered_only_when_a_drain_of_the_turn_took_it(tmp
     with db:
         await _submit(authority, 'running')
         await asyncio.wait_for(claimed.wait(), 30)
-        queued = await _submit(authority, 'follow-up')
-        reply = await _call(_connection(authority), 'prompt.steer_queued', admission_id=queued.admission_id)
+        if durable:
+            reply = await _call(_connection(authority), 'session.steer', submission_id='follow-up', text='follow-up',
+                                execution_generation=authority.executing['s'], expected_authority_epoch=authority.epoch)
+        else:
+            queued = await _submit(authority, 'follow-up')
+            reply = await _call(_connection(authority), 'prompt.steer_queued', admission_id=queued.admission_id)
         assert 'error' not in reply, reply
+        admission_id = reply['result']['admission_id']
         release.set()
         await _drained(authority)
     assert agent._pending_steer is None, 'an unconsumed steer must not wait for an unrelated later turn'
@@ -126,7 +251,7 @@ async def test_a_steer_settles_steered_only_when_a_drain_of_the_turn_took_it(tmp
         assert (taken, ran) == (['follow-up'], ['running'])
         assert _ledger(authority.persistence) == [('running', 'terminal', 'completed'), ('follow-up', 'terminal', 'steered')]
     else:
-        assert (queued.admission_id, 'steered') not in _completions(frames)
+        assert (admission_id, 'steered') not in _completions(frames)
         assert _ledger(authority.persistence) == [('running', 'terminal', 'completed'), ('follow-up', 'terminal', 'completed')]
         assert ran == ['running', 'follow-up'], 'the returned prompt runs once, as its own turn'
 

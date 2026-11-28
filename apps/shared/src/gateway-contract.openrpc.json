@@ -11896,6 +11896,66 @@
         "title": "CanonicalSnapshotInfo",
         "type": "object"
       },
+      "CanonicalSteerParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "execution_generation": {
+            "title": "Execution Generation",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "submission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Submission Id"
+          },
+          "expected_authority_epoch": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Authority Epoch"
+          }
+        },
+        "required": [
+          "session_id",
+          "execution_generation",
+          "text"
+        ],
+        "title": "CanonicalSteerParams",
+        "type": "object"
+      },
       "CanonicalSteerQueuedParams": {
         "additionalProperties": false,
         "properties": {
@@ -11926,6 +11986,21 @@
         ],
         "title": "CanonicalSteerQueuedParams",
         "type": "object"
+      },
+      "CanonicalSteerResult": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/AdmissionStatus"
+          },
+          {
+            "$ref": "#/components/schemas/CanonicalCorrectionAck"
+          },
+          {
+            "$ref": "#/components/schemas/CanonicalVoiceStopped"
+          }
+        ],
+        "description": "Durable steering returns an admission receipt; callers omitting both new fields keep the legacy verdict.",
+        "title": "CanonicalSteerResult"
       },
       "CanonicalSubmitParams": {
         "additionalProperties": false,
@@ -51664,14 +51739,14 @@
         {
           "name": "params",
           "schema": {
-            "$ref": "#/components/schemas/CanonicalCorrectionParams"
+            "$ref": "#/components/schemas/CanonicalSteerParams"
           }
         }
       ],
       "result": {
         "name": "result",
         "schema": {
-          "$ref": "#/components/schemas/CanonicalCorrectionResult"
+          "$ref": "#/components/schemas/CanonicalSteerResult"
         }
       }
     },

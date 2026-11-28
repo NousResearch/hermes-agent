@@ -9,6 +9,7 @@ import functools
 import logging
 import json
 import threading
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
 from utils import atomic_json_write
@@ -22,6 +23,14 @@ logger = logging.getLogger("gateway.session")
 # "Nothing pinned" sentinel: lets the resolvers tell "resolve from the active scope" from a deliberate
 # ``store._db = x`` (a store handle the readers use as is, or None for the JSONL fallback).
 _DB_UNPINNED = object()
+
+# Floor between snapshot rewrites driven by failed fast-path saves. The rewrite is a diff (changed
+# rows only, per-key deletes — no full-table DELETE), but it is still one serialized writer-mutex
+# transaction: under contention a per-turn fallback convoy on it is exactly what starved
+# ``session.create`` for an hour on 2026-11-28 (holds of 6.5s, 11.7s and 25.3s measured). A second
+# fallback inside the window marks the index dirty instead; the next successful fast-path save
+# replays it. Tests monkeypatch this constant.
+_ROUTING_FALLBACK_MIN_INTERVAL_S = 30.0
 
 # Self-documenting sentinel written first into sessions.json; "_" keys are skipped on load.
 _SESSIONS_JSON_README = (
@@ -797,7 +806,9 @@ class SessionPersistenceMixin:
         ``_save_lock`` the upsert is skipped if a full snapshot or a newer fast save of this key
         already persisted (the reverse case lives in ``_persist_routing_data``). No DB or a failed
         upsert falls back to the full rewrite. ``entry_data`` persists a candidate BEFORE it is
-        published to the live entry (failure-atomic transitions); the fallback carries it too."""
+        published to the live entry (failure-atomic transitions); the fallback carries it too. The
+        fallback drives the full snapshot through the store's diff rewrite, rate-limited — see
+        ``_routing_fallback_save``."""
         guard = contextlib.nullcontext() if lock_held else self._lock
         with guard:
             entry = self._entries.get(session_key)
@@ -809,6 +820,7 @@ class SessionPersistenceMixin:
         store = self._routing_persistence
         if store is not None:
             try:
+                deferred = False
                 with self._lazy("_save_lock", threading.Lock):
                     if getattr(self, "_persisted_routing_generation", 0) >= revision:
                         return
@@ -818,16 +830,77 @@ class SessionPersistenceMixin:
                         return
                     store.routing.upsert_routing_entry(session_key, entry_json, routing_scope=self._routing_scope())
                     fast_persisted[session_key] = (revision, entry_json)
+                    deferred = bool(getattr(self, "_routing_fallback_dirty", False))
+                if deferred:
+                    # This success proves the writer lane is open again: replay the snapshot write a
+                    # rate-limited fallback deferred (outside _save_lock — it takes its own).
+                    self._routing_fallback_catchup()
                 return
             except Exception as exc:
                 logger.warning(
                     "gateway.session: single-entry routing save failed for %r (%s); falling back "
                     "to full index rewrite", session_key, exc)
+        self._routing_fallback_save(session_key, entry_data, revision, db_available=store is not None,
+                                    lock=guard)
+
+    def _routing_fallback_save(self, session_key, entry_data, revision, *, db_available=True,
+                               lock=None):
+        """The ``_save_entry`` fallback: persist the full snapshot through the store's DIFF
+        rewrite (changed rows upserted, gone keys deleted per ``(scope, session_key)`` — never a
+        full-table DELETE). The snapshot is what stays correct under a structural transition the
+        fast path cannot express; the rate limit is what keeps a CONTENDED fallback from becoming
+        the convoy itself (see ``_ROUTING_FALLBACK_MIN_INTERVAL_S``): a fallback landing inside the
+        window marks the index dirty and returns, and the next successful fast-path save replays
+        it via ``_routing_fallback_catchup``. A snapshot generation that already covers this
+        revision makes the whole fallback redundant. Without a DB handle there is no writer mutex
+        to protect and the JSONL mirror is the only durable store: nothing is rate-limited there,
+        and a failed snapshot still raises as before (crash-consistency of the mirror)."""
+        null_ctx = contextlib.nullcontext() if lock is None else lock
         if entry_data is not None:
-            # Full-snapshot fallback carrying the candidate transition.
-            with guard:
+            # Full-snapshot fallback carrying the candidate transition. The snapshot covers held
+            # (unparsed) rows too, not just live entries: a fallback rewrite that persisted only
+            # the live index would DELETE the route of a platform whose plugin has not registered
+            # yet, and the held copy would resurrect it on the next save.
+            with null_ctx:
                 fallback_data = self._routing_data_locked()
             fallback_data[session_key] = dict(entry_data)
-            self._persist_routing_data(fallback_data, revision)
+            fallback_revision = revision
         else:
+            with null_ctx:
+                fallback_data, fallback_revision = self._snapshot_routing_locked()
+        # The gate and the write cannot share ``_save_lock``: ``_persist_routing_data`` takes it
+        # itself, so the rate-limit claim happens in a short critical section and the snapshot
+        # write runs after release. A fallback that lost the claim race persists a snapshot its
+        # own generation guard already covers -- redundant, never wrong.
+        if db_available:
+            with self._lazy("_save_lock", threading.Lock):
+                if getattr(self, "_persisted_routing_generation", 0) >= fallback_revision:
+                    return
+                last = getattr(self, "_routing_fallback_last_ts", None)
+                if last is not None and time.monotonic() - last < _ROUTING_FALLBACK_MIN_INTERVAL_S:
+                    self._routing_fallback_dirty = True
+                    logger.warning(
+                        "gateway.session: routing snapshot rewrite for %r deferred (another fallback "
+                        "completed %.1fs ago); the next successful fast-path save will catch up",
+                        session_key, time.monotonic() - last)
+                    return
+                self._routing_fallback_last_ts = time.monotonic()
+                self._routing_fallback_dirty = True  # until the write lands
+        try:
+            self._persist_routing_data(fallback_data, fallback_revision)
+        except Exception:
+            if db_available:  # the claim already marked dirty: the next fast-path success retries
+                logger.warning("gateway.session: routing snapshot fallback failed; index stays dirty",
+                               exc_info=True)
+            raise
+        self._routing_fallback_dirty = False
+
+    def _routing_fallback_catchup(self) -> None:
+        """Replay the snapshot rewrite a rate-limited fallback deferred. Best-effort: a failure
+        re-marks the index dirty for the next save, it never surfaces to the turn."""
+        self._routing_fallback_dirty = False
+        try:
             self._save_entries()
+        except Exception as exc:
+            self._routing_fallback_dirty = True
+            logger.warning("gateway.session: deferred routing snapshot catch-up failed: %s", exc)

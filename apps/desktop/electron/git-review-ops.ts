@@ -8,7 +8,8 @@ import { execFile } from 'node:child_process'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
-import simpleGit from 'simple-git'
+import { isGitEnvKey } from '@simple-git/argv-parser'
+import { simpleGit } from 'simple-git'
 
 import { resolveRequestedPathForIpc } from './hardening'
 import { execGit, noConsoleGitEnv, simpleGitBinary, windowsGitHost } from './no-console-git'
@@ -18,6 +19,53 @@ const COMMIT_CONTEXT_UNTRACKED_MAX = 80
 const REVIEW_FILE_CAP = 2_000
 const UNTRACKED_LINE_COUNT_CONCURRENCY = 16
 const UNTRACKED_LINE_COUNT_MAX_BYTES = 1024 * 1024
+
+// simple-git validates a custom binary path against an ASCII whitelist
+// (`/^([a-z]:)?([a-z0-9/.\_~-]+)$/i`). Everything outside it is "restricted": a
+// space in the default `C:\Program Files\Git\...`, the parentheses in
+// `Program Files (x86)`, the accented user name in `C:\Users\João\...`. Without
+// `unsafe.allowUnsafeCustomBinary` simple-git THROWS on such a path.
+
+// simple-git 4 strips every guarded variable (any `GIT_*`, plus EDITOR, VISUAL,
+// PAGER, PREFIX, SSH_ASKPASS) from the environment git runs with, and rejects
+// the task when one is passed explicitly through `.env()`. These are the ones
+// the Review pane keeps forwarding from the user's own environment: the SSH
+// transport and askpass helpers `git push` authenticates with, and
+// GIT_TERMINAL_PROMPT, which stops a credential prompt from blocking a git
+// process that has no terminal.
+export const SIMPLE_GIT_ALLOWED_ENV = ['GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_TERMINAL_PROMPT']
+
+// simple-git's vulnerability check additionally rejects GIT_SSH/GIT_SSH_COMMAND
+// and GIT_ASKPASS/SSH_ASKPASS in an explicit `.env()` (the Windows host path
+// below) unless these categories are enabled. The values come from the user's
+// environment, never from the renderer.
+const SIMPLE_GIT_ALLOWED_ENV_UNSAFE = { allowUnsafeAskPass: true, allowUnsafeSshCommand: true }
+
+const ALLOWED_ENV_KEYS = new Set(SIMPLE_GIT_ALLOWED_ENV.map(key => key.toLowerCase()))
+
+// Same test simple-git's environment guard applies, so the explicit env never
+// carries a key the guard would reject.
+function isGuardedGitEnvKey(key: string): boolean {
+  const lower = key.toLowerCase().trim()
+
+  return lower.startsWith('git_') || isGitEnvKey(lower)
+}
+
+// Explicit env for the Windows no-console host tuple: the host script needs
+// HERMES_GIT_ARGV0, and simple-git replaces the inherited env with whatever
+// `.env()` receives, so the rest of the environment is forwarded minus the
+// guarded keys that are not allow-listed.
+export function simpleGitHostEnv(base: NodeJS.ProcessEnv | undefined, gitBin: string): NodeJS.ProcessEnv {
+  const env = noConsoleGitEnv(base, gitBin)
+
+  for (const key of Object.keys(env)) {
+    if (isGuardedGitEnvKey(key) && !ALLOWED_ENV_KEYS.has(key.toLowerCase().trim())) {
+      delete env[key]
+    }
+  }
+
+  return env
+}
 
 // GUI-launched Electron apps on macOS inherit only a minimal PATH (no
 // /opt/homebrew/bin or /usr/local/bin), so `gh` — and the `git` gh shells out
@@ -31,48 +79,58 @@ function ghEnv(ghBin) {
   return { ...process.env, PATH: [...extra, process.env.PATH].filter(Boolean).join(path.delimiter) }
 }
 
-// Run the `gh` CLI in a repo. Resolves { ok, stdout } so callers branch on
-// availability/auth without a throw. gh missing/unauthed → ok:false.
-function runGh(args, cwd, ghBin): Promise<{ ok: boolean; stdout: string }> {
+// Run the `gh` CLI in a repo. Resolves { ok, stdout, stderr } so callers branch
+// on availability/auth without a throw. gh missing/unauthed → ok:false.
+function runGh(args, cwd, ghBin): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   return new Promise(resolve => {
     execFile(
       ghBin || 'gh',
       args,
       { cwd, env: ghEnv(ghBin), windowsHide: true, timeout: 30_000, maxBuffer: 8 * 1024 * 1024 },
-      (err, stdout) => resolve({ ok: !err, stdout: String(stdout || '') })
+      (err, stdout, stderr) =>
+        resolve({ ok: !err, stdout: String(stdout || ''), stderr: String(err?.stderr ?? stderr ?? '') })
     )
   })
 }
 
+function requireGit(gitBin: string | null | undefined): string | undefined {
+  if (gitBin === null) {
+    throw new Error('git is not available')
+  }
+
+  return gitBin
+}
+
 function gitFor(cwd, gitBin) {
   // `gitBin` is resolved inside the Electron main process from known install
-  // locations or PATH — never renderer/user input. simple-git's custom-binary
-  // validation rejects paths containing spaces (the default Windows install is
-  // `C:\Program Files\Git\cmd\git.exe`), which silently broke the Review pane.
-  // For spaced paths, opt into simple-git's trusted-binary escape hatch instead
-  // of falling back to PATH (often absent in GUI-launched apps, and PATH lookup
-  // could resolve a repo-local git.exe).
+  // locations or PATH — never renderer/user input, and the Windows tuple below is
+  // built there too: `gitBin` is the resolved install/path and the python host is
+  // this process's own interpreter. simple-git's ASCII whitelist accepts
+  // backslashes but rejects every character outside it — the space in the default
+  // `C:\Program Files\Git\cmd\git.exe`, the parentheses in `Program Files (x86)`,
+  // the accent in `C:\Users\João\...` — and without the escape hatch it THROWS
+  // inside the factory, silently breaking the Review pane. Key the hatch on "we
+  // resolved this binary ourselves", not on a `/\s/` guess, which still throws for
+  // every other restricted character. Falling back to PATH instead is not an
+  // option (often absent in GUI-launched apps, and a PATH lookup could resolve a
+  // repo-local git.exe).
   // On Windows the binary tuple is [python.exe, host script]. simple-git has no
   // creationFlags slot; the script spawns the real git with CREATE_NO_WINDOW and
   // forwards argv unchanged.
   const host = windowsGitHost()
   const binary = simpleGitBinary(gitBin, host)
-  const binaryParts = Array.isArray(binary) ? binary : [binary]
-  const unsafe = binaryParts.some(part => /\s/.test(part)) || Boolean(gitBin && /\s/.test(gitBin))
+  const unsafeBinary = Boolean(gitBin) || Array.isArray(binary)
 
   const git = simpleGit({
+    allowEnvironment: SIMPLE_GIT_ALLOWED_ENV,
     baseDir: cwd,
     binary,
     maxConcurrentProcesses: 4,
     trimmed: false,
-    ...(unsafe ? { unsafe: { allowUnsafeCustomBinary: true } } : {})
+    unsafe: { ...SIMPLE_GIT_ALLOWED_ENV_UNSAFE, ...(unsafeBinary ? { allowUnsafeCustomBinary: true } : {}) }
   })
 
-  if (Array.isArray(binary)) {
-    return git.env(noConsoleGitEnv(process.env, gitBin || 'git'))
-  }
-
-  return git
+  return Array.isArray(binary) ? git.env(simpleGitHostEnv(process.env, gitBin || 'git')) : git
 }
 
 // simple-git reports renames as `old => new` (and `dir/{old => new}/f`); resolve
@@ -248,6 +306,10 @@ function statusLetter(file) {
 const isStaged = file => Boolean(file.index && file.index !== ' ' && file.index !== '?')
 
 async function reviewList(repoPath, scope, baseRef, gitBin) {
+  if (gitBin === null) {
+    return { files: [], base: null }
+  }
+
   let cwd
 
   try {
@@ -341,6 +403,10 @@ async function reviewList(repoPath, scope, baseRef, gitBin) {
 }
 
 async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
+  if (gitBin === null) {
+    return ''
+  }
+
   let cwd
 
   try {
@@ -389,6 +455,10 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
 // a full-add for a clean tracked file (so a pristine file shows no diff); it only
 // all-adds a genuinely untracked file.
 async function fileDiffVsHead(repoPath, filePath, gitBin) {
+  if (gitBin === null) {
+    return ''
+  }
+
   let cwd
 
   try {
@@ -424,7 +494,7 @@ async function fileDiffVsHead(repoPath, filePath, gitBin) {
 async function reviewStage(repoPath, filePath, gitBin) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review stage' })
 
-  await gitFor(cwd, gitBin).raw(filePath ? ['add', '--', filePath] : ['add', '-A'])
+  await gitFor(cwd, requireGit(gitBin)).raw(filePath ? ['add', '--', filePath] : ['add', '-A'])
 
   return { ok: true }
 }
@@ -432,7 +502,7 @@ async function reviewStage(repoPath, filePath, gitBin) {
 async function reviewUnstage(repoPath, filePath, gitBin) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review unstage' })
 
-  await gitFor(cwd, gitBin).raw(filePath ? ['reset', '-q', 'HEAD', '--', filePath] : ['reset', '-q', 'HEAD'])
+  await gitFor(cwd, requireGit(gitBin)).raw(filePath ? ['reset', '-q', 'HEAD', '--', filePath] : ['reset', '-q', 'HEAD'])
 
   return { ok: true }
 }
@@ -441,7 +511,7 @@ async function reviewUnstage(repoPath, filePath, gitBin) {
 // confirms first. Restores tracked files and removes untracked ones.
 async function reviewRevert(repoPath, filePath, gitBin) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review revert' })
-  const git = gitFor(cwd, gitBin)
+  const git = gitFor(cwd, requireGit(gitBin))
 
   if (filePath) {
     await git.raw(['checkout', 'HEAD', '--', filePath]).catch(() => undefined)
@@ -456,6 +526,10 @@ async function reviewRevert(repoPath, filePath, gitBin) {
 
 // Resolve a ref to a commit sha (captures the turn baseline for "Last turn").
 async function reviewRevParse(repoPath, ref, gitBin) {
+  if (gitBin === null) {
+    return null
+  }
+
   let cwd
 
   try {
@@ -476,7 +550,7 @@ async function reviewRevParse(repoPath, ref, gitBin) {
 // setting upstream on the first push.
 async function reviewCommit(repoPath, message, push, gitBin) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review commit' })
-  const git = gitFor(cwd, gitBin)
+  const git = gitFor(cwd, requireGit(gitBin))
   const status = await git.status()
 
   if (status.staged.length === 0) {
@@ -504,6 +578,10 @@ async function reviewCommit(repoPath, message, push, gitBin) {
 // the names of untracked files (which carry no diff), and recent commit
 // subjects for style. Diff is capped so the payload stays bounded. Reads only.
 async function reviewCommitContext(repoPath, gitBin) {
+  if (gitBin === null) {
+    return { diff: '', recent: '' }
+  }
+
   let cwd
 
   try {
@@ -551,7 +629,7 @@ async function reviewCommitContext(repoPath, gitBin) {
 
 async function reviewPush(repoPath, gitBin) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review push' })
-  const git = gitFor(cwd, gitBin)
+  const git = gitFor(cwd, requireGit(gitBin))
   const status = await git.status()
 
   if (status.tracking) {
@@ -566,7 +644,11 @@ async function reviewPush(repoPath, gitBin) {
 // gh availability + auth + whether this branch already has a PR. Reads only;
 // drives the PR button's enabled/label state. `ghReady` is false when gh is
 // missing OR not authenticated — either way the PR action can't run.
-async function reviewShipInfo(repoPath, ghBin) {
+async function reviewShipInfo(repoPath, ghBin, gitBin?: string | null) {
+  if (gitBin === null) {
+    return { ghReady: false, pr: null }
+  }
+
   let cwd
 
   try {
@@ -635,7 +717,11 @@ const prPayload = pr => ({
 // branches we actually have sessions on rather than listing the repo's newest
 // PRs and hoping ours are in the page — on a busy repo they are not. One
 // GraphQL request per 50 branches; reads only.
-async function reviewPrList(repoPath, ghBin, branches, numbers) {
+async function reviewPrList(repoPath, ghBin, branches, numbers, gitBin?: string | null) {
+  if (gitBin === null) {
+    return { ghReady: false, prs: [] }
+  }
+
   let cwd
 
   try {
@@ -706,13 +792,19 @@ async function reviewPrList(repoPath, ghBin, branches, numbers) {
 // letting gh fill title/body from the commits. Returns the new PR url.
 async function reviewCreatePr(repoPath, gitBin, ghBin) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review create PR' })
+  const usableGit = requireGit(gitBin)
 
-  await reviewPush(repoPath, gitBin).catch(() => undefined)
+  await reviewPush(repoPath, usableGit).catch(() => undefined)
 
   const created = await runGh(['pr', 'create', '--fill'], cwd, ghBin)
 
   if (!created.ok) {
-    throw new Error('gh pr create failed (is gh installed and authenticated?)')
+    // gh's own stderr says why the create failed (e.g. "no commits between
+    // main and feature", missing auth, a repo in an uncreatable state). Surface
+    // it instead of the generic fallback, which lied whenever gh was fine.
+    const reason = created.stderr.trim() || 'is gh installed and authenticated?'
+
+    throw new Error(`gh pr create failed: ${reason}`)
   }
 
   const url = created.stdout.trim().split('\n').filter(Boolean).pop() || ''
@@ -723,6 +815,10 @@ async function reviewCreatePr(repoPath, gitBin, ghBin) {
 // Compact working-tree status for the composer coding rail: branch, ahead/behind,
 // per-state change counts, +/- vs HEAD, and a capped changed-file list.
 async function repoStatus(repoPath, gitBin) {
+  if (gitBin === null) {
+    return null
+  }
+
   let cwd
 
   try {

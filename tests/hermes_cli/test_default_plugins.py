@@ -158,6 +158,20 @@ def test_a_core_era_choice_keeps_the_qqbot_tree_the_left_core_migrator_could_not
     assert installs == [] and (home / "plugins" / "qqbot").is_dir()
 
 
+@pytest.mark.parametrize("name", ["platforms/feishu", "feishu-platform"])
+def test_a_core_era_disable_keeps_the_tree_the_left_core_migrator_could_not_enable_feishu(tmp_path, installs, name):
+    """The same refused-enable tree, in a home whose ``plugins.disabled`` names Feishu by its core-era key: the
+    user chose it off, so the default pass keeps that copy as it is (never discards it to retry a download)."""
+    home = tmp_path / "home"
+    (home / "plugins" / "feishu").mkdir(parents=True)
+    (home / "config.yaml").write_text(f"plugins:\n  disabled: [{name}]\n", encoding="utf-8")
+    lcm._placed(home, "feishu").parent.mkdir(parents=True)
+    lcm._placed(home, "feishu").touch()
+
+    assert default_plugins.install_defaults(home, entries=[_entry("feishu")])["installed"] == []
+    assert installs == [] and (home / "plugins" / "feishu").is_dir()
+
+
 def test_default_is_installed_once_and_a_removal_sticks(tmp_path, installs):
     home = tmp_path / "home"
     home.mkdir()

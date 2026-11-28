@@ -191,6 +191,18 @@ def _placed_copy_removed(home: Path, plugin: str) -> bool:
     return not plugin_present(plugin, home) and (_placed(home, plugin).exists() or placed_marker(home, plugin).exists())
 
 
+def _installing(home: Path, plugin: str) -> Path:
+    """Present while this migrator's install of *plugin* runs: written before it starts, removed once its outcome
+    is handled. One left behind marks an interrupted install (the tree may be on disk, never enabled)."""
+    return home / "cache" / f"left-core.installing-{plugin}"
+
+
+def left_core_unfinished(home: Path, plugin: str) -> bool:
+    """This migrator's automatic install of *plugin* in *home* did not finish: its enable was refused (placed
+    marker) or it was interrupted (installing marker). Its tree is owed, not the home's."""
+    return _placed(home, plugin).exists() or _installing(home, plugin).exists()
+
+
 def _installed_for_good(home: Path, plugin: str) -> bool:
     """*plugin* is in *home* to stay: on disk, and not just the tree a refused or interrupted automatic install
     (this migrator's or ``default_plugins``') left that nobody enabled or disabled since (that one is owed, and
@@ -198,5 +210,5 @@ def _installed_for_good(home: Path, plugin: str) -> bool:
     from hermes_cli.default_plugins import left_unfinished
     if not plugin_present(plugin, home):
         return False
-    owed = _placed(home, plugin).exists() or left_unfinished(home, plugin)
+    owed = left_core_unfinished(home, plugin) or left_unfinished(home, plugin)
     return not owed or any(_tree_lists(home, plugin))

@@ -16,8 +16,8 @@ from hermes_cli.memory_provider_migration import (
 )
 from hermes_cli.left_core_migration import rows as table
 from hermes_cli.left_core_migration.homes import (
-    _auth_store, _installed_for_good, _placed, _placed_copy_removed, _plugin_lists, _read_config, _tree_lists,
-    plugin_present,
+    _auth_store, _installed_for_good, _installing, _placed, _placed_copy_removed, _plugin_lists, _read_config,
+    _tree_lists, plugin_present,
 )
 from hermes_cli.left_core_migration.rows import LeftCoreFeature, feature_in_use
 from hermes_cli.left_core_migration.hints import _platform_feature, _provider_feature
@@ -430,10 +430,17 @@ def _install_one(home: Path, feature: LeftCoreFeature, *, install: Callable[[str
 
 def _install_locked(home: Path, feature: LeftCoreFeature, *, install: Callable[[str], dict],
                     say: Callable[[str], None], process_env: bool) -> bool:
+    marker = _installing(home, feature.plugin)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.touch()
     try:
         result = install(feature.plugin)
     except Exception as exc:  # health: allow BLE001 -- network, uv, kill list: reported to the user, never raised
         result = {"ok": False, "error": str(exc)}
+    if not result.get("ok") and plugin_present(feature.plugin, home):  # owed, not installed: the next attempt
+        _placed(home, feature.plugin).parent.mkdir(parents=True, exist_ok=True)  # enables this tree
+        _placed(home, feature.plugin).touch()
+    marker.unlink(missing_ok=True)  # the install returned: a refused tree's placed marker now governs
     default = _ships_by_default(feature)
     if result.get("ok"):
         from hermes_cli.default_plugins import forget_unfinished
@@ -450,9 +457,6 @@ def _install_locked(home: Path, feature: LeftCoreFeature, *, install: Callable[[
                      f"  ✓ {feature.label} moved out of core — installed the '{feature.plugin}' plugin from the "
                      f"catalog ({feature.unchanged}).", home, feature, process_env))
         return True
-    if plugin_present(feature.plugin, home):  # owed, not installed: the next attempt enables this tree
-        _placed(home, feature.plugin).parent.mkdir(parents=True, exist_ok=True)
-        _placed(home, feature.plugin).touch()
     if not result.get("raced"):  # an enable that only lost to other selection writers waits out no backoff
         _note_failure(home, feature.plugin)
     error = _first_cause(str(result.get("error") or ""))

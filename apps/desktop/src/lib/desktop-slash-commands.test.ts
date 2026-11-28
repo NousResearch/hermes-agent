@@ -368,6 +368,7 @@ describe('desktop slash command curation', () => {
       '/topic',
       '/start'
     ]
+
     const offered = refusedBefore.filter(command => isDesktopSlashSuggestion(command))
 
     expect(offered).toEqual([])

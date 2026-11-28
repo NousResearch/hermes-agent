@@ -142,10 +142,17 @@ class DashboardAuthProvider(ABC):
     #
     # SECURITY: a provider that vouches for a user from a client-supplied
     # header MUST independently establish that the request actually came from a
-    # trusted proxy (peer-IP allowlist, shared secret, or both) before honoring
-    # the header. Otherwise any client that can reach the dashboard port can
-    # forge an identity. The bundled ``remote_user`` provider is the reference
-    # implementation of that discipline.
+    # trusted proxy before honoring the header. That trust can come from a
+    # peer-IP allowlist, a shared secret, or a signed assertion the proxy's
+    # identity provider issued for this very request (Cloudflare Access
+    # ``Cf-Access-Jwt-Assertion``, Google IAP ``x-goog-iap-jwt-assertion``,
+    # AWS ALB ``x-amzn-oidc-data``, Pomerium ``X-Pomerium-Jwt-Assertion``),
+    # verified against that issuer's keys. Otherwise any client that can reach
+    # the dashboard port can forge an identity. For signed-assertion fronts a
+    # loopback peer allowlist buys nothing (the proxy usually runs beside the
+    # dashboard), so verify the signature instead of trusting the socket. The
+    # bundled ``remote_user`` provider is the reference implementation of the
+    # peer-allowlist/shared-secret discipline.
     supports_request_auth: bool = False
 
     @abstractmethod
@@ -220,8 +227,10 @@ class DashboardAuthProvider(ABC):
 
         Implementations MUST NOT honor a client-supplied identity unless they
         have independently established that the request came from a trusted
-        proxy (e.g. a peer-IP allowlist and/or a shared secret), because the
-        header is forgeable by any client that can reach the port directly.
+        proxy — a peer-IP allowlist, a shared secret, or a signed assertion
+        from the proxy's identity provider that they verified themselves —
+        because the header is forgeable by any client that can reach the port
+        directly.
 
         The default raises ``NotImplementedError`` so a provider that sets
         ``supports_request_auth`` but forgets to implement this fails loudly

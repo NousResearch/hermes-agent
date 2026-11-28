@@ -1693,7 +1693,7 @@ slash:
   backup:
     description: "Zustands-Snapshots und teilbare Profilarchive (snapshot, export, import)"
   platforms:
-    description: "Status der Gateway-/Messaging-Plattformen anzeigen"
+    description: "Status der Messaging-Plattformen anzeigen; Wiederverbindungen einer fehlschlagenden Plattform pausieren oder fortsetzen"
   copy:
     description: "Letzte Assistenten-Antwort in die Zwischenablage kopieren"
   paste:

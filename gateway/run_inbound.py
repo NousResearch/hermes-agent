@@ -349,9 +349,9 @@ class GatewayInboundMixin(
         else:
             if cmd:
                 with suppress(Exception):
-                    from hermes_cli.commands import resolve_command as _resolve_update_cmd
+                    from hermes_cli.commands import resolve_command as _resolve_update_cmd, retired_command
                     _cmd_def = _resolve_update_cmd(cmd)
-                    _recognized_cmd = _cmd_def.name if _cmd_def else None
+                    _recognized_cmd = _cmd_def.name if _cmd_def else retired_command(cmd)  # retired: not an answer
             response_text = "" if _recognized_cmd else (event.text or "").strip()
         if response_text:
             err = self._hm_write_update_response(response_text)
@@ -928,19 +928,20 @@ class GatewayInboundMixin(
 
         command = event.get_command()
         _cmd_def, canonical = _canon(command)
+        retired = retired_command_notice(command) if command and _cmd_def is None else None  # before any quick alias
 
         # Expand alias quick commands before built-in dispatch so targets like /model openai/gpt-5.5
         # --provider openrouter reach the /model handler. Built-ins keep precedence: aliases only
         # need early handling when the typed command is not already known.
-        if command and _cmd_def is None:
+        if command and _cmd_def is None and not retired:
             qcmd = self._hm_quick_commands().get(command)
             if qcmd is not None and qcmd.get("type") == "alias":
                 new_command = self._hm_expand_alias_quick_command(event, qcmd)
                 if new_command is not None:
                     command = new_command
                     _cmd_def, canonical = _canon(command)
-
-        if command and _cmd_def is None and (retired := retired_command_notice(command)):
+                    retired = None if _cmd_def else retired_command_notice(command)  # retired alias target
+        if retired:
             return True, retired, command, canonical
         if not (command and canonical and is_gateway_known_command(canonical)):
             return False, None, command, canonical
@@ -1144,16 +1145,15 @@ class GatewayInboundMixin(
         """Reply for a /command that is not built-in/plugin/skill; None when it is known."""
         from gateway.run import _check_unavailable_skill
         from hermes_cli.commands import GATEWAY_KNOWN_COMMANDS
-        # Known commands never need an unavailable-skill hint (which can require a cold scan).
+        # Known commands never need an unavailable-skill hint (which can require a cold scan); the
+        # name is re-normalized here because an alias target may have left the resolved def stale.
         if command.replace("_", "-") in GATEWAY_KNOWN_COMMANDS:
             return None
         # Known-but-disabled or uninstalled skill → actionable guidance.
         _unavail_msg = _check_unavailable_skill(command)
         if _unavail_msg:
             return _unavail_msg
-        # Genuinely unrecognized: warn instead of forwarding to the LLM as free text (it invents
-        # tool calls). Normalize to hyphenated form first: the quick-command block may have set an
-        # alias target, so the resolved def can be stale.
+        # Genuinely unrecognized: warn instead of forwarding to the LLM as free text (it invents tool calls).
         logger.warning(
             "Unrecognized slash command /%s from %s — replying with unknown-command notice",
             command, source.platform.value if source.platform else "?",

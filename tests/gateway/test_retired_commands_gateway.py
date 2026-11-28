@@ -35,3 +35,15 @@ async def test_chat_platforms_shows_adapter_status(text):
     runner._failed_platforms = {}
     result = await runner._handle_message(_make_event(text))
     assert "telegram" in result and "Unknown command" not in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("typed, retired", [("/platform", "platform"), ("/snaps", "snapshot")])
+async def test_quick_alias_cannot_claim_or_reach_a_retired_name(typed, retired):
+    """A quick alias named like a retired command, or targeting one, still only answers the notice."""
+    runner = _make_runner()
+    runner._run_agent = AsyncMock(side_effect=AssertionError("retired command reached the agent"))
+    runner._hm_quick_commands = lambda: {
+        "platform": {"type": "alias", "target": "/status"}, "snaps": {"type": "alias", "target": "/snapshot list"}}
+    result = await runner._handle_message(_make_event(typed))
+    assert result == retired_command_notice(retired)

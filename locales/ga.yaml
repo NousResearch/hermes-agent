@@ -1693,7 +1693,7 @@ slash:
   backup:
     description: "Pictiúir staide agus cartlanna próifíle inroinnte (snapshot, export, import)"
   platforms:
-    description: "Taispeáin stádas gateway/ardán teachtaireachtaí"
+    description: "Taispeáin stádas na n-ardán teachtaireachtaí; cuir athnaisc ardáin atá ag teip ar sos nó atosaigh iad"
   copy:
     description: "Cóipeáil freagra deireanach an chúntóra chuig an ngearrthaisce"
   paste:

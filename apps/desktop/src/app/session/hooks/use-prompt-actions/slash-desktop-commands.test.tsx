@@ -6,6 +6,7 @@ import { fr } from '@/i18n/fr'
 import { setRuntimeI18nLocale } from '@/i18n/runtime'
 import { toChatMessages } from '@/lib/chat-messages'
 import { rememberDesktopCommandsCatalog, resolveDesktopCommand } from '@/lib/desktop-slash-commands'
+import { runExportProfileFlow, runImportProfileFlow } from '@/store/profile-share'
 import { $connection } from '@/store/session'
 import { dropSessionState } from '@/store/session-states'
 
@@ -27,6 +28,12 @@ vi.mock('@/hermes', () => ({
   PROMPT_SUBMIT_REQUEST_TIMEOUT_MS: 1_800_000,
   setApiRequestProfile: vi.fn(),
   transcribeAudio: vi.fn()
+}))
+
+vi.mock('@/store/profile-share', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  runExportProfileFlow: vi.fn(async () => undefined),
+  runImportProfileFlow: vi.fn(async () => undefined)
 }))
 
 vi.mock('@/store/gateway', async importOriginal => ({
@@ -67,6 +74,8 @@ const renderedText = (handle: HarnessHandle) =>
 
 beforeEach(() => {
   clearSingleFlightSessionResumeState()
+  vi.mocked(runExportProfileFlow).mockClear()
+  vi.mocked(runImportProfileFlow).mockClear()
   $connection.set({ mode: 'local', wsUrl: 'ws://localhost/api/ws?native_dial=unminted' } as never)
 })
 
@@ -476,7 +485,7 @@ describe('/save writes on the Electron side', () => {
   })
 })
 
-describe('/timestamps, /palette, /worktree, /snapshot', () => {
+describe('/timestamps, /palette, /worktree, /statusbar', () => {
   it('/timestamps toggles the transcript timestamps locally (UI state, no gateway call)', async () => {
     const { $displayTimestamps } = await import('@/store/display-timestamps')
     $displayTimestamps.set(false)
@@ -518,9 +527,9 @@ describe('/timestamps, /palette, /worktree, /snapshot', () => {
     expect($commandPaletteOpen.get()).toBe(true)
   })
 
-  it('/worktree and /snapshot are named refusals that say what to use instead', () => {
+  it('/worktree and /statusbar are named refusals that say what to use instead', () => {
     expect(resolveDesktopCommand('/worktree')?.surface.kind).toBe('unavailable')
-    expect(resolveDesktopCommand('/snapshot')?.surface.kind).toBe('unavailable')
+    expect(resolveDesktopCommand('/statusbar')?.surface.kind).toBe('unavailable')
   })
 })
 
@@ -552,29 +561,30 @@ describe('retired command names', () => {
   )
 })
 
-describe('/backup (profile archives + snapshots)', () => {
-  it('keeps export/import on the desktop share flows and sends snapshot to the backend', async () => {
-    $connection.set({ mode: 'remote', wsUrl: 'wss://example.test/api/ws' } as never)
+describe('/backup snapshot', () => {
+  it('runs on the backend', async () => {
     const requestGateway = gateway(method => (method === 'slash.exec' ? { output: 'snapshots: none' } : undefined))
+    const handle = await mount(requestGateway)
+
+    await handle.submitText('/backup snapshot list')
+
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([
+      expect.objectContaining({ command: 'backup snapshot list' })
+    ])
+  })
+})
+
+describe('/backup export and /backup import (profile archives)', () => {
+  it('route to the desktop profile share flows on a local gateway', async () => {
+    const requestGateway = gateway(() => undefined)
     const handle = await mount(requestGateway)
 
     await handle.submitText('/backup export work')
     await handle.submitText('/backup import')
 
+    expect(vi.mocked(runExportProfileFlow)).toHaveBeenCalledWith('work')
+    expect(vi.mocked(runImportProfileFlow)).toHaveBeenCalledTimes(1)
     expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
-    expect(renderedText(handle)).toContain(copy.exportRemote)
-    expect(renderedText(handle)).toContain(copy.importRemote)
-
-    await handle.submitText('/backup snapshot list')
-
-    expect(callsOf(requestGateway, 'slash.exec')).toEqual([expect.objectContaining({ command: 'backup snapshot list' })])
-  })
-})
-
-describe('/export and /import (profile archives)', () => {
-  it('route to the desktop profile share flows on a local gateway', () => {
-    expect(resolveDesktopCommand('/export')?.surface).toEqual({ kind: 'action', action: 'export' })
-    expect(resolveDesktopCommand('/import')?.surface).toEqual({ kind: 'action', action: 'import' })
   })
 
   it('refuse by name on a remote gateway, whose filesystem is not this machine', async () => {
@@ -582,12 +592,101 @@ describe('/export and /import (profile archives)', () => {
     const requestGateway = gateway(() => undefined)
     const handle = await mount(requestGateway)
 
-    await handle.submitText('/export')
-    await handle.submitText('/import')
+    await handle.submitText('/backup export')
+    await handle.submitText('/backup import')
 
     expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
     expect(renderedText(handle)).toContain(copy.exportRemote)
     expect(renderedText(handle)).toContain(copy.importRemote)
+  })
+})
+
+describe('/export and /import across backend versions', () => {
+  afterEach(() => rememberDesktopCommandsCatalog(undefined))
+
+  it('keep the local archive flows when the catalog predates `retired` (older backend)', async () => {
+    rememberDesktopCommandsCatalog({
+      canon: { '/export': '/export', '/import': '/import' },
+      commands: { '/export': { desktop: null }, '/import': { desktop: null } }
+    })
+    const requestGateway = gateway(() => undefined)
+    const handle = await mount(requestGateway)
+
+    await handle.submitText('/export work')
+    await handle.submitText('/import')
+
+    expect(vi.mocked(runExportProfileFlow)).toHaveBeenCalledWith('work')
+    expect(vi.mocked(runImportProfileFlow)).toHaveBeenCalledTimes(1)
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
+  })
+
+  it('answer with the rename notice when the backend retired them', async () => {
+    rememberDesktopCommandsCatalog({
+      canon: { '/backup': '/backup' },
+      retired: {
+        '/export': '`/export` is now `/backup export`.',
+        '/import': '`/import` is now `/backup import`.'
+      }
+    })
+    const requestGateway = gateway(() => undefined)
+    const handle = await mount(requestGateway)
+
+    await handle.submitText('/export work')
+    await handle.submitText('/import')
+
+    expect(renderedText(handle)).toContain('`/export` is now `/backup export`.')
+    expect(renderedText(handle)).toContain('`/import` is now `/backup import`.')
+    expect(vi.mocked(runExportProfileFlow)).not.toHaveBeenCalled()
+    expect(vi.mocked(runImportProfileFlow)).not.toHaveBeenCalled()
+
+    for (const method of ['slash.exec', 'command.dispatch']) {
+      expect(callsOf(requestGateway, method)).toEqual([])
+    }
+  })
+})
+
+describe('a command name typed with the other separator', () => {
+  afterEach(() => rememberDesktopCommandsCatalog(undefined))
+
+  const remember = (registered: string) =>
+    rememberDesktopCommandsCatalog({
+      canon: { [registered]: registered },
+      commands: { [registered]: { argument_mode: 'text', desktop: null } }
+    })
+
+  it.each([
+    ['/my_tool', '/my-tool'],
+    ['/my-tool', '/my_tool']
+  ])('submits the registered %s when typed as %s, argument verbatim', async (registered, typed) => {
+    remember(registered)
+    const requestGateway = gateway(method => (method === 'slash.exec' ? { output: 'ran' } : undefined))
+    const handle = await mount(requestGateway)
+
+    await handle.submitText(`${typed} some  Arg`)
+
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([
+      { session_id: RUNTIME_SESSION_ID, command: `${registered.slice(1)} some  Arg` }
+    ])
+  })
+
+  it('falls back to command.dispatch under the registered spelling', async () => {
+    remember('/my_tool')
+
+    const requestGateway = gateway(method => {
+      if (method === 'slash.exec') {
+        throw new Error('not a slash command')
+      }
+
+      return method === 'command.dispatch' ? { type: 'exec', output: 'ran' } : undefined
+    })
+
+    const handle = await mount(requestGateway)
+
+    await handle.submitText('/my-tool some  Arg')
+
+    expect(callsOf(requestGateway, 'command.dispatch')).toEqual([
+      { session_id: RUNTIME_SESSION_ID, name: 'my_tool', arg: 'some  Arg' }
+    ])
   })
 })
 

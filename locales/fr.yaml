@@ -1937,7 +1937,7 @@ slash:
   backup:
     description: "Instantanés d'état et archives de profil partageables (snapshot, export, import)"
   platforms:
-    description: "Afficher l'état du gateway et des plateformes de messagerie"
+    description: "Afficher l'état des plateformes de messagerie ; suspendre ou reprendre les reconnexions d'une plateforme en échec"
   copy:
     description: "Copier la dernière réponse de l'assistant dans le presse-papiers"
   paste:

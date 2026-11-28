@@ -1693,7 +1693,7 @@ slash:
   backup:
     description: "Durum anlık görüntüleri ve paylaşılabilir profil arşivleri (snapshot, export, import)"
   platforms:
-    description: "Gateway/mesajlaşma platformu durumunu göster"
+    description: "Mesajlaşma platformu durumunu göster; başarısız bir platformun yeniden bağlanmalarını duraklat veya sürdür"
   copy:
     description: "Son asistan yanıtını panoya kopyala"
   paste:

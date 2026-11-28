@@ -120,9 +120,10 @@ _REFUSED_ARGUMENTS = {
 # with the client. Rides the ``unsupported_command`` refusal as ``data.detail`` (the reason stays the
 # same, so shipped clients keep working); Ink and Desktop print it under the refusal.
 REFUSAL_HINTS = {
-    'export': 'Run `hermes profile export [name] -o <file>` in a terminal.',
-    'import': 'Run `hermes profile import <archive> [--name <name>]` in a terminal.',
-    'snapshot': 'Run `hermes backup --quick` in a terminal (restore: `hermes --cli`, then /snapshot restore).',
+    'backup export': 'Run `hermes profile export [name] -o <file>` in a terminal.',
+    'backup import': 'Run `hermes profile import <archive> [--name <name>]` in a terminal.',
+    'backup snapshot': 'Run `hermes backup --quick` in a terminal (restore: `hermes --cli`, then /backup snapshot restore).',
+    'backup': 'Run `hermes backup --quick` or `hermes profile export|import` in a terminal.',
     'handoff': 'Hand off from the classic CLI: `hermes --cli --resume <session>`, then /handoff <platform>.',
     'hatch': 'Generate a pet from the classic CLI (`hermes --cli`, then /hatch), or use /pet to pick one.',
     'worktree': 'Start in a fresh worktree with `hermes -w`, or use the classic CLI (`hermes --cli`).',
@@ -429,12 +430,32 @@ def _session_workspace(runner, source):
         reset_session_cwd(cwd_token)
 
 
+def _refuse_unsupported(connection, ref, verdict, canonical, arg, definition):
+    """Raise ``unsupported_command`` (with what to use instead) for a command this session cannot run."""
+    if verdict == 'refused' or (verdict == 'control' and canonical in _OWNER_COMMANDS
+                                and ref.session_id in connection.subscriptions):
+        raise AuthorityRefusal('unsupported_command', detail=REFUSAL_HINTS.get(
+            f'{canonical} {_first_word(arg)}') or refusal_hint(canonical, definition))
+
+
+def _notice_only(typed, name, arg):
+    """The one line a command answers without running anything, else None: a retired typed name
+    (no quick alias may claim it) or alias target, and ``/platforms pause|resume`` (messaging-only)."""
+    from hermes_cli.cli_info_lines import platforms_verb_notice
+    from hermes_cli.commands import resolve_command, retired_command_notice
+    if notice := retired_command_notice(typed) or retired_command_notice(name):
+        return notice
+    definition = resolve_command(name)
+    return platforms_verb_notice(arg) if definition is not None and definition.name == 'platforms' else None
+
+
 async def execute_command(connection, ref, params, *, dispatch=False):
     authority, actor = connection.authority, connection.actor
     authority.authorize(actor, ref, 'session:read')
     name, arg = _parse(params, dispatch)
     from hermes_cli.commands import resolve_command
     from hermes_cli.profiles import profile_matches_home
+    typed_name = name
     home = Path(authority.profile_id)
     if params.get('profile') and not profile_matches_home(params['profile'], home):
         raise AuthorityRefusal('profile_mismatch')
@@ -444,6 +465,8 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         with _profile_runtime_scope(home):
             return _resolve_alias(name, arg)
     name, arg = await asyncio.to_thread(resolve)
+    if (notice := _notice_only(typed_name, name, arg)) is not None:
+        return {'type': 'exec', 'output': notice}
     definition = resolve_command(name)
     canonical = definition.name if definition else name
     verdict = command_verdict(canonical, arg) if definition else None
@@ -467,9 +490,7 @@ async def execute_command(connection, ref, params, *, dispatch=False):
                   'session:control' if definition or runner_command else 'session:submit')
     authority.authorize(actor, ref, capability)
     live = authority.sessions[ref.session_id]
-    if verdict == 'refused' or (verdict == 'control' and canonical in _OWNER_COMMANDS
-                                and ref.session_id in connection.subscriptions):
-        raise AuthorityRefusal('unsupported_command', detail=refusal_hint(canonical, definition))
+    _refuse_unsupported(connection, ref, verdict, canonical, arg, definition)
     from gateway.session_history_mount import is_history_mount, read_only
     if is_history_mount(live):
         raise read_only()  # no policy or agent to run even a read command against

@@ -1,6 +1,13 @@
 import { translateNow } from '@/i18n/runtime'
 import { peekCachedSlashCompletion } from '@/lib/slash-completion-cache'
 
+import {
+  canonicalSlashName,
+  hyphenatedSlashName,
+  isSlashAliasName,
+  lookupSlashName,
+  normalizeSlashCommand as normalizeCommand
+} from './desktop-slash-names'
 import desktopSlashRegistry from './desktop-slash-registry.json'
 
 export interface CommandsCatalogSection {
@@ -362,9 +369,17 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
     argumentMode: 'text'
   },
   // `/backup export|import` keep the desktop's native profile-archive flows (file dialogs on this
-  // machine); every other subcommand (`snapshot …`) runs on the backend. No local description: the
-  // catalog's (backend-localized) one is shown.
+  // machine); `snapshot …` runs on the backend; the catalog's localized description is shown. Older
+  // backends (no catalog `retired`) still name the flows `/export` and `/import`; a current one
+  // retires them, and the dispatcher answers its notice before reaching these rows.
   { name: '/backup', surface: action('backup'), argumentMode: 'mixed' },
+  {
+    name: '/export',
+    description: 'Export a profile to a shareable archive',
+    surface: action('export'),
+    argumentMode: 'text'
+  },
+  { name: '/import', description: 'Import a shared profile archive as a new profile', surface: action('import') },
   {
     name: '/timestamps',
     description: 'Toggle message timestamps [on|off|status]',
@@ -469,6 +484,8 @@ const ALIAS_TO_CANONICAL = new Map<string, string>(
   ALL_SPECS.flatMap(spec => (spec.aliases ?? []).map(alias => [alias, spec.name] as const))
 )
 
+const LOCAL_NAMES = { aliases: ALIAS_TO_CANONICAL, specs: SPEC_BY_NAME }
+
 let rememberedCatalog: CommandsCatalogLike | undefined
 
 /** Last catalog the composer saw — used so Space/Enter know argument mode
@@ -483,49 +500,15 @@ function liveCatalog(): CommandsCatalogLike | undefined {
 
 function catalogMeta(command: string): CommandCatalogMeta | undefined {
   const commands = liveCatalog()?.commands
-
-  if (!commands) {
-    return undefined
-  }
-
   const normalized = normalizeCommand(command)
-  const canonical = canonicalDesktopSlashCommand(normalized)
 
-  return (
-    commands[canonical] ??
-    commands[normalized] ??
-    Object.entries(commands).find(([name]) => hyphenated(name) === hyphenated(normalized))?.[1]
-  )
-}
-
-/** Command names treat `_` and `-` as one character; hyphen is the canonical spelling. */
-function hyphenated(name: string): string {
-  return name.toLowerCase().replaceAll('_', '-')
-}
-
-function catalogCanonical(normalized: string): string | undefined {
-  const canon = liveCatalog()?.canon
-
-  if (!canon) {
-    return undefined
-  }
-
-  const exact = canon[normalized] ?? canon[normalized.toLowerCase()]
-
-  if (exact) {
-    return exact
-  }
-
-  // A plugin may register `foo_bar` literally: compare both sides in their hyphen spelling.
-  const needle = hyphenated(normalized)
-
-  return Object.entries(canon).find(([alias]) => hyphenated(alias) === needle)?.[1]
+  return lookupSlashName(commands, canonicalDesktopSlashCommand(normalized)) ?? lookupSlashName(commands, normalized)
 }
 
 /** The live catalog's notice for a retired command name (`/set_home` -> "`/set-home` is now
  *  `/sethome`."), or null. Without a catalog the backend's slash.exec answers it instead. */
 export function desktopRetiredSlashNotice(command: string): string | null {
-  return liveCatalog()?.retired?.[hyphenated(normalizeCommand(command))] ?? null
+  return liveCatalog()?.retired?.[hyphenatedSlashName(normalizeCommand(command))] ?? null
 }
 
 function asUnavailableReason(value: string | null | undefined): DesktopUnavailableReason | null {
@@ -582,15 +565,7 @@ function asSubcommandList(value: unknown): readonly string[] | undefined {
 }
 
 function isAliasCommand(command: string): boolean {
-  const normalized = normalizeCommand(command)
-
-  if (ALIAS_TO_CANONICAL.has(normalized)) {
-    return true
-  }
-
-  const resolved = catalogCanonical(normalized)
-
-  return Boolean(resolved && resolved.toLowerCase() !== normalized)
+  return isSlashAliasName(normalizeCommand(command), LOCAL_NAMES, liveCatalog()?.canon)
 }
 
 const UNAVAILABLE_MESSAGE: Record<DesktopUnavailableReason, (command: string) => string> = {
@@ -608,20 +583,8 @@ const PICKER_UNAVAILABLE_MESSAGE: Record<DesktopPickerId, (command: string) => s
   session: command => `${command} uses the desktop session picker instead of a slash command.`
 }
 
-function normalizeCommand(command: string): string {
-  const trimmed = command.trim()
-  const base = (trimmed.startsWith('/') ? trimmed : `/${trimmed}`).split(/\s+/, 1)[0]?.toLowerCase() || ''
-
-  return base
-}
-
 export function canonicalDesktopSlashCommand(command: string): string {
-  const normalized = normalizeCommand(command)
-  const hyphen = hyphenated(normalized)
-  // `/reload_mcp` is `/reload-mcp`: an underscore spelling resolves to the hyphen command first.
-  const respelled = hyphen !== normalized && (ALIAS_TO_CANONICAL.get(hyphen) || (SPEC_BY_NAME.has(hyphen) && hyphen))
-
-  return ALIAS_TO_CANONICAL.get(normalized) || respelled || catalogCanonical(normalized) || normalized
+  return canonicalSlashName(normalizeCommand(command), LOCAL_NAMES, liveCatalog()?.canon)
 }
 
 /** Resolve a command (or alias) to its desktop spec, or null for unknown/extension commands. */

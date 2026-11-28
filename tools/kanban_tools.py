@@ -20,6 +20,7 @@ from agent.redact import redact_sensitive_text
 from hermes_cli.goals import judge_goal
 from tools.registry import no_cache_check_fn, registry, tool_error
 from hermes_cli.config import cfg_get, load_config
+from hermes_cli.kanban_db_project_link import same_dir_workspace
 from tools.kanban_tools_schemas import (
     KANBAN_ATTACH_SCHEMA,
     KANBAN_ATTACH_URL_SCHEMA, KANBAN_ATTACHMENTS_SCHEMA, KANBAN_BLOCK_SCHEMA, KANBAN_COMMENT_SCHEMA,
@@ -1149,17 +1150,8 @@ def _handle_create(args: dict, **kw) -> str:
             # the parent card is handed over as the source the DB can re-check. The
             # explicit workspace counts as the parent's only when both are the same
             # ``dir``; a child pointed anywhere else must not acquire the project.
-            same_dir = (
-                workspace_kind == "dir"
-                and bool(workspace_path)
-                and self_task.workspace_kind == "dir"
-                and bool(self_task.workspace_path)
-                and os.path.isabs(str(workspace_path))
-                and os.path.isabs(str(self_task.workspace_path))
-                and os.path.normcase(os.path.realpath(str(workspace_path)))
-                == os.path.normcase(os.path.realpath(str(self_task.workspace_path)))
-            )
-            if (workspace_kind is None and workspace_path is None) or same_dir:
+            if (workspace_kind is None and workspace_path is None) or same_dir_workspace(
+                    workspace_kind, workspace_path, self_task.workspace_kind, self_task.workspace_path):
                 project_id, project_source_task_id = self_task.project_id, self_task.id
         new_tid = kb.create_task(
             conn, title=_redact(str(title).strip()), body=_redact_opt(args.get("body")),

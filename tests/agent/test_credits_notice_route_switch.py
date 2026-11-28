@@ -35,7 +35,7 @@ def _switch(agent, model, provider, base_url):
 def test_switch_off_nous_clears_the_credits_line_and_forgets_the_account_state(depleted_nous_agent):
     agent, shown, cleared = depleted_nous_agent
     _switch(agent, "other-model", "custom", "https://other.example/v1")
-    assert "credits.depleted" in cleared
+    assert cleared == ["credits.depleted"]
     assert agent.get_credits_state() is None
     agent._emit_credits_notices()  # the next turn on the new route has nothing to show
     assert [n.key for n in shown] == ["credits.depleted"]
@@ -51,9 +51,17 @@ def test_an_agent_rebuilt_off_nous_clears_the_line_its_predecessor_showed():
     """The gateway retires the agent on ``/model``; the viewer still shows the old agent's line until the new
     agent's first turn clears it."""
     from agent.credits_tracker import seed_credits_at_session_start
+    with patch("agent.credits_tracker.is_free_tier_model", return_value=False), \
+            patch("agent.credits_tracker.rewarm_pricing_before_depleted_notice", return_value=False):
+        retired = _make_agent(provider="nous", base_url=NOUS_URL)
+        retired.notice_callback, retired.notice_clear_callback = (lambda _n: None), (lambda _k: None)
+        retired._credits_notices_enabled_cache = True
+        retired._credits_state = CreditsState(version=1, paid_access=False, captured_at=time.time(), from_header=True)
+        retired._emit_credits_notices()
     agent = _make_agent(provider="custom", base_url="https://other.example/v1")
+    agent.session_id = retired.session_id
     cleared = []
     agent.notice_callback, agent.notice_clear_callback = (lambda _n: None), cleared.append
     seed_credits_at_session_start(agent)
     seed_credits_at_session_start(agent)  # every turn calls it; the clear goes out once
-    assert cleared.count("credits.depleted") == 1 and "credits.window_limit" in cleared
+    assert cleared == ["credits.depleted"]

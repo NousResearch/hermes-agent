@@ -202,6 +202,8 @@ class RateLimitCreditsMixin:
             # live-header path and the cold-start seed route through here, so this is the
             # single chokepoint.
             _remember_shown_band(getattr(self, "session_id", None), latch.get("usage_band"))
+            from agent.credits_tracker import remember_shown_notices
+            remember_shown_notices(session_id, latch)
         except Exception:
             logger.warning("credits notice evaluation/emit failed", exc_info=True)
 
@@ -215,10 +217,12 @@ class RateLimitCreditsMixin:
                 self._emit_credits_notices()
                 return
             from agent.credits_tracker import clear_off_route_notices, new_credits_latch
+            latch = getattr(self, "_credits_latch", None)
+            shown = set(latch.get("active", ())) if isinstance(latch, dict) else set()
             self._credits_latch = new_credits_latch()
             self._credits_state = self._credits_session_start_micros = None
             self._credits_off_route_cleared = False
-            clear_off_route_notices(self)
+            clear_off_route_notices(self, shown)
         except Exception:
             logger.warning("credits notice reset after a model switch failed", exc_info=True)
 

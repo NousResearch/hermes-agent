@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 # run through its real handler against a local session (website/docs/developer-guide/
 # gateway-command-parity.md); a handler that reads messaging-only state or writes config is not here.
 _READ_COMMANDS = frozenset({'help', 'commands', 'status', 'context', 'version', 'whoami',
-                            'usage', 'insights', 'profile', 'diff', 'memory', 'kanban', 'topup',
+                            'usage', 'insights', 'profile', 'diff', 'memory', 'kanban', 'topup', 'billing',
                             'suggestions', 'bundles', 'skills'})
 _CONTROL_COMMANDS = frozenset({'title'})
 # Authoring/workflow commands whose messaging handler (``_command_handler_table``) runs as-is for a

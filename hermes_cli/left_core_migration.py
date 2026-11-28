@@ -1538,6 +1538,12 @@ def _install_one(home: Path, feature: LeftCoreFeature, *, install: Callable[[str
                 from hermes_cli.plugins_activation import activate_plugin_now
                 activate_plugin_now(feature.plugin)
                 return True
+            # Rechecked under the lock: the default installer may have placed this plugin while we waited and the
+            # user removed it since; its one automatic install is spent, so a removal stays a removal.
+            if _marked(_read_config(home), _DEFAULT_INSTALLED_KEY, feature):
+                logger.info("%s: the '%s' plugin was installed for %s by the default installer and since removed; "
+                            "not reinstalling it", feature.label, feature.plugin, home)
+                return False
             return _install_locked(home, feature, install=install, say=say, process_env=process_env)
     except TimeoutError:  # never stamped a failure: nothing was tried
         say(_noticed(f"  ⚠ {feature.label}: another Hermes process is still installing plugins, so the "

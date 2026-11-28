@@ -342,6 +342,31 @@ def test_a_send_whose_plugin_is_ready_or_disabled_never_waits_on_a_busy_installe
     assert seen == ["enabled" in plugins]
 
 
+def test_a_send_never_reinstalls_weixin_the_default_installer_placed_and_the_user_removed(tmp_path, monkeypatch):
+    """The send found weixin owed, then waited for the installer lock while the default-plugin installer placed weixin
+    and the user removed it again. Under the lock the send sees the default installer's record and installs nothing:
+    a plugin the user removed after its one automatic install stays removed."""
+    import pm.install
+    from hermes_constants import get_hermes_home
+    monkeypatch.setattr(pm.install, "lazy_installs_allowed", lambda: True)
+    home = Path(get_hermes_home())
+    (home / ".env").write_text(_CREDS, encoding="utf-8")
+    (home / "config.yaml").write_text("platforms:\n  weixin:\n    enabled: false\n", encoding="utf-8")
+
+    def installed_then_removed() -> None:
+        (home / "config.yaml").write_text("platforms:\n  weixin:\n    enabled: false\n"
+                                          "_default_plugins_installed: [weixin]\n", encoding="utf-8")
+    installed: list[str] = []
+
+    def install(name):
+        installed.append(name)
+        (home / "plugins" / name).mkdir(parents=True, exist_ok=True)
+        return {"ok": True}
+    _run_send(monkeypatch, home, on_wait=installed_then_removed, install=install)
+    assert installed == []
+    assert not (home / "plugins" / "weixin").exists()
+
+
 # A saved ``hermes-weixin`` pick (a platform_toolsets row, a cron job, a delegation parent) resolved to core tools
 # on main, Weixin plugin or not: the bundle carried core tools only. It stays out of every listing.
 def test_a_mixed_list_naming_hermes_weixin_keeps_its_core_tools_and_an_unchecked_one_stays_off():

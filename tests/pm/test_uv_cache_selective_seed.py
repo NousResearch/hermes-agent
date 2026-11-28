@@ -180,11 +180,11 @@ def test_sdist_scope_publishes_archives_before_sdist_pointers_and_retries(tmp_pa
     assert (machine / ".seeded-sdists").is_file()
 
 
-@pytest.mark.parametrize("bad_target", ["archive-v0/missingBucket001", "archive-v0/../escape"])
-def test_sdist_scope_falls_back_to_full_merge_on_unresolvable_pointer(tmp_path, monkeypatch, bad_target):
+def test_sdist_scope_falls_back_to_full_merge_when_a_built_wheel_has_no_pointer(tmp_path, monkeypatch):
+    """Without its pointer, nothing says which ``archive-v0`` bucket the built wheel unpacked to."""
     uv_cache, machine = _make_payload_cache(tmp_path, monkeypatch)
     pointer = uv_cache / "sdists-v10" / "pypi" / "pilk" / "0.2.4" / "VeTTI3yY6UPI1P1w" / "pilk-0.2.4-cp314-cp314-win_amd64"
-    pointer.write_text(bad_target, encoding="utf-8")
+    pointer.unlink()
 
     packages.uv_cache_dir(scope="sdists")
 

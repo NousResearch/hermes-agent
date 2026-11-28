@@ -273,12 +273,6 @@ _NONRETRYABLE_DEFAULT_COPY = (
     "{label} rejected the request and retrying won't help. Pick another model with /model, "
     "or check the details in `{home}/logs/agent.log`."
 )
-# Qwen discontinued this login, so a rejected grant cannot be renewed: send the user to switch routes.
-_QWEN_OAUTH_AUTH_COPY = (
-    "{label} rejected your sign-in, and Qwen discontinued this login, so it can't be renewed. Run "
-    "`{relogin}` and pick an API-key Qwen provider: Alibaba Cloud (Token Plan), Alibaba Cloud "
-    "(Coding Plan) or Qwen Cloud."
-)
 _AUTH_COPY: dict[str, str] = {
     "oauth": "{label} rejected your sign-in, so the model can't be reached. Sign in again: `{relogin}`.",
     "api_key": (
@@ -475,9 +469,6 @@ def oauth_relogin_command(provider: Any) -> str:
     slug = str(provider or "").strip().lower()
     if slug == "nous":
         return f"hermes {profile_cli_selector()}portal"
-    if slug == "qwen-oauth":
-        # `auth add` would only re-read the dead token file; the picker is where the user switches routes.
-        return f"hermes {profile_cli_selector()}model"
     if _login_owned_by_external_cli(slug):
         # `auth add` refuses a plugin with no auth_handler. The plugin's own CLI login comes first:
         # `hermes model` runs it too, but then saves the provider as the default.
@@ -549,8 +540,6 @@ def nonretryable_copy(
         from agent.error_surface import auth_kind
 
         template = _AUTH_COPY[auth_kind(str(provider or ""))]
-        if str(provider or "").strip().lower() == "qwen-oauth":
-            template = _QWEN_OAUTH_AUTH_COPY
     else:
         template = _NONRETRYABLE_COPY.get(classified.reason.value, _NONRETRYABLE_DEFAULT_COPY)
     prefix_hint = (

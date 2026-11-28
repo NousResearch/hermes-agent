@@ -213,39 +213,6 @@ def test_qwen_refresh_rejection_names_api_key_providers(qwen_env):
     assert "qwen auth" not in message
 
 
-def test_qwen_relogin_command_is_the_model_picker(monkeypatch):
-    """A rejected Qwen OAuth grant cannot be re-created, so the hint sends the user to `hermes model`."""
-    monkeypatch.setattr("hermes_constants.profile_cli_selector", lambda: "")
-    from agent.turn_failure_copy import oauth_relogin_command, relogin_command_hint
-
-    assert oauth_relogin_command("qwen-oauth") == "hermes model"
-    assert relogin_command_hint("qwen-oauth") == "hermes model"
-
-
-def test_qwen_rejected_sign_in_copy_says_switch_not_sign_in_again(monkeypatch):
-    """The rendered auth-failure message tells a Qwen OAuth user to switch providers."""
-    from types import SimpleNamespace
-
-    monkeypatch.setattr("hermes_constants.profile_cli_selector", lambda: "")
-    from agent.turn_failure_copy import nonretryable_copy
-
-    text = nonretryable_copy(SimpleNamespace(is_auth=True), provider="qwen-oauth", model="qwen3-coder-plus",
-                             summary="401 invalid token")
-    assert "can't be renewed" in text and "`hermes model`" in text
-    assert "Alibaba Cloud (Token Plan)" in text
-    assert "Sign in again" not in text
-
-
-def test_qwen_backup_fallback_notice_says_switch_not_sign_in_again():
-    """The primary-auth fallback notice for Qwen OAuth points at switching providers."""
-    from agent.primary_auth_fallback import PrimaryAuthFailure, primary_auth_lead
-
-    failure = PrimaryAuthFailure(provider="qwen-oauth", error="401 invalid token", relogin="hermes model")
-    text = primary_auth_lead(failure, backup="openrouter", failure_reason="billing", error=None)
-    assert "can't be renewed" in text and "`hermes model`" in text
-    assert "sign in again" not in text.lower()
-
-
 def test_model_flow_qwen_oauth_missing_creds_points_at_api_key_providers(qwen_env, monkeypatch, capsys):
     """No oauth_creds.json: the flow names the live alternatives, not the removed `qwen auth` command."""
     from hermes_cli.model_setup_flows import _model_flow_qwen_oauth

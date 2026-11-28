@@ -9,6 +9,7 @@ the current lock still needs (unlike ``uv cache prune --ci``).
 """
 from __future__ import annotations
 
+from email.parser import HeaderParser
 import os
 import re
 import shutil
@@ -16,10 +17,27 @@ from pathlib import Path
 
 from pm.filesystem import long_root
 
+_DIST_INFO_RE = re.compile(r"([A-Za-z0-9_.]+?)-\d[^-]*\.dist-info")
+_REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)")
+_REQ_EXTRAS_RE = re.compile(r"^\s*[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?\s*\[([^\]]+)\]")
+_EXTRA_MARKER_RE = re.compile(r"\bextra\s*==\s*['\"]([^'\"]+)['\"]")
+
 
 def _normalized(name: str) -> str:
     """PEP 503 name: a ``ruamel.yaml-*.dist-info`` bucket is the lock's ``ruamel-yaml``."""
     return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _parse_requirement_name(spec: str) -> str | None:
+    match = _REQ_NAME_RE.match(spec)
+    return _normalized(match.group(1)) if match else None
+
+
+def _parse_requirement_extras(spec: str) -> set[str]:
+    match = _REQ_EXTRAS_RE.match(spec)
+    if not match:
+        return set()
+    return {_normalized(item.strip()) for item in match.group(1).split(",") if item.strip()}
 
 
 def lock_package_names(source_repo: Path) -> set[str]:
@@ -28,6 +46,78 @@ def lock_package_names(source_repo: Path) -> set[str]:
 
     data = tomllib.loads((source_repo / "uv.lock").read_text(encoding="utf-8"))
     return {_normalized(entry["name"]) for entry in data["package"]}
+
+
+def build_system_package_names(source_repo: Path) -> set[str]:
+    """Dist names declared in ``pyproject.toml`` ``[build-system].requires``.
+
+    Editable project syncs (``uv sync --frozen --offline``) resolve build
+    backends from ``build-system.requires`` even when those packages are not
+    runtime dependencies in ``uv.lock`` (for example, ``wheel``).
+    """
+    return set(_build_system_requirements(source_repo))
+
+
+def _build_system_requirements(source_repo: Path) -> dict[str, set[str]]:
+    pyproject = source_repo / "pyproject.toml"
+    if not pyproject.is_file():
+        return {}
+    import tomllib
+
+    data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    raw_requires = data.get("build-system", {}).get("requires", ())
+    if not isinstance(raw_requires, list):
+        return {}
+    reqs: dict[str, set[str]] = {}
+    for item in raw_requires:
+        if not isinstance(item, str):
+            continue
+        name = _parse_requirement_name(item)
+        if name is not None:
+            reqs.setdefault(name, set()).update(_parse_requirement_extras(item))
+    return reqs
+
+
+def _metadata_requires(metadata_path: Path, active_extras: set[str]) -> dict[str, set[str]]:
+    """Return non-optional (plus requested-extra) ``Requires-Dist`` targets from METADATA."""
+    try:
+        headers = HeaderParser().parsestr(metadata_path.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return {}
+    deps: dict[str, set[str]] = {}
+    for spec in headers.get_all("Requires-Dist") or ():
+        req_part, _, marker = spec.partition(";")
+        if marker and re.search(r"\bextra\b", marker):
+            marker_extras = {_normalized(m) for m in _EXTRA_MARKER_RE.findall(marker)}
+            if not (marker_extras & active_extras):
+                continue
+        name = _parse_requirement_name(req_part)
+        if name is not None:
+            deps.setdefault(name, set()).update(_parse_requirement_extras(req_part))
+    return deps
+
+
+def _expand_build_requires(
+    dist_info_by_name: dict[str, list[Path]],
+    roots: dict[str, set[str]],
+) -> set[str]:
+    """Expand ``[build-system].requires`` through cached ``METADATA`` ``Requires-Dist``."""
+    seen: dict[str, set[str]] = {}
+    queue: list[tuple[str, set[str]]] = [(name, set(extras)) for name, extras in roots.items()]
+    while queue:
+        name, extras = queue.pop()
+        prev = seen.get(name)
+        if prev is not None and extras <= prev:
+            continue
+        merged = extras if prev is None else (prev | extras)
+        seen[name] = merged
+        for dist_info in dist_info_by_name.get(name, ()):
+            meta = dist_info / "METADATA"
+            if not meta.is_file():
+                continue
+            for dep_name, dep_extras in _metadata_requires(meta, merged).items():
+                queue.append((dep_name, dep_extras))
+    return set(seen)
 
 
 def _drop_dangling_links(cache: Path) -> int:
@@ -51,32 +141,39 @@ def _drop_dangling_links(cache: Path) -> int:
 
 
 def prune_uv_cache_to_lock(cache: Path, source_repo: Path) -> int:
-    """Delete cache entries for dists the lock cannot resolve.
+    """Delete cache entries for dists neither the lock nor build-system requires can resolve.
 
     Unidentifiable buckets (no dist-info) survive — pruning fails open for
     unknown layouts, never for identifiable stale pins. Links left without a
     target go too. Returns the pruned entry count for the build log.
     """
     keep = lock_package_names(source_repo)
-    dist_info = re.compile(r"([A-Za-z0-9_.]+?)-\d[^-]*\.dist-info")
+    build_roots = _build_system_requirements(source_repo)
 
-    def dist_name(bucket: Path) -> str | None:
-        for marker_file in bucket.glob("*.dist-info"):
-            match = dist_info.match(marker_file.name)
-            if match:
-                return _normalized(match.group(1))
-        return None
-
-    pruned = 0
+    buckets: list[tuple[Path, str | None]] = []
+    dist_info_by_name: dict[str, list[Path]] = {}
     archive = cache / "archive-v0"
     if archive.is_dir():
         for bucket in archive.iterdir():
             if not bucket.is_dir():
                 continue
-            name = dist_name(bucket)
-            if name is not None and name not in keep:
-                shutil.rmtree(long_root(bucket), ignore_errors=True)
-                pruned += 1
+            name: str | None = None
+            for marker_file in bucket.glob("*.dist-info"):
+                match = _DIST_INFO_RE.match(marker_file.name)
+                if match:
+                    name = _normalized(match.group(1))
+                    dist_info_by_name.setdefault(name, []).append(marker_file)
+                    break
+            buckets.append((bucket, name))
+
+    if build_roots:
+        keep |= _expand_build_requires(dist_info_by_name, build_roots)
+
+    pruned = 0
+    for bucket, name in buckets:
+        if name is not None and name not in keep:
+            shutil.rmtree(long_root(bucket), ignore_errors=True)
+            pruned += 1
     for family_dir in (*cache.glob("wheels-v*/pypi"), *cache.glob("sdists-v*/pypi")):
         if not family_dir.is_dir():
             continue

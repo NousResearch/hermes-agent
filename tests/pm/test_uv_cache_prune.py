@@ -170,6 +170,8 @@ def test_prune_reads_a_pinned_build_dependency_from_its_own_cached_version(tmp_p
     cache = tmp_path / "cache"
     dists = {
         "b-new": ("backend-2.0.dist-info", "helper==1.0"),
+        "b-local": ("backend-2.0+vendor.dist-info", "vendor-helper"),  # ==2.0 admits it, so uv may pick it
+        "b-vendor-helper": ("vendor_helper-1.0.dist-info",),
         "b-old": ("backend-1.0.dist-info", "old-helper", "helper==1.0"),
         "b-old-helper": ("old_helper-1.0.dist-info",),
         "b-helper": ("helper-1.0.dist-info",),
@@ -186,7 +188,8 @@ def test_prune_reads_a_pinned_build_dependency_from_its_own_cached_version(tmp_p
 
     assert (cache / "archive-v0" / "b-old-helper").is_dir() is old_deps_kept
     assert not (cache / "archive-v0" / "b-older-helper").exists()
-    for bucket in ("b-new", "b-old", "b-helper", "b-helper-old"):  # the prune keeps a name's every version
+    assert (cache / "archive-v0" / "b-vendor-helper").is_dir()
+    for bucket in ("b-new", "b-local", "b-old", "b-helper", "b-helper-old"):  # every version of a kept name stays
         assert (cache / "archive-v0" / bucket).is_dir()
 
 

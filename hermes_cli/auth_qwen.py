@@ -19,8 +19,6 @@ from hermes_cli.auth_constants import (
 
 logger = logging.getLogger("hermes_cli.auth")
 
-# Qwen ended the OAuth free tier on 2026-04-15 and current Qwen CLI no longer writes
-# oauth_creds.json, so a re-login cannot recover this provider; point at the API-key routes.
 QWEN_OAUTH_DISCONTINUED = (
     "Qwen OAuth's free tier was discontinued on 2026-04-15 and current Qwen CLI no longer creates "
     "~/.qwen/oauth_creds.json. Pick an API-key provider in `hermes model` instead: "

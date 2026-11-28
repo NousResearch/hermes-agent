@@ -469,6 +469,10 @@ def oauth_relogin_command(provider: Any) -> str:
     slug = str(provider or "").strip().lower()
     if slug == "nous":
         return f"hermes {profile_cli_selector()}portal"
+    if slug == "qwen-oauth":
+        # Qwen discontinued this login, so `auth add` can only re-read a dead token file; the picker
+        # is where the user switches to an API-key Qwen route.
+        return f"hermes {profile_cli_selector()}model"
     if _login_owned_by_external_cli(slug):
         # `auth add` refuses a plugin with no auth_handler. The plugin's own CLI login comes first:
         # `hermes model` runs it too, but then saves the provider as the default.

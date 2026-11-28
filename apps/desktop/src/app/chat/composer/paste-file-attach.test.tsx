@@ -1,27 +1,27 @@
 // @vitest-environment jsdom
-import { AssistantRuntimeProvider, useExternalStoreRuntime } from "@assistant-ui/react";
-import type { ThreadMessageLike } from "@assistant-ui/react";
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { AssistantRuntimeProvider, useExternalStoreRuntime } from '@assistant-ui/react'
+import type { ThreadMessageLike } from '@assistant-ui/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { I18nProvider } from "@/i18n";
-import { mainComposerScope } from "@/store/composer";
+import { I18nProvider } from '@/i18n'
+import { mainComposerScope } from '@/store/composer'
 
-import { composerPlainText, RICH_INPUT_SLOT } from "./rich-editor";
-import type { ChatBarState } from "./types";
+import { composerPlainText, RICH_INPUT_SLOT } from './rich-editor'
+import type { ChatBarState } from './types'
 
-import { ChatBar } from "./index";
+import { ChatBar } from './index'
 
-afterEach(cleanup);
+afterEach(cleanup)
 
 // THE INVARIANT (#128823): pasting OS files attaches them instead of dumping
 // the clipboard text form into the composer. See the describe block below.
 const state: ChatBarState = {
-  model: { canSwitch: false, model: "", provider: "" },
-  tools: { enabled: false, label: "" },
+  model: { canSwitch: false, model: '', provider: '' },
+  tools: { enabled: false, label: '' },
   voice: { enabled: false, active: false }
-};
+}
 
 function Harness({ onAttachDroppedItems }: { onAttachDroppedItems: (candidates: unknown[]) => Promise<boolean> }) {
   const runtime = useExternalStoreRuntime({
@@ -29,7 +29,7 @@ function Harness({ onAttachDroppedItems }: { onAttachDroppedItems: (candidates: 
     isRunning: false,
     messages: [] as ThreadMessageLike[],
     onNew: async () => {}
-  });
+  })
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
@@ -47,71 +47,74 @@ function Harness({ onAttachDroppedItems }: { onAttachDroppedItems: (candidates: 
         </I18nProvider>
       </MemoryRouter>
     </AssistantRuntimeProvider>
-  );
+  )
 }
 
 function editorSlot(): string {
-  return "[data-slot=" + RICH_INPUT_SLOT + "]";
+  return '[data-slot=' + RICH_INPUT_SLOT + ']'
 }
 
 /** Fire the paste event a file-manager copy produces: native File entries plus a filename text form. */
 function pasteFilesInto(editor: HTMLElement, files: File[], textForm: string) {
-  Object.defineProperty(editor, "isContentEditable", { configurable: true, value: true });
-  editor.focus();
+  Object.defineProperty(editor, 'isContentEditable', { configurable: true, value: true })
+  editor.focus()
 
-  const event = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
+  const event = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent
 
-  Object.defineProperty(event, "clipboardData", {
+  Object.defineProperty(event, 'clipboardData', {
     value: {
-      getData: (type: string) => (type === "text" || type === "text/plain" ? textForm : ""),
+      getData: (type: string) => (type === 'text' || type === 'text/plain' ? textForm : ''),
       files: Object.assign(files, { item: (index: number) => files.at(index) ?? null }),
-      items: files.map(file => ({ getAsFile: () => file, kind: "file", type: file.type }))
+      items: files.map(file => ({ getAsFile: () => file, kind: 'file', type: file.type }))
     }
-  });
+  })
 
   act(() => {
-    fireEvent(editor, event);
-  });
+    fireEvent(editor, event)
+  })
 
-  return event;
+  return event
 }
 
-describe("a pasted OS file attaches instead of inserting text", () => {
+describe('a pasted OS file attaches instead of inserting text', () => {
   afterEach(() => {
-    mainComposerScope.clear();
-  });
+    mainComposerScope.clear()
+  })
 
-  it("routes non-image file payloads through onAttachDroppedItems and keeps the text form out", () => {
-    const seen: unknown[][] = [];
+  it('routes non-image file payloads through onAttachDroppedItems and keeps the text form out', () => {
+    const seen: unknown[][] = []
+
     const onAttachDroppedItems = vi.fn(async (...args: unknown[]) => {
-      seen.push(args);
-      return true;
-    });
-    const file = new File(["report contents"], "report.txt", { type: "text/plain" });
+      seen.push(args)
 
-    const { container } = render(<Harness onAttachDroppedItems={onAttachDroppedItems} />);
+      return true
+    })
 
-    const editor = container.querySelector<HTMLElement>(editorSlot())!;
+    const file = new File(['report contents'], 'report.txt', { type: 'text/plain' })
 
-    const event = pasteFilesInto(editor, [file], "report.txt");
+    const { container } = render(<Harness onAttachDroppedItems={onAttachDroppedItems} />)
 
-    expect(onAttachDroppedItems).toHaveBeenCalledTimes(1);
-    expect(seen).toHaveLength(1);
-    expect(seen[0]).toHaveLength(1);
-    expect(event.defaultPrevented).toBe(true);
-    expect(composerPlainText(editor)).not.toContain("report.txt");
-  });
+    const editor = container.querySelector<HTMLElement>(editorSlot())!
 
-  it("leaves image pastes on the existing image-blob path", () => {
-    const onAttachDroppedItems = vi.fn(async () => true);
-    const image = new File(["bytes"], "photo.png", { type: "image/png" });
+    const event = pasteFilesInto(editor, [file], 'report.txt')
 
-    const { container } = render(<Harness onAttachDroppedItems={onAttachDroppedItems} />);
+    expect(onAttachDroppedItems).toHaveBeenCalledTimes(1)
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toHaveLength(1)
+    expect(event.defaultPrevented).toBe(true)
+    expect(composerPlainText(editor)).not.toContain('report.txt')
+  })
 
-    const editor = container.querySelector<HTMLElement>(editorSlot())!;
+  it('leaves image pastes on the existing image-blob path', () => {
+    const onAttachDroppedItems = vi.fn(async () => true)
+    const image = new File(['bytes'], 'photo.png', { type: 'image/png' })
 
-    pasteFilesInto(editor, [image], "");
+    const { container } = render(<Harness onAttachDroppedItems={onAttachDroppedItems} />)
 
-    expect(onAttachDroppedItems).not.toHaveBeenCalled();
-  });
-});
+    const editor = container.querySelector<HTMLElement>(editorSlot())!
+
+    pasteFilesInto(editor, [image], '')
+
+    expect(onAttachDroppedItems).not.toHaveBeenCalled()
+  })
+})

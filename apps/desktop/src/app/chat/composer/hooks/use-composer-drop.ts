@@ -179,7 +179,7 @@ export function useComposerDrop({
     }
   }
 
-  // OS file-paste entry point (#128823). A file-manager copy (Finder /
+  // OS file-paste entry point (#161023). A file-manager copy (Finder /
   // Explorer) pasted into the composer delivers native File entries on the
   // paste event's clipboardData alongside a text form (filenames / file
   // URLs). Inserting that text form garbles the composer and attaches

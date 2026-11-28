@@ -159,7 +159,7 @@ function ComposerStateInput() {
 
 // OS file paste (file-manager copy → paste): the clipboard carries native
 // File entries plus a filename text form. The text form must never reach
-// the editor — it garbles the composer while attaching nothing (#128823).
+// the editor — it garbles the composer while attaching nothing (#161023).
 const consumeOsFilePaste = (
   event: ClipboardEvent<HTMLDivElement>,
   handlePasteFiles: (clipboard: DataTransfer) => boolean
@@ -173,7 +173,7 @@ const consumeOsFilePaste = (
   return true
 }
 
-// health: allow FUNC_LINES -- OS file paste (#128823): ChatBar only gains the handlePasteFiles binding; the branch lives in consumeOsFilePaste
+// health: allow FUNC_LINES -- OS file paste (#161023): ChatBar only gains the handlePasteFiles binding; the branch lives in consumeOsFilePaste
 export function ChatBar({
   busy,
   cwd,
@@ -611,7 +611,7 @@ export function ChatBar({
   }
 
   const handlePaste = (event: ClipboardEvent<HTMLDivElement>) => {
-    if (consumeOsFilePaste(event, handlePasteFiles)) return
+    if (consumeOsFilePaste(event, handlePasteFiles)) {return}
     const imageBlobs = extractClipboardImageBlobs(event.clipboardData)
 
     if (imageBlobs.length > 0 && onAttachImageBlob) {

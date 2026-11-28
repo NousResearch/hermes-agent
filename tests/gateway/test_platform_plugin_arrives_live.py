@@ -44,7 +44,7 @@ def _gateway(tmp_path: Path, dotenv: str, *, proxy: str = ""):
     (root / "config.yaml").write_text("gateway:\n  multiplex_profiles: false\n", encoding="utf-8")
     (root / ".env").write_text(dotenv, encoding="utf-8")
     repo = Path(__file__).resolve().parents[2]
-    env = {k: os.environ[k] for k in ("PATH", "LANG", "TZ", "HERMES_DISABLE_LAZY_INSTALLS") if k in os.environ}
+    env = {k: os.environ[k] for k in ("PATH", "LANG", "TZ") if k in os.environ}
     closed = proxy or _closed_port()
     env.update(HOME=str(user), HERMES_HOME=str(root), PYTHONPATH=str(repo), PYTHONUNBUFFERED="1",
                HERMES_GATEWAY_LOCK_DIR=str(tmp_path / "locks"), HTTPS_PROXY=closed, HTTP_PROXY=closed,

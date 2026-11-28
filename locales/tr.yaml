@@ -1585,7 +1585,7 @@ slash:
   import:
     description: "Paylaşılan bir profil arşivini yeni profil olarak içe aktar"
   stop:
-    description: "Çalışan tüm arka plan süreçlerini sonlandır"
+    description: "Çalışan turu keser ve arka plan işini durdurur (mesajlaşma: önceki turların süreçleri çalışmaya devam eder)"
   discard:
     description: "Hermes yeniden başlarken kaybolan bir turu at, böylece bu sohbetin kuyruğu yeniden çalışsın"
   pause:
@@ -3214,6 +3214,7 @@ cli:
     type_help: "Tam liste için /help yazın."
     ambiguous: "Belirsiz komut: {command}"
     did_you_mean_many: "Şunlardan birini mi demek istediniz: {candidates}?"
+    messaging_only: "{command} mesajlaşma sohbetlerinde (Telegram, Discord, Slack, …) çalışır, CLI'da çalışmaz — hiçbir şey gönderilmedi."
   config:
     title: "(^_^) Yapılandırma"
     loaded: "(yüklendi)"

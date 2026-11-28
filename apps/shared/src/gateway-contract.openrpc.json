@@ -12826,6 +12826,18 @@
             ],
             "default": null,
             "title": "Desktop Subcommands"
+          },
+          "slash_exec": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Slash Exec"
           }
         },
         "title": "CommandCatalogMeta",

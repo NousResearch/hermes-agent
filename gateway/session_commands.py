@@ -130,6 +130,16 @@ REFUSAL_HINTS = {
 }
 
 
+def refusal_hint(canonical, definition):
+    """``data.detail`` for an ``unsupported_command`` refusal: the client-local hint above, else for a
+    messaging-only registry command where it does run (not "not available yet")."""
+    if canonical in REFUSAL_HINTS:
+        return REFUSAL_HINTS[canonical]
+    if definition is not None and definition.gateway_only:
+        return f'/{canonical} only runs in a messaging chat (Telegram, Discord, Slack, ...).'
+    return None
+
+
 def command_verdict(name, arg=''):
     """``read`` / ``control`` / ``refused`` for a canonical registry command on a local session."""
     if _REFUSED_ARGUMENTS.get(name, lambda _a: False)(arg):
@@ -459,7 +469,7 @@ async def execute_command(connection, ref, params, *, dispatch=False):
     live = authority.sessions[ref.session_id]
     if verdict == 'refused' or (verdict == 'control' and canonical in _OWNER_COMMANDS
                                 and ref.session_id in connection.subscriptions):
-        raise AuthorityRefusal('unsupported_command', detail=REFUSAL_HINTS.get(canonical))
+        raise AuthorityRefusal('unsupported_command', detail=refusal_hint(canonical, definition))
     from gateway.session_history_mount import is_history_mount, read_only
     if is_history_mount(live):
         raise read_only()  # no policy or agent to run even a read command against

@@ -1585,7 +1585,7 @@ slash:
   import:
     description: "Voer 'n gedeelde profielargief as 'n nuwe profiel in"
   stop:
-    description: "Beëindig alle lopende agtergrondprosesse"
+    description: "Onderbreek die lopende beurt en stop agtergrondwerk (boodskappe: prosesse van vroeëre beurte hou aan loop)"
   discard:
     description: "Gooi 'n beurt weg wat verlore is toe Hermes herbegin het sodat hierdie klets se tou weer loop"
   pause:
@@ -3214,6 +3214,7 @@ cli:
     type_help: "Tik /help vir die volledige lys."
     ambiguous: "Dubbelsinnige opdrag: {command}"
     did_you_mean_many: "Het jy een hiervan bedoel: {candidates}?"
+    messaging_only: "{command} werk in boodskap-kletse (Telegram, Discord, Slack, …), nie in die CLI nie — niks is gestuur nie."
   config:
     title: "(^_^) Konfigurasie"
     loaded: "(gelaai)"

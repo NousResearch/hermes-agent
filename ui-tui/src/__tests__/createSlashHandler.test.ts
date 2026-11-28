@@ -1266,6 +1266,75 @@ describe('createSlashHandler', () => {
       expect(ctx.transcript.sys).toHaveBeenCalledWith(expect.stringContaining('demo title'))
     })
   })
+
+  // A registry name the catalog leaves out of its palette (messaging-only `/platform`, `/pause`) is a
+  // real command: the owner gets it as typed (it runs it or says where it runs), never a
+  // prefix-expansion into a different command (`/platform list` ran `/platforms list`).
+  it('sends an exact registry name as typed instead of prefix-expanding it', () => {
+    patchUiState({ sid: 'sid-exact' })
+
+    const ctx = buildCtx({
+      local: {
+        ...buildLocal(),
+        catalog: {
+          canon: { '/approvals': '/approvals', '/platforms': '/platforms' },
+          categories: [],
+          commands: {
+            '/approve': { slash_exec: true },
+            '/pause': { slash_exec: false },
+            '/platform': { slash_exec: false },
+            '/platforms': {}
+          },
+          pairs: [],
+          skillCount: 0,
+          sub: {}
+        }
+      }
+    })
+
+    const handler = createSlashHandler(ctx)
+    handler('/approve session')
+    handler('/pause')
+    handler('/platform list')
+
+    const sent = gatewayWork(ctx).map(([, params]) => (params as { command?: string }).command)
+    expect(sent).toEqual(['approve session', 'pause', 'platform list'])
+  })
+
+  it('lists only the commands this TUI runs in /help on the shared gateway', () => {
+    const catalog = {
+      canon: {},
+      categories: [
+        {
+          name: 'Session',
+          pairs: [
+            ['/handoff', 'Hand off this session'],
+            ['/status', 'Show session info'],
+            ['/clear', 'Clear screen'],
+            ['/my-skill', 'A skill']
+          ] as [string, string][]
+        }
+      ],
+      commands: { '/clear': { slash_exec: false }, '/handoff': { slash_exec: false }, '/status': { slash_exec: true } },
+      pairs: [],
+      skillCount: 0,
+      sub: {}
+    }
+
+    const ctx = buildCtx({
+      gateway: { ...buildGateway(), gw: { ...buildGateway().gw, isCanonical: true } },
+      local: { ...buildLocal(), catalog }
+    })
+
+    createSlashHandler(ctx)('/help')
+
+    const sections = vi.mocked(ctx.transcript.panel).mock.calls[0]![1] as {
+      rows?: [string, string][]
+      title?: string
+    }[]
+    // /clear is Ink's own; /handoff is the classic CLI's and the owner refuses it.
+    expect(sections.find(s => s.title === 'Session')?.rows?.map(([c]) => c)).toEqual(['/status', '/clear', '/my-skill'])
+  })
 })
 
 const buildCtx = (overrides: Partial<Ctx> = {}): Ctx => ({

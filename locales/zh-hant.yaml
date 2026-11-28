@@ -1585,7 +1585,7 @@ slash:
   import:
     description: "將分享的設定檔封存檔匯入為新設定檔"
   stop:
-    description: "終止所有執行中的背景程序"
+    description: "中斷執行中的回合並停止背景工作（訊息平台：先前回合的程序會繼續執行）"
   discard:
     description: "捨棄 Hermes 重新啟動時遺失的回合，讓此聊天的佇列繼續執行"
   pause:
@@ -3214,6 +3214,7 @@ cli:
     type_help: "輸入 /help 查看完整清單。"
     ambiguous: "指令不明確：{command}"
     did_you_mean_many: "你是指：{candidates}？"
+    messaging_only: "{command} 在訊息聊天（Telegram、Discord、Slack 等）中使用，無法在 CLI 中執行 — 未傳送任何內容。"
   config:
     title: "(^_^) 設定"
     loaded: "（已載入）"

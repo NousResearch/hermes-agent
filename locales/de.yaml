@@ -1585,7 +1585,7 @@ slash:
   import:
     description: "Ein geteiltes Profilarchiv als neues Profil importieren"
   stop:
-    description: "Alle laufenden Hintergrundprozesse beenden"
+    description: "Laufenden Durchgang unterbrechen und Hintergrundarbeit stoppen (Messaging: Prozesse früherer Durchgänge laufen weiter)"
   discard:
     description: "Einen beim Neustart von Hermes verlorenen Turn verwerfen, damit die Warteschlange dieses Chats weiterläuft"
   pause:
@@ -3214,6 +3214,7 @@ cli:
     type_help: "Geben Sie /help ein, um die vollständige Liste zu sehen."
     ambiguous: "Mehrdeutiger Befehl: {command}"
     did_you_mean_many: "Meinten Sie: {candidates}?"
+    messaging_only: "{command} funktioniert in Messaging-Chats (Telegram, Discord, Slack, …), nicht in der CLI — nichts wurde gesendet."
   config:
     title: "(^_^) Konfiguration"
     loaded: "(geladen)"

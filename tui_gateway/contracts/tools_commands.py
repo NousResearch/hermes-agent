@@ -217,6 +217,9 @@ class CommandCatalogMeta(Result):
     argument_mode: ArgumentMode | None = None
     desktop: str | None = None
     desktop_subcommands: list[str] | None = None
+    # Registry commands only: the shared gateway's slash.exec runs the bare command for a local session
+    # (gateway/session_commands.py ``command_verdict``). False = only a client-local handler can run it.
+    slash_exec: bool | None = None
 
 
 class CommandCategory(Result):

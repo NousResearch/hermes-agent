@@ -1834,7 +1834,7 @@ slash:
   import:
     description: "Importer une archive de profil partagée comme nouveau profil"
   stop:
-    description: "Tuer tous les processus en arrière-plan en cours"
+    description: "Interrompt le tour en cours et arrête le travail en arrière-plan (messagerie : les processus des tours précédents continuent)"
   discard:
     description: "Ignorer un tour perdu au redémarrage de Hermes pour que la file de ce chat reprenne"
   pause:
@@ -3518,6 +3518,7 @@ cli:
     type_help: "Tapez /help pour la liste complète."
     ambiguous: "Commande ambiguë : {command}"
     did_you_mean_many: "Vouliez-vous dire : {candidates} ?"
+    messaging_only: "{command} fonctionne dans les discussions de messagerie (Telegram, Discord, Slack, …), pas dans la CLI — rien n'a été envoyé."
   config:
     title: "(^_^) Configuration"
     loaded: "(chargé)"

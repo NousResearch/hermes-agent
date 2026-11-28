@@ -143,6 +143,27 @@ class NeverActivePrune:
 
 
 @dataclass(frozen=True, slots=True)
+class RoutingOrphanGc:
+    """Outcome of ``gc_orphan_routing_entries``. ``scanned`` counts candidate rows read (routing
+    rows whose entry names a session id this store has no row for); ``deleted`` rows dropped in
+    ``chunks`` write transactions; ``kept_live``/``kept_recent``/``kept_namespace`` are the three
+    keep reasons (an id the caller's liveness probe named, a row younger than the horizon with no
+    fence, and a namespace the caller asked to leave alone); ``slowest_chunk_s`` is the wall time
+    of the single slowest delete transaction (bounded by ``batch_rows``); ``deleted_routes`` are
+    the dropped ``(routing_scope, session_key)`` pairs so the caller can evict its own index and
+    mirror."""
+
+    scanned: int
+    deleted: int
+    kept_live: int
+    kept_recent: int
+    kept_namespace: int
+    chunks: int
+    slowest_chunk_s: float
+    deleted_routes: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True, slots=True)
 class GatewayRuntime:
     """The persisted runtime route of a session as ``gateway_runtime`` projects it; every field ``None`` means nothing is stored and resume uses ambient config."""
 

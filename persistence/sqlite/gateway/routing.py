@@ -17,7 +17,7 @@ from persistence import JsonValue, SessionId, SessionRowMissing
 from persistence.core.artifacts import SessionArtifacts
 from persistence.gateway.routing import (
     ORPHAN_ADOPTION_MAX_GAP_S, NeverActivePrune, NeverActiveSession, OrphanReport, RecoveredPeerSession,
-    TopicAlreadyLinked, TopicBinding, normalize_topic_profile_name,
+    RoutingOrphanGc, TopicAlreadyLinked, TopicBinding, normalize_topic_profile_name, route_namespace,
 )
 
 from .._backend import SQLiteStore, register_repository, translated
@@ -28,9 +28,9 @@ from ..conversation.sessions import session_record
 from ._local_lineage import hand_off_conversations, moved_receipts
 from ._routes import (
     _COMPRESSION_LINEAGE_CTE, _ORPHAN_CONTIGUITY_DONORS_SQL, _ORPHAN_LINEAGE_DONOR_SQL, _ORPHANS_SQL,
-    _PEER_BY_KEY_SQL, _PEER_BY_TUPLE_SQL, ROUTE_RETIRED_MANY_SQL, ROUTE_RETIRED_SQL, ROUTE_SAVE_DELETE_SQL,
-    ROUTE_SAVE_UPSERT_SQL, apply_telegram_topic_migration, fence_shared_routes, route_retired_many_params,
-    route_retired_params, route_save_batches,
+    _PEER_BY_KEY_SQL, _PEER_BY_TUPLE_SQL, ORPHAN_ROUTE_CANDIDATES_SQL, ROUTE_RETIRED_MANY_SQL,
+    ROUTE_RETIRED_SQL, ROUTE_SAVE_DELETE_SQL, ROUTE_SAVE_UPSERT_SQL, apply_telegram_topic_migration,
+    fence_shared_routes, route_retired_many_params, route_retired_params, route_save_batches,
 )
 
 __all__ = ["SQLiteRoutingRepository"]
@@ -298,6 +298,76 @@ class SQLiteRoutingRepository:
     def sweep_routing_entries_for_sessions(self, session_ids: Iterable[str]) -> int:
         with translated():
             return self._delete_routing_entries_for_sessions({str(sid) for sid in session_ids})
+
+    def gc_orphan_routing_entries(self, *, horizon_s: float, live_session_ids=(),
+                                  skip_namespaces=(), batch_rows: int = 500) -> RoutingOrphanGc:
+        """Drop routing rows that can no longer route (the orphan GC pass; SQLite housekeeping,
+        not a ``RoutingRepository`` family verb — the in-memory contract reference models no
+        ``updated_at`` stamp to age-gate on). A candidate is a routing row whose entry names a
+        text session id this store has no session row for; candidates still under a route fence
+        or retirement marker drop at any age (the marker proves the session is gone and an id is
+        never reused), unmarked candidates keep while young (``updated_at`` within *horizon_s*),
+        while their key's namespace is in *skip_namespaces*, and while *live_session_ids* names
+        their id — a static id set, or a probe called once with the scan's whole candidate id
+        set and answering the subset that lives in stores this one cannot see (a sibling
+        profile's ``state.db``). Candidates read in one transaction; the delete is chunked so
+        every write transaction stays far below the store's write patience. ``horizon_s < 0`` or
+        ``batch_rows < 1`` raises ``ValueError``."""
+        if horizon_s < 0:
+            raise ValueError(
+                f"horizon_s must be >= 0, got {horizon_s!r}: a negative horizon builds a future "
+                "cutoff and GCs every young unmarked candidate, including one whose session row is "
+                "still to be written by the same sequence.")
+        if batch_rows < 1:
+            raise ValueError(f"batch_rows must be >= 1, got {batch_rows!r}")
+        now = time.time()
+        cutoff = now - float(horizon_s)
+        with translated():
+            holder = self._store.holder()
+            with holder._read_ctx() as conn:
+                candidates = [dict(r) for r in conn.execute(ORPHAN_ROUTE_CANDIDATES_SQL)]
+                # One read statement per candidate inside the SAME read transaction: the exact
+                # predicate every routing save applies, so GC and save can never disagree.
+                fenced = [bool(conn.execute("SELECT " + ROUTE_RETIRED_SQL,
+                                            route_retired_params(row["session_key"],
+                                                                 row["entry_json"], now)).fetchone()[0])
+                          for row in candidates]
+        # The probe runs once, eagerly, with every candidate id — and BEFORE the skip set is read:
+        # a gateway probe collects the namespaces it could not resolve into the very set it was
+        # handed, so those routes are kept without the caller pre-enumerating failures.
+        live = ({str(value) for value in live_session_ids(frozenset(row["sid"] for row in candidates))}
+                if candidates and callable(live_session_ids)
+                else {str(value) for value in live_session_ids})
+        skip = {str(namespace) for namespace in skip_namespaces}
+        kept_live = kept_recent = kept_namespace = 0
+        doomed: list[tuple[str, str]] = []
+        for row, retired in zip(candidates, fenced):
+            sid = str(row["sid"])
+            if sid in live:
+                kept_live += 1
+            elif route_namespace(row["session_key"]) in skip:
+                kept_namespace += 1
+            elif retired:
+                doomed.append((row["scope"], row["session_key"]))
+            elif row["updated_at"] is None or row["updated_at"] >= cutoff:
+                # No stamp or a young stamp: a session row written after this route in the same
+                # sequence would leave exactly this shape; the horizon covers it, the fence does
+                # not exist to disprove it.
+                kept_recent += 1
+            else:
+                doomed.append((row["scope"], row["session_key"]))
+        slowest = 0.0
+        chunks = 0
+        for start in range(0, len(doomed), batch_rows):
+            batch = doomed[start:start + batch_rows]
+            started = time.monotonic()
+            with translated():
+                self._store.holder()._write_sql(
+                    "DELETE FROM gateway_routing WHERE scope = ? AND session_key = ?", batch, many=True)
+            slowest = max(slowest, time.monotonic() - started)
+            chunks += 1
+        return RoutingOrphanGc(len(candidates), len(doomed), kept_live, kept_recent, kept_namespace,
+                               chunks, slowest, tuple(doomed))
 
     def prepare_topic_storage(self) -> None:
         with translated():

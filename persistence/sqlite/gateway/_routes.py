@@ -169,6 +169,22 @@ def _reclaim_expired(conn, prefix, cutoff):
                  (prefix + '*', cutoff))
 
 
+# Routing rows naming a text session id this store has no session row for: the orphan GC's
+# candidate set. An entry whose JSON is malformed, whose session_id is null, absent or non-text
+# names nothing the GC can prove dead, so it never becomes a candidate — those rows belong to
+# the sweeps and rewrites that already own them. ``updated_at`` rides along: the GC age-gates
+# unmarked candidates on it (fence markers read the same-store ``state_meta``).
+ORPHAN_ROUTE_CANDIDATES_SQL = """
+    SELECT g.scope AS scope, g.session_key AS session_key, g.updated_at AS updated_at,
+           g.entry_json AS entry_json,
+           CASE WHEN json_valid(g.entry_json) THEN json_extract(g.entry_json, '$.session_id') END AS sid
+      FROM gateway_routing g
+     WHERE typeof(sid) = 'text'
+       AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = sid)
+     ORDER BY g.updated_at
+"""
+
+
 # ── peers and orphans ─────────────────────────────────────────────────────────
 
 # Recursive CTE naming a session plus its compression ancestors (rows a

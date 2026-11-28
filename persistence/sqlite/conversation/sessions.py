@@ -702,6 +702,23 @@ class SQLiteSessionRepository:
             row = holder._read_one("SELECT profile_name FROM sessions WHERE id = ?", (session_id,))
         return row is not None and row["profile_name"] in (None, owner)
 
+    def existing_session_ids(self, session_ids) -> set[str]:
+        """Which of *session_ids* this store holds a session row for (reads only, chunked ``IN``).
+        SQLite housekeeping verb beside the GC it serves, not a ``SessionRepository`` family verb.
+        The gateway's routing orphan GC probes sibling profile stores with it: an id absent here
+        may be a live row in the owning profile's own ``state.db``."""
+        ids = sorted({str(sid) for sid in session_ids if sid})
+        found: set[str] = set()
+        if not ids:
+            return found
+        holder = self._store.holder()
+        for start in range(0, len(ids), 500):  # under the SQLite IN parameter cap
+            chunk = ids[start:start + 500]
+            with refusals(holder):
+                found |= {str(row[0]) for row in holder._read_all(
+                    f"SELECT id FROM sessions WHERE id IN ({', '.join('?' * len(chunk))})", chunk)}
+        return found
+
     def store_owner(self) -> Optional[str]:
         # The copy reads only the holder's db_path, so the bound path answers without opening the store.
         return _own_profile_name(SimpleNamespace(db_path=self._store.store_path))

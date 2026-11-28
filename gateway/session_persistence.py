@@ -8,6 +8,7 @@ import contextlib
 import functools
 import logging
 import json
+import re
 import threading
 import time
 from pathlib import Path
@@ -31,6 +32,10 @@ _DB_UNPINNED = object()
 # fallback inside the window marks the index dirty instead; the next successful fast-path save
 # replays it. Tests monkeypatch this constant.
 _ROUTING_FALLBACK_MIN_INTERVAL_S = 30.0
+
+# Same shape as the profile-dir gate in the conversation store's profile-name check: only profile
+# dirs that name a profile are probed for route liveness.
+_PROFILE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 
 # Self-documenting sentinel written first into sessions.json; "_" keys are skipped on load.
 _SESSIONS_JSON_README = (
@@ -171,6 +176,85 @@ class SessionPersistenceMixin:
                 if (key.startswith("_") or not isinstance(sid, str) or (targets is not None and sid not in targets)
                         or not store.routing.route_retired(key, json.dumps({"session_id": sid}))):
                     kept[key] = entry
+            if len(kept) < len(data):
+                atomic_json_write(sessions_file, kept, mode=0o600)
+
+    def gc_orphan_routes(self, *, horizon_s: float = 7 * 86400.0, batch_rows: int = 500) -> int:
+        """Drop ``gateway_routing`` rows that route nothing (the orphan GC pass).
+
+        ``SQLiteRoutingRepository.gc_orphan_routing_entries`` owns the keep/drop rule; this
+        wrapper decides only what that store cannot see. The routing index is shared by every
+        profile this gateway serves while each profile keeps its own session rows, so a row this
+        store has no session for is dead only once it is also absent from every sibling profile
+        store under the launch root. A profile store that cannot be opened or read contributes
+        its namespace to the skip list instead of a verdict — an unresolvable sibling never
+        marks another profile's live routes dead. Candidates older than *horizon_s* (and every
+        row under a route fence, which proves the retirement and whose id is never reused) drop
+        in delete transactions of at most *batch_rows* pairs, each far below the writer-mutex
+        patience. The in-memory entries and the sessions.json mirror of every dropped route go
+        in the same pass, or the next snapshot rewrite or legacy import resurrects them.
+        Returns the rows deleted."""
+        store = self._routing_persistence
+        if store is None:
+            return 0
+        from hermes_constants import get_default_hermes_root
+        skip: set = set()
+        try:
+            profiles_root = Path(get_default_hermes_root()) / "profiles"
+            siblings = sorted(home for home in profiles_root.iterdir()
+                              if home.is_dir() and _PROFILE_NAME_RE.fullmatch(home.name))
+        except Exception:  # no profile tree: this store alone answers for every route
+            siblings = []
+
+        def probe(candidate_ids):
+            live: set = set()
+            for home in siblings:
+                try:
+                    handle = self._open_persistence_for_active_scope(home=home)
+                except Exception as exc:  # health: allow BLE001 -- unreadable sibling keeps its namespace
+                    logger.debug("routing orphan GC: cannot open profile store %s: %s", home, exc)
+                    skip.add(home.name)
+                    continue
+                if handle is None:
+                    skip.add(home.name)
+                    continue
+                try:
+                    live |= handle.sessions.existing_session_ids(candidate_ids)
+                except Exception as exc:  # health: allow BLE001 -- unreadable sibling keeps its namespace
+                    logger.debug("routing orphan GC: liveness probe failed for %s: %s", home, exc)
+                    skip.add(home.name)
+            return live
+
+        outcome = store.routing.gc_orphan_routing_entries(
+            horizon_s=horizon_s, live_session_ids=probe, skip_namespaces=skip, batch_rows=batch_rows)
+        if not outcome.deleted:
+            return 0
+        keys = {key for _scope, key in outcome.deleted_routes}
+        with self._lock:
+            for key in keys:
+                self._entries.pop(key, None)
+        self._strip_mirror_route_keys(keys)
+        logger.info(
+            "gateway.session: routing orphan GC dropped %d dead route(s) of %d candidates "
+            "(kept: %d live elsewhere, %d young, %d unresolved-namespace; %d delete chunk(s), "
+            "slowest %.3fs)", outcome.deleted, outcome.scanned, outcome.kept_live,
+            outcome.kept_recent, outcome.kept_namespace, outcome.chunks, outcome.slowest_chunk_s)
+        return outcome.deleted
+
+    def _strip_mirror_route_keys(self, keys) -> None:
+        """Drop exactly *keys* from an existing sessions.json mirror (nothing is created). GC'd
+        routes are usually un-fenced, so ``strip_retired_mirror_routes`` keeps them and the next
+        start's legacy import would restore them without this."""
+        sessions_file = self.sessions_dir / "sessions.json"
+        if not sessions_file.exists():
+            return
+        targets = set(keys)
+        with self._lazy("_save_lock", threading.Lock):  # never interleaves with a full save's write
+            with open(sessions_file, "r", encoding="utf-8-sig") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                return
+            kept = {k: v for k, v in data.items() if k.startswith("_") or k not in targets}
             if len(kept) < len(data):
                 atomic_json_write(sessions_file, kept, mode=0o600)
 
@@ -839,7 +923,7 @@ class SessionPersistenceMixin:
             except Exception as exc:
                 logger.warning(
                     "gateway.session: single-entry routing save failed for %r (%s); falling back "
-                    "to full index rewrite", session_key, exc)
+                    "to the snapshot index rewrite", session_key, exc)
         self._routing_fallback_save(session_key, entry_data, revision, db_available=store is not None,
                                     lock=guard)
 

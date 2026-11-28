@@ -13,7 +13,7 @@ from typing import Any, Callable
 import pytest
 
 import gateway.delivery_ledger as dl
-from persistence.authority.coordination import OwnerStamp, RecordedOwner, RetryDue
+from persistence.authority.coordination import OBLIGATION_MAX_ATTEMPTS, OwnerStamp, RecordedOwner, RetryDue
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.gateway import _delivery_ledger
 from tests.contracts.authority.test_coordination import dead_pid
@@ -203,3 +203,19 @@ def test_a_new_writer_connection_runs_the_table_step_again(backend, scope_a):
     store.coordination.record_delivery_obligation(obligation_id="b", session_key="k", platform="telegram", chat_id="1",
                                                   thread_id=None, content="y", owner=LIVE)
     assert store.coordination.list_obligation_owners() == {RecordedOwner(pid=LIVE.pid, started_at=LIVE.started_at)}
+
+
+# ── reply text of settled rows ────────────────────────────────────────────────
+
+def test_a_delivered_or_abandoned_row_keeps_no_reply_text(backend, scope_a):
+    """A multiplexed gateway keeps every served profile's obligations in the launch home's store, so a row that is
+    never sent again must not keep another profile's reply text there for the retention window."""
+    coord = _ready(backend, scope_a, [ob("gone", attempts=OBLIGATION_MAX_ATTEMPTS)])
+    coord.record_delivery_obligation(obligation_id="sent", session_key="k", platform="telegram", chat_id="42",
+                                     thread_id=None, content="a private reply", owner=LIVE)
+    coord.mark_obligation_delivered(obligation_id="sent")
+    coord.sweep_recoverable_obligations(now=NOW, owner=LIVE, dead_owners=dead_owners(coord))
+    with sqlite3.connect(store_for(scope_a)) as conn:
+        rows = conn.execute("SELECT obligation_id, state, content FROM delivery_obligations ORDER BY 1").fetchall()
+    conn.close()
+    assert rows == [("gone", "abandoned", ""), ("sent", "delivered", "")]

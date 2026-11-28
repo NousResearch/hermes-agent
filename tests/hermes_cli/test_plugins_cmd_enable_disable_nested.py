@@ -220,6 +220,7 @@ class TestCompositeMenuRawArrowKeys:
         monkeypatch.setattr(plugins_cmd, "_get_enabled_set", set)
         monkeypatch.setattr(plugins_cmd, "_discover_all_plugins", list)
         monkeypatch.setattr(plugins_cmd, "_refuse_recalled_entry", lambda _entry: None)
+        monkeypatch.setattr(plugins_cmd, "_setup_refusal", lambda *_args, **_kwargs: None)
         monkeypatch.setattr(plugins_cmd, "_admit_and_save_plugin_sets", _capture_save)
         monkeypatch.setattr("hermes_cli.curses_ui.flush_stdin", lambda: None)
 

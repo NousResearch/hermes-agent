@@ -1,11 +1,14 @@
 {
-  "name": "personal-hermes-proxy",
+  "name": "personal-hermes-launcher",
   "private": true,
   "type": "module",
   "engines": {
-    "node": "22.x"
+    "node": "24.x"
   },
   "scripts": {
     "test": "node --test"
+  },
+  "dependencies": {
+    "@vercel/sandbox": "5.0.0"
   }
 }

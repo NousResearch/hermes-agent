@@ -1,0 +1,7 @@
+const $=id=>document.getElementById(id);let token='';
+function show(s){$('message').textContent=s;}
+function busy(v){document.querySelectorAll('button').forEach(b=>b.disabled=v);}
+async function call(body){const r=await fetch('/api/sandbox',{method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.error||'Falha');return d;}
+$('login').addEventListener('submit',async e=>{e.preventDefault();busy(true);show('Autenticando...');try{const d=await call({action:'login',email:$('email').value,password:$('password').value});token=d.token;$('login').hidden=true;$('controls').hidden=false;show('Autenticado. Inicie seu Hermes.');}catch(e){show(e.message);}finally{$('password').value='';busy(false);}});
+for(const action of ['start','stop','status'])$(action).addEventListener('click',async()=>{if(action==='stop'&&!confirm('Interromper trabalhos ativos?'))return;busy(true);show('Processando...');try{const d=await call({action});show('Estado: '+d.status);if(d.url){$('dashboard').href=d.url;$('dashboard').hidden=false;}else if(action==='stop'){$('dashboard').hidden=true;$('dashboard').removeAttribute('href');}}catch(e){show(e.message);}finally{busy(false);}});
+$('logout').addEventListener('click',()=>{token='';$('controls').hidden=true;$('dashboard').hidden=true;$('dashboard').removeAttribute('href');$('login').hidden=false;show('Sessão do portal encerrada.');});

@@ -1,8 +1,28 @@
 {
   "framework": null,
+  "outputDirectory": "public",
   "functions": {
-    "api/chat.js": {
-      "maxDuration": 60
+    "api/sandbox.js": {
+      "maxDuration": 120
     }
-  }
+  },
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "no-referrer"
+        },
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        }
+      ]
+    }
+  ]
 }

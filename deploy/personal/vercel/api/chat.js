@@ -1,3 +1,1 @@
-import { createHandler } from '../lib/proxy.js';
-
-export default { fetch: createHandler() };
+export default {fetch:()=>Response.json({error:'Use the native dashboard via the launcher.'},{status:410})};

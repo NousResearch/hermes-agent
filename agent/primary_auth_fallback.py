@@ -123,12 +123,6 @@ def primary_auth_lead(failure: PrimaryAuthFailure, *, backup: str, failure_reaso
         detail = short_detail(error, 160) if error else "failed"
         problem = f"failed too ({detail})"
     why = redact_sensitive_text(failure.error, force=True)
-    if str(failure.provider or "").strip().lower() == "qwen-oauth":
-        return (
-            f"⚠️ {primary} rejected its sign-in ({why}), and Qwen discontinued that login, so it can't be "
-            f"renewed. Hermes switched to the backup provider ({backup or 'backup'}), and the backup "
-            f"{problem}. Run `{failure.relogin}` and pick an API-key Qwen provider to replace {primary}."
-        )
     return (
         f"⚠️ {primary} needs you to sign in again: run `{failure.relogin}`. Its login failed "
         f"({why}), so Hermes switched to the backup provider ({backup or 'backup'}), and the "

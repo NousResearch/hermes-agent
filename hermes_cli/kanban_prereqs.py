@@ -32,6 +32,7 @@ in the block must not silently disarm the gate.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import sqlite3
@@ -40,6 +41,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
 
 # Fence info string. Cards are markdown, so the declarations ride in the body
 # instead of a new column: every surface that shows a body (board, show,
@@ -116,8 +119,15 @@ def _card_value(card: Any, name: str, default: Any = None) -> Any:
 
 
 def _is_dispatch_contract_label(kind: str) -> bool:
-    """The dispatch-contract preflight shares this fence; its labels are not typos."""
-    from hermes_cli.kanban_dispatch_contract import is_contract_label
+    """The dispatch-contract preflight shares this fence; its labels are not typos.
+
+    A lost contract module must not break prerequisite parsing: the label then reads as
+    unknown, which fails closed on its own line instead of raising for the whole block.
+    """
+    try:
+        from hermes_cli.kanban_dispatch_contract import is_contract_label
+    except (ImportError, SyntaxError):  # conflict markers raise SyntaxError, not ImportError
+        return False
 
     return is_contract_label(kind)
 
@@ -601,3 +611,25 @@ def list_approvals(
         }
         for row in conn.execute(sql, params)
     ]
+
+
+class LostDispatchContract:
+    """Stand-in for a ``kanban_dispatch_contract`` module a parked stash or a conflict dropped.
+
+    Dispatch must survive without the gate: ``hermes_cli.kanban`` imports the dispatcher at load,
+    so a missing file would take out every ``hermes kanban`` command, not just the gate. The gate
+    degrades to "not enforced" with one log line, so the loss is visible but not fatal. It lives
+    here, beside the gate's own semantics, so the dispatcher only imports it.
+    """
+
+    _warned = False
+
+    @classmethod
+    def refuse_dispatch(cls, conn, task_id, *, board=None, dry_run=False) -> bool:
+        if not cls._warned:
+            cls._warned = True
+            logger.warning(
+                "kanban_dispatch_contract is unavailable: the dispatch contract gate is NOT "
+                "enforced in this process; restore the module or run `hermes update`"
+            )
+        return False

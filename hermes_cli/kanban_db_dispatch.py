@@ -2884,6 +2884,11 @@ from hermes_cli import kanban_db as _kb
 from hermes_cli import kanban_db_connect as _kbc
 from hermes_cli import kanban_db_default_assignee as _kbda
 from hermes_cli import kanban_db_workspace as _kbw
-from hermes_cli import kanban_dispatch_contract as _kbdc
 from hermes_cli import kanban_spend as _kbs
+from hermes_cli.kanban_prereqs import LostDispatchContract
 from hermes_cli.kanban_worker_preflight import call_spawn_fn
+
+try:
+    from hermes_cli import kanban_dispatch_contract as _kbdc
+except (ImportError, SyntaxError):  # conflict markers raise SyntaxError, not ImportError
+    _kbdc = LostDispatchContract  # type: ignore[assignment]

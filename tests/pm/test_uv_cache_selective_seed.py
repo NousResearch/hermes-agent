@@ -193,6 +193,28 @@ def test_sdist_scope_falls_back_to_full_merge_on_unresolvable_pointer(tmp_path, 
     assert (machine / "archive-v0" / "wheelBucket00001" / "httpx" / "__init__.py").is_file()
 
 
+@pytest.mark.parametrize("stale", [
+    "archive-v0/missingBucket001",
+    "archive-v0/../escape",
+    pytest.param("symlink", marks=pytest.mark.platforms("posix")),
+])
+def test_sdist_scope_falls_back_to_full_merge_on_a_stale_pointer_beside_a_built_wheel(tmp_path, monkeypatch, stale):
+    """The revision's one ``.whl`` still pairs with its valid pointer, so only the pointer check
+    stands between the selective seed and publishing a pointer to a bucket the payload lacks."""
+    uv_cache, machine = _make_payload_cache(tmp_path, monkeypatch)
+    leftover = uv_cache / "sdists-v10" / "pypi" / "pilk" / "0.2.4" / "VeTTI3yY6UPI1P1w" / "pilk-0.2.3-cp314-cp314-win_amd64"
+    if stale == "symlink":
+        os.symlink("../../../../../archive-v0/missingBucket001", leftover)
+    else:
+        leftover.write_text(stale, encoding="utf-8")
+
+    packages.uv_cache_dir(scope="sdists")
+
+    assert (machine / ".seeded").is_file()
+    assert not (machine / ".seeded-sdists").exists()
+    assert (machine / "archive-v0" / "wheelBucket00001" / "httpx" / "__init__.py").is_file()
+
+
 def test_sdist_scope_falls_back_to_full_merge_when_sdist_layout_has_no_wheel_revision(tmp_path, monkeypatch):
     uv_cache, machine = _make_payload_cache(tmp_path, monkeypatch)
     whl = uv_cache / "sdists-v10" / "pypi" / "pilk" / "0.2.4" / "VeTTI3yY6UPI1P1w" / "pilk-0.2.4-cp314-cp314-win_amd64.whl"

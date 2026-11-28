@@ -72,18 +72,31 @@ def test_statusbar_battery_and_indicator_set_what_battery_and_indicator_set(caps
     assert cli._status_bar_visible is False
 
 
-def test_model_runtime_flag_sets_the_codex_runtime_on_cli_and_gateway():
+@pytest.mark.parametrize("value", ["", "bogus", "auto"])
+def test_model_runtime_flag_is_codex_runtime_on_cli_and_gateway(value, monkeypatch):
+    import cli as cli_module
+    lines = []
+    monkeypatch.setattr(cli_module, "_cprint", lambda text="", *a, **k: lines.append(str(text)))
     cli, _ = _cli()
-    cli.process_command("/model --runtime codex_app_server")
-    assert _config()["model"]["openai_runtime"] == "codex_app_server"
+    cli.model, cli.provider = "some-model", "openrouter"
+
+    def typed(command):
+        lines.clear()
+        cli.process_command(command)
+        return list(lines), load_config().get("model")
+    old = typed(f"/codex-runtime {value}".strip())
+    new = typed(f"/model --runtime {value}".strip())
+    assert new == old and new[0] and cli.model == "some-model"
 
     from gateway.run import GatewayRunner
     runner = object.__new__(GatewayRunner)
     runner._evict_cached_agent = lambda key: None
     runner._session_key_for_source = lambda source: "k"
-    event = SimpleNamespace(get_command_args=lambda: "--runtime auto", source=None)
-    reply = asyncio.run(runner._handle_model_command(event))
-    assert reply.startswith("✓") and _config()["model"]["openai_runtime"] == "auto"
+
+    def event(args):
+        return SimpleNamespace(get_command_args=lambda: args, source=None)
+    via_flag = asyncio.run(runner._handle_model_command(event(f"--runtime {value}".strip())))
+    assert via_flag == asyncio.run(runner._handle_codex_runtime_command(event(value)))
 
 
 def test_pet_hatch_runs_the_hatch_generator_with_the_description():

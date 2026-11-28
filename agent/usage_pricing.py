@@ -282,6 +282,38 @@ _SNAPSHOTS: tuple[tuple[str, Optional[str], str, dict], ...] = (
         "kimi-k2p7-code-fast": ("1.90", "8.00", "0.38"), "glm-5p2-fast": ("2.10", "6.60", "0.21"),
         "glm-5p1-fast": ("2.80", "8.80", "0.52"),
     }),
+    # Ollama Cloud (hosted). Published per-1M rates from https://ollama.com/pricing.
+    # Two ollama-specific properties this row encodes:
+    #   1. Caching is IMPLICIT and carries NO cache-write charge — you pay only the
+    #      discounted cache_read rate, so cache_write is deliberately unset. Do not
+    #      model it Anthropic-style (write+read), which double-charges the first call.
+    #   2. Dated/quantisation tags on the wire ("deepseek-v4-flash:0731",
+    #      "nemotron-3-nano:30b-cloud", "gemma4:31b") are the same model as the
+    #      table's bare name; see _ollama_model_candidates.
+    # Peak (standard) rates; Ollama's off-peak discount (~50%) is not modelled, so
+    # estimates here are an UPPER bound. Verify real spend at GET /api/usage.
+    ("ollama-cloud", "https://ollama.com/pricing", "ollama-cloud-2026-09-24", {
+        "deepseek-v4.1-flash": ("0.30", "1.20", "0.006"),
+        "deepseek-v4-flash": ("0.44", "1.32", "0.014"),
+        "deepseek-v4-pro": ("1.32", "3.96", "0.044"),
+        "gemma4": ("0.14", "0.40", "0.05"),
+        "glm-5.1": ("1.00", "3.20", "0.20"),
+        "glm-5.2": ("1.40", "4.40", "0.26"),
+        "glm-5.3": ("1.40", "4.40", "0.26"),
+        "glm-5.3-flash": ("0.15", "0.50", "0.03"),
+        "gpt-oss:20b": ("0.07", "0.30", "0.035"),
+        "gpt-oss:120b": ("0.15", "0.60", "0.014"),
+        "kimi-k2.6": ("0.95", "4.00", "0.16"),
+        "kimi-k2.7-code": ("0.95", "4.00", "0.19"),
+        "kimi-k3": ("3.00", "15.00", "0.30"),
+        "minimax-m2.7": ("0.30", "1.20", "0.06"),
+        "minimax-m3": ("0.60", "2.40", "0.12"),
+        "mistral-large-3": ("0.50", "1.50"),
+        "nemotron-3-nano": ("0.06", "0.24"),
+        "nemotron-3-super": ("0.015", "0.60", "0.015"),
+        "nemotron-3-ultra": ("0.10", "3.00", "0.10"),
+        "qwen3.5:397b": ("0.60", "3.60"),
+    }),
 )
 
 _OFFICIAL_DOCS_PRICING: dict[tuple[str, str], PricingEntry] = {}
@@ -515,9 +547,40 @@ def _normalize_anthropic_model_name(model: str) -> str:
     return re.sub(r"(\d+)\.(\d+)", r"\1-\2", _strip_prefix(model.lower().strip(), ("anthropic/",)))
 
 
-# Anthropic dot-notation (opus-4.7) and Bedrock region-prefixed ids need
-# normalizing before a second lookup.
-_MODEL_NORMALIZERS = {"anthropic": _normalize_anthropic_model_name, "bedrock": _normalize_bedrock_model_name}
+_OLLAMA_CLOUD_SUFFIXES = ("-cloud", ":cloud")
+
+
+def _ollama_model_candidates(model: str) -> tuple[str, ...]:
+    """Ordered table-row candidates for an ollama-cloud wire id, most specific first.
+
+    ``-cloud``/``:cloud`` mark the deployment, not the model, so they come off first.
+    A dated build tag (``:0731``) is then dropped one step before any other tag, so a
+    size tag survives wherever the table prices sizes as separate rows (``gpt-oss:20b``
+    vs ``gpt-oss:120b``) and only falls away for rows the table keeps bare (``gemma4``,
+    ``nemotron-3-nano``). The caller returns the first candidate that is a table key;
+    the order is what keeps a size tag from silently pricing as the wrong row.
+    """
+    name = _strip_prefix(model.lower().strip(), ("ollama-cloud/", "ollama/"))
+    candidates = [name]
+    while name.endswith(_OLLAMA_CLOUD_SUFFIXES):
+        suffix = "-cloud" if name.endswith("-cloud") else ":cloud"
+        name = name[: -len(suffix)]
+    candidates.append(name)
+    head, _, tag = name.rpartition(":")
+    if tag.isdigit():
+        name = head
+    candidates.append(name)
+    if ":" in name:
+        candidates.append(name.rpartition(":")[0])
+    return tuple(dict.fromkeys(candidates))
+
+
+# Anthropic dot-notation (opus-4.7) and Bedrock region-prefixed ids need normalizing
+# before a second lookup. ollama-cloud instead resolves through ordered candidates.
+_MODEL_NORMALIZERS = {
+    "anthropic": _normalize_anthropic_model_name,
+    "bedrock": _normalize_bedrock_model_name,
+}
 
 
 def _lookup_official_docs_pricing(route: BillingRoute) -> Optional[PricingEntry]:
@@ -525,9 +588,17 @@ def _lookup_official_docs_pricing(route: BillingRoute) -> Optional[PricingEntry]
     entry = _OFFICIAL_DOCS_PRICING.get((route.provider, model))
     if entry:
         return entry
-    normalize = _MODEL_NORMALIZERS.get(route.provider)
-    normalized = normalize(model) if normalize else model
-    return _OFFICIAL_DOCS_PRICING.get((route.provider, normalized)) if normalized != model else None
+    if route.provider == "ollama-cloud":
+        candidates = _ollama_model_candidates(model)
+    else:
+        normalize = _MODEL_NORMALIZERS.get(route.provider)
+        candidates = (normalize(model) if normalize else model,)
+    for candidate in candidates:
+        if candidate != model:
+            entry = _OFFICIAL_DOCS_PRICING.get((route.provider, candidate))
+            if entry:
+                return entry
+    return None
 
 
 def with_served_service_tier(usage: CanonicalUsage, response: Any) -> CanonicalUsage:

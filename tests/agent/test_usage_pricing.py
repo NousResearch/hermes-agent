@@ -5,6 +5,7 @@ import pytest
 
 from agent.usage_pricing import (
     _OFFICIAL_DOCS_PRICING,
+    _lookup_official_docs_pricing,
     CanonicalUsage,
     format_cost_label,
     estimate_usage_cost,
@@ -327,6 +328,46 @@ def test_fireworks_router_fast_tier_prices_distinctly():
     assert standard is not None and fast is not None
     assert fast.input_cost_per_million > standard.input_cost_per_million
     assert fast.output_cost_per_million > standard.output_cost_per_million
+
+
+@pytest.mark.parametrize(("wire_id", "expected_input", "expected_output"), [
+    ("deepseek-v4.1-flash:1017", "0.30", "1.20"),
+    ("glm-5.3", "1.40", "4.40"),
+    ("glm-5.3-flash", "0.15", "0.50"),
+    ("kimi-k2.7-code", "0.95", "4.00"),
+    ("gemma4:31b", "0.14", "0.40"),
+    ("nemotron-3-nano:30b-cloud", "0.06", "0.24"),
+    ("gpt-oss:20b-cloud", "0.07", "0.30"),
+    ("gpt-oss:120b-cloud", "0.15", "0.60"),
+    ("qwen3.5:397b-cloud", "0.60", "3.60"),
+    ("nemotron-3-nano:30b:cloud", "0.06", "0.24"),
+    ("gemma4:31b:cloud", "0.14", "0.40"),
+    ("gemma4:31b-cloud", "0.14", "0.40"),
+    ("deepseek-v4-flash:0731", "0.44", "1.32"),
+    ("deepseek-v4-pro:0813", "1.32", "3.96"),
+    ("deepseek-v4-flash:cloud", "0.44", "1.32"),
+    ("glm-5.1:cloud", "1.00", "3.20"),
+    ("kimi-k2.6:cloud", "0.95", "4.00"),
+])
+def test_ollama_cloud_wire_ids_resolve_to_their_priced_rows(wire_id, expected_input, expected_output):
+    """Ollama Cloud wire ids add deployment markers (``-cloud`` / ``:cloud``) and build
+    or size tags to the table's row names. Resolution tries ordered candidates, so a
+    size tag the table prices as its own row (``gpt-oss:20b`` vs ``gpt-oss:120b``) must
+    win before the bare row, and rows the table keeps bare (``gemma4``,
+    ``nemotron-3-nano``) must still be reachable once the tag falls away. Rates, not
+    presence, are asserted: matching the wrong row must fail.
+    """
+    entry = _lookup_official_docs_pricing(resolve_billing_route(wire_id, provider="ollama-cloud"))
+    assert entry is not None, wire_id
+    assert entry.input_cost_per_million == Decimal(expected_input), wire_id
+    assert entry.output_cost_per_million == Decimal(expected_output), wire_id
+
+
+@pytest.mark.parametrize("wire_id", ["gpt-oss:999b-cloud", "no-such-model:30b-cloud", "no-such-model"])
+def test_ollama_cloud_unknown_wire_ids_stay_unpriced(wire_id):
+    """The candidate search must not over-match: an unknown model or size tag stays unpriced."""
+    entry = _lookup_official_docs_pricing(resolve_billing_route(wire_id, provider="ollama-cloud"))
+    assert entry is None, wire_id
 
 
 

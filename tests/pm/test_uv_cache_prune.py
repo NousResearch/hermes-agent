@@ -1,0 +1,228 @@
+"""Tests for exact-to-lock uv cache pruning with ``[build-system].requires`` retention."""
+
+from __future__ import annotations
+
+from functools import partial
+import hashlib
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import threading
+import zipfile
+
+from pm.uv_cache_prune import prune_uv_cache_to_lock
+
+
+def _write_wheel(
+    directory: Path,
+    dist: str,
+    version: str,
+    files: dict[str, str],
+    *,
+    requires_dist: tuple[str, ...] = (),
+) -> Path:
+    """Create a minimal PEP 427 pure-Python wheel in ``directory``."""
+    slug = dist.replace("-", "_")
+    wheel_path = directory / f"{slug}-{version}-py3-none-any.whl"
+    dist_info = f"{slug}-{version}.dist-info"
+    metadata_lines = [
+        "Metadata-Version: 2.1",
+        f"Name: {dist}",
+        f"Version: {version}",
+        *[f"Requires-Dist: {req}" for req in requires_dist],
+        "",
+    ]
+    wheel_meta = (
+        "Wheel-Version: 1.0\n"
+        "Generator: test\n"
+        "Root-Is-Purelib: true\n"
+        "Tag: py3-none-any\n"
+    )
+    with zipfile.ZipFile(wheel_path, "w") as archive:
+        for rel, body in files.items():
+            archive.writestr(rel, body)
+        archive.writestr(f"{dist_info}/METADATA", "\n".join(metadata_lines))
+        archive.writestr(f"{dist_info}/WHEEL", wheel_meta)
+        archive.writestr(f"{dist_info}/RECORD", "")
+    return wheel_path
+
+
+def test_prune_retains_build_system_requires_and_transitive_deps_but_not_extras(tmp_path):
+    """Build-backend packages (like ``wheel``) and their non-optional transitive deps survive
+    pruning even when absent from ``uv.lock``, while optional extras and stale pins are pruned."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "uv.lock").write_text(
+        '[[package]]\nname = "setuptools"\nversion = "84.1.0"\n',
+        encoding="utf-8",
+    )
+    (repo / "pyproject.toml").write_text(
+        "[build-system]\n"
+        'requires = ["setuptools==84.1.0", "wheel==0.48.0", "my_tool[ext]>=1.0"]\n'
+        'build-backend = "setuptools.build_meta"\n',
+        encoding="utf-8",
+    )
+
+    cache = tmp_path / "cache"
+    # Kept: in uv.lock
+    (cache / "archive-v0" / "b-st" / "setuptools-84.1.0.dist-info").mkdir(parents=True)
+    (cache / "archive-v0" / "b-st" / "setuptools-84.1.0.dist-info" / "METADATA").write_text(
+        'Metadata-Version: 2.1\nName: setuptools\nVersion: 84.1.0\n'
+        'Requires-Dist: pytest>=8; extra == "test"\n',
+        encoding="utf-8",
+    )
+    # Kept: direct [build-system].requires (absent from uv.lock) + its unconditional dep
+    (cache / "archive-v0" / "b-wh" / "wheel-0.48.0.dist-info").mkdir(parents=True)
+    (cache / "archive-v0" / "b-wh" / "wheel-0.48.0.dist-info" / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: wheel\nVersion: 0.48.0\n"
+        "Requires-Dist: packaging >= 24.0\n",
+        encoding="utf-8",
+    )
+    (cache / "archive-v0" / "b-pk" / "packaging-26.3.dist-info").mkdir(parents=True)
+    # Kept: explicitly requested extra [ext] on build-system requirement
+    (cache / "archive-v0" / "b-mt" / "my_tool-1.2.0.dist-info").mkdir(parents=True)
+    (cache / "archive-v0" / "b-mt" / "my_tool-1.2.0.dist-info" / "METADATA").write_text(
+        'Metadata-Version: 2.1\nName: my-tool\nVersion: 1.2.0\n'
+        'Requires-Dist: ext-helper>=1.0; extra == "ext"\n'
+        'Requires-Dist: unused-doc>=1.0; extra == "doc"\n',
+        encoding="utf-8",
+    )
+    (cache / "archive-v0" / "b-eh" / "ext_helper-1.0.0.dist-info").mkdir(parents=True)
+    # Pruned: unrequested extra deps + stale unrelated package
+    (cache / "archive-v0" / "b-pt" / "pytest-8.3.0.dist-info").mkdir(parents=True)
+    (cache / "archive-v0" / "b-ud" / "unused_doc-1.0.0.dist-info").mkdir(parents=True)
+    (cache / "archive-v0" / "b-st2" / "stale_pkg-0.1.0.dist-info").mkdir(parents=True)
+
+    for pkg in ("setuptools", "wheel", "packaging", "my-tool", "ext-helper", "pytest", "unused-doc", "stale-pkg"):
+        (cache / "wheels-v7" / "pypi" / pkg).mkdir(parents=True)
+
+    pruned = prune_uv_cache_to_lock(cache, repo)
+
+    assert pruned == 6  # 3 archive buckets + 3 wheels-v7/pypi dirs
+    for kept_bucket in ("b-st", "b-wh", "b-pk", "b-mt", "b-eh"):
+        assert (cache / "archive-v0" / kept_bucket).is_dir()
+    for kept_wheel in ("setuptools", "wheel", "packaging", "my-tool", "ext-helper"):
+        assert (cache / "wheels-v7" / "pypi" / kept_wheel).is_dir()
+    for gone_bucket in ("b-pt", "b-ud", "b-st2"):
+        assert not (cache / "archive-v0" / gone_bucket).exists()
+    for gone_wheel in ("pytest", "unused-doc", "stale-pkg"):
+        assert not (cache / "wheels-v7" / "pypi" / gone_wheel).exists()
+
+
+def test_pruned_cache_supports_offline_editable_sync_with_build_backend_not_in_lock(tmp_path):
+    """End-to-end with real ``uv``: an editable project whose ``[build-system].requires``
+    package (and its transitive helper) are absent from ``uv.lock`` still rebuilds offline
+    after ``prune_uv_cache_to_lock``."""
+    uv = shutil.which("uv")
+    assert uv, "requires uv on PATH"
+
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    helper_whl = _write_wheel(
+        dist,
+        "mini-helper",
+        "1.0.0",
+        {"mini_helper.py": "TAG = 'from-helper'\n"},
+    )
+    backend_code = (
+        "import os, zipfile\n"
+        "import mini_helper\n"
+        "def build_editable(wheel_directory, config_settings=None, metadata_directory=None):\n"
+        "    name = 'editable_app-0.1.0-py3-none-any.whl'\n"
+        "    with zipfile.ZipFile(os.path.join(wheel_directory, name), 'w') as zf:\n"
+        "        zf.writestr('editable_app.pth', os.getcwd() + '\\n')\n"
+        "        zf.writestr('editable_app-0.1.0.dist-info/METADATA',\n"
+        "                    'Metadata-Version: 2.1\\nName: editable-app\\nVersion: 0.1.0\\n')\n"
+        "        zf.writestr('editable_app-0.1.0.dist-info/WHEEL',\n"
+        "                    'Wheel-Version: 1.0\\nGenerator: mini\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n')\n"
+        "        zf.writestr('editable_app-0.1.0.dist-info/RECORD', '')\n"
+        "    return name\n"
+        "build_wheel = build_editable\n"
+    )
+    backend_whl = _write_wheel(
+        dist,
+        "mini-backend",
+        "1.0.0",
+        {"mini_backend.py": backend_code},
+        requires_dist=("mini-helper==1.0.0",),
+    )
+    runtime_whl = _write_wheel(
+        dist,
+        "runtime-dep",
+        "1.0.0",
+        {"runtime_dep.py": "VALUE = 42\n"},
+    )
+    for pkg_name, whl in (
+        ("mini-helper", helper_whl),
+        ("mini-backend", backend_whl),
+        ("runtime-dep", runtime_whl),
+    ):
+        idx = dist / "simple" / pkg_name
+        idx.mkdir(parents=True)
+        digest = hashlib.sha256(whl.read_bytes()).hexdigest()
+        (idx / "index.html").write_text(
+            f'<a href="../../{whl.name}#sha256={digest}">{whl.name}</a>',
+            encoding="utf-8",
+        )
+
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "pyproject.toml").write_text(
+        "[build-system]\n"
+        'requires = ["mini-backend==1.0.0"]\n'
+        'build-backend = "mini_backend"\n'
+        "[project]\n"
+        'name = "editable-app"\n'
+        'version = "0.1.0"\n'
+        'requires-python = ">=3.11"\n'
+        'dependencies = ["runtime-dep==1.0.0"]\n',
+        encoding="utf-8",
+    )
+    (project / "editable_app.py").write_text("APP_OK = True\n", encoding="utf-8")
+
+    cache = tmp_path / "uv-cache"
+    env = {**os.environ, "UV_CACHE_DIR": str(cache), "UV_NO_CONFIG": "1", "UV_PYTHON_DOWNLOADS": "never"}
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(dist)))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    index_url = f"http://127.0.0.1:{server.server_port}/simple"
+    try:
+        locked = subprocess.run(
+            [uv, "lock", "--python", sys.executable, "--index-url", index_url],
+            env=env, cwd=project, capture_output=True, text=True, timeout=60, check=False,
+        )
+        assert locked.returncode == 0, locked.stderr
+        lock_text = (project / "uv.lock").read_text(encoding="utf-8")
+        assert 'name = "mini-backend"' not in lock_text
+        assert 'name = "mini-helper"' not in lock_text
+
+        warmed = subprocess.run(
+            [uv, "sync", "--python", sys.executable, "--frozen", "--index-url", index_url],
+            env=env, cwd=project, capture_output=True, text=True, timeout=60, check=False,
+        )
+        assert warmed.returncode == 0, warmed.stderr
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    # Prune the cache as bundle staging does, then rebuild from a fresh workspace path
+    # (as Venv.apply does in environments/<gen>/workspace) so uv must invoke the build backend.
+    prune_uv_cache_to_lock(cache, project)
+    rebuild_workspace = tmp_path / "rebuild-workspace"
+    shutil.copytree(project, rebuild_workspace, ignore=shutil.ignore_patterns(".venv"))
+
+    rebuilt = subprocess.run(
+        [uv, "sync", "--python", sys.executable, "--frozen", "--offline", "--index-url", index_url],
+        env=env, cwd=rebuild_workspace, capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert rebuilt.returncode == 0, rebuilt.stderr
+    py = rebuild_workspace / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    probe = subprocess.run(
+        [str(py), "-I", "-c", "import editable_app, runtime_dep; print(editable_app.APP_OK, runtime_dep.VALUE)"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, check=True, timeout=30,
+    )
+    assert probe.stdout.strip() == "True 42"

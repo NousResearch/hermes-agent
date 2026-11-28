@@ -723,11 +723,75 @@ def _find_external_skill_dir(skill_name: str) -> Optional[Path]:
                                                skill_name)) is not None), None)
 
 
+# --- Fleet-wide usage — lane profiles keep their own counters ---
+def _fleet_usage_files() -> list[Path]:
+    """Sibling lane-profile usage stores (``<profile>/skills/.usage.json``) beside the active skills dir.
+
+    Every profile writes telemetry to its own sidecar; the root store only ever sees bumps made from
+    the root profile, so work done daily in a lane profile (qa, jobhunt, orchestrator, ...) looks idle
+    to the root curator — which then archives the skill out from under every consumer at once. A
+    profile-scoped run (HERMES_HOME pointing inside a profile) has no such sibling tree and gets [].
+    """
+    profiles = _skills_dir().parent / "profiles"
+    if not profiles.is_dir():
+        return []
+    return sorted(profiles.glob("*/skills/.usage.json"))
+
+
+def load_fleet_usage() -> dict[str, list[dict[str, Any]]]:
+    """skill name -> every lane store's record for it. A missing, unreadable, or non-object store is
+    skipped (DEBUG-logged): one damaged profile must never fail the whole curator run."""
+    fleet: dict[str, list[dict[str, Any]]] = {}
+    for path in _fleet_usage_files():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as e:  # json.JSONDecodeError subclasses ValueError
+            logger.debug("Skipping unreadable fleet usage store %s: %s", path, e)
+            continue
+        if not isinstance(data, dict):
+            logger.debug("Skipping fleet usage store %s: holds a JSON %s, not an object", path, type(data).__name__)
+            continue
+        for name, rec in data.items():
+            if isinstance(rec, dict):
+                fleet.setdefault(str(name), []).append(rec)
+    return fleet
+
+
+def merge_fleet_usage(data: dict[str, dict[str, Any]],
+                      fleet: Optional[dict[str, list[dict[str, Any]]]] = None) -> dict[str, dict[str, Any]]:
+    """Read-only view of *data* with each skill's activity clock and counters widened across the fleet:
+    timestamps take the newest value any store recorded, counters take the sum. Lifecycle fields
+    (``state``, ``pinned``, ``created_by``, lock fields) stay STRICTLY the root store's — merging them
+    would let a lane pin, resurrect, or un-archive a skill the root curator owns, and the merged view
+    is never written back."""
+    fleet = load_fleet_usage() if fleet is None else fleet
+    merged: dict[str, dict[str, Any]] = {}
+    for name, rec in data.items():
+        others = fleet.get(name)
+        if not others or not isinstance(rec, dict):
+            merged[name] = rec
+            continue
+        row = dict(rec)
+        for key in ("last_used_at", "last_viewed_at", "last_patched_at"):
+            newest_raw, newest = rec.get(key), _parse_iso_timestamp(rec.get(key))
+            for other in others:
+                dt = _parse_iso_timestamp(other.get(key))
+                if dt is not None and (newest is None or dt > newest):
+                    newest_raw, newest = other.get(key), dt
+            if newest is not None:
+                row[key] = newest_raw
+        for key in ("use_count", "view_count", "patch_count"):
+            row[key] = _int_or_zero(rec.get(key)) + sum(_int_or_zero(o.get(key)) for o in others)
+        merged[name] = row
+    return merged
+
+
 # --- Reporting — for the curator CLI / slash command ---
 def curated_report() -> list[dict[str, Any]]:
     """One backfilled row per curator-managed skill with ``provenance`` and ``_persisted`` (real record exists; fresh
-    backfills get their inactivity clock seeded instead of counting as ancient)."""
-    data = load_usage()
+    backfills get their inactivity clock seeded instead of counting as ancient). Activity is the fleet-wide view:
+    a skill kept warm by any lane profile is not idle here."""
+    data = merge_fleet_usage(load_usage())
     names = set(list_agent_created_skill_names())
     # Pinned-but-unmanaged skills stay visible or their pin silently vanishes from `curator status`; the local-dir
     # guard keeps stale records for deleted dirs from rendering as ghost rows.

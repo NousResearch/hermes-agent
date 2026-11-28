@@ -683,9 +683,10 @@ class TestGatewayRunRestartWatcherOuterPopenFallback:
 
 
 class TestCronSchedulerBashResolution:
-    """cron.scheduler_script must resolve bash via PATH (Git Bash on Windows) and,
+    """cron.scheduler_script must resolve a usable Bash and,
     when no bash exists, return an actionable error instead of a [WinError 2] crash."""
 
+    @pytest.mark.platforms("posix")
     def test_sh_script_uses_bash_found_on_path(self, tmp_path, monkeypatch):
         from cron import scheduler_script
 
@@ -706,6 +707,7 @@ class TestCronSchedulerBashResolution:
         script = tmp_path / "job.sh"
         script.write_text("echo hi\n", encoding="utf-8")
         real_isfile = os.path.isfile
+        monkeypatch.setattr(scheduler_script.shell, "bash", lambda: None)
         monkeypatch.setattr(scheduler_script.shutil, "which", lambda name: None)
         monkeypatch.setattr(scheduler_script.os.path, "isfile",
                             lambda p: False if p == "/bin/bash" else real_isfile(p))

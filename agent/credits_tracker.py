@@ -837,8 +837,8 @@ def remember_shown_notices(session_id, shown_keys, cleared_keys) -> None:
     may not know a line an earlier agent showed, so only an explicit clear forgets a key. Never raises."""
     if not session_id:
         return
-    shown = (_shown_route_notices.pop(session_id, set()) | {k for k in shown_keys if k in _ROUTE_BOUND_KEYS}) \
-        - set(cleared_keys)
+    shown = (_shown_route_notices.pop(session_id, set()) - set(cleared_keys)) \
+        | {k for k in shown_keys if k in _ROUTE_BOUND_KEYS}  # the viewer gets the clears first, then the shows
     if shown:
         _shown_route_notices[session_id] = shown
         if len(_shown_route_notices) > _SEEN_USAGE_BANDS_MAX:

@@ -205,6 +205,23 @@ def test_prune_reads_a_pinned_build_dependency_from_its_own_cached_version(tmp_p
         assert (cache / "archive-v0" / bucket).is_dir()
 
 
+def test_a_pin_with_only_a_local_build_matching_still_reads_every_cached_version(tmp_path):
+    """``==2.0`` also admits ``2.0.0``, which no string match finds; a cached ``2.0+vendor`` must
+    not narrow the read to itself and prune what ``2.0.0`` needs (Sol S7 on #161256)."""
+    repo, cache = _backend_cache(tmp_path, 'extra == "test"', requirement="backend==2.0")
+    shutil.rmtree(cache / "archive-v0" / "b-backend")
+    for bucket, dist_info, dep in (("b-padded", "backend-2.0.0.dist-info", "padded-helper"),
+                                   ("b-local", "backend-2.0+vendor.dist-info", "vendor-helper")):
+        (cache / "archive-v0" / bucket / dist_info).mkdir(parents=True)
+        (cache / "archive-v0" / bucket / dist_info / "METADATA").write_text(f"Requires-Dist: {dep}\n", encoding="utf-8")
+        (cache / "archive-v0" / f"b-{dep}" / f"{dep.replace('-', '_')}-1.0.dist-info").mkdir(parents=True)
+
+    prune_uv_cache_to_lock(cache, repo)
+
+    assert (cache / "archive-v0" / "b-padded-helper").is_dir()
+    assert (cache / "archive-v0" / "b-vendor-helper").is_dir()
+
+
 def test_exact_lock_prune_runs_without_third_party_packages(tmp_path):
     """CI's setup-pm post step runs ``pm.build_env --exact-lock`` from PM's empty command venv, so
     the prune and its marker reading must import nothing outside the standard library."""

@@ -1042,6 +1042,10 @@
   font-size: var(--portal-type-body-size);
 }
 
+:root[data-shell='portal'] .conn-logo-mark:has(img) {
+  background: transparent;
+}
+
 :root[data-shell='portal'] .conn-app-text {
   display: flex;
   min-width: 0;

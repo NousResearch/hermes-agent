@@ -17,6 +17,7 @@ import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
 import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { connectorIconUrl } from '@/lib/connector-tools'
 import { isToolEnabled } from '@/lib/mcp-tool-filter'
 import { formatDate } from '@/lib/time'
 import { cn } from '@/lib/utils'
@@ -209,7 +210,14 @@ export function SheetHeader({ card, connected, menu, onClose }: SheetHeaderProps
 
       <div className="mt-2 flex items-center gap-4">
         <span className="conn-sheet-logo">
-          <ConnectorLogo className="conn-logo-mark" connector={{ name: card.name }} />
+          <ConnectorLogo
+            className="conn-logo-mark"
+            connector={{
+              iconUrl: card.residency === 'local' ? undefined : connectorIconUrl(card.slug),
+              name: card.slug,
+              title: card.name
+            }}
+          />
         </span>
         <div className="conn-sheet-heading">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">

@@ -5,6 +5,7 @@ import { type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { ConnectorLogo } from '@/components/ui/connector-logo'
+import { connectorIconUrl } from '@/lib/connector-tools'
 import { cn } from '@/lib/utils'
 
 import { cardKey } from '../derive'
@@ -52,7 +53,14 @@ export function ConnectorAppRow({ busy, card, onCta, onOpen, onPrefetch }: Conne
         type="button"
       >
         <span className="conn-logo-tile">
-          <ConnectorLogo className="conn-logo-mark" connector={{ name: card.name }} />
+          <ConnectorLogo
+            className="conn-logo-mark"
+            connector={{
+              iconUrl: card.residency === 'local' ? undefined : connectorIconUrl(card.slug),
+              name: card.slug,
+              title: card.name
+            }}
+          />
         </span>
         <span className="conn-app-text">
           <span className="conn-app-name">{card.name}</span>

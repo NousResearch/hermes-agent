@@ -16,6 +16,7 @@ cached copy regardless of age, then falls back to the in-tree copy when no valid
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import json
 import logging
@@ -212,12 +213,28 @@ def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
     )
 
 
+_YAML_CACHE: dict[Path, tuple[tuple[int, int, int, int], Any]] = {}
+_YAML_CACHE_MAX = 8192
+
+
 def _read_yaml(path: Path) -> Any:
+    """Parsed *path* (``{}`` when empty, ``None`` + warning when unreadable). An unchanged file (same inode, size,
+    mtime and ctime) is parsed once per process: every install of a default-plugins pass reads the whole in-tree
+    catalog, thousands of files, again; the caller gets its own copy."""
     try:
-        return yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}
+        st = path.stat()
+        signature = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        cached = _YAML_CACHE.get(path)
+        if cached is not None and cached[0] == signature:
+            return copy.deepcopy(cached[1])
+        data = yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}
     except Exception as exc:
         logger.warning("Plugin catalog: failed to read %s: %s", path, exc)
         return None
+    if len(_YAML_CACHE) >= _YAML_CACHE_MAX:
+        _YAML_CACHE.clear()
+    _YAML_CACHE[path] = (signature, data)
+    return copy.deepcopy(data)
 
 
 def _removed_from_list(raw_list: Any) -> list[RemovedEntry]:

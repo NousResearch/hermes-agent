@@ -246,12 +246,15 @@ def _normalize_optional_job_value(value: Optional[Any], *, strip_trailing_slash:
 
 def _normalize_deliver_param(value: Any) -> Optional[str]:
     """Canonical string form of ``deliver``; None for None/empty. MCP clients may pass a list
-    (``["telegram"]``) which the scheduler's ``str(deliver).split(",")`` would mangle."""
+    (``["telegram"]``) or a routing dict ``{platform, chat_id, thread_id}`` — both must become the
+    ``platform:chat_id[:thread_id]`` string, because ``str(dict)`` would store an undeliverable
+    Python repr and break the gateway's cron.manage wire contract."""
     if value is None:
         return None
     if isinstance(value, (list, tuple)):
         return ",".join(_clean_str_list(value)) or None
-    return str(value).strip() or None
+    from cron.jobs_normalize import _normalize_deliver
+    return _normalize_deliver(value)
 
 
 def _validate_bot_chat_deliver(deliver: Optional[str]) -> Optional[str]:

@@ -38,7 +38,8 @@ from cron.jobs_invariants import _validate_job_mode_invariants, validate_schedul
 from cron.jobs_tristate import normalize_catch_up as _normalize_catch_up, normalize_wrap_response
 from cron.jobs_model_pin import _main_model_pin
 from cron.jobs_normalize import (
-    _normalize_base_url, _normalize_context_from, _normalize_failure_deliver, _normalize_job_optional_text,
+    _normalize_base_url, _normalize_context_from, _normalize_deliver, _normalize_failure_deliver,
+    _normalize_job_optional_text,
 )
 from cron import jobs_time
 from cron.scheduler_ownership import _claim_owner_is_dead
@@ -526,6 +527,11 @@ def _normalize_job_record(job: dict[str, Any]) -> dict[str, Any]:
         name = label_source[:50].strip() or "cron job"
     normalized["name"] = name
     normalized["schedule_display"] = _schedule_display_for_job(normalized)
+    # Always hand readers the string form (``platform:chat_id[:thread_id]``): a dict-shaped
+    # ``deliver`` — legacy record, hand-edited store, foreign writer — would violate the gateway's
+    # ``cron.manage`` wire contract (CronJobRow.deliver is a str) and blank the target at fire time.
+    if "deliver" in normalized:
+        normalized["deliver"] = _normalize_deliver(normalized.get("deliver")) or "local"
     # Derived from the scheduler-honoured ``enabled`` flag so a half-paused record cannot render
     # "paused" while still firing. See effective_job_state().
     normalized["state"] = effective_job_state(normalized)
@@ -1448,6 +1454,14 @@ def load_jobs() -> list[dict[str, Any]]:
             except (TypeError, ValueError, OverflowError):
                 rep["completed"] = 0
             repair = repair or "invalid repeat.completed normalized"
+        # A dict-shaped deliver (desktop origin pickers, MCP clients, hand-edited jobs.json) has no
+        # reader: the scheduler would resolve ``str(dict)`` and the gateway would reject the whole
+        # listing payload. Coerce to the string grammar and persist the repair.
+        if isinstance(job.get("deliver"), (dict, list, tuple)):
+            coerced = _normalize_deliver(job["deliver"])
+            if coerced:
+                job["deliver"] = coerced
+                repair = repair or "object-shaped deliver coerced to string"
     # Persist even an empty result, or an all-junk store repeats the repair on every tick.
     if repair:
         if not getattr(_jobs_lock_state, "depth", 0):
@@ -1734,6 +1748,9 @@ _CREATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     "wrap_response": normalize_wrap_response,
 }
 _UPDATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
+    # ``deliver`` shares create_job's string grammar: a routing dict from a foreign writer must never
+    # reach disk (the scheduler and the gateway wire contract both require the string form).
+    "deliver": _normalize_deliver,
     # [] is an explicit zero-tool allowlist and must survive the update path as [] too (#82010).
     "enabled_toolsets": _normalize_enabled_toolsets,
     "workdir": lambda v: None if v in {None, "", False} else _normalize_workdir(v),
@@ -1830,6 +1847,10 @@ def create_job(
         repeat = 1
     if deliver is None:
         deliver = "origin" if origin else "local"
+    # Stored form is always the ``platform:chat_id[:thread_id]`` string: every reader (gateway
+    # cron.manage wire contract, scheduler resolver) needs it, and a routing dict from an older or
+    # foreign writer would otherwise persist and break the whole cron listing surface.
+    deliver = _normalize_deliver(deliver) or "local"
     job_id = uuid.uuid4().hex[:12]
     now = _hermes_now().isoformat()
 

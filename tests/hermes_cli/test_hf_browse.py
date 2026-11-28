@@ -97,12 +97,14 @@ def test_search_route_requires_query_and_maps_errors(client, monkeypatch):
     assert r.status_code == 502
 
 
-def test_browsed_download_stages_and_bounces(client, tmp_path, monkeypatch):
+@pytest.mark.parametrize("suffix", ["gguf", "GGUF"])
+def test_browsed_download_stages_and_bounces(client, monkeypatch, suffix):
     """A browsed download must land in the machine-scoped models dir and
     bounce the router — the seam that makes it a NORMAL model."""
     body = b"GGUF" + b"\x00" * 60
 
     from tests.hermes_cli.test_local_models_routes import _FakeRangeOpener
+    from tests.waiting import wait_until
 
     monkeypatch.setattr("pm.downloader._OPENER", _FakeRangeOpener(body))
     bounced = {}
@@ -110,26 +112,22 @@ def test_browsed_download_stages_and_bounces(client, tmp_path, monkeypatch):
         "hermes_cli.local_runtime.bootstrap.refresh_local_runtime",
         lambda: bounced.setdefault("yes", True))
 
+    paths = [f"Some-Model-Q4_K_M-{part:05d}-of-00002.{suffix}" for part in (1, 2)]
     r = client.post("/api/local-models/download-browsed",
                     json={"repo": "someone/Some-GGUF",
-                          "paths": ["Some-Model-Q4_K_M.gguf"]})
+                          "paths": paths})
     assert r.status_code == 200
     job_id = r.json()["job_id"]
 
-    import time as _time
-
-    deadline = _time.time() + 10
-    status = None
-    while _time.time() < deadline:
+    def finished():
         status = client.get(f"/api/local-models/jobs/{job_id}").json()
-        if status["status"] in ("done", "error"):
-            break
-        _time.sleep(0.05)
+        return status if status["status"] in ("done", "error") else None
+
+    status = wait_until(finished)
     assert status["status"] == "done", status.get("error")
 
-    from hermes_cli.local_runtime.bootstrap import models_dir
-
-    assert (models_dir() / "Some-Model-Q4_K_M.gguf").exists()
+    models = client.get("/api/local-models/status").json()["models"]
+    assert any(row["id"] == r.json()["model_id"] and row["size_bytes"] == 2 * len(body) for row in models)
     assert bounced.get("yes") is True
 
 
@@ -139,8 +137,9 @@ def test_browsed_download_rejects_non_gguf(client):
     assert r.status_code == 422
 
 
-def test_sideload_links_and_bounces(client, tmp_path, monkeypatch):
-    src = tmp_path / "My-Local-Model-Q5_K_M.gguf"
+@pytest.mark.parametrize("suffix", ["gguf", "GGUF"])
+def test_sideload_links_and_bounces(client, tmp_path, monkeypatch, suffix):
+    src = tmp_path / f"My-Local-Model-Q5_K_M.{suffix}"
     src.write_bytes(b"GGUF" + b"\x00" * 32)
     bounced = {}
     monkeypatch.setattr(
@@ -153,8 +152,10 @@ def test_sideload_links_and_bounces(client, tmp_path, monkeypatch):
 
     from hermes_cli.local_runtime.bootstrap import models_dir
 
-    dest = models_dir() / src.name
-    assert dest.exists()
+    models = client.get("/api/local-models/status").json()["models"]
+    assert r.json()["model_id"] in {row["id"] for row in models}
+    dest = models_dir() / f"{src.stem}.gguf"
+    assert dest.read_bytes() == src.read_bytes()
     assert bounced.get("yes") is True
     # The original must be untouched.
     assert src.exists()

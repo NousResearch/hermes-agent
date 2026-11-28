@@ -207,6 +207,13 @@ def _set(mgr, arg, *, drafting, last_user_message, render, progress):
     return GoalCommandResult(output, goals.goal_kick_prompt(state.goal, last_user_message), kickoff=True)
 
 
+def is_subgoal_form(arg: str) -> bool:
+    """Whether this /goal command is a /subgoal form (``add``, ``remove``, ``subgoals``): the
+    gateway gates it on /subgoal's slash access too."""
+    words = arg.strip().split(None, 1)
+    return bool(words) and (words[0].lower() in _SUBGOAL_HANDLERS or words[0].lower() == "subgoals")
+
+
 def is_goal_control(arg: str) -> bool:
     """Whether this command controls an existing goal rather than replacing it."""
     normalized = arg.strip().lower()

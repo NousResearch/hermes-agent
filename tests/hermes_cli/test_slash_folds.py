@@ -6,6 +6,7 @@
 """
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -72,15 +73,27 @@ def test_statusbar_battery_and_indicator_set_what_battery_and_indicator_set(caps
     assert cli._status_bar_visible is False
 
 
-@pytest.mark.parametrize("value", ["", "bogus", "auto"])
+def _reset_runtime():
+    cfg = load_config()
+    cfg["model"] = {**(cfg["model"] if isinstance(cfg.get("model"), dict) else {}), "openai_runtime": "auto"}
+    save_config(cfg)
+
+
+@pytest.mark.parametrize("value", ["", "bogus", "auto", "codex_app_server"])
 def test_model_runtime_flag_is_codex_runtime_on_cli_and_gateway(value, monkeypatch):
     import cli as cli_module
+    from hermes_cli import codex_runtime_switch as crs
+    # The real parse + persist, never the developer's codex install or its ~/.codex/config.toml.
+    monkeypatch.setattr(crs, "check_codex_binary_ok", lambda *a, **k: (True, "0.130.0"))
+    report = MagicMock(migrated=[], migrated_plugins=[], plugin_query_error=None, wrote_permissions_default=None)
+    monkeypatch.setattr("hermes_cli.codex_runtime_plugin_migration.migrate", lambda config: report)
     lines = []
     monkeypatch.setattr(cli_module, "_cprint", lambda text="", *a, **k: lines.append(str(text)))
     cli, _ = _cli()
     cli.model, cli.provider = "some-model", "openrouter"
 
     def typed(command):
+        _reset_runtime()
         lines.clear()
         cli.process_command(command)
         return list(lines), load_config().get("model")
@@ -93,10 +106,11 @@ def test_model_runtime_flag_is_codex_runtime_on_cli_and_gateway(value, monkeypat
     runner._evict_cached_agent = lambda key: None
     runner._session_key_for_source = lambda source: "k"
 
-    def event(args):
-        return SimpleNamespace(get_command_args=lambda: args, source=None)
-    via_flag = asyncio.run(runner._handle_model_command(event(f"--runtime {value}".strip())))
-    assert via_flag == asyncio.run(runner._handle_codex_runtime_command(event(value)))
+    def reply(handler, args):
+        _reset_runtime()
+        return asyncio.run(handler(SimpleNamespace(get_command_args=lambda: args, source=None))), load_config()["model"]
+    via_flag = reply(runner._handle_model_command, f"--runtime {value}".strip())
+    assert via_flag == reply(runner._handle_codex_runtime_command, value)
 
 
 def test_pet_hatch_runs_the_hatch_generator_with_the_description():
@@ -138,3 +152,23 @@ async def test_help_page_is_the_commands_page(monkeypatch):
     assert "page 2/" in via_help
     assert via_help.replace("/help ", "/commands ") == via_commands
     assert "`/help 1`" in via_help and "`/help 3`" in via_help
+
+
+@pytest.mark.asyncio
+async def test_folded_forms_keep_the_folded_commands_slash_access():
+    """A non-admin allowed /model, /goal and /status but not /codex-runtime, /subgoal or /egress
+    gets no more through the folded forms than through the old names."""
+    from gateway.config import GatewayConfig, Platform, PlatformConfig
+    from gateway.platforms.event import MessageEvent
+    from gateway.run import GatewayRunner
+    from gateway.session import SessionSource
+    runner = object.__new__(GatewayRunner)
+    runner.config = GatewayConfig(platforms={Platform.DISCORD: PlatformConfig(enabled=True, token="***", extra={
+        "allow_admin_from": ["admin"], "user_allowed_commands": ["model", "goal", "status"]})})
+    runner._primary_profile_name, runner._profile_configs = "primary", {}
+    source = SessionSource(platform=Platform.DISCORD, chat_id="c", user_id="u", user_name="u", chat_type="dm")
+    _reset_runtime()
+    denied = await runner._handle_model_command(MessageEvent(text="/model --runtime codex_app_server", source=source))
+    assert "codex-runtime" in denied and load_config()["model"]["openai_runtime"] == "auto"
+    assert "subgoal" in await runner._handle_goal_command(MessageEvent(text="/goal add tests pass", source=source))
+    assert runner._status_egress_lines(source) == []

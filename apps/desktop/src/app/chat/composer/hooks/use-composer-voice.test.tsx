@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   clearDraft: vi.fn(),
   conversationSubmits: [] as Array<(text: string) => Promise<void>>,
   onSubmit: vi.fn(async () => true),
+  recorderOnTranscript: { current: null as null | ((text: string) => void) },
   resetBrowseState: vi.fn(),
   triggerHaptic: vi.fn()
 }))
@@ -112,15 +113,19 @@ vi.mock('./use-voice-conversation', () => ({
 }))
 
 vi.mock('./use-voice-recorder', () => ({
-  useVoiceRecorder: () => ({
-    dictate: vi.fn(),
-    voiceActivityState: {
-      elapsedSeconds: 0,
-      levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },
-      status: 'idle'
-    },
-    voiceStatus: 'idle'
-  })
+  useVoiceRecorder: (args: { onTranscript: (text: string) => void }) => {
+    mocks.recorderOnTranscript.current = args.onTranscript
+
+    return {
+      dictate: vi.fn(),
+      voiceActivityState: {
+        elapsedSeconds: 0,
+        levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },
+        status: 'idle'
+      },
+      voiceStatus: 'idle'
+    }
+  }
 }))
 
 describe('useComposerVoice voice submission', () => {
@@ -163,5 +168,79 @@ describe('useComposerVoice voice submission', () => {
 
     expect(mocks.onSubmit).toHaveBeenCalledTimes(1)
     expect(mocks.clearDraft).toHaveBeenCalledTimes(1)
+  })
+
+  it('submits the transcript as a turn when dictation_submit_mode is direct', async () => {
+    const insertText = vi.fn()
+
+    renderHook(() =>
+      useComposerVoice({
+        busy: false,
+        clearDraft: mocks.clearDraft,
+        dictationSubmitMode: 'direct',
+        disabled: false,
+        focusInput: vi.fn(),
+        insertText,
+        maxRecordingSeconds: 60,
+        onSubmit: mocks.onSubmit,
+        onTranscribeAudio: vi.fn(async () => ''),
+        sessionId: 'session-1',
+        target: 'tile:test'
+      })
+    )
+
+    await act(async () => mocks.recorderOnTranscript.current?.('dit is een dictaat'))
+
+    expect(mocks.onSubmit).toHaveBeenCalledWith('dit is een dictaat', { voiceTurn: true })
+    expect(insertText).not.toHaveBeenCalled()
+  })
+
+  it('keeps the transcript in the composer in draft mode', async () => {
+    const insertText = vi.fn()
+
+    renderHook(() =>
+      useComposerVoice({
+        busy: false,
+        clearDraft: mocks.clearDraft,
+        disabled: false,
+        focusInput: vi.fn(),
+        insertText,
+        maxRecordingSeconds: 60,
+        onSubmit: mocks.onSubmit,
+        onTranscribeAudio: vi.fn(async () => ''),
+        sessionId: 'session-1',
+        target: 'tile:test'
+      })
+    )
+
+    await act(async () => mocks.recorderOnTranscript.current?.('bewerk mij'))
+
+    expect(insertText).toHaveBeenCalledWith('bewerk mij')
+    expect(mocks.onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the draft when the agent is busy in direct mode', async () => {
+    const insertText = vi.fn()
+
+    renderHook(() =>
+      useComposerVoice({
+        busy: true,
+        clearDraft: mocks.clearDraft,
+        dictationSubmitMode: 'direct',
+        disabled: false,
+        focusInput: vi.fn(),
+        insertText,
+        maxRecordingSeconds: 60,
+        onSubmit: mocks.onSubmit,
+        onTranscribeAudio: vi.fn(async () => ''),
+        sessionId: 'session-1',
+        target: 'tile:test'
+      })
+    )
+
+    await act(async () => mocks.recorderOnTranscript.current?.('niet nu'))
+
+    expect(insertText).toHaveBeenCalledWith('niet nu')
+    expect(mocks.onSubmit).not.toHaveBeenCalled()
   })
 })

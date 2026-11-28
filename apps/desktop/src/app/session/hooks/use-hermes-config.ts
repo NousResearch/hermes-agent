@@ -35,6 +35,16 @@ import { setChatFontFamilyFromConfig } from '@/themes/chat-font'
 
 const DEFAULT_VOICE_SECONDS = 120
 
+/** Desktop mic button: insert the transcript into the composer (draft) or send
+ *  the turn straight away (direct). Anything unrecognised falls back to draft,
+ *  which is the historic behaviour. */
+type DictationSubmitMode = 'draft' | 'direct'
+const DEFAULT_DICTATION_SUBMIT_MODE: DictationSubmitMode = 'draft'
+
+function normalizeDictationSubmitMode(value: unknown): DictationSubmitMode {
+  return value === 'direct' ? 'direct' : DEFAULT_DICTATION_SUBMIT_MODE
+}
+
 function recordingLimit(value: unknown) {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : DEFAULT_VOICE_SECONDS
 }
@@ -62,6 +72,10 @@ interface HermesConfigOptions {
 
 export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
   const [voiceMaxRecordingSeconds, setVoiceMaxRecordingSeconds] = useState(DEFAULT_VOICE_SECONDS)
+
+  const [voiceDictationSubmitMode, setVoiceDictationSubmitMode] =
+    useState<DictationSubmitMode>(DEFAULT_DICTATION_SUBMIT_MODE)
+
   const [sttEnabled, setSttEnabled] = useState(true)
   const profileRefreshEpochRef = useRef(0)
 
@@ -142,6 +156,7 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
         }
 
         setVoiceMaxRecordingSeconds(recordingLimit(config.voice?.max_recording_seconds))
+        setVoiceDictationSubmitMode(normalizeDictationSubmitMode(config.voice?.dictation_submit_mode))
         setSttEnabled(config.stt?.enabled !== false)
 
         if (!canPublish()) {
@@ -181,5 +196,5 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
     [activeSessionIdRef]
   )
 
-  return { refreshHermesConfig, sttEnabled, voiceMaxRecordingSeconds }
+  return { refreshHermesConfig, sttEnabled, voiceDictationSubmitMode, voiceMaxRecordingSeconds }
 }

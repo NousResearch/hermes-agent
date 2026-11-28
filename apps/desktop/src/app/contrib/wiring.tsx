@@ -453,7 +453,8 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     requestGateway
   })
 
-  const { refreshHermesConfig, sttEnabled, voiceMaxRecordingSeconds } = useHermesConfig({ activeSessionIdRef })
+  const { refreshHermesConfig, sttEnabled, voiceDictationSubmitMode, voiceMaxRecordingSeconds } =
+    useHermesConfig({ activeSessionIdRef })
 
   const { applySavedMainModel, followDefaultModel, refreshCurrentModel, selectModel } = useModelControls({
     cacheOwnerConnectionId: activeConnectionId || undefined,
@@ -1189,8 +1190,14 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // The voice cap changes only on config load; the gateway instance + all
   // chat reactivity are subscribed inside ChatRoutesSurface / ChatView.
   const chatRoutesNode = useMemo(
-    () => <ChatRoutesSurface actions={actions} maxVoiceRecordingSeconds={voiceMaxRecordingSeconds} />,
-    [actions, voiceMaxRecordingSeconds]
+    () => (
+      <ChatRoutesSurface
+        actions={actions}
+        dictationSubmitMode={voiceDictationSubmitMode}
+        maxVoiceRecordingSeconds={voiceMaxRecordingSeconds}
+      />
+    ),
+    [actions, voiceDictationSubmitMode, voiceMaxRecordingSeconds]
   )
 
   const api = useMemo<WiringApi>(

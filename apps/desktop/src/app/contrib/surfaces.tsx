@@ -123,9 +123,11 @@ export const StatusbarSurface = memo(function StatusbarSurface({
  *  atoms, so streaming never round-trips through the controller. */
 export const ChatRoutesSurface = memo(function ChatRoutesSurface({
   actions,
+  dictationSubmitMode,
   maxVoiceRecordingSeconds
 }: {
   actions: WiringActions
+  dictationSubmitMode?: 'draft' | 'direct'
   maxVoiceRecordingSeconds?: number
 }) {
   const activeConnectionId = useStore($activeConnectionId)
@@ -168,6 +170,7 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({
 
   const chatView = (
     <ChatView
+      dictationSubmitMode={dictationSubmitMode}
       gateway={gateway}
       maxVoiceRecordingSeconds={maxVoiceRecordingSeconds}
       modelMenuContent={modelMenuContent}

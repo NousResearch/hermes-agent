@@ -509,6 +509,7 @@ export interface HermesConfig {
   }
   voice?: {
     max_recording_seconds?: number
+    dictation_submit_mode?: 'draft' | 'direct'
     auto_tts?: boolean
     stop_phrases?: unknown
     thinking_sound?: unknown

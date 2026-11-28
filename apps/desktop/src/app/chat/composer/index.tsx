@@ -160,6 +160,7 @@ function ComposerStateInput() {
 export function ChatBar({
   busy,
   cwd,
+  dictationSubmitMode = 'draft',
   disabled: gatewayDisabled,
   focusKey,
   freshDraftKey,
@@ -1123,6 +1124,7 @@ export function ChatBar({
   } = useComposerVoice({
     busy,
     clearDraft,
+    dictationSubmitMode,
     disabled,
     focusInput,
     insertText,

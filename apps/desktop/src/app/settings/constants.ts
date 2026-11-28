@@ -255,6 +255,7 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   // How the desktop voice conversation is wired — tools/voice_live.py owns the
   // gpt-live branch (one full-duplex voice model delegating to Hermes).
   'voice.voice_chat_mode': ['chained', 'gpt-live'],
+  'voice.dictation_submit_mode': ['draft', 'direct'],
   'voice.gpt_live.voice': [
     'marin',
     'cedar',
@@ -480,6 +481,7 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
   },
   voice: {
     maxRecordingSeconds: 'Max Recording Length',
+    dictationSubmitMode: 'Mic Button Sends Immediately',
     autoTts: 'Read Responses Aloud',
     voiceChatMode: 'Voice Chat Mode',
     gptLive: {
@@ -841,6 +843,7 @@ export const SECTIONS: DesktopConfigSection[] = [
       'stt.elevenlabs.tag_audio_events',
       'stt.elevenlabs.diarize',
       'voice.max_recording_seconds',
+      'voice.dictation_submit_mode',
       'voice.client_direct'
     ]
   },

@@ -107,6 +107,7 @@ interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
   onAddUrl: (url: string) => void
   onBranchInNewChat?: (messageId: string) => void
   maxVoiceRecordingSeconds?: number
+  dictationSubmitMode?: 'draft' | 'direct'
   onAttachImageBlob: (blob: Blob, isCurrent?: () => boolean) => Promise<boolean | void> | boolean | void
   onAttachDroppedItems: (candidates: DroppedFile[]) => Promise<boolean | void> | boolean | void
   onAttachPastedText?: (text: string) => Promise<boolean> | boolean
@@ -525,6 +526,7 @@ const ChatViewContent = memo(function ChatViewContent({
   onAttachPastedText,
   onBranchInNewChat,
   maxVoiceRecordingSeconds,
+  dictationSubmitMode,
   onPasteClipboardImage,
   onPickFiles,
   onPickFolders,
@@ -854,6 +856,7 @@ const ChatViewContent = memo(function ChatViewContent({
               <ChatBar
                 busy={busy}
                 cwd={currentCwd}
+                dictationSubmitMode={dictationSubmitMode}
                 disabled={!gatewayOpen}
                 focusKey={activeSessionId}
                 freshDraftKey={freshDraftKey}

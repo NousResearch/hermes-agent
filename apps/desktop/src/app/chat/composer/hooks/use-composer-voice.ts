@@ -38,6 +38,9 @@ import { useVoiceRecorder } from './use-voice-recorder'
 interface UseComposerVoiceArgs {
   busy: boolean
   clearDraft: () => void
+  /** Mic button: 'direct' submits the transcript as a turn instead of leaving
+   *  it in the composer. Defaults to 'draft' when absent. */
+  dictationSubmitMode?: 'draft' | 'direct'
   disabled: boolean
   focusInput: () => void
   insertText: (text: string) => void
@@ -62,6 +65,7 @@ interface UseComposerVoiceArgs {
 export function useComposerVoice({
   busy,
   clearDraft,
+  dictationSubmitMode = 'draft',
   disabled,
   focusInput,
   insertText,
@@ -102,6 +106,9 @@ export function useComposerVoice({
   // that stale closure does not silently drop the next voice turn.
   const busyRef = useRef(busy)
   busyRef.current = busy
+  // The recorder captures onTranscript once; this ref keeps the direct-submit
+  // path pointing at the live closure (sessions and drafts swap mid-call).
+  const submitVoiceTurnRef = useRef<(text: string) => void>(() => {})
   const ownsWakeIndicatorRef = useRef(false)
   const previousSessionIdRef = useRef(sessionId)
   const voiceStartRequest = useStore($voiceConversationStartRequest)
@@ -115,7 +122,18 @@ export function useComposerVoice({
   const { dictate, voiceActivityState, voiceStatus } = useVoiceRecorder({
     focusInput,
     maxRecordingSeconds,
-    onTranscript: insertText,
+    // 'direct' is for people who dictate to send: the transcript becomes a turn
+    // the moment the clip lands, with no Enter in between. While the agent is
+    // busy there is nothing to submit to, so it falls back to the draft.
+    onTranscript: text => {
+      if (dictationSubmitMode === 'direct' && !busyRef.current) {
+        submitVoiceTurnRef.current(text)
+
+        return
+      }
+
+      insertText(text)
+    },
     onTranscribeAudio
   })
 
@@ -182,6 +200,10 @@ export function useComposerVoice({
     resetBrowseState(sessionId)
     clearDraft()
     await onSubmit(text, { voiceTurn: true })
+  }
+
+  submitVoiceTurnRef.current = (text: string) => {
+    void submitVoiceTurn(text)
   }
 
   /** A GPT-Live delegation → Hermes turn. The bubble and the persisted row are

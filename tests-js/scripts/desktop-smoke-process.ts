@@ -115,31 +115,6 @@ export function readBundledBundleEnv(root: string): Record<string, string | null
   return readBundledBundleEnvFromStamp(path.join(root, '..', 'install-stamp.json'))
 }
 
-function unescapeMountPath(value: string): string {
-  return value.replace(/\\([0-7]{3})/g, (_match: string, octal: string): string => String.fromCharCode(Number.parseInt(octal, 8)))
-}
-
-/** The filesystem type of the innermost mount holding `target`, from /proc/self/mountinfo. */
-export function linuxMountTypeFor(target: string, mountinfo: string): string | null {
-  let best: { point: string; type: string } | null = null
-
-  for (const line of mountinfo.split('\n')) {
-    const [mount, filesystem] = line.split(' - ')
-    const point = unescapeMountPath(mount?.split(' ')[4] ?? '')
-    const relative = path.posix.relative(point, target)
-
-    if (!filesystem || !point || relative.startsWith('..') || path.posix.isAbsolute(relative)) {
-      continue
-    }
-
-    if (!best || point.length >= best.point.length) {
-      best = { point, type: filesystem.split(' ')[0] }
-    }
-  }
-
-  return best?.type ?? null
-}
-
 const windowsProcesses = z.array(z.object({
   ProcessId: z.number(), ParentProcessId: z.number(), ExecutablePath: z.string().nullable(), CommandLine: z.string().nullable(),
 }))

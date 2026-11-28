@@ -3,8 +3,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { bundleIdentity, linuxPayloadCopyKey, shouldVerifyMacDmg, verifyBundleStamp, verifyLinuxHeader, verifyLinuxMetadata, verifyMacDmg, verifyMacMetadata } from '../tests/install/e2e-assets/bundle-smoke-metadata.mjs'
-import { payloadCopyKey } from '../apps/desktop/electron/appimage-payload.ts'
+import { bundleIdentity, shouldVerifyMacDmg, verifyBundleStamp, verifyLinuxHeader, verifyLinuxMetadata, verifyMacDmg, verifyMacMetadata } from '../tests/install/e2e-assets/bundle-smoke-metadata.mjs'
+import { payloadCopyKey } from '../apps/desktop/electron/appimage-payload-shared.mjs'
 import { stampAssertions } from '../tests/install/e2e-assets/mac-bundled-manifest.cjs'
 import { randomBytes } from 'node:crypto'
 import { buildStampPayload } from '../apps/desktop/scripts/write-build-stamp.mjs'
@@ -259,9 +259,8 @@ test('verifyLinuxHeader and verifyLinuxMetadata enforce type-2 ELF arch, desktop
     cliName: 'hermes-canary',
     payloadKey: payloadCopyKey(stamp),
   })
-  expect(linuxPayloadCopyKey(stamp)).toBe(payloadCopyKey(stamp))
-  expect(linuxPayloadCopyKey({ ...stamp, source: 'fallback' })).toBeNull()
-  expect(linuxPayloadCopyKey({ ...stamp, commit: '0'.repeat(40) })).toBeNull()
+  expect(payloadCopyKey({ ...stamp, source: 'fallback' })).toBeNull()
+  expect(payloadCopyKey({ ...stamp, commit: '0'.repeat(40) })).toBeNull()
 
   expect(() => verifyLinuxMetadata(desktop.replace(expected.appId, 'com.wrong.app'), stamp, { commit, tag })).toThrow('StartupWMClass')
   expect(() => verifyLinuxMetadata(desktop.replace(version, '9.9.9'), stamp, { commit, tag })).toThrow('X-AppImage-Version')

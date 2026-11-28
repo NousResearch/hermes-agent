@@ -6,13 +6,13 @@ import path from 'node:path'
 import yaml from 'js-yaml'
 import { expect, test } from 'vitest'
 
-import { mountTypeFor } from '../../apps/desktop/electron/appimage-payload.ts'
+import { mountTypeFor } from '../../apps/desktop/electron/appimage-payload-shared.mjs'
 import { candidateSmokeHermesHomes, predictSmokeHermesHome, resolveSmokeLaunch, runInstalledDesktopSmoke, smokeEnvironment } from '../../tests/install/e2e-assets/desktop-smoke.ts'
 import { sourceRuntimeSettleCommand } from '../../tests/install/e2e-assets/source-runtime-settle.mjs'
 import { assertUpdateWindowBackendOrigin, assertUpdateWindowProcess } from '../../tests/install/e2e-assets/update-window-chat.mjs'
 
 import { assertChatCommit, newCompletedPair, readMockPrompts, type TranscriptMessage } from './desktop-chat-smoke.ts'
-import { assertBackendOrigin, linuxMountTypeFor, localBackendProcess, readBundledBundleEnv, readInstallationCommit } from './desktop-smoke-process.ts'
+import { assertBackendOrigin, localBackendProcess, readBundledBundleEnv, readInstallationCommit } from './desktop-smoke-process.ts'
 import { writeEnvFile, writeMockProviderConfig } from './mock-provider-config.ts'
 import { MOCK_REPLY, startMockServer } from './mock-server.ts'
 
@@ -829,17 +829,15 @@ test('re-writing the same provider config is byte-identical', (): void => {
   } finally { fs.rmSync(home, { recursive: true, force: true }) }
 })
 
-test('linuxMountTypeFor matches appimage-payload mountTypeFor and relaunch reuses only the run home', async (): Promise<void> => {
+test('shared mountTypeFor handles escaped mountinfo paths and relaunch reuses only the run home', async (): Promise<void> => {
   const mountinfo = [
     '22 1 0:21 / / rw,relatime - ext4 /dev/vda1 rw',
     '99 22 0:55 / /tmp/.mount_Hermes\\040Test ro,nosuid - fuse.HermesBundled HermesBundled ro',
   ].join('\n')
 
-  for (const target of ['/tmp/.mount_Hermes Test/resources', '/home/user/bundles', '/tmp/.mount_Hermes']) {
-    expect(linuxMountTypeFor(target, mountinfo)).toBe(mountTypeFor(target, mountinfo))
-  }
-
-  expect(linuxMountTypeFor('/tmp/.mount_Hermes Test/resources', mountinfo)).toBe('fuse.HermesBundled')
+  expect(mountTypeFor('/tmp/.mount_Hermes Test/resources', mountinfo)).toBe('fuse.HermesBundled')
+  expect(mountTypeFor('/home/user/bundles', mountinfo)).toBe('ext4')
+  expect(mountTypeFor('/tmp/.mount_Hermes', mountinfo)).toBe('ext4')
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-relaunch-'))
   const home = path.join(root, 'home')

@@ -27,23 +27,59 @@ def _isolated_store(tmp_path, monkeypatch):
     yield tmp_path
 
 
-def test_mute_interval_judges_arrival_expires_and_fails_open(tmp_path):
+def test_mute_intervals_judge_arrival_expire_and_fail_open(tmp_path):
     set_chat_mute("telegram:c1", duration_seconds=600, at=1000.0)
     assert is_muted("telegram:c1", at=1000.0) and is_muted("telegram:c1", at=1599.0)
     assert not is_muted("telegram:c1", at=999.0)  # sent before /mute arrived
     assert not is_muted("telegram:c1", at=1600.0)  # the timed mute ran out
     assert not is_muted("telegram:c2", at=1200.0) and not is_muted("work:telegram:c1", at=1200.0)
-    # An unmute closes the interval at its arrival: a message sent while muted stays muted even
-    # when a text batch hands it over later; a zero duration is an instant expiry, never indefinite.
-    assert clear_chat_mute("telegram:c1", at=1100.0) is True
-    assert is_muted("telegram:c1", at=1050.0) and not is_muted("telegram:c1", at=1100.0)
-    assert clear_chat_mute("telegram:c1", at=1200.0) is False
-    set_chat_mute("telegram:c1", duration_seconds=0, at=2000.0)
-    assert not is_muted("telegram:c1", at=2000.0)
+    # /mute <duration> while muted moves the end, never the start: text sent at 1010 and still in a
+    # text batch stays muted. An unmute closes the interval at its arrival, and a later re-mute keeps
+    # the earlier interval for messages a batch hands over late.
+    set_chat_mute("telegram:c1", duration_seconds=60, at=1020.0)
+    assert is_muted("telegram:c1", at=1010.0) and not is_muted("telegram:c1", at=1080.0)
+    set_chat_mute("telegram:c1", at=1100.0)
+    assert clear_chat_mute("telegram:c1", at=1150.0) is True
+    assert clear_chat_mute("telegram:c1", at=1160.0) is False
+    set_chat_mute("telegram:c1", at=1200.0)
+    assert is_muted("telegram:c1", at=1010.0) and is_muted("telegram:c1", at=1120.0)
+    assert not is_muted("telegram:c1", at=1170.0) and is_muted("telegram:c1", at=1250.0)
+    set_chat_mute("telegram:c3", duration_seconds=0, at=2000.0)
+    assert not is_muted("telegram:c3", at=2000.0)  # zero is an instant expiry, never indefinite
     # An unreadable store (bad JSON, bad UTF-8) reads as "nothing muted", never an exception.
     for junk in (b"{not json", b"\xff\xfe\x00garbage"):
         (tmp_path / ".chat_mutes.json").write_bytes(junk)
         assert not is_muted("telegram:c1")
+
+
+@pytest.mark.asyncio
+async def test_a_text_batch_never_spans_a_mute_toggle():
+    """Telegram-style batching holds text a moment but runs /mute at once: /mute dispatches the text
+    still waiting, on its own, so it and the text after the toggle get their own verdicts."""
+    from plugins.platforms.discord.adapter import DiscordAdapter
+    from tests.waiting import async_wait_until
+
+    adapter = object.__new__(DiscordAdapter)
+    adapter._platform = adapter.platform = Platform.DISCORD
+    adapter.config = PlatformConfig(enabled=True, token="***")
+    adapter._pending_text_batches, adapter._pending_text_batch_tasks = {}, {}
+    adapter._text_batch_delay_seconds = adapter._text_batch_split_delay_seconds = 30.0
+    adapter._active_sessions, adapter._pending_messages, adapter._background_tasks = {}, {}, set()
+    adapter.handle_message = AsyncMock()
+    runner = _runner()
+    runner._intake_adapter_for = lambda source: adapter
+
+    def chat(text):
+        return MessageEvent(text=text, source=SessionSource(platform=Platform.DISCORD, chat_id="c9", chat_type="dm"))
+
+    adapter._enqueue_text_event(chat("before"))
+    assert "/mute" in await runner._handle_message(chat("/mute"))
+    adapter._enqueue_text_event(chat("after"))
+    await async_wait_until(lambda: adapter.handle_message.await_count == 1, timeout=5, what="the earlier text ran")
+    assert adapter.handle_message.await_args.args[0].text == "before"
+    assert adapter._pending_text_batches[adapter._text_batch_key(chat("after"))].text == "after"
+    for task in adapter._pending_text_batch_tasks.values():
+        task.cancel()
 
 
 @pytest.mark.parametrize(

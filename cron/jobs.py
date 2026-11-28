@@ -1713,25 +1713,44 @@ def _normalize_reasoning_effort(value: Any) -> Optional[str]:
     return text
 
 
-def _normalize_fallback_providers(value: Any) -> Optional[List[Dict[str, Any]]]:
+_FALLBACK_ENTRY_REQUIRED = ("provider", "model")
+_FALLBACK_ENTRY_OPTIONAL_TEXT = ("base_url", "api_key", "key_env", "api_key_env")
+
+
+def _fallback_entry_error(entry: Any) -> Optional[str]:
+    """Why one ``fallback_providers`` entry is unusable, or None when the entry is well formed."""
+    if not isinstance(entry, dict):
+        return f"must be a {{provider, model}} mapping, got {type(entry).__name__}"
+    for key in _FALLBACK_ENTRY_REQUIRED:
+        if not isinstance(entry.get(key), str) or not entry[key].strip():
+            return f"{key} must be a non-empty string"
+    for key in _FALLBACK_ENTRY_OPTIONAL_TEXT:
+        if entry.get(key) is not None and not isinstance(entry[key], str):
+            return f"{key} must be a string"
+    return None
+
+
+def _normalize_fallback_providers(value: Any) -> Optional[list[dict[str, Any]]]:
     """Per-job fallback chain. ``None``/``""`` = no override (the key is not stored), ``[]`` =
     fallback disabled, a list (or one entry dict) = the job's own chain in the same entry shape as
-    the global ``fallback_providers``. A non-empty value with no usable entry raises, so a typo
-    can never silently leave a pinned job without the backup the operator asked for."""
+    the global ``fallback_providers``. Every entry is checked before anything is stored: one bad
+    entry rejects the whole value, because the global normalizer would silently drop it (or coerce
+    a non-string) and leave the job with less backup than the operator asked for."""
     if value is None or value == "":
         return None
     if value == []:
         return []
     if not isinstance(value, (list, dict)):
         raise ValueError("fallback_providers must be a list of {provider, model} entries.")
+    entries = [value] if isinstance(value, dict) else value
+    for index, entry in enumerate(entries):
+        if problem := _fallback_entry_error(entry):
+            raise ValueError(
+                f"fallback_providers[{index}] {problem} "
+                "(e.g. {provider: openrouter, model: z-ai/glm-5.2}); nothing was saved.")
     from hermes_cli.fallback_config import get_fallback_chain
 
-    chain = get_fallback_chain({"fallback_providers": value})
-    if not chain:
-        raise ValueError(
-            "fallback_providers has no usable entry; each entry needs a provider and a model "
-            "(e.g. {provider: openrouter, model: z-ai/glm-5.2}).")
-    return chain
+    return get_fallback_chain({"fallback_providers": entries})
 
 
 # Normalizers for create_job (all fields) / update_job (present fields). Invalid values raise BEFORE

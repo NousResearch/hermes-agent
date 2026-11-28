@@ -1174,7 +1174,7 @@ hermes cron edit <job_id> --no-fallback      # fallback_providers: [] (no fallba
 hermes cron edit <job_id> --clear-fallback   # remove the per-job setting
 ```
 
-`hermes cron create` accepts `--fallback` and `--no-fallback` too. In `jobs.json` the field is `fallback_providers`; an entry may also carry `base_url` / `api_key` like a global entry.
+`hermes cron create` accepts `--fallback` and `--no-fallback` too. In `jobs.json` the field is `fallback_providers`; an entry may also carry `base_url` / `api_key` like a global entry. Every entry needs a non-empty string `provider` and `model`; if any entry is malformed, the whole value is rejected with the bad index named and the job keeps its previous chain. The `cronjob` tool output shows only each entry's `provider` and `model`.
 
 | Job | `fallback_providers` on the job | Fallback chain used |
 |-----|-------------------------------|---------------------|

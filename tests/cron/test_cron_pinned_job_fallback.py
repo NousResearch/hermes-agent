@@ -282,9 +282,52 @@ def test_fallback_providers_persists_through_create_update_and_clear(tmp_cron_di
     update_job(job["id"], {"fallback_providers": ""})  # clear -> key removed, not stored as null
     assert "fallback_providers" not in load_jobs()[0]
 
-    with pytest.raises(ValueError, match="no usable entry"):
+    with pytest.raises(ValueError, match=r"fallback_providers\[0\] model"):
         update_job(job["id"], {"fallback_providers": [{"provider": "openrouter"}]})
     assert "fallback_providers" not in load_jobs()[0]
+
+
+_GOOD = {"provider": "openrouter", "model": "z-ai/glm-5.2"}
+
+
+@pytest.mark.parametrize("bad,message", [
+    pytest.param({"provider": "anthropic"}, r"\[1\] model must be a non-empty string", id="missing-model"),
+    pytest.param({"provider": "anthropic", "model": "  "}, r"\[1\] model must be", id="blank-model"),
+    pytest.param({"provider": 7, "model": "claude-haiku-5"}, r"\[1\] provider must be", id="int-provider"),
+    pytest.param({"provider": "anthropic", "model": ["x"]}, r"\[1\] model must be", id="list-model"),
+    pytest.param({**_OWN[0], "api_key": 123}, r"\[1\] api_key must be a string", id="int-api-key"),
+    pytest.param("anthropic:claude-haiku-5", r"\[1\] must be a \{provider, model\} mapping", id="str-entry"),
+])
+def test_a_partly_malformed_chain_is_rejected_and_leaves_the_stored_chain_alone(tmp_cron_dir, bad, message):
+    from cron.jobs import create_job, load_jobs, update_job
+
+    job = create_job(prompt="hi", schedule="every 1h", **_PIN, fallback_providers=_OWN)
+    with pytest.raises(ValueError, match=message):
+        update_job(job["id"], {"fallback_providers": [_GOOD, bad]})
+    assert load_jobs()[0]["fallback_providers"] == _OWN
+    with pytest.raises(ValueError, match=message):
+        create_job(prompt="hi", schedule="every 1h", fallback_providers=[_GOOD, bad])
+    assert len(load_jobs()) == 1
+
+
+def test_a_valid_chain_keeps_optional_fields_and_is_deduplicated(tmp_cron_dir):
+    from cron.jobs import create_job
+
+    entry = {**_GOOD, "base_url": "https://openrouter.ai/api/v1/", "key_env": "OPENROUTER_KEY"}
+    job = create_job(prompt="hi", schedule="every 1h", fallback_providers=[entry, dict(entry)])
+    assert job["fallback_providers"] == [{**entry, "base_url": "https://openrouter.ai/api/v1"}]
+    assert create_job(prompt="hi", schedule="every 1h", fallback_providers=[])["fallback_providers"] == []
+
+
+def test_tool_output_projects_the_chain_without_credentials(tmp_cron_dir):
+    from cron.job_args import _format_job
+    from cron.jobs import create_job
+
+    job = create_job(prompt="hi", schedule="every 1h", **_PIN,
+                     fallback_providers=[{**_GOOD, "api_key": "sk-sentinel-123"}])
+    formatted = _format_job(job)
+    assert formatted["fallback_providers"] == [_GOOD]
+    assert "sk-sentinel-123" not in json.dumps(formatted)
 
 
 def test_cron_edit_flags_reach_the_store(tmp_cron_dir):

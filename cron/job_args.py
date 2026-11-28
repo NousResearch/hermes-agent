@@ -524,8 +524,11 @@ def _format_job(job: dict[str, Any]) -> dict[str, Any]:
     if isinstance(job.get("attach_to_session"), bool):
         result["attach_to_session"] = job["attach_to_session"]
     if isinstance(job.get("fallback_providers"), list):
-        # Echoed even when [] (fallback disabled), which is a deliberate setting.
-        result["fallback_providers"] = job["fallback_providers"]
+        # Echoed even when [] (fallback disabled), which is a deliberate setting. Only the route
+        # is projected: an entry may carry an inline api_key, and tool results go back to the model.
+        result["fallback_providers"] = [
+            {"provider": e.get("provider"), "model": e.get("model")}
+            for e in job["fallback_providers"] if isinstance(e, dict)]
     return result
 
 

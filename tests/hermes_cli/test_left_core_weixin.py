@@ -14,6 +14,9 @@ from pathlib import Path
 import pytest
 
 import hermes_cli.left_core_migration as lcm
+from hermes_cli.left_core_migration import homes as lcm_homes
+from hermes_cli.left_core_migration import locks as lcm_locks
+from hermes_cli.left_core_migration import migrate as lcm_migrate
 import hermes_yaml as yaml
 from tests.hermes_cli.plugin_worker_support import (
     isolated_python as isolated_python,  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
@@ -25,7 +28,7 @@ _CREDS = "WEIXIN_ACCOUNT_ID=acc1\nWEIXIN_TOKEN=tok1\n"
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
-    monkeypatch.setattr(lcm, "_attempted", set())
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
     for name in ("WEIXIN_ACCOUNT_ID", "WEIXIN_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     import hermes_cli.memory_provider_migration as mpm
@@ -237,7 +240,7 @@ def _send_only_home_with_installer_in_flight(tmp_path, *, mode: str = "places"):
     signals = tmp_path / "signals"
     signals.mkdir()
     child = subprocess.Popen([sys.executable, "-c", _INSTALLER_CHILD, str(home), str(signals), mode],
-                             env={**os.environ, "HERMES_HOME": str(home)}, cwd=str(Path(lcm.__file__).parents[1]))
+                             env={**os.environ, "HERMES_HOME": str(home)}, cwd=str(Path(lcm.__file__).parents[2]))
     wait_until(lambda: (signals / "holding").exists(), timeout=60, what="installer child holding the lock")
     return home, signals, child
 
@@ -260,8 +263,8 @@ def _run_send(monkeypatch, home, *, on_wait=None, install=None):
     monkeypatch.setattr(default_plugins, "installer_lock", installer_lock)
     monkeypatch.setattr(send_cmd, "_load_hermes_env", lambda: None)  # the predicate reads the home's .env itself
     monkeypatch.setattr(send_mod, "send_message_tool",
-                        lambda args: (seen.append(lcm._plugins_listed(home, ("weixin",))[0]), '{"success": true}')[1])
-    monkeypatch.setattr(lcm, "_install_into", lambda home, consent=None: install or pytest.fail("installed a second copy"))
+                        lambda args: (seen.append(lcm_homes._plugins_listed(home, ("weixin",))[0]), '{"success": true}')[1])
+    monkeypatch.setattr(lcm_migrate, "_install_into", lambda home, consent=None: install or pytest.fail("installed a second copy"))
     with pytest.raises(SystemExit):
         send_cmd.cmd_send(argparse.Namespace(to="weixin:wxid_x", message="hi", file=None, subject=None,
                                              mentions=None, list_targets=False, json=True, quiet=True))
@@ -326,7 +329,7 @@ def test_a_send_that_outwaits_its_budget_says_the_installer_is_busy(tmp_path, mo
     """Past the bounded wait the send fails, and says why: another process is installing plugins, retry; never
     only the generic unknown-platform error with an install command that would race the running install."""
     from gateway.outbound.targets import unknown_platform_error
-    monkeypatch.setattr(lcm, "_STARTUP_LOCK_WAIT", 1.0)
+    monkeypatch.setattr(lcm_locks, "_STARTUP_LOCK_WAIT", 1.0)
     home, signals, child = _send_only_home_with_installer_in_flight(tmp_path)
     try:
         _run_send(monkeypatch, home, on_wait=lambda: None)
@@ -416,7 +419,7 @@ def test_update_skips_a_profile_whose_default_weixin_was_removed_and_still_migra
         homes.append(home)
     first, second = homes
     monkeypatch.setattr(ps, "dependency_homes", lambda: homes)
-    monkeypatch.setattr(lcm, "_home_consent", lambda home: True)
+    monkeypatch.setattr(lcm_migrate, "_home_consent", lambda home: True)
     real_lock = default_plugins.installer_lock
     entered: list[int] = []
 
@@ -435,7 +438,7 @@ def test_update_skips_a_profile_whose_default_weixin_was_removed_and_still_migra
             (home / "plugins" / name).mkdir(parents=True, exist_ok=True)
             return {"ok": True}
         return install
-    monkeypatch.setattr(lcm, "_install_into", install_into)
+    monkeypatch.setattr(lcm_migrate, "_install_into", install_into)
     said: list[str] = []
     assert lcm.migrate_all_homes(say=said.append) == ["weixin"]
     assert installed == [second]

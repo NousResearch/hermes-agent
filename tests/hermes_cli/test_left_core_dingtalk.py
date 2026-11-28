@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 import hermes_cli.left_core_migration as lcm
+from hermes_cli.left_core_migration import migrate as lcm_migrate
 
 _CREDS = "DINGTALK_CLIENT_ID=cid\nDINGTALK_CLIENT_SECRET=sec\n"
 _CORE_ERA = "_config_version: 54\n"  # a config.yaml from before v55: the proof a home ran core's DingTalk
@@ -19,7 +20,7 @@ _CORE_ERA = "_config_version: 54\n"  # a config.yaml from before v55: the proof 
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
-    monkeypatch.setattr(lcm, "_attempted", set())
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
     for name in ("DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET"):
         monkeypatch.delenv(name, raising=False)
     import hermes_cli.memory_provider_migration as mpm
@@ -232,7 +233,7 @@ def test_a_home_that_cannot_prove_it_ran_core_dingtalk_is_told_the_install_comma
     home = _home(tmp_path, env=_CREDS, config=config)
     for _ in range(2):
         said = []
-        lcm._attempted.clear()
+        lcm_migrate._attempted.clear()
         (home / "cache" / "left-core.failed-dingtalk").unlink(missing_ok=True)
         assert lcm.migrate_home(home, install=lambda name: pytest.fail("Labs code is installed only when asked"),
                                 say=said.append) == []

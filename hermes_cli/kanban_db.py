@@ -3899,14 +3899,40 @@ def list_profiles_on_disk() -> list[str]:
     return sorted(names)
 
 
+def _assignee_tombstones() -> set[str]:
+    """Names retired from the assignee registry: ``<kanban home>/state/assignee-tombstones.json``.
+
+    The file is a ``{name: reason}`` mapping so the reason survives beside the
+    retirement. Only a name with NO profile on disk is filtered out (see
+    :func:`known_assignees`), so recreating the profile brings the name back
+    automatically. A missing or malformed file means no tombstones: a broken
+    retirement aid must never empty the picker.
+    """
+    path = kanban_home() / "state" / "assignee-tombstones.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(data, dict):
+        return set()
+    return {str(name) for name in data}
+
+
 def known_assignees(conn: sqlite3.Connection) -> list[dict]:
     """``{"name", "on_disk", "counts"}`` for every on-disk profile or task
-    assignee, so a fresh profile appears in pickers before it has a task."""
+    assignee, so a fresh profile appears in pickers before it has a task.
+
+    A tombstoned name with no profile on disk is dropped: the dispatcher cannot
+    spawn it, so a card routed there would sit unseen. Task rows keep the old
+    assignee (history is never rewritten), and the name returns if a profile
+    with that name is ever created again."""
     on_disk = set(list_profiles_on_disk())
     counts = _counts_by_assignee(conn)
+    tombstones = _assignee_tombstones()
     return [
         {"name": name, "on_disk": name in on_disk, "counts": counts.get(name, {})}
         for name in sorted(on_disk | set(counts))
+        if name in on_disk or name not in tombstones
     ]
 
 

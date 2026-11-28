@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import List, Optional
 
-from toolsets import TOOLSETS, get_toolset, resolve_toolset
+from toolsets import RETIRED_CORE_BUNDLES, TOOLSETS, get_toolset, resolve_toolset
 from tools.delegate_tool_config import _get_inherit_mcp_toolsets
 
 logger = logging.getLogger("tools.delegate_tool")  # log-record parity with the origin module
@@ -53,7 +53,8 @@ def _expand_parent_toolsets(parent_toolsets: set) -> set:
     expanded = set(parent_toolsets) | {part for spec in left_core for part in spec["includes"]}
     if parent_tool_names:
         expanded.update(
-            ts_name for ts_name in TOOLSETS
+            # A retired ``hermes-<platform>`` bundle counts like a built-in one: on main it was in TOOLSETS.
+            ts_name for ts_name in (*TOOLSETS, *RETIRED_CORE_BUNDLES)
             if ts_name not in expanded
             and (resolved := resolve_toolset(ts_name, include_registry=False))
             and set(resolved).issubset(parent_tool_names)

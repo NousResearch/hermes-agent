@@ -116,6 +116,44 @@ describe('each chat keeps its own tool panel (redesign)', () => {
     focus('chat-b')
     expect(openTools()).toEqual(['files'])
   })
+
+  it('keeps the shared tool panel steady when switching focus between side-by-side split chat panes', () => {
+    // Left pane shows primary chat (chat-a, Terminal open); right pane shows split chat-b (no tools).
+    act(() => {
+      $layoutTree.set(
+        split('row', [
+          group(['workspace'], { id: 'grp-left' }),
+          group(['session-tile:chat-b'], { id: 'grp-right' }),
+          group(['terminal'], { id: 'grp-tools' })
+        ])
+      )
+      noteActiveTreeGroup('grp-left')
+      $terminalTakeover.set(true)
+    })
+    expect(openTools()).toEqual(['terminal'])
+
+    // Hovering or clicking back and forth across the split divider must never close/re-open Terminal.
+    for (let i = 0; i < 6; i += 1) {
+      act(() => noteActiveTreeGroup(i % 2 === 0 ? 'grp-right' : 'grp-left'))
+      expect(openTools()).toEqual(['terminal'])
+    }
+
+    // Explicit manual close while focused on chat-b still works and records for chat-b without clobbering chat-a.
+    act(() => noteActiveTreeGroup('grp-right'))
+    act(() => $terminalTakeover.set(false))
+    expect(openTools()).toEqual([])
+    expect($chatToolPanels.get()['chat-a']).toEqual(['terminal'])
+
+    // Once the split closes back to a single visible chat pane, per-chat restoration resumes cleanly.
+    act(() => {
+      $layoutTree.set(split('row', [group(['workspace'], { id: 'grp-left' }), group(['terminal'], { id: 'grp-tools' })]))
+      noteActiveTreeGroup('grp-left')
+    })
+    focus('chat-b')
+    expect(openTools()).toEqual([])
+    focus('chat-a')
+    expect(openTools()).toEqual(['terminal'])
+  })
 })
 
 function Surface() {

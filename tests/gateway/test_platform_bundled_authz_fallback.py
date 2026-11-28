@@ -33,7 +33,7 @@ def test_registered_entries_carry_exactly_the_file_declaration():
         assert {f: getattr(entry, f) for f in declared} == declared, name
 
 
-@pytest.mark.parametrize("name", ["telegram", "wecom"])
+@pytest.mark.parametrize("name", ["telegram", "qqbot"])
 def test_override_without_fields_still_gates_on_bundled_names(name, monkeypatch):
     from gateway import pairing, run_startup
     from gateway.platform_registry import platform_registry

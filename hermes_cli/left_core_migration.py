@@ -920,10 +920,11 @@ def platform_install_hint(platform: str, home: Optional[Path] = None) -> str:
     if feature is None:
         return ""
     home = Path(home or get_hermes_home())
+    # Before the installed-but-off branch: a tree an install still running placed is not yet enabled.
+    if _install_in_flight() and not _installed_for_good(home, feature.plugin):
+        return (f". {feature.label} moved out of core into the '{feature.plugin}' plugin; another Hermes "
+                "process is installing plugins right now: retry in a minute, once it finishes")
     if not plugin_present(feature.plugin, home):
-        if _install_in_flight():
-            return (f". {feature.label} moved out of core into the '{feature.plugin}' plugin, ; another Hermes "
-                    "process is installing plugins right now: retry in a minute, once it finishes")
         return f". {_install_sentence(feature, home)}"
     install = _install_command(feature.plugin, home)
     enabled, disabled = _plugin_lists(home, feature.plugin)

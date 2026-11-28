@@ -167,8 +167,8 @@ def test_a_core_era_choice_keeps_the_tree_the_left_core_migrator_could_not_enabl
     home = tmp_path / "home"
     (home / "plugins" / "feishu").mkdir(parents=True)
     (home / "config.yaml").write_text(f"plugins:\n  {listed}: [{name}]\n", encoding="utf-8")
-    lcm._placed(home, "feishu").parent.mkdir(parents=True)
-    lcm._placed(home, "feishu").touch()
+    lcm_homes._placed(home, "feishu").parent.mkdir(parents=True)
+    lcm_homes._placed(home, "feishu").touch()
 
     assert default_plugins.install_defaults(home, entries=[_entry("feishu")])["installed"] == []
     assert installs == [] and (home / "plugins" / "feishu").is_dir()

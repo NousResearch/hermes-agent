@@ -11,11 +11,14 @@ from pathlib import Path
 import pytest
 
 import hermes_cli.left_core_migration as lcm
+from hermes_cli.left_core_migration import homes as lcm_homes
+from hermes_cli.left_core_migration import migrate as lcm_migrate
+from hermes_cli.left_core_migration import platform_use as lcm_platform_use
 
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
-    monkeypatch.setattr(lcm, "_attempted", set())
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
     for name in ("FEISHU_APP_ID", "FEISHU_APP_SECRET"):
         monkeypatch.delenv(name, raising=False)
     import hermes_cli.memory_provider_migration as mpm
@@ -79,7 +82,7 @@ def test_a_feishu_home_gets_the_plugin_once_with_no_placement_notice(tmp_path):
     assert calls == ["feishu"]
     # An official plugin: the outcome line carries no "not supported" placement sentence.
     assert len(said) == 1 and "not supported" not in said[0] and "Labs" not in said[0]
-    assert lcm._feishu_notice(home) == ""
+    assert lcm_platform_use._feishu_notice(home) == ""
     from hermes_cli.config import read_user_config_raw
     config = read_user_config_raw(home / "config.yaml")
     # The feishu_* tools lived only in hermes-feishu: every other platform keeps them off.
@@ -109,7 +112,7 @@ def test_a_feishu_disable_survives_the_automatic_install(tmp_path, monkeypatch):
     home = _home(tmp_path, env=_CREDS, config="plugins:\n  disabled: [feishu]\n")
     said = []
 
-    assert lcm.migrate_home(home, install=lcm._install_into(home, consent=True), say=said.append) == ["feishu"]
+    assert lcm.migrate_home(home, install=lcm_migrate._install_into(home, consent=True), say=said.append) == ["feishu"]
     from hermes_cli.config import read_user_config_raw
     plugins = read_user_config_raw(home / "config.yaml")["plugins"]
     assert plugins["disabled"] == ["feishu"] and "feishu" not in (plugins.get("enabled") or [])
@@ -125,7 +128,7 @@ def test_a_platform_keeps_exactly_the_feishu_toolsets_it_selected(tmp_path):
     rows = "".join(f"  {p}: [{', '.join(sel)}]\n" for p, sel in selections.items())
     home = _home(tmp_path, env=_CREDS, config="platform_toolsets:\n" + rows)
     lcm.migrate_home(home, install=lambda n: {"ok": True}, say=lambda m: None)
-    config = lcm._read_config(home)
+    config = lcm_homes._read_config(home)
     plugin = {"feishu_doc", "feishu_drive"}
     enabled = {p: _enabled_plugin_toolsets(config, p, sel, plugin) for p, sel in {**selections, "cli": ["hermes-cli"]}.items()}
     assert enabled == {"telegram": {"feishu_doc"}, "slack": plugin, "discord": set(), "feishu": plugin, "cli": set()}
@@ -141,16 +144,16 @@ def test_a_home_with_both_catalog_platforms_keeps_each_ones_tools_off_on_the_oth
     from hermes_cli.tools_config import _enabled_plugin_toolsets
     home = _home(tmp_path, env=_CREDS + "YUANBAO_APP_ID=a\nYUANBAO_APP_SECRET=s\n")
     lcm.migrate_home(home, install=lambda n: {"ok": True}, say=lambda m: None)
-    config = lcm._read_config(home)
+    config = lcm_homes._read_config(home)
     assert not _enabled_plugin_toolsets(config, "feishu", ["hermes-feishu"], {"yuanbao"})
     assert not _enabled_plugin_toolsets(config, "yuanbao", ["hermes-yuanbao"], {"feishu_doc", "feishu_drive"})
 
 
 def test_the_notice_names_host_isolation(tmp_path):
     home = _home(tmp_path, env=_CREDS, config="plugins:\n  isolation: host\n")
-    assert "plugins.isolation: host" in lcm._feishu_notice(home)
+    assert "plugins.isolation: host" in lcm_platform_use._feishu_notice(home)
     (tmp_path / "b").mkdir()
-    assert "isolation" not in lcm._feishu_notice(_home(tmp_path / "b", env=_CREDS))
+    assert "isolation" not in lcm_platform_use._feishu_notice(_home(tmp_path / "b", env=_CREDS))
 
 
 def test_child_processes_keep_the_feishu_strip_set():
@@ -203,7 +206,7 @@ def test_a_feishu_home_the_default_installer_reached_first_keeps_its_scope_and_i
     off = [line for line in said if "so it is off" in line]
     assert said == ([] if present else off) and len(off) == (0 if present else 1), said
     assert present or "`hermes plugins install feishu`" in off[0]
-    config = lcm._read_config(home)
+    config = lcm_homes._read_config(home)
     assert config["known_plugin_toolsets"]["telegram"] == ["feishu_doc", "feishu_drive"]
 
 
@@ -330,7 +333,7 @@ def test_a_feishu_tree_the_default_installer_left_unfinished_is_installed_by_the
                 raise SystemExit(9)
             return {"ok": False, "error": "enable refused: dependency resolution failed"}
         return install
-    monkeypatch.setattr(lcm, "_install_into", default_install)
+    monkeypatch.setattr(lcm_migrate, "_install_into", default_install)
     entry = entry_from_mapping({"name": "feishu", "repo": "https://github.com/NousResearch/hermes-official-plugins",
                                 "sha": "a" * 40, "description": "d", "maintainer": "NousResearch",
                                 "tier": "official", "default": True}, "feishu")

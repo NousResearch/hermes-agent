@@ -974,16 +974,21 @@ def _reconsider_active_fallback(agent) -> None:
         return  # temporary model binding, not a configured fallback
     chain = agent._fallback_chain
     before = next((i for i, entry in enumerate(chain) if entry == active), len(chain))
+    active_in_chain = before < len(chain)
     pool = getattr(agent, "_credential_pool", None)
-    active_eligible = before < len(chain) and not (
+    from agent.credential_pool import credential_pool_matches_provider
+    pool_matches_active = pool is not None and credential_pool_matches_provider(
+        pool, agent.provider, base_url=getattr(agent, "base_url", "")
+    )
+    active_eligible = active_in_chain and not (
         _is_entitlement_rejected(agent, agent.provider, agent.model)
         or is_known_non_chat_model(agent.model)
-        or (pool is not None and pool.has_credentials() and not pool.has_available(model=agent.model))
+        or (pool_matches_active and pool.has_credentials() and not pool.has_available(model=agent.model))
     )
     agent._fallback_index = 0
     if agent._try_activate_fallback(turn_start_before=before if active_eligible else len(chain)):
         return
-    if not active_eligible:
+    if not active_in_chain or not chain:
         raise NoEligibleFallback("The primary is unavailable and no configured fallback is eligible yet.")
     agent._fallback_index = before + 1
 

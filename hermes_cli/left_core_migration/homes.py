@@ -105,9 +105,9 @@ def _toolset_listed(config: dict, names: frozenset[str], *, own_platform: str = 
     platform is on (:func:`platform_configured_on`). The installers copy cli-config.yaml.example into
     config.yaml, and it carried ``homeassistant: [hermes-homeassistant]`` until Home Assistant left core,
     so that row alone is not use."""
-    from hermes_cli.toolset_validation import parse_platform_toolsets_value
     rows = config.get("platform_toolsets")
     # Only platform rows were string-saved by older builds (the runtime parses those); the top level is list-only.
+    from hermes_cli.toolset_validation import parse_platform_toolsets_value
     selections = [parse_platform_toolsets_value(sel) for platform, sel in rows.items()
                   if platform != own_platform] if isinstance(rows, dict) else []
     selections.append(config.get("toolsets"))

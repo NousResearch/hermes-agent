@@ -177,6 +177,11 @@ class LineageWriteVerbs:
                 raise PermanentStoreError("UNIQUE constraint failed: sessions.id")
             sessions[child_id] = _reset_child(handle, parent, child_id, receipt["policy"])
             parent.update(ended_at=datetime.now(UTC), end_reason="session_reset")
+            # The conversation's name follows its head (#160991): the child is
+            # born untitled, so without this the title registry keeps naming
+            # the ended parent and the live continuation is orphaned (#155563).
+            # The title sits on the parent (the receipt's current tip).
+            _title_follows_head(sessions, str(parent_session_id), child_id)
             advance_conversation_generation(_StagedView(handle, scope, staged.scope), scope, str(parent_session_id), "session_reset")
             advance_local_target(handle, scope, authority, staged.scope, str(parent_session_id), child_id, entry=json.loads(json.dumps(dict(entry))))
             session_runtime(authority, SessionId(logical_id))["generation"] += 1

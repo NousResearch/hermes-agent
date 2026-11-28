@@ -201,6 +201,11 @@ export type BotsMessages = {
     chatEmpty: string
     /** First line of a brand-new bot's forever-chat — see `kickoffText`. */
     kickoff: string
+    /** The /new confirmation in a bot's canonical chat (#160991). */
+    resetChatTitle: (bot: string) => string
+    resetChatDescription: string
+    resetChatFresh: string
+    resetChatCompact: string
   }
   /** Avatar picker: shapes, blobs, pets, uploads, generation. */
   avatar: {

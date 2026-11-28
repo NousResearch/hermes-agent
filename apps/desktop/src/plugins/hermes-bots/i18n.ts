@@ -233,7 +233,13 @@ const en: BotsMessages = {
     openChatFailedMessage: 'Try again.',
     openGateways: 'Open Gateways',
     chatEmpty: 'Say something to get started.',
-    kickoff: 'Hey, tell me about yourself!'
+    kickoff: 'Hey, tell me about yourself!',
+    /** The /new confirmation in a bot's canonical chat (#160991). */
+    resetChatTitle: bot => `Start fresh with ${bot}?`,
+    resetChatDescription:
+      'The current chat is archived — kept for search — and a fresh one starts. Your memory and profile settings are preserved.',
+    resetChatFresh: 'Archive & Start Fresh',
+    resetChatCompact: 'Compact instead'
   },
   avatar: {
     classicShapes: 'Classic shapes',
@@ -667,7 +673,13 @@ const ja: BotsMessages = {
     openChatFailedMessage: 'もう一度お試しください。',
     openGateways: 'ゲートウェイを開く',
     chatEmpty: '何か書いて始めましょう。',
-    kickoff: 'こんにちは、自己紹介をしてください！'
+    kickoff: 'こんにちは、自己紹介をしてください！',
+    /** The /new confirmation in a bot's canonical chat (#160991). */
+    resetChatTitle: bot => `${bot}と新しく始めますか？`,
+    resetChatDescription:
+      '現在のチャットはアーカイブされ（検索には残ります）、新しいチャットが始まります。メモリとプロフィールの設定はそのまま残ります。',
+    resetChatFresh: 'アーカイブして新しく始める',
+    resetChatCompact: '代わりに圧縮する'
   },
   avatar: {
     classicShapes: 'クラシックシェイプ',
@@ -1094,7 +1106,12 @@ const zh: BotsMessages = {
     openChatFailedMessage: '请重试。',
     openGateways: '打开网关',
     chatEmpty: '说点什么开始吧。',
-    kickoff: '你好，介绍一下你自己吧！'
+    kickoff: '你好，介绍一下你自己吧！',
+    /** The /new confirmation in a bot's canonical chat (#160991). */
+    resetChatTitle: bot => `重新开始与 ${bot} 的对话？`,
+    resetChatDescription: '当前对话将被存档（仍可搜索），并开始一段新对话。你的记忆和个人资料设置将保留。',
+    resetChatFresh: '存档并重新开始',
+    resetChatCompact: '改为压缩'
   },
   avatar: {
     classicShapes: '经典形状',
@@ -1514,7 +1531,12 @@ const zhHant: BotsMessages = {
     openChatFailedMessage: '請再試一次。',
     openGateways: '開啟閘道',
     chatEmpty: '說點什麼開始吧。',
-    kickoff: '你好，介紹一下你自己吧！'
+    kickoff: '你好，介紹一下你自己吧！',
+    /** The /new confirmation in a bot's canonical chat (#160991). */
+    resetChatTitle: bot => `重新開始與 ${bot} 的對話？`,
+    resetChatDescription: '目前對話將被封存（仍可搜尋），並開始一段新對話。你的記憶和個人資料設定將保留。',
+    resetChatFresh: '封存並重新開始',
+    resetChatCompact: '改為壓縮'
   },
   avatar: {
     classicShapes: '經典形狀',

@@ -11,7 +11,7 @@ import json
 from persistence import SessionId
 from persistence.authority.bindings import local_session_id
 from persistence.conversation.messages import NewMessage
-from persistence.conversation.sessions import NewSession
+from persistence.conversation.sessions import NewSession, TitleSource
 from tests.contracts._reference._authority import authority_state
 from tests.contracts.authority.test_bindings_contract import assert_refusal, begin, make_binding
 from tests.contracts.conftest import require_failpoints
@@ -50,6 +50,18 @@ def test_reset_target_moves_the_receipt_and_route_to_the_child(backend, scope_a)
     assert (parent.end_reason, child.parent_session_id, child.session_key, child.chat_id) == ("session_reset", sid, binding.route, sid)
     assert json.loads(store_a.routing.load_routing_entries()[binding.route])["session_id"] == "seg-2"
     assert store_a.bindings.validate_lineage(receipt) == "seg-2"
+
+
+def test_reset_target_moves_the_title_to_the_child(backend, scope_a):
+    # CONTRACT: ``reset_target``: the conversation's title moves to the reset child (with its provenance and hidden flag), so the title registry keeps naming the live conversation; the parent keeps its identity by id/lineage only (#160991: a reset child born untitled orphans the canonical Bot Chat title on the ended parent).
+    store_a = backend.open(scope_a)
+    epoch, sid, binding = _local(store_a)
+    assert store_a.sessions.set_title(sid, "Bot Chat")
+    assert store_a.sessions.set_hidden(sid, True)
+    _reset(store_a, epoch, sid, "seg-2", binding)
+    parent, child = store_a.sessions.get(sid), store_a.sessions.get(SessionId("seg-2"))
+    assert parent.title is None
+    assert (child.title, child.title_source, child.hidden) == ("Bot Chat", TitleSource.USER, True)
 
 
 def test_reset_target_refusals(backend, scope_a):

@@ -37,6 +37,7 @@ import {
   $selectedRosterKey,
   focusedMentionProfile
 } from './bot-state'
+import { BotChatResetConfirm, cancelPendingBotChatReset, requestBotChatReset } from './bot-chat-reset-confirm'
 import { isCanonicalChatOnScreen, openBotCanonicalChat } from './canonical-chat'
 import { BotChatEmpty } from './chat-empty'
 import { bindProfileSync, RoutinesPane } from './cron'
@@ -104,7 +105,8 @@ interface MentionCompletionItem {
 }
 
 /** The draft a `composer.middleware` handler rewrites, passes through, or
- *  cancels (this plugin never cancels). */
+ *  cancels (only the /new confirmation cancels: the user chose Fresh or
+ *  Cancel, so the /new text itself is consumed). */
 interface ComposerDraftPayload {
   attachments?: unknown[]
   text: string
@@ -136,6 +138,7 @@ export default {
       ctx.onDispose(stopFaceClock)
       ctx.onDispose(stopBotRelay)
       ctx.onDispose(stopScreenAutoRaise)
+      ctx.onDispose(cancelPendingBotChatReset)
     }
 
     // @-mention autocomplete: typing "@rese…" in ANY composer offers the
@@ -424,6 +427,8 @@ export default {
     // Above a Bot Chat's composer: that bot's unsettled teammate deliveries (renders nothing
     // in any other chat, or when none are pending).
     ctx.register({ id: 'teammate-waits', area: COMPOSER_AREAS.top, render: () => <TeammateWaits /> })
+    // The /new confirmation dialog for a canonical Bot Chat (#160991).
+    ctx.register({ id: 'bot-chat-reset-confirm', area: COMPOSER_AREAS.top, render: () => <BotChatResetConfirm /> })
     ctx.register({
       id: 'screen-portal',
       area: SIDEBAR_PROFILE_GROUP_HEADER_AREA,
@@ -752,13 +757,15 @@ export default {
         handler: async (draft: ComposerDraftPayload): Promise<ComposerDraftPayload> => {
           const text = draft.text || ''
 
-          // /new inside a bot's canonical forever-chat would fork the
-          // relationship into a scratch session — the one thing Bots mode
-          // promises never happens. Reroute to /compact (same felt effect:
-          // fresh working context, SAME conversation) and say so. Only
-          // guards the canonical chat: Sessions-mode scratchpads on the
-          // same profile keep full /new freedom.
-          const slashNew = /^\/(new|reset)\s*$/.exec(text.trim())
+          // /new inside a bot's canonical forever-chat asks first (#160991):
+          // it used to silently rewrite to /compact, so a reset was
+          // impossible and the user was never told. Fresh archives the old
+          // chat (kept for search) and mints a new canonical one; Compact
+          // keeps the conversation and compresses it instead; Cancel swallows
+          // the /new and changes nothing. Only guards the canonical chat:
+          // Sessions-mode scratchpads on the same profile keep full /new
+          // freedom. /clear is the same action under its other alias.
+          const slashNew = /^\/(new|reset|clear)\s*$/.exec(text.trim())
 
           if (slashNew) {
             const activeBot = $selectedBot.get()
@@ -774,19 +781,36 @@ export default {
             // never match, so the guard read `host.activeSessionId` — no such
             // property — and silently resolved to null on every turn: /new
             // reset the forever-chat instead of compacting it.
-            if (activeBot && isCanonicalChatOnScreen(row, host.state.focusedStoredSessionId.get())) {
-              host.notify({
-                kind: 'info',
-                title: 'This chat never resets',
-                message:
-                  'Bot chats are one continuous conversation — compacting instead. ' +
-                  'For a throwaway session with this bot, use Sessions mode.'
+            if (activeBot && row && isCanonicalChatOnScreen(row, host.state.focusedStoredSessionId.get())) {
+              const storedSessionId =
+                row.canonical_session?.id ?? host.state.focusedStoredSessionId.get() ?? ''
+              const choice = await requestBotChatReset({
+                botTitle: displayName(row, botRosterMeta(row, $botMeta.get())),
+                storedSessionId
               })
 
-              return {
-                ...draft,
-                text: '/compact'
+              if (choice === 'compact') {
+                return {
+                  ...draft,
+                  text: '/compact'
+                }
               }
+
+              if (choice === 'fresh') {
+                try {
+                  await host.request('session.archive', { session_id: storedSessionId, archived: true })
+                } catch (error) {
+                  host.notifyError(error, 'Could not archive the current chat — nothing was reset.')
+                  return null
+                }
+
+                // Fresh lookup, not the cached row: the archive retired the
+                // old "Bot Chat" title, so this mints the replacement.
+                await openBotCanonicalChat(row)
+                return null
+              }
+
+              return null
             }
           }
 

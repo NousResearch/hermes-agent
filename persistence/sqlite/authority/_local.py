@@ -365,6 +365,19 @@ def reset_local_target(holder, *, epoch, parent_session_id, entry):
             child_session_id=entry['session_id'], source=policy['source'], model=policy['model'],
             model_config={'_reset_from': parent_session_id}, system_prompt=None,
             cwd=policy['cwd'], profile_name=parent['profile_name'])
+        # The conversation's name follows its head (#160991): the child is
+        # born untitled, so without this the title registry keeps naming the
+        # ended parent and the live continuation is orphaned (#155563). The
+        # title (with its provenance and hidden flag) moves in this same
+        # transaction; the parent keeps its identity by id/lineage only.
+        # Direct UPDATEs, not the title verbs: those guard the hidden
+        # canonical Bot Chat against being renamed away, and this is not a
+        # rename — the name follows the conversation to its live tip.
+        if parent['title'] is not None:
+            conn.execute("UPDATE sessions SET title=NULL, title_source=NULL WHERE id=?",
+                         (parent_session_id,))
+            conn.execute("UPDATE sessions SET title=?, title_source=?, hidden=? WHERE id=?",
+                         (parent['title'], parent['title_source'], parent['hidden'], entry['session_id']))
         conn.execute("UPDATE sessions SET ended_at=?,end_reason='session_reset' WHERE id=?",
                      (time.time(), parent_session_id))
         _bump_conversation_generation(holder, conn, parent_session_id, 'session_reset')

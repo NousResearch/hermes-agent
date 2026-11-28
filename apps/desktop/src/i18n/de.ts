@@ -5107,7 +5107,7 @@ export const deOverrides = {
         },
         usage_window: {
           title: 'Enthaltene Nutzung aufgebraucht',
-          body: 'Die enthaltene Nutzung Ihres Plans ist bis zum Zurücksetzen aufgebraucht. Laden Sie in /topup Credits auf, um weiterzumachen.'
+          body: 'Die enthaltene Nutzung Ihres Plans ist bis zum Zurücksetzen aufgebraucht. Laden Sie in /billing topup Credits auf, um weiterzumachen.'
         }
       },
       errorAuthKinds: {

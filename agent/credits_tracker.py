@@ -183,9 +183,9 @@ CREDITS_DEPLETED_KEY = "credits.depleted"
 CREDITS_WINDOW_LIMIT_KEY = "credits.window_limit"
 CREDITS_RESTORED_KEY = "credits.restored"
 CREDITS_GRANT_SPENT_KEY = "credits.grant_spent"
-_DEPLETED_TEXT = "✕ Credit access paused · run /topup to top up"
-_PAUSED_TEXT = "✕ Included usage paused · your subscription payment failed · update your card, or add credits in /topup to keep going"
-_PAUSED_OTHER_TEXT = "✕ Included usage paused · see Billing in the Portal, or add credits in /topup to keep going"
+_DEPLETED_TEXT = "✕ Credit access paused · run /billing topup to top up"
+_PAUSED_TEXT = "✕ Included usage paused · your subscription payment failed · update your card, or add credits in /billing topup to keep going"
+_PAUSED_OTHER_TEXT = "✕ Included usage paused · see Billing in the Portal, or add credits in /billing topup to keep going"
 _TOP_TIER_LIMIT = "You've hit your monthly large-model limit"
 _AUTO_TOP_UP_SUFFIX = " · auto top-up is on"
 
@@ -295,12 +295,12 @@ def window_stop_resets_at_ms(state: CreditsState, *, model_is_top_tier: Optional
     return g.resets_at_ms if g is not None else None
 
 
-# "Keep going on credits": the account setting (/topup or Portal billing), off by default on a window plan.
-_ADD_CREDITS_ACTION = "/topup to add credits"
+# "Keep going on credits": the account setting (/billing topup or Portal billing), off by default on a window plan.
+_ADD_CREDITS_ACTION = "/billing topup to add credits"
 _CREDITS_STEP = {  # keyed by agent.plan_limits.credits_action
-    "use_credits": "turn on Keep going in /topup",
+    "use_credits": "turn on Keep going in /billing topup",
     "add_credits": _ADD_CREDITS_ACTION,
-    "add_credits_and_keep_going": "add credits and turn on Keep going in /topup",
+    "add_credits_and_keep_going": "add credits and turn on Keep going in /billing topup",
 }
 
 
@@ -426,7 +426,7 @@ def is_free_tier_model(model: str, base_url: str = "") -> bool:
         return False
     # (4) the Nous free tier: the welcome host serves only the free tier. A free-tier identity carries $0
     # by design, so the portal seed reports paid_access=False for it; that is not a depleted account, and
-    # "run /topup" means nothing to it. Local data only, same as the rules above.
+    # "run /billing topup" means nothing to it. Local data only, same as the rules above.
     if _is_nous_welcome_route(base_url):
         return True
     try:
@@ -514,7 +514,7 @@ def evaluate_credits_notices(state: CreditsState, latch: dict, *, model_is_free:
     depleted_cond = not state.paid_access
     show_depleted = depleted_cond and not model_is_free
     if show_depleted and "credits.depleted" not in active:
-        to_show.append(_sticky_notice("✕ Credit access paused · run /topup to top up", "error", "credits.depleted"))
+        to_show.append(_sticky_notice(_DEPLETED_TEXT, "error", "credits.depleted"))
         active.add("credits.depleted")
     elif "credits.depleted" in active and not show_depleted:
         to_clear.append("credits.depleted")

@@ -5092,7 +5092,7 @@ export const esOverrides = {
         },
         usage_window: {
           title: 'Uso incluido agotado',
-          body: 'El uso incluido de tu plan está agotado hasta el reinicio. Añade créditos en /topup para seguir.'
+          body: 'El uso incluido de tu plan está agotado hasta el reinicio. Añade créditos en /billing topup para seguir.'
         }
       },
       errorAuthKinds: {

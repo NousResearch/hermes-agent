@@ -55,17 +55,13 @@ def lock_package_names(source_repo: Path) -> set[str]:
     return {_normalized(entry["name"]) for entry in data["package"]}
 
 
-def build_system_package_names(source_repo: Path) -> set[str]:
-    """Dist names declared in ``pyproject.toml`` ``[build-system].requires``.
+def _build_system_requirements(source_repo: Path) -> dict[tuple[str, str | None], set[str]]:
+    """``[build-system].requires`` keyed by name and exact pin, with the extras each asks for.
 
     Editable project syncs (``uv sync --frozen --offline``) resolve build
     backends from ``build-system.requires`` even when those packages are not
     runtime dependencies in ``uv.lock`` (for example, ``wheel``).
     """
-    return {name for name, _pin in _build_system_requirements(source_repo)}
-
-
-def _build_system_requirements(source_repo: Path) -> dict[tuple[str, str | None], set[str]]:
     pyproject = source_repo / "pyproject.toml"
     if not pyproject.is_file():
         return {}

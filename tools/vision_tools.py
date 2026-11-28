@@ -558,7 +558,9 @@ def _supports_media_in_tool_results(provider: str, model: str) -> bool:
         return False
 
 
-def _accepts_tool_result_images(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> bool:
+def _accepts_tool_result_images(
+    provider: str, model: str, cfg: Optional[dict[str, Any]], *, requested_provider: str = "",
+) -> bool:
     """One gate for both native lanes — the ``vision_analyze`` fast path and the ``computer_use`` capture route
     (#115248): the profile's ``supports_vision_tool_messages=False`` veto first, then either the provider's tool
     results are known to carry media or the per-model capability lookup (config override → catalog incl. the
@@ -568,25 +570,37 @@ def _accepts_tool_result_images(provider: str, model: str, cfg: Optional[dict[st
     if _supports_media_in_tool_results(provider, model):
         return True
     from agent.image_routing import _lookup_supports_vision
-    return _lookup_supports_vision(provider, model, cfg) is True
+    # Omit empty kwarg to preserve 3-arg caller/mock compatibility.
+    extra = {"requested_provider": requested_provider} if requested_provider else {}
+    return _lookup_supports_vision(provider, model, cfg, **extra) is True
 
 
-def _native_tool_result_images(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> bool:
+def _native_tool_result_images(
+    provider: str, model: str, cfg: Optional[dict[str, Any]], *, requested_provider: str = "",
+) -> bool:
     """THE gate for every tool that can hand the main model pixels (``vision_analyze``, browser and
     ``computer_use`` screenshots, MCP ``ImageContent``): image routing resolves to ``native``
     (``agent.image_input_mode``, an explicit ``auxiliary.vision`` backend, the catalog) AND the
     route accepts images inside tool results. One predicate, so the lane never depends on which
     tool produced the image."""
     from agent.image_routing import decide_image_input_mode
-    return decide_image_input_mode(provider, model, cfg) == "native" and _accepts_tool_result_images(provider, model, cfg)
+    # Omit empty kwarg to preserve 3-arg caller/mock compatibility.
+    extra = {"requested_provider": requested_provider} if requested_provider else {}
+    return (
+        decide_image_input_mode(provider, model, cfg, **extra) == "native"
+        and _accepts_tool_result_images(provider, model, cfg, **extra)
+    )
 
 
 def _should_use_native_vision_fast_path() -> bool:
     """:func:`_native_tool_result_images` for the active main model; any failure → False."""
     try:
-        from agent.auxiliary_client import _read_main_provider, _read_main_model
+        from agent.auxiliary_client import _read_main_model, _read_main_provider, _runtime_main_value
         from hermes_cli.config import load_config
-        return _native_tool_result_images(_read_main_provider(), _read_main_model(), load_config())
+        req_prov = str(_runtime_main_value("requested_provider") or "").strip()
+        # Omit empty kwarg to preserve 3-arg caller/mock compatibility.
+        extra = {"requested_provider": req_prov} if req_prov else {}
+        return _native_tool_result_images(_read_main_provider(), _read_main_model(), load_config(), **extra)
     except Exception as exc:
         logger.debug("Native vision fast-path check failed: %s", exc)
         return False

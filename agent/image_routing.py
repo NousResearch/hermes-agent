@@ -124,18 +124,146 @@ def _model_supports_vision_override(models_cfg: Any, model: str) -> Optional[boo
     return _coerce_capability_bool(per_model.get("supports_vision", per_model.get("vision")))
 
 
-def _custom_provider_entries(cfg: dict[str, Any], names: Iterable[str]) -> Iterable[dict[str, Any]]:
-    """Yield legacy ``custom_providers`` entries matching ``names`` (case-insensitive);
-    ``names`` is the outer loop so list order cannot let a persisted default shadow the live route."""
-    entries = _custom_provider_list(cfg)
-    for wanted in (n.strip().lower() for n in names):
-        yield from (e for e in entries if _clean_str(e.get("name")).lower() == wanted)
-
-
 def _custom_provider_list(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     """Dict entries of the legacy ``custom_providers`` list (empty when absent/malformed)."""
     raw = cfg.get("custom_providers")
     return [e for e in raw if isinstance(e, dict)] if isinstance(raw, list) else []
+
+
+def _custom_provider_entries(cfg: dict[str, Any], names: Iterable[str]) -> Iterable[dict[str, Any]]:
+    """Yield legacy ``custom_providers`` entries matching ``names`` (case/alias-insensitive);
+    ``names`` is the outer loop so list order cannot let a persisted default shadow the live route."""
+    from hermes_cli.providers import custom_provider_aliases
+
+    entries = _custom_provider_list(cfg)
+    for wanted in names:
+        wanted_aliases = custom_provider_aliases(_clean_str(wanted))
+        if not wanted_aliases:
+            continue
+        for entry in entries:
+            entry_aliases = custom_provider_aliases(_clean_str(entry.get("name")), _clean_str(entry.get("provider_key")))
+            if wanted_aliases & entry_aliases:
+                yield entry
+
+
+def _is_custom_routed_provider(name: str, cfg: dict[str, Any]) -> bool:
+    """True when *name* selects a custom endpoint rather than a built-in provider."""
+    low = _clean_str(name).lower()
+    if not low or low == "auto":
+        return False
+    if low == "custom" or low.startswith("custom:"):
+        return True
+    from hermes_cli.providers import normalize_provider, resolve_custom_provider, resolve_user_provider
+
+    return (
+        normalize_provider(low) == "custom"
+        or resolve_user_provider(low, _dict_or_empty(cfg.get("providers"))) is not None
+        or resolve_custom_provider(low, _custom_provider_list(cfg)) is not None
+    )
+
+
+def _builtin_provider_id(name: str) -> Optional[str]:
+    """Canonical built-in provider ID for *name* (registry/aliases/overlays), else None."""
+    low = _clean_str(name).lower()
+    if not low or low in {"auto", "custom"} or low.startswith("custom:"):
+        return None
+    from hermes_cli.auth import PROVIDER_REGISTRY, AuthError, resolve_provider
+    from hermes_cli.providers import ALIASES, HERMES_OVERLAYS, normalize_provider
+
+    norm = normalize_provider(low)
+    if norm == "custom":
+        return None
+    for candidate in (norm, low):
+        with suppress(AuthError):
+            resolved = resolve_provider(candidate)
+            entry = PROVIDER_REGISTRY.get(resolved)
+            return entry.id if entry is not None else resolved
+    if norm in PROVIDER_REGISTRY or norm == "openrouter" or norm in HERMES_OVERLAYS or norm in ALIASES.values():
+        return norm
+    return None
+
+
+def _per_model_vision_override(cfg: dict[str, Any], candidates: list[str], model: str) -> Optional[bool]:
+    """First per-model ``supports_vision`` match across ``providers`` then ``custom_providers``."""
+    from hermes_cli.providers import custom_provider_aliases
+
+    providers_cfg = _dict_or_empty(cfg.get("providers"))
+    model_maps: list[Any] = []
+    seen_ids: set[int] = set()
+
+    def _add(models_obj: Any) -> None:
+        if isinstance(models_obj, dict) and id(models_obj) not in seen_ids:
+            seen_ids.add(id(models_obj))
+            model_maps.append(models_obj)
+
+    for candidate in candidates:
+        if isinstance(exact := providers_cfg.get(candidate), dict):
+            _add(exact.get("models"))
+        cand_aliases = custom_provider_aliases(candidate)
+        for key, entry in providers_cfg.items():
+            if isinstance(entry, dict) and (
+                custom_provider_aliases(_clean_str(entry.get("name")), _clean_str(key)) & cand_aliases
+            ):
+                _add(entry.get("models"))
+        for entry in _custom_provider_entries(cfg, (candidate,)):
+            _add(entry.get("models"))
+    return next((v for v in (_model_supports_vision_override(m, model) for m in model_maps) if v is not None), None)
+
+
+def _configured_model_matches(cfg_model: str, active_model: str, norm_provider: str) -> bool:
+    """True when *active_model* matches *cfg_model* (directly or after provider normalization)."""
+    act = _clean_str(active_model)
+    if not act:
+        return False
+    if act == cfg_model:
+        return True
+    if not norm_provider:
+        return False
+    from hermes_cli.model_normalize import normalize_model_for_provider
+
+    return normalize_model_for_provider(cfg_model, norm_provider) == normalize_model_for_provider(act, norm_provider)
+
+
+def _configured_provider_matches(
+    cfg_provider: str, active_provider: str, active_requested: str, cfg: dict[str, Any],
+) -> bool:
+    """True when active ``(provider, requested_provider)`` matches configured ``model.provider``."""
+    from hermes_cli.providers import custom_provider_aliases, normalize_provider
+
+    use_req = bool(active_requested and active_requested.lower() != "auto")
+    active_id = active_requested if use_req else active_provider
+    if not active_id:
+        return False
+    if cfg_provider.lower() == active_id.lower():
+        return True
+    cfg_is_custom = _is_custom_routed_provider(cfg_provider, cfg)
+    # Bare runtime "custom" without requested_provider can still represent a custom-routed default.
+    if not use_req and active_provider.lower() == "custom" and cfg_is_custom:
+        return True
+    act_is_custom = _is_custom_routed_provider(active_id, cfg)
+    if cfg_is_custom != act_is_custom:
+        return False
+    if cfg_is_custom:
+        cfg_aliases, act_aliases = custom_provider_aliases(cfg_provider), custom_provider_aliases(active_id)
+        if cfg_aliases & act_aliases:
+            return True
+        for key, entry in _dict_or_empty(cfg.get("providers")).items():
+            if isinstance(entry, dict):
+                ea = custom_provider_aliases(_clean_str(entry.get("name")), _clean_str(key))
+                if (cfg_aliases & ea) and (act_aliases & ea):
+                    return True
+        return any(
+            (cfg_aliases & (ea := custom_provider_aliases(_clean_str(e.get("name")), _clean_str(e.get("provider_key")))))
+            and (act_aliases & ea)
+            for e in _custom_provider_list(cfg)
+        )
+    if "auto" in (cfg_provider.lower(), active_id.lower()):
+        return False
+    na, nb = normalize_provider(cfg_provider.lower()), normalize_provider(active_id.lower())
+    if na and na != "custom" and na == nb:
+        return True
+    ba, bb = _builtin_provider_id(cfg_provider), _builtin_provider_id(active_id)
+    return ba is not None and ba == bb
 
 
 def _supports_vision_override(
@@ -147,30 +275,49 @@ def _supports_vision_override(
 ) -> Optional[bool]:
     """Resolve user-declared vision capability from config.yaml; None when unset.
 
-    First hit wins: ``model.supports_vision`` → ``providers.<p>.models.<model>``
-    → legacy ``custom_providers[].models.<model>``. Named custom providers are
-    rewritten to ``provider="custom"`` at runtime while config keeps the user's
-    name under ``model.provider``, so the requested, runtime and config
-    identities are all tried, plus the bare ``<name>`` of any ``custom:<name>``.
+    Precedence: per-model overrides (``providers.<p>.models.<model>`` →
+    legacy ``custom_providers[].models.<model>``) win first; otherwise top-level
+    ``model.supports_vision`` applies ONLY when the active model/provider matches
+    the configured default ``model.default`` / ``model.provider`` (or when both are
+    absent in minimal legacy configs).
     """
     if not isinstance(cfg, dict):
         return None
+    from hermes_cli.config import split_model_config_default
+
     model_cfg = _dict_or_empty(cfg.get("model"))
+    cfg_model, nested_prov = split_model_config_default(model_cfg.get("default") or model_cfg.get("model"))
+    cfg_provider = _clean_str(model_cfg.get("provider")) or _clean_str(nested_prov)
+    if cfg_provider.lower() == "auto":
+        cfg_provider = ""
+
+    req, prov = _clean_str(requested_provider), _clean_str(provider)
+    req_low, prov_low = req.lower(), prov.lower()
+    if req and req_low not in {"auto", "custom"}:
+        candidates = [req, *([prov] if prov and prov_low not in {"custom", req_low} else ())]
+    else:
+        candidates = [c for c in (req, prov) if c and c.lower() != "auto"]
+        # Include named custom model.provider when runtime collapsed to bare "custom".
+        if (not req or req_low == "auto") and prov_low in {"", "custom"} and cfg_provider:
+            if _is_custom_routed_provider(cfg_provider, cfg) or (
+                cfg_provider in _dict_or_empty(cfg.get("providers")) and _builtin_provider_id(cfg_provider) is None
+            ):
+                candidates.append(cfg_provider)
+    per_model = _per_model_vision_override(cfg, list(dict.fromkeys(candidates)), model)
+    if per_model is not None:
+        return per_model
+
     top = _coerce_capability_bool(model_cfg.get("supports_vision"))
-    if top is not None:
+    if top is None or (not cfg_model and not cfg_provider):
         return top
-
-    candidates: list[str] = []
-    for candidate in filter(None, (requested_provider, provider, _clean_str(model_cfg.get("provider")))):
-        candidates.append(candidate)
-        if candidate.startswith("custom:") and candidate[len("custom:"):]:
-            candidates.append(candidate[len("custom:"):])
-    candidates = list(dict.fromkeys(candidates))
-
-    providers_cfg = _dict_or_empty(cfg.get("providers"))
-    model_maps = [_dict_or_empty(providers_cfg.get(p)).get("models") for p in candidates]
-    model_maps += [entry.get("models") for entry in _custom_provider_entries(cfg, candidates)]
-    return next((v for v in (_model_supports_vision_override(m, model) for m in model_maps) if v is not None), None)
+    norm_prov = req if req and req_low != "auto" else (prov or cfg_provider)
+    if norm_prov.lower().startswith("custom:") and prov_low == "custom":
+        norm_prov = "custom"
+    if cfg_model and not _configured_model_matches(cfg_model, model, norm_prov):
+        return None
+    if cfg_provider and not _configured_provider_matches(cfg_provider, prov, req, cfg):
+        return None
+    return top
 
 
 def _resolve_inference_value(

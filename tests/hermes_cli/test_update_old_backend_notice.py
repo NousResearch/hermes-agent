@@ -254,6 +254,7 @@ def test_a_stopped_unit_a_migration_retired_is_not_named_but_a_running_backend_a
     running = BackendItem("manual", True, pid=7, argv=["hermes", "serve", "--port", "9119"], this_home=True)
     monkeypatch.setattr(backends_host.SystemHost, "unit_environment",
                         lambda self, unit, scope: ({"HERMES_HOME": str(tmp_path)}, None))
+    monkeypatch.setattr(backends_host.SystemHost, "unit_props", lambda self, unit, scope: {})  # its ExecStart
     monkeypatch.setattr(backends, "collect_backends", lambda: [stopped])
     assert (old_backend_notice(tmp_path) is not None) is stopped_unit_named
     monkeypatch.setattr(backends, "collect_backends", lambda: [stopped, running])

@@ -17,6 +17,7 @@ import { isSessionGone } from '@/store/session-gone-latch'
 import { noteSessionEvent } from '@/store/session-states'
 import { setSessionDraftingTool } from '@/store/tool-drafting'
 
+import { noteCompletionOwnership, type ToolSequenceRuns } from './completion-ownership'
 import { handleDeferredPickEvent } from './deferred-pick'
 import { handleDesktopBridgeEvent } from './desktop-bridge'
 import { handleFreeTierEvent } from './free-tier'
@@ -157,11 +158,34 @@ function noteExecutionAdmission(event: GatewayEvent, sessionId: null | string, d
   }
 }
 
+/** An unpinned unscoped stream event routed to a session with no live turn. */
+function isLateUnscopedStraggler(
+  event: GatewayEvent,
+  sessionId: null | string,
+  explicitSid: string,
+  pinned: boolean,
+  states: GatewayEventDeps['sessionStateByRuntimeIdRef']['current']
+): boolean {
+  if (
+    !sessionId ||
+    explicitSid ||
+    pinned ||
+    !event.type ||
+    event.type === 'message.start' ||
+    !UNSCOPED_STREAM_EVENT_TYPES.has(event.type)
+  ) {
+    return false
+  }
+
+  const state = states.get(sessionId)
+
+  return !(state && (state.awaitingResponse || state.busy || state.streamId || state.sawAssistantPayload))
+}
+
 /** The gateway-event dispatcher, extracted from useMessageStream. */
 export function useGatewayEventHandler(deps: GatewayEventDeps) {
   const executionAuthorities = useRef(new Map())
-  // Only an observed turn start opens a reset namespace, never an old completion.
-  const toolSequenceRuns = useRef(new Map<string, { high: number; run: number }>())
+  const toolSequenceRuns = useRef<ToolSequenceRuns>(new Map())
   const { activeSessionIdRef, compactedTurnRef, refreshHermesConfig, sessionStateByRuntimeIdRef } = deps
 
   // One pin per concurrent unscoped stream, not a single shared slot: two chats
@@ -247,69 +271,22 @@ export function useGatewayEventHandler(deps: GatewayEventDeps) {
       // previous session's tail events (a delayed `thinking.delta` or
       // `status.update`) from landing in a freshly opened chat (#43142 family:
       // busy/streaming UI inherited when switching sessions).
-      if (
-        sessionId &&
-        !explicitSid &&
-        !route.pinned &&
-        event.type &&
-        event.type !== 'message.start' &&
-        UNSCOPED_STREAM_EVENT_TYPES.has(event.type)
-      ) {
-        const state = sessionStateByRuntimeIdRef.current.get(sessionId)
-
-        const hasLiveTurn = Boolean(
-          state && (state.awaitingResponse || state.busy || state.streamId || state.sawAssistantPayload)
-        )
-
-        if (!hasLiveTurn) {
-          return
-        }
+      if (isLateUnscopedStraggler(event, sessionId, explicitSid, route.pinned, sessionStateByRuntimeIdRef.current)) {
+        return
       }
 
-      let completionKey: string | undefined
+      const completion = noteCompletionOwnership(
+        toolSequenceRuns.current,
+        event,
+        payload,
+        sessionId,
+        sessionStateByRuntimeIdRef.current
+      )
 
-      if (sessionId && typeof event.seq === 'number' && Number.isFinite(event.seq)) {
-        const scope = JSON.stringify([
-          registryBackendScopeKey(event.connectionId ?? null, event.profile ?? null),
-          sessionId,
-          event.replay_epoch ?? event.replayEpoch ?? null
-        ])
-
-        const cursor = toolSequenceRuns.current.get(scope) ?? { high: event.seq, run: 0 }
-
-        if (event.type === 'message.start' && event.seq <= cursor.high && toolSequenceRuns.current.has(scope)) {
-          cursor.run += 1
-          cursor.high = event.seq
-        } else {
-          cursor.high = Math.max(cursor.high, event.seq)
-        }
-
-        toolSequenceRuns.current.set(scope, cursor)
-        const toolId = payload?.tool_id || payload?.tool_call_id || payload?.id
-
-        if (event.type === 'tool.complete' && toolId) {
-          completionKey = JSON.stringify([
-            scope,
-            cursor.run,
-            event.authority_epoch ?? null,
-            event.execution_generation ?? null,
-            event.admission_id ?? null,
-            event.seq,
-            toolId
-          ])
-
-          // The finished occurrence owns this copy, even across a user/turn
-          // boundary. Reject it before a newer pending reuse can claim it.
-          if (
-            sessionStateByRuntimeIdRef.current
-              .get(sessionId)
-              ?.messages.some(message =>
-                message.parts.some(part => part.type === 'tool-call' && part.toolCompletionKey === completionKey)
-              )
-          ) {
-            return
-          }
-        }
+      // The finished occurrence owns this copy, even across a user/turn
+      // boundary. Reject it before a newer pending reuse can claim it.
+      if (completion.owned) {
+        return
       }
 
       const isActiveEvent = !!sessionId && sessionId === activeSessionIdRef.current
@@ -342,7 +319,7 @@ export function useGatewayEventHandler(deps: GatewayEventDeps) {
       const ctx: GatewayEventContext = {
         deps,
         event,
-        completionKey,
+        completionKey: completion.key,
         payload,
         sessionId,
         explicitSid,

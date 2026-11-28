@@ -343,6 +343,11 @@ function completeOpenStreamParts(parts: ChatMessagePart[], completedAt: number):
   return next
 }
 
+// Retained only by the occurrence it completed (gateway-event/completion-ownership).
+function completionKeyField(completionKey: string | undefined): { toolCompletionKey?: string } {
+  return completionKey ? { toolCompletionKey: completionKey } : {}
+}
+
 export function upsertToolPart(
   parts: ChatMessagePart[],
   payload: GatewayEventPayload | undefined,
@@ -377,7 +382,7 @@ export function upsertToolPart(
     timestamp: prev?.timestamp ?? occurredAt,
     ...(phase === 'complete' && {
       completedAt: occurredAt,
-      ...(completionKey ? { toolCompletionKey: completionKey } : {}),
+      ...completionKeyField(completionKey),
       result: payload?.result !== undefined ? payload.result : prevResult,
       toolResultMetadata: toolResultMetadata(payload, prev?.toolResultMetadata, prevResult, prevArgs),
       isError:

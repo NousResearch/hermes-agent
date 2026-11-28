@@ -781,7 +781,16 @@ def list_managed_files(request: Request, path: Optional[str] = None):
             entry_path = Path(entry.path)
             if _is_local_sensitive_path(entry_path, stores, _scan_entry_realpath(base, entry)):
                 continue
-            metadata = _managed_file_entry(policy, entry_path, skip_missing=True)
+            try:
+                metadata = _managed_file_entry(policy, entry_path, skip_missing=True)
+            except HTTPException as exc:
+                # One entry must never abort the listing. A symlink that lives in
+                # HERMES_HOME but resolves OUTSIDE the locked root (e.g. a $HOME
+                # symlink such as .composio) is hidden rather than fatal; writes
+                # keep the strict 403 because they pass skip_missing=False.
+                if exc.status_code == 403:
+                    continue
+                raise
             if metadata is not None:
                 entries.append(metadata)
 

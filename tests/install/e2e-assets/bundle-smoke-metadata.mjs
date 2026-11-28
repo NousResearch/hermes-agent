@@ -5,6 +5,7 @@ import path from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
+import { payloadCopyKey } from '../../../apps/desktop/electron/appimage-payload-shared.mjs'
 import { COMMIT_TAG_RE, OUT_OF_STORE_PUBLISHER, channelBuildRequest, releaseVersion } from '../../../scripts/msix-shared.mjs'
 import { codesignTeam, channelStampAssertions } from './mac-bundled-manifest.cjs'
 
@@ -146,15 +147,6 @@ export function verifyLinuxHeader(header, arch) {
   }
 }
 
-export function linuxPayloadCopyKey(stamp) {
-  const commit = typeof stamp?.commit === 'string' ? stamp.commit.trim() : ''
-  if (!commit || !stamp?.builtAt || stamp.source === 'fallback' || commit === 'unknown' || /^0+$/.test(commit)) {
-    return null
-  }
-  const version = stamp.displayVersion ? `${stamp.displayVersion}-` : ''
-  return `${version}${commit.slice(0, 12)}-${stamp.builtAt}`.replace(/[^\w.+-]/g, '')
-}
-
 function parseDesktopEntry(text) {
   const entries = {}
   let inMain = false
@@ -184,7 +176,7 @@ export function verifyLinuxMetadata(desktopText, stamp, { commit, tag = '', chan
       || hermesCommand.split('/').includes('..')) {
     throw new Error('Invalid stamp.runtime.commands.hermes')
   }
-  const payloadKey = linuxPayloadCopyKey(stamp)
+  const payloadKey = payloadCopyKey(stamp)
   if (!payloadKey) throw new Error('Install stamp cannot produce a stable AppImage payload copy key')
   return { version, bundleIdentifier: expected.appId, cliName: path.posix.basename(hermesCommand), payloadKey }
 }

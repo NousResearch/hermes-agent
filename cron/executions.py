@@ -32,6 +32,15 @@ logger = logging.getLogger(__name__)
 EXECUTIONS_FILE: Optional[Path] = None
 MAX_TERMINAL_EXECUTIONS = 1000
 HANDOFF_ADOPTION_GRACE_SECONDS = 30.0
+# Busy timeout for the cron stores (``executions.db`` and the incident table that shares it, plus
+# ``deliveries.db``). They are opened ``synchronous_full=True``, so every commit fsyncs the WAL: on a
+# slow or contended disk one commit costs tens to hundreds of milliseconds, and several jobs
+# dispatching on the same tick serialise behind the same write lock. ``open_db``'s default 5s was
+# shorter than that queue on a loaded host, so a writer that merely had to wait its turn raised
+# ``database is locked`` — surfacing as a failed run (the worker exited before acknowledging
+# ownership) rather than a slow one. 30s absorbs the measured contention (worst observed
+# single-commit stall ~5s under four concurrent writers) while still failing fast on a dead database.
+LEDGER_BUSY_TIMEOUT_MS = 30000
 # Floor for the live-owner stale-claim bound (#115692); see _live_owner_stale_after_seconds.
 LIVE_OWNER_STALE_CLAIM_FLOOR_SECONDS = 7200.0
 # ``cancelled``: an operator stopped the run (``hermes cron cancel``, removing the job mid-run).
@@ -56,7 +65,16 @@ def _connect() -> sqlite3.Connection:
 
     path = EXECUTIONS_FILE or (get_hermes_home().resolve() / "cron" / "executions.db")
     _ensure_cron_dir(path.parent)
-    return open_db(path, db_label="cron/executions.db", synchronous_full=True, initialize=_initialize_schema)
+    return open_db(
+        path,
+        db_label="cron/executions.db",
+        # The ledger fsyncs the WAL on every commit (``synchronous_full=True``), so a tick that
+        # dispatches many jobs serialises those commits behind one write lock. Wait out the queue
+        # instead of failing the run with ``database is locked``.
+        busy_timeout_ms=LEDGER_BUSY_TIMEOUT_MS,
+        synchronous_full=True,
+        initialize=_initialize_schema,
+    )
 
 
 def _initialize_schema(conn: sqlite3.Connection) -> None:

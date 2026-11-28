@@ -23,6 +23,7 @@ from pm.filesystem import long_root, native
 from pm.index_config import TIMEOUT_HINT, bridged_index_settings, is_forwarded, is_index_redirect
 from pm.package import InstallError
 from pm.progress import LiveTail, TextSink, verbose_output
+from pm.store import current_target
 
 # Slow steps get a status line; unlisted quick ones (venv, export, pip check)
 # stay silent unless they fail.
@@ -91,6 +92,20 @@ class ResolutionConflict(InstallError):
 
 class BuildFailure(InstallError):
     """A package's build backend ran and failed."""
+
+
+def _should_compile_bytecode(target: str) -> bool:
+    """Whether ``uv sync`` should eagerly byte-compile all installed packages.
+
+    On POSIX, ``--compile-bytecode`` prevents a foreground cold-compile stall
+    on first import (#100461). On Windows, eager compilation writes ~24k
+    ``.pyc`` files (~225 MiB) under real-time AV scanning, adding ~30-100 s
+    to every sync and risking AV lock failures (#124268, #142380); letting
+    Python compile only imported modules lazily cuts cold sync by ~16x while
+    adding <1 s once on first import. Sealed bundles still ship pre-baked
+    bytecode via ``scripts/bundles/bytecode.py``.
+    """
+    return not target.startswith("win32")
 
 
 def _is_bytecode_compile_failure(result: subprocess.CompletedProcess) -> bool:
@@ -539,7 +554,8 @@ class PythonEnvironment:
     def sync(self, source: Path, *, extras: Sequence[str] = (), groups: Sequence[str] = (),
              timeout: int = 1800, frozen: bool = True, all_extras: bool = False,
              no_install_project: bool = False, locked: bool = False,
-             no_default_groups: bool = False, upgrade: Sequence[str] = ()) -> None:
+             no_default_groups: bool = False, upgrade: Sequence[str] = (),
+             compile_bytecode: bool | None = None) -> None:
         """Install the root and every member; resolve only in a writable workspace.
 
         ``frozen=False`` is reserved for the caller-owned generated workspace,
@@ -549,10 +565,14 @@ class PythonEnvironment:
         if not frozen:
             self.lock(source, upgrade_packages=upgrade, timeout=timeout)
         # Locking members alone is insufficient: plain sync only installs root deps.
-        # uv writes no __pycache__ (pip does): without --compile-bytecode the first import
-        # of every module in the foreground of a user request compiles it (#100461).
+        # On POSIX, uv writes no __pycache__ (pip does), so --compile-bytecode avoids a
+        # foreground cold-compile stall on first import (#100461). On Windows, Defender
+        # scans every written .pyc (~24k files), so Python compiles imported modules lazily.
+        use_bytecode = _should_compile_bytecode(current_target()) if compile_bytecode is None else compile_bytecode
         command = ["sync", "--locked" if locked else "--frozen", "--all-packages",
-                   "--python", str(self.python), "--compile-bytecode"]
+                   "--python", str(self.python)]
+        if use_bytecode:
+            command.append("--compile-bytecode")
         if no_default_groups:
             command.append("--no-default-groups")
         if all_extras:
@@ -597,13 +617,13 @@ class PythonEnvironment:
             )
         uv_cache_dir(scope="full")
         retried = self._run(command, cwd=cwd, timeout=timeout)
-        if not retried.returncode or _is_bytecode_compile_failure(retried):
+        if not retried.returncode or ("--compile-bytecode" in command and _is_bytecode_compile_failure(retried)):
             return retried
         return original
 
     def _retry_without_bytecode(self, command: list[str], result: subprocess.CompletedProcess,
                                 *, cwd: Path, timeout: int) -> subprocess.CompletedProcess:
-        if _is_bytecode_compile_failure(result):
+        if "--compile-bytecode" in command and _is_bytecode_compile_failure(result):
             # Compile is an optimization. Retry once without the flag so a
             # locked temp script cannot fail pm repair/bootstrap. Imports
             # compile lazily on first use.

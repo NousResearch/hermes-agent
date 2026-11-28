@@ -140,7 +140,7 @@ def test_explicit_disable_with_env_credentials_warns_once(platform, tmp_path, mo
 
 @pytest.mark.usefixtures("_fresh_warn_dedup")
 def test_no_warning_when_yaml_has_no_opinion_or_is_enabled(tmp_path, monkeypatch, caplog):
-    hermes_home = _isolate(monkeypatch, tmp_path, {**CRED_ENV["wecom"], **CRED_ENV["qqbot"]})
+    hermes_home = _isolate(monkeypatch, tmp_path, {**CRED_ENV["whatsapp_cloud"], **CRED_ENV["qqbot"]})
     (hermes_home / "config.yaml").write_text(
         "platforms:\n  qqbot:\n    enabled: true\n", encoding="utf-8"
     )
@@ -148,7 +148,7 @@ def test_no_warning_when_yaml_has_no_opinion_or_is_enabled(tmp_path, monkeypatch
     with caplog.at_level(logging.WARNING, logger="gateway.config"):
         config = load_gateway_config()
 
-    assert config.platforms[Platform.WECOM].enabled is True
+    assert config.platforms[Platform.WHATSAPP_CLOUD].enabled is True
     assert config.platforms[Platform.QQBOT].enabled is True
     assert not [r for r in caplog.records if "explicitly disabled" in r.getMessage()]
 
@@ -157,11 +157,11 @@ def test_no_warning_when_disabled_and_no_env_credentials(tmp_path, monkeypatch, 
     """The notice is about credentials being IGNORED; a plain disable is silent."""
     hermes_home = _isolate(monkeypatch, tmp_path, {})
     (hermes_home / "config.yaml").write_text(
-        "platforms:\n  wecom:\n    enabled: false\n", encoding="utf-8"
+        "platforms:\n  mattermost:\n    enabled: false\n", encoding="utf-8"
     )
 
     with caplog.at_level(logging.WARNING, logger="gateway.config"):
         config = load_gateway_config()
 
-    assert config.platforms[Platform.WECOM].enabled is False
+    assert config.platforms[Platform.MATTERMOST].enabled is False
     assert not [r for r in caplog.records if "explicitly disabled" in r.getMessage()]

@@ -4633,6 +4633,12 @@ export const deOverrides = {
       closeCommandCenter: 'Command Center schließen',
       openCommandCenter: 'Command Center öffnen',
       showTerminal: 'Terminal anzeigen',
+      promptCacheLive: 'Cache aktiv',
+      promptCacheCold: 'Cache kalt',
+      promptCacheLiveTitle: until =>
+        `Der Prompt-Cache ist bis ${until} aktiv — deine nächste Nachricht nutzt ihn, kostet weniger und startet schneller`,
+      promptCacheColdTitle: 'Der Prompt-Cache ist kalt — deine nächste Nachricht verarbeitet den ganzen Prompt zum vollen Preis neu',
+      togglePromptCache: 'Prompt-Cache',
       hideTerminal: 'Terminal ausblenden',
       gateway: 'Gateway',
       gatewayReady: 'bereit',

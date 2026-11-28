@@ -179,6 +179,8 @@ class GatewayAgent:
         self._epoch = None  # the connection epoch this turn was submitted on
         self._interrupt_sent_at = None
         self._rate_limit_state = None
+        # When the gateway agent's prompt cache goes cold (epoch seconds; ``session.usage``), None = unknown.
+        self.prompt_cache_warm_until = None
         self._config_context_length = None
         # Session-scope settings the gateway applies (its turn renders tools in this mode, its agent asks
         # for this effort): written once main's rebuilt agent is ready, then on every change.
@@ -526,6 +528,9 @@ class GatewayAgent:
             self._api_output_history = [float(tps) * float(latency)]
         if "rate_limit" in usage:
             self._rate_limit_state = _rate_limit_state(usage.get("rate_limit"))
+        if "api_calls" in usage or "calls" in usage:  # a complete dict: an absent end means unknown now
+            warm_until = usage.get("prompt_cache_warm_until", usage.get("cache_warm_until"))
+            self.prompt_cache_warm_until = float(warm_until) if isinstance(warm_until, (int, float)) else None
         if usage.get("model"):
             self.model = usage["model"]
         if usage.get("provider"):
@@ -553,6 +558,7 @@ class GatewayAgent:
         self._context_tokens = self._turn_calls_base = 0
         self._turn_base_usage_anchor = self._turn_api_calls = None
         self._api_latency_history, self._api_output_history = [], []
+        self.prompt_cache_warm_until = None
 
     def reset_session_state(self, *a, **k):
         """/new, /resume and /branch, after the ``session_id`` switch: drop the previous session's

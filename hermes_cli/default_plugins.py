@@ -138,11 +138,11 @@ def _record(home: Path, names: set[str]) -> None:
     atomic_config_write(path, config)
 
 
-def _installed_dir(home: Path, entry) -> Optional[Path]:
-    """*home*'s install of *entry*: the dir its install record ties to the catalog name, in either record
-    shape (``catalog.name``, or the older top-level ``catalog_name``), else the dir of that name. Read by
-    path, not by binding *home* (the installer's lookup reads the bound home only, and a bind at boot would
-    freeze the launch environment)."""
+def _recorded_dir(home: Path, entry) -> Optional[Path]:
+    """The dir *home*'s install record ties to *entry*'s catalog name, in either record shape
+    (``catalog.name``, or the older top-level ``catalog_name``), else None. Read by path, not by binding
+    *home* (the installer's lookup reads the bound home only, and a bind at boot would freeze the launch
+    environment)."""
     from hermes_cli.plugins_provenance import read_sidecar_rows
     plugins = home / "plugins"
     for name, row in read_sidecar_rows(plugins).items():
@@ -150,7 +150,23 @@ def _installed_dir(home: Path, entry) -> Optional[Path]:
         named = block.get("name") if isinstance(block, dict) else (row.get("catalog_name") if isinstance(row, dict) else None)
         if named == entry.name and (plugins / name).is_dir():
             return plugins / name
-    return plugins / entry.name if (plugins / entry.name).is_dir() else None
+    return None
+
+
+def _installed_dir(home: Path, entry) -> Optional[Path]:
+    """*home*'s install of *entry*: :func:`_recorded_dir`, else the dir of that name."""
+    plugins = home / "plugins"
+    return _recorded_dir(home, entry) or (plugins / entry.name if (plugins / entry.name).is_dir() else None)
+
+
+def _resumable(home: Path, entry, leftover: Optional[Path]) -> bool:
+    """*leftover* is the tree the left-core migrator placed whose enable was refused (its ``left-core.placed``
+    marker), and its install record names *entry*: the retry resumes that install in place (the installer
+    enables a recorded, not enabled catalog tree as it is) instead of discarding it, so the copy and anything
+    local in it survive a failed refetch. A tree without that record is discarded and fetched again."""
+    from hermes_cli.left_core_migration import _placed as _left_core_placed
+    return (leftover is not None and _left_core_placed(home, entry.name).exists()
+            and _recorded_dir(home, entry) == leftover)
 
 
 def _settled(home: Path, entry) -> bool:
@@ -270,6 +286,7 @@ def install_defaults(home: Path, *, say: Callable[[str], None] = logger.info,
     installed, ``owed`` what is still to fetch (a failed install), ``raced`` the owed ones whose enable only
     lost to other writers of the plugin selection (only when there are any). One plugin's failure never raises."""
     from hermes_cli.left_core_migration import _first_cause, _install_into
+    from hermes_cli.left_core_migration import _placed as _left_core_placed
     from hermes_cli.memory_provider_migration import _home_label, _note_failure, _note_success, kept_off_sentence
     result: dict = {"installed": [], "owed": []}
     policy = fetch_policy(home)
@@ -295,7 +312,10 @@ def install_defaults(home: Path, *, say: Callable[[str], None] = logger.info,
             # unforced, so it never overwrites another plugin already at the destination.
             # The installing marker goes down first and comes off only once the install reported, so
             # a kill between placing the tree and admitting its dependencies is redone next pass.
+            # The left-core migrator's refused-enable tree is resumed in place instead (_resumable).
             leftover = _installed_dir(home, entry)
+            if _resumable(home, entry, leftover):
+                leftover = None
             marker = _installing(home, entry)
             marker.parent.mkdir(parents=True, exist_ok=True)
             marker.touch()
@@ -308,6 +328,7 @@ def install_defaults(home: Path, *, say: Callable[[str], None] = logger.info,
         if outcome.get("ok"):
             _note_success(home, _attempt(entry))
             _placed(home, entry).unlink(missing_ok=True)
+            _left_core_placed(home, entry.name).unlink(missing_ok=True)  # the migrator's unfinished tree is done
             _installing(home, entry).unlink(missing_ok=True)
             have.add(entry.name)
             result["installed"].append(entry.name)

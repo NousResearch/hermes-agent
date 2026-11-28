@@ -49,6 +49,44 @@ def test_a_tree_the_left_core_migrator_could_not_enable_is_owed_not_settled(tmp_
     assert installs == [(home, "accent-picker")]
 
 
+def test_the_default_retry_enables_the_left_core_migrators_tree_in_place(tmp_path, monkeypatch):
+    """Greptile: the left-core migrator placed Weixin (its install record names the catalog entry) but the
+    enable was refused. The default pass resumes that install in place (the installer reuses a recorded, not
+    enabled tree), never discarding it to refetch: the copy and anything local in it survive, also offline."""
+    import json
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    home = tmp_path / "home"
+    tree = home / "plugins" / "weixin"
+    tree.mkdir(parents=True)
+    (tree / "plugin.yaml").write_text("name: weixin\n", encoding="utf-8")
+    (tree / "local.json").write_text("{}", encoding="utf-8")
+    (home / "plugins" / ".install-metadata.json").write_text(json.dumps({"weixin": {"catalog": {"name": "weixin"}}}))
+    lcm._placed(home, "weixin").parent.mkdir(parents=True)
+    lcm._placed(home, "weixin").touch()
+    discards: list = []
+
+    def install_into(h, consent=None):
+        def install(name, discard=None):
+            discards.append(discard)
+            if discard is not None:  # the real remove path, as the installer runs it
+                from hermes_cli.plugins_cmd_remove import _remove_plugin_core
+                from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+                token = set_hermes_home_override(h)
+                try:
+                    _remove_plugin_core(discard)
+                finally:
+                    reset_hermes_home_override(token)
+            if (h / "plugins" / name).is_dir():
+                return {"ok": True}  # the recorded, not enabled tree is enabled as it is
+            return {"ok": False, "error": "fatal: unable to access 'https://github.com/'"}
+        return install
+    monkeypatch.setattr(lcm, "_install_into", install_into)
+
+    assert default_plugins.install_defaults(home, entries=[_entry("weixin")])["installed"] == ["weixin"]
+    assert discards == [None], "the migrator's placed tree was discarded before a refetch"
+    assert (tree / "local.json").is_file()
+
+
 @pytest.mark.parametrize("name", ["platforms/weixin", "weixin-platform"])
 def test_a_core_era_disable_keeps_the_tree_the_left_core_migrator_could_not_enable(tmp_path, installs, name):
     """The same refused-enable tree, in a home whose ``plugins.disabled`` names Weixin by its core-era key: the

@@ -301,6 +301,11 @@ class GatewayTurnPersistenceMixin:
         await self.hooks.emit("agent:end", {
             **hook_ctx, "response": (response or "")[:500], "model": agent_result.get("model", ""),
             "provider": agent_result.get("provider", ""),
+            # Lifecycle consumers must tell an ordinary final from a provider/auth failure that
+            # only returned user-facing error text; otherwise a status hook keeps a phantom
+            # "working" state after a failed turn.
+            "failed": bool(agent_result.get("failed")),
+            "completed": bool(agent_result.get("completed")),
         })
 
         # Pending process watchers (check_interval on background processes)

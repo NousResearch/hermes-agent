@@ -213,17 +213,17 @@ def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
     )
 
 
-_YAML_CACHE: dict[Path, tuple[tuple[int, int, int, int], Any]] = {}
+_YAML_CACHE: dict[Path, tuple[tuple, Any]] = {}
 _YAML_CACHE_MAX = 8192
 
 
 def _read_yaml(path: Path) -> Any:
-    """Parsed *path* (``{}`` when empty, ``None`` + warning when unreadable). An unchanged file (same inode, size,
-    mtime and ctime) is parsed once per process: every install of a default-plugins pass reads the whole in-tree
-    catalog, thousands of files, again; the caller gets its own copy."""
+    """Parsed *path* (``{}`` when empty, ``None`` + warning when unreadable). An unchanged file (same
+    ``utils.file_cache_version``) is parsed once per process: every install of a default-plugins pass reads the
+    whole in-tree catalog, thousands of files, again; the caller gets its own copy."""
+    from utils import file_cache_version
     try:
-        st = path.stat()
-        signature = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        signature = file_cache_version(path)
         cached = _YAML_CACHE.get(path)
         if cached is not None and cached[0] == signature:
             return copy.deepcopy(cached[1])

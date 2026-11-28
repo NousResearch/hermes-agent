@@ -66,23 +66,23 @@ def plugin_listed(identity: frozenset[str], entries: Any) -> bool:
         isinstance(entry, str) and entry in identity for entry in entries)
 
 
-# Manifest file -> (stat signature, name) of each native manifest this process parsed. Every selection read walks
-# every home's plugins dir, and each flat tree there makes _winners walk the whole bundled set: re-parsing the
-# same unchanged YAML once per home made each PM request O(homes x bundled manifests), and a default-plugins pass
-# (two requests per install, one install per home) quadratic in the profile count. A changed file has a new
-# signature, so it is read again.
-_MANIFEST_NAMES: dict[Path, tuple[tuple[int, int, int, int], Optional[str]]] = {}
+# Manifest file -> (utils.file_cache_version, name) of each native manifest this process parsed. Every selection
+# read walks every home's plugins dir, and each flat tree there makes _winners walk the whole bundled set:
+# re-parsing the same unchanged YAML once per home made each PM request O(homes x bundled manifests), and a
+# default-plugins pass (two requests per install, one install per home) quadratic in the profile count. A changed
+# file has a new version, so it is read again.
+_MANIFEST_NAMES: dict[Path, tuple[tuple, Optional[str]]] = {}
 _MANIFEST_NAMES_MAX = 4096
 
 
 def _native_manifest_name(manifest_file: Path, child: Path) -> Optional[str]:
     """``name:`` of the native manifest *manifest_file* (default: *child*'s dir name), ``None`` when malformed."""
     from pm.plugin_declarations import read_native_manifest
+    from utils import file_cache_version
     try:
-        st = manifest_file.stat()
+        signature = file_cache_version(manifest_file)
     except OSError as exc:
         raise ValueError(f"could not read plugin manifest: {manifest_file}") from exc
-    signature = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
     cached = _MANIFEST_NAMES.get(manifest_file)
     if cached is not None and cached[0] == signature:
         return cached[1]

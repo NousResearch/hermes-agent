@@ -75,3 +75,20 @@ def test_an_edited_manifest_is_read_again(parses, tmp_path):
 
     identity = next(iter(installed_trees(plugins).values()))
     assert "renamed-plug" in identity and "probe-plug" not in identity
+
+
+def test_a_same_size_edit_inside_one_timestamp_tick_is_read_again(parses, tmp_path, monkeypatch):
+    """A kernel stamping from the coarse clock leaves (inode, size, mtime, ctime) unchanged by a same-size
+    in-place rewrite in one tick; only the bytes tell the versions apart."""
+    parses(0)
+    plugins = tmp_path / "default-home" / "plugins"
+    manifest = plugins / "probe-plug" / "plugin.yaml"
+    from hermes_cli.plugin_identity import installed_trees
+
+    frozen = manifest.stat()
+    real_stat = Path.stat
+    monkeypatch.setattr(Path, "stat", lambda self, **kw: frozen if self == manifest else real_stat(self, **kw))
+    assert "probe-plug" in next(iter(installed_trees(plugins).values()))
+    manifest.write_text("name: probe-plu2\n", encoding="utf-8")
+
+    assert "probe-plu2" in next(iter(installed_trees(plugins).values()))

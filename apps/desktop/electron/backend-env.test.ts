@@ -285,3 +285,26 @@ test('Windows matches profile homes and dotenv names case-insensitively', () => 
   assert.deepEqual(scoped('default'), currentEnv)
   assert.deepEqual(scoped('urbot'), { HERMES_HOME: currentEnv.HERMES_HOME, Path: 'C:\\Windows' })
 })
+
+test('storeFirstPath honors runtimeDir from install-stamp.json when HERMES_RUNTIME_DIR is unset', () => {
+  withHermesRoot({}, root => {
+    const customRuntime = path.join(root, 'custom-runtime')
+    const checkoutDir = path.join(root, 'hermes-agent')
+    fs.mkdirSync(customRuntime, { recursive: true })
+    fs.mkdirSync(checkoutDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(checkoutDir, 'install-stamp.json'),
+      JSON.stringify({ runtimeDir: customRuntime })
+    )
+    const toolBin = path.join(customRuntime, 'node-26', 'bin')
+    const backend = buildDesktopBackendEnv({
+      currentEnv: {
+        HERMES_HOME: root,
+        PATH: `/usr/bin:${toolBin}`
+      },
+      platform: 'linux',
+      homedir: root
+    })
+    assert.equal(backend.PATH.split(':')[0], toolBin)
+  })
+})

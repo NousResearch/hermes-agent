@@ -487,6 +487,7 @@ gateway:
     stopped: "⚡ Leállítva. Folytathatod ezt a munkamenetet."
     no_active: "Nincs leállítható aktív feladat."
     force_stopped_pending: "⚡ Kényszerített leállítás. Az ügynök még csak indult — a munkamenet feloldva."
+    processes_stopped: "A csevegés által indított {count} háttérfolyamat is leállítva."
   title:
     db_unavailable: "A munkamenet-adatbázis nem érhető el."
     warn_prefix: "⚠️ {error}"

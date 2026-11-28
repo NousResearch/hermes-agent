@@ -484,6 +484,7 @@ gateway:
     stopped: "⚡ 중지되었습니다. 이 세션을 계속할 수 있습니다."
     no_active: "중지할 활성 작업이 없습니다."
     force_stopped_pending: "⚡ 강제 중지했어요. 에이전트가 아직 시작 중이었어요 — 세션 잠금을 해제했어요."
+    processes_stopped: "이 채팅에서 시작한 백그라운드 프로세스 {count}개도 중지했습니다."
   title:
     db_unavailable: "세션 데이터베이스를 사용할 수 없습니다."
     warn_prefix: "⚠️ {error}"

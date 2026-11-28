@@ -22,7 +22,6 @@ from pathlib import Path
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.inbound_reply_context import reply_pointer
-from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
 from gateway.run_busy import approval_input_words
 from gateway.run_inbound_media import rehome_inbound_media
@@ -877,7 +876,8 @@ class GatewayInboundMixin(
                 cancel_preagent_setup(self, _quick_key)  # and end the setup still holding its claim
                 self._release_running_agent_state(_quick_key)
                 logger.info("HARD STOP (pending) for session %s — sentinel cleared", _quick_key)
-                return EphemeralReply(t("gateway.stop.force_stopped_pending"))
+                from gateway.stop_processes import stop_chat_processes, stopped_reply
+                return stopped_reply("gateway.stop.force_stopped_pending", await stop_chat_processes({_quick_key}))
             self._hm_merge_pending_for_source(source, _quick_key, event, merge_text=True)  # picked up after start
             return pending_setup_busy_notice(self, _quick_key, source)
         if self._draining:

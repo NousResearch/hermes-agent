@@ -128,7 +128,7 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("discard", "Drop a turn lost when Hermes restarted so this chat's queue runs again", "Session",
                gateway_only=True, busy_policy="dispatch"),
     CommandDef("pause", "Pause new work globally (emergency stop); '/pause off' resumes", "Session",
-               gateway_only=True, args_hint="[reason | off]", busy_policy="dispatch"),
+               args_hint="[reason | off]", busy_policy="dispatch"),
     CommandDef("approve", "Approve a pending dangerous command", "Session",
                gateway_only=True, args_hint="[session|always]", busy_policy="dispatch"),
     CommandDef("deny", "Deny a pending dangerous command (optionally with a reason)", "Session",

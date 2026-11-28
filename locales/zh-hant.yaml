@@ -484,6 +484,7 @@ gateway:
     stopped: "⚡ 已停止。你可以繼續此工作階段。"
     no_active: "沒有可停止的作用中任務。"
     force_stopped_pending: "⚡ 已強制停止。代理當時仍在啟動 — 工作階段已解鎖。"
+    processes_stopped: "也已停止此聊天啟動的 {count} 個背景程序。"
   title:
     db_unavailable: "工作階段資料庫無法使用。"
     warn_prefix: "⚠️ {error}"

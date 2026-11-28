@@ -433,9 +433,11 @@ class GatewaySlashCommandsMixin(
         """Handle /stop command - interrupt a running agent.  A truly hung agent (blocked thread
         never checking _interrupt_requested) is caught by the early intercept in _handle_message();
         this handler runs via normal dispatch or as a fallback, and force-cleans the session lock in
-        all cases.  The session is preserved so the user can continue."""
+        all cases.  The session is preserved so the user can continue.  The background processes this
+        chat's session started are killed too (never another chat's: ``gateway/stop_processes.py``)."""
         event.accept_interrupt()  # past admission and slash access: the adapter may cancel the turn
         from gateway.run import _AGENT_PENDING_SENTINEL, _INTERRUPT_REASON_STOP
+        from gateway.stop_processes import stop_chat_processes, stopped_reply
         source = event.source
         session_entry = await self.async_session_store.get_or_create_session(source)
         session_key = session_entry.session_key
@@ -452,10 +454,10 @@ class GatewaySlashCommandsMixin(
         if agent is _AGENT_PENDING_SENTINEL:  # force-clean the sentinel so the session is unlocked
             await _stop(run_key, "stop_command_pending")
             logger.info("STOP (pending) for session %s — sentinel cleared", run_key)
-            return EphemeralReply(t("gateway.stop.stopped_pending"))
+            return stopped_reply("gateway.stop.stopped_pending", await stop_chat_processes({session_key, run_key}))
         if agent:  # force-clean the session lock so a truly hung agent doesn't keep it forever
             await _stop(run_key, "stop_command_handler")
-            return EphemeralReply(t("gateway.stop.stopped"))
+            return stopped_reply("gateway.stop.stopped", await stop_chat_processes({session_key, run_key}))
 
         # No run under the caller's own key: a live turn in THIS chat may still carry a differently
         # shaped key. One scan feeds both tiers; the chat tier is a superset of the thread-sibling
@@ -478,14 +480,15 @@ class GatewaySlashCommandsMixin(
                 await _stop(fallback_key, reason)
             logger.info("STOP (%s) by %s — interrupted %d run(s): %s",
                         reason, session_key, len(fallback_keys), ", ".join(fallback_keys))
-            return EphemeralReply(t("gateway.stop.stopped"))
+            return stopped_reply("gateway.stop.stopped", await stop_chat_processes({session_key, *fallback_keys}))
 
         # No running agent anywhere for this scope. Background delegations the session dispatched in an
         # earlier turn still count as "active": stop them; each returns as an interrupted completion.
         from tools.async_delegation import interrupt_for_session
-        if interrupt_for_session(session_key=session_key, reason="stop_command",
-                                 parent_session_id=str(getattr(session_entry, "session_id", "") or "")):
-            return EphemeralReply(t("gateway.stop.stopped"))
+        interrupted = interrupt_for_session(session_key=session_key, reason="stop_command",
+                                            parent_session_id=str(getattr(session_entry, "session_id", "") or ""))
+        if (killed := await stop_chat_processes({session_key, run_key})) or interrupted:
+            return stopped_reply("gateway.stop.stopped", killed)
         # A platform status indicator can still be stuck —
         # e.g. Slack's persistent assistant.threads.setStatus survives a gateway restart or a turn
         # that died without a final send.

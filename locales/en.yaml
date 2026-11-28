@@ -488,6 +488,7 @@ gateway:
     stopped: "⚡ Stopped. You can continue this session."
     no_active: "No active task to stop."
     force_stopped_pending: "⚡ Force-stopped. The agent was still starting — session unlocked."
+    processes_stopped: "Also stopped {count} background process(es) this chat started."
   title:
     db_unavailable: "Session database not available."
     warn_prefix: "⚠️ {error}"

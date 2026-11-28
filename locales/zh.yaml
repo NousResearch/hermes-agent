@@ -484,6 +484,7 @@ gateway:
     stopped: "⚡ 已停止。你可以继续此会话。"
     no_active: "没有可停止的活跃任务。"
     force_stopped_pending: "⚡ 已强制停止。代理仍在启动中——会话已解锁。"
+    processes_stopped: "同时停止了此聊天启动的 {count} 个后台进程。"
   title:
     db_unavailable: "会话数据库不可用。"
     warn_prefix: "⚠️ {error}"

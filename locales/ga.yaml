@@ -484,6 +484,7 @@ gateway:
     stopped: "⚡ Stoptha. Is féidir leat leanúint leis an seisiún seo."
     no_active: "Níl aon tasc gníomhach le stopadh."
     force_stopped_pending: "⚡ Stoptha le fórsa. Bhí an gníomhaire fós ag tosú — seisiún díghlasáilte."
+    processes_stopped: "Stopadh {count} próiseas cúlra a thosaigh an comhrá seo freisin."
   title:
     db_unavailable: "Níl bunachar sonraí na seisiún ar fáil."
     warn_prefix: "⚠️ {error}"

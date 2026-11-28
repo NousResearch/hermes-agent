@@ -484,6 +484,7 @@ gateway:
     stopped: "⚡ Fermato. Puoi continuare questa sessione."
     no_active: "Nessuna attività attiva da fermare."
     force_stopped_pending: "⚡ Interruzione forzata. L'agente si stava ancora avviando — sessione sbloccata."
+    processes_stopped: "Fermati anche {count} processi in background avviati da questa chat."
   title:
     db_unavailable: "Database delle sessioni non disponibile."
     warn_prefix: "⚠️ {error}"

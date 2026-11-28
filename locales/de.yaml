@@ -484,6 +484,7 @@ gateway:
     stopped: "⚡ Gestoppt. Sie können diese Sitzung fortsetzen."
     no_active: "Keine aktive Aufgabe zum Stoppen."
     force_stopped_pending: "⚡ Erzwungen gestoppt. Der Agent war noch am Starten — Sitzung entsperrt."
+    processes_stopped: "Außerdem {count} Hintergrundprozess(e) beendet, die dieser Chat gestartet hat."
   title:
     db_unavailable: "Sitzungsdatenbank nicht verfügbar."
     warn_prefix: "⚠️ {error}"

@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, NamedTuple, Optional, Tuple
 
+from agent.credits_tracker import reset_credits_for_route
 from utils import base_url_host_matches
 
 logger = logging.getLogger(__name__)
@@ -92,6 +93,7 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     from agent.route_verdicts import reset_route_verdicts, save_primary_route_verdicts
     save_primary_route_verdicts(agent)  # before the swap: stamped with the endpoint that earned them
     old_model, old_provider, old_base_url = agent.model, agent.provider, agent.base_url
+    previous_route = (old_provider, old_base_url, agent.api_key)
     # Clear the per-config context_length override so the new model's own context window is
     # resolved instead of the previous model's stale value (#22387).
     agent._config_context_length = None
@@ -124,6 +126,7 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     _rescope_fallback_extra_body(agent, old_model, old_provider, old_base_url)
     if commit_pool_choice and choice is not None:
         choice.commit()
+    reset_credits_for_route(agent, previous_route)
     return old_model, old_provider
 
 
@@ -134,6 +137,7 @@ def reinstall_runtime_snapshot(agent: Any, rt: dict[str, Any]) -> None:
     from agent.agent_runtime_helpers import (
         _apply_primary_runtime_fields, _rebuild_primary_client, _restore_runtime_capabilities,
     )
+    previous_route = (agent.provider, agent.base_url, agent.api_key)
     _apply_primary_runtime_fields(agent, rt)
     from agent.route_verdicts import reset_route_verdicts
     reset_route_verdicts(agent)
@@ -168,6 +172,7 @@ def reinstall_runtime_snapshot(agent: Any, rt: dict[str, Any]) -> None:
     # Undo the identity rewrite so the prompt is byte-identical to the stored copy again
     # (prefix cache match).
     rewrite_prompt_model_identity(agent, rt["model"], rt["provider"])
+    reset_credits_for_route(agent, previous_route)
 
 
 def reinstall_primary_runtime(

@@ -199,12 +199,34 @@ def reset_credits_for_route(agent, previous_route: tuple) -> None:
     """Forget only this agent's credit notices after a successful account/endpoint change."""
     if previous_route == (agent.provider, agent.base_url, agent.api_key):
         return
-    latch = getattr(agent, "_credits_latch", None) or new_credits_latch()
-    agent._credits_latch = new_credits_latch()
-    agent._credits_state = None
-    agent._credits_session_start_micros = None
-    for key in latch["active"]:
-        agent._emit_notice_clear(key)
+    with credits_notice_lock(agent):
+        latch = getattr(agent, "_credits_latch", None) or new_credits_latch()
+        agent._credits_latch = new_credits_latch()
+        agent._credits_state = None
+        agent._credits_pricing_warm = None
+        agent._credits_session_start_micros = None
+        session_id = getattr(agent, "session_id", None)
+        _seen_usage_bands.pop(session_id, None)
+        forget_window_notices(session_id)
+        keys = latch["active"] | {window_approach_key(gid) for gid in latch.get("window_warned", {})}
+        for key in keys:
+            agent._emit_notice_clear(key)
+
+
+def credits_notice_lock(agent):
+    """Serialize route cleanup with background credit publication, never with network work."""
+    return vars(agent).setdefault("_credits_notice_lock", threading.RLock())
+
+
+def _complete_credits_refresh(agent, latch, state=None) -> None:
+    """A replaced latch invalidates work even after a Nous → other → Nous round trip."""
+    with credits_notice_lock(agent):
+        if agent.provider != "nous" or getattr(agent, "_credits_latch", None) is not latch:
+            return
+        if getattr(agent, "_credits_state", None) is None and state is not None:
+            _hydrate_seed_state(agent, state)
+        else:
+            _rerun_notice_policy(agent)
 
 
 def format_window_reset(resets_at_ms: Optional[int], now_ms: Optional[int] = None) -> str:
@@ -899,9 +921,11 @@ def rewarm_pricing_before_depleted_notice(agent) -> bool:
     if inflight is not None and inflight.is_alive():
         return False
 
+    latch = getattr(agent, "_credits_latch", None)
+
     def _warm_then_rerun() -> None:
         _warm_nous_pricing_cache()
-        _rerun_notice_policy(agent)
+        _complete_credits_refresh(agent, latch)
 
     from agent.memory_provider import spawn_context_thread
 
@@ -925,6 +949,8 @@ def seed_credits_at_session_start(agent) -> bool:
             _hydrate_seed_state(agent, fixture)
             return True
 
+        latch = getattr(agent, "_credits_latch", None)
+
         def _bg_seed() -> None:  # FIRE-AND-FORGET: a slow portal must never delay "ready"
             try:
                 from hermes_cli.nous_account import get_nous_portal_account_info
@@ -933,14 +959,8 @@ def seed_credits_at_session_start(agent) -> bool:
                 # afford to fill it.
                 _warm_nous_pricing_cache()
                 info = get_nous_portal_account_info(force_fresh=True)
-                if getattr(agent, "_credits_state", None) is not None:
-                    # A live inference header beat us — don't clobber it, but DO re-run the policy:
-                    # it evaluated against the cold cache and may be showing a banner the warm
-                    # catalog now suppresses.
-                    _rerun_notice_policy(agent)
-                    return
-                if (state := _credits_state_from_account(info)) is not None:
-                    _hydrate_seed_state(agent, state)
+                # Live headers win; the warmed catalog still gets to re-evaluate their policy.
+                _complete_credits_refresh(agent, latch, _credits_state_from_account(info))
             except Exception:
                 logger.debug("credits ▸ session-start seed (background) failed", exc_info=True)
         from agent.memory_provider import spawn_context_thread

@@ -7,6 +7,7 @@ import logging
 import os
 from typing import Any
 
+from agent.credits_tracker import credits_notice_lock
 from utils import is_truthy_value
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
@@ -33,9 +34,10 @@ def _pct(fraction) -> str:
 
 def _adopt_credits_state(agent, state) -> None:
     """Retain-last-known: overwrite state and latch session-start remaining on the first header ever seen."""
-    agent._credits_state = state
-    if agent._credits_session_start_micros is None:
-        agent._credits_session_start_micros = state.remaining_micros
+    with credits_notice_lock(agent):
+        agent._credits_state = state
+        if agent._credits_session_start_micros is None:
+            agent._credits_session_start_micros = state.remaining_micros
 
 
 class RateLimitCreditsMixin:
@@ -150,6 +152,11 @@ class RateLimitCreditsMixin:
         self._emit_credits_notices()
 
     def _emit_credits_notices(self) -> None:
+        """Publish policy changes in order with route cleanup and background refreshes."""
+        with credits_notice_lock(self):
+            self._emit_current_credits_notices()
+
+    def _emit_current_credits_notices(self) -> None:
         """Run the threshold policy and emit notices (shared by the warm path and the cold-start seed).
 
         Runs only when a notice consumer is bound; WARNS on failure; clears FIRST so depleted lands last.

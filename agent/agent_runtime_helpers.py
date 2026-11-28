@@ -34,6 +34,7 @@ from agent.credential_pool_model_cooldowns import record_plan_window, usage_allo
 from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
 from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot
+from agent.credits_tracker import reset_credits_for_route
 from utils import base_url_host_matches, base_url_hostname, env_var_enabled, atomic_json_write
 from session_rules.turns import _msg_has_payload, repair_message_sequence
 logger = logging.getLogger(__name__)
@@ -1895,8 +1896,7 @@ def _update_switch_compressor(agent, custom_providers, effective_context_length,
 
 def _finish_switch(agent, new_provider, old_norm, new_norm) -> None:
     """Post-switch bookkeeping: fallback reset/prune, request_overrides, billing route."""
-    agent._fallback_activated = False
-    agent._provider_fallback_active = False
+    agent._fallback_activated = agent._provider_fallback_active = False
     agent._provider_fallback_route = None
     agent._fallback_index = 0
     agent._credential_pool_revert_id = None
@@ -1939,8 +1939,7 @@ def switch_model(
     compressor). Mirrors ``_try_activate_fallback()`` but also updates ``_primary_runtime`` so
     the change persists across turns. A failed swap/rebuild rolls back to the pre-switch
     snapshot and re-raises (callers catch)."""
-    old_model = agent.model
-    old_provider = agent.provider
+    old_model, old_provider = agent.model, agent.provider
     # ── Reload credential pool for the new provider (issue #52727) ── Without this,
     # ``recover_with_credential_pool`` sees a ``pool.provider != agent.provider`` mismatch and
     # short-circuits, leaving the new provider with no rotation/recovery on 401/429 and burning the original
@@ -1992,7 +1991,6 @@ def switch_model(
     _reset_stale_streak(agent)
     agent._primary_runtime = _build_primary_runtime_snapshot(agent, api_mode)
     _finish_switch(agent, new_provider, old_norm, new_norm)
-    from agent.credits_tracker import reset_credits_for_route
     reset_credits_for_route(agent, (old_provider, snapshot["base_url"], snapshot["api_key"]))
     logger.info(
         "Model switched in-place: %s (%s) -> %s (%s)",

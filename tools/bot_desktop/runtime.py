@@ -600,11 +600,17 @@ def is_running() -> bool:
 
 
 def open_rfb_stream() -> subprocess.Popen:
-    """Popen whose stdin/stdout carry RFB bytes for a sandbox-hosted screen (``in_sandbox()`` only)."""
+    """Open the sandbox screen's RFB relay, or raise OSError if its environment is unavailable."""
     from tools.bot_desktop import sandbox_host
     env = _sandbox_env(create=False)
+    if env is None and (marker := sandbox_host._read_marker()) and marker.get("backend") == "SSHEnvironment":
+        # The remote desktop outlives our SSH connection. Reconnect without starting a screen.
+        # A cold Docker lookup, in contrast, could create a different container.
+        where = placement.resolve()
+        if where.where == placement.TERMINAL and where.backend == "ssh":
+            env = _sandbox_env(create=True)
     if env is None:
-        raise RuntimeError("the sandbox hosting this screen is not running")
+        raise OSError("the sandbox hosting this screen is not running")
     return sandbox_host.open_rfb_stream(env, _profile_name())
 
 

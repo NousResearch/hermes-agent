@@ -3,6 +3,8 @@ an expired ticket, or one for another provider is refused before any socket is d
 
 from __future__ import annotations
 
+import pytest
+
 from hermes_cli.dashboard_auth import ws_tickets
 from hermes_cli.web_routers import display
 
@@ -118,3 +120,43 @@ def test_a_screen_viewer_ticket_from_a_signed_out_tab_opens_nothing(monkeypatch)
     monkeypatch.setattr(web_server, "_SESSION_TOKEN", "b" * 43)
     with client.websocket_connect(f"/api/display/ws?display_ticket={stale}") as conn:
         assert _close_code(conn, 2.0) == 4401
+
+
+@pytest.mark.platforms("posix")
+def test_ssh_screen_reconnects_after_the_dashboard_loses_its_environment(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from starlette.testclient import TestClient
+
+    from hermes_cli import web_server
+    from tools import terminal_tool
+    from tools.terminal_scope import terminal_env
+
+    home = tmp_path / "profiles" / "workbench"
+    state = home / "bot-desktop"
+    state.mkdir(parents=True)
+    (home / "config.yaml").write_text("terminal:\n  backend: ssh\n  ssh_host: workbench.example\n")
+    (state / "sandbox.json").write_text('{"backend":"SSHEnvironment"}')
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setattr(terminal_tool, "_active_environments", {})
+    monkeypatch.setattr(terminal_tool, "_last_activity", {})
+
+    class Workbench:
+        _bd_desktop_user = None
+
+        def exec_prefix(self, **_):
+            # Stand in for the remote SSH process, keeping the real relay pipes and WebSocket.
+            return ["sh", "-c", "printf 'RFB 003.008\\n'; cat >/dev/null"]
+
+    def reconnect(_command, *, task_id):
+        if terminal_env("TERMINAL_ENV") == "ssh" and terminal_env("TERMINAL_SSH_HOST") == "workbench.example":
+            key = terminal_tool._resolve_container_task_id(task_id)
+            terminal_tool._active_environments[key] = Workbench()
+
+    monkeypatch.setattr(terminal_tool, "terminal_tool", reconnect)
+    monkeypatch.setattr(web_server.app.state, "auth_required", False, raising=False)
+    monkeypatch.setattr(web_server.app.state, "bound_host", None, raising=False)
+    app = FastAPI()
+    app.include_router(display.router)
+    ticket = _viewer_ticket(hermes_home=str(home))
+    with TestClient(app) as client, client.websocket_connect(f"/api/display/ws?display_ticket={ticket}") as conn:
+        assert conn.receive_bytes() == b"RFB 003.008\n"

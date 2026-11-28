@@ -649,6 +649,7 @@
     "catalog.installTo",
     "catalog.installed",
     "catalog.installing",
+    "catalog.knownIssue",
     "catalog.license",
     "catalog.listView",
     "catalog.loadFailed",

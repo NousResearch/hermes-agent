@@ -129,6 +129,21 @@ describe('A reviewed catalog pick', () => {
     expect(within(dialog).queryByRole('checkbox')).toBeNull()
   })
 
+  it('warns with the catalog entry\'s known issues before install when Electron inspects it', async () => {
+    requestGateway.mockImplementation(async method =>
+      method === 'plugins.catalog.lookup'
+        ? { status: 'found', entry: { name: 'blender', repo: BLENDER.repo, sha: BLENDER.sha, known_issues: ['Needs Blender 4.2'] } }
+        : { plugins: [] }
+    )
+    renderFlow()
+    act(() => openPluginInstallRequest(BLENDER))
+
+    const dialog = await screen.findByRole('dialog', { name: 'Blender' })
+    expect(await within(dialog).findByText('Known issue: Needs Blender 4.2')).toBeTruthy()
+    expect(probePluginRepo).toHaveBeenCalledWith({ identifier: BLENDER.repo, ref: BLENDER.sha })
+    expect(requestGateway).toHaveBeenCalledWith('plugins.catalog.lookup', { name: 'blender' })
+  })
+
   it('shows one loader, installs once with enable on, then closes', async () => {
     const reply = deferred<unknown>()
     requestGateway.mockImplementation(async (method, params) =>

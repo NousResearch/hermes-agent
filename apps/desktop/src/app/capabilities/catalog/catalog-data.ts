@@ -31,6 +31,8 @@ export interface CatalogEntry {
   hooks: string[]
   middleware?: string[]
   commands?: string[]
+  /** A plugin entry's known problems (`known_issues`), shown before install; informational. */
+  knownIssues?: string[]
   license?: string
   sourceUrl: string | null
   docsUrl: string | null
@@ -163,6 +165,7 @@ function catalogEntry(kind: CatalogKind, row: any): CatalogEntry {
     hooks,
     middleware,
     commands,
+    knownIssues: strings(row.knownIssues).filter(Boolean),
     license: text(row.license) || undefined,
     platforms,
     requirements,

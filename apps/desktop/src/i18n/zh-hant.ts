@@ -80,6 +80,7 @@ export const zhHantOverrides = {
     pinned: '已審核的提交',
     snapshotHint: '內容來自 Hermes 目錄。瀏覽時不會連線至來源程式碼儲存庫。',
     installHint: '安裝前請檢查原始碼。變更將於新的工作階段生效。',
+    knownIssue: (issue: string) => `已知問題：${issue}`,
     results: (count: number) => `${count.toLocaleString('zh-Hant')} 個結果`,
     back: '返回結果'
   },

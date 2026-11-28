@@ -29001,6 +29001,14 @@
             "default": "community",
             "title": "Tier",
             "type": "string"
+          },
+          "known_issues": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Known Issues",
+            "type": "array"
           }
         },
         "required": [

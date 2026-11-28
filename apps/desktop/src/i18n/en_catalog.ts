@@ -60,6 +60,7 @@ export const enCatalog: CatalogTranslations = {
   pinned: 'Reviewed commit',
   snapshotHint: 'From the Hermes catalog. Browsing never contacts source repositories.',
   installHint: 'Review the source before installing. Changes apply to new sessions.',
+  knownIssue: (issue: string) => `Known issue: ${issue}`,
   results: (count: number) => `${count.toLocaleString()} result${count === 1 ? '' : 's'}`,
   back: 'Back to results',
   tier: 'Tier',

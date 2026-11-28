@@ -38,7 +38,8 @@ def _(rid, params: dict) -> dict:
     if entry is None or match_removed(entry.name, removed) or match_removed(entry.repo, removed):
         return _ok(rid, {"status": "unknown"})
     return _ok(rid, {"status": "found", "entry": {"name": entry.name, "repo": entry.repo, "sha": entry.sha,
-                                                  "subdir": entry.subdir, "tier": entry.tier}})
+                                                  "subdir": entry.subdir, "tier": entry.tier,
+                                                  "known_issues": list(entry.known_issues)}})
 
 
 def register(server) -> None:

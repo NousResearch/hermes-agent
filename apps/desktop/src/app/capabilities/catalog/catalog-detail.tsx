@@ -1,6 +1,7 @@
 import { type ReactNode, useLayoutEffect, useRef } from 'react'
 
 import { ZoomableImage } from '@/components/chat/zoomable-image'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -107,6 +108,22 @@ export function CatalogDetail({
       <p className="whitespace-pre-wrap break-words text-[length:var(--conversation-caption-font-size)] leading-relaxed text-(--ui-text-secondary)">
         {entry.description}
       </p>
+      {Boolean(entry.knownIssues?.length) && (
+        <Alert
+          className="text-[length:var(--conversation-caption-font-size)]"
+          data-catalog-known-issues=""
+          variant="warning"
+        >
+          <Codicon name="warning" />
+          <AlertDescription>
+            {entry.knownIssues?.map(issue => (
+              <p className="m-0" key={issue}>
+                {c.knownIssue(issue)}
+              </p>
+            ))}
+          </AlertDescription>
+        </Alert>
+      )}
       {entry.overview && entry.overview !== entry.description && (
         <p className="whitespace-pre-wrap break-words text-[length:var(--conversation-caption-font-size)] leading-relaxed text-(--ui-text-tertiary)">
           {entry.overview}

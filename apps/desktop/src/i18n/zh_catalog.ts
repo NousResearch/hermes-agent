@@ -60,6 +60,7 @@ export const zhCatalog = {
   pinned: '已审核的提交',
   snapshotHint: '内容来自 Hermes 目录。浏览时不会连接来源代码仓库。',
   installHint: '安装前请检查源代码。更改将在新会话中生效。',
+  knownIssue: (issue: string) => `已知问题：${issue}`,
   results: (count: number) => `${count.toLocaleString('zh')} 个结果`,
   back: '返回结果'
 } satisfies TranslationOverrides['catalog']

@@ -937,6 +937,8 @@ class PluginCatalogLookupEntry(Result):
     sha: str
     subdir: str
     tier: str = "community"
+    # Shown before install (the dialog's warnings), as ``hermes plugins info`` prints them.
+    known_issues: list[str] = []
 
 
 class PluginCatalogLookupResult(Result):

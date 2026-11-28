@@ -67,6 +67,7 @@ export const ruCatalog = {
   pinned: 'Проверенный коммит',
   snapshotHint: 'Из каталога Hermes. При просмотре нет обращений к исходным репозиториям.',
   installHint: 'Проверьте исходный код перед установкой. Изменения применяются к новым сессиям.',
+  knownIssue: (issue: string) => `Известная проблема: ${issue}`,
   results: (count: number) =>
     `${count.toLocaleString('ru')} ${resultWord(count)}`,
   back: 'Назад к результатам'

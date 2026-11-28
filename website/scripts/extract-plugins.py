@@ -119,6 +119,13 @@ def _str_list(value) -> list[str]:
     return []
 
 
+def _known_issues(value) -> list[str]:
+    """Mirrors ``hermes_cli.plugin_catalog._str_list``: a mis-quoted YAML line (a mapping) is dropped, not printed."""
+    if not isinstance(value, list):
+        return []
+    return [str(x).strip() for x in value if isinstance(x, (str, int, float)) and str(x).strip()]
+
+
 def _normalize_capabilities(raw) -> dict:
     raw = raw if isinstance(raw, dict) else {}
     return {
@@ -267,6 +274,8 @@ def load_catalog_entries(catalog_dir: Path, stars: dict[str, int] | None = None,
             "requiresHermes": str(raw.get("requires_hermes") or "").strip(),
             "platforms": _str_list(raw.get("platforms")),
             "capabilities": _normalize_capabilities(raw.get("capabilities")),
+            # Shown before install, like `hermes plugins info`; informational, never blocks.
+            "knownIssues": _known_issues(raw.get("known_issues")),
             "docsUrl": _cosmetic(raw.get("docs_url"), _is_https_url, path.name, name, "docs_url"),
             "version": _cosmetic(raw.get("version"), VERSION_RE.match, path.name, name, "version"),
             "image": _cosmetic(raw.get("image"), _is_allowed_image_url, path.name, name, "image"),

@@ -79,6 +79,7 @@ export const arOverrides = {
     pinned: 'التزام تمت مراجعته',
     snapshotHint: 'من كتالوج Hermes. لا يتصل التصفح بمستودعات المصدر مطلقًا.',
     installHint: 'راجع المصدر قبل التثبيت. تسري التغييرات على الجلسات الجديدة.',
+    knownIssue: (issue: string) => `مشكلة معروفة: ${issue}`,
     results: (count: number) => `النتائج: ${count.toLocaleString('ar')}`,
     back: 'العودة إلى النتائج'
   },

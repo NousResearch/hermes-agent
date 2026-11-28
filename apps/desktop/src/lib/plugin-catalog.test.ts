@@ -33,6 +33,23 @@ describe('lookupPluginCatalogEntry', () => {
     expect(noFetch).not.toHaveBeenCalled()
   })
 
+  it("carries the entry's known issues, which the native install dialog warns with", async () => {
+    const found = {
+      name: 'google-meet',
+      repo: 'https://github.com/x/y',
+      sha: SHA,
+      subdir: 'google-meet',
+      known_issues: ['Leaves at turn end', 3]
+    }
+
+    await expect(
+      lookupPluginCatalogEntry('google-meet', {
+        fetchImpl: noFetch,
+        request: replying({ status: 'found', entry: found })
+      })
+    ).resolves.toMatchObject({ ok: true, entry: { knownIssues: ['Leaves at turn end'] } })
+  })
+
   it.each([
     [{ status: 'unknown' }, 'unknown'],
     [{ status: 'invalid_name' }, 'invalid_name'],

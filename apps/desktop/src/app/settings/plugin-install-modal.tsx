@@ -20,7 +20,7 @@ import { DisclosureCaret } from '@/components/ui/disclosure-caret'
 import { Input } from '@/components/ui/input'
 import { useI18n } from '@/i18n'
 import { AlertTriangle, Loader2 } from '@/lib/icons'
-import { lookupPluginCatalogEntry } from '@/lib/plugin-catalog'
+import { catalogKnownIssues, lookupPluginCatalogEntry } from '@/lib/plugin-catalog'
 import { cn } from '@/lib/utils'
 import { COMMIT_SHA_RE, inspectAgentPlugin } from '@/store/agent-plugins'
 import {
@@ -450,8 +450,18 @@ function InstallView({ request, installing, onInstallingChange }: InstallViewPro
   )
 
   // Without Electron's inspection (the browser-hosted app) the backend clones and reads the repository.
-  const { probe, start, cancel, settled } = usePluginProbe(m.probeUnavailable, repo =>
-    inspectAgentPlugin(requestGateway, { identifier: repo, catalogName: request.catalogName, profile: targetProfile })
+  // Electron reads only the repository, so a catalog pick's known issues come from the backend's catalog.
+  const catalogName = request.catalogName
+
+  const { probe, start, cancel, settled } = usePluginProbe(
+    m.probeUnavailable,
+    repo => inspectAgentPlugin(requestGateway, { identifier: repo, catalogName, profile: targetProfile }),
+    catalogName
+      ? () =>
+          catalogKnownIssues(catalogName, (method, params) => requestGateway(method, params)).then(issues =>
+            issues.map(t.catalog.knownIssue)
+          )
+      : undefined
   )
 
   const [advancedOpen, setAdvancedOpen] = useState(!verified)

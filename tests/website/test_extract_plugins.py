@@ -92,6 +92,15 @@ def test_valid_entry_is_extracted_with_install_command(mod, tmp_path):
     assert e["capabilities"]["providesHooks"] == ["on_start"]
     assert e["capabilities"]["requiresEnv"] == ["EXAMPLE_TOKEN"]
     assert e["installCommand"] == "hermes plugins install example-plugin"
+    assert e["knownIssues"] == []
+
+
+def test_known_issues_reach_the_feed_the_catalog_browsers_read(mod, tmp_path):
+    catalog = tmp_path / "plugin-catalog"
+    catalog.mkdir()
+    _write_entry(catalog, "meet", known_issues=["Leaves when the turn ends", "", {"mis-quoted": "colon"}])
+
+    assert mod.load_catalog_entries(catalog)[0]["knownIssues"] == ["Leaves when the turn ends"]
 
 
 def test_entries_missing_required_fields_are_skipped(mod, tmp_path, capsys):

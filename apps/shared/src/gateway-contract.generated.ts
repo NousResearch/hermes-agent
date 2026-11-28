@@ -4786,6 +4786,7 @@ export interface PluginCatalogLookupEntry {
   sha: string
   subdir: string
   tier?: string
+  known_issues?: string[]
 }
 export interface GroupsAttachmentUploadParams {
   profile?: string | null

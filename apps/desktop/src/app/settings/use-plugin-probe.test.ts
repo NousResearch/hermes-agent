@@ -67,6 +67,22 @@ describe('usePluginProbe', () => {
     expect(gateway).not.toHaveBeenCalled()
   })
 
+  it("leads a native inspection with the catalog pick's warnings, and keeps it when the lookup fails", async () => {
+    const probePluginRepo = vi.fn(async () => ({ ...found('native'), warnings: ['insecure'] }))
+    vi.stubGlobal('hermesDesktop', { probePluginRepo })
+
+    const { result, rerender } = renderHook(({ catalog }) => usePluginProbe('unavailable', undefined, catalog), {
+      initialProps: { catalog: async () => ['Known issue: leaves at turn end'] }
+    })
+
+    act(() => result.current.start('owner/repo', 'a'.repeat(40)))
+    await waitFor(() => expect(result.current.probe?.warnings).toEqual(['Known issue: leaves at turn end', 'insecure']))
+
+    rerender({ catalog: async () => Promise.reject(new Error('backend down')) })
+    act(() => result.current.start('owner/repo'))
+    await waitFor(() => expect(result.current.probe?.warnings).toEqual(['insecure']))
+  })
+
   it('does not restart an inspection when the caller passes a fresh gateway closure each render', async () => {
     const gateway = vi.fn(async (_repo: string) => found('one'))
     const { result, rerender } = renderHook(() => usePluginProbe('unavailable', repo => gateway(repo)))

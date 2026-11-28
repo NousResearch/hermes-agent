@@ -58,6 +58,7 @@ export interface CatalogTranslations {
   pinned: string
   snapshotHint: string
   installHint: string
+  knownIssue: (issue: string) => string
   results: (count: number) => string
   back: string
   tier: string

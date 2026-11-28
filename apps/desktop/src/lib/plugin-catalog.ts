@@ -48,6 +48,8 @@ export interface PluginCatalogEntry {
   summary?: string
   /** official / verified / community; badges the install dialog. */
   tier?: string
+  /** The entry's known problems, shown before install; informational, they never block it. */
+  knownIssues?: string[]
 }
 
 export type PluginCatalogLookupError = 'invalid_name' | 'unavailable' | 'unknown'
@@ -84,13 +86,21 @@ function asEntry(raw: unknown): null | PluginCatalogEntry {
     return null
   }
 
+  // The backend answers `known_issues`; the published feed (the fallback) spells it `knownIssues`.
+  const issues = row.known_issues ?? row.knownIssues
+
+  const knownIssues = Array.isArray(issues)
+    ? issues.filter((item): item is string => typeof item === 'string' && Boolean(item))
+    : []
+
   return {
     name,
     repo,
     sha: text('sha') || undefined,
     subdir: text('subdir') || undefined,
     summary: firstSentence(text('description') ?? ''),
-    tier: text('tier') || undefined
+    tier: text('tier') || undefined,
+    ...(knownIssues.length > 0 ? { knownIssues } : {})
   }
 }
 
@@ -221,4 +231,12 @@ export async function lookupPluginCatalogEntry(
     ok: false,
     error: status === 'unknown' || status === 'invalid_name' ? status : 'unavailable'
   }
+}
+
+/** A catalog pick's known issues for the install dialog, from the same lookup. Native Desktop inspects the
+ *  repository in Electron, which never reads the catalog; `[]` when the lookup fails, so they never block. */
+export async function catalogKnownIssues(name: string, request: CatalogRequest): Promise<string[]> {
+  const found = await lookupPluginCatalogEntry(name, { request })
+
+  return found.ok ? (found.entry.knownIssues ?? []) : []
 }

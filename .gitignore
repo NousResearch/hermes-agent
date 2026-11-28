@@ -339,3 +339,8 @@ infografico/
 /pm/.lock.json.lock
 
 apps/desktop/.dist-build*
+
+# Snapshot copies of a file taken before a risky rework (foo.py.bak-<label>-<stamp>).
+# The tracked file keeps the real content, so the snapshot is local scratch and must not
+# sit in `git status` hiding the diff it was meant to guard.
+*.bak-*

@@ -45,7 +45,7 @@ Modules:
 
 from __future__ import annotations
 
-from hermes_cli.left_core_migration.homes import platform_configured_on, plugin_present
+from hermes_cli.left_core_migration.homes import left_core_unfinished, platform_configured_on, plugin_present
 from hermes_cli.left_core_migration.platform_use import (
     CredField, dingtalk_in_use, homeassistant_in_use, platform_in_use, qqbot_in_use, wecom_callback_in_use,
     wecom_in_use, weixin_in_use, yuanbao_in_use,
@@ -91,6 +91,7 @@ __all__ = [
     "installs_held",
     "langfuse_in_use",
     "launch_env_names",
+    "left_core_unfinished",
     "legacy_plugin_alias",
     "legacy_plugin_keys",
     "migrate_all_homes",

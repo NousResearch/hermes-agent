@@ -390,7 +390,9 @@ KANBAN_CREATE_SCHEMA = _schema(
         "orchestrator workers to fan out — decompose work into child "
         "tasks with specific assignees, link them into a pipeline, "
         "then complete your own task. The dispatcher picks up the new "
-        "tasks on its next tick and spawns the assigned profiles."
+        "tasks on its next tick and spawns the assigned profiles. A card whose body declares "
+        "unsatisfied prerequisites (a `kanban-prerequisites` block) lands blocked, with "
+        "`preflight_failures` naming each missing item."
     ),
     {
         "title": _prop("string", "Short task title (required)."),

@@ -113,6 +113,8 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
             "rate_limited": res.rate_limited,
             "skipped_locked": res.skipped_locked,
             "memory_pressure": res.memory_pressure,
+            "contract_blocked": res.contract_blocked,
+            "spend_capped": [{"task_id": tid, "reason": reason} for (tid, reason) in res.spend_capped],
         }, ascii=True)
         return 0
     print(f"Reclaimed:    {res.reclaimed}")
@@ -148,6 +150,10 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
         )
     for tid, reason in res.respawn_guarded:
         print(f"Guarded ({reason}): {tid}")
+    for tid in res.contract_blocked:
+        print(f"Contract-blocked (no worker, no retry): {tid}")
+    for tid, reason in res.spend_capped:
+        print(f"Held (spend cap): {tid}: {reason}")
     if res.rate_limited:
         print(f"Rate-limited (released to ready, no failure counted): {', '.join(res.rate_limited)}")
     if res.skipped_locked:

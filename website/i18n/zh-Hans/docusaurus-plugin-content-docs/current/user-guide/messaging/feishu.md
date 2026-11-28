@@ -1,7 +1,7 @@
 ---
 sidebar_position: 11
 title: "飞书 / Lark"
-description: "飞书 / Lark 已从 Hermes 核心移出，成为默认安装的官方 feishu 插件"
+description: "飞书 / Lark 已从 Hermes 核心移出，成为官方 feishu 插件"
 ---
 
 # 飞书 / Lark
@@ -10,13 +10,13 @@ description: "飞书 / Lark 已从 Hermes 核心移出，成为默认安装的�
 
 ## 安装
 
-无需任何操作：每个 Hermes home 都会自动安装 `feishu` 插件，在设置 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`（或 `platforms.feishu` 下的 `app_id` / `app_secret`）之前它保持空闲：网关不会启动飞书适配器，模型也看不到 `feishu_doc` / `feishu_drive` 工具；凭据就绪后，下一个会话即可使用这些工具。如需重新安装（例如执行过 `hermes plugins remove feishu` 之后）：
+已在使用飞书的 profile 会在升级时自动获得 `feishu` 插件（见下文）。其他情况下请手动安装，或在 `hermes gateway setup` 中选择飞书 / Lark，向导会为你安装：
 
 ```bash
 hermes plugins install feishu
 ```
 
-插件按 profile 安装；其他 profile 请使用 `hermes -p <profile> plugins install feishu`。安装后重启网关即可提供该平台。
+插件按 profile 安装；其他 profile 请使用 `hermes -p <profile> plugins install feishu`。在设置 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`（或 `platforms.feishu` 下的 `app_id` / `app_secret`）之前插件保持空闲：网关不会启动飞书适配器，模型也看不到 `feishu_doc` / `feishu_drive` 工具；凭据就绪后，下一个会话即可使用这些工具。安装后重启网关即可提供该平台。
 
 所有名称保持不变：`FEISHU_*` 环境变量、`config.yaml` 中的 `platforms.feishu` 配置块、`feishu_comment_rules.json`、`feishu_doc` / `feishu_drive` 工具集以及工具名称。
 

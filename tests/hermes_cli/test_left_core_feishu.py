@@ -190,10 +190,10 @@ def test_explicit_legacy_feishu_bundle_selects_the_installed_plugin_tools(monkey
 
 @pytest.mark.parametrize("present", [True, False], ids=["kept", "removed"])
 def test_a_feishu_home_the_default_installer_reached_first_keeps_its_scope_and_is_not_reinstalled(tmp_path, present):
-    """feishu is a ``default: true`` plugin, so ``hermes update``'s default installer can place it before the
-    first start's migration runs. The migration must not install it again (a removal sticks), but must still
-    keep the feishu_* tools off where core had them off. A home that removed that idle copy while core still
-    ran Feishu is told Feishu is off and how to get it back."""
+    """feishu ships opt-in, but a home whose record says the default installer placed it (a catalog that
+    listed it ``default: true``) reached it before the first start's migration ran. The migration must not
+    install it again (a removal sticks), but must still keep the feishu_* tools off where core had them off.
+    A home that removed that copy while core still ran Feishu is told Feishu is off and how to get it back."""
     home = _home(tmp_path, env=_CREDS, config="_default_plugins_installed: [feishu]\n")
     if present:
         (home / "plugins" / "feishu").mkdir(parents=True)

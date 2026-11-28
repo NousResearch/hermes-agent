@@ -1693,7 +1693,7 @@ slash:
   backup:
     description: "状態スナップショットと共有可能なプロファイルアーカイブ (snapshot, export, import)"
   platforms:
-    description: "ゲートウェイ/メッセージングプラットフォームの状態を表示"
+    description: "メッセージングプラットフォームの状態を表示。失敗中のプラットフォームの再接続を一時停止・再開"
   copy:
     description: "最後のアシスタント応答をクリップボードにコピー"
   paste:

@@ -1693,7 +1693,7 @@ slash:
   backup:
     description: "Snapshot dello stato e archivi di profilo condivisibili (snapshot, export, import)"
   platforms:
-    description: "Mostra lo stato del gateway e delle piattaforme di messaggistica"
+    description: "Mostra lo stato delle piattaforme di messaggistica; sospendi o riprendi le riconnessioni di una piattaforma in errore"
   copy:
     description: "Copia l'ultima risposta dell'assistente negli appunti"
   paste:

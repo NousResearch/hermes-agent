@@ -11,6 +11,7 @@ import { translateNow } from '@/i18n/runtime'
 import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
 import { sessionTitle } from '@/lib/chat-runtime'
 import {
+  canonicalDesktopSlashCommand,
   type CommandsCatalogLike,
   type DesktopActionId,
   type DesktopCommandSurface,
@@ -21,6 +22,7 @@ import {
   isDesktopSlashCommand,
   resolveDesktopCommand
 } from '@/lib/desktop-slash-commands'
+import { submittedSlashName } from '@/lib/desktop-slash-names'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { type GuardedModelSwitchResult, surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
 import { applyReasoningSlashResult, reasoningSlashParams } from '@/lib/reasoning-slash'
@@ -1470,16 +1472,16 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       // The whole dispatcher: resolve the command's desktop surface, then act on
       // its kind. No per-command ladder — behavior lives in the registry.
       async function runSlash(commandText: string, sessionHint?: string, recordInput = true): Promise<void> {
-        const command = commandText.trim()
-        const { name, arg } = parseSlashCommand(command)
+        const typedCommand = commandText.trim()
+        const { name: typedName, arg } = parseSlashCommand(typedCommand)
 
-        if (!name) {
+        if (!typedName) {
           // The composer draft was already cleared on submit, and slash input
           // never lands in the Up-arrow history ring (it derives from sent user
           // messages) — so without this restore, any payload after a degenerate
           // slash (`/ text`, `/` + newline) is lost forever. Hand it back.
-          if (command.replace(/^\/+/, '').trim()) {
-            setComposerDraft(command)
+          if (typedCommand.replace(/^\/+/, '').trim()) {
+            setComposerDraft(typedCommand)
           }
 
           const sessionId = await ensureSessionId(sessionHint)
@@ -1491,6 +1493,10 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           return
         }
 
+        // A plugin's `/my_tool` typed as `/my-tool` runs under the spelling it registered (`_` and `-`
+        // are one character); the argument text is kept verbatim.
+        const name = submittedSlashName(`/${typedName}`, canonicalDesktopSlashCommand(`/${typedName}`)).slice(1)
+        const command = name === typedName ? typedCommand : `/${name}${typedCommand.replace(/^\/+\S+/, '')}`
         const ctx: SlashActionCtx = { arg, command, name, recordInput, sessionHint }
         // A retired name answers with the catalog's notice and runs nothing: no alias rewrite, no
         // skill routing. Without a catalog, slash.exec answers it the same way.

@@ -72,6 +72,17 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
     const parsed = parseSlashCommand(cmd)
     const argTail = parsed.arg ? ` ${parsed.arg}` : ''
 
+    // A retired name answers with its notice and runs nothing. Checked before the local table, a
+    // same-named user widget and alias/fuzzy expansion (which would widen `/platform` into
+    // `/platforms`). Without a catalog the backend's slash.exec answers it instead.
+    const retiredNotice = catalog?.retired?.[`/${normalizeSlashName(parsed.name)}`]
+
+    if (retiredNotice) {
+      sys(retiredNotice)
+
+      return true
+    }
+
     const countTyped = () => {
       if (typed) {
         reportSlashCommand(gw, parsed.name, sid)
@@ -116,17 +127,6 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
       if (err) {
         sys(err)
       }
-
-      return true
-    }
-
-    // A retired name answers with its notice and runs nothing — checked before alias/fuzzy
-    // expansion, which would otherwise widen `/platform` into `/platforms`. Without a catalog the
-    // backend's slash.exec answers it instead.
-    const retiredNotice = catalog?.retired?.[`/${normalizeSlashName(parsed.name)}`]
-
-    if (retiredNotice) {
-      sys(retiredNotice)
 
       return true
     }

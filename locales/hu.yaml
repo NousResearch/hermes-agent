@@ -1710,7 +1710,7 @@ slash:
   backup:
     description: "Állapot-pillanatképek és megosztható profilarchívumok (snapshot, export, import)"
   platforms:
-    description: "Az átjáró/üzenetküldő platformok állapotának megjelenítése"
+    description: "Üzenetküldő platformok állapota; egy hibázó platform újracsatlakozásainak szüneteltetése vagy folytatása"
   copy:
     description: "Az utolsó asszisztensválasz vágólapra másolása"
   paste:

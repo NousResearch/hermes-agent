@@ -1693,7 +1693,7 @@ slash:
   backup:
     description: "状态快照与可分享的配置档归档 (snapshot, export, import)"
   platforms:
-    description: "显示网关/消息平台状态"
+    description: "显示消息平台状态；暂停或恢复失败平台的重新连接"
   copy:
     description: "将最后一条助手回复复制到剪贴板"
   paste:

@@ -1693,7 +1693,7 @@ slash:
   backup:
     description: "狀態快照與可分享的設定檔封存 (snapshot, export, import)"
   platforms:
-    description: "顯示閘道／訊息平台狀態"
+    description: "顯示訊息平台狀態；暫停或恢復失敗平台的重新連線"
   copy:
     description: "將上一則助理回應複製到剪貼簿"
   paste:

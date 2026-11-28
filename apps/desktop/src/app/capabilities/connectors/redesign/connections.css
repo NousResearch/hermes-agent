@@ -975,10 +975,6 @@
   border-radius: var(--portal-radius-frame);
   background: var(--portal-settings-card);
 }
-
-:root[data-shell='portal'].dark .conn-card-surface {
-  background: color-mix(in srgb, var(--portal-raw-pure-white) 4%, transparent);
-}
 :root[data-shell='portal'] .conn-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

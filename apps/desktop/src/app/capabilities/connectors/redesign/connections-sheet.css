@@ -147,11 +147,6 @@
   border-radius: var(--portal-radius-frame);
   background: var(--portal-settings-card);
 }
-
-:root[data-shell='portal'].dark .conn-card {
-  background: color-mix(in srgb, var(--portal-raw-pure-white) 4%, transparent);
-}
-
 /* Light's settings card is a near-white wash; the sheet needs a solid card to separate from the
    elevated surface behind it. */
 :root[data-shell='portal']:not(.dark) .conn-card {
@@ -413,10 +408,6 @@
   border: 0;
   border-radius: var(--portal-radius-frame);
   background: var(--portal-settings-card);
-}
-
-:root[data-shell='portal'].dark .conn-tools-group-card {
-  background: color-mix(in srgb, var(--portal-raw-pure-white) 4%, transparent);
 }
 :root[data-shell='portal'] .conn-tool-row,
 :root[data-shell='portal'] .conn-tools-row {

@@ -273,11 +273,6 @@
   border-radius: var(--portal-radius-frame);
   background: var(--portal-settings-card);
 }
-
-:root[data-shell='portal'].dark .routines-banner {
-  background: color-mix(in srgb, var(--portal-raw-pure-white) 4%, transparent);
-}
-
 .routines-banner-text {
   display: grid;
   min-width: 0;
@@ -339,11 +334,6 @@
   border-radius: var(--portal-radius-frame);
   background: var(--portal-settings-card);
 }
-
-:root[data-shell='portal'].dark .routines-summary {
-  background: color-mix(in srgb, var(--portal-raw-pure-white) 4%, transparent);
-}
-
 .routines-summary-instruction {
   display: grid;
   min-width: 0;
@@ -418,11 +408,6 @@
   border-radius: var(--portal-radius-frame);
   background: var(--portal-settings-card);
 }
-
-:root[data-shell='portal'].dark .routines-runs-table {
-  background: color-mix(in srgb, var(--portal-raw-pure-white) 4%, transparent);
-}
-
 .routines-runs-table th {
   padding: 1rem 1rem 0.75rem;
   border-bottom: 1px solid var(--portal-stroke-divider);

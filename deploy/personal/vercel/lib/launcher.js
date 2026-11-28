@@ -75,6 +75,12 @@ export function createLauncher({env=process.env,fetchImpl=globalThis.fetch,getSa
       if(body.action==='status')return json(200,{status:sbx.status});
       if(body.action==='stop'){await sbx.update({ports:[]});await sbx.stop();return json(200,{status:'stopped'});}
       return json(200,{status:'running',url:await start(sbx,env,fetchImpl)});
-    }catch{return fail(503,'Falha no Sandbox. Confira projeto, snapshot e logs da Vercel. Se houver rota aberta inesperada, pare o Sandbox.');}
+    }catch(err){
+      const code=typeof err?.code==='string'&&/^[A-Z0-9_]{1,80}$/.test(err.code)?err.code:undefined;
+      const status=Number.isInteger(err?.status)?err.status:Number.isInteger(err?.statusCode)?err.statusCode:undefined;
+      const name=typeof err?.name==='string'&&/^[A-Za-z0-9_]{1,80}$/.test(err.name)?err.name:'Error';
+      console.error('Hermes Sandbox operation failed',{action:body.action,name,code,status,oidcPresent:Boolean(env.VERCEL_OIDC_TOKEN),explicitCredentialsPresent:Boolean(env.HERMES_VERCEL_TOKEN&&env.HERMES_VERCEL_TEAM_ID&&env.HERMES_VERCEL_PROJECT_ID)});
+      return fail(503,'Falha no Sandbox ('+[name,code,status].filter(Boolean).join(' / ')+'). Consulte os Runtime Logs da Vercel.');
+    }
   };
 }

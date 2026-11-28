@@ -770,6 +770,8 @@ def _remember_shown_band(session_id, band) -> None:
 # Window plans: the same per-session memory for the window notices (limit / now-using-credits / paused lines
 # and the 90% heads-ups), so a rebuilt agent does not re-show a line this session already showed.
 _WINDOW_NOTICE_KEYS = (CREDITS_WINDOW_PAYG_KEY, CREDITS_WINDOW_LIMIT_KEY, CREDITS_DEPLETED_KEY)
+# Every sticky line that describes the Nous account (the TTL heads-ups expire on their own).
+_ROUTE_BOUND_KEYS = (*_WINDOW_NOTICE_KEYS, CREDITS_USAGE_KEY, CREDITS_GRANT_SPENT_KEY)
 _seen_window_notices: dict = {}
 
 
@@ -904,12 +906,27 @@ def rewarm_pricing_before_depleted_notice(agent) -> bool:
     return True
 
 
+def clear_off_route_notices(agent) -> None:
+    """A turn off the Nous route: clear every Nous credits line once per agent. The viewer may still show one an
+    earlier agent of this session raised (a ``/model`` switch can retire the agent, and its latch goes with it);
+    nothing on this route would ever clear it. A key the viewer does not show clears nothing."""
+    if getattr(agent, "_credits_off_route_cleared", False) or getattr(agent, "notice_clear_callback", None) is None:
+        return  # no viewer bound yet (a session-open seed): the first turn's call clears
+    agent._credits_off_route_cleared = True
+    forget_session_notices(getattr(agent, "session_id", None))
+    for key in _ROUTE_BOUND_KEYS:
+        agent._emit_notice_clear(key)
+
+
 def seed_credits_at_session_start(agent) -> bool:
     """Hydrate agent._credits_state from the portal account (or a dev fixture) and fire the notice policy so
     warnings show at session OPEN (TUI/desktop "ready" and plain-CLI first-turn setup). Idempotent once a seed
     or real header populated _credits_state. Returns True iff it seeded this call. Never raises."""
     try:
-        if getattr(agent, "provider", "") != "nous" or getattr(agent, "_credits_state", None) is not None:
+        if getattr(agent, "provider", "") != "nous":
+            clear_off_route_notices(agent)
+            return False
+        if getattr(agent, "_credits_state", None) is not None:
             return False
         try:
             fixture = dev_fixture_credits_state()

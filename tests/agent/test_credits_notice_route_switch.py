@@ -1,5 +1,5 @@
-"""A Nous credits line belongs to the Nous route: a ``/model`` switch off Nous clears it, a switch between
-Nous models keeps it (agent/rate_limit_credits.py ``_reconcile_credits_after_switch``)."""
+"""A Nous credits line belongs to the Nous route: a ``/model`` switch off Nous clears it (in place, or through the
+agent the switch rebuilt), a switch between Nous models keeps it."""
 
 import time
 from unittest.mock import MagicMock, patch
@@ -35,7 +35,7 @@ def _switch(agent, model, provider, base_url):
 def test_switch_off_nous_clears_the_credits_line_and_forgets_the_account_state(depleted_nous_agent):
     agent, shown, cleared = depleted_nous_agent
     _switch(agent, "other-model", "custom", "https://other.example/v1")
-    assert cleared == ["credits.depleted"]
+    assert "credits.depleted" in cleared
     assert agent.get_credits_state() is None
     agent._emit_credits_notices()  # the next turn on the new route has nothing to show
     assert [n.key for n in shown] == ["credits.depleted"]
@@ -45,3 +45,15 @@ def test_switch_between_nous_models_keeps_the_credits_line(depleted_nous_agent):
     agent, _shown, cleared = depleted_nous_agent
     _switch(agent, "Hermes-4-405B", "nous", NOUS_URL)
     assert cleared == [] and agent.get_credits_state().depleted
+
+
+def test_an_agent_rebuilt_off_nous_clears_the_line_its_predecessor_showed():
+    """The gateway retires the agent on ``/model``; the viewer still shows the old agent's line until the new
+    agent's first turn clears it."""
+    from agent.credits_tracker import seed_credits_at_session_start
+    agent = _make_agent(provider="custom", base_url="https://other.example/v1")
+    cleared = []
+    agent.notice_callback, agent.notice_clear_callback = (lambda _n: None), cleared.append
+    seed_credits_at_session_start(agent)
+    seed_credits_at_session_start(agent)  # every turn calls it; the clear goes out once
+    assert cleared.count("credits.depleted") == 1 and "credits.window_limit" in cleared

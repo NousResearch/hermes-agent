@@ -18,9 +18,10 @@ from pathlib import Path
 
 from pm.filesystem import long_root
 
-_DIST_INFO_RE = re.compile(r"([A-Za-z0-9_.]+?)-\d[^-]*\.dist-info")
+_DIST_INFO_RE = re.compile(r"([A-Za-z0-9_.]+?)-(\d[^-]*)\.dist-info")
 _REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)")
 _REQ_EXTRAS_RE = re.compile(r"^\s*[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?\s*\[([^\]]+)\]")
+_REQ_PIN_RE = re.compile(r"^\s*[A-Za-z0-9][A-Za-z0-9._-]*\s*(?:\[[^\]]*\])?\s*\(?\s*==\s*([A-Za-z0-9_.!+-]+)\s*\)?\s*$")
 
 
 def _normalized(name: str) -> str:
@@ -40,6 +41,12 @@ def _parse_requirement_extras(spec: str) -> set[str]:
     return {_normalized(item.strip()) for item in match.group(1).split(",") if item.strip()}
 
 
+def _parse_requirement_pin(spec: str) -> str | None:
+    """The version a lone ``==`` specifier names; None for a range, a wildcard or no specifier."""
+    match = _REQ_PIN_RE.match(spec)
+    return match.group(1) if match else None
+
+
 def lock_package_names(source_repo: Path) -> set[str]:
     """Dist names the lock can resolve; the exactness contract for a cache."""
     import tomllib
@@ -55,10 +62,10 @@ def build_system_package_names(source_repo: Path) -> set[str]:
     backends from ``build-system.requires`` even when those packages are not
     runtime dependencies in ``uv.lock`` (for example, ``wheel``).
     """
-    return set(_build_system_requirements(source_repo))
+    return {name for name, _pin in _build_system_requirements(source_repo)}
 
 
-def _build_system_requirements(source_repo: Path) -> dict[str, set[str]]:
+def _build_system_requirements(source_repo: Path) -> dict[tuple[str, str | None], set[str]]:
     pyproject = source_repo / "pyproject.toml"
     if not pyproject.is_file():
         return {}
@@ -68,13 +75,14 @@ def _build_system_requirements(source_repo: Path) -> dict[str, set[str]]:
     raw_requires = data.get("build-system", {}).get("requires", ())
     if not isinstance(raw_requires, list):
         return {}
-    reqs: dict[str, set[str]] = {}
+    reqs: dict[tuple[str, str | None], set[str]] = {}
     for item in raw_requires:
         if not isinstance(item, str):
             continue
-        name = _parse_requirement_name(item)
+        req_part = item.partition(";")[0]
+        name = _parse_requirement_name(req_part)
         if name is not None:
-            reqs.setdefault(name, set()).update(_parse_requirement_extras(item))
+            reqs.setdefault((name, _parse_requirement_pin(req_part)), set()).update(_parse_requirement_extras(req_part))
     return reqs
 
 
@@ -111,44 +119,51 @@ def _marker_value(node: ast.expr, extra: str) -> bool | None:
     return _normalized(literals[0]) == extra
 
 
-def _metadata_requires(metadata_path: Path, active_extras: set[str]) -> dict[str, set[str]]:
+def _metadata_requires(metadata_path: Path, active_extras: set[str]) -> dict[tuple[str, str | None], set[str]]:
     """Return non-optional (plus requested-extra) ``Requires-Dist`` targets from METADATA."""
     try:
         headers = HeaderParser().parsestr(metadata_path.read_text(encoding="utf-8", errors="replace"))
     except OSError:
         return {}
-    deps: dict[str, set[str]] = {}
+    deps: dict[tuple[str, str | None], set[str]] = {}
     for spec in headers.get_all("Requires-Dist") or ():
         req_part, _, marker = spec.partition(";")
         if marker and not _marker_may_hold(marker, active_extras):
             continue
         name = _parse_requirement_name(req_part)
         if name is not None:
-            deps.setdefault(name, set()).update(_parse_requirement_extras(req_part))
+            deps.setdefault((name, _parse_requirement_pin(req_part)), set()).update(_parse_requirement_extras(req_part))
     return deps
 
 
 def _expand_build_requires(
-    dist_info_by_name: dict[str, list[Path]],
-    roots: dict[str, set[str]],
+    dist_info_by_name: dict[str, list[tuple[str, Path]]],
+    roots: dict[tuple[str, str | None], set[str]],
 ) -> set[str]:
-    """Expand ``[build-system].requires`` through cached ``METADATA`` ``Requires-Dist``."""
-    seen: dict[str, set[str]] = {}
-    queue: list[tuple[str, set[str]]] = [(name, set(extras)) for name, extras in roots.items()]
+    """Expand ``[build-system].requires`` through cached ``METADATA`` ``Requires-Dist``.
+
+    An exact ``==`` pin reads only its own cached version, so an older backend's dependencies
+    don't outlive a bump. A range, or a pin with no cached match, reads every cached version:
+    without ``packaging`` there is no PEP 440 matching here, and the prune fails open.
+    """
+    seen: dict[tuple[str, str | None], set[str]] = {}
+    queue = [(req, set(extras)) for req, extras in roots.items()]
     while queue:
-        name, extras = queue.pop()
-        prev = seen.get(name)
+        req, extras = queue.pop()
+        prev = seen.get(req)
         if prev is not None and extras <= prev:
             continue
         merged = extras if prev is None else (prev | extras)
-        seen[name] = merged
-        for dist_info in dist_info_by_name.get(name, ()):
+        seen[req] = merged
+        name, pin = req
+        cached = dist_info_by_name.get(name, [])
+        pinned = [dist_info for version, dist_info in cached if version == pin]
+        for dist_info in pinned or [dist_info for _version, dist_info in cached]:
             meta = dist_info / "METADATA"
             if not meta.is_file():
                 continue
-            for dep_name, dep_extras in _metadata_requires(meta, merged).items():
-                queue.append((dep_name, dep_extras))
-    return set(seen)
+            queue.extend(_metadata_requires(meta, merged).items())
+    return {name for name, _pin in seen}
 
 
 def _drop_dangling_links(cache: Path) -> int:
@@ -182,7 +197,7 @@ def prune_uv_cache_to_lock(cache: Path, source_repo: Path) -> int:
     build_roots = _build_system_requirements(source_repo)
 
     buckets: list[tuple[Path, str | None]] = []
-    dist_info_by_name: dict[str, list[Path]] = {}
+    dist_info_by_name: dict[str, list[tuple[str, Path]]] = {}
     archive = cache / "archive-v0"
     if archive.is_dir():
         for bucket in archive.iterdir():
@@ -193,7 +208,7 @@ def prune_uv_cache_to_lock(cache: Path, source_repo: Path) -> int:
                 match = _DIST_INFO_RE.match(marker_file.name)
                 if match:
                     name = _normalized(match.group(1))
-                    dist_info_by_name.setdefault(name, []).append(marker_file)
+                    dist_info_by_name.setdefault(name, []).append((match.group(2), marker_file))
                     break
             buckets.append((bucket, name))
 

@@ -153,6 +153,43 @@ def test_prune_keeps_a_build_dependency_unless_its_marker_needs_an_unrequested_e
     assert (cache / "archive-v0" / "b-backend").is_dir()
 
 
+@pytest.mark.parametrize("requirement, old_deps_kept", [
+    ("backend==2.0", False),
+    ("backend (==2.0)", False),
+    ("backend==2.0; python_version >= '3.8'", False),
+    ("backend>=1", True),  # a range reads every cached version: no PEP 440 matching here
+    ("backend==3.0", True),  # a pin with no cached match does too: the prune fails open
+])
+def test_prune_reads_a_pinned_build_dependency_from_its_own_cached_version(tmp_path, requirement, old_deps_kept):
+    """Greptile on #161256: a cache restored across a backend bump holds both versions, and the
+    old one's dependencies outlived the bump. ``helper==1.0`` checks the same for a transitive pin."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "uv.lock").write_text('[[package]]\nname = "runtime"\nversion = "1.0"\n', encoding="utf-8")
+    (repo / "pyproject.toml").write_text(f'[build-system]\nrequires = ["{requirement}"]\n', encoding="utf-8")
+    cache = tmp_path / "cache"
+    dists = {
+        "b-new": ("backend-2.0.dist-info", "helper==1.0"),
+        "b-old": ("backend-1.0.dist-info", "old-helper", "helper==1.0"),
+        "b-old-helper": ("old_helper-1.0.dist-info",),
+        "b-helper": ("helper-1.0.dist-info",),
+        "b-helper-old": ("helper-0.9.dist-info", "older-helper"),
+        "b-older-helper": ("older_helper-1.0.dist-info",),
+    }
+    for bucket, (dist_info, *requires) in dists.items():
+        path = cache / "archive-v0" / bucket / dist_info
+        path.mkdir(parents=True)
+        path.joinpath("METADATA").write_text(
+            "Metadata-Version: 2.1\n" + "".join(f"Requires-Dist: {req}\n" for req in requires), encoding="utf-8")
+
+    prune_uv_cache_to_lock(cache, repo)
+
+    assert (cache / "archive-v0" / "b-old-helper").is_dir() is old_deps_kept
+    assert not (cache / "archive-v0" / "b-older-helper").exists()
+    for bucket in ("b-new", "b-old", "b-helper", "b-helper-old"):  # the prune keeps a name's every version
+        assert (cache / "archive-v0" / bucket).is_dir()
+
+
 def test_exact_lock_prune_runs_without_third_party_packages(tmp_path):
     """CI's setup-pm post step runs ``pm.build_env --exact-lock`` from PM's empty command venv, so
     the prune and its marker reading must import nothing outside the standard library."""

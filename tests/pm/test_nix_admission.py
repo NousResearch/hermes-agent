@@ -1,6 +1,7 @@
 """A Nix package's environment is admitted against, never rebuilt (pm.nix_admission)."""
 from __future__ import annotations
 
+import importlib
 import shutil
 import json
 import os
@@ -177,6 +178,10 @@ def _distribution(site: Path, name: str, version: str, lines=()):
     info.mkdir(parents=True)
     (info / "METADATA").write_text("\n".join(
         ["Metadata-Version: 2.3", f"Name: {name}", f"Version: {version}", *lines]) + "\n", encoding="utf-8")
+    # importlib.metadata caches a directory's listing keyed on its mtime, which Linux takes from a
+    # coarse clock: a change inside the same tick as the last scan stays invisible. A Nix store
+    # environment never changes under a running process; these tests change it on purpose.
+    importlib.invalidate_caches()
 
 
 def test_missing_reports_extras_against_the_installed_core(tmp_path, monkeypatch):

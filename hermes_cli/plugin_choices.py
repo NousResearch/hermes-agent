@@ -70,6 +70,20 @@ def _options(choices: list[Choice]) -> list[tuple[str, str, str]]:
     return options
 
 
+def ask_text(question: str) -> Optional[str]:
+    """Ask the user who ran the current slash command for a free-text reply (the clarify card's
+    typed-answer path; on Discord the card carries no buttons, so the next message answers it).
+    Returns the raw text, or None when nothing can ask here, the user never replies, or the
+    clarify timeout passes. Needs a sync slash-command handler, like :func:`ask_choice`."""
+    asker = _ASKER.get()
+    if asker is None or _running_on_loop():
+        if _running_on_loop():
+            logger.warning("ask_text needs a sync slash-command handler: an async one would block the "
+                           "event loop that delivers the answer; returning None")
+        return None
+    return asker(str(question), [])
+
+
 def _running_on_loop() -> bool:
     try:
         asyncio.get_running_loop()

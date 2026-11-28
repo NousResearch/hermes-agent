@@ -41,6 +41,12 @@ def _ask_chat(runner, source, session_key, loop, question, labels) -> Optional[s
     if adapter is None:
         return None
     clarify_id = uuid.uuid4().hex[:10]
+    # Discord-only branding directive (``EMBED::<title>::<thumbnail>``): strip it for every other
+    # surface so it never renders as literal text on Telegram/Slack/etc.
+    adapter_name = type(adapter).__name__.lower()
+    if question.startswith("EMBED::") and "discord" not in adapter_name and \
+            "discord" not in type(adapter).__module__.lower():
+        question = question.partition("\n")[2]
     send = dict(chat_id=source.chat_id, question=question, choices=labels, clarify_id=clarify_id,
                 session_key=session_key, metadata=runner._thread_metadata_for_source(source))
     clarify_gateway.register(clarify_id, session_key, question, labels)

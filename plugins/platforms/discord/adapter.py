@@ -4026,7 +4026,7 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
 
     # --- /voice panel ---
 
-    def get_voice_channel_info(self, guild_id: int) -> Optional[Dict[str, Any]]:
+    def get_voice_channel_info(self, guild_id: int) -> Optional[dict[str, Any]]:
         """Voice channel info (name, members, count, who is speaking) or None when not connected."""
         vc = self._voice_clients.get(guild_id)
         if not vc or not vc.is_connected():
@@ -4057,7 +4057,7 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
             "members": members_info, "speaking_count": len(speaking_user_ids),
         }
 
-    def _voice_panel_state(self, guild_id: Optional[int] = None) -> Dict[str, Any]:
+    def _voice_panel_state(self, guild_id: Optional[int] = None) -> dict[str, Any]:
         """Snapshot the ``/voice`` panel renders: connection, participants, auto-leave timeout."""
         if guild_id is None:
             guild_id = next(iter(self._voice_clients), None)
@@ -4110,9 +4110,9 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
         return seconds
 
     async def send_voice_panel(
-        self, chat_id: str, mode: str, on_action, metadata: Optional[Dict[str, Any]] = None,
+        self, chat_id: str, mode: str, on_action, metadata: Optional[dict[str, Any]] = None,
         notice: str = "",
-    ) -> "SendResult":
+    ) -> SendResult:
         """Send the ``/voice`` button panel.
 
         ``on_action(chat_id, value)`` runs a click and returns the refreshed card as
@@ -4126,7 +4126,7 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
         if notice:
             status = f"{notice}\n{status}"
 
-        sent: Dict[str, Any] = {}
+        sent: dict[str, Any] = {}
 
         def _build(_channel):
             embed = _voice_panel_embed(mode, state, status)
@@ -4898,11 +4898,31 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
                 _DISCORD_MAX_APP_COMMANDS,
                 dropped_over_cap,
             )
+        self._verify_protected_commands(tree)
         # Opt-in UX only: hide slash commands from non-admins; real gate is _check_slash_authorization.
         if _scoped_gate_env("DISCORD_HIDE_SLASH_COMMANDS", "false").lower() in {
             "true", "1", "yes", "on",
         }:
             self._apply_owner_only_visibility(tree)
+
+    # Commands that have gone missing before (hand-patched hooks dropped by `hermes update`,
+    # or a name collision silently losing the registration race) — loud enough to notice
+    # instead of discovering it the next time someone tries to use one.
+    _PROTECTED_COMMAND_NAMES = ("sesh", "vc", "model")
+
+    def _verify_protected_commands(self, tree) -> None:
+        try:
+            registered = {cmd.name for cmd in tree.get_commands()}
+        except Exception as e:
+            logger.warning("[%s] could not verify protected slash commands: %s", self.name, e)
+            return
+        missing = [name for name in self._PROTECTED_COMMAND_NAMES if name not in registered]
+        if missing:
+            logger.error(
+                "[%s] protected slash command(s) failed to register: %s — these will be "
+                "missing from Discord until this is fixed and the gateway restarts. "
+                "See Z:/HERMES/.hermes/nitesesh/REAPPLY.md if 'sesh' is among them.",
+                self.name, ", ".join(missing))
 
     def _apply_owner_only_visibility(self, tree) -> None:
         """Set default_member_permissions=0 on every registered slash command.
@@ -6047,12 +6067,31 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
                 return " ".join(_flatten_choice(x) for x in c).strip()
             return str(c).strip()
 
+        # A plugin command can brand its card: a question beginning ``EMBED::<title>::<thumbnail-url>``
+        # sets the embed's title and thumbnail; the body after the first newline is the question.
+        embed_title_override: Optional[str] = None
+        embed_thumbnail_url: Optional[str] = None
+        if str(question or "").startswith("EMBED::"):
+            head, _sep, tail = str(question).partition("\n")
+            parts = head.split("::")
+            if len(parts) >= 3 and parts[2].strip():
+                embed_title_override = parts[1].strip()[:_DISCORD_EMBED_TITLE_LIMIT]
+                embed_thumbnail_url = parts[2].strip()
+                question = tail
+
         def _build(_channel):
             # Header-only card (same rule as the exec approval prompt): the question and hint live
             # in content only, so embed-rendering clients don't see them twice (#114693).
             clarify_title = t("platform.discord.prompt.clarify_title")
-            embed = discord.Embed(
-                title=_truncate_discord_component_text(f"❓ {clarify_title}", _DISCORD_EMBED_TITLE_LIMIT), color=discord.Color.orange())
+            if embed_title_override:
+                embed = discord.Embed(
+                    title=_truncate_discord_component_text(embed_title_override, _DISCORD_EMBED_TITLE_LIMIT),
+                    color=discord.Color.orange())
+                if embed_thumbnail_url:
+                    embed.set_thumbnail(url=embed_thumbnail_url)
+            else:
+                embed = discord.Embed(
+                    title=_truncate_discord_component_text(f"❓ {clarify_title}", _DISCORD_EMBED_TITLE_LIMIT), color=discord.Color.orange())
             # 5 buttons × 5 rows = 25; one slot is reserved for "Other".
             clean_choices = [s for s in (_flatten_choice(c) for c in (choices or [])) if s][:24]
             if clean_choices:

@@ -19,11 +19,13 @@ from gateway.platforms.base import EphemeralReply
 def chat_process_ids(session_keys: Iterable[str]) -> frozenset[str]:
     """The running processes spawned under any of ``session_keys``, fixed NOW: taken before the stop
     yields or releases the session, so a turn that claims the chat afterwards keeps its own processes."""
+    from tools.environments.sandbox_scope import sandbox_visible
     from tools.process_registry import process_registry
     keys = {k for k in session_keys if k}
-    with process_registry._lock:
-        return frozenset(p.id for p in process_registry._running.values()
-                         if p.session_key in keys and not p.exited)
+    with process_registry._lock:  # an exited parent whose scope stop failed is retried, as kill_all does
+        return frozenset(p.id for p in (*process_registry._running.values(), *process_registry._finished.values())
+                         if p.session_key in keys and sandbox_visible(p.sandbox_key)
+                         and (not p.exited or p._scope_stop_pending))
 
 
 def _kill(ids: frozenset[str]) -> int:

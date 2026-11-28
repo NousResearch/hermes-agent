@@ -494,10 +494,21 @@ def _builtin_session(provider: str, stt_config: dict[str, Any], language: Option
     return None
 
 
+def _plugin_provider(provider: str):
+    """The registered STT plugin for *provider*, loading plugins first (a fresh process may not have)."""
+    from agent.transcription_registry import get_provider
+    from hermes_cli.plugins import _ensure_plugins_discovered
+    _ensure_plugins_discovered()
+    registered = get_provider(provider)
+    if registered is None:
+        _ensure_plugins_discovered(force=True)
+        registered = get_provider(provider)
+    return registered
+
+
 def _plugin_session(provider: str, language: Optional[str], prompt: Optional[str],
                     on_partial: Optional[PartialCallback]) -> Optional[StreamingSession]:
-    from agent.transcription_registry import get_provider
-    registered = get_provider(provider)
+    registered = _plugin_provider(provider)
     if registered is None or not registered.streaming_capable:
         return None
     return _PluginSession(provider, registered.open_stream_session(language=language, prompt=prompt), on_partial)
@@ -512,8 +523,7 @@ def streaming_available(stt_config: Optional[dict[str, Any]] = None) -> bool:
     provider = tt._get_provider(cfg)
     if provider in STREAMING_PROVIDERS:
         return _builtin_session(provider, cfg, None, None, None) is not None
-    from agent.transcription_registry import get_provider
-    registered = get_provider(provider)
+    registered = _plugin_provider(provider)
     return bool(registered is not None and registered.streaming_capable)
 
 

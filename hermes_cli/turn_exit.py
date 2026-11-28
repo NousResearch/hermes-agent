@@ -14,12 +14,9 @@ TERMINAL_PROVIDER_REASONS = frozenset({
 # Consent refusal detection (#160963): the gate's OWN return text is the
 # authority. ``turn_finalizer`` stamps ``consent_refused`` on the turn result from the
 # turn's gate-refused tool results (``make_tool_result_message`` classifies them, anchored
-# on ``BLOCKED`` + ``NOT consented`` — every approval/protected-write gate emits both), so
-# a headless worker that hit a gate is booked ``needs_input`` whether the turn failed or
-# completed past the refusal, and model prose can never spoof it (prose is never a tool
-# result). The prose fallback below covers a refusal whose result message was dropped
-# (interrupt projections): only on a genuinely failed turn, and only on the anchor phrase
-# every gate emits.
+# on ``BLOCKED`` + ``NOT consented`` — every human-answer gate emits both), so a headless
+# worker that hit a gate is booked ``needs_input`` whether the turn failed or completed
+# past the refusal, and model prose can never spoof it (prose is never a tool result).
 
 
 def turn_exit_code(
@@ -57,9 +54,7 @@ def turn_exit_code(
         # "completed" turn after a refusal still owes the human an answer). Evaluated
         # AFTER the walls: a failed turn on a quota wall requeues even when a refusal
         # happened earlier in the turn.
-        if result.get("consent_refused") or (
-                result.get("failed")
-                and "NOT consented" in str(result.get("final_response") or "")):
+        if result.get("consent_refused"):
             from hermes_cli.kanban_db import KANBAN_NEEDS_INPUT_EXIT_CODE
             return KANBAN_NEEDS_INPUT_EXIT_CODE
     if not (result.get("failed") or result.get("partial") or result.get("completed") is False):

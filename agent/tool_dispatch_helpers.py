@@ -444,10 +444,10 @@ _CONSENT_REFUSAL_MARKER = "NOT consented"
 def gate_refusal_parts(content: Any) -> tuple[Optional[str], str]:
     """``(status, error)`` a gate-refused tool result carries: the JSON error envelope's
     fields (``tool_error`` → ``{"error": ...}``, ``_error_json`` → ``{..., "status":
-    "blocked"}``), or ``("", raw text)`` for a bare ``BLOCKED``-prefixed result; a leading
+    "blocked"}``), or ``(None, raw text)`` for a bare ``BLOCKED``-prefixed result; a leading
     object is parsed so subdirectory hints appended after the envelope still classify
-    (#160963). ``("", "")`` when the content carries no refusal envelope at all. Shared by
-    the consent classifier here and the compressor's refused-tool summarizer."""
+    (#160963). ``(None, "")`` when the content carries no refusal envelope at all. Shared
+    by the consent classifier here and the compressor's refused-tool summarizer."""
     if not isinstance(content, str):
         return None, ""
     stripped = content.lstrip()

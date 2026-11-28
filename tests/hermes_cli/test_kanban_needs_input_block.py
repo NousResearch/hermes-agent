@@ -173,13 +173,13 @@ def test_exit_policy_completed_turn_with_stale_failure_reason_exits_0():
     assert turn_exit_code(result, kanban_worker=True) == 0
 
 
-def test_exit_policy_prose_fallback_needs_a_failed_turn():
-    """The anchor phrase in a failed final response still books 79 (interrupt
-    projections can drop the tool result); prose on a clean completion never does."""
+def test_exit_policy_prose_never_books_needs_input():
+    """The typed flag is the only consent signal: model prose quoting the anchor — on a
+    failed or completed turn — never books 79 (round-3/round-4 reviews)."""
     failed = {"failed": True, "completed": False,
               "final_response": "the write guard said the user has NOT consented to this write",
               "messages": []}
-    assert turn_exit_code(failed, kanban_worker=True) == kb.KANBAN_NEEDS_INPUT_EXIT_CODE
+    assert turn_exit_code(failed, kanban_worker=True) == 1
     completed = {"completed": True, "failed": False,
                  "final_response": "the log earlier said the user has NOT consented (quoted)",
                  "messages": []}
@@ -217,17 +217,17 @@ def test_envelope_with_trailing_text_still_classifies():
     assert message["_consent_refusal"] is True
 
 
-def test_unattended_block_message_classifies():
-    """The cron/unattended deny template carries the anchor: a config-policy deny with a
-    sanctioned alternative parks nothing, but the no-human blocks book needs_input."""
+def test_unattended_config_deny_does_not_book_needs_input():
+    """A deny-mode denial is the operator's config answering the question — the model
+    routes around it, so it must NOT park the card on a human (#160963 round-4)."""
     from tools.approval import _CRON_CTX
     text = _CRON_CTX.block_message(
         "dangerous command flagged", noun="flagged actions",
         advice="Find an alternative approach that avoids this command.")
     assert text.startswith("BLOCKED:")
-    assert "NOT consented" in text
-    assert content_refuses_consent(text) is True
-    assert content_refuses_consent(json.dumps({"error": text})) is True
+    assert "NOT consented" not in text
+    assert content_refuses_consent(text) is False
+    assert content_refuses_consent(json.dumps({"error": text})) is False
 
 
 def test_gate_refusal_text_falls_back_to_the_raw_shape():

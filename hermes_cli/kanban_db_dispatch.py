@@ -1395,7 +1395,7 @@ def detect_crashed_workers(conn: sqlite3.Connection, board: Optional[str] = None
             (sentences[0] + ".") if sentences else "consent refusal.")
         # Unblocking alone cannot clear the gate: the human must answer it, change the
         # task, or change the approvals mode — say so on the block itself (#160963).
-        refusal_reason += (" Unblocking alone re-runs into the same gate: do the write "
+        refusal_reason += (" Unblocking alone re-runs into the same gate: do the action "
                            "yourself, change the task, or set the approvals mode.")
         # No failure budget, no breaker trip: the refusal is a human-resolvable condition.
         if not _kb.block_task(conn, task_id, kind="needs_input", reason=refusal_reason,

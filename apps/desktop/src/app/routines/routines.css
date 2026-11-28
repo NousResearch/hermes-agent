@@ -75,61 +75,58 @@
   line-height: 1.4;
 }
 
-/* The agent a routine belongs to (1081:29517): a quiet tag, the agent's own name. */
+/* The agent a routine belongs to (1081:29517): quiet uppercase mono, no box border. */
 /* A block, not a flex box: an ellipsis only ends text that is the box's own inline content. It gives
    a long name at most 9rem and never more than 45% of its row, so the routine's name keeps the rest. */
 .routines-agent-tag {
   display: inline-block;
   max-width: min(9rem, 45%);
-  height: 1rem;
   flex-shrink: 0;
   overflow: hidden;
-  padding-inline: 0.3125rem;
-  border: 1px solid var(--portal-stroke-control);
-  border-radius: var(--portal-radius-chip);
-  background: var(--portal-surface-control);
-  color: var(--ui-text-secondary);
-  font-size: var(--portal-type-caption-size);
+  color: var(--portal-text-quaternary);
+  font-family: var(--portal-font-mono);
+  font-size: var(--portal-type-micro-size);
   font-weight: var(--portal-weight-regular);
-  letter-spacing: var(--portal-tracking-caption);
-  /* token-exempt: the 1rem box less its 1px strokes, one centred line */
-  line-height: calc(1rem - 2px);
+  letter-spacing: var(--portal-tracking-ui);
+  line-height: 1.2;
   text-overflow: ellipsis;
+  text-transform: uppercase;
   white-space: nowrap;
 }
 
-/* ── Status chip (1098:8480): 9px uppercase, each status ink on its own tint ── */
+/* ── Status chip (1098:8480 / 1383:21029): crisp 10px mono uppercase pills ── */
 
 .routines-chip {
   display: inline-flex;
-  height: 0.875rem;
+  height: 1.25rem;
   flex-shrink: 0;
   align-items: center;
-  padding-inline: 0.25rem;
+  padding-inline: 0.375rem;
   border-radius: var(--portal-radius-chip);
   background: var(--portal-raw-ink-8);
   color: var(--ui-text-secondary);
-  font-family: var(--portal-font-body);
-  font-size: var(--portal-type-chip-size);
+  font-family: var(--portal-font-mono);
+  font-size: var(--portal-type-micro-size);
   font-weight: var(--portal-weight-medium);
-  letter-spacing: var(--portal-tracking-chip);
+  letter-spacing: var(--portal-tracking-caption);
   line-height: 1;
   text-transform: uppercase;
   white-space: nowrap;
 }
 
 .routines-chip[data-tone='good'] {
-  background: color-mix(in srgb, var(--portal-status-online) 14%, transparent);
-  color: var(--portal-status-online);
+  background: color-mix(in srgb, var(--portal-status-online) 82%, var(--portal-raw-black));
+  color: var(--portal-raw-black);
 }
 
 .routines-chip[data-tone='warn'] {
+  background: color-mix(in srgb, var(--portal-status-pending) 16%, transparent);
   color: var(--portal-status-pending);
 }
 
 .routines-chip[data-tone='bad'] {
-  background: var(--portal-surface-danger-hover);
-  color: var(--portal-text-danger);
+  background: color-mix(in srgb, var(--portal-surface-danger-solid) 82%, var(--portal-raw-black));
+  color: var(--portal-raw-white);
 }
 
 /* RUNNING wears the DEFAULT chip's brand treatment (877:4260), as on History. */
@@ -138,7 +135,6 @@
   box-shadow: inset 0 0 0 0.5px var(--portal-text-brand);
   color: var(--ui-text-primary);
 }
-
 /* ── "<name> deleted." with Undo (1406:24625): the stage's first row, above the breadcrumb ── */
 
 .routines-deleted {
@@ -175,6 +171,7 @@
   align-items: center;
   gap: 0.375rem;
   margin-bottom: 0.75rem;
+  padding-inline: 2rem;
   color: var(--ui-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-micro-size);
@@ -182,7 +179,6 @@
   line-height: 1.4;
   text-transform: uppercase;
 }
-
 .routines-breadcrumb > button {
   font: inherit;
   letter-spacing: inherit;
@@ -208,12 +204,17 @@
 /* The name and its status chip on the H1 line: a long name wraps, the chip rides its last line. The
    shared header keeps an H1 to one clipped line (portal-page-header.css); a routine's name is the
    person's own sentence, so here it wraps instead. */
+.routines-detail-header {
+  padding-inline: 2rem;
+}
+
 .routines-detail-header .portal-page-header-title > h1 {
   display: flex;
   min-width: 0;
   flex-wrap: wrap;
   align-items: center;
   column-gap: 0.75rem;
+  row-gap: 0.25rem;
   overflow: visible;
   white-space: normal;
 }
@@ -232,19 +233,21 @@
 .routines-detail-body {
   display: grid;
   min-width: 0;
-  gap: 1.5rem;
+  gap: 1.75rem;
 }
 
-/* A routine whose last run went wrong (1383:21029): the danger tint card, which run, its chip, the
-   reason in one plain sentence, and Retry. */
+/* A routine whose last run went wrong (1383:21029): surface card with danger stroke, 32px inset,
+   which run, its chip, the reason in one plain sentence, and Retry. */
 .routines-banner {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  padding: 0.75rem 0.75rem 0.75rem 1.25rem;
+  gap: 1.5rem;
+  padding: 1rem 2rem;
   border: 1px solid var(--portal-stroke-danger);
-  border-radius: var(--portal-radius-card);
-  background: var(--portal-surface-danger);
+  border-radius: var(--portal-radius-frame);
+  background:
+    linear-gradient(var(--portal-surface-danger), var(--portal-surface-danger)),
+    var(--portal-settings-card);
 }
 
 .routines-banner-text {
@@ -298,16 +301,16 @@
   user-select: text;
 }
 
-/* One card (1383:21029): the routine's own words on the left, its facts on the right. */
+/* One surface card (1383:21029): 15px radius, 32px inset, prompt on the left, facts on the right. */
 .routines-summary {
   display: grid;
   min-width: 0;
-  grid-template-columns: minmax(0, 1fr) minmax(12rem, 17rem);
-  gap: 1.5rem 2.5rem;
-  padding: 1.25rem 1.5rem;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-card);
-  background: var(--portal-surface-card);
+  grid-template-columns: minmax(0, 1fr) minmax(13rem, 16.5rem);
+  gap: 1.5rem 3rem;
+  padding: 1.5rem 2rem;
+  border-radius: var(--portal-radius-frame);
+  background: var(--portal-settings-card);
+  box-shadow: inset 0 1px 0 var(--portal-stroke-hairline);
 }
 
 .routines-summary-instruction {
@@ -315,23 +318,29 @@
   min-width: 0;
   align-content: start;
   justify-items: start;
-  gap: 0.75rem;
+  gap: 0.625rem;
 }
 
-.routines-summary h2,
-.routines-summary dt {
-  color: var(--ui-text-primary);
-  font-size: var(--portal-type-body-size);
-  font-weight: var(--portal-weight-medium);
+.routines-summary h2 {
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-regular);
   line-height: 1.4;
 }
 
-/* An agent's own words are mono (type.css). A long one folds at eight lines with Expand. */
+.routines-summary dt {
+  color: var(--ui-text-primary);
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.4;
+}
+
+/* An agent's own words are mono 14px (1383:21029). A long one folds at eight lines with Expand. */
 .routines-summary-instruction > p {
   color: var(--ui-text-secondary);
   font-family: var(--portal-font-mono);
-  font-size: var(--portal-type-ui-size);
-  line-height: 1.4;
+  font-size: var(--portal-type-body-size);
+  line-height: 1.55;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -347,26 +356,27 @@
   display: grid;
   min-width: 0;
   align-content: start;
-  gap: 1.25rem;
+  gap: 1rem;
   margin: 0;
 }
 
 .routines-summary-facts dd {
-  margin: 0.25rem 0 0;
+  margin: 0.125rem 0 0;
   color: var(--ui-text-secondary);
   font-family: var(--portal-font-mono);
-  font-size: var(--portal-type-ui-size);
-  line-height: 1.4;
+  font-size: var(--portal-type-body-size);
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
-/* ── Run history: When · Duration · Outcome, the row's action on hover, focus and touch ── */
+/* ── Run history (1383:21029): 15px card, 32px inset, one divider only under the header ── */
 
 .routines-section-title {
-  margin-bottom: 0.75rem;
-  color: var(--ui-text-primary);
-  font-size: var(--portal-type-section-size);
-  font-weight: var(--portal-weight-medium);
+  margin-bottom: 1rem;
+  padding-inline: 2rem;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-semibold);
   line-height: 1.4;
 }
 
@@ -375,15 +385,17 @@
   border-collapse: separate;
   border-spacing: 0;
   overflow: hidden;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-card);
-  background: var(--portal-surface-card);
+  border-radius: var(--portal-radius-frame);
+  background: var(--portal-settings-card);
+  box-shadow: inset 0 1px 0 var(--portal-stroke-hairline);
 }
 
 .routines-runs-table th {
-  padding: 0.75rem 1rem 0.5rem;
+  padding: 1rem 1rem 0.75rem;
+  border-bottom: 1px solid var(--portal-stroke-divider);
   color: var(--ui-text-tertiary);
-  font-size: var(--portal-type-caption-size);
+  font-family: var(--portal-font-mono);
+  font-size: var(--portal-type-micro-size);
   font-weight: var(--portal-weight-regular);
   letter-spacing: var(--portal-tracking-caption);
   line-height: 1.4;
@@ -393,23 +405,37 @@
 }
 
 .routines-runs-table td {
-  height: 3rem;
-  padding: 0.375rem 1rem;
-  border-top: 1px solid var(--portal-stroke-divider);
+  height: 2.75rem;
+  padding: 0.4375rem 1rem;
   color: var(--ui-text-primary);
-  font-size: var(--portal-type-ui-size);
+  font-size: var(--portal-type-body-size);
   line-height: 1.4;
   vertical-align: middle;
 }
 
+.routines-runs-table :is(th, td):first-child {
+  padding-inline-start: 2rem;
+}
+
+.routines-runs-table :is(th, td):last-child {
+  padding-inline-end: 2rem;
+}
+
 .routines-runs-table thead td {
-  border-top: 0;
+  border-bottom: 1px solid var(--portal-stroke-divider);
+}
+
+.routines-runs-table tbody tr:first-child td {
+  padding-top: 0.625rem;
+}
+
+.routines-runs-table tbody tr:last-child td {
+  padding-bottom: 0.75rem;
 }
 
 .routines-runs-row:hover td {
   background: var(--portal-surface-row-hover);
 }
-
 .routines-runs-muted {
   color: var(--ui-text-tertiary);
 }
@@ -903,6 +929,12 @@ button.routines-template:focus-visible {
 
 /* ── Compact (breakpoints.ts: max-width 639.98px) ── */
 @media (max-width: 639.98px) {
+  .routines-breadcrumb,
+  .routines-detail-header,
+  .routines-section-title {
+    padding-inline: 0;
+  }
+
   .routines-summary {
     grid-template-columns: minmax(0, 1fr);
     padding: 1rem;
@@ -910,17 +942,18 @@ button.routines-template:focus-visible {
 
   .routines-banner {
     flex-wrap: wrap;
-    padding-inline-start: 1rem;
+    padding: 0.875rem 1rem;
   }
 
   .routines-banner-text {
     flex-basis: 100%;
   }
 
-  .routines-runs-table :is(th, td) {
+  .routines-runs-table :is(th, td),
+  .routines-runs-table :is(th, td):first-child,
+  .routines-runs-table :is(th, td):last-child {
     padding-inline: 0.75rem;
   }
-
   .routines-sheet-scroll {
     padding: 3.5rem 1rem 1.5rem;
   }

@@ -386,6 +386,11 @@ gateway:
     more_untracked: "\n... 他 {count} 件"
     untracked_label: "**未追跡:**"
     truncated_note: "\n... (省略 — 全 {lines} 行。要約を見るには /diff --stat を使ってください)"
+  mute:
+    unmuted: "🔊 ミュートを解除しました — また聞いています。"
+    usage: "使い方: `/mute [duration]` — 例: `/mute`, `/mute 30m`, `/mute 2h`。"
+    muted_timed: "🔇 {remaining} ミュートしました。それまでこのチャットのメッセージは無視します — スラッシュコマンドは引き続き使え、`/mute` で早めに解除できます。"
+    muted_indefinite: "🔇 ミュートしました。`/mute` を送るまでこのチャットのメッセージは無視します — スラッシュコマンドは引き続き使えます。"
   set_home:
     save_failed: "ホームチャンネルを保存できませんでした: {error}"
     success: "✅ ホームチャンネルを **{name}** (ID: {chat_id}) に設定しました。\nCron ジョブとプラットフォーム間メッセージはここに配信されます。"
@@ -559,6 +564,9 @@ gateway:
     label_cost_included: "コスト: 含まれています"
     label_context: "コンテキスト: {used} / {total} ({pct}%)"
     label_compressions: "圧縮回数: {count}"
+    label_prompt_cache: "プロンプトキャッシュ: {state}"
+    cache_live: "有効、残り {remaining}（{until} まで）"
+    cache_cold: "期限切れ（次のメッセージでプロンプト全体を再処理します）"
     breakdown_header: "🧩 **コンテキスト内訳** _(推定)_"
     breakdown_line: "• {label}: 約{count} ({pct}%)"
     breakdown_cat_system_prompt: "システムプロンプト"
@@ -1022,8 +1030,6 @@ platform:
       video_failed: "⚠️ 動画の添付ファイルを送信できませんでした。"
       file_failed: "⚠️ 添付ファイル（{name}）を送信できませんでした。"
       attachment_failed: "⚠️ 添付ファイルを送信できませんでした。"
-  weixin:
-    voice_as_attachment: "[音声メッセージを添付ファイルとして送信]"
   signal:
     batch_pacing_notice: "（まだ画像があります — Signal のレート制限のため約 {wait} 待機します。バッチ {batch}/{total}）"
     wait_seconds: "{count} 秒"
@@ -2670,6 +2676,8 @@ cli:
     ctx_fallback: " 既定値"
     ctx_unknown: "ctx --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● 有効"
+    cache_cold: "○ 期限切れ"
     stash_header_one: "📌 スタッシュ（{count} 件）"
     stash_header_other: "📌 スタッシュ（{count} 件）"
     stash_footer: "↑↓ Enter=復元  D=削除  Esc"
@@ -3378,6 +3386,7 @@ cli:
     label_current_context: "現在のコンテキスト:"
     label_messages: "メッセージ:"
     label_compressions: "圧縮回数:"
+    label_prompt_cache: "プロンプトキャッシュ:"
   verbose:
     label_off: "ツール進行表示: オフ"
     detail_off: "サイレントモード。最終応答のみ表示します。"

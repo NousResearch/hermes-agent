@@ -389,6 +389,11 @@ gateway:
     more_untracked: "\n... és még {count}"
     untracked_label: "**Nem követett:**"
     truncated_note: "\n... (levágva — összesen {lines} sor; összegzéshez használd a /diff --stat parancsot)"
+  mute:
+    unmuted: "🔊 Némítás feloldva — újra figyelek."
+    usage: "Használat: `/mute [duration]` — pl. `/mute`, `/mute 30m`, `/mute 2h`."
+    muted_timed: "🔇 Némítva {remaining} időtartamra. Addig figyelmen kívül hagyom a csevegés üzeneteit — a perjeles parancsok továbbra is működnek, a `/mute` korábban feloldja."
+    muted_indefinite: "🔇 Némítva. Figyelmen kívül hagyom a csevegés üzeneteit, amíg nem küldöd a `/mute` parancsot — a perjeles parancsok továbbra is működnek."
   set_home:
     save_failed: "Nem sikerült menteni a kezdőcsatornát: {error}"
     success: "✅ Kezdőcsatorna beállítva: **{name}** (ID: {chat_id}).\nA cron-feladatok és a platformok közötti üzenetek ide érkeznek."
@@ -562,6 +567,9 @@ gateway:
     label_cost_included: "Költség: belefoglalva"
     label_context: "Kontextus: {used} / {total} ({pct}%)"
     label_compressions: "Tömörítések: {count}"
+    label_prompt_cache: "Prompt-gyorsítótár: {state}"
+    cache_live: "aktív, még {remaining} ({until}-ig)"
+    cache_cold: "hideg (a következő üzenet a teljes promptot újra feldolgozza)"
     breakdown_header: "🧩 **Kontextus-bontás** _(becsült)_"
     breakdown_line: "• {label}: ~{count} ({pct}%)"
     breakdown_cat_system_prompt: "Rendszerüzenet"
@@ -1036,8 +1044,6 @@ platform:
       video_failed: "⚠️ A videómellékletet nem sikerült kézbesíteni."
       file_failed: "⚠️ A fájlmellékletet nem sikerült kézbesíteni ({name})."
       attachment_failed: "⚠️ A mellékletet nem sikerült kézbesíteni."
-  weixin:
-    voice_as_attachment: "[hangüzenet mellékletként]"
   signal:
     batch_pacing_notice: "(További képek jönnek — ~{wait} szünet a Signal sebességkorlátja miatt, {batch}/{total} köteg.)"
     wait_seconds: "{count} mp"
@@ -2687,6 +2693,8 @@ cli:
     ctx_fallback: " alapértelmezett"
     ctx_unknown: "ctx --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● aktív"
+    cache_cold: "○ hideg"
     stash_header_one: "📌 Félretéve ({count} elem)"
     stash_header_other: "📌 Félretéve ({count} elem)"
     stash_footer: "↑↓ Enter=visszaállít  D=töröl  Esc"
@@ -3395,6 +3403,7 @@ cli:
     label_current_context: "Jelenlegi kontextus:"
     label_messages: "Üzenetek:"
     label_compressions: "Tömörítések:"
+    label_prompt_cache: "Prompt-gyorsítótár:"
   verbose:
     label_off: "Eszközfolyamat: KI"
     detail_off: "csendes mód, csak a végső válasz."

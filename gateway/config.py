@@ -217,6 +217,17 @@ def _getenv_str(name: str, default: str = "") -> str:
 
 _Platform__bundled_plugin_names: Optional[set] = None  # cached outside the enum: never a member
 _Platform__bundled_plugin_aliases: Optional[dict] = None  # manifest ``name:`` (lower) -> directory name
+_retired_platform_keys_cache: Optional[dict] = None
+
+
+def _retired_platform_keys() -> dict:
+    """Old bundled manifest names of platforms that left core -> their platform
+    (``hermes_cli.left_core_migration.retired_platform_keys``), read once per process."""
+    global _retired_platform_keys_cache
+    if _retired_platform_keys_cache is None:
+        from hermes_cli.left_core_migration import retired_platform_keys
+        _retired_platform_keys_cache = retired_platform_keys()
+    return _retired_platform_keys_cache
 
 
 def _bundled_platform_manifest_name(plugin_dir: Path) -> Optional[str]:
@@ -251,7 +262,6 @@ class Platform(Enum):
     WEBHOOK = "webhook"
     MSGRAPH_WEBHOOK = "msgraph_webhook"
     FEISHU = "feishu"
-    WEIXIN = "weixin"
     BLUEBUBBLES = "bluebubbles"
     QQBOT = "qqbot"
     RELAY = "relay"  # generic relay adapter fronted by the connector (EXPERIMENTAL)
@@ -274,6 +284,11 @@ class Platform(Enum):
                 # enable`` writes that key — so resolve it to the directory-name member that the
                 # registry and every value-based consumer key on.
                 return cls._value2member_map_.get(alias) or cls._add_pseudo_member(alias)
+            # The same key for a platform that has since left core: it names the catalog plugin's platform,
+            # which exists only once that plugin registers it.
+            value = _retired_platform_keys().get(value, value)
+            if value in cls._value2member_map_:
+                return cls._value2member_map_[value]
             with contextlib.suppress(Exception):
                 from gateway.platform_registry import platform_registry
                 registered = platform_registry.is_registered(value)
@@ -330,7 +345,7 @@ def platform_value(key: Any) -> str:
     if value in Platform._value2member_map_:
         return Platform._value2member_map_[value].value
     names, aliases = Platform._bundled_plugin_platforms()
-    return value if value in names else aliases.get(value, value)
+    return value if value in names else aliases.get(value) or _retired_platform_keys().get(value, value)
 
 
 # Built-in values snapshotted before any dynamic _missing_ lookup.
@@ -478,7 +493,6 @@ PLATFORM_TOKEN_ENV_NAMES: dict[Platform, str] = {
     Platform.SLACK: "SLACK_BOT_TOKEN",
     Platform.MATTERMOST: "MATTERMOST_TOKEN",
     Platform.MATRIX: "MATRIX_ACCESS_TOKEN",
-    Platform.WEIXIN: "WEIXIN_TOKEN",
 }
 
 
@@ -761,7 +775,7 @@ class GatewayConfig:
         if checker is not None:
             return bool(config.token or config.api_key) or checker(config)
         entry = _discovered_registry_entry(platform)
-        # ``config_connected_fn`` owns the token shortcut (Weixin needs token AND account_id).
+        # ``config_connected_fn`` owns the token shortcut (a plugin may need more than a token).
         if entry is not None and entry.config_connected_fn is not None:
             return entry.config_connected_fn(config)
         if config.token or config.api_key:

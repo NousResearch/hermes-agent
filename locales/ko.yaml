@@ -386,6 +386,11 @@ gateway:
     more_untracked: "\n... 외 {count}개"
     untracked_label: "**추적되지 않음:**"
     truncated_note: "\n... (잘림 — 총 {lines}줄. 요약은 /diff --stat을 사용하세요)"
+  mute:
+    unmuted: "🔊 음소거를 해제했습니다 — 다시 듣고 있습니다."
+    usage: "사용법: `/mute [duration]` — 예: `/mute`, `/mute 30m`, `/mute 2h`."
+    muted_timed: "🔇 {remaining} 동안 음소거했습니다. 그때까지 이 채팅의 메시지를 무시합니다 — 슬래시 명령은 계속 작동하며, `/mute`로 일찍 해제할 수 있습니다."
+    muted_indefinite: "🔇 음소거했습니다. `/mute`를 보낼 때까지 이 채팅의 메시지를 무시합니다 — 슬래시 명령은 계속 작동합니다."
   set_home:
     save_failed: "홈 채널 저장에 실패했습니다: {error}"
     success: "✅ 홈 채널이 **{name}**(ID: {chat_id})(으)로 설정되었습니다.\n크론 작업과 플랫폼 간 메시지가 여기로 전달됩니다."
@@ -559,6 +564,9 @@ gateway:
     label_cost_included: "비용: 포함됨"
     label_context: "컨텍스트: {used} / {total} ({pct}%)"
     label_compressions: "압축: {count}"
+    label_prompt_cache: "프롬프트 캐시: {state}"
+    cache_live: "활성, {remaining} 남음 ({until}까지)"
+    cache_cold: "만료됨 (다음 메시지에서 전체 프롬프트를 다시 처리합니다)"
     breakdown_header: "🧩 **컨텍스트 분석** _(추정치)_"
     breakdown_line: "• {label}: 약 {count} ({pct}%)"
     breakdown_cat_system_prompt: "시스템 프롬프트"
@@ -1022,8 +1030,6 @@ platform:
       video_failed: "⚠️ 동영상 첨부 파일을 전송할 수 없었어요."
       file_failed: "⚠️ 첨부 파일({name})을 전송할 수 없었어요."
       attachment_failed: "⚠️ 첨부 파일을 전송할 수 없었어요."
-  weixin:
-    voice_as_attachment: "[음성 메시지 첨부]"
   signal:
     batch_pacing_notice: "(이미지가 더 있어요 — Signal 요청 제한으로 약 {wait} 대기 중, 배치 {batch}/{total}.)"
     wait_seconds: "{count}초"
@@ -2670,6 +2676,8 @@ cli:
     ctx_fallback: " 기본값"
     ctx_unknown: "ctx --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● 활성"
+    cache_cold: "○ 만료"
     stash_header_one: "📌 스태시 ({count}개 항목)"
     stash_header_other: "📌 스태시 ({count}개 항목)"
     stash_footer: "↑↓ Enter=복원  D=삭제  Esc"
@@ -3378,6 +3386,7 @@ cli:
     label_current_context: "현재 컨텍스트:"
     label_messages: "메시지:"
     label_compressions: "압축 횟수:"
+    label_prompt_cache: "프롬프트 캐시:"
   verbose:
     label_off: "도구 진행 표시: OFF"
     detail_off: "조용한 모드, 최종 응답만 표시해요."

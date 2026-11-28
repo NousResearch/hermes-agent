@@ -17,7 +17,7 @@ import type { UsageLimit } from '@hermes/shared/plan-usage'
 import { STARTUP_IMAGE, STARTUP_QUERY } from '../config/env.js'
 import { STREAM_BATCH_MS } from '../config/timing.js'
 import { buildSetupRequiredSections, setupRequiredTitle } from '../content/setup.js'
-import { usageFromTick } from '../domain/usage.js'
+import { mergeUsage, usageFromTick } from '../domain/usage.js'
 import { t } from '../i18n/runtime.js'
 import { billingDialogCopy, usageLimitDialog } from '../lib/billingDialog.js'
 import { type ImageAttachment, stageImagePath } from '../lib/imageAttachments.js'
@@ -108,7 +108,8 @@ export const mergeUsageStable = (prev: Usage, patch: Partial<Usage> | undefined)
     return prev
   }
 
-  const merged: Usage = { ...prev, ...patch }
+  // A complete payload drops the plan gauge / cache end it no longer carries (`mergeUsage`).
+  const merged = mergeUsage(prev, patch) as Usage
 
   return usageChanged(prev, merged) ? merged : prev
 }
@@ -598,7 +599,7 @@ function applyUsageTick(payload: Extract<AnyGatewayEvent, { type: 'session.usage
   const usage = usageFromTick(payload) // canonical: the owner's counters at the top level
 
   if (usage) {
-    patchUiState(state => ({ ...state, usage: { ...state.usage, ...usage } }))
+    patchUiState(state => ({ ...state, usage: mergeUsageStable(state.usage, usage as Partial<Usage>) }))
   }
 }
 
@@ -705,7 +706,8 @@ function applySessionInfo(payload: unknown, { appendMessage, setHistoryItems, se
     info,
     status: state.status === t('session.status.startingAgent') ? 'ready' : state.status,
     storedSid,
-    usage: info.usage ? mergeUsageStable(state.usage, info.usage) : state.usage
+    // Only a frame that carries usage applies it: `info` also holds the previous snapshot's (stale) one.
+    usage: incoming.usage ? mergeUsageStable(state.usage, incoming.usage) : state.usage
   }))
 
   setHistoryItems(prev => prev.map(m => (m.kind === 'intro' ? { ...m, info } : m)))

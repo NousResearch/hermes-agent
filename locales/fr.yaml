@@ -426,6 +426,11 @@ gateway:
     truncated_note: |2-
 
       ... (tronqué — {lines} lignes au total ; utilisez /diff --stat pour un résumé)
+  mute:
+    unmuted: "🔊 Chat réactivé — je vous écoute à nouveau."
+    usage: "Utilisation : `/mute [duration]` — p. ex. `/mute`, `/mute 30m`, `/mute 2h`."
+    muted_timed: "🔇 En sourdine pendant {remaining}. J'ignorerai les messages de ce chat jusque-là — les commandes slash fonctionnent toujours, `/mute` la lève plus tôt."
+    muted_indefinite: "🔇 En sourdine. J'ignorerai les messages de ce chat jusqu'à ce que vous envoyiez `/mute` — les commandes slash fonctionnent toujours."
   set_home:
     save_failed: "Impossible d'enregistrer le canal principal : {error}"
     success: "✅ Canal principal défini sur **{name}** (ID : {chat_id}).\nLes tâches cron et les messages multi-plateformes seront livrés ici."
@@ -646,6 +651,9 @@ gateway:
     label_cost_included: "Coût : inclus"
     label_context: "Contexte : {used} / {total} ({pct}%)"
     label_compressions: "Compressions : {count}"
+    label_prompt_cache: "Cache du prompt : {state}"
+    cache_live: "actif, encore {remaining} (jusqu'à {until})"
+    cache_cold: "froid (le prochain message retraite tout le prompt)"
     breakdown_header: "🧩 **Répartition du contexte** _(estimée)_"
     breakdown_line: "• {label} : ~{count} ({pct} %)"
     breakdown_cat_system_prompt: "Invite système"
@@ -1212,8 +1220,6 @@ platform:
       video_failed: "⚠️ Impossible d'envoyer la vidéo jointe."
       file_failed: "⚠️ Impossible d'envoyer le fichier joint ({name})."
       attachment_failed: "⚠️ Impossible d'envoyer la pièce jointe."
-  weixin:
-    voice_as_attachment: "[message vocal en pièce jointe]"
   signal:
     batch_pacing_notice: "(D'autres images arrivent — pause d'environ {wait} pour respecter la limite de débit de Signal, lot {batch}/{total}.)"
     wait_seconds: "{count}s"
@@ -2945,6 +2951,8 @@ cli:
     ctx_fallback: " par défaut"
     ctx_unknown: "ctx --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● actif"
+    cache_cold: "○ froid"
     stash_header_one: "📌 Réserve ({count} élément)"
     stash_header_other: "📌 Réserve ({count} éléments)"
     stash_footer: "↑↓ Entrée=restaurer  D=supprimer  Esc"
@@ -3692,6 +3700,7 @@ cli:
     label_current_context: "Contexte actuel :"
     label_messages: "Messages :"
     label_compressions: "Compressions :"
+    label_prompt_cache: "Cache du prompt :"
   verbose:
     label_off: "Progression des outils : OFF"
     detail_off: "mode silencieux, seulement la réponse finale."

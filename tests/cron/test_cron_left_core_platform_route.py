@@ -57,6 +57,22 @@ def test_route_without_the_plugin_names_the_install(feature):
 
 
 @pytest.mark.parametrize("feature", _MOVED, ids=[f.platform for f in _MOVED])
+def test_an_origin_saved_on_a_moved_platform_without_the_plugin_names_the_install(feature):
+    """Greptile: ``deliver: origin`` whose saved origin chat is on a platform that left core resolves a target
+    (the origin chat), so the no-target hint never runs; the rejection of the platform names the install. The
+    platform name is already a ``Platform`` member, as in a process where another profile's plugin registered
+    it, so the rejection is "not configured", not "unknown platform"."""
+    platform_registry.register(PlatformEntry(name=feature.platform, label=feature.label,
+                                             adapter_factory=lambda cfg: None, check_fn=lambda: True))
+    assert Platform(feature.platform).value == feature.platform
+    platform_registry.unregister(feature.platform)
+    job = {"id": "j1", "name": "Report", "deliver": "origin",
+           "origin": {"platform": feature.platform, "chat_id": "chat-1"}}
+    error = _deliver_result(job, "the report", adapters=None, loop=None)
+    assert error and f"hermes plugins install {feature.plugin}" in error, error
+
+
+@pytest.mark.parametrize("feature", _MOVED, ids=[f.platform for f in _MOVED])
 def test_webhook_route_stays_loaded_before_the_plugin_registers(feature):
     """Route load checks the launch registry; a secondary profile's plugin is not in it, and a skipped route is
     not re-read until its file changes."""

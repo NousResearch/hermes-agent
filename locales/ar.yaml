@@ -386,6 +386,11 @@ gateway:
     more_untracked: "\n... و{count} أخرى"
     untracked_label: "**غير متتبَّعة:**"
     truncated_note: "\n... (مقتطع — {lines} سطرًا إجمالًا؛ استخدم /diff --stat لملخّص)"
+  mute:
+    unmuted: "🔊 أُلغي كتم المحادثة — أنا أستمع مجددًا."
+    usage: "الاستخدام: `/mute [duration]` — مثلًا `/mute`, `/mute 30m`, `/mute 2h`."
+    muted_timed: "🔇 مكتومة لمدة {remaining}. سأتجاهل الرسائل في هذه المحادثة حتى ذلك الحين — أوامر الشرطة المائلة ما زالت تعمل، و`/mute` يرفع الكتم مبكرًا."
+    muted_indefinite: "🔇 مكتومة. سأتجاهل الرسائل في هذه المحادثة حتى ترسل `/mute` — أوامر الشرطة المائلة ما زالت تعمل."
   set_home:
     save_failed: "فشل حفظ القناة الرئيسية: {error}"
     success: "✅ ضُبطت القناة الرئيسية إلى **{name}** (المعرّف: {chat_id}).\nستُسلَّم مهام cron والرسائل عبر المنصّات هنا."
@@ -559,6 +564,9 @@ gateway:
     label_cost_included: "التكلفة: مشمولة"
     label_context: "السياق: {used} / {total} ({pct}%)"
     label_compressions: "عمليات الضغط: {count}"
+    label_prompt_cache: "ذاكرة الموجّه المؤقتة: {state}"
+    cache_live: "نشطة، متبقٍّ {remaining} (حتى {until})"
+    cache_cold: "باردة (الرسالة التالية ستعيد معالجة الموجّه كاملًا)"
     breakdown_header: "🧩 **تفصيل السياق** _(تقديري)_"
     breakdown_line: "• {label}: ~{count} ({pct}%)"
     breakdown_cat_system_prompt: "موجّه النظام"
@@ -1022,8 +1030,6 @@ platform:
       video_failed: "⚠️ تعذّر إيصال مرفق الفيديو."
       file_failed: "⚠️ تعذّر إيصال مرفق الملف ({name})."
       attachment_failed: "⚠️ تعذّر إيصال المرفق."
-  weixin:
-    voice_as_attachment: "[رسالة صوتية كمرفق]"
   signal:
     batch_pacing_notice: "(مزيد من الصور قادمة — توقّف مؤقت ~{wait} بسبب حد المعدّل في Signal، الدفعة {batch}/{total}.)"
     wait_seconds: "{count} ث"
@@ -2670,6 +2676,8 @@ cli:
     ctx_fallback: " احتياطي"
     ctx_unknown: "السياق --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● نشطة"
+    cache_cold: "○ باردة"
     stash_header_one: "📌 المخبأ ({count} عنصر)"
     stash_header_other: "📌 المخبأ ({count} عناصر)"
     stash_footer: "↑↓ Enter=استعادة  D=حذف  Esc"
@@ -3378,6 +3386,7 @@ cli:
     label_current_context: "السياق الحالي:"
     label_messages: "الرسائل:"
     label_compressions: "عمليات الضغط:"
+    label_prompt_cache: "ذاكرة الموجّه المؤقتة:"
   verbose:
     label_off: "تقدّم الأدوات: معطّل"
     detail_off: "الوضع الصامت، الرد النهائي فقط."

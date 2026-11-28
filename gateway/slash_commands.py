@@ -20,8 +20,9 @@ from pathlib import Path
 from typing import Optional, Union
 
 from agent.i18n import t
+from gateway.chat_mute import any_mutes, clear_chat_mute, event_muted, format_remaining, parse_mute_duration, set_chat_mute
 from gateway.config import HomeChannel, Platform, PlatformConfig, persist_home_channel
-from gateway.platforms.base import EphemeralReply
+from gateway.platforms.base import BasePlatformAdapter, EphemeralReply
 from gateway.platforms.event import MessageEvent
 from gateway.session import AsyncSessionStore
 from gateway.session_transcript import TranscriptReadError
@@ -687,6 +688,54 @@ class GatewaySlashCommandsMixin(
         platform_config = self.config.platforms.setdefault(source.platform, PlatformConfig(enabled=not via_relay))
         platform_config.home_channel = home
         return t("gateway.set_home.success", name=chat_name, chat_id=chat_id)
+
+    async def _handle_mute_command(self, event: MessageEvent) -> str:
+        """Handle /mute — a harness-level toggle that silences this chat.
+
+        While muted, the gateway drops this chat's inbound conversational messages
+        deterministically (no agent turn, no tokens, no reply); slash commands always
+        pierce it. A bare ``/mute`` toggles; ``/mute 30m|2h|1d`` (bare number =
+        minutes) mutes for that long, replacing any current mute.
+        """
+        key, arrived = self._voice_key_for_source(event.source), event._received_at
+        arg = event.get_command_args().strip().lower()
+        self._flush_chat_text_batch(event)
+
+        if not arg and clear_chat_mute(key, at=arrived):
+            return t("gateway.mute.unmuted")
+
+        ok, duration_seconds = parse_mute_duration(arg)
+        if not ok:
+            return t("gateway.mute.usage")
+
+        entry = set_chat_mute(key, duration_seconds, at=arrived)
+        if duration_seconds is not None:
+            return t("gateway.mute.muted_timed", remaining=format_remaining(entry))
+        return t("gateway.mute.muted_indefinite")
+
+    def _flush_chat_text_batch(self, event: MessageEvent) -> None:
+        """A text batch never spans a ``/mute`` toggle: the chat's text still waiting for its quiet
+        period (Telegram runs a command at once) is dispatched now, on its own, and judged by when
+        it arrived; text after the toggle starts a new batch."""
+        adapter = self._intake_adapter_for(event.source)
+        if not isinstance(adapter, BasePlatformAdapter):
+            return
+        # The adapter takes the batch synchronously (later text starts a new one) and owns its
+        # dispatch; it runs as a task so a per-chat guard /mute itself holds cannot deadlock it.
+        task = asyncio.ensure_future(adapter._flush_text_batch_now(adapter._text_batch_key(event)))
+        adapter._background_tasks.add(task)
+        task.add_done_callback(adapter._background_tasks.discard)
+
+    def _mute_drops(self, event: MessageEvent) -> bool:
+        """True when ``/mute`` silences *event*: a person's ordinary message that arrived while its
+        (bot, chat) pair was muted. A turn the session FIFO admitted is never re-judged: it passed
+        this gate when offered (direct adapters here, relay at producer admission) or a slash
+        command produced it."""
+        from gateway.session_ingress import executing_admission
+        if executing_admission.get() or not any_mutes():
+            return False
+        # The voice-mode key: mute, like voice, belongs to the bot that received the chat.
+        return event_muted(event, self._voice_key_for_source(event.source))
 
     async def _handle_voice_command(self, event: MessageEvent) -> str:
         """Handle /voice [on|off|tts|channel|leave|status] command."""

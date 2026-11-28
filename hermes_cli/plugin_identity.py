@@ -177,6 +177,43 @@ def registry_key(plugins_dir: Path, tree: Path) -> str:
     return next((key for key, (found, _name) in _winners(plugins_dir).items() if found == Path(tree)), "")
 
 
+def _same_dir(path: Path, tree: Path) -> bool:
+    """*path* is the directory *tree* (``os.path.samefile``: a case-insensitive filesystem's other spelling too)."""
+    try:
+        return path == tree or os.path.samefile(path, tree)
+    except OSError:
+        return False
+
+
+def path_tree(plugins_dir: Path, entry: str, trees: dict[Path, frozenset[str]], *,
+              installing: Optional[Path] = None) -> Optional[tuple[Path, frozenset[str]]]:
+    """``(tree, identity)`` of the dir in *plugins_dir* that *entry* selects by its path, for a dir discovery loads
+    no plugin from (a manifest-less tree, or the install in flight at that path; *trees* are the ones it does
+    load): the home's own ``<entry>`` first, then the dir of the catalog plugin a core-era key names
+    (``google_meet`` -> ``google-meet``). Each answers to the name of its path (:func:`plugin_identity`), so the
+    home's own ``<entry>`` beats the alias and is never turned off by the catalog plugin's names. ``None`` when
+    neither is there, or *entry* is not a relative path inside *plugins_dir*."""
+    from hermes_cli.left_core_migration import legacy_plugin_alias
+    if not entry.strip() or Path(entry).is_absolute() or ".." in Path(entry).parts:
+        return None
+    alias = legacy_plugin_alias(entry)
+    for relative in (entry, *([alias] if alias else [])):
+        candidate = Path(plugins_dir) / relative
+        if installing is not None and candidate.resolve() == Path(installing).resolve():
+            return candidate, plugin_identity(relative, entry if relative == entry else "")
+        if any(_same_dir(candidate, tree) for tree in trees):
+            continue  # a plugin discovery loads: it answers to its own names, not its path
+        try:
+            present = stat.S_ISDIR(candidate.stat().st_mode)
+        except FileNotFoundError:
+            present = False
+        except OSError as exc:
+            raise ValueError(f"could not inspect plugin directory: {candidate}") from exc
+        if present:
+            return candidate, plugin_identity(relative, entry if relative == entry else "")
+    return None
+
+
 def tree_identity(plugins_dir: Path, tree: Path, *, default: str = "") -> frozenset[str]:
     """Identity of the installed *tree* under *plugins_dir*. A tree discovery does not load (no manifest yet,
     an unreadable dir) has no loader verdict to agree with: it answers to its dir name (the name its manifest

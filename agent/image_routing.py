@@ -346,6 +346,19 @@ def _probe_ollama(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> O
     return query_ollama_supports_vision(model, base_url, api_key=api_key)
 
 
+def _probe_llamacpp(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> Optional[bool]:
+    """External llama.cpp vision metadata, scoped to the selected model."""
+    from agent.model_metadata import is_local_endpoint
+    from agent.model_metadata_llamacpp import query_llamacpp_supports_vision
+
+    base_url = _resolve_inference_base_url(cfg, provider)
+    if not base_url or not is_local_endpoint(base_url):
+        return None
+    return query_llamacpp_supports_vision(
+        model, base_url, api_key=_resolve_inference_api_key(cfg, provider)
+    )
+
+
 # Capability probes after the config override, in priority order; each returns
 # True/False or None (unknown → next probe). Exceptions are logged and treated as None.
 _VISION_PROBES: tuple[tuple[str, Callable[..., Optional[bool]]], ...] = (
@@ -353,6 +366,7 @@ _VISION_PROBES: tuple[tuple[str, Callable[..., Optional[bool]]], ...] = (
     ("caps lookup", _probe_models_dev),
     ("nous catalog lookup", _probe_nous_catalog),
     ("ollama vision probe", _probe_ollama),
+    ("llama.cpp vision probe", _probe_llamacpp),
 )
 
 
@@ -366,7 +380,7 @@ def _lookup_supports_vision(
     """Return True/False if vision capability can be resolved, None if unknown.
 
     Order: config ``supports_vision`` override → :data:`_VISION_PROBES`
-    (managed local runtime → models.dev catalog → Nous Portal catalog → Ollama probe). A plugin's
+    (managed local runtime → models.dev catalog → Nous Portal catalog → Ollama probe → llama.cpp probe). A plugin's
     per-model ``ProviderProfile.model_capabilities`` reaches this through the
     catalog probe. The provider-wide ``ProviderProfile.supports_vision`` flag is
     deliberately NOT consulted: it declares that tool-result messages may carry

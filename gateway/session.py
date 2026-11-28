@@ -684,7 +684,8 @@ def label_shared_sender(
     same label whether the message opens a turn or lands mid-turn (steer / redirect). Display names
     are attacker-influenceable: newlines and control characters are neutralized, or a hostile name
     masquerades as a markdown section. On Slack the speaker's verifiable ``<@U…>`` id rides along, a
-    trusted target for "mention me" (#17916)."""
+    trusted target for "mention me" (#17916); on Matrix the server-set MXID rides along the same
+    way (#133918)."""
     if not (source.user_name and is_shared_multi_user_session(
             source, group_sessions_per_user=group_sessions_per_user,
             thread_sessions_per_user=thread_sessions_per_user)):
@@ -695,6 +696,8 @@ def label_shared_sender(
     name = tag_safe_display_name(source.user_name)
     if source.platform == Platform.SLACK and source.user_id:
         name = f"{name} | Slack user <@{source.user_id}>"
+    elif source.platform == Platform.MATRIX and source.user_id:
+        name = f"{name} | Matrix user <{source.user_id}>"
     return f"[{name}] {text}"
 
 

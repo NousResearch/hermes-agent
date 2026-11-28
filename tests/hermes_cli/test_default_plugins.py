@@ -101,6 +101,46 @@ def test_a_core_era_disable_keeps_the_tree_the_left_core_migrator_could_not_enab
     assert installs == [] and (home / "plugins" / "weixin").is_dir()
 
 
+def test_a_tree_the_left_core_migrator_placed_and_the_user_removed_stays_removed(tmp_path, installs):
+    """Greptile: the left-core migrator placed weixin, its enable was refused (``left-core.placed-weixin``), and the
+    user removed that copy. The default pass reads the missing tree as the user's removal, as it does for a tree
+    its own failed attempt left, and installs nothing."""
+    home = tmp_path / "home"
+    home.mkdir()
+    lcm._placed(home, "weixin").parent.mkdir(parents=True)
+    lcm._placed(home, "weixin").touch()
+
+    assert default_plugins.install_defaults(home, entries=[_entry("weixin")]) == {"installed": [], "owed": []}
+    assert installs == []
+
+
+def test_a_left_core_leftover_the_retry_removed_and_then_failed_stays_owed(tmp_path, monkeypatch):
+    """The default pass discards a tree the left-core migrator left (no install record to resume from), then the
+    refetch fails. That missing tree is ours, not the user's removal: the next pass tries again."""
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    home = tmp_path / "home"
+    (home / "plugins" / "weixin").mkdir(parents=True)
+    lcm._placed(home, "weixin").parent.mkdir(parents=True)
+    lcm._placed(home, "weixin").touch()
+    attempts: list[str] = []
+
+    def install_into(h, consent=None):
+        def install(name, discard=None):
+            attempts.append(name)
+            if discard is not None:
+                import shutil
+                shutil.rmtree(discard)
+            return {"ok": False, "error": "fatal: unable to access 'https://github.com/'"}
+        return install
+    monkeypatch.setattr(lcm, "_install_into", install_into)
+    entries = [_entry("weixin")]
+
+    assert default_plugins.install_defaults(home, entries=entries)["owed"] == ["weixin"]
+    assert not (home / "plugins" / "weixin").exists()
+    assert default_plugins.install_defaults(home, entries=entries)["owed"] == ["weixin"]
+    assert attempts == ["weixin"] * 2, "a tree we removed was read as the user's removal"
+
+
 def test_default_is_installed_once_and_a_removal_sticks(tmp_path, installs):
     home = tmp_path / "home"
     home.mkdir()

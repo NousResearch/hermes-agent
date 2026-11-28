@@ -189,7 +189,8 @@ def _settled(home: Path, entry) -> bool:
     if _installing(home, entry).exists():
         return False
     if target is None:
-        return _placed(home, entry).exists()  # the tree a failed attempt left is gone: the user removed it
+        # The tree an automatic attempt left (either installer's refused enable) is gone: the user removed it.
+        return _placed(home, entry).exists() or _left_core_placed(home, entry.name).exists()
     if not _failure_stamp(home, _attempt(entry)).exists() and not _left_core_placed(home, entry.name).exists():
         return True  # neither installer left it unfinished: the user's tree
     return enabled
@@ -202,7 +203,12 @@ def _attempt(entry) -> str:
 
 def _placed(home: Path, entry) -> Path:
     """Written when a failed automatic attempt left *entry*'s tree on disk (a refused enable)."""
-    return home / "cache" / f"default-plugins.placed-{entry.name}"
+    return placed_marker(home, entry.name)
+
+
+def placed_marker(home: Path, name: str) -> Path:
+    """:func:`_placed` by catalog name."""
+    return home / "cache" / f"default-plugins.placed-{name}"
 
 
 def _installing(home: Path, entry) -> Path:
@@ -220,7 +226,7 @@ def installing_marker(home: Path, name: str) -> Path:
 def left_unfinished(home: Path, name: str) -> bool:
     """An automatic install of *name* in *home* did not finish: its ``installing`` marker outlived it (killed),
     or its ``placed`` marker says the tree is on disk but the enable was refused. Either tree is owed."""
-    return installing_marker(home, name).exists() or (home / "cache" / f"default-plugins.placed-{name}").exists()
+    return installing_marker(home, name).exists() or placed_marker(home, name).exists()
 
 
 def forget_unfinished(home: Path, name: str) -> None:
@@ -228,7 +234,7 @@ def forget_unfinished(home: Path, name: str) -> None:
     left (:func:`left_unfinished`) describe an install nobody runs now (the lock is held by the caller), so
     they come off; left behind, the next pass would discard the finished tree and a send would wait on them."""
     installing_marker(home, name).unlink(missing_ok=True)
-    (home / "cache" / f"default-plugins.placed-{name}").unlink(missing_ok=True)
+    placed_marker(home, name).unlink(missing_ok=True)
 
 
 def _phase_timer() -> tuple[Callable[[object], None], Callable[[], str]]:
@@ -321,6 +327,7 @@ def install_defaults(home: Path, *, say: Callable[[str], None] = logger.info,
             marker.touch()
             if leftover is not None:
                 _placed(home, entry).unlink(missing_ok=True)
+                _left_core_placed(home, entry.name).unlink(missing_ok=True)
             outcome = _invoke_install(install, entry.name, discard=leftover, on_step=on_step)
         except Exception as exc:  # health: allow BLE001 -- network, uv or kill list: reported per plugin, never raised
             outcome = {"ok": False, "error": str(exc)}

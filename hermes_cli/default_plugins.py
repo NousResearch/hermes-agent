@@ -72,9 +72,20 @@ def _runs_here(entry) -> bool:
     return True
 
 
+def _core_still_ships(entry) -> bool:
+    """A platform plugin taking over a platform this core still bundles stands down on it: its
+    ``register()`` returns early while ``plugins/platforms/<name>`` is a package here (the check below
+    is that same test), so installing it by default only costs a clone and a dependency generation.
+    It becomes a default on the core that drops the platform."""
+    from hermes_cli.plugins import get_bundled_plugins_dir
+    return entry.category == "platform" and (
+        get_bundled_plugins_dir() / "platforms" / entry.name / "__init__.py").is_file()
+
+
 def _filter_defaults(entries: list) -> list:
     from hermes_cli.plugin_catalog import DEFAULT_TIERS
-    return [entry for entry in entries if entry.default and entry.tier in DEFAULT_TIERS and _runs_here(entry)]
+    return [entry for entry in entries
+            if entry.default and entry.tier in DEFAULT_TIERS and _runs_here(entry) and not _core_still_ships(entry)]
 
 
 def default_entries() -> list:

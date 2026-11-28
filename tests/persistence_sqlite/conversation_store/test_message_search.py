@@ -366,41 +366,28 @@ class TestFts5SanitizerCharacterClass:
 class TestLikeFallbackTokenRank:
     """Short CJK tokens disable the trigram route, and the OR-joined LIKE scan then
     matched nearly every recent row for such tokens, so ``m.timestamp DESC`` alone
-    decided the order. The fallbacks now rank by distinct tokens matched with recency
-    as the tiebreaker; an explicit newest/oldest sort still leads with the timestamp."""
+    decided the order. The LIKE routes (plain CJK scan, and the tool-role boolean
+    compiler) now rank by distinct tokens matched with recency as the tiebreaker; an
+    explicit newest/oldest sort still leads with the timestamp."""
 
-    def test_short_cjk_tokens_rank_by_match_strength(self, db):
-        """A row matching both 2-char CJK tokens outranks a newer row matching one."""
+    ROUTES = [("状態 変更", None, "user"), ("状態 OR 変更", ["tool"], "tool")]
+
+    def _seed(self, db, role):
         create_session(db, session_id="s-old", source="cli")
         create_session(db, session_id="s-new", source="cli")
-        append_message(db, "s-old", role="user", content="状態 変更 を確認する", timestamp=100)
-        append_message(db, "s-new", role="user", content="状態 だけを見る", timestamp=200)
-        results = search_messages(db, "状態 変更")
+        tool = {"tool_name": "web_search"} if role == "tool" else {}
+        append_message(db, "s-old", role=role, content="状態 変更 を確認する", timestamp=100, **tool)
+        append_message(db, "s-new", role=role, content="状態 だけを見る", timestamp=200, **tool)
+
+    @pytest.mark.parametrize("query,role_filter,role", ROUTES)
+    def test_rows_matching_more_tokens_rank_first(self, db, query, role_filter, role):
+        self._seed(db, role)
+        results = search_messages(db, query, role_filter=role_filter)
         assert [r["session_id"] for r in results[:2]] == ["s-old", "s-new"]
 
-    def test_like_fallback_recency_breaks_ties(self, db):
-        """Equal match strength falls back to newest-first."""
-        create_session(db, session_id="s1", source="cli")
-        create_session(db, session_id="s2", source="cli")
-        append_message(db, "s1", role="user", content="状態 その一", timestamp=100)
-        append_message(db, "s2", role="user", content="状態 その二", timestamp=200)
-        results = search_messages(db, "状態")
-        assert results[0]["session_id"] == "s2"
-
-    def test_boolean_or_groups_rank_by_match_strength(self, db):
-        """role=tool scans (the boolean LIKE compiler) rank OR-group matches first on the default sort."""
-        create_session(db, session_id="s-old", source="cli")
-        create_session(db, session_id="s-new", source="cli")
-        append_message(db, "s-old", role="tool", tool_name="web_search", content="状態 変更", timestamp=100)
-        append_message(db, "s-new", role="tool", tool_name="web_search", content="状態", timestamp=200)
-        results = search_messages(db, "状態 OR 変更", role_filter=["tool"])
-        assert [r["session_id"] for r in results[:2]] == ["s-old", "s-new"]
-
-    def test_boolean_or_groups_explicit_newest_stays_timestamp_first(self, db):
-        """An explicit ``sort=newest`` keeps timestamp-first even when another row matches more groups."""
-        create_session(db, session_id="s-old", source="cli")
-        create_session(db, session_id="s-new", source="cli")
-        append_message(db, "s-old", role="tool", tool_name="web_search", content="状態 変更", timestamp=100)
-        append_message(db, "s-new", role="tool", tool_name="web_search", content="状態", timestamp=200)
-        results = search_messages(db, "状態 OR 変更", role_filter=["tool"], sort="newest")
-        assert [r["session_id"] for r in results[:2]] == ["s-new", "s-old"]
+    @pytest.mark.parametrize("sort,expected", [("newest", ["s-new", "s-old"]), ("oldest", ["s-old", "s-new"])])
+    def test_explicit_sort_stays_timestamp_first_on_the_boolean_scan(self, db, sort, expected):
+        """The CJK scan ignores ``sort`` by contract (tests/contracts); the boolean scan honours it."""
+        self._seed(db, "tool")
+        results = search_messages(db, "状態 OR 変更", role_filter=["tool"], sort=sort)
+        assert [r["session_id"] for r in results[:2]] == expected

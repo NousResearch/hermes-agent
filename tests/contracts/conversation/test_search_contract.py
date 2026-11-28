@@ -172,9 +172,10 @@ def test_short_cjk_text_matches_any_word_as_a_substring_newest_first(backend, sc
     store_a = backend.open(scope_a)
     rows = seed_rows(backend, scope_a, "cjk", CJK)
     cases = {"西": [0], "桂林": [7, 6, 2], "广西 桂林": [7, 6, 2, 0], "广西 OR 桂林": [7, 6, 2, 0], "桂林*": [7, 6, 2],
-             "漓江水 NOT 今天": [5, 4], "桂林abc": [7, 6], "𠀀": [8], "夏天 OR 风景": [9, 0]}
+             "漓江水 NOT 今天": [5, 4], "桂林abc": [7, 6], "𠀀": [8], "夏天 OR 风景": [9, 0], "桂林 山水": [2, 7, 6]}
     for query, expected in cases.items():
-        # CONTRACT: any one word, operators ignored, tool rows included; newest first whatever the sort.
+        # CONTRACT: any one word, operators ignored, tool rows included; rows matching more of the
+        # words first, then newest first, whatever the sort.
         for sort in (SearchSort.RELEVANCE, OLDEST):
             assert ids(backend, scope_a, query, sort=sort) == [rows[i] for i in expected], query
     (hit,) = store_a.search.search_messages("西")

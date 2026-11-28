@@ -121,6 +121,20 @@ def _non_operator_tokens(raw_query: str) -> list[str]:
     return [t for t in raw_query.split() if t.upper() not in _FTS_OPERATORS]
 
 
+def _rank_tokens(raw_query: str) -> list[str]:
+    """The non-operator tokens a LIKE rank counts: a ``NOT``-ed token still matches (operators are
+    ignored on the CJK scan) but never lifts a row above the ones that lack it."""
+    tokens, negate = [], False
+    for tok in raw_query.split():
+        if tok.upper() in _FTS_OPERATORS:
+            negate = tok.upper() == "NOT"
+            continue
+        if not negate and tok not in tokens:
+            tokens.append(tok)
+        negate = False
+    return tokens
+
+
 def _quote_fts_tokens(raw_query: str) -> str:
     """Quote each non-operator token (neutralising FTS5 special characters), keeping AND/OR/NOT."""
     return " ".join(
@@ -858,7 +872,7 @@ def _search_cjk(holder: StoreHolder, query: str, wants_unindexed_rows: bool, rou
     _search_filter_clauses(like_where, like_params, **filters)
     # Rank by distinct tokens matched, recency only as the tiebreaker: with short CJK
     # tokens the OR-scan matches nearly every recent row, so recency alone decided.
-    rank_sql, rank_params = _like_token_rank(non_op_tokens)
+    rank_sql, rank_params = _like_token_rank(_rank_tokens(raw_query) or non_op_tokens)
     # instr() for the snippet uses the first search token.
     return _like_rows(holder, like_where,
                             [non_op_tokens[0], *like_params, *rank_params, route["limit"], route["offset"]],

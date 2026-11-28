@@ -254,6 +254,8 @@ export interface SlashCatalog {
   canon: Record<string, string>
   categories: SlashCategory[]
   pairs: [string, string][]
+  /** `/old` (lowercase, hyphen spelling) -> localized notice; see `retiredSlashNotice`. */
+  retired?: Record<string, string>
   skillCount: number
   sub: Record<string, string[]>
 }

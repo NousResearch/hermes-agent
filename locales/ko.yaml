@@ -904,19 +904,19 @@ gateway:
     tier_admin: "등급: **관리자**\n슬래시 명령: 모두 사용 가능"
     tier_user: "등급: 사용자\n실행 가능한 슬래시 명령: {commands}"
   platform:
-    usage: "사용법: /platform <list|pause|resume> [name]\n  /platform list — 플랫폼 상태 표시\n  /platform pause <name> — 실패하는 플랫폼의 재시도 중지\n  /platform resume <name> — 일시 중지된 플랫폼을 다시 대기열에 추가"
+    usage: "사용법: /platforms <list|pause|resume> [name]\n  /platforms list — 플랫폼 상태 표시\n  /platforms pause <name> — 실패하는 플랫폼의 재시도 중지\n  /platforms resume <name> — 일시 중지된 플랫폼을 다시 대기열에 추가"
     header: "**게이트웨이 플랫폼**"
     connected: "연결됨: {platforms}"
     reason_default: "일시 중지됨"
-    reason_manual: "/platform pause로 일시 중지됨"
-    item_paused: "  · {name} — 일시 중지됨 ({reason}). `/platform resume {name}`으로 재개하세요."
+    reason_manual: "/platforms pause로 일시 중지됨"
+    item_paused: "  · {name} — 일시 중지됨 ({reason}). `/platforms resume {name}`으로 재개하세요."
     item_retrying: "  · {name} — 재시도 중 ({attempts}번째 시도)"
     none_failed: "실패/일시 중지: (없음)"
-    usage_action: "사용법: /platform {action} <name>"
+    usage_action: "사용법: /platforms {action} <name>"
     unknown: "알 수 없는 플랫폼: {name}"
     not_queued_pause: "{name}은(는) 재시도 대기열에 없어요 (연결되어 있거나 활성화되지 않은 상태예요)."
     already_paused: "{name}은(는) 이미 일시 중지되어 있어요."
-    paused: "✓ {name}을(를) 일시 중지했어요. `/platform resume {name}`으로 재개하거나 `hermes gateway restart`로 초기화하세요."
+    paused: "✓ {name}을(를) 일시 중지했어요. `/platforms resume {name}`으로 재개하거나 `hermes gateway restart`로 초기화하세요."
     not_queued_resume: "{name}은(는) 재시도 대기열에 없어요 — 재개할 것이 없어요."
     already_retrying: "{name}은(는) 이미 재시도 중이에요 — 재개할 필요가 없어요."
     resumed: "✓ {name}을(를) 재개했어요 — 다음 감시 주기에 재시도해요."
@@ -1550,12 +1550,6 @@ slash:
     description: "대화 컨텍스트 압축 ('here [N]'을 추가하면 최근 N턴 유지; --preview는 결과 미리 보기)"
   rollback:
     description: "파일 시스템 체크포인트 목록 또는 복원 (직접 편집한 내용은 유지; --all로 덮어쓰기)"
-  snapshot:
-    description: "Hermes 설정/상태의 스냅샷 생성 또는 복원"
-  export:
-    description: "프로필(설정, 스킬, 테마)을 공유 가능한 아카이브로 내보내기"
-  import:
-    description: "공유된 프로필 아카이브를 새 프로필로 가져오기"
   stop:
     description: "실행 중인 모든 백그라운드 프로세스 종료"
   discard:
@@ -1696,10 +1690,10 @@ slash:
     description: "Nous 계정으로 로그인 (커넥터 유지)"
   topup:
     description: "Nous 잔액 표시 및 포털에서 결제 관리"
+  backup:
+    description: "상태 스냅샷과 공유 가능한 프로필 아카이브 (snapshot, export, import)"
   platforms:
     description: "게이트웨이/메시징 플랫폼 상태 표시"
-  platform:
-    description: "오류가 난 게이트웨이 플랫폼 일시 중지, 재개 또는 목록 표시"
   copy:
     description: "마지막 어시스턴트 응답을 클립보드에 복사"
   paste:
@@ -2795,9 +2789,9 @@ cli:
       chat_turn_undone: "복원된 파일 상태에 맞춰 채팅 턴을 되돌렸어요."
     snapshot:
       unknown_subcommand: "알 수 없는 하위 명령: {subcommand}"
-      usage: "사용법: /snapshot [list|create [label]|restore <id>|prune [N]]"
+      usage: "사용법: /backup snapshot [list|create [label]|restore <id>|prune [N]]"
       none_yet: "아직 상태 스냅샷이 없어요."
-      create_hint: "만들기: /snapshot create [label]"
+      create_hint: "만들기: /backup snapshot create [label]"
       list_header: "상태 스냅샷 ({dir}/state-snapshots/):"
       col_num: "#"
       col_id: "ID"
@@ -2806,21 +2800,21 @@ cli:
       col_label: "라벨"
       created: "스냅샷 생성됨: {snapshot_id}"
       nothing_to_snapshot: "스냅샷으로 저장할 상태 파일이 없어요."
-      usage_restore: "사용법: /snapshot restore <snapshot-id>"
+      usage_restore: "사용법: /backup snapshot restore <snapshot-id>"
       most_recent: "가장 최근: {snapshot_id}"
       invalid_number: "잘못된 스냅샷 번호예요. 1-{max} 사이로 지정하세요."
       restored: "상태를 복원했어요: {snapshot_id}"
       restart_recommended: "게이트웨이/대시보드 프로세스가 state.db 변경을 반영하려면 재시작을 권장해요."
       not_found: "스냅샷을 찾을 수 없어요: {snapshot_id}"
       restore_incomplete: "스냅샷 {snapshot_id}을(를) 완전히 복원하지 못했어요: 일부 파일이 거부되었어요 (로그 확인)"
-      usage_prune: "사용법: /snapshot prune [keep-count]"
+      usage_prune: "사용법: /backup snapshot prune [keep-count]"
       pruned: "오래된 스냅샷 {deleted}개를 정리했어요 ({keep}개 유지)."
     export:
-      usage: "사용법: /export [profile] [-o output.tar.gz]"
+      usage: "사용법: /backup export [profile] [-o output.tar.gz]"
       exported: "✓ '{name}'을(를) {path}(으)로 내보냈어요"
-      share_hint: "공유하기: 상대방이 /import 또는 `hermes profile import <archive>`를 실행하면 돼요."
+      share_hint: "공유하기: 상대방이 /backup import 또는 `hermes profile import <archive>`를 실행하면 돼요."
     import:
-      usage: "사용법: /import <archive.tar.gz> [--name <name>]"
+      usage: "사용법: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ 프로필 '{name}'을(를) {path}에 가져왔어요"
       wrapper_created: "래퍼 생성됨: {path}"
       use_it: "사용하기: hermes -p {name}"
@@ -3867,7 +3861,7 @@ tips:
   t283: "~/.hermes/skills/.hub/quarantine/의 스킬 격리 구역에는 보안 리뷰를 기다리는 스킬이 보관돼요."
   t284: "/steer <prompt>는 다음 도구 호출 뒤에 메모를 끼워 넣어요 — 중단 없이 작업 도중 방향을 조정할 수 있어요."
   t285: "/goal <text>는 지속적인 Ralph 루프 목표를 설정해요 — 판정자가 완료라고 할 때까지 Hermes가 턴을 계속 이어가요."
-  t286: "/snapshot create [label]은 Hermes 설정의 전체 상태 스냅샷을 저장하고, /snapshot restore <id>로 나중에 되돌릴 수 있어요."
+  t286: "/backup snapshot create [label]은 Hermes 설정의 전체 상태 스냅샷을 저장하고, /backup snapshot restore <id>로 나중에 되돌릴 수 있어요."
   t287: "/copy [N]은 마지막 어시스턴트 응답을 클립보드에 복사하고, 숫자를 주면 뒤에서 N번째 응답을 복사해요."
   t288: "/redraw는 UI 전체를 다시 그려서 tmux 크기 조정이나 마우스 선택 잔상으로 생긴 터미널 어긋남을 고쳐요."
   t289: "/agents(별칭 /tasks)는 현재 세션의 활동 중인 에이전트와 실행 중인 백그라운드 작업을 보여줘요."
@@ -3997,3 +3991,7 @@ shared:
   undo_rollback:
     list: "↶ 취소한 턴에서 변경된 파일: {files}. /rollback 으로 체크포인트 목록을 보고 하나를 복원하세요."
     more: "외 {count}개"
+commands:
+  retired: "`/{old}`은(는) 이제 `/{new}`입니다."
+  platforms_messaging_only: "`/platforms {action}`은(는) 실행 중인 게이트웨이의 어댑터에 적용됩니다. 메시징 채팅에서 보내세요."
+  backup_usage: "사용법: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes 설정/상태 스냅샷\n/backup export [profile] [-o output.tar.gz] — 프로필을 공유 가능한 아카이브로 내보내기\n/backup import <archive.tar.gz> [--name <name>] — 공유된 프로필 아카이브를 새 프로필로 가져오기"

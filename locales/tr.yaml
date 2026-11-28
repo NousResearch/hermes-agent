@@ -904,19 +904,19 @@ gateway:
     tier_admin: "Katman: **yönetici**\nEğik çizgi komutları: tümü kullanılabilir"
     tier_user: "Katman: kullanıcı\nÇalıştırabileceğiniz eğik çizgi komutları: {commands}"
   platform:
-    usage: "Kullanım: /platform <list|pause|resume> [name]\n  /platform list — platform durumunu göster\n  /platform pause <name> — başarısız olan bir platformu yeniden denemeyi durdur\n  /platform resume <name> — duraklatılmış bir platformu yeniden sıraya al"
+    usage: "Kullanım: /platforms <list|pause|resume> [name]\n  /platforms list — platform durumunu göster\n  /platforms pause <name> — başarısız olan bir platformu yeniden denemeyi durdur\n  /platforms resume <name> — duraklatılmış bir platformu yeniden sıraya al"
     header: "**Gateway platformları**"
     connected: "Bağlı: {platforms}"
     reason_default: "duraklatıldı"
-    reason_manual: "/platform pause ile duraklatıldı"
-    item_paused: "  · {name} — DURAKLATILDI ({reason}). `/platform resume {name}` ile sürdürün."
+    reason_manual: "/platforms pause ile duraklatıldı"
+    item_paused: "  · {name} — DURAKLATILDI ({reason}). `/platforms resume {name}` ile sürdürün."
     item_retrying: "  · {name} — yeniden deneniyor ({attempts}. deneme)"
     none_failed: "Başarısız/duraklatılmış: (yok)"
-    usage_action: "Kullanım: /platform {action} <name>"
+    usage_action: "Kullanım: /platforms {action} <name>"
     unknown: "Bilinmeyen platform: {name}"
     not_queued_pause: "{name} yeniden deneme kuyruğunda değil (ya bağlı ya da etkin değil)."
     already_paused: "{name} zaten duraklatılmış."
-    paused: "✓ {name} duraklatıldı. `/platform resume {name}` ile sürdürün veya sıfırlamak için `hermes gateway restart` çalıştırın."
+    paused: "✓ {name} duraklatıldı. `/platforms resume {name}` ile sürdürün veya sıfırlamak için `hermes gateway restart` çalıştırın."
     not_queued_resume: "{name} yeniden deneme kuyruğunda değil — sürdürülecek bir şey yok."
     already_retrying: "{name} zaten yeniden deneniyor — sürdürme gerekmiyor."
     resumed: "✓ {name} sürdürüldü — bir sonraki izleyici döngüsünde yeniden denenecek."
@@ -1550,12 +1550,6 @@ slash:
     description: "Konuşma bağlamını sıkıştır (son N turu tutmak için 'here [N]' ekleyin; --preview ne olacağını gösterir)"
   rollback:
     description: "Dosya sistemi kontrol noktalarını listele veya geri yükle (geri yükleme elle düzenlemelerinizi korur; --all bunu geçersiz kılar)"
-  snapshot:
-    description: "Hermes yapılandırma/durumunun anlık görüntülerini oluştur veya geri yükle"
-  export:
-    description: "Bir profili (yapılandırma, skill'ler, tema) paylaşılabilir bir arşive dışa aktar"
-  import:
-    description: "Paylaşılan bir profil arşivini yeni profil olarak içe aktar"
   stop:
     description: "Çalışan tüm arka plan süreçlerini sonlandır"
   discard:
@@ -1696,10 +1690,10 @@ slash:
     description: "Nous hesabıyla giriş yap (bağlayıcılarınız korunur)"
   topup:
     description: "Nous bakiyenizi göster ve faturalandırmayı portalda yönet"
+  backup:
+    description: "Durum anlık görüntüleri ve paylaşılabilir profil arşivleri (snapshot, export, import)"
   platforms:
     description: "Gateway/mesajlaşma platformu durumunu göster"
-  platform:
-    description: "Sorunlu bir gateway platformunu duraklat, sürdür veya listele"
   copy:
     description: "Son asistan yanıtını panoya kopyala"
   paste:
@@ -2795,9 +2789,9 @@ cli:
       chat_turn_undone: "Sohbet turu, geri yüklenen dosya durumuyla eşleşmesi için geri alındı."
     snapshot:
       unknown_subcommand: "Bilinmeyen alt komut: {subcommand}"
-      usage: "Kullanım: /snapshot [list|create [etiket]|restore <id>|prune [N]]"
+      usage: "Kullanım: /backup snapshot [list|create [etiket]|restore <id>|prune [N]]"
       none_yet: "Henüz durum anlık görüntüsü yok."
-      create_hint: "Oluşturmak için: /snapshot create [etiket]"
+      create_hint: "Oluşturmak için: /backup snapshot create [etiket]"
       list_header: "Durum anlık görüntüleri ({dir}/state-snapshots/):"
       col_num: "#"
       col_id: "Kimlik"
@@ -2806,21 +2800,21 @@ cli:
       col_label: "Etiket"
       created: "Anlık görüntü oluşturuldu: {snapshot_id}"
       nothing_to_snapshot: "Anlık görüntüsü alınacak durum dosyası bulunamadı."
-      usage_restore: "Kullanım: /snapshot restore <anlık-görüntü-kimliği>"
+      usage_restore: "Kullanım: /backup snapshot restore <anlık-görüntü-kimliği>"
       most_recent: "En yeni: {snapshot_id}"
       invalid_number: "Geçersiz anlık görüntü numarası. 1-{max} arası kullanın."
       restored: "Durum şuradan geri yüklendi: {snapshot_id}"
       restart_recommended: "Gateway/panel süreçlerinin state.db değişikliklerini alması için yeniden başlatma önerilir."
       not_found: "Anlık görüntü bulunamadı: {snapshot_id}"
       restore_incomplete: "Anlık görüntü {snapshot_id} tamamen geri yüklenmedi; bazı dosyalar reddedildi (günlüklere bakın)"
-      usage_prune: "Kullanım: /snapshot prune [tutulacak-sayı]"
+      usage_prune: "Kullanım: /backup snapshot prune [tutulacak-sayı]"
       pruned: "{deleted} eski anlık görüntü silindi ({keep} tanesi tutuluyor)."
     export:
-      usage: "Kullanım: /export [profil] [-o çıktı.tar.gz]"
+      usage: "Kullanım: /backup export [profil] [-o çıktı.tar.gz]"
       exported: "✓ '{name}' şuraya dışa aktarıldı: {path}"
-      share_hint: "Paylaşın: diğer kullanıcı /import veya `hermes profile import <arşiv>` komutunu çalıştırır."
+      share_hint: "Paylaşın: diğer kullanıcı /backup import veya `hermes profile import <arşiv>` komutunu çalıştırır."
     import:
-      usage: "Kullanım: /import <arşiv.tar.gz> [--name <ad>]"
+      usage: "Kullanım: /backup import <arşiv.tar.gz> [--name <ad>]"
       imported: "✓ '{name}' profili şuraya içe aktarıldı: {path}"
       wrapper_created: "Sarmalayıcı oluşturuldu: {path}"
       use_it: "Kullanmak için: hermes -p {name}"
@@ -3867,7 +3861,7 @@ tips:
   t283: "~/.hermes/skills/.hub/quarantine/ konumundaki skill karantinası, güvenlik incelemesi bekleyen skill'leri tutar."
   t284: "/steer <prompt>, bir sonraki araç çağrısından sonra bir not enjekte eder — görev ortasında kesmeden yön verin."
   t285: "/goal <text>, kalıcı bir Ralph döngüsü hedefi belirler — bir hakem tamamlandı deyinceye dek Hermes tur tur otomatik devam eder."
-  t286: "/snapshot create [label], Hermes yapılandırmasının tam durum anlık görüntüsünü kaydeder; /snapshot restore <id> daha sonra geri döndürür."
+  t286: "/backup snapshot create [label], Hermes yapılandırmasının tam durum anlık görüntüsünü kaydeder; /backup snapshot restore <id> daha sonra geri döndürür."
   t287: "/copy [N], son asistan yanıtını panonuza kopyalar; sayı verilirse sondan N'inci yanıtı kopyalar."
   t288: "/redraw tam bir arayüz yenilemesi zorlar; tmux yeniden boyutlandırması veya fare seçimi kalıntılarından sonraki terminal kaymalarını düzeltir."
   t289: "/agents (takma adı /tasks), geçerli oturumdaki aktif ajanları ve çalışan arka plan görevlerini gösterir."
@@ -3997,3 +3991,7 @@ shared:
   undo_rollback:
     list: "↶ Geri alınan turlarda değişen dosyalar: {files}. Kontrol noktalarını listelemek ve birini geri yüklemek için /rollback çalıştırın."
     more: "+{count} daha"
+commands:
+  retired: "`/{old}` artık `/{new}`."
+  platforms_messaging_only: "`/platforms {action}` çalışan bir ağ geçidinin bağdaştırıcısına etki eder: bir mesajlaşma sohbetinden gönderin."
+  backup_usage: "Kullanım: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes yapılandırma/durum anlık görüntüleri\n/backup export [profile] [-o output.tar.gz] — bir profili paylaşılabilir bir arşive aktar\n/backup import <archive.tar.gz> [--name <name>] — paylaşılan bir profil arşivini yeni profil olarak içe aktar"

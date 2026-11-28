@@ -13218,6 +13218,13 @@
             },
             "title": "Plugin Commands",
             "type": "object"
+          },
+          "retired": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Retired",
+            "type": "object"
           }
         },
         "title": "CommandsCatalogResult",

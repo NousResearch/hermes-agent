@@ -932,19 +932,19 @@ gateway:
     tier_user: "Tier: user\nSlash commands you can run: {commands}"
 
   platform:
-    usage: "Usage: /platform <list|pause|resume> [name]\n  /platform list — show platform status\n  /platform pause <name> — stop retrying a failing platform\n  /platform resume <name> — re-queue a paused platform"
+    usage: "Usage: /platforms <list|pause|resume> [name]\n  /platforms list — show platform status\n  /platforms pause <name> — stop retrying a failing platform\n  /platforms resume <name> — re-queue a paused platform"
     header: "**Gateway platforms**"
     connected: "Connected: {platforms}"
     reason_default: "paused"
-    reason_manual: "paused via /platform pause"
-    item_paused: "  · {name} — PAUSED ({reason}). Resume with `/platform resume {name}`."
+    reason_manual: "paused via /platforms pause"
+    item_paused: "  · {name} — PAUSED ({reason}). Resume with `/platforms resume {name}`."
     item_retrying: "  · {name} — retrying (attempt {attempts})"
     none_failed: "Failed/paused: (none)"
-    usage_action: "Usage: /platform {action} <name>"
+    usage_action: "Usage: /platforms {action} <name>"
     unknown: "Unknown platform: {name}"
     not_queued_pause: "{name} is not in the retry queue (it's either connected or not enabled)."
     already_paused: "{name} is already paused."
-    paused: "✓ {name} paused. Resume with `/platform resume {name}` or `hermes gateway restart` to reset."
+    paused: "✓ {name} paused. Resume with `/platforms resume {name}` or `hermes gateway restart` to reset."
     not_queued_resume: "{name} is not in the retry queue — nothing to resume."
     already_retrying: "{name} is already retrying — no resume needed."
     resumed: "✓ {name} resumed — retrying on next watcher tick."
@@ -1618,12 +1618,6 @@ slash:
     description: "Compress conversation context (add 'here [N]' to keep recent N turns; --preview shows what would happen)"
   rollback:
     description: "List or restore filesystem checkpoints (restores keep your hand-edits; --all overrides)"
-  snapshot:
-    description: "Create or restore state snapshots of Hermes config/state"
-  export:
-    description: "Export a profile (config, skills, theme) to a shareable archive"
-  import:
-    description: "Import a shared profile archive as a new profile"
   stop:
     description: "Kill all running background processes"
   discard:
@@ -1764,10 +1758,10 @@ slash:
     description: "Sign in with a Nous account (keeps your connectors)"
   topup:
     description: "Show your Nous balance and manage billing on the portal"
+  backup:
+    description: "State snapshots and shareable profile archives (snapshot, export, import)"
   platforms:
-    description: "Show gateway/messaging platform status"
-  platform:
-    description: "Pause, resume, or list a failing gateway platform"
+    description: "Show messaging platform status; pause or resume a failing platform's reconnects"
   copy:
     description: "Copy the last assistant response to clipboard"
   paste:
@@ -2892,9 +2886,9 @@ cli:
       chat_turn_undone: "Chat turn undone to match restored file state."
     snapshot:
       unknown_subcommand: "Unknown subcommand: {subcommand}"
-      usage: "Usage: /snapshot [list|create [label]|restore <id>|prune [N]]"
+      usage: "Usage: /backup snapshot [list|create [label]|restore <id>|prune [N]]"
       none_yet: "No state snapshots yet."
-      create_hint: "Create one: /snapshot create [label]"
+      create_hint: "Create one: /backup snapshot create [label]"
       list_header: "State snapshots ({dir}/state-snapshots/):"
       col_num: "#"
       col_id: "ID"
@@ -2903,21 +2897,21 @@ cli:
       col_label: "Label"
       created: "Snapshot created: {snapshot_id}"
       nothing_to_snapshot: "No state files found to snapshot."
-      usage_restore: "Usage: /snapshot restore <snapshot-id>"
+      usage_restore: "Usage: /backup snapshot restore <snapshot-id>"
       most_recent: "Most recent: {snapshot_id}"
       invalid_number: "Invalid snapshot number. Use 1-{max}."
       restored: "Restored state from: {snapshot_id}"
       restart_recommended: "Restart recommended for gateway/dashboard processes to pick up state.db changes."
       not_found: "Snapshot not found: {snapshot_id}"
       restore_incomplete: "Snapshot {snapshot_id} was not fully restored; some files were refused (see logs)"
-      usage_prune: "Usage: /snapshot prune [keep-count]"
+      usage_prune: "Usage: /backup snapshot prune [keep-count]"
       pruned: "Pruned {deleted} old snapshot(s) (keeping {keep})."
     export:
-      usage: "Usage: /export [profile] [-o output.tar.gz]"
+      usage: "Usage: /backup export [profile] [-o output.tar.gz]"
       exported: "✓ Exported '{name}' to {path}"
-      share_hint: "Share it: the other user runs /import or `hermes profile import <archive>`."
+      share_hint: "Share it: the other user runs /backup import or `hermes profile import <archive>`."
     import:
-      usage: "Usage: /import <archive.tar.gz> [--name <name>]"
+      usage: "Usage: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ Imported profile '{name}' at {path}"
       wrapper_created: "Wrapper created: {path}"
       use_it: "Use it: hermes -p {name}"
@@ -3978,7 +3972,7 @@ tips:
   t283: "The skills quarantine at ~/.hermes/skills/.hub/quarantine/ holds skills pending security review."
   t284: "/steer <prompt> injects a note after the next tool call — nudge direction mid-task without interrupting."
   t285: "/goal <text> sets a standing Ralph-loop objective — Hermes auto-continues turn after turn until a judge says done."
-  t286: "/snapshot create [label] saves a full state snapshot of Hermes config; /snapshot restore <id> reverts later."
+  t286: "/backup snapshot create [label] saves a full state snapshot of Hermes config; /backup snapshot restore <id> reverts later."
   t287: "/copy [N] copies the last assistant response to your clipboard, or the Nth-from-last with a number."
   t288: "/redraw forces a full UI repaint, fixing terminal drift after tmux resize or mouse selection artifacts."
   t289: "/agents (alias /tasks) shows active agents and running background tasks across the current session."
@@ -4109,3 +4103,7 @@ shared:
   undo_rollback:
     list: "↶ Files changed in the undone turns: {files}. Run /rollback to see checkpoints and restore them."
     more: "+{count} more"
+commands:
+  retired: "`/{old}` is now `/{new}`."
+  platforms_messaging_only: "`/platforms {action}` acts on a running gateway's adapter: send it from a messaging chat."
+  backup_usage: "Usage: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — state snapshots of Hermes config/state\n/backup export [profile] [-o output.tar.gz] — export a profile to a shareable archive\n/backup import <archive.tar.gz> [--name <name>] — import a shared profile archive as a new profile"

@@ -116,13 +116,10 @@ COMMAND_REGISTRY: list[CommandDef] = [
                aliases=("compact",), args_hint="[here [N] | focus topic | --preview|--dry-run]"),
     CommandDef("rollback", "List or restore filesystem checkpoints (restores keep your hand-edits; --all overrides)", "Session",
                args_hint="[number] [--all]"),
-    CommandDef("snapshot", "Create or restore state snapshots of Hermes config/state", "Session",
-               cli_only=True, aliases=("snap",), args_hint="[create|restore <id>|prune]",
-               desktop="terminal"),
-    CommandDef("export", "Export a profile (config, skills, theme) to a shareable archive", "Configuration",
-               cli_only=True, args_hint="[profile] [-o output.tar.gz]"),
-    CommandDef("import", "Import a shared profile archive as a new profile", "Configuration",
-               cli_only=True, args_hint="<archive.tar.gz> [--name <name>]"),
+    CommandDef("backup", "State snapshots and shareable profile archives (snapshot, export, import)", "Session",
+               cli_only=True,
+               args_hint="[snapshot [list|create [label]|restore <id>|prune [N]] | export [profile] [-o out.tar.gz] | import <archive.tar.gz> [--name <name>]]",
+               subcommands=("snapshot", "export", "import"), argument_mode="mixed"),
     CommandDef("stop", "Kill all running background processes", "Session",
                busy_policy="interrupt_then_dispatch", busy_handler="stop"),
     CommandDef("discard", "Drop a turn lost when Hermes restarted so this chat's queue runs again", "Session",
@@ -180,7 +177,7 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("profile", "Show active profile name and home directory", "Info",
                busy_policy="dispatch", execute="profile"),
     CommandDef("sethome", "Set this chat as the home channel", "Session",
-               gateway_only=True, aliases=("set-home",), desktop="terminal"),
+               gateway_only=True, desktop="terminal"),
     CommandDef("resume", "Resume a previously-named session", "Session",
                args_hint="[name]", argument_mode="mixed"),
     CommandDef("sessions", "Browse and resume previous sessions", "Session"),
@@ -192,7 +189,7 @@ COMMAND_REGISTRY: list[CommandDef] = [
                args_hint="[model|reset] [--provider name] [--reasoning level] [--global|--session] [--refresh]",
                busy_policy="reject", busy_handler="model", desktop="hidden"),
     CommandDef("codex-runtime", "Toggle codex app-server runtime for OpenAI/Codex models",
-               "Configuration", aliases=("codex_runtime",), args_hint="[auto|codex_app_server]",
+               "Configuration", args_hint="[auto|codex_app_server]",
                busy_policy="reject", busy_handler="codex-runtime"),
     CommandDef("personality", "Set a predefined personality", "Configuration",
                args_hint="[name]", argument_mode="options"),
@@ -304,9 +301,9 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("reload", "Reload .env variables into the running session", "Tools & Skills",
                cli_only=True, desktop="terminal"),
     CommandDef("reload-mcp", "Reload MCP servers from config", "Tools & Skills",
-               aliases=("reload_mcp",), desktop="advanced"),
+               desktop="advanced"),
     CommandDef("reload-skills", "Re-scan ~/.hermes/skills/ for newly installed or removed skills",
-               "Tools & Skills", aliases=("reload_skills",), desktop="advanced"),
+               "Tools & Skills", desktop="advanced"),
     CommandDef("browser", "Connect browser tools to your live Chromium-family browser via CDP", "Tools & Skills",
                cli_only=True, args_hint="[connect|disconnect|status]",
                subcommands=("connect", "disconnect", "status")),
@@ -333,10 +330,9 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("topup", "Show your Nous balance and manage billing on the portal", "Info"),
     CommandDef("insights", "Show usage insights and analytics", "Info",
                args_hint="[days]", desktop="advanced"),
-    CommandDef("platforms", "Show gateway/messaging platform status", "Info",
-               cli_only=True, aliases=("gateway",), desktop="terminal"),
-    CommandDef("platform", "Pause, resume, or list a failing gateway platform", "Info",
-               gateway_only=True, args_hint="<pause|resume|list> [name]"),
+    CommandDef("platforms", "Show messaging platform status; pause or resume a failing platform's reconnects", "Info",
+               args_hint="[list|pause <name>|resume <name>]", subcommands=("list", "pause", "resume"),
+               desktop="terminal"),
     CommandDef("copy", "Copy the last assistant response to clipboard", "Info",
                cli_only=True, args_hint="[number]", desktop="terminal"),
     CommandDef("paste", "Attach clipboard image from your clipboard", "Info",
@@ -398,14 +394,52 @@ def desktop_surface_registry() -> dict[str, str | None]:
     }
 
 
-# Every name and alias -> its CommandDef.
+# Retired name -> the invocation that replaced it. A retired name runs nothing on any surface
+# (CLI, gateway, TUI, Desktop): it answers ``commands.retired`` and stays reserved, so no skill,
+# plugin or prefix expansion can take it over. Keys are normalized names (hyphen spelling).
+RETIRED_COMMANDS: dict[str, str] = {
+    "set-home": "sethome",
+    "platform": "platforms",
+    "gateway": "platforms",
+    "snapshot": "backup snapshot",
+    "snap": "backup snapshot",
+    "export": "backup export",
+    "import": "backup import",
+}
+
+
+def normalize_command_name(name: str) -> str:
+    """Lookup key for a typed command name: no slash, lowercase, ``_`` spelled ``-``.
+    Telegram cannot send ``-``, so ``/reload_mcp`` and ``/reload-mcp`` are one command."""
+    return name.strip().lstrip("/").lower().replace("_", "-")
+
+
+# Every name and alias (normalized) -> its CommandDef.
 _COMMAND_LOOKUP: dict[str, CommandDef] = {
-    key: cmd for cmd in COMMAND_REGISTRY for key in (cmd.name, *cmd.aliases)}
+    normalize_command_name(key): cmd for cmd in COMMAND_REGISTRY for key in (cmd.name, *cmd.aliases)}
 
 
 def resolve_command(name: str) -> CommandDef | None:
-    """Resolve a command name or alias (leading slash optional) to its CommandDef."""
-    return _COMMAND_LOOKUP.get(name.lower().lstrip("/"))
+    """Resolve a command name or alias (leading slash optional, ``_`` = ``-``) to its CommandDef."""
+    return _COMMAND_LOOKUP.get(normalize_command_name(name))
+
+
+def retired_command(name: str | None) -> str | None:
+    """Replacement invocation for a retired command name, else None."""
+    return RETIRED_COMMANDS.get(normalize_command_name(name)) if name else None
+
+
+def retired_command_notice(name: str | None) -> str | None:
+    """The one localized line every surface answers a retired name with, else None."""
+    replacement = retired_command(name)
+    if replacement is None:
+        return None
+    return t("commands.retired", old=normalize_command_name(name or ""), new=replacement)
+
+
+def retired_command_notices() -> dict[str, str]:
+    """``/old`` -> its localized notice, for clients that resolve names before asking the backend."""
+    return {f"/{old}": t("commands.retired", old=old, new=new) for old, new in RETIRED_COMMANDS.items()}
 
 
 def _build_description(cmd: CommandDef) -> str:
@@ -494,7 +528,8 @@ def is_interrupt_then_dispatch(command_name: str | None) -> bool:
 
 
 def should_bypass_active_session(command_name: str | None) -> bool:
-    """True for any resolvable slash command: every recognized command is dispatched mid-run
+    """True for any resolvable or retired slash command (a retired one is answered mid-run with its
+    rename notice, never queued as text): every recognized command is dispatched mid-run
     (Guard-2 handler or the "busy" catch-all), never queued — gateway.run's safety net discards
     command text reaching the pending queue, so a queued mid-run /model (or /reasoning, /voice,
     /insights, /title, /resume, /retry, /undo, /compress, /usage, /reload-mcp, /sethome, /reset)
@@ -504,7 +539,9 @@ def should_bypass_active_session(command_name: str | None) -> bool:
 
     See #10370, #4665, #5057, #6252.
     """
-    return resolve_command(command_name) is not None if command_name else False
+    if not command_name:
+        return False
+    return resolve_command(command_name) is not None or retired_command(command_name) is not None
 
 
 def _resolve_config_gates() -> set[str]:
@@ -549,9 +586,7 @@ def gateway_help_lines(allowed: Optional[Iterable[str]] = None) -> list[str]:
         if allowed_set is not None and cmd.name not in allowed_set:
             continue
         args = f" {cmd.args_hint}" if cmd.args_hint else ""
-        # Skip internal aliases like reload_mcp (underscore variant of the name).
-        alias_parts = [f"`/{a}`" for a in cmd.aliases
-                       if not (a.replace("-", "_") == cmd.name.replace("-", "_") and a != cmd.name)]
+        alias_parts = [f"`/{a}`" for a in cmd.aliases]
         alias_note = t("slash.shared.alias_note", aliases=", ".join(alias_parts)) if alias_parts else ""
         lines.append(f"`/{cmd.name}{args}` -- {cmd.describe()}{alias_note}")
     return lines

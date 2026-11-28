@@ -19,8 +19,13 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   ...debugCommands
 ]
 
+/** Command names treat `_` and `-` as one character (hyphen is canonical), case-insensitively. */
+export const normalizeSlashName = (name: string) => name.toLowerCase().replaceAll('_', '-')
+
 const byName = new Map<string, SlashCommand>(
-  SLASH_COMMANDS.flatMap(cmd => [cmd.name, ...(cmd.aliases ?? [])].map(name => [name, cmd] as const))
+  SLASH_COMMANDS.flatMap(cmd =>
+    [cmd.name, ...(cmd.aliases ?? [])].map(name => [normalizeSlashName(name), cmd] as const)
+  )
 )
 
-export const findSlashCommand = (name: string) => byName.get(name.toLowerCase())
+export const findSlashCommand = (name: string) => byName.get(normalizeSlashName(name))

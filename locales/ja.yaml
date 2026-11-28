@@ -904,19 +904,19 @@ gateway:
     tier_admin: "ティア: **管理者**\nスラッシュコマンド: すべて利用可能"
     tier_user: "ティア: ユーザー\n実行できるスラッシュコマンド: {commands}"
   platform:
-    usage: "使い方: /platform <list|pause|resume> [name]\n  /platform list — プラットフォームの状態を表示\n  /platform pause <name> — 失敗しているプラットフォームの再試行を停止\n  /platform resume <name> — 一時停止中のプラットフォームを再キュー"
+    usage: "使い方: /platforms <list|pause|resume> [name]\n  /platforms list — プラットフォームの状態を表示\n  /platforms pause <name> — 失敗しているプラットフォームの再試行を停止\n  /platforms resume <name> — 一時停止中のプラットフォームを再キュー"
     header: "**ゲートウェイのプラットフォーム**"
     connected: "接続済み: {platforms}"
     reason_default: "一時停止中"
-    reason_manual: "/platform pause で一時停止"
-    item_paused: "  · {name} — 一時停止中 ({reason})。再開するには `/platform resume {name}` を使ってください。"
+    reason_manual: "/platforms pause で一時停止"
+    item_paused: "  · {name} — 一時停止中 ({reason})。再開するには `/platforms resume {name}` を使ってください。"
     item_retrying: "  · {name} — 再試行中 ({attempts} 回目)"
     none_failed: "失敗/一時停止: (なし)"
-    usage_action: "使い方: /platform {action} <name>"
+    usage_action: "使い方: /platforms {action} <name>"
     unknown: "不明なプラットフォーム: {name}"
     not_queued_pause: "{name} は再試行キューにありません (接続済みか、有効化されていません)。"
     already_paused: "{name} はすでに一時停止しています。"
-    paused: "✓ {name} を一時停止しました。再開するには `/platform resume {name}` を使うか、`hermes gateway restart` でリセットしてください。"
+    paused: "✓ {name} を一時停止しました。再開するには `/platforms resume {name}` を使うか、`hermes gateway restart` でリセットしてください。"
     not_queued_resume: "{name} は再試行キューにありません — 再開するものはありません。"
     already_retrying: "{name} はすでに再試行中です — 再開は不要です。"
     resumed: "✓ {name} を再開しました — 次のウォッチャーティックで再試行します。"
@@ -1550,12 +1550,6 @@ slash:
     description: "会話コンテキストを圧縮（'here [N]' を付けると直近 N ターンを保持。--preview で結果を事前確認）"
   rollback:
     description: "ファイルシステムのチェックポイントを一覧または復元（復元時は手動編集を保持。--all で上書き）"
-  snapshot:
-    description: "Hermes の設定/状態のスナップショットを作成または復元"
-  export:
-    description: "プロファイル（設定、スキル、テーマ）を共有可能なアーカイブにエクスポート"
-  import:
-    description: "共有されたプロファイルアーカイブを新しいプロファイルとしてインポート"
   stop:
     description: "実行中のバックグラウンドプロセスをすべて終了"
   discard:
@@ -1696,10 +1690,10 @@ slash:
     description: "Nous アカウントでサインイン（コネクターは維持）"
   topup:
     description: "Nous の残高を表示し、ポータルで請求を管理"
+  backup:
+    description: "状態スナップショットと共有可能なプロファイルアーカイブ (snapshot, export, import)"
   platforms:
     description: "ゲートウェイ/メッセージングプラットフォームの状態を表示"
-  platform:
-    description: "障害中のゲートウェイプラットフォームを一時停止、再開、または一覧表示"
   copy:
     description: "最後のアシスタント応答をクリップボードにコピー"
   paste:
@@ -2795,9 +2789,9 @@ cli:
       chat_turn_undone: "復元したファイルの状態に合わせてチャットのターンを取り消しました。"
     snapshot:
       unknown_subcommand: "不明なサブコマンド: {subcommand}"
-      usage: "使い方: /snapshot [list|create [label]|restore <id>|prune [N]]"
+      usage: "使い方: /backup snapshot [list|create [label]|restore <id>|prune [N]]"
       none_yet: "状態のスナップショットはまだありません。"
-      create_hint: "作成するには: /snapshot create [label]"
+      create_hint: "作成するには: /backup snapshot create [label]"
       list_header: "状態のスナップショット（{dir}/state-snapshots/）:"
       col_num: "#"
       col_id: "ID"
@@ -2806,21 +2800,21 @@ cli:
       col_label: "ラベル"
       created: "スナップショットを作成しました: {snapshot_id}"
       nothing_to_snapshot: "スナップショットの対象となる状態ファイルが見つかりません。"
-      usage_restore: "使い方: /snapshot restore <snapshot-id>"
+      usage_restore: "使い方: /backup snapshot restore <snapshot-id>"
       most_recent: "最新: {snapshot_id}"
       invalid_number: "無効なスナップショット番号です。1-{max} を使用してください。"
       restored: "状態を復元しました: {snapshot_id}"
       restart_recommended: "state.db の変更を反映するため、ゲートウェイ/ダッシュボードのプロセスを再起動することをおすすめします。"
       not_found: "スナップショットが見つかりません: {snapshot_id}"
       restore_incomplete: "スナップショット {snapshot_id} は完全には復元されませんでした: 一部のファイルが拒否されました（ログを参照）"
-      usage_prune: "使い方: /snapshot prune [keep-count]"
+      usage_prune: "使い方: /backup snapshot prune [keep-count]"
       pruned: "古いスナップショット {deleted} 件を削除しました（{keep} 件を保持）。"
     export:
-      usage: "使い方: /export [profile] [-o output.tar.gz]"
+      usage: "使い方: /backup export [profile] [-o output.tar.gz]"
       exported: "✓ '{name}' を {path} にエクスポートしました"
-      share_hint: "共有するには: 相手のユーザーが /import または `hermes profile import <archive>` を実行します。"
+      share_hint: "共有するには: 相手のユーザーが /backup import または `hermes profile import <archive>` を実行します。"
     import:
-      usage: "使い方: /import <archive.tar.gz> [--name <name>]"
+      usage: "使い方: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ プロファイル '{name}' を {path} にインポートしました"
       wrapper_created: "ラッパーを作成しました: {path}"
       use_it: "使うには: hermes -p {name}"
@@ -3867,7 +3861,7 @@ tips:
   t283: "~/.hermes/skills/.hub/quarantine/ のスキル隔離領域には、セキュリティレビュー待ちのスキルが保管されます。"
   t284: "/steer <prompt> は次のツール呼び出しの後にメモを注入します。中断せずにタスクの途中で方向を修正できます。"
   t285: "/goal <text> は継続的な Ralph ループの目標を設定します。ジャッジが完了と判定するまで、Hermes はターンを自動で続けます。"
-  t286: "/snapshot create [label] は Hermes 設定の完全な状態スナップショットを保存し、/snapshot restore <id> で後から戻せます。"
+  t286: "/backup snapshot create [label] は Hermes 設定の完全な状態スナップショットを保存し、/backup snapshot restore <id> で後から戻せます。"
   t287: "/copy [N] は最後のアシスタント応答をクリップボードにコピーします。番号を付けると最後から N 番目をコピーします。"
   t288: "/redraw は UI 全体を強制的に再描画し、tmux のリサイズやマウス選択の残骸によるターミナルのずれを直します。"
   t289: "/agents（別名 /tasks）は、現在のセッションで動作中のエージェントと実行中のバックグラウンドタスクを表示します。"
@@ -3997,3 +3991,7 @@ shared:
   undo_rollback:
     list: "↶ 取り消したターンで変更されたファイル: {files}。/rollback でチェックポイントを一覧表示し、1 つを復元してください。"
     more: "ほか {count} 件"
+commands:
+  retired: "`/{old}` は `/{new}` になりました。"
+  platforms_messaging_only: "`/platforms {action}` は実行中のゲートウェイのアダプターに作用します。メッセージングのチャットから送信してください。"
+  backup_usage: "使い方: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes の設定と状態のスナップショット\n/backup export [profile] [-o output.tar.gz] — プロファイルを共有可能なアーカイブにエクスポート\n/backup import <archive.tar.gz> [--name <name>] — 共有されたプロファイルアーカイブを新しいプロファイルとしてインポート"

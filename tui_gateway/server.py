@@ -1938,7 +1938,7 @@ _PENDING_INPUT_COMMANDS: frozenset[str] = frozenset({
     "init", "compress", "compact",
 })
 
-_WORKER_BLOCKED_COMMANDS: frozenset[str] = frozenset({"snapshot", "snap"})
+_WORKER_BLOCKED_COMMANDS: frozenset[str] = frozenset({"backup"})
 
 
 # argv shapes that must not run headless in the gateway process → user hint.

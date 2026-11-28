@@ -871,6 +871,49 @@ describe('createSlashHandler', () => {
     expect(ctx.transcript.sys).not.toHaveBeenCalledWith(expect.stringContaining('ambiguous command'))
   })
 
+  it.each(['/platform', '/Snap', '/set_home'])('answers the retired %s with its notice and runs nothing', command => {
+    const rpc = vi.fn(() => Promise.resolve({}))
+
+    const ctx = buildCtx({
+      gateway: { ...buildGateway(), rpc },
+      local: {
+        catalog: {
+          canon: { '/backup': '/backup', '/platforms': '/platforms', '/sethome': '/sethome', '/snapshot-x': '/snapshot-x' },
+          retired: {
+            '/platform': '`/platform` is now `/platforms`.',
+            '/set-home': '`/set-home` is now `/sethome`.',
+            '/snap': '`/snap` is now `/backup snapshot`.'
+          }
+        }
+      }
+    })
+
+    expect(createSlashHandler(ctx)(`${command} arg`)).toBe(true)
+    expect(ctx.transcript.sys).toHaveBeenCalledTimes(1)
+    expect(ctx.transcript.sys).toHaveBeenCalledWith(expect.stringMatching(/is now `\/(platforms|backup snapshot|sethome)`/))
+    expect(gatewayWork(ctx)).toEqual([])
+    expect(rpc).not.toHaveBeenCalled()
+  })
+
+  it('treats _ and - as the same character in command names', () => {
+    const rpc = vi.fn(() => Promise.resolve({}))
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/reload_mcp')).toBe(true)
+    expect(rpc).toHaveBeenCalledWith('reload.mcp', { session_id: null })
+    expect(gatewayWork(ctx)).toEqual([])
+  })
+
+  it('matches a catalog command spelled with _ when typed with -', async () => {
+    const ctx = buildCtx({ local: { catalog: { canon: { '/my_tool': '/my_tool', '/my-toolbox': '/my-toolbox' } } } })
+
+    expect(createSlashHandler(ctx)('/my-tool x')).toBe(true)
+    await vi.waitFor(() => {
+      expect(ctx.gateway.gw.request).toHaveBeenCalledWith('slash.exec', { command: 'my_tool x', session_id: null })
+    })
+    expect(ctx.transcript.sys).not.toHaveBeenCalledWith(expect.stringContaining('ambiguous command'))
+  })
+
   it('keeps ambiguous prefix handling when there is no exact catalog match', () => {
     const ctx = buildCtx({
       local: {

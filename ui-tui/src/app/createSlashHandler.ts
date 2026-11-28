@@ -8,7 +8,7 @@ import { launchWidget } from '../sdk/host.js'
 import { getWidgetApp } from '../sdk/registry.js'
 
 import type { SlashHandler, SlashHandlerContext, SlashSubmission } from './interfaces.js'
-import { findSlashCommand } from './slash/registry.js'
+import { findSlashCommand, normalizeSlashName } from './slash/registry.js'
 import type { SlashRunCtx } from './slash/types.js'
 import { captureDestination, isCurrentDestination } from './submissionDestination.js'
 import { getUiState } from './uiStore.js'
@@ -120,12 +120,25 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
       return true
     }
 
+    // A retired name answers with its notice and runs nothing — checked before alias/fuzzy
+    // expansion, which would otherwise widen `/platform` into `/platforms`. Without a catalog the
+    // backend's slash.exec answers it instead.
+    const retiredNotice = catalog?.retired?.[`/${normalizeSlashName(parsed.name)}`]
+
+    if (retiredNotice) {
+      sys(retiredNotice)
+
+      return true
+    }
+
     if (catalog?.canon) {
-      const needle = `/${parsed.name}`.toLowerCase()
-      const exact = Object.entries(catalog.canon).find(([alias]) => alias.toLowerCase() === needle)?.[1]
+      const needle = `/${normalizeSlashName(parsed.name)}`
+      const exact = Object.entries(catalog.canon).find(([alias]) => normalizeSlashName(alias) === needle)?.[1]
 
       if (exact) {
-        if (exact.toLowerCase() !== needle) {
+        // Rewrite to the catalog's own spelling (a plugin may register `foo_bar`); that pass then
+        // matches itself exactly, so this recurses at most once.
+        if (exact.toLowerCase() !== `/${parsed.name}`.toLowerCase()) {
           return handler(`${exact}${argTail}`, submission, typed)
         }
       } else {

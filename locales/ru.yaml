@@ -904,19 +904,19 @@ gateway:
     tier_admin: "Уровень: **администратор**\nСлеш-команды: доступны все"
     tier_user: "Уровень: пользователь\nДоступные вам слеш-команды: {commands}"
   platform:
-    usage: "Использование: /platform <list|pause|resume> [имя]\n  /platform list — показать состояние платформ\n  /platform pause <имя> — прекратить повторные попытки для сбойной платформы\n  /platform resume <имя> — вернуть приостановленную платформу в очередь"
+    usage: "Использование: /platforms <list|pause|resume> [имя]\n  /platforms list — показать состояние платформ\n  /platforms pause <имя> — прекратить повторные попытки для сбойной платформы\n  /platforms resume <имя> — вернуть приостановленную платформу в очередь"
     header: "**Платформы шлюза**"
     connected: "Подключены: {platforms}"
     reason_default: "приостановлена"
-    reason_manual: "приостановлена через /platform pause"
-    item_paused: "  · {name} — ПРИОСТАНОВЛЕНА ({reason}). Возобновить: `/platform resume {name}`."
+    reason_manual: "приостановлена через /platforms pause"
+    item_paused: "  · {name} — ПРИОСТАНОВЛЕНА ({reason}). Возобновить: `/platforms resume {name}`."
     item_retrying: "  · {name} — повторная попытка (попытка {attempts})"
     none_failed: "Сбойные/приостановленные: (нет)"
-    usage_action: "Использование: /platform {action} <имя>"
+    usage_action: "Использование: /platforms {action} <имя>"
     unknown: "Неизвестная платформа: {name}"
     not_queued_pause: "{name} нет в очереди повторных попыток (платформа либо подключена, либо не включена)."
     already_paused: "{name} уже приостановлена."
-    paused: "✓ {name} приостановлена. Возобновить: `/platform resume {name}` или `hermes gateway restart` для сброса."
+    paused: "✓ {name} приостановлена. Возобновить: `/platforms resume {name}` или `hermes gateway restart` для сброса."
     not_queued_resume: "{name} нет в очереди повторных попыток — возобновлять нечего."
     already_retrying: "{name} уже повторяет попытки — возобновление не требуется."
     resumed: "✓ {name} возобновлена — повторная попытка при следующем такте наблюдателя."
@@ -1550,12 +1550,6 @@ slash:
     description: "Сжать контекст разговора (добавьте 'here [N]', чтобы сохранить последние N реплик; --preview показывает результат без изменений)"
   rollback:
     description: "Показать или восстановить контрольные точки файловой системы (ваши ручные правки сохраняются; --all перезаписывает их)"
-  snapshot:
-    description: "Создать или восстановить снимки конфигурации и состояния Hermes"
-  export:
-    description: "Экспортировать профиль (конфигурация, навыки, тема) в архив для обмена"
-  import:
-    description: "Импортировать общий архив профиля как новый профиль"
   stop:
     description: "Завершить все запущенные фоновые процессы"
   discard:
@@ -1696,10 +1690,10 @@ slash:
     description: "Войти с аккаунтом Nous (ваши коннекторы сохраняются)"
   topup:
     description: "Показать ваш баланс Nous и управлять оплатой на портале"
+  backup:
+    description: "Снимки состояния и архивы профилей для обмена (snapshot, export, import)"
   platforms:
     description: "Показать состояние шлюза и платформ обмена сообщениями"
-  platform:
-    description: "Приостановить, возобновить или показать сбойные платформы шлюза"
   copy:
     description: "Скопировать последний ответ ассистента в буфер обмена"
   paste:
@@ -2795,9 +2789,9 @@ cli:
       chat_turn_undone: "Ход чата отменён, чтобы соответствовать восстановленному состоянию файлов."
     snapshot:
       unknown_subcommand: "Неизвестная подкоманда: {subcommand}"
-      usage: "Использование: /snapshot [list|create [метка]|restore <id>|prune [N]]"
+      usage: "Использование: /backup snapshot [list|create [метка]|restore <id>|prune [N]]"
       none_yet: "Снимков состояния пока нет."
-      create_hint: "Создать: /snapshot create [метка]"
+      create_hint: "Создать: /backup snapshot create [метка]"
       list_header: "Снимки состояния ({dir}/state-snapshots/):"
       col_num: "№"
       col_id: "ID"
@@ -2806,21 +2800,21 @@ cli:
       col_label: "Метка"
       created: "Снимок создан: {snapshot_id}"
       nothing_to_snapshot: "Файлы состояния для снимка не найдены."
-      usage_restore: "Использование: /snapshot restore <snapshot-id>"
+      usage_restore: "Использование: /backup snapshot restore <snapshot-id>"
       most_recent: "Последний: {snapshot_id}"
       invalid_number: "Недопустимый номер снимка. Используйте 1-{max}."
       restored: "Состояние восстановлено из: {snapshot_id}"
       restart_recommended: "Рекомендуется перезапустить процессы шлюза/дашборда, чтобы они подхватили изменения state.db."
       not_found: "Снимок не найден: {snapshot_id}"
       restore_incomplete: "Снимок {snapshot_id} восстановлен не полностью: некоторые файлы отклонены (см. логи)"
-      usage_prune: "Использование: /snapshot prune [сколько-оставить]"
+      usage_prune: "Использование: /backup snapshot prune [сколько-оставить]"
       pruned: "Удалено старых снимков: {deleted} (оставлено {keep})."
     export:
-      usage: "Использование: /export [профиль] [-o output.tar.gz]"
+      usage: "Использование: /backup export [профиль] [-o output.tar.gz]"
       exported: "✓ «{name}» экспортирован в {path}"
-      share_hint: "Поделитесь: другой пользователь выполняет /import или `hermes profile import <архив>`."
+      share_hint: "Поделитесь: другой пользователь выполняет /backup import или `hermes profile import <архив>`."
     import:
-      usage: "Использование: /import <архив.tar.gz> [--name <имя>]"
+      usage: "Использование: /backup import <архив.tar.gz> [--name <имя>]"
       imported: "✓ Профиль «{name}» импортирован в {path}"
       wrapper_created: "Создана обёртка: {path}"
       use_it: "Запуск: hermes -p {name}"
@@ -3867,7 +3861,7 @@ tips:
   t283: "Карантин навыков в ~/.hermes/skills/.hub/quarantine/ хранит навыки, ожидающие проверки безопасности."
   t284: "/steer <промпт> вставляет заметку после следующего вызова инструмента — корректируйте направление посреди задачи без прерывания."
   t285: "/goal <текст> задаёт постоянную цель Ralph-цикла — Hermes продолжает ход за ходом, пока судья не скажет, что готово."
-  t286: "/snapshot create [метка] сохраняет полный снимок состояния конфигурации Hermes; /snapshot restore <id> позже его возвращает."
+  t286: "/backup snapshot create [метка] сохраняет полный снимок состояния конфигурации Hermes; /backup snapshot restore <id> позже его возвращает."
   t287: "/copy [N] копирует последний ответ ассистента в буфер обмена, а с числом — N-й ответ с конца."
   t288: "/redraw принудительно перерисовывает весь интерфейс, исправляя сбои терминала после изменения размера tmux или артефактов выделения мышью."
   t289: "/agents (псевдоним /tasks) показывает активных агентов и запущенные фоновые задачи в текущем сеансе."
@@ -3997,3 +3991,7 @@ shared:
   undo_rollback:
     list: "↶ Файлы, изменённые в отменённых ходах: {files}. Выполните /rollback, чтобы увидеть контрольные точки и восстановить одну."
     more: "ещё {count}"
+commands:
+  retired: "`/{old}` теперь `/{new}`."
+  platforms_messaging_only: "`/platforms {action}` действует на адаптер запущенного шлюза: отправьте команду из чата мессенджера."
+  backup_usage: "Использование: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — снимки состояния и конфигурации Hermes\n/backup export [profile] [-o output.tar.gz] — экспорт профиля в архив для обмена\n/backup import <archive.tar.gz> [--name <name>] — импорт общего архива профиля как нового профиля"

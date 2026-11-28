@@ -904,19 +904,19 @@ gateway:
     tier_admin: "層級：**管理員**\n指令：全部可用"
     tier_user: "層級：使用者\n你可執行的指令：{commands}"
   platform:
-    usage: "用法：/platform <list|pause|resume> [name]\n  /platform list — 顯示平台狀態\n  /platform pause <name> — 停止重試失敗的平台\n  /platform resume <name> — 將已暫停的平台重新排入佇列"
+    usage: "用法：/platforms <list|pause|resume> [name]\n  /platforms list — 顯示平台狀態\n  /platforms pause <name> — 停止重試失敗的平台\n  /platforms resume <name> — 將已暫停的平台重新排入佇列"
     header: "**閘道平台**"
     connected: "已連線：{platforms}"
     reason_default: "已暫停"
-    reason_manual: "透過 /platform pause 暫停"
-    item_paused: "  · {name} — 已暫停（{reason}）。使用 `/platform resume {name}` 恢復。"
+    reason_manual: "透過 /platforms pause 暫停"
+    item_paused: "  · {name} — 已暫停（{reason}）。使用 `/platforms resume {name}` 恢復。"
     item_retrying: "  · {name} — 重試中（第 {attempts} 次）"
     none_failed: "失敗／已暫停：（無）"
-    usage_action: "用法：/platform {action} <name>"
+    usage_action: "用法：/platforms {action} <name>"
     unknown: "未知平台：{name}"
     not_queued_pause: "{name} 不在重試佇列中（它已連線或未啟用）。"
     already_paused: "{name} 已經暫停。"
-    paused: "✓ {name} 已暫停。使用 `/platform resume {name}` 恢復，或用 `hermes gateway restart` 重設。"
+    paused: "✓ {name} 已暫停。使用 `/platforms resume {name}` 恢復，或用 `hermes gateway restart` 重設。"
     not_queued_resume: "{name} 不在重試佇列中 — 沒有可恢復的項目。"
     already_retrying: "{name} 已在重試中 — 無需恢復。"
     resumed: "✓ {name} 已恢復 — 將於下一次監看週期重試。"
@@ -1550,12 +1550,6 @@ slash:
     description: "壓縮對話上下文（加上 'here [N]' 保留最近 N 回合；--preview 預覽結果）"
   rollback:
     description: "列出或還原檔案系統檢查點（還原會保留你的手動修改；--all 可覆寫）"
-  snapshot:
-    description: "建立或還原 Hermes 設定／狀態的快照"
-  export:
-    description: "將設定檔（設定、技能、主題）匯出為可分享的封存檔"
-  import:
-    description: "將分享的設定檔封存檔匯入為新設定檔"
   stop:
     description: "終止所有執行中的背景程序"
   discard:
@@ -1696,10 +1690,10 @@ slash:
     description: "使用 Nous 帳號登入（保留你的連接器）"
   topup:
     description: "顯示你的 Nous 餘額，並在入口網站管理帳務"
+  backup:
+    description: "狀態快照與可分享的設定檔封存 (snapshot, export, import)"
   platforms:
     description: "顯示閘道／訊息平台狀態"
-  platform:
-    description: "暫停、恢復或列出故障的閘道平台"
   copy:
     description: "將上一則助理回應複製到剪貼簿"
   paste:
@@ -2795,9 +2789,9 @@ cli:
       chat_turn_undone: "已復原聊天回合，以符合還原後的檔案狀態。"
     snapshot:
       unknown_subcommand: "未知的子指令：{subcommand}"
-      usage: "用法：/snapshot [list|create [label]|restore <id>|prune [N]]"
+      usage: "用法：/backup snapshot [list|create [label]|restore <id>|prune [N]]"
       none_yet: "尚無狀態快照。"
-      create_hint: "建立一個：/snapshot create [label]"
+      create_hint: "建立一個：/backup snapshot create [label]"
       list_header: "狀態快照（{dir}/state-snapshots/）："
       col_num: "#"
       col_id: "ID"
@@ -2806,21 +2800,21 @@ cli:
       col_label: "標籤"
       created: "已建立快照：{snapshot_id}"
       nothing_to_snapshot: "找不到可建立快照的狀態檔案。"
-      usage_restore: "用法：/snapshot restore <snapshot-id>"
+      usage_restore: "用法：/backup snapshot restore <snapshot-id>"
       most_recent: "最新：{snapshot_id}"
       invalid_number: "快照編號無效。請使用 1-{max}。"
       restored: "已從 {snapshot_id} 還原狀態"
       restart_recommended: "建議重新啟動閘道／儀表板程序，以套用 state.db 的變更。"
       not_found: "找不到快照：{snapshot_id}"
       restore_incomplete: "快照 {snapshot_id} 未完全還原：部分檔案被拒絕（請查看日誌）"
-      usage_prune: "用法：/snapshot prune [keep-count]"
+      usage_prune: "用法：/backup snapshot prune [keep-count]"
       pruned: "已清除 {deleted} 個舊快照（保留 {keep} 個）。"
     export:
-      usage: "用法：/export [profile] [-o output.tar.gz]"
+      usage: "用法：/backup export [profile] [-o output.tar.gz]"
       exported: "✓ 已將「{name}」匯出至 {path}"
-      share_hint: "分享方式：對方執行 /import 或 `hermes profile import <archive>`。"
+      share_hint: "分享方式：對方執行 /backup import 或 `hermes profile import <archive>`。"
     import:
-      usage: "用法：/import <archive.tar.gz> [--name <name>]"
+      usage: "用法：/backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ 已匯入設定檔「{name}」至 {path}"
       wrapper_created: "已建立包裝腳本：{path}"
       use_it: "使用方式：hermes -p {name}"
@@ -3867,7 +3861,7 @@ tips:
   t283: "~/.hermes/skills/.hub/quarantine/ 的技能隔離區存放等待安全審查的技能。"
   t284: "/steer <prompt> 會在下一次工具呼叫後注入一則備註 — 在任務進行中調整方向而不中斷。"
   t285: "/goal <text> 會設定一個持續的 Ralph 循環目標 — Hermes 會一輪接一輪自動繼續，直到評審判定完成。"
-  t286: "/snapshot create [label] 會儲存 Hermes 設定的完整狀態快照；之後可用 /snapshot restore <id> 還原。"
+  t286: "/backup snapshot create [label] 會儲存 Hermes 設定的完整狀態快照；之後可用 /backup snapshot restore <id> 還原。"
   t287: "/copy [N] 會把最後一則助理回覆複製到剪貼簿，加上數字則複製倒數第 N 則。"
   t288: "/redraw 會強制重繪整個 UI，修正 tmux 調整大小或滑鼠選取殘影造成的終端機錯位。"
   t289: "/agents（別名 /tasks）會顯示目前工作階段中活躍的代理與執行中的背景任務。"
@@ -3997,3 +3991,7 @@ shared:
   undo_rollback:
     list: "↶ 已復原回合中變更的檔案：{files}。執行 /rollback 列出檢查點並還原其中一個。"
     more: "另外 {count} 個"
+commands:
+  retired: "`/{old}` 現在是 `/{new}`。"
+  platforms_messaging_only: "`/platforms {action}` 作用於執行中閘道的轉接器：請從訊息聊天中傳送。"
+  backup_usage: "用法: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes 設定／狀態快照\n/backup export [profile] [-o output.tar.gz] — 將設定檔匯出為可分享的封存檔\n/backup import <archive.tar.gz> [--name <name>] — 將分享的設定檔封存匯入為新設定檔"

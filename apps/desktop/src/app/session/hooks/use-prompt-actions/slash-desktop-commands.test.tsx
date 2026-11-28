@@ -5,7 +5,7 @@ import { en } from '@/i18n/en'
 import { fr } from '@/i18n/fr'
 import { setRuntimeI18nLocale } from '@/i18n/runtime'
 import { toChatMessages } from '@/lib/chat-messages'
-import { resolveDesktopCommand } from '@/lib/desktop-slash-commands'
+import { rememberDesktopCommandsCatalog, resolveDesktopCommand } from '@/lib/desktop-slash-commands'
 import { $connection } from '@/store/session'
 import { dropSessionState } from '@/store/session-states'
 
@@ -521,6 +521,53 @@ describe('/timestamps, /palette, /worktree, /snapshot', () => {
   it('/worktree and /snapshot are named refusals that say what to use instead', () => {
     expect(resolveDesktopCommand('/worktree')?.surface.kind).toBe('unavailable')
     expect(resolveDesktopCommand('/snapshot')?.surface.kind).toBe('unavailable')
+  })
+})
+
+describe('retired command names', () => {
+  afterEach(() => rememberDesktopCommandsCatalog(undefined))
+
+  it.each(['/platform', '/snap', '/set_home'])(
+    'answers a typed %s with the catalog notice and runs nothing',
+    async command => {
+      rememberDesktopCommandsCatalog({
+        canon: { '/platforms': '/platforms', '/snapshot-x': '/snapshot-x' },
+        retired: {
+          '/platform': '`/platform` is now `/platforms`.',
+          '/set-home': '`/set-home` is now `/sethome`.',
+          '/snap': '`/snap` is now `/backup snapshot`.'
+        }
+      })
+      const requestGateway = gateway(() => undefined)
+      const handle = await mount(requestGateway)
+
+      await handle.submitText(`${command} telegram`)
+
+      expect(renderedText(handle)).toMatch(/is now `\/(platforms|backup snapshot|sethome)`/)
+
+      for (const method of ['slash.exec', 'command.dispatch', 'prompt.submit']) {
+        expect(callsOf(requestGateway, method)).toEqual([])
+      }
+    }
+  )
+})
+
+describe('/backup (profile archives + snapshots)', () => {
+  it('keeps export/import on the desktop share flows and sends snapshot to the backend', async () => {
+    $connection.set({ mode: 'remote', wsUrl: 'wss://example.test/api/ws' } as never)
+    const requestGateway = gateway(method => (method === 'slash.exec' ? { output: 'snapshots: none' } : undefined))
+    const handle = await mount(requestGateway)
+
+    await handle.submitText('/backup export work')
+    await handle.submitText('/backup import')
+
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
+    expect(renderedText(handle)).toContain(copy.exportRemote)
+    expect(renderedText(handle)).toContain(copy.importRemote)
+
+    await handle.submitText('/backup snapshot list')
+
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([expect.objectContaining({ command: 'backup snapshot list' })])
   })
 })
 

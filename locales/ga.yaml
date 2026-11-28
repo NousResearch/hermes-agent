@@ -904,19 +904,19 @@ gateway:
     tier_admin: "Sraith: **riarthóir**\nOrduithe slaise: gach ceann ar fáil"
     tier_user: "Sraith: úsáideoir\nOrduithe slaise is féidir leat a rith: {commands}"
   platform:
-    usage: "Úsáid: /platform <list|pause|resume> [name]\n  /platform list — taispeáin stádas na n-ardán\n  /platform pause <name> — stop ag atriail ardáin atá ag teip\n  /platform resume <name> — cuir ardán ar sos ar ais sa scuaine"
+    usage: "Úsáid: /platforms <list|pause|resume> [name]\n  /platforms list — taispeáin stádas na n-ardán\n  /platforms pause <name> — stop ag atriail ardáin atá ag teip\n  /platforms resume <name> — cuir ardán ar sos ar ais sa scuaine"
     header: "**Ardáin gateway**"
     connected: "Ceangailte: {platforms}"
     reason_default: "ar sos"
-    reason_manual: "ar sos trí /platform pause"
-    item_paused: "  · {name} — AR SOS ({reason}). Atosaigh le `/platform resume {name}`."
+    reason_manual: "ar sos trí /platforms pause"
+    item_paused: "  · {name} — AR SOS ({reason}). Atosaigh le `/platforms resume {name}`."
     item_retrying: "  · {name} — ag atriail (iarracht {attempts})"
     none_failed: "Ag teip/ar sos: (ceann ar bith)"
-    usage_action: "Úsáid: /platform {action} <name>"
+    usage_action: "Úsáid: /platforms {action} <name>"
     unknown: "Ardán anaithnid: {name}"
     not_queued_pause: "Níl {name} i scuaine na hatriala (tá sé ceangailte nó níl sé cumasaithe)."
     already_paused: "Tá {name} ar sos cheana féin."
-    paused: "✓ {name} curtha ar sos. Atosaigh le `/platform resume {name}` nó `hermes gateway restart` chun athshocrú."
+    paused: "✓ {name} curtha ar sos. Atosaigh le `/platforms resume {name}` nó `hermes gateway restart` chun athshocrú."
     not_queued_resume: "Níl {name} i scuaine na hatriala — níl aon rud le hatosú."
     already_retrying: "Tá {name} ag atriail cheana féin — ní gá atosú."
     resumed: "✓ {name} atosaithe — ag atriail ar an gcéad tic faireora eile."
@@ -1550,12 +1550,6 @@ slash:
     description: "Dlúthaigh comhthéacs an chomhrá (cuir 'here [N]' leis chun na N seal is déanaí a choinneáil; taispeánann --preview a dtarlódh)"
   rollback:
     description: "Liostáil nó aischuir seicphointí an chórais comhad (coinníonn aischur d'athruithe láimhe; sáraíonn --all iad)"
-  snapshot:
-    description: "Cruthaigh nó aischuir roghchóipeanna de chumraíocht/staid Hermes"
-  export:
-    description: "Easpórtáil próifíl (cumraíocht, scileanna, téama) go cartlann in-roinnte"
-  import:
-    description: "Iompórtáil cartlann próifíle roinnte mar phróifíl nua"
   stop:
     description: "Maraigh gach próiseas cúlra atá ag rith"
   discard:
@@ -1696,10 +1690,10 @@ slash:
     description: "Sínigh isteach le cuntas Nous (coinníonn sé do nascóirí)"
   topup:
     description: "Taispeáin d'iarmhéid Nous agus bainistigh billeáil ar an bportal"
+  backup:
+    description: "Pictiúir staide agus cartlanna próifíle inroinnte (snapshot, export, import)"
   platforms:
     description: "Taispeáin stádas gateway/ardán teachtaireachtaí"
-  platform:
-    description: "Cuir ar sos, atosaigh, nó liostáil ardán gateway atá ag teip"
   copy:
     description: "Cóipeáil freagra deireanach an chúntóra chuig an ngearrthaisce"
   paste:
@@ -2795,9 +2789,9 @@ cli:
       chat_turn_undone: "Cealaíodh seal comhrá le go mbeadh sé ag teacht le staid aischurtha an chomhaid."
     snapshot:
       unknown_subcommand: "Fo-ordú anaithnid: {subcommand}"
-      usage: "Úsáid: /snapshot [list|create [label]|restore <id>|prune [N]]"
+      usage: "Úsáid: /backup snapshot [list|create [label]|restore <id>|prune [N]]"
       none_yet: "Níl aon roghchóip staide ann fós."
-      create_hint: "Cruthaigh ceann: /snapshot create [label]"
+      create_hint: "Cruthaigh ceann: /backup snapshot create [label]"
       list_header: "Roghchóipeanna staide ({dir}/state-snapshots/):"
       col_num: "#"
       col_id: "ID"
@@ -2806,21 +2800,21 @@ cli:
       col_label: "Lipéad"
       created: "Roghchóip cruthaithe: {snapshot_id}"
       nothing_to_snapshot: "Níor aimsíodh aon chomhad staide le cur i roghchóip."
-      usage_restore: "Úsáid: /snapshot restore <snapshot-id>"
+      usage_restore: "Úsáid: /backup snapshot restore <snapshot-id>"
       most_recent: "Is déanaí: {snapshot_id}"
       invalid_number: "Uimhir roghchóipe neamhbhailí. Úsáid 1-{max}."
       restored: "Staid aischurtha ó: {snapshot_id}"
       restart_recommended: "Moltar atosú do phróisis gateway/deais chun athruithe state.db a ghlacadh."
       not_found: "Níor aimsíodh an roghchóip: {snapshot_id}"
       restore_incomplete: "Níor athchóiríodh an roghchóip {snapshot_id} go hiomlán; diúltaíodh roinnt comhad (féach na logaí)"
-      usage_prune: "Úsáid: /snapshot prune [keep-count]"
+      usage_prune: "Úsáid: /backup snapshot prune [keep-count]"
       pruned: "Baineadh {deleted} seanroghchóip(eanna) (ag coinneáil {keep})."
     export:
-      usage: "Úsáid: /export [profile] [-o output.tar.gz]"
+      usage: "Úsáid: /backup export [profile] [-o output.tar.gz]"
       exported: "✓ Easpórtáladh '{name}' go {path}"
-      share_hint: "Roinn é: ritheann an t-úsáideoir eile /import nó `hermes profile import <archive>`."
+      share_hint: "Roinn é: ritheann an t-úsáideoir eile /backup import nó `hermes profile import <archive>`."
     import:
-      usage: "Úsáid: /import <archive.tar.gz> [--name <name>]"
+      usage: "Úsáid: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ Iompórtáladh an phróifíl '{name}' ag {path}"
       wrapper_created: "Cruthaíodh clúdach: {path}"
       use_it: "Úsáid é: hermes -p {name}"
@@ -3867,7 +3861,7 @@ tips:
   t283: "Coinníonn coraintín na scileanna ag ~/.hermes/skills/.hub/quarantine/ scileanna atá ag fanacht le hathbhreithniú slándála."
   t284: "Instealann /steer <leid> nóta tar éis an chéad ghlao uirlise eile — tabhair sá sa treo i lár taisc gan cur isteach."
   t285: "Socraíonn /goal <text> cuspóir seasta lúb Ralph — leanann Hermes ar aghaidh go huathoibríoch seal i ndiaidh seala go dtí go ndeir moltóir go bhfuil sé déanta."
-  t286: "Sábhálann /snapshot create [label] roghchóip iomlán de staid chumraíocht Hermes; filleann /snapshot restore <id> uirthi níos déanaí."
+  t286: "Sábhálann /backup snapshot create [label] roghchóip iomlán de staid chumraíocht Hermes; filleann /backup snapshot restore <id> uirthi níos déanaí."
   t287: "Cóipeálann /copy [N] freagra is déanaí an chúntóra chuig do ghearrthaisce, nó an Nú ceann ón deireadh le huimhir."
   t288: "Forchuireann /redraw athphéinteáil iomlán ar an UI, rud a réitíonn síobadh teirminéil tar éis athrú méide tmux nó iarsmaí roghnaithe luiche."
   t289: "Taispeánann /agents (ailias /tasks) gníomhairí gníomhacha agus tascanna cúlra atá ag rith ar fud an tseisiúin reatha."
@@ -3997,3 +3991,7 @@ shared:
   undo_rollback:
     list: "↶ Comhaid a athraíodh sna seal a cealaíodh: {files}. Rith /rollback chun seicphointí a liostú agus ceann a athchóiriú."
     more: "+{count} eile"
+commands:
+  retired: "Is é `/{new}` atá in ionad `/{old}` anois."
+  platforms_messaging_only: "Oibríonn `/platforms {action}` ar oiriúnaitheoir geata atá ag rith: seol é ó chomhrá teachtaireachtaí."
+  backup_usage: "Úsáid: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — pictiúir staide de chumraíocht Hermes\n/backup export [profile] [-o output.tar.gz] — easpórtáil próifíl go cartlann inroinnte\n/backup import <archive.tar.gz> [--name <name>] — iompórtáil cartlann próifíle roinnte mar phróifíl nua"

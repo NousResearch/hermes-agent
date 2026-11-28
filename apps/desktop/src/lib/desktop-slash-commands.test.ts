@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import {
+  canonicalDesktopSlashCommand,
   type CommandCatalogMeta,
   type CommandsCatalogLike,
+  desktopRetiredSlashNotice,
   desktopSkinSlashCompletions,
   type DesktopSlashArgumentMode,
   desktopSlashCommandArgumentMode,
@@ -214,6 +216,35 @@ describe('desktop slash command curation', () => {
     expect(desktopSlashCommandArgumentMode('/personality')).toBe('options')
     expect(desktopSlashCommandArgumentMode('/handoff')).toBe('options')
     expect(desktopSlashCommandArgumentMode('/version')).toBeNull()
+  })
+
+  it('treats _ and - as the same character in command names', () => {
+    expect(canonicalDesktopSlashCommand('/reload_mcp')).toBe('/reload-mcp')
+    expect(resolveDesktopCommand('/reload_mcp')).toEqual(resolveDesktopCommand('/reload-mcp'))
+
+    rememberDesktopCommandsCatalog({
+      ...REGISTRY_CATALOG,
+      canon: { ...REGISTRY_CATALOG.canon, '/my_tool': '/my_tool' },
+      commands: { ...REGISTRY_CATALOG.commands, '/my_tool': { argument_mode: 'text', desktop: null } }
+    })
+
+    expect(canonicalDesktopSlashCommand('/my-tool')).toBe('/my_tool')
+    expect(desktopSlashCommandArgumentMode('/my-tool')).toBe('text')
+  })
+
+  it('never offers a retired name, nor routes it as a skill', () => {
+    rememberDesktopCommandsCatalog({
+      ...REGISTRY_CATALOG,
+      retired: { '/platform': '`/platform` is now `/platforms`.', '/set-home': '`/set-home` is now `/sethome`.' }
+    })
+
+    expect(desktopRetiredSlashNotice('/set_home now')).toBe('`/set-home` is now `/sethome`.')
+    expect(desktopRetiredSlashNotice('/Platform')).toBe('`/platform` is now `/platforms`.')
+    expect(desktopRetiredSlashNotice('/platforms')).toBeNull()
+    expect(isDesktopSlashSuggestion('/platform')).toBe(false)
+    expect(isDesktopSlashSuggestionWithOptions('/platform', { exactAlias: '/platform' })).toBe(false)
+    expect(isDesktopSlashExtensionCommand('/platform')).toBe(false)
+    expect(slashCompletionGroup('/set-home')).toBe('Commands')
   })
 
   it('allows aliases to execute without cluttering the popover', () => {

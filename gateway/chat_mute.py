@@ -81,6 +81,11 @@ def is_muted(key: str, at: Optional[float] = None) -> bool:
     return _muted_at(_load_store().get(key), time.time() if at is None else at)
 
 
+def any_mutes() -> bool:
+    """True when some chat has a mute on record: no store means no per-message key lookup."""
+    return bool(_load_store())
+
+
 def event_muted(event: Any, key: str) -> bool:
     """True when *event* is a person's ordinary message that arrived while *key* was muted."""
     if event.internal or event._mute_exempt or event.get_command():

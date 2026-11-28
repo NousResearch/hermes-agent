@@ -1252,7 +1252,7 @@ def _resolve_target_transport(
             from gateway.config import PlatformConfig
             pconfig = PlatformConfig(enabled=True)
     elif not pconfig or not pconfig.enabled:
-        return None, f"platform '{platform_name}' not configured/enabled"
+        return None, f"platform '{platform_name}' not configured/enabled{moved_platform_hint(platform_name)}"
     return (transport, pconfig, runtime_adapter, target_adapters), None
 
 

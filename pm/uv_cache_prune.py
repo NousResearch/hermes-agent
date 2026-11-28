@@ -71,7 +71,7 @@ def _build_system_requirements(source_repo: Path) -> dict[tuple[str, str | None]
         return {}
     import tomllib
 
-    data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    data = tomllib.loads(pyproject.read_text(encoding="utf-8-sig"))
     raw_requires = data.get("build-system", {}).get("requires", ())
     if not isinstance(raw_requires, list):
         return {}

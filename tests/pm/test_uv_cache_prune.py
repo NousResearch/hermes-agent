@@ -153,6 +153,18 @@ def test_prune_keeps_a_build_dependency_unless_its_marker_needs_an_unrequested_e
     assert (cache / "archive-v0" / "b-backend").is_dir()
 
 
+def test_prune_reads_a_bom_prefixed_pyproject(tmp_path):
+    """PM's other pyproject readers decode utf-8-sig; a BOM must not fail ``--exact-lock`` here."""
+    repo, cache = _backend_cache(tmp_path, 'extra == "ext"')
+    pyproject = repo / "pyproject.toml"
+    pyproject.write_bytes(b"\xef\xbb\xbf" + pyproject.read_bytes())
+
+    prune_uv_cache_to_lock(cache, repo)
+
+    assert (cache / "archive-v0" / "b-backend").is_dir()
+    assert (cache / "archive-v0" / "b-helper").is_dir()
+
+
 @pytest.mark.parametrize("requirement, old_deps_kept", [
     ("backend==2.0", False),
     ("backend (==2.0)", False),

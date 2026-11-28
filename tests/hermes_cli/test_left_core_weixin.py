@@ -179,8 +179,9 @@ def test_a_core_era_disable_keeps_weixin_off_through_both_installers(tmp_path, p
     plugins = (yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8")) or {}).get("plugins") or {}
     assert plugins.get("disabled") == [name], f"the core-era disable was lifted: {plugins}"
     assert "weixin" not in (plugins.get("enabled") or []), plugins
-    assert any(f"plugins.disabled lists '{name}', so it is installed but off" in line
-               and "plugins enable weixin`" in line for line in said), said
+    # The loader's identity rule (hermes_cli.plugin_identity) reads the core-era key as the user's disable of
+    # weixin, so the default installer counts the plugin as settled and fetches nothing.
+    assert not (home / "plugins" / "weixin").exists(), said
 
 
 # The detached default-plugin child mid-install, in another process: holds the installer lock with weixin's tree

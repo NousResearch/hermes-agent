@@ -194,3 +194,46 @@ def test_real_ripgrep_does_not_descend_into_protected_folder(tmp_path, monkeypat
     paths = [match.path for match in result.matches]
     assert any("visible.txt" in path for path in paths)
     assert all("protected.txt" not in path for path in paths)
+
+
+def _home_with_matches_only_in_protected_folders(tmp_path):
+    """A fake macOS home whose only matches sit inside protected folders: a hidden
+    file, a case-variant and a literal-metacharacter match, one per zero-match probe."""
+    home = tmp_path / "Users" / "alice"
+    (home / "safe").mkdir(parents=True)
+    (home / "safe" / "notes.txt").write_text("nothing to see\n")
+    (home / "Downloads").mkdir()
+    (home / "Downloads" / ".hidden.txt").write_text("needle.1\n")
+    (home / "Documents").mkdir()
+    (home / "Documents" / "case.txt").write_text("NEEDLE.1\n")
+    (home / "Library").mkdir()
+    (home / "Library" / "literal.txt").write_text("needle.[0-9]\n")
+    return home
+
+
+def test_real_zero_match_probes_do_not_descend_into_protected_folders(tmp_path, monkeypatch):
+    """The zero-match probes re-scan the root (the hidden one with --hidden --no-ignore).
+    They must carry the primary search's protected exclusions, or a broad search with
+    no visible hits still reads protected folders and triggers the privacy prompt."""
+    home = _home_with_matches_only_in_protected_folders(tmp_path)
+    monkeypatch.setattr(file_operations, "_HOME", str(home))
+    monkeypatch.setattr(file_operations.sys, "platform", "darwin")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(home)))
+    if not ops._resolve_command("rg"):
+        pytest.skip("ripgrep not installed")
+
+    assert ops._zero_match_probe("needle.[0-9]", str(home), None) is None
+
+
+def test_real_hidden_match_counts_skip_protected_folders(tmp_path, monkeypatch):
+    home = _home_with_matches_only_in_protected_folders(tmp_path)
+    monkeypatch.setattr(file_operations, "_HOME", str(home))
+    monkeypatch.setattr(file_operations.sys, "platform", "darwin")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(home)))
+    if not ops._resolve_command("rg"):
+        pytest.skip("ripgrep not installed")
+
+    counts = ops.hidden_match_counts("needle", str(home), None)
+
+    assert counts is not None
+    assert not any(name in path for path in counts for name in PROTECTED_NAMES)

@@ -742,6 +742,13 @@ def _resolve_plugin_key_and_source(name: str) -> Optional[tuple]:
     return (entry[5], entry[3]) if entry else None
 
 
+def _kept_disabled(name: str) -> bool:
+    """True when ``plugins.disabled`` names *name* in any spelling, so an unattended install leaves it off."""
+    from pm.plugins_state import read_home_selection
+    disabled = (((read_home_selection(get_hermes_home()) or {}).get("plugins") or {}).get("disabled") or ())
+    return bool(set(disabled) & _plugin_aliases(name))
+
+
 def _plugin_setup_lock():
     """Profile-scoped lock serializing consented setup with the enablement it gates."""
     from hermes_cli.active_sessions import _FileLock

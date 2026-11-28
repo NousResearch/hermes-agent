@@ -346,3 +346,20 @@ def test_revision_change_between_describe_and_run_never_executes_unreviewed_setu
     result = cmd.dashboard_set_agent_plugin_enabled("native-fixture", enabled=True, setup_consent=consent)
     assert result["status"] == "setup_failed"
     assert not (home / "runtime").exists(), "Setup executed after its revision changed"
+
+
+def test_unattended_install_keeps_a_disabled_plugin_off_without_asking_for_setup(native, tmp_path, monkeypatch):
+    """An automatic install never lifts ``plugins.disabled``, so it has no enable to gate on setup either."""
+    import shutil
+    import subprocess
+    home, plugin = native
+    source = tmp_path / "source"
+    shutil.move(plugin, source)
+    for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "fixture"]):
+        subprocess.run(["git", *args], cwd=source, check=True, capture_output=True)
+    _seed_plugin_sets(set(), {"native-fixture"})
+    result = cmd.dashboard_install_plugin(source.as_uri(), force=False, enable=True, unattended=True)
+    assert result["ok"] is True, result
+    assert result.get("kept_disabled") is True, result
+    assert not (home / "runtime").exists()
+    assert "native-fixture" not in cmd._get_enabled_set()

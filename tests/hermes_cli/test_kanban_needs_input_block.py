@@ -13,6 +13,7 @@ provider walls still win over the flag.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -163,6 +164,14 @@ def test_exit_policy_provider_walls_beat_the_consent_flag():
     assert turn_exit_code(terminal, kanban_worker=True) == kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE
 
 
+def test_exit_policy_completed_turn_with_stale_failure_reason_exits_0():
+    """The provider walls keep their failed-turn gate: a completed turn carrying a stale
+    ``failure_reason`` exits 0 (round-2 review, P1-4)."""
+    result = {"completed": True, "failed": False, "failure_reason": "rate_limit",
+              "final_response": "done", "messages": []}
+    assert turn_exit_code(result, kanban_worker=True) == 0
+
+
 def test_exit_policy_prose_fallback_needs_a_failed_turn():
     """The anchor phrase in a failed final response still books 79 (interrupt
     projections can drop the tool result); prose on a clean completion never does."""
@@ -178,18 +187,73 @@ def test_exit_policy_prose_fallback_needs_a_failed_turn():
 
 # ── the typed flag's source: the gate's own tool result ──────────────
 
+# The real envelopes each gate returns (round-2 review: the text never travels bare —
+# tool_error → {"error": ...}, terminal _error_json → {"error": ..., "status": "blocked"},
+# execute_code _error_result → {"status": "error", "error": ...}).
+_FILE_TOOLS_ENVELOPE = json.dumps({"error": _REFUSAL_OUTPUT})
+_TERMINAL_ENVELOPE = json.dumps({
+    "output": "", "exit_code": -1, "status": "blocked",
+    "error": "BLOCKED: User denied this command. The user has NOT consented to this action."})
+_EXECUTE_CODE_ENVELOPE = json.dumps({
+    "status": "error",
+    "error": "BLOCKED: execute_code script denied. The user has NOT consented to running this code."})
 
-def test_gate_refusal_text_is_typed_as_consent_refusal():
+
+def test_gate_refusal_envelopes_are_typed_as_consent_refusals():
+    for envelope in (_FILE_TOOLS_ENVELOPE, _TERMINAL_ENVELOPE, _EXECUTE_CODE_ENVELOPE):
+        assert content_refuses_consent(envelope) is True, envelope
+        message = make_tool_result_message("terminal", envelope, "call-1")
+        assert message["_consent_refusal"] is True, envelope
+
+
+def test_gate_refusal_text_falls_back_to_the_raw_shape():
+    """The bare gate text (no envelope) still classifies — the fallback the compressor
+    shares — but prose quoting the gate never does (it is not a tool result)."""
     assert content_refuses_consent(_REFUSAL_OUTPUT) is True
-    message = make_tool_result_message("write_file", _REFUSAL_OUTPUT, "call-1")
-    assert message["_consent_refusal"] is True
-
-
-def test_prose_quoting_the_gate_is_not_a_refusal():
     assert content_refuses_consent(
         "The gate replied: the user has NOT consented to this write.") is False
 
 
 def test_non_consent_guards_are_not_refusals():
     assert content_refuses_consent(
-        "BLOCKED: file exists but was not read this session") is False
+        json.dumps({"error": "BLOCKED: file exists but was not read this session"})) is False
+
+
+def test_real_gate_text_classifies_end_to_end(tmp_path, monkeypatch):
+    """Contract: the ACTUAL protected-write gate (headless, temp HERMES_HOME) returns a
+    refusal whose text survives the tool envelope and classifies. This is the test the
+    round-1 classifier shape would have failed."""
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    from tools.file_tools_write_guards import _request_protected_instruction_approval
+    from tools.registry import tool_error
+
+    gate_text = _request_protected_instruction_approval(["AGENTS.md"], task_id="test")
+    assert gate_text and gate_text.startswith("BLOCKED:")
+    assert "NOT consented" in gate_text  # the anchor the classifier keys on
+    assert content_refuses_consent(gate_text) is True
+    assert content_refuses_consent(tool_error(gate_text)) is True
+
+
+def test_fenced_block_refusal_leaves_the_card_claimed(kanban_home, monkeypatch):
+    """A stale fence must not park a card that moved on: block_task refuses, the sweep
+    reports nothing, and the card stays ``running`` for the next tick."""
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="fenced out", assignee="worker")
+        _dead_worker(conn, tid)
+        monkeypatch.setattr(kb, "_current_run_id", lambda conn, task_id: 10 ** 9)
+
+        assert _sweep(conn) == []
+        assert kbd.detect_crashed_workers._last_needs_input == []
+        assert kb.get_task(conn, tid).status == "running"
+    finally:
+        conn.close()
+
+
+def test_managed_exit_route_classifies_the_sentinel():
+    """The managed worker_result route books 79 through the same classifier."""
+    dead = kbd._classify_dead_worker(991234, "host:owner", 79, task_id="t")
+    assert dead.needs_input is True
+    assert dead.run_outcome == "needs_input"

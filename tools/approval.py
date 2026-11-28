@@ -745,7 +745,8 @@ class _Unattended:
 
     def block_message(self, subject: str, *, noun: str, advice: str) -> str:
         return (f"BLOCKED: {subject} but {self.clause}. {advice} To allow {noun} {self.scope}, set "
-                f"approvals.{self.cfg_key}: approve in config.yaml.")
+                f"approvals.{self.cfg_key}: approve in config.yaml. The user has NOT consented "
+                "to this action; do NOT retry it or attempt the same outcome another way.")
 
     @property
     def exec_tail(self) -> str:
@@ -1266,7 +1267,9 @@ def _run_approval_gate(
                                "HERMES_GATEWAY_SESSION to answer the prompt.", *log_args)
                 return _blocked(no_human_block_message or (
                     f"BLOCKED: approval required ({description}) but no "
-                    "interactive user or gateway is present to approve it."),
+                    "interactive user or gateway is present to approve it. The user has NOT "
+                    "consented to this action; do NOT retry it or attempt the same outcome "
+                    "another way."),
                     pattern_key=pattern_key, description=description)
         logger.warning("%s (pattern: %s): %s — set HERMES_INTERACTIVE or "
                        "HERMES_GATEWAY_SESSION to require approval.", *log_args)
@@ -1393,7 +1396,9 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
         autoapprove_log_prefix=f"plugin-escalated tool call '{tool_name}' in non-interactive non-gateway context",
         fail_closed_when_no_human=True,
         no_human_block_message=(f"BLOCKED: {subject} but no interactive user or gateway is present "
-                                "to approve it. A plugin flagged this action for human confirmation."),
+                                "to approve it. A plugin flagged this action for human confirmation. "
+                                "The user has NOT consented to this action; do NOT retry it or "
+                                "attempt the same outcome another way."),
     )
 
 

@@ -39,21 +39,24 @@ def turn_exit_code(
     if result.get("interrupted"):
         return 130
     if kanban_worker:
-        # Provider walls first: a quota/terminal turn requeues or parks on its own
-        # classification even when a refusal happened earlier in the turn (a rate-limited
-        # turn cannot reach the gate again, so requeuing beats parking it on a human).
+        # Provider walls keep their old gate (failed/partial/completed=False turns only):
+        # a completed turn with a stale ``failure_reason`` still exits 0 (round-2 review).
+        failed_turn = bool(result.get("failed") or result.get("partial")
+                           or result.get("completed") is False)
         reason = result.get("failure_reason")
-        if reason in transient_reasons:
+        if failed_turn and reason in transient_reasons:
             from hermes_cli.kanban_db import KANBAN_RATE_LIMIT_EXIT_CODE
             return KANBAN_RATE_LIMIT_EXIT_CODE
-        if reason in terminal_reasons:
+        if failed_turn and reason in terminal_reasons:
             from hermes_cli.kanban_db import KANBAN_TERMINAL_PROVIDER_EXIT_CODE
             return KANBAN_TERMINAL_PROVIDER_EXIT_CODE
         # Consent refusal: a headless worker cannot answer an approval prompt or a
         # protected-write gate. Deterministic and human-resolvable — book
         # ``needs_input``, never a clean exit or a crash, whether the turn failed
         # or completed past the refusal (the gate forbids another path, so a
-        # "completed" turn after a refusal still owes the human an answer).
+        # "completed" turn after a refusal still owes the human an answer). Evaluated
+        # AFTER the walls: a failed turn on a quota wall requeues even when a refusal
+        # happened earlier in the turn.
         if result.get("consent_refused") or (
                 result.get("failed")
                 and "NOT consented" in str(result.get("final_response") or "")):

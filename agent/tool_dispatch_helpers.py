@@ -443,12 +443,36 @@ _CONSENT_REFUSAL_MARKER = "NOT consented"
 
 def content_refuses_consent(content: Any) -> bool:
     """Whether a tool result is a consent-gate refusal (dangerous-command/execute_code
-    approval, protected-instruction write guard). Consumed by the turn's
-    ``consent_refused`` result flag (#160963): a headless worker that hit a gate is booked
-    ``needs_input`` instead of retried as a crash."""
-    if not isinstance(content, str) or _CONSENT_REFUSAL_MARKER not in content:
+    approval, protected-instruction write guard). Gates return their text inside a JSON
+    error envelope (``tool_error`` → ``{"error": ...}``, ``_error_json`` → ``{"error": ...,
+    "status": "blocked"}``), so this reads the envelope's ``error`` field and falls back to
+    raw ``BLOCKED``-prefixed text — the same shape
+    ``agent/context_compressor._summarize_refused_tool_result`` classifies. Consumed by the
+    turn's ``consent_refused`` result flag (#160963): a headless worker that hit a gate is
+    booked ``needs_input`` instead of retried as a crash. The anchor is the phrase every
+    consent gate emits; plain policy blocks (cross-profile, not-read-this-session) carry
+    it nowhere and stay out."""
+    if not isinstance(content, str):
         return False
-    return content.lstrip().startswith("BLOCKED") or "\nBLOCKED:" in content
+    error, status = "", None
+    stripped = content.lstrip()
+    if stripped.startswith("{"):
+        try:
+            parsed = json.loads(content)
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, dict):
+            status = parsed.get("status")
+            raw_error = parsed.get("error")
+            if isinstance(raw_error, str):
+                error = raw_error
+    if not error and stripped.startswith("BLOCKED"):
+        error = content.strip()
+    if not error:
+        return False
+    if not (status == "blocked" or error.lstrip().startswith("BLOCKED")):
+        return False
+    return _CONSENT_REFUSAL_MARKER in error
 
 
 def make_tool_result_message(

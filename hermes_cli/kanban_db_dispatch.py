@@ -1239,7 +1239,6 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
                 # fenced on the dead run. Restoring first would strand a review-lane card
                 # in ``review`` — a status block_task cannot transition — and open a
                 # ready window a fresh claim could slip into (#161030 review round 1).
-                sweep.needs_input.append(row["id"])
                 sweep.needs_input_details.append((
                     row["id"], pid, _kb._current_run_id(conn, row["id"]), row["assignee"], dead))
                 continue
@@ -1271,13 +1270,12 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
                 "outcome": dead.run_outcome,
                 "retry_status": retry_status,
             })
-            if dead.rate_limited or dead.protocol_violation or dead.needs_input:
+            if dead.rate_limited or dead.protocol_violation:
                 # Stamp last_failure_error WITHOUT touching ``consecutive_failures``:
                 # a rate-limited requeue must show ``check_respawn_guard`` a quota
                 # blocker; a below-budget protocol violation never reaches
                 # ``_record_task_failure`` (which stamps this column), yet the
                 # board UI and retry worker need the corrective message.
-                # A consent refusal also stamps the error without counting a failure.
                 conn.execute(
                     "UPDATE tasks SET last_failure_error = ? WHERE id = ?",
                     (dead.error_text[:500], row["id"]),
@@ -1406,11 +1404,12 @@ def detect_crashed_workers(conn: sqlite3.Connection, board: Optional[str] = None
         if not _kb.block_task(conn, task_id, kind="needs_input", reason=refusal_reason,
                               expected_run_id=run_id):
             # Lost the fence (claim superseded between sweep and block): the card stays
-            # ``running`` unclaimed, so the next tick's ordinary reclaim re-books it —
-            # nothing respawns unbudgeted.
+            # ``running`` and still claimed — its lock and pid are intact, so the next
+            # tick's sweep re-books it — nothing respawns unbudgeted.
             logger.warning(
                 "needs_input block skipped for %s: run %s no longer current", task_id, run_id)
             continue
+        sweep.needs_input.append(task_id)  # only successes surface in DispatchResult
         # Stamp without touching consecutive_failures (same parity as the rate-limited
         # requeue): the board UI and retry worker need the refusal context.
         with _kb.write_txn(conn):
@@ -1424,8 +1423,10 @@ def detect_crashed_workers(conn: sqlite3.Connection, board: Optional[str] = None
             "worker_pid": pid,
             "exit_kind": dead.kind,
             "exit_code": dead.code,
-            "outcome": dead.run_outcome,
-            "retry_status": _kb._retry_status_for_run(conn, task_id),
+            # The run closes as ``blocked`` (block_task's own outcome), typed needs_input.
+            "outcome": "blocked",
+            "block_kind": "needs_input",
+            "retry_status": _kb._retry_status_for_run(conn, task_id, run_id),
         })
     # Side-channel attributes keep the public ``list[str]`` return stable;
     # ``dispatch_once`` reads them to populate ``DispatchResult``. Rate-limited

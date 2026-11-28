@@ -596,8 +596,10 @@ after one attempt*; fix the assignee profile's provider (`hermes -p <profile>`
 approval prompt or protected-write gate no headless worker can answer — exits
 `79` instead: the dispatcher blocks the card as `needs_input` with the gate's
 refusal in the block reason and spends no retry budget, because only a human
-answer heals it (unblocking alone re-runs into the same gate — do the write
-yourself, change the task, or set the approvals mode). The worker also writes its exit code as the
+answer heals it (unblocking alone re-runs into the same gate — do the action
+yourself, change the task, or set the approvals mode). Deny-mode command
+denials are not booked: the config answered, and the worker routes around
+them. The worker also writes its exit code as the
 last line of its own log (`[kanban-worker-exit] rc=<code>`), so a per-tick
 `hermes kanban dispatch` process — which never reaped the worker and cannot
 read its exit status — books the same death the same way the gateway-embedded

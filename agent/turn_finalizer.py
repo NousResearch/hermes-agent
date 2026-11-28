@@ -740,9 +740,11 @@ def finalize_turn(
         "cleanup_task_resources", lambda: agent._cleanup_task_resources(effective_task_id),
         _cleanup_errors, logger,
     )
-    # The consent flag latches BEFORE the fallible cleanup steps and micro-compaction:
-    # the stamped tool rows are final here (scaffolding removal never touches them), and
-    # a raise in any _guarded_cleanup step must not lose the flag (#160963).
+    # The consent flag latches here — after tool execution, before the fallible
+    # persist/compaction steps below — so a raise in any of them (all swallowed by
+    # _guarded_cleanup) cannot lose the flag, and micro-compaction cannot rewrite the
+    # stamped tool rows out from under the scan (#160963). The guarded steps above do
+    # not touch ``messages``.
     consent_refused = any(
         isinstance(m, dict) and m.get("_consent_refusal") for m in messages)
 

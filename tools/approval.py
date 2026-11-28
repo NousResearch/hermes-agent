@@ -744,9 +744,12 @@ class _Unattended:
         return getattr(approval_context, f"_get_{self.name}_approval_mode")()
 
     def block_message(self, subject: str, *, noun: str, advice: str) -> str:
-        # Deliberately NO consent anchor: a deny-mode denial is the operator's config
-        # answering the question (route around it), not a human gate — booking it
-        # ``needs_input`` would park on a person what the config already decided (#160963).
+        # Deliberately NO consent anchor: a deny-mode denial offers a sanctioned
+        # alternative (route around it), so it is not a human gate — booking it
+        # ``needs_input`` would park on a person what the config already decided
+        # (#160963). The criterion is "offers a sanctioned alternative", matching
+        # ``content_refuses_consent``; the write gate, which forbids any other route,
+        # keeps its anchor.
         return (f"BLOCKED: {subject} but {self.clause}. {advice} To allow {noun} {self.scope}, set "
                 f"approvals.{self.cfg_key}: approve in config.yaml.")
 

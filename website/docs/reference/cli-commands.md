@@ -203,7 +203,8 @@ billing/quota wall, exits
 failure. A consent refusal — an approval prompt or protected-write gate no
 headless worker can answer — exits `79`: the dispatcher blocks the card as
 `needs_input` without spending the retry budget, because only a human answer
-heals it. With `--format stream-json` the terminal `result` record carries the
+heals it (deny-mode command denials are not booked; the worker routes around
+them). With `--format stream-json` the terminal `result` record carries the
 same `exit_code`.
 
 #### Delegation in finite chat runs

@@ -4642,6 +4642,12 @@ export const frOverrides = {
       closeCommandCenter: 'Fermer le centre de commandes',
       openCommandCenter: 'Ouvrir le centre de commandes',
       showTerminal: 'Afficher le terminal',
+      promptCacheLive: 'Cache actif',
+      promptCacheCold: 'Cache froid',
+      promptCacheLiveTitle: until =>
+        `Le cache du prompt reste actif jusqu'à ${until} — votre prochain message le réutilise, coûte moins et démarre plus vite`,
+      promptCacheColdTitle: 'Le cache du prompt est froid — votre prochain message retraite tout le prompt au prix plein',
+      togglePromptCache: 'Cache du prompt',
       hideTerminal: 'Masquer le terminal',
       gateway: 'Gateway',
       gatewayReady: 'prêt',

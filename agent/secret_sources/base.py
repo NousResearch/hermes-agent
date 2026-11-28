@@ -113,6 +113,9 @@ class FetchResult:
     error_kind: Optional[ErrorKind] = None
     # Helper binary used (CLI-driven sources); surfaced by status commands.
     binary_path: Optional[Path] = None
+    # Names this pull was configured to resolve but did not (a per-reference read failed). Still ``ok``:
+    # the resolved rest is usable, but the pull is incomplete and should not be cached as final.
+    unresolved: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:

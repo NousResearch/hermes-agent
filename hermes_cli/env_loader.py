@@ -11,6 +11,7 @@ import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from time import monotonic as _monotonic
 
 # Kept at module level on purpose: importing this module must fail when the dotenv install is
 # wiped (#57828) so early recovery provably runs before third-party imports (test_early_recovery).
@@ -72,6 +73,11 @@ _RELEASED_BRIDGE_CLAIMS_BY_HOME: dict[str, dict[str, tuple[str, str]]] = {}
 # several hot modules, so without this the Bitwarden status line prints 3-5x per startup and the config
 # re-parse + ASCII sweep re-run each time (Bitwarden's own cache only saves the network call).
 _APPLIED_HOMES: set[str] = set()
+# Routed homes whose last pull left mapped names unresolved (a transient ``op read`` failure at cold boot,
+# or a reference that no longer resolves): not latched, so a later hydration re-pulls, but no sooner than
+# this interval, so a lasting outage or a dead reference does not re-run the helper on every turn.
+_INCOMPLETE_PULL_RETRY_SEC = 30.0
+_INCOMPLETE_PULL_RETRY_AFTER: dict[str, float] = {}
 _SECRET_SOURCE_CACHE_LOCK = threading.RLock()
 
 # What THIS process has published from dotenv files, per variable: (value before our first publish, or
@@ -234,7 +240,7 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
     if worker_config_snapshot() is not None:
         return {}
     home_key = hermes_home_key(home)
-    if home_key in _APPLIED_HOMES:
+    if home_key in _APPLIED_HOMES or _monotonic() < _INCOMPLETE_PULL_RETRY_AFTER.get(home_key, 0.0):
         return get_secret_source_values(home)
 
     # A retry must not keep serving a partial result after the source is removed, disabled, or can no
@@ -290,9 +296,15 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
 
     # Routed profiles have no runtime reset path. Keep a failed source retryable so correcting its
     # profile-local bootstrap credentials takes effect on the next turn; successful sources from a
-    # mixed report are still snapshotted below and can be used while the failed source recovers.
-    if all(src.result.ok for src in report.sources):
-        _APPLIED_HOMES.add(home_key)
+    # mixed report are still snapshotted below and can be used while the failed source recovers. An
+    # ``ok`` source that left mapped names unresolved (1Password reports a failed ``op read`` as a
+    # warning) is retryable the same way, after ``_INCOMPLETE_PULL_RETRY_SEC``.
+    if any(src.result.unresolved for src in report.sources):
+        _INCOMPLETE_PULL_RETRY_AFTER[home_key] = _monotonic() + _INCOMPLETE_PULL_RETRY_SEC
+    else:
+        _INCOMPLETE_PULL_RETRY_AFTER.pop(home_key, None)
+        if all(src.result.ok for src in report.sources):
+            _APPLIED_HOMES.add(home_key)
     # Same ownership bookkeeping as the process-global path: a name this profile's source supplied — applied,
     # or skipped because the private mapping already had it — is a source-owned name the routed-child scrub
     # must know about, or a sibling still inherits the launch value for it (review on f5f88d5058).
@@ -320,6 +332,7 @@ def reset_secret_source_cache(hermes_home: str | os.PathLike | None = None) -> N
     (#102041)."""
     if hermes_home is None:
         _APPLIED_HOMES.clear()
+        _INCOMPLETE_PULL_RETRY_AFTER.clear()
         _SECRET_SOURCES.clear()
         _SOURCE_SUPPLIED_NAMES.clear()
         _SECRET_SOURCE_VALUES_BY_HOME.clear()
@@ -329,6 +342,7 @@ def reset_secret_source_cache(hermes_home: str | os.PathLike | None = None) -> N
         return
     home_key = hermes_home_key(hermes_home)
     _APPLIED_HOMES.discard(home_key)
+    _INCOMPLETE_PULL_RETRY_AFTER.pop(home_key, None)
     _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
     _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
 

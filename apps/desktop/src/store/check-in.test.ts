@@ -7,6 +7,7 @@ import {
   bindDesktopMetrics,
   captureDesktopMetricsGate,
   DESKTOP_METRICS_STATE_KEY,
+  persistDesktopMetricsForTests,
   resetDesktopMetricsForTests
 } from './desktop-metrics'
 import { immediateMetricsLocks, setMetricsGate } from './desktop-metrics-test-locks'
@@ -14,11 +15,14 @@ import { $guidanceLedger } from './guidance-ledger'
 import { $shellChoice } from './shell-variant'
 import { noteTaskFinished } from './starter-ideas'
 
-const recorded = () =>
-  Array.from({ length: window.localStorage.length }, (_, i) => window.localStorage.key(i) ?? '')
+const recorded = () => {
+  persistDesktopMetricsForTests()
+
+  return Array.from({ length: window.localStorage.length }, (_, i) => window.localStorage.key(i) ?? '')
     .filter(key => key.startsWith(DESKTOP_METRICS_STATE_KEY))
     .map(key => window.localStorage.getItem(key))
     .join('')
+}
 
 beforeEach(() => {
   immediateMetricsLocks()

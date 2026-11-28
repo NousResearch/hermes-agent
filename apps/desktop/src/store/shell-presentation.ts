@@ -15,6 +15,18 @@ export function providePortalPresentation(store: ReadableAtom<boolean>): void {
   source = store
 }
 
+/** The root error boundary's way back to classic, provided by `shell-variant`: the boundary must
+ *  not import the app stores whose failure it reports (and lives in chunks that never load them). */
+let recoverToClassic: null | (() => void) = null
+
+export function provideClassicRecovery(recover: () => void): void {
+  recoverToClassic = recover
+}
+
+export function requestClassicRecovery(): void {
+  recoverToClassic?.()
+}
+
 export function usePortalPresentation(): boolean {
   return useStore(source)
 }

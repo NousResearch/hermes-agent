@@ -615,10 +615,10 @@ With neither Web Locks nor usable IndexedDB, optional collection stays paused.
 
 ##### Redesigned interface rollout
 
-The redesigned interface is on by default; **Settings → Appearance → Window
-layout → Redesigned interface** turns it off. Its metric ids keep the
-`simplified_sidebar` name. These metrics use the existing consenting profile `install_id`, not an account
-or person identifier. A person using several profiles can count several times;
+The redesigned interface is on by default; **Settings → Appearance → Advanced →
+Redesigned interface** turns it off (**Appearance → Window layout → Redesigned
+interface** in classic). Its metric ids keep the `simplified_sidebar` name. These metrics use the
+existing consenting profile `install_id`, not an account or person identifier. A person using several profiles can count several times;
 the sidebar preference itself is shared across profiles in the renderer.
 Restrict reports to releases where both the client and gateway support these
 ids: older gateways normalize unknown ids to `other` or discard unknown signals.

@@ -9,6 +9,7 @@ import { useI18n } from '@/i18n'
 import { $portalAgentChatOrder, agentSidebarKey, setAgentChatOrder } from '@/store/agent-sidebar-preferences'
 import { $activeConnectionId } from '@/store/connections'
 import { setPinnedSessionOrder } from '@/store/layout'
+import { $portalDensity } from '@/store/portal-density'
 import {
   $pendingPortalProjectForNewChat,
   $portalAgentProjects,
@@ -109,7 +110,7 @@ function PortalSidebarListStates(props: PortalSidebarListStatesProps) {
       )}
       {props.empty && <p className="portal-sidebar-empty">{t.sidebar.noSessions}</p>}
       {props.hasMore && (
-        <SidebarLoadMoreRow loading={props.loading || props.loadingMore} onClick={props.loadMore} step={0} />
+        <SidebarLoadMoreRow labelled loading={props.loading || props.loadingMore} onClick={props.loadMore} step={0} />
       )}
       {props.error && <SidebarLoadErrorState onRetry={props.onRetry} />}
     </>
@@ -206,6 +207,7 @@ function buildAgentChatLimits(params: {
   sectionsHeight: number
   agentsViewportHeight: number
   screenChromePx: number
+  compact: boolean
   groupRows: number
   pinnedRows: number
 }) {
@@ -238,11 +240,12 @@ function buildAgentChatLimits(params: {
     })
   }
 
-  const projectPx = projectRowsOverhead * 40
+  const projectPx = projectRowsOverhead * (params.compact ? 32 : 40)
   const dynamicLimits = computeAgentChatLimits({
     agentsViewportHeight: params.agentsViewportHeight > 0 ? Math.max(0, params.agentsViewportHeight - projectPx) : 0,
     availableHeight: Math.max(0, params.sectionsHeight - projectPx),
     collapsedAgentCount,
+    compact: params.compact,
     extraChromePx: params.screenChromePx,
     groupRows: params.groupRows,
     machineCount: machineIds.size,
@@ -331,6 +334,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const [sectionsEl, setSectionsEl] = useState<HTMLDivElement | null>(null)
   const [layoutMetrics, setLayoutMetrics] = useState({ agentsViewportHeight: 0, screenChromePx: 0, sectionsHeight: 0 })
   const chatOrder = useStore($portalAgentChatOrder)
+  const compactDensity = useStore($portalDensity) === 'compact'
   // Session-only stepped expansion (+10 per click) so one lookup never permanently blows up the sidebar.
   const [extraChatsByAgent, setExtraChatsByAgent] = useState<Record<string, number>>({})
   const allProjects = useStore($portalAgentProjects)
@@ -467,6 +471,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       agents,
       agentsViewportHeight: layoutMetrics.agentsViewportHeight,
       allProjects,
+      compact: compactDensity,
       expanded,
       expandedProjects,
       groupRows: groups ? groups.rooms.length + groups.names.length : 0,

@@ -6,8 +6,8 @@
  * - Survives sign up: sign up is a full navigation away and back (and maybe a checkout), so the
  *   message lives in this browser's storage, not in memory. It is not a machine preference: before
  *   sign up there is no machine to share it with, and it must run once, here.
- * - Runs exactly once: whoever runs it takes it first ({@link takeHeldPrompt}), so a reload, a second
- *   tab or a failed send can never run it twice.
+ * - Runs exactly once: whoever runs it takes it first ({@link takeHeldPromptOnce}), so a reload, a
+ *   second tab or a failed send can never run it twice.
  * - Expires: a message held longer than {@link HELD_PROMPT_TTL_MS} is dropped instead of running
  *   unannounced on some later visit.
  *
@@ -20,6 +20,9 @@ import { computed } from 'nanostores'
 import { type Codec, persistentAtom } from '@/lib/persisted'
 
 export const HELD_PROMPT_KEY = 'hermes.desktop.heldPrompt.v1'
+
+/** The Web Lock that serializes the read-then-clear claim across this browser's tabs. */
+const HELD_PROMPT_CLAIM_LOCK = 'hermes.desktop.heldPrompt.claim'
 
 /** A day: long enough for sign up and checkout, short enough that it is still what they meant. */
 export const HELD_PROMPT_TTL_MS = 24 * 60 * 60 * 1000
@@ -62,7 +65,11 @@ export function holdPrompt(text: string, now = Date.now()): void {
   }
 }
 
-/** The held message, removed: the caller runs it. Null when none is held or it expired. */
+/** The held message, removed: the caller runs it. Null when none is held or it expired.
+ *
+ *  This is the synchronous claim, without the cross-tab lock: cleanup and tests use it. Production
+ *  claims through {@link takeHeldPromptOnce}, which holds the browser's claim lock across the
+ *  read-then-clear so two tabs can never both see the same entry. */
 export function takeHeldPrompt(now = Date.now()): null | string {
   // Read storage, not this tab's atom: another tab may have already claimed and cleared the entry,
   // and a stale in-memory copy must not let this tab send the same prompt a second time.
@@ -74,7 +81,8 @@ export function takeHeldPrompt(now = Date.now()): null | string {
     raw = null
   }
 
-  // Claim it synchronously before returning, so two tabs can never both read the same entry.
+  // Clear it before returning so a later claim finds nothing. Two tabs can still interleave this
+  // read and clear; production's takeHeldPromptOnce holds the cross-tab lock over both.
   try {
     window.localStorage.removeItem(HELD_PROMPT_KEY)
   } catch {
@@ -94,4 +102,27 @@ export function takeHeldPrompt(now = Date.now()): null | string {
   $held.set(null)
 
   return text
+}
+
+/** Take the held message and hand it to `run`, exactly once. The read-then-clear runs inside the
+ *  browser's cross-tab lock when there is one; without Web Locks (an insecure context) it runs
+ *  synchronously, as it always has. */
+export function takeHeldPromptOnce(run: (text: string) => void, now = Date.now()): void {
+  const claim = () => {
+    const text = takeHeldPrompt(now)
+
+    if (text) {
+      run(text)
+    }
+  }
+
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
+
+  if (!locks?.request) {
+    claim()
+
+    return
+  }
+
+  void locks.request(HELD_PROMPT_CLAIM_LOCK, claim).catch(() => undefined)
 }

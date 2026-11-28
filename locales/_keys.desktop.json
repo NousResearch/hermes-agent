@@ -5087,6 +5087,7 @@
     "simplifiedAgents.showFewerChats",
     "simplifiedAgents.showMoreChats",
     "simplifiedAgents.showPanel",
+    "simplifiedAgents.switchBackToClassic",
     "simplifiedAgents.title",
     "skillDeepLink.destinationChanged",
     "skillDeepLink.installComplete",

@@ -275,6 +275,7 @@ function SessionRow({ row, selected, surface, meta, sortable, onMove, ...props }
   const carryable = !ambiguous && Boolean(row.id)
 
   const actions = {
+    archived: Boolean(row.archived),
     onArchive: () => props.onArchiveSession(row.id, row),
     onBranch: () => props.onBranchSession(row.id, row.profile, row),
     onDelete: () => props.onDeleteSession(row.id, row),

@@ -1,7 +1,6 @@
 import { useEffect, useRef } from 'react'
 
 import type { CronJob } from '@/hermes'
-import { activeGatewayConnectionId } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 
 import {
@@ -14,7 +13,7 @@ import {
   undoHeldRoutine
 } from './routine-held-delete'
 import { routinePaused, routineTitle } from './routine-model'
-import type { RoutineSource } from './routine-source'
+import { normalizeRoutineConnectionId, type RoutineSource } from './routine-source'
 import { useRoutinesCopy } from './routines-copy'
 import { selectRoutine } from './routines-store'
 
@@ -81,7 +80,7 @@ export function useHeldDelete(source: RoutineSource, backend: HeldDeleteBackend 
             name,
             resume: !routinePaused(job) && job.state !== 'completed',
             scope: {
-              connectionId: scope.connectionId ?? connectionId ?? activeGatewayConnectionId(),
+              connectionId: normalizeRoutineConnectionId(scope.connectionId ?? connectionId),
               profile: job.profile ?? ''
             }
           },

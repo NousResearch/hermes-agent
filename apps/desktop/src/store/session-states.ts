@@ -40,12 +40,17 @@ import { stableArray } from '@/lib/stable-array'
 import { readJson, writeJson } from '@/lib/storage'
 import type { SessionInfo } from '@/types/hermes'
 
-import { dropAgentSidebarPreferences, migrateAgentSidebarPreferences } from './agent-sidebar-preferences'
+import {
+  agentSidebarKey,
+  dropAgentSidebarPreferences,
+  migrateAgentSidebarPreferences
+} from './agent-sidebar-preferences'
 import { dropQueuedLaunchPicksForProfile, migrateQueuedLaunchPicksForProfile } from './composer-queued-pick'
 import { dropStatusDrawersForProfile, migrateStatusDrawersForProfile } from './composer-status-drawer'
 import { registryConnectionKind } from './connection-registry-state'
 import { dropDesktopMetricsForProfile, migrateDesktopMetricsForProfile, recordDislike } from './desktop-metrics'
 import { dialedGatewayModeFor } from './gateway'
+import { dropPortalAgentProjects, rekeyPortalAgentProjects } from './portal-projects'
 import {
   adoptPendingRuntimeTabs,
   dropPreviewTabsForProfile,
@@ -2640,10 +2645,12 @@ export function dropTilesForProfile(
   // connection scope so deletion cannot erase same-named local tabs instead.
   const ambientConnection = tileConnectionId || LOCAL_CONNECTION_ID
   const removedScope = backendScopeKey(route ? routeConnection : ambientConnection, routeProfile || name)
-  dropAgentSidebarPreferences({
+  const droppedOwner = {
     connectionId: route ? routeConnection || null : ambientConnection,
     profile: routeTarget || routeProfile || name
-  })
+  }
+  dropAgentSidebarPreferences(droppedOwner)
+  dropPortalAgentProjects(droppedOwner)
   dropDesktopMetricsForProfile(name, (route ? routeConnection : ambientConnection) || LOCAL_CONNECTION_ID)
 
   const ownerMatches = (owner: SessionProfileRoute | undefined): boolean => {
@@ -2784,6 +2791,12 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   migratePreviewTabsForProfile(from, to)
   migrateBrowserProfilePrefs(from, to)
   migrateAgentSidebarPreferences({ connectionId: null, profile: from }, to)
+  // Redesign projects live under the same agent key: a rename carries them, or the
+  // renamed profile opens with an empty project list while the old name keeps them.
+  rekeyPortalAgentProjects(
+    agentSidebarKey({ connectionId: null, profile: from }),
+    agentSidebarKey({ connectionId: null, profile: to })
+  )
   migrateQueuedLaunchPicksForProfile(from, to)
 }
 

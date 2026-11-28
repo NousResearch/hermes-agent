@@ -250,9 +250,10 @@ const EXECUTION_CHIP: Record<string, RunChip> = {
 }
 
 /**
- * A run's outcome chip, only where the backend says so: a run the scheduler still owns is running; the
- * run the job's newest ledger attempt names carries that attempt's verdict. Older runs have no
- * recorded outcome on the row, so they carry none (never a guessed "Succeeded").
+ * A run's outcome chip, only where the backend says so: a run the scheduler still owns is running; a
+ * title the backend wrote for the row carries that verdict, for the newest run and every older one
+ * alike; otherwise the job's newest ledger attempt names its own execution's verdict. Any other run
+ * carries none (never a guessed "Succeeded").
  */
 export function runChip(run: SessionInfo, job: Pick<CronJob, 'latest_execution'>): null | RunChip {
   if (run.source === 'cron' && run.ended_at == null && run.scheduler_owned) {
@@ -288,22 +289,32 @@ export const RUN_TONE: Record<RunChip, 'bad' | 'good' | 'muted' | 'running' | 'w
   succeeded: 'good'
 }
 
-/** A run with no session behind it (a script-only fire's output, a ledger row) is titled by the backend
- *  as `<STATUS> · <reason>` (`_execution_status_title`); read its status and reason back from it. */
-const OUTPUT_TITLE = /^([A-Z][A-Z ]*[A-Z]) · ([\s\S]*)$/
+/** The backend titles a run it reports itself as `<STATUS> · <reason>` (`_execution_status_title`, the
+ *  metadata row's `_cron_output_status_label`); read its status and reason back from the title. */
+const OUTPUT_TITLE = /^([A-Za-z][A-Za-z ]*) · ([\s\S]*)$/
 
 const OUTPUT_CHIP: Record<string, RunChip> = {
   CANCELLED: 'stopped',
   COMPLETED: 'succeeded',
   'DELIVERY FAILED': 'delivery',
+  ERROR: 'failed',
   FAILED: 'failed',
-  MISSED: 'missed'
+  MISSED: 'missed',
+  OK: 'succeeded',
+  SUCCEEDED: 'succeeded'
 }
 
-export function outputRunStatus(run: Pick<SessionInfo, 'source' | 'title'>): { chip: null | RunChip; reason: string } | null {
-  const match = run.source === 'cron' ? null : OUTPUT_TITLE.exec(run.title ?? '')
+/** The status a title names, if it names one; anything else (a chat's own title) is not a verdict. */
+export function outputRunStatus(run: Pick<SessionInfo, 'title'>): { chip: RunChip; reason: string } | null {
+  const match = OUTPUT_TITLE.exec(run.title ?? '')
 
-  return match ? { chip: OUTPUT_CHIP[match[1]] ?? null, reason: match[2] } : null
+  if (!match) {
+    return null
+  }
+
+  const chip = OUTPUT_CHIP[match[1].trim().toUpperCase()]
+
+  return chip ? { chip, reason: match[2] } : null
 }
 
 /** Seconds a closed run took, or null when the row cannot say. */

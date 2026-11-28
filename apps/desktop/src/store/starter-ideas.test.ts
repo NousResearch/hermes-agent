@@ -7,6 +7,7 @@ import {
   bindDesktopMetrics,
   captureDesktopMetricsGate,
   DESKTOP_METRICS_STATE_KEY,
+  persistDesktopMetricsForTests,
   resetDesktopMetricsForTests
 } from './desktop-metrics'
 import { immediateMetricsLocks, setMetricsGate } from './desktop-metrics-test-locks'
@@ -16,6 +17,8 @@ import { $shellChoice } from './shell-variant'
 import { $landingMoment, $starterIdeas, AWAY_AFTER_MS, noteTaskFinished } from './starter-ideas'
 
 function recorded(): string {
+  persistDesktopMetricsForTests()
+
   return Array.from({ length: window.localStorage.length }, (_, i) => window.localStorage.key(i) ?? '')
     .filter(key => key.startsWith(DESKTOP_METRICS_STATE_KEY))
     .map(key => window.localStorage.getItem(key))

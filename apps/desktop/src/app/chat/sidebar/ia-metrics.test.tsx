@@ -2,13 +2,14 @@ import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-li
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
+import { bindDesktopMetrics, captureDesktopMetricsGate, resetDesktopMetricsForTests } from '@/store/desktop-metrics'
 import {
-  bindDesktopMetrics,
-  captureDesktopMetricsGate,
-  DESKTOP_METRICS_STATE_KEY,
-  resetDesktopMetricsForTests
-} from '@/store/desktop-metrics'
-import { immediateMetricsLocks, setMetricsGate, settleMetrics, storedMetricsAggregate } from '@/store/desktop-metrics-test-locks'
+  immediateMetricsLocks,
+  setMetricsGate,
+  settleMetrics,
+  storedMetricsAggregate,
+  storedMetricsRecords
+} from '@/store/desktop-metrics-test-locks'
 import { $fleetRoster } from '@/store/fleet-roster'
 import * as profile from '@/store/profile'
 import { $shellChoice } from '@/store/shell-variant'
@@ -156,10 +157,7 @@ it('does not attribute a newly settled search to the previous profile while metr
 
   await settle()
 
-  const records = Array.from({ length: window.localStorage.length }, (_, i) => window.localStorage.key(i) ?? '')
-    .filter(key => key.startsWith(`${DESKTOP_METRICS_STATE_KEY}:`) && !key.slice(DESKTOP_METRICS_STATE_KEY.length + 1).includes(':'))
-    .map(key => JSON.parse(window.localStorage.getItem(key)!))
-    .filter(record => record !== null)
+  const records = storedMetricsRecords()
 
   expect(records.map(record => record.today.actions['ia.search.results|state']).sort()).toEqual([1, 1])
 })

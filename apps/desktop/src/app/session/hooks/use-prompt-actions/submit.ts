@@ -210,6 +210,69 @@ function withFailedSendCard(state: ClientSessionState, err: unknown, fallback: s
   }
 }
 
+function handleSubmitCatch(params: {
+  acceptedByServer: boolean
+  attachments: Parameters<typeof unstageRefusedImages>[3]
+  copy: SubmitPromptDeps['copy']
+  dropOptimistic: (id: string) => void
+  err: unknown
+  failedSessionId: string
+  options: SubmitTextOptions | undefined
+  queueAdmission: boolean
+  releaseBusy: () => void
+  releaseSubmitLock: () => void
+  scope: NonNullable<SubmitPromptDeps['scope']>
+  targetIsCurrentView: () => boolean
+  targetStoredSessionId: string | null | undefined
+  updateSessionState: SubmitPromptDeps['updateSessionState']
+  usingComposerAttachments: boolean
+}): boolean {
+  // Never roll back a user bubble or surface a send-refusal error once the server already
+  // admitted the prompt — any error after `acceptedByServer` is local post-accept cleanup.
+  if (params.acceptedByServer) {
+    console.warn('[submit-post-accept-cleanup]', params.err)
+    params.releaseSubmitLock()
+
+    return true
+  }
+
+  params.releaseBusy()
+  unstageRefusedImages(params.err, params.usingComposerAttachments, params.scope, params.attachments)
+
+  // A queued drain that raced a not-yet-settled turn gets a transient "session busy" (4009).
+  if (params.options?.fromQueue && isSessionBusyError(params.err)) {
+    return false
+  }
+
+  if (params.queueAdmission) {
+    notifyError(params.err, params.copy.promptFailed)
+
+    return false
+  }
+
+  answerRefusedSend(params.options, {
+    rollBack: () => params.dropOptimistic(params.failedSessionId),
+    card: () =>
+      params.updateSessionState(
+        params.failedSessionId,
+        state => withFailedSendCard(state, params.err, params.copy.promptFailed),
+        params.targetStoredSessionId
+      )
+  })
+
+  if (params.targetIsCurrentView() && isProviderSetupError(params.err)) {
+    requestDesktopOnboarding(params.copy.providerCredentialRequired)
+
+    return false
+  }
+
+  if (params.targetIsCurrentView()) {
+    notifyError(params.err, params.copy.promptFailed)
+  }
+
+  return false
+}
+
 export function rebindPaneToResumedRuntime({
   activeSessionIdRef,
   paneState,
@@ -1079,6 +1142,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         requestGateway = destination.requestGateway
       }
 
+      let acceptedByServer = false
       try {
         // Attach runs BEFORE prompt.submit, so a stale runtime id fails there
         // first and submit's own recovery never runs — that asymmetry is why
@@ -1377,6 +1441,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           }
 
           acceptedRuntimeSessionId = receiptSessionId
+          acceptedByServer = true
         } catch (firstErr) {
           if (firstErr instanceof SessionRecoveryAborted) {
             console.warn('[submit-drift-abort]', firstErr.reason, { phase: 'post-resume-retry' })
@@ -1420,49 +1485,23 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
         return true
       } catch (err) {
-        releaseBusy()
-
-        unstageRefusedImages(err, usingComposerAttachments, scope, attachments)
-
-        // A queued drain that raced a not-yet-settled turn gets a transient
-        // "session busy" (4009). Don't surface an error bubble/toast — the entry
-        // stays queued and the composer's bounded auto-drain retries when idle.
-        if (options?.fromQueue && isSessionBusyError(err)) {
-          return false
-        }
-
-        if (queueAdmission) {
-          notifyError(err, copy.promptFailed)
-
-          return false
-        }
-
-        // A composer send gets its words back in the composer (use-composer-submit). The redesign
-        // then rolls the send back whole, so the toast below is its one error surface; classic,
-        // and any send nothing gives back, keep the bubble and answer it with an error card.
-        const failedSessionId = sessionId
-
-        answerRefusedSend(options, {
-          rollBack: () => dropOptimistic(failedSessionId),
-          card: () =>
-            updateSessionState(
-              failedSessionId,
-              state => withFailedSendCard(state, err, copy.promptFailed),
-              targetStoredSessionId
-            )
+        return handleSubmitCatch({
+          acceptedByServer,
+          attachments,
+          copy,
+          dropOptimistic,
+          err,
+          failedSessionId: sessionId,
+          options,
+          queueAdmission,
+          releaseBusy,
+          releaseSubmitLock,
+          scope,
+          targetIsCurrentView,
+          targetStoredSessionId,
+          updateSessionState,
+          usingComposerAttachments
         })
-
-        if (targetIsCurrentView() && isProviderSetupError(err)) {
-          requestDesktopOnboarding(copy.providerCredentialRequired)
-
-          return false
-        }
-
-        if (targetIsCurrentView()) {
-          notifyError(err, copy.promptFailed)
-        }
-
-        return false
       }
     },
     [

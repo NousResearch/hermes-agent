@@ -70,6 +70,28 @@ it('keeps the popped-out Browser window classic without changing the preference'
   expect(paintedShell()).toBeNull()
 })
 
+it('forces classic for this load with ?shell=classic without overwriting the stored choice', async () => {
+  localStorage.setItem(shellKey, 'true')
+  const forced = await launch('?shell=classic')
+  expect(forced.$portalPreferred.get()).toBe(false)
+  expect(forced.$portalShell.get()).toBe(false)
+  expect(paintedShell()).toBeNull()
+  expect(localStorage.getItem(shellKey)).toBe('true')
+
+  // An explicit click still persists even though this load already renders classic.
+  forced.setPortalPreferred(false)
+  expect(localStorage.getItem(shellKey)).toBe('false')
+})
+
+it('forces the redesign with ?shell=redesign without overwriting a stored rollback', async () => {
+  localStorage.setItem(shellKey, 'false')
+  const forced = await launch('?shell=redesign')
+  expect(forced.$portalPreferred.get()).toBe(true)
+  expect(forced.$portalShell.get()).toBe(true)
+  expect(paintedShell()).toBe('portal')
+  expect(localStorage.getItem(shellKey)).toBe('false')
+})
+
 it('renders the redesign in the chromeless HUD window, and classic there once it is rolled back', async () => {
   const hud = await launch('?win=hud')
   expect(hud.$portalShell.get()).toBe(true)

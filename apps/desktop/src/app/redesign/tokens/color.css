@@ -258,8 +258,8 @@
   --portal-stroke-divider: var(--portal-raw-ink-3);
   /* The chat sidebar's edge and header rule (Var1 147:7470: light/10). */
   --portal-stroke-edge: var(--portal-raw-ink-10);
-  --portal-stroke-control: var(--portal-raw-ink-10);
-  --portal-stroke-field: var(--portal-raw-ink-14);
+  --portal-stroke-control: color-mix(in srgb, var(--ui-base) 18%, transparent);
+  --portal-stroke-field: color-mix(in srgb, var(--ui-base) 24%, transparent);
   /* Selects, checkbox and radio at rest. */
   --portal-stroke-strong: var(--portal-raw-ink-28);
   --portal-stroke-selected: var(--portal-raw-ink-5);
@@ -351,8 +351,8 @@
   --portal-surface-floating-hover: var(--portal-raw-ink-5);
   --portal-surface-scrim: var(--portal-raw-shadow-20);
   --portal-stroke-divider: var(--portal-raw-ink-5);
-  --portal-stroke-control: var(--portal-raw-ink-14);
-  --portal-stroke-field: color-mix(in srgb, var(--ui-base) 18%, transparent);
+  --portal-stroke-control: color-mix(in srgb, var(--ui-base) 26%, transparent);
+  --portal-stroke-field: color-mix(in srgb, var(--ui-base) 32%, transparent);
   --portal-status-online: var(--portal-raw-mint-deep);
   --portal-status-pending: color-mix(in srgb, var(--portal-raw-orange) 70%, var(--portal-raw-black));
   --portal-status-error-ink: var(--portal-raw-danger);

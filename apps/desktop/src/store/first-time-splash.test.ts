@@ -6,6 +6,7 @@ import {
   bindDesktopMetrics,
   captureDesktopMetricsGate,
   DESKTOP_METRICS_STATE_KEY,
+  persistDesktopMetricsForTests,
   resetDesktopMetricsForTests
 } from './desktop-metrics'
 import { immediateMetricsLocks, setMetricsGate } from './desktop-metrics-test-locks'
@@ -26,6 +27,8 @@ import { $renameSplash, considerRenameSplash } from './rename-splash'
 import { $shellChoice } from './shell-variant'
 
 function recorded(): string {
+  persistDesktopMetricsForTests()
+
   return Array.from({ length: window.localStorage.length }, (_, i) => window.localStorage.key(i) ?? '')
     .filter(key => key.startsWith(DESKTOP_METRICS_STATE_KEY))
     .map(key => window.localStorage.getItem(key))

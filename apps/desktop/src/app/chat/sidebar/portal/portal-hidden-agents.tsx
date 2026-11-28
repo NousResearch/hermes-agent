@@ -10,7 +10,7 @@ import { coarseElapsed } from '@/lib/time'
 import { $hiddenSidebarAgentsExpanded, setSidebarAgentHidden } from '@/store/agent-sidebar-preferences'
 
 import { useHiddenAgentCopy } from '../hidden-agent-copy'
-import { SimplifiedBotChatRow } from '../simplified-bot-chat-row'
+import { SimplifiedBotChatRow, useBotModeLoaded } from '../simplified-bot-chat-row'
 import { type AgentSidebarAttention, attentionRank, useAgentSidebarAttention } from '../use-agent-sidebar-attention'
 import { agentOwner, type SimplifiedAgent } from '../use-simplified-agents'
 
@@ -34,6 +34,7 @@ function AttentionDot({ attention }: { attention: AgentSidebarAttention }) {
 export function PortalHiddenAgents({ agents, allAgents, allSessions, onResumeSession }: PortalHiddenAgentsProps) {
   const c = useHiddenAgentCopy()
   const { t } = useI18n()
+  const botMode = useBotModeLoaded()
   const expanded = useStore($hiddenSidebarAgentsExpanded)
   const attention = useAgentSidebarAttention(allAgents, allSessions)
   const [now, setNow] = useState(Date.now)
@@ -66,6 +67,18 @@ export function PortalHiddenAgents({ agents, allAgents, allSessions, onResumeSes
     return `${c[status.kind]} · ${age}`
   }
 
+  // Bot Mode owns the click: a bot row opens its canonical Bot Chat, never the side
+  // session that happens to hold the loudest attention signal (src/AGENTS.md).
+  function sideSessionOpen(status: AgentSidebarAttention | undefined) {
+    if (botMode || !status?.session) {
+      return undefined
+    }
+
+    const session = status.session
+
+    return () => onResumeSession(session.id, session)
+  }
+
   return (
     <section aria-label={c.hiddenAgents} className="portal-hidden-agents">
       <RowButton
@@ -89,7 +102,7 @@ export function PortalHiddenAgents({ agents, allAgents, allSessions, onResumeSes
                 <SimplifiedBotChatRow
                   agent={agent}
                   appearance="hidden"
-                  onOpen={status?.session ? () => onResumeSession(status.session!.id, status.session) : undefined}
+                  onOpen={sideSessionOpen(status)}
                   summary={status && description(status)}
                 />
                 {status && <AttentionDot attention={status} />}

@@ -11,6 +11,7 @@ export const MAX_FOLDED_UNREAD_KEEP = 2
 /** Rendered row and chrome heights (px) measured from live Chromium layout so water-fill uses
  *  real spare viewport height without overflowing sibling agents off-screen. */
 const CHAT_ROW_PX = 40
+const COMPACT_CHAT_ROW_PX = 32
 const AGENT_CARD_CHROME_PX = 69
 const COLLAPSED_AGENT_PX = 63
 const MACHINE_HEADER_PX = 40
@@ -27,6 +28,8 @@ export interface AgentChatBudgetInput {
   agentsViewportHeight?: number
   /** Exact measured extra chrome inside open agents (e.g. visible Bot Screen thumbnails, px). */
   extraChromePx?: number
+  /** Compact sidebar density (32px rows instead of 40px), fitting more chats before folding. */
+  compact?: boolean
   /** Fixed non-agent rows above the agent list (pinned chats + group chats + their section headers). */
   pinnedRows: number
   groupRows: number
@@ -48,7 +51,12 @@ export function computeShowMoreStep(remaining: number): number {
   return remaining <= AGENT_CHAT_SNAP_REMAINING ? remaining : AGENT_CHAT_STEP
 }
 
+function rowHeightFor(compact?: boolean): number {
+  return compact ? COMPACT_CHAT_ROW_PX : CHAT_ROW_PX
+}
+
 function computeUsableAgentPx(input: AgentChatBudgetInput): number {
+  const rowPx = rowHeightFor(input.compact)
   const screenPx = input.extraChromePx ?? (input.botScreenRows ?? 0) * BOT_SCREEN_ROW_PX
   const perAgentChromePx =
     input.machineCount * MACHINE_HEADER_PX +
@@ -61,8 +69,8 @@ function computeUsableAgentPx(input: AgentChatBudgetInput): number {
     return input.agentsViewportHeight! - perAgentChromePx
   }
 
-  const pinnedPx = input.pinnedRows > 0 ? SECTION_HEADER_PX + input.pinnedRows * CHAT_ROW_PX : EMPTY_PINNED_PX
-  const groupPx = input.groupRows > 0 ? SECTION_HEADER_PX + input.groupRows * CHAT_ROW_PX : 0
+  const pinnedPx = input.pinnedRows > 0 ? SECTION_HEADER_PX + input.pinnedRows * rowPx : EMPTY_PINNED_PX
+  const groupPx = input.groupRows > 0 ? SECTION_HEADER_PX + input.groupRows * rowPx : 0
 
   return input.availableHeight - pinnedPx - groupPx - SECTION_HEADER_PX - perAgentChromePx
 }
@@ -89,7 +97,8 @@ export function computeAgentChatLimits(input: AgentChatBudgetInput): Record<stri
     return limits
   }
 
-  let budgetRows = Math.floor(computeUsableAgentPx(input) / CHAT_ROW_PX)
+  let budgetRows = Math.floor(computeUsableAgentPx(input) / rowHeightFor(input.compact))
+
   // Reserve every open agent's baseline rows (full count if already expanded, else min(count, floor)).
   for (const agent of input.openAgents) {
     const baseline = agent.showAll ? agent.count : Math.min(agent.count, AGENT_CHAT_CAP)

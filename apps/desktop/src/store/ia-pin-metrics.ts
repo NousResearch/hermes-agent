@@ -37,26 +37,20 @@ export function captureIaPinCounts(requestedProfile: string): (page: SidebarSess
 
     const rows = slices.flatMap(slice => slice.sessions).filter(row => !row.hidden && !row.archived)
 
-    const pins = new Map(
-      rows
-        .filter(row => row.pinned === true)
-        .map(row => [JSON.stringify([row.connection_id ?? owner, row.profile || 'default', sessionPinId(row)]), row])
-    )
+    // One profile's consent covers only that profile's pins: another profile's pins are its own
+    // answer, and an owner mismatch (a shared gateway alias) is a different owner's data.
+    const ours = rows.filter(row => (row.connection_id ?? owner) === owner && (row.profile || 'default') === profile)
+    const pins = new Set(ours.filter(row => row.pinned === true).map(sessionPinId))
 
-    // A partial/offline snapshot cannot establish a total; older rows without a pin flag cannot either.
-    if (!failed.size && rows.every(row => typeof row.pinned === 'boolean')) {
-      record(`ia.pin_count.${bucket(pins.size)}`)
-    }
-
-    const owned = (row: (typeof rows)[number]) =>
-      (row.connection_id ?? owner) === owner && (row.profile || 'default') === profile
-
+    // A partial/offline snapshot of our profile cannot establish a total; older rows without a
+    // pin flag cannot either. Failures of other profiles are theirs, not this total's.
     if (
       (requestedProfile === 'all' || requestedProfile === profile) &&
       !failed.has(profile) &&
-      rows.filter(owned).every(row => typeof row.pinned === 'boolean')
+      ours.every(row => typeof row.pinned === 'boolean')
     ) {
-      record(`ia.profile_pin_count.${bucket([...pins.values()].filter(owned).length)}`)
+      record(`ia.pin_count.${bucket(pins.size)}`)
+      record(`ia.profile_pin_count.${bucket(pins.size)}`)
     }
   }
 }

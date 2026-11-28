@@ -85,6 +85,7 @@ import {
   SIDEBAR_MAX_WIDTH,
   sidebarSide
 } from '@/store/layout'
+import { $portalStatusBarOpen, setPortalStatusBarOpen } from '@/store/portal-status-bar'
 import { $profiles } from '@/store/profile'
 import { $profileRailVisible } from '@/store/profile-rail-prefs'
 import { runExportProfileFlow, runImportProfileFlow } from '@/store/profile-share'
@@ -429,15 +430,17 @@ registry.registerMany([
   },
   // Hiding the bar removes the surface that would otherwise offer it back, so
   // ⌘K is the guaranteed door in (alongside the rebindable ⌘⇧S). A shell with no
-  // strip does not offer the action, so the palette drops the row there.
+  // strip does not offer the action, so the palette drops the row there. The
+  // redesign flips its own bar, the same store ⌘⇧S uses — not the classic
+  // preference, which its shell never reads.
   paletteToggle({
     id: 'view.toggleStatusbar',
     label: 'Toggle status bar',
     action: 'view.toggleStatusbar',
     icon: PanelBottom,
     keywords: ['status bar', 'statusbar', 'bottom bar', 'hide', 'show', 'chrome'],
-    get: () => $statusbarVisible.get(),
-    set: enabled => $statusbarVisible.set(enabled)
+    get: () => ($portalShell.get() ? $portalStatusBarOpen.get() : $statusbarVisible.get()),
+    set: enabled => ($portalShell.get() ? setPortalStatusBarOpen(enabled) : $statusbarVisible.set(enabled))
   }),
   paletteToggle({
     id: 'view.toggleProfileRail',

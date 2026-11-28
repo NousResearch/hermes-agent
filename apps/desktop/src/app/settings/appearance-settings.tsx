@@ -27,6 +27,7 @@ import { $fileBrowserOpen, setFileBrowserOpen } from '@/store/layout'
 import { $showModelPricing, setShowModelPricing } from '@/store/model-pricing'
 import { notifyError } from '@/store/notifications'
 import { $portalDensity, PORTAL_DENSITIES, setPortalDensity } from '@/store/portal-density'
+import { $portalReadingWidth, PORTAL_READING_WIDTHS, setPortalReadingWidth } from '@/store/portal-reading-width'
 import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
 import { $reactionsEnabled, setReactionsEnabled } from '@/store/reactions-enabled'
 import { $reasoningCollapsedByDefault, setReasoningCollapsedByDefault } from '@/store/reasoning-disclosure'
@@ -74,7 +75,7 @@ import { $marketplaceInstalls, isUserTheme, removeUserTheme } from '@/themes/use
 
 import { setHermesConfigCache, useHermesConfigRecord } from '../hooks/use-config-record'
 
-import { appearanceAdvancedCopy, type AppearanceAdvancedCopy } from './appearance-advanced-copy'
+import { appearanceAdvancedCopy, type AppearanceAdvancedCopy, readingWidthLabels } from './appearance-advanced-copy'
 import { AppearanceExtraSlot } from './appearance-contrib'
 import { AppearanceOverview } from './appearance-overview'
 import { appearanceOverviewCopy } from './appearance-overview-copy'
@@ -697,6 +698,31 @@ function SpacingRow() {
   )
 }
 
+/** Chat reading width (store/portal-reading-width.ts): comfortable 960px, wide 1200px, or full stage. */
+function ReadingWidthRow() {
+  const { locale } = useI18n()
+  const [title, description] = appearanceAdvancedCopy(locale).readingWidth
+  const width = useStore($portalReadingWidth)
+  const labels = readingWidthLabels(locale)
+
+  return (
+    <ListRow
+      action={
+        <SegmentedControl
+          onChange={id => {
+            triggerHaptic('selection')
+            setPortalReadingWidth(id)
+          }}
+          options={PORTAL_READING_WIDTHS.map(id => ({ id, label: labels[id] }))}
+          value={width}
+        />
+      }
+      description={description}
+      title={title}
+    />
+  )
+}
+
 function SessionDensityRow() {
   const { t } = useI18n()
   const a = t.settings.appearance
@@ -805,7 +831,14 @@ function AppearanceWindowLayoutSettings() {
   return (
     <>
       <InterfaceModeSettings />
-      {usePortalShell() ? <SpacingRow /> : <SessionDensityRow />}
+      {usePortalShell() ? (
+        <>
+          <SpacingRow />
+          <ReadingWidthRow />
+        </>
+      ) : (
+        <SessionDensityRow />
+      )}
       <WindowDeviceRows />
     </>
   )
@@ -1330,6 +1363,7 @@ export function AppearanceAdvancedSettings() {
       </AdvancedGroup>
       <AdvancedGroup title={copy.groups.layout}>
         <SpacingRow />
+        <ReadingWidthRow />
         <ThreadTimelineRow copy={copy.timeline} />
         <ModelPricingRow copy={copy.pricing} />
         <WelcomeScreenRow copy={copy.welcome} />

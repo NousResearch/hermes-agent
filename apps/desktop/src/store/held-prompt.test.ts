@@ -9,7 +9,10 @@ async function load() {
   return import('./held-prompt')
 }
 
-afterEach(() => window.localStorage.clear())
+afterEach(() => {
+  window.localStorage.clear()
+  vi.unstubAllGlobals()
+})
 
 describe('a message held until sign up', () => {
   it('survives leaving the page and coming back, and is taken exactly once', async () => {
@@ -63,5 +66,52 @@ describe('a message held until sign up', () => {
 
     const store = await load()
     expect(store.$heldPrompt.get()).toBeNull()
+  })
+
+  it('claims synchronously where Web Locks are unavailable', async () => {
+    const store = await load()
+    store.holdPrompt('no lock here')
+    const run = vi.fn()
+
+    store.takeHeldPromptOnce(run)
+
+    expect(run).toHaveBeenCalledWith('no lock here')
+    expect(window.localStorage.getItem(HELD_PROMPT_KEY)).toBeNull()
+  })
+
+  it('claims under the browser cross-tab lock', async () => {
+    const request = vi.fn((_name: string, task: () => unknown) => Promise.resolve(task()))
+    vi.stubGlobal('navigator', { locks: { request } })
+    const store = await load()
+    store.holdPrompt('one holder')
+    const run = vi.fn()
+
+    store.takeHeldPromptOnce(run)
+
+    expect(request).toHaveBeenCalledWith('hermes.desktop.heldPrompt.claim', expect.any(Function))
+    expect(run).toHaveBeenCalledWith('one holder')
+    expect(window.localStorage.getItem(HELD_PROMPT_KEY)).toBeNull()
+  })
+
+  it('gives two tabs claiming at once the message only once', async () => {
+    const queued: Array<() => void> = []
+    const request = vi.fn((_name: string, task: () => unknown) => {
+      const gate = Promise.withResolvers<unknown>()
+      queued.push(() => gate.resolve(task()))
+
+      return gate.promise
+    })
+    vi.stubGlobal('navigator', { locks: { request } })
+    const store = await load()
+    store.holdPrompt('only one')
+    const runs: string[] = []
+
+    store.takeHeldPromptOnce(text => runs.push(text))
+    store.takeHeldPromptOnce(text => runs.push(text))
+    queued.shift()?.()
+    queued.shift()?.()
+
+    expect(runs).toEqual(['only one'])
+    expect(window.localStorage.getItem(HELD_PROMPT_KEY)).toBeNull()
   })
 })

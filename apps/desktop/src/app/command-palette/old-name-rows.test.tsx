@@ -7,6 +7,7 @@ import {
   bindDesktopMetrics,
   captureDesktopMetricsGate,
   DESKTOP_METRICS_STATE_KEY,
+  persistDesktopMetricsForTests,
   resetDesktopMetricsForTests
 } from '@/store/desktop-metrics'
 import { immediateMetricsLocks, setMetricsGate } from '@/store/desktop-metrics-test-locks'
@@ -17,6 +18,8 @@ import { useOldNameRows } from './old-name-rows'
 const go = (path: string) => () => void path
 
 function recorded(): string {
+  persistDesktopMetricsForTests()
+
   return Array.from({ length: window.localStorage.length }, (_, i) => window.localStorage.key(i) ?? '')
     .filter(key => key.startsWith(DESKTOP_METRICS_STATE_KEY))
     .map(key => window.localStorage.getItem(key))

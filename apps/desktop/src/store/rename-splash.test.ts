@@ -7,6 +7,7 @@ import {
   bindDesktopMetrics,
   captureDesktopMetricsGate,
   DESKTOP_METRICS_STATE_KEY,
+  persistDesktopMetricsForTests,
   resetDesktopMetricsForTests
 } from './desktop-metrics'
 import { immediateMetricsLocks, setMetricsGate } from './desktop-metrics-test-locks'
@@ -24,6 +25,8 @@ import { $shellChoice } from './shell-variant'
 const evidence = { sessionsSettled: true, setupRunning: false, chats: 0, agents: 1, routines: 0 }
 
 function recorded(): string {
+  persistDesktopMetricsForTests()
+
   return Array.from({ length: window.localStorage.length }, (_, i) => window.localStorage.key(i) ?? '')
     .filter(key => key.startsWith(DESKTOP_METRICS_STATE_KEY))
     .map(key => window.localStorage.getItem(key))

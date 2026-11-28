@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
+import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { CronJob } from '@/hermes'
+import { setPrimaryGatewayConnectionId } from '@/store/gateway'
 
 import {
   $heldRoutine,
@@ -11,6 +15,8 @@ import {
   holdRoutineDelete,
   undoHeldRoutine
 } from './routine-held-delete'
+import { normalizeRoutineConnectionId, type RoutineSource, useHeldOut } from './routine-source'
+import { useHeldDelete } from './use-held-delete'
 
 const KEY = 'hermes.desktop.routines.heldDeletes.v1'
 
@@ -222,5 +228,62 @@ describe('a delete held by a window that went away', () => {
 
     expect(markers()).toEqual([])
     expect(owner.state.get('brief')).toBe('on')
+  })
+})
+
+describe('a delete held on the window’s own machine', () => {
+  const routine = {
+    enabled: true,
+    id: 'brief',
+    name: 'Daily brief',
+    profile: 'ops',
+    state: 'scheduled'
+  } as CronJob
+
+  const source: RoutineSource = {
+    connectionId: null,
+    createScope: profile => ({ profile }),
+    error: null,
+    jobs: [routine],
+    loading: false,
+    mutate: async change => change(),
+    refresh: async () => undefined,
+    scopeFor: () => ({ profile: 'ops' })
+  }
+
+  beforeEach(() => setPrimaryGatewayConnectionId('local', 'local'))
+
+  afterEach(() => {
+    cleanup()
+    setPrimaryGatewayConnectionId(null)
+  })
+
+  it('hides the routine there, then still deletes there after the user switches machines', async () => {
+    const owner = fakeOwner()
+
+    // `null` is the window's own machine (`local` here); a remote machine is never mistaken for it.
+    expect(normalizeRoutineConnectionId(null)).toBe('local')
+    expect(normalizeRoutineConnectionId('remote-a')).toBe('remote-a')
+
+    const editor = renderHook(() => useHeldDelete(source, owner.backend))
+    const list = renderHook(() => useHeldOut(source))
+
+    await act(async () => {
+      await editor.result.current.hold(routine)
+    })
+
+    // The hold names the window's own machine (`local`, not the source's `null`), so the list hides it.
+    expect($heldRoutine.get()?.scope.connectionId).toBe('local')
+    expect(list.result.current.jobs).toEqual([])
+
+    // Switching machines while the banner is up must not retarget the delete.
+    setPrimaryGatewayConnectionId('remote-a', 'remote')
+
+    await act(async () => {
+      await editor.result.current.dismiss()
+    })
+
+    expect(owner.calls).toEqual(['pause brief @local/ops', 'delete brief @local/ops'])
+    expect(owner.state.get('brief')).toBe('deleted')
   })
 })

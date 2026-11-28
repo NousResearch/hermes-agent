@@ -1067,14 +1067,15 @@
 }
 
 :root[data-shell='portal'] .conn-app-desc {
+  display: -webkit-box;
   overflow: hidden;
   color: var(--portal-text-tertiary);
   font-family: var(--portal-font-body);
   font-size: var(--portal-type-meta-size);
   letter-spacing: var(--portal-tracking-ui);
   line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 :root[data-shell='portal'] .conn-cta-btn,

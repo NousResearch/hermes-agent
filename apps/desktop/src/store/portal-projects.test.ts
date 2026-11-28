@@ -1,28 +1,26 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type * as GatewayStore from '@/store/gateway'
+import type * as ProjectsStore from '@/store/projects'
+
 const requestGatewayForAgent = vi.fn()
 const moveSessionToProject = vi.fn().mockResolvedValue(undefined)
 const refreshProjects = vi.fn().mockResolvedValue(undefined)
 const refreshProjectTree = vi.fn().mockResolvedValue(undefined)
 
-vi.mock('@/store/gateway', () => ({
+// The profile-migration tests below load the real session-states graph, so every
+// dependency stays real here and only the gateway/file-system edges are replaced
+// (a partial store mock would leave that graph without exports it imports).
+vi.mock('@/store/gateway', async importOriginal => ({
+  ...(await importOriginal<typeof GatewayStore>()),
   activeGatewayConnectionId: () => null,
   requestGatewayForAgent: (...args: unknown[]) => requestGatewayForAgent(...args)
 }))
-vi.mock('@/store/profile', () => ({
-  $activeGatewayProfile: { get: () => 'default' }
-}))
-vi.mock('@/store/projects', () => ({
+vi.mock('@/store/projects', async importOriginal => ({
+  ...(await importOriginal<typeof ProjectsStore>()),
   refreshProjects: () => refreshProjects(),
   refreshProjectTree: () => refreshProjectTree()
-}))
-vi.mock('@/store/notifications', () => ({
-  notifyError: vi.fn()
-}))
-vi.mock('@/store/session', () => ({
-  $sessions: { get: () => [], set: vi.fn() },
-  sessionMatchesStoredId: (row: { id: string }, id: string) => row.id === id
 }))
 
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
@@ -48,9 +46,11 @@ import {
   setPortalProjectAppearanceSynced,
   syncPortalAgentProjects
 } from '@/store/portal-projects-sync'
+import { dropTilesForProfile, migrateTilesForProfile } from '@/store/session-states'
 const owner = { connectionId: null, profile: 'default' }
 
 beforeEach(() => {
+  window.localStorage.clear()
   $portalAgentProjects.set({})
   $portalProjectExpanded.set({})
   requestGatewayForAgent.mockReset()
@@ -106,6 +106,26 @@ describe('portal-projects store', () => {
     rekeyPortalAgentProjects(fromKey, agentSidebarKey(toOwner))
     expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).projects).toHaveLength(0)
     expect(agentPortalProjectsFor($portalAgentProjects.get(), toOwner).projects[0].name).toBe('Launch v2')
+  })
+
+  it("carries a renamed profile's projects and drops them with the profile, so a recreated one starts clean", async () => {
+    const research = { connectionId: null, profile: 'research' }
+    const renamed = { connectionId: null, profile: 'renamed' }
+    const project = createPortalProject(research, 'Research notes', 's1')!.project
+
+    await migrateTilesForProfile('research', 'renamed')
+
+    expect(agentPortalProjectsFor($portalAgentProjects.get(), research).projects).toEqual([])
+    expect(agentPortalProjectsFor($portalAgentProjects.get(), renamed).projects.map(p => p.name)).toEqual([
+      'Research notes'
+    ])
+    expect(agentPortalProjectsFor($portalAgentProjects.get(), renamed).sessionProject.s1).toBe(project.id)
+    expect($portalProjectExpanded.get()[project.id]).toBe(true)
+
+    dropTilesForProfile('renamed')
+
+    expect($portalAgentProjects.get()).toEqual({})
+    expect($portalProjectExpanded.get()).toEqual({})
   })
 
   it('arms from an existing chat without prematurely disarming and files the newly created session', () => {

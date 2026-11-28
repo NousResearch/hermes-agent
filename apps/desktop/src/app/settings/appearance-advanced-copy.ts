@@ -16,6 +16,7 @@ export interface AppearanceAdvancedCopy {
   bubble: Row
   collapseThinking: Row
   density: Row
+  readingWidth: Row
   timeline: Row
   pricing: Row
   welcome: Row
@@ -35,6 +36,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     bubble: ['Message bubble transparency', 'Solid at 0%; outline only at 100%.'],
     collapseThinking: ['Collapse thinking', 'Keep Hermes’s reasoning tucked away until you open it.'],
     density: ['Spacing', 'How much room rows take in lists and the sidebar.'],
+    readingWidth: ['Reading width', 'How wide chat messages and the composer stretch on large monitors.'],
     timeline: ['Thread timeline', 'Navigation bars along the right edge of a conversation.'],
     pricing: ['Model pricing', 'Show per-million-token prices in the model picker.'],
     welcome: ['Welcome screen', 'Wordmark and prompt on an empty chat.']
@@ -64,6 +66,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     bubble: ['Transparence des bulles', 'Pleine à 0 % ; contour seul à 100 %.'],
     collapseThinking: ['Replier la réflexion', 'Garde le raisonnement de Hermes replié jusqu’à ce que vous l’ouvriez.'],
     density: ['Espacement', 'La place que prennent les lignes dans les listes et la barre latérale.'],
+    readingWidth: ['Largeur de lecture', 'Largeur maximale des messages et de la zone de saisie sur grand écran.'],
     timeline: ['Chronologie du fil', 'Barres de navigation le long du bord droit d’une conversation.'],
     pricing: ['Tarifs des modèles', 'Affiche les prix par million de jetons dans le sélecteur de modèle.'],
     welcome: ['Écran d’accueil', 'Logo et invite sur une discussion vide.']
@@ -87,6 +90,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     bubble: ['Transparenz der Nachrichtenblasen', 'Deckend bei 0 %; nur Umriss bei 100 %.'],
     collapseThinking: ['Denken einklappen', 'Hält Hermes’ Überlegungen eingeklappt, bis du sie öffnest.'],
     density: ['Abstände', 'Wie viel Platz Zeilen in Listen und in der Seitenleiste einnehmen.'],
+    readingWidth: ['Lesebreite', 'Wie breit Nachrichten und Eingabefeld auf großen Monitoren werden.'],
     timeline: ['Verlaufsleiste', 'Navigationsbalken am rechten Rand einer Unterhaltung.'],
     pricing: ['Modellpreise', 'Preise pro Million Token in der Modellauswahl anzeigen.'],
     welcome: ['Begrüßungsbildschirm', 'Wortmarke und Eingabe in einem leeren Chat.']
@@ -113,6 +117,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     bubble: ['Transparencia de las burbujas', 'Opaca al 0 %; solo contorno al 100 %.'],
     collapseThinking: ['Contraer razonamiento', 'Mantiene el razonamiento de Hermes plegado hasta que lo abras.'],
     density: ['Espaciado', 'Cuánto espacio ocupan las filas en las listas y la barra lateral.'],
+    readingWidth: ['Ancho de lectura', 'Qué tanto se expanden los mensajes y el editor en monitores grandes.'],
     timeline: ['Línea de tiempo del hilo', 'Barras de navegación en el borde derecho de una conversación.'],
     pricing: ['Precios de modelos', 'Muestra precios por millón de tokens en el selector de modelo.'],
     welcome: ['Pantalla de bienvenida', 'Logotipo e indicación en un chat vacío.']
@@ -130,6 +135,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     bubble: ['メッセージの吹き出しの透明度', '0% で不透明、100% で枠線のみ。'],
     collapseThinking: ['思考を折りたたむ', 'エージェントの思考を開くまで折りたたんでおきます。'],
     density: ['間隔', 'リストとサイドバーの行の高さです。'],
+    readingWidth: ['表示幅', '広い画面でチャット本文と入力欄をどこまで広げるか。'],
     timeline: ['スレッドのタイムライン', '会話の右端に表示されるナビゲーションバーです。'],
     pricing: ['モデルの料金', 'モデル選択に100万トークンあたりの料金を表示します。'],
     welcome: ['ようこそ画面', '空のチャットに表示するロゴと入力の案内です。']
@@ -147,6 +153,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     bubble: ['消息气泡透明度', '0% 为实心；100% 仅保留轮廓。'],
     collapseThinking: ['折叠思考过程', '在你展开之前，Hermes 的推理保持折叠。'],
     density: ['间距', '列表和侧边栏中每行占用的空间。'],
+    readingWidth: ['阅读宽度', '在大屏幕上对话消息与输入框可展开的宽度。'],
     timeline: ['对话时间线', '对话右侧边缘的导航条。'],
     pricing: ['模型价格', '在模型选择器中显示每百万 token 的价格。'],
     welcome: ['欢迎界面', '空白对话中的标志和提示。']
@@ -164,6 +171,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     bubble: ['訊息泡泡透明度', '0% 為實心；100% 只保留外框。'],
     collapseThinking: ['摺疊思考過程', '在你展開之前，Hermes 的推理保持摺疊。'],
     density: ['間距', '清單和側邊欄中每列佔用的空間。'],
+    readingWidth: ['閱讀寬度', '在大螢幕上對話訊息與輸入框可展開的寬度。'],
     timeline: ['對話時間軸', '對話右側邊緣的導覽列。'],
     pricing: ['模型價格', '在模型選擇器中顯示每百萬 token 的價格。'],
     welcome: ['歡迎畫面', '空白對話中的標誌與提示。']
@@ -181,6 +189,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     bubble: ['Прозрачность пузырей сообщений', 'Сплошной при 0 %; только контур при 100 %.'],
     collapseThinking: ['Сворачивать размышления', 'Рассуждения Hermes свёрнуты, пока вы их не откроете.'],
     density: ['Интервалы', 'Сколько места занимают строки в списках и боковой панели.'],
+    readingWidth: ['Ширина чтения', 'Насколько широко раскрываются сообщения и поле ввода на больших экранах.'],
     timeline: ['Шкала беседы', 'Панели навигации у правого края беседы.'],
     pricing: ['Цены моделей', 'Показывать цены за миллион токенов в выборе модели.'],
     welcome: ['Экран приветствия', 'Логотип и подсказка в пустом чате.']
@@ -198,6 +207,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     bubble: ['شفافية فقاعات الرسائل', 'مصمتة عند 0٪؛ إطار فقط عند 100٪.'],
     collapseThinking: ['طي التفكير', 'يبقي تفكير Hermes مطويًا حتى تفتحه.'],
     density: ['التباعد', 'المساحة التي تأخذها الصفوف في القوائم والشريط الجانبي.'],
+    readingWidth: ['عرض القراءة', 'مدى اتساع رسائل المحادثة ومربع الإدخال على الشاشات الكبيرة.'],
     timeline: ['الخط الزمني للمحادثة', 'أشرطة التنقل على الحافة اليمنى للمحادثة.'],
     pricing: ['أسعار النماذج', 'يعرض الأسعار لكل مليون رمز في منتقي النموذج.'],
     welcome: ['شاشة الترحيب', 'الشعار والتلميح في محادثة فارغة.']
@@ -206,4 +216,20 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
 
 export function appearanceAdvancedCopy(locale: string): AppearanceAdvancedCopy {
   return COPY[isBundledLocale(locale) ? locale : 'en']
+}
+
+const READING_WIDTH_LABELS: Record<BundledLocale, { comfortable: string; wide: string; full: string }> = {
+  en: { comfortable: 'Comfortable', wide: 'Wide', full: 'Full' },
+  fr: { comfortable: 'Confortable', wide: 'Large', full: 'Plein' },
+  de: { comfortable: 'Komfortabel', wide: 'Breit', full: 'Voll' },
+  es: { comfortable: 'Cómodo', wide: 'Ancho', full: 'Completo' },
+  ja: { comfortable: '標準', wide: 'ワイド', full: '全幅' },
+  zh: { comfortable: '舒适', wide: '宽屏', full: '全宽' },
+  'zh-hant': { comfortable: '舒適', wide: '寬螢幕', full: '全寬' },
+  ru: { comfortable: 'Обычная', wide: 'Широкая', full: 'Во всю ширину' },
+  ar: { comfortable: 'مريح', wide: 'واسع', full: 'كامل' }
+}
+
+export function readingWidthLabels(locale: string): { comfortable: string; wide: string; full: string } {
+  return READING_WIDTH_LABELS[isBundledLocale(locale) ? locale : 'en']
 }

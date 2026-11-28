@@ -188,6 +188,32 @@
   --portal-conversation-prompt-clearance: 0.75rem;
 }
 
+/* Wide monitors (1440px+ / 1760px+): let Settings, Routines, Capabilities, Library, and Agents
+   use more horizontal room instead of stranding wide empty margins beside a narrow column. */
+@media (min-width: 1440px) {
+  :root[data-shell='portal'] {
+    --portal-column-page: 72rem;
+    --portal-settings-column: 52rem;
+  }
+}
+
+@media (min-width: 1760px) {
+  :root[data-shell='portal'] {
+    --portal-column-page: 80rem;
+    --portal-settings-column: 58rem;
+  }
+}
+
+/* Reading width (Settings › Appearance, store/portal-reading-width.ts): comfortable stays 960px,
+   wide opens to 1200px, and full uses the entire chat stage width. */
+:root[data-shell='portal'][data-portal-reading-width='wide'] {
+  --portal-column-conversation: 75rem;
+}
+
+:root[data-shell='portal'][data-portal-reading-width='full'] {
+  --portal-column-conversation: 100%;
+}
+
 /* Over the developer rail, where it has a column, the band's trailing cluster ends on the rail's own
    column of buttons. Only where the band runs to the window's end: beside native caption buttons
    (Windows, Linux) the inset is the cluster's one gap from them, and the rail's column is not under

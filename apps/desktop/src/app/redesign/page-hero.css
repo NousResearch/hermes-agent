@@ -52,9 +52,13 @@
   /* Its light is in the far top corner: on a wider stage it stays this size there, clear of the
      page's column, and its thin line across the top fades in where the box now starts mid-stage. */
   inset-inline-start: max(var(--page-stage-nav, 0px), calc(100% - var(--page-hero-min-width)));
-  width: var(--page-hero-min-width);
   mask-image:
-    linear-gradient(to right, transparent, var(--portal-raw-black) 6rem),
+    linear-gradient(
+      to right,
+      transparent 0%,
+      color-mix(in srgb, var(--portal-raw-black) 35%, transparent) 32%,
+      var(--portal-raw-black) 62%
+    ),
     linear-gradient(to bottom, var(--portal-raw-black) 70%, transparent);
   mask-composite: intersect;
 }
@@ -83,9 +87,16 @@
   --page-hero-height: 30rem;
   --page-hero-ratio: 860 / 480;
 
-  /* A shape, not streaks: it keeps its own proportions in the trailing corner, where its art is. */
+  /* A shape, not streaks: it keeps its own proportions in the trailing corner, with a soft leading
+     fade so titles and descriptions at the column's start keep full AA contrast. */
   inset-inline: auto 0;
   width: var(--page-hero-min-width);
+  mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    color-mix(in srgb, var(--portal-raw-black) 35%, transparent) 35%,
+    var(--portal-raw-black) 68%
+  );
 }
 
 :where(:root[data-shell='portal'].dark) .portal-page-hero[data-art='stream'] {

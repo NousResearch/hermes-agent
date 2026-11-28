@@ -7,6 +7,7 @@ import {
   filterRoutines,
   groupRoutines,
   neighbourInList,
+  outputRunStatus,
   remembersLastRun,
   routineGroup,
   routineIssue,
@@ -154,5 +155,45 @@ describe('run chips', () => {
     expect(runChip(output, job({}))).toBe('failed')
     expect(runChip(run({ source: 'cron_output', title: 'CANCELLED · Stopped' }), job({}))).toBe('stopped')
     expect(runChip(run({ source: 'cron_output', title: 'COMPLETED · Script-only run' }), job({}))).toBe('succeeded')
+  })
+
+  it('gives OK and ERROR runs their real outcome, for the newest row and every older one', () => {
+    const newest = run({ id: 'cron_output:job:latest', source: 'cron_output', title: 'OK · Finished in 4s' })
+    const older = run({
+      cron_execution_id: 'exec-old',
+      id: 'cron_output:job:exec:1',
+      source: 'cron_output',
+      started_at: 1,
+      title: 'ERROR · RuntimeError: model unreachable\nstderr: …'
+    })
+    // A newest execution the row does not belong to must not lend it that attempt's verdict.
+    const subject = job({ latest_execution: { id: 'exec-new', status: 'completed' } })
+
+    expect(outputRunStatus(newest)).toEqual({ chip: 'succeeded', reason: 'Finished in 4s' })
+    expect(runChip(newest, subject)).toBe('succeeded')
+    expect(outputRunStatus(older)).toEqual({ chip: 'failed', reason: 'RuntimeError: model unreachable\nstderr: …' })
+    expect(runChip(older, subject)).toBe('failed')
+    expect(runChip(older, job({}))).toBe('failed')
+  })
+
+  it('accepts the status prefix however the backend cased or named it', () => {
+    const cases = [
+      ['ok · Saved', 'succeeded'],
+      ['error · Boom', 'failed'],
+      ['SUCCEEDED · Saved', 'succeeded'],
+      ['FAILED · Boom', 'failed']
+    ] as const
+
+    for (const [title, chip] of cases) {
+      expect(runChip(run({ title }), job({}))).toBe(chip)
+    }
+
+    expect(runChip(run({ title: 'Weekly report · draft' }), job({}))).toBeNull()
+  })
+
+  it('reads an older session row the backend retitled, not just the newest execution', () => {
+    const older = run({ title: 'CANCELLED · Stopped by the user' })
+
+    expect(runChip(older, job({ latest_execution: { id: 'exec-new', status: 'failed' } }))).toBe('stopped')
   })
 })

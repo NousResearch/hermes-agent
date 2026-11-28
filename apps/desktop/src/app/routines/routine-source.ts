@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { CronJob, CronOwnerScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { $cronJobs, getCronJobsSnapshotScope, invalidateCronJobsRequests } from '@/store/cron'
+import { activeGatewayConnectionId } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import { $sessionListProfileScope, sidebarProfileForScope } from '@/store/profile'
 
@@ -33,14 +34,21 @@ export interface RoutineSource {
   mutate: <T>(change: () => Promise<T>) => Promise<null | T>
 }
 
-/** A source without the routine whose delete is being held. */
-function useHeldOut(source: RoutineSource): RoutineSource {
+/** The machine a routine lives on: `null`/empty means this window's own, which the ambient route names
+ *  (the primary when it is in front, a foregrounded secondary otherwise). The hold and the list resolve
+ *  it the same way, so a routine held on this machine is hidden here, never on another one. */
+export function normalizeRoutineConnectionId(connectionId: null | string | undefined): null | string {
+  return connectionId?.trim() || activeGatewayConnectionId()
+}
+
+/** A source without the routine whose delete is being held there. */
+export function useHeldOut(source: RoutineSource): RoutineSource {
   const held = useStore($heldRoutine)
   const { connectionId, jobs: all } = source
 
   const jobs = useMemo(
     () =>
-      held && held.scope.connectionId === connectionId
+      held && normalizeRoutineConnectionId(held.scope.connectionId) === normalizeRoutineConnectionId(connectionId)
         ? all.filter(job => !(job.id === held.id && (job.profile ?? '') === held.scope.profile))
         : all,
     [all, connectionId, held]

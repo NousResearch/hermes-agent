@@ -9,7 +9,7 @@ import {
   captureDesktopMetricsGate,
   resetDesktopMetricsForTests
 } from './desktop-metrics'
-import { immediateMetricsLocks, setMetricsGate, settleMetrics, storedMetricsAggregate } from './desktop-metrics-test-locks'
+import { immediateMetricsLocks, setMetricsGate, settleMetrics, storedMetricsRecords } from './desktop-metrics-test-locks'
 import { captureIaPinCounts } from './ia-pin-metrics'
 import { $shellChoice } from './shell-variant'
 
@@ -25,9 +25,15 @@ const page = (sessions = [] as ReturnType<typeof row>[]): SidebarSessionsRespons
 // Aggregate writes land after a short coordination phase.
 const actions = async () => {
   await settleMetrics()
-  const stored = storedMetricsAggregate()
+  const merged: Record<string, number> = {}
 
-  return stored ? JSON.parse(stored).today.actions : {}
+  for (const record of storedMetricsRecords()) {
+    for (const [key, value] of Object.entries(record.today?.actions ?? {})) {
+      merged[key] = (merged[key] ?? 0) + value
+    }
+  }
+
+  return merged
 }
 
 beforeEach(async () => {
@@ -60,7 +66,9 @@ it('counts backfilled pins beyond the recency window, deduplicates slices and se
 
   snapshot.cron.sessions = [row('old-pin')]
   captureIaPinCounts('all')(snapshot)
-  expect((await actions())['ia.pin_count.overflow|state']).toBe(1)
+  // Only the consenting owner's three pins count; the private profile and remote connection are
+  // other owners' answers and never raise this profile's total.
+  expect((await actions())['ia.pin_count.three|state']).toBe(1)
   expect((await actions())['ia.profile_pin_count.three|state']).toBe(1)
   expect(JSON.stringify(await actions())).not.toMatch(/private-agent|alpha|beta|old-pin/)
 })
@@ -75,11 +83,13 @@ it('reports confirmed empty lists but does not fabricate totals from failed or l
   expect((await actions())['ia.profile_pin_count.zero|state']).toBe(1)
 })
 
-it('keeps a successful profile sample when another profile fails, but skips the total and mismatched scope', async () => {
+it('keeps a successful profile sample when another profile fails, but skips a mismatched scope', async () => {
   captureIaPinCounts('all')({ ...page([row('pin')]), profiles_failed: { research: { failed: true } } })
-  expect(await actions()).toEqual({ 'ia.profile_pin_count.one|state': 1 })
+  // Another profile failing says nothing about this profile's own, complete pin list.
+  expect(await actions()).toEqual({ 'ia.pin_count.one|state': 1, 'ia.profile_pin_count.one|state': 1 })
   captureIaPinCounts('research')(page([row('pin', 'research')]))
   expect((await actions())['ia.profile_pin_count.zero|state']).toBeUndefined()
+  expect((await actions())['ia.pin_count.zero|state']).toBeUndefined()
 })
 
 it('does not collect before consent, after revocation, across a gateway switch, or with v2 disabled', async () => {

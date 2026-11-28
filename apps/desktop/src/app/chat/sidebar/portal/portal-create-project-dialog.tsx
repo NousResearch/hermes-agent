@@ -6,6 +6,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { PathText } from '@/components/ui/path-text'
+import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { notify } from '@/store/notifications'
 import {
@@ -17,6 +18,8 @@ import {
 } from '@/store/portal-projects'
 import { createPortalProjectSynced, deletePortalProjectSynced } from '@/store/portal-projects-sync'
 import { pickProjectFolder } from '@/store/projects'
+
+import { usePortalProjectsCopy } from './portal-projects-copy'
 /**
  * "Create a new project" modal (Figma 1713:101964, 1713:102008, 1715:9972).
  * Flow A (opened from a chat's Move to project submenu): creates the project and moves that chat.
@@ -24,6 +27,8 @@ import { pickProjectFolder } from '@/store/projects'
  * Both show a toast with Undo that deletes the project (and returns the chat to loose chats).
  */
 export function PortalCreateProjectDialog() {
+  const { t } = useI18n()
+  const copy = usePortalProjectsCopy()
   const request = useStore($portalCreateProjectDialog)
   const allProjects = useStore($portalAgentProjects)
   const [name, setName] = useState('')
@@ -110,7 +115,7 @@ export function PortalCreateProjectDialog() {
 
     notify({
       action: {
-        label: 'Undo',
+        label: copy.undo,
         onClick: () => {
           deletePortalProjectSynced(
             owner,
@@ -127,7 +132,7 @@ export function PortalCreateProjectDialog() {
       },
       durationMs: 5_000,
       kind: 'success',
-      message: `${created.project.name} created.`
+      message: copy.createdToast(created.project.name)
     })
   }
 
@@ -144,18 +149,18 @@ export function PortalCreateProjectDialog() {
         {request ? (
           <form className="portal-create-project-form" noValidate onSubmit={handleSubmit}>
             <DialogHeader>
-              <DialogTitle>Create a new project</DialogTitle>
+              <DialogTitle>{copy.createTitle}</DialogTitle>
               <DialogDescription>
                 {request.session
-                  ? `Create a project for ${request.agentLabel} and move ${request.session.title}.`
-                  : `Create a project for ${request.agentLabel}.`}
+                  ? copy.createForAgentAndMove(request.agentLabel, request.session.title)
+                  : copy.createForAgent(request.agentLabel)}
               </DialogDescription>
             </DialogHeader>
 
             <div className="portal-create-project-field">
               <div className="portal-create-project-label-row">
                 <label className="portal-create-project-label" htmlFor={inputId}>
-                  Name
+                  {copy.nameLabel}
                 </label>
                 <span
                   aria-live="polite"
@@ -173,32 +178,32 @@ export function PortalCreateProjectDialog() {
                 className={cn(hasError && 'portal-create-project-input is-error')}
                 id={inputId}
                 onChange={event => setName(event.target.value)}
-                placeholder="Launch prep"
+                placeholder={copy.namePlaceholder}
                 ref={inputRef}
                 value={name}
               />
               {tooLong ? (
                 <p className="portal-create-project-error" id={errorId} role="alert">
-                  Use {PORTAL_PROJECT_NAME_MAX} characters or fewer so the name fits in the sidebar.
+                  {copy.nameTooLong(PORTAL_PROJECT_NAME_MAX)}
                 </p>
               ) : duplicateName ? (
                 <p className="portal-create-project-error" id={errorId} role="alert">
-                  A project named &ldquo;{trimmed}&rdquo; already exists for this agent.
+                  {copy.nameDuplicate(trimmed)}
                 </p>
               ) : null}
             </div>
 
             <div className="portal-create-project-folder" data-slot="portal-create-project-folder">
               <div className="portal-create-project-label-row">
-                <span className="portal-create-project-label">Folder</span>
-                <span className="portal-create-project-counter">Optional</span>
+                <span className="portal-create-project-label">{copy.folderLabel}</span>
+                <span className="portal-create-project-counter">{copy.optionalLabel}</span>
               </div>
               {folder ? (
                 <div className="portal-create-project-folder-chip">
                   <Codicon aria-hidden name="folder-opened" size="0.875rem" />
                   <PathText className="min-w-0 flex-1 truncate" path={folder} />
                   <Button
-                    aria-label="Remove folder"
+                    aria-label={copy.removeFolder}
                     onClick={() => setFolder(null)}
                     size="icon-xs"
                     type="button"
@@ -217,20 +222,20 @@ export function PortalCreateProjectDialog() {
                   variant="outline"
                 >
                   <Codicon aria-hidden name="folder-opened" size="0.875rem" />
-                  {pickingFolder ? 'Choosing folder…' : 'Attach folder…'}
+                  {pickingFolder ? copy.choosingFolder : copy.attachFolder}
                 </Button>
               )}
               <p className="portal-create-project-hint">
-                New chats in this project start in this folder with Git and file tools attached.
+                {copy.folderHint}
               </p>
             </div>
 
             <DialogFooter>
               <Button onClick={closePortalCreateProjectDialog} type="button" variant="outline">
-                Cancel
+                {t.common.cancel}
               </Button>
               <Button disabled={!canSubmit} type="submit">
-                {submitting ? 'Creating…' : request.session ? 'Create and move' : 'Create project'}
+                {submitting ? copy.creating : request.session ? copy.createAndMove : copy.createProject}
               </Button>
             </DialogFooter>
           </form>

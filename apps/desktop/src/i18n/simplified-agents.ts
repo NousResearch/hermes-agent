@@ -22,6 +22,7 @@ export interface SimplifiedAgentsCopy {
   /** Under an agent's most recent chats: reveal the rest ("Show all (15)") or fold them back. */
   showAllChats: (count: number) => string
   showMoreChats: string
+  switchBackToClassic: string
   showFewerChats: string
   feedbackTitle: string
   feedbackPlaceholder: string
@@ -53,6 +54,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     chatCountAtLeast: n => `${n}+ chats`,
     showAllChats: n => `Show all (${n})`,
     showMoreChats: 'Show more',
+    switchBackToClassic: 'Switch back to classic',
     showFewerChats: 'Show less',
     feedbackTitle: 'Why switch back? (optional)',
     feedbackPlaceholder: 'Choose a reason',
@@ -83,6 +85,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     chatCountAtLeast: n => `${n}+ discussions`,
     showAllChats: n => `Tout afficher (${n})`,
     showMoreChats: 'Afficher plus',
+    switchBackToClassic: 'Revenir à l’interface classique',
     showFewerChats: 'Afficher moins',
     feedbackTitle: 'Pourquoi revenir en arrière ? (facultatif)',
     feedbackPlaceholder: 'Choisir une raison',
@@ -113,6 +116,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     chatCountAtLeast: n => `${n}+ Chats`,
     showAllChats: n => `Alle anzeigen (${n})`,
     showMoreChats: 'Mehr anzeigen',
+    switchBackToClassic: 'Zur klassischen Oberfläche wechseln',
     showFewerChats: 'Weniger anzeigen',
     feedbackTitle: 'Warum zurückwechseln? (optional)',
     feedbackPlaceholder: 'Grund auswählen',
@@ -143,6 +147,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     chatCountAtLeast: n => `${n}+ chats`,
     showAllChats: n => `Mostrar todo (${n})`,
     showMoreChats: 'Mostrar más',
+    switchBackToClassic: 'Volver a la interfaz clásica',
     showFewerChats: 'Mostrar menos',
     feedbackTitle: '¿Por qué volver? (opcional)',
     feedbackPlaceholder: 'Elige un motivo',
@@ -173,6 +178,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     chatCountAtLeast: n => `${n} 件以上のチャット`,
     showAllChats: n => `すべて表示 (${n})`,
     showMoreChats: 'さらに表示',
+    switchBackToClassic: 'クラシック表示に戻す',
     showFewerChats: '表示を減らす',
     feedbackTitle: '元に戻した理由は？（任意）',
     feedbackPlaceholder: '理由を選択',
@@ -202,6 +208,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     chatCountAtLeast: n => `${n}+ 个对话`,
     showAllChats: n => `显示全部 (${n})`,
     showMoreChats: '显示更多',
+    switchBackToClassic: '切回经典界面',
     showFewerChats: '收起',
     feedbackTitle: '为什么切换回来？（可选）',
     feedbackPlaceholder: '选择原因',
@@ -231,6 +238,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     chatCountAtLeast: n => `${n}+ 個對話`,
     showAllChats: n => `顯示全部 (${n})`,
     showMoreChats: '顯示更多',
+    switchBackToClassic: '切回經典介面',
     showFewerChats: '收合',
     feedbackTitle: '為什麼切換回來？（選填）',
     feedbackPlaceholder: '選擇原因',
@@ -260,6 +268,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     chatCountAtLeast: n => `${n}+ чатов`,
     showAllChats: n => `Показать все (${n})`,
     showMoreChats: 'Показать больше',
+    switchBackToClassic: 'Вернуться к классическому виду',
     showFewerChats: 'Показать меньше',
     feedbackTitle: 'Почему вернулись? (необязательно)',
     feedbackPlaceholder: 'Выберите причину',
@@ -289,6 +298,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     chatCountAtLeast: n => `أكثر من ${n} محادثة`,
     showAllChats: n => `عرض الكل (${n})`,
     showMoreChats: 'عرض المزيد',
+    switchBackToClassic: 'العودة إلى الواجهة الكلاسيكية',
     showFewerChats: 'عرض أقل',
     feedbackTitle: 'لماذا عدت للوضع السابق؟ (اختياري)',
     feedbackPlaceholder: 'اختر سببًا',

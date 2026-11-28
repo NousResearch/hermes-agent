@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useEffect } from 'react'
 
-import { $heldPrompt, takeHeldPrompt } from '@/store/held-prompt'
+import { $heldPrompt, takeHeldPromptOnce } from '@/store/held-prompt'
 import { $onboardingPhase, $setupGuidePhase } from '@/store/onboarding-phase'
 import { $gatewayState } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
@@ -29,10 +29,8 @@ export function useHeldPromptRun(submitToNewChat: (text: string) => Promise<unkn
       return
     }
 
-    const text = takeHeldPrompt()
-
-    if (text) {
+    takeHeldPromptOnce(text => {
       void submitToNewChat(text).catch(() => requestComposerInsert(text, { target: 'main' }))
-    }
+    })
   }, [connected, held, portal, settingUp, signUpRequired, submitToNewChat])
 }

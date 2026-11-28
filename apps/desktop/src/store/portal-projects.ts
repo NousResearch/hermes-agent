@@ -534,3 +534,24 @@ export function rekeyPortalAgentProjects(fromKey: string, toKey?: string): void 
   const { [fromKey]: entry, ...rest } = current
   $portalAgentProjects.set(toKey === undefined ? rest : { ...rest, [toKey]: entry })
 }
+
+/** Drop a deleted profile's projects and their expand state, so a later profile of the
+ *  same name starts with a clean sidebar instead of inheriting orphaned rows. */
+export function dropPortalAgentProjects(owner: AgentSidebarOwner): void {
+  const key = agentSidebarKey(owner)
+  const entry = $portalAgentProjects.get()[key]
+
+  if (!entry) {
+    return
+  }
+
+  rekeyPortalAgentProjects(key)
+
+  const dropped = new Set(entry.projects.map(project => project.id))
+  const expanded = $portalProjectExpanded.get()
+  const next = Object.fromEntries(Object.entries(expanded).filter(([projectId]) => !dropped.has(projectId)))
+
+  if (Object.keys(next).length !== Object.keys(expanded).length) {
+    $portalProjectExpanded.set(next)
+  }
+}

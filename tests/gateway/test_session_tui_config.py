@@ -199,10 +199,11 @@ def test_daybreak_is_a_profile_switch_read_back_and_validated(tmp_path):
         asyncio.run(probe())
 
 
-# Every profile-level key ``gateway/session_config.py::config_get`` answers (the session controls
-# ``busy`` / ``verbose`` / ``yolo`` / ``show_reasoning`` / ``service_tier`` / ``voice`` need a live session).
-_CANONICAL_GET_KEYS = ('full', 'mtime', 'reasoning', 'fast', 'daybreak', 'skin', 'theme', 'indicator',
-                       'details_mode', 'approvals.mode', 'approval_mode', 'project', 'profile')
+# Every key ``gateway/session_config.py::config_get`` answers; the session controls answer only for a
+# live session, so the sweep reads every key both without one and with one.
+_PROFILE_GET_KEYS = ('full', 'mtime', 'reasoning', 'fast', 'daybreak', 'skin', 'theme', 'indicator',
+                     'details_mode', 'approvals.mode', 'approval_mode', 'project', 'profile')
+_SESSION_GET_KEYS = ('busy', 'verbose', 'yolo', 'show_reasoning', 'service_tier', 'voice')
 
 
 @pytest.mark.platforms("linux")
@@ -212,7 +213,11 @@ def test_every_config_get_reply_satisfies_the_contract_under_strict_checks(tmp_p
     with owner(tmp_path, {'agent': {'daybreak': True}}, env_extra={'HERMES_TEST_ISOLATION': '1'}) as (home, _peer, desc):
         async def probe():
             async with websocket(home, desc) as ws:
-                return {key: await rpc(ws, 'config.get', key=key) for key in _CANONICAL_GET_KEYS}
-        replies = asyncio.run(probe())
-    assert {key: reply['error'] for key, reply in replies.items() if 'error' in reply} == {}
-    assert replies['daybreak']['result'] == {'value': True}
+                profile = {key: await rpc(ws, 'config.get', key=key) for key in _PROFILE_GET_KEYS}
+                sid = (await rpc(ws, 'session.create', request_id='sweep', source='tui', toolsets=[]))['result']['session_id']
+                session = {key: await rpc(ws, 'config.get', key=key, session_id=sid)
+                           for key in _PROFILE_GET_KEYS + _SESSION_GET_KEYS}
+                return profile, session
+        profile, session = asyncio.run(probe())
+    assert {key: reply['error'] for key, reply in {**profile, **session}.items() if 'error' in reply} == {}
+    assert profile['daybreak']['result'] == session['daybreak']['result'] == {'value': True}

@@ -360,8 +360,7 @@ export const zhHantChrome = {
       showTerminal: '顯示終端機',
       promptCacheLive: '快取有效',
       promptCacheCold: '快取失效',
-      promptCacheLiveTitle: until =>
-        `提示快取有效至 ${until} — 下一則訊息會重用它，更便宜也更快開始`,
+      promptCacheLiveTitle: until => `提示快取有效至 ${until} — 下一則訊息會重用它，更便宜也更快開始`,
       promptCacheColdTitle: '提示快取已失效 — 下一則訊息會以全價重新處理完整提示',
       togglePromptCache: '提示快取',
       hideTerminal: '隱藏終端機',
@@ -487,12 +486,9 @@ export const zhHantChrome = {
     terminalCloseAll: '全部關閉',
     terminalNewOn: '新增終端機於…',
     terminalGatewayRemoved: '已移除的閘道',
-    terminalGatewayRemovedBody:
-      '此終端機所在的閘道已被移除，無法重新開啟。請關閉此分頁。',
-    terminalGatewayNoShellBody:
-      '此閘道不提供 Shell 存取，此終端機無法重新開啟。請關閉此分頁。',
-    terminalDisconnectedBody:
-      '終端機已中斷連線。按 Enter 啟動新的 shell；捲動記錄會保留。',
+    terminalGatewayRemovedBody: '此終端機所在的閘道已被移除，無法重新開啟。請關閉此分頁。',
+    terminalGatewayNoShellBody: '此閘道不提供 Shell 存取，此終端機無法重新開啟。請關閉此分頁。',
+    terminalDisconnectedBody: '終端機已中斷連線。按 Enter 啟動新的 shell；捲動記錄會保留。',
     addToChat: '新增至聊天'
   },
 

@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Optional, Union
 
 from agent.i18n import t
-from gateway.chat_mute import clear_chat_mute, event_muted, format_remaining, parse_mute_duration, set_chat_mute
+from gateway.chat_mute import any_mutes, clear_chat_mute, event_muted, format_remaining, parse_mute_duration, set_chat_mute
 from gateway.config import HomeChannel, Platform, PlatformConfig, persist_home_channel
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent
@@ -717,7 +717,7 @@ class GatewaySlashCommandsMixin(
         (bot, chat) pair was muted. A turn the session FIFO admitted is never re-judged: it passed
         this gate when offered (or a slash command produced it)."""
         from gateway.session_ingress import executing_admission
-        if executing_admission.get():
+        if executing_admission.get() or not any_mutes():
             return False
         # The voice-mode key: mute, like voice, belongs to the bot that received the chat.
         return event_muted(event, self._voice_key_for_source(event.source))

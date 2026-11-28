@@ -988,6 +988,8 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ Не вдалося завантажити конфігурацію: {error}"
   topup:
+    billing_usage: "Використання: /billing [topup|upgrade]"
+    upgrade_link: "Змініть тариф на порталі: {url}"
     header: "💳 **Баланс Nous**"
     portal_link: "Керуйте оплатою на порталі: {url}"
     hint: "Поповніть баланс і керуйте оплатою у браузері — після цього баланс тут оновиться."
@@ -1694,6 +1696,8 @@ slash:
     description: "Показати ваш баланс Nous і керувати оплатою на порталі"
   backup:
     description: "Знімки стану та архіви профілів для обміну (snapshot, export, import)"
+  billing:
+    description: "Баланс і тариф Nous; `topup` поповнює кредити, `upgrade` змінює тариф"
   platforms:
     description: "Показати стан платформ обміну повідомленнями; призупинити або відновити перепідключення збійної платформи"
   copy:
@@ -1739,6 +1743,7 @@ cli:
     placeholder_busy_interrupt: "пишіть, щоб перенаправити цей хід · Tab ставить у чергу на потім"
     placeholder_busy_queue: "пишіть, щоб поставити повідомлення в чергу після цього ходу"
   billing:
+    subcommand_usage: "Використання: /billing [topup|upgrade]"
     load_failed: "{label}: {error}"
     load_failed_label: "Не вдалося завантажити дані оплати"
     not_logged_in: "Ви не ввійшли в Nous Portal."

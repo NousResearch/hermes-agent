@@ -815,6 +815,12 @@ def forget_window_notices(session_id) -> None:
     _seen_window_notices.pop(session_id, None)
 
 
+def forget_session_notices(session_id) -> None:
+    """The session left the Nous route: drop every line it remembers showing, so a rebuilt agent restores none."""
+    _seen_window_notices.pop(session_id, None)
+    _seen_usage_bands.pop(session_id, None)
+
+
 def remember_window_notices(session_id, latch: dict) -> None:
     """Record the window notices this session shows now (process lifetime, bounded MRU). Never raises."""
     try:

@@ -165,6 +165,18 @@ def approval_refusal(session_key: str, actor_id: Any, *, admin_ids: Any = (),
                                   request_id=request_id, extra=extra, choice=choice, admitted=admitted)[1]
 
 
+def approval_is_list_only(session_key: str, request_id: Optional[str]) -> bool:
+    """True when the pending approval *request_id* was raised under ``approvals.approvers_only``,
+    read from the policy pinned to that approval rather than today's config. Adapters use it to
+    refuse silently: in peer-bot rooms a visible refusal can itself become another bot's input."""
+    from tools.approval import list_gateway_approval_authority
+
+    return bool(request_id) and any(
+        entry.get("request_id") == request_id and entry.get("approvers_only") is True
+        for entry in list_gateway_approval_authority(session_key)
+    )
+
+
 def _authority_refusal(authority: Any, actor_id: Any, admin_ids: Any, extra: Any,
                        commands: tuple[str, ...] = (), admitted: bool = True) -> Optional[str]:
     # An empty authority ({}) records no restriction: anyone admitted answers, as on main. An

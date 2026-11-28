@@ -1,7 +1,9 @@
 """OpenAI-spec routes get the full lifecycle (no cache_control markers: one automatic cache, 30 minutes
-renewed by a read), and a mid-chat route switch reads as a cold cache so the next request offloads first."""
+renewed by a read, or the route's shorter configured ceiling), and a mid-chat route switch reads as a
+cold cache so the next request offloads first."""
 
 from decimal import Decimal
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -91,6 +93,50 @@ def test_an_openai_spec_route_is_warmed_at_25_minutes_and_replayed_with_the_smal
     (sent,) = agent.client.calls
     assert sent["max_tokens"] == cap and sent["messages"] == request["messages"] and "stream" not in sent
     assert warmer._run is not None and warmer._run.warm_count == 1  # a hit: the next keep-alive is armed
+
+
+def test_a_configured_ceiling_clamps_the_automatic_cache_and_stops_warming_past_it(tmp_path, monkeypatch):
+    """Venice documents an automatic entry idle for about 5-10 minutes, not OpenAI's 30.
+
+    A route ceiling makes the clock declare the 5 minutes the route keeps: the keep-alive is armed at
+    5/6 of it (250 s after the last touch) and refused past 275 s, so zero warm calls can go out at 10
+    or 25 minutes of idle, and the cold-return prune acts on the real lifetime.
+    """
+    from agent.prompt_cache_clock import cache_certainly_cold, cache_certainly_warm, cache_window
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("prompt_caching:\n  route_ttl_ceilings:\n    venice: 5m\n",
+                                          encoding="utf-8")
+    agent = _agent("deepseek-v4-1-flash-1017-uncensored")
+    agent.provider, agent.base_url = "venice", "https://api.venice.ai/api/v1"
+    request = {"model": agent.model, "max_tokens": 4096, "stream": True, "messages": [
+        {"role": "system", "content": "sys " * 9000}, {"role": "user", "content": "hi"}]}
+    assert _respond(agent, request) is None
+    pcl.end_turn_prompt_cache_warming(agent)
+    warmer = pcl.get_prompt_cache_warmer(agent)
+    run = warmer._run
+    assert run is not None
+    sent = run.deadline_at - 300  # the attempt's send time, from the deadline the clock derived
+
+    assert run.ttl_s == 300 and run.deadline_at == pytest.approx(sent + 300)  # the ceiling, not 30 minutes
+    assert run.next_warm_at - sent == pytest.approx(250)  # 5/6 of five minutes
+    assert run.refresh_deadline_at - sent == pytest.approx(275)  # a late timer is refused here
+
+    # The state space: warm inside the 5-minute window, certainly cold at 10 and at 25 minutes idle.
+    window = cache_window(agent)
+    assert window is not None
+    assert cache_certainly_warm(window, now=sent + 250) is True
+    for idle in (600, 1_500):
+        assert cache_certainly_warm(window, now=sent + idle) is False, idle
+        assert cache_certainly_cold(window, now=sent + idle) is True, idle
+
+    # A read renews the 5-minute window, never a 30-minute one the route does not keep.
+    before = time.time()
+    assert _respond(agent, request) is None
+    renewed = cache_window(agent)
+    assert renewed is not None
+    assert before + 300 <= renewed.guaranteed_until <= time.time() + 300
+
 
 
 def test_a_mid_chat_route_switch_makes_the_next_request_offload_first():

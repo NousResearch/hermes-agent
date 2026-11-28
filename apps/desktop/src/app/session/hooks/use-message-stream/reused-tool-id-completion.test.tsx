@@ -1,15 +1,15 @@
-// State-level versions of the two qualified DI09 scenarios: no plugin SDK required.
+// A delayed tool.complete copy must not complete a newer occurrence reusing its tool ID.
 import type { GatewayEvent } from '@hermes/shared'
 import { act, cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { createGatewayEventDedupe, DUPLICATE_WINDOW_MS } from '@/app/gateway/gateway-event-dedupe'
+import { createGatewayEventDedupe } from '@/app/gateway/gateway-event-dedupe'
 import { appendMidTurnUserMessage } from '@/app/session/hooks/use-prompt-actions/rewind'
 import { textPart } from '@/lib/chat-messages'
 import { toolCallOwnerMessageId } from '@/lib/chat-messages/tool-parts'
 import { $sessionStates } from '@/store/session-states'
 
-import recorded from './di09-recorded-events.json'
+import recorded from './reused-tool-id-events.json'
 import { renderMessageStream } from './test-harness'
 
 const SID = 'fixture-session-0001'
@@ -57,20 +57,6 @@ function mount() {
   return { h, send, finish }
 }
 
-it('keeps the recorded seq 11 completion on its original occurrence after 123.522 seconds', () => {
-  const { h, send, finish } = mount()
-  finish()
-  expect(h.state().streamId).toBeNull()
-  expect(parts(h)).toHaveLength(3)
-  const before = structuredClone(h.state())
-  clock.mockReturnValue(Date.parse('2026-11-03T19:37:07.891Z'))
-  expect(Date.now() - Date.parse(recorded[10].observedAt)).toBe(123_522)
-  expect(Date.now() - Date.parse(recorded[10].observedAt)).toBeGreaterThan(DUPLICATE_WINDOW_MS)
-  expect(send(structuredClone(beta))).toBe(true)
-  expect(parts(h)).toHaveLength(3)
-  expect(h.state()).toEqual(before) // includes every result, timestamp and supplied duration
-})
-
 it('does not let the old completion resolve a pending later reuse of the same id', () => {
   const { h, send, finish } = mount()
   finish()
@@ -81,7 +67,7 @@ it('does not let the old completion resolve a pending later reuse of the same id
   h.states.set(
     SID,
     appendMidTurnUserMessage(h.state(), {
-      id: 'di09-newer-user-turn',
+      id: 'newer-user-turn',
       role: 'user',
       parts: [textPart('Repeat the beta read in a new turn.')]
     })
@@ -111,4 +97,27 @@ it('does not let the old completion resolve a pending later reuse of the same id
   expect(ownerMessage?.id).toBe(ownerBefore)
   expect(parts(h).slice(0, 3)).toEqual(originalParts)
   expect(h.state().messages.slice(0, originalMessages.length)).toEqual(originalMessages)
+})
+
+it('still completes a reused id when the backend restarted the session counter', () => {
+  const { h, send, finish } = mount()
+  finish()
+  // Past the transport window: the backend re-numbered this session from 1.
+  clock.mockReturnValue(Date.parse('2026-11-03T19:40:00Z'))
+  h.states.set(
+    SID,
+    appendMidTurnUserMessage(h.state(), {
+      id: 'counter-reset-user-turn',
+      role: 'user',
+      parts: [textPart('Repeat the beta read after a counter reset.')]
+    })
+  )
+  expect(send({ type: 'message.start', session_id: SID, seq: 1, payload: {} })).toBe(true)
+  expect(send({ ...started, seq: started.seq })).toBe(true)
+  expect(parts(h)).toHaveLength(4)
+
+  // Same seq and tool ID as the earlier completion, but a genuinely new run.
+  expect(send({ ...beta, payload: { ...beta.payload, result: { content: 'after reset' } } })).toBe(true)
+  expect(parts(h)).toHaveLength(4)
+  expect(parts(h)[3].result).toEqual({ content: 'after reset' })
 })

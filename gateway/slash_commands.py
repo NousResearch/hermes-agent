@@ -658,14 +658,18 @@ class GatewaySlashCommandsMixin(
         return {}
 
     async def _handle_help_command(self, event: MessageEvent) -> str:
-        """Handle /help command - list available commands."""
+        """Handle /help — list available commands; ``/help <page>`` is the paginated full list."""
+        args = event.get_command_args().strip()
+        if args.isdigit():
+            return await self._handle_commands_command(event, command="help")
         return self._telegramized_command_reply(
             event, _execute("help", options=self._catalog_options(event)).text)
 
-    async def _handle_commands_command(self, event: MessageEvent) -> str:
-        # Page size is a surface parameter (Telegram messages are shorter).
+    async def _handle_commands_command(self, event: MessageEvent, command: str = "commands") -> str:
+        # Page size is a surface parameter (Telegram messages are shorter); ``command`` names the
+        # word the page links use, so /help pages point at /help N.
         page_size = 15 if event.source.platform == Platform.TELEGRAM else 20
-        options = {"page_size": page_size, **self._catalog_options(event)}
+        options = {"page_size": page_size, "command": command, **self._catalog_options(event)}
         reply = _execute("commands", args=event.get_command_args(), options=options)
         return self._telegramized_command_reply(event, reply.text)
 

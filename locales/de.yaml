@@ -140,8 +140,8 @@ gateway:
     default_desc: "Skill-Befehl"
     none: "Keine Befehle verfügbar."
     header: "📚 **Befehle** ({total} insgesamt, Seite {page}/{total_pages})"
-    nav_prev: "`/commands {page}` ← zurück"
-    nav_next: "weiter → `/commands {page}`"
+    nav_prev: "`/{command} {page}` ← zurück"
+    nav_next: "weiter → `/{command} {page}`"
     out_of_range: "_(Angeforderte Seite {requested} liegt außerhalb des Bereichs, Seite {page} wird angezeigt.)_"
   compress:
     not_enough: "Nicht genug Konversation zum Komprimieren (mindestens 4 Nachrichten erforderlich)."
@@ -218,7 +218,7 @@ gateway:
   help:
     header: "📖 **Hermes-Befehle**\n"
     skill_header: "\n⚡ **Skill-Befehle** ({count} aktiv):"
-    more_use_commands: "\n... und {count} weitere. Verwenden Sie `/commands` für die vollständige paginierte Liste."
+    more_use_commands: "\n... und {count} weitere. Verwenden Sie `/help 1` für die vollständige paginierte Liste."
   insights:
     invalid_days: "Ungültiger --days-Wert: {value}"
     error: "Fehler beim Erstellen der Auswertung: {error}"

@@ -183,6 +183,17 @@ interface SlashCommandDeps {
 /** The /slash command dispatcher, extracted from usePromptActions. */
 type CommandDispatch = NonNullable<ReturnType<typeof parseCommandDispatch>>
 
+/** /hatch and `/pet hatch`: open the pet generator overlay, a typed description seeding its prompt. */
+function openPetGenerator(arg: string): void {
+  const concept = arg.trim()
+
+  if (concept) {
+    $petGenInput.set(concept)
+  }
+
+  openPetGenerate()
+}
+
 function dispatchDisplayText(dispatch: CommandDispatch, message: string): string | undefined {
   const projected = 'display' in dispatch ? dispatch.display?.trim() : ''
 
@@ -1309,18 +1320,15 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         // /hatch opens the pet generator overlay (the desktop's rich, multi-step
         // generate→pick→hatch→adopt flow). A typed description seeds the prompt
         // so `/hatch a cyber fox` lands on the composer step prefilled.
-        hatch: async ({ arg }) => {
-          const concept = arg.trim()
-
-          if (concept) {
-            $petGenInput.set(concept)
-          }
-
-          openPetGenerate()
-        },
+        hatch: async ({ arg }) => openPetGenerator(arg),
         pet: async ctx => {
           const [sub = '', rawValue = ''] = ctx.arg.trim().split(/\s+/)
           const lower = sub.toLowerCase()
+
+          // `/pet hatch <description>` is /hatch.
+          if (lower === 'hatch') {
+            return openPetGenerator(ctx.arg.trim().slice(sub.length))
+          }
 
           if (lower === 'list' || lower === 'gallery' || lower === 'browse' || lower === 'all') {
             openCommandPalettePage('pets')

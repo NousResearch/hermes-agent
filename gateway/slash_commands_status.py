@@ -368,7 +368,19 @@ class GatewayStatusCommandsMixin:
                   session_key=self._redact_matrix_session_key(session_key)),
             ]
         lines += ["", t("gateway.status.platforms", platforms=', '.join(p.value for p in self.adapters))]
+        lines += await asyncio.to_thread(self._status_egress_lines, source)
         return "\n".join(lines)
+
+    def _status_egress_lines(self, source) -> list[str]:
+        """What /egress shows, under the owning profile (slash dispatch does not bind it on a
+        multiplexed runner); empty when that profile never set the egress proxy up."""
+        from hermes_cli.status_report import egress_status_lines
+        try:
+            with self._profile_scope_for_source(source):
+                return egress_status_lines()
+        except Exception:
+            logger.debug("/status egress section failed", exc_info=True)
+            return []
 
     def _status_next_turn_route(self, source, session_key) -> tuple[str, str]:
         """``(model, provider)`` the next turn resolves for this session, from the turn's own resolver

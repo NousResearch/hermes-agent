@@ -1084,7 +1084,8 @@ def _(rid, params: dict) -> dict:
         return err
     # A transcript-writing slash (/model X, /compress) claims the chat BEFORE the worker runs: the worker's CLI
     # writes the session row first, and the live mirror's gate would refuse only after that.
-    writes = base in {"compress", "compact"} or (base == "model" and bool(arg.strip()))
+    from hermes_cli.codex_runtime_switch import runtime_flag_args  # `/model --runtime` only writes config
+    writes = base in {"compress", "compact"} or (base == "model" and bool(arg.strip()) and runtime_flag_args(arg) is None)
     try:
         with _transcript_claim(session) if writes and session else contextlib.nullcontext():
             output = worker.run(cmd)

@@ -387,3 +387,58 @@ def test_snapshot_unverifiable_at_restore_time_says_why(tmp_path, capsys):
         snap.chmod(0o600)
     assert "20261120-pre-update did not verify" in capsys.readouterr().out
     assert _row_count(state) == 3
+
+
+@pytest.mark.parametrize("fault", ["missing", "no-search-permission"])
+def test_live_db_that_could_not_be_stat_is_never_rolled_back(tmp_path, monkeypatch, capsys, fault):
+    """exists() passed, then stat() failed for a moment: nothing was examined, so this update's own
+    snapshot must not replace a healthy DB holding rows written after it."""
+    from hermes_cli import backup, update_cmd
+    from persistence.sqlite.admin import _backup
+
+    if fault == "no-search-permission" and (os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0)):
+        pytest.skip("needs a non-root POSIX directory search-permission denial")
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    state = home / "state.db"
+    _make_valid_db(state, 1)
+    snapshot_id = backup.create_quick_snapshot(label="pre-update", hermes_home=home)
+    assert snapshot_id and _row_count(home / "state-snapshots" / snapshot_id / "state.db") == 1
+    conn = sqlite3.connect(state)
+    try:
+        conn.execute("INSERT INTO sessions (name) VALUES ('after-snapshot')")
+        conn.commit()
+    finally:
+        conn.close()
+    before = state.read_bytes()
+    real_verify = _backup.verify_sqlite_integrity
+    verdicts = []
+
+    def verify_while_unreachable(path, **kwargs):  # a real OS error, only for the first live check
+        if verdicts or Path(path) != state:
+            return real_verify(path, **kwargs)
+        if fault == "missing":
+            parked = state.rename(home / "parked.db")
+            try:
+                verdicts.append(real_verify(path, **kwargs))
+            finally:
+                parked.rename(state)
+        else:
+            mode = home.stat().st_mode
+            home.chmod(0)
+            try:
+                verdicts.append(real_verify(path, **kwargs))
+            finally:
+                home.chmod(mode)
+        return verdicts[-1]
+
+    monkeypatch.setattr(_backup, "verify_sqlite_integrity", verify_while_unreachable)
+    monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: home)
+    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda invoking_home: [])
+
+    update_cmd._verify_and_restore_state_dbs_post_update(snapshot_id)
+
+    out = capsys.readouterr().out
+    assert len(verdicts) == 1 and verdicts[0]["valid"] is False and verdicts[0]["size"] is None
+    assert state.read_bytes() == before and _row_count(state) == 2, out
+    assert "verification deferred" in out and "Auto-restore" not in out

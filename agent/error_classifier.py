@@ -273,6 +273,9 @@ _PAYLOAD_TOO_LARGE_PATTERNS = [
 _IMAGE_TOO_LARGE_PATTERNS = [
     "image exceeds",        # Anthropic: "image exceeds 5 MB maximum"
     "image too large",      # generic
+    "image is too large",   # DeepSeek: "The image is too large to process: its width and height must each be at most 8192 pixels."
+    "too large to process", # image-processing cap wording variant
+    "must each be at most", # DeepSeek dimension-cap phrasing
     "image_too_large",      # error_code variant
     "image size exceeds",   # variant
     "image dimensions exceed",  # Anthropic: "image dimensions exceed max allowed size: 8000 pixels"

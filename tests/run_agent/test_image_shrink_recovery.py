@@ -53,6 +53,48 @@ class TestImageTooLargeClassification:
         assert result.reason == FailoverReason.image_too_large
         assert result.retryable is True
 
+    def test_deepseek_400_image_too_large_message(self):
+        """DeepSeek's 8192px per-side wording must classify as image_too_large.
+
+        The phrasing "image is too large" carries an extra "is" that the
+        generic "image too large" pattern does not match, so it needs its own
+        entry — otherwise it falls through to non-retryable and the session
+        wedges on a 400 that retries can't clear.
+        """
+        err = _FakeApiError(
+            status_code=400,
+            message=(
+                ".messages[776].content[1]: The image is too large to process: "
+                "its width and height must each be at most 8192 pixels."
+            ),
+        )
+        result = classify_api_error(err, provider="deepseek", model="deepseek-flash")
+        assert result.reason == FailoverReason.image_too_large
+        assert result.retryable is True
+
+
+class TestImageErrorMaxDimension:
+    def test_anthropic_max_allowed_size(self):
+        err = _FakeApiError(
+            status_code=400,
+            message="image dimensions exceed max allowed size: 8000 pixels",
+        )
+        assert _image_error_max_dimension(err) == 8000
+
+    def test_deepseek_at_most_8192(self):
+        err = _FakeApiError(
+            status_code=400,
+            message=(
+                "The image is too large to process: its width and height must "
+                "each be at most 8192 pixels."
+            ),
+        )
+        assert _image_error_max_dimension(err) == 8192
+
+    def test_unrelated_message_returns_none(self):
+        err = _FakeApiError(status_code=400, message="something else entirely")
+        assert _image_error_max_dimension(err) is None
+
 
 
 

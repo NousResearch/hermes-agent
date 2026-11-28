@@ -389,7 +389,12 @@ def _is_stale_copilot_credential_error(status_code: Optional[int], error_message
 
 
 def _image_error_max_dimension(error: Exception) -> Optional[int]:
-    """Extract a provider-reported image dimension ceiling, if present."""
+    """Extract a provider-reported image dimension ceiling, if present.
+
+    Recognises two phrasings:
+      * Anthropic — "image dimensions exceed max allowed size: 8000 pixels"
+      * DeepSeek   — "width and height must each be at most 8192 pixels"
+    """
     parts = []
     for value in (
         error,
@@ -402,17 +407,21 @@ def _image_error_max_dimension(error: Exception) -> Optional[int]:
             except Exception:
                 pass
     text = " ".join(parts).lower()
-    if "image" not in text or "dimension" not in text or "max allowed size" not in text:
-        return None
 
     match = re.search(r"max allowed size(?:\s+for [^:]+)?:\s*(\d{3,5})\s*pixels?", text)
+    if not match:
+        # DeepSeek's per-side cap phrasing omits the "dimensions"/"max allowed
+        # size" words the Anthropic branch keys on, so it needs its own regex.
+        match = re.search(r"at most\s*(\d{3,5})\s*pixels?", text)
     if not match:
         return None
     try:
         max_dimension = int(match.group(1))
     except ValueError:
         return None
-    if 512 <= max_dimension <= 8000:
+    # 8192 is DeepSeek's per-side cap; Anthropic's is 8000.  Reject
+    # implausible values so a bogus parse falls back to the caller's 8000.
+    if 512 <= max_dimension <= 8192:
         return max_dimension
     return None
 

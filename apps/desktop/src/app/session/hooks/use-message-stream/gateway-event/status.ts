@@ -1,3 +1,5 @@
+import { registryBackendScopeKey } from '@hermes/shared'
+
 import { isSessionNotOwnedError } from '@/app/session/hooks/use-prompt-actions/utils'
 import { runtimeTranslations, translateNow } from '@/i18n'
 import { textPart } from '@/lib/chat-messages'
@@ -62,6 +64,43 @@ function toastGatewayError(
   })
 }
 
+/** Credit balances are account data, but these notices also depend on the session's route/model. */
+function handleAgentNoticeEvent(ctx: GatewayEventContext): boolean {
+  const { event, explicitSid, sessionId, isActiveEvent, fromActiveSource, deps } = ctx
+
+  if (event.type !== 'notification.show' && event.type !== 'notification.clear') {
+    return false
+  }
+
+  const notice = event.payload as AgentNoticePayload | undefined
+  const scope = `${registryBackendScopeKey(event.connectionId ?? null, event.profile ?? null)}\u0000${explicitSid}`
+
+  if (event.type === 'notification.clear') {
+    // An inactive owner still clears its own toast, never another chat/account's warning.
+    clearAgentNotice(notice?.key, scope)
+
+    return true
+  }
+
+  if (notice?.key?.startsWith('credits.')) {
+    if (!isActiveEvent || !fromActiveSource()) {
+      return true
+    }
+
+    void deps.queryClient.invalidateQueries({ queryKey: ['billing', 'state'] })
+  }
+
+  showAgentNotice(notice, scope)
+
+  const native = nativeNoticeInput(notice, translateNow('notifications.native.creditsTitle'))
+
+  if (native) {
+    dispatchNativeNotification({ ...native, global: false, sessionId })
+  }
+
+  return true
+}
+
 /** status.update / review.summary / notification.show / notification.clear /
  *  error — the status-and-notice tail of the dispatcher. */
 export function handleStatusEvent(ctx: GatewayEventContext): boolean {
@@ -72,7 +111,6 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
     failAssistantMessage,
     flushQueuedDeltas,
     hydrateFromStoredSession,
-    queryClient,
     sessionStateByRuntimeIdRef,
     updateSessionState
   } = deps
@@ -272,42 +310,7 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
     return true
   }
 
-  if (event.type === 'notification.show') {
-    // Driver-agnostic agent notice (credits usage/grant/depleted/restored
-    // from `agent/credits_tracker.py`). The Ink TUI renders these in its
-    // status bar; the desktop renders them as toasts. The notice key doubles
-    // as the toast id, so the escalating 50→75→90 credits line replaces in
-    // place instead of stacking. Account-wide signal — shown regardless of
-    // which session is focused.
-    const notice = event.payload as AgentNoticePayload | undefined
-
-    showAgentNotice(notice)
-
-    // The urgent pair (access paused / restored) also breaks through as a
-    // native OS notification when Hermes is backgrounded; dispatch is gated
-    // by the user's notification prefs + backgrounded check.
-    const native = nativeNoticeInput(notice, translateNow('notifications.native.creditsTitle'))
-
-    if (native) {
-      dispatchNativeNotification(native)
-    }
-
-    // A credits crossing moves the account balance. Settings → Billing polls
-    // `billing.state` every 30s; nudge it so the page reflects the crossing
-    // immediately instead of up to 30s late.
-    if (notice?.key?.startsWith('credits.')) {
-      void queryClient.invalidateQueries({ queryKey: ['billing', 'state'] })
-    }
-
-    return true
-  }
-
-  if (event.type === 'notification.clear') {
-    // Key-matched dismissal (e.g. credits restored clears the depleted
-    // notice). notify() keys the toast by the notice key, so this maps
-    // straight to dismissNotification(key).
-    clearAgentNotice((event.payload as AgentNoticePayload | undefined)?.key)
-
+  if (handleAgentNoticeEvent(ctx)) {
     return true
   }
 

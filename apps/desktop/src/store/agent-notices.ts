@@ -179,21 +179,28 @@ export function showLargeModelNotice(text: string): void {
 }
 
 /** Render a `notification.show` notice as a toast (no-op when it has no text). */
-export function showAgentNotice(payload: AgentNoticePayload | undefined): void {
+export function showAgentNotice(payload: AgentNoticePayload | undefined, scope?: string): void {
   const toast = noticeToToast(payload)
 
   if (toast) {
-    notify(toast)
+    notify({ ...toast, id: scopedNoticeKey(toast.id, scope) })
   }
+}
+
+/** Credit applicability is route/session-local; non-credit notices keep their existing keys. */
+function scopedNoticeKey(key: string | undefined, scope?: string): string | undefined {
+  return scope && key?.startsWith('credits.') ? `${scope}\u0000${key}` : key
 }
 
 /**
  * Dismiss the toast a `notification.clear` targets. The clear only ever names a
  * `key`, which we used as the toast id, so this is a key-matched dismissal.
  */
-export function clearAgentNotice(key: string | undefined): void {
-  if (key) {
-    dismissNotification(key)
+export function clearAgentNotice(key: string | undefined, scope?: string): void {
+  const scopedKey = scopedNoticeKey(key, scope)
+
+  if (scopedKey) {
+    dismissNotification(scopedKey)
   }
 }
 
@@ -207,10 +214,10 @@ const NATIVE_NOTICE_KEYS = new Set(['credits.depleted', WINDOW_LIMIT_KEY, 'credi
 /**
  * Map a notice to a native OS notification input, or `null` when it isn't one of
  * the urgent credit notices. Pure — the caller passes the localized `title` and
- * decides whether to dispatch. `global: true` because credit state is
- * account-wide, not tied to a chat session, so it should fire whenever the user
- * is away regardless of which session (if any) is focused. The notice `text`
- * already carries its glyph and is passed through as the raw body.
+ * decides whether to dispatch. The default is account-global; session event
+ * handlers bind it to the emitting session because paid-model applicability is
+ * route-local. The notice `text` already carries its glyph and is passed through
+ * as the raw body.
  */
 export function nativeNoticeInput(
   payload: AgentNoticePayload | undefined,

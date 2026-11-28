@@ -110,7 +110,8 @@ def _evicted(entries: list, tree: Path) -> tuple[list, list]:
 
 
 def _check(home: Path, row, entry, plugin: str, enabled: list, disabled: list, trees: list) -> list:
-    from hermes_cli import default_plugins, left_core_migration as lcm, plugins_cmd
+    from hermes_cli import default_plugins, plugins_cmd
+    from hermes_cli.left_core_migration import homes as lcm_homes
     from hermes_cli.memory_provider_migration import _failure_stamp
     from hermes_cli.plugin_identity import installed_trees, registry_key
     from hermes_cli.plugins_discovery import scan_directory
@@ -153,9 +154,9 @@ def _check(home: Path, row, entry, plugin: str, enabled: list, disabled: list, t
         if default_plugins._settled(home, entry) != chose:
             failures.append(("_settled", not chose))
         if row is not None:
-            lcm._placed(home, plugin).parent.mkdir(parents=True, exist_ok=True)
-            lcm._placed(home, plugin).write_text("")
-            if lcm._installed_for_good(home, plugin) != chose:
+            lcm_homes._placed(home, plugin).parent.mkdir(parents=True, exist_ok=True)
+            lcm_homes._placed(home, plugin).write_text("")
+            if lcm_homes._installed_for_good(home, plugin) != chose:
                 failures.append(("_installed_for_good", not chose))
     return failures
 

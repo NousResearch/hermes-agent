@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 import hermes_cli.left_core_migration as lcm
+from hermes_cli.left_core_migration import migrate as lcm_migrate
 import hermes_yaml as yaml
 from hermes_cli.config_defaults import DEFAULT_CONFIG
 
@@ -34,7 +35,7 @@ capabilities:
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch, tmp_path):
-    monkeypatch.setattr(lcm, "_attempted", set())
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
     for name in ("CAMOFOX_URL", "BROWSER_CDP_URL"):
         monkeypatch.delenv(name, raising=False)
     managed = tmp_path / "managed"
@@ -157,7 +158,7 @@ def _boot(home: Path, monkeypatch, said: list | None = None) -> list[str]:
     """Agent start for *home* (``recover_at_startup``), the plugin install a stand-in."""
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
-    monkeypatch.setattr(lcm, "_install_into", lambda target, consent=None: _installer(target, []))
+    monkeypatch.setattr(lcm_migrate, "_install_into", lambda target, consent=None: _installer(target, []))
     return lcm.recover_at_startup(say=said.append if said is not None else lambda _m: None)
 
 
@@ -183,7 +184,7 @@ def test_globally_disabled_browsing_stays_off_after_the_conversion(tmp_path, mon
 def test_conversion_is_never_undone(tmp_path):
     home = _home(tmp_path, env="CAMOFOX_URL=http://localhost:9377\n",
                  config={"_config_version": 51, "platform_toolsets": {"cli": ["terminal", "browser"]}})
-    lcm._record_migration(home, next(f for f in lcm.LEFT_CORE if f.plugin == "camofox"))
+    lcm_migrate._record_migration(home, next(f for f in lcm.LEFT_CORE if f.plugin == "camofox"))
     config = _config(home)
     assert config["_left_core_scoped"] == ["camofox"]
     # The user turns core's browser (browser_exec) back on for the CLI afterwards.
@@ -300,7 +301,7 @@ def test_the_config_yaml_an_env_only_conversion_creates_is_stamped(tmp_path, mon
     assert config["_config_version"] == DEFAULT_CONFIG["_config_version"]
     assert config["_left_core_used"] == ["camofox"]
 
-    monkeypatch.setattr(lcm, "_attempted", set())  # the next process
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())  # the next process
     said = []
     assert _boot(home, monkeypatch, said) == []
     assert said == []
@@ -337,7 +338,7 @@ def test_a_stamped_camofox_home_without_the_plugin_is_told_where_it_went(tmp_pat
     assert "Camofox browser backend moved out of core" in said[0] and "hermes plugins install camofox" in said[0]
     assert (home / "config.yaml").read_bytes() == before
 
-    assert lcm._pending(home, say=said.append, backoff=True) == []
+    assert lcm_migrate._pending(home, say=said.append, backoff=True) == []
     assert len(said) == 1, "a start inside the backoff window repeats nothing"
 
 

@@ -29,8 +29,8 @@ _attempted: dict[str, str] = {}  # home key -> settings fingerprint last tried
 
 def _configured(entry, home: Path) -> bool:
     """Every env name *entry* requires resolves for *home* (dotenv layers, its secret scope, the process
-    env for the launch home): read as :func:`left_core_migration._home_env` reads a platform credential."""
-    from hermes_cli.left_core_migration import _home_env
+    env for the launch home): read as :func:`left_core_migration.homes._home_env` reads a platform credential."""
+    from hermes_cli.left_core_migration.homes import _home_env
     names = entry.capabilities.requires_env
     return bool(names) and all(_home_env(home, name, process_env=True) for name in names)
 
@@ -38,7 +38,7 @@ def _configured(entry, home: Path) -> bool:
 def _served_env(home: Path) -> set[str]:
     """Env names a platform plugin *home* already has (bundled or installed, not disabled) requires: read
     from the manifests, never by loading a plugin, so it holds before *home*'s first discovery."""
-    from hermes_cli.left_core_migration import _plugins_listed
+    from hermes_cli.left_core_migration.homes import _plugins_listed
     from hermes_cli.plugins_discovery import collect_directory_manifests
     from agent.runtime_scope import bind_profile_scope
     from hermes_cli.plugin_identity import manifest_identity
@@ -72,7 +72,8 @@ def pending_entries(home: Path, *, _catalog: list | None = None) -> list:
     credentials are served (``hermes-tag`` overrides Feishu with the same ``FEISHU_*``), so naming it would
     tell a working Feishu user on every start that a plugin they do not need is missing."""
     from hermes_cli.default_plugins import _installed_dir, _recorded, fetch_allowed
-    from hermes_cli.left_core_migration import LEFT_CORE, _plugins_listed
+    from hermes_cli.left_core_migration import LEFT_CORE
+    from hermes_cli.left_core_migration.homes import _plugins_listed
     from hermes_cli.plugin_identity import plugin_identity
     owned = {feature.plugin for feature in LEFT_CORE}
     done = _recorded(home)

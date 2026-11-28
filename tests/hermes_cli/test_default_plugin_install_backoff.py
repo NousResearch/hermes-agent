@@ -25,7 +25,7 @@ _COORDINATOR = textwrap.dedent("""
     import json, os, sys
     from pathlib import Path
     from tests.waiting import wait_until
-    import hermes_cli.left_core_migration as lcm
+    from hermes_cli.left_core_migration import migrate as lcm_migrate
     import hermes_cli.plugin_catalog as catalog
     from hermes_cli import default_plugins
     from hermes_cli.plugin_catalog import entry_from_mapping
@@ -44,7 +44,7 @@ _COORDINATOR = textwrap.dedent("""
             wait_until(lambda: (signals / "go").exists(), timeout=60, what="signal 'go'")
             return {"ok": False, "error": "fatal: unable to access 'https://github.com/': Could not resolve host"}
         return install
-    lcm._install_into = install_into
+    lcm_migrate._install_into = install_into
     print(json.dumps(default_plugins.install_and_record(say=lambda m: None, wait=30)))
 """)
 

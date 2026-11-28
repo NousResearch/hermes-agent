@@ -341,6 +341,32 @@ def test_streamed_output_keeps_a_marker_that_opens_the_tail_when_restoring_an_ev
     assert isinstance(classify_uv_failure("sync", 1, result.stderr), exc_type)
 
 
+def test_streamed_output_keeps_a_resolver_marker_seen_after_an_evicted_build_marker(tmp_path):
+    """One slot held the first resolver/build/bytecode marker seen, so restoring an evicted build
+    marker cut a later resolver marker opening the tail, and a conflict read as BuildFailure."""
+    script = tmp_path / "emit.py"
+    # Over 64 KiB apart, so no single pipe read holds both markers and the build one comes first.
+    script.write_text(
+        "import sys\n"
+        "print('The build backend returned an error')\n"
+        "print('X' * 70000)\n"
+        "head = 'No solution found\\n'\n"
+        "sys.stdout.write(head + 'Y' * (2000 - len(head)))\n"
+        "raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+
+    result = _run_streaming(
+        [sys.executable, str(script)], cwd=tmp_path, env=dict(os.environ), timeout=30, output=io.StringIO(),
+    )
+
+    lowered = result.stderr.lower()
+    assert len(result.stderr) <= 2000
+    assert "the build backend returned an error" in lowered
+    assert "no solution found" in lowered
+    assert isinstance(classify_uv_failure("sync", 1, result.stderr), ResolutionConflict)
+
+
 def _selective_env(tmp_path: Path, cache: Path, *, output=None, offline: bool = False, selective: bool = True) -> PythonEnvironment:
     return PythonEnvironment(
         uv=tmp_path / "uv",

@@ -1967,6 +1967,23 @@ def _rescope_fallback_extra_body(agent, old_model: str, old_provider: str, old_b
         logger.debug("Failed to resolve extra_body for fallback %s; keeping current: %s", agent.model, _eb_err)
 
 
+def _note_empty_fallback_chain(agent) -> None:
+    """Say once why a failed primary is not walked: an empty chain returned False with no line
+    anywhere, so a job that hit a 429 looked like it "never fails over" with no trace of the
+    decision (the only evidence was the rate-limit cooldown it armed). One WARNING per agent;
+    later walks on the same agent stay at DEBUG so a retry storm cannot spam the log."""
+    if getattr(agent, "_fallback_chain", None):  # a chain exists: the walk below reports itself
+        return
+    if getattr(agent, "_fallback_chain_empty_noted", False):
+        logger.debug("Fallback walk: still no chain for %s (%s)", agent.model, agent.provider)
+        return
+    agent._fallback_chain_empty_noted = True
+    logger.warning(
+        "Fallback walk: %s via %s failed and this session has no fallback chain to walk "
+        "(none configured, or disabled for this route) — retrying the primary only",
+        agent.model, agent.provider)
+
+
 def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=None) -> bool:
     """Switch to the next fallback model/provider in the chain; False when exhausted. Swaps client,
     model slug and provider in place so the retry loop continues on the new backend; client
@@ -1975,6 +1992,7 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
         _arm_rate_limit_cooldown, _fallback_chain_exhausted, switch_deferred_by_reset,
     )
     from agent.fallback_notice import announce_fallback_switch, fallback_trigger_text
+    _note_empty_fallback_chain(agent)
     if switch_deferred_by_reset(agent, reason, reset_at):
         return False
     cooldown_seconds = _arm_rate_limit_cooldown(agent, reason, reset_at=reset_at)

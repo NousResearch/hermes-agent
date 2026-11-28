@@ -132,6 +132,25 @@ def _job_fallback_chain(job: dict, cfg: Any) -> Optional[list]:
         pinned=_job_route_pinned(job), owner="cron job")
 
 
+def _fallback_chain_summary(job: dict, chain: Optional[list]) -> str:
+    """One-line description of the chain this fire may walk, for the run log.
+
+    Names each entry as ``model (provider)``, or says why there is nothing to walk: a pinned job
+    does not borrow the global chain (``_job_fallback_chain``), so an operator who expects failover
+    is told which declaration would give it one.
+    """
+    labels = [
+        f"{entry.get('model') or '?'} ({entry.get('provider') or '?'})"
+        for entry in (chain or []) if isinstance(entry, dict)
+    ]
+    if labels:
+        return " → ".join(labels)
+    if _job_route_pinned(job):
+        return ("none — the job is pinned and declares no cron chain (set "
+                "`cron.fallback_providers` in config.yaml, or `fallback_providers` on the job record)")
+    return "none configured"
+
+
 def _fallback_chain_phrase(job: Optional[dict] = None) -> str:
     """Backup-provider clause for a provider-failure notice: "pinned, no fallback" vs "the backups
     failed too" vs "none configured" (most installs). Fails open to "the backups failed too" if
@@ -2468,6 +2487,11 @@ def _resolve_cron_agent_setup(job: dict, job_id: str, job_name: str, jc) -> _Cro
     # onto the global chain by a 5xx/429 either — while a chain declared for cron (the job's own
     # ``fallback_providers`` or ``cron.fallback_providers``) still applies to it.
     setup.fallback_model = _job_fallback_chain(job, _cfg)
+    # Record the chain decision at job start, not only in the error path: an empty chain used to
+    # leave no trace at all (no skip, no activation), so "why is cron not failing over" had no
+    # answer in the run log. One INFO line per fire.
+    logger.info("Job '%s': fallback chain for this run: %s", job_id,
+                _fallback_chain_summary(job, setup.fallback_model))
     setup.credential_pool = _load_credential_pool(setup.runtime, job_id)
     # MCP servers must be registered before AIAgent is constructed.
     _init_cron_mcp_tools(job_id)

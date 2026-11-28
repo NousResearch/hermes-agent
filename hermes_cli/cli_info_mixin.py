@@ -564,6 +564,14 @@ class CLIInfoMixin:
             sync_resume(force=True)
         return True
 
+    def _cmd_platforms(self, cmd: str) -> None:
+        """``/platforms [list]`` shows status; pause/resume act on a running gateway's adapter."""
+        action = (cmd.split()[1:2] or ["list"])[0].lower()
+        if action in {"pause", "resume"}:
+            print(f"  {t('commands.platforms_messaging_only', action=action)}")
+            return
+        self._show_gateway_status()
+
     def _show_gateway_status(self):
         """Show status of the gateway and connected messaging platforms."""
         from hermes_cli.cli_info_lines import platforms_lines

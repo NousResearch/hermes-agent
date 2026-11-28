@@ -20,6 +20,9 @@ export interface CommandsCatalogLike {
   categories?: CommandsCatalogSection[]
   commands?: Record<string, CommandCatalogMeta>
   pairs?: [string, string][]
+  /** `/old` (lowercase, hyphen spelling) -> localized notice naming its replacement. Retired names
+   *  are absent from `pairs`/`canon`/`commands`; typing one shows the notice and runs nothing. */
+  retired?: Record<string, string>
   skill_count?: number
   skills?: SkillCatalogMap
   warning?: string
@@ -60,6 +63,7 @@ export interface DesktopThemeCommandOption {
 export type DesktopActionId =
   | 'agents'
   | 'background'
+  | 'backup'
   | 'branch'
   | 'browser'
   | 'btw'
@@ -357,13 +361,10 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
     surface: action('save'),
     argumentMode: 'text'
   },
-  {
-    name: '/export',
-    description: 'Export a profile to a shareable archive',
-    surface: action('export'),
-    argumentMode: 'text'
-  },
-  { name: '/import', description: 'Import a shared profile archive as a new profile', surface: action('import') },
+  // `/backup export|import` keep the desktop's native profile-archive flows (file dialogs on this
+  // machine); every other subcommand (`snapshot …`) runs on the backend. No local description: the
+  // catalog's (backend-localized) one is shown.
+  { name: '/backup', surface: action('backup'), argumentMode: 'mixed' },
   {
     name: '/timestamps',
     description: 'Toggle message timestamps [on|off|status]',
@@ -488,9 +489,18 @@ function catalogMeta(command: string): CommandCatalogMeta | undefined {
   }
 
   const normalized = normalizeCommand(command)
-  const canonical = ALIAS_TO_CANONICAL.get(normalized) || catalogCanonical(normalized) || normalized
+  const canonical = canonicalDesktopSlashCommand(normalized)
 
-  return commands[canonical] ?? commands[normalized]
+  return (
+    commands[canonical] ??
+    commands[normalized] ??
+    Object.entries(commands).find(([name]) => hyphenated(name) === hyphenated(normalized))?.[1]
+  )
+}
+
+/** Command names treat `_` and `-` as one character; hyphen is the canonical spelling. */
+function hyphenated(name: string): string {
+  return name.toLowerCase().replaceAll('_', '-')
 }
 
 function catalogCanonical(normalized: string): string | undefined {
@@ -500,7 +510,22 @@ function catalogCanonical(normalized: string): string | undefined {
     return undefined
   }
 
-  return canon[normalized] ?? canon[normalized.toLowerCase()]
+  const exact = canon[normalized] ?? canon[normalized.toLowerCase()]
+
+  if (exact) {
+    return exact
+  }
+
+  // A plugin may register `foo_bar` literally: compare both sides in their hyphen spelling.
+  const needle = hyphenated(normalized)
+
+  return Object.entries(canon).find(([alias]) => hyphenated(alias) === needle)?.[1]
+}
+
+/** The live catalog's notice for a retired command name (`/set_home` -> "`/set-home` is now
+ *  `/sethome`."), or null. Without a catalog the backend's slash.exec answers it instead. */
+export function desktopRetiredSlashNotice(command: string): string | null {
+  return liveCatalog()?.retired?.[hyphenated(normalizeCommand(command))] ?? null
 }
 
 function asUnavailableReason(value: string | null | undefined): DesktopUnavailableReason | null {
@@ -592,8 +617,11 @@ function normalizeCommand(command: string): string {
 
 export function canonicalDesktopSlashCommand(command: string): string {
   const normalized = normalizeCommand(command)
+  const hyphen = hyphenated(normalized)
+  // `/reload_mcp` is `/reload-mcp`: an underscore spelling resolves to the hyphen command first.
+  const respelled = hyphen !== normalized && (ALIAS_TO_CANONICAL.get(hyphen) || (SPEC_BY_NAME.has(hyphen) && hyphen))
 
-  return ALIAS_TO_CANONICAL.get(normalized) || catalogCanonical(normalized) || normalized
+  return ALIAS_TO_CANONICAL.get(normalized) || respelled || catalogCanonical(normalized) || normalized
 }
 
 /** Resolve a command (or alias) to its desktop spec, or null for unknown/extension commands. */
@@ -726,7 +754,12 @@ function isKnownHermesSlashCommand(command: string): boolean {
     return true
   }
 
-  return catalogMeta(normalized) !== undefined
+  // A retired built-in is not a skill: no skill chip, no extension dispatch, no popover row.
+  if (desktopRetiredSlashNotice(normalized)) {
+    return true
+  }
+
+  return SPEC_BY_NAME.has(canonicalDesktopSlashCommand(normalized)) || catalogMeta(normalized) !== undefined
 }
 
 /**
@@ -799,6 +832,10 @@ export function isDesktopSlashSuggestion(command: string): boolean {
  */
 export function isDesktopSlashSuggestionWithOptions(command: string, options: { exactAlias?: string } = {}): boolean {
   const normalized = normalizeCommand(command)
+
+  if (desktopRetiredSlashNotice(normalized)) {
+    return false
+  }
 
   // Aliases stay hidden so the popover isn't cluttered with duplicates.
   if (isAliasCommand(normalized)) {

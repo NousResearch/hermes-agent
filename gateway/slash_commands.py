@@ -516,9 +516,9 @@ class GatewaySlashCommandsMixin(
         return t("gateway.stop.no_active")
 
     async def _handle_platform_command(self, event: MessageEvent) -> str:
-        """Handle ``/platform list|pause|resume [name]`` — inspect and manually control failed/paused
-        adapters (pause stops the reconnect watcher; resume re-queues for retry)."""
-        # Strip the leading "/platform" (or "/PLATFORM") token if present
+        """Handle ``/platforms [list|pause|resume <name>]`` — status (bare or ``list``), and manual
+        control of failed/paused adapters (pause stops the reconnect watcher; resume re-queues)."""
+        # Strip the leading "/platforms" (or "/PLATFORMS") token if present
         parts = (getattr(event, "content", "") or "").strip().split(maxsplit=2)
         if parts and parts[0].lower().lstrip("/").startswith("platform"):
             parts = parts[1:]

@@ -904,19 +904,19 @@ gateway:
     tier_admin: "المستوى: **مشرف**\nأوامر الشرطة المائلة: كلها متاحة"
     tier_user: "المستوى: مستخدم\nأوامر الشرطة المائلة التي يمكنك تشغيلها: {commands}"
   platform:
-    usage: "الاستخدام: /platform <list|pause|resume> [name]\n  /platform list — عرض حالة المنصات\n  /platform pause <name> — إيقاف إعادة محاولة الاتصال بمنصة متعطّلة\n  /platform resume <name> — إعادة إدراج منصة متوقّفة مؤقتًا في قائمة الانتظار"
+    usage: "الاستخدام: /platforms <list|pause|resume> [name]\n  /platforms list — عرض حالة المنصات\n  /platforms pause <name> — إيقاف إعادة محاولة الاتصال بمنصة متعطّلة\n  /platforms resume <name> — إعادة إدراج منصة متوقّفة مؤقتًا في قائمة الانتظار"
     header: "**منصات البوّابة**"
     connected: "المتصلة: {platforms}"
     reason_default: "متوقّفة مؤقتًا"
-    reason_manual: "أُوقفت مؤقتًا عبر /platform pause"
-    item_paused: "  · {name} — متوقّفة مؤقتًا ({reason}). استأنفها بـ `/platform resume {name}`."
+    reason_manual: "أُوقفت مؤقتًا عبر /platforms pause"
+    item_paused: "  · {name} — متوقّفة مؤقتًا ({reason}). استأنفها بـ `/platforms resume {name}`."
     item_retrying: "  · {name} — تجري إعادة المحاولة (المحاولة {attempts})"
     none_failed: "المتعطّلة/المتوقّفة مؤقتًا: (لا شيء)"
-    usage_action: "الاستخدام: /platform {action} <name>"
+    usage_action: "الاستخدام: /platforms {action} <name>"
     unknown: "منصة غير معروفة: {name}"
     not_queued_pause: "{name} ليست في قائمة إعادة المحاولة (إما أنها متصلة أو غير مفعّلة)."
     already_paused: "{name} متوقّفة مؤقتًا بالفعل."
-    paused: "✓ أُوقفت {name} مؤقتًا. استأنفها بـ `/platform resume {name}` أو شغّل `hermes gateway restart` لإعادة التعيين."
+    paused: "✓ أُوقفت {name} مؤقتًا. استأنفها بـ `/platforms resume {name}` أو شغّل `hermes gateway restart` لإعادة التعيين."
     not_queued_resume: "{name} ليست في قائمة إعادة المحاولة — لا شيء لاستئنافه."
     already_retrying: "{name} تجري إعادة المحاولة بالفعل — لا حاجة للاستئناف."
     resumed: "✓ استُؤنفت {name} — ستُعاد المحاولة عند دورة المراقب التالية."
@@ -1550,12 +1550,6 @@ slash:
     description: "ضغط سياق المحادثة (أضف 'here [N]' للاحتفاظ بآخر N أدوار؛ --preview يعرض ما سيحدث)"
   rollback:
     description: "سرد نقاط حفظ نظام الملفات أو استعادتها (الاستعادة تحتفظ بتعديلاتك اليدوية؛ --all يتجاوز ذلك)"
-  snapshot:
-    description: "إنشاء أو استعادة لقطات لإعدادات Hermes وحالته"
-  export:
-    description: "تصدير ملف تعريفي (الإعدادات والمهارات والسمة) إلى أرشيف قابل للمشاركة"
-  import:
-    description: "استيراد أرشيف ملف تعريفي مشترك كملف تعريفي جديد"
   stop:
     description: "قاطع الدور الجاري وأوقف العمل في الخلفية (في المراسلة: تستمر عمليات الأدوار السابقة في العمل)"
   discard:
@@ -1696,10 +1690,10 @@ slash:
     description: "تسجيل الدخول بحساب Nous (مع الاحتفاظ بموصّلاتك)"
   topup:
     description: "عرض رصيد Nous الخاص بك وإدارة الفوترة على البوابة"
+  backup:
+    description: "لقطات الحالة وأرشيفات الملفات الشخصية القابلة للمشاركة (snapshot, export, import)"
   platforms:
     description: "عرض حالة البوّابة/منصات المراسلة"
-  platform:
-    description: "إيقاف منصة بوّابة متعطّلة مؤقتًا أو استئنافها أو سردها"
   copy:
     description: "نسخ آخر رد للمساعد إلى الحافظة"
   paste:
@@ -2795,9 +2789,9 @@ cli:
       chat_turn_undone: "تم التراجع عن دور المحادثة ليطابق حالة الملفات المستعادة."
     snapshot:
       unknown_subcommand: "أمر فرعي غير معروف: {subcommand}"
-      usage: "الاستخدام: /snapshot [list|create [label]|restore <id>|prune [N]]"
+      usage: "الاستخدام: /backup snapshot [list|create [label]|restore <id>|prune [N]]"
       none_yet: "لا توجد لقطات حالة بعد."
-      create_hint: "أنشئ واحدة: /snapshot create [label]"
+      create_hint: "أنشئ واحدة: /backup snapshot create [label]"
       list_header: "لقطات الحالة ({dir}/state-snapshots/):"
       col_num: "#"
       col_id: "المعرّف"
@@ -2806,21 +2800,21 @@ cli:
       col_label: "التسمية"
       created: "تم إنشاء اللقطة: {snapshot_id}"
       nothing_to_snapshot: "لم يُعثر على ملفات حالة لأخذ لقطة منها."
-      usage_restore: "الاستخدام: /snapshot restore <snapshot-id>"
+      usage_restore: "الاستخدام: /backup snapshot restore <snapshot-id>"
       most_recent: "الأحدث: {snapshot_id}"
       invalid_number: "رقم لقطة غير صالح. استخدم 1-{max}."
       restored: "تمت استعادة الحالة من: {snapshot_id}"
       restart_recommended: "يُنصح بإعادة تشغيل عمليات البوّابة/لوحة التحكم لاعتماد تغييرات state.db."
       not_found: "اللقطة غير موجودة: {snapshot_id}"
       restore_incomplete: "لم تتم استعادة اللقطة {snapshot_id} بالكامل؛ تم رفض بعض الملفات (راجع السجلات)"
-      usage_prune: "الاستخدام: /snapshot prune [keep-count]"
+      usage_prune: "الاستخدام: /backup snapshot prune [keep-count]"
       pruned: "تم حذف {deleted} لقطة قديمة (مع الاحتفاظ بـ {keep})."
     export:
-      usage: "الاستخدام: /export [profile] [-o output.tar.gz]"
+      usage: "الاستخدام: /backup export [profile] [-o output.tar.gz]"
       exported: "✓ تم تصدير '{name}' إلى {path}"
-      share_hint: "للمشاركة: يشغّل المستخدم الآخر /import أو `hermes profile import <archive>`."
+      share_hint: "للمشاركة: يشغّل المستخدم الآخر /backup import أو `hermes profile import <archive>`."
     import:
-      usage: "الاستخدام: /import <archive.tar.gz> [--name <name>]"
+      usage: "الاستخدام: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ تم استيراد الملف التعريفي '{name}' في {path}"
       wrapper_created: "تم إنشاء الغلاف: {path}"
       use_it: "لاستخدامه: hermes -p {name}"
@@ -3868,7 +3862,7 @@ tips:
   t283: "يحتفظ حجر المهارات في ~/.hermes/skills/.hub/quarantine/ بالمهارات المنتظرة للمراجعة الأمنية."
   t284: "يحقن /steer <prompt> ملاحظة بعد استدعاء الأداة التالي — لتوجيه المسار أثناء المهمة دون قطعها."
   t285: "يحدّد /goal <text> هدفًا دائمًا بأسلوب حلقة Ralph — يواصل Hermes تلقائيًا دورًا بعد دور حتى يقرّر حَكَم أن العمل تم."
-  t286: "/snapshot create [label] يحفظ لقطة كاملة لحالة إعدادات Hermes؛ ويُعيدها لاحقًا /snapshot restore <id>."
+  t286: "/backup snapshot create [label] يحفظ لقطة كاملة لحالة إعدادات Hermes؛ ويُعيدها لاحقًا /backup snapshot restore <id>."
   t287: "/copy [N] ينسخ آخر رد للمساعد إلى الحافظة، أو الرد رقم N من النهاية إذا حددت رقمًا."
   t288: "/redraw يُعيد رسم الواجهة بالكامل لإصلاح انحراف الطرفية بعد تغيير حجم tmux أو آثار التحديد بالفأرة."
   t289: "/agents (الاسم البديل /tasks) يعرض الوكلاء النشطين والمهام العاملة في الخلفية عبر الجلسة الحالية."
@@ -3998,3 +3992,7 @@ shared:
   undo_rollback:
     list: "↶ الملفات التي تغيّرت في الأدوار التي تم التراجع عنها: {files}. شغّل /rollback لعرض نقاط الحفظ واستعادة إحداها."
     more: "+{count} أخرى"
+commands:
+  retired: "أصبح `/{old}` الآن `/{new}`."
+  platforms_messaging_only: "يعمل `/platforms {action}` على محوّل بوابة قيد التشغيل: أرسله من محادثة مراسلة."
+  backup_usage: "الاستخدام: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — لقطات لحالة إعدادات Hermes\n/backup export [profile] [-o output.tar.gz] — تصدير ملف شخصي إلى أرشيف قابل للمشاركة\n/backup import <archive.tar.gz> [--name <name>] — استيراد أرشيف ملف شخصي مشترك كملف شخصي جديد"

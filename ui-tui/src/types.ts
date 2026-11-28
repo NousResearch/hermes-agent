@@ -257,6 +257,8 @@ export interface SlashCatalog {
    *  gateway's slash.exec refuses the bare command, so only a client-local handler can run it. */
   commands?: Record<string, { slash_exec?: boolean | null }>
   pairs: [string, string][]
+  /** `/old` (lowercase, hyphen spelling) -> localized notice; see `retiredSlashNotice`. */
+  retired?: Record<string, string>
   skillCount: number
   sub: Record<string, string[]>
 }

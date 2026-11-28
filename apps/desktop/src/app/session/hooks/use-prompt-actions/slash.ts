@@ -15,6 +15,7 @@ import {
   type DesktopActionId,
   type DesktopCommandSurface,
   type DesktopPickerId,
+  desktopRetiredSlashNotice,
   desktopSlashUnavailableMessage,
   desktopSubcommandUnavailableMessage,
   isDesktopSlashCommand,
@@ -648,6 +649,16 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           withSlashOutput
         }),
         ...desktopReadCommandHandlers<SlashActionCtx>({ requestGateway, updateSessionState, withSlashOutput }),
+        // `/backup export|import` run the desktop's native profile-archive flows; the rest of the
+        // family (`snapshot …`) is the backend's.
+        backup: async ctx => {
+          const [sub = '', ...rest] = ctx.arg.trim().split(/\s+/)
+          const local = sub.toLowerCase()
+
+          return local === 'export' || local === 'import'
+            ? actionHandlers[local]({ ...ctx, arg: rest.join(' ') })
+            : runExec(ctx)
+        },
         new: async () => {
           prepareDefaultNewSession()
           startFreshSessionDraft()
@@ -1480,6 +1491,18 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           return
         }
 
+        const ctx: SlashActionCtx = { arg, command, name, recordInput, sessionHint }
+        // A retired name answers with the catalog's notice and runs nothing: no alias rewrite, no
+        // skill routing. Without a catalog, slash.exec answers it the same way.
+        const retiredNotice = desktopRetiredSlashNotice(`/${name}`)
+
+        if (retiredNotice) {
+          const resolved = await withSlashOutput(ctx)
+          resolved?.render(retiredNotice)
+
+          return
+        }
+
         // Shared metrics count each command the user typed exactly once, here, whether the desktop
         // handles it locally or on the gateway (which no longer counts slash.exec itself). An alias
         // re-dispatch (recordInput=false) and programmatic calls (typed=false) are not user input.
@@ -1493,7 +1516,6 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           }).catch(() => undefined)
         }
 
-        const ctx: SlashActionCtx = { arg, command, name, recordInput, sessionHint }
         const surface = resolveDesktopCommand(`/${name}`)?.surface
 
         switch (surface?.kind) {

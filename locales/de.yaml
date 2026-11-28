@@ -904,19 +904,19 @@ gateway:
     tier_admin: "Stufe: **Admin**\nSlash-Befehle: alle verfügbar"
     tier_user: "Stufe: Benutzer\nSlash-Befehle, die Sie ausführen können: {commands}"
   platform:
-    usage: "Verwendung: /platform <list|pause|resume> [name]\n  /platform list — Plattformstatus anzeigen\n  /platform pause <name> — Wiederholversuche für eine fehlschlagende Plattform stoppen\n  /platform resume <name> — eine pausierte Plattform erneut einreihen"
+    usage: "Verwendung: /platforms <list|pause|resume> [name]\n  /platforms list — Plattformstatus anzeigen\n  /platforms pause <name> — Wiederholversuche für eine fehlschlagende Plattform stoppen\n  /platforms resume <name> — eine pausierte Plattform erneut einreihen"
     header: "**Gateway-Plattformen**"
     connected: "Verbunden: {platforms}"
     reason_default: "pausiert"
-    reason_manual: "pausiert über /platform pause"
-    item_paused: "  · {name} — PAUSIERT ({reason}). Fortsetzen mit `/platform resume {name}`."
+    reason_manual: "pausiert über /platforms pause"
+    item_paused: "  · {name} — PAUSIERT ({reason}). Fortsetzen mit `/platforms resume {name}`."
     item_retrying: "  · {name} — Wiederholversuch (Versuch {attempts})"
     none_failed: "Fehlgeschlagen/pausiert: (keine)"
-    usage_action: "Verwendung: /platform {action} <name>"
+    usage_action: "Verwendung: /platforms {action} <name>"
     unknown: "Unbekannte Plattform: {name}"
     not_queued_pause: "{name} ist nicht in der Wiederholwarteschlange (entweder verbunden oder nicht aktiviert)."
     already_paused: "{name} ist bereits pausiert."
-    paused: "✓ {name} pausiert. Fortsetzen mit `/platform resume {name}` oder zurücksetzen mit `hermes gateway restart`."
+    paused: "✓ {name} pausiert. Fortsetzen mit `/platforms resume {name}` oder zurücksetzen mit `hermes gateway restart`."
     not_queued_resume: "{name} ist nicht in der Wiederholwarteschlange — nichts fortzusetzen."
     already_retrying: "{name} wiederholt bereits — kein Fortsetzen nötig."
     resumed: "✓ {name} fortgesetzt — Wiederholversuch beim nächsten Watcher-Tick."
@@ -1550,12 +1550,6 @@ slash:
     description: "Konversationskontext komprimieren ('here [N]' anhängen, um die letzten N Züge zu behalten; --preview zeigt die Auswirkung)"
   rollback:
     description: "Dateisystem-Checkpoints auflisten oder wiederherstellen (Ihre manuellen Änderungen bleiben erhalten; --all überschreibt)"
-  snapshot:
-    description: "Zustands-Schnappschüsse der Hermes-Konfiguration/des Zustands erstellen oder wiederherstellen"
-  export:
-    description: "Ein Profil (Konfiguration, Skills, Theme) in ein teilbares Archiv exportieren"
-  import:
-    description: "Ein geteiltes Profilarchiv als neues Profil importieren"
   stop:
     description: "Laufenden Durchgang unterbrechen und Hintergrundarbeit stoppen (Messaging: Prozesse früherer Durchgänge laufen weiter)"
   discard:
@@ -1696,10 +1690,10 @@ slash:
     description: "Mit einem Nous-Konto anmelden (behält Ihre Connectors)"
   topup:
     description: "Ihr Nous-Guthaben anzeigen und Abrechnung im Portal verwalten"
+  backup:
+    description: "Zustands-Snapshots und teilbare Profilarchive (snapshot, export, import)"
   platforms:
     description: "Status der Gateway-/Messaging-Plattformen anzeigen"
-  platform:
-    description: "Eine ausgefallene Gateway-Plattform pausieren, fortsetzen oder auflisten"
   copy:
     description: "Letzte Assistenten-Antwort in die Zwischenablage kopieren"
   paste:
@@ -2795,9 +2789,9 @@ cli:
       chat_turn_undone: "Chat-Zug rückgängig gemacht, passend zum wiederhergestellten Dateizustand."
     snapshot:
       unknown_subcommand: "Unbekannter Unterbefehl: {subcommand}"
-      usage: "Verwendung: /snapshot [list|create [label]|restore <id>|prune [N]]"
+      usage: "Verwendung: /backup snapshot [list|create [label]|restore <id>|prune [N]]"
       none_yet: "Noch keine Zustands-Schnappschüsse."
-      create_hint: "Einen erstellen: /snapshot create [label]"
+      create_hint: "Einen erstellen: /backup snapshot create [label]"
       list_header: "Zustands-Schnappschüsse ({dir}/state-snapshots/):"
       col_num: "#"
       col_id: "ID"
@@ -2806,21 +2800,21 @@ cli:
       col_label: "Label"
       created: "Schnappschuss erstellt: {snapshot_id}"
       nothing_to_snapshot: "Keine Zustandsdateien für einen Schnappschuss gefunden."
-      usage_restore: "Verwendung: /snapshot restore <snapshot-id>"
+      usage_restore: "Verwendung: /backup snapshot restore <snapshot-id>"
       most_recent: "Neuester: {snapshot_id}"
       invalid_number: "Ungültige Schnappschuss-Nummer. Verwenden Sie 1-{max}."
       restored: "Zustand wiederhergestellt aus: {snapshot_id}"
       restart_recommended: "Neustart empfohlen, damit Gateway-/Dashboard-Prozesse die Änderungen an state.db übernehmen."
       not_found: "Schnappschuss nicht gefunden: {snapshot_id}"
       restore_incomplete: "Schnappschuss {snapshot_id} wurde nicht vollständig wiederhergestellt; einige Dateien wurden abgelehnt (siehe Logs)"
-      usage_prune: "Verwendung: /snapshot prune [keep-count]"
+      usage_prune: "Verwendung: /backup snapshot prune [keep-count]"
       pruned: "{deleted} alte(r) Schnappschuss/Schnappschüsse entfernt ({keep} werden behalten)."
     export:
-      usage: "Verwendung: /export [profile] [-o output.tar.gz]"
+      usage: "Verwendung: /backup export [profile] [-o output.tar.gz]"
       exported: "✓ '{name}' nach {path} exportiert"
-      share_hint: "Weitergeben: Der andere Nutzer führt /import oder `hermes profile import <archive>` aus."
+      share_hint: "Weitergeben: Der andere Nutzer führt /backup import oder `hermes profile import <archive>` aus."
     import:
-      usage: "Verwendung: /import <archive.tar.gz> [--name <name>]"
+      usage: "Verwendung: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ Profil '{name}' unter {path} importiert"
       wrapper_created: "Wrapper erstellt: {path}"
       use_it: "Verwenden mit: hermes -p {name}"
@@ -3868,7 +3862,7 @@ tips:
   t283: "Die Skills-Quarantäne unter ~/.hermes/skills/.hub/quarantine/ hält Skills vor, die auf eine Sicherheitsprüfung warten."
   t284: "/steer <prompt> fügt nach dem nächsten Tool-Aufruf eine Notiz ein — Richtung mitten in der Aufgabe anpassen, ohne zu unterbrechen."
   t285: "/goal <text> setzt ein dauerhaftes Ralph-Loop-Ziel — Hermes setzt Zug um Zug automatisch fort, bis ein Judge es als erledigt bewertet."
-  t286: "/snapshot create [label] speichert einen vollständigen Schnappschuss der Hermes-Konfiguration; /snapshot restore <id> stellt ihn später wieder her."
+  t286: "/backup snapshot create [label] speichert einen vollständigen Schnappschuss der Hermes-Konfiguration; /backup snapshot restore <id> stellt ihn später wieder her."
   t287: "/copy [N] kopiert die letzte Antwort des Assistenten in Ihre Zwischenablage, oder mit einer Zahl die N-te von hinten."
   t288: "/redraw erzwingt ein vollständiges Neuzeichnen der UI und behebt Terminal-Verschiebungen nach tmux-Größenänderungen oder Artefakten durch Mausauswahl."
   t289: "/agents (Alias /tasks) zeigt aktive Agenten und laufende Hintergrund-Aufgaben in der aktuellen Sitzung."
@@ -3998,3 +3992,7 @@ shared:
   undo_rollback:
     list: "↶ In den rückgängig gemachten Turns geänderte Dateien: {files}. Führe /rollback aus, um Checkpoints aufzulisten und einen wiederherzustellen."
     more: "+{count} weitere"
+commands:
+  retired: "`/{old}` heißt jetzt `/{new}`."
+  platforms_messaging_only: "`/platforms {action}` wirkt auf den Adapter eines laufenden Gateways: sende es aus einem Messaging-Chat."
+  backup_usage: "Verwendung: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Zustands-Snapshots der Hermes-Konfiguration\n/backup export [profile] [-o output.tar.gz] — ein Profil in ein teilbares Archiv exportieren\n/backup import <archive.tar.gz> [--name <name>] — ein geteiltes Profilarchiv als neues Profil importieren"

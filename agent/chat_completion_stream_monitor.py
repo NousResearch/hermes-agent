@@ -34,6 +34,13 @@ class StreamingWaitMonitor:
     _lifetime = StreamLifetime(0.0)  # opt-in agent.stream_max_lifetime; real clock set when the monitor starts
     _lifetime_kill = None  # (attempt id, elapsed s) of the latest cap kill
     _released_attempt = 0  # the attempt the worker's except path last caught (it let go of it)
+    _stream_stale_timeout: float = 180.0  # pre-first-token budget (set by the concrete call)
+    _stream_stall_timeout: float | None = None  # short inter-chunk window once the stream starts
+    _first_chunk_seen: dict | None = None
+
+    def _active_stale_timeout(self) -> float:
+        """Override in the concrete call: long before the first chunk, short after it."""
+        return float(getattr(self, "_stream_stale_timeout", 180.0) or 180.0)
 
     def _claims_liveness(self) -> bool:
         since = self._liveness_withheld_at
@@ -291,7 +298,8 @@ class StreamingWaitMonitor:
                 self._mon.last_heartbeat = _hb_now
                 self._heartbeat(int(_hb_now - self.last_chunk_time["t"]))
             _stale_elapsed = time.time() - self.last_chunk_time["t"]
-            if _stale_elapsed > self._stream_stale_timeout:
+            _limit = self._active_stale_timeout()
+            if _stale_elapsed > _limit:
                 self._mon.wait_notice_started_ts = None  # Reconnect status has its own owner.
                 self._mon.wait_notice.reset()
                 self._kill_stale_stream(_stale_elapsed)

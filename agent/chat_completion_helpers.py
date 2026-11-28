@@ -569,6 +569,11 @@ def _reset_stale_streak(agent) -> None:
 
 _INTERRUPTED_WAIT_STALE_SECONDS = 30.0
 
+# Inter-chunk stall window (#ORC-01). This applies ONLY after the first real chunk has arrived:
+# before that the long pre-first-token budget (180s base, reasoning floor, 900s local) still owns
+# the clock, so a model loading or thinking silently is never mistaken for a hung stream.
+DEFAULT_STREAM_STALL_TIMEOUT = 90.0
+
 
 def _record_interrupted_provider_wait(agent, elapsed: float, *, response_started: bool) -> bool:
     """Count a user-aborted pre-response stall toward the stale breaker: past the
@@ -621,12 +626,18 @@ def _check_stale_giveup(agent) -> None:
 def _stream_env_stale_base() -> tuple[float, bool]:
     """(HERMES_STREAM_STALE_TIMEOUT or the implicit 180s, explicit) — like
     ``AIAgent._resolved_api_call_stale_timeout_base``; an explicit env value is the
-    user's deadline, so it is never capped to the run budget."""
+    user's deadline, so it is never capped to the run budget.
+
+    The PRE-FIRST-TOKEN budget is deliberately left long: model loading and slow reasoning
+    happen here, not in the 90s inter-chunk stall window (#ORC-01)."""
     return env_float("HERMES_STREAM_STALE_TIMEOUT", 180.0), "HERMES_STREAM_STALE_TIMEOUT" in os.environ
 
 
 def _configured_stale_base(agent) -> float:
-    """Per-provider ``stale_timeout_seconds`` config, else HERMES_STREAM_STALE_TIMEOUT (180s)."""
+    """Per-provider ``stale_timeout_seconds`` config, else HERMES_STREAM_STALE_TIMEOUT (180s).
+
+    This is the PRE-FIRST-TOKEN budget only; keep the long implicit value so a loading model or
+    a silent reasoning think is not killed. The 90s stall window starts at the first chunk."""
     cfg = get_provider_stale_timeout(agent.provider, agent.model)
     return cfg if cfg is not None else _stream_env_stale_base()[0]
 
@@ -2698,6 +2709,7 @@ class _StreamingCall(StreamingWaitMonitor):
         self.deltas_were_sent = {"yes": False}  # for the partial-delivery fallback
         self.provider_tool_in_flight = {"yes": False}
         # Last REAL chunk; the monitor detects SSE-ping-only connections with it.
+        self._first_chunk_seen = {"yes": False}
         self.last_chunk_time = {"t": time.time()}
         self.prompt_progress = {"progress": None, "t": 0.0}  # latest llama-server prompt progress
         # Shared by the socket read timeout (``_stream_timeouts``) and the stale
@@ -2837,6 +2849,7 @@ class _StreamingCall(StreamingWaitMonitor):
     def _count_chunk(self, diag, chunk) -> None:
         """Stamp liveness for a real chunk; diagnostics are best-effort."""
         self.last_chunk_time["t"] = time.time()
+        self._first_chunk_seen["yes"] = True
         self.agent._touch_activity("receiving stream response")
         with contextlib.suppress(Exception):
             diag["chunks"] = int(diag.get("chunks", 0)) + 1
@@ -3549,6 +3562,12 @@ class _StreamingCall(StreamingWaitMonitor):
         ``result["error"]`` set (unless our own interrupt force-closed the
         socket). Runs inside the ``except`` so ``logger.exception`` works."""
         import httpx as _httpx
+        # Stage 0: a watchdog stall abort was stored while the socket was being killed; it
+        # outranks the transport error and must NOT be retried on the same hung provider.
+        stall_error = getattr(self, "_stall_abort_error", None)
+        if stall_error is not None:
+            self.result["error"] = stall_error
+            return False
         # Our own interrupt force-close: no retry/fallback/"reconnecting" (the
         # poll loop raises InterruptedError).
         if self._request_cancelled["value"]:
@@ -3787,6 +3806,16 @@ class _StreamingCall(StreamingWaitMonitor):
             self._stale_counted_attempts.add(attempt)
             _bump_stale_streak(self.agent)
 
+    def _active_stale_timeout(self) -> float:
+        """Pre-first-token: long loading/TTFB budget. After a real chunk: 90s inter-chunk
+        stall window. Keeps a loading model alive without letting a started stream hang."""
+        seen = getattr(self, "_first_chunk_seen", None)
+        active = getattr(self, "_stream_stall_timeout", None)
+        if seen is not None and seen.get("yes") and active is not None:
+            return float(active)
+        fallback = getattr(self, "_stream_stale_timeout", 180.0)
+        return float(fallback)
+
     def _kill_stale_stream(self, elapsed: float) -> None:
         """SSE pings but no chunks: cancel the attempt and abort the request-local
         client so the retry loop opens a fresh one. The shared client is never
@@ -3798,6 +3827,21 @@ class _StreamingCall(StreamingWaitMonitor):
             "Stream stale for %.0fs (threshold %.0fs) — no chunks received. model=%s context=~%s tokens. Killing connection.",
             elapsed, self._stream_stale_timeout, self.api_kwargs.get("model", "unknown"), f"{_est_ctx:,}",
         )
+        self._stall_abort_error = TimeoutError(
+            f"Provider stream stalled: no chunks for {int(elapsed)}s (threshold "
+            f"{int(self._active_stale_timeout())}s) — aborting stalled stream so the "
+            f"retry/fallback path can recover."
+        )
+        # Bypass the same-provider stream retry: the socket abort arrives as a transport error,
+        # and the classifier must see OUR stall verdict instead (non-auth, upstream_blocked).
+        self.result["error"] = self._stall_abort_error
+        logger.warning(
+            "Provider stream stalled: no chunks for %.0fs (threshold %.0fs) — aborting stalled stream so the "
+            "retry/fallback path can recover. provider=%s model=%s",
+            elapsed, self._active_stale_timeout(), getattr(self.agent, "provider", "unknown"),
+            self.api_kwargs.get("model", "unknown"),
+        )
+        self._cancel_current_stream_attempt("stream_stall_abort")
         self.agent._buffer_diagnostic_status(
             f"⚠️ No response from provider for {int(elapsed)}s (model: {self.api_kwargs.get('model', 'unknown')}, "
             f"context: ~{_est_ctx:,} tokens). Reconnecting...")
@@ -3841,18 +3885,29 @@ class _StreamingCall(StreamingWaitMonitor):
     # ── orchestration ───────────────────────────────────────────────────
 
     def _resolve_stale_timeout(self) -> None:
-        """Set ``_stream_stale_timeout``. Local endpoints (unless the env is set) get
-        long but FINITE patience — 900s / ``agent.local_stream_stale_timeout`` /
-        HERMES_LOCAL_STREAM_STALE_TIMEOUT — an infinite one stalled sessions on a
-        crashed endpoint forever. Cloud values scale with context size and are
-        floored for known reasoning models (else BrokenPipeError from the gateway)."""
+        """Set ``_stream_stale_timeout`` (the PRE-FIRST-TOKEN budget). Local endpoints (unless the
+        env is set) get long but FINITE patience — 900s / ``agent.local_stream_stale_timeout`` /
+        HERMES_LOCAL_STREAM_STALE_TIMEOUT — an infinite one stalled sessions on a crashed endpoint
+        forever. Cloud values scale with context size and are floored for known reasoning models
+        (else BrokenPipeError from the gateway). Once the first real chunk arrives, the monitor
+        switches to the short inter-chunk stall window instead (#ORC-01)."""
         base = _configured_stale_base(self.agent)
         if base == 180.0 and self.agent.base_url and is_local_endpoint(self.agent.base_url):
             self._stream_stale_timeout = _local_stream_stale_timeout_default()
+            self._stream_stall_timeout = min(
+                getattr(self, "_stream_stall_timeout", DEFAULT_STREAM_STALL_TIMEOUT),
+                self._stream_stale_timeout,
+            )
             logger.debug("Local provider detected (%s) — stale stream timeout set to %.0fs",
                 self.agent.base_url, self._stream_stale_timeout)
             return
         self._stream_stale_timeout = _cloud_stale_timeout_for(self.agent, self.api_kwargs)
+        # After the first chunk the patience budget DROPS to the inter-chunk stall window;
+        # the long pre-first-token budget above must not apply to a live stream that goes quiet.
+        self._stream_stall_timeout = min(
+            getattr(self, "_stream_stall_timeout", DEFAULT_STREAM_STALL_TIMEOUT),
+            self._stream_stale_timeout,
+        )
 
     def _partial_stream_stub(self, error):
         """Tokens already reached the platform: a finish_reason="length" stub fires the
@@ -3945,6 +4000,7 @@ class _StreamingCall(StreamingWaitMonitor):
             _join_worker_for_relay_teardown(self.worker, label="Abandoned streaming")
             error, response = self._abandon_error, None
             self._forget_invisible_deltas(error)  # nothing visible: retry, not a stub
+        self._stall_abort_error = None
         if error is not None:
             if self.deltas_were_sent["yes"]:
                 return self._partial_stream_stub(error)

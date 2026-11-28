@@ -432,7 +432,7 @@ def test_promoted_sync_retains_bytecode_compile_fallback(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(args, 0, "", "")
 
     monkeypatch.setattr(PythonEnvironment, "_run", fake_run)
-    _selective_env(tmp_path, machine).sync(tmp_path)
+    _selective_env(tmp_path, machine).sync(tmp_path, compile_bytecode=True)
 
     assert len(calls) == 3
     assert calls[0][0] is False

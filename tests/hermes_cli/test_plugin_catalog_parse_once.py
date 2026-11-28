@@ -3,7 +3,17 @@ per process, and an edited one is read again."""
 
 from __future__ import annotations
 
+import pytest
+
 import hermes_cli.plugin_catalog as catalog
+
+
+@pytest.fixture(autouse=True)
+def _racy_clock(monkeypatch):
+    """Pin the timestamp clock racy, so a cache key keeps its content digest however slow the runner is."""
+    import utils.files
+
+    monkeypatch.setattr(utils.files, "mtime_is_racy", lambda _ns: True)
 
 
 def test_a_second_catalog_read_parses_only_the_edited_entry(tmp_path, monkeypatch):

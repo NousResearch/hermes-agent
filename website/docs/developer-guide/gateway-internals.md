@@ -178,17 +178,29 @@ preference. `config.set({session_id, key: "busy", value})` accepts `interrupt`,
 viewers until owner restart. Neither operation changes profile settings or the
 cached agent/system prompt. Other config keys are not handled by this adapter.
 
-`session.steer` and `session.redirect` require `session_id`, `text`, and the current
-`execution_generation`, plus authenticated session-control rights. Optional
-`profile` must match the authority. Controls target the existing running agent:
-steer uses the ordinary correction drain; redirect cancels an active model request
-and continues the same turn (or steers at a tool boundary). They never create a
-queued admission or silently fall back to a new turn. `queued` (steer) and
-`redirected` acknowledge runtime acceptance, not crash-durable delivery; do not
-automatically retry an ambiguous reply. `rejected` means the runtime missed the
-active correction window, while `stale_generation` rejects settled/replaced work.
-Managed-worker corrections currently return `unsupported_control`; normal durable
-queue submission and Stop remain separate controls.
+Both `session.steer` and `session.redirect` require `session_id`, `text`, the current
+`execution_generation`, and authenticated session-control rights. Optional `profile`
+must match the authority. `session.redirect` remains a transient correction: it
+cancels an active model request and continues the same turn (or steers at a tool
+boundary); it does not create a queued admission.
+
+`session.steer` has two forms. The legacy form omits both `submission_id` and
+`expected_authority_epoch`; it uses the ordinary correction drain and may latch text
+for the current running claim, but does not create a durable admission. Its `queued`
+response is runtime acceptance, not crash-durable delivery, so callers must not
+automatically retry an ambiguous reply. The negotiated `durable-steer-v1` form sends
+both fields together with the same session, text, profile, and generation fields.
+It creates an admission bound to that authority epoch and execution generation and
+returns its admission receipt. An exact retry with the same submission identity
+replays that receipt, including after settlement; reusing the identity with different
+content or target is refused. A durable receipt records admission and settlement,
+not necessarily that the agent has consumed the text yet. New stale-generation or
+stale-epoch submissions are refused without creating an admission.
+
+`rejected` means the runtime missed the active correction window, while
+`stale_generation` rejects settled/replaced work. Managed-worker corrections
+currently return `unsupported_control`; normal durable queue submission and Stop
+remain separate controls.
 
 ## Shared authority setup readiness
 

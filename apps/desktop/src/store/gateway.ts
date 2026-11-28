@@ -1,3 +1,4 @@
+// health: allow FILE_LINES -- stall-probe wiring (t_18ba3e61) adds one import of the pooled probe's own work signal, at the ratchet cap; splitting the pooled registry is its own card
 import {
   type ConnectionState,
   type GatewayEvent,
@@ -29,7 +30,8 @@ import { publishRequestConnection } from '@/store/gateway-request-scope'
 import {
   clearSecondaryLivenessReprobe,
   probeSecondaryLiveness,
-  type SecondaryLivenessHost
+  type SecondaryLivenessHost,
+  secondaryWorkCount
 } from '@/store/gateway-secondary-liveness'
 import {
   isPrimaryRider,
@@ -960,7 +962,7 @@ async function reconnectSecondary(entry: Secondary): Promise<void> {
 }
 
 function createSecondary(profile: string, connectionId: null | string = null): Secondary {
-  const gateway = new HermesGateway()
+  const gateway = new HermesGateway({ workingSessionCount: () => secondaryWorkCount(entry, secondaryLivenessHost) })
   const scope = registryBackendScopeKey(connectionId, profile)
 
   const entry: Secondary = {

@@ -3,6 +3,7 @@ import {
   isGatewayReauthRequired,
   isGatewayWebSocketUrl,
   isStableOpen,
+  LIVENESS_REPROBE_DELAY_MS,
   reconnectBackoffDelayMs
 } from '@hermes/shared'
 import { useEffect, useRef } from 'react'
@@ -15,9 +16,6 @@ import type { DesktopBootProgress, HermesConnection, HermesWindowState } from '@
 import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { desktopDefaultCwd } from '@/lib/desktop-fs'
-import {
-  LIVENESS_REPROBE_DELAY_MS
-} from '@/lib/gateway-liveness-policy'
 import { resolveDesktopGatewayWsUrl } from '@/lib/gateway-ws-url'
 import { hostHas } from '@/lib/host-capabilities'
 import { browserLaunchProfile } from '@/lib/platform'
@@ -108,6 +106,7 @@ import {
 } from '@/store/session'
 import { stampSecondaryProfileOwner } from '@/store/session-event-provenance'
 import {
+  $workingSessionIds,
   reconcileBusyStatesOnReconnect,
   recordSessionEventScope,
   resetTileRuntimeBindings
@@ -616,6 +615,7 @@ export function useGatewayBoot({
       // so ensure one exists before stamping detection done — tagged with the trigger that
       // actually asked for this redial (a manual recovery is not a wake).
       ensureReconnectEpisode({
+        blindMs: gateway.silenceMs,
         closeReason: reconnectCloseReason(manual !== undefined),
         visibilityAtClose: windowVisibility()
       })
@@ -1079,7 +1079,9 @@ export function useGatewayBoot({
     // CURRENT primary — that is what keeps one window owned by exactly one live
     // socket across a wake. Every primary generation installs the #C6 gate that
     // holds replayed open_requests until this reconnect's re-resumes are out.
-    let gateway = adoptedFromHmr ? survivor!.gateway : new HermesGateway({ beforeOpenRequests: reconnectResumeGate })
+    let gateway = adoptedFromHmr
+      ? survivor!.gateway
+      : new HermesGateway({ beforeOpenRequests: reconnectResumeGate, workingSessionCount: () => $workingSessionIds.get().length })
 
     // Every socket this window owns (the primary below, every registry
     // secondary via onEvent) funnels through this one gate before any store
@@ -1200,6 +1202,10 @@ export function useGatewayBoot({
               // so the backoff ladder and wake holdoffs live inside it — the fat the reconnect
               // brief measured at 7.9–8.9 s in production logs.
               beginReconnectEpisode({
+                // The blind interval this episode follows: silence at the close
+                // edge (last inbound frame → detection). The stall probe exists
+                // to cut this number; the line is where the cut is read.
+                blindMs: client.silenceMs,
                 closeReason: ownCloseReason === 'timeout' ? 'timeout' : 'network',
                 visibilityAtClose: windowVisibility()
               })

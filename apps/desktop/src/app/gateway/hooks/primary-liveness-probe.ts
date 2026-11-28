@@ -6,7 +6,7 @@
  * window that owns the socket, and the restart-followthrough recovery that must
  * not blind-close a socket the restart never touched.
  *
- * The policy itself lives in lib/gateway-liveness-policy.ts; this module owns
+ * The policy itself lives in shared (@hermes/shared, gateway-liveness-policy); this module owns
  * the per-window state around it: how many consecutive probes went unanswered,
  * the bounded re-probe a mid-turn deferral arms, and the close that ends it.
  *
@@ -14,10 +14,9 @@
  * probe survives for exactly the case it was written for — a socket that must
  * not be torn out from under a running turn — plus the restart follow-through.
  */
-import { JsonRpcGatewayError } from '@hermes/shared'
+import { decideLivenessForceClose, JsonRpcGatewayError, probeGatewayLiveness } from '@hermes/shared'
 
 import type { HermesGateway } from '@/hermes'
-import { decideLivenessForceClose, probeGatewayLiveness } from '@/lib/gateway-liveness-policy'
 import { $workingSessionIds } from '@/store/session-states'
 
 export type PrimaryProbeVerdict = 'alive' | 'dead' | 'deferred'

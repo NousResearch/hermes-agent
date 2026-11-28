@@ -661,6 +661,14 @@ export function reconnectCloseReason(manual: boolean): ReconnectCloseReason {
 }
 
 interface ReconnectEpisode {
+  /**
+   * Ms the client saw NOTHING before this episode started — silence at the
+   * close edge (`JsonRpcGatewayClient.silenceMs`), i.e. last inbound frame →
+   * detection. The heartbeat deadline meant this ran ~45-50 s while the user
+   * waited, entirely BEFORE `startedAt`; the stall probe (#t_18ba3e61) cuts
+   * it. Null = not captured (an episode no socket close opened).
+   */
+  blindMs: number | null
   closeReason: ReconnectCloseReason
   detectDoneAt: number | null
   /** The return dial for a close nobody watched (see `noteParkedClose`). */
@@ -689,7 +697,7 @@ export function noteParkedClose(): void {
 
 /** Start the clock for a new episode; a previous one that never landed settles as `retrying`. */
 export function beginReconnectEpisode(
-  init: { closeReason: ReconnectCloseReason; visibilityAtClose: ReconnectVisibility },
+  init: { blindMs?: number | null; closeReason: ReconnectCloseReason; visibilityAtClose: ReconnectVisibility },
   now = Date.now()
 ): void {
   if (reconnectEpisode) {
@@ -697,6 +705,7 @@ export function beginReconnectEpisode(
   }
 
   reconnectEpisode = {
+    blindMs: init.blindMs ?? null,
     closeReason: init.closeReason,
     detectDoneAt: null,
     parkedClose,
@@ -711,7 +720,7 @@ export function beginReconnectEpisode(
 
 /** Begin only when no episode is already open (a wake nudge after a silent drop). */
 export function ensureReconnectEpisode(
-  init: { closeReason: ReconnectCloseReason; visibilityAtClose: ReconnectVisibility },
+  init: { blindMs?: number | null; closeReason: ReconnectCloseReason; visibilityAtClose: ReconnectVisibility },
   now = Date.now()
 ): void {
   if (!reconnectEpisode) {
@@ -793,7 +802,7 @@ export function settleReconnectEpisode(outcome: 'abandoned' | 'parked' | 'retryi
 
   try {
     window.hermesDesktop?.logLine?.(
-      `reconnect-episode detect_ms=${num(detectMs)} pre_ipc_ms=${num(preIpcMs)} dial_ms=${num(phases?.dial_ms ?? null)} ` +
+      `reconnect-episode blind_ms=${num(episode.blindMs)} detect_ms=${num(detectMs)} pre_ipc_ms=${num(preIpcMs)} dial_ms=${num(phases?.dial_ms ?? null)} ` +
         `ready_ms=${num(phases?.ready_ms ?? null)} replay_barrier_ms=${num(phases?.replay_barrier_ms ?? null)} ` +
         `usable_ms=${num(phases?.usable_ms ?? null)} total_ms=${num(totalMs)} outcome=${outcome} ` +
         `close_reason=${episode.closeReason} visibility_at_close=${episode.visibilityAtClose} ` +

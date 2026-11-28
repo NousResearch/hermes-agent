@@ -88,3 +88,11 @@ def test_a_line_survives_a_rebuilt_nous_agent_that_does_not_reshow_it():
     off.notice_callback, off.notice_clear_callback = (lambda _n: None), cleared.append
     seed_credits_at_session_start(off)
     assert cleared == ["credits.depleted"]
+
+
+def test_a_replaced_line_is_still_remembered_as_shown():
+    """A band change clears and re-shows ``credits.usage`` in one pass; the viewer still shows it afterwards."""
+    from agent.credits_tracker import forget_session_notices, remember_shown_notices
+    remember_shown_notices("sid-replace", ["credits.usage"], [])
+    remember_shown_notices("sid-replace", ["credits.usage"], ["credits.usage"])
+    assert forget_session_notices("sid-replace") == {"credits.usage"}

@@ -12,6 +12,7 @@ import dataclasses
 import faulthandler
 import logging
 import os
+import shlex
 import signal
 import time
 from contextlib import nullcontext, suppress
@@ -978,6 +979,26 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
                 for name, (path, mode) in hits:
                     logger.warning("Profile %s: %s", name, format_notice(path, mode))
 
+    @staticmethod
+    def _system_reinstall_command(unit_name: str) -> str:
+        """``hermes gateway install`` for the installed system unit, naming the account it runs as.
+
+        ``--system`` without ``--run-as-user`` takes ``SUDO_USER``/``USER`` and refuses an
+        implicit root install, so a root-run unit (or a dedicated service account) would be
+        regenerated for the invoking account instead of its own. Read the unit's ``User=``
+        (root when it names none) and pass it explicitly; ``<account>`` when the account is
+        unreadable or the unit is not the standard system unit path.
+        """
+        account = None
+        with suppress(Exception):
+            from hermes_cli.gateway import get_systemd_unit_path
+            from hermes_cli.gateway_systemd_unit_text import installed_unit_account
+            unit_path = get_systemd_unit_path(system=True)
+            if unit_path.name == unit_name:
+                account = installed_unit_account(unit_path)
+        run_as = f"--run-as-user {shlex.quote(account)}" if account else "--run-as-user <account>"
+        return f"sudo hermes gateway install --system --force {run_as}"
+
     def _start_log_systemd_timing_alignment(self) -> None:
         """Warn when systemd's TimeoutStopSec does not cover the drain window (a unit file from before
         an upgrade may encode the old default, so SIGKILL hits mid-drain). Never raises."""
@@ -988,15 +1009,22 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
                 getattr(self, "_cron_drain_timeout", DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT),
             )
             if _alignment is not None and _alignment.get("mismatch"):
+                # The unit lives in one manager; regenerate that one. Without --system the
+                # install writes a user unit beside a healthy system unit (two gateways,
+                # same platform tokens). `scope` is the manager that answered the probe.
+                _install_cmd = (
+                    self._system_reinstall_command(_alignment.get("unit", "(unknown)"))
+                    if _alignment.get("scope") == "system" else "hermes gateway install --force"
+                )
                 logger.warning(
                     "Stale systemd unit detected: %s has TimeoutStopSec=%.0fs but drain_timeout=%.0fs "
                     "cron_drain_timeout=%.0fs (expected >=%.0fs). systemd may SIGKILL the gateway "
-                    "mid-drain. Run `hermes gateway install --force` to regenerate the unit, or shorten "
+                    "mid-drain. Run `%s` to regenerate the unit, or shorten "
                     "agent.restart_drain_timeout / agent.cron_drain_timeout.",
                     _alignment.get("unit", "(unknown)"), _alignment["timeout_stop_sec"],
                     _alignment["drain_timeout"],
                     _alignment.get("cron_drain_timeout", DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT),
-                    _alignment["expected_min"],
+                    _alignment["expected_min"], _install_cmd,
                 )
 
     # Builtin platforms whose ``<P>_ALLOWED_USERS`` / ``<P>_ALLOW_ALL_USERS`` env vars count as an

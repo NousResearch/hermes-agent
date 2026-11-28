@@ -209,46 +209,92 @@ def check_systemd_timing_alignment(
     """At startup, sanity-check that systemd's TimeoutStopSec covers stop. A stale unit file
     (upgraded without re-running ``hermes setup``) can have ``TimeoutStopSec`` below the stop
     budget, so systemd SIGKILLs the cgroup mid-drain (a phantom ``code=killed status=9`` in the
-    journal). ``None`` when aligned OR undeterminable (not under systemd, no ``systemctl``);
-    otherwise a dict with ``timeout_stop_sec``/``drain_timeout``/``expected_min``/``mismatch``.
+    journal). ``None`` when aligned OR undeterminable (not under systemd, no ``systemctl``, or
+    the owning manager cannot be reached); otherwise a dict with ``timeout_stop_sec``/
+    ``drain_timeout``/``expected_min``/``mismatch``. ``scope`` is the manager that actually
+    answered (``"system"`` or ``"user"``), measured rather than inferred from the slice.
     """
     if not os.environ.get("INVOCATION_ID"):
         return None  # Not running under systemd (or at least not directly)
-    # /proc/self/cgroup: "0::/user.slice/.../hermes-gateway.service"
-    unit_name: Optional[str] = None
-    with contextlib.suppress(OSError), open("/proc/self/cgroup", encoding="utf-8") as fh:
-        for line in fh:
-            parts = reversed(line.strip().split("/"))
-            unit_name = next((p for p in parts if p.endswith(".service")), None)
-            if unit_name:
-                break
-    if (timeout_us := _systemd_timeout_stop_us(unit_name) if unit_name else None) is None:
+    unit_name, scope = _systemd_unit_and_scope()
+    measured = _systemd_timeout_stop_us(unit_name, scope) if unit_name else None
+    if measured is None:
         return None
-    timeout_stop_sec = timeout_us / 1_000_000.0
+    timeout_stop_us, manager = measured
+    timeout_stop_sec = timeout_stop_us / 1_000_000.0
     expected = float(resolve_systemd_timeout_stop_sec(drain_timeout, cron_drain_timeout))
-    return {"unit": unit_name, "timeout_stop_sec": timeout_stop_sec, "drain_timeout": drain_timeout,
-            "cron_drain_timeout": cron_drain_timeout, "expected_min": expected,
-            "mismatch": timeout_stop_sec < expected}
+    return {"unit": unit_name, "scope": manager, "timeout_stop_sec": timeout_stop_sec,
+            "drain_timeout": drain_timeout, "cron_drain_timeout": cron_drain_timeout,
+            "expected_min": expected, "mismatch": timeout_stop_sec < expected}
 
 
-def _systemd_timeout_stop_us(unit_name: str) -> Optional[int]:
-    """``TimeoutStopUSec`` of ``unit_name`` in microseconds; ``--user`` first (hermes' usual)."""
-    for flag in (["--user"], []):
+def _systemd_unit_and_scope() -> tuple[Optional[str], Optional[str]]:
+    """``(unit_name, owning manager)`` for this process, read from /proc/self/cgroup."""
+    with contextlib.suppress(OSError), open("/proc/self/cgroup", encoding="utf-8") as fh:
+        return _parse_cgroup_unit_scope(fh.read())
+    return None, None
+
+
+def _parse_cgroup_unit_scope(text: str) -> tuple[Optional[str], Optional[str]]:
+    """``(unit_name, owning manager)`` from ``/proc/self/cgroup`` content.
+
+    ``"0::/system.slice/hermes-gateway.service"`` belongs to the system manager,
+    ``"0::/user.slice/user-0.slice/user@0.service/hermes-gateway.service"`` to the user one.
+    The slice names the manager that owns the unit, so only that manager is asked — no heuristic.
+    Scope is ``None`` when the slice is unrecognised (a custom ``Slice=``; the caller then probes
+    both managers and reports the one that answered).
+    """
+    unit_name: Optional[str] = None
+    scope: Optional[str] = None
+    for line in text.splitlines():
+        unit_name = next((p for p in reversed(line.strip().split("/")) if p.endswith(".service")), None)
+        if not unit_name:
+            continue
+        if "/system.slice/" in line:
+            scope = "system"
+        elif "/user.slice/" in line:
+            scope = "user"
+        break
+    return unit_name, scope
+
+
+def _systemd_timeout_stop_us(unit_name: str, scope: Optional[str] = None) -> Optional[tuple[int, str]]:
+    """``(TimeoutStopUSec in microseconds, manager that answered)`` of ``unit_name``.
+
+    When the cgroup names the owning manager (``scope``), only that manager is asked: a
+    same-named loaded unit in the other manager is a different unit (another process, possibly
+    another operator), so an unreachable owner is undeterminable — never a borrowed value.
+    With an unrecognised slice both managers are asked (``--user`` first, hermes' usual install)
+    and the manager that actually reported a loaded unit is returned with the value.
+
+    Every probe asks for ``LoadState`` and a manager that has not *loaded* the unit is skipped:
+    ``systemctl --user show <system unit>`` exits 0 and reports the user manager's own
+    ``DefaultTimeoutStopUSec``, which is not this unit's value.
+    """
+    managers = (scope,) if scope in ("system", "user") else ("user", "system")
+    for manager in managers:
+        flag = ["--user"] if manager == "user" else []
         try:
             result = subprocess.run(
-                ["systemctl", *flag, "show", unit_name, "--property=TimeoutStopUSec"],
+                ["systemctl", *flag, "show", unit_name, "--property=LoadState", "--property=TimeoutStopUSec"],
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=2.0,
                 check=False,
             )
         except (subprocess.TimeoutExpired, OSError):
             continue
+        if result.returncode != 0:
+            continue
+        props = {k.strip(): v.strip()
+                 for k, v in (line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)}
+        if props.get("LoadState") != "loaded":
+            continue  # not-found (or masked/error): this manager's default is not the unit's value
         # Output: "TimeoutStopUSec=1min 30s" or "TimeoutStopUSec=90000000"
-        for line in result.stdout.splitlines() if result.returncode == 0 else ():
-            if line.startswith("TimeoutStopUSec="):
-                value = line.split("=", 1)[1].strip()
-                timeout_us = int(value) if value.isdigit() else parse_systemd_duration_to_us(value)
-                if timeout_us is not None:
-                    return timeout_us
+        value = props.get("TimeoutStopUSec", "")
+        if not value:
+            continue
+        timeout_us = int(value) if value.isdigit() else parse_systemd_duration_to_us(value)
+        if timeout_us is not None:
+            return timeout_us, manager
     return None
 
 

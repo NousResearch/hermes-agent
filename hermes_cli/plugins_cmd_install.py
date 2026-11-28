@@ -941,6 +941,8 @@ def _enable_placed(installed_name: str, deps, step: Callable[[InstallPhase], Non
         step(InstallPhase.python_packages)
     # Keep setup and enable admission under the same owning-profile lock.
     with _pc()._setup_lock_for(installed_name):
+        if unless_disabled and _pc()._kept_disabled(installed_name):
+            return {"enabled": False}  # nothing to enable, so no native setup to run or ask consent for
         refusal = _pc()._setup_refusal(installed_name, setup_consent)
         if refusal:
             return {**refusal, "installed": True, "plugin_name": installed_name,

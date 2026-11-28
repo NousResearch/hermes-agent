@@ -1693,7 +1693,7 @@ slash:
   backup:
     description: "Toestand-momentopnames en deelbare profielargiewe (snapshot, export, import)"
   platforms:
-    description: "Wys gateway-/boodskapplatform-status"
+    description: "Wys boodskapplatformstatus; pouseer of hervat 'n falende platform se herverbindings"
   copy:
     description: "Kopieer die laaste assistent-antwoord na die knipbord"
   paste:

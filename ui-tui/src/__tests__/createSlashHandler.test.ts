@@ -13,6 +13,7 @@ import { applyLocale, resetLocale, t } from '../i18n/runtime.js'
 import * as ClipboardModule from '../lib/clipboard.js'
 import * as Osc52Module from '../lib/osc52.js'
 import * as TerminalSetupModule from '../lib/terminalSetup.js'
+import { defineWidgetApp, removeWidgetApp } from '../sdk/registry.js'
 
 // DASHBOARD_TUI_MODE resolves once at module load from HERMES_TUI_DASHBOARD,
 // so toggling process.env in a test body can't move it. Mock just that one
@@ -896,6 +897,34 @@ describe('createSlashHandler', () => {
     expect(ctx.transcript.sys).toHaveBeenCalledWith(expect.stringMatching(/is now `\/(platforms|backup snapshot|sethome)`/))
     expect(gatewayWork(ctx)).toEqual([])
     expect(rpc).not.toHaveBeenCalled()
+  })
+
+  it.each(['/platform', '/snapshot'])('answers the retired %s before a user widget of the same name', command => {
+    const id = command.slice(1)
+    const init = vi.fn(() => ({}))
+    defineWidgetApp({ help: 'user widget', id, init, reduce: state => state, render: () => null })
+
+    try {
+      const ctx = buildCtx({
+        local: {
+          catalog: {
+            canon: { '/backup': '/backup', '/platforms': '/platforms' },
+            retired: {
+              '/platform': '`/platform` is now `/platforms`.',
+              '/snapshot': '`/snapshot` is now `/backup snapshot`.'
+            }
+          }
+        }
+      })
+
+      expect(createSlashHandler(ctx)(command)).toBe(true)
+      expect(ctx.transcript.sys).toHaveBeenCalledTimes(1)
+      expect(ctx.transcript.sys).toHaveBeenCalledWith(expect.stringMatching(/is now `\/(platforms|backup snapshot)`/))
+      expect(init).not.toHaveBeenCalled()
+      expect(gatewayWork(ctx)).toEqual([])
+    } finally {
+      removeWidgetApp(id)
+    }
   })
 
   it('treats _ and - as the same character in command names', () => {

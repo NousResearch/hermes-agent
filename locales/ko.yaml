@@ -1693,7 +1693,7 @@ slash:
   backup:
     description: "상태 스냅샷과 공유 가능한 프로필 아카이브 (snapshot, export, import)"
   platforms:
-    description: "게이트웨이/메시징 플랫폼 상태 표시"
+    description: "메시징 플랫폼 상태 표시; 실패 중인 플랫폼의 재연결을 일시 중지하거나 재개"
   copy:
     description: "마지막 어시스턴트 응답을 클립보드에 복사"
   paste:

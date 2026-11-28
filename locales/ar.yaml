@@ -1693,7 +1693,7 @@ slash:
   backup:
     description: "لقطات الحالة وأرشيفات الملفات الشخصية القابلة للمشاركة (snapshot, export, import)"
   platforms:
-    description: "عرض حالة البوّابة/منصات المراسلة"
+    description: "عرض حالة منصات المراسلة؛ إيقاف أو استئناف إعادة اتصال منصة متعطّلة"
   copy:
     description: "نسخ آخر رد للمساعد إلى الحافظة"
   paste:

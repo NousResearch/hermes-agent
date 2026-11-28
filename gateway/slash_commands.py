@@ -22,7 +22,7 @@ from typing import Optional, Union
 from agent.i18n import t
 from gateway.chat_mute import any_mutes, clear_chat_mute, event_muted, format_remaining, parse_mute_duration, set_chat_mute
 from gateway.config import HomeChannel, Platform, PlatformConfig, persist_home_channel
-from gateway.platforms.base import EphemeralReply
+from gateway.platforms.base import BasePlatformAdapter, EphemeralReply
 from gateway.platforms.event import MessageEvent
 from gateway.session import AsyncSessionStore
 from gateway.session_transcript import TranscriptReadError
@@ -717,15 +717,14 @@ class GatewaySlashCommandsMixin(
         """A text batch never spans a ``/mute`` toggle: the chat's text still waiting for its quiet
         period (Telegram runs a command at once) is dispatched now, on its own, and judged by when
         it arrived; text after the toggle starts a new batch."""
-        batches = getattr(self._intake_adapter_for(event.source), "_pending_text_batches", None)
-        if not isinstance(batches, dict) or not batches:  # no batching (or a MagicMock adapter)
-            return
         adapter = self._intake_adapter_for(event.source)
-        early = adapter._pop_text_batch(adapter._text_batch_key(event))  # now: later text starts anew
-        if early is not None:
-            task = asyncio.create_task(adapter._dispatch_text_batch(early))
-            adapter._background_tasks.add(task)
-            task.add_done_callback(adapter._background_tasks.discard)
+        if not isinstance(adapter, BasePlatformAdapter):
+            return
+        # The adapter takes the batch synchronously (later text starts a new one) and owns its
+        # dispatch; it runs as a task so a per-chat guard /mute itself holds cannot deadlock it.
+        task = asyncio.ensure_future(adapter._flush_text_batch_now(adapter._text_batch_key(event)))
+        adapter._background_tasks.add(task)
+        task.add_done_callback(adapter._background_tasks.discard)
 
     def _mute_drops(self, event: MessageEvent) -> bool:
         """True when ``/mute`` silences *event*: a person's ordinary message that arrived while its

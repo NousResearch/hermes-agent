@@ -264,6 +264,16 @@ test('a message-level branch carries its durable boundary row; a whole-chat bran
   expect(protocol.prepare('session.branch', { session_id: 's' })).toMatchObject({ payload: {} })
 })
 
+test('a live snapshot carries its exact boundary and cannot degrade to a whole branch', () => {
+  const protocol = new CanonicalDesktopProtocol()
+  protocol.result('session.resume', { session_id: 's' }, { session_id: 's', revision: 3, execution_generation: 1 })
+  const input = { session_id: 's', idempotency_key: 'k', count: 1, through_message_id: 41, snapshot: 'completed' }
+  const selected = protocol.prepare('session.branch', input)
+  expect(selected).toMatchObject({ operation: 'branch', payload: { through_message_id: 41, snapshot: 'completed' } })
+  expect(protocol.prepare('session.branch', input)).toEqual(selected)
+  expect(() => protocol.prepare('session.branch', { ...input, through_message_id: undefined })).toThrow(/not saved yet/)
+})
+
 test('mints v4 create, submit and mutation ids where crypto.randomUUID is absent (plain-HTTP LAN origin)', () => {
   const V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
   vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) })

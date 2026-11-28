@@ -12,7 +12,8 @@ from session_rules.route_entries import Platform, SessionEntry, SessionSource, _
 
 from .._schema import TITLE_SOURCE_DERIVED, TITLE_SOURCE_USER
 from ._runtime import _json
-from ._runtime_guards import require_idle, require_target_advanceable
+from ._branch_snapshot import check_branch_snapshot
+from ._runtime_guards import require_target_advanceable
 from ._runtime_picks import validate_prepared
 
 
@@ -55,6 +56,12 @@ def compress_in_transaction(holder, conn, session_id, payload, prepared):
     return affected, {'target_session_id': child, 'previous_target_session_id': target,
                    'execution_generation': generation, 'message_count': len(prepared['messages']),
                    'summary': prepared.get('summary')}
+
+
+def branch_boundary(holder, conn, owner, target, payload):
+    through = _branch_boundary(conn, target, payload.get('through_message_id'))
+    check_branch_snapshot(holder, conn, owner, target, payload, through)
+    return through
 
 
 def _branch_boundary(conn, target, through):
@@ -106,7 +113,9 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
         raise AuthorityRefusal('runtime_coordination_required')
     saved = json.loads(row[0])
     target = validate_local_lineage(conn, saved)
-    require_idle(holder, conn, list({session_id, target}))
+    if prepared and prepared['snapshot']['target'] != target:
+        raise AuthorityRefusal('revision_conflict')
+    boundary = branch_boundary(holder, conn, session_id, target, payload)
     request_id = prepared['request_id'] if prepared else 'branch:' + uuid.uuid4().hex
     child = local_session_id(saved['profile_id'], saved['principal_id'], request_id)
     policy = _child_policy(saved['policy'], child, prepared)
@@ -128,7 +137,7 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
     from ..conversation._store.messages import _clone_message_rows, _tail_rows_after_watermark
     ids, tools = _tail_rows_after_watermark(holder, conn,
         'SELECT id,tool_calls FROM messages WHERE session_id=? AND active=1 AND id<=? ORDER BY id',
-        [target, _branch_boundary(conn, target, payload.get('through_message_id'))])
+        [target, boundary])
     _clone_message_rows(holder, conn, ids, session_id=child)
     conn.execute('UPDATE sessions SET message_count=?,tool_call_count=? WHERE id=?', (len(ids), tools, child))
     from ..conversation._store.titles import _set_session_title_in_transaction

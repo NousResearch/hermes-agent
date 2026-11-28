@@ -137,6 +137,7 @@ def _row(row):
     result.pop('payload_digest')
     result.pop('lineage_json')
     result.pop('retired_at', None)  # tombstone retention stamp, not admission state
+    result.pop('transcript_mark', None)  # exposed only by the current claim
     return result
 
 

@@ -80,11 +80,11 @@ def mutate_runtime_session(holder, *, epoch: int, principal_id: str, session_id:
             authorize_write(conn, history, session_id, owner)
         if prepare_only:
             from ._runtime_picks import local_snapshot
-            snapshot = local_snapshot(holder, conn, session_id)
+            snapshot = local_snapshot(holder, conn, session_id, require_advanceable=operation != 'branch')
             if operation == 'branch':
-                # The branch commit's own idle rule (queued input too), before the owner starts servers.
-                from ._runtime_guards import require_idle
-                require_idle(holder, conn, list({session_id, snapshot['target']}))
+                # Check the same boundary before starting any child MCP servers.
+                from ._mutation_publish import branch_boundary
+                branch_boundary(holder, conn, session_id, snapshot['target'], payload)
             return {'snapshot': snapshot}, None, False
         affected, projection = apply_action(holder, conn, session_id, operation, payload, prepared=prepared,
                                             media_root=media_root, owner=owner)

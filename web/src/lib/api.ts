@@ -251,7 +251,13 @@ export async function fetchJSON<T>(
     // Clear the stale-token reload guard: a successful 2xx proves the
     // current ``window.__HERMES_SESSION_TOKEN__`` is valid, so the next
     // 401 — if any — should be allowed to trigger its own reload cycle.
-    clearDashboardTokenReloadAttempt();
+    // Only when there is a token to prove valid: a surface that withholds it
+    // (the gateway's own listener, ``html_token=False``) never has one, and a
+    // reload cannot mint one — clearing the latch there would let every
+    // following 401 reload again, forever.
+    if (window.__HERMES_SESSION_TOKEN__) {
+      clearDashboardTokenReloadAttempt();
+    }
   }
   if (!res.ok) {
     const text = await res.text().catch(() => res.statusText);

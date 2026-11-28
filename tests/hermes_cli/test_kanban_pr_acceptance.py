@@ -1,4 +1,4 @@
-"""Two lifecycle invariants, using real SQLite and a local GitHub HTTP contract."""
+"""PR acceptance lifecycle invariants with real SQLite and a local GitHub HTTP contract."""
 import json
 import os
 import sys
@@ -10,6 +10,11 @@ import pytest
 from hermes_cli import kanban_db as kb
 from hermes_cli.kanban_db_connect import connect
 
+PR = "https://github.com/acme/repo/pull/7"
+BILLING = ("The job was not started because recent account payments have failed or your spending "
+           "limit needs to be increased. Please check the 'Billing & plans' section in your settings")
+NO_HOSTED_RUNNER = "The job was not acquired by Runner of type hosted even after multiple attempts"
+
 
 @pytest.fixture
 def github(tmp_path, monkeypatch):
@@ -19,20 +24,54 @@ def github(tmp_path, monkeypatch):
         def do_GET(self):
             state["requests"].append(self.path)
             sha = state["head"]
+            for segment, error in state.get("read_errors", {}).items():
+                if segment in self.path:
+                    self.send_error(*error)
+                    return
             if self.path == "/graphql":
+                contexts = [("required", 15368)] if not state.get("no_required") else []
+                if state.get("second_required"):
+                    contexts.append(("second", 15368))
                 value = {"data": {"repository": {"pullRequest": {
-                    "headRefOid": sha, "baseRefName": "main", "state": "OPEN",
+                    "headRefOid": sha, "baseRefName": "main", "state": "MERGED" if state.get("merged") else "OPEN",
                     "baseRef": {"branchProtectionRule": {"requiredStatusChecks": [
-                        {"context": "required", "app": {"databaseId": 1}}]}}}}}}
+                        {"context": name, "app": {"databaseId": app_id}} for name, app_id in contexts]}}}}}}
             elif "/rules/branches/" in self.path:
                 value = [[]]
+            elif self.path.endswith(("/check-runs/42/annotations?per_page=100",
+                                     "/check-runs/43/annotations?per_page=100")):
+                value = [state.get("annotations", [{"path": ".github", "annotation_level": "failure",
+                                                    "message": BILLING}])]
+            elif self.path in {"/repos/acme/repo/actions/jobs/42", "/repos/acme/repo/actions/jobs/43"}:
+                job_id = int(self.path.rsplit("/", 1)[1])
+                value = {"id": job_id, "run_id": 23, "head_sha": state.get("job_sha", sha),
+                         "name": "required" if job_id == 42 else "second",
+                         "status": "completed", "conclusion": state["conclusion"],
+                         "runner_id": state.get("runner_id", 0),
+                         "runner_name": "", "steps": state.get("steps", []),
+                         "check_run_url": f"https://api.github.com/repos/acme/repo/check-runs/{job_id}"}
+            elif self.path == "/repos/acme/repo/actions/jobs/41":
+                value = {"id": 41, "run_id": 23, "head_sha": sha, "name": "required", "status": "completed",
+                         "conclusion": "failure", "runner_id": 99, "runner_name": "runner",
+                         "steps": [{"name": "Tests", "conclusion": "failure"}],
+                         "check_run_url": "https://api.github.com/repos/acme/repo/check-runs/41"}
             elif "/check-runs" in self.path:
                 run = {"id": 42, "name": "required", "head_sha": sha,
-                       "app": {"id": 1}, "status": "in_progress" if state["conclusion"] == "pending" else "completed", "conclusion": state["conclusion"],
+                       "app": {"id": 15368}, "status": "in_progress" if state["conclusion"] == "pending" else "completed", "conclusion": state["conclusion"],
                        "html_url": "https://github.com/acme/repo/actions/runs/42"}
                 if state.get("stale"):
                     run["head_sha"] = "b" * 40
+                if state.get("actions"):
+                    run["app"]["slug"] = "github-actions"
+                    run["details_url"] = "https://github.com/acme/repo/actions/runs/23/job/42"
+                    run["output"] = {"annotations_count": 1}
                 runs = [] if state.get("missing") else [run]
+                if state.get("second_required"):
+                    runs.append({**run, "id": 43, "name": "second",
+                                 "conclusion": state.get("second_conclusion", "pending"),
+                                 "details_url": "https://github.com/acme/repo/actions/runs/23/job/43"})
+                if "filter=all" in self.path:
+                    runs += state.get("history", [])
                 value = [{"total_count": 100 + len(runs), "check_runs": [
                     {**run, "id": 1000 + i, "name": "optional", "conclusion": "skipped"}
                     for i in range(100)]}, {"total_count": 100 + len(runs), "check_runs": runs}]
@@ -42,8 +81,15 @@ def github(tmp_path, monkeypatch):
                     state["head"] = "b" * 40
             elif "/statuses" in self.path:
                 value = [[]]
+            elif self.path == "/repos/acme/repo/pulls/7/reviews?per_page=100":
+                value = [state.get("reviews", [{"id": 5, "user": {"id": 20}, "state": "APPROVED",
+                                                "commit_id": sha}])]
             elif "/pulls/" in self.path:
-                value = {"head": {"sha": sha}, "base": {"ref": "main"}, "state": "open"}
+                value = {"head": {"sha": sha}, "base": {"ref": "main", "sha": "c" * 40,
+                         "repo": {"default_branch": state.get("default_branch", "main")}},
+                         "user": {"id": 10},
+                         "state": "closed" if state.get("merged") else "open",
+                         "merged": bool(state.get("merged"))}
             else:
                 self.send_error(404)
                 return
@@ -62,7 +108,9 @@ def github(tmp_path, monkeypatch):
     gh = shim / "gh"
     gh.write_text(f"#!{sys.executable}\nimport sys,urllib.request\n"
                   f"u='http://127.0.0.1:{server.server_port}/'+sys.argv[2]\n"
-                  "print(urllib.request.urlopen(u).read().decode())\n")
+                  "try:\n    print(urllib.request.urlopen(u).read().decode())\n"
+                  "except urllib.error.HTTPError as exc:\n"
+                  "    sys.exit(f'HTTP {exc.code} {exc.reason}')\n")
     gh.chmod(0o755)
     monkeypatch.setenv("PATH", str(shim) + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
@@ -131,6 +179,267 @@ def test_acceptance_receipts_and_terminal_write_share_run_ownership(github):
             github.pop("race")
 
 
+
+
+def _complete_with_local_evidence(github, evidence=None):
+    github.update(conclusion=github.get("actions_conclusion", "failure"), actions=True)
+    if evidence is None:
+        evidence = {"head_sha": github["head"], "checks": {"required": {
+            "command": "python -m pytest -q", "passed": 133, "output_sha256": "1" * 64}}}
+    with connect() as conn:
+        tid = kb.create_task(conn, title="Offline verification", completion_contract=PR)
+        ok = kb.complete_task(conn, tid, result="done", metadata={"published_pr": PR, "local_ci_evidence": evidence})
+        assert (kb.get_task(conn, tid).status == "done") is ok
+        receipt = json.loads(conn.execute(
+            "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'", (tid,)).fetchone()[0])
+    return ok, receipt, evidence
+
+
+@pytest.mark.platforms("linux")
+def test_merged_infra_dead_completes_with_exact_local_evidence(github):
+    github["merged"] = True
+    ok, receipt, evidence = _complete_with_local_evidence(github)
+    assert ok
+    assert receipt["classification"] == "ci_unavailable"
+    assert receipt["checks"][0]["conclusion"] == "failure"
+    assert receipt["checks"][0]["classification"] == "ci_unavailable"
+    assert receipt["checks"][0]["actions_job"] == {
+        "run_id": 23, "job_id": 42, "runner_id": 0, "executed_steps": 0,
+    }
+    assert receipt["local_ci_evidence"] == evidence
+
+
+@pytest.mark.platforms("linux")
+def test_hosted_runner_capacity_cancellation_is_distinct_from_a_verdict(github):
+    github.update(merged=True, actions_conclusion="cancelled", annotations=[
+        {"path": ".github", "annotation_level": "failure", "message": NO_HOSTED_RUNNER}])
+    ok, receipt, _ = _complete_with_local_evidence(github)
+    assert ok and receipt["classification"] == "ci_unavailable"
+    assert receipt["checks"][0]["reason"] == "no_hosted_runner"
+    assert receipt["checks"][0]["conclusion"] == "cancelled"
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("fault", [
+    {"steps": [{"name": "Tests", "status": "completed", "conclusion": "failure"}]},
+    {"runner_id": 99},
+    {"annotations": [{"path": ".github", "annotation_level": "failure", "message": "Invalid workflow"}]},
+    {"job_sha": "b" * 40},
+    {"history": [{"id": 41, "name": "required", "head_sha": "a" * 40,
+                  "app": {"id": 15368, "slug": "github-actions"}, "status": "completed", "conclusion": "failure",
+                  "details_url": "https://github.com/acme/repo/actions/runs/23/job/41"}]},
+])
+def test_code_failure_or_unverifiable_outage_never_completes(github, fault):
+    github.update(merged=True, **fault)
+    ok, receipt, _ = _complete_with_local_evidence(github)
+    assert not ok
+    assert receipt["classification"] == "failure"
+
+
+@pytest.mark.platforms("linux")
+def test_unavailable_does_not_waive_another_required_context(github):
+    github.update(merged=True, second_required=True)
+    ok, receipt, _ = _complete_with_local_evidence(github)
+    assert not ok
+    assert [c["classification"] for c in receipt["checks"]] == ["failure", "pending"]
+
+
+@pytest.mark.platforms("linux")
+def test_all_unavailable_required_contexts_need_separate_local_evidence(github):
+    github.update(merged=True, second_required=True, second_conclusion="failure")
+    ok, receipt, evidence = _complete_with_local_evidence(github)
+    assert not ok and receipt["classification"] == "ci_unavailable"
+    evidence["checks"]["second"] = {"command": "python scripts/check", "passed": 4, "output_sha256": "2" * 64}
+    ok, receipt, _ = _complete_with_local_evidence(github, evidence)
+    assert ok and receipt["classification"] == "ci_unavailable"
+    assert [c["name"] for c in receipt["checks"]] == ["required", "second"]
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("segment,error", [
+    ("/rules/branches/", (401, "Bad credentials")),
+    ("/rules/branches/", (403, "Resource not accessible by integration")),
+    ("/rules/branches/", (404, "Not Found")),
+    ("/actions/jobs/", (403, "Resource not accessible by integration")),
+])
+def test_local_evidence_cannot_waive_a_denied_github_read(github, segment, error):
+    github.update(merged=True, read_errors={segment: error})
+    ok, receipt, _ = _complete_with_local_evidence(github)
+    assert not ok and receipt["classification"] == "auth"
+    assert "local_ci_evidence" not in receipt
+    if segment == "/rules/branches/":
+        assert not any("/check-runs" in req for req in github["requests"])
+
+
+PLAN_GATE = "Upgrade to GitHub Pro or make this repository public to enable this feature."
+
+
+@pytest.mark.platforms("linux")
+def test_rules_plan_gate_is_forgiven_and_graphql_required_set_applies(github):
+    """A 403 carrying GitHub's plan-gate body on the rules endpoint is not a
+    login failure: the GraphQL-derived required set still gates completion."""
+    github.update(conclusion="success", head="a" * 40,
+                  read_errors={"/rules/branches/": (403, PLAN_GATE)})
+    with connect() as conn:
+        tid = kb.create_task(conn, title="Plan gate", completion_contract="acme/repo")
+        assert kb.complete_task(conn, tid, result="done",
+                                metadata={"published_pr": "https://github.com/acme/repo/pull/7"})
+        receipt = json.loads(conn.execute(
+            "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'", (tid,)).fetchone()[0])
+    assert receipt["ok"] and receipt["classification"] == "success"
+    assert receipt["required"] == [{"context": "required", "app_id": 15368}]
+
+
+@pytest.mark.platforms("linux")
+def test_rules_plan_gate_does_not_mask_a_code_failure(github):
+    github.update(conclusion="failure", head="a" * 40,
+                  read_errors={"/rules/branches/": (403, PLAN_GATE)})
+    with connect() as conn:
+        tid = kb.create_task(conn, title="Plan gate failure", completion_contract="acme/repo")
+        assert not kb.complete_task(conn, tid, result="done",
+                                    metadata={"published_pr": "https://github.com/acme/repo/pull/7"})
+        receipt = json.loads(conn.execute(
+            "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'", (tid,)).fetchone()[0])
+    assert receipt["classification"] == "failure"
+
+
+_USE_DEFAULT_EVIDENCE = object()
+
+
+def _complete_with_no_required(github, evidence=_USE_DEFAULT_EVIDENCE):
+    github.update(no_required=True)
+    if evidence is _USE_DEFAULT_EVIDENCE:
+        evidence = {"head_sha": github["head"], "checks": {"local-verification": {
+            "command": "python -m pytest -q", "passed": 133, "output_sha256": "4" * 64}}}
+    with connect() as conn:
+        tid = kb.create_task(conn, title="No required checks", completion_contract=PR)
+        metadata: dict = {"published_pr": PR}
+        if evidence is not None:
+            metadata["local_ci_evidence"] = evidence
+        ok = kb.complete_task(conn, tid, result="done", metadata=metadata)
+        assert (kb.get_task(conn, tid).status == "done") is ok
+        receipt = json.loads(conn.execute(
+            "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'", (tid,)).fetchone()[0])
+    return ok, receipt
+
+
+@pytest.mark.platforms("linux")
+def test_empty_required_with_accept_and_evidence_completes_distinct(github):
+    ok, receipt = _complete_with_no_required(github)
+    assert ok
+    assert receipt["classification"] == "no_required_checks"
+    assert receipt["classification"] not in {"success", "ci_unavailable"}
+    assert receipt["required"] == []
+    assert receipt["acceptance_basis"]["kind"] == "independent_accept"
+    assert receipt["acceptance_basis"]["review_id"] == 5
+    assert receipt["local_ci_evidence"] == {"head_sha": "a" * 40, "checks": {"local-verification": {
+        "command": "python -m pytest -q", "passed": 133, "output_sha256": "4" * 64}}}
+
+
+@pytest.mark.platforms("linux")
+def test_empty_required_merged_basis_completes_distinct(github):
+    github["merged"] = True
+    ok, receipt = _complete_with_no_required(github)
+    assert ok
+    assert receipt["classification"] == "no_required_checks"
+    assert receipt["acceptance_basis"] == {"kind": "merged"}
+
+
+@pytest.mark.platforms("linux")
+def test_empty_required_without_basis_refuses(github):
+    github["reviews"] = [{"id": 5, "user": {"id": 20}, "state": "DISMISSED",
+                          "commit_id": github["head"]}]
+    ok, receipt = _complete_with_no_required(github)
+    assert not ok
+    assert receipt["classification"] == "missing"
+    assert "acceptance_basis" not in receipt and "local_ci_evidence" not in receipt
+
+
+@pytest.mark.platforms("linux")
+def test_empty_required_without_evidence_refuses(github):
+    ok, receipt = _complete_with_no_required(github, evidence=None)
+    assert not ok
+    assert receipt["classification"] == "missing"
+    assert "acceptance_basis" not in receipt and "local_ci_evidence" not in receipt
+
+
+@pytest.mark.platforms("linux")
+def test_empty_required_with_vacuous_evidence_refuses(github):
+    """checks:{} records no verification, so it refuses exactly like a missing receipt."""
+    ok, receipt = _complete_with_no_required(github, {"head_sha": github["head"], "checks": {}})
+    assert not ok
+    assert receipt["classification"] == "missing"
+    assert receipt["detail"] == ("No repository-required checks are configured; explicitly use a "
+                                 "local-only contract for non-CI tasks.")
+    assert "acceptance_basis" not in receipt and "local_ci_evidence" not in receipt
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("bad_check", [
+    {"command": "   ", "passed": 3, "output_sha256": "4" * 64},
+    {"command": "python -m pytest -q", "passed": 0, "output_sha256": "4" * 64},
+    {"command": "python -m pytest -q", "passed": 3, "output_sha256": "not-a-digest"},
+])
+def test_empty_required_with_malformed_entry_refuses(github, bad_check):
+    ok, receipt = _complete_with_no_required(
+        github, {"head_sha": github["head"], "checks": {"local-verification": bad_check}})
+    assert not ok
+    assert receipt["classification"] == "missing"
+    assert "acceptance_basis" not in receipt and "local_ci_evidence" not in receipt
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("fault", ["self", "stale", "nondefault_base"])
+def test_empty_required_rejects_ineligible_review_basis(github, fault):
+    """Self, stale-commit, and non-default-base reviews are not an independent
+    ACCEPT basis on the empty-required path: each refuses with the missing receipt."""
+    review = {"id": 5, "user": {"id": 20}, "state": "APPROVED", "commit_id": github["head"]}
+    github["reviews"] = [review]
+    if fault == "self":
+        review["user"]["id"] = 10
+    elif fault == "stale":
+        review["commit_id"] = "b" * 40
+    elif fault == "nondefault_base":
+        github["default_branch"] = "another-branch"
+    ok, receipt = _complete_with_no_required(github)
+    assert not ok
+    assert receipt["classification"] == "missing"
+    assert "acceptance_basis" not in receipt and "local_ci_evidence" not in receipt
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("evidence", [
+    {}, {"head_sha": "b" * 40}, {"head_sha": "a" * 40, "checks": {}},
+    {"head_sha": "a" * 40, "checks": {"required": {"command": "pytest", "passed": True, "output_sha256": "1" * 64}}},
+    {"head_sha": "a" * 40, "checks": {"required": {"command": "pytest", "passed": 12, "output_sha256": "missing"}}},
+])
+def test_infra_dead_requires_complete_local_evidence(github, evidence):
+    github["merged"] = True
+    ok, receipt, _ = _complete_with_local_evidence(github, evidence)
+    assert not ok
+    assert receipt["classification"] == "ci_unavailable"
+    assert "local_ci_evidence" not in receipt
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("fault", [None, "self", "stale", "withdrawn", "changes_requested", "nondefault_base"])
+def test_open_infra_dead_requires_independent_exact_head_accept(github, fault):
+    review = {"id": 5, "user": {"id": 20}, "state": "APPROVED", "commit_id": github["head"]}
+    github["reviews"] = [review]
+    if fault == "self":
+        review["user"]["id"] = 10
+    elif fault == "stale":
+        review["commit_id"] = "b" * 40
+    elif fault == "withdrawn":
+        review["state"] = "DISMISSED"
+    elif fault == "changes_requested":
+        github["reviews"].append({**review, "id": 6, "state": "CHANGES_REQUESTED"})
+    elif fault == "nondefault_base":
+        github["default_branch"] = "another-branch"
+    ok, receipt, _ = _complete_with_local_evidence(github)
+    assert ok is (fault is None)
+    if ok:
+        assert receipt["acceptance_basis"]["review_id"] == 5
 # --- #122689: acceptance must read the repo as the ASSIGNEE profile's gh login ---
 
 @pytest.mark.platforms("posix")

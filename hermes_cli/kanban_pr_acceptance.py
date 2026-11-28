@@ -11,13 +11,30 @@ org's private repos (#122689).
 from __future__ import annotations
 
 import json
+import logging
 import re
 import subprocess
 from pathlib import Path
 from urllib.parse import quote
 
+_log = logging.getLogger(__name__)
+
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _PR = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)")
+_SHA = re.compile(r"[0-9a-f]{40}")
+_ACTIONS_APP = 15368
+_PRE_RUN_FAILURES = {
+    "The job was not started because recent account payments have failed or your spending "
+    "limit needs to be increased. Please check the 'Billing & plans' section in your settings":
+        ({"failure"}, "billing_or_quota"),
+    "The job was not acquired by Runner of type hosted even after multiple attempts":
+        ({"failure", "cancelled"}, "no_hosted_runner"),
+}
+# Free-plan private repos answer GET rules/branches/{branch} with HTTP 403 and
+# exactly this plan-gate body. It proves nothing about the login's grants, so
+# only this message on only this endpoint is forgiven; every other 401/403/404
+# stays fail-closed (#149143).
+_PLAN_GATE_MESSAGE = "Upgrade to GitHub Pro or make this repository public"
 
 
 def validate_contract(value: str | None) -> str:
@@ -43,9 +60,10 @@ def _api(endpoint: str, *, query: str | None = None, paginate: bool = False,
         # 401/403/404 = the login cannot see this repository (wrong profile identity
         # or missing grant), not a transient API failure. Persist only the status
         # code + endpoint, never gh's stderr (credentials/host details).
-        denied = re.search(r"HTTP (40[134])", exc.stderr or "")
+        denied = re.search(r"HTTP 40([134])", exc.stderr or "")
         if denied:
-            raise _GateAuthError(f"HTTP {denied[1]} on {endpoint.split('?')[0]}") from None
+            raise _GateAuthError(f"HTTP 40{denied[1]} on {endpoint.split('?')[0]}",
+                                 status=int(f"40{denied[1]}"), body=exc.stderr or "") from None
         if exc.returncode == 4:  # gh's authentication-required exit: this profile has no login
             raise _GateAuthError(f"gh has no login for {endpoint.split('?')[0]}") from None
         raise
@@ -59,6 +77,11 @@ class _GateAuthError(RuntimeError):
     """gh was refused at HTTP 401/403/404 (or GraphQL returned no repository):
     this profile's login cannot see the repo — an identity problem to fix, not
     an infrastructure blip to retry."""
+
+    def __init__(self, message: str, *, status: int | None = None, body: str = ""):
+        super().__init__(message)
+        self.status = status
+        self.body = body
 
 
 # Every key gh can read a login from, github.com and GitHub Enterprise alike. All of them are
@@ -137,9 +160,14 @@ def _assignee_profile_home(assignee: str | None) -> str | None:
 
 def collect_acceptance(contract: str, published_pr: str | None,
                        assignee: str | None = None) -> dict:
+    return _collect_acceptance(contract, published_pr, assignee)
+
+
+def _collect_acceptance(contract: str, published_pr: str | None, assignee: str | None,
+                        *, local_ci_evidence: object = None) -> dict:
     receipt = {"ok": False, "classification": "missing", "head_sha": None,
                "pr_url": published_pr, "checks": [],
-               "recovery": "Fix required failures, rerun infrastructure checks or wait, then retry completion. "
+               "recovery": "Fix required failures or verify infrastructure availability, then retry completion. "
                            "Use kanban_block if human input is needed; receipts remain on the task event log."}
     try:
         profile_home = _assignee_profile_home(assignee)
@@ -156,16 +184,25 @@ def collect_acceptance(contract: str, published_pr: str | None,
         repository = _api("graphql", query=query, profile_home=profile_home)["data"]["repository"]
         if repository is None:
             # A private repo the login cannot read resolves to null, not an error.
-            raise _GateAuthError(f"HTTP 404 on graphql {repo}")
+            raise _GateAuthError(f"HTTP 404 on graphql {repo}", status=404) from None
         pr = repository["pullRequest"]
         sha, branch = pr["headRefOid"], pr["baseRefName"]
         receipt["head_sha"] = sha
-        if not re.fullmatch(r"[0-9a-f]{40}", sha) or pr["state"] not in {"OPEN", "MERGED"}:
+        if not _SHA.fullmatch(sha) or pr["state"] not in {"OPEN", "MERGED"}:
             raise ValueError("PR is closed or current head is unavailable")
         protection = (pr.get("baseRef") or {}).get("branchProtectionRule") or {}
         required = {(r["context"], (r.get("app") or {}).get("databaseId")) for r in protection.get("requiredStatusChecks", [])}
-        rules = _api(f"repos/{repo}/rules/branches/{quote(branch, safe='')}?per_page=100",
-                     paginate=True, profile_home=profile_home)
+        rules_endpoint = f"repos/{repo}/rules/branches/{quote(branch, safe='')}?per_page=100"
+        try:
+            rules = _api(rules_endpoint, paginate=True, profile_home=profile_home)
+        except _GateAuthError as exc:
+            if exc.status == 403 and _PLAN_GATE_MESSAGE in (exc.body or ""):
+                # Free-plan private repos have no rulesets endpoint; the GraphQL
+                # branchProtectionRule above remains the required-checks source.
+                _log.debug("rules endpoint plan-gated for %s; continuing with GraphQL-derived required set", repo)
+                rules = []
+            else:
+                raise
         for page in rules:
             for rule in page:
                 if rule["type"] == "required_status_checks":
@@ -173,16 +210,13 @@ def collect_acceptance(contract: str, published_pr: str | None,
                                     for r in rule["parameters"]["required_status_checks"])
         receipt["required"] = [{"context": c, "app_id": a} for c, a in sorted(required, key=str)]
         if not required:
-            receipt["detail"] = "No repository-required checks are configured; explicitly use a local-only contract for non-CI tasks."
-            return receipt
-        pages = _api(f"repos/{repo}/commits/{sha}/check-runs?per_page=100&filter=latest",
-                     paginate=True, profile_home=profile_home)
-        runs = [run for page in pages for run in page["check_runs"]]
-        if len({r["id"] for r in runs}) != pages[0]["total_count"]:
-            raise ValueError("Incomplete check-run pagination")
+            return _no_required_receipt(repo, number, receipt, sha, branch,
+                                        local_ci_evidence, profile_home)
+        runs = _check_runs(repo, sha, "latest", profile_home)
         statuses = [{**s, "sha": sha} for page in _api(f"repos/{repo}/commits/{sha}/statuses?per_page=100",
                                                        paginate=True, profile_home=profile_home) for s in page]
         outcomes = []
+        outage_candidates = []
         for context, app_id in sorted(required, key=str):
             matching = [r for r in runs if r["name"] == context and
                         (app_id in (None, -1) or r["app"]["id"] == app_id)]
@@ -201,15 +235,36 @@ def collect_acceptance(contract: str, published_pr: str | None,
                 outcome = check.get("conclusion") if is_run else check["state"]
                 classification = _classify(check, sha, outcome, is_run)
                 outcomes.append(classification)
+                if is_run and _actions_pre_runner_candidate(check, sha):
+                    outage_candidates.append(check)
                 receipt["checks"].append({"name": context, "id": check["id"],
                     "url": check.get("html_url") or check.get("target_url"),
                     "head_sha": check.get("head_sha", check.get("sha")),
                     "classification": classification, "conclusion": outcome})
+        outage = None
+        contexts = {name for name, _ in required}
+        if (outcomes and len(outage_candidates) == len(outcomes)
+                and not contexts.intersection(s["context"] for s in statuses)):
+            outage = _unavailable_checks(repo, sha, required, outage_candidates, profile_home)
         # Re-read after all pages: old-head successes are never transferable.
-        current = _api(f"repos/{repo}/pulls/{number}", profile_home=profile_home)
-        if current["head"]["sha"] != sha or current["base"]["ref"] != branch or (current["state"] == "closed" and not current.get("merged")):
+        endpoint = f"repos/{repo}/pulls/{number}"
+        current = _api(endpoint, profile_home=profile_home)
+        basis = None
+        if outage and _current_pr(current, sha, branch):
+            basis = _local_acceptance_basis(repo, number, current, sha, profile_home)
+            if basis and basis["kind"] == "independent_accept":
+                # The review was read against this base revision; recheck before trusting it.
+                recheck = _api(endpoint, profile_home=profile_home)
+                if (recheck["base"].get("sha") != current["base"].get("sha")
+                        or not _default_base(recheck)):
+                    receipt.update(classification="stale", detail="PR base changed while collecting review evidence; retry.")
+                    return receipt
+                current = recheck
+        if not _current_pr(current, sha, branch):
             receipt.update(classification="stale", detail="PR head/base changed while collecting evidence; retry.")
             return receipt
+        if outage:
+            return _local_receipt(receipt, outage, basis, local_ci_evidence)
         receipt["classification"] = next((x for x in outcomes if x != "success"), "missing" if not outcomes else "success")
         receipt["ok"] = receipt["classification"] == "success"
         return receipt
@@ -223,6 +278,207 @@ def collect_acceptance(contract: str, published_pr: str | None,
         # Never persist gh stderr (credentials/host details); the failed phase is actionable.
         receipt.update(classification="infra", detail="GitHub acceptance evidence unavailable or incomplete; check gh authentication/API access and retry.")
         return receipt
+
+
+def _current_pr(pr: dict, sha: str, branch: str) -> bool:
+    return (pr["head"]["sha"] == sha and pr["base"]["ref"] == branch
+            and not (pr["state"] == "closed" and not pr.get("merged")))
+
+
+def _check_runs(repo: str, sha: str, filter_: str, profile_home: str | None) -> list[dict]:
+    pages = _api(f"repos/{repo}/commits/{sha}/check-runs?per_page=100&filter={filter_}",
+                 paginate=True, profile_home=profile_home)
+    runs = [run for page in pages for run in page["check_runs"]]
+    if len(runs) != len({r["id"] for r in runs}) or len(runs) != pages[0]["total_count"]:
+        raise ValueError("Incomplete check-run pagination")
+    return runs
+
+
+def _actions_pre_runner_candidate(run: dict, sha: str) -> bool:
+    return (run.get("head_sha") == sha and run.get("status") == "completed"
+            and run.get("conclusion") in {"failure", "cancelled"}
+            and run["app"].get("id") == _ACTIONS_APP and run["app"].get("slug") == "github-actions")
+
+
+def _unavailable_checks(repo: str, sha: str, required: set, latest: list[dict],
+                        profile_home: str | None) -> dict | None:
+    # A pre-run billing failure on a later attempt must not conceal an earlier code verdict.
+    history = [run for run in _check_runs(repo, sha, "all", profile_home)
+               if any(name == run["name"] and app in (None, -1, run["app"]["id"]) for name, app in required)]
+    if not {r["id"] for r in latest} <= {r["id"] for r in history}:
+        return None
+    jobs = {}
+    for run in history:
+        job = _pre_runner_failure(repo, sha, run, profile_home)
+        if job is None:
+            return None
+        jobs[run["id"]] = job
+    return jobs
+
+
+def _pre_runner_failure(repo: str, sha: str, run: dict, profile_home: str | None) -> dict | None:
+    if not _actions_pre_runner_candidate(run, sha):
+        return None
+    match = re.fullmatch(rf"https://github\.com/{re.escape(repo)}/actions/runs/([1-9][0-9]*)/job/([1-9][0-9]*)",
+                         run.get("details_url") or "", re.IGNORECASE)
+    if not match:
+        return None
+    run_id, job_id = int(match[1]), int(match[2])
+    job = _api(f"repos/{repo}/actions/jobs/{job_id}", profile_home=profile_home)
+    check_url = f"https://api.github.com/repos/{repo}/check-runs/{run['id']}"
+    if (job.get("id") != job_id or job.get("run_id") != run_id or job.get("head_sha") != sha or job.get("name") != run["name"]
+            or (job.get("check_run_url") or "").casefold() != check_url.casefold()
+            or job.get("status") != "completed" or job.get("conclusion") != run["conclusion"]
+            or job.get("runner_id") != 0 or job.get("runner_name") != "" or job.get("steps") != []):
+        return None
+    pages = _api(f"repos/{repo}/check-runs/{run['id']}/annotations?per_page=100",
+                 paginate=True, profile_home=profile_home)
+    annotations = [annotation for page in pages for annotation in page]
+    if len(annotations) != 1 or (run.get("output") or {}).get("annotations_count") != 1:
+        return None
+    annotation = annotations[0]
+    if annotation.get("path") != ".github" or annotation.get("annotation_level") != "failure":
+        return None
+    classification = _PRE_RUN_FAILURES.get(annotation.get("message"))
+    if classification and run["conclusion"] in classification[0]:
+        return {"reason": classification[1], "actions_job": {
+            "run_id": run_id, "job_id": job_id, "runner_id": job["runner_id"],
+            "executed_steps": len(job["steps"]),
+        }}
+    return None
+
+
+def _default_base(pr: dict) -> bool:
+    base = pr["base"]
+    return base["ref"] == (base.get("repo") or {}).get("default_branch")
+
+
+def _local_acceptance_basis(repo: str, number: int, pr: dict, sha: str,
+                            profile_home: str | None) -> dict | None:
+    if pr["state"] == "closed" and pr.get("merged") is True:
+        return {"kind": "merged"}
+    if pr["state"] != "open":
+        return None
+    base_sha = pr["base"].get("sha")
+    author = (pr.get("user") or {}).get("id")
+    if not _default_base(pr) or not _SHA.fullmatch(base_sha or "") or not author:
+        return None
+    reviews = _api(f"repos/{repo}/pulls/{number}/reviews?per_page=100",
+                   paginate=True, profile_home=profile_home)
+    latest = {}
+    # GitHub returns these in chronological order; comments are not verdicts.
+    for page in reviews:
+        for review in page:
+            if review["state"] in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"} and review.get("user"):
+                latest[review["user"]["id"]] = review
+    for reviewer, review in latest.items():
+        if (reviewer != author and review["state"] == "APPROVED" and review["commit_id"] == sha):
+            return {"kind": "independent_accept", "review_id": review["id"], "reviewer_id": reviewer,
+                    "implementer_id": author, "policy_base_sha": base_sha}
+    return None
+
+
+def _no_required_receipt(repo: str, number: int, receipt: dict, sha: str, branch: str,
+                         evidence: object, profile_home: str | None) -> dict:
+    """Empty required set on a PR contract: complete only on an independent
+    exact-head ACCEPT basis plus recorded local evidence, under a distinct
+    classification — never success, never ci_unavailable. Without both, refuse
+    exactly as before (a local-only contract owns non-CI tasks)."""
+    endpoint = f"repos/{repo}/pulls/{number}"
+    current = _api(endpoint, profile_home=profile_home)
+    basis = _local_acceptance_basis(repo, number, current, sha, profile_home) \
+        if _current_pr(current, sha, branch) else None
+    if basis and basis["kind"] == "independent_accept":
+        # The review was read against this base revision.
+        recheck = _api(endpoint, profile_home=profile_home)
+        if (recheck["base"].get("sha") != current["base"].get("sha")
+                or not _default_base(recheck)):
+            receipt.update(classification="stale", detail="PR base changed while collecting review evidence; retry.")
+            return receipt
+        current = recheck
+    if not _current_pr(current, sha, branch):
+        receipt.update(classification="stale", detail="PR head/base changed while collecting evidence; retry.")
+        return receipt
+    if basis is not None and _validated_no_required_evidence(evidence, sha) is not None:
+        return _local_receipt(receipt, {}, basis, evidence, classification="no_required_checks")
+    receipt["detail"] = "No repository-required checks are configured; explicitly use a local-only contract for non-CI tasks."
+    return receipt
+
+
+def _local_receipt(receipt: dict, outage: dict, basis: dict | None, evidence: object,
+                   *, classification: str = "ci_unavailable") -> dict:
+    if classification == "no_required_checks":
+        unbased = ("No repository-required checks are configured; a merge or independent exact-head ACCEPT "
+                   "is required, or use a local-only contract for non-CI tasks.")
+        unevidenced = ("No repository-required checks are configured; complete local evidence for the exact head "
+                       "is required, or use a local-only contract for non-CI tasks.")
+        accepted = ("No repository-required checks are configured; accepted on a merge or independent exact-head "
+                    "ACCEPT with recorded equivalent local verification, not hosted CI success.")
+    else:
+        unbased = "Hosted CI did not start; a merge or independent exact-head ACCEPT is required."
+        unevidenced = "Hosted CI did not start; complete local evidence for every required check is required."
+        accepted = "Hosted CI did not start; accepted with recorded equivalent local verification, not hosted CI success."
+    receipt["classification"] = classification
+    receipt["recovery"] = "Record equivalent exact-head local evidence and the eligible acceptance basis, then retry completion."
+    for check in receipt["checks"]:
+        check.update(outage[check["id"]], classification="ci_unavailable")
+    if not basis:
+        receipt["detail"] = unbased
+        return receipt
+    receipt["acceptance_basis"] = basis
+    if classification == "no_required_checks":
+        evidence = _validated_no_required_evidence(evidence, receipt["head_sha"])
+    else:
+        evidence = _validated_local_evidence(evidence, receipt["head_sha"], {c["name"] for c in receipt["checks"]})
+    if evidence is None:
+        receipt["detail"] = unevidenced
+        return receipt
+    receipt.update(ok=True, local_ci_evidence=evidence, detail=accepted)
+    return receipt
+
+
+def _validated_local_evidence(evidence: object, sha: str, contexts: set[str]) -> dict | None:
+    if not isinstance(evidence, dict) or evidence.get("head_sha") != sha:
+        return None
+    checks = evidence.get("checks")
+    if not isinstance(checks, dict) or checks.keys() != contexts:
+        return None
+    recorded = {}
+    for context, check in checks.items():
+        if not isinstance(check, dict):
+            return None
+        command, passed, digest = check.get("command"), check.get("passed"), check.get("output_sha256")
+        if (not isinstance(command, str) or not command.strip() or type(passed) is not int or passed < 1
+                or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+            return None
+        recorded[context] = {"command": command, "passed": passed, "output_sha256": digest}
+    return {"head_sha": sha, "checks": recorded}
+
+
+def _validated_no_required_evidence(evidence: object, sha: str) -> dict | None:
+    """Non-vacuous local evidence for the empty-required path.
+
+    The shared ``_validated_local_evidence`` keys checks off required check-run
+    names, which do not exist on this path; gating on it with an empty context set
+    would accept ``checks: {}`` vacuously. This validator requires a non-empty
+    mapping and applies the same per-entry rule (non-blank command, integer
+    passed >= 1, 64-hex output_sha256).
+    """
+    if not isinstance(evidence, dict) or evidence.get("head_sha") != sha:
+        return None
+    checks = evidence.get("checks")
+    if not isinstance(checks, dict) or not checks:
+        return None
+    recorded = {}
+    for context, check in checks.items():
+        if not isinstance(check, dict):
+            return None
+        command, passed, digest = check.get("command"), check.get("passed"), check.get("output_sha256")
+        if (not isinstance(command, str) or not command.strip() or type(passed) is not int or passed < 1
+                or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+            return None
+        recorded[context] = {"command": command, "passed": passed, "output_sha256": digest}
+    return {"head_sha": sha, "checks": recorded}
 
 
 def _record_unverifiable_status(receipt: dict, status: dict, sha: str, app_id: int) -> str:

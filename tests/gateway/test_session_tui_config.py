@@ -219,5 +219,6 @@ def test_every_config_get_reply_satisfies_the_contract_under_strict_checks(tmp_p
                            for key in _PROFILE_GET_KEYS + _SESSION_GET_KEYS}
                 return profile, session
         profile, session = asyncio.run(probe())
-    assert {key: reply['error'] for key, reply in {**profile, **session}.items() if 'error' in reply} == {}
+    for replies in (profile, session):  # separately: the session sweep repeats every profile key
+        assert {key: reply['error'] for key, reply in replies.items() if 'error' in reply} == {}
     assert profile['daybreak']['result'] == session['daybreak']['result'] == {'value': True}

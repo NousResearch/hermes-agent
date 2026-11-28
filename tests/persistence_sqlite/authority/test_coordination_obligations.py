@@ -219,3 +219,30 @@ def test_a_delivered_or_abandoned_row_keeps_no_reply_text(backend, scope_a):
         rows = conn.execute("SELECT obligation_id, state, content FROM delivery_obligations ORDER BY 1").fetchall()
     conn.close()
     assert rows == [("gone", "abandoned", ""), ("sent", "delivered", "")]
+
+
+def test_a_late_state_write_does_not_revive_a_settled_row(backend, scope_a):
+    """A blanked row brought back as 'failed' would be claimed and sent as an empty recovered reply."""
+    coord = backend.open(scope_a).coordination
+    coord.record_delivery_obligation(obligation_id="sent", session_key="k", platform="telegram", chat_id="42",
+                                     thread_id=None, content="a private reply", owner=LIVE)
+    coord.mark_obligation_delivered(obligation_id="sent")
+    coord.mark_obligation_failed(obligation_id="sent", error="late timeout")
+    with sqlite3.connect(store_for(scope_a)) as conn:
+        rows = conn.execute("SELECT state, content FROM delivery_obligations").fetchall()
+    conn.close()
+    assert rows == [("delivered", "")]
+
+
+def test_rows_settled_before_the_upgrade_lose_their_text_but_still_dedupe(backend, scope_a):
+    """Rows an older build left settled are blanked when the store opens, hashed first so dedupe still holds."""
+    session = "agent:main:telegram:dm:old"
+    seed_rows(store_for(scope_a), [ob("old", state="delivered", session_key=session, content="a private reply",
+                                      created_at=NOW - 5), ob("open", content="still owed")])
+    coord = backend.open(scope_a).coordination
+    coord.record_crash_left_reply(obligation_id="crash", session_key=session, platform="telegram", chat_id="42",
+                                  thread_id=None, content="a private reply", since=NOW - 10)
+    with sqlite3.connect(store_for(scope_a)) as conn:
+        rows = conn.execute("SELECT obligation_id, state, content FROM delivery_obligations ORDER BY 1").fetchall()
+    conn.close()
+    assert rows == [("old", "delivered", ""), ("open", "pending", "still owed")]

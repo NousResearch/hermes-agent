@@ -196,6 +196,32 @@ def test_model_flow_qwen_oauth_stale_token_shows_reauth_guidance(qwen_env, monke
     assert update_called["value"] is False
 
 
+def test_qwen_refresh_rejection_names_api_key_providers(qwen_env):
+    """A rejected refresh keeps its error code and the server body, and names the live alternatives."""
+    from hermes_cli.auth import _refresh_qwen_cli_tokens
+
+    class _Rejected:
+        status_code = 405
+        text = "blocked"
+
+    with patch("hermes_cli.auth_qwen.httpx.post", return_value=_Rejected()):
+        with pytest.raises(AuthError) as excinfo:
+            _refresh_qwen_cli_tokens(_make_qwen_tokens())
+    assert excinfo.value.code == "qwen_refresh_failed"
+    message = str(excinfo.value)
+    assert "Alibaba Cloud (Token Plan)" in message and "Response: blocked" in message
+    assert "qwen auth" not in message
+
+
+def test_qwen_relogin_command_is_the_model_picker(monkeypatch):
+    """A rejected Qwen OAuth grant cannot be re-created, so the hint sends the user to `hermes model`."""
+    monkeypatch.setattr("hermes_constants.profile_cli_selector", lambda: "")
+    from agent.turn_failure_copy import oauth_relogin_command, relogin_command_hint
+
+    assert oauth_relogin_command("qwen-oauth") == "hermes model"
+    assert relogin_command_hint("qwen-oauth") == "hermes model"
+
+
 def test_model_flow_qwen_oauth_missing_creds_points_at_api_key_providers(qwen_env, monkeypatch, capsys):
     """No oauth_creds.json: the flow names the live alternatives, not the removed `qwen auth` command."""
     from hermes_cli.model_setup_flows import _model_flow_qwen_oauth

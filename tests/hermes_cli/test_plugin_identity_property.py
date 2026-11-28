@@ -43,8 +43,9 @@ def _spellings(p: str) -> list[str]:
             f"team/{p}", f"my-{p}", f"{p}-team", "unrelated", f" {p}"]
 
 
-# (relative dir, manifest name) per tree; ``{p}`` is the plugin's catalog name. A ``None`` name is a tree
-# without a manifest; a trailing ``!`` marks a folder nobody can read.
+# (relative dir, manifest name) per tree; ``{p}`` is the plugin's catalog name, ``{old}`` its first core-era key
+# (``old-{p}`` for a plugin core never shipped). A ``None`` name is a tree without a manifest; a trailing ``!``
+# marks a folder nobody can read.
 _SHAPES = {
     "catalog": [("{p}", "{p}")],
     "fork-at-core-path": [("platforms/{p}", "my-{p}")],
@@ -57,13 +58,17 @@ _SHAPES = {
     "manifestless": [("{p}", None)],
     "catalog+unreadable": [("{p}", "{p}"), ("zz-broken!", "zz-broken")],
     "impostor": [("other-{p}", "{p}")],
+    # The home's own manifest-less dir at the core-era key beside the catalog copy: PM selects the own dir by its
+    # path, never in place of the catalog tree the loader loads under that key.
+    "catalog+own-dir-at-old-key": [("{p}", "{p}"), ("{old}", None)],
 }
 
 
 def _install(home: Path, shape: str, plugin: str) -> list[Path]:
     trees = []
+    old = (_old_names(plugin) or [f"old-{plugin}"])[0]
     for rel, name in _SHAPES[shape]:
-        tree = home / "plugins" / rel.format(p=plugin).rstrip("!")
+        tree = home / "plugins" / rel.format(p=plugin, old=old).rstrip("!")
         tree.mkdir(parents=True, exist_ok=True)
         if name is not None:
             (tree / "plugin.yaml").write_text(f"name: {name.format(p=plugin)}\n", encoding="utf-8")
@@ -178,6 +183,8 @@ def test_every_plugin_list_reader_gives_the_loaders_verdict(tmp_path, monkeypatc
         ("catalog+unreadable", [p], []), ("catalog+unreadable", [], []),  # an unreadable unrelated folder
         ("impostor", [p], []),  # a flat folder claiming a bundled key from another directory name
         ("catalog+nested-same-name", [p], []),  # evicting one of two same-named trees keeps the other on
+        # the home's own dir at the core-era key never displaces the catalog plugin that key loads
+        ("catalog+own-dir-at-old-key", [old[0]], []), ("catalog+own-dir-at-old-key", [old[0]], [p]),
     ]
     failures = []
     for i in range(_CASES):

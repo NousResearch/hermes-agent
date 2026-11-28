@@ -20,6 +20,17 @@ __all__ = ["SQLiteUsageAnalytics"]
 # sessions are stored as ``local`` with the surface kept in ``created_source``.
 _LOCAL_SURFACE = " OR ({a}source = 'local' AND {a}created_source = ?)"
 
+# Insights counts describe the VISIBLE transcript: live rows and rows archived by a compaction
+# (``active = 0, compacted = 1``), never rows superseded by a rewind (``active = 0, compacted = 0``).
+# Same scope as every other transcript reader. Anchored in each WHERE clause, never after a
+# ``GROUP BY``, where SQLite silently absorbs it into the last grouping expression (#136585).
+_DISPLAY_VIEW = " AND (m.active = 1 OR m.compacted = 1)"
+# The display scope still holds a message once per generation: compaction archives the live rows
+# and re-inserts carried copies that keep the SAME ``message_uid``. Aggregates count that stable
+# identity, falling back to the row id for rows without a uid (``COUNT(DISTINCT NULL)`` would drop
+# them). The display clause stays a residual predicate, so the partial index keeps applying.
+_MESSAGE_IDENTITY = "COALESCE(m.message_uid, 'row:' || m.id)"
+
 
 def _scoped(before: str, after: str = "", *, alias: str = "s.") -> tuple[str, str]:
     """(unfiltered, source-filtered) query pair sharing one body."""
@@ -48,36 +59,46 @@ class _InsightQueries:
     _ASSISTANT_CALLS = (
         f" FROM messages m INDEXED BY {_MESSAGES_ASSISTANT_CALLS_INDEX}"
         " JOIN sessions s ON s.id = m.session_id"
-        " WHERE s.started_at >= ?"
+        " WHERE s.started_at >= ?" + _DISPLAY_VIEW
     )
+    # One row per logical message, deduplicated globally rather than per session (a compression
+    # child carries copies of the parent's rows under the same uid). ``MIN(id)`` makes SQLite's
+    # bare-column rule return the first generation's row, so each call stays with the session it
+    # happened in.
     _GET_TOOL_CALLS_ALL, _GET_TOOL_CALLS_WITH_SOURCE = _scoped(
-        "SELECT m.session_id, m.tool_calls" + _ASSISTANT_CALLS,
-        " AND m.role = 'assistant' AND m.tool_calls IS NOT NULL",
+        "SELECT session_id, tool_calls FROM ("
+        " SELECT m.session_id, m.tool_calls, MIN(m.id) AS first_id" + _ASSISTANT_CALLS,
+        " AND m.role = 'assistant' AND m.tool_calls IS NOT NULL"
+        f" GROUP BY {_MESSAGE_IDENTITY})",
     )
     _GET_SKILL_CALLS_ALL, _GET_SKILL_CALLS_WITH_SOURCE = _scoped(
-        "SELECT m.tool_calls, m.timestamp" + _ASSISTANT_CALLS,
+        "SELECT tool_calls, timestamp FROM ("
+        " SELECT m.tool_calls, m.timestamp, MIN(m.id) AS first_id" + _ASSISTANT_CALLS,
         " AND m.role = 'assistant' AND m.tool_calls IS NOT NULL"
         " AND (instr(m.tool_calls, 'skill_view') > 0"
-        " OR instr(m.tool_calls, 'skill_manage') > 0)",
+        f" OR instr(m.tool_calls, 'skill_manage') > 0) GROUP BY {_MESSAGE_IDENTITY})",
     )
+    # Tool result rows: the same identity, grouped by tool name first.
     _GET_TOOL_NAMES_ALL, _GET_TOOL_NAMES_WITH_SOURCE = _scoped(
-        """SELECT m.session_id, m.tool_name, COUNT(*) as count
-                   FROM messages m
-                   JOIN sessions s ON s.id = m.session_id
-                   WHERE s.started_at >= ?""",
-        """
-                     AND m.role = 'tool' AND m.tool_name IS NOT NULL
-                   GROUP BY m.session_id, m.tool_name""",
+        """SELECT session_id, tool_name, COUNT(*) as count FROM (
+                     SELECT m.session_id, m.tool_name, MIN(m.id) as first_id
+                     FROM messages m
+                     JOIN sessions s ON s.id = m.session_id
+                     WHERE s.started_at >= ?""" + _DISPLAY_VIEW,
+        f"""
+                       AND m.role = 'tool' AND m.tool_name IS NOT NULL
+                     GROUP BY m.tool_name, {_MESSAGE_IDENTITY})
+                   GROUP BY session_id, tool_name""",
     )
     _GET_MESSAGE_STATS_ALL, _GET_MESSAGE_STATS_WITH_SOURCE = _scoped(
-        """SELECT
-                     COUNT(*) as total_messages,
-                     SUM(CASE WHEN m.role = 'user' THEN 1 ELSE 0 END) as user_messages,
-                     SUM(CASE WHEN m.role = 'assistant' THEN 1 ELSE 0 END) as assistant_messages,
-                     SUM(CASE WHEN m.role = 'tool' THEN 1 ELSE 0 END) as tool_messages
+        f"""SELECT
+                     COUNT(DISTINCT {_MESSAGE_IDENTITY}) as total_messages,
+                     COUNT(DISTINCT CASE WHEN m.role = 'user' THEN {_MESSAGE_IDENTITY} END) as user_messages,
+                     COUNT(DISTINCT CASE WHEN m.role = 'assistant' THEN {_MESSAGE_IDENTITY} END) as assistant_messages,
+                     COUNT(DISTINCT CASE WHEN m.role = 'tool' THEN {_MESSAGE_IDENTITY} END) as tool_messages
                    FROM messages m
                    JOIN sessions s ON s.id = m.session_id
-                   WHERE s.started_at >= ?""",
+                   WHERE s.started_at >= ?""" + _DISPLAY_VIEW,
     )
     _GET_MODEL_USAGE_ALL, _GET_MODEL_USAGE_WITH_SOURCE = _scoped(
         "SELECT u.session_id, u.model, u.billing_provider, u.billing_base_url,"

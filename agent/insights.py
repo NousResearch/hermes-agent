@@ -116,7 +116,7 @@ class InsightsEngine:
         models = self._compute_model_breakdown(sessions, cutoff, source)
         return {
             "days": days, "source_filter": source, "empty": False, "generated_at": time.time(),
-            "overview": self._compute_overview(sessions, message_stats, models),
+            "overview": self._compute_overview(sessions, message_stats, models, tool_usage),
             "models": models,
             "platforms": self._compute_platform_breakdown(sessions),
             "tools": self._compute_tool_breakdown(tool_usage),
@@ -200,7 +200,8 @@ class InsightsEngine:
 
     # -------------------------------------------------------------- Compute
 
-    def _compute_overview(self, sessions: list[dict], message_stats: dict, models: Optional[list[dict]] = None) -> dict:
+    def _compute_overview(self, sessions: list[dict], message_stats: dict, models: Optional[list[dict]] = None,
+                          tool_usage: Optional[list[dict]] = None) -> dict:
         # Per-model breakdown includes auxiliary usage rows (vision/compression/
         # titles) plus reconciled residuals, while session counters carry
         # main-loop usage only — sum the breakdown when available so overview
@@ -208,8 +209,14 @@ class InsightsEngine:
         rows = models or sessions
         total_input, total_output, total_cache_read, total_cache_write = (sum(int(r.get(k) or 0) for r in rows) for k in _TOKEN_KEYS)
         total_tokens = total_input + total_output + total_cache_read + total_cache_write
-        total_tool_calls = sum(s.get("tool_call_count") or 0 for s in sessions)
-        total_messages = sum(s.get("message_count") or 0 for s in sessions)
+        # Messages and tool calls come from the same deduplicated visible tables the sections below
+        # render: the session counters follow each generation, so a compaction split across a parent
+        # and its child counts the carried transcript twice (#136585).
+        if tool_usage is None:
+            total_tool_calls = sum(s.get("tool_call_count") or 0 for s in sessions)
+        else:
+            total_tool_calls = sum(t.get("count") or 0 for t in tool_usage)
+        total_messages = message_stats.get("total_messages") or 0
         total_cost = actual_cost = 0.0
         models_with_pricing, models_without_pricing, status_counts = set(), set(), Counter()
         for s in sessions:

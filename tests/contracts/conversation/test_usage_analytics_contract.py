@@ -380,7 +380,8 @@ def test_insight_tool_call_payloads_are_the_stored_text(backend, scope_a):
     store = backend.open(scope_a)
     (payloads,) = _reads(store, "insight_tool_call_payloads")
     _seed_messages(backend, scope_a, store)
-    # CONTRACT: every assistant row with tool calls, unordered, as its stored JSON text; rows without calls are excluded.
+    # CONTRACT: every visible assistant message with tool calls, once per logical message, unordered, as its stored JSON
+    # text; rows without calls are excluded.
     assert _bag(payloads(started_since=C)) == _bag([
         {"session_id": "m-cli", "tool_calls": CLI_CALLS},
         {"session_id": "m-local", "tool_calls": LOCAL_CALLS},
@@ -408,11 +409,12 @@ def test_insight_message_stats_over_rows_and_over_none(backend, scope_a):
     store = backend.open(scope_a)
     (stats,) = _reads(store, "insight_message_stats")
     _seed_messages(backend, scope_a, store)
-    # CONTRACT: one row counting every message of the window's sessions and its user, assistant and tool rows.
+    # CONTRACT: one row counting the visible logical messages of the window's sessions and their user, assistant and tool
+    # messages (a compaction's archived row and its live copy share a message_uid and count once).
     assert stats(started_since=C) == {"total_messages": 10, "user_messages": 2, "assistant_messages": 4, "tool_messages": 4}
     assert stats(started_since=C, source="cli") == {"total_messages": 8, "user_messages": 2, "assistant_messages": 3, "tool_messages": 3}
     assert stats(started_since=C, source="telegram") == {"total_messages": 2, "user_messages": 0, "assistant_messages": 1, "tool_messages": 1}
-    none = {"total_messages": 0, "user_messages": None, "assistant_messages": None, "tool_messages": None}
-    # CONTRACT: over no rows the count is 0 and the per-role sums None.
+    none = {"total_messages": 0, "user_messages": 0, "assistant_messages": 0, "tool_messages": 0}
+    # CONTRACT: over no rows every count is 0.
     assert stats(started_since=C, source="nope") == none
     assert stats(started_since=FAR) == none

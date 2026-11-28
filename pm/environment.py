@@ -268,10 +268,11 @@ def _run_streaming(command: list[str], *, cwd: Path, env: dict[str, str],
         raise
     finally:
         pipe.close()
-    tail_lower = tail.lower()
-    missing = [marker for marker in (conflict, transport) if marker and marker not in tail_lower]
-    if missing:
-        prefix = "\n".join(missing) + "\n"
+    observed = [marker for marker in (conflict, transport) if marker]
+    if any(marker not in tail.lower() for marker in observed):
+        # Restore every observed marker, not only the missing ones: the room the prefix takes
+        # comes off the head of the tail, where the other marker may be sitting.
+        prefix = "\n".join(observed) + "\n"
         tail = prefix + tail[-(2000 - len(prefix)):]
     return subprocess.CompletedProcess(command, code, "", tail)
 

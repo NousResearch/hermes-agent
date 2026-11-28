@@ -281,6 +281,44 @@ def test_streamed_output_preserves_transport_and_conflict_markers_independently(
     assert isinstance(classify_uv_failure("sync", 1, both_build.stderr), BuildFailure)
 
 
+@pytest.mark.parametrize(
+    ("evicted", "tail_head", "exc_type"),
+    [
+        ("failed to download", "no solution found", ResolutionConflict),
+        ("the build backend returned an error", "failed to fetch", BuildFailure),
+    ],
+)
+def test_streamed_output_keeps_a_marker_that_opens_the_tail_when_restoring_an_evicted_one(
+        tmp_path, evicted, tail_head, exc_type):
+    """Room for a restored marker comes off the head of the tail; a marker sitting there survives too.
+
+    Losing ``no solution found`` there read a resolver conflict as a download failure: an online
+    Windows sync copied the full cache, retried offline, and reported a plain InstallError.
+    """
+    script = tmp_path / "emit.py"
+    script.write_text(
+        "import sys\n"
+        "print(sys.argv[1])\n"
+        "print('X' * 3500)\n"
+        "head = sys.argv[2] + '\\n'\n"
+        "sys.stdout.write(head + 'Y' * (2000 - len(head)))\n"
+        "raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+
+    result = _run_streaming(
+        [sys.executable, str(script), evicted, tail_head],
+        cwd=tmp_path, env=dict(os.environ), timeout=30, output=io.StringIO(),
+    )
+
+    lowered = result.stderr.lower()
+    assert len(result.stderr) <= 2000
+    assert evicted in lowered
+    assert tail_head in lowered
+    assert _is_transport_failure(result) is False
+    assert isinstance(classify_uv_failure("sync", 1, result.stderr), exc_type)
+
+
 def _selective_env(tmp_path: Path, cache: Path, *, output=None, offline: bool = False, selective: bool = True) -> PythonEnvironment:
     return PythonEnvironment(
         uv=tmp_path / "uv",

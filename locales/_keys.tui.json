@@ -1176,6 +1176,7 @@
   "slashCmd.subscription.openBrowserFailedPortal",
   "slashCmd.subscription.openingManage",
   "slashCmd.subscription.openingPortal",
+  "slashCmd.topup.billingUsage",
   "slashCmd.topup.charge.authenticationRequired",
   "slashCmd.topup.charge.cardDeclined",
   "slashCmd.topup.charge.couldNotCheck",

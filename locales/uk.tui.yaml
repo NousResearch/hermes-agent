@@ -1229,6 +1229,7 @@ slashCmd.topup.error.sessionRevoked: "Ваш сеанс завершено. Ви
 slashCmd.topup.error.stripeUnavailable: "🟡 У Stripe зараз неполадки — спробуйте знову трохи згодом{0}."
 slashCmd.topup.error.upgradeCapExceeded: "🔴 Досягнуто денного ліміту змін плану (5 на організацію) — спробуйте завтра або керуйте цим на порталі."
 slashCmd.topup.notLoggedIn: "💳 Ви не ввійшли в Nous Portal — виконайте /portal, щоб увійти, а потім /topup."
+slashCmd.topup.billingUsage: "використання: /billing [topup|upgrade]"
 slashCmd.topup.openingPortal: "Відкриваємо портал: {0}"
 slashCmd.topup.validate.invalid: "Введіть суму в доларах, напр. 100 (не більше 2 знаків після коми)."
 slashCmd.topup.validate.maximum: "Максимум — ${0}."

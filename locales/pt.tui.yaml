@@ -1229,6 +1229,7 @@ slashCmd.topup.error.sessionRevoked: "Sua sessão foi desconectada. Execute /por
 slashCmd.topup.error.stripeUnavailable: "🟡 O Stripe está com problemas neste momento — tente novamente em breve{0}."
 slashCmd.topup.error.upgradeCapExceeded: "🔴 Limite diário de mudanças de plano atingido (5 por org) — tente amanhã ou gerencie isso no portal."
 slashCmd.topup.notLoggedIn: "💳 Não conectado ao Nous Portal — execute /portal para entrar e depois /topup."
+slashCmd.topup.billingUsage: "uso: /billing [topup|upgrade]"
 slashCmd.topup.openingPortal: "Abrindo o portal: {0}"
 slashCmd.topup.validate.invalid: "Digite um valor em dólares, ex.: 100 (no máximo 2 casas decimais)."
 slashCmd.topup.validate.maximum: "O máximo é US$ {0}."

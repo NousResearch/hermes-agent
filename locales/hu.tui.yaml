@@ -1229,6 +1229,7 @@ slashCmd.topup.error.sessionRevoked: "A munkameneted ki lett jelentkeztetve. Fut
 slashCmd.topup.error.stripeUnavailable: "🟡 A Stripe épp akadozik — próbáld újra kicsit később{0}."
 slashCmd.topup.error.upgradeCapExceeded: "🔴 Elérted a napi csomagváltási limitet (5 szervezetenként) — próbáld újra holnap, vagy kezeld a portálon."
 slashCmd.topup.notLoggedIn: "💳 Nincs bejelentkezve a Nous Portalra — futtasd a /portal parancsot a bejelentkezéshez, majd a /topup parancsot."
+slashCmd.topup.billingUsage: "használat: /billing [topup|upgrade]"
 slashCmd.topup.openingPortal: "Portál megnyitása: {0}"
 slashCmd.topup.validate.invalid: "Adj meg egy dollárösszeget, pl. 100 (legfeljebb 2 tizedesjegy)."
 slashCmd.topup.validate.maximum: "A maximum ${0}."

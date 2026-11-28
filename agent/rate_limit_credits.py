@@ -7,20 +7,13 @@ import logging
 import os
 from typing import Any
 
+from agent.credits_tracker import is_nous_route
 from utils import is_truthy_value
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
 logger = logging.getLogger("run_agent")
 
 
-
-def _is_nous_agent(agent) -> bool:
-    """True for the Nous provider (or a route to a nousresearch.com host)."""
-    if (getattr(agent, "provider", "") or "").strip().lower() == "nous":
-        return True
-    from utils import base_url_host_matches
-    base_url = str(getattr(agent, "base_url", "") or "")
-    return bool(base_url) and base_url_host_matches(base_url, "nousresearch.com")
 
 def _response_headers(http_response: Any):
     """Headers of a response, or None when there is nothing to parse."""
@@ -118,7 +111,7 @@ class RateLimitCreditsMixin:
                             "(miss — producer off / non-Nous path / >TTL stale)")
             return
 
-        if state.is_usage_window and not _is_nous_agent(self):
+        if state.is_usage_window and not is_nous_route(self):
             return  # window headers from any other upstream are ignored (no window UI, no Keep going button)
         if state.is_usage_window and not any(k.lower() == "x-nous-credits-purchased-micros" for k in headers):
             # A refused request's headers omit the top-up balance: keep the last known one, not "no credits".
@@ -203,7 +196,7 @@ class RateLimitCreditsMixin:
             # single chokepoint.
             _remember_shown_band(getattr(self, "session_id", None), latch.get("usage_band"))
             from agent.credits_tracker import remember_shown_notices
-            remember_shown_notices(session_id, latch)
+            remember_shown_notices(session_id, (n.key for n in to_show), to_clear)
         except Exception:
             logger.warning("credits notice evaluation/emit failed", exc_info=True)
 
@@ -213,7 +206,7 @@ class RateLimitCreditsMixin:
         carry no ``x-nous-credits-*`` headers, and a return to Nous re-seeds). Still on Nous: the policy re-runs
         for the new model (a free model lifts the depleted line). Never raises."""
         try:
-            if _is_nous_agent(self):
+            if is_nous_route(self):
                 self._emit_credits_notices()
                 return
             from agent.credits_tracker import clear_off_route_notices, new_credits_latch

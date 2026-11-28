@@ -1229,6 +1229,7 @@ slashCmd.topup.error.sessionRevoked: "Ihre Sitzung wurde abgemeldet. Führen Sie
 slashCmd.topup.error.stripeUnavailable: "🟡 Stripe hat gerade Probleme — versuchen Sie es in Kürze erneut{0}."
 slashCmd.topup.error.upgradeCapExceeded: "🔴 Tägliches Limit für Tarifwechsel erreicht (5 pro Org) — versuchen Sie es morgen erneut oder verwalten Sie dies im Portal."
 slashCmd.topup.notLoggedIn: "💳 Nicht bei Nous Portal angemeldet — führen Sie /portal zum Anmelden aus, dann /topup."
+slashCmd.topup.billingUsage: "Verwendung: /billing [topup|upgrade]"
 slashCmd.topup.openingPortal: "Portal wird geöffnet: {0}"
 slashCmd.topup.validate.invalid: "Geben Sie einen Dollarbetrag ein, z. B. 100 (max. 2 Nachkommastellen)."
 slashCmd.topup.validate.maximum: "Maximum ist ${0}."

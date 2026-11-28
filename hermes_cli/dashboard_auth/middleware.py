@@ -279,11 +279,11 @@ async def _serve_bearer(request: Request, call_next: Callable[[Request], Awaitab
     return _unauth_response(request, reason="invalid_or_expired_session")
 
 
-def _verify_request_auth(request: Request) -> Session | None:
+async def _verify_request_auth(request: Request) -> Session | None:
     """Trusted-request auth: try every ``supports_request_auth`` provider.
 
-    Request-scoped analog of ``_verify_access_token``. Called when a protected
-    request carries no valid session cookie (and has already passed the
+    Request-scoped analog of ``_verify_access_token``. Called for a protected
+    request that carries no valid session cookie (and has already passed the
     bearer path). Each trusted-request provider vouches for the caller from
     the request context — e.g. an ``X-Remote-User`` header set by an
     authenticated reverse proxy — and MUST independently confirm the request
@@ -295,11 +295,16 @@ def _verify_request_auth(request: Request) -> Session | None:
     surfaces as 503, mirroring the bearer/cookie paths). There is no refresh:
     a trusted-request credential is per-request, so every request is verified
     fresh.
+
+    Providers run in the threadpool, like ``_attempt_refresh``: verifying a
+    signed assertion (Cloudflare Access, IAP, ALB, Pomerium) is RSA work and
+    may fetch the issuer's keys, neither of which belongs on the event loop.
     """
     unreachable_provider: str | None = None
     for provider in list_request_auth_providers():
         try:
-            session = provider.verify_request_auth(request=request)
+            session = await run_in_threadpool(
+                provider.verify_request_auth, request=request)
         except ProviderError as err:
             _log.warning(
                 "dashboard-auth: provider %r unreachable during request auth: %s",
@@ -373,7 +378,7 @@ async def gated_auth_middleware(
         # it cannot confirm the request came from a trusted proxy, and we fall through normally;
         # the credential is per-request, so there is no refresh.
         try:
-            request_auth_session = _verify_request_auth(request)
+            request_auth_session = await _verify_request_auth(request)
         except ProviderError as e:
             # A trusted-request provider's backing store was unreachable and none accepted the
             # request — transient outage, not 401.
@@ -406,6 +411,21 @@ async def gated_auth_middleware(
             # Uncertain (provider unreachable), not rejected: keep the cookies.
             return unreachable_response(str(e))
         if refreshed is None:
+            # The cookies are dead, but a trusted-request provider may still be
+            # able to vouch for this request: bouncing to /login would sign out
+            # a user the proxy has authenticated (and cost a POST its body).
+            try:
+                request_auth_session = await _verify_request_auth(request)
+            except ProviderError as e:
+                return unreachable_response(str(e))
+            if request_auth_session is not None:
+                request.state.session = request_auth_session
+                response = await call_next(request)
+                # The session cookies can never be refreshed, so drop them
+                # rather than making every later request pay for them.
+                clear_session_cookies(
+                    response, prefix=prefix_from_request(request), gateway=gateway)
+                return response
             return _session_expired_response(request)
         return await _serve_refreshed(request, call_next, *refreshed)
 

@@ -477,3 +477,65 @@ class TestRegistration:
         message = web_server._no_auth_provider_message("0.0.0.0")
         assert "remote_user: " in message
         assert "trusted_proxies" in message
+
+
+class _ThreadRecordingReqProvider(_BaseReqProvider):
+    """Request-auth provider that records the thread its verification ran on."""
+
+    name = "thread-req"
+    display_name = "Thread Recording Request Auth"
+
+    def __init__(self) -> None:
+        self.thread = None
+
+    def verify_request_auth(self, *, request):
+        import threading
+
+        self.thread = threading.current_thread()
+        return Session(
+            user_id="threaded", email="", display_name="threaded", org_id="",
+            provider=self.name, expires_at=int(time.time()) + 3600,
+            access_token="", refresh_token="",
+        )
+
+
+class TestEventLoopSafety:
+    def test_provider_runs_in_the_threadpool(self):
+        """A signed-assertion provider does RSA work and may fetch keys, so it must
+        not run on the event loop thread."""
+        import threading
+
+        provider = _ThreadRecordingReqProvider()
+        with _gated_app(provider):
+            resp, called = _run_gate(_make_request())
+        assert resp.status_code == 200 and called == [1]
+        assert provider.thread is not None
+        assert provider.thread is not threading.main_thread()
+
+
+class TestStaleCookieFallback:
+    def test_dead_session_cookies_still_vouch_from_the_header(self, request_auth_gate):
+        """A user the proxy authenticated must not be signed out by leftover
+        dashboard cookies that can no longer be refreshed."""
+        resp, called = _run_gate(
+            _make_request(
+                cookie="__Host-hermes_session_at=stale; __Host-hermes_session_rt=stale",
+                **{
+                    "X-Remote-User": "ryan",
+                    "X-Remote-User-Secret": "sec-no-colon-xxxxxxxx",
+                },
+            )
+        )
+        assert called == [1]
+        assert resp.status_code == 200
+        # The cookies can never be refreshed, so they are cleared on the way out
+        assert "hermes_session_at" in resp.headers.get("set-cookie", "")
+
+    def test_dead_session_cookies_without_a_header_still_bounce(self, request_auth_gate):
+        resp, called = _run_gate(
+            _make_request(
+                cookie="__Host-hermes_session_at=stale; __Host-hermes_session_rt=stale"
+            )
+        )
+        assert called == []
+        assert resp.status_code in (302, 401)

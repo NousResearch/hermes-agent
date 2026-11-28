@@ -883,10 +883,21 @@ app.include_router(_dashboard_auth_router)
 mount_spa(app)
 
 
-#: Bundled dashboard-auth provider modules whose ``LAST_SKIP_REASON`` explains an
-#: installed-but-unconfigured provider in the gate's "no providers" refusal.
+#: Fallback list of the bundled dashboard-auth providers. The real list is read
+#: from the installed plugin manifests, so a provider that is added, renamed or
+#: removed still explains itself in the gate's "no providers" refusal.
 _BUNDLED_DASHBOARD_AUTH_PROVIDERS = (
     "nous", "self_hosted", "basic", "drain", "session_token", "remote_user")
+
+
+def _bundled_dashboard_auth_providers() -> tuple[str, ...]:
+    """Names of the bundled dashboard-auth providers, from their plugin manifests."""
+    plugin_dir = Path(__file__).resolve().parent.parent / "plugins" / "dashboard_auth"
+    try:
+        names = sorted(path.parent.name for path in plugin_dir.glob("*/plugin.yaml"))
+    except OSError:
+        return _BUNDLED_DASHBOARD_AUTH_PROVIDERS
+    return tuple(names) or _BUNDLED_DASHBOARD_AUTH_PROVIDERS
 
 
 def _no_auth_provider_message(host: str) -> str:
@@ -899,7 +910,7 @@ def _no_auth_provider_message(host: str) -> str:
     unconfigured provider is not reported as merely "no providers".
     """
     skip_reasons: list[str] = []
-    for plugin_name in _BUNDLED_DASHBOARD_AUTH_PROVIDERS:
+    for plugin_name in _bundled_dashboard_auth_providers():
         try:
             module = importlib.import_module(f"plugins.dashboard_auth.{plugin_name}")
         except Exception:

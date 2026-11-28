@@ -177,8 +177,6 @@ class RemoteUserAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
         self._header = header.strip() or _DEFAULT_HEADER
         self._secret = secret or ""
         self._secret_header = secret_header.strip() or _DEFAULT_SECRET_HEADER
-        if ":" in self._secret:
-            raise ValueError("remote-user auth secret must not contain ':'")
         self._ttl_seconds = int(ttl_seconds)
 
     # ---- the actual trusted-request auth --------------------------------

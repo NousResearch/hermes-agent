@@ -326,6 +326,27 @@ def test_a_send_that_outwaits_its_budget_says_the_installer_is_busy(tmp_path, mo
     assert "installing plugins right now" in error and "retry" in error, error
 
 
+def test_a_json_send_whose_installer_lock_cannot_be_opened_still_prints_json(tmp_path, monkeypatch, capsys):
+    """Greptile: the installer's lock file cannot be opened (``PermissionError`` from the shared cache) while
+    weixin's install looks in flight. ``hermes send --json`` still answers with one JSON object on stdout (the
+    send's own result) and says on stderr why it did not wait, instead of exiting on a traceback."""
+    import json
+    from hermes_cli.default_plugins import installing_marker
+    from hermes_constants import get_hermes_home
+    home = Path(get_hermes_home())
+    (home / ".env").write_text(_CREDS, encoding="utf-8")
+    (home / "config.yaml").write_text("platforms:\n  weixin:\n    enabled: false\n", encoding="utf-8")
+    installing_marker(home, "weixin").parent.mkdir(parents=True, exist_ok=True)
+    installing_marker(home, "weixin").touch()
+
+    def unreadable_lock():
+        raise PermissionError(13, "Permission denied", str(home / "cache" / "default-plugins.lock"))
+    _run_send(monkeypatch, home, on_wait=unreadable_lock)
+    out, err = capsys.readouterr()
+    assert isinstance(json.loads(out), dict), out
+    assert "Permission denied" in err
+
+
 @pytest.mark.parametrize("plugins", ["enabled: [weixin]", "disabled: [weixin]"])
 def test_a_send_whose_plugin_is_ready_or_disabled_never_waits_on_a_busy_installer(tmp_path, monkeypatch, plugins):
     """Another process holds the installer lock (another plugin, another profile): a send whose weixin is already

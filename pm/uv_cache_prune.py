@@ -142,9 +142,10 @@ def _expand_build_requires(
 ) -> set[str]:
     """Expand ``[build-system].requires`` through cached ``METADATA`` ``Requires-Dist``.
 
-    An exact ``==`` pin reads only its own cached version, so an older backend's dependencies
-    don't outlive a bump. A range, or a pin with no cached match, reads every cached version:
-    without ``packaging`` there is no PEP 440 matching here, and the prune fails open.
+    An exact ``==`` pin reads only its own cached version and that version's local builds
+    (``==2.0`` admits ``2.0+vendor``), so an older backend's dependencies don't outlive a bump.
+    A range, or a pin with no cached match, reads every cached version: without ``packaging``
+    there is no PEP 440 matching here, and the prune fails open.
     """
     seen: dict[tuple[str, str | None], set[str]] = {}
     queue = [(req, set(extras)) for req, extras in roots.items()]
@@ -157,7 +158,8 @@ def _expand_build_requires(
         seen[req] = merged
         name, pin = req
         cached = dist_info_by_name.get(name, [])
-        pinned = [dist_info for version, dist_info in cached if version == pin]
+        pinned = [dist_info for version, dist_info in cached
+                  if pin is not None and (version == pin or version.startswith(f"{pin}+"))]
         for dist_info in pinned or [dist_info for _version, dist_info in cached]:
             meta = dist_info / "METADATA"
             if not meta.is_file():

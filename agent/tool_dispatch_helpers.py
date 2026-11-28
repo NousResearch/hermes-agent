@@ -434,23 +434,6 @@ def _normalize_tool_call_id(tool_call_id: Any) -> Any:
     return tool_call_id
 
 
-# Every consent gate's refusal text (tools/approval.py _STOP_COMMAND/_STOP_ACTION, the
-# protected-instruction write guard's blocked template) carries both markers, and the text
-# only ever reaches the turn as a gate-emitted tool result — model prose quoting it never
-# becomes one.
-_CONSENT_REFUSAL_MARKER = "NOT consented"
-
-
-def content_refuses_consent(content: Any) -> bool:
-    """Whether a tool result is a consent-gate refusal (dangerous-command/execute_code
-    approval, protected-instruction write guard). Consumed by the turn's
-    ``consent_refused`` result flag (#160963): a headless worker that hit a gate is booked
-    ``needs_input`` instead of retried as a crash."""
-    if not isinstance(content, str) or _CONSENT_REFUSAL_MARKER not in content:
-        return False
-    return content.lstrip().startswith("BLOCKED") or "\nBLOCKED:" in content
-
-
 def make_tool_result_message(
     name: str,
     content: Any,
@@ -475,8 +458,6 @@ def make_tool_result_message(
         "content": wrapped,
         "tool_call_id": tool_call_id,
     })
-    if content_refuses_consent(wrapped):
-        message["_consent_refusal"] = True
     try:
         risk_metadata = _tool_output_risk_metadata(name, content)
     except Exception as exc:

@@ -11,15 +11,17 @@ TRANSIENT_PROVIDER_REASONS = frozenset({
 TERMINAL_PROVIDER_REASONS = frozenset({
     "auth", "auth_permanent", "model_not_found", "ssl_cert_verification", "upstream_blocked",
 })
-# Consent refusal detection (#160963 review round 1): the gate's OWN return text is the
-# authority. ``turn_finalizer`` stamps ``consent_refused`` on the turn result from the
-# turn's gate-refused tool results (``make_tool_result_message`` classifies them, anchored
-# on ``BLOCKED`` + ``NOT consented`` — every approval/protected-write gate emits both), so
-# a headless worker that hit a gate is booked ``needs_input`` whether the turn failed or
-# completed past the refusal, and model prose can never spoof it (prose is never a tool
-# result). The prose fallback below covers a refusal whose result message was dropped
-# (interrupt projections): only on a genuinely failed turn, and only on the anchor phrase
-# every gate emits.
+# Consent-refusal signatures that appear in the final response when a headless worker
+# hits a protected-file approval timeout or a write-guard refusal. The turn result is
+# ``failed=True`` but this is NOT a crash — the board already models it as
+# ``needs_input``. Only classify when the turn actually failed (``result.get("failed")``)
+# to avoid false positives from a successful run merely quoting the text.
+CONSENT_REFUSAL_SIGNATURES = frozenset({
+    "Silence is not consent.",
+    "approval prompt timed out without a user response",
+    "BLOCKED: write to protected agent-instruction file(s)",
+    "exists but was not read this session",
+})
 
 
 def turn_exit_code(
@@ -38,10 +40,17 @@ def turn_exit_code(
         return 1
     if result.get("interrupted"):
         return 130
+    if not (result.get("failed") or result.get("partial") or result.get("completed") is False):
+        return 0
     if kanban_worker:
-        # Provider walls first: a quota/terminal turn requeues or parks on its own
-        # classification even when a refusal happened earlier in the turn (a rate-limited
-        # turn cannot reach the gate again, so requeuing beats parking it on a human).
+        # Consent refusal: a headless worker cannot answer an approval prompt.
+        # The turn result is ``failed=True`` but this is a deterministic human-resolvable
+        # condition, not a crash. Classify by the final response text to avoid spending
+        # the task's retry budget and to book the correct ``needs_input`` block kind.
+        final_response = str(result.get("final_response") or "")
+        if result.get("failed") and any(sig in final_response for sig in CONSENT_REFUSAL_SIGNATURES):
+            from hermes_cli.kanban_db import KANBAN_NEEDS_INPUT_EXIT_CODE
+            return KANBAN_NEEDS_INPUT_EXIT_CODE
         reason = result.get("failure_reason")
         if reason in transient_reasons:
             from hermes_cli.kanban_db import KANBAN_RATE_LIMIT_EXIT_CODE
@@ -49,18 +58,6 @@ def turn_exit_code(
         if reason in terminal_reasons:
             from hermes_cli.kanban_db import KANBAN_TERMINAL_PROVIDER_EXIT_CODE
             return KANBAN_TERMINAL_PROVIDER_EXIT_CODE
-        # Consent refusal: a headless worker cannot answer an approval prompt or a
-        # protected-write gate. Deterministic and human-resolvable — book
-        # ``needs_input``, never a clean exit or a crash, whether the turn failed
-        # or completed past the refusal (the gate forbids another path, so a
-        # "completed" turn after a refusal still owes the human an answer).
-        if result.get("consent_refused") or (
-                result.get("failed")
-                and "NOT consented" in str(result.get("final_response") or "")):
-            from hermes_cli.kanban_db import KANBAN_NEEDS_INPUT_EXIT_CODE
-            return KANBAN_NEEDS_INPUT_EXIT_CODE
-    if not (result.get("failed") or result.get("partial") or result.get("completed") is False):
-        return 0
     return 1
 
 

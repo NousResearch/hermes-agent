@@ -317,12 +317,11 @@ KANBAN_TERMINAL_PROVIDER_EXIT_CODE = 78
 
 # Worker exit "consent refusal": a headless worker hit a protected-file approval prompt that
 # nobody can answer (timeout) or a write-guard refusal for files its own earlier run created.
-# This is NOT a crash — the board already models it as ``needs_input``. 79 is past the BSD
-# sysexits range (EX_NOPERM is 77); a value no other exit path claims.
-KANBAN_NEEDS_INPUT_EXIT_CODE = 79
+# This is NOT a crash — the board already models it as ``needs_input``. 79 == BSD EX_NOPERM.
+KANBAN_NEEDS_INPUT_EXIT_CODE = 79  # health: allow FILE_LINES -- new sentinel for consent refusal exit code
 
 
-def _resolve_crash_grace_seconds() -> int:
+def _resolve_crash_grace_seconds():
     """``HERMES_KANBAN_CRASH_GRACE_SECONDS`` (0 = immediate, for tests) else default."""
     return _env_int("HERMES_KANBAN_CRASH_GRACE_SECONDS", DEFAULT_CRASH_GRACE_SECONDS)
 

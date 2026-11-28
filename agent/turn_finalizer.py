@@ -826,11 +826,6 @@ def finalize_turn(
         "completed": completed,
         "turn_exit_reason": _turn_exit_reason,
         "failed": failed,
-        # A consent gate refused a tool call this turn (#160963): the flag is typed from
-        # the gate's own tool results, so ``turn_exit_code`` books 79/needs_input from it
-        # instead of scanning the final text.
-        "consent_refused": any(
-            isinstance(m, dict) and m.get("_consent_refusal") for m in messages),
         "partial": False,  # True only when stopped due to invalid tool calls
         "interrupted": interrupted,
         "response_transformed": _response_transformed,

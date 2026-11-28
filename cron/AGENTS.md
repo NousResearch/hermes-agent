@@ -145,10 +145,7 @@ isolation, one fleet serving several businesses). After `kanban.failure_limit` c
 non-success attempts on a task (default 2) the dispatcher auto-blocks it to stop spin loops; a
 worker exit of `KANBAN_TERMINAL_PROVIDER_EXIT_CODE` (78 — credential revoked, model gone; the
 worker's own `failure_reason` classification via `cli._TERMINAL_PROVIDER_REASONS`) trips it on
-the first attempt, sticky, because no retry can heal it (#114587). A consent refusal exits
-`KANBAN_NEEDS_INPUT_EXIT_CODE` (79 — an approval prompt or protected-write gate no headless
-worker can answer, typed from the turn's gate-refused tool results) and blocks the card as
-`needs_input` WITHOUT spending the failure budget: only a human answer heals it (#160963).
+the first attempt, sticky, because no retry can heal it (#114587).
 Process-identity note: `kanban --preserve-cache` contains "serve" — never classify processes by argv
 substring (root). Worker liveness is `(worker_pid, worker_started_at)` — the start-time fingerprint
 (`gateway.status.get_process_start_time`) recorded at claim time — never bare PID existence, or a

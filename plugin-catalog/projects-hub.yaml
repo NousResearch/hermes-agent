@@ -1,0 +1,35 @@
+name: projects-hub
+title: Projects Hub
+repo: https://github.com/Efendiminati/hermes-projects-hub
+sha: 78fc6421dc84e59161dcb7cb16943c7bb93a8889
+subdir: ""
+description: >-
+  Claude-Desktop-style Projects workspace for Hermes Desktop: a sidebar Projects tab with a project grid
+  (search, star, archive, live git branch and dirty-file badges) and a two-column project workspace holding
+  project chats, an inline "start a chat in this project" composer, project instructions, project memory,
+  a knowledge base with local keyword search, pinned repo files, attached folders, reference links and
+  linked Kanban tasks. Plus a Scan & Import action that finds unregistered local repositories and registers
+  them as Hermes projects. Disclosure: writes .hermes.md, .hermes-project/MEMORY.md, .hermes-project/knowledge/
+  and .hermes-project/project.json inside registered project folders (other agent tools' context files are
+  only read, never rewritten) and its own meta.json under plugin-data; reads and writes the profile's local
+  projects.db and kanban.db through hermes_cli.projects_db and hermes_cli.kanban_db, because no public
+  plugin seam exists for those stores yet; runs read-only git rev-parse and git status in project folders
+  (2s timeout) to show branch badges; opens local folders in the file manager on request; sends no network
+  requests, holds no credentials, collects no telemetry, and has no self-updater.
+maintainer: Efendiminati
+tier: community
+category: desktop
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/Efendiminati/hermes-projects-hub#readme
+version: "1.1.0"
+readme: true
+platforms: []
+known_issues:
+  - Requires Hermes Desktop for the Projects tab; the dashboard API half must be enabled (hermes plugins enable projects-hub) or the workspace panels report the backend as offline.
+  - Reads projects.db and kanban.db through undocumented core modules until a public plugin seam exists for project and board stores.
+  - Local knowledge search is keyword matching over project files, not embedding-based retrieval.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

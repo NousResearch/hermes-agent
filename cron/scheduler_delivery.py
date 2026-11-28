@@ -705,7 +705,7 @@ def _resolve_single_delivery_target(
             platform_key, rest, pass_unresolved_references=True)
         if resolution_error and _unloaded.moved_platform_hint(platform_key):
             # No plugin here to parse it; resolve_cron_destination sends it only where a route serves it.
-            (chat_id, thread_id), resolution_error = _unloaded._moved_platform_ref(platform_key, rest), None
+            chat_id, thread_id, resolution_error = _unloaded._moved_platform_ref(platform_key, rest)
         if resolution_error:
             # Recorded in the run result, not only logged: another target reaching its chat must not
             # hide this one (a saved route to a platform that left core carries its install command).

@@ -80,22 +80,17 @@ def _primary_registration(platform_key: str):
     return platform_registry.snapshot_registration(platform_key, scope=hermes_home_key(get_default_hermes_root()))[0]
 
 
-def _moved_platform_ref(platform_key: str, ref: str) -> tuple[str, Optional[str]]:
-    """``(chat_id, thread_id)`` of a moved platform's ref when its plugin is not loaded here: the
-    primary's already-loaded plugin parser when it reads the ref, else core's generic
+def _moved_platform_ref(platform_key: str, ref: str) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """``(chat_id, thread_id, error)`` for a moved platform's ref when its plugin is not loaded here: read as
+    the gateway's resolver reads it with the plugin loaded, through the primary's already-loaded registration
+    (its parser, whose raise or malformed result is an error, then its validator), else core's generic
     ``chat[:thread]`` split. Only an exact route match on the result sends anything."""
+    from gateway.outbound.targets import entry_parsed_target, validated_target
     entry = _primary_registration(platform_key)
-    parse = entry.parse_target_ref_fn if entry is not None else None
-    parsed = None
-    if parse is not None:
-        try:
-            parsed = parse(ref)
-        except Exception:
-            logger.debug("Primary's target parser failed for %s", platform_key, exc_info=True)
-    if isinstance(parsed, tuple) and len(parsed) == 2 and parsed[0]:
-        return str(parsed[0]), str(parsed[1]) if parsed[1] else None
+    if (claimed := entry_parsed_target(entry, platform_key, ref)) is not None:
+        return claimed
     chat_id, _, thread_id = ref.partition(":")
-    return chat_id, thread_id or None
+    return validated_target(entry, platform_key, ref, chat_id, thread_id or None)
 
 
 # Late-bound (see module docstring): imported LAST, after both modules define their names.

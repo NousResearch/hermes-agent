@@ -202,7 +202,7 @@ _CORPUS = [(shape, origin, routes, loaded, primary_parser, False)
 
 
 def _run_case(root, feature, shape, origin, routes, loaded, primary_parser, own_bot=False, home_chat=None,
-              failure_only=False, home_saved=False):
+              failure_only=False, home_saved=False, primary_validator=None):
     """``(preflight error, delivery error, [(chat, thread)] the primary's bot sent, origin read as absent)`` for
     one corpus case: a credentialless ``fitness`` profile the primary's bot serves through ``profile_routes``."""
     import asyncio
@@ -241,7 +241,8 @@ def _run_case(root, feature, shape, origin, routes, loaded, primary_parser, own_
     def entry():
         return PlatformEntry(name=feature.platform, label=feature.label, adapter_factory=lambda cfg: None,
                              check_fn=lambda: True, cron_deliver_env_var=f"{feature.platform.upper()}_HOME_CHANNEL",
-                             parse_target_ref_fn=_feishu_style_parser if primary_parser else None)
+                             parse_target_ref_fn=(primary_parser if callable(primary_parser) else _feishu_style_parser)
+                             if primary_parser else None, validate_target_ref_fn=primary_validator)
     # The primary loads the plugin in its own scope; the satellite loads it only when ``loaded``.
     scopes = [hermes_home_key(root)] + ([hermes_home_key(home)] if loaded else [])
     for scope in scopes:
@@ -319,6 +320,24 @@ def test_satellite_topic_rides_the_primarys_bot_without_the_plugin(tmp_path, mon
     preflight, delivered, sent, _unresolved = _run_case(
         tmp_path, feature, "{p}:oc_chat:omt_topic", None, "routed", False, primary_parser)
     assert (preflight, delivered, sent) == (None, None, [("oc_chat", "omt_topic")])
+
+
+def _raising_parser(ref):
+    raise ValueError(f"not a ref this plugin reads: {ref}")
+
+
+@pytest.mark.parametrize("parser, validator", [(_raising_parser, None), (False, lambda chat: "not a chat id")],
+                         ids=["parser-raises", "validator-refuses"])
+@pytest.mark.parametrize("feature", _MOVED, ids=[f.platform for f in _MOVED])
+def test_a_ref_the_primarys_plugin_refuses_is_never_sent_through_its_route(tmp_path, monkeypatch, feature, parser,
+                                                                           validator):
+    """Without the plugin here, the primary's registration reads the ref as the gateway's resolver would with
+    the plugin loaded: a parser that raises, or a validator that refuses the chat, stops the send even where an
+    exact route serves the raw chat (no fallback to core's ``chat[:thread]`` split)."""
+    monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: tmp_path)
+    preflight, delivered, sent, _unresolved = _run_case(
+        tmp_path, feature, "{p}:chat-1", None, "routed", False, parser, primary_validator=validator)
+    assert sent == [] and delivered and preflight, (preflight, delivered, sent)
 
 
 @pytest.mark.parametrize("feature", _MOVED, ids=[f.platform for f in _MOVED])

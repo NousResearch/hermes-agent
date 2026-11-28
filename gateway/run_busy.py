@@ -1135,6 +1135,10 @@ class GatewayBusySessionMixin:
         enqueue, /model's custom reject text). 2. 3. See #5057, #6252, #10370.
         """
         kind, target = self._busy_slash_route(cmd_def)
+        if kind == "reject" and cmd_def.name == "model":
+            from hermes_cli.codex_runtime_switch import runtime_flag_args
+            if runtime_flag_args(event.get_command_args() or "") is not None:  # /model --runtime: its own reject text
+                target = self._BUSY_REJECT_TEXT["codex-runtime"]
         if kind == "special":
             return await getattr(self, target)(event, quick_key, source)
         if kind == "plain":

@@ -38,6 +38,18 @@ class CodexRuntimeStatus:
     requires_new_session: bool = False
 
 
+RUNTIME_FLAG = "--runtime"
+
+
+def runtime_flag_args(model_args: str) -> Optional[str]:
+    """``/model --runtime [value]`` -> the runtime argument string (``""`` = show state); ``None`` when
+    the /model arguments are not the runtime form. Every /model surface routes on this."""
+    tokens = (model_args or "").strip().split(None, 1)
+    if not tokens or tokens[0].lower() != RUNTIME_FLAG:
+        return None
+    return tokens[1].strip() if len(tokens) > 1 else ""
+
+
 def parse_args(arg_string: str) -> tuple[Optional[str], list[str]]:
     """Parse the slash-command argument string into ``(value, errors)``.
 

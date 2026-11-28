@@ -34,6 +34,8 @@ import { openRewindPicker } from '../canonicalRewindPicker.js'
 import { canonicalRewind, canonicalTitle } from '../canonicalSessionCommands.js'
 import type { SlashCommand, SlashRunCtx } from '../types.js'
 
+import { indicatorCommand } from './session.js'
+
 // The JSON spellings `session.save` (the pre-export RPC) can honour.
 const LEGACY_SAVE_FORMATS = new Set(['json', 'snapshot'])
 
@@ -121,6 +123,49 @@ const PREVIEW_CHARS = 50
 
 /** Clip a queued/steered prompt for the confirmation line. */
 const previewOf = (text: string): string => `${text.slice(0, PREVIEW_CHARS)}${text.length > PREVIEW_CHARS ? '…' : ''}`
+
+/** `/battery` — also `/statusbar battery [args]`. */
+const batteryCommand: SlashCommand = {
+  help: 'toggle a color-coded battery indicator in the status bar [on|off|status]',
+  name: 'battery',
+  run: (arg, ctx) => {
+    const mode = arg.trim().toLowerCase()
+
+    // `/battery status` reports the current setting plus a live reading,
+    // matching the CLI surface. Fetch on demand so it works even while the
+    // indicator (and its poller) is off.
+    if (mode === 'status' || mode === 'show') {
+      const state = ctx.ui.battery ? 'on' : 'off'
+
+      ctx.gateway
+        .rpc<SystemBatteryResponse>('system.battery', {})
+        .then(r => {
+          if (r?.available && typeof r.percent === 'number') {
+            ctx.transcript.sys(
+              t('slashCmd.core.battery.statusLive', state, r.plugged ? '⚡' : '🔋', String(r.percent))
+            )
+          } else {
+            ctx.transcript.sys(t('slashCmd.core.battery.statusNoBattery', state))
+          }
+        })
+        .catch(() => ctx.transcript.sys(t('slashCmd.core.battery.state', state)))
+
+      return
+    }
+
+    const next = flagFromArg(arg, ctx.ui.battery)
+
+    if (next === null) {
+      return ctx.transcript.sys(t('slashCmd.core.battery.usage'))
+    }
+
+    patchUiState({ battery: next, ...(next ? {} : { batteryStatus: null }) })
+    queueMicrotask(() => ctx.transcript.sys(t('slashCmd.core.battery.state', next ? 'on' : 'off')))
+    saveDisplayPref(ctx, 'battery', next ? 'on' : 'off')
+  }
+}
+
+const STATUSBAR_SUBCOMMANDS: Record<string, SlashCommand> = { battery: batteryCommand, indicator: indicatorCommand }
 
 export const coreCommands: SlashCommand[] = [
   {
@@ -783,7 +828,15 @@ export const coreCommands: SlashCommand[] = [
     aliases: ['sb'],
     help: 'status bar position (on|off|top|bottom)',
     name: 'statusbar',
-    run: (arg, ctx) => {
+    run: (arg, ctx, cmd) => {
+      // `/statusbar battery|indicator [args]` is what /battery and /indicator do.
+      const [sub = '', ...rest] = arg.trim().split(/\s+/)
+      const owner = STATUSBAR_SUBCOMMANDS[sub.toLowerCase()]
+
+      if (owner) {
+        return owner.run(rest.join(' '), ctx, cmd)
+      }
+
       const mode = arg.trim().toLowerCase()
       const toggle: StatusBarMode = ctx.ui.statusBar === 'off' ? 'top' : 'off'
 
@@ -806,45 +859,7 @@ export const coreCommands: SlashCommand[] = [
     }
   },
 
-  {
-    help: 'toggle a color-coded battery indicator in the status bar [on|off|status]',
-    name: 'battery',
-    run: (arg, ctx) => {
-      const mode = arg.trim().toLowerCase()
-
-      // `/battery status` reports the current setting plus a live reading,
-      // matching the CLI surface. Fetch on demand so it works even while the
-      // indicator (and its poller) is off.
-      if (mode === 'status' || mode === 'show') {
-        const state = ctx.ui.battery ? 'on' : 'off'
-
-        ctx.gateway
-          .rpc<SystemBatteryResponse>('system.battery', {})
-          .then(r => {
-            if (r?.available && typeof r.percent === 'number') {
-              ctx.transcript.sys(
-                t('slashCmd.core.battery.statusLive', state, r.plugged ? '⚡' : '🔋', String(r.percent))
-              )
-            } else {
-              ctx.transcript.sys(t('slashCmd.core.battery.statusNoBattery', state))
-            }
-          })
-          .catch(() => ctx.transcript.sys(t('slashCmd.core.battery.state', state)))
-
-        return
-      }
-
-      const next = flagFromArg(arg, ctx.ui.battery)
-
-      if (next === null) {
-        return ctx.transcript.sys(t('slashCmd.core.battery.usage'))
-      }
-
-      patchUiState({ battery: next, ...(next ? {} : { batteryStatus: null }) })
-      queueMicrotask(() => ctx.transcript.sys(t('slashCmd.core.battery.state', next ? 'on' : 'off')))
-      saveDisplayPref(ctx, 'battery', next ? 'on' : 'off')
-    }
-  },
+  batteryCommand,
 
   {
     aliases: ['q'],

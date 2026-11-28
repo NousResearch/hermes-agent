@@ -660,7 +660,8 @@ class GatewaySlashCommandsMixin(
     async def _handle_help_command(self, event: MessageEvent) -> str:
         """Handle /help — list available commands; ``/help <page>`` is the paginated full list."""
         args = event.get_command_args().strip()
-        if args.isdigit():
+        # A page is /commands' listing; a caller /commands is closed to keeps the one-page help.
+        if args.isdigit() and not self._check_slash_access(event.source, "commands"):
             return await self._handle_commands_command(event, command="help")
         return self._telegramized_command_reply(
             event, _execute("help", options=self._catalog_options(event)).text)

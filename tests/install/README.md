@@ -125,8 +125,8 @@ previous-version upgrade baselines.
 
 This covers signed downloadable commit builds, canaries with upload enabled,
 and stable candidates. No-upload tag builds have no cross-job download handoff.
-Linux AppImages are not smoked yet (their builds are diagnostic), but Linux
-source-install desktop checks run.
+Linux AppImage candidates run diagnostic native install/chat smoke (`linux-bundle-smoke.sh`)
+on x64 and arm64 without gating release promotion, alongside Linux source-install desktop checks.
 Unsigned Store submissions are not sideloaded or re-signed for this smoke;
 their Store acceptance remains separate. Passing helper tests does not establish
 native installation or chat acceptance: those require the corresponding runner.

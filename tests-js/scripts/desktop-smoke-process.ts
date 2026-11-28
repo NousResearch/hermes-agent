@@ -93,13 +93,7 @@ export function reusedDesktopBuildCommit(root: string, origin: 'source' | 'bundl
 
 const bundleEnvSchema = z.record(z.string(), z.string().nullable())
 
-/** The baked runtime defaults/clears of a bundled artifact, recorded in the
- * install stamp so the smoke driver can predict the app's resolved Hermes home
- * without reimplementing the banner. Absent for artifacts built before the
- * stamp carried it, and for source checkpoints. */
-export function readBundledBundleEnv(root: string): Record<string, string | null> | undefined {
-  const stampPath = path.join(root, '..', 'install-stamp.json')
-
+export function readBundledBundleEnvFromStamp(stampPath: string): Record<string, string | null> | undefined {
   // Absent for source checkpoints and artifacts built before the stamp carried
   // bundleEnv; treat as "no baked env" and fall back to the pinned home.
   if (!fs.existsSync(stampPath)) {
@@ -111,6 +105,39 @@ export function readBundledBundleEnv(root: string): Record<string, string | null
   )
 
   return stamp.bundleEnv
+}
+
+/** The baked runtime defaults/clears of a bundled artifact, recorded in the
+ * install stamp so the smoke driver can predict the app's resolved Hermes home
+ * without reimplementing the banner. Absent for artifacts built before the
+ * stamp carried it, and for source checkpoints. */
+export function readBundledBundleEnv(root: string): Record<string, string | null> | undefined {
+  return readBundledBundleEnvFromStamp(path.join(root, '..', 'install-stamp.json'))
+}
+
+function unescapeMountPath(value: string): string {
+  return value.replace(/\\([0-7]{3})/g, (_match: string, octal: string): string => String.fromCharCode(Number.parseInt(octal, 8)))
+}
+
+/** The filesystem type of the innermost mount holding `target`, from /proc/self/mountinfo. */
+export function linuxMountTypeFor(target: string, mountinfo: string): string | null {
+  let best: { point: string; type: string } | null = null
+
+  for (const line of mountinfo.split('\n')) {
+    const [mount, filesystem] = line.split(' - ')
+    const point = unescapeMountPath(mount?.split(' ')[4] ?? '')
+    const relative = path.posix.relative(point, target)
+
+    if (!filesystem || !point || relative.startsWith('..') || path.posix.isAbsolute(relative)) {
+      continue
+    }
+
+    if (!best || point.length >= best.point.length) {
+      best = { point, type: filesystem.split(' ')[0] }
+    }
+  }
+
+  return best?.type ?? null
 }
 
 const windowsProcesses = z.array(z.object({

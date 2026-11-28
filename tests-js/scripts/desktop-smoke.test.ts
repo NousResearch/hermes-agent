@@ -6,12 +6,13 @@ import path from 'node:path'
 import yaml from 'js-yaml'
 import { expect, test } from 'vitest'
 
+import { mountTypeFor } from '../../apps/desktop/electron/appimage-payload.ts'
 import { candidateSmokeHermesHomes, predictSmokeHermesHome, resolveSmokeLaunch, runInstalledDesktopSmoke, smokeEnvironment } from '../../tests/install/e2e-assets/desktop-smoke.ts'
 import { sourceRuntimeSettleCommand } from '../../tests/install/e2e-assets/source-runtime-settle.mjs'
 import { assertUpdateWindowBackendOrigin, assertUpdateWindowProcess } from '../../tests/install/e2e-assets/update-window-chat.mjs'
 
 import { assertChatCommit, newCompletedPair, readMockPrompts, type TranscriptMessage } from './desktop-chat-smoke.ts'
-import { assertBackendOrigin, localBackendProcess, readBundledBundleEnv, readInstallationCommit } from './desktop-smoke-process.ts'
+import { assertBackendOrigin, linuxMountTypeFor, localBackendProcess, readBundledBundleEnv, readInstallationCommit } from './desktop-smoke-process.ts'
 import { writeEnvFile, writeMockProviderConfig } from './mock-provider-config.ts'
 import { MOCK_REPLY, startMockServer } from './mock-server.ts'
 
@@ -826,4 +827,53 @@ test('re-writing the same provider config is byte-identical', (): void => {
       'OPENAI_BASE_URL=http://127.0.0.1:9000/v1\n# keep me\nOTHER_TEST_VALUE=kept\n'
       + 'MOCK_API_KEY=e2e-mock-key\nOPENAI_API_KEY=e2e-mock-key\n')
   } finally { fs.rmSync(home, { recursive: true, force: true }) }
+})
+
+test('linuxMountTypeFor matches appimage-payload mountTypeFor and relaunch reuses only the run home', async (): Promise<void> => {
+  const mountinfo = [
+    '22 1 0:21 / / rw,relatime - ext4 /dev/vda1 rw',
+    '99 22 0:55 / /tmp/.mount_Hermes\\040Test ro,nosuid - fuse.HermesBundled HermesBundled ro',
+  ].join('\n')
+
+  for (const target of ['/tmp/.mount_Hermes Test/resources', '/home/user/bundles', '/tmp/.mount_Hermes']) {
+    expect(linuxMountTypeFor(target, mountinfo)).toBe(mountTypeFor(target, mountinfo))
+  }
+
+  expect(linuxMountTypeFor('/tmp/.mount_Hermes Test/resources', mountinfo)).toBe('fuse.HermesBundled')
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-relaunch-'))
+  const home = path.join(root, 'home')
+  const userData = path.join(root, 'user-data')
+  const exe = path.join(root, 'Hermes.AppImage')
+  const stamp = path.join(root, 'installed-stamp.json')
+  const payloadRoot = path.join(root, 'bundles', 'key', 'agent-payload')
+  fs.mkdirSync(path.join(home, 'sessions'), { recursive: true })
+  fs.writeFileSync(path.join(home, 'config.yaml'), 'display:\n  skin: ares\n')
+  fs.writeFileSync(exe, '#!/bin/sh\nexit 1\n')
+  fs.chmodSync(exe, 0o755)
+  fs.writeFileSync(stamp, JSON.stringify({ payload: 'bundled', bundleEnv: {} }))
+
+  const refuseLaunch = async (): Promise<never> => { throw new Error('launch refused by test') }
+
+  try {
+    // Missing --stamp fails closed before launch in --appimage mode.
+    await expect(runInstalledDesktopSmoke({
+      exe, root: payloadRoot, origin: 'bundled', home, 'user-data': userData, out: root,
+      phase: 'installed', 'expect-commit': 'a'.repeat(40), appimage: true,
+    }, refuseLaunch)).rejects.toThrow('--appimage requires Linux bundled mode and --stamp')
+
+    if (process.platform === 'linux') {
+      // Relaunch requires the stable payload copy to exist already and admits the populated run home.
+      await expect(runInstalledDesktopSmoke({
+        exe, root: payloadRoot, origin: 'bundled', home, 'user-data': userData, out: root,
+        phase: 'relaunch', 'expect-commit': 'a'.repeat(40), appimage: true, stamp,
+      }, refuseLaunch)).rejects.toThrow(/ENOENT/)
+
+      fs.mkdirSync(payloadRoot, { recursive: true })
+      await expect(runInstalledDesktopSmoke({
+        exe, root: payloadRoot, origin: 'bundled', home, 'user-data': userData, out: root,
+        phase: 'relaunch', 'expect-commit': 'a'.repeat(40), appimage: true, stamp,
+      }, refuseLaunch)).rejects.toThrow('launch refused by test')
+    }
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })

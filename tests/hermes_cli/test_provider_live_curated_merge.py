@@ -84,6 +84,22 @@ class TestGenericProviderLiveCuratedMerge:
             zen_result = set(provider_model_ids("opencode-zen"))
         assert {"a", "b", "c"} <= zen_result
 
+    def test_opencode_go_live_catalog_is_authoritative(self):
+        """Go's live relay is its whole catalog: a curated id the live list omits is retired, not
+        hidden. Before the fix the curated floor (ids the relay refuses for this account) was merged
+        back under the live list, so the picker kept offering models that answer 403/410/400."""
+        live = ["hy4", "deepseek-v4.1-flash", "kimi-k3.1-pro"]
+        with (
+            patch("providers.get_provider_profile", return_value=self._make_profile(live)),
+            patch(
+                "hermes_cli.auth.resolve_api_key_provider_credentials",
+                return_value={"api_key": "k", "base_url": ""},
+            ),
+        ):
+            result = provider_model_ids("opencode-go")
+
+        assert set(result) == set(live)
+
     def test_opencode_go_merge_does_not_resurrect_delisted_model(self):
         """#95914 bug class, end-to-end through provider_model_ids with the REAL curated floor:
         the Go relay (GET /zen/go/v1/models) delisted ox-alpha-free 2026-09-09 but may keep LISTING

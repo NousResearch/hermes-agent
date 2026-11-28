@@ -124,6 +124,36 @@ class TestProviderEnvDetection:
         assert not _has_provider_env_config(content)
 
 
+class TestProviderAuthConfigured:
+    """A bare .env is only "no API key" when nothing else authenticates a provider either."""
+
+    def test_config_declared_key_env_counts_as_configured(self, monkeypatch):
+        from hermes_cli import doctor_config
+        monkeypatch.setattr(doctor_config, "_config_declared_key_envs", lambda: {"HERMES_CUSTOM_LOCAL"})
+        monkeypatch.setattr(doctor_config, "_oauth_login_configured", lambda: False)
+        assert doctor_config._provider_auth_configured("TERMINAL_ENV=local\nHERMES_CUSTOM_LOCAL=secret\n")
+
+    def test_logged_in_oauth_counts_as_configured(self, monkeypatch):
+        from hermes_cli import doctor_config
+        monkeypatch.setattr(doctor_config, "_config_declared_key_envs", set)
+        monkeypatch.setattr(doctor_config, "_oauth_login_configured", lambda: True)
+        assert doctor_config._provider_auth_configured("TERMINAL_ENV=local\n")
+
+    def test_bare_env_without_any_auth_still_flagged(self, monkeypatch):
+        from hermes_cli import doctor_config
+        monkeypatch.setattr(doctor_config, "_config_declared_key_envs", set)
+        monkeypatch.setattr(doctor_config, "_oauth_login_configured", lambda: False)
+        assert not doctor_config._provider_auth_configured("TERMINAL_ENV=local\n")
+
+    def test_key_env_names_come_from_providers_and_legacy_list(self, monkeypatch):
+        from hermes_cli import doctor_config
+        cfg = {"providers": {"local": {"api": "http://x/v1", "key_env": "HERMES_CUSTOM_LOCAL"},
+                             "bare": {"api": "http://y/v1"}},
+               "custom_providers": [{"name": "legacy", "base_url": "http://z/v1", "key_env": "HERMES_CUSTOM_LEGACY"}]}
+        monkeypatch.setattr("hermes_cli.config.load_config", lambda: cfg)
+        assert doctor_config._config_declared_key_envs() == {"HERMES_CUSTOM_LOCAL", "HERMES_CUSTOM_LEGACY"}
+
+
 class TestDoctorToolAvailabilitySummary:
     def test_missing_api_key_summary_ignores_disabled_toolsets(self, monkeypatch):
         unavailable = [

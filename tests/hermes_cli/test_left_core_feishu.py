@@ -351,3 +351,31 @@ def test_a_feishu_tree_the_default_installer_left_unfinished_is_installed_by_the
     assert lcm.migrate_home(home, install=install, say=said.append) == ["feishu"]
     assert lcm.migrate_home(home, install=install, say=said.append) == []
     assert calls == ["feishu"], said
+
+
+class _Killed(BaseException):
+    """The process dying mid-install: nothing after this point of the install runs."""
+
+
+def test_a_feishu_tree_the_migration_left_mid_install_is_installed_by_the_next_start(tmp_path):
+    """The left-core migration placed feishu, then the process died before the enable: that tree is owed, not
+    the home's, so the next start installs and enables it instead of recording it as installed."""
+    home = _home(tmp_path, env=_CREDS)
+
+    def killed(name):
+        (home / "plugins" / name).mkdir(parents=True, exist_ok=True)  # the clone lands before the enable
+        raise _Killed()
+    with pytest.raises(_Killed):
+        lcm.migrate_home(home, install=killed, say=lambda _m: None)
+    assert (home / "plugins" / "feishu").is_dir()
+
+    calls, said = [], []
+
+    def install(name):  # the real install enables the tree in place
+        calls.append(name)
+        (home / "config.yaml").write_text(f"plugins:\n  enabled: [{name}]\n", encoding="utf-8")
+        return {"ok": True}
+
+    assert lcm.migrate_home(home, install=install, say=said.append) == ["feishu"]
+    assert lcm.migrate_home(home, install=install, say=said.append) == []
+    assert calls == ["feishu"], said

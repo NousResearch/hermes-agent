@@ -817,10 +817,29 @@ def forget_window_notices(session_id) -> None:
     _seen_window_notices.pop(session_id, None)
 
 
-def forget_session_notices(session_id) -> None:
-    """The session left the Nous route: drop every line it remembers showing, so a rebuilt agent restores none."""
+# The sticky Nous lines each session's viewer was last sent (process lifetime, bounded MRU): what a later agent
+# of the session must clear once the session leaves Nous (see clear_off_route_notices).
+_shown_route_notices: dict = {}
+
+
+def remember_shown_notices(session_id, latch: dict) -> None:
+    """Record which Nous lines this session's viewer shows now. Never raises."""
+    if not session_id:
+        return
+    shown = {k for k in latch.get("active", ()) if k in _ROUTE_BOUND_KEYS}
+    _shown_route_notices.pop(session_id, None)
+    if shown:
+        _shown_route_notices[session_id] = shown
+        if len(_shown_route_notices) > _SEEN_USAGE_BANDS_MAX:
+            _shown_route_notices.pop(next(iter(_shown_route_notices)))
+
+
+def forget_session_notices(session_id) -> set:
+    """The session left the Nous route: drop every line it remembers showing, so a rebuilt agent restores none.
+    Returns the keys its viewer was last sent."""
     _seen_window_notices.pop(session_id, None)
     _seen_usage_bands.pop(session_id, None)
+    return _shown_route_notices.pop(session_id, set())
 
 
 def remember_window_notices(session_id, latch: dict) -> None:
@@ -906,15 +925,14 @@ def rewarm_pricing_before_depleted_notice(agent) -> bool:
     return True
 
 
-def clear_off_route_notices(agent) -> None:
-    """A turn off the Nous route: clear every Nous credits line once per agent. The viewer may still show one an
-    earlier agent of this session raised (a ``/model`` switch can retire the agent, and its latch goes with it);
-    nothing on this route would ever clear it. A key the viewer does not show clears nothing."""
+def clear_off_route_notices(agent, shown: Optional[set] = None) -> None:
+    """A turn off the Nous route: clear, once per agent, the Nous lines this session's viewer was last sent. An
+    earlier agent of the session may have raised them (a ``/model`` switch can retire the agent, and its latch
+    goes with it); nothing on this route would ever clear them. ``shown`` adds the caller's own latch."""
     if getattr(agent, "_credits_off_route_cleared", False) or getattr(agent, "notice_clear_callback", None) is None:
         return  # no viewer bound yet (a session-open seed): the first turn's call clears
     agent._credits_off_route_cleared = True
-    forget_session_notices(getattr(agent, "session_id", None))
-    for key in _ROUTE_BOUND_KEYS:
+    for key in sorted(forget_session_notices(getattr(agent, "session_id", None)) | (shown or set())):
         agent._emit_notice_clear(key)
 
 

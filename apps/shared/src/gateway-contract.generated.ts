@@ -492,9 +492,9 @@ export interface ConfigGetParams {
   cwd?: string | null
   session_id?: string | null
 }
-/** Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``, ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``, ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``. */
+/** Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``, ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``, ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``. ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``). */
 export interface ConfigGetResult {
-  value?: string | null
+  value?: string | boolean | null
   display?: string | null
   tool_progress?: string | null
   model?: string | null
@@ -5538,7 +5538,7 @@ export interface CanonicalReplaceQueuedParams {
   title_preview?: string | null
 }
 export interface CanonicalConfigGetResult {
-  value?: string | null
+  value?: string | boolean | null
   display?: string | null
   tool_progress?: string | null
   model?: string | null

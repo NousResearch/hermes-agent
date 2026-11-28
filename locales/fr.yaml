@@ -524,6 +524,7 @@ gateway:
     stopped: "⚡ Arrêté. Vous pouvez continuer cette session."
     no_active: "Aucune tâche active à arrêter."
     force_stopped_pending: "⚡ Arrêt forcé. L'agent était encore en cours de démarrage — session déverrouillée."
+    processes_stopped: "{count} processus en arrière-plan lancé(s) par ce chat ont aussi été arrêtés."
   title:
     db_unavailable: "Base de données des sessions indisponible."
     warn_prefix: "⚠️ {error}"

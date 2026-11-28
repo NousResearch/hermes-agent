@@ -484,6 +484,7 @@ gateway:
     stopped: "⚡ Durduruldu. Bu oturuma devam edebilirsin."
     no_active: "Durdurulacak aktif görev yok."
     force_stopped_pending: "⚡ Zorla durduruldu. Ajan henüz başlıyordu — oturum kilidi açıldı."
+    processes_stopped: "Bu sohbetin başlattığı {count} arka plan işlemi de durduruldu."
   title:
     db_unavailable: "Oturum veritabanı kullanılamıyor."
     warn_prefix: "⚠️ {error}"

@@ -484,6 +484,7 @@ gateway:
     stopped: "⚡ 停止しました。このセッションを続行できます。"
     no_active: "停止できるアクティブなタスクはありません。"
     force_stopped_pending: "⚡ 強制停止しました。エージェントはまだ起動中でした — セッションのロックを解除しました。"
+    processes_stopped: "このチャットが開始したバックグラウンドプロセス {count} 件も停止しました。"
   title:
     db_unavailable: "セッションデータベースは利用できません。"
     warn_prefix: "⚠️ {error}"

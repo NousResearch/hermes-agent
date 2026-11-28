@@ -31,7 +31,9 @@ def _member_admits_through_its_authority(gateway, monkeypatch, admission):
         # Session authority runs here, but this run is not admitted to it yet.
         monkeypatch.setattr(adapter, 'gateway_runner', SimpleNamespace(
             session_authority=object(), session_authorities=SimpleNamespace(active=lambda: None)))
-    monkeypatch.setattr(adapter, '_admit_to_live_bot_chat', no_live_owner)
+    # The live hand-off is a module function in api_server_bot_chat; the /v1/runs path
+    # imports it at call time, so patch the module attr (#161017).
+    monkeypatch.setattr('gateway.platforms.api_server_bot_chat.admit_to_live_bot_chat', no_live_owner)
 
     async def admit_then_unbind(*args):
         try:

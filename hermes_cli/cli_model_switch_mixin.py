@@ -998,9 +998,12 @@ class CLIModelSwitchMixin:
         Switches are session-scoped unless ``model.persist_switch_by_default`` or ``--global``.
         """
         from cli import _cprint
+        from hermes_cli.codex_runtime_switch import runtime_flag_args
         from hermes_cli.model_switch import parse_model_switch_args, resolve_persist_behavior
 
         parts = cmd_original.split(None, 1)  # split off '/model'
+        if (runtime_args := runtime_flag_args(parts[1] if len(parts) > 1 else "")) is not None:
+            return self._handle_codex_runtime(f"/model {runtime_args}".strip())
         request = parse_model_switch_args(parts[1].strip() if len(parts) > 1 else "")
         if request.errors:
             # CLI decoration: "  ✗ " prefix over the canonical error copy.

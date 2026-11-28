@@ -143,8 +143,8 @@ gateway:
     default_desc: "Készségparancs"
     none: "Nincsenek elérhető parancsok."
     header: "📚 **Parancsok** (összesen {total}, {page}/{total_pages}. oldal)"
-    nav_prev: "`/commands {page}` ← előző"
-    nav_next: "következő → `/commands {page}`"
+    nav_prev: "`/{command} {page}` ← előző"
+    nav_next: "következő → `/{command} {page}`"
     out_of_range: "_(A kért {requested}. oldal a tartományon kívül esik, a(z) {page}. oldal jelenik meg.)_"
   compress:
     not_enough: "Nincs elég beszélgetés a tömörítéshez (legalább 4 üzenet kell)."
@@ -221,7 +221,7 @@ gateway:
   help:
     header: "📖 **Hermes parancsok**\n"
     skill_header: "\n⚡ **Készségparancsok** ({count} aktív):"
-    more_use_commands: "\n... és még {count}. Használd a `/commands` parancsot a teljes, lapozható listához."
+    more_use_commands: "\n... és még {count}. Használd a `/help 1` parancsot a teljes, lapozható listához."
   insights:
     invalid_days: "Érvénytelen --days érték: {value}"
     error: "Hiba a betekintések generálásakor: {error}"

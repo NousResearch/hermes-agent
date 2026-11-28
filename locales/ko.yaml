@@ -140,8 +140,8 @@ gateway:
     default_desc: "스킬 명령"
     none: "사용 가능한 명령이 없습니다."
     header: "📚 **명령 목록** (총 {total}개, {page}/{total_pages} 페이지)"
-    nav_prev: "`/commands {page}` ← 이전"
-    nav_next: "다음 → `/commands {page}`"
+    nav_prev: "`/{command} {page}` ← 이전"
+    nav_next: "다음 → `/{command} {page}`"
     out_of_range: "_(요청한 페이지 {requested}이(가) 범위를 벗어났습니다. {page} 페이지를 표시합니다.)_"
   compress:
     not_enough: "압축할 대화가 충분하지 않습니다 (최소 4개의 메시지가 필요합니다)."
@@ -218,7 +218,7 @@ gateway:
   help:
     header: "📖 **Hermes 명령**\n"
     skill_header: "\n⚡ **스킬 명령** ({count}개 활성):"
-    more_use_commands: "\n... 외 {count}개 더. 전체 목록은 `/commands`로 확인하세요."
+    more_use_commands: "\n... 외 {count}개 더. 전체 목록은 `/help 1`로 확인하세요."
   insights:
     invalid_days: "잘못된 --days 값: {value}"
     error: "인사이트 생성 중 오류: {error}"

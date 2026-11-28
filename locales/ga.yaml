@@ -140,8 +140,8 @@ gateway:
     default_desc: "Ordú scile"
     none: "Níl aon ordú ar fáil."
     header: "📚 **Orduithe** ({total} san iomlán, leathanach {page}/{total_pages})"
-    nav_prev: "`/commands {page}` ← roimhe seo"
-    nav_next: "ar aghaidh → `/commands {page}`"
+    nav_prev: "`/{command} {page}` ← roimhe seo"
+    nav_next: "ar aghaidh → `/{command} {page}`"
     out_of_range: "_(Bhí leathanach {requested} a iarradh as raon, ag taispeáint leathanach {page}.)_"
   compress:
     not_enough: "Níl go leor comhrá le dlúthú (teastaíonn 4 theachtaireacht ar a laghad)."
@@ -218,7 +218,7 @@ gateway:
   help:
     header: "📖 **Orduithe Hermes**\n"
     skill_header: "\n⚡ **Orduithe Scileanna** ({count} gníomhach):"
-    more_use_commands: "\n... agus {count} eile. Úsáid `/commands` don liosta iomlán uimhrithe."
+    more_use_commands: "\n... agus {count} eile. Úsáid `/help 1` don liosta iomlán uimhrithe."
   insights:
     invalid_days: "Luach --days neamhbhailí: {value}"
     error: "Earráid agus léargais á gcruthú: {error}"

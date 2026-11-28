@@ -140,8 +140,8 @@ gateway:
     default_desc: "Команда навыка"
     none: "Нет доступных команд."
     header: "📚 **Команды** (всего {total}, страница {page}/{total_pages})"
-    nav_prev: "`/commands {page}` ← пред."
-    nav_next: "след. → `/commands {page}`"
+    nav_prev: "`/{command} {page}` ← пред."
+    nav_next: "след. → `/{command} {page}`"
     out_of_range: "_(Запрошенная страница {requested} вне диапазона, показана страница {page}.)_"
   compress:
     not_enough: "Недостаточно беседы для сжатия (нужно минимум 4 сообщения)."
@@ -218,7 +218,7 @@ gateway:
   help:
     header: "📖 **Команды Hermes**\n"
     skill_header: "\n⚡ **Команды навыков** (активных: {count}):"
-    more_use_commands: "\n... и ещё {count}. Используйте `/commands` для полного списка с постраничной разбивкой."
+    more_use_commands: "\n... и ещё {count}. Используйте `/help 1` для полного списка с постраничной разбивкой."
   insights:
     invalid_days: "Недействительное значение --days: {value}"
     error: "Ошибка при формировании аналитики: {error}"

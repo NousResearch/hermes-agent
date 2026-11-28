@@ -140,8 +140,8 @@ gateway:
     default_desc: "Vaardigheidsopdrag"
     none: "Geen opdragte beskikbaar nie."
     header: "📚 **Opdragte** ({total} altesaam, bladsy {page}/{total_pages})"
-    nav_prev: "`/commands {page}` ← vorige"
-    nav_next: "volgende → `/commands {page}`"
+    nav_prev: "`/{command} {page}` ← vorige"
+    nav_next: "volgende → `/{command} {page}`"
     out_of_range: "_(Versoekte bladsy {requested} was buite reikwydte; bladsy {page} word vertoon.)_"
   compress:
     not_enough: "Nie genoeg gesprek om saam te pers nie (ten minste 4 boodskappe nodig)."
@@ -218,7 +218,7 @@ gateway:
   help:
     header: "📖 **Hermes-opdragte**\n"
     skill_header: "\n⚡ **Vaardigheidsopdragte** ({count} aktief):"
-    more_use_commands: "\n... en nog {count}. Gebruik `/commands` vir die volledige bladsy-lys."
+    more_use_commands: "\n... en nog {count}. Gebruik `/help 1` vir die volledige bladsy-lys."
   insights:
     invalid_days: "Ongeldige --days waarde: {value}"
     error: "Fout met genereer van insigte: {error}"

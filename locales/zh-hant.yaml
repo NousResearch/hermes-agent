@@ -140,8 +140,8 @@ gateway:
     default_desc: "技能指令"
     none: "沒有可用的指令。"
     header: "📚 **指令**（共 {total} 個，第 {page}/{total_pages} 頁）"
-    nav_prev: "`/commands {page}` ← 上一頁"
-    nav_next: "下一頁 → `/commands {page}`"
+    nav_prev: "`/{command} {page}` ← 上一頁"
+    nav_next: "下一頁 → `/{command} {page}`"
     out_of_range: "_（請求的第 {requested} 頁超出範圍，顯示第 {page} 頁。）_"
   compress:
     not_enough: "對話內容不足，無法壓縮（至少需要 4 則訊息）。"
@@ -218,7 +218,7 @@ gateway:
   help:
     header: "📖 **Hermes 指令**\n"
     skill_header: "\n⚡ **技能指令**（{count} 個作用中）："
-    more_use_commands: "\n... 還有 {count} 個。使用 `/commands` 檢視完整分頁清單。"
+    more_use_commands: "\n... 還有 {count} 個。使用 `/help 1` 檢視完整分頁清單。"
   insights:
     invalid_days: "無效的 --days 值：{value}"
     error: "產生洞察時發生錯誤：{error}"

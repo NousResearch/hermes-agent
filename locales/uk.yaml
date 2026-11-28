@@ -140,8 +140,8 @@ gateway:
     default_desc: "Команда навички"
     none: "Немає доступних команд."
     header: "📚 **Команди** (всього {total}, сторінка {page}/{total_pages})"
-    nav_prev: "`/commands {page}` ← попередня"
-    nav_next: "наступна → `/commands {page}`"
+    nav_prev: "`/{command} {page}` ← попередня"
+    nav_next: "наступна → `/{command} {page}`"
     out_of_range: "_(Запитана сторінка {requested} поза межами, показано сторінку {page}.)_"
   compress:
     not_enough: "Недостатньо розмови для стиснення (потрібно щонайменше 4 повідомлення)."
@@ -218,7 +218,7 @@ gateway:
   help:
     header: "📖 **Команди Hermes**\n"
     skill_header: "\n⚡ **Команди навичок** ({count} активних):"
-    more_use_commands: "\n... і ще {count}. Використайте `/commands` для повного списку зі сторінками."
+    more_use_commands: "\n... і ще {count}. Використайте `/help 1` для повного списку зі сторінками."
   insights:
     invalid_days: "Недійсне значення --days: {value}"
     error: "Помилка при формуванні аналітики: {error}"

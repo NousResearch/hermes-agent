@@ -140,8 +140,8 @@ gateway:
     default_desc: "أمر مهارة"
     none: "لا توجد أوامر متاحة."
     header: "📚 **الأوامر** ({total} إجمالًا، صفحة {page}/{total_pages})"
-    nav_prev: "`/commands {page}` ← السابق"
-    nav_next: "التالي → `/commands {page}`"
+    nav_prev: "`/{command} {page}` ← السابق"
+    nav_next: "التالي → `/{command} {page}`"
     out_of_range: "_(الصفحة المطلوبة {requested} خارج النطاق، يتم عرض الصفحة {page}.)_"
   compress:
     not_enough: "لا توجد محادثة كافية للضغط (يلزم 4 رسائل على الأقل)."
@@ -218,7 +218,7 @@ gateway:
   help:
     header: "📖 **أوامر Hermes**\n"
     skill_header: "\n⚡ **أوامر المهارات** ({count} نشطة):"
-    more_use_commands: "\n... و{count} آخر. استخدم `/commands` للقائمة الكاملة المُقسّمة إلى صفحات."
+    more_use_commands: "\n... و{count} آخر. استخدم `/help 1` للقائمة الكاملة المُقسّمة إلى صفحات."
   insights:
     invalid_days: "قيمة --days غير صالحة: {value}"
     error: "خطأ في توليد الرؤى: {error}"

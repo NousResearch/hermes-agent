@@ -140,8 +140,8 @@ gateway:
     default_desc: "Skill komutu"
     none: "Kullanılabilir komut yok."
     header: "📚 **Komutlar** (toplam {total}, sayfa {page}/{total_pages})"
-    nav_prev: "`/commands {page}` ← önceki"
-    nav_next: "sonraki → `/commands {page}`"
+    nav_prev: "`/{command} {page}` ← önceki"
+    nav_next: "sonraki → `/{command} {page}`"
     out_of_range: "_(İstenen sayfa {requested} aralık dışındaydı, sayfa {page} gösteriliyor.)_"
   compress:
     not_enough: "Sıkıştırmak için yeterli konuşma yok (en az 4 mesaj gerekli)."
@@ -218,7 +218,7 @@ gateway:
   help:
     header: "📖 **Hermes Komutları**\n"
     skill_header: "\n⚡ **Skill Komutları** ({count} aktif):"
-    more_use_commands: "\n... ve {count} tane daha. Tam sayfalı liste için `/commands` kullanın."
+    more_use_commands: "\n... ve {count} tane daha. Tam sayfalı liste için `/help 1` kullanın."
   insights:
     invalid_days: "Geçersiz --days değeri: {value}"
     error: "Analiz oluşturulurken hata: {error}"

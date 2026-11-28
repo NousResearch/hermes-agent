@@ -140,8 +140,8 @@ gateway:
     default_desc: "Comando skill"
     none: "Nessun comando disponibile."
     header: "📚 **Comandi** ({total} totali, pagina {page}/{total_pages})"
-    nav_prev: "`/commands {page}` ← prec"
-    nav_next: "succ → `/commands {page}`"
+    nav_prev: "`/{command} {page}` ← prec"
+    nav_next: "succ → `/{command} {page}`"
     out_of_range: "_(La pagina richiesta {requested} è fuori intervallo, mostrando la pagina {page}.)_"
   compress:
     not_enough: "Conversazione insufficiente da comprimere (servono almeno 4 messaggi)."
@@ -218,7 +218,7 @@ gateway:
   help:
     header: "📖 **Comandi Hermes**\n"
     skill_header: "\n⚡ **Comandi skill** ({count} attivi):"
-    more_use_commands: "\n... e altri {count}. Usa `/commands` per la lista paginata completa."
+    more_use_commands: "\n... e altri {count}. Usa `/help 1` per la lista paginata completa."
   insights:
     invalid_days: "Valore --days non valido: {value}"
     error: "Errore nella generazione degli insight: {error}"

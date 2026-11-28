@@ -952,7 +952,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
                 f"  \"{_ellipsize(personality_prompt, 60)}\"")
 
     def _handle_pet_command(self, cmd: str):
-        """Handle /pet [toggle|list|scale <n>|off|<slug>] — the petdex mascot. Writes
+        """Handle /pet [toggle|list|scale <n>|off|hatch <description>|<slug>] — the petdex mascot. Writes
         ``display.pet.*`` to config; pet surfaces pick it up on their next poll."""
         from agent.pet import store
         from agent.pet.manifest import ManifestError
@@ -975,6 +975,8 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         elif low == "off":
             _set_enabled(False)
             print(_t("pet.put_away"))
+        elif low.split(None, 1)[0] == "hatch":
+            return self._handle_hatch_command(f"/hatch {arg[len('hatch'):].strip()}".strip())
         else:
             print(_t("pet.fetching", name=arg))
             try:
@@ -994,8 +996,6 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         from hermes_cli.pets import _set_active
         concept = _command_arg(cmd)
         if not concept:
-            # prompt_toolkit owns stdin on this daemon thread — raw input() never renders and eats
-            # keystrokes; prefer the thread-aware helper (None when prompting isn't safe).
             # Bare /hatch is dispatched from the process_loop daemon thread while prompt_toolkit owns stdin
             # — a raw input() here types into a prompt that never renders and swallows the next keystrokes
             # (same class as #23185; found in the Aug 2026 full-surface CLI QA sweep: bare /hatch left the

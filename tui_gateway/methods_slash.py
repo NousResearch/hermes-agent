@@ -553,6 +553,9 @@ def _mirror_slash_side_effects(sid: str, session: dict, command: str) -> str:
     name, arg, agent = parts[0], (parts[1].strip() if len(parts) > 1 else ""), session.get("agent")
     if name == "compact":  # /compact aliases /compress; the compute-host control forwards the raw alias
         name = "compress"
+    from hermes_cli.codex_runtime_switch import runtime_flag_args
+    if name == "model" and runtime_flag_args(arg) is not None:
+        return ""  # `/model --runtime` is /codex-runtime: a config write the worker made, nothing live to mirror
     if name in _MUTATES_WHILE_RUNNING:
         if _session_uses_compute_host(session):
             return _compute_host_slash(sid, session, name, command)[1]

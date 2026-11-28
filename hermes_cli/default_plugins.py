@@ -72,9 +72,20 @@ def _runs_here(entry) -> bool:
     return True
 
 
+def _core_still_ships(entry) -> bool:
+    """A platform plugin taking over a platform this core still bundles stands down on it: its
+    ``register()`` returns early while ``plugins/platforms/<name>`` is a package here (the check below
+    is that same test), so installing it by default only costs a clone and a dependency generation.
+    It becomes a default on the core that drops the platform."""
+    from hermes_cli.plugins import get_bundled_plugins_dir
+    return entry.category == "platform" and (
+        get_bundled_plugins_dir() / "platforms" / entry.name / "__init__.py").is_file()
+
+
 def _filter_defaults(entries: list) -> list:
     from hermes_cli.plugin_catalog import DEFAULT_TIERS
-    return [entry for entry in entries if entry.default and entry.tier in DEFAULT_TIERS and _runs_here(entry)]
+    return [entry for entry in entries
+            if entry.default and entry.tier in DEFAULT_TIERS and _runs_here(entry) and not _core_still_ships(entry)]
 
 
 def default_entries() -> list:
@@ -103,7 +114,8 @@ def _cached_default_entries() -> Optional[list]:
 def _recorded(home: Path, *, own_only: bool = False) -> set[str]:
     """Plugins *home* already got automatically: this installer's marker, plus (unless *own_only*)
     the left-core migrator's, so a plugin either one installed and the user removed stays removed."""
-    from hermes_cli.left_core_migration import _INSTALLED_KEY as _LEFT_CORE_KEY, _read_config
+    from hermes_cli.left_core_migration.migrate import _INSTALLED_KEY as _LEFT_CORE_KEY
+    from hermes_cli.left_core_migration.homes import _read_config
     config = _read_config(home)
     keys = (_INSTALLED_KEY,) if own_only else (_INSTALLED_KEY, _LEFT_CORE_KEY)
     return {str(n) for key in keys if isinstance(config.get(key), list) for n in config[key]}
@@ -125,7 +137,7 @@ def _record(home: Path, names: set[str]) -> None:
     edit to the rest of *home*'s config (a running gateway, the user) is never overwritten."""
     from hermes_cli.config import atomic_config_write, read_user_config_raw
     from hermes_cli.config_backend import config_exists, write_config_key
-    from hermes_cli.left_core_migration import _stamp_created
+    from hermes_cli.left_core_migration.migrate import _stamp_created
     path = home / "config.yaml"
     done = _recorded(home, own_only=True)
     marker = sorted(done | names)
@@ -138,11 +150,11 @@ def _record(home: Path, names: set[str]) -> None:
     atomic_config_write(path, config)
 
 
-def _installed_dir(home: Path, entry) -> Optional[Path]:
-    """*home*'s install of *entry*: the dir its install record ties to the catalog name, in either record
-    shape (``catalog.name``, or the older top-level ``catalog_name``), else the dir of that name. Read by
-    path, not by binding *home* (the installer's lookup reads the bound home only, and a bind at boot would
-    freeze the launch environment)."""
+def _recorded_dir(home: Path, entry) -> Optional[Path]:
+    """The dir *home*'s install record ties to *entry*'s catalog name, in either record shape
+    (``catalog.name``, or the older top-level ``catalog_name``), else None. Read by path, not by binding
+    *home* (the installer's lookup reads the bound home only, and a bind at boot would freeze the launch
+    environment)."""
     from hermes_cli.plugins_provenance import read_sidecar_rows
     plugins = home / "plugins"
     for name, row in read_sidecar_rows(plugins).items():
@@ -150,39 +162,48 @@ def _installed_dir(home: Path, entry) -> Optional[Path]:
         named = block.get("name") if isinstance(block, dict) else (row.get("catalog_name") if isinstance(row, dict) else None)
         if named == entry.name and (plugins / name).is_dir():
             return plugins / name
-    return plugins / entry.name if (plugins / entry.name).is_dir() else None
+    return None
 
 
-def _entry_spellings(entry, target: Optional[Path]) -> tuple[str, ...]:
-    """Every config-list spelling that may name *entry* (catalog key, installed dir name, manifest name)."""
-    names = {entry.name}
-    if target is not None:
-        names.add(target.name)
-        try:
-            from hermes_yaml import safe_load
-            names.add(str((safe_load((target / "plugin.yaml").read_text(encoding="utf-8-sig")) or {}).get("name") or ""))
-        except (OSError, ValueError, AttributeError):  # no or malformed manifest: the dir names count
-            pass
-    return tuple(sorted(names - {""}))
+def _installed_dir(home: Path, entry) -> Optional[Path]:
+    """*home*'s install of *entry*: :func:`_recorded_dir`, else the dir of that name."""
+    plugins = home / "plugins"
+    return _recorded_dir(home, entry) or (plugins / entry.name if (plugins / entry.name).is_dir() else None)
+
+
+def _resumable(home: Path, entry, leftover: Optional[Path]) -> bool:
+    """*leftover* is the tree the left-core migrator placed whose enable was refused (its ``left-core.placed``
+    marker), and its install record names *entry*: the retry resumes that install in place (the installer
+    enables a recorded, not enabled catalog tree as it is) instead of discarding it, so the copy and anything
+    local in it survive a failed refetch. A tree without that record is discarded and fetched again."""
+    from hermes_cli.left_core_migration.homes import _placed as _left_core_placed
+    return (leftover is not None and _left_core_placed(home, entry.name).exists()
+            and _recorded_dir(home, entry) == leftover)
 
 
 def _settled(home: Path, entry) -> bool:
     """*home* already has *entry*: a plugin the user explicitly disabled, a tree the user put there
-    (enabled or not, it is theirs), or one an earlier automatic attempt left that someone has since
-    enabled or disabled. Explicit ``plugins.disabled`` is checked before any stale ``installing``
-    marker so a crashed automatic attempt never deletes or re-enables a plugin the user disabled."""
-    from hermes_cli.left_core_migration import _plugins_listed
+    (enabled or not, it is theirs), or one an earlier automatic attempt left (this installer's failed
+    attempt, or the left-core migrator's refused enable) that someone has since enabled or disabled.
+    Explicit ``plugins.disabled`` is checked before any stale ``installing`` marker so a crashed
+    automatic attempt never deletes or re-enables a plugin the user disabled."""
+    from hermes_cli.left_core_migration.homes import _placed as _left_core_placed, _plugins_listed
     from hermes_cli.memory_provider_migration import _failure_stamp
+    from hermes_cli.plugin_identity import plugin_identity, tree_identity
     target = _installed_dir(home, entry)
-    enabled, disabled = _plugins_listed(home, _entry_spellings(entry, target))
+    # Judged by the names the loader gives the tree (its core-era keys too), else the catalog name's.
+    identity = plugin_identity(entry.name) if target is None else tree_identity(home / "plugins", target,
+                                                                                 default=entry.name)
+    enabled, disabled = _plugins_listed(home, identity)
     if disabled:
         return True
     if _installing(home, entry).exists():
         return False
     if target is None:
-        return _placed(home, entry).exists()  # the tree a failed attempt left is gone: the user removed it
-    if not _failure_stamp(home, _attempt(entry)).exists():
-        return True
+        # The tree an automatic attempt left (either installer's refused enable) is gone: the user removed it.
+        return _placed(home, entry).exists() or _left_core_placed(home, entry.name).exists()
+    if not _failure_stamp(home, _attempt(entry)).exists() and not _left_core_placed(home, entry.name).exists():
+        return True  # neither installer left it unfinished: the user's tree
     return enabled
 
 
@@ -193,14 +214,38 @@ def _attempt(entry) -> str:
 
 def _placed(home: Path, entry) -> Path:
     """Written when a failed automatic attempt left *entry*'s tree on disk (a refused enable)."""
-    return home / "cache" / f"default-plugins.placed-{entry.name}"
+    return placed_marker(home, entry.name)
+
+
+def placed_marker(home: Path, name: str) -> Path:
+    """:func:`_placed` by catalog name."""
+    return home / "cache" / f"default-plugins.placed-{name}"
 
 
 def _installing(home: Path, entry) -> Path:
     """Present while an automatic install of *entry* runs: written before the install starts, removed once
     it reported (ok, or a handled failure that stamped it). One left behind marks an interrupted install
     (the tree may be on disk without its dependencies admitted), which the next pass redoes."""
-    return home / "cache" / f"default-plugins.installing-{entry.name}"
+    return installing_marker(home, entry.name)
+
+
+def installing_marker(home: Path, name: str) -> Path:
+    """:func:`_installing` by catalog name."""
+    return home / "cache" / f"default-plugins.installing-{name}"
+
+
+def left_unfinished(home: Path, name: str) -> bool:
+    """An automatic install of *name* in *home* did not finish: its ``installing`` marker outlived it (killed),
+    or its ``placed`` marker says the tree is on disk but the enable was refused. Either tree is owed."""
+    return installing_marker(home, name).exists() or placed_marker(home, name).exists()
+
+
+def forget_unfinished(home: Path, name: str) -> None:
+    """Another installer finished *name* in *home* under :func:`installer_lock`: the markers this installer
+    left (:func:`left_unfinished`) describe an install nobody runs now (the lock is held by the caller), so
+    they come off; left behind, the next pass would discard the finished tree and a send would wait on them."""
+    installing_marker(home, name).unlink(missing_ok=True)
+    placed_marker(home, name).unlink(missing_ok=True)
 
 
 def _phase_timer() -> tuple[Callable[[object], None], Callable[[], str]]:
@@ -257,7 +302,8 @@ def install_defaults(home: Path, *, say: Callable[[str], None] = logger.info,
     """Install and enable every default plugin *home* never had. ``installed`` lists what this call
     installed, ``owed`` what is still to fetch (a failed install), ``raced`` the owed ones whose enable only
     lost to other writers of the plugin selection (only when there are any). One plugin's failure never raises."""
-    from hermes_cli.left_core_migration import _first_cause, _install_into
+    from hermes_cli.left_core_migration.migrate import _first_cause, _install_into
+    from hermes_cli.left_core_migration.homes import _placed as _left_core_placed
     from hermes_cli.memory_provider_migration import _home_label, _note_failure, _note_success, kept_off_sentence
     result: dict = {"installed": [], "owed": []}
     policy = fetch_policy(home)
@@ -283,12 +329,16 @@ def install_defaults(home: Path, *, say: Callable[[str], None] = logger.info,
             # unforced, so it never overwrites another plugin already at the destination.
             # The installing marker goes down first and comes off only once the install reported, so
             # a kill between placing the tree and admitting its dependencies is redone next pass.
+            # The left-core migrator's refused-enable tree is resumed in place instead (_resumable).
             leftover = _installed_dir(home, entry)
+            if _resumable(home, entry, leftover):
+                leftover = None
             marker = _installing(home, entry)
             marker.parent.mkdir(parents=True, exist_ok=True)
             marker.touch()
             if leftover is not None:
                 _placed(home, entry).unlink(missing_ok=True)
+                _left_core_placed(home, entry.name).unlink(missing_ok=True)
             outcome = _invoke_install(install, entry.name, discard=leftover, on_step=on_step)
         except Exception as exc:  # health: allow BLE001 -- network, uv or kill list: reported per plugin, never raised
             outcome = {"ok": False, "error": str(exc)}
@@ -296,6 +346,7 @@ def install_defaults(home: Path, *, say: Callable[[str], None] = logger.info,
         if outcome.get("ok"):
             _note_success(home, _attempt(entry))
             _placed(home, entry).unlink(missing_ok=True)
+            _left_core_placed(home, entry.name).unlink(missing_ok=True)  # the migrator's unfinished tree is done
             _installing(home, entry).unlink(missing_ok=True)
             have.add(entry.name)
             result["installed"].append(entry.name)
@@ -345,9 +396,14 @@ def _install_defaults_for_homes(
         summary["owed"].append("live catalog")
     if not resolved_entries:
         return summary
+    from contextlib import nullcontext
+    from hermes_cli.plugins_cmd_install import shared_clones
     acquire_lock = lock if lock is not None else (lambda: installer_lock(wait))
     asked = time.monotonic()
-    with acquire_lock():  # never two installers in one home (an update tail beside a detached child)
+    # The lock: never two installers in one home (an update tail beside a detached child). Every home
+    # installs each entry at the same catalog pin, so one clone serves them all; each home's install
+    # still runs whole (kill list, scan, record, publish, enable) from its own copy of it.
+    with acquire_lock(), (shared_clones() if len(homes) > 1 else nullcontext()):
         locked = time.monotonic()
         for home in homes:
             try:

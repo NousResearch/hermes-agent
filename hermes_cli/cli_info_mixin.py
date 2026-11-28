@@ -820,6 +820,9 @@ class CLIInfoMixin:
         print(f"  {t('cli.usage.label_current_context'):<17} {mark}{last_prompt:,} / {ctx_len:,} ({mark}{pct:.0f}%){pin_suffix}")
         print(f"  {t('cli.usage.label_messages'):<17} {len(self.conversation_history)}")
         print(f"  {t('cli.usage.label_compressions'):<17} {compressor.compression_count}")
+        from agent.prompt_cache_clock import render_prompt_cache_state
+        if cache_state := render_prompt_cache_state(getattr(agent, "prompt_cache_warm_until", None)):
+            print(f"  {t('cli.usage.label_prompt_cache'):<17} {cache_state}")
 
         self._print_usage_account_blocks()
 

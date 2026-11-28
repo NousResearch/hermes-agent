@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-import hermes_cli.left_core_migration as lcm
+from hermes_cli.left_core_migration import migrate as lcm_migrate
 import hermes_cli.plugin_catalog as pc
 import pm.plugins_state
 from hermes_cli import default_plugins
@@ -111,7 +111,7 @@ def test_timed_out_ensure_leaves_no_install_running_in_its_own_process(home, tmp
 
     second_installers: list = []
     release_file = tmp_path / "release-child-1"
-    monkeypatch.setattr(lcm, "_install_into", install_into)
+    monkeypatch.setattr(lcm_migrate, "_install_into", install_into)
     monkeypatch.setattr(default_plugins, "spawn_install", lambda home=None: second_installers.append(home) or True)
     monkeypatch.setattr(default_plugins, "_child_argv",
                         lambda args=(): _child_script(tmp_path, args, wait_for_file=release_file, write=False))
@@ -143,7 +143,7 @@ def test_tree_left_by_an_interrupted_install_is_reinstalled_not_recorded(home, m
             raise _Killed()
         return install
 
-    monkeypatch.setattr(lcm, "_install_into", killed_install_into)
+    monkeypatch.setattr(lcm_migrate, "_install_into", killed_install_into)
     with pytest.raises(_Killed):
         default_plugins.install_defaults(home, say=lambda _m: None)
     assert (home / "plugins" / "langfuse").is_dir()
@@ -160,7 +160,7 @@ def test_tree_left_by_an_interrupted_install_is_reinstalled_not_recorded(home, m
             return {"ok": True}
         return install
 
-    monkeypatch.setattr(lcm, "_install_into", good_install_into)
+    monkeypatch.setattr(lcm_migrate, "_install_into", good_install_into)
     assert default_plugins._pending_names([home], default_plugins.default_entries()) == ["langfuse"]
     result = default_plugins.install_defaults(home, say=lambda _m: None)
     assert calls == ["killed:langfuse", "ok:langfuse"], "the half-installed tree was recorded without its install"
@@ -172,7 +172,7 @@ def test_tree_left_by_an_interrupted_install_is_reinstalled_not_recorded(home, m
 
 def test_timeout_returns_promptly_and_the_detached_child_completes(home, tmp_path, monkeypatch):
     release_file = tmp_path / "release-child"
-    monkeypatch.setattr(lcm, "_install_into", lambda *_a, **_k: pytest.fail("ensure must not install in-process"))
+    monkeypatch.setattr(lcm_migrate, "_install_into", lambda *_a, **_k: pytest.fail("ensure must not install in-process"))
     monkeypatch.setattr(default_plugins, "spawn_install", lambda home=None: pytest.fail("no continuation spawn"))
     monkeypatch.setattr(default_plugins, "_child_argv",
                         lambda args=(): _child_script(tmp_path, args, wait_for_file=release_file, installed=["langfuse"]))
@@ -270,7 +270,7 @@ def test_the_ensure_child_installs_and_writes_its_result_with_step_timing(home, 
             return {"ok": True}
         return install
 
-    monkeypatch.setattr(lcm, "_install_into", install_into)
+    monkeypatch.setattr(lcm_migrate, "_install_into", install_into)
     assert default_plugins._ensure_child_work("run-1", None, say=lines.append) == 0
     assert _result(home) == {"run_id": "run-1", "installed": ["langfuse"], "owed": []}
     assert not (home / "cache" / "default-plugins.installing-langfuse").exists()
@@ -292,7 +292,7 @@ def test_the_profile_child_installs_only_its_home(home, tmp_path, monkeypatch):
             return {"ok": True}
         return install
 
-    monkeypatch.setattr(lcm, "_install_into", install_into)
+    monkeypatch.setattr(lcm_migrate, "_install_into", install_into)
     assert default_plugins._ensure_child_work("run-2", other, say=lambda _m: None) == 0
     assert calls == [(other, "langfuse")]
     assert _result(home)["run_id"] == "run-2"
@@ -312,7 +312,7 @@ def test_profile_create_timeout_hands_off_to_one_child_for_that_home(tmp_path, m
     monkeypatch.setattr(profiles, "seed_profile_skills", lambda path, quiet=True, problems=None: {"copied": []})
     monkeypatch.setattr(default_plugins, "default_entries", lambda: [entry_from_mapping(_entry_dict("langfuse"), "langfuse")])
     monkeypatch.setattr(pc, "fetch_live_catalog", lambda **kwargs: {"entries": [_entry_dict("langfuse")]})
-    monkeypatch.setattr(lcm, "_install_into", lambda *_a, **_k: pytest.fail("profile create must not install in-process"))
+    monkeypatch.setattr(lcm_migrate, "_install_into", lambda *_a, **_k: pytest.fail("profile create must not install in-process"))
     monkeypatch.setattr(default_plugins, "spawn_install", lambda home=None: pytest.fail("no continuation spawn"))
     monkeypatch.setattr(default_plugins, "_child_argv",
                         lambda args=(): _child_script(tmp_path, args, sleep=1.0, installed=["langfuse"]))
@@ -341,7 +341,7 @@ def test_nothing_pending_but_unsettled_records_in_process_without_a_child(home, 
     records and the settled marker: it stays in this process, so no second interpreter start is paid."""
     (home / "plugins" / "langfuse").mkdir(parents=True)  # the user's own tree: settled, unrecorded
     monkeypatch.setattr(default_plugins, "_launch_ensure_child", lambda *_a: pytest.fail("no child for a record-only pass"))
-    monkeypatch.setattr(lcm, "_install_into", lambda *_a, **_k: lambda *_n, **_k2: pytest.fail("nothing to install"))
+    monkeypatch.setattr(lcm_migrate, "_install_into", lambda *_a, **_k: lambda *_n, **_k2: pytest.fail("nothing to install"))
     code, payload = default_plugins.ensure_defaults(timeout=30, say=lambda _m: None)
     assert (code, payload["state"], payload["pending_before"]) == (0, "nothing-pending", [])
     assert default_plugins._recorded(home) == {"langfuse"}

@@ -569,8 +569,8 @@ class GatewayAuthorizationMixin:
 
     def _adapter_flag(self, platform, name: str, profile) -> bool:
         """Adapter-declared boolean, False when unknown. ``authorization_is_upstream`` (relay: a trusted
-        authenticated upstream decides) is honored directly; ``enforces_own_access_policy`` (WeCom, Weixin,
-        QQBot, WhatsApp and plugin adapters that gate at intake) is NOT "already authorized" — those adapters default to
+        authenticated upstream decides) is honored directly; ``enforces_own_access_policy`` (WeCom,
+        QQBot, WhatsApp and plugin adapters such as Weixin that gate at intake) is NOT "already authorized" — those adapters default to
         ``open``, so ``_is_user_authorized`` only trusts them under an actual ``allowlist`` policy."""
         if not platform:
             return False
@@ -690,7 +690,7 @@ class GatewayAuthorizationMixin:
                 keys = ("allow_from", "group_allow_from") if source.platform in _GROUP_USER_ENV else ("allow_from",)
             adapter_allow = [entry for key in keys for entry in _coerce_allow_set(extra.get(key))]
             if not adapter_allow:
-                # Plugin platforms (Buzz, DingTalk) spell their env allowlist as ``extra.allowed_users``;
+                # Plugin platforms (e.g. Buzz) spell their env allowlist as ``extra.allowed_users``;
                 # under multiplex only the default profile's list reaches the env (first-writer-wins
                 # bridge), so read the live adapter's.
                 entry = _registry_entry(source.platform)

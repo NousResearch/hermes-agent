@@ -386,6 +386,11 @@ gateway:
     more_untracked: "\n... e {count} a mais"
     untracked_label: "**Não rastreados:**"
     truncated_note: "\n... (truncado — {lines} linhas no total; use /diff --stat para um resumo)"
+  mute:
+    unmuted: "🔊 Chat reativado — estou ouvindo de novo."
+    usage: "Uso: `/mute [duration]` — ex.: `/mute`, `/mute 30m`, `/mute 2h`."
+    muted_timed: "🔇 Silenciado por {remaining}. Vou ignorar as mensagens deste chat até lá — os comandos com barra continuam funcionando, `/mute` retira antes."
+    muted_indefinite: "🔇 Silenciado. Vou ignorar as mensagens deste chat até você enviar `/mute` — os comandos com barra continuam funcionando."
   set_home:
     save_failed: "Falha ao guardar o canal principal: {error}"
     success: "✅ Canal principal definido como **{name}** (ID: {chat_id}).\nAs tarefas cron e mensagens entre plataformas serão entregues aqui."
@@ -559,6 +564,9 @@ gateway:
     label_cost_included: "Custo: incluído"
     label_context: "Contexto: {used} / {total} ({pct}%)"
     label_compressions: "Compressões: {count}"
+    label_prompt_cache: "Cache do prompt: {state}"
+    cache_live: "ativo, faltam {remaining} (até {until})"
+    cache_cold: "frio (a próxima mensagem reprocessa o prompt inteiro)"
     breakdown_header: "🧩 **Detalhamento do contexto** _(estimado)_"
     breakdown_line: "• {label}: ~{count} ({pct}%)"
     breakdown_cat_system_prompt: "Prompt do sistema"
@@ -1022,8 +1030,6 @@ platform:
       video_failed: "⚠️ Não foi possível entregar o vídeo anexado."
       file_failed: "⚠️ Não foi possível entregar o arquivo anexado ({name})."
       attachment_failed: "⚠️ Não foi possível entregar o anexo."
-  weixin:
-    voice_as_attachment: "[mensagem de voz como anexo]"
   signal:
     batch_pacing_notice: "(Mais imagens a caminho — pausando ~{wait} pelo limite de taxa do Signal, lote {batch}/{total}.)"
     wait_seconds: "{count}s"
@@ -1493,21 +1499,9 @@ platform:
       expired: "Essa solicitação expirou — envie sua mensagem novamente."
     standalone:
       attachments_not_deliverable: "[{count} anexo(s) gerado(s); não é possível entregar a partir do cron]"
-  wecom:
-    media:
-      kind_image: "Imagem"
-      kind_video: "Vídeo"
-      kind_voice: "Mensagem de voz"
-      file_too_large: "O tamanho do arquivo, {size_mb}MB, excede o limite de 20MB do WeCom e não pode ser enviado. Tente comprimir o arquivo ou reduzir seu tamanho."
-      voice_format_downgraded: "O formato de voz {content_type} não é suportado (o WeCom só aceita AMR); enviado como arquivo."
-      size_downgraded: "{label} com {size_mb}MB excede o limite de {cap}; enviado como arquivo."
   email:
     image_line: "Imagem: {url}"
     standalone_subject: "Hermes Agent"
-  dingtalk:
-    emotion:
-      thinking: "🤔Pensando"
-      done: "🥳Concluído"
   irc:
     quit_message: "Hermes Agent encerrando"
     standalone_quit: "entregue"
@@ -2682,6 +2676,8 @@ cli:
     ctx_fallback: " padrão"
     ctx_unknown: "ctx --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● ativo"
+    cache_cold: "○ frio"
     stash_header_one: "📌 Guardados ({count} item)"
     stash_header_other: "📌 Guardados ({count} itens)"
     stash_footer: "↑↓ Enter=restaurar  D=excluir  Esc"
@@ -3390,6 +3386,7 @@ cli:
     label_current_context: "Contexto atual:"
     label_messages: "Mensagens:"
     label_compressions: "Compressões:"
+    label_prompt_cache: "Cache do prompt:"
   verbose:
     label_off: "Progresso de ferramentas: OFF"
     detail_off: "modo silencioso, apenas a resposta final."

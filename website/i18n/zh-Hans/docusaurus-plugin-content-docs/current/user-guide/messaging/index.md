@@ -25,11 +25,11 @@ description: "通过 Telegram、Discord、Slack、WhatsApp、Signal、SMS、Emai
 | Home Assistant（插件） | — | — | — | — | — | — | — |
 | Mattermost | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
 | Matrix | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| DingTalk | — | ✅ | ✅ | — | ✅ | — | ✅ |
+| DingTalk（Labs 插件） | — | ✅ | ✅ | — | ✅ | — | ✅ |
 | Feishu/Lark | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| WeCom | ✅ | ✅ | ✅ | — | — | — | — |
-| WeCom Callback | — | — | — | — | — | — | — |
-| Weixin | ✅ | ✅ | ✅ | — | — | ✅ | ✅ |
+| WeCom（官方插件） | ✅ | ✅ | ✅ | — | — | — | — |
+| WeCom Callback（官方插件） | — | — | — | — | — | — | — |
+| Weixin（插件） | ✅ | ✅ | ✅ | — | — | ✅ | ✅ |
 | BlueBubbles | — | ✅ | ✅ | — | ✅ | ✅ | — |
 | QQ | ✅ | ✅ | ✅ | — | — | ✅ | — |
 | Yuanbao（Labs 插件） | ✅ | ✅ | ✅ | — | — | ✅ | ✅ |
@@ -56,11 +56,11 @@ flowchart TB
             ha[Home Assistant]
             mm[Mattermost]
             mx[Matrix]
-            dt[DingTalk]
+            dt["DingTalk (plugin)"]
     fs[Feishu/Lark]
     wc[WeCom]
     wcb[WeCom Callback]
-    wx[Weixin]
+    wx["Weixin (plugin)"]
     bb[BlueBubbles]
     qq[QQ]
     yb["Yuanbao (plugin)"]
@@ -437,11 +437,11 @@ launchd plist 是静态的——如果你在配置网关后安装了新工具（
 | Home Assistant（插件） | `hermes-homeassistant` | 完整工具 + HA 设备控制（ha_list_entities、ha_get_state、ha_call_service、ha_list_services），由插件目录中的 `homeassistant` 插件提供 |
 | Mattermost | `hermes-mattermost` | 完整工具，包括终端 |
 | Matrix | `hermes-matrix` | 完整工具，包括终端 |
-| DingTalk | `hermes-dingtalk` | 完整工具，包括终端 |
+| DingTalk（Labs 插件） | `hermes-dingtalk` | 完整工具，包括终端，由 `dingtalk` Hermes Labs 插件提供 |
 | Feishu/Lark | `hermes-feishu` | 完整工具，包括终端 |
-| WeCom | `hermes-wecom` | 完整工具，包括终端 |
-| WeCom Callback | `hermes-wecom-callback` | 完整工具，包括终端 |
-| Weixin | `hermes-weixin` | 完整工具，包括终端 |
+| WeCom（官方插件） | `hermes-wecom` | 完整工具，包括终端，由 `wecom` 插件提供 |
+| WeCom Callback（官方插件） | `hermes-wecom-callback` | 完整工具，包括终端，由 `wecom` 插件提供 |
+| Weixin（插件） | `hermes-weixin` | 完整工具，包括终端，由官方 `weixin` 插件提供（默认安装） |
 | BlueBubbles | `hermes-bluebubbles` | 完整工具，包括终端 |
 | QQBot | `hermes-qqbot` | 完整工具，包括终端 |
 | Yuanbao（Labs 插件） | `hermes-yuanbao` | 完整工具，外加 `yuanbao` Hermes Labs 插件提供的 `yb_*` 群组/私聊/贴纸工具 |
@@ -561,11 +561,11 @@ display:
 - [Home Assistant 集成](homeassistant.md)（插件目录）
 - [Mattermost 配置](mattermost.md)
 - [Matrix 配置](matrix.md)
-- [DingTalk 配置](dingtalk.md)
+- [DingTalk](dingtalk.md)（Hermes Labs 插件）
 - [Feishu/Lark 配置](feishu.md)
-- [WeCom 配置](wecom.md)
-- [WeCom Callback 配置](wecom-callback.md)
-- [Weixin 配置（微信）](weixin.md)
+- [WeCom](wecom.md)（官方插件）
+- [WeCom Callback](wecom-callback.md)（官方插件）
+- [Weixin（微信）](weixin.md)（官方插件，默认安装）
 - [BlueBubbles 配置（iMessage）](bluebubbles.md)
 - [QQBot 配置](qqbot.md)
 - [Yuanbao](yuanbao.md)（Hermes Labs 插件）

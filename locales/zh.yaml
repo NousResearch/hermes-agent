@@ -386,6 +386,11 @@ gateway:
     more_untracked: "\n……还有 {count} 个"
     untracked_label: "**未跟踪：**"
     truncated_note: "\n……（已截断——共 {lines} 行；用 /diff --stat 查看摘要）"
+  mute:
+    unmuted: "🔊 已取消静音 — 我又在听了。"
+    usage: "用法：`/mute [duration]` — 例如 `/mute`, `/mute 30m`, `/mute 2h`。"
+    muted_timed: "🔇 已静音 {remaining}。在此之前我会忽略此聊天中的消息 — 斜杠命令仍然可用，`/mute` 可提前解除。"
+    muted_indefinite: "🔇 已静音。在你发送 `/mute` 之前，我会忽略此聊天中的消息 — 斜杠命令仍然可用。"
   set_home:
     save_failed: "无法保存主频道：{error}"
     success: "✅ 主频道已设置为 **{name}**（ID：{chat_id}）。\n定时任务和跨平台消息将发送到此处。"
@@ -559,6 +564,9 @@ gateway:
     label_cost_included: "费用：已包含"
     label_context: "上下文：{used} / {total}（{pct}%）"
     label_compressions: "压缩次数：{count}"
+    label_prompt_cache: "提示缓存：{state}"
+    cache_live: "有效，剩余 {remaining}（至 {until}）"
+    cache_cold: "已失效（下一条消息将重新处理完整提示）"
     breakdown_header: "🧩 **上下文明细** _(估算)_"
     breakdown_line: "• {label}：约 {count} ({pct}%)"
     breakdown_cat_system_prompt: "系统提示词"
@@ -1022,8 +1030,6 @@ platform:
       video_failed: "⚠️ 无法发送视频附件。"
       file_failed: "⚠️ 无法发送文件附件（{name}）。"
       attachment_failed: "⚠️ 无法发送附件。"
-  weixin:
-    voice_as_attachment: "[语音消息作为附件]"
   signal:
     batch_pacing_notice: "（还有更多图片——因 Signal 速率限制暂停约 {wait}，批次 {batch}/{total}。）"
     wait_seconds: "{count} 秒"
@@ -1493,21 +1499,9 @@ platform:
       expired: "该请求已过期——请重新发送你的消息。"
     standalone:
       attachments_not_deliverable: "[已生成 {count} 个附件；无法从定时任务中发送]"
-  wecom:
-    media:
-      kind_image: "图片"
-      kind_video: "视频"
-      kind_voice: "语音"
-      file_too_large: "文件大小 {size_mb}MB 超过了企业微信允许的最大限制 20MB，无法发送。请尝试压缩文件或减小文件大小。"
-      voice_format_downgraded: "语音格式 {content_type} 不支持，企微仅支持 AMR 格式，已转为文件格式发送"
-      size_downgraded: "{label}大小 {size_mb}MB 超过 {cap} 限制，已转为文件格式发送"
   email:
     image_line: "图片：{url}"
     standalone_subject: "Hermes Agent"
-  dingtalk:
-    emotion:
-      thinking: "🤔思考中"
-      done: "🥳完成"
   irc:
     quit_message: "Hermes Agent 正在关闭"
     standalone_quit: "已送达"
@@ -2682,6 +2676,8 @@ cli:
     ctx_fallback: " 默认值"
     ctx_unknown: "上下文 --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● 有效"
+    cache_cold: "○ 失效"
     stash_header_one: "📌 暂存（{count} 项）"
     stash_header_other: "📌 暂存（{count} 项）"
     stash_footer: "↑↓ Enter=恢复  D=删除  Esc"
@@ -3390,6 +3386,7 @@ cli:
     label_current_context: "当前上下文："
     label_messages: "消息数："
     label_compressions: "压缩次数："
+    label_prompt_cache: "提示缓存："
   verbose:
     label_off: "工具进度：关闭"
     detail_off: "静默模式，只显示最终回复。"

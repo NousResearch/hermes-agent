@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-import hermes_cli.left_core_migration as lcm
+from hermes_cli.left_core_migration import migrate as lcm_migrate
 import hermes_cli.plugin_catalog as pc
 import pm.plugins_state
 from hermes_cli import default_plugins
@@ -94,7 +94,7 @@ def test_ensure_fast_path_does_no_install_and_no_lock(tmp_path, monkeypatch, cap
     live = [{"entries": [_entry_dict("hermes-security")]}]
     home = _setup_env(tmp_path, monkeypatch, entries, live)
     calls: list[tuple[Path, str]] = []
-    monkeypatch.setattr(lcm, "_install_into", _fake_install_into(calls))
+    monkeypatch.setattr(lcm_migrate, "_install_into", _fake_install_into(calls))
 
     # First pass installs and settles.
     assert default_plugins.main(["ensure", "--json"]) == 0
@@ -111,7 +111,7 @@ def test_ensure_fast_path_does_no_install_and_no_lock(tmp_path, monkeypatch, cap
         raise AssertionError("_install_into must not be called on fast path")
 
     monkeypatch.setattr(default_plugins, "installer_lock", fail_lock)
-    monkeypatch.setattr(lcm, "_install_into", fail_install)
+    monkeypatch.setattr(lcm_migrate, "_install_into", fail_install)
 
     code = default_plugins.main(["ensure", "--json"])
     payload = _parse_single_json_line(capsys.readouterr().out)
@@ -128,7 +128,7 @@ def test_ensure_pending_installs_records_and_user_removal_sticks(tmp_path, monke
     live = [{"entries": [_entry_dict("hermes-security")]}]
     home = _setup_env(tmp_path, monkeypatch, entries, live)
     calls: list[tuple[Path, str]] = []
-    monkeypatch.setattr(lcm, "_install_into", _fake_install_into(calls))
+    monkeypatch.setattr(lcm_migrate, "_install_into", _fake_install_into(calls))
 
     code = default_plugins.main(["ensure", "--json"])
     payload = _parse_single_json_line(capsys.readouterr().out)
@@ -186,7 +186,7 @@ def test_ensure_policy_denied_returns_4(tmp_path, monkeypatch, capsys):
     (home / "config.yaml").write_text("security:\n  allow_lazy_installs: false\n", encoding="utf-8")
 
     monkeypatch.setattr(default_plugins, "installer_lock", lambda _w: (_ for _ in ()).throw(AssertionError("lock")))
-    monkeypatch.setattr(lcm, "_install_into", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("install")))
+    monkeypatch.setattr(lcm_migrate, "_install_into", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("install")))
 
     code = default_plugins.main(["ensure", "--json"])
     payload = _parse_single_json_line(capsys.readouterr().out)
@@ -210,7 +210,7 @@ def test_ensure_owed_returns_2_on_install_failure(tmp_path, monkeypatch, capsys)
     live = [{"entries": [_entry_dict("hermes-security")]}]
     _setup_env(tmp_path, monkeypatch, entries, live)
     calls: list[tuple[Path, str]] = []
-    monkeypatch.setattr(lcm, "_install_into", _fake_install_into(calls, fail=True))
+    monkeypatch.setattr(lcm_migrate, "_install_into", _fake_install_into(calls, fail=True))
 
     code = default_plugins.main(["ensure", "--json"])
     payload = _parse_single_json_line(capsys.readouterr().out)
@@ -226,7 +226,7 @@ def test_new_default_in_catalog_after_settled_unsettles_and_installs(tmp_path, m
     live = [{"entries": [_entry_dict("hermes-security")]}]
     home = _setup_env(tmp_path, monkeypatch, entries, live)
     calls: list[tuple[Path, str]] = []
-    monkeypatch.setattr(lcm, "_install_into", _fake_install_into(calls))
+    monkeypatch.setattr(lcm_migrate, "_install_into", _fake_install_into(calls))
 
     assert default_plugins.main(["ensure", "--json"]) == 0
     _parse_single_json_line(capsys.readouterr().out)
@@ -268,7 +268,7 @@ def test_legacy_identity_only_settled_file_is_unsettled_safely(tmp_path, monkeyp
     live = [{"entries": [_entry_dict("hermes-security")]}]
     home = _setup_env(tmp_path, monkeypatch, entries, live)
     calls: list[tuple[Path, str]] = []
-    monkeypatch.setattr(lcm, "_install_into", _fake_install_into(calls))
+    monkeypatch.setattr(lcm_migrate, "_install_into", _fake_install_into(calls))
 
     # Simulate an older Hermes install: plugin already recorded, legacy plain-text settled file.
     default_plugins._record(home, {"hermes-security"})
@@ -308,7 +308,7 @@ def test_ensure_json_stdout_clean_when_installer_prints(tmp_path, monkeypatch, c
     live = [{"entries": [_entry_dict("hermes-security")]}]
     _setup_env(tmp_path, monkeypatch, entries, live)
     calls: list[tuple[Path, str]] = []
-    monkeypatch.setattr(lcm, "_install_into", _fake_install_into(calls, noisy=True))
+    monkeypatch.setattr(lcm_migrate, "_install_into", _fake_install_into(calls, noisy=True))
 
     code = default_plugins.main(["ensure", "--json"])
     captured = capsys.readouterr()
@@ -333,7 +333,7 @@ def test_profile_provision_runs_foreground_ensure_for_new_home(tmp_path, monkeyp
     monkeypatch.setattr(pc, "fetch_live_catalog", lambda **kwargs: {"entries": [_entry_dict("hermes-security")]})
 
     calls: list[tuple[Path, str]] = []
-    monkeypatch.setattr(lcm, "_install_into", _fake_install_into(calls))
+    monkeypatch.setattr(lcm_migrate, "_install_into", _fake_install_into(calls))
     monkeypatch.setattr(default_plugins, "spawn_install", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("spawned")))
 
     result = provision_profile(ProfileCreateRequest(name="work", alias=False, mirror_credentials=False))
@@ -393,7 +393,8 @@ def test_cli_subprocess_ensure_json_with_cached_catalog_and_fast_path(tmp_path):
     )
     repo = Path(__file__).resolve().parents[2]
     env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_")}
-    env.update(HERMES_HOME=str(home), HOME=str(tmp_path), PYTHONPATH=str(repo))
+    # The ensure must run (and settle), not skip under the suite's no-fetch rule.
+    env.update(HERMES_HOME=str(home), HOME=str(tmp_path), PYTHONPATH=str(repo), HERMES_DISABLE_LAZY_INSTALLS="0")
 
     # First run reads fresh local cache and writes settled marker.
     p1 = subprocess.run(
@@ -449,7 +450,7 @@ def test_fast_settled_hit_invalidates_when_live_cache_file_changes(tmp_path, mon
         encoding="utf-8",
     )
     calls: list[tuple[Path, str]] = []
-    monkeypatch.setattr(lcm, "_install_into", _fake_install_into(calls))
+    monkeypatch.setattr(lcm_migrate, "_install_into", _fake_install_into(calls))
 
     # Pass 1 installs hermes-security and writes live_cache_sig into default-plugins.settled.
     assert default_plugins.main(["ensure", "--json"]) == 0
@@ -469,7 +470,7 @@ def test_fast_settled_hit_invalidates_when_live_cache_file_changes(tmp_path, mon
     monkeypatch.setattr(pm.plugins_state, "dependency_homes", lambda: [home])
     monkeypatch.setattr(pc, "get_catalog_dir", lambda: tmp_path / "empty-in-tree")
     monkeypatch.setattr(pc, "_in_tree_catalog_time", None)
-    monkeypatch.setattr(lcm, "_install_into", _fake_install_into(calls))
+    monkeypatch.setattr(lcm_migrate, "_install_into", _fake_install_into(calls))
     _inline_installer_child(monkeypatch)  # undone with the rest above
 
     cache_file.write_text(
@@ -497,7 +498,7 @@ def test_ensure_offline_fails_open_without_attempting_installs(tmp_path, monkeyp
     live = [None]  # the live catalog read failed
     _setup_env(tmp_path, monkeypatch, entries, live)
     calls: list[tuple[Path, str]] = []
-    monkeypatch.setattr(lcm, "_install_into", _fake_install_into(calls))
+    monkeypatch.setattr(lcm_migrate, "_install_into", _fake_install_into(calls))
 
     assert default_plugins.main(["ensure", "--json"]) == 2
     payload = _parse_single_json_line(capsys.readouterr().out)
@@ -544,7 +545,7 @@ def test_ensure_offline_with_expired_stale_cache_fails_open_without_installing(t
         lambda _httpx: (_ for _ in ()).throw(OSError("network unreachable")),
     )
     monkeypatch.setattr(
-        lcm,
+        lcm_migrate,
         "_install_into",
         lambda *_a, **_k: pytest.fail("must not install when offline with stale cache"),
     )
@@ -566,7 +567,7 @@ def test_manually_placed_unrecorded_default_is_recorded_so_removal_sticks(tmp_pa
     live = [{"entries": [_entry_dict("hermes-security")]}]
     home = _setup_env(tmp_path, monkeypatch, entries, live)
     calls: list[tuple[Path, str]] = []
-    monkeypatch.setattr(lcm, "_install_into", _fake_install_into(calls))
+    monkeypatch.setattr(lcm_migrate, "_install_into", _fake_install_into(calls))
 
     # Manually placed plugin tree + pre-existing settled marker matching identity & defaults hash,
     # but config.yaml has NO _default_plugins_installed entry for hermes-security.
@@ -622,7 +623,7 @@ def test_disabled_plugin_with_stale_installing_marker_is_not_reinstalled(tmp_pat
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.touch()
 
-    monkeypatch.setattr(lcm, "_install_into", lambda *_a, **_k: lambda *_n, **_k2: pytest.fail("must not reinstall disabled plugin"))
+    monkeypatch.setattr(lcm_migrate, "_install_into", lambda *_a, **_k: lambda *_n, **_k2: pytest.fail("must not reinstall disabled plugin"))
     assert default_plugins._settled(home, entries[0]) is True
     assert default_plugins._pending_names([home], entries) == []
 
@@ -656,7 +657,7 @@ def test_record_only_pass_never_installs_in_process_when_new_home_appears_mid_lo
         yield
 
     monkeypatch.setattr(default_plugins, "installer_lock", lock_with_mid_lock_profile)
-    monkeypatch.setattr(lcm, "_install_into", lambda *_a, **_k: pytest.fail("record-only pass must never install in-process"))
+    monkeypatch.setattr(lcm_migrate, "_install_into", lambda *_a, **_k: pytest.fail("record-only pass must never install in-process"))
 
     launched: list[tuple[str, Path | None]] = []
 

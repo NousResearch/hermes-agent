@@ -11,11 +11,14 @@ from pathlib import Path
 import pytest
 
 import hermes_cli.left_core_migration as lcm
+from hermes_cli.left_core_migration import homes as lcm_homes
+from hermes_cli.left_core_migration import migrate as lcm_migrate
+from hermes_cli.left_core_migration import platform_use as lcm_platform_use
 
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
-    monkeypatch.setattr(lcm, "_attempted", set())
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
     for name in ("YUANBAO_APP_ID", "YUANBAO_APP_KEY", "YUANBAO_APP_SECRET"):
         monkeypatch.delenv(name, raising=False)
     import hermes_cli.memory_provider_migration as mpm
@@ -175,7 +178,7 @@ def test_a_bare_yuanbao_in_plugins_disabled_is_still_use(tmp_path):
             (home / "plugins" / name).mkdir(parents=True, exist_ok=True)
             return {"ok": True, **({"kept_disabled": True} if kept_off else {})}
 
-        lcm._attempted.clear()
+        lcm_migrate._attempted.clear()
         shutil.rmtree(home / "plugins", ignore_errors=True)
         (home / "config.yaml").write_text("plugins:\n  disabled: [yuanbao]\n", encoding="utf-8")
         assert lcm.migrate_home(home, install=install, say=said.append) == ["yuanbao"]
@@ -184,7 +187,7 @@ def test_a_bare_yuanbao_in_plugins_disabled_is_still_use(tmp_path):
     # A failed install names the install command: no off sentence there.
     (home / "config.yaml").write_text("plugins:\n  disabled: [yuanbao]\n", encoding="utf-8")
     shutil.rmtree(home / "plugins", ignore_errors=True)
-    lcm._attempted.clear()
+    lcm_migrate._attempted.clear()
     said = []
     assert lcm.migrate_home(home, install=lambda name: {"ok": False, "error": "offline"}, say=said.append) == []
     assert said and sentence not in said[-1]
@@ -225,3 +228,13 @@ def test_a_disabled_hermes_yuanbao_bundle_keeps_the_yb_tools_disabled(tmp_path, 
     from hermes_cli.config import read_user_config_raw
     assert read_user_config_raw(home / "config.yaml")["agent"]["disabled_toolsets"] == [
         bundle, "memory", "yuanbao"]
+
+
+def test_one_yuanbao_check_merges_the_home_s_platform_block_once(tmp_path, monkeypatch):
+    # Split credentials take the shared platform_in_use predicate past its on/off check to the per-field read:
+    # the whole check still merges gateway.json + config.yaml for the platform one time, not once per step.
+    home = _home(tmp_path, env="YUANBAO_APP_SECRET=s\n", config="platforms:\n  yuanbao:\n    extra: {app_id: a}\n")
+    merges, real = [], lcm_homes._merged_platform_block
+    monkeypatch.setattr(lcm_platform_use, "_merged_platform_block", lambda *a, **k: merges.append(a) or real(*a, **k))
+    assert lcm.yuanbao_in_use(home) is True
+    assert len(merges) == 1

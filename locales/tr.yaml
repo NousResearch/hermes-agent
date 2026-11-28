@@ -386,6 +386,11 @@ gateway:
     more_untracked: "\n... ve {count} tane daha"
     untracked_label: "**İzlenmeyen:**"
     truncated_note: "\n... (kesildi — toplam {lines} satır; özet için /diff --stat kullanın)"
+  mute:
+    unmuted: "🔊 Sohbetin sesi açıldı — yeniden dinliyorum."
+    usage: "Kullanım: `/mute [duration]` — ör. `/mute`, `/mute 30m`, `/mute 2h`."
+    muted_timed: "🔇 {remaining} boyunca sessize alındı. O zamana kadar bu sohbetteki mesajları yok sayacağım — eğik çizgi komutları çalışmaya devam eder, `/mute` erken kaldırır."
+    muted_indefinite: "🔇 Sessize alındı. `/mute` gönderene kadar bu sohbetteki mesajları yok sayacağım — eğik çizgi komutları çalışmaya devam eder."
   set_home:
     save_failed: "Ana kanal kaydedilemedi: {error}"
     success: "✅ Ana kanal **{name}** (ID: {chat_id}) olarak ayarlandı.\nCron işleri ve platformlar arası mesajlar buraya iletilecek."
@@ -559,6 +564,9 @@ gateway:
     label_cost_included: "Maliyet: dahil"
     label_context: "Bağlam: {used} / {total} ({pct}%)"
     label_compressions: "Sıkıştırmalar: {count}"
+    label_prompt_cache: "İstem önbelleği: {state}"
+    cache_live: "etkin, {remaining} kaldı ({until} saatine kadar)"
+    cache_cold: "soğuk (sonraki mesaj istemin tamamını yeniden işler)"
     breakdown_header: "🧩 **Bağlam dökümü** _(tahmini)_"
     breakdown_line: "• {label}: ~{count} ({pct}%)"
     breakdown_cat_system_prompt: "Sistem istemi"
@@ -1022,8 +1030,6 @@ platform:
       video_failed: "⚠️ Video eki iletilemedi."
       file_failed: "⚠️ Dosya eki iletilemedi ({name})."
       attachment_failed: "⚠️ Ek iletilemedi."
-  weixin:
-    voice_as_attachment: "[ek olarak sesli mesaj]"
   signal:
     batch_pacing_notice: "(Daha fazla görsel geliyor — Signal hız sınırı için ~{wait} bekleniyor, grup {batch}/{total}.)"
     wait_seconds: "{count} sn"
@@ -1493,21 +1499,9 @@ platform:
       expired: "Bu isteğin süresi doldu — mesajınızı yeniden gönderin."
     standalone:
       attachments_not_deliverable: "[{count} ek oluşturuldu; cron'dan teslim edilemiyor]"
-  wecom:
-    media:
-      kind_image: "Görüntü"
-      kind_video: "Video"
-      kind_voice: "Sesli mesaj"
-      file_too_large: "Dosya boyutu ({size_mb}MB) WeCom'un 20MB sınırını aşıyor ve gönderilemiyor. Dosyayı sıkıştırmayı veya boyutunu küçültmeyi deneyin."
-      voice_format_downgraded: "{content_type} ses biçimi desteklenmiyor (WeCom yalnızca AMR kabul eder); bunun yerine dosya olarak gönderildi."
-      size_downgraded: "{label} boyutu ({size_mb}MB) {cap} sınırını aşıyor; bunun yerine dosya olarak gönderildi."
   email:
     image_line: "Görüntü: {url}"
     standalone_subject: "Hermes Agent"
-  dingtalk:
-    emotion:
-      thinking: "🤔Düşünüyor"
-      done: "🥳Tamamlandı"
   irc:
     quit_message: "Hermes Agent kapatılıyor"
     standalone_quit: "teslim edildi"
@@ -2682,6 +2676,8 @@ cli:
     ctx_fallback: " varsayılan"
     ctx_unknown: "bağlam --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● etkin"
+    cache_cold: "○ soğuk"
     stash_header_one: "📌 Zula ({count} öğe)"
     stash_header_other: "📌 Zula ({count} öğe)"
     stash_footer: "↑↓ Enter=geri al  D=sil  Esc"
@@ -3390,6 +3386,7 @@ cli:
     label_current_context: "Geçerli bağlam:"
     label_messages: "Mesajlar:"
     label_compressions: "Sıkıştırmalar:"
+    label_prompt_cache: "İstem önbelleği:"
   verbose:
     label_off: "Araç ilerlemesi: KAPALI"
     detail_off: "sessiz mod, yalnızca son yanıt."

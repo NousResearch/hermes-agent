@@ -81,6 +81,9 @@ export const slashCmdSessionEn = {
     usage: {
       balanceTitle: 'Balance',
       compressions: (count: string) => `Compressions: ${count}`,
+      cacheCold: 'Prompt cache: cold (the next message re-processes the full prompt)',
+      // {0}=time left before the prompt cache goes cold
+      cacheLive: (remaining: string) => `Prompt cache: live, ${remaining} left`,
       // {0}=used tokens (with ~ mark when estimated), {1}=max tokens, {2}=percent (with ~ mark)
       context: (used: string, max: string, percent: string) => `Context: ${used} / ${max} (${percent}%)`,
       cta: 'Run /subscription to change plan · /topup to add to your balance',

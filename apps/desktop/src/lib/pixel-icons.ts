@@ -74,6 +74,7 @@ export const TABLER_PIXEL = {
   FileImage: 'image',
   FileText: 'file-text', // composer file chip (906:19836)
   Filter2: 'filter',
+  Flame: 'fire',
   FolderOpen: 'folder',
   Gateway: 'server', // settings nav "Gateways & Machines" (856:2501); classic keeps the globe
   GitBranch: 'git-branch',
@@ -143,6 +144,7 @@ export const TABLER_PIXEL = {
   ShieldLock: 'shield',
   SlidersHorizontal: 'sliders-horizontal',
   SmilePlusIcon: 'smile',
+  Snowflake: KEEP_CLASSIC, // no snowflake glyph in the free set
   Square: 'stop-solid', // only drawn filled, as the stop control
   Starmap: 'algorithm',
   SteeringWheel: 'joystick',

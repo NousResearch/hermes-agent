@@ -386,6 +386,11 @@ gateway:
     more_untracked: "\n... agus {count} eile"
     untracked_label: "**Gan rianú:**"
     truncated_note: "\n... (giorraithe — {lines} líne san iomlán; úsáid /diff --stat le haghaidh achoimre)"
+  mute:
+    unmuted: "🔊 Balbhú bainte den chomhrá — táim ag éisteacht arís."
+    usage: "Úsáid: `/mute [duration]` — m.sh. `/mute`, `/mute 30m`, `/mute 2h`."
+    muted_timed: "🔇 Balbhaithe ar feadh {remaining}. Déanfaidh mé neamhaird ar theachtaireachtaí sa chomhrá seo go dtí sin — oibríonn orduithe slaise fós, baineann `/mute` é go luath."
+    muted_indefinite: "🔇 Balbhaithe. Déanfaidh mé neamhaird ar theachtaireachtaí sa chomhrá seo go dtí go seolfaidh tú `/mute` — oibríonn orduithe slaise fós."
   set_home:
     save_failed: "Theip ar shábháil chainéil bhaile: {error}"
     success: "✅ Cainéal baile socraithe go **{name}** (ID: {chat_id}).\nSeachadfar tascanna cron agus teachtaireachtaí trasardáin anseo."
@@ -559,6 +564,9 @@ gateway:
     label_cost_included: "Costas: san áireamh"
     label_context: "Comhthéacs: {used} / {total} ({pct}%)"
     label_compressions: "Dlúthuithe: {count}"
+    label_prompt_cache: "Taisce an phrompa: {state}"
+    cache_live: "beo, {remaining} fágtha (go dtí {until})"
+    cache_cold: "fuar (athphróiseálfaidh an chéad teachtaireacht eile an prompa iomlán)"
     breakdown_header: "🧩 **Miondealú comhthéacs** _(measta)_"
     breakdown_line: "• {label}: ~{count} ({pct}%)"
     breakdown_cat_system_prompt: "Leid an chórais"
@@ -1022,8 +1030,6 @@ platform:
       video_failed: "⚠️ Níorbh fhéidir an ceangaltán físe a sheachadadh."
       file_failed: "⚠️ Níorbh fhéidir an ceangaltán comhaid a sheachadadh ({name})."
       attachment_failed: "⚠️ Níorbh fhéidir an ceangaltán a sheachadadh."
-  weixin:
-    voice_as_attachment: "[teachtaireacht ghutha mar cheangaltán]"
   signal:
     batch_pacing_notice: "(Tuilleadh íomhánna ag teacht — ag stad ~{wait} de bharr teorainn ráta Signal, baisc {batch}/{total}.)"
     wait_seconds: "{count}s"
@@ -1493,21 +1499,9 @@ platform:
       expired: "Tá an t-iarratas sin imithe in éag — seol do theachtaireacht arís."
     standalone:
       attachments_not_deliverable: "[{count} ceangaltán ginte; ní féidir iad a sheachadadh ó cron]"
-  wecom:
-    media:
-      kind_image: "Íomhá"
-      kind_video: "Físeán"
-      kind_voice: "Teachtaireacht ghutha"
-      file_too_large: "Sáraíonn méid an chomhaid {size_mb}MB teorainn 20MB WeCom agus ní féidir é a sheoladh. Bain triail as an gcomhad a dhlúthú nó a mhéid a laghdú."
-      voice_format_downgraded: "Ní thacaítear leis an bhformáid ghutha {content_type} (ní ghlacann WeCom ach le AMR); seoladh mar chomhad ina ionad."
-      size_downgraded: "Sáraíonn méid {label} {size_mb}MB an teorainn {cap}; seoladh mar chomhad ina ionad."
   email:
     image_line: "Íomhá: {url}"
     standalone_subject: "Hermes Agent"
-  dingtalk:
-    emotion:
-      thinking: "🤔Ag smaoineamh"
-      done: "🥳Déanta"
   irc:
     quit_message: "Hermes Agent ag múchadh"
     standalone_quit: "seachadta"
@@ -2682,6 +2676,8 @@ cli:
     ctx_fallback: " cúltaca"
     ctx_unknown: "ctx --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● beo"
+    cache_cold: "○ fuar"
     stash_header_one: "📌 Taisce ({count} mhír)"
     stash_header_other: "📌 Taisce ({count} mír)"
     stash_footer: "↑↓ Enter=aischuir  D=scrios  Esc"
@@ -3390,6 +3386,7 @@ cli:
     label_current_context: "Comhthéacs reatha:"
     label_messages: "Teachtaireachtaí:"
     label_compressions: "Dlúthuithe:"
+    label_prompt_cache: "Taisce an phrompa:"
   verbose:
     label_off: "Dul chun cinn uirlise: AS"
     detail_off: "mód ciúin, an freagra deiridh amháin."

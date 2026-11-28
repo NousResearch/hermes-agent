@@ -56,6 +56,7 @@ import {
   IconEyeOff,
   IconFileText,
   IconFilter2,
+  IconFlame,
   IconFolderOpen,
   IconGitBranch,
   IconGitFork,
@@ -109,6 +110,7 @@ import {
   IconSettings,
   IconSettings2,
   IconShieldLock,
+  IconSnowflake,
   IconSquare,
   IconSteeringWheel,
   IconSun,
@@ -187,6 +189,7 @@ export const EyeOff = shellIcon(IconEyeOff, 'EyeOff')
 export const FileImage = shellIcon(IconPhoto, 'FileImage')
 export const FileText = shellIcon(IconFileText, 'FileText')
 export const Filter2 = shellIcon(IconFilter2, 'Filter2')
+export const Flame = shellIcon(IconFlame, 'Flame')
 export const FolderOpen = shellIcon(IconFolderOpen, 'FolderOpen')
 export const GitBranch = shellIcon(IconGitBranch, 'GitBranch')
 export const GitBranchIcon = shellIcon(IconGitBranch, 'GitBranchIcon')
@@ -256,6 +259,7 @@ export const Settings2 = shellIcon(IconSettings2, 'Settings2')
 export const ShieldLock = shellIcon(IconShieldLock, 'ShieldLock')
 export const SlidersHorizontal = shellIcon(IconAdjustmentsHorizontal, 'SlidersHorizontal')
 export const SmilePlusIcon = shellIcon(IconMoodPlus, 'SmilePlusIcon')
+export const Snowflake = shellIcon(IconSnowflake, 'Snowflake')
 export const Square = shellIcon(IconSquare, 'Square')
 export const Starmap = shellIcon(IconChartDots3, 'Starmap')
 export const SteeringWheel = shellIcon(IconSteeringWheel, 'SteeringWheel')

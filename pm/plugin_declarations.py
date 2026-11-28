@@ -263,6 +263,7 @@ def read_core_base_closure(
     project_root: Path | None = None,
     *,
     target_env: Mapping[str, str] | None = None,
+    root_extras: Iterable[str] = (),
 ) -> CoreBaseClosure | None:
     """Resolve Hermes core's guaranteed base dependency closure from ``<core_root> / 'uv.lock'``.
 
@@ -270,7 +271,8 @@ def read_core_base_closure(
     ``dev-dependencies``, or any plugin generation), evaluating PEP 508 markers against
     *target_env*. Defaults *project_root* to the canonical core root (never a generation
     ``workspace/``). Returns ``None`` if the root or lockfile is missing, unreadable, malformed,
-    or does not cover *target_env*, so callers fail conservatively.
+    or does not cover *target_env*, so callers fail conservatively. *root_extras* adds the
+    closure of those core extras, as a sync selecting them installs it.
     """
     from packaging.markers import default_environment
     from packaging.utils import canonicalize_name
@@ -285,11 +287,13 @@ def read_core_base_closure(
     except OSError:
         return None
     env = dict(default_environment()) if target_env is None else dict(target_env)
-    cache_key = (lock_path, stat.st_mtime_ns, stat.st_size, tuple(sorted(env.items())))
+    selected = tuple(sorted({_normalize_extra(str(extra)) for extra in root_extras}))
+    cache_key = (lock_path, stat.st_mtime_ns, stat.st_size, tuple(sorted(env.items())), selected)
     if cache_key in _CORE_LOCK_CLOSURE_CACHE:
         return _CORE_LOCK_CLOSURE_CACHE[cache_key]
 
-    result = _parse_core_base_closure(lock_path, root, env, canonicalize_name, Version, InvalidVersion)
+    result = _parse_core_base_closure(lock_path, root, env, canonicalize_name, Version, InvalidVersion,
+                                      root_extras=selected)
     if len(_CORE_LOCK_CLOSURE_CACHE) >= 32:
         _CORE_LOCK_CLOSURE_CACHE.clear()
     _CORE_LOCK_CLOSURE_CACHE[cache_key] = result
@@ -362,6 +366,8 @@ def _parse_core_base_closure(
     canonicalize_name,
     Version,
     InvalidVersion,
+    *,
+    root_extras: tuple[str, ...] = (),
 ) -> CoreBaseClosure | None:
     try:
         data = tomllib.loads(lock_path.read_text(encoding="utf-8-sig"))
@@ -388,6 +394,8 @@ def _parse_core_base_closure(
 
     queue: list[tuple[dict, tuple[str, ...]]] = []
     _enqueue_edges(root.get("dependencies", ()), queue, by_name, env, canonicalize_name)
+    if root_extras:
+        queue.append((root, root_extras))
 
     while queue:
         node, req_extras = queue.pop()
@@ -540,8 +548,154 @@ def _pyproject_uv_sources(pyproject: Path | None) -> frozenset[str] | None:
     return frozenset(canonicalize_name(str(name)) for name in sources)
 
 
-def _pyproject_install_triggers(pyproject: Path | None) -> tuple[str, ...]:
-    """Human-readable names of the ``pyproject.toml`` features that set ``pyproject_installs``."""
+def _core_declared_extras(project_root: Path | None = None) -> frozenset[str] | None:
+    """Normalized names of the extras Hermes core declares, or ``None`` when unreadable.
+
+    PM's ``uv sync`` names only core extras (``--extra``, or ``--all-extras`` over the root),
+    and a generation keeps only the member extras that sync selects, so these names bound
+    which plugin extras can ever install.
+    """
+    root = _canonical_core_root(project_root)
+    if root is None:
+        return None
+    try:
+        document = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8-sig"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    optional = document.get("project", {}).get("optional-dependencies")
+    if optional is None:
+        return frozenset()
+    if not isinstance(optional, Mapping):
+        return None
+    return frozenset(_normalize_extra(str(name)) for name in optional)
+
+
+def self_references(specs: Iterable[str], own: str) -> list:
+    """The requirements among *specs* that name the project *own* itself."""
+    from packaging.requirements import InvalidRequirement, Requirement
+    from packaging.utils import canonicalize_name
+
+    references = []
+    for spec in specs:
+        try:
+            requirement = Requirement(spec)
+        except InvalidRequirement:
+            continue  # uv reports it; this pass only decides what to keep.
+        if canonicalize_name(requirement.name) == own:
+            references.append(requirement)
+    return references
+
+
+def reference_active(requirement, contexts: Iterable[str], target: Mapping[str, str] | None) -> bool:
+    """Whether *requirement* applies on *target* under any of the installed extra *contexts*.
+
+    uv lowers an extra's requirements to ``marker and extra == '<that extra>'``, and that extra
+    is among *contexts* once it is reached, so one evaluation per installed extra covers base
+    and extra requirements alike; a conjunction over two extras is kept, never dropped.
+    """
+    from packaging.markers import UndefinedComparison, UndefinedEnvironmentName
+
+    if requirement.marker is None or target is None:
+        return True
+    try:
+        return any(requirement.marker.evaluate({**target, "extra": extra}) for extra in contexts)
+    except (UndefinedComparison, UndefinedEnvironmentName):
+        return True
+
+
+def selected_member_extras(document: dict, extras: Iterable[str],
+                           target: Mapping[str, str] | None = None) -> tuple[set[str], set[str]]:
+    """The member's extras this generation installs, and those it only names.
+
+    Installed: those ``uv sync --extra`` names (it applies a name to every member declaring
+    it), closed over the member's own ``name[extra]`` references, which install whatever
+    references them. A reference is evaluated on *target* (the installing interpreter's
+    marker environment) under every extra this sync installs, so a base dependency
+    ``plugin[feature]; extra == 'runtime'`` installs ``feature`` once ``runtime`` is in, and
+    ``plugin[windows]; sys_platform == 'win32'`` installs no ``windows`` on Linux; that extra
+    is returned as named, because the build backend still validates the reference against
+    the extras table. With no *target*, or a marker it cannot evaluate, the reference installs.
+    """
+    from packaging.utils import canonicalize_name
+
+    project = document.get("project", {})
+    declared = {_normalize_extra(key): specs for key, specs in project.get("optional-dependencies", {}).items()}
+    own = canonicalize_name(str(project.get("name", "")))
+    selected = {_normalize_extra(extra) for extra in extras} & declared.keys()
+    references = {"": self_references(project.get("dependencies", []), own)}
+    while True:
+        for key in selected - references.keys():
+            references[key] = self_references(declared[key], own)
+        contexts = ("", *sorted(selected))
+        reached = {key for requirements in references.values() for requirement in requirements
+                   if reference_active(requirement, contexts, target)
+                   for key in {_normalize_extra(name) for name in requirement.extras} & declared.keys()}
+        if reached <= selected:
+            break
+        selected |= reached
+    named = {key for requirements in references.values() for requirement in requirements
+             for key in {_normalize_extra(name) for name in requirement.extras} & declared.keys()}
+    return selected, named - selected
+
+
+def _optional_dependencies_install(document: dict, *, project_root: Path | None,
+                                   target_env: Mapping[str, str] | None,
+                                   allow_marker_skip: bool) -> bool:
+    """Whether a ``[project.optional-dependencies]`` extra can add packages to a PM sync.
+
+    A generation keeps only the member extras its sync selects (``--extra`` names core
+    extras, applied to every member declaring one) plus those its own ``name[extra]``
+    references reach (``selected_member_extras``); uv never sees the rest. A
+    selected extra named like a core extra installs only alongside that core extra, so it adds
+    nothing when core's lock closure for base plus that extra already guarantees its specs.
+    Anything unknown or unreadable counts as installing.
+    """
+    from packaging.markers import default_environment
+
+    metadata = document.get("project", {})
+    optional = metadata.get("optional-dependencies", {}) if isinstance(metadata, Mapping) else {}
+    if not isinstance(optional, Mapping) or not any(optional.values()):
+        return False
+    core_extras = _core_declared_extras(project_root)
+    root = _canonical_core_root(project_root)
+    if core_extras is None or root is None:
+        return True
+
+    env = {key: str(value) for key, value in (default_environment() if target_env is None else target_env).items()}
+    try:
+        # With no known target interpreter every self-reference counts as installing.
+        selected, _named = selected_member_extras(document, core_extras, env if allow_marker_skip else None)
+    except (AttributeError, TypeError, ValueError):
+        return True
+    uv_sources = document.get("tool", {}).get("uv", {}).get("sources")
+    has_uv_sources = uv_sources is not None and (not isinstance(uv_sources, Mapping) or bool(uv_sources))
+    for key, specs in optional.items():
+        extra = _normalize_extra(str(key))
+        if extra not in selected or not specs:
+            continue
+        if extra not in core_extras or not isinstance(specs, list):
+            return True
+        closure = read_core_base_closure(root, target_env=env, root_extras=(extra,))
+        # uv evaluates an extra's specs with ``extra`` bound to that extra's name, and unlike
+        # base dependencies (stripped by ``applicable_requirements``) optional-dependencies keep
+        # ``hermes-agent[x]`` intact for ``uv sync --all-packages --extra <name>``.
+        if _unsatisfied_specs([str(spec) for spec in specs], closure, has_uv_sources=has_uv_sources,
+                              env={**env, "extra": str(key)}, allow_marker_skip=allow_marker_skip,
+                              include_core_extras=True):
+            return True
+    return False
+
+
+def _pyproject_install_triggers(pyproject: Path | None, *, project_root: Path | None = None,
+                                target_env: Mapping[str, str] | None = None,
+                                allow_marker_skip: bool = True,
+                                filter_extras: bool = False) -> tuple[str, ...]:
+    """Human-readable names of the ``pyproject.toml`` features that set ``pyproject_installs``.
+
+    With *filter_extras*, ``[project.optional-dependencies]`` counts only when an extra can add
+    packages (``_optional_dependencies_install``): an extra no Hermes sync selects, or one whose
+    specs core's same-named extra already pins, installs nothing new.
+    """
     if pyproject is None:
         return ()
     try:
@@ -555,7 +709,10 @@ def _pyproject_install_triggers(pyproject: Path | None) -> tuple[str, ...]:
         triggers.append("[build-system]")
     if uv.get("package") is True:
         triggers.append("tool.uv.package = true")
-    if isinstance(metadata, Mapping) and any(metadata.get("optional-dependencies", {}).values()):
+    if isinstance(metadata, Mapping) and any(metadata.get("optional-dependencies", {}).values()) and (
+            not filter_extras
+            or _optional_dependencies_install(document, project_root=project_root, target_env=target_env,
+                                              allow_marker_skip=allow_marker_skip)):
         triggers.append("[project.optional-dependencies]")
     if any(document.get("dependency-groups", {}).values()):
         triggers.append("[dependency-groups]")
@@ -586,10 +743,7 @@ def unsatisfied_requirements(
     if not raw_specs:
         return ()
 
-    from packaging.markers import UndefinedComparison, UndefinedEnvironmentName, default_environment
-    from packaging.requirements import InvalidRequirement, Requirement
-    from packaging.utils import canonicalize_name
-    from packaging.version import Version
+    from packaging.markers import default_environment
 
     env = dict(default_environment()) if target_env is None else dict(target_env)
     closure = _resolve_base_closure(
@@ -599,6 +753,24 @@ def unsatisfied_requirements(
     )
     uv_sources = _pyproject_uv_sources(declaration.pyproject)
     has_uv_sources = uv_sources is None or bool(uv_sources)
+    return _unsatisfied_specs(raw_specs, closure, has_uv_sources=has_uv_sources, env=env,
+                              allow_marker_skip=allow_marker_skip)
+
+
+def _unsatisfied_specs(
+    raw_specs: Iterable[str],
+    closure: CoreBaseClosure | None,
+    *,
+    has_uv_sources: bool,
+    env: Mapping[str, str],
+    allow_marker_skip: bool,
+    include_core_extras: bool = False,
+) -> tuple[str, ...]:
+    """The *raw_specs* that *closure* does not guarantee (see ``unsatisfied_requirements``)."""
+    from packaging.markers import UndefinedComparison, UndefinedEnvironmentName
+    from packaging.requirements import InvalidRequirement, Requirement
+    from packaging.utils import canonicalize_name
+    from packaging.version import Version
 
     unsatisfied: list[str] = []
     for spec in raw_specs:
@@ -619,6 +791,12 @@ def unsatisfied_requirements(
             continue
         name = canonicalize_name(req.name)
         if name == "hermes-agent":
+            # In optional-dependencies (``include_core_extras=True``), ``hermes-agent[x]``
+            # survives into the generated member and activates core extra ``x`` through the
+            # workspace root. In base dependencies, ``applicable_requirements`` strips every
+            # ``hermes-agent`` requirement so it is inert.
+            if include_core_extras and req.extras:
+                unsatisfied.append(spec)
             continue
         if closure is None or has_uv_sources:
             unsatisfied.append(spec)
@@ -719,9 +897,17 @@ def assess_workspace_membership(
     env = dict(default_environment()) if target_env is None else dict(target_env)
     reasons: list[str] = []
 
-    if declaration.pyproject_installs:
-        triggers = ", ".join(_pyproject_install_triggers(declaration.pyproject)) or "pyproject.toml"
-        reasons.append(f"pyproject.toml triggers package installation ({triggers})")
+    pyproject_installs = declaration.pyproject_installs
+    if pyproject_installs:
+        triggers = _pyproject_install_triggers(declaration.pyproject, project_root=project_root,
+                                               target_env=env, allow_marker_skip=allow_marker_skip,
+                                               filter_extras=True)
+        # Only inert extras set the flag: that pyproject installs nothing through PM.
+        if not triggers and not _pyproject_install_triggers(declaration.pyproject):
+            triggers = ("pyproject.toml",)
+        pyproject_installs = bool(triggers)
+        if pyproject_installs:
+            reasons.append(f"pyproject.toml triggers package installation ({', '.join(triggers)})")
 
     uv_sources = _pyproject_uv_sources(declaration.pyproject)
     if uv_sources is None:
@@ -756,7 +942,7 @@ def assess_workspace_membership(
         needs_member=bool(reasons),
         reasons=tuple(reasons),
         unsatisfied_requirements=unsatisfied,
-        pyproject_installs=declaration.pyproject_installs,
+        pyproject_installs=pyproject_installs,
         python_error=python_error,
     )
 

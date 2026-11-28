@@ -386,6 +386,11 @@ gateway:
     more_untracked: "\n... en nog {count}"
     untracked_label: "**Ongevolg:**"
     truncated_note: "\n... (afgekap — {lines} reëls altesaam; gebruik /diff --stat vir 'n opsomming)"
+  mute:
+    unmuted: "🔊 Klets ontdemp — ek luister weer."
+    usage: "Gebruik: `/mute [duration]` — bv. `/mute`, `/mute 30m`, `/mute 2h`."
+    muted_timed: "🔇 Gedemp vir {remaining}. Ek ignoreer boodskappe in hierdie klets tot dan — skuinsstreep-opdragte werk steeds, `/mute` hef dit vroeër op."
+    muted_indefinite: "🔇 Gedemp. Ek ignoreer boodskappe in hierdie klets totdat jy `/mute` stuur — skuinsstreep-opdragte werk steeds."
   set_home:
     save_failed: "Kon nie tuiste-kanaal stoor nie: {error}"
     success: "✅ Tuiste-kanaal gestel op **{name}** (ID: {chat_id}).\nKron-take en kruisplatform-boodskappe sal hier afgelewer word."
@@ -559,6 +564,9 @@ gateway:
     label_cost_included: "Koste: ingesluit"
     label_context: "Konteks: {used} / {total} ({pct}%)"
     label_compressions: "Saamperserings: {count}"
+    label_prompt_cache: "Prompt-kas: {state}"
+    cache_live: "lewendig, {remaining} oor (tot {until})"
+    cache_cold: "koud (die volgende boodskap verwerk die volle prompt weer)"
     breakdown_header: "🧩 **Konteksverdeling** _(geskat)_"
     breakdown_line: "• {label}: ~{count} ({pct}%)"
     breakdown_cat_system_prompt: "Stelselopdrag"
@@ -1022,8 +1030,6 @@ platform:
       video_failed: "⚠️ Kon nie die video-aanhegsel aflewer nie."
       file_failed: "⚠️ Kon nie die lêeraanhegsel aflewer nie ({name})."
       attachment_failed: "⚠️ Kon nie die aanhegsel aflewer nie."
-  weixin:
-    voice_as_attachment: "[stemboodskap as aanhegsel]"
   signal:
     batch_pacing_notice: "(Nog beelde op pad — wag ~{wait} vir Signal se tarieflimiet, bondel {batch}/{total}.)"
     wait_seconds: "{count}s"
@@ -1493,21 +1499,9 @@ platform:
       expired: "Daardie versoek het verval — stuur jou boodskap weer."
     standalone:
       attachments_not_deliverable: "[{count} aanhegsel(s) gegenereer; nie afleverbaar vanaf cron nie]"
-  wecom:
-    media:
-      kind_image: "Beeld"
-      kind_video: "Video"
-      kind_voice: "Stemboodskap"
-      file_too_large: "Lêergrootte {size_mb}MB oorskry WeCom se limiet van 20MB en kan nie gestuur word nie. Probeer die lêer saampers of kleiner maak."
-      voice_format_downgraded: "Stemformaat {content_type} word nie ondersteun nie (WeCom aanvaar slegs AMR); eerder as 'n lêer gestuur."
-      size_downgraded: "{label}-grootte {size_mb}MB oorskry die limiet van {cap}; eerder as 'n lêer gestuur."
   email:
     image_line: "Beeld: {url}"
     standalone_subject: "Hermes Agent"
-  dingtalk:
-    emotion:
-      thinking: "🤔Dink"
-      done: "🥳Klaar"
   irc:
     quit_message: "Hermes Agent skakel af"
     standalone_quit: "afgelewer"
@@ -2682,6 +2676,8 @@ cli:
     ctx_fallback: " terugval"
     ctx_unknown: "ktx --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● lewendig"
+    cache_cold: "○ koud"
     stash_header_one: "📌 Bergplek ({count} item)"
     stash_header_other: "📌 Bergplek ({count} items)"
     stash_footer: "↑↓ Enter=herstel  D=skrap  Esc"
@@ -3390,6 +3386,7 @@ cli:
     label_current_context: "Huidige konteks:"
     label_messages: "Boodskappe:"
     label_compressions: "Saamperserings:"
+    label_prompt_cache: "Prompt-kas:"
   verbose:
     label_off: "Gereedskap-vordering: AF"
     detail_off: "stil modus, net die finale antwoord."

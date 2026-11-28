@@ -386,6 +386,11 @@ gateway:
     more_untracked: "\n... і ще {count}"
     untracked_label: "**Невідстежувані:**"
     truncated_note: "\n... (скорочено — всього {lines} рядків; використайте /diff --stat для зведення)"
+  mute:
+    unmuted: "🔊 Звук чату увімкнено — я знову слухаю."
+    usage: "Використання: `/mute [duration]` — наприклад, `/mute`, `/mute 30m`, `/mute 2h`."
+    muted_timed: "🔇 Заглушено на {remaining}. Доти я ігноруватиму повідомлення в цьому чаті — слеш-команди працюють, `/mute` зніме раніше."
+    muted_indefinite: "🔇 Заглушено. Я ігноруватиму повідомлення в цьому чаті, доки ви не надішлете `/mute` — слеш-команди працюють."
   set_home:
     save_failed: "Не вдалося зберегти головний канал: {error}"
     success: "✅ Головний канал встановлено на **{name}** (ID: {chat_id}).\nCron-завдання та міжплатформні повідомлення доставлятимуться сюди."
@@ -559,6 +564,9 @@ gateway:
     label_cost_included: "Вартість: включено"
     label_context: "Контекст: {used} / {total} ({pct}%)"
     label_compressions: "Стиснень: {count}"
+    label_prompt_cache: "Кеш промпту: {state}"
+    cache_live: "активний, лишилося {remaining} (до {until})"
+    cache_cold: "холодний (наступне повідомлення заново обробить увесь промпт)"
     breakdown_header: "🧩 **Розбивка контексту** _(оцінка)_"
     breakdown_line: "• {label}: ~{count} ({pct}%)"
     breakdown_cat_system_prompt: "Системний промпт"
@@ -1022,8 +1030,6 @@ platform:
       video_failed: "⚠️ Не вдалося доставити вкладене відео."
       file_failed: "⚠️ Не вдалося доставити вкладений файл ({name})."
       attachment_failed: "⚠️ Не вдалося доставити вкладення."
-  weixin:
-    voice_as_attachment: "[голосове повідомлення як вкладення]"
   signal:
     batch_pacing_notice: "(Надходять ще зображення — пауза ~{wait} через ліміт частоти Signal, пакет {batch}/{total}.)"
     wait_seconds: "{count} с"
@@ -1493,21 +1499,9 @@ platform:
       expired: "Термін дії цього запиту минув — надішліть повідомлення ще раз."
     standalone:
       attachments_not_deliverable: "[Згенеровано вкладень: {count}; не можна доставити з cron]"
-  wecom:
-    media:
-      kind_image: "Зображення"
-      kind_video: "Відео"
-      kind_voice: "Голосове повідомлення"
-      file_too_large: "Розмір файлу {size_mb} МБ перевищує ліміт WeCom у 20 МБ, тому надіслати його не можна. Спробуйте стиснути файл або зменшити його розмір."
-      voice_format_downgraded: "Формат голосу {content_type} не підтримується (WeCom приймає лише AMR); надіслано як файл."
-      size_downgraded: "{label}: розмір {size_mb} МБ перевищує ліміт {cap}; надіслано як файл."
   email:
     image_line: "Зображення: {url}"
     standalone_subject: "Hermes Agent"
-  dingtalk:
-    emotion:
-      thinking: "🤔Думаю"
-      done: "🥳Готово"
   irc:
     quit_message: "Hermes Agent завершує роботу"
     standalone_quit: "доставлено"
@@ -2682,6 +2676,8 @@ cli:
     ctx_fallback: " за замовчуванням"
     ctx_unknown: "ctx --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● активний"
+    cache_cold: "○ холодний"
     stash_header_one: "📌 Схованка ({count} елемент)"
     stash_header_other: "📌 Схованка ({count} елементів)"
     stash_footer: "↑↓ Enter=відновити  D=видалити  Esc"
@@ -3390,6 +3386,7 @@ cli:
     label_current_context: "Поточний контекст:"
     label_messages: "Повідомлень:"
     label_compressions: "Стиснень:"
+    label_prompt_cache: "Кеш промпту:"
   verbose:
     label_off: "Прогрес інструментів: OFF"
     detail_off: "тихий режим, лише остаточна відповідь."

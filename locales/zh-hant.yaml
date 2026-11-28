@@ -386,6 +386,11 @@ gateway:
     more_untracked: "\n... 還有 {count} 個"
     untracked_label: "**未追蹤：**"
     truncated_note: "\n...（已截斷 — 共 {lines} 行；使用 /diff --stat 查看摘要）"
+  mute:
+    unmuted: "🔊 已取消靜音 — 我又在聽了。"
+    usage: "用法：`/mute [duration]` — 例如 `/mute`, `/mute 30m`, `/mute 2h`。"
+    muted_timed: "🔇 已靜音 {remaining}。在此之前我會忽略此聊天中的訊息 — 斜線指令仍可使用，`/mute` 可提前解除。"
+    muted_indefinite: "🔇 已靜音。在你傳送 `/mute` 之前，我會忽略此聊天中的訊息 — 斜線指令仍可使用。"
   set_home:
     save_failed: "無法儲存主頻道：{error}"
     success: "✅ 主頻道已設定為 **{name}**（ID：{chat_id}）。\n排程任務和跨平台訊息將傳送至此處。"
@@ -559,6 +564,9 @@ gateway:
     label_cost_included: "費用：已包含"
     label_context: "上下文：{used} / {total}（{pct}%）"
     label_compressions: "壓縮次數：{count}"
+    label_prompt_cache: "提示快取：{state}"
+    cache_live: "有效，剩餘 {remaining}（至 {until}）"
+    cache_cold: "已失效（下一則訊息將重新處理完整提示）"
     breakdown_header: "🧩 **上下文明細** _(估算)_"
     breakdown_line: "• {label}：約 {count} ({pct}%)"
     breakdown_cat_system_prompt: "系統提示詞"
@@ -1022,8 +1030,6 @@ platform:
       video_failed: "⚠️ 無法傳送影片附件。"
       file_failed: "⚠️ 無法傳送檔案附件（{name}）。"
       attachment_failed: "⚠️ 無法傳送附件。"
-  weixin:
-    voice_as_attachment: "[語音訊息作為附件]"
   signal:
     batch_pacing_notice: "（還有更多圖片 — 因 Signal 速率限制暫停約 {wait}，第 {batch}/{total} 批。）"
     wait_seconds: "{count} 秒"
@@ -1493,21 +1499,9 @@ platform:
       expired: "該請求已逾期 — 請重新傳送你的訊息。"
     standalone:
       attachments_not_deliverable: "[已產生 {count} 個附件；無法從排程任務傳送]"
-  wecom:
-    media:
-      kind_image: "圖片"
-      kind_video: "影片"
-      kind_voice: "語音訊息"
-      file_too_large: "檔案大小 {size_mb}MB 超過 WeCom 的 20MB 上限，無法傳送。請嘗試壓縮檔案或縮小其大小。"
-      voice_format_downgraded: "不支援語音格式 {content_type}（WeCom 只接受 AMR）；已改以檔案傳送。"
-      size_downgraded: "{label}大小 {size_mb}MB 超過 {cap} 上限；已改以檔案傳送。"
   email:
     image_line: "圖片：{url}"
     standalone_subject: "Hermes Agent"
-  dingtalk:
-    emotion:
-      thinking: "🤔思考中"
-      done: "🥳完成"
   irc:
     quit_message: "Hermes Agent 正在關閉"
     standalone_quit: "已傳送"
@@ -2682,6 +2676,8 @@ cli:
     ctx_fallback: " 預設值"
     ctx_unknown: "ctx --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● 有效"
+    cache_cold: "○ 失效"
     stash_header_one: "📌 暫存（{count} 項）"
     stash_header_other: "📌 暫存（{count} 項）"
     stash_footer: "↑↓ Enter=還原  D=刪除  Esc"
@@ -3390,6 +3386,7 @@ cli:
     label_current_context: "目前上下文："
     label_messages: "訊息數："
     label_compressions: "壓縮次數："
+    label_prompt_cache: "提示快取："
   verbose:
     label_off: "工具進度：OFF"
     detail_off: "靜默模式，只顯示最終回應。"

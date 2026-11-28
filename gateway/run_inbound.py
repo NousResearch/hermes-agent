@@ -662,9 +662,11 @@ class GatewayInboundMixin(
     ) -> tuple[bool, Optional[str]]:
         """Slash-command / photo-burst handling on the busy fast-path → ``(handled, result)``. Each
         command's mid-run behavior is declared on its CommandDef (busy_policy / busy_handler)."""
-        from hermes_cli.commands import resolve_command as _resolve_cmd_inner
+        from hermes_cli.commands import resolve_command as _resolve_cmd_inner, retired_command_notice
         _evt_cmd = event.get_command()
         _cmd_def_inner = _resolve_cmd_inner(_evt_cmd) if _evt_cmd else None
+        if _cmd_def_inner is None and (retired := retired_command_notice(_evt_cmd)):
+            return True, retired  # renamed: answered mid-run, never queued as the next turn
 
         if _cmd_def_inner:
             # /status and /context are intentionally pre-gate so users always see session state.
@@ -917,7 +919,7 @@ class GatewayInboundMixin(
         """Resolve the slash command (aliases, access gate, hooks) → ``(handled, result, command,
         canonical)``; when ``handled`` the caller returns ``result`` as-is (may be None)."""
         from hermes_cli.commands import (is_gateway_known_command, is_interrupt_then_dispatch,
-                                         resolve_command as _resolve_cmd)
+                                         resolve_command as _resolve_cmd, retired_command_notice)
 
         def _canon(cmd):
             # Aliases resolve to the canonical name so dispatch and hook names don't depend on them.
@@ -938,6 +940,8 @@ class GatewayInboundMixin(
                     command = new_command
                     _cmd_def, canonical = _canon(command)
 
+        if command and _cmd_def is None and (retired := retired_command_notice(command)):
+            return True, retired, command, canonical
         if not (command and canonical and is_gateway_known_command(canonical)):
             return False, None, command, canonical
 

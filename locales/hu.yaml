@@ -918,19 +918,19 @@ gateway:
     tier_admin: "Szint: **admin**\nPerjeles parancsok: mind elérhető"
     tier_user: "Szint: felhasználó\nÁltalad futtatható perjeles parancsok: {commands}"
   platform:
-    usage: "Használat: /platform <list|pause|resume> [name]\n  /platform list — a platformok állapota\n  /platform pause <name> — egy hibázó platform újrapróbálásának leállítása\n  /platform resume <name> — egy szüneteltetett platform visszasorolása"
+    usage: "Használat: /platforms <list|pause|resume> [name]\n  /platforms list — a platformok állapota\n  /platforms pause <name> — egy hibázó platform újrapróbálásának leállítása\n  /platforms resume <name> — egy szüneteltetett platform visszasorolása"
     header: "**Átjáróplatformok**"
     connected: "Kapcsolódva: {platforms}"
     reason_default: "szüneteltetve"
-    reason_manual: "/platform pause miatt szünetel"
-    item_paused: "  · {name} — SZÜNETELTETVE ({reason}). Folytatás: `/platform resume {name}`."
+    reason_manual: "/platforms pause miatt szünetel"
+    item_paused: "  · {name} — SZÜNETELTETVE ({reason}). Folytatás: `/platforms resume {name}`."
     item_retrying: "  · {name} — újrapróbálás ({attempts}. kísérlet)"
     none_failed: "Hibás/szüneteltetett: (nincs)"
-    usage_action: "Használat: /platform {action} <name>"
+    usage_action: "Használat: /platforms {action} <name>"
     unknown: "Ismeretlen platform: {name}"
     not_queued_pause: "A(z) {name} nincs az újrapróbálási sorban (vagy kapcsolódva van, vagy nincs bekapcsolva)."
     already_paused: "A(z) {name} már szünetel."
-    paused: "✓ A(z) {name} szüneteltetve. Folytatás: `/platform resume {name}`, vagy visszaállítás a `hermes gateway restart` paranccsal."
+    paused: "✓ A(z) {name} szüneteltetve. Folytatás: `/platforms resume {name}`, vagy visszaállítás a `hermes gateway restart` paranccsal."
     not_queued_resume: "A(z) {name} nincs az újrapróbálási sorban — nincs mit folytatni."
     already_retrying: "A(z) {name} már újrapróbálkozik — nincs szükség folytatásra."
     resumed: "✓ A(z) {name} folytatva — a figyelő következő ciklusában újrapróbálja."
@@ -1567,12 +1567,6 @@ slash:
     description: "A beszélgetés kontextusának tömörítése (a 'here [N]' megtartja az utolsó N kört; a --preview megmutatja, mi történne)"
   rollback:
     description: "Fájlrendszer-ellenőrzőpontok listázása vagy visszaállítása (a kézi szerkesztéseid megmaradnak; a --all felülírja)"
-  snapshot:
-    description: "Állapot-pillanatképek készítése vagy visszaállítása a Hermes konfigurációról/állapotról"
-  export:
-    description: "Profil (konfiguráció, skillek, téma) exportálása megosztható archívumba"
-  import:
-    description: "Megosztott profilarchívum importálása új profilként"
   stop:
     description: "Megszakítja a futó kört és leállítja a háttérmunkát (üzenetküldés: a korábbi körök folyamatai tovább futnak)"
   discard:
@@ -1713,10 +1707,10 @@ slash:
     description: "Bejelentkezés Nous fiókkal (a csatlakoztatott appjaid megmaradnak)"
   topup:
     description: "A Nous egyenleged megjelenítése és a számlázás kezelése a portálon"
+  backup:
+    description: "Állapot-pillanatképek és megosztható profilarchívumok (snapshot, export, import)"
   platforms:
     description: "Az átjáró/üzenetküldő platformok állapotának megjelenítése"
-  platform:
-    description: "Hibás átjáróplatform szüneteltetése, folytatása vagy listázása"
   copy:
     description: "Az utolsó asszisztensválasz vágólapra másolása"
   paste:
@@ -2812,9 +2806,9 @@ cli:
       chat_turn_undone: "A csevegési kör visszavonva, hogy egyezzen a visszaállított fájlokkal."
     snapshot:
       unknown_subcommand: "Ismeretlen alparancs: {subcommand}"
-      usage: "Használat: /snapshot [list|create [címke]|restore <id>|prune [N]]"
+      usage: "Használat: /backup snapshot [list|create [címke]|restore <id>|prune [N]]"
       none_yet: "Még nincs állapot-pillanatkép."
-      create_hint: "Készíts egyet: /snapshot create [címke]"
+      create_hint: "Készíts egyet: /backup snapshot create [címke]"
       list_header: "Állapot-pillanatképek ({dir}/state-snapshots/):"
       col_num: "#"
       col_id: "ID"
@@ -2823,21 +2817,21 @@ cli:
       col_label: "Címke"
       created: "Pillanatkép létrehozva: {snapshot_id}"
       nothing_to_snapshot: "Nincs menthető állapotfájl."
-      usage_restore: "Használat: /snapshot restore <pillanatkép-id>"
+      usage_restore: "Használat: /backup snapshot restore <pillanatkép-id>"
       most_recent: "Legutóbbi: {snapshot_id}"
       invalid_number: "Érvénytelen pillanatkép-szám. Használj 1-{max} értéket."
       restored: "Állapot visszaállítva innen: {snapshot_id}"
       restart_recommended: "Az átjáró/dashboard folyamatok újraindítása ajánlott, hogy átvegyék a state.db változásait."
       not_found: "A pillanatkép nem található: {snapshot_id}"
       restore_incomplete: "A(z) {snapshot_id} pillanatkép nem állt vissza teljesen; néhány fájl elutasítva (lásd a naplókat)"
-      usage_prune: "Használat: /snapshot prune [megtartandó-darabszám]"
+      usage_prune: "Használat: /backup snapshot prune [megtartandó-darabszám]"
       pruned: "{deleted} régi pillanatkép törölve ({keep} megtartva)."
     export:
-      usage: "Használat: /export [profil] [-o output.tar.gz]"
+      usage: "Használat: /backup export [profil] [-o output.tar.gz]"
       exported: "✓ '{name}' exportálva ide: {path}"
-      share_hint: "Megosztás: a másik felhasználó a /import vagy a `hermes profile import <archive>` parancsot futtatja."
+      share_hint: "Megosztás: a másik felhasználó a /backup import vagy a `hermes profile import <archive>` parancsot futtatja."
     import:
-      usage: "Használat: /import <archive.tar.gz> [--name <név>]"
+      usage: "Használat: /backup import <archive.tar.gz> [--name <név>]"
       imported: "✓ A(z) '{name}' profil importálva ide: {path}"
       wrapper_created: "Indítószkript létrehozva: {path}"
       use_it: "Használat: hermes -p {name}"
@@ -3885,7 +3879,7 @@ tips:
   t283: "A ~/.hermes/skills/.hub/quarantine/ alatti skill-karantén a biztonsági felülvizsgálatra váró skilleket tárolja."
   t284: "A /steer <prompt> a következő eszközhívás után beszúr egy megjegyzést — így menet közben terelheted az irányt megszakítás nélkül."
   t285: "A /goal <text> állandó Ralph-loop célt állít be — a Hermes körről körre automatikusan folytatja, amíg egy bíráló késznek nem ítéli."
-  t286: "A /snapshot create [label] teljes állapot-pillanatképet ment a Hermes konfigurációjáról; a /snapshot restore <id> később visszaállítja."
+  t286: "A /backup snapshot create [label] teljes állapot-pillanatképet ment a Hermes konfigurációjáról; a /backup snapshot restore <id> később visszaállítja."
   t287: "A /copy [N] a vágólapra másolja az asszisztens utolsó válaszát, számmal pedig a hátulról N-ediket."
   t288: "A /redraw teljes UI-újrarajzolást kényszerít ki — javítja a tmux-átméretezés vagy az egérkijelölés utáni terminálhibákat."
   t289: "A /agents (alias: /tasks) megmutatja az aktív ügynököket és a futó háttérfeladatokat az aktuális munkamenetben."
@@ -4015,3 +4009,7 @@ shared:
   undo_rollback:
     list: "↶ A visszavont körökben módosított fájlok: {files}. Futtasd a /rollback parancsot az ellenőrzőpontok listázásához és egy visszaállításához."
     more: "+{count} további"
+commands:
+  retired: "A `/{old}` mostantól `/{new}`."
+  platforms_messaging_only: "A `/platforms {action}` egy futó gateway adapterén hat: küldd el egy üzenetküldő csevegésből."
+  backup_usage: "Használat: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — állapot-pillanatképek a Hermes beállításairól\n/backup export [profile] [-o output.tar.gz] — profil exportálása megosztható archívumba\n/backup import <archive.tar.gz> [--name <name>] — megosztott profilarchívum importálása új profilként"

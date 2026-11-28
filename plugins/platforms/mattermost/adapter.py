@@ -737,8 +737,8 @@ def interactive_setup() -> None:
     print()
     info("📬 Home Channel: where Hermes delivers cron job results and notifications.",
          "   To get a channel ID: click channel name → View Info → copy the ID",
-         "   You can also set this later by typing /set-home in a Mattermost channel.")
-    home_channel = prompt("Home channel ID (leave empty to set later with /set-home)").strip()
+         "   You can also set this later by typing /sethome in a Mattermost channel.")
+    home_channel = prompt("Home channel ID (leave empty to set later with /sethome)").strip()
     if home_channel:
         save_env_value("MATTERMOST_HOME_CHANNEL", home_channel)
     elif remove_env_value("MATTERMOST_HOME_CHANNEL"):

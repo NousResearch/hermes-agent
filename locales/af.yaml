@@ -904,19 +904,19 @@ gateway:
     tier_admin: "Vlak: **administrateur**\nSkuinsstreep-opdragte: almal beskikbaar"
     tier_user: "Vlak: gebruiker\nSkuinsstreep-opdragte wat jy kan uitvoer: {commands}"
   platform:
-    usage: "Gebruik: /platform <list|pause|resume> [name]\n  /platform list — wys platformstatus\n  /platform pause <name> — hou op om 'n falende platform te herprobeer\n  /platform resume <name> — plaas 'n gepouseerde platform weer in die tou"
+    usage: "Gebruik: /platforms <list|pause|resume> [name]\n  /platforms list — wys platformstatus\n  /platforms pause <name> — hou op om 'n falende platform te herprobeer\n  /platforms resume <name> — plaas 'n gepouseerde platform weer in die tou"
     header: "**Gateway-platforms**"
     connected: "Verbind: {platforms}"
     reason_default: "gepouseer"
-    reason_manual: "gepouseer via /platform pause"
-    item_paused: "  · {name} — GEPOUSEER ({reason}). Hervat met `/platform resume {name}`."
+    reason_manual: "gepouseer via /platforms pause"
+    item_paused: "  · {name} — GEPOUSEER ({reason}). Hervat met `/platforms resume {name}`."
     item_retrying: "  · {name} — herprobeer (poging {attempts})"
     none_failed: "Misluk/gepouseer: (geen)"
-    usage_action: "Gebruik: /platform {action} <name>"
+    usage_action: "Gebruik: /platforms {action} <name>"
     unknown: "Onbekende platform: {name}"
     not_queued_pause: "{name} is nie in die herprobeer-tou nie (dit is óf verbind óf nie geaktiveer nie)."
     already_paused: "{name} is reeds gepouseer."
-    paused: "✓ {name} gepouseer. Hervat met `/platform resume {name}` of `hermes gateway restart` om terug te stel."
+    paused: "✓ {name} gepouseer. Hervat met `/platforms resume {name}` of `hermes gateway restart` om terug te stel."
     not_queued_resume: "{name} is nie in die herprobeer-tou nie — niks om te hervat nie."
     already_retrying: "{name} herprobeer reeds — geen hervatting nodig nie."
     resumed: "✓ {name} hervat — herprobeer by die volgende waghond-tik."
@@ -1550,12 +1550,6 @@ slash:
     description: "Pers gesprekskonteks saam (voeg 'here [N]' by om die onlangse N beurte te behou; --preview wys wat sou gebeur)"
   rollback:
     description: "Lys of herstel lêerstelsel-kontrolepunte (herstel behou jou handwysigings; --all oorskryf)"
-  snapshot:
-    description: "Skep of herstel toestand-momentopnames van Hermes-konfigurasie/-toestand"
-  export:
-    description: "Voer 'n profiel (konfigurasie, vaardighede, tema) na 'n deelbare argief uit"
-  import:
-    description: "Voer 'n gedeelde profielargief as 'n nuwe profiel in"
   stop:
     description: "Onderbreek die lopende beurt en stop agtergrondwerk (boodskappe: prosesse van vroeëre beurte hou aan loop)"
   discard:
@@ -1696,10 +1690,10 @@ slash:
     description: "Meld aan met 'n Nous-rekening (behou jou koppelaars)"
   topup:
     description: "Wys jou Nous-saldo en bestuur fakturering op die portaal"
+  backup:
+    description: "Toestand-momentopnames en deelbare profielargiewe (snapshot, export, import)"
   platforms:
     description: "Wys gateway-/boodskapplatform-status"
-  platform:
-    description: "Pouseer, hervat of lys 'n falende gateway-platform"
   copy:
     description: "Kopieer die laaste assistent-antwoord na die knipbord"
   paste:
@@ -2795,9 +2789,9 @@ cli:
       chat_turn_undone: "Geselsbeurt ongedaan gemaak om by die herstelde lêertoestand te pas."
     snapshot:
       unknown_subcommand: "Onbekende subopdrag: {subcommand}"
-      usage: "Gebruik: /snapshot [list|create [label]|restore <id>|prune [N]]"
+      usage: "Gebruik: /backup snapshot [list|create [label]|restore <id>|prune [N]]"
       none_yet: "Nog geen toestand-momentopnames nie."
-      create_hint: "Skep een: /snapshot create [label]"
+      create_hint: "Skep een: /backup snapshot create [label]"
       list_header: "Toestand-momentopnames ({dir}/state-snapshots/):"
       col_num: "#"
       col_id: "ID"
@@ -2806,21 +2800,21 @@ cli:
       col_label: "Etiket"
       created: "Momentopname geskep: {snapshot_id}"
       nothing_to_snapshot: "Geen toestandlêers gevind om vas te lê nie."
-      usage_restore: "Gebruik: /snapshot restore <snapshot-id>"
+      usage_restore: "Gebruik: /backup snapshot restore <snapshot-id>"
       most_recent: "Mees onlangse: {snapshot_id}"
       invalid_number: "Ongeldige momentopname-nommer. Gebruik 1-{max}."
       restored: "Toestand herstel vanaf: {snapshot_id}"
       restart_recommended: "Herbegin word aanbeveel sodat gateway-/kontroleskermprosesse die state.db-veranderinge oorneem."
       not_found: "Momentopname nie gevind nie: {snapshot_id}"
       restore_incomplete: "Momentopname {snapshot_id} is nie volledig herstel nie; sommige lêers is geweier (sien logs)"
-      usage_prune: "Gebruik: /snapshot prune [behou-aantal]"
+      usage_prune: "Gebruik: /backup snapshot prune [behou-aantal]"
       pruned: "{deleted} ou momentopname(s) gesnoei ({keep} word behou)."
     export:
-      usage: "Gebruik: /export [profiel] [-o output.tar.gz]"
+      usage: "Gebruik: /backup export [profiel] [-o output.tar.gz]"
       exported: "✓ '{name}' uitgevoer na {path}"
-      share_hint: "Deel dit: die ander gebruiker voer /import of `hermes profile import <archive>` uit."
+      share_hint: "Deel dit: die ander gebruiker voer /backup import of `hermes profile import <archive>` uit."
     import:
-      usage: "Gebruik: /import <archive.tar.gz> [--name <name>]"
+      usage: "Gebruik: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ Profiel '{name}' ingevoer by {path}"
       wrapper_created: "Omhulsel geskep: {path}"
       use_it: "Gebruik dit: hermes -p {name}"
@@ -3868,7 +3862,7 @@ tips:
   t283: "Die vaardigheidskwarantyn by ~/.hermes/skills/.hub/quarantine/ hou vaardighede wat op sekuriteitshersiening wag."
   t284: "/steer <prompt> voeg 'n nota na die volgende gereedskapsoproep in — stuur die rigting middel in 'n taak sonder om te onderbreek."
   t285: "/goal <text> stel 'n staande Ralph-lus-doelwit — Hermes gaan outomaties beurt na beurt voort totdat 'n beoordelaar sê dit is klaar."
-  t286: "/snapshot create [label] stoor 'n volledige toestand-momentopname van die Hermes-konfigurasie; /snapshot restore <id> keer later daarna terug."
+  t286: "/backup snapshot create [label] stoor 'n volledige toestand-momentopname van die Hermes-konfigurasie; /backup snapshot restore <id> keer later daarna terug."
   t287: "/copy [N] kopieer die laaste assistent-antwoord na jou knipbord, of die N-de van agter af met 'n nommer."
   t288: "/redraw forseer 'n volledige UI-herteken, wat terminaaldrywing na 'n tmux-grootteverandering of muiskeuse-artefakte herstel."
   t289: "/agents (alias /tasks) wys aktiewe agente en lopende agtergrondtake oor die huidige sessie."
@@ -3998,3 +3992,7 @@ shared:
   undo_rollback:
     list: "↶ Lêers wat in die ongedane beurte verander is: {files}. Voer /rollback uit om kontrolepunte te lys en een te herstel."
     more: "+{count} meer"
+commands:
+  retired: "`/{old}` is nou `/{new}`."
+  platforms_messaging_only: "`/platforms {action}` werk op 'n lopende gateway se adapter: stuur dit vanuit 'n boodskapklets."
+  backup_usage: "Gebruik: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — toestand-momentopnames van Hermes se konfigurasie/toestand\n/backup export [profile] [-o output.tar.gz] — voer 'n profiel uit na 'n deelbare argief\n/backup import <archive.tar.gz> [--name <name>] — voer 'n gedeelde profielargief in as 'n nuwe profiel"

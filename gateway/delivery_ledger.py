@@ -7,7 +7,8 @@ only on SendResult.success | mark_failed() 'failed' on a definitive rejection. C
 = crashed mid-await, platform MAY have it, redeliver WITH a visible recovered marker; failed =
 rejected once, restart is a retry boundary, also marked; delivered = prune. Attempts are capped
 and stale rows expire, both -> 'abandoned' (kept briefly, then pruned), as is a send the platform
-refused for good (mark_refused()). Everything is
+refused for good (mark_refused()). A delivered or abandoned row keeps only a hash of its reply,
+never the text. Everything is
 best-effort: ledger failures must never block a send; callers wrap every call in try/except.
 """
 

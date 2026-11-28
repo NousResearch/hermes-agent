@@ -30,6 +30,7 @@ TASK = "voice_chat"
 # and the main model gets its own back afterwards (a learned floor is remembered per route instead).
 _EXTRA_FIELDS = (
     "_fallback_activated", "_fallback_index", "_provider_fallback_active", "_provider_fallback_route",
+    "_active_fallback_entry", "_pending_primary_recovery",
     "_rate_limit_backoff_count", "_credential_pool", "_credential_pool_entry_id", "_config_context_length",
     *ROUTE_VERDICT_FIELDS,
 )

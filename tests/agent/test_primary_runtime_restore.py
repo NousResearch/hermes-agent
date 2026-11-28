@@ -10,6 +10,7 @@ Verifies that:
 """
 
 import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 
@@ -85,6 +86,36 @@ def _mock_resolve(base_url="https://openrouter.ai/api/v1", api_key="fallback-key
 # =============================================================================
 
 class TestRestorePrimaryRuntime:
+    def test_prefers_reopened_fallback_while_primary_is_still_limited(self, monkeypatch):
+        now = 1000.0
+        clock = SimpleNamespace(monotonic=lambda: now, time=lambda: now)
+        monkeypatch.setattr("agent.agent_runtime_helpers.time", clock)
+        monkeypatch.setattr("agent.chat_completion_helpers.time", clock)
+
+        earlier = {"provider": "openrouter", "model": "earlier"}
+        later = {"provider": "deepseek", "model": "later"}
+        pools = {"openrouter": SimpleNamespace(
+            has_credentials=lambda: True, has_available=lambda **_: now >= 1010,
+            next_available_at=lambda **_: 1010,
+        )}
+        monkeypatch.setattr("agent.credential_pool.load_pool", lambda provider: pools.get(provider))
+        agent = _make_agent(fallback_model=[earlier, later])
+        agent._fallback_index = 1  # start on C after B was unavailable
+        monkeypatch.setattr("agent.model_metadata.get_model_context_length", lambda *a, **kw: 200_000)
+        with patch("agent.auxiliary_client.resolve_provider_client", side_effect=lambda provider, **_: (
+            _mock_resolve(base_url=f"https://{provider}.example/v1"), None,
+        )):
+            assert agent._try_activate_fallback() is True
+            assert agent.model == "later"
+            agent._rate_limited_until = 1050
+            agent._restore_primary_runtime()
+            assert agent.model == "later"
+            now = 1010
+            agent._restore_primary_runtime()
+            assert agent.model == "earlier"
+            assert agent._fallback_index == 1  # a failed B may still fall forward to C
+            assert agent._rate_limited_until == 1050
+
     def test_noop_when_not_fallback(self):
         agent = _make_agent()
         assert agent._fallback_activated is False
@@ -171,7 +202,11 @@ class TestRestorePrimaryRuntime:
             assert agent._restore_primary_runtime() is False
             assert agent._restore_primary_runtime() is True
 
-        # Exactly one restore notice, emitted only by the successful retry.
+        # Binding alone cannot prove recovery. A successful response confirms it once.
+        assert emitted == []
+        from agent.fallback_cooldown import confirm_primary_recovery
+        confirm_primary_recovery(agent)
+        confirm_primary_recovery(agent)
         assert len(emitted) == 1
         assert "primary-model" in emitted[0]
         assert "anthropic/claude-sonnet-4" in emitted[0]

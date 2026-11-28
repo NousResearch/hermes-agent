@@ -137,7 +137,7 @@ class TestRateLimitBackoffEscalation:
 
     The first rate-limit keeps the historical 60s cooldown; each consecutive
     rate-limit within one degradation window doubles it (60 → 120 → 240 → ...)
-    capped at 4h (14400s).  A successful primary restore resets the counter.
+    capped at 4h (14400s).  A usable primary response resets the counter.
     """
 
     @staticmethod
@@ -193,11 +193,13 @@ class TestRateLimitBackoffEscalation:
             agent._try_activate_fallback(reason=FailoverReason.rate_limit)
         assert agent._rate_limited_until == frozen + 14400
 
-    def test_backoff_counter_resets_on_successful_primary_restore(self):
-        """A successful restore_primary_runtime resets the backoff counter,
+    def test_backoff_counter_resets_on_successful_primary_response(self):
+        """A usable response after restore_primary_runtime resets the backoff counter,
         so the next rate-limit starts back at the 60s base."""
         fbs = [{"provider": "openai", "model": "gpt-4o"}]
         agent = _make_agent(fallback_model=fbs)
+        agent.provider = agent._primary_runtime["provider"] = "openrouter"
+        agent.model = agent._primary_runtime["model"] = "test-primary"
         snapshot = (agent.provider, agent.model, agent.base_url)
         frozen = 1_000.0
         with (
@@ -218,6 +220,9 @@ class TestRateLimitBackoffEscalation:
         agent._fallback_activated = True
         agent._rate_limited_until = 0
         assert agent._restore_primary_runtime() is True
+        assert agent._rate_limit_backoff_count == 2
+        from agent.fallback_cooldown import confirm_primary_recovery
+        confirm_primary_recovery(agent)
         assert agent._rate_limit_backoff_count == 0
 
         # The next rate-limit is treated as a fresh first failure: 60s.

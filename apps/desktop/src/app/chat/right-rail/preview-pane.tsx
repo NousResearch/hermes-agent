@@ -175,6 +175,16 @@ interface PreviewLoadErrorState {
 const FILE_RELOAD_DEBOUNCE_MS = 200
 const SERVER_RESTART_TIMEOUT_MS = 45_000
 
+/** Chromium's net::ERR_ABORTED: a load superseded by a redirect or a newer
+ *  navigation, not a failure. loadURL() rejects for every did-fail-load
+ *  (Electron docs), and across the webview IPC only the message survives:
+ *  "... ERR_ABORTED (-3) loading '<url>'". */
+const ABORTED_LOAD = /\bERR_ABORTED\b|\(-3\)/
+
+function isAbortedLoad(error: unknown): boolean {
+  return error instanceof Error && ABORTED_LOAD.test(error.message)
+}
+
 function loadErrorTitle(error: PreviewLoadErrorState, copy: Translations['preview']['web']): string {
   const description = error.description.toLowerCase()
 
@@ -787,6 +797,11 @@ export function PreviewPane({
           navigationRef.current?.loadURL?.(reached)
         )
         .catch((error: unknown) => {
+          // Same rule as did-fail-load below: an aborted load is not a failure.
+          if (isAbortedLoad(error)) {
+            return
+          }
+
           setLoadError({
             description: error instanceof Error ? error.message : copy.unreachableDescription,
             url
@@ -1434,6 +1449,11 @@ export function PreviewPane({
     setLoading(true)
     setCurrentUrl(nextUrl)
     void navigation.loadURL?.(nextUrl)?.catch((error: unknown) => {
+      // Same rule as did-fail-load: an aborted load is not a failure.
+      if (isAbortedLoad(error)) {
+        return
+      }
+
       setLoadError({
         description: error instanceof Error ? error.message : copy.unreachableDescription,
         url: nextUrl

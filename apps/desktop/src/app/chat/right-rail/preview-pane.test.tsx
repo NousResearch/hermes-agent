@@ -711,6 +711,70 @@ describe('PreviewPane console state', () => {
     })
   })
 
+  // loadURL rejects whenever did-fail-load fires, ERR_ABORTED (-3) included: a load
+  // superseded by a redirect or a newer navigation. did-fail-load already ignores -3,
+  // so the rejection must too, or the error screen covers a page that is loading fine.
+  it('ignores an aborted navigation (ERR_ABORTED -3) from a typed address', async () => {
+    let rendered!: ReturnType<typeof render>
+    await act(async () => {
+      rendered = render(
+        <PreviewPane target={{ kind: 'url', label: 'Preview', source: 'https://example.com', url: 'https://example.com' }} />
+      )
+    })
+
+    const webview = rendered.container.querySelector('webview') as HTMLElement & Record<string, unknown>
+
+    const aborted = new Error(
+      "Error invoking remote method 'GUEST_VIEW_MANAGER_CALL': Error: ERR_ABORTED (-3) loading 'https://example.org/'"
+    )
+
+    const loadURL = vi.fn(async () => Promise.reject(aborted))
+    Object.assign(webview, { loadURL })
+
+    const address = rendered.getByRole('textbox', { name: 'Address' }) as HTMLInputElement
+
+    await act(async () => {
+      fireEvent.focus(address)
+      fireEvent.change(address, { target: { value: 'https://example.org/' } })
+      fireEvent.keyDown(address, { key: 'Enter' })
+    })
+
+    await waitFor(() => expect(loadURL).toHaveBeenCalled())
+    await act(async () => {})
+    expect(rendered.container.textContent).not.toContain('ERR_ABORTED')
+    expect(rendered.container.textContent).not.toContain('Preview failed to load')
+  })
+
+  it('ignores an aborted navigation (ERR_ABORTED -3) when the agent opens a new URL', async () => {
+    const first = { kind: 'url', label: 'Preview', source: 'https://example.com', url: 'https://example.com' } as const
+    const next = { kind: 'url', label: 'Preview', source: 'https://example.org/', url: 'https://example.org/' } as const
+
+    let rendered!: ReturnType<typeof render>
+    await act(async () => {
+      rendered = render(<PreviewPane tabId="browser" target={first} />)
+    })
+
+    const webview = rendered.container.querySelector('webview') as HTMLElement & Record<string, unknown>
+
+    const aborted = new Error(
+      "Error invoking remote method 'GUEST_VIEW_MANAGER_CALL': Error: ERR_ABORTED (-3) loading 'https://example.org/'"
+    )
+
+    const loadURL = vi.fn(async () => Promise.reject(aborted))
+    Object.assign(webview, { loadURL })
+
+    await act(async () => {
+      webview.dispatchEvent(Object.assign(new Event('dom-ready')))
+      webview.dispatchEvent(Object.assign(new Event('did-navigate'), { url: first.url }))
+    })
+    await act(async () => rendered.rerender(<PreviewPane tabId="browser" target={next} />))
+
+    await waitFor(() => expect(loadURL).toHaveBeenCalled())
+    await act(async () => {})
+    expect(rendered.container.textContent).not.toContain('ERR_ABORTED')
+    expect(rendered.container.textContent).not.toContain('Preview failed to load')
+  })
+
   // `about:blank` in a webview is a white void that reads as broken against
   // the app's chrome — the pane should say it's empty on purpose.
   it('shows the blank-page empty state instead of a white void', async () => {

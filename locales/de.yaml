@@ -596,6 +596,7 @@ gateway:
     mode_log: "⚙️ Tool-Fortschritt: **LOG** — still im Chat; Tool-Aufrufe werden in ~/.hermes/logs/tool_calls.log geschrieben."
     saved_suffix: "_(für **{platform}** gespeichert — wird ab nächster Nachricht wirksam)_"
     save_failed: "_(konnte nicht in der Konfiguration gespeichert werden: {error})_"
+    usage: "Verwendung: `/verbose` wechselt die Tool-Fortschrittsanzeige; `/verbose {modes}` setzt sie."
   voice:
     enabled_voice_only: "Sprachmodus aktiviert.\nIch antworte mit Sprache, wenn Sie Sprachnachrichten senden.\nVerwenden Sie /voice tts für Sprachantworten auf alle Nachrichten."
     disabled_text: "Sprachmodus deaktiviert. Nur Textantworten."
@@ -3364,6 +3365,7 @@ cli:
     detail_all: "jeden Tool-Aufruf anzeigen."
     label_verbose: "Tool-Fortschritt: AUSFÜHRLICH"
     detail_verbose: "vollständige Argumente, Ergebnisse und Denkblöcke."
+    usage: "Verwendung: /verbose [off|new|all|verbose] · /verbose focus [on|off|status]"
   whoami:
     you_label: "Sie:"
     you_value: "cli (lokales Terminal)"

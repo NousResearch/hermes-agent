@@ -596,6 +596,7 @@ gateway:
     mode_log: "⚙️ ツール進捗: **LOG** — チャットには表示せず、ツール呼び出しを ~/.hermes/logs/tool_calls.log に記録します。"
     saved_suffix: "_(**{platform}** に保存しました — 次のメッセージから有効)_"
     save_failed: "_(設定に保存できませんでした: {error})_"
+    usage: "使い方: `/verbose` でツール進捗表示を切り替え、`/verbose {modes}` で指定します。"
   voice:
     enabled_voice_only: "音声モードを有効にしました。\n音声メッセージを送ると音声で返信します。\nすべてのメッセージへの音声返信は /voice tts を使ってください。"
     disabled_text: "音声モードを無効にしました。テキストのみで返信します。"
@@ -3364,6 +3365,7 @@ cli:
     detail_all: "すべてのツール呼び出しを表示します。"
     label_verbose: "ツール進行表示: 詳細表示"
     detail_verbose: "引数、結果、思考ブロックをすべて表示します。"
+    usage: "使い方: /verbose [off|new|all|verbose] · /verbose focus [on|off|status]"
   whoami:
     you_label: "あなた:"
     you_value: "cli（ローカルターミナル）"

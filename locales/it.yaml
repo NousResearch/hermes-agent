@@ -596,6 +596,7 @@ gateway:
     mode_log: "⚙️ Progresso strumenti: **LOG** — silenzioso in chat; le chiamate agli strumenti vengono scritte in ~/.hermes/logs/tool_calls.log."
     saved_suffix: "_(salvato per **{platform}** — verrà applicato al prossimo messaggio)_"
     save_failed: "_(impossibile salvare nella configurazione: {error})_"
+    usage: "Uso: `/verbose` alterna l'avanzamento degli strumenti; `/verbose {modes}` lo imposta."
   voice:
     enabled_voice_only: "Modalità vocale attivata.\nRisponderò con la voce quando invii messaggi vocali.\nUsa /voice tts per ricevere risposte vocali per tutti i messaggi."
     disabled_text: "Modalità vocale disattivata. Risposte solo testuali."
@@ -3364,6 +3365,7 @@ cli:
     detail_all: "mostra ogni chiamata a uno strumento."
     label_verbose: "Avanzamento strumenti: VERBOSE"
     detail_verbose: "argomenti completi, risultati e blocchi di ragionamento."
+    usage: "Uso: /verbose [off|new|all|verbose] · /verbose focus [on|off|status]"
   whoami:
     you_label: "Tu:"
     you_value: "cli (terminale locale)"

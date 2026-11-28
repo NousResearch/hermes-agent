@@ -599,6 +599,7 @@ gateway:
     mode_log: "⚙️ Eszközfolyamat: **LOG** — csendes a csevegésben; az eszközhívások a ~/.hermes/logs/tool_calls.log fájlba íródnak."
     saved_suffix: "_(elmentve ehhez: **{platform}** — a következő üzenettől lép életbe)_"
     save_failed: "_(nem sikerült menteni a konfigurációba: {error})_"
+    usage: "Használat: a `/verbose` váltogatja az eszközök kijelzését; a `/verbose {modes}` beállítja."
   voice:
     enabled_voice_only: "Hangmód bekapcsolva.\nHanggal válaszolok, ha hangüzenetet küldesz.\nHasználd a /voice tts parancsot, hogy minden üzenetre hangválaszt kapj."
     disabled_text: "Hangmód kikapcsolva. Csak szöveges válaszok."
@@ -3381,6 +3382,7 @@ cli:
     detail_all: "minden eszközhívás megjelenik."
     label_verbose: "Eszközfolyamat: RÉSZLETES"
     detail_verbose: "teljes argumentumok, eredmények és gondolkodási blokkok."
+    usage: "Használat: /verbose [off|new|all|verbose] · /verbose focus [on|off|status]"
   whoami:
     you_label: "Te:"
     you_value: "cli (helyi terminál)"

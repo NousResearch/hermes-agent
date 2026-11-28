@@ -30,6 +30,8 @@ All of this is available to Hermes itself through the `cronjob_manage` tool, so 
 - **`cron.model` / `cron.model_provider`** — a cron-fleet default: every unpinned job runs on this model, independent of your chat model. Set it once (`hermes config set cron.model <name>`) and switching your chat model with `hermes model` or `/model` never touches your cron fleet.
 - **Main agent model** — when neither of the above is set, a job runs on whatever `hermes model` / `/model` is set to **at the moment it fires**. Change your main model and every unpinned job follows on its next run.
 
+A pin never borrows the **global** `fallback_providers` list, but it does fail over across a chain you declare for cron — `cron.fallback_providers` in `config.yaml`, or `fallback_providers` on the job's own record. That is the way to keep a fleet on one cheap model *and* survive that provider going down. See [Provider recovery](#provider-recovery).
+
 Whichever provider a job resolves to, its provider-specific request settings (e.g. `request_overrides` such as `extra_body`/`extra_headers` for custom providers) carry into the scheduled run just like an interactive session.
 
 `hermes setup --portal` is the lowest-friction option for unattended runs since OAuth refresh is automatic. See [Nous Portal](../../integrations/nous-portal.md).
@@ -93,10 +95,11 @@ Hermes will use the unified `cronjob_manage` tool internally.
 Before constructing any agent machinery for a scheduled run, the scheduler
 validates that the job's configuration can actually produce a successful run:
 
-- the provider API key resolves (skipped for an unpinned job when a
-  `fallback_providers` chain is configured, since the fallback path may rescue a
-  missing primary key; a pinned job does not use that chain, so it is always
-  checked),
+- the provider API key resolves (skipped when the job has a fallback chain, since
+  the fallback path may rescue a missing primary key: the global chain for an
+  unpinned job, a chain declared for cron — `cron.fallback_providers` or the job's
+  own `fallback_providers` — for either kind; a pinned job with nothing declared
+  never uses the global list, so it is always checked),
 - attached skills are ready (no missing required environment variables,
   commands, or credential files),
 - delivery platform targets are known and have gateway credentials configured
@@ -1162,13 +1165,30 @@ From the CLI: `hermes cron create "every 6h" "Scan for news" --continuity`, and 
 If the primary API key is rate-limited or the provider returns an error, the cron agent can:
 
 - **Rotate to the next credential** in your [credential pool](../configuration.md#credential-pool-strategies) for the same provider. This applies to every job, pinned or not.
-- **Fall back to an alternate provider** from `fallback_providers` (or the legacy `fallback_model`) in `config.yaml` — **unpinned jobs only**. That covers a failure while resolving credentials before the run starts and a provider error mid-run.
+- **Fall back to an alternate provider** from the job's chain — both while resolving credentials before the run starts and on a provider error mid-run. Which chain applies, in order:
+  1. the job's own `fallback_providers`, when the job record declares one;
+  2. else `cron.fallback_providers` from `config.yaml` — a cron-wide chain every job of this profile may walk;
+  3. else the global `fallback_providers` (or legacy `fallback_model`) list — **unpinned jobs only**.
 
-A job with its own `provider`, `model` or `base_url` (set with `--provider` / `--model`, `--pin`, the dashboard, or `jobs.json`) never falls back to the global chain. The pin says which route the job runs on, and a fallback entry is a different provider and usually a different model, so when the pinned route fails the run fails and the failure alert says so. This is the same rule [subagent delegation](./delegation.md) applies to a pinned child. To keep fallback for a job, leave it unpinned: it follows `cron.model` / `cron.model_provider` (or the main model) and walks the chain like any other unpinned job.
+A job with its own `provider`, `model` or `base_url` (set with `--provider` / `--model`, `--pin`, the dashboard, or `jobs.json`) never borrows the **global** chain. The pin says which route the job runs on, and a global fallback entry is a different provider and usually a different model, so reaching for it would silently undo the pin. A chain declared *for cron* is different: you wrote it, for exactly these jobs, so a pinned route that fails does fail over to it. This is the same rule [subagent delegation](./delegation.md) applies to a pinned child, which uses `delegation.fallback_providers` when declared.
 
-Before this rule, a pinned job whose provider failed could run on the first working `fallback_providers` entry instead, with a one-line notice in its output. If you relied on that, unpin the job (`hermes cron edit <job_id> --unpin`) and set the model through `cron.model` instead.
+That is how a fleet pinned to one cheap model keeps cross-service failover: pin each job, declare the alternates once.
 
-A single rate-limited key therefore does not fail a run that has another credential for the same provider, and unpinned jobs still survive a provider outage when a chain is configured.
+```yaml
+# config.yaml — every cron job may fail over to these, pinned or not
+cron:
+  fallback_providers:
+    - provider: deepseek
+      model: deepseek-chat
+    - provider: openrouter
+      model: z-ai/glm-5.2
+```
+
+Set `cron.fallback_providers: []` (or `fallback_providers: []` on one job's record) to disable fallback instead — an explicit empty list means "no backup", not "inherit". Entries missing a `provider` or a `model` are dropped rather than erroring, and a chain left with no usable entry falls back to the default for that job (none for a pinned job). If you need one job to differ, give that job record its own `fallback_providers` list: it wins over the cron block.
+
+With nothing declared, a pinned route that fails fails the run, and the failure alert says so. Before this rule, a pinned job whose provider failed could run on the first working **global** `fallback_providers` entry instead, with a one-line notice in its output; if that is what you want, declare the chain for cron instead of relying on the global one.
+
+A single rate-limited key therefore does not fail a run that has another credential for the same provider, pinned jobs fail over across the services you named, and unpinned jobs still survive a provider outage when a chain is configured.
 
 ## Run failures (`last_error`)
 

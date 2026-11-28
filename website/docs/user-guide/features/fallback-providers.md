@@ -216,7 +216,7 @@ fallback_providers:
 | Messaging gateway (Telegram, Discord, etc.) | ✔ |
 | Desktop app / TUI chats | ✔ (a chain added or edited while a chat is open applies from its next turn) |
 | Subagent delegation | ✔ (`delegation.fallback_providers` when set; otherwise only unpinned children inherit the parent chain; `[]` disables) |
-| Cron jobs | ✔ (unpinned jobs inherit the configured chain; a job with its own provider/model/base_url never falls back to it) |
+| Cron jobs | ✔ (a chain declared for cron — `cron.fallback_providers`, or the job's own `fallback_providers` — applies to every job, pinned or not; otherwise unpinned jobs inherit the global chain and a pinned job gets none) |
 | Auxiliary tasks on `provider: auto` | ✔ (try per-task fallback, then the main fallback chain before built-in aux discovery) |
 
 :::tip
@@ -438,7 +438,20 @@ See [Subagent Delegation](./delegation.md) for full configuration details.
 
 ## Cron Job Providers
 
-Unpinned cron jobs inherit your configured `fallback_providers` chain (or legacy `fallback_model`), both when the primary's credentials fail to resolve before the run and when the provider errors mid-run. A job pinned to its own provider, model or endpoint does **not**: if that route fails, the run fails (same-provider [credential pool](../configuration.md#credential-pool-strategies) rotation still applies). This matches how a pinned [delegation](./delegation.md) child behaves. Pin a cron job with `provider` and `model` overrides on the job itself:
+Unpinned cron jobs inherit your configured `fallback_providers` chain (or legacy `fallback_model`), both when the primary's credentials fail to resolve before the run and when the provider errors mid-run. A job pinned to its own provider, model or endpoint never borrows that **global** chain — the pin says which route it runs on, so a global entry would silently undo it (same-provider [credential-pool](../configuration.md#credential-pool-strategies) rotation still applies). This matches how a pinned [delegation](./delegation.md) child behaves.
+
+A pinned job *can* fail over across a chain declared **for cron**: the job's own `fallback_providers`, else `cron.fallback_providers` in `config.yaml`, in that order. You wrote that chain for these jobs, so it is not a surprise route — which is how you keep a fleet pinned to one cheap model and still survive that service going down:
+
+```yaml
+cron:
+  fallback_providers:
+    - provider: deepseek
+      model: deepseek-chat
+    - provider: openrouter
+      model: z-ai/glm-5.2
+```
+
+`fallback_providers: []` at either level disables fallback for those jobs instead of inheriting anything. Pin a cron job with `provider` and `model` overrides on the job itself:
 
 ```python
 cronjob(
@@ -450,7 +463,7 @@ cronjob(
 )
 ```
 
-To keep fallback for a job, leave it unpinned and choose its model with `cron.model` / `cron.model_provider` instead. See [Scheduled Tasks (Cron)](./cron.md#provider-recovery) for details.
+With no chain declared for cron, a pinned job's route failure fails the run and the alert says so; the global chain alone never rescues it. See [Scheduled Tasks (Cron)](./cron.md#provider-recovery) for details.
 
 ---
 
@@ -468,4 +481,4 @@ To keep fallback for a job, leave it unpinned and choose its model with `cron.mo
 | Title generation | Layered (see above) | `auxiliary.title_generation` |
 | Triage specifier | Layered (see above) | `auxiliary.triage_specifier` |
 | Delegation | Uses `delegation.fallback_providers` when declared; otherwise only unpinned children inherit the parent chain | `delegation.provider` / `delegation.model` / `delegation.fallback_providers` |
-| Cron jobs | Unpinned jobs inherit the configured `fallback_providers` chain; a job with its own `provider` / `model` / `base_url` never falls back to it | Per-job `provider` / `model`, or `cron.model` / `cron.model_provider` |
+| Cron jobs | A chain declared for cron (`cron.fallback_providers`, or the job's own `fallback_providers`) applies to every job including a pinned one; with none declared, unpinned jobs inherit the global chain and a pinned job gets none | `cron.fallback_providers`, per-job `fallback_providers`, per-job `provider` / `model`, or `cron.model` / `cron.model_provider` |

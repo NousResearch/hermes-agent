@@ -1557,7 +1557,7 @@ slash:
   import:
     description: "공유된 프로필 아카이브를 새 프로필로 가져오기"
   stop:
-    description: "실행 중인 모든 백그라운드 프로세스 종료"
+    description: "실행 중인 턴을 중단하고 백그라운드 작업을 멈춤(메시징: 이전 턴의 프로세스는 계속 실행됨)"
   discard:
     description: "Hermes 재시작 중 손실된 턴을 버리고 이 채팅의 대기열을 다시 실행합니다"
   pause:
@@ -3186,6 +3186,7 @@ cli:
     type_help: "전체 목록을 보려면 /help를 입력하세요."
     ambiguous: "모호한 명령이에요: {command}"
     did_you_mean_many: "이 중 하나를 입력하려던 건가요: {candidates}?"
+    messaging_only: "{command}은(는) 메시징 채팅(Telegram, Discord, Slack 등)에서 동작하며 CLI에서는 동작하지 않습니다 — 아무것도 전송되지 않았습니다."
   config:
     title: "(^_^) 설정"
     loaded: "(불러옴)"

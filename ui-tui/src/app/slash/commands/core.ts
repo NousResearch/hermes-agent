@@ -127,8 +127,9 @@ export const coreCommands: SlashCommand[] = [
     help: 'list commands + hotkeys',
     name: 'help',
     run: (_arg, ctx) => {
+      // List only what this TUI runs: the classic CLI's /handoff is not offered here.
       const sections: PanelSection[] = (ctx.local.catalog?.categories ?? []).map(cat => ({
-        rows: cat.pairs,
+        rows: cat.pairs.filter(([command]) => ctx.offers(command)),
         title: cat.name
       }))
 

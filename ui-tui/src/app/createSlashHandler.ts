@@ -10,6 +10,7 @@ import { getWidgetApp } from '../sdk/registry.js'
 import type { SlashHandler, SlashHandlerContext, SlashSubmission } from './interfaces.js'
 import { findSlashCommand } from './slash/registry.js'
 import type { SlashRunCtx } from './slash/types.js'
+import { isRegistrySlashCommand, tuiOffersSlashCommand } from './slashOffer.js'
 import { captureDestination, isCurrentDestination } from './submissionDestination.js'
 import { getUiState } from './uiStore.js'
 import {
@@ -94,7 +95,10 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
       }
     }
 
-    const runCtx: SlashRunCtx = { ...ctx, flight, guarded, guardedErr, sid, stale, ui }
+    const offers = (command: string) =>
+      !gw?.isCanonical || tuiOffersSlashCommand(command, catalog, name => Boolean(findSlashCommand(name)))
+
+    const runCtx: SlashRunCtx = { ...ctx, flight, guarded, guardedErr, offers, sid, stale, ui }
 
     const found = findSlashCommand(parsed.name)
 
@@ -128,7 +132,9 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
         if (exact.toLowerCase() !== needle) {
           return handler(`${exact}${argTail}`, submission, typed)
         }
-      } else {
+      } else if (!isRegistrySlashCommand(needle, catalog)) {
+        // A registry name the palette leaves out (`/platform`, `/approve`) goes to the owner as typed,
+        // which runs it or says where it runs; prefix-expanding it ran `/platforms` or `/approvals`.
         // Tiered name scoring (ported from grok-cli's slash menu): prefix
         // matches rank above substring matches, so `/hea` still resolves to
         // /heartbeat while `/beat` now finds it too instead of dead-ending.

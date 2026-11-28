@@ -1351,8 +1351,13 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
 
     def _expand_slash_prefix(self, cmd_original: str, cmd_lower: str, skill_commands, skill_bundles) -> bool:
         """Unique-prefix expansion against built-in COMMANDS + skill commands/bundles (agrees with tab-completion)."""
-        from hermes_cli.commands import COMMANDS
+        from hermes_cli.commands import COMMANDS, resolve_command
         typed_base = cmd_lower.split()[0]
+        registered = resolve_command(typed_base)
+        if registered is not None and registered.gateway_only:  # a real command, just not one this CLI runs
+            from hermes_cli.cli_unknown_command import messaging_only_line
+            _cprint(f"{_ACCENT}{messaging_only_line(typed_base.lstrip('/'))}{_RST}")
+            return True
         all_known = set(COMMANDS) | set(skill_commands) | set(skill_bundles)
         matches = [c for c in all_known if c.startswith(typed_base)]
         if len(matches) > 1:

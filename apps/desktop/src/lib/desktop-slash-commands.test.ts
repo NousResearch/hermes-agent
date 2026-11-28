@@ -199,7 +199,7 @@ describe('desktop slash command curation', () => {
     // print lands after the capture window closes, so the result never
     // reached the originating conversation).
     // /undo /retry /steer /queue are local actions now: the shared gateway refuses them as exec.
-    const execNames = ['/debug', '/goal', '/personality', '/tools', '/version']
+    const execNames = ['/debug', '/goal', '/personality', '/version']
 
     for (const name of execNames) {
       expect(resolveDesktopCommand(name)?.surface).toEqual({ kind: 'exec' })
@@ -348,6 +348,34 @@ describe('desktop slash command curation', () => {
     expect(desktopSlashUnavailableMessage('/clear')).toBeNull()
     // Skill / quick commands aren't in the registry.
     expect(resolveDesktopCommand('/gif-search')).toBeNull()
+  })
+
+  // The desktop has no surface for these: $EDITOR compose, status-bar toggles, the CLI's tool
+  // manager, the plan card (Settings shows it) and messaging-only chat commands. Offering them led
+  // to a slash.exec refusal; they stay out of the popover and say where they live instead.
+  it('offers no command it cannot run, and names messaging-only ones as such', () => {
+    rememberDesktopCommandsCatalog(undefined)
+
+    const refusedBefore = [
+      '/prompt',
+      '/battery',
+      '/focus',
+      '/tools',
+      '/subscription',
+      '/discard',
+      '/pause',
+      '/mute',
+      '/topic',
+      '/start'
+    ]
+    const offered = refusedBefore.filter(command => isDesktopSlashSuggestion(command))
+
+    expect(offered).toEqual([])
+    expect(desktopSlashUnavailableMessage('/sethome')).toBe('/sethome is only used from messaging platforms.')
+    expect(desktopSlashUnavailableMessage('/restart')).toBe('/restart is only used from messaging platforms.')
+    expect(desktopSlashUnavailableMessage('/subscription')).toBe('/subscription is managed from the desktop sidebar.')
+    // User-activated extensions are never hidden.
+    expect(isDesktopSlashSuggestion('/gif-search')).toBe(true)
   })
 })
 

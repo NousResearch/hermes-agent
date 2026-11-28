@@ -1557,7 +1557,7 @@ slash:
   import:
     description: "استيراد أرشيف ملف تعريفي مشترك كملف تعريفي جديد"
   stop:
-    description: "إنهاء كل العمليات قيد التشغيل في الخلفية"
+    description: "قاطع الدور الجاري وأوقف العمل في الخلفية (في المراسلة: تستمر عمليات الأدوار السابقة في العمل)"
   discard:
     description: "تجاهل جولة فُقدت عند إعادة تشغيل Hermes لتستأنف قائمة انتظار هذه المحادثة"
   pause:
@@ -3186,6 +3186,7 @@ cli:
     type_help: "اكتب /help لعرض القائمة الكاملة."
     ambiguous: "أمر ملتبس: {command}"
     did_you_mean_many: "هل تقصد: {candidates}؟"
+    messaging_only: "يعمل {command} في محادثات المراسلة (Telegram وDiscord وSlack…)، وليس في واجهة سطر الأوامر — لم يُرسل شيء."
   config:
     title: "(^_^) الإعدادات"
     loaded: "(محمّل)"

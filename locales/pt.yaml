@@ -1557,7 +1557,7 @@ slash:
   import:
     description: "Importar um arquivo de perfil compartilhado como novo perfil"
   stop:
-    description: "Encerrar todos os processos em segundo plano em execução"
+    description: "Interrompe o turno em execução e para o trabalho em segundo plano (mensagens: processos de turnos anteriores continuam)"
   discard:
     description: "Descarta um turno perdido quando o Hermes reiniciou para que a fila deste chat continue"
   pause:
@@ -3186,6 +3186,7 @@ cli:
     type_help: "Digite /help para ver a lista completa."
     ambiguous: "Comando ambíguo: {command}"
     did_you_mean_many: "Você quis dizer: {candidates}?"
+    messaging_only: "{command} funciona em chats de mensagens (Telegram, Discord, Slack, …), não na CLI — nada foi enviado."
   config:
     title: "(^_^) Configuração"
     loaded: "(carregado)"

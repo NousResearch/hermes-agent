@@ -558,6 +558,7 @@ export const opsCommands: SlashCommand[] = [
                   ctx.local.setCatalog({
                     canon: (catalog.canon ?? {}) as Record<string, string>,
                     categories: catalog.categories ?? [],
+                    commands: catalog.commands ?? {},
                     pairs: catalog.pairs as [string, string][],
                     skillCount: (catalog.skill_count ?? 0) as number,
                     sub: (catalog.sub ?? {}) as Record<string, string[]>

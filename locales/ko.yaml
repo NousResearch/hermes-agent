@@ -986,6 +986,8 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ 설정을 불러올 수 없어요: {error}"
   topup:
+    billing_usage: "사용법: /billing [topup|upgrade]"
+    upgrade_link: "포털에서 플랜 변경: {url}"
     header: "💳 **Nous 잔액**"
     portal_link: "포털에서 결제 관리: {url}"
     hint: "브라우저에서 충전과 결제 관리를 하면 잔액이 여기에도 곧 반영돼요."
@@ -1724,6 +1726,8 @@ slash:
     description: "Nous 계정으로 로그인 (커넥터 유지)"
   topup:
     description: "Nous 잔액 표시 및 포털에서 결제 관리"
+  billing:
+    description: "Nous 잔액과 플랜; `topup`은 크레딧 추가, `upgrade`는 플랜 변경"
   platforms:
     description: "게이트웨이/메시징 플랫폼 상태 표시"
   platform:
@@ -1771,6 +1775,7 @@ cli:
     placeholder_busy_interrupt: "입력해 이번 턴을 전환 · Tab 은 이후로 대기열에 추가"
     placeholder_busy_queue: "입력해 이번 턴 이후 메시지를 대기열에 추가"
   billing:
+    subcommand_usage: "사용법: /billing [topup|upgrade]"
     load_failed: "{label}: {error}"
     load_failed_label: "결제 정보를 불러올 수 없어요"
     not_logged_in: "Nous Portal에 로그인되어 있지 않아요."

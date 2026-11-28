@@ -1000,6 +1000,8 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ Nem sikerült betölteni a konfigurációt: {error}"
   topup:
+    billing_usage: "Használat: /billing [topup|upgrade]"
+    upgrade_link: "Csomagváltás a portálon: {url}"
     header: "💳 **Nous-egyenleg**"
     portal_link: "Számlázás kezelése a portálon: {url}"
     hint: "Feltöltés és számlázás a böngészőben — az egyenleged utána itt is frissül."
@@ -1741,6 +1743,8 @@ slash:
     description: "Bejelentkezés Nous fiókkal (a csatlakoztatott appjaid megmaradnak)"
   topup:
     description: "A Nous egyenleged megjelenítése és a számlázás kezelése a portálon"
+  billing:
+    description: "Nous egyenleged és csomagod; a `topup` kreditet ad hozzá, az `upgrade` csomagot vált"
   platforms:
     description: "Az átjáró/üzenetküldő platformok állapotának megjelenítése"
   platform:
@@ -1788,6 +1792,7 @@ cli:
     placeholder_busy_interrupt: "írj, hogy átirányítsd ezt a kört · Tab sorba állítja utánra"
     placeholder_busy_queue: "írj, hogy üzenetet állíts sorba e kör utánra"
   billing:
+    subcommand_usage: "Használat: /billing [topup|upgrade]"
     load_failed: "{label}: {error}"
     load_failed_label: "Nem sikerült betölteni a számlázást"
     not_logged_in: "Nincs bejelentkezve a Nous Portalra."

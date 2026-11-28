@@ -986,6 +986,8 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ تعذّر تحميل الإعدادات: {error}"
   topup:
+    billing_usage: "الاستخدام: /billing [topup|upgrade]"
+    upgrade_link: "غيّر خطتك من البوابة: {url}"
     header: "💳 **رصيد Nous**"
     portal_link: "أدِر الفوترة من البوابة: {url}"
     hint: "أعد تعبئة الرصيد وأدِر الفوترة في المتصفح — سيتحدّث رصيدك هنا بعد ذلك."
@@ -1724,6 +1726,8 @@ slash:
     description: "تسجيل الدخول بحساب Nous (مع الاحتفاظ بموصّلاتك)"
   topup:
     description: "عرض رصيد Nous الخاص بك وإدارة الفوترة على البوابة"
+  billing:
+    description: "رصيدك وخطتك في Nous؛ `topup` يضيف رصيدًا، و`upgrade` يغيّر خطتك"
   platforms:
     description: "عرض حالة البوّابة/منصات المراسلة"
   platform:
@@ -1771,6 +1775,7 @@ cli:
     placeholder_busy_interrupt: "اكتب لإعادة توجيه هذه الجولة · Tab يضيفها للطابور لما بعد"
     placeholder_busy_queue: "اكتب لإضافة رسالة إلى الطابور بعد هذه الجولة"
   billing:
+    subcommand_usage: "الاستخدام: /billing [topup|upgrade]"
     load_failed: "{label}: {error}"
     load_failed_label: "تعذّر تحميل الفوترة"
     not_logged_in: "لم تسجّل الدخول إلى Nous Portal."

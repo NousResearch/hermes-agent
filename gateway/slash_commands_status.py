@@ -573,6 +573,20 @@ class GatewayStatusCommandsMixin:
             lines += ["", t("gateway.topup.portal_link", url=view.topup_url), t("gateway.topup.hint")]
         return "\n".join(lines)
 
+    async def _handle_billing_command(self, event: MessageEvent) -> str:
+        """Handle /billing: bare and ``topup`` are /topup; ``upgrade`` links the plan page (a chat has no plan screen)."""
+        sub = (event.get_command_args() or "").strip().lower()
+        routes = {"": self._handle_topup_command, "topup": self._handle_topup_command,
+                  "upgrade": self._billing_upgrade_reply}
+        route = routes.get(sub)
+        return t("gateway.topup.billing_usage") if route is None else await route(event)
+
+    async def _billing_upgrade_reply(self, event: MessageEvent) -> str:
+        from agent.subscription_view import build_subscription_state, subscription_manage_url
+        state = await _quiet(lambda: asyncio.to_thread(build_subscription_state))
+        url = subscription_manage_url(state) if state is not None and state.logged_in else None
+        return t("gateway.topup.upgrade_link", url=url) if url else t("gateway.credits.not_logged_in")
+
     def _context_breakdown_block(self, agent, source, expanded: bool) -> list[str]:
         """/context per-category block (plain text, chars/4 estimate, same engine as /usage).
         Runs in a thread; returns [] and never raises."""

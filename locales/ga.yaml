@@ -986,6 +986,8 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ Níorbh fhéidir an chumraíocht a lódáil: {error}"
   topup:
+    billing_usage: "Úsáid: /billing [topup|upgrade]"
+    upgrade_link: "Athraigh do phlean ar an tairseach: {url}"
     header: "💳 **Iarmhéid Nous**"
     portal_link: "Bainistigh billeáil ar an bportal: {url}"
     hint: "Cuir breis leis agus bainistigh billeáil sa bhrabhsálaí — nuashonrófar d'iarmhéid anseo ina dhiaidh sin."
@@ -1724,6 +1726,8 @@ slash:
     description: "Sínigh isteach le cuntas Nous (coinníonn sé do nascóirí)"
   topup:
     description: "Taispeáin d'iarmhéid Nous agus bainistigh billeáil ar an bportal"
+  billing:
+    description: "D'iarmhéid agus do phlean Nous; cuireann `topup` creidmheasanna leis, athraíonn `upgrade` do phlean"
   platforms:
     description: "Taispeáin stádas gateway/ardán teachtaireachtaí"
   platform:
@@ -1771,6 +1775,7 @@ cli:
     placeholder_busy_interrupt: "clóscríobh chun an seal seo a atreorú · cuireann Tab sa scuaine é"
     placeholder_busy_queue: "clóscríobh chun teachtaireacht a chur sa scuaine don tréimhse ina dhiaidh"
   billing:
+    subcommand_usage: "Úsáid: /billing [topup|upgrade]"
     load_failed: "{label}: {error}"
     load_failed_label: "Níorbh fhéidir an bhilleáil a lódáil"
     not_logged_in: "Níl tú logáilte isteach i Nous Portal."

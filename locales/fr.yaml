@@ -1172,6 +1172,8 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ Impossible de charger la configuration : {error}"
   topup:
+    billing_usage: "Utilisation : /billing [topup|upgrade]"
+    upgrade_link: "Change ton forfait sur le portail : {url}"
     header: "💳 **Solde Nous**"
     portal_link: "Gérez votre facturation sur le portail : {url}"
     hint: "Rechargez et gérez votre facturation dans le navigateur — votre solde sera mis à jour ici ensuite."
@@ -1973,6 +1975,8 @@ slash:
     description: "Se connecter avec un compte Nous (conserve vos connecteurs)"
   topup:
     description: "Afficher votre solde Nous et gérer la facturation sur le portail"
+  billing:
+    description: "Ton solde et ton forfait Nous ; `topup` ajoute des crédits, `upgrade` change ton forfait"
   platforms:
     description: "Afficher l'état du gateway et des plateformes de messagerie"
   platform:
@@ -2020,6 +2024,7 @@ cli:
     placeholder_busy_interrupt: "tapez pour rediriger ce tour · Tab le met en file pour après"
     placeholder_busy_queue: "tapez pour mettre un message en file après ce tour"
   billing:
+    subcommand_usage: "Utilisation : /billing [topup|upgrade]"
     load_failed: "{label} : {error}"
     load_failed_label: "Facturation indisponible"
     not_logged_in: "Non connecté à Nous Portal."

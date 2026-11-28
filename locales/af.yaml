@@ -986,6 +986,8 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ Kon nie konfigurasie laai nie: {error}"
   topup:
+    billing_usage: "Gebruik: /billing [topup|upgrade]"
+    upgrade_link: "Verander jou plan op die portaal: {url}"
     header: "💳 **Nous-saldo**"
     portal_link: "Bestuur fakturering op die portaal: {url}"
     hint: "Laai op en bestuur fakturering in die blaaier — jou saldo word daarna hier opgedateer."
@@ -1724,6 +1726,8 @@ slash:
     description: "Meld aan met 'n Nous-rekening (behou jou koppelaars)"
   topup:
     description: "Wys jou Nous-saldo en bestuur fakturering op die portaal"
+  billing:
+    description: "Jou Nous-balans en plan; `topup` voeg krediete by, `upgrade` verander jou plan"
   platforms:
     description: "Wys gateway-/boodskapplatform-status"
   platform:
@@ -1771,6 +1775,7 @@ cli:
     placeholder_busy_interrupt: "tik om hierdie beurt te herlei · Tab plaas dit in die tou vir daarna"
     placeholder_busy_queue: "tik om 'n boodskap vir ná hierdie beurt in die tou te plaas"
   billing:
+    subcommand_usage: "Gebruik: /billing [topup|upgrade]"
     load_failed: "{label}: {error}"
     load_failed_label: "Kon nie faktureringsinligting laai nie"
     not_logged_in: "Nie by Nous Portal aangemeld nie."

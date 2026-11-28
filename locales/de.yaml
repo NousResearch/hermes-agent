@@ -986,6 +986,8 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ Konfiguration konnte nicht geladen werden: {error}"
   topup:
+    billing_usage: "Verwendung: /billing [topup|upgrade]"
+    upgrade_link: "Ändere deinen Tarif im Portal: {url}"
     header: "💳 **Nous-Guthaben**"
     portal_link: "Abrechnung im Portal verwalten: {url}"
     hint: "Laden Sie Guthaben auf und verwalten Sie die Abrechnung im Browser — Ihr Guthaben wird hier anschließend aktualisiert."
@@ -1724,6 +1726,8 @@ slash:
     description: "Mit einem Nous-Konto anmelden (behält Ihre Connectors)"
   topup:
     description: "Ihr Nous-Guthaben anzeigen und Abrechnung im Portal verwalten"
+  billing:
+    description: "Dein Nous-Guthaben und Tarif; `topup` lädt Guthaben auf, `upgrade` ändert deinen Tarif"
   platforms:
     description: "Status der Gateway-/Messaging-Plattformen anzeigen"
   platform:
@@ -1771,6 +1775,7 @@ cli:
     placeholder_busy_interrupt: "tippen, um diesen Zug umzulenken · Tab reiht für danach ein"
     placeholder_busy_queue: "tippen, um eine Nachricht für nach diesem Zug einzureihen"
   billing:
+    subcommand_usage: "Verwendung: /billing [topup|upgrade]"
     load_failed: "{label}: {error}"
     load_failed_label: "Abrechnung konnte nicht geladen werden"
     not_logged_in: "Nicht bei Nous Portal angemeldet."

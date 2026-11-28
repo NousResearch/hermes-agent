@@ -986,6 +986,8 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ Не удалось загрузить конфигурацию: {error}"
   topup:
+    billing_usage: "Использование: /billing [topup|upgrade]"
+    upgrade_link: "Смените тариф на портале: {url}"
     header: "💳 **Баланс Nous**"
     portal_link: "Управление оплатой на портале: {url}"
     hint: "Пополняйте баланс и управляйте оплатой в браузере — баланс здесь обновится после этого."
@@ -1724,6 +1726,8 @@ slash:
     description: "Войти с аккаунтом Nous (ваши коннекторы сохраняются)"
   topup:
     description: "Показать ваш баланс Nous и управлять оплатой на портале"
+  billing:
+    description: "Баланс и тариф Nous; `topup` пополняет кредиты, `upgrade` меняет тариф"
   platforms:
     description: "Показать состояние шлюза и платформ обмена сообщениями"
   platform:
@@ -1771,6 +1775,7 @@ cli:
     placeholder_busy_interrupt: "пишите, чтобы перенаправить этот ход · Tab ставит в очередь на потом"
     placeholder_busy_queue: "пишите, чтобы поставить сообщение в очередь после этого хода"
   billing:
+    subcommand_usage: "Использование: /billing [topup|upgrade]"
     load_failed: "{label}: {error}"
     load_failed_label: "Не удалось загрузить данные биллинга"
     not_logged_in: "Вы не вошли в Nous Portal."

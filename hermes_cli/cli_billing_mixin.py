@@ -673,6 +673,17 @@ class CLIBillingMixin:
 
     # ── /topup — Remote Spending (CLI surface, all 5 screens) ──
 
+    def _handle_billing_command(self, cmd_original: str = "") -> None:
+        """`/billing` = /topup's view; `/billing topup` = /topup; `/billing upgrade` = /subscription."""
+        words = cmd_original.split()
+        sub = words[1].lower() if len(words) > 1 else ""
+        routes = {"": self._show_billing, "topup": self._show_billing, "upgrade": self._show_subscription}
+        route = routes.get(sub)
+        if route is None:
+            print(f"  {t('cli.billing.subcommand_usage')}")
+            return
+        route()
+
     def _show_billing(self, command: str = "/topup"):
         """`/topup` — ZERO sub-commands (argument ignored; Overview is the only route). Non-interactive never
         prompts. Money is Decimal end-to-end; the terminal never collects card details."""

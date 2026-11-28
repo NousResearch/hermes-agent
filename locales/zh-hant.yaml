@@ -986,6 +986,8 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ 無法載入設定：{error}"
   topup:
+    billing_usage: "用法：/billing [topup|upgrade]"
+    upgrade_link: "在入口網站變更方案：{url}"
     header: "💳 **Nous 餘額**"
     portal_link: "在入口網站管理帳務：{url}"
     hint: "請在瀏覽器中儲值並管理帳務 — 完成後你的餘額會在此更新。"
@@ -1724,6 +1726,8 @@ slash:
     description: "使用 Nous 帳號登入（保留你的連接器）"
   topup:
     description: "顯示你的 Nous 餘額，並在入口網站管理帳務"
+  billing:
+    description: "你的 Nous 餘額與方案；`topup` 儲值額度，`upgrade` 變更方案"
   platforms:
     description: "顯示閘道／訊息平台狀態"
   platform:
@@ -1771,6 +1775,7 @@ cli:
     placeholder_busy_interrupt: "輸入以改變本輪方向 · Tab 排到之後"
     placeholder_busy_queue: "輸入以排隊一則本輪結束後的訊息"
   billing:
+    subcommand_usage: "用法：/billing [topup|upgrade]"
     load_failed: "{label}：{error}"
     load_failed_label: "無法載入帳務資訊"
     not_logged_in: "尚未登入 Nous Portal。"

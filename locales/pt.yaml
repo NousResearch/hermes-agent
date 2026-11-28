@@ -986,6 +986,8 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ Não foi possível carregar a configuração: {error}"
   topup:
+    billing_usage: "Uso: /billing [topup|upgrade]"
+    upgrade_link: "Mude seu plano no portal: {url}"
     header: "💳 **Saldo Nous**"
     portal_link: "Gerencie o faturamento no portal: {url}"
     hint: "Recarregue e gerencie o faturamento no navegador — seu saldo é atualizado aqui depois."
@@ -1724,6 +1726,8 @@ slash:
     description: "Entrar com uma conta Nous (mantém seus conectores)"
   topup:
     description: "Mostrar seu saldo Nous e gerenciar a cobrança no portal"
+  billing:
+    description: "Seu saldo e plano Nous; `topup` adiciona créditos, `upgrade` muda seu plano"
   platforms:
     description: "Mostrar o status do gateway/plataformas de mensagens"
   platform:
@@ -1771,6 +1775,7 @@ cli:
     placeholder_busy_interrupt: "digite para redirecionar este turno · Tab enfileira para depois"
     placeholder_busy_queue: "digite para enfileirar uma mensagem para depois deste turno"
   billing:
+    subcommand_usage: "Uso: /billing [topup|upgrade]"
     load_failed: "{label}: {error}"
     load_failed_label: "Não foi possível carregar a cobrança"
     not_logged_in: "Não conectado ao Nous Portal."

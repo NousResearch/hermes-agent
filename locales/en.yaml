@@ -1028,6 +1028,8 @@ gateway:
     config_load_failed: "❌ Could not load config: {error}"
 
   topup:
+    billing_usage: "Usage: /billing [topup|upgrade]"
+    upgrade_link: "Change your plan on the portal: {url}"
     header: "💳 **Nous balance**"
     portal_link: "Manage billing on the portal: {url}"
     hint: "Top up and manage billing in the browser — your balance updates here after."
@@ -1793,6 +1795,8 @@ slash:
     description: "Sign in with a Nous account (keeps your connectors)"
   topup:
     description: "Show your Nous balance and manage billing on the portal"
+  billing:
+    description: "Your Nous balance and plan; `topup` adds credits, `upgrade` changes your plan"
   platforms:
     description: "Show gateway/messaging platform status"
   platform:
@@ -1840,6 +1844,7 @@ cli:
     placeholder_busy_interrupt: "type to redirect this turn · Tab queues it for after"
     placeholder_busy_queue: "type to queue a message for after this turn"
   billing:
+    subcommand_usage: "Usage: /billing [topup|upgrade]"
     # shared helpers (/topup + /subscription)
     load_failed: "{label}: {error}"
     load_failed_label: "Couldn't load billing"

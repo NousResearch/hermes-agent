@@ -13,7 +13,11 @@ import sys
 import threading
 import zipfile
 
+import pytest
+
 from pm.uv_cache_prune import prune_uv_cache_to_lock
+
+REPO = Path(__file__).resolve().parents[2]
 
 
 def _write_wheel(
@@ -110,6 +114,60 @@ def test_prune_retains_build_system_requires_and_transitive_deps_but_not_extras(
         assert not (cache / "archive-v0" / gone_bucket).exists()
     for gone_wheel in ("pytest", "unused-doc", "stale-pkg"):
         assert not (cache / "wheels-v7" / "pypi" / gone_wheel).exists()
+
+
+def _backend_cache(tmp_path: Path, requires_dist: str, requirement: str = "backend[ext]==1.0") -> tuple[Path, Path]:
+    """A repo whose only build requirement, *requirement*, names ``helper`` under *requires_dist*."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "uv.lock").write_text('[[package]]\nname = "runtime"\nversion = "1.0"\n', encoding="utf-8")
+    (repo / "pyproject.toml").write_text(f'[build-system]\nrequires = ["{requirement}"]\n', encoding="utf-8")
+    cache = tmp_path / "cache"
+    backend = cache / "archive-v0" / "b-backend" / "backend-1.0.dist-info"
+    backend.mkdir(parents=True)
+    (backend / "METADATA").write_text(
+        f"Metadata-Version: 2.1\nName: backend\nVersion: 1.0\nRequires-Dist: helper>=1; {requires_dist}\n",
+        encoding="utf-8")
+    (cache / "archive-v0" / "b-helper" / "helper-1.0.dist-info").mkdir(parents=True)
+    return repo, cache
+
+
+@pytest.mark.parametrize("marker, kept", [
+    ('extra != "test"', True),  # holds with no extra
+    ('sys_platform == "win32" or extra == "test"', True),  # another target may need it
+    ('extra == "ext"', True),  # the build requirement asks for [ext]
+    ('(extra == "test" or extra == "ext") and os_name == "nt"', True),
+    ('python_version ~= "3.11"', True),  # unparseable here: kept, the prune fails open
+    ('extra == "test"', False),
+    ('sys_platform != "cygwin" and extra == "check"', False),
+    ('extra == "test" or extra == "doc"', False),
+])
+def test_prune_keeps_a_build_dependency_unless_its_marker_needs_an_unrequested_extra(tmp_path, marker, kept):
+    """Greptile on #161256: a regex that only matched ``extra == '...'`` dropped dependencies whose
+    marker holds without one, and an offline editable rebuild then could not install the backend."""
+    repo, cache = _backend_cache(tmp_path, marker)
+
+    prune_uv_cache_to_lock(cache, repo)
+
+    assert (cache / "archive-v0" / "b-helper").is_dir() is kept
+    assert (cache / "archive-v0" / "b-backend").is_dir()
+
+
+def test_exact_lock_prune_runs_without_third_party_packages(tmp_path):
+    """CI's setup-pm post step runs ``pm.build_env --exact-lock`` from PM's empty command venv, so
+    the prune and its marker reading must import nothing outside the standard library."""
+    repo, cache = _backend_cache(tmp_path, 'os_name == "nt" or extra == "test"', requirement="backend==1.0")
+    stray = cache / "archive-v0" / "b-stray" / "stray-1.0.dist-info"
+    stray.mkdir(parents=True)
+
+    result = subprocess.run(
+        [sys.executable, "-S", "-m", "pm.build_env", "--exact-lock", "--cache", str(cache), "--lock-source", str(repo)],
+        cwd=REPO, capture_output=True, text=True, timeout=60, check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (cache / "archive-v0" / "b-helper").is_dir()
+    assert not stray.parent.exists()
 
 
 def test_pruned_cache_supports_offline_editable_sync_with_build_backend_not_in_lock(tmp_path):

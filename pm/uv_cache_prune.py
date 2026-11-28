@@ -9,6 +9,7 @@ the current lock still needs (unlike ``uv cache prune --ci``).
 """
 from __future__ import annotations
 
+import ast
 from email.parser import HeaderParser
 import os
 import re
@@ -20,7 +21,6 @@ from pm.filesystem import long_root
 _DIST_INFO_RE = re.compile(r"([A-Za-z0-9_.]+?)-\d[^-]*\.dist-info")
 _REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)")
 _REQ_EXTRAS_RE = re.compile(r"^\s*[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?\s*\[([^\]]+)\]")
-_EXTRA_MARKER_RE = re.compile(r"\bextra\s*==\s*['\"]([^'\"]+)['\"]")
 
 
 def _normalized(name: str) -> str:
@@ -78,6 +78,39 @@ def _build_system_requirements(source_repo: Path) -> dict[str, set[str]]:
     return reqs
 
 
+def _marker_may_hold(marker: str, active_extras: set[str]) -> bool:
+    """Whether a ``Requires-Dist`` marker can hold with no extra or with one of *active_extras*.
+
+    The CI prune runs from PM's empty command venv, where ``packaging`` is not importable, so the
+    marker is read as the Python expression its grammar is a subset of. ``extra == "..."`` is
+    decided; every other comparison is unknown, since the cache can serve another target. Only a
+    marker that is false for every extra is dropped: anything unparseable keeps its dependency.
+    """
+    try:
+        tree = ast.parse(marker.strip(), mode="eval").body
+    except (SyntaxError, ValueError):  # 3.11 raises ValueError for a NUL byte
+        return True
+    return any(_marker_value(tree, extra) is not False for extra in {"", *active_extras})
+
+
+def _marker_value(node: ast.expr, extra: str) -> bool | None:
+    """Three-valued marker result for one ``extra`` value: None when the environment decides."""
+    if isinstance(node, ast.BoolOp):
+        values = [_marker_value(value, extra) for value in node.values]
+        decisive = isinstance(node.op, ast.Or)  # True decides an ``or``, False an ``and``
+        if decisive in values:
+            return decisive
+        return None if None in values else not decisive
+    if not (isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], ast.Eq)):
+        return None
+    sides = (node.left, node.comparators[0])
+    names = [side.id for side in sides if isinstance(side, ast.Name)]
+    literals = [side.value for side in sides if isinstance(side, ast.Constant) and isinstance(side.value, str)]
+    if names != ["extra"] or len(literals) != 1:
+        return None
+    return _normalized(literals[0]) == extra
+
+
 def _metadata_requires(metadata_path: Path, active_extras: set[str]) -> dict[str, set[str]]:
     """Return non-optional (plus requested-extra) ``Requires-Dist`` targets from METADATA."""
     try:
@@ -87,10 +120,8 @@ def _metadata_requires(metadata_path: Path, active_extras: set[str]) -> dict[str
     deps: dict[str, set[str]] = {}
     for spec in headers.get_all("Requires-Dist") or ():
         req_part, _, marker = spec.partition(";")
-        if marker and re.search(r"\bextra\b", marker):
-            marker_extras = {_normalized(m) for m in _EXTRA_MARKER_RE.findall(marker)}
-            if not (marker_extras & active_extras):
-                continue
+        if marker and not _marker_may_hold(marker, active_extras):
+            continue
         name = _parse_requirement_name(req_part)
         if name is not None:
             deps.setdefault(name, set()).update(_parse_requirement_extras(req_part))

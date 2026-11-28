@@ -31,6 +31,13 @@ export {
   type KanbanCardBadgeTone,
   type KanbanCardBoard
 } from '@/contrib/kanban-card-badges'
+/** Passive inline annotations on ordinary tool headers; native rows stay host-owned. */
+export {
+  TOOL_ACTIVITY_HEADER_API_VERSION,
+  TOOL_ACTIVITY_HEADER_AREA,
+  type ToolActivityHeaderContext,
+  type ToolActivityHeaderContribution
+} from '@/lib/tool-activity-header'
 /** Draw the `MEDIA:` files your package's OWN tools produced, in place of the
  *  built-in player (ownership is checked against the backend's tool registry). */
 export {

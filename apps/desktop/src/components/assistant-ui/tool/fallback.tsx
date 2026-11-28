@@ -69,6 +69,7 @@ import {
   cleanVisibleText,
   CONNECTION_CARD_KEY,
   countDiffLineStats,
+  type DiffLineStats,
   inlineDiffFromResult,
   isCardTool,
   isFileEditTool,
@@ -369,6 +370,16 @@ function ToolRunningMeta({ seconds, toolCallId = '' }: { seconds: number; toolCa
   )
 }
 
+/** `+added −removed` counts beside a file edit's title. */
+function DiffStatsBadge({ stats }: { stats: DiffLineStats }) {
+  return (
+    <span className="flex shrink-0 items-center gap-1 font-mono text-[0.625rem] tabular-nums">
+      {stats.added > 0 && <span className="text-emerald-600 dark:text-emerald-400">+{stats.added}</span>}
+      {stats.removed > 0 && <span className="text-rose-600 dark:text-rose-400">−{stats.removed}</span>}
+    </span>
+  )
+}
+
 function ToolEntry({ part }: ToolEntryProps) {
   const { t } = useI18n()
   const copy = t.assistant.tool
@@ -660,35 +671,17 @@ function ToolEntry({ part }: ToolEntryProps) {
             {!isPending && view.countLabel && (
               <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)}>{view.countLabel}</span>
             )}
-            {showDiffStats && diffStats && (
-              <span className="flex shrink-0 items-center gap-1 font-mono text-[0.625rem] tabular-nums">
-                {diffStats.added > 0 && (
-                  <span className="text-emerald-600 dark:text-emerald-400">+{diffStats.added}</span>
-                )}
-                {diffStats.removed > 0 && (
-                  <span className="text-rose-600 dark:text-rose-400">−{diffStats.removed}</span>
-                )}
-              </span>
-            )}
+            {showDiffStats && diffStats && <DiffStatsBadge stats={diffStats} />}
             {!isFileEdit && !isPending && view.durationLabel && (
               <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)}>{view.durationLabel}</span>
             )}
-            {!isCardTool(toolGroupKey(toolName, args as ToolCallMessagePartProps['args'])) && (
-              <ToolActivityHeader
-                context={{
-                  toolName,
-                  innerToolName,
-                  status: view.status,
-                  hasResult: result !== undefined,
-                  interrupted,
-                  startedAt: timestamp,
-                  completedAt,
-                  exitCode: view.terminalExitCode,
-                  hasDetails: hasExpandableContent,
-                  expanded: open
-                }}
-              />
-            )}
+            <ToolActivityHeader
+              card={isCardTool(toolGroupKey(toolName, args as ToolCallMessagePartProps['args']))}
+              expanded={open}
+              hasDetails={hasExpandableContent}
+              part={stablePart}
+              view={view}
+            />
           </span>
         </DisclosureRow>
       </div>

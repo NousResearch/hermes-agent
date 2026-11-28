@@ -10,6 +10,8 @@ import {
   type ToolActivityHeaderContribution
 } from '@/lib/tool-activity-header'
 
+import type { ToolPart, ToolView } from './fallback-model/types'
+
 interface HeaderProps {
   context: ToolActivityHeaderContext
 }
@@ -47,12 +49,34 @@ function HeaderEntry({ context, contribution }: HeaderProps & { contribution: Co
   return <Guarded context={context} />
 }
 
+interface ToolActivityHeaderProps {
+  /** Specialized cards keep their own chrome; only ordinary rows are decorated. */
+  card: boolean
+  expanded: boolean
+  hasDetails: boolean
+  part: ToolPart
+  view: Pick<ToolView, 'status' | 'terminalExitCode'>
+}
+
 /** Additive only: no wrapper DOM or native-row changes when no plugin contributes. */
-export function ToolActivityHeader({ context }: HeaderProps) {
+export function ToolActivityHeader({ card, expanded, hasDetails, part, view }: ToolActivityHeaderProps) {
   const entries = useContributions(TOOL_ACTIVITY_HEADER_AREA)
 
-  if (entries.length === 0) {
+  if (card || entries.length === 0) {
     return null
+  }
+
+  const context: ToolActivityHeaderContext = {
+    toolName: part.toolName,
+    innerToolName: part.innerToolName,
+    status: view.status,
+    hasResult: part.result !== undefined,
+    interrupted: part.interrupted,
+    startedAt: part.timestamp,
+    completedAt: part.completedAt,
+    exitCode: view.terminalExitCode,
+    hasDetails,
+    expanded
   }
 
   return (

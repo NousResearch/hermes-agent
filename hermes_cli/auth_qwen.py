@@ -20,7 +20,7 @@ from hermes_cli.auth_constants import (
 logger = logging.getLogger("hermes_cli.auth")
 
 QWEN_OAUTH_DISCONTINUED = (
-    "Qwen OAuth's free tier was discontinued on 2026-04-15 and current Qwen CLI no longer creates "
+    "Qwen OAuth was discontinued on 2026-04-15 and current Qwen CLI no longer creates "
     "~/.qwen/oauth_creds.json. Pick an API-key provider in `hermes model` instead: "
     "Alibaba Cloud (Token Plan), Alibaba Cloud (Coding Plan) or Qwen Cloud."
 )

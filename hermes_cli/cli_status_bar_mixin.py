@@ -80,16 +80,27 @@ class CLIStatusBarMixin:
             segments.append(("cache_state", *state))
         return segments
 
-    @staticmethod
-    def _prompt_cache_state(snapshot: dict) -> tuple[str, str] | None:
+    def _prompt_cache_state(self, snapshot: dict) -> tuple[str, str] | None:
         """``(style, "● live")`` before the gateway's prompt cache goes cold, ``"○ cold"`` after; None
-        while unknown. Judged at render time, so the bar flips at the deadline with no new frame."""
+        while unknown. The idle bar repaints only on input, so a live state arms one repaint at its end."""
         warm_until = snapshot.get("prompt_cache_warm_until")
         if not isinstance(warm_until, (int, float)) or isinstance(warm_until, bool):
             return None
         if time.time() < warm_until:
+            self._arm_cache_repaint(float(warm_until))
             return "class:status-bar-good", t("cli.status_bar.cache_live")
         return "class:status-bar-warn", t("cli.status_bar.cache_cold")
+
+    def _arm_cache_repaint(self, warm_until: float) -> None:
+        """One repaint just past ``warm_until`` (once per deadline), so the bar turns cold on time;
+        a keep-alive's later deadline is read on that repaint and arms the next one."""
+        app = getattr(self, "_app", None)
+        if app is None or getattr(self, "_cache_repaint_at", None) == warm_until:
+            return
+        self._cache_repaint_at = warm_until
+        timer = threading.Timer(max(0.0, warm_until - time.time()) + 0.5, app.invalidate)
+        timer.daemon = True
+        timer.start()
 
     @staticmethod
     def _battery_status_style(category: str) -> str:

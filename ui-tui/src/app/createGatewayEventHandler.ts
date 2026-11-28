@@ -706,7 +706,8 @@ function applySessionInfo(payload: unknown, { appendMessage, setHistoryItems, se
     info,
     status: state.status === t('session.status.startingAgent') ? 'ready' : state.status,
     storedSid,
-    usage: info.usage ? mergeUsageStable(state.usage, info.usage) : state.usage
+    // Only a frame that carries usage applies it: `info` also holds the previous snapshot's (stale) one.
+    usage: incoming.usage ? mergeUsageStable(state.usage, incoming.usage) : state.usage
   }))
 
   setHistoryItems(prev => prev.map(m => (m.kind === 'intro' ? { ...m, info } : m)))

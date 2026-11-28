@@ -158,10 +158,11 @@ class MessageEvent:
     _turn_origin: Optional[str] = field(default=None, init=False, repr=False, compare=False)
     # When this process received the event (``timestamp`` may be the platform's clock). ``/mute``
     # judges a message by when it arrived, not when a text batch flushed it (``gateway.chat_mute``).
-    _received_at: float = field(default_factory=time.time, init=False, repr=False, compare=False)
+    # Init fields (keyword-only) so a ``dataclasses.replace`` copy (plugin rewrite, envelope) keeps it.
+    _received_at: float = field(default_factory=time.time, kw_only=True, repr=False, compare=False)
     # A turn the gateway already accepted (queued, or produced by a slash command): ``/mute`` never
     # re-judges it on replay, so a ``/queue`` sent while muted still runs.
-    _mute_exempt: bool = field(default=False, init=False, repr=False, compare=False)
+    _mute_exempt: bool = field(default=False, kw_only=True, repr=False, compare=False)
 
     def set_turn_origin(self, origin: Any) -> None:
         """Name the Hermes producer of this event's input; any value outside ``TURN_ORIGINS`` is none."""

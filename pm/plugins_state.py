@@ -95,12 +95,13 @@ def read_home_selection(home: Path) -> Optional[dict[str, Any]]:
 def _enabled_from_config(config: dict[str, Any], plugins_dir: Optional[Path] = None,
                          installing: Path | None = None) -> list[tuple[str, Optional[Path]]]:
     """``(entry, tree)`` for every plugin *config*'s ``plugins.enabled`` turns on in *plugins_dir*, in config
-    order. Each entry is resolved to the installed trees discovery loads for it, and each tree is kept unless
-    ``plugins.disabled`` names it: both by the loader's own rule (``hermes_cli.plugin_identity``), so a fork,
-    a nested copy or a core-era key gets the verdict the loader gives it. ``tree`` is ``None`` for an entry no
-    installed tree answers to (a bundled plugin, a staged install, a manifest-less tree): the caller resolves
-    it by path (``pm.workspace.selected_plugin_dir``), judged by the identity its name gives."""
-    from hermes_cli.plugin_identity import installed_trees, plugin_identity, plugin_listed
+    order. Each entry is resolved to the installed trees discovery loads for it and the dir it names by path in
+    *plugins_dir* (``plugin_identity.path_tree``: a manifest-less or staged tree, the home's own ``<entry>``
+    before a core-era key's catalog dir), and each tree is kept unless ``plugins.disabled`` names it: all by the
+    loader's own rule (``hermes_cli.plugin_identity``), so a fork, a nested copy or a core-era key gets the
+    verdict the loader gives it. ``tree`` is ``None`` for an entry nothing in *plugins_dir* answers to (a bundled
+    plugin): the caller resolves it (``pm.workspace.selected_plugin_dir``), judged by the identity its name gives."""
+    from hermes_cli.plugin_identity import installed_trees, path_tree, plugin_identity, plugin_listed
     plugins_cfg = config.get("plugins")
     if not isinstance(plugins_cfg, dict):
         return []
@@ -115,6 +116,8 @@ def _enabled_from_config(config: dict[str, Any], plugins_dir: Optional[Path] = N
     out: list[tuple[str, Optional[Path]]] = []
     for name in dict.fromkeys(n for n in enabled if isinstance(n, str) and n.strip()):
         hits = [(tree, identity) for tree, identity in trees.items() if name in identity]
+        by_path = path_tree(plugins_dir, name, trees) if plugins_dir is not None else None
+        hits += [by_path] if by_path is not None else []
         if not hits:
             from hermes_cli.left_core_migration import legacy_plugin_alias
             if not plugin_listed(plugin_identity(legacy_plugin_alias(name) or name, name), disabled):

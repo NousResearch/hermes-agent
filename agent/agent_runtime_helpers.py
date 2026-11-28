@@ -1992,6 +1992,8 @@ def switch_model(
     _reset_stale_streak(agent)
     agent._primary_runtime = _build_primary_runtime_snapshot(agent, api_mode)
     _finish_switch(agent, new_provider, old_norm, new_norm)
+    from agent.credits_tracker import reset_credits_for_route
+    reset_credits_for_route(agent, (old_provider, snapshot["base_url"], snapshot["api_key"]))
     logger.info(
         "Model switched in-place: %s (%s) -> %s (%s)",
         old_model, old_provider, new_model, new_provider,

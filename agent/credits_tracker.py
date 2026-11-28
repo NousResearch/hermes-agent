@@ -195,6 +195,18 @@ def new_credits_latch() -> dict:
     return {"active": set(), "seen_below_90": False, "usage_band": None, "seen_grant_unspent": False, "texts": {}}
 
 
+def reset_credits_for_route(agent, previous_route: tuple) -> None:
+    """Forget only this agent's credit notices after a successful account/endpoint change."""
+    if previous_route == (agent.provider, agent.base_url, agent.api_key):
+        return
+    latch = getattr(agent, "_credits_latch", None) or new_credits_latch()
+    agent._credits_latch = new_credits_latch()
+    agent._credits_state = None
+    agent._credits_session_start_micros = None
+    for key in latch["active"]:
+        agent._emit_notice_clear(key)
+
+
 def format_window_reset(resets_at_ms: Optional[int], now_ms: Optional[int] = None) -> str:
     """Local-time reset for notices: ``HH:MM`` within 24h, ``Tue HH:MM`` within a week, ``Nov 3`` beyond (the
     monthly large-model allowance), ``shortly`` once passed (the server rolls the clock on the next request, so a stale

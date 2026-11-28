@@ -1557,7 +1557,7 @@ slash:
   import:
     description: "Iompórtáil cartlann próifíle roinnte mar phróifíl nua"
   stop:
-    description: "Maraigh gach próiseas cúlra atá ag rith"
+    description: "Cuir isteach ar an seal reatha agus stop obair chúlra (teachtaireachtaí: leanann próisis ó shealanna níos luaithe ar aghaidh)"
   discard:
     description: "Caith amach seal a cailleadh nuair a atosaíodh Hermes ionas go ritheann scuaine an chomhrá seo arís"
   pause:
@@ -3186,6 +3186,7 @@ cli:
     type_help: "Clóscríobh /help don liosta iomlán."
     ambiguous: "Ordú débhríoch: {command}"
     did_you_mean_many: "An é seo a bhí i gceist agat: {candidates}?"
+    messaging_only: "Oibríonn {command} i gcomhráite teachtaireachtaí (Telegram, Discord, Slack, …), ní sa CLI — níor seoladh aon rud."
   config:
     title: "(^_^) Cumraíocht"
     loaded: "(lódáilte)"

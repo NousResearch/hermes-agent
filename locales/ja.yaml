@@ -1557,7 +1557,7 @@ slash:
   import:
     description: "共有されたプロファイルアーカイブを新しいプロファイルとしてインポート"
   stop:
-    description: "実行中のバックグラウンドプロセスをすべて終了"
+    description: "実行中のターンを中断しバックグラウンド作業を停止（メッセージング: 以前のターンのプロセスは動作を続けます）"
   discard:
     description: "Hermes の再起動で失われたターンを破棄し、このチャットのキューを再開します"
   pause:
@@ -3186,6 +3186,7 @@ cli:
     type_help: "全一覧は /help を入力してください。"
     ambiguous: "曖昧なコマンドです: {command}"
     did_you_mean_many: "次のいずれかですか: {candidates}？"
+    messaging_only: "{command} はメッセージングのチャット（Telegram、Discord、Slack など）で使うコマンドで、CLI では動作しません — 何も送信されていません。"
   config:
     title: "(^_^) 設定"
     loaded: "（読み込み済み）"

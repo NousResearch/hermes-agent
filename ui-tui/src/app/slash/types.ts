@@ -6,6 +6,8 @@ export interface SlashRunCtx extends SlashHandlerContext {
   flight: number
   guarded: <T>(fn: (r: T) => void) => (r: null | T) => void
   guardedErr: (e: unknown) => void
+  /** False for a command this TUI cannot run (`tuiOffersSlashCommand`): listings leave it out. */
+  offers: (command: string) => boolean
   /** A recognized command Ink runs itself calls this once it ran (`command.observe`, so the gateway
    *  fires `pre_command`); never on a refusal or a forward. Absent off a typed command. */
   ran?: () => void

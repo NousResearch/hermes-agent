@@ -1625,7 +1625,7 @@ slash:
   import:
     description: "Import a shared profile archive as a new profile"
   stop:
-    description: "Kill all running background processes"
+    description: "Interrupt the running turn and stop background work (messaging: processes from earlier turns keep running)"
   discard:
     description: "Drop a turn lost when Hermes restarted so this chat's queue runs again"
   pause:
@@ -3283,6 +3283,7 @@ cli:
     type_help: "Type /help for the full list."
     ambiguous: "Ambiguous command: {command}"
     did_you_mean_many: "Did you mean: {candidates}?"
+    messaging_only: "{command} runs in messaging chats (Telegram, Discord, Slack, …), not in the CLI — nothing was sent."
   config:
     title: "(^_^) Configuration"
     loaded: "(loaded)"

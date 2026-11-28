@@ -1574,7 +1574,7 @@ slash:
   import:
     description: "Megosztott profilarchívum importálása új profilként"
   stop:
-    description: "Minden futó háttérfolyamat leállítása"
+    description: "Megszakítja a futó kört és leállítja a háttérmunkát (üzenetküldés: a korábbi körök folyamatai tovább futnak)"
   discard:
     description: "Egy Hermes újraindításakor elveszett kör elvetése, hogy a csevegés sora újra fusson"
   pause:
@@ -3203,6 +3203,7 @@ cli:
     type_help: "A teljes listához írd be: /help."
     ambiguous: "Nem egyértelmű parancs: {command}"
     did_you_mean_many: "Erre gondoltál: {candidates}?"
+    messaging_only: "A(z) {command} üzenetküldő csevegésekben működik (Telegram, Discord, Slack, …), a CLI-ben nem — semmi sem lett elküldve."
   config:
     title: "(^_^) Konfiguráció"
     loaded: "(betöltve)"

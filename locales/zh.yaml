@@ -1557,7 +1557,7 @@ slash:
   import:
     description: "将分享的配置档归档导入为新配置档"
   stop:
-    description: "终止所有正在运行的后台进程"
+    description: "中断正在运行的回合并停止后台工作（消息平台：之前回合的进程会继续运行）"
   discard:
     description: "丢弃 Hermes 重启时丢失的回合，让此聊天的队列继续运行"
   pause:
@@ -3186,6 +3186,7 @@ cli:
     type_help: "输入 /help 查看完整列表。"
     ambiguous: "命令有歧义：{command}"
     did_you_mean_many: "你是想输入：{candidates}？"
+    messaging_only: "{command} 在消息聊天（Telegram、Discord、Slack 等）中使用，无法在 CLI 中运行 — 未发送任何内容。"
   config:
     title: "(^_^) 配置"
     loaded: "（已加载）"

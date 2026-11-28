@@ -140,8 +140,11 @@ class _Catalog:
 
 def _catalog_registry(cat: _Catalog, module_loader) -> None:
     commands = module_loader("hermes_cli.commands")
+    verdict = module_loader("gateway.session_commands").command_verdict
     for cmd in commands.COMMAND_REGISTRY:
-        meta = commands.command_desktop_meta(cmd)
+        # ``slash_exec``: the shared gateway's slash.exec runs the bare command for a local session. A
+        # client offers a registry command only when it runs it itself or this is true (Ink: completion).
+        meta = {**commands.command_desktop_meta(cmd), "slash_exec": verdict(cmd.name) != "refused"}
         cat.commands.update({f"/{key}": dict(meta) for key in (cmd.name, *cmd.aliases)})
         if cmd.name in _TUI_HIDDEN or cmd.gateway_only:
             continue

@@ -1845,7 +1845,7 @@ cli:
     placeholder_busy_queue: "type to queue a message for after this turn"
   billing:
     subcommand_usage: "Usage: /billing [topup|upgrade]"
-    # shared helpers (/topup + /subscription)
+    # shared helpers (/billing topup + /billing upgrade)
     load_failed: "{label}: {error}"
     load_failed_label: "Couldn't load billing"
     not_logged_in: "Not logged into Nous Portal."
@@ -1879,9 +1879,9 @@ cli:
     # /usage balance block
     renews_suffix: " · renews {date}"
     plan_line: "Plan: {plan}{renews}"
-    free_models_only_hint: "> Free · free models only. Run /subscription to reach paid models."
-    low_balance_usage: "! Low balance · {amount} left. Run /topup or /subscription."
-    usage_cta: "Run /subscription to change plan · /topup to add to your balance"
+    free_models_only_hint: "> Free · free models only. Run /billing upgrade to reach paid models."
+    low_balance_usage: "! Low balance · {amount} left. Run /billing topup or /billing upgrade."
+    usage_cta: "Run /billing upgrade to change plan · /billing topup to add to your balance"
     # shared modal rows
     choice_cancel: "Cancel"
     choice_back: "Back"
@@ -1891,7 +1891,7 @@ cli:
     desc_do_not_charge: "do not charge"
     choice_manage_on_portal: "Manage on portal"
     desc_open_billing_page: "open the billing page in your browser"
-    # /topup overview (screen 1)
+    # /billing topup overview (screen 1)
     topup_header: "Top up · balance {balance}"
     topup_title: "Top up your balance"
     auto_reload_on_line: "Auto-reload: on — below {threshold} → reload to {reload_to}"
@@ -1986,17 +1986,17 @@ cli:
     monthly_cap_reached: "🔴 Monthly spend cap reached."
     try_again_in_min: " (try again in ~{minutes} min)"
     too_many_charges: "🟡 Too many charges right now{mins}. This isn't a payment failure."
-    remote_spending_needs_approval: "🔴 Remote Spending needs approval — run /topup to allow it, then retry."
+    remote_spending_needs_approval: "🔴 Remote Spending needs approval — run /billing topup to allow it, then retry."
     # step-up (Remote Spending) during a charge
     your_topup: "your top-up"
     charge_stepup_explain: "To charge from this terminal, allow Remote Spending once. It opens your browser to authorize, then {amount} picks up right here."
     charge_stepup_noninteractive: "Run `hermes portal` and allow Remote Spending, then retry."
-    charge_stepup_declined: "No charge made. Run /topup when you want to allow Remote Spending."
+    charge_stepup_declined: "No charge made. Run /billing topup when you want to allow Remote Spending."
     charge_stepup_not_granted: "Couldn't allow Remote Spending — an org admin or owner has to approve it. Your card was not charged."
-    allowed_but_org_off: "Remote Spending is allowed for this terminal, but it's still off for this org. A billing admin can turn it on from the portal's Hermes Agent page, then run /topup again."
+    allowed_but_org_off: "Remote Spending is allowed for this terminal, but it's still off for this org. A billing admin can turn it on from the portal's Hermes Agent page, then run /billing topup again."
     allowed_no_card: "Remote Spending allowed — but there's no card on file yet."
     topup_on_portal_to_continue: "Top up and manage billing on the portal to continue."
-    allowed_run_topup: "Remote Spending allowed. Run /topup to continue."
+    allowed_run_topup: "Remote Spending allowed. Run /billing topup to continue."
     choice_resume_topup: "Resume {amount} top-up"
     desc_resume_topup: "finish the held purchase"
     resume_topup_title: "Resume your top-up"
@@ -2037,7 +2037,7 @@ cli:
     load_failed_label: "Could not load subscription"
     team_header: "Team subscription"
     a_team_org: "a team org"
-    team_connected: "This terminal is connected to {org}. Teams run on a shared balance · use /topup to add funds."
+    team_connected: "This terminal is connected to {org}. Teams run on a shared balance · use /billing topup to add funds."
     personal_note: "Personal subscriptions live on your personal account."
     # overview status line
     your_plan: "your plan"
@@ -2059,7 +2059,7 @@ cli:
     low_balance: "! Low balance · {amount} left. Top up or upgrade before a mid-run cutoff."
     plan_changes_need_admin: "Plan changes need an org admin/owner."
     manage_url_line: "Manage your subscription: {url}"
-    open_then_rerun: "Open it in your browser, then re-run /subscription."
+    open_then_rerun: "Open it in your browser, then re-run /billing upgrade."
     # free catalog
     start_subscription: "Start a subscription"
     choose_plan: "Choose a plan"
@@ -2069,7 +2069,7 @@ cli:
     cancelled_no_plan_started: "🟡 Cancelled. No plan started."
     opening_portal_to_start: "Opening the portal to start {plan}…"
     open_url_to_start: "Open this URL to start {plan}: {url}"
-    finish_in_browser: "Finish in your browser, then re-run /subscription."
+    finish_in_browser: "Finish in your browser, then re-run /billing upgrade."
     # portal hand-off
     manage_your_subscription: "Manage your subscription"
     desc_open_subscription_page: "open the subscription page in your browser"
@@ -2131,14 +2131,14 @@ cli:
     pending_scheduled: "Scheduled — your plan doesn't change today. You keep it until the end of the billing period, then it switches."
     pending_cancel_scheduled: "Scheduled — your plan stays active until the end of the billing period, then it cancels. Nothing changes today."
     pending_resumed: "Undone — you stay on your current plan."
-    rerun_to_review: "Re-run /subscription anytime to review it."
+    rerun_to_review: "Re-run /billing upgrade anytime to review it."
     stepup_explain: "To change your plan from the terminal, allow Remote Spending once. It opens your browser to authorize, then your change picks up right here."
-    stepup_noninteractive: "Run `hermes portal` and allow Remote Spending, then re-run /subscription."
+    stepup_noninteractive: "Run `hermes portal` and allow Remote Spending, then re-run /billing upgrade."
     stepup_declined: "No change made. Allow Remote Spending when you're ready."
     stepup_not_granted: "Couldn't allow Remote Spending — an org admin or owner has to approve it for this org."
     remote_spending_not_allowed_yet: "🟡 Remote Spending isn't allowed yet. Allow it, then retry."
     upgrade_ambiguous: "🟡 Couldn't confirm the upgrade — your card may or may not have been charged."
-    rerun_to_check_plan: "Re-run /subscription to check your plan before trying again."
+    rerun_to_check_plan: "Re-run /billing upgrade to check your plan before trying again."
 
   model:
     # /model switch summary (labels shared with the gateway live under gateway.model.*)
@@ -2667,7 +2667,7 @@ cli:
     delivering_leftover_steer: "⏩ Delivering leftover /steer as next turn: '{preview}'"
     reasoning_label: "Reasoning"
     reasoning_more_lines: "... ({count} more lines — /reasoning full to show)"
-    billing_cta_nous: "Run [bold]/topup[/] to add credits, or [bold]/subscription[/] to change plan."
+    billing_cta_nous: "Run [bold]/billing topup[/] to add credits, or [bold]/billing upgrade[/] to change plan."
     billing_cta_provider: "Add credits with {provider}"
     your_provider: "your provider"
     billing_cta_switch: "Or switch providers with [bold]/model <model> --provider <provider>[/]."

@@ -3444,7 +3444,7 @@ export const jaOverrides = {
         },
         usage_window: {
           title: '含まれる利用量を使い切りました',
-          body: 'プランに含まれる利用量はリセットまで使い切りました。続けるには /topup でクレジットを追加してください。'
+          body: 'プランに含まれる利用量はリセットまで使い切りました。続けるには /billing topup でクレジットを追加してください。'
         }
       },
       errorAuthKinds: {

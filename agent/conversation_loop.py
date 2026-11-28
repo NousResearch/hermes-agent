@@ -612,7 +612,7 @@ def _billing_terminal_label(summary: str, unverified: bool) -> str:
 
 def _usage_window_refusal(agent, classified, api_messages=None) -> tuple[str, Optional[float], Optional[dict]]:
     """A usage-window 402 in the words of the credits limit line ("You've hit your daily limit · resets
-    15:56 · /topup to add credits") plus when that allowance frees up (epoch
+    15:56 · /billing topup to add credits") plus when that allowance frees up (epoch
     seconds), so the chat and the error card say exactly what the notice says and the card can offer
     a retry at the reset. The third item is the structured limit (:class:`agent.plan_limits.LimitHit`
     payload: what ran out, the recommended models that still work, the credits option) every surface

@@ -34,6 +34,8 @@ from hermes_cli.urllib_security import open_credentialed_url
 from hermes_cli.version_info import hermes_user_agent
 from hermes_cli.models_catalog_static import (
     CuratedFallbackModels,
+    _anthropic_dedup_key,
+    _model_dedup_key,
     CANONICAL_PROVIDERS,
     OPENROUTER_MODELS,
     PREFERRED_SILENT_DEFAULT_MODEL,
@@ -1288,17 +1290,6 @@ def resolve_fast_mode_overrides(
     return {"speed": "fast"} if _is_anthropic_fast_model(model_id) else {"service_tier": "priority"}
 
 
-def _model_dedup_key(model_id: str) -> str:
-    """Case-insensitive dedup key folded through the picker-search alias table, so a bare live wire
-    id and its curated public slug (Kimi ``k3`` / ``kimi-k3``) don't both survive a merge."""
-    key = str(model_id).strip().lower()
-    try:
-        from hermes_cli.model_search import model_alias_canonical
-        return model_alias_canonical(key)
-    except Exception:
-        return key
-
-
 def _merge_with_models_dev(provider: str, curated: list[str]) -> list[str]:
     """models.dev entries first (their order), then curated-only extras, case-insensitively deduped
     while preserving curated casing. Curated unchanged when models.dev is unreachable/empty."""
@@ -1333,7 +1324,7 @@ def _openai_discovery_base_url(provider: str) -> str:
 
 
 def _codex_catalog(normalized: str, force_refresh: bool) -> list[str]:
-    from hermes_cli.codex_models import get_codex_model_ids
+    from hermes_cli.codex_models import EXPIRED_CODEX_TOKEN_WARNING, get_codex_model_ids
 
     # Live OAuth token so the picker matches what ChatGPT lists for this account; hardcoded
     # catalog without a token / when unreachable. Read-only (#68004): a picker never imports,
@@ -1348,6 +1339,10 @@ def _codex_catalog(normalized: str, force_refresh: bool) -> list[str]:
         creds = resolve_codex_runtime_credentials(read_only=True)
         access_token, base_url = creds.get("api_key"), creds.get("base_url")
         if _codex_access_token_is_expiring(access_token, 0):
+            # Staying read-only is deliberate; degrading in silence is not. `hermes auth status`
+            # still reports the provider as logged in, so the fallback list reads as a vendor
+            # catalog change rather than a stale token.
+            logger.warning(EXPIRED_CODEX_TOKEN_WARNING)
             access_token = None
     except Exception:
         access_token = None
@@ -1423,7 +1418,7 @@ def _anthropic_catalog(normalized: str, force_refresh: bool) -> list[str]:
         return CuratedFallbackModels(curated)
     # The live /v1/models dump lags newly-routed curated aliases (reachable before enumerated):
     # curated first, then live-only extras, so a fresh curated model never disappears.
-    return live if cfg_base_url else _merge_unique(curated, live)
+    return live if cfg_base_url else _merge_unique(curated, live, key=_anthropic_dedup_key)
 
 
 def _openai_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]:

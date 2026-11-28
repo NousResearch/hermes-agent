@@ -102,7 +102,8 @@ async function highlightToHtml(
     lang: language,
     themes: { dark: theme.dark, light: theme.light },
     defaultColor: 'light-dark()',
-    colorReplacements
+    colorReplacements,
+    tabindex: false
   })
 }
 

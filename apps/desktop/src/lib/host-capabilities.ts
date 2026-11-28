@@ -55,7 +55,7 @@ export const HOST_CAPABILITIES = Object.freeze({
   servedProfileRoster: 'browser',
   /** The connection is the serving origin's, and its primary is the profile it launched as. */
   servingOriginConnection: 'browser',
-  /** Code fences size to their longest line and scroll sideways inside the block. */
+  /** Expandable blocks cue horizontal overflow when touch scrollbars are hidden. */
   sidewaysCodeFences: 'browser',
   /** The tab title mirrors session status. */
   tabTitleStatus: 'browser',

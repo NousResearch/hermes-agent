@@ -892,14 +892,24 @@ function persistBufferedMetrics(sync = false): Promise<void> | undefined {
     return undefined
   }
 
-  if (!target || !desktopMetricsEnabled() || target.scope !== scope || frameMetrics !== target.collector ||
-    !target.collector.isCurrent()) {
+  if (!desktopMetricsEnabled() || !frameMetrics?.isCurrent()) {
     return undefined
   }
 
-  return target.collector.checkpoint(Date.now(), () => persistBuffer(target))?.then(() => undefined)
+  const collector = frameMetrics
+
+  return collector
+    .checkpoint(Date.now(), () => {
+      if (target && target.scope === scope && frameMetrics === target.collector && target.collector === collector) {
+        persistBuffer(target)
+      }
+    })
+    ?.then(() => undefined)
 }
 
+function persistDirtyBufferedMetrics(): Promise<void> | undefined {
+  return buffer?.dirty ? persistBufferedMetrics() : undefined
+}
 function schedulePersist(): void {
   if (persistTimer !== null) {
     return
@@ -1387,8 +1397,8 @@ async function flushPendingDays(): Promise<void> {
     const requester = request
 
     await collector.ready
-    await persistBufferedMetrics()
 
+    await persistDirtyBufferedMetrics()
     if (scope !== owner || request !== requester || frameMetrics !== collector) {
       return
     }
@@ -1722,8 +1732,9 @@ $apiRequestScope.listen((next, previous) => {
 })
 
 // The page may never run another task: merge the last counters into today's small record now.
-window.addEventListener('pagehide', () => void persistBufferedMetrics(true))
-
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => void persistBufferedMetrics(true))
+}
 /** Profile deletion also revokes sleeping windows before their next frame checkpoint. */
 export function dropDesktopMetricsForProfile(profile: string, connectionId = 'local'): void {
   for (const connection of connectionId === 'local' ? ['', 'local'] : [connectionId]) {
@@ -1760,14 +1771,18 @@ export async function migrateDesktopMetricsForProfile(from: string, to: string):
 }
 
 /** Periodic/visibility tick: close a finished day, persist, and send what finished. A hidden
- *  window writes synchronously so a suspend cannot drop the last counters. */
+ *  window writes synchronously so a suspend cannot drop the last counters, while the frame
+ *  collector still checkpoints every tick to observe visibility transitions and peer GC. */
 export function tickDesktopMetrics(): void {
-  const hidden = document.visibilityState === 'hidden'
+  const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
 
-  void persistBufferedMetrics(hidden)
+  if (hidden) {
+    void persistBufferedMetrics(true)
+  }
+
+  void persistBufferedMetrics(false)
   void flushPendingDays()
 }
-
 /** Test-only: write buffered counters locally without draining the outbox. */
 export function persistDesktopMetricsForTests(): void {
   void persistBufferedMetrics(true)

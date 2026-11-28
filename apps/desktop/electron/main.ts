@@ -74,7 +74,7 @@ import {
   processStartMarker,
   REAP_PROBE_TIMEOUT_MS
 } from './backend-claim'
-import { createBackendConnectionState } from './backend-connection-state'
+import { createBackendConnectionState, supersededStartHandoff } from './backend-connection-state'
 import { assertDescriptorStillOwned, forgetFailedDescriptor } from './backend-descriptor-cache'
 import { BackendDialClaims } from './backend-dial-claim'
 import { buildDesktopBackendEnv, POSIX_SANE_PATH_ENTRIES, profileBackendParentEnv } from './backend-env'
@@ -11483,6 +11483,19 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false) {
     return { ...connection, profile: primaryProfile, logs: hermesLog.slice(-80), ...getWindowState() }
   })().catch(async error => {
     if (!backendConnectionState.clearPromiseForAttempt(connectionAttempt)) {
+      // This attempt lost the race: a repair / profile switch / managed-SSH
+      // restore bumped the generation while we were parked (the update gate
+      // holds a start for as long as the updater runs, so both attempts
+      // resume the moment the marker clears). The supersession says nothing
+      // about whether Hermes can boot — the winner is still dialling — so
+      // join it instead of rejecting a renderer invoke that then renders the
+      // fatal "Hermes couldn't start" overlay over a backend about to come up.
+      const winner = supersededStartHandoff(error, backendConnectionState.getPromise())
+
+      if (winner) {
+        return winner
+      }
+
       throw error
     }
 

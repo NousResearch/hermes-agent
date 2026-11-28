@@ -2,7 +2,11 @@ import assert from 'node:assert/strict'
 
 import { test, vi } from 'vitest'
 
-import { createBackendConnectionState } from './backend-connection-state'
+import {
+  createBackendConnectionState,
+  isBackendAttemptSupersededError,
+  supersededStartHandoff
+} from './backend-connection-state'
 import { createFirstRunSetupGate } from './first-run-setup-gate'
 import {
   FirstRunSetupResetError,
@@ -266,4 +270,61 @@ test('reset rejects with a typed error and never enters either backend', async (
   await assert.rejects(pending, error => error instanceof FirstRunSetupResetError && error.firstRunSetupReset)
   assert.equal(options.connectRemote.mock.calls.length, 0)
   assert.equal(options.ensureLocalRuntime.mock.calls.length, 0)
+})
+
+test('a start parked in the update gate that loses the race joins the winner', async () => {
+  // #desktop-boot: a renderer repair invalidated the generation while the
+  // first start sat in waitForLocalStart (the in-app updater held it for ~30s).
+  // Both resumed when the marker cleared, the loser threw "superseded", and
+  // that rejection reached the renderer's hermes:connection invoke plus every
+  // proxied /api call as "Hermes couldn't start" — while the winner connected
+  // five seconds later. The loser must hand its callers to the winner instead.
+  const state = createBackendConnectionState<{ id: string }, { mode: string }>()
+  const loser = state.startAttempt()
+  let releaseUpdateGate!: () => void
+
+  const updateGate = new Promise<void>(resolve => {
+    releaseUpdateGate = resolve
+  })
+
+  const parked = runPrimaryBackendStartup(
+    startupOptions({
+      assertCurrentAttempt: () => state.assertCurrentAttempt(loser),
+      waitForLocalStart: vi.fn(() => updateGate)
+    })
+  ).catch(error => {
+    assert.equal(isBackendAttemptSupersededError(error), true)
+
+    const winner = supersededStartHandoff(error, state.getPromise())
+
+    if (!winner) {
+      throw error
+    }
+
+    return winner
+  })
+
+  // The repair: generation bump, then the replacement attempt publishes.
+  state.invalidate()
+  const winnerAttempt = state.startAttempt()
+  state.setPromise(winnerAttempt, Promise.resolve({ mode: 'local' }))
+
+  releaseUpdateGate()
+
+  assert.deepEqual(await parked, { mode: 'local' })
+})
+
+test('a superseded start with no live attempt left still rejects', async () => {
+  const state = createBackendConnectionState<{ id: string }, { mode: string }>()
+  const loser = state.startAttempt()
+
+  state.invalidate()
+
+  const error = await Promise.resolve()
+    .then(() => state.assertCurrentAttempt(loser))
+    .catch((thrown: unknown) => thrown)
+
+  assert.equal(isBackendAttemptSupersededError(error), true)
+  assert.equal(supersededStartHandoff(error, state.getPromise()), null)
+  assert.equal(supersededStartHandoff(new Error('bootstrap failed'), Promise.resolve({ mode: 'local' })), null)
 })

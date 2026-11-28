@@ -1,3 +1,34 @@
+// Losing a start race is internal bookkeeping, not a boot failure. Typed so
+// callers key on the shape instead of matching the message text.
+export class BackendAttemptSupersededError extends Error {
+  readonly backendAttemptSuperseded = true
+
+  constructor() {
+    super('Hermes backend start was superseded by a newer connection attempt.')
+    this.name = 'BackendAttemptSupersededError'
+  }
+}
+
+export function isBackendAttemptSupersededError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { backendAttemptSuperseded?: unknown }).backendAttemptSuperseded === true
+  )
+}
+
+// Whoever awaited a superseded attempt (the renderer's hermes:connection
+// invoke, every proxied /api request) asked for "a connection", not "this
+// attempt's connection": hand them the attempt that won rather than a race
+// error that renders as "Hermes couldn't start" while the winner connects.
+// Null means there is nothing to join, so the caller rethrows.
+export function supersededStartHandoff<TConnection>(
+  error: unknown,
+  currentPromise: Promise<TConnection> | null
+): Promise<TConnection> | null {
+  return isBackendAttemptSupersededError(error) && currentPromise ? currentPromise : null
+}
+
 export type BackendConnectionAttempt<TConnection> = {
   generation: number
   promise: Promise<TConnection> | null
@@ -91,7 +122,7 @@ export function createBackendConnectionState<TProcess, TConnection>(): BackendCo
 
     assertCurrentAttempt(attempt: BackendConnectionAttempt<TConnection>): void {
       if (attempt.generation !== generation) {
-        throw new Error('Hermes backend start was superseded by a newer connection attempt.')
+        throw new BackendAttemptSupersededError()
       }
     },
 

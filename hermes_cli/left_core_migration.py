@@ -1062,6 +1062,14 @@ def legacy_plugin_alias(name: str) -> str:
     return next((f.plugin for f in LEFT_CORE if f.plugin_key and name in (f.plugin_key, *f.plugin_names)), "")
 
 
+def retired_platform_keys() -> dict[str, str]:
+    """``platforms`` map keys a platform that left core was configured under as a bundled plugin: its
+    manifest ``name:`` (``weixin-platform``) -> its directory (``weixin``), the platform its catalog plugin
+    registers. ``Platform._missing_`` resolved those keys while the bundled plugin shipped."""
+    return {name: f.plugin_key.split("/", 1)[1] for f in LEFT_CORE
+            if f.platform and f.plugin_key.startswith("platforms/") for name in f.plugin_names}
+
+
 def legacy_plugin_keys(plugin: str) -> set[str]:
     """Bundled keys that now name catalog *plugin* (inverse of :func:`legacy_plugin_alias`)."""
     return {key for f in LEFT_CORE if f.plugin_key and f.plugin == plugin for key in (f.plugin_key, *f.plugin_names)}
@@ -1233,6 +1241,14 @@ def plugin_present(plugin: str, home: Path) -> bool:
 def _placed(home: Path, plugin: str) -> Path:
     """Written when a failed automatic install left *plugin*'s tree in *home* (a refused enable)."""
     return home / "cache" / f"left-core.placed-{plugin}"
+
+
+def _placed_copy_removed(home: Path, plugin: str) -> bool:
+    """An automatic install (this migrator's or ``default_plugins``') left *plugin*'s tree with its enable refused
+    (its placed marker), and the tree is gone: the user removed it, which sticks as it does after a finished install.
+    ``default_plugins`` clears both markers before it discards such a tree itself."""
+    from hermes_cli.default_plugins import placed_marker
+    return not plugin_present(plugin, home) and (_placed(home, plugin).exists() or placed_marker(home, plugin).exists())
 
 
 def _installed_for_good(home: Path, plugin: str) -> bool:
@@ -1442,7 +1458,7 @@ def _pending(home: Path, *, say: Callable[[str], None], process_env: bool = Fals
                 f"toolset selection could not be kept ({exc}). Check `hermes tools`"
                 + ("." if present else f" and run `{_install_command(feature.plugin, home)}`."))
             continue
-        if present or placed_by_default:
+        if present or placed_by_default or _placed_copy_removed(home, feature.plugin):
             continue
         if backoff and _failed_recently(home, feature.plugin):
             logger.info("%s plugin install failed recently for %s; retrying later or on `hermes update`",

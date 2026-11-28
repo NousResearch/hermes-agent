@@ -116,6 +116,18 @@ def test_a_weixin_home_gets_the_plugin_once(tmp_path):
     assert "weixin" not in str(read_user_config_raw(home / "config.yaml").get("known_plugin_toolsets") or {})
 
 
+@pytest.mark.parametrize("marker", ["left-core", "default-plugins"])
+def test_a_weixin_copy_an_automatic_install_left_and_the_user_removed_stays_removed(tmp_path, marker):
+    """Greptile: an automatic install placed weixin but its enable was refused (that installer's placed marker), and
+    the user removed the copy. The migrator reads the missing tree as the user's removal, like the default-plugin
+    installer does, and installs nothing."""
+    home = _home(tmp_path, env=_CREDS)
+    (home / "cache").mkdir()
+    (home / "cache" / f"{marker}.placed-weixin").touch()
+    assert lcm.migrate_home(home, install=lambda name: pytest.fail("reinstalled a removed weixin"),
+                            say=lambda message: None) == []
+
+
 def test_a_fresh_or_shipped_default_home_installs_nothing(tmp_path):
     for config in ("", _SHIPPED_PLATFORM_TOOLSETS):
         home = tmp_path / ("shipped" if config else "fresh")

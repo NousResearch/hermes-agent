@@ -27,3 +27,20 @@ def test_a_second_catalog_read_parses_only_the_edited_entry(tmp_path, monkeypatc
 
     assert len(parsed) == 1
     assert {e.name: e.description for e in second} == {"alpha": "one", "beta": "two, edited", "gamma": "one"}
+
+
+def test_a_same_size_edit_inside_one_timestamp_tick_is_read_again(tmp_path, monkeypatch):
+    """Same-size in-place rewrite in one coarse timestamp tick: only the bytes tell the versions apart."""
+    from pathlib import Path
+
+    entry = tmp_path / "alpha.yaml"
+    entry.write_text(f"name: alpha\nrepo: https://example.invalid/alpha\nsha: {'a' * 40}\ndescription: one\n",
+                     encoding="utf-8")
+    frozen = entry.stat()
+    real_stat = Path.stat
+    monkeypatch.setattr(Path, "stat", lambda self, **kw: frozen if self == entry else real_stat(self, **kw))
+    assert [e.description for e in catalog.load_catalog(tmp_path)] == ["one"]
+    entry.write_text(f"name: alpha\nrepo: https://example.invalid/alpha\nsha: {'a' * 40}\ndescription: two\n",
+                     encoding="utf-8")
+
+    assert [e.description for e in catalog.load_catalog(tmp_path)] == ["two"]

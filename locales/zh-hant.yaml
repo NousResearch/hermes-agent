@@ -596,6 +596,7 @@ gateway:
     mode_log: "⚙️ 工具進度：**LOG** — 聊天中保持靜默；工具呼叫寫入 ~/.hermes/logs/tool_calls.log。"
     saved_suffix: "_（已為 **{platform}** 儲存 — 下一則訊息生效）_"
     save_failed: "_（無法儲存到設定：{error}）_"
+    usage: "用法：`/verbose` 循環切換工具進度顯示；`/verbose {modes}` 直接設定。"
   voice:
     enabled_voice_only: "語音模式已啟用。\n當你傳送語音訊息時，我會以語音回覆。\n使用 /voice tts 讓所有訊息都收到語音回覆。"
     disabled_text: "語音模式已停用。僅文字回覆。"
@@ -3364,6 +3365,7 @@ cli:
     detail_all: "顯示每次工具呼叫。"
     label_verbose: "工具進度：VERBOSE"
     detail_verbose: "完整引數、結果與思考區塊。"
+    usage: "用法: /verbose [off|new|all|verbose] · /verbose focus [on|off|status]"
   whoami:
     you_label: "你："
     you_value: "cli（本機終端機）"

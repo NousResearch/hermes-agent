@@ -596,6 +596,7 @@ gateway:
     mode_log: "⚙️ Gereedskap-vordering: **LOG** — stil in die klets; gereedskaps-oproepe word na ~/.hermes/logs/tool_calls.log geskryf."
     saved_suffix: "_(gestoor vir **{platform}** — neem effek by die volgende boodskap)_"
     save_failed: "_(kon nie in konfigurasie stoor nie: {error})_"
+    usage: "Gebruik: `/verbose` wissel deur gereedskapvordering; `/verbose {modes}` stel dit."
   voice:
     enabled_voice_only: "Stemmodus geaktiveer.\nEk sal met stem antwoord wanneer jy stemboodskappe stuur.\nGebruik /voice tts om stemantwoorde vir alle boodskappe te kry."
     disabled_text: "Stemmodus gedeaktiveer. Slegs teks-antwoorde."
@@ -3364,6 +3365,7 @@ cli:
     detail_all: "wys elke gereedskapsoproep."
     label_verbose: "Gereedskap-vordering: OMSLAGTIG"
     detail_verbose: "volle argumente, resultate en denkblokke."
+    usage: "Gebruik: /verbose [off|new|all|verbose] · /verbose focus [on|off|status]"
   whoami:
     you_label: "Jy:"
     you_value: "cli (plaaslike terminaal)"

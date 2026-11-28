@@ -26,6 +26,15 @@ import { runCanonicalSessionControl } from '../canonicalSessionControls.js'
 import type { SlashCommand, SlashRunCtx } from '../types.js'
 import { usageTotalsSections } from '../usagePanel.js'
 
+import { runDensity, runDetails, runFocus } from './core.js'
+
+// `/verbose <mode> [args]`: the other "how much detail do I see" controls, same handlers as their own names.
+const VERBOSE_DETAIL_MODES = new Map<string, (arg: string, ctx: SlashRunCtx) => void>([
+  ['density', runDensity],
+  ['details', runDetails],
+  ['focus', runFocus]
+])
+
 const TUI_SESSION_MODEL_RE = new RegExp(`(?:^|\\s)${TUI_SESSION_MODEL_FLAG}(?:\\s|$)`)
 const REASONING_SESSION_FLAGS = new Set(['--session'])
 const REASONING_GLOBAL_FLAGS = new Set(['--global'])
@@ -807,9 +816,16 @@ export const sessionCommands: SlashCommand[] = [
   },
 
   {
-    help: 'cycle verbose tool-output mode (updates live agent)',
+    help: 'cycle tool-output mode, or set it [off|new|all|verbose]; also focus|details|density [args]',
     name: 'verbose',
     run: (arg, ctx) => {
+      const [word = '', ...rest] = arg.trim().split(/\s+/)
+      const detailMode = VERBOSE_DETAIL_MODES.get(word.toLowerCase())
+
+      if (detailMode) {
+        return detailMode(rest.join(' '), ctx)
+      }
+
       ctx.gateway
         .rpc<ConfigSetResponse>('config.set', { key: 'verbose', session_id: ctx.sid, value: arg || 'cycle' })
         .then(

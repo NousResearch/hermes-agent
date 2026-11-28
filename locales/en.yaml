@@ -600,6 +600,7 @@ gateway:
     mode_log: "⚙️ Tool progress: **LOG** — silent in chat; tool calls written to ~/.hermes/logs/tool_calls.log."
     saved_suffix: "_(saved for **{platform}** — takes effect on next message)_"
     save_failed: "_(could not save to config: {error})_"
+    usage: "Usage: `/verbose` cycles tool progress; `/verbose {modes}` sets it."
   voice:
     enabled_voice_only: "Voice mode enabled.\nI'll reply with voice when you send voice messages.\nUse /voice tts to get voice replies for all messages."
     disabled_text: "Voice mode disabled. Text-only replies."
@@ -3462,6 +3463,7 @@ cli:
     detail_all: "show every tool call."
     label_verbose: "Tool progress: VERBOSE"
     detail_verbose: "full args, results, and think blocks."
+    usage: "Usage: /verbose [off|new|all|verbose] · /verbose focus [on|off|status]"
   whoami:
     you_label: "You:"
     you_value: "cli (local terminal)"

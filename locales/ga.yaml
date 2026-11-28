@@ -596,6 +596,7 @@ gateway:
     mode_log: "⚙️ Dul chun cinn uirlise: **LOG** — ciúin sa chomhrá; scríobhtar glaonna uirlise chuig ~/.hermes/logs/tool_calls.log."
     saved_suffix: "_(sábháilte do **{platform}** — éifeachtach ón gcéad teachtaireacht eile)_"
     save_failed: "_(níorbh fhéidir sábháil sa chumraíocht: {error})_"
+    usage: "Úsáid: `/verbose` timthriallann dul chun cinn na n-uirlisí; socraíonn `/verbose {modes}` é."
   voice:
     enabled_voice_only: "Mód gutha cumasaithe.\nFreagróidh mé le guth nuair a sheolann tú teachtaireachtaí gutha.\nÚsáid /voice tts chun freagraí gutha a fháil do gach teachtaireacht."
     disabled_text: "Mód gutha díchumasaithe. Freagraí téacs amháin."
@@ -3364,6 +3365,7 @@ cli:
     detail_all: "taispeáin gach glao uirlise."
     label_verbose: "Dul chun cinn uirlise: BÉALSCAOILTE"
     detail_verbose: "argóintí iomlána, torthaí, agus bloic smaointeoireachta."
+    usage: "Úsáid: /verbose [off|new|all|verbose] · /verbose focus [on|off|status]"
   whoami:
     you_label: "Tusa:"
     you_value: "cli (teirminéal logánta)"

@@ -66,19 +66,46 @@ def plugin_listed(identity: frozenset[str], entries: Any) -> bool:
         isinstance(entry, str) and entry in identity for entry in entries)
 
 
+# Manifest file -> (stat signature, name) of each native manifest this process parsed. Every selection read walks
+# every home's plugins dir, and each flat tree there makes _winners walk the whole bundled set: re-parsing the
+# same unchanged YAML once per home made each PM request O(homes x bundled manifests), and a default-plugins pass
+# (two requests per install, one install per home) quadratic in the profile count. A changed file has a new
+# signature, so it is read again.
+_MANIFEST_NAMES: dict[Path, tuple[tuple[int, int, int, int], Optional[str]]] = {}
+_MANIFEST_NAMES_MAX = 4096
+
+
+def _native_manifest_name(manifest_file: Path, child: Path) -> Optional[str]:
+    """``name:`` of the native manifest *manifest_file* (default: *child*'s dir name), ``None`` when malformed."""
+    from pm.plugin_declarations import read_native_manifest
+    try:
+        st = manifest_file.stat()
+    except OSError as exc:
+        raise ValueError(f"could not read plugin manifest: {manifest_file}") from exc
+    signature = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    cached = _MANIFEST_NAMES.get(manifest_file)
+    if cached is not None and cached[0] == signature:
+        return cached[1]
+    try:
+        name: Optional[str] = str(read_native_manifest(manifest_file).get("name", child.name))
+    except ValueError as exc:
+        if isinstance(exc.__cause__, OSError):
+            raise
+        name = None  # malformed: discovery warns and skips it
+    if len(_MANIFEST_NAMES) >= _MANIFEST_NAMES_MAX:
+        _MANIFEST_NAMES.clear()
+    _MANIFEST_NAMES[manifest_file] = (signature, name)
+    return name
+
+
 def _manifest_name(child: Path) -> Optional[str]:
     """The ``name:`` discovery gives the tree at *child* (``plugin.yaml``, else portable ``plugin.json``), ``""``
     when it has neither manifest, ``None`` when its manifest is not a plugin discovery loads. Raises
     ``ValueError`` on an unreadable tree."""
-    from pm.plugin_declarations import native_manifest_file, read_native_manifest
+    from pm.plugin_declarations import native_manifest_file
     manifest_file = native_manifest_file(child)
     if manifest_file is not None:
-        try:
-            return str(read_native_manifest(manifest_file).get("name", child.name))
-        except ValueError as exc:
-            if isinstance(exc.__cause__, OSError):
-                raise
-            return None  # malformed: discovery warns and skips it
+        return _native_manifest_name(manifest_file, child)
     portable = child / "plugin.json"
     try:
         if not (portable.exists() or portable.is_symlink()):

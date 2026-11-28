@@ -6,6 +6,7 @@ conversational messages deterministically (idle and mid-run), and slash commands
 """
 from __future__ import annotations
 
+import dataclasses
 import time
 from datetime import datetime
 from types import SimpleNamespace
@@ -123,7 +124,8 @@ async def test_muted_chat_drops_text_by_arrival_while_commands_and_queued_turns_
     runner._enqueue_fifo(build_session_key(_source()), queued, runner.adapters[Platform.TELEGRAM])
     assert await runner._handle_message(queued) == "agent reply"
     assert await runner._handle_message(_event("hi other bot", bot="work")) == "agent reply"
-    assert await runner._handle_message(early) == "agent reply"
+    # Flushed now, and rewritten by a plugin on the way (a dataclasses.replace copy): still pre-mute.
+    assert await runner._handle_message(dataclasses.replace(early, text="rewritten")) == "agent reply"
 
     assert "listening" in await runner._handle_message(_event("/mute"))
     runner._handle_message_with_agent.reset_mock()

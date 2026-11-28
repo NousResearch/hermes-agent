@@ -1,5 +1,6 @@
 import { DEFAULT_REASONING_EFFORT, REASONING_EFFORT_VALUES } from '@hermes/shared'
 
+import { getComposerReasoningEffort, getOwnerReasoningEffort } from '@/store/composer-reasoning-effort'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import {
   $activeGatewayProfile,
@@ -13,7 +14,6 @@ import {
 } from '@/store/profile'
 import {
   $currentFastMode,
-  $currentReasoningEffort,
   $currentServiceTier,
   composerScopeForOwner,
   createFolderParams,
@@ -151,7 +151,7 @@ export async function createGatewaySession(
 // gateway activation (or when a multiplexed profile rides the primary socket).
 function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
   if (!capturedRoute) {
-    return getNewChatModelSelection()
+    return { ...getNewChatModelSelection(), effort: getComposerReasoningEffort() }
   }
 
   const targetProfile = normalizeProfileKey(capturedRoute.profile)
@@ -162,7 +162,10 @@ function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
     targetProfile === normalizeProfileKey($activeGatewayProfile.get()) &&
     (activeScope === '' || activeScope === targetScope)
 
-  return activeMatchesTarget ? getNewChatModelSelection() : getComposerModelSelection(targetScope)
+  return {
+    ...(activeMatchesTarget ? getNewChatModelSelection() : getComposerModelSelection(targetScope)),
+    effort: getOwnerReasoningEffort(targetScope)
+  }
 }
 
 // `session.create` params from the current profile + sticky-UI model/effort/fast,
@@ -174,7 +177,8 @@ function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
 // mode one backend serves every profile, so an omitted profile silently lands the
 // chat on the launch (default) profile — the "rubberbands back to default" bug.
 // A no-op for single-profile/local-pooled users (a backend resolves its own launch
-// profile to None). Effort/fast still ride as per-session overrides. Model and
+// profile to None). Fast still rides as a per-session override, effort only when
+// the user picked one: without it the backend resolves the target profile's own. Model and
 // provider only ride when the composer source is 'manual' — a default-sourced
 // value is a mirror of Settings → Model and must not pin the new chat.
 export async function desktopSessionCreateParams(
@@ -196,7 +200,7 @@ export async function desktopSessionCreateParams(
   const isManualSelection = picked.source === 'manual'
 
   const selection = {
-    effort: $currentReasoningEffort.get().trim(),
+    effort: picked.effort.trim(),
     fast: $currentFastMode.get(),
     serviceTier: $currentServiceTier.get().trim(),
     model: isManualSelection ? picked.model.trim() : '',

@@ -1,4 +1,4 @@
-import type { ConnectionState } from '@hermes/shared'
+import { type ConnectionState, LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
 import { setApiRequestLocalMode } from '@/api/client'
@@ -23,6 +23,7 @@ import {
 } from '@/lib/storage'
 import type { SessionInfo, UsageStats } from '@/types/hermes'
 
+import { rescopeComposerReasoningEffort } from './composer-reasoning-effort'
 import {
   COMPOSER_MODEL_KEY,
   COMPOSER_MODEL_SOURCE_KEY,
@@ -1468,6 +1469,10 @@ function rescopeComposerSelection(nextScope: string | null, settled = false): vo
   // The same saved pick under its other name is the same owner: an open draft keeps what it shows.
   const [next, current] = [nextScope, composerSelectionScope].map(scope => scope && composerStorageScope(scope))
   composerSelectionScope = nextScope
+  // The bare scope is this device's own profile; an effort pick always names its owner.
+  rescopeComposerReasoningEffort(
+    nextScope === '' ? composerScopeForOwner(LOCAL_CONNECTION_ID, $connection.get()?.profile || 'default') : nextScope
+  )
 
   if (next !== current || settled) {
     showSavedComposerSelection()

@@ -3,6 +3,7 @@ import { createContext, useContext } from 'react'
 
 import type { ClientSessionState } from '@/app/types'
 import type { ChatMessage } from '@/lib/chat-messages'
+import { $composerReasoningEffort } from '@/store/composer-reasoning-effort'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $projectTree } from '@/store/project-tree'
 import {
@@ -242,6 +243,13 @@ const $primaryReasoningEffortPending = computed(
   (state, selected, preview) => (state ? reasoningEffortPending(state) : Boolean(selected && !preview))
 )
 
+/** What the pill shows without a session state: a chat on its way in mirrors the runtime, a new chat its own pick. */
+const chatOrDraft = ($mirror: ReadableAtom<string>, $draft?: ReadableAtom<string>): ReadableAtom<string> =>
+  computed(
+    [$activeSessionId, $selectedStoredSessionId, $mirror, $draft ?? $mirror],
+    (runtimeId, selected, mirror, draft) => (runtimeId || selected ? mirror : $draft ? draft : '')
+  )
+
 export const PRIMARY_SESSION_VIEW: SessionView = {
   kind: 'primary',
   $awaitingResponse: primaryField<boolean>(state => state.awaitingResponse, $awaitingResponse),
@@ -254,11 +262,15 @@ export const PRIMARY_SESSION_VIEW: SessionView = {
   $messagesEmpty: computed($primaryMessages, messages => messages.length === 0),
   $model: primaryModelField(state => state.model, $currentModel, 'model'),
   $provider: primaryModelField(state => state.provider, $currentProvider, 'provider'),
-  $reasoningEffort: primaryModelField(state => state.reasoningEffort, $currentReasoningEffort, 'reasoning_effort'),
+  $reasoningEffort: primaryModelField(
+    state => state.reasoningEffort,
+    chatOrDraft($currentReasoningEffort, $composerReasoningEffort),
+    'reasoning_effort'
+  ),
   $reasoningEffortPending: $primaryReasoningEffortPending,
   $reasoningEffortWire: primaryModelField(
     state => state.reasoningEffortWire ?? '',
-    $currentReasoningEffortWire,
+    chatOrDraft($currentReasoningEffortWire),
     'reasoning_effort_wire'
   ),
   $runtimeId: $activeSessionId,

@@ -50,6 +50,10 @@ class TurnRetryState:
     auth_failover_attempted: bool = False
     # Post-exhaustion auto-recovery cycles spent on this API call (agent.auto_recovery_cycles caps it).
     auto_recovery_cycles_used: int = 0
+    # Billing (credit exhausted) pool rotations spent on this
+    # API call: the first rotates to the next credential (the OAuth subscription); a second billing
+    # error is surfaced at once instead of rotating/retrying until the cron inactivity watchdog.
+    billing_pool_rotations: int = 0
 
     # Restart signals (read by the outer loop after the attempt)
     restart_with_compressed_messages: bool = False

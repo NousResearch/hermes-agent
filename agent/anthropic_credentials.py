@@ -709,13 +709,25 @@ def resolve_anthropic_token(*, model: Optional[str] = None) -> Optional[str]:
             _prefer_refreshable_claude_code_token(token, _read_creds()) or token, model,
         )
     api_key = _first_env("ANTHROPIC_API_KEY")  # an explicit API key must not be shadowed by discovered OAuth creds
-    if api_key:
+    if api_key and not _api_key_billing_benched(api_key):
         return _available_anthropic_token(api_key, model)
+    # ...unless the pool has benched that key for billing (#140998)
+    # (credit exhausted): then fall through to the OAuth subscription instead of re-sending the key.
     # The pool's claude_code row mirrors the same externally owned refresh grant.
     return _available_anthropic_token(
         _resolve_anthropic_pool_token(skip_borrowed=True) or _resolve_claude_code_token_from_credentials(_read_creds()),
         model,
     )
+
+
+def _api_key_billing_benched(token: str) -> bool:
+    """True when the credential pool benched *token* for billing."""
+    try:
+        from agent.credential_pool import load_pool
+        return bool(load_pool("anthropic").token_billing_benched(token))
+    except Exception:
+        logger.debug("Failed to check Anthropic billing bench", exc_info=True)
+        return False
 
 
 def native_anthropic_fallback_token(base_url: Any, *, model: Optional[str] = None) -> str:

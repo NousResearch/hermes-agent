@@ -127,6 +127,28 @@ class CredentialPoolModelCooldownMixin:
                 for entry in self._entries
             )
 
+    def token_billing_benched(self, token: str) -> bool:
+        """Whether *token* belongs to a pool row benched for
+        BILLING (e.g. Anthropic 400 "credit balance is too low") whose bench has not lifted yet.
+
+        ``token_is_blocked`` deliberately ignores billing benches, so an env-sourced
+        ``ANTHROPIC_API_KEY`` kept being handed back by ``resolve_anthropic_token()`` on every
+        request and silently swapped the client off the OAuth row the pool had just rotated to
+        (a tight 400 loop, #140998)."""
+        from agent.credential_pool import FAILURE_REASON_BILLING, _exhausted_until
+
+        if not token:
+            return False
+        now = time.time()
+        with self._lock:
+            sole = self._is_sole_credential()
+            return any(
+                entry.runtime_api_key == token
+                and (entry.last_error_code == 402 or entry.failure_reason == FAILURE_REASON_BILLING)
+                and (_exhausted_until(entry, sole_credential=sole) or 0) > now
+                for entry in self._entries
+            )
+
     def token_account_reset(self, token: str) -> Optional[float]:
         """When the latest credential-wide 429 bench on *token* ends (a spent plan window refuses
         every model until then), or ``None`` when none is active."""

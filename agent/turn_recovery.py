@@ -696,11 +696,24 @@ def recover_after_classification(
             _vlines(agent, "🔐 Nous paid access verified — refreshed runtime credentials and retrying request...")
             return True, False
 
-    recovered_with_pool, _retry.has_retried_429 = agent._recover_with_credential_pool(
-        status_code=status_code, has_retried_429=_retry.has_retried_429,
-        classified_reason=classified.reason, error_context=_pool_error_context(agent, classified, error_context),
-        billing_unverified=classified.billing_unverified,
-    )
+    billing_retry_spent = False
+    if classified.reason == FailoverReason.billing:
+        # one billing rotation per API call (API key -> OAuth);
+        # a second billing error skips pool recovery so the error surfaces instead of looping.
+        billing_retry_spent = _retry.billing_pool_rotations >= 1
+        if billing_retry_spent:
+            logger.warning("%sBilling error persists after one credential rotation — not rotating again",
+                           getattr(agent, "log_prefix", ""))
+        else:
+            _retry.billing_pool_rotations += 1
+    if billing_retry_spent:
+        recovered_with_pool = False
+    else:
+        recovered_with_pool, _retry.has_retried_429 = agent._recover_with_credential_pool(
+            status_code=status_code, has_retried_429=_retry.has_retried_429,
+            classified_reason=classified.reason, error_context=_pool_error_context(agent, classified, error_context),
+            billing_unverified=classified.billing_unverified,
+        )
     if recovered_with_pool:
         return True, recovered_with_pool
 

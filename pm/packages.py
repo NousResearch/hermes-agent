@@ -417,7 +417,6 @@ _SEED_MARKERS = frozenset({_SEED_MARKER_FULL, _SEED_MARKER_SDISTS})
 _SDIST_NON_POINTER_SUFFIXES = frozenset({
     ".whl", ".lock", ".http", ".msgpack", ".rev", ".json", ".toml", ".txt", ".gitignore", ".git",
 })
-_INVALID_POINTER = object()
 
 
 def uv_cache_path() -> Path:
@@ -446,16 +445,23 @@ def _read_seed_marker(marker: Path) -> str:
         return ""
 
 
-def _parse_archive_pointer(path: Path, payload_cache: Path, root: Path) -> str | None | object:
-    """Return the validated ``archive-v0`` bucket name referenced by *path*, ``None`` if not a
-    pointer, or ``_INVALID_POINTER`` when a pointer-shaped entry cannot resolve inside *payload_cache*."""
+class _UnresolvedPointerError(Exception):
+    """A pointer-shaped sdist entry whose ``archive-v0`` target the payload cache does not hold."""
+
+
+def _parse_archive_pointer(path: Path, payload_cache: Path, root: Path) -> str | None:
+    """The validated ``archive-v0`` bucket name *path* references, or ``None`` if it is not a pointer.
+
+    Raises ``_UnresolvedPointerError`` when a pointer-shaped entry cannot resolve inside
+    *payload_cache*: seeding it would publish a pointer to nothing.
+    """
     archive_root = root / "archive-v0"
     if path.is_symlink():
         target = Path(os.path.realpath(path))
         if target.parent == archive_root and target.is_dir():
             return target.name
         if "archive-v0" in Path(os.readlink(path)).parts:
-            return _INVALID_POINTER
+            raise _UnresolvedPointerError(path)
         return None
     if not path.is_file() or path.suffix.lower() in _SDIST_NON_POINTER_SUFFIXES:
         return None
@@ -470,9 +476,9 @@ def _parse_archive_pointer(path: Path, payload_cache: Path, root: Path) -> str |
         return None
     bucket = text[len("archive-v0/"):]
     if not bucket or "/" in bucket or "\\" in bucket or bucket in (".", ".."):
-        return _INVALID_POINTER
+        raise _UnresolvedPointerError(path)
     if not (payload_cache / "archive-v0" / bucket).is_dir():
-        return _INVALID_POINTER
+        raise _UnresolvedPointerError(path)
     return bucket
 
 
@@ -498,11 +504,12 @@ def _collect_sdist_dir_buckets(sdist_dir: Path, payload_cache: Path, root: Path)
             whl_count = sum(1 for name in filenames if name.endswith(".whl"))
             rev_buckets: set[str] = set()
             for name in candidates:
-                parsed = _parse_archive_pointer(current / name, payload_cache, root)
-                if parsed is _INVALID_POINTER:
+                try:
+                    bucket = _parse_archive_pointer(current / name, payload_cache, root)
+                except _UnresolvedPointerError:
                     return None
-                if isinstance(parsed, str):
-                    rev_buckets.add(parsed)
+                if bucket is not None:
+                    rev_buckets.add(bucket)
             if whl_count:
                 saw_whl_revision = True
                 if len(rev_buckets) != whl_count:

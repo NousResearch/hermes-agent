@@ -4040,6 +4040,12 @@ export const zhOverrides = {
       closeCommandCenter: '关闭命令中心',
       openCommandCenter: '打开命令中心',
       showTerminal: '显示终端',
+      promptCacheLive: '缓存有效',
+      promptCacheCold: '缓存失效',
+      promptCacheLiveTitle: until =>
+        `提示缓存有效至 ${until} — 下一条消息会复用它，更便宜也更快开始`,
+      promptCacheColdTitle: '提示缓存已失效 — 下一条消息会按全价重新处理完整提示',
+      togglePromptCache: '提示缓存',
       hideTerminal: '隐藏终端',
       gateway: '网关',
       backend: '后端',

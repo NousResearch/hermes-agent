@@ -134,7 +134,7 @@ class PlatformEntry:
     # already merged into it), for ``GatewayConfig.get_connected_platforms``. Unlike ``is_connected``
     # it never falls back to the env / ``.env`` (the gateway runs from the merged config, setup UIs
     # read the env), and it owns the ``token``/``api_key`` shortcut so a platform that needs more
-    # than a token (Weixin: token AND account_id) can refuse it. None = ``token or api_key``, then
+    # than a token (e.g. token AND account_id) can refuse it. None = ``token or api_key``, then
     # ``is_connected`` / ``validate_config``.
     config_connected_fn: Optional[Callable[[Any], bool]] = None
     # --- authz ---
@@ -159,6 +159,10 @@ class PlatformEntry:
     target_ref_syntax_fn: Optional[Callable[[str], Any]] = None
     # ``gateway.platforms.send_targets.StandaloneSendPolicy`` or None (generic send routing).
     standalone_send: Optional[Any] = None
+    # ``(extra config key, default port)`` for an adapter that binds a host TCP port (WeCom callback):
+    # ``gateway.config.platform_binds_port`` (multiplex shared listener, migration blockers) reads it;
+    # the dashboard reads the port actually bound from runtime status instead. () = binds no port.
+    listen_port: tuple = ()
     # --- dashboard ---
     # Channels-page card metadata (hermes_cli/web_server_messaging.py, Desktop + web dashboard).
     # Every field defaults to "not declared": the card then falls back to ``label`` / ``install_hint``

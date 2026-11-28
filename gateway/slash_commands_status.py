@@ -264,6 +264,10 @@ def _usage_agent_stats_lines(agent) -> list[str]:
                        total=_fmt(ctx.context_length), pct=f"{mark}{pct:.0f}") + agent_context_suffix(agent))
     if ctx.compression_count:
         lines.append(t("gateway.usage.label_compressions", count=ctx.compression_count))
+    from agent.prompt_cache_clock import render_prompt_cache_state
+    from gateway.session_usage import safe_warm_until
+    if state := render_prompt_cache_state(safe_warm_until(agent)):
+        lines.append(t("gateway.usage.label_prompt_cache", state=state))
     return lines
 
 

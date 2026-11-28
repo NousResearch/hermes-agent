@@ -36,6 +36,111 @@ def installs(monkeypatch):
     return calls
 
 
+def test_a_tree_the_left_core_migrator_could_not_enable_is_owed_not_settled(tmp_path, installs):
+    """The left-core migrator placed a default plugin's tree but its enable was refused (its ``left-core.placed-*``
+    marker); nobody enabled or disabled it since. The default pass retries it instead of recording that tree as
+    an install the home already has, which would stop both installers retrying and leave the plugin off."""
+    home = tmp_path / "home"
+    (home / "plugins" / "accent-picker").mkdir(parents=True)
+    lcm._placed(home, "accent-picker").parent.mkdir(parents=True)
+    lcm._placed(home, "accent-picker").touch()
+
+    assert default_plugins.install_defaults(home, entries=[_entry("accent-picker")])["installed"] == ["accent-picker"]
+    assert installs == [(home, "accent-picker")]
+
+
+def test_the_default_retry_enables_the_left_core_migrators_tree_in_place(tmp_path, monkeypatch):
+    """Greptile: the left-core migrator placed Weixin (its install record names the catalog entry) but the
+    enable was refused. The default pass resumes that install in place (the installer reuses a recorded, not
+    enabled tree), never discarding it to refetch: the copy and anything local in it survive, also offline."""
+    import json
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    home = tmp_path / "home"
+    tree = home / "plugins" / "weixin"
+    tree.mkdir(parents=True)
+    (tree / "plugin.yaml").write_text("name: weixin\n", encoding="utf-8")
+    (tree / "local.json").write_text("{}", encoding="utf-8")
+    (home / "plugins" / ".install-metadata.json").write_text(json.dumps({"weixin": {"catalog": {"name": "weixin"}}}))
+    lcm._placed(home, "weixin").parent.mkdir(parents=True)
+    lcm._placed(home, "weixin").touch()
+    discards: list = []
+
+    def install_into(h, consent=None):
+        def install(name, discard=None):
+            discards.append(discard)
+            if discard is not None:  # the real remove path, as the installer runs it
+                from hermes_cli.plugins_cmd_remove import _remove_plugin_core
+                from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+                token = set_hermes_home_override(h)
+                try:
+                    _remove_plugin_core(discard)
+                finally:
+                    reset_hermes_home_override(token)
+            if (h / "plugins" / name).is_dir():
+                return {"ok": True}  # the recorded, not enabled tree is enabled as it is
+            return {"ok": False, "error": "fatal: unable to access 'https://github.com/'"}
+        return install
+    monkeypatch.setattr(lcm, "_install_into", install_into)
+
+    assert default_plugins.install_defaults(home, entries=[_entry("weixin")])["installed"] == ["weixin"]
+    assert discards == [None], "the migrator's placed tree was discarded before a refetch"
+    assert (tree / "local.json").is_file()
+
+
+@pytest.mark.parametrize("name", ["platforms/weixin", "weixin-platform"])
+def test_a_core_era_disable_keeps_the_tree_the_left_core_migrator_could_not_enable(tmp_path, installs, name):
+    """The same refused-enable tree, in a home whose ``plugins.disabled`` names Weixin by its core-era key: the
+    user chose it off, so the default pass keeps that copy as it is (never discards it to retry a download)."""
+    home = tmp_path / "home"
+    (home / "plugins" / "weixin").mkdir(parents=True)
+    (home / "config.yaml").write_text(f"plugins:\n  disabled: [{name}]\n", encoding="utf-8")
+    lcm._placed(home, "weixin").parent.mkdir(parents=True)
+    lcm._placed(home, "weixin").touch()
+
+    assert default_plugins.install_defaults(home, entries=[_entry("weixin")])["installed"] == []
+    assert installs == [] and (home / "plugins" / "weixin").is_dir()
+
+
+def test_a_tree_the_left_core_migrator_placed_and_the_user_removed_stays_removed(tmp_path, installs):
+    """Greptile: the left-core migrator placed weixin, its enable was refused (``left-core.placed-weixin``), and the
+    user removed that copy. The default pass reads the missing tree as the user's removal, as it does for a tree
+    its own failed attempt left, and installs nothing."""
+    home = tmp_path / "home"
+    home.mkdir()
+    lcm._placed(home, "weixin").parent.mkdir(parents=True)
+    lcm._placed(home, "weixin").touch()
+
+    assert default_plugins.install_defaults(home, entries=[_entry("weixin")]) == {"installed": [], "owed": []}
+    assert installs == []
+
+
+def test_a_left_core_leftover_the_retry_removed_and_then_failed_stays_owed(tmp_path, monkeypatch):
+    """The default pass discards a tree the left-core migrator left (no install record to resume from), then the
+    refetch fails. That missing tree is ours, not the user's removal: the next pass tries again."""
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    home = tmp_path / "home"
+    (home / "plugins" / "weixin").mkdir(parents=True)
+    lcm._placed(home, "weixin").parent.mkdir(parents=True)
+    lcm._placed(home, "weixin").touch()
+    attempts: list[str] = []
+
+    def install_into(h, consent=None):
+        def install(name, discard=None):
+            attempts.append(name)
+            if discard is not None:
+                import shutil
+                shutil.rmtree(discard)
+            return {"ok": False, "error": "fatal: unable to access 'https://github.com/'"}
+        return install
+    monkeypatch.setattr(lcm, "_install_into", install_into)
+    entries = [_entry("weixin")]
+
+    assert default_plugins.install_defaults(home, entries=entries)["owed"] == ["weixin"]
+    assert not (home / "plugins" / "weixin").exists()
+    assert default_plugins.install_defaults(home, entries=entries)["owed"] == ["weixin"]
+    assert attempts == ["weixin"] * 2, "a tree we removed was read as the user's removal"
+
+
 def test_default_is_installed_once_and_a_removal_sticks(tmp_path, installs):
     home = tmp_path / "home"
     home.mkdir()
@@ -204,6 +309,24 @@ def test_default_entries_keep_the_tier_and_platform_rules(monkeypatch):
                dataclasses.replace(_entry("elsewhere"), platforms=[elsewhere])]
     monkeypatch.setattr(catalog, "load_catalog_live", lambda: entries)
     assert [entry.name for entry in default_plugins.default_entries()] == ["here"]
+
+
+def test_a_platform_core_still_bundles_is_not_a_default_until_core_drops_it(tmp_path, monkeypatch):
+    """Its plugin stands down on such a core, so a default install would only fetch an inert copy."""
+    import dataclasses
+
+    import hermes_cli.plugin_catalog as catalog
+    from hermes_cli import plugins
+    bundled = tmp_path / "plugins" / "platforms" / "weixin"
+    bundled.mkdir(parents=True)
+    (bundled / "__init__.py").write_text("", encoding="utf-8")
+    entries = [dataclasses.replace(_entry("weixin"), category="platform"),
+               dataclasses.replace(_entry("brand-new-chat"), category="platform"), _entry("tools")]
+    monkeypatch.setattr(catalog, "load_catalog_live", lambda: entries)
+    monkeypatch.setattr(plugins, "get_bundled_plugins_dir", lambda: tmp_path / "plugins")
+    assert [entry.name for entry in default_plugins.default_entries()] == ["brand-new-chat", "tools"]
+    (bundled / "__init__.py").unlink()  # the release that drops Weixin from core (a stray __pycache__ may stay)
+    assert [entry.name for entry in default_plugins.default_entries()] == ["weixin", "brand-new-chat", "tools"]
 
 
 def test_an_unreadable_config_keeps_the_home_owed_and_a_repinned_leftover_is_replaced(tmp_path, monkeypatch):

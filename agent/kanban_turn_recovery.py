@@ -157,6 +157,11 @@ def should_recover_turn(result: Any, *, attempt: int, task_id: Optional[str] = N
         return False
     if _turn_exit_is_terminal(result):
         return False
+    # A halt on the worker message ceiling is a planned pause: the owner parks the card
+    # blocked/needs_input with a handoff note, and recovery must not re-enter the model.
+    from agent.kanban_message_cap import KANBAN_MESSAGE_CAP_EXIT_REASON
+    if str(result.get("turn_exit_reason") or "") == KANBAN_MESSAGE_CAP_EXIT_REASON:
+        return False
     if result.get("failed") is not True:
         return False
     if result.get("failure_retryable") is not True:

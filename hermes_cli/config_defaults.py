@@ -72,6 +72,12 @@ DEFAULT_CONFIG = {
         # elapsed; implicit provider stale timeouts capped to remaining budget. CLI equivalent:
         # `hermes chat --run-budget N`.
         "run_budget_seconds": None,
+        # Local/oneshot (unattended) session spend ceiling in USD: a hard halt before the next
+        # main-model call. 0 or null disables.
+        "session_spend_ceiling_usd": 5.0,
+        # Interactive session spend checkpoint in USD: the operator approves each further band.
+        # 0 or null disables.
+        "interactive_spend_ceiling_usd": 20.0,
         # Gateway inactivity timeout (seconds). Only fires when the agent is completely idle — not
         # while calling tools or receiving API responses. 0 = unlimited.
         "gateway_timeout": 1800,

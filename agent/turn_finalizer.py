@@ -654,6 +654,7 @@ def finalize_turn(
 ):
     """Run the post-loop finalization and return the turn ``result`` dict."""
     from agent.conversation_loop import logger
+    from agent.kanban_message_cap import KANBAN_MESSAGE_CAP_EXIT_REASON
     from agent.turn_context import PRE_LLM_BLOCK_EXIT_REASON
 
     vetoed = _turn_exit_reason == PRE_LLM_BLOCK_EXIT_REASON  # a pre_llm_call block: no model call at all
@@ -684,6 +685,9 @@ def finalize_turn(
         and isinstance(messages[-1], dict)
         and messages[-1].get("role") == "tool"
         and not (getattr(agent, "_current_streamed_assistant_text", "") or "").strip()
+        # A message-cap halt is a planned stop with its own handoff and card parking;
+        # rewriting it to pending_tool_result/failed would hide it from the worker owner.
+        and str(_turn_exit_reason) != KANBAN_MESSAGE_CAP_EXIT_REASON
     ):
         _turn_exit_reason = "pending_tool_result"
         failed = True

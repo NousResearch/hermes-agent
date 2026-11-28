@@ -1438,6 +1438,21 @@ When a budget is set, two things happen:
 
 The budget is per `run_conversation` turn (it resets on each user message) and the feature is completely dormant when unset — no clock reads, no injection, no timeout changes.
 
+## Session Spend Gates
+
+Two estimated-spend gates are checked before every main-model call. They read the session's own recorded spend (`sessions.estimated_cost_usd`), so they catch a run that keeps paying after it stopped producing anything.
+
+```yaml
+agent:
+  session_spend_ceiling_usd: 5.0        # Local and oneshot sessions: hard halt (0/null disables)
+  interactive_spend_ceiling_usd: 20.0   # Interactive sessions: operator approval (0/null disables)
+```
+
+* **Local and oneshot sessions** (the gateway's `local` transport and finite `hermes -z` / `-q` runs) stop hard once the session reaches `agent.session_spend_ceiling_usd`. The turn ends before the next billable call with the reason in the reply; a oneshot exits non-zero (`2`). These surfaces have nobody watching a spend prompt, so the ceiling is a halt, not a question.
+* **Interactive sessions** keep the operator checkpoint. At or above `agent.interactive_spend_ceiling_usd` the next model call asks the operator to approve the next band (`$20` more by default), and pauses when no approval surface can answer.
+
+Both ceilings are per session, not per day. Set either key to `0` or `null` to disable that gate.
+
 ## Verify-on-Stop (coding verification)
 
 When enabled, Hermes refuses to accept a final answer on a turn where the agent edited code in a workspace but produced no fresh verification evidence (a passing test run, build, lint, etc.) — it injects a synthetic follow-up asking the agent to verify or explain why it can't. Doc/markdown/skill-only edits never trigger it, and the loop is bounded so it can never trap the agent.

@@ -505,8 +505,8 @@ def test_a_start_reports_a_row_once_when_its_pass_repeats(tmp_path, monkeypatch,
     monkeypatch.setattr(pm.install, "lazy_installs_allowed", lambda: True)
     monkeypatch.setattr(mpm, "catalog_source", lambda name: None)
     said = []
-    with caplog.at_level(logging.WARNING, logger=lcm.logger.name):
+    with caplog.at_level(logging.WARNING, logger=lcm.__name__):
         assert lcm.recover_at_startup(say=said.append if watched else None, gateway_start=True) == []
-    told = said if watched else lcm._claim_notices(home)
+    told = said if watched else lcm_notices._claim_notices(home)
     assert len(told) == 1 and "cannot find in the plugin catalog" in told[0]
     assert len([r for r in caplog.records if "cannot find in the plugin catalog" in r.getMessage()]) == 1

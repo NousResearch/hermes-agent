@@ -11,13 +11,16 @@ from pathlib import Path
 import pytest
 
 import hermes_cli.left_core_migration as lcm
+from hermes_cli.left_core_migration import homes as lcm_homes
+from hermes_cli.left_core_migration import migrate as lcm_migrate
+from hermes_cli.left_core_migration import platform_use as lcm_platform_use
 
 _CREDS = "QQ_APP_ID=a\nQQ_CLIENT_SECRET=s\n"
 
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
-    monkeypatch.setattr(lcm, "_attempted", set())
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
     for name in ("QQ_APP_ID", "QQ_CLIENT_SECRET"):
         monkeypatch.delenv(name, raising=False)
     import hermes_cli.memory_provider_migration as mpm
@@ -101,7 +104,7 @@ def test_a_qqbot_disable_survives_the_automatic_install(tmp_path, monkeypatch):
     home = _home(tmp_path, env=_CREDS, config="plugins:\n  disabled: [qqbot]\n")
     said = []
 
-    assert lcm.migrate_home(home, install=lcm._install_into(home, consent=True), say=said.append) == ["qqbot"]
+    assert lcm.migrate_home(home, install=lcm_migrate._install_into(home, consent=True), say=said.append) == ["qqbot"]
     from hermes_cli.config import read_user_config_raw
     plugins = read_user_config_raw(home / "config.yaml")["plugins"]
     assert plugins["disabled"] == ["qqbot"] and "qqbot" not in (plugins.get("enabled") or [])
@@ -337,8 +340,8 @@ def test_one_qqbot_check_merges_the_home_s_platform_block_once(tmp_path, monkeyp
     # Split credentials take the predicate past its on/off check to the per-field read: the whole check
     # still merges gateway.json + config.yaml for the platform one time, not once per step.
     home = _home(tmp_path, env="QQ_CLIENT_SECRET=s\n", config="platforms:\n  qqbot:\n    extra: {app_id: a}\n")
-    merges, real = [], lcm._merged_platform_block
-    monkeypatch.setattr(lcm, "_merged_platform_block", lambda *a, **k: merges.append(a) or real(*a, **k))
+    merges, real = [], lcm_homes._merged_platform_block
+    monkeypatch.setattr(lcm_platform_use, "_merged_platform_block", lambda *a, **k: merges.append(a) or real(*a, **k))
     assert _qqbot_in_use(home) is True
     assert len(merges) == 1
 
@@ -412,7 +415,7 @@ def test_a_qqbot_tree_the_default_installer_left_unfinished_is_installed_by_the_
                 raise SystemExit(9)
             return {"ok": False, "error": "enable refused: dependency resolution failed"}
         return install
-    monkeypatch.setattr(lcm, "_install_into", default_install)
+    monkeypatch.setattr(lcm_migrate, "_install_into", default_install)
     entry = entry_from_mapping({"name": "qqbot", "repo": "https://github.com/NousResearch/hermes-official-plugins",
                                 "sha": "a" * 40, "description": "d", "maintainer": "NousResearch",
                                 "tier": "official", "default": True}, "qqbot")

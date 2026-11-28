@@ -462,8 +462,7 @@ def _resolve_home_env_var(platform_name: str) -> str:
     if env_var or not _unloaded.moved_platform_hint(name):
         return env_var
     from hermes_cli.left_core_migration import platform_home_env_var
-    entry = _unloaded._primary_registration(name)
-    return (entry is not None and entry.cron_deliver_env_var) or platform_home_env_var(name)
+    return getattr(_unloaded._primary_registration(name), "cron_deliver_env_var", None) or platform_home_env_var(name)
 
 
 def _get_config_home_channel(platform_name: str):

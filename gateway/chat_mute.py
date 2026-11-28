@@ -15,10 +15,12 @@ never re-judged. The runner owns those exemptions (``_mute_drops``).
 State lives in ``{process HERMES_HOME}/.chat_mutes.json`` so a mute survives
 gateway restarts. Keys are the runner's ``(bot, chat)`` key (the voice-mode key:
 ``[<bot profile>:]<platform>:<chat_id>``), so two bots in one chat mute
-independently. Each entry is one interval, ``{"muted_at": <epoch>,
-"expires_at": <epoch|null>}``: null is indefinite, and an unmute closes it at
-the unmute's arrival. A closed interval is kept briefly for messages still in a
-text batch, then pruned on the next write.
+independently. Each entry is the chat's recent mute intervals,
+``{"intervals": [[<muted at>, <ends at|null>], ...]}``: null is indefinite, an
+unmute closes the live one at the unmute's arrival, and ``/mute <duration>``
+while muted moves its end, never its start. Closed intervals are kept briefly
+for messages still in a text batch, then pruned on the next write. A text batch
+never spans a toggle either: ``/mute`` dispatches the chat's pending batch first.
 
 Reads never raise: an unreadable or corrupt store reads as "nothing muted"
 (fail-open — a broken marker file must never silence every chat).
@@ -60,25 +62,32 @@ def _load_store() -> dict[str, dict[str, Any]]:
     return {k: v for k, v in read_json_or_empty(_store_path()).items() if isinstance(v, dict)}
 
 
-def _bound(entry: dict[str, Any], name: str, default: float) -> float:
+def _end(value: Any) -> float:
     try:
-        value = entry.get(name)
-        return default if value is None else float(value)
+        return float("inf") if value is None else float(value)
     except (TypeError, ValueError):
-        # An unparsable expiry degrades to indefinite: the user asked for silence, and only a
+        # An unparsable end degrades to indefinite: the user asked for silence, and only a
         # second /mute (or a valid expiry) ends it.
-        return default
+        return float("inf")
 
 
-def _muted_at(entry: Optional[dict[str, Any]], at: float) -> bool:
-    if entry is None:
-        return False
-    return _bound(entry, "muted_at", 0.0) <= at < _bound(entry, "expires_at", float("inf"))
+def _intervals(entry: Any) -> list[list[Any]]:
+    """The entry's ``[start, end|None]`` intervals; anything malformed is skipped (fail open)."""
+    rows = entry.get("intervals") if isinstance(entry, dict) else None
+    out = []
+    for row in rows if isinstance(rows, list) else ():
+        if isinstance(row, list) and len(row) == 2 and isinstance(row[0], (int, float)):
+            out.append([float(row[0]), row[1]])
+    return out
+
+
+def _live(intervals: list[list[Any]], at: float) -> Optional[list[Any]]:
+    return next((row for row in intervals if row[0] <= at < _end(row[1])), None)
 
 
 def is_muted(key: str, at: Optional[float] = None) -> bool:
     """True when the chat under *key* was muted at *at* (default: now)."""
-    return _muted_at(_load_store().get(key), time.time() if at is None else at)
+    return _live(_intervals(_load_store().get(key)), time.time() if at is None else at) is not None
 
 
 def any_mutes() -> bool:
@@ -96,32 +105,41 @@ def event_muted(event: Any, key: str) -> bool:
     return True
 
 
-def _write(key: str, entry: Optional[dict[str, Any]], now: float) -> None:
-    store = {k: v for k, v in _load_store().items()
-             if _bound(v, "expires_at", float("inf")) > now - _CLOSED_RETENTION_S}
-    if entry is not None:
-        store[key] = entry
+def _write(key: str, intervals: list[list[Any]], now: float) -> None:
+    store = {}
+    for name, entry in {**_load_store(), key: {"intervals": intervals}}.items():
+        kept = [row for row in _intervals(entry) if _end(row[1]) > now - _CLOSED_RETENTION_S]
+        if kept:
+            store[name] = {"intervals": kept}
     atomic_json_write(_store_path(), store)
 
 
 def set_chat_mute(key: str, duration_seconds: Optional[float] = None,
                   at: Optional[float] = None) -> dict[str, Any]:
     """Mute *key* from *at* (the /mute's arrival; default now), indefinitely or for
-    ``duration_seconds``. Replaces any earlier interval. Returns the entry."""
+    ``duration_seconds``. A mute already live at *at* keeps its start and takes the new end, so a
+    message that arrived during it stays muted. Returns ``{"muted_at", "expires_at"}`` of the live mute."""
     start = time.time() if at is None else at
-    entry = {"muted_at": start,
-             "expires_at": (start + duration_seconds) if duration_seconds is not None else None}
-    _write(key, entry, start)
-    return entry
+    end = (start + duration_seconds) if duration_seconds is not None else None
+    intervals = _intervals(_load_store().get(key))
+    live = _live(intervals, start)
+    if live is None:
+        intervals.append([start, end])
+    else:
+        live[1] = end
+    _write(key, intervals, start)
+    return {"muted_at": (live or [start])[0], "expires_at": end}
 
 
 def clear_chat_mute(key: str, at: Optional[float] = None) -> bool:
     """Close *key*'s live mute at *at* (default now). Returns False when it was not muted."""
     end = time.time() if at is None else at
-    entry = _load_store().get(key)
-    if not _muted_at(entry, end):
+    intervals = _intervals(_load_store().get(key))
+    live = _live(intervals, end)
+    if live is None:
         return False
-    _write(key, {**entry, "expires_at": end}, end)
+    live[1] = end
+    _write(key, intervals, end)
     return True
 
 

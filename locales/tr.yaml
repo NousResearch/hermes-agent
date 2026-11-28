@@ -595,6 +595,7 @@ gateway:
     mode_log: "⚙️ Araç ilerlemesi: **LOG** — sohbette sessiz; araç çağrıları ~/.hermes/logs/tool_calls.log dosyasına yazılır."
     saved_suffix: "_(**{platform}** için kaydedildi — sonraki mesajda geçerli olur)_"
     save_failed: "_(yapılandırmaya kaydedilemedi: {error})_"
+    usage: "Kullanım: `/verbose` araç ilerleme görünümünü döndürür; `/verbose {modes}` doğrudan ayarlar."
   voice:
     enabled_voice_only: "Sesli mod etkinleştirildi.\nSesli mesaj gönderdiğinizde sesli yanıt vereceğim.\nTüm mesajlara sesli yanıt almak için /voice tts kullanın."
     disabled_text: "Sesli mod devre dışı. Yalnızca metin yanıtları."
@@ -3396,6 +3397,7 @@ cli:
     detail_all: "her araç çağrısını göster."
     label_verbose: "Araç ilerlemesi: AYRINTILI"
     detail_verbose: "tüm argümanlar, sonuçlar ve düşünme blokları."
+    usage: "Kullanım: /verbose [off|new|all|verbose] · /verbose focus [on|off|status]"
   whoami:
     you_label: "Siz:"
     you_value: "cli (yerel terminal)"

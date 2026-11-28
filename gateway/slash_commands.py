@@ -1051,7 +1051,10 @@ class GatewaySlashCommandsMixin(
         cycle = ["off", "new", "all", "verbose"] + ([] if live is not None else ["log"])
         current = (getattr(live, "tool_progress_mode", None) if live is not None else None) or \
             resolve_display_setting(user_config, platform_key, "tool_progress", "all")
-        new_mode = cycle[(cycle.index(current if current in cycle else "all") + 1) % len(cycle)]
+        requested = event.get_command_args().strip().lower()
+        if requested and requested not in cycle:
+            return t("gateway.verbose.usage", modes="|".join(cycle))
+        new_mode = requested or cycle[(cycle.index(current if current in cycle else "all") + 1) % len(cycle)]
         if live is not None:
             live.tool_progress_mode = new_mode  # what ``config.get verbose`` and the next tool event read
         description = t(f"gateway.verbose.mode_{new_mode}")

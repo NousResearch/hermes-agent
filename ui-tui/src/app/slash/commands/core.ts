@@ -122,6 +122,99 @@ const PREVIEW_CHARS = 50
 /** Clip a queued/steered prompt for the confirmation line. */
 const previewOf = (text: string): string => `${text.slice(0, PREVIEW_CHARS)}${text.length > PREVIEW_CHARS ? '…' : ''}`
 
+// /density, /details and /focus also run as `/verbose density|details|focus` (session.ts).
+export const runDensity = (arg: string, ctx: SlashRunCtx) => {
+  const next = flagFromArg(arg, ctx.ui.compact)
+
+  if (next === null) {
+    return ctx.transcript.sys(t('slashCmd.core.density.usage'))
+  }
+
+  patchUiState({ compact: next })
+  queueMicrotask(() => ctx.transcript.sys(t('slashCmd.core.density.state', next ? 'on' : 'off')))
+  saveDisplayPref(ctx, 'density', next ? 'on' : 'off')
+}
+
+export const runDetails = (arg: string, ctx: SlashRunCtx) => {
+  const { gateway, transcript, ui } = ctx
+
+  if (!arg) {
+    gateway
+      .rpc<ConfigGetValueResponse>('config.get', { key: 'details_mode' })
+      .then(r => {
+        if (ctx.stale()) {
+          return
+        }
+
+        const mode = parseDetailsMode(r?.value) ?? ui.detailsMode
+        patchUiState({ detailsMode: mode, detailsModeCommandOverride: false })
+
+        const overrides = SECTION_NAMES.filter(s => ui.sections[s])
+          .map(s => `${s}=${ui.sections[s]}`)
+          .join(' ')
+
+        transcript.sys(t('slashCmd.core.details.current', mode, overrides ? `  (${overrides})` : ''))
+      })
+      .catch(() => !ctx.stale() && transcript.sys(t('slashCmd.core.details.current', ui.detailsMode, '')))
+
+    return
+  }
+
+  const [first, second] = arg.trim().toLowerCase().split(/\s+/)
+
+  if (second && isSectionName(first)) {
+    const reset = RESET_WORDS.has(second)
+    const mode = reset ? null : parseDetailsMode(second)
+
+    if (!reset && !mode) {
+      return transcript.sys(t('slashCmd.core.details.sectionUsage'))
+    }
+
+    const { [first]: _drop, ...rest } = ui.sections
+
+    patchUiState({ sections: mode ? { ...rest, [first]: mode } : rest })
+    transcript.sys(t('slashCmd.core.details.section', first, mode ?? t('slashCmd.core.details.reset')))
+    saveDisplayPref(ctx, `details_mode.${first}`, mode ?? '')
+
+    return
+  }
+
+  const next = CYCLE_WORDS.has(first ?? '') ? nextDetailsMode(ui.detailsMode) : parseDetailsMode(first)
+
+  if (!next) {
+    return transcript.sys(t('slashCmd.core.details.usage'))
+  }
+
+  const sections = Object.fromEntries(SECTION_NAMES.map(section => [section, next]))
+
+  patchUiState({ detailsMode: next, detailsModeCommandOverride: true, sections })
+  transcript.sys(t('slashCmd.core.details.current', next, ''))
+  saveDisplayPref(ctx, 'details_mode', next)
+}
+
+export const runFocus = (arg: string, ctx: SlashRunCtx) => {
+  const mode = arg.trim().toLowerCase()
+  const current = ctx.ui.focusView
+
+  // `/focus status` reports without writing, matching the CLI surface.
+  if (mode === 'status' || mode === 'show' || mode === '?') {
+    return ctx.transcript.sys(current ? t('slashCmd.core.focus.statusOn') : t('slashCmd.core.focus.statusOff'))
+  }
+
+  const next = flagFromArg(mode, current)
+
+  if (next === null) {
+    return ctx.transcript.sys(t('slashCmd.core.focus.usage'))
+  }
+
+  // Display-only: Python owns the tool_progress stash/restore so /focus off
+  // returns to whatever /verbose mode the user had. Optimistically patch the
+  // badge so the status bar flips on the same frame.
+  patchUiState({ focusView: next })
+  queueMicrotask(() => ctx.transcript.sys(next ? t('slashCmd.core.focus.enabled') : t('slashCmd.core.focus.disabled')))
+  saveDisplayPref(ctx, 'focus', next ? 'on' : 'off')
+}
+
 export const coreCommands: SlashCommand[] = [
   {
     help: 'list commands + hotkeys',
@@ -350,17 +443,7 @@ export const coreCommands: SlashCommand[] = [
   {
     help: 'toggle compact display',
     name: 'density',
-    run: (arg, ctx) => {
-      const next = flagFromArg(arg, ctx.ui.compact)
-
-      if (next === null) {
-        return ctx.transcript.sys(t('slashCmd.core.density.usage'))
-      }
-
-      patchUiState({ compact: next })
-      queueMicrotask(() => ctx.transcript.sys(t('slashCmd.core.density.state', next ? 'on' : 'off')))
-      saveDisplayPref(ctx, 'density', next ? 'on' : 'off')
-    }
+    run: runDensity
   },
 
   {
@@ -424,62 +507,7 @@ export const coreCommands: SlashCommand[] = [
     aliases: ['detail'],
     help: 'control agent detail visibility (global or per-section)',
     name: 'details',
-    run: (arg, ctx) => {
-      const { gateway, transcript, ui } = ctx
-
-      if (!arg) {
-        gateway
-          .rpc<ConfigGetValueResponse>('config.get', { key: 'details_mode' })
-          .then(r => {
-            if (ctx.stale()) {
-              return
-            }
-
-            const mode = parseDetailsMode(r?.value) ?? ui.detailsMode
-            patchUiState({ detailsMode: mode, detailsModeCommandOverride: false })
-
-            const overrides = SECTION_NAMES.filter(s => ui.sections[s])
-              .map(s => `${s}=${ui.sections[s]}`)
-              .join(' ')
-
-            transcript.sys(t('slashCmd.core.details.current', mode, overrides ? `  (${overrides})` : ''))
-          })
-          .catch(() => !ctx.stale() && transcript.sys(t('slashCmd.core.details.current', ui.detailsMode, '')))
-
-        return
-      }
-
-      const [first, second] = arg.trim().toLowerCase().split(/\s+/)
-
-      if (second && isSectionName(first)) {
-        const reset = RESET_WORDS.has(second)
-        const mode = reset ? null : parseDetailsMode(second)
-
-        if (!reset && !mode) {
-          return transcript.sys(t('slashCmd.core.details.sectionUsage'))
-        }
-
-        const { [first]: _drop, ...rest } = ui.sections
-
-        patchUiState({ sections: mode ? { ...rest, [first]: mode } : rest })
-        transcript.sys(t('slashCmd.core.details.section', first, mode ?? t('slashCmd.core.details.reset')))
-        saveDisplayPref(ctx, `details_mode.${first}`, mode ?? '')
-
-        return
-      }
-
-      const next = CYCLE_WORDS.has(first ?? '') ? nextDetailsMode(ui.detailsMode) : parseDetailsMode(first)
-
-      if (!next) {
-        return transcript.sys(t('slashCmd.core.details.usage'))
-      }
-
-      const sections = Object.fromEntries(SECTION_NAMES.map(section => [section, next]))
-
-      patchUiState({ detailsMode: next, detailsModeCommandOverride: true, sections })
-      transcript.sys(t('slashCmd.core.details.current', next, ''))
-      saveDisplayPref(ctx, 'details_mode', next)
-    }
+    run: runDetails
   },
 
   {
@@ -752,30 +780,7 @@ export const coreCommands: SlashCommand[] = [
   {
     help: 'toggle focus view — show only your prompt and the final response [on|off|status]',
     name: 'focus',
-    run: (arg, ctx) => {
-      const mode = arg.trim().toLowerCase()
-      const current = ctx.ui.focusView
-
-      // `/focus status` reports without writing, matching the CLI surface.
-      if (mode === 'status' || mode === 'show' || mode === '?') {
-        return ctx.transcript.sys(current ? t('slashCmd.core.focus.statusOn') : t('slashCmd.core.focus.statusOff'))
-      }
-
-      const next = flagFromArg(mode, current)
-
-      if (next === null) {
-        return ctx.transcript.sys(t('slashCmd.core.focus.usage'))
-      }
-
-      // Display-only: Python owns the tool_progress stash/restore so /focus off
-      // returns to whatever /verbose mode the user had. Optimistically patch the
-      // badge so the status bar flips on the same frame.
-      patchUiState({ focusView: next })
-      queueMicrotask(() =>
-        ctx.transcript.sys(next ? t('slashCmd.core.focus.enabled') : t('slashCmd.core.focus.disabled'))
-      )
-      saveDisplayPref(ctx, 'focus', next ? 'on' : 'off')
-    }
+    run: runFocus
   },
 
   {

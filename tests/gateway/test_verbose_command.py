@@ -80,8 +80,28 @@ class TestVerboseCommand:
         assert "telegram" in result.lower()  # per-platform feedback
 
         # Verify config was saved to display.platforms.telegram
-        saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        saved = yaml.safe_load(config_path.read_text(encoding="utf-8-sig"))
         assert saved["display"]["platforms"]["telegram"]["tool_progress"] == "verbose"
+
+    @pytest.mark.asyncio
+    async def test_level_word_sets_the_mode_and_unknown_word_changes_nothing(self, tmp_path, monkeypatch):
+        """`/verbose new` sets that mode (no cycling); an unknown word shows usage and saves nothing."""
+        hermes_home = tmp_path / "hermes"
+        hermes_home.mkdir()
+        config_path = hermes_home / "config.yaml"
+        config_path.write_text("display:\n  tool_progress_command: true\n  tool_progress: all\n", encoding="utf-8")
+        monkeypatch.setattr(gateway_run, "_hermes_home", hermes_home)
+        runner = _make_runner()
+
+        result = await runner._handle_verbose_command(_make_event("/verbose new"))
+        assert "NEW" in result
+        assert yaml.safe_load(config_path.read_text(encoding="utf-8-sig"))["display"]["platforms"]["telegram"][
+            "tool_progress"] == "new"
+
+        result = await runner._handle_verbose_command(_make_event("/verbose sideways"))
+        assert "off|new|all|verbose|log" in result
+        assert yaml.safe_load(config_path.read_text(encoding="utf-8-sig"))["display"]["platforms"]["telegram"][
+            "tool_progress"] == "new"
 
     @pytest.mark.asyncio
     async def test_quoted_false_keeps_command_disabled(self, tmp_path, monkeypatch):

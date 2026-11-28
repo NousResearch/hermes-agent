@@ -595,6 +595,7 @@ gateway:
     mode_log: "⚙️ 도구 진행 상황: **LOG** — 채팅에는 표시되지 않으며 도구 호출이 ~/.hermes/logs/tool_calls.log에 기록됩니다."
     saved_suffix: "_(**{platform}**에 저장됨 — 다음 메시지부터 적용됩니다)_"
     save_failed: "_(설정에 저장할 수 없습니다: {error})_"
+    usage: "사용법: `/verbose`는 도구 진행 표시를 순환하고, `/verbose {modes}`는 직접 설정합니다."
   voice:
     enabled_voice_only: "음성 모드가 활성화되었습니다.\n음성 메시지를 보내시면 음성으로 답변하겠습니다.\n모든 메시지에 대해 음성으로 응답받으려면 /voice tts를 사용하세요."
     disabled_text: "음성 모드가 비활성화되었습니다. 텍스트로만 응답합니다."
@@ -3396,6 +3397,7 @@ cli:
     detail_all: "모든 도구 호출을 표시해요."
     label_verbose: "도구 진행 표시: VERBOSE"
     detail_verbose: "전체 인자, 결과, 생각 블록까지 표시해요."
+    usage: "사용법: /verbose [off|new|all|verbose] · /verbose focus [on|off|status]"
   whoami:
     you_label: "사용자:"
     you_value: "cli (로컬 터미널)"

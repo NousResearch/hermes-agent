@@ -590,12 +590,30 @@ class CLIInfoMixin:
         ``self.verbose`` or the agent's ``verbose_logging`` / ``quiet_mode`` (those belong to
         ``-v`` and ``/verbose-logging``).
         """
-        from cli import _cprint, save_config_value
         try:
             idx = _TOOL_PROGRESS_CYCLE.index(self.tool_progress_mode)
         except ValueError:
             idx = 2  # default to "all"
-        self.tool_progress_mode = _TOOL_PROGRESS_CYCLE[(idx + 1) % len(_TOOL_PROGRESS_CYCLE)]
+        self._apply_tool_progress_mode(_TOOL_PROGRESS_CYCLE[(idx + 1) % len(_TOOL_PROGRESS_CYCLE)])
+
+    def _handle_verbose_command(self, cmd_original: str) -> None:
+        """``/verbose`` cycles; ``/verbose off|new|all|verbose`` sets the level; ``/verbose focus
+        [on|off|status]`` is ``/focus`` (one "how much detail do I see" command)."""
+        from cli import _cprint
+        _name, word, rest = (cmd_original.strip().split(maxsplit=2) + ["", ""])[:3]
+        word = word.lower()
+        if not word:
+            return self._toggle_verbose()
+        if word in _TOOL_PROGRESS_CYCLE:
+            return self._apply_tool_progress_mode(word)
+        if word == "focus":
+            return self._handle_focus_command(f"/focus {rest}".strip())
+        _cprint(f"  {t('cli.verbose.usage')}")
+
+    def _apply_tool_progress_mode(self, mode: str) -> None:
+        """Make *mode* the live tool-progress mode and print its label (the /verbose write path)."""
+        from cli import _cprint, save_config_value
+        self.tool_progress_mode = mode
 
         # /verbose is the explicit tool-progress control, so cycling it takes ownership of the
         # mode back from focus view (else a "focus" badge + hidden-line counts would show while
@@ -605,11 +623,8 @@ class CLIInfoMixin:
             self._focus_saved_tool_progress = None
             self._focus_hidden_lines = 0
             self._focus_last_counted_tool = None
-            try:
-                from hermes_cli.focus_view import FOCUS_CONFIG_KEY
-                save_config_value(FOCUS_CONFIG_KEY, False)
-            except Exception:
-                pass
+            from hermes_cli.focus_view import FOCUS_CONFIG_KEY
+            save_config_value(FOCUS_CONFIG_KEY, False)  # reports its own failure and returns False
 
         if self.agent:
             self.agent.reasoning_callback = self._current_reasoning_callback()

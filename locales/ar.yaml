@@ -595,6 +595,7 @@ gateway:
     mode_log: "⚙️ تقدّم الأدوات: **LOG** — صامت في المحادثة؛ تُكتب استدعاءات الأدوات إلى ~/.hermes/logs/tool_calls.log."
     saved_suffix: "_(حُفظ لـ **{platform}** — يسري على الرسالة التالية)_"
     save_failed: "_(تعذّر الحفظ في الإعدادات: {error})_"
+    usage: "الاستخدام: `/verbose` يبدّل عرض تقدّم الأدوات؛ `/verbose {modes}` يضبطه."
   voice:
     enabled_voice_only: "وضع الصوت مُفعّل.\nسأردّ بالصوت عندما ترسل رسائل صوتية.\nاستخدم /voice tts للحصول على ردود صوتية لكل الرسائل."
     disabled_text: "وضع الصوت مُعطّل. ردود نصّية فقط."
@@ -3396,6 +3397,7 @@ cli:
     detail_all: "عرض كل استدعاء أداة."
     label_verbose: "تقدّم الأدوات: مفصّل"
     detail_verbose: "الوسائط الكاملة والنتائج وكتل التفكير."
+    usage: "الاستخدام: /verbose [off|new|all|verbose] · /verbose focus [on|off|status]"
   whoami:
     you_label: "أنت:"
     you_value: "cli (طرفية محلية)"

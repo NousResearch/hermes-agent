@@ -1,0 +1,35 @@
+name: fodda
+title: Fodda Market Intelligence
+repo: https://github.com/fodda-ai/hermes-plugin
+sha: 72fed532edf54696bb8ca9ec5b227cca75cb6d44
+subdir: ""
+version: "1.0.0"
+description: >-
+  Query Fodda's 381+ expert-curated market intelligence knowledge graphs, 100+ live
+  institutional data feeds, corporate earnings Q&A, and 75+ living Human Agents through
+  6 consolidated tools (fodda_discover, fodda_search, fodda_brand_intel,
+  fodda_consult_expert, fodda_verify_claim, fodda_research). Standard-library-only
+  Python plugin with zero third-party dependencies. Disclosure — sends HTTPS requests
+  with tool arguments to https://api.fodda.ai (or user-configured FODDA_API_BASE_URL)
+  using FODDA_API_KEY read via agent.secret_scope.get_secret(); billable endpoints
+  consume the account's Fodda plan allowance or return a non-retryable HTTP 402
+  upgrade/payment challenge.
+maintainer: fodda-ai
+tier: community
+category: tools
+docs_url: https://github.com/fodda-ai/hermes-plugin#readme
+requires_hermes: ">=0.21.5"
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - fodda_discover
+    - fodda_search
+    - fodda_brand_intel
+    - fodda_consult_expert
+    - fodda_verify_claim
+    - fodda_research
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - FODDA_API_KEY

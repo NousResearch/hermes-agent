@@ -16,11 +16,11 @@ from hermes_cli.memory_provider_migration import (
 )
 from hermes_cli.left_core_migration import rows as table
 from hermes_cli.left_core_migration.homes import (
-    _auth_store, _installed_for_good, _placed, _placed_copy_removed, _plugin_lists, _plugins_listed, _read_config,
+    _auth_store, _installed_for_good, _placed, _placed_copy_removed, _plugin_lists, _read_config, _tree_lists,
     plugin_present,
 )
 from hermes_cli.left_core_migration.rows import LeftCoreFeature, feature_in_use
-from hermes_cli.left_core_migration.hints import _platform_feature, _provider_feature, legacy_plugin_keys
+from hermes_cli.left_core_migration.hints import _platform_feature, _provider_feature
 from hermes_cli.left_core_migration.locks import _installs_held, startup_lock_wait
 from hermes_cli.left_core_migration.notices import _claim_notices, _queue_notice
 
@@ -275,7 +275,7 @@ def _pending(home: Path, *, say: Callable[[str], None], process_env: bool = Fals
         present = _installed_for_good(home, feature.plugin)
         # Core ran the feature despite that entry; the plugin the home has honours it, so the upgrade turns
         # it off. The disable stays.
-        kept_off = present and _plugins_listed(home, (feature.plugin, *legacy_plugin_keys(feature.plugin)))[1]
+        kept_off = present and _tree_lists(home, feature.plugin)[1]
         try:
             _record_migration(home, feature)
         except Exception as exc:

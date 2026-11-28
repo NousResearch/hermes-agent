@@ -53,4 +53,11 @@ def _normalize_error_context(
             parsed_reset_at = time.time() + retry_delay_seconds
     if parsed_reset_at is not None:
         normalized["reset_at"] = parsed_reset_at
+    # Trusted classifier-set allowance scope metadata. Preserved so model/allowance-scoped
+    # cooldowns survive normalization; unknown/absent scope still fails closed at the caller.
+    scope = error_context.get("allowance_scope")
+    if isinstance(scope, str) and scope.strip():
+        normalized["allowance_scope"] = scope.strip().lower()
+    if error_context.get("allowance_free_exempt") is True:
+        normalized["allowance_free_exempt"] = True
     return normalized

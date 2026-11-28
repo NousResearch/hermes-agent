@@ -43,15 +43,70 @@ def _is_glm_5_2_model(model: str | None) -> bool:
     return any(token in m for token in ("glm-5.2", "glm-5-2", "glm-5p2"))
 
 
-def _classify_go_error(error, *, status_code, message, **_):
-    """Go answers 429 for two different walls. ``GoUsageLimitError`` is the key's plan window
-    (5-hour/weekly/monthly) and must bench the key; the built-in pipeline already does that.
-    "Upstream request failed" is one model's upstream throttle: the key still serves every other
-    model, so benching it for the 429 hour starves the rest of the pool (aux tasks on another
-    model then see "no available entries")."""
+def _go_usage_limit_scope(body, message: str) -> str | None:
+    """Return the allowance scope for a Go plan-wall error, or None.
+
+    ``GoUsageLimitError`` is the account's paid subscription allowance (5-hour/weekly/monthly
+    window). It blocks paid Go routes sharing that subscription, but it is not evidence that an
+    independently eligible Go Free route on the same credential is exhausted. Free routes are
+    identified structurally (``:free`` suffix / ``stealth/`` prefix), never by hardcoded mutable
+    model names. Unknown scope stays credential-wide (fail closed).
+    """
+    if "gousagelimiterror" in message or "go usage limit exceeded" in message:
+        return "go_subscription_paid"
+    err = body.get("error") if isinstance(body, dict) else None
+    if isinstance(err, dict):
+        etype = str(err.get("type") or "").lower()
+        if "gousagelimit" in etype:
+            return "go_subscription_paid"
+    if isinstance(body, dict):
+        btype = str(body.get("type") or "").lower()
+        if "gousagelimit" in btype:
+            return "go_subscription_paid"
+    return None
+
+
+def _classify_go_error(error, *, status_code, message, body=None, **_):
+    """Go answers 429 for two different walls. ``GoUsageLimitError`` is the key's paid
+    subscription allowance window (5-hour/weekly/monthly): bench paid subscription routes, but
+    keep independently eligible free routes selectable on the same key. "Upstream request failed"
+    is one model's upstream throttle: the key still serves every other model."""
     if status_code == 429 and "upstream request failed" in message:
         return {"reason": "upstream_rate_limit", "should_fallback": True}
+    scope = _go_usage_limit_scope(body or {}, message)
+    if scope is not None:
+        ctx = {"allowance_scope": scope, "allowance_free_exempt": True}
+        return {"reason": "billing", "retryable": False, "should_rotate_credential": True,
+                "should_fallback": True, "error_context": ctx}
     return None
+
+
+def _classify_zen_error(error, *, status_code, message, body=None, **_):
+    """Zen wallet exhaustion blocks wallet-backed routes on the same credential.
+
+    Only an independently authorized zero-cost route may remain eligible; structural
+    free naming is not authorization evidence, so we do not set ``allowance_free_exempt``.
+    Unknown/ambiguous billing falls through to generic classification (fail closed).
+    """
+    if status_code != 402:
+        return None
+    b = body if isinstance(body, dict) else {}
+    err = b.get("error") if isinstance(b.get("error"), dict) else {}
+    err_type = str(err.get("type") or b.get("type") or "").lower()
+    msg = (message or "").lower()
+    err_msg = str(err.get("message") or "").lower()
+    text = f"{msg} {err_msg} {err_type}"
+    wallet_signals = (
+        "creditsexhaustederror" in text
+        or "insufficient balance" in text
+        or "insufficient_balance" in text
+        or "wallet" in err_type
+    )
+    if not wallet_signals:
+        return None
+    ctx = {"allowance_scope": "zen_wallet"}
+    return {"reason": "billing", "retryable": False, "should_rotate_credential": True,
+            "should_fallback": True, "error_context": ctx}
 
 
 class OpenCodeGoProfile(ProviderProfile):
@@ -130,7 +185,7 @@ class OpenCodeZenProfile(ProviderProfile):
 opencode_zen = OpenCodeZenProfile(
     name="opencode-zen", aliases=("opencode", "opencode_zen", "zen"), env_vars=("OPENCODE_ZEN_API_KEY",),
     base_url="https://opencode.ai/zen/v1", default_headers=LazyHeaders(_ATTRIBUTION_HEADERS),
-    default_aux_model="gemini-3-flash",
+    default_aux_model="gemini-3-flash", classify_api_error=_classify_zen_error,
 )
 
 opencode_go = OpenCodeGoProfile(

@@ -849,15 +849,17 @@ class WebhookAdapter(BasePlatformAdapter):
         return "accepted"
 
     async def _finalize_delivery(self, event, authority, receipt):
-        from hermes_state_runtime import get_session_admission
+        from dataclasses import asdict
+        from gateway.platforms.api_server_store import authority_store
         try:
-            row = get_session_admission(authority.db, admission_id=receipt.admission_id)
-            if row['status'] in {'queued', 'started'}:
+            admissions = authority_store(authority).admissions
+            row = admissions.get(admission_id=receipt.admission_id)
+            if row.status in {'queued', 'started'}:
                 waiter = authority.waiters.setdefault(receipt.admission_id,
                     asyncio.get_running_loop().create_future())
                 await asyncio.shield(waiter)
-                row = get_session_admission(authority.db, admission_id=receipt.admission_id)
-            event._webhook_receipt = (authority, authority._receipt(row))
+                row = admissions.get(admission_id=receipt.admission_id)
+            event._webhook_receipt = (authority, authority._receipt(asdict(row)))
             await self._end_webhook_session(event, event.source.chat_id)
         except Exception:
             logger.exception("[webhook] Could not finalize admitted delivery %s", receipt.admission_id)
@@ -1041,11 +1043,16 @@ class WebhookAdapter(BasePlatformAdapter):
         """Route response to another platform (telegram, discord, etc.)."""
         if not self.gateway_runner:
             return SendResult(success=False, error="No gateway runner for cross-platform delivery")
+        profile = delivery.get("profile")
         try:
             target_platform = Platform(platform_name)
         except ValueError:
-            return SendResult(success=False, error=f"Unknown platform: {platform_name}")
-        profile = delivery.get("profile")
+            from hermes_cli.left_core_migration import platform_install_hint
+            from hermes_cli.profiles import get_profile_dir
+            # The routed profile's plugin state and commands, read from its home: entering its runtime scope
+            # here would resolve its secrets on the event loop just to word an error.
+            hint = platform_install_hint(platform_name, get_profile_dir(profile) if profile else None)
+            return SendResult(success=False, error=f"Unknown platform: {platform_name}{hint}")
         if not (adapter := self._find_adapter(target_platform, profile)):
             return SendResult(success=False, error=f"Platform {platform_name} not connected")
         extra = delivery.get("deliver_extra", {})

@@ -296,6 +296,8 @@ class GatewayInboundMixin(
         _paused_notice = _estop_paused_reply()
         if _paused_notice is None or self._hm_estop_turn_allowed(event, source):
             return None
+        if self._mute_drops(event):
+            return ""  # blocked, and a muted chat gets no pause notice either
         if getattr(event, "_heartbeat_session_id", None):
             logger.debug("Heartbeat turn dropped by global emergency stop")
             return ""
@@ -712,29 +714,36 @@ class GatewayInboundMixin(
                 authority.fence_route(_quick_key)
             return
         from gateway.session_contract import SessionActor, SessionRef
-        from hermes_state_runtime import RuntimeStoreError, list_session_admissions
+        from gateway.session_persistence import authority_persistence
+        from persistence.core.errors import AuthorityRefusal, StoreUnavailable
         ref = SessionRef(authority.profile_id, sid)
         actor = SessionActor('messaging-control', authority.profile_id,
                           frozenset({'session:submit', 'session:control'}), 'busy-command')
-        rows = await asyncio.to_thread(list_session_admissions, authority.db, session_id=sid)
+        if (store := authority_persistence(authority)) is None:
+            raise StoreUnavailable(f"no storage handle for {authority.profile_id}")
+        rows = await asyncio.to_thread(store.admissions.list, session_id=sid)
         # A FIFO paused on a lost (``unknown``) turn is the operator's to resume: its pause notice
         # promised the queued followers stay saved, so a /new from the chat leaves them queued.
-        paused = any(row['status'] == 'unknown' for row in rows)
+        paused = any(row.status == 'unknown' for row in rows)
         if not paused:
             # Input (and a command's turn) that arrived before this and is not committed yet never
             # commits after it; one that committed before the fence is in the second listing and
             # cancelled below. A paused FIFO keeps both, like its queued followers.
             authority.fence_route(_quick_key)
-            rows = await asyncio.to_thread(list_session_admissions, authority.db, session_id=sid)
+            if (ordered := getattr(authority, '_ordered_writes', None)) is not None:
+                # An input that passed the fence before it moved commits before the listing, which cancels it.
+                async with ordered:
+                    pass
+            rows = await asyncio.to_thread(store.admissions.list, session_id=sid)
         for row in [] if paused else rows:
-            if row['status'] == 'queued' and row['principal_id'].startswith('messaging:'):
+            if row.status == 'queued' and row.principal_id.startswith('messaging:'):
                 # Claimed meanwhile (stale_generation): it runs as main's post-claim race does.
-                with suppress(RuntimeStoreError):
-                    await authority.cancel_queued(actor, ref, row['admission_id'])
+                with suppress(AuthorityRefusal):
+                    await authority.cancel_queued(actor, ref, row.admission_id)
         handle = authority._handle(ref)
         if handle.execution_state == 'running':
             # Settled meanwhile (stale_generation): there is no claimed turn left to stop.
-            with suppress(RuntimeStoreError):
+            with suppress(AuthorityRefusal):
                 await authority.interrupt(actor, ref, handle.execution_generation)
 
     def _hm_in_telegram_grace(self, event: MessageEvent, source: SessionSource, _quick_key: str) -> bool:
@@ -1224,6 +1233,25 @@ class GatewayInboundMixin(
             _reply = await self._hm_slash_confirm_reply(event, _quick_key)
         return _reply
 
+    async def _hm_pre_turn_intercepts(
+        self, event: MessageEvent, source: SessionSource, _quick_key: str, is_internal: bool
+    ) -> tuple[bool, Optional[str]]:
+        """``(True, reply)`` when a person's message ends here, before every turn path (authority
+        FIFO, busy steer/interrupt, idle): a pending-reply intercept answered it, or ``/mute``
+        drops it (``reply`` None). Answers to a prompt Hermes is waiting on (clarify, confirm, a
+        bare yes/no to a blocking approval) pierce the mute, so the running turn never hangs on
+        them; commands pierce it too. Internal events skip both, so completions are never lost."""
+        if is_internal:
+            return False, None
+        _reply = await self._hm_pending_reply_intercepts(event, source, _quick_key)
+        if _reply is not None:
+            return True, _reply
+        if not self._mute_drops(event):
+            return False, None
+        if self._is_session_running(_quick_key):
+            await self._route_plaintext_approval_while_busy(event, _quick_key)
+        return True, None
+
     async def _hm_dispatch_idle_commands(
         self, event: MessageEvent, source: SessionSource, _quick_key: str
     ) -> tuple[bool, Optional[str]]:
@@ -1286,7 +1314,7 @@ class GatewayInboundMixin(
     ) -> tuple[bool, Optional[str]]:
         """``(True, reply)`` when the routed profile's session authority owned this message
         (preempted, plugin-consumed or admitted to its durable FIFO); ``(False, None)`` to continue
-        on the in-process path. Raises ``RuntimeStoreError('profile_mismatch')`` for a scope this
+        on the in-process path. Raises ``AuthorityRefusal('profile_mismatch')`` for a scope this
         process does not serve."""
         # The message handler entered the routed profile's scope; its authority owns this turn.
         from gateway.session_authorities import active_authority
@@ -1306,8 +1334,8 @@ class GatewayInboundMixin(
         if (authority is None and not is_internal and not event.get_command()
                 and getattr(self, 'session_authority', None) is not None):
             # Scoped to a home this process does not serve: never fall back to the launch ledger.
-            from hermes_state_runtime import RuntimeStoreError
-            raise RuntimeStoreError('profile_mismatch')
+            from persistence.core.errors import AuthorityRefusal
+            raise AuthorityRefusal('profile_mismatch')
         return False, None
 
     async def _hm_admit_to_fifo(
@@ -1367,8 +1395,8 @@ class GatewayInboundMixin(
             return _paused_notice
 
         _quick_key = self._session_key_for_source(source)
-        _reply = None if is_internal else await self._hm_pending_reply_intercepts(event, source, _quick_key)
-        if _reply is not None:
+        _answered, _reply = await self._hm_pre_turn_intercepts(event, source, _quick_key, is_internal)
+        if _answered:
             return _reply
 
         _owned, _authority_reply = await self._hm_authority_admission(event, source, _quick_key, is_internal)
@@ -1927,7 +1955,7 @@ class GatewayInboundMixin(
         Description *and* local cache path are injected so the model understands the image without
         a tool call and can re-examine it with vision_analyze."""
         from tools.vision_tools import vision_analyze_tool
-        from agent.memory_context import sanitize_context
+        from session_rules.turns import sanitize_context
 
         analysis_prompt = (
             "Concisely describe this image in 2-4 sentences "

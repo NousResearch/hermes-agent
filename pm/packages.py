@@ -96,7 +96,7 @@ class BinaryPackage(Package):
         binary = self.binary(entry, target)
         if binary is None:
             return "no binary_rel for this target"
-        reason = self._binary_reason(binary, entry, target)
+        reason = self._binary_reason(binary, entry, target) or self.native_abi_reason(target)
         if reason:
             return reason
         if not self.probe_version or target != current_target():
@@ -417,20 +417,11 @@ def uv_cache_path() -> Path:
     return get_default_hermes_root() / "cache" / "uv"
 
 
-def uv_cache_dir() -> Path:
-    """The hermes-owned uv cache: machine-scoped and shared (keyed by
-    content — two profiles reuse one cache), anchored to the DEFAULT
-    hermes root like partials_root(). A bundle ships a seeded copy at
-    the payload root (uv-cache/); the first call under each uv.lock
-    merges it into the writable machine cache (the read-only payload
-    can't serve uv's working cache), and a warm `uv sync --offline`
-    from it is near-free (probed: 0.4s vs 1.2s cold) — the blow-away-
-    on-update contract depends on it. uv's default cache location is
-    per-user/platform-opinionated and never used by pm."""
+def _uv_cache_seed() -> tuple[Path, str, Path]:
+    """The ``.seeded`` marker, the seed still to merge ("" once merged), and the payload cache."""
     from pm.paths import repo_root, store_root
 
-    machine_cache = uv_cache_path()
-    marker = machine_cache / ".seeded"
+    marker = uv_cache_path() / ".seeded"
     # The marker names the lock whose payload was merged. An update ships a new payload cache for
     # a new lock; a bare "done" marker skipped it forever, so plugin rebuilds fetched the new pins
     # from the network (and built sdists where the index has no wheel for the target).
@@ -449,7 +440,58 @@ def uv_cache_dir() -> Path:
         current = marker.read_text(encoding="utf-8-sig").strip() == seed
     except OSError:
         current = False
-    if not current:
+    return marker, ("" if current else seed), payload_cache
+
+
+def uv_cache_seed_bytes() -> int:
+    """Disk the next ``uv_cache_dir()`` merge would take, read without writing; 0 once merged.
+
+    Counts what ``_copy_seed_file`` would copy (a destination of the same size is done), each
+    file rounded up to a 4 KiB block: uv's unpacked archives are mostly small files.
+    """
+    _, pending, payload_cache = _uv_cache_seed()
+    if not pending or not payload_cache.is_dir():
+        return 0
+    seeded = long_root(uv_cache_path())
+    root = Path(os.path.realpath(payload_cache))
+    total = 0
+    # As in _seed_entry: a link within the cache is recreated, not copied, but a link out of it
+    # (a file the bundle ships once, in its venv) is copied, so its target's bytes count. A
+    # linked directory is never followed.
+    for dirpath, _, filenames in os.walk(payload_cache):
+        relative = os.path.relpath(dirpath, payload_cache)
+        for name in filenames:
+            source = Path(dirpath) / name
+            if (relative == "." and name == ".seeded") or (
+                source.is_symlink() and Path(os.path.realpath(source)).is_relative_to(root)
+            ):
+                continue
+            try:
+                size = source.stat().st_size
+            except OSError:
+                continue  # a dangling link out of the cache: nothing to size
+            try:
+                if os.stat(os.path.join(seeded, relative, name)).st_size == size:
+                    continue
+            except OSError:
+                pass
+            total += -(-size // 4096) * 4096
+    return total
+
+
+def uv_cache_dir() -> Path:
+    """The hermes-owned uv cache: machine-scoped and shared (keyed by
+    content — two profiles reuse one cache), anchored to the DEFAULT
+    hermes root like partials_root(). A bundle ships a seeded copy at
+    the payload root (uv-cache/); the first call under each uv.lock
+    merges it into the writable machine cache (the read-only payload
+    can't serve uv's working cache), and a warm `uv sync --offline`
+    from it is near-free (probed: 0.4s vs 1.2s cold) — the blow-away-
+    on-update contract depends on it. uv's default cache location is
+    per-user/platform-opinionated and never used by pm."""
+    machine_cache = uv_cache_path()
+    marker, seed, payload_cache = _uv_cache_seed()
+    if seed:
         # Seed from a shipped bundle cache when present (payload root =
         # store_root().parent on a sealed install). Record completion ONLY after a clean copy: a
         # partial seed that marked itself done would never be retried, and every later offline
@@ -585,7 +627,7 @@ class Venv(StatePackage):
                 validate_environment(venv_command(project, candidate, ("-I",)),
                                      env=dict(environment.env), cwd=resolved_lock.parent)
         except BaseException:
-            shutil.rmtree(generation, ignore_errors=True)
+            shutil.rmtree(long_root(generation), ignore_errors=True)
             raise
         (generation / ".lease-managed").touch()
         return {"environment": candidate, "resolved_lock": resolved_lock}
@@ -1024,6 +1066,29 @@ class Ffmpeg(_BionicDebArm, BinaryPackage, DebPackage):
         return martin_riedl_versions(target)
 
 
+def stage_python_vcruntime(package_name: str, store: Store, staged: Path, target: str) -> None:
+    """Copy target's vcruntime140.dll from the pinned Python entry into ``staged``."""
+    from pm.install import _installed_location, _lockfile
+    from pm.registry import get_package
+
+    python = get_package("python")
+    lockfile = _lockfile()
+    # The staging store's own python first: a bundle build verified it there, whatever the runtime store holds.
+    location = (_installed_location(python, lockfile, target, roots=(store.root,))
+                or _installed_location(python, lockfile, target))
+    fact = location[0].get("python") if location is not None else None
+    if fact is None:
+        raise InstallError(
+            package_name,
+            f"{target} {package_name} needs vcruntime140.dll from python, which is not installed",
+        )
+    runtime = location[1].entry(fact["entry"]) / "vcruntime140.dll"
+    if not runtime.is_file():
+        raise InstallError(package_name, f"python's entry has no {runtime.name}")
+    # App-local copy: the Windows loader searches the exe's folder first, and the entry digest covers it.
+    shutil.copy2(runtime, staged / runtime.name)
+
+
 @register
 class Ripgrep(BinaryPackage):
     name = "ripgrep"
@@ -1035,26 +1100,15 @@ class Ripgrep(BinaryPackage):
 
     def stage(self, store: Store, staged: Path, version: str, target: str) -> None:
         super().stage(store, staged, version, target)
-        if target != "win32-arm64":
-            return
-        from pm.install import _installed_location, _lockfile
-        from pm.registry import get_package
-
-        python = get_package("python")
-        location = _installed_location(python, _lockfile(), target)
-        fact = location[0].get("python") if location is not None else None
-        if fact is None:
-            raise InstallError(self.name, "ARM64 rg.exe needs vcruntime140.dll from python, which is not installed")
-        runtime = location[1].entry(fact["entry"]) / "vcruntime140.dll"
-        if not runtime.is_file():
-            raise InstallError(self.name, f"python's entry has no {runtime.name}")
-        # App-local copy: the loader searches the exe's own folder first, and
-        # the entry digest is recorded over it.
-        shutil.copy2(runtime, staged / runtime.name)
+        if target == "win32-arm64":
+            stage_python_vcruntime(self.name, store, staged, target)
 
     def verify(self, entry: Path, target: str) -> str:
         if target == "linux-arm64-bionic":
             return Package.verify(self, entry, target)
+        # Ahead of the probe: without the DLL, rg.exe --version can sit on the loader's missing-DLL dialog.
+        if target == "win32-arm64" and not (entry / "vcruntime140.dll").is_file():
+            return "vcruntime140.dll is missing beside rg.exe"
         return super().verify(entry, target)
 
     def fetch_url(self, version: str, target: str) -> str:
@@ -1133,7 +1187,14 @@ class CuaDriver(BinaryPackage):
         )
 
     def latest_versions(self, target: str, locked=None) -> list[str]:
-        return github_release_tags("trycua/cua", strip_prefix="cua-driver-rs-v")
+        # trycua flags EVERY cua-driver-rs-v* release as a GitHub prerelease,
+        # including its stable channel (verified 2026-09-28: all 19
+        # stable-shaped tags carry prerelease=true, and the repo's
+        # /releases/latest points at sandbox releases instead), so the
+        # default filter would return [] and freeze the pin forever. The
+        # nightly-*/sandbox tags still never survive the version-shape
+        # filter in github_release_tags.
+        return github_release_tags("trycua/cua", strip_prefix="cua-driver-rs-v", include_prereleases=True)
 
     def stage(self, store: Store, staged: Path, version: str, target: str) -> None:
         flatten_single_dir(staged)
@@ -1411,6 +1472,7 @@ class LlamaCppCuda(LlamaCpp):
 
     name = "llamacpp-cuda"
     backend = "cuda"
+    minimum_glibc = {"linux-x64": (2, 38)}
     assets = {
         "win32-x64": "win-cuda-{toolkit}-x64",
         "win32-arm64": "win-cuda-{toolkit}-arm64",
@@ -1460,6 +1522,7 @@ class LlamaCppVulkan(LlamaCpp):
 class LlamaCppHip(LlamaCpp):
     name = "llamacpp-hip"
     backend = "hip"
+    minimum_glibc = {"linux-x64": (2, 38)}
     # Upstream renamed the ROCm archives to 10.0 at b10767 (cff184438e).
     assets = {
         "win32-x64": "win-rocm-10.0-x64",

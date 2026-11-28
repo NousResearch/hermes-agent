@@ -41,3 +41,48 @@ def test_anthropic_falls_back_to_curated_when_live_unavailable():
         result = M.provider_model_ids("anthropic")
 
     assert result == list(M._PROVIDER_MODELS["anthropic"])
+
+
+def test_curated_list_holds_only_direct_api_spellings():
+    """Curated direct-Anthropic ids are hyphens-only.
+
+    ``claude-fable-5.1`` is the OpenRouter/Nous slug for ``claude-fable-5-1``.
+    One dotted entry here listed the model twice in every picker, because the
+    curated+live merge keyed on the plain lowercase id.
+    """
+    curated = list(M._PROVIDER_MODELS["anthropic"])
+    assert [m for m in curated if "." in m] == []
+
+
+def test_dotted_curated_id_does_not_duplicate_its_live_hyphen_form():
+    """A dotted curated id folds onto the live hyphen id instead of duplicating it."""
+    live = ["claude-fable-5-1", "claude-opus-5-5"]
+    with patch.dict(M._PROVIDER_MODELS, {"anthropic": ["claude-fable-5.1", "claude-opus-5-5"]}), \
+            patch.object(M, "_fetch_anthropic_models", return_value=live):
+        result = M.provider_model_ids("anthropic")
+
+    folded = [m for m in result if m.replace(".", "-") == "claude-fable-5-1"]
+    assert len(folded) == 1, f"fable listed twice: {result}"
+    assert result.count("claude-opus-5-5") == 1
+
+
+def test_curated_list_carries_no_model_the_live_api_retired():
+    """Curated ids are unioned with live, so a retired id here never disappears.
+
+    ``claude-opus-4-20250514`` / ``claude-sonnet-4-20250514`` were retired by
+    Anthropic but stayed in every picker because of that union.
+    """
+    retired = {"claude-opus-4-20250514", "claude-sonnet-4-20250514"}
+    assert retired.isdisjoint(M._PROVIDER_MODELS["anthropic"])
+
+
+def test_curated_list_offers_the_current_lineup():
+    """The newest ids are curated, not left to a live endpoint that lags them.
+
+    The curated list exists precisely because ``/v1/models`` trails freshly
+    routed aliases, so omitting a shipped model makes it unselectable until
+    the live catalog catches up.
+    """
+    curated = set(M._PROVIDER_MODELS["anthropic"])
+    for model in ("claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1"):
+        assert model in curated, f"{model} missing from the curated Anthropic list"

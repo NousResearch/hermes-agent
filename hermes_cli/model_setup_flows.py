@@ -887,7 +887,7 @@ def _model_flow_anthropic(config, current_model=""):
     print()
 
     selected = _pick_model_or_prompt(
-        _PROVIDER_MODELS.get("anthropic", []), "Model name (e.g., claude-sonnet-4-20250514): ",
+        _PROVIDER_MODELS.get("anthropic", []), "Model name (e.g., claude-sonnet-5-5): ",
         current_model=current_model, confirm_provider="anthropic")
     # Clear base_url: resolve_runtime_provider() always hardcodes Anthropic's URL, and a
     # stale value can contaminate other providers on a later switch.

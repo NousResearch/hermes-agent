@@ -14,6 +14,28 @@ class CuratedFallbackModels(list[str]):
     treats it as a placeholder, never as the account's real catalog (#107391)."""
 
 
+def _model_dedup_key(model_id: str) -> str:
+    """Case-insensitive dedup key folded through the picker-search alias table, so a bare live wire
+    id and its curated public slug (Kimi ``k3`` / ``kimi-k3``) don't both survive a merge."""
+    key = str(model_id).strip().lower()
+    try:
+        from hermes_cli.model_search import model_alias_canonical
+        return model_alias_canonical(key)
+    except Exception:
+        return key
+
+
+def _anthropic_dedup_key(model_id: str) -> str:
+    """Dedup key for the direct-Anthropic curated+live merge, folding ``.`` into ``-``.
+
+    Direct-API ids are hyphens-only (``claude-fable-5-1``); the dotted spelling
+    (``claude-fable-5.1``) is the OpenRouter/Nous slug for the same model. The
+    plain lowercase key treats them as two models, so a single dotted entry in
+    the curated list above listed that model twice in every picker.
+    """
+    return _model_dedup_key(model_id).replace(".", "-")
+
+
 # Fallback OpenRouter snapshot used when the live catalog is unavailable, as
 # ``(model_id, description shown in menus)``. ``:free`` SKUs are described "free".
 _OPENROUTER_DESCRIPTIONS = {
@@ -263,11 +285,19 @@ _PROVIDER_MODELS: dict[str, list[str]] = _CuratedCatalog({
     "minimax": list(_MINIMAX_MODELS),
     "minimax-oauth": ["MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.7-highspeed"],
     "minimax-cn": list(_MINIMAX_MODELS),
+    # Direct Anthropic API ids use HYPHENS (claude-fable-5-1); the dotted form
+    # (claude-fable-5.1) is the OpenRouter/Nous slug and belongs only in the
+    # aggregator lists above. Mixing it in here made the picker show the same
+    # model twice, because _anthropic_catalog merges curated+live on a plain
+    # lowercase key that does not fold "." and "-" together.
+    # Keep this list to models /v1/models actually returns: it is merged as a
+    # union with the live catalog, so a retired id listed here never goes away.
     "anthropic": [
-        "claude-fable-5-2", "claude-fable-5.1", "claude-fable-5", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5",
+        "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-opus-5-5", "claude-opus-5",
+        "claude-sonnet-5-5", "claude-sonnet-5", "claude-haiku-5-5",
         "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
         "claude-sonnet-4-6", "claude-opus-4-5-20251101", "claude-sonnet-4-5-20250929",
-        "claude-opus-4-20250514", "claude-sonnet-4-20250514", "claude-haiku-4-5-20251001",
+        "claude-haiku-4-5-20251001",
     ],
     "deepseek": ["deepseek-flash", "deepseek-v4-pro"],
     "xiaomi": [

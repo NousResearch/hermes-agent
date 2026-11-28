@@ -600,6 +600,16 @@ def _pool_error_context(agent, classified: Any, error_context: Any) -> Any:
             **_usage_window_reset_context(agent)}
 
 
+def _fallback_on_usage_window() -> bool:
+    """Whether the user opted in to switching providers on a usage-window 402."""
+    try:
+        from hermes_cli.config import load_config_readonly
+        fallback = load_config_readonly().get("fallback")
+    except Exception:
+        return False
+    return isinstance(fallback, dict) and fallback.get("on_usage_window") is True
+
+
 def _usage_window_reset_context(agent) -> dict[str, float]:
     """``{"reset_at": epoch s}`` for a usage-window 402: when the refused allowance frees up, from the usage
     headers the 402 carried (the API's error body has no reset). Empty when the state names none, so the
@@ -1905,7 +1915,9 @@ def route_classified_error(
     _should_fallback = (
         (is_rate_limited and _wrapped_output_cap_budget is None)
         or (_is_transport_failure and retry_count >= 2)
-    ) and not _err_ctx.get("usage_window") and not _err_ctx.get("hook_declines_fallback")  # never switch models on a plan limit or hook opt-out
+    ) and not _err_ctx.get("hook_declines_fallback") and (
+        not _err_ctx.get("usage_window") or _fallback_on_usage_window()
+    )
     if _should_fallback and agent._fallback_index < len(agent._fallback_chain):
         # No eager fallback while credential pool rotation may recover. Exception: an
         # upstream-aggregator 429 — the pool can't help, always fall back.
@@ -1917,6 +1929,9 @@ def route_classified_error(
         if not pool_may_recover:
             agent._buffer_diagnostic_status(_eager_fallback_status(classified, _is_upstream, _is_transport_failure))
             reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
+            if reset_at is None and _err_ctx.get("usage_window"):
+                # Bench the refused model until the plan resets, not just the default cooldown.
+                reset_at = _usage_window_reset_context(agent).get("reset_at")
             if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
                 return _fallback_break()
 

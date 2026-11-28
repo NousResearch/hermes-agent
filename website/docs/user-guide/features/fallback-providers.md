@@ -49,6 +49,7 @@ fallback:
 | Key | Default | Effect |
 |-----|---------|--------|
 | `fallback.min_switch_reset_seconds` | `0` (off) | A rate-limited primary whose declared reset is sooner than this many seconds is not swapped for a fallback; the retry backoff waits out the window instead. |
+| `fallback.on_usage_window` | `false` (off) | A Nous usage-window plan limit (HTTP 402 `usage_window_and_credits_exhausted`) normally ends the turn, because picking another model is your call. With `true`, that 402 walks `fallback_providers` like a rate limit, and the primary is benched until the plan's reset, then used again. Useful for unattended gateway channels and cron jobs. |
 
 Gemini fallback entries accept `gemini`, `google`, `google-gemini`, and
 `google-ai-studio`. On Google's native API endpoint, all use the native Gemini

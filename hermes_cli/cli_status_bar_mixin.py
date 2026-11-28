@@ -92,13 +92,15 @@ class CLIStatusBarMixin:
         return "class:status-bar-warn", t("cli.status_bar.cache_cold")
 
     def _arm_cache_repaint(self, warm_until: float) -> None:
-        """One repaint just past ``warm_until`` (once per deadline), so the bar turns cold on time;
-        a keep-alive's later deadline is read on that repaint and arms the next one."""
+        """One repaint just past ``warm_until``, so the bar turns cold on time; a keep-alive's later deadline is
+        read on that repaint and re-arms. A new deadline replaces the pending timer: one sleeping thread at most."""
         app = getattr(self, "_app", None)
         if app is None or getattr(self, "_cache_repaint_at", None) == warm_until:
             return
         self._cache_repaint_at = warm_until
-        timer = threading.Timer(max(0.0, warm_until - time.time()) + 0.5, app.invalidate)
+        if (pending := getattr(self, "_cache_repaint_timer", None)) is not None:
+            pending.cancel()
+        timer = self._cache_repaint_timer = threading.Timer(max(0.0, warm_until - time.time()) + 0.5, app.invalidate)
         timer.daemon = True
         timer.start()
 

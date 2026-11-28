@@ -228,16 +228,24 @@ def publish_usage(turn, agent, *, record: bool = False) -> None:
 def idle_usage_publisher(owner, agent):
     """The agent's ``prompt_cache_callback`` for a local viewer's session: one ``session.usage`` frame on the
     session's own stream, which outlives the turn's execution, so a keep-alive between turns moves every
-    viewer's live/cold indicator (and the totals it billed) instead of leaving it to go cold at the old end."""
+    viewer's live/cold indicator (and the totals it billed) instead of leaving it to go cold at the old end.
+    An agent the session no longer runs (``/model``, ``/new`` evicted it mid-refresh) publishes nothing."""
     if owner is None:
         return None
     authority, session_id, _generation = owner
 
     def publish() -> None:
+        from gateway.session_contract import SessionRef
         live = authority.sessions.get(session_id)
-        if live is not None:
+        if live is not None and authority.agent(SessionRef(authority.profile_id, session_id)) is agent:
             live.event_stream.publish(session_id, usage_frame(usage_stats(agent)), event_type="session.usage")
     return publish
+
+
+def publish_cold_cache(live, session_id) -> None:
+    """Tell a session's viewers its prompt cache is cold now: a committed model switch, compaction or reset
+    rewrote the prefix, and the evicted agent that held the old window will publish nothing more."""
+    live.event_stream.publish(session_id, {"prompt_cache_warm_until": 0.0}, event_type="session.usage")
 
 
 _STORED_COUNTERS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")

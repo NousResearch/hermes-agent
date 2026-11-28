@@ -49,7 +49,9 @@ def test_model_commit_republishes_session_info(monkeypatch):
 
     _project_committed(authority, SessionRef("profile", "session"), "model", {})
 
-    assert published == [("session", {"model": "switched"}, "session.info")]
+    assert published[0] == ("session", {"model": "switched"}, "session.info")
+    # The switched route re-sends the whole prompt: every viewer's cache indicator goes cold now.
+    assert published[1:] == [("session", {"prompt_cache_warm_until": 0.0}, "session.usage")]
 
 
 @pytest.mark.platforms("linux")

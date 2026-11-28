@@ -2,8 +2,11 @@ import { JsonRpcGatewayError } from '@hermes/shared/json-rpc-channel'
 import { TUI_SESSION_MODEL_FLAG } from '@hermes/shared/slash-input'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import SLASH_EXEC from '../../../apps/shared/src/slash-exec-verdicts.json'
 import { createSlashHandler } from '../app/createSlashHandler.js'
 import { getOverlayState, resetOverlayState } from '../app/overlayStore.js'
+import { findSlashCommand } from '../app/slash/registry.js'
+import { tuiOffersSlashCommand } from '../app/slashOffer.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 import type * as EnvModule from '../config/env.js'
 import { applyLocale, resetLocale, t } from '../i18n/runtime.js'
@@ -1265,6 +1268,57 @@ describe('createSlashHandler', () => {
     await vi.waitFor(() => {
       expect(ctx.transcript.sys).toHaveBeenCalledWith(expect.stringContaining('demo title'))
     })
+  })
+
+  // The owner's truth for every registry name and alias (scripts/dump_slash_exec_verdicts.py): a
+  // command Ink offers and forwards to slash.exec must be one the owner runs; one it offers because
+  // Ink handles it must not forward the bare form anyway (bare /pet did, and was refused).
+  it('runs every registry command it offers on the shared gateway', async () => {
+    const catalog = {
+      canon: {},
+      categories: [],
+      commands: Object.fromEntries(Object.entries(SLASH_EXEC).map(([name, runs]) => [name, { slash_exec: runs }])),
+      pairs: [],
+      skillCount: 0,
+      sub: {}
+    }
+
+    const refused: string[] = []
+
+    for (const [command, ownerRuns] of Object.entries(SLASH_EXEC)) {
+      if (ownerRuns || !tuiOffersSlashCommand(command, catalog, findSlashCommand)) {
+        continue
+      }
+
+      resetUiState()
+      patchUiState({ sid: 'sid-offer' })
+
+      const gw = { ...buildGateway().gw, isCanonical: true }
+      const ctx = buildCtx({ gateway: { ...buildGateway(), gw }, local: { ...buildLocal(), catalog } })
+
+      // The mock context lacks a few UI-only hooks (`/image` attaches through the composer): such a
+      // handler stops in the client and forwards nothing, which is what this checks.
+      try {
+        createSlashHandler(ctx)(command)
+      } catch {
+        continue
+      }
+
+      await new Promise(resolve => setTimeout(resolve, 0))
+
+      const forwarded = gatewayWork(ctx).some(
+        ([method, params]) =>
+          (method === 'slash.exec' || method === 'command.dispatch') &&
+          `/${String((params as { command?: string; name?: string }).command ?? (params as { name?: string }).name ?? '')}`
+            .split(/\s+/)[0] === command
+      )
+
+      if (forwarded) {
+        refused.push(command)
+      }
+    }
+
+    expect(refused).toEqual([])
   })
 
   // A registry name the catalog leaves out of its palette (messaging-only `/platform`, `/pause`) is a

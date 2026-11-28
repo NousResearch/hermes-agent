@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import SLASH_EXEC from '../../../shared/src/slash-exec-verdicts.json'
+
 import {
   type CommandCatalogMeta,
   type CommandsCatalogLike,
@@ -377,6 +379,22 @@ describe('desktop slash command curation', () => {
     expect(desktopSlashUnavailableMessage('/subscription')).toBe('/subscription is managed from the desktop sidebar.')
     // User-activated extensions are never hidden.
     expect(isDesktopSlashSuggestion('/gif-search')).toBe(true)
+  })
+
+  // Every registry command the popover offers takes a route that runs: a local action, picker or
+  // RPC, or slash.exec on a command the owner runs (scripts/dump_slash_exec_verdicts.py). /platform
+  // is left out: it merges into /platforms in its own change.
+  it('runs every registry command it offers', () => {
+    rememberDesktopCommandsCatalog(undefined)
+
+    const refused = Object.entries(SLASH_EXEC)
+      .filter(([command]) => command !== '/platform' && isDesktopSlashSuggestion(command))
+      .filter(
+        ([command, ownerRuns]) => (resolveDesktopCommand(command)?.surface.kind ?? 'exec') === 'exec' && !ownerRuns
+      )
+      .map(([command]) => command)
+
+    expect(refused).toEqual([])
   })
 })
 

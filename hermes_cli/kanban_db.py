@@ -1,4 +1,4 @@
-# health: allow FILE_LINES -- sentinel constants and dispatch primitives exceed 2000 lines; new code only added per-feature
+# health: allow FILE_LINES -- the needs_input booking (PR #161030, #160963) adds sentinel/dispatch code; these primitives already exceeded 2000 lines
 """SQLite-backed Kanban board shared across profiles (the cross-profile coordination primitive).
 
 Lives under the shared Hermes root: ``default`` board DB at ``<root>/kanban.db`` (pre-boards

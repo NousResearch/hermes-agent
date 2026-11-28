@@ -11,7 +11,7 @@ TRANSIENT_PROVIDER_REASONS = frozenset({
 TERMINAL_PROVIDER_REASONS = frozenset({
     "auth", "auth_permanent", "model_not_found", "ssl_cert_verification", "upstream_blocked",
 })
-# Consent refusal detection (#160963 review round 1): the gate's OWN return text is the
+# Consent refusal detection (#160963): the gate's OWN return text is the
 # authority. ``turn_finalizer`` stamps ``consent_refused`` on the turn result from the
 # turn's gate-refused tool results (``make_tool_result_message`` classifies them, anchored
 # on ``BLOCKED`` + ``NOT consented`` — every approval/protected-write gate emits both), so
@@ -40,7 +40,7 @@ def turn_exit_code(
         return 130
     if kanban_worker:
         # Provider walls keep their old gate (failed/partial/completed=False turns only):
-        # a completed turn with a stale ``failure_reason`` still exits 0 (round-2 review).
+        # a completed turn with a stale ``failure_reason`` still exits 0 (#160963).
         failed_turn = bool(result.get("failed") or result.get("partial")
                            or result.get("completed") is False)
         reason = result.get("failure_reason")

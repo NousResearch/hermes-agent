@@ -1,4 +1,4 @@
-# health: allow FILE_LINES -- dispatcher primitives exceed 2000 lines; new code only added per-feature
+# health: allow FILE_LINES -- the needs_input booking (PR #161030, #160963) adds dispatch code; these primitives already exceeded 2000 lines
 """Dispatcher: crash/stale/orphan detection, failure accounting and the respawn circuit breaker, memory-aware concurrency caps, the one-shot ``dispatch_once`` pass, worker spawning (``_default_spawn``), worker-log rotation and the long-lived ``run_daemon`` loop.
 
 Split out of ``hermes_cli.kanban_db``; origin-resident helpers are reached
@@ -1070,13 +1070,10 @@ class _DeadWorker:
     @property
     def run_outcome(self) -> str:
         # A rate-limited requeue is recorded as ``rate_limited`` so board history
-        # doesn't show a phantom crash for a quota wall.
-        # A consent refusal is recorded as ``needs_input`` so the card is blocked
-        # with the correct kind and the refusal reason surfaced.
+        # doesn't show a phantom crash for a quota wall. A consent refusal's run is
+        # ended by block_task itself (outcome ``blocked``), so no run_outcome maps it.
         if self.rate_limited:
             return "rate_limited"
-        if self.needs_input:
-            return "needs_input"
         return "crashed"
 
 
@@ -1166,8 +1163,8 @@ def _classify_dead_worker_exit(
         return _DeadWorker(
             kind, code,
             f"pid {pid} ended on a consent refusal — blocked as needs_input (headless workers cannot answer approval prompts)",
-            "needs_input",
-            {"pid": pid, "claimer": claimer, "exit_code": code, "consent_required": True},
+            "blocked",
+            {"pid": pid, "claimer": claimer, "exit_code": code},
             needs_input=True,
         )
     if kind == "nonzero_exit":
@@ -1238,7 +1235,7 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
                 # detect_crashed_workers) transitions the still-``running`` card itself,
                 # fenced on the dead run. Restoring first would strand a review-lane card
                 # in ``review`` — a status block_task cannot transition — and open a
-                # ready window a fresh claim could slip into (#161030 review round 1).
+                # ready window a fresh claim could slip into (#161030, #160963).
                 sweep.needs_input_details.append((
                     row["id"], pid, _kb._current_run_id(conn, row["id"]), row["assignee"], dead))
                 continue
@@ -1392,14 +1389,14 @@ def detect_crashed_workers(conn: sqlite3.Connection, board: Optional[str] = None
         # Surface the refusal sentence: prefer the sentence that names the refusal over
         # whatever fragment the log tail starts with.
         worker_output = dead.event_payload.get("worker_output", "")
-        if not worker_output:
-            # Fallback: parse from error_text after WORKER_OUTPUT_SEP.
-            parts = dead.error_text.split(WORKER_OUTPUT_SEP, 1)
-            worker_output = parts[1] if len(parts) > 1 else ""
         sentences = [s.strip() for s in worker_output.split(". ") if s.strip()]
         refusal_reason = next(
             (s + "." for s in sentences if "BLOCKED" in s or "consent" in s.lower()),
             (sentences[0] + ".") if sentences else "consent refusal.")
+        # Unblocking alone cannot clear the gate: the human must answer it, change the
+        # task, or change the approvals mode — say so on the block itself (#160963).
+        refusal_reason += (" Unblocking alone re-runs into the same gate: do the write "
+                           "yourself, change the task, or set the approvals mode.")
         # No failure budget, no breaker trip: the refusal is a human-resolvable condition.
         if not _kb.block_task(conn, task_id, kind="needs_input", reason=refusal_reason,
                               expected_run_id=run_id):
@@ -1416,6 +1413,10 @@ def detect_crashed_workers(conn: sqlite3.Connection, board: Optional[str] = None
             conn.execute(
                 "UPDATE tasks SET last_failure_error = ? WHERE id = ?",
                 (dead.error_text[:500], task_id))
+        # A second refusal routes to ``triage`` (the block-loop breaker) — report the
+        # status block_task actually landed, not the kind it was asked for.
+        landed = conn.execute(
+            "SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()
         sweep.exited_hook_payloads.append({
             "task_id": task_id,
             "assignee": assignee,
@@ -1423,8 +1424,7 @@ def detect_crashed_workers(conn: sqlite3.Connection, board: Optional[str] = None
             "worker_pid": pid,
             "exit_kind": dead.kind,
             "exit_code": dead.code,
-            # The run closes as ``blocked`` (block_task's own outcome), typed needs_input.
-            "outcome": "blocked",
+            "outcome": _kb._row_get(landed, "status") if landed else "blocked",
             "block_kind": "needs_input",
             "retry_status": _kb._retry_status_for_run(conn, task_id, run_id),
         })

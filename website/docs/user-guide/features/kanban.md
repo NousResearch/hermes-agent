@@ -591,8 +591,13 @@ re-spawning into the same wall until `kanban.failure_limit` / `max_retries`
 is spent. Both lanes get the same booking: a reviewer worker that dies on a
 revoked key parks the card exactly like an implementer. `hermes kanban show`
 surfaces it as *Provider rejected this profile's credential or model — blocked
-after one attempt*; fix the assignee profile's provider (`hermes -p <profile>
-auth` / `setup`), then `hermes kanban unblock <id>`. The worker also writes its exit code as the
+after one attempt*; fix the assignee profile's provider (`hermes -p <profile>`
+auth` / `setup`), then `hermes kanban unblock <id>`. A consent refusal — an
+approval prompt or protected-write gate no headless worker can answer — exits
+`79` instead: the dispatcher blocks the card as `needs_input` with the gate's
+refusal in the block reason and spends no retry budget, because only a human
+answer heals it (unblocking alone re-runs into the same gate — do the write
+yourself, change the task, or set the approvals mode). The worker also writes its exit code as the
 last line of its own log (`[kanban-worker-exit] rc=<code>`), so a per-tick
 `hermes kanban dispatch` process — which never reaped the worker and cannot
 read its exit status — books the same death the same way the gateway-embedded

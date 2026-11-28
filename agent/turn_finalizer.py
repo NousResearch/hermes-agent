@@ -745,8 +745,10 @@ def finalize_turn(
     # stream-recovered ``final_response`` is rebound the moment it is computed — BEFORE
     # the fallible tail-shaping / override / micro-compaction / persist calls — so a
     # raise in any of them can't drop text the user already saw (#95514, #8049).
+    consent_refused = False
+
     def _persist_step():
-        nonlocal final_response
+        nonlocal final_response, consent_refused
         _drop_transcript_scaffolding(agent, messages)
         final_response, _recovered_from_stream = _recover_final_from_stream(
             agent, final_response, interrupted, failed
@@ -760,6 +762,11 @@ def finalize_turn(
             final_response, _, _ = apply_llm_output_transform(agent, final_response, turn_id=turn_id, logger=logger)
             _store_rewrite_on_tail(agent, messages, _raw, final_response)
         _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream)
+        # Latch BEFORE any compaction can rebuild tool rows: the consent flag reads the
+        # stamped tool results, and micro-compaction rewrites them out from under the
+        # scan (#160963).
+        consent_refused = any(
+            isinstance(m, dict) and m.get("_consent_refusal") for m in messages)
         if not interrupted and not failed and not vetoed:
             _micro_compact_after_turn(agent, messages, final_response, logger, effective_task_id)
         agent._persist_session(messages, conversation_history)
@@ -828,9 +835,8 @@ def finalize_turn(
         "failed": failed,
         # A consent gate refused a tool call this turn (#160963): the flag is typed from
         # the gate's own tool results, so ``turn_exit_code`` books 79/needs_input from it
-        # instead of scanning the final text.
-        "consent_refused": any(
-            isinstance(m, dict) and m.get("_consent_refusal") for m in messages),
+        # instead of scanning the final text. Latched before compaction above.
+        "consent_refused": consent_refused,
         "partial": False,  # True only when stopped due to invalid tool calls
         "interrupted": interrupted,
         "response_transformed": _response_transformed,

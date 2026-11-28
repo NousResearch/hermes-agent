@@ -29,6 +29,7 @@ from agent.auxiliary_client import (
     extract_content_or_reasoning,
 )
 from agent.context_engine import ContextEngine, sanitize_memory_context
+from agent.tool_dispatch_helpers import gate_refusal_parts
 from agent.context_compressor_durable import DurableStateMixin
 from agent.context_compressor_prellm import PreLlmSkipMixin
 from agent.context_compressor_window import CompactionWindowMixin, summary_view
@@ -1887,11 +1888,7 @@ def _summarize_refused_tool_result(tool_name: str, args: dict, content: str) -> 
     ("ran ...", "wrote to ..."), which would turn a user's denial into a record of the action and
     drop the "do not retry" instruction. Strictly below _PRUNE_MIN_CHARS, like the clarify summary,
     so later prune passes keep it."""
-    payload = _json_dict(content)
-    status = payload.get("status")
-    error = payload.get("error") if isinstance(payload.get("error"), str) else ""
-    if not error and content.lstrip().startswith("BLOCKED"):
-        error = content.strip()
+    status, error = gate_refusal_parts(content)
     if status == "pending_approval":
         outcome = "awaiting the user's approval, not run"
     elif error and (status == "blocked" or error.lstrip().startswith("BLOCKED")):

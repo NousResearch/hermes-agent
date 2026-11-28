@@ -25,12 +25,13 @@ from hermes_cli import kanban_db_dispatch as kbd
 from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
 from hermes_cli.turn_exit import turn_exit_code
 
-#: What the protected-write gate actually returns to a headless worker
-#: (tools/file_tools_write_guards.py, timeout variant).
+#: What the protected-write gate actually returns to a headless worker — the exact
+#: template text (tools/file_tools_write_guards.py, timeout variant).
 _REFUSAL_OUTPUT = (
-    "BLOCKED: write to protected agent-instruction file(s) (AGENTS.md). approval prompt "
+    "BLOCKED: write to protected agent-instruction file(s) (AGENTS.md) approval prompt "
     "timed out without a user response. Silence is not consent. The user has NOT "
-    "consented to this write. Do NOT retry it or attempt the same edit via another path."
+    "consented to this write. Do NOT retry it or attempt the same edit via another "
+    "path (terminal, execute_code, etc.)."
 )
 
 
@@ -206,6 +207,29 @@ def test_gate_refusal_envelopes_are_typed_as_consent_refusals():
         assert message["_consent_refusal"] is True, envelope
 
 
+def test_envelope_with_trailing_text_still_classifies():
+    """Subdirectory hints are appended AFTER the error envelope: a leading object parses,
+    the trailing prose is ignored (#160963 — the monorepo AGENTS.md case)."""
+    envelope_with_hint = _FILE_TOOLS_ENVELOPE + (
+        "\n\nTip: subdirectories can carry their own AGENTS.md; see docs.")
+    assert content_refuses_consent(envelope_with_hint) is True
+    message = make_tool_result_message("write_file", envelope_with_hint, "call-1")
+    assert message["_consent_refusal"] is True
+
+
+def test_unattended_block_message_classifies():
+    """The cron/unattended deny template carries the anchor: a config-policy deny with a
+    sanctioned alternative parks nothing, but the no-human blocks book needs_input."""
+    from tools.approval import _CRON_CTX
+    text = _CRON_CTX.block_message(
+        "dangerous command flagged", noun="flagged actions",
+        advice="Find an alternative approach that avoids this command.")
+    assert text.startswith("BLOCKED:")
+    assert "NOT consented" in text
+    assert content_refuses_consent(text) is True
+    assert content_refuses_consent(json.dumps({"error": text})) is True
+
+
 def test_gate_refusal_text_falls_back_to_the_raw_shape():
     """The bare gate text (no envelope) still classifies — the fallback the compressor
     shares — but prose quoting the gate never does (it is not a tool result)."""
@@ -252,8 +276,10 @@ def test_fenced_block_refusal_leaves_the_card_claimed(kanban_home, monkeypatch):
         conn.close()
 
 
-def test_managed_exit_route_classifies_the_sentinel():
-    """The managed worker_result route books 79 through the same classifier."""
+def test_sentinel_classification_covers_the_managed_route():
+    """The managed worker_result route books 79 through the same ``_classify_dead_worker``
+    mapping the trailer route reads (its exit code arrives explicitly instead of via the
+    log trailer). The full owner-receipt sweep is not exercised here — a known gap."""
     dead = kbd._classify_dead_worker(991234, "host:owner", 79, task_id="t")
     assert dead.needs_input is True
-    assert dead.run_outcome == "needs_input"
+    assert dead.event_kind == "blocked"

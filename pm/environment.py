@@ -73,7 +73,9 @@ _BYTECODE_COMPILE_MARKER = "failed to bytecode-compile"
 # to ride the same path or repair/bootstrap never sees the retry signal, and so
 # does the build marker: a failed native build's traceback runs far past 2000
 # characters, and without it the failure reads as a fetch error, not a verdict.
-_STREAM_TAIL_MARKERS = _RESOLVER_MARKERS + (_BYTECODE_COMPILE_MARKER, *_BUILD_MARKERS)
+# The download markers ride it too: an online Windows sync promotes its seed
+# only on a download failure, and only when no resolver or build marker shows.
+_STREAM_TAIL_MARKERS = _RESOLVER_MARKERS + (_BYTECODE_COMPILE_MARKER, *_BUILD_MARKERS, *_HTTP_FAILURE_MARKERS)
 
 # Retries after purging corrupt cached packages. Each round must name a package
 # not purged before, so this bounds a cache with several damaged entries, never
@@ -223,8 +225,7 @@ def _run_streaming(command: list[str], *, cwd: Path, env: dict[str, str],
     pipe = proc.stdout
     assert isinstance(pipe, io.TextIOWrapper)  # Popen was given stdout=PIPE and text=True.
     tail = ""
-    conflict = ""
-    transport = ""
+    observed: dict[str, None] = {}  # every tail marker the stream showed, in order
     try:
         # A descendant can keep stdout open after proc exits. Nonblocking reads
         # bound that drain without leaving a thread stuck in readline()/close().
@@ -244,14 +245,10 @@ def _run_streaming(command: list[str], *, cwd: Path, env: dict[str, str],
                 continue
             text = decoder.decode(data, final=not data)
             if text:
-                # Preserve observed resolver/build/bytecode and transport markers
-                # independently even if verbose output evicts them past 2000 chars.
-                if not conflict or not transport:
-                    lowered = (tail + text).lower()
-                    if not conflict:
-                        conflict = next((marker for marker in _STREAM_TAIL_MARKERS if marker in lowered), "")
-                    if not transport:
-                        transport = next((marker for marker in _HTTP_FAILURE_MARKERS if marker in lowered), "")
+                # Remember each marker even after verbose output evicts it past 2000 chars.
+                # Scan across read boundaries, never retain the full log.
+                lowered = (tail + text).lower()
+                observed.update(dict.fromkeys(marker for marker in _STREAM_TAIL_MARKERS if marker in lowered))
                 tail = (tail + text)[-2000:]
                 output.write(text)
                 output.flush()
@@ -268,10 +265,9 @@ def _run_streaming(command: list[str], *, cwd: Path, env: dict[str, str],
         raise
     finally:
         pipe.close()
-    observed = [marker for marker in (conflict, transport) if marker]
     if any(marker not in tail.lower() for marker in observed):
         # Restore every observed marker, not only the missing ones: the room the prefix takes
-        # comes off the head of the tail, where the other marker may be sitting.
+        # comes off the head of the tail, where another marker may be sitting.
         prefix = "\n".join(observed) + "\n"
         tail = prefix + tail[-(2000 - len(prefix)):]
     return subprocess.CompletedProcess(command, code, "", tail)

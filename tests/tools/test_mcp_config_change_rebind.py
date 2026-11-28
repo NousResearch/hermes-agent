@@ -1,7 +1,7 @@
-"""A remote MCP server definition edited in config.yaml while the process runs must take effect on
-the next transport rebuild (#113907): ``run()`` used to keep its start-time dict forever, so a URL
-change (catalog migration, dashboard re-auth to a new endpoint) left the loop probing the old URL
-and its stale-URL OAuth provider evicted the fresh one built for the new URL."""
+"""An MCP server definition edited in config.yaml while the process runs must take effect on the
+next transport rebuild. ``run()`` keeps its start-time dict; HTTP re-reads url/auth (#113907) and
+stdio must re-read command/args/env/cwd the same way, or a parked server respawns the deleted
+command on every self-probe (#161114)."""
 
 import asyncio
 
@@ -43,6 +43,85 @@ def test_reconnect_adopts_changed_url_from_config_yaml(monkeypatch, tmp_path):
 
     asyncio.run(_scenario())
     assert seen == [(old["url"], old["url"], "oauth"), (new["url"], new["url"], "oauth")]
+
+
+@pytest.mark.no_isolate
+def test_stdio_rebuild_adopts_corrected_command_and_args(monkeypatch, tmp_path):
+    """A stdio server rebuilt after a failed spawn must re-read command/args/env/cwd.
+
+    ``run()`` keeps the dict it was started with, and ``_refresh_remote_config`` returned
+    that dict unchanged for non-HTTP transports. A parked server therefore respawned the
+    deleted command on every self-probe after the entry was corrected (#161114).
+    """
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from tools import mcp_tool_config
+    from tools.mcp_tool import MCPServerTask
+
+    old = {"command": "/old/venv/bin/python3", "args": ["reddit_mcp.py"], "cwd": "/old"}
+    new = {
+        "command": "/current/bin/hermes-env-python",
+        "args": ["reddit_mcp.py"],
+        "cwd": "/current",
+        "env": {"MCP_PROFILE": "default"},
+    }
+    disk = {"srv": dict(old)}
+    monkeypatch.setattr(mcp_tool_config, "_load_mcp_config", lambda: {k: dict(v) for k, v in disk.items()})
+    seen: list = []
+
+    class _Task(MCPServerTask):
+        async def _prepare_run(self, config):
+            self._config = config
+            return True
+
+        async def _run_stdio(self, config):
+            seen.append((config.get("command"), list(config.get("args") or []), config.get("cwd"), config.get("env")))
+            self._ready.set()
+            self.session = object()
+            self._session_proven = True
+            if len(seen) == 1:
+                disk["srv"] = dict(new)  # config.yaml corrected while the task stayed parked
+                return "reconnect"
+            self._shutdown_event.set()
+            return "shutdown"
+
+    async def _scenario():
+        await asyncio.wait_for(task.run(dict(old)), timeout=5)
+
+    task = _Task("srv")
+    asyncio.run(_scenario())
+    assert seen == [
+        (old["command"], old["args"], old["cwd"], None),
+        (new["command"], new["args"], new["cwd"], new["env"]),
+    ]
+    assert task._config["command"] == new["command"]
+    assert task._config["env"] == new["env"]
+
+
+@pytest.mark.no_isolate
+def test_stdio_refresh_adopts_args_only_and_keeps_an_unchanged_definition(monkeypatch, tmp_path):
+    """Args/env/cwd are transport-defining too: an args-only edit must be adopted, and a
+    definition that still matches (or is gone) must keep the running dict object."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from tools import mcp_tool_config
+    from tools.mcp_tool import MCPServerTask
+
+    running = {"command": "/bin/python3", "args": ["old.py"], "env": {"A": "1"}, "cwd": "/work",
+               "connect_timeout": 5}
+    task = MCPServerTask("srv")
+    task._config = running
+    monkeypatch.setattr(
+        mcp_tool_config, "_load_mcp_config", lambda: {"srv": dict(running, connect_timeout=9)})
+    assert task._refresh_remote_config(running) is running
+
+    monkeypatch.setattr(
+        mcp_tool_config, "_load_mcp_config", lambda: {"srv": dict(running, args=["new.py"])})
+    adopted = task._refresh_remote_config(running)
+    assert adopted["args"] == ["new.py"]
+    assert adopted["command"] == running["command"]
+    assert task._config is adopted
+
+    monkeypatch.setattr(mcp_tool_config, "_load_mcp_config", dict)
+    assert task._refresh_remote_config(adopted) is adopted
 
 
 @pytest.mark.no_isolate

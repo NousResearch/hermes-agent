@@ -838,9 +838,13 @@ class AuthorityConnection:
         if self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params):
             self._record_voice_stop(ref, params)
             return {'voice_stopped': True}
+        request = self.submission(ref, params)
+        # Only a submitter may trigger the deferred refresh; authority.submit re-checks under its lock.
+        self.authority.authorize(self.actor, ref, 'session:submit')
+        from gateway.session_policy_refresh import retry_pending_refresh
+        await retry_pending_refresh(self.authority, ref)
         # The interactive WS is the one surface a restart's after-turn wait admits (#139041).
-        receipt = await self.authority.submit(self.actor, self.submission(ref, params),
-                                              queue_while_restarting=self._operator is True)
+        receipt = await self.authority.submit(self.actor, request, queue_while_restarting=self._operator is True)
         return asdict(receipt)
 
     def _voice_stop_key(self, ref, params):

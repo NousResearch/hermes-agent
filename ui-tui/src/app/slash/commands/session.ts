@@ -522,6 +522,7 @@ export const sessionCommands: SlashCommand[] = [
   },
 
   {
+    forwardsBare: true,
     help: 'toggle / adopt / resize an animated pet',
     name: 'pet',
     usage: '/pet [toggle | list | scale <n> | <slug>]',

@@ -3,12 +3,13 @@ import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { dropBrowserProfilePrefs } from '@/lib/browser-profile-prefs'
 
 import { dropQueuedLaunchPicksForProfile } from './composer-queued-pick'
+import { dropComposerReasoningForProfile } from './composer-reasoning-effort'
 import { dropPreviewTabsForProfile } from './preview'
 import { normalizeProfileKey } from './profile'
 import { dropResumeLastSessionForProfile } from './resume-last-session'
 
 /** The other profile-keyed families a deleted profile leaves behind: a later same-named profile must
- *  not inherit its browser tabs, browser prefs, queued launch picks or cached resume preference. */
+ *  not inherit its browser tabs, browser prefs, launch and effort picks or cached resume preference. */
 export function dropProfileKeyedFamilies(
   name: string,
   route?: { connectionId?: string; profile?: string; targetProfile?: string }
@@ -20,5 +21,6 @@ export function dropProfileKeyedFamilies(
   dropPreviewTabsForProfile(name, (connection || LOCAL_CONNECTION_ID) === LOCAL_CONNECTION_ID)
   dropBrowserProfilePrefs(name, connection || undefined)
   dropQueuedLaunchPicksForProfile(name, route ? (route.connectionId ?? '') : undefined)
+  dropComposerReasoningForProfile(name, route ? (route.connectionId ?? '') : undefined)
   dropResumeLastSessionForProfile(target, route ? (route.connectionId ?? '') : undefined)
 }

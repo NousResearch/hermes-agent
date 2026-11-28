@@ -156,10 +156,11 @@ export function useModelMenuController({
     patch: ModelPreset,
     row: { model: string; provider: string },
     failMessage: string,
-    guard?: { pickEpoch?: number; surfaceRoute: { model: string; provider: string } }
+    guard?: { inheritEffort?: boolean; pickEpoch?: number; surfaceRoute: { model: string; provider: string } }
   ) => {
     const surfaceRoute = guard?.surfaceRoute ?? resolvedSurfaceRoute(row)
     const pickEpoch = guard?.pickEpoch
+    const inheritEffort = guard?.inheritEffort ?? false
 
     const dimensions = [
       ...(patch.effort !== undefined ? ['effort' as const] : []),
@@ -175,7 +176,8 @@ export function useModelMenuController({
       })
     )
 
-    setModelPreset(row.provider, row.model, patch)
+    // Selecting a model's config fallback must not turn that default into a sticky effort pick.
+    setModelPreset(row.provider, row.model, inheritEffort ? { ...patch, effort: undefined } : patch)
 
     if (touchesPrimary) {
       markComposerSelectionManual()
@@ -200,6 +202,7 @@ export function useModelMenuController({
         return result
       },
       sessionId: activeSessionId,
+      inheritEffort,
       isCurrent: dimension => {
         const stamp = stamps.get(dimension)!
 
@@ -245,7 +248,7 @@ export function useModelMenuController({
   const controller: ModelMenuController = {
     // Selecting a model row restores that model's remembered preset onto the
     // session (effort/fast). applyModelPreset owns the batched gateway write.
-    applyPreset: (preset, row, pickToken) => {
+    applyPreset: (preset, row, pickToken, options) => {
       let pickEpoch: number | undefined
 
       if (pickToken !== undefined) {
@@ -263,7 +266,11 @@ export function useModelMenuController({
         return
       }
 
-      patchPreset(preset, row, t.shell.modelOptions.updateFailed, { pickEpoch, surfaceRoute })
+      patchPreset(preset, row, t.shell.modelOptions.updateFailed, {
+        inheritEffort: options?.inheritEffort,
+        pickEpoch,
+        surfaceRoute
+      })
     },
 
     beginSelect: () => ++nextSelectCallId,

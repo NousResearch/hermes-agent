@@ -27,6 +27,9 @@ _ENV_CLASS_NAME_HINTS = ("local", "ssh", "docker", "modal", "daytona")
 # home, or a plugin sandbox's ``~`` home).
 _SSH_HOME_RETRY_AFTER = 30.0
 _ssh_home_failed_at: dict[str, float] = {}
+# Image home when the backend has not connected yet. Docker and Modal mount the
+# agent home at /root. Daytona starts there and may replace it after ``echo $HOME``.
+_CONTAINER_IMAGE_HOME = {"docker": "/root", "modal": "/root", "daytona": "/root"}
 
 
 def _expand_tilde(path: str, task_id: str = "default") -> str:
@@ -185,14 +188,54 @@ def _authoritative_workspace_root(task_id: str = "default") -> str | None:
     return recorded or _registered_task_cwd_override(task_id) or _configured_terminal_cwd(task_id)
 
 
+def _container_backend_home(task_id: str) -> str | None:
+    """Home inside a non-hosted container. Never this machine's profile home.
+
+    A Windows profile home is a drive path. ``_anchor`` then joins it under the
+    container cwd, so ``~/notes.txt`` becomes ``/workspace/C:\\Users\\...``.
+    """
+    from tools.terminal_tool_config import plugin_sandbox_home
+    from tools.terminal_tool_lifecycle import get_active_env
+
+    env = get_active_env(task_id)
+    if env is not None:
+        remote = getattr(env, "_remote_home", None)
+        if isinstance(remote, str) and posixpath.isabs(remote):
+            return remote
+        sandbox = plugin_sandbox_home(env)
+        if sandbox:
+            return sandbox
+    kind = _terminal_env_type_for_task(task_id)
+    if kind == "vercel_sandbox":
+        from tools.environments.vercel_sandbox import DEFAULT_VERCEL_CWD
+
+        return DEFAULT_VERCEL_CWD
+    return _CONTAINER_IMAGE_HOME.get(kind)
+
+
+def _expand_unhosted_container_tilde(path: str, task_id: str) -> str:
+    """``~`` and ``~/...`` against the container home. ``~user`` stays unchanged."""
+    if path != "~" and not (isinstance(path, str) and path.startswith("~/")):
+        return path
+    home = _container_backend_home(task_id)
+    if not home:
+        return path
+    return home if path == "~" else posixpath.join(home, path[2:])
+
+
 def _host_text(text: str, container_paths: bool, task_id: str = "default") -> str:
-    """Expand ``~``; on host backends also translate Git Bash ``/c/Users/...`` drive
-    paths before Path sees them. Container/WSL Linux paths are never rewritten."""
+    """Expand ``~``. Host backends also translate Git Bash ``/c/Users/...`` drive
+    paths before Path sees them. Container paths stay POSIX. A non-hosted
+    container expands ``~`` with that container's home."""
     if not container_paths:
         from tools.environments.local import _msys_to_windows_path
 
         text = _msys_to_windows_path(text)
-    return _expand_tilde(text, task_id)
+        return _expand_tilde(text, task_id)
+    from tools.environments.sandbox_scope import hosted_scope
+    if hosted_scope() is not None:
+        return _expand_tilde(text, task_id)
+    return _expand_unhosted_container_tilde(text, task_id)
 
 
 def _anchor(text: str, base, container_paths: bool) -> Path | PurePosixPath:

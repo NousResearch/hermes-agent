@@ -42,6 +42,9 @@ from plugins.platforms.signal.standalone import _send_signal
 from plugins.platforms.discord.adapter import (
     _DISCORD_STANDALONE_JSON_BODY_LIMIT_BYTES,
     _derive_forum_thread_name,
+    _humanize_job_name,
+    _issued_forum_names,
+    _unique_forum_thread_name,
     _standalone_send,
 )
 
@@ -1200,8 +1203,36 @@ class TestDeriveForumThreadName:
         for message, expected in cases:
             assert _derive_forum_thread_name(message) == expected, repr(message)
 
-        # Titles are capped at Discord's 100-char thread-name limit.
-        assert len(_derive_forum_thread_name("A" * 200)) == 100
+        assert len(_derive_forum_thread_name("A" * 200)) == 90
+        assert _derive_forum_thread_name("A" * 200).endswith("...")
+
+    def test_humanize_job_name(self):
+        assert _humanize_job_name("tradehouse-vrp-fill-watch") == "Tradehouse VRP fill watch"
+        assert _humanize_job_name("ketoco-gsc-report") == "KetoCo gsc report"
+        assert _humanize_job_name("enctb_grants_sweep") == "ENCTB grants sweep"
+        assert _humanize_job_name("Daily  PR sweep v2") == "Daily PR sweep v2"
+
+    def test_cron_wrapped_message_gets_job_and_date(self):
+        from datetime import datetime
+        msg = "Cronjob Response: tradehouse-vrp-fill-watch\n(job_id: abc)\n-------------\n\nbody"
+        assert _derive_forum_thread_name(msg, now=datetime(2026, 11, 28)) == "Tradehouse VRP fill watch — Nov 28"
+        assert _derive_forum_thread_name(msg, now=datetime(2026, 12, 3)).endswith("— Dec 3")
+        assert _derive_forum_thread_name("Cronjob Response: \nbody") == "New Post"
+
+    def test_title_hint_wins_and_strips_prefix(self):
+        assert _derive_forum_thread_name("Cronjob Response: x\nb", title_hint="  Cronjob Response: My   session ") == "My session"
+        assert _derive_forum_thread_name("Hello", title_hint="   ") == "Hello"
+
+    def test_unique_names(self):
+        _issued_forum_names.clear()
+        assert _unique_forum_thread_name(1, "Foo") == "Foo"
+        assert _unique_forum_thread_name(1, "foo") == "foo (2)"
+        assert _unique_forum_thread_name(1, "Foo") == "Foo (3)"
+        assert _unique_forum_thread_name(2, "Foo") == "Foo"
+        assert _unique_forum_thread_name(3, "Bar", ["bar"]) == "Bar (2)"
+        _unique_forum_thread_name(4, "A" * 90)
+        assert _unique_forum_thread_name(4, "A" * 90) == "A" * 86 + " (2)"
+        _issued_forum_names.clear()
 
 
 # ---------------------------------------------------------------------------

@@ -306,6 +306,8 @@ from gateway.platforms.helpers import (
     numbered_clarify_choices, tag_safe_display_name,
 )
 from gateway.platforms.helpers import cancel_task, inline_document_text
+from gateway.inbound_reply_context import CRON_DELIVERY_PREFIX
+from hermes_time import now as _hermes_now
 from utils import atomic_json_write, env_float
 from gateway.platforms.base import (
     BasePlatformAdapter, ExecApprovalPrompt, SendResult, unauthorized_action_notice,
@@ -3035,7 +3037,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     return SendResult(success=False, error=f"Channel {chat_id} not found")
             # Forum channels reject channel.send() — create a thread post instead.
             if self._is_forum_parent(channel):
-                result = await self._send_to_forum(channel, content)
+                meta = metadata or {}
+                result = await self._send_to_forum(
+                    channel, content, title_hint=meta.get("thread_title") or meta.get("session_title"),
+                )
                 return await self._record_response_async(reply_to, result, content, final_delivery, metadata)
             formatted = self.format_message(content)
             chunks = self.truncate_message(formatted, self.MAX_MESSAGE_LENGTH)
@@ -3094,12 +3099,17 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         message_id = str(getattr(starter_msg, "id", thread_id)) if starter_msg else thread_id
         return thread_channel, thread_id, starter_msg, message_id
 
-    async def _send_to_forum(self, forum_channel: Any, content: str) -> SendResult:
+    async def _send_to_forum(
+        self, forum_channel: Any, content: str, *, title_hint: Optional[str] = None,
+    ) -> SendResult:
         """Create a forum thread post with the message as starter (forum channels reject direct
         sends; name from the first line). Chunk failures land in ``raw_response['warnings']``."""
         formatted = self.format_message(content)
         chunks = self.truncate_message(formatted, self.MAX_MESSAGE_LENGTH)
-        thread_name = _derive_forum_thread_name(content)
+        thread_name = _unique_forum_thread_name(
+            forum_channel.id, _derive_forum_thread_name(content, title_hint=title_hint),
+            _forum_existing_names(forum_channel),
+        )
         starter_content = chunks[0] if chunks else thread_name
         try:
             thread = await forum_channel.create_thread(name=thread_name, content=starter_content)
@@ -3135,6 +3145,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 elif files:
                     hint = getattr(files[0], "filename", "") or ""
             thread_name = _derive_forum_thread_name(hint) if hint.strip() else t("platform.discord.forum.default_title")
+            thread_name = _unique_forum_thread_name(forum_channel.id, thread_name, _forum_existing_names(forum_channel))
         kwargs: dict[str, Any] = {"name": thread_name}
         if content:
             kwargs["content"] = content
@@ -6672,13 +6683,71 @@ def _probe_is_forum_cached(chat_id: str) -> Optional[bool]:
     return _DISCORD_CHANNEL_TYPE_PROBE_CACHE.get(str(chat_id))
 
 
-def _derive_forum_thread_name(message: str) -> str:
-    """Derive a thread name from the first line of the message, capped at 100 chars."""
-    first_line = message.strip().split("\n", 1)[0].strip()
-    first_line = first_line.lstrip("#").strip()
-    if not first_line:
-        first_line = t("platform.discord.forum.default_title")
-    return first_line[:100]
+_FORUM_TITLE_MAX = 90
+_KEEP_CASE = {"VRP": "VRP", "ENCTB": "ENCTB", "SUOSU": "SUOSU", "KETOCO": "KetoCo",
+              "MCP": "MCP", "PR": "PR", "CI": "CI", "QA": "QA"}
+
+
+def _humanize_job_name(name: str) -> str:
+    """'tradehouse-vrp-fill-watch' -> 'Tradehouse VRP fill watch'."""
+    words = []
+    for tok in re.split(r"[-_\s]+", name.strip()):
+        if not tok:
+            continue
+        if tok.upper() in _KEEP_CASE:
+            tok = _KEEP_CASE[tok.upper()]
+        elif not ((tok.isupper() and len(tok) >= 2) or any(c.isdigit() for c in tok)):
+            tok = tok.lower()
+        words.append(tok)
+    if words and words[0] == words[0].lower():
+        words[0] = words[0].capitalize()
+    return " ".join(words)
+
+
+def _derive_forum_thread_name(
+    message: str, *, title_hint: Optional[str] = None, now: Optional[dt.datetime] = None,
+) -> str:
+    """Forum thread title: caller hint, else humanized cron job name + date, else the first line."""
+    default = t("platform.discord.forum.default_title")
+    title = ""
+    if title_hint and title_hint.strip():
+        title = title_hint.strip().removeprefix(CRON_DELIVERY_PREFIX.strip()).lstrip(": ")
+    else:
+        first_line = message.strip().split("\n", 1)[0].strip()
+        if first_line.startswith(CRON_DELIVERY_PREFIX.rstrip()):
+            job = _humanize_job_name(first_line[len(CRON_DELIVERY_PREFIX.rstrip()):])
+            if job:
+                d = now or _hermes_now()
+                title = f"{job} — {d.strftime('%b')} {d.day}"
+        else:
+            title = first_line.lstrip("#").strip()
+    title = " ".join(title.split()) or default
+    return title if len(title) <= _FORUM_TITLE_MAX else title[:_FORUM_TITLE_MAX - 3] + "..."
+
+
+_FORUM_NAMES_KEEP = 500
+_issued_forum_names: dict[str, list[str]] = {}
+
+
+def _forum_existing_names(forum_channel: Any) -> list[str]:
+    try:
+        return [n for n in (getattr(th, "name", None) for th in (getattr(forum_channel, "threads", None) or [])) if isinstance(n, str)]
+    except TypeError:
+        return []
+
+
+def _unique_forum_thread_name(forum_id: Any, name: str, existing_names: Any = ()) -> str:
+    """Suffix ' (2)', ' (3)'... when the name was already used in this forum (process-local)."""
+    issued = _issued_forum_names.setdefault(str(forum_id), [])
+    taken = {n.lower() for n in (*existing_names, *issued)}
+    result, n = name, 1
+    while result.lower() in taken:
+        n += 1
+        suffix = f" ({n})"
+        result = name[:_FORUM_TITLE_MAX - len(suffix)] + suffix
+    issued.append(result)
+    del issued[:-_FORUM_NAMES_KEEP]
+    return result
 
 
 def _standalone_close_response(resp: Any) -> None:
@@ -6823,7 +6892,7 @@ async def _standalone_send(
         else:
             # Forum channels (type 15) reject POST /messages — create a thread post.
             if await _standalone_is_forum(aiohttp, chat_id, json_headers, _sess_kw, _req_kw):
-                thread_name = _derive_forum_thread_name(message)
+                thread_name = _unique_forum_thread_name(chat_id, _derive_forum_thread_name(message))
                 thread_url = _rest_url(f"channels/{chat_id}/threads")
                 # Filter readable media first to pick JSON vs multipart before opening a session.
                 valid_media = []

@@ -140,3 +140,28 @@ class TestEditOverflowDeliversEveryChunk:
         chunks = adapter.truncate_message(adapter.format_message(content), MAX)
         assert edits == chunks[:1]
         assert sends == chunks[1:]
+
+
+class TestForumCronTitle:
+    @pytest.mark.asyncio
+    async def test_cron_delivery_thread_is_named_for_the_job(self, monkeypatch, tmp_path):
+        from plugins.platforms.discord.adapter import _issued_forum_names
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        _issued_forum_names.clear()
+        adapter = _make_adapter()
+        forum_channel = SimpleNamespace(
+            id=667,
+            type=SimpleNamespace(value=15),
+            create_thread=AsyncMock(return_value=SimpleNamespace(
+                id=778, thread=SimpleNamespace(id=778, send=AsyncMock()), message=SimpleNamespace(id=1),
+            )),
+        )
+        msg = "Cronjob Response: tradehouse-vrp-fill-watch\n(job_id: abc)\n-------------\n\nbody"
+        await adapter._send_to_forum(forum_channel, msg)
+        await adapter._send_to_forum(forum_channel, msg)
+        names = [c.kwargs["name"] for c in forum_channel.create_thread.call_args_list]
+        assert names[0].startswith("Tradehouse VRP fill watch — ")
+        assert "Cronjob Response" not in names[0]
+        assert names[1] == names[0] + " (2)"
+        _issued_forum_names.clear()

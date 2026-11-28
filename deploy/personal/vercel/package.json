@@ -1,0 +1,11 @@
+{
+  "name": "personal-hermes-proxy",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "22.x"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

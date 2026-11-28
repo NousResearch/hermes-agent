@@ -43,7 +43,7 @@ export function offeredSlashCompletions(input: string, items: CompletionItem[], 
 
   return items.filter(
     item =>
-      item.kind !== 'command' || tuiOffersSlashCommand(item.text, catalog, name => Boolean(findSlashCommand(name)))
+      item.kind !== 'command' || tuiOffersSlashCommand(item.text, catalog, findSlashCommand)
   )
 }
 

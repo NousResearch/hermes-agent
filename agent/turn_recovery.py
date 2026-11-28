@@ -1709,6 +1709,13 @@ _RATE_LIMIT_REASONS = frozenset({
 })
 _TRANSPORT_FAILURE_REASONS = frozenset({FailoverReason.timeout, FailoverReason.overloaded})
 
+# Retry-before-fallback: a plain primary rate-limit (429) stays on the
+# provider for this many same-provider retries with backoff before the fallback
+# chain is entered. Billing (402) remains non-retryable. Upstream-aggregator
+# 429s are exempt (immediate fallback — the local credential pool is healthy,
+# the aggregator's upstream is depleted).
+_PRIMARY_RATE_LIMIT_RETRIES_BEFORE_FALLBACK = 3
+
 
 _LONG_CONTEXT_TIER_CAP = 200000
 
@@ -1828,9 +1835,11 @@ def route_classified_error(
 ) -> ClassifiedErrorVerdict:
     """Ordered (load-bearing) recovery steps between classification and overflow handling:
     compaction-disabled overflow → terminal error (output-cap errors exempt); Anthropic
-    long-context tier 429 → cap at 200k and compress; eager fallback for rate-limit/billing
-    (immediately) and transport failures (after 1 retry) unless credential-pool rotation may
-    still recover (upstream-aggregator 429s always fall back); persistent 401/403 → fallback
+    long-context tier 429 → cap at 200k and compress; retry-before-fallback for a plain
+    primary rate-limit (3 same-provider retries with backoff, then fallback),
+    immediate fallback for upstream-aggregator 429s, and transport failures (after
+    1 retry) unless credential-pool rotation may still recover (upstream-aggregator
+    429s always fall back); persistent 401/403 → fallback
     chain once; genuine Nous 429 → cross-session breaker + re-enter the loop exactly once."""
     from agent.conversation_compression import conversation_history_after_compression
     from agent.conversation_loop import _arm_fallback_restart, _ra
@@ -1921,8 +1930,11 @@ def route_classified_error(
                 return _verdict("break")
         # Compression exhausted or didn't help: fall through to normal error handling.
 
-    # Eager fallback: rate-limit/billing switch immediately (primary won't recover in
-    # the retry window); transport errors get 1 retry first.
+    # Retry-before-fallback: a plain primary rate-limit stays on the provider for
+    # _PRIMARY_RATE_LIMIT_RETRIES_BEFORE_FALLBACK same-provider retries with
+    # backoff before switching; billing (402) and upstream-aggregator 429s fall
+    # back immediately (the pool is healthy, the aggregator's upstream is
+    # depleted); transport errors get 1 retry first.
     is_rate_limited = classified.reason in _RATE_LIMIT_REASONS
     # Some relays wrap upstream output-cap 400s as 429 (rate_limit). Only the max_tokens
     # clamp fixes it. Parsed once; gates the eager-fallback exemption and overflow entry.
@@ -1942,8 +1954,24 @@ def route_classified_error(
     _is_zai_coding_overload = is_zai_coding_overload_error(base_url=str(base_url), model=model, error=api_error)
     if _is_zai_coding_overload:
         max_retries = max(max_retries, zai_coding_overload_retry_ceiling())
+    # Retry-before-fallback for a plain primary 429. ``retry_count`` is incremented
+    # before this router runs; with api_max_retries=3, raise the ceiling to 4 so
+    # retry_count 1, 2, and 3 are actual same-provider retries. The fourth 429
+    # enters the fallback gate below. Billing (402) and upstream-aggregator 429s
+    # keep falling back on the first error, and a retry budget of 0 (fail fast)
+    # is never raised.
+    _is_upstream_rate_limit = classified.reason == FailoverReason.upstream_rate_limit
+    _is_primary_rate_limit = classified.reason == FailoverReason.rate_limit
+    _is_billing = classified.reason == FailoverReason.billing
+    if _is_primary_rate_limit and _wrapped_output_cap_budget is None and max_retries > 0:
+        max_retries = max(max_retries, _PRIMARY_RATE_LIMIT_RETRIES_BEFORE_FALLBACK + 1)
     _should_fallback = (
-        (is_rate_limited and _wrapped_output_cap_budget is None)
+        ((_is_billing or _is_upstream_rate_limit) and _wrapped_output_cap_budget is None)
+        or (
+            _is_primary_rate_limit
+            and _wrapped_output_cap_budget is None
+            and retry_count > _PRIMARY_RATE_LIMIT_RETRIES_BEFORE_FALLBACK
+        )
         or (_is_transport_failure and retry_count >= 2)
     ) and not (getattr(classified, "error_context", None) or {}).get("usage_window")  # never switch models on a plan limit
     if _should_fallback and agent._fallback_index < len(agent._fallback_chain):

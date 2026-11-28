@@ -76,6 +76,15 @@ class RateLimitError(Exception):
         self.response = SimpleNamespace(headers={})
         self.body = {"error": {"message": "rate limit exceeded"}}
 
+
+class BillingError(Exception):
+    status_code = 402
+
+    def __init__(self):
+        super().__init__("Error code: 402 - insufficient credits")
+        self.response = SimpleNamespace(headers={})
+        self.body = {"error": {"message": "insufficient credits"}}
+
 # Regression: post-recovery reset of fallback-chain state
 
 class TestFallbackChainResetOnTransportRecovery:
@@ -85,14 +94,13 @@ class TestFallbackChainResetOnTransportRecovery:
     needing to drive the full ``run_conversation`` loop."""
 
     def test_run_conversation_fallbacks_on_429_after_timeout_recovery(self):
-        """Full loop regression for #32646.
+        """Full loop regression for #32646 with retry-before-fallback.
 
         Start the turn with the fallback chain already burned, matching
         the stale state reported in the issue. Two transient timeouts
         exhaust the retry loop and trigger primary transport recovery.
-        The next primary attempt returns 429. The conversation loop must
-        reset the stale fallback-chain state during recovery so that the
-        post-recovery 429 activates the configured fallback provider.
+        The next primary attempts return 429. Three same-provider 429
+        retries are allowed before the configured fallback activates.
         """
         fb_chain = [
             {
@@ -114,7 +122,7 @@ class TestFallbackChainResetOnTransportRecovery:
                 agent._fallback_activated = False
             if attempt <= 2:
                 raise ReadTimeout("read timed out")
-            if attempt == 3:
+            if attempt <= 6:
                 raise RateLimitError()
             return _mock_response("Recovered via fallback")
 
@@ -149,10 +157,121 @@ class TestFallbackChainResetOnTransportRecovery:
             ("zai", "glm-5.1"),
             ("zai", "glm-5.1"),
             ("zai", "glm-5.1"),
+            ("zai", "glm-5.1"),
+            ("zai", "glm-5.1"),
+            ("zai", "glm-5.1"),
             ("zai", "glm-4.7"),
         ]
         mock_resolve.assert_called_once()
         assert agent._fallback_activated is True
         assert agent.model == "glm-4.7"
 
-# Defensive: pure-timeout cycle without 429 still works
+
+    def test_plain_429_retries_primary_three_times_before_fallback(self):
+        """A plain primary 429 gets three retries before fallback activation."""
+        fb_chain = [
+            {
+                "provider": "zai",
+                "model": "glm-4.7",
+                "base_url": "https://open.bigmodel.cn/api/coding/paas/v4",
+            }
+        ]
+        agent = _make_agent_with_fallback(fb_chain)
+        agent._api_max_retries = 3
+        calls = []
+
+        def fake_api_call(api_kwargs):
+            calls.append((agent.provider, agent.model))
+            if len(calls) <= 4:
+                raise RateLimitError()
+            return _mock_response("Recovered via fallback")
+
+        mock_fb_client = MagicMock()
+        mock_fb_client.api_key = "fallback-key-abcdef12"
+        mock_fb_client.base_url = "https://open.bigmodel.cn/api/coding/paas/v4"
+        mock_fb_client._custom_headers = None
+        mock_fb_client.default_headers = None
+
+        with (
+            patch.object(agent, "_interruptible_api_call", side_effect=fake_api_call),
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+            patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()),
+            patch("agent.agent_runtime_helpers.time.sleep"),
+            patch(
+                "agent.auxiliary_client.resolve_provider_client",
+                return_value=(mock_fb_client, "glm-4.7"),
+            ) as mock_resolve,
+            patch(
+                "hermes_cli.model_normalize.normalize_model_for_provider",
+                side_effect=lambda m, p: m,
+            ),
+            patch("agent.model_metadata.get_model_context_length", return_value=200000),
+        ):
+            result = agent.run_conversation("hello")
+
+        assert result["completed"] is True
+        assert calls == [
+            ("zai", "glm-5.1"),
+            ("zai", "glm-5.1"),
+            ("zai", "glm-5.1"),
+            ("zai", "glm-5.1"),
+            ("zai", "glm-4.7"),
+        ]
+        mock_resolve.assert_called_once()
+        assert agent.model == "glm-4.7"
+
+
+    def test_402_billing_falls_back_on_the_first_error(self):
+        """Billing stays non-retryable: the first 402 activates the fallback at once.
+
+        The retry-before-fallback window belongs to a plain rate-limit only. A 402
+        means the account cannot pay for the call, so a same-provider retry cannot
+        help and must not delay the fallback.
+        """
+        fb_chain = [
+            {
+                "provider": "zai",
+                "model": "glm-4.7",
+                "base_url": "https://open.bigmodel.cn/api/coding/paas/v4",
+            }
+        ]
+        agent = _make_agent_with_fallback(fb_chain)
+        agent._api_max_retries = 3
+        calls = []
+
+        def fake_api_call(api_kwargs):
+            calls.append((agent.provider, agent.model))
+            if len(calls) == 1:
+                raise BillingError()
+            return _mock_response("Recovered via fallback")
+
+        mock_fb_client = MagicMock()
+        mock_fb_client.api_key = "fallback-key-abcdef12"
+        mock_fb_client.base_url = "https://open.bigmodel.cn/api/coding/paas/v4"
+        mock_fb_client._custom_headers = None
+        mock_fb_client.default_headers = None
+
+        with (
+            patch.object(agent, "_interruptible_api_call", side_effect=fake_api_call),
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+            patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()),
+            patch("agent.agent_runtime_helpers.time.sleep"),
+            patch(
+                "agent.auxiliary_client.resolve_provider_client",
+                return_value=(mock_fb_client, "glm-4.7"),
+            ),
+            patch(
+                "hermes_cli.model_normalize.normalize_model_for_provider",
+                side_effect=lambda m, p: m,
+            ),
+            patch("agent.model_metadata.get_model_context_length", return_value=200000),
+        ):
+            result = agent.run_conversation("hello")
+
+        assert result["completed"] is True
+        assert calls == [("zai", "glm-5.1"), ("zai", "glm-4.7")]
+

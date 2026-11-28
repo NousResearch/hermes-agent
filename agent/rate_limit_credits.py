@@ -205,6 +205,26 @@ class RateLimitCreditsMixin:
         except Exception:
             logger.warning("credits notice evaluation/emit failed", exc_info=True)
 
+    def _reconcile_credits_after_switch(self) -> None:
+        """A ``/model`` switch moved the route. Credits lines describe the Nous account, so off Nous every shown
+        line is cleared and the state is dropped (nothing on the new route would ever clear them: its replies
+        carry no ``x-nous-credits-*`` headers, and a return to Nous re-seeds). Still on Nous: the policy re-runs
+        for the new model (a free model lifts the depleted line). Never raises."""
+        try:
+            if _is_nous_agent(self):
+                self._emit_credits_notices()
+                return
+            from agent.credits_tracker import forget_session_notices, new_credits_latch
+            latch = getattr(self, "_credits_latch", None)
+            shown = sorted(latch.get("active", ())) if isinstance(latch, dict) else []
+            self._credits_latch = new_credits_latch()
+            self._credits_state = self._credits_session_start_micros = None
+            forget_session_notices(getattr(self, "session_id", None))
+            for key in shown:
+                self._emit_notice_clear(key)
+        except Exception:
+            logger.warning("credits notice reset after a model switch failed", exc_info=True)
+
     def _credits_notices_enabled(self) -> bool:
         """``display.credits_notices``, read once per agent and cached (UI noise, not correctness); fail-open True."""
         cached = getattr(self, "_credits_notices_enabled_cache", None)

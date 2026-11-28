@@ -1,0 +1,47 @@
+"""A Nous credits line belongs to the Nous route: a ``/model`` switch off Nous clears it, a switch between
+Nous models keeps it (agent/rate_limit_credits.py ``_reconcile_credits_after_switch``)."""
+
+import time
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from agent.credits_tracker import CreditsState
+from tests.agent.test_primary_runtime_restore import _make_agent
+
+NOUS_URL = "https://inference-api.nousresearch.com/v1"
+
+
+@pytest.fixture
+def depleted_nous_agent():
+    agent = _make_agent(provider="nous", base_url=NOUS_URL)
+    shown, cleared = [], []
+    agent.notice_callback, agent.notice_clear_callback = shown.append, cleared.append
+    agent._credits_notices_enabled_cache = True
+    agent._credits_state = CreditsState(version=1, paid_access=False, captured_at=time.time(), from_header=True)
+    with patch("agent.credits_tracker.is_free_tier_model", return_value=False), \
+            patch("agent.credits_tracker.rewarm_pricing_before_depleted_notice", return_value=False):
+        agent._emit_credits_notices()
+        assert [n.key for n in shown] == ["credits.depleted"]
+        yield agent, shown, cleared
+
+
+def _switch(agent, model, provider, base_url):
+    with patch("agent.model_metadata.get_model_context_length", return_value=131_072), \
+            patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
+        agent.switch_model(model, provider, api_key="sk-x", base_url=base_url)
+
+
+def test_switch_off_nous_clears_the_credits_line_and_forgets_the_account_state(depleted_nous_agent):
+    agent, shown, cleared = depleted_nous_agent
+    _switch(agent, "other-model", "custom", "https://other.example/v1")
+    assert cleared == ["credits.depleted"]
+    assert agent.get_credits_state() is None
+    agent._emit_credits_notices()  # the next turn on the new route has nothing to show
+    assert [n.key for n in shown] == ["credits.depleted"]
+
+
+def test_switch_between_nous_models_keeps_the_credits_line(depleted_nous_agent):
+    agent, _shown, cleared = depleted_nous_agent
+    _switch(agent, "Hermes-4-405B", "nous", NOUS_URL)
+    assert cleared == [] and agent.get_credits_state().depleted

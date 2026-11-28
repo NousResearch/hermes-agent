@@ -988,6 +988,8 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ 設定を読み込めませんでした: {error}"
   topup:
+    billing_usage: "使い方: /billing [topup|upgrade]"
+    upgrade_link: "ポータルでプランを変更: {url}"
     header: "💳 **Nous 残高**"
     portal_link: "請求はポータルで管理してください: {url}"
     hint: "チャージと請求の管理はブラウザで行ってください — 完了後、ここの残高が更新されます。"
@@ -1694,6 +1696,8 @@ slash:
     description: "Nous の残高を表示し、ポータルで請求を管理"
   backup:
     description: "状態スナップショットと共有可能なプロファイルアーカイブ (snapshot, export, import)"
+  billing:
+    description: "Nous の残高とプラン。`topup` でクレジット追加、`upgrade` でプラン変更"
   platforms:
     description: "メッセージングプラットフォームの状態を表示。失敗中のプラットフォームの再接続を一時停止・再開"
   copy:
@@ -1739,6 +1743,7 @@ cli:
     placeholder_busy_interrupt: "入力してこのターンを切り替え · Tab で後にキュー"
     placeholder_busy_queue: "入力してこのターンの後にメッセージをキュー"
   billing:
+    subcommand_usage: "使い方: /billing [topup|upgrade]"
     load_failed: "{label}: {error}"
     load_failed_label: "請求情報を読み込めませんでした"
     not_logged_in: "Nous Portal にログインしていません。"

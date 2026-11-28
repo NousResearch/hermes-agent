@@ -988,6 +988,8 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ 无法加载配置：{error}"
   topup:
+    billing_usage: "用法：/billing [topup|upgrade]"
+    upgrade_link: "在门户更改套餐：{url}"
     header: "💳 **Nous 余额**"
     portal_link: "在门户管理账单：{url}"
     hint: "在浏览器中充值并管理账单——之后余额会在此处更新。"
@@ -1694,6 +1696,8 @@ slash:
     description: "显示你的 Nous 余额并在门户中管理账单"
   backup:
     description: "状态快照与可分享的配置档归档 (snapshot, export, import)"
+  billing:
+    description: "你的 Nous 余额与套餐；`topup` 充值额度，`upgrade` 更改套餐"
   platforms:
     description: "显示消息平台状态；暂停或恢复失败平台的重新连接"
   copy:
@@ -1739,6 +1743,7 @@ cli:
     placeholder_busy_interrupt: "输入以改变本轮方向 · Tab 排到之后"
     placeholder_busy_queue: "输入以排队一条本轮结束后的消息"
   billing:
+    subcommand_usage: "用法：/billing [topup|upgrade]"
     load_failed: "{label}：{error}"
     load_failed_label: "无法加载账单信息"
     not_logged_in: "尚未登录 Nous Portal。"

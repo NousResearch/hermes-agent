@@ -988,6 +988,8 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ Yapılandırma yüklenemedi: {error}"
   topup:
+    billing_usage: "Kullanım: /billing [topup|upgrade]"
+    upgrade_link: "Planını portalda değiştir: {url}"
     header: "💳 **Nous bakiyesi**"
     portal_link: "Faturalandırmayı portalda yönetin: {url}"
     hint: "Bakiye yükleme ve faturalandırma işlemlerini tarayıcıda yapın — bakiyeniz ardından burada güncellenir."
@@ -1694,6 +1696,8 @@ slash:
     description: "Nous bakiyenizi göster ve faturalandırmayı portalda yönet"
   backup:
     description: "Durum anlık görüntüleri ve paylaşılabilir profil arşivleri (snapshot, export, import)"
+  billing:
+    description: "Nous bakiyen ve planın; `topup` kredi ekler, `upgrade` planını değiştirir"
   platforms:
     description: "Mesajlaşma platformu durumunu göster; başarısız bir platformun yeniden bağlanmalarını duraklat veya sürdür"
   copy:
@@ -1739,6 +1743,7 @@ cli:
     placeholder_busy_interrupt: "bu turu değiştirmek için yazın · Tab sonrası için sıraya alır"
     placeholder_busy_queue: "bu turdan sonrası için mesaj sıraya almak üzere yazın"
   billing:
+    subcommand_usage: "Kullanım: /billing [topup|upgrade]"
     load_failed: "{label}: {error}"
     load_failed_label: "Faturalandırma yüklenemedi"
     not_logged_in: "Nous Portal'a giriş yapılmadı."

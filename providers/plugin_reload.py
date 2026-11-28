@@ -35,6 +35,7 @@ from pathlib import Path
 
 from hermes_cli.home_data_layout import PROVIDER_PLUGIN_SNAPSHOT_PARTS
 from hermes_constants import get_default_hermes_root, mkdir_under_hermes_home
+from pm.filesystem import long_root
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +101,7 @@ def _release_root(root: Path, owner_fd: int | None, creator_pid: int) -> None:
     if owner_fd is not None:
         with contextlib.suppress(OSError):
             os.close(owner_fd)
-    shutil.rmtree(root, ignore_errors=True)
+    shutil.rmtree(long_root(root), ignore_errors=True)
 
 
 def _new_root() -> Path:
@@ -128,15 +129,15 @@ def _new_root() -> Path:
         try:
             owner_fd = lock_path(root / _OWNER_LOCK, timeout=0)
         except BaseException:
-            shutil.rmtree(root, ignore_errors=True)
+            shutil.rmtree(long_root(root), ignore_errors=True)
             raise
         if owner_fd is None:
-            shutil.rmtree(root, ignore_errors=True)
+            shutil.rmtree(long_root(root), ignore_errors=True)
             raise OSError(f"{root / _OWNER_LOCK} is held by another process")
     finally:
         os.close(setup_fd)
         for claim in claimed:
-            shutil.rmtree(claim, ignore_errors=True)
+            shutil.rmtree(long_root(claim), ignore_errors=True)
     atexit.register(_release_root, root, owner_fd, os.getpid())
     return root
 
@@ -149,27 +150,32 @@ def _snapshot(plugin_dir: Path, module_name: str) -> Path:
     with _snapshot_lock:
         if _snapshot_root is None:
             _snapshot_root = _new_root()
-    target = _snapshot_root / module_name / plugin_dir.name
-    if target.is_dir():
+    # A short digest of module_name avoids repeating the plugin name twice under Windows MAX_PATH, while
+    # long_root() keeps copy/rename/cleanup safe even when files inside the plugin still exceed 260 chars.
+    slot = hashlib.sha1(module_name.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
+    target = _snapshot_root / slot / plugin_dir.name
+    target_fs = long_root(target)
+    if target_fs.is_dir():
         return target
-    target.parent.mkdir(parents=True, exist_ok=True)
-    private = Path(tempfile.mkdtemp(prefix=".copy-", dir=target.parent))
+    target_fs.parent.mkdir(parents=True, exist_ok=True)
+    private = Path(tempfile.mkdtemp(prefix=".copy-", dir=target_fs.parent))
     try:
-        shutil.copytree(plugin_dir, private / plugin_dir.name, ignore=_SNAPSHOT_IGNORE)
-        os.rename(private / plugin_dir.name, target)
+        shutil.copytree(long_root(plugin_dir), private / plugin_dir.name, ignore=_SNAPSHOT_IGNORE)
+        os.rename(private / plugin_dir.name, target_fs)
     except OSError:
-        if not target.is_dir():  # another scan publishing the same copy first is fine
+        if not target_fs.is_dir():  # another scan publishing the same copy first is fine
             raise
     finally:
-        shutil.rmtree(private, ignore_errors=True)
+        shutil.rmtree(long_root(private), ignore_errors=True)
     return target
 
 
 def tree_fingerprint(plugin_dir: Path) -> str:
     """Digest of the plugin's Python files and manifest (path, size, mtime): it moves whenever an update
     rewrites them, however the plugin was installed."""
+    walk_root = long_root(plugin_dir)
     entries = []
-    for root, dirs, files in os.walk(plugin_dir):
+    for root, dirs, files in os.walk(walk_root):
         dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS)
         for name in sorted(files):
             if name.endswith(".py") or name in ("plugin.yaml", "plugin.yml"):
@@ -178,7 +184,7 @@ def tree_fingerprint(plugin_dir: Path) -> str:
                     st = os.stat(path)
                 except OSError:
                     continue
-                entries.append(f"{os.path.relpath(path, plugin_dir)}:{st.st_size}:{st.st_mtime_ns}")
+                entries.append(f"{os.path.relpath(path, walk_root)}:{st.st_size}:{st.st_mtime_ns}")
     return hashlib.sha1("\n".join(entries).encode("utf-8")).hexdigest()[:12]
 
 

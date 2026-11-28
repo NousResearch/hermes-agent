@@ -16,10 +16,7 @@ import time
 from typing import Any, Optional
 import uuid
 
-try:
-    from aiohttp import web
-except ImportError:  # parity with api_server's guard: the module imports without aiohttp
-    web = None
+from aiohttp import web
 
 from gateway.platforms.api_server_store import authority_store
 from gateway.session_contract import SessionActor

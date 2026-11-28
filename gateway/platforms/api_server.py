@@ -2145,7 +2145,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 if pick_provider:
                     pick_runtime = self._resolve_provider_runtime(
                         pick_provider, target_model=session_row_model, required=False)
-                    if pick_runtime is None:
+                    if not pick_runtime:  # falsy = not applied, matching _apply_provider_runtime
                         session_row_model = None
         # Model-string precedence (override > session-persisted > global) is owned by
         # hermes_cli.model_switch.resolve_effective_model.
@@ -2878,8 +2878,12 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             bot_chat_pick = None
             if session_model:
                 from gateway.run import _load_gateway_config
-                # Same active-profile home the store above resolved (runtime-scope
-                # redirect); off-loop so the YAML read never blocks the event loop.
+                # The profile-prefix middleware scopes the request home via a contextvar
+                # (_profile_runtime_scope → set_hermes_home_override, docstring: "reaches
+                # the agent worker via copy_context()"), and asyncio.to_thread carries that
+                # context into the worker thread — so the implicit-home read resolves to
+                # the same active-profile config.yaml. Off-loop so the YAML read never
+                # blocks the event loop.
                 target = profile_target(await asyncio.to_thread(_load_gateway_config))
                 pick = bot_chat_pick_provider(session, config_model_target=target)
                 bot_chat_pick = (

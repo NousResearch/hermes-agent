@@ -146,7 +146,10 @@
   border: 0;
   border-radius: var(--portal-radius-frame);
   background: var(--portal-settings-card);
-  box-shadow: inset 0 1px 0 var(--portal-stroke-hairline);
+}
+
+:root[data-shell='portal'].dark .conn-card {
+  background: color-mix(in srgb, var(--portal-raw-pure-white) 4%, transparent);
 }
 
 /* Light's settings card is a near-white wash; the sheet needs a solid card to separate from the
@@ -154,6 +157,7 @@
 :root[data-shell='portal']:not(.dark) .conn-card {
   background-color: var(--portal-surface-card);
 }
+
 :root[data-shell='portal'] .conn-sheet-section-title {
   margin: 0;
   color: var(--portal-text-primary);
@@ -374,6 +378,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
+  padding-inline: 2rem;
 }
 
 :root[data-shell='portal'] .conn-tools-group-title {
@@ -405,11 +410,14 @@
 
 :root[data-shell='portal'] .conn-tools-group-card {
   overflow: hidden;
-  border: 1px solid var(--portal-stroke-hairline);
+  border: 0;
   border-radius: var(--portal-radius-frame);
   background: var(--portal-settings-card);
 }
 
+:root[data-shell='portal'].dark .conn-tools-group-card {
+  background: color-mix(in srgb, var(--portal-raw-pure-white) 4%, transparent);
+}
 :root[data-shell='portal'] .conn-tool-row,
 :root[data-shell='portal'] .conn-tools-row {
   width: 100%;

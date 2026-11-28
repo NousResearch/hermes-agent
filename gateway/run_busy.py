@@ -1170,19 +1170,8 @@ class GatewayBusySessionMixin:
     async def _handle_pause_command(self, event: MessageEvent):
         """`/pause [reason]` engages the global emergency stop; `/pause off` lifts it (the estop gate
         lets slash commands through while paused so messaging-only operators are never locked out)."""
-        from agent import estop
-        args = (event.get_command_args() or "").strip()
-        if args.lower() in {"off", "resume", "stop", "disengage"}:
-            if estop.disengage():
-                return t("gateway.pause.resumed")
-            return t("gateway.pause.not_paused")
-        state = estop.get_state()
-        if state is not None and not args:
-            suffix = t("gateway.pause.reason_suffix", reason=state.get("reason")) if state.get("reason") else ""
-            return t("gateway.pause.already_paused", suffix=suffix)
-        estop.engage(reason=args or None)
-        suffix = t("gateway.pause.reason_suffix", reason=args) if args else ""
-        return t("gateway.pause.paused", suffix=suffix)
+        from agent.estop import pause_command
+        return pause_command(event.get_command_args() or "")
 
     async def _busy_start_command(self, event: MessageEvent, quick_key: str, source):
         # Telegram's /start is a platform ping (bot launch/deep-link), not a user command.
@@ -1204,7 +1193,8 @@ class GatewayBusySessionMixin:
             quick_key, source, interrupt_reason=_INTERRUPT_REASON_STOP, invalidation_reason="stop_command",
         )
         logger.info("STOP for session %s — agent interrupted, session lock released", quick_key)
-        return EphemeralReply(t("gateway.stop.stopped"))
+        from gateway.stop_processes import stop_chat_processes, stopped_reply
+        return stopped_reply("gateway.stop.stopped", await stop_chat_processes({quick_key}))
 
     async def _busy_new_command(self, event: MessageEvent, quick_key: str, source):
         # /reset and /new bypass the running-agent guard (else they'd queue as user text and replay

@@ -484,6 +484,7 @@ gateway:
     stopped: "⚡ Detenido. Puedes continuar esta sesión."
     no_active: "No hay ninguna tarea activa que detener."
     force_stopped_pending: "⚡ Detención forzada. El agente aún estaba iniciándose: sesión desbloqueada."
+    processes_stopped: "También se detuvieron {count} proceso(s) en segundo plano iniciados por este chat."
   title:
     db_unavailable: "Base de datos de sesiones no disponible."
     warn_prefix: "⚠️ {error}"

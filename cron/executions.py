@@ -19,6 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
+from agent.sleep_clock import awake_seconds
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
 from cron.constants import CLAIM_TTL_INACTIVITY_HEADROOM
@@ -99,6 +100,12 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
     add_column_if_missing(conn, "executions", "delivery_outcome", "delivery_outcome TEXT")
     add_column_if_missing(conn, "executions", "scheduled_instant", "scheduled_instant TEXT")
     add_column_if_missing(conn, "executions", "progress_at", "progress_at TEXT")
+    # Awake-clock twins of the wall stamps (#160680): ``awake_seconds`` is system-wide and
+    # per-boot (CLOCK_MONOTONIC on Linux/macOS, unbiased interrupt time on Windows), so a
+    # delta across two awake readings excludes host sleep and is comparable across processes
+    # on one boot. NULL on rows written before this column existed -> wall-clock judgment.
+    add_column_if_missing(conn, "executions", "claimed_awake_at", "claimed_awake_at REAL")
+    add_column_if_missing(conn, "executions", "progress_awake_at", "progress_awake_at REAL")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_executions_occurrence "
         "ON executions(job_id, scheduled_instant) WHERE status='completed'"
@@ -210,25 +217,61 @@ def _claim_age_seconds(claimed_at: str) -> float:
     return (_hermes_now() - datetime.fromisoformat(claimed_at)).total_seconds()
 
 
-def _stale_age_seconds(claimed_at: str, progress_at: Optional[str]) -> float:
-    """Seconds since the owner last proved it was making progress.
+def _awake_silence_seconds(stamped_awake: float) -> Optional[float]:
+    """Awake-clock seconds since ``stamped_awake`` (an ``awake_seconds`` reading), or None when
+    the reading cannot be judged on this boot.
+
+    The wall clock keeps counting while the host sleeps, so a run whose owner froze with the
+    host overnight reads as silent for the whole sleep and would be reclaimed seconds after
+    wake. ``awake_seconds`` stops during suspend (CLOCK_MONOTONIC on Linux/macOS, unbiased
+    interrupt time on Windows) and is system-wide, so the delta is valid across processes on
+    one boot. It is rebased by a reboot; a userspace owner cannot outlive a reboot, and the
+    live-owner path fingerprints process start time — but per the ``_owner_is_live`` doctrine
+    an unprovable reading must not rewrite state, so an awake stamp newer than the judge's own
+    reading (clock went backwards) is "cannot judge", not silence: the row is kept (the
+    dead-owner sweep still catches a genuinely dead owner).
+    """
+    now_awake = awake_seconds()
+    if now_awake < stamped_awake:
+        return None
+    return now_awake - stamped_awake
+
+
+def _stale_age_seconds(
+    claimed_at: str, progress_at: Optional[str],
+    claimed_awake_at: Optional[float] = None, progress_awake_at: Optional[float] = None,
+) -> Optional[float]:
+    """Seconds since the owner last proved it was making progress, or None when the awake
+    reading cannot be judged (the caller must keep the row rather than reclaim it).
 
     A wedged worker (#115692) stops stamping ``progress_at``; a long but healthy run keeps
-    stamping it, so the derived stale bound measures silence, not run length. Rows written
-    before the column existed have no stamp and fall back to claim age.
+    stamping it, so the derived stale bound measures silence, not run length. The bound is
+    judged on the awake clock (#160680): the wall ``progress_at`` stays for humans and
+    ``cron.status``, but a wall delta counts host sleep as silence, which reclaimed healthy
+    runs on wake. Rows written before the awake columns existed fall back to the wall-clock
+    reading; rows with no stamp at all fall back to claim age, where the same awake treatment
+    applies (a claim that slept past the bound before its first stamp must not be reclaimed
+    either).
     """
-    return _claim_age_seconds(progress_at or claimed_at)
+    if progress_at is not None:
+        if progress_awake_at is not None:
+            return _awake_silence_seconds(progress_awake_at)
+        return _claim_age_seconds(progress_at)
+    if claimed_awake_at is not None:
+        return _awake_silence_seconds(claimed_awake_at)
+    return _claim_age_seconds(claimed_at)
 
 
 def touch_execution_progress(execution_id: str) -> bool:
-    """Stamp ``progress_at`` on a running attempt this process owns. Returns False when the row
-    is no longer ours or no longer running (the caller treats that as informational only)."""
+    """Stamp ``progress_at`` (+ its awake-clock twin) on a running attempt this process owns.
+    Returns False when the row is no longer ours or no longer running (the caller treats that
+    as informational only)."""
     now = _hermes_now().isoformat()
     with _transaction() as conn:
         cur = conn.execute(
-            """UPDATE executions SET progress_at=?
+            """UPDATE executions SET progress_at=?, progress_awake_at=?
                WHERE id=? AND status IN ('claimed','running') AND process_id=? AND pid=?""",
-            (now, execution_id, _PROCESS_ID, os.getpid()),
+            (now, awake_seconds(), execution_id, _PROCESS_ID, os.getpid()),
         )
         return cur.rowcount == 1
 
@@ -258,10 +301,11 @@ def create_execution(
         conn.execute(
             """INSERT INTO executions
                (id, job_id, source, process_id, pid, process_started_at,
-                status, claimed_at, scheduled_instant)
-               VALUES (?, ?, ?, ?, ?, ?, 'claimed', ?, ?)""",
+                status, claimed_at, claimed_awake_at, scheduled_instant)
+               VALUES (?, ?, ?, ?, ?, ?, 'claimed', ?, ?, ?)""",
             (execution_id, str(job_id), str(source), _PROCESS_ID, pid,
-             _process_start_time(pid), now, canonical_instant(scheduled_instant)),
+             _process_start_time(pid), now, awake_seconds(),
+             canonical_instant(scheduled_instant)),
         )
         record = _fetch(conn, execution_id)
     _emit_execution_state(record)
@@ -506,7 +550,8 @@ def recover_interrupted_executions() -> int:
     with _transaction() as conn:
         rows = conn.execute(
             """SELECT id, status, process_id, pid, process_started_at,
-                      handoff_pending, handoff_started_at, claimed_at, progress_at
+                      handoff_pending, handoff_started_at, claimed_at, progress_at,
+                      claimed_awake_at, progress_awake_at
                FROM executions
                WHERE status IN ('claimed','running')"""
         ).fetchall()
@@ -528,10 +573,17 @@ def recover_interrupted_executions() -> int:
                 if not stale_after_resolved:
                     stale_after = _live_owner_stale_after_seconds()
                     stale_after_resolved = True
-                if (
-                    stale_after is None
-                    or _stale_age_seconds(row["claimed_at"], row["progress_at"]) <= stale_after
-                ):
+                # Silence is judged on the AWAKE clock (#160680): a wall delta counts the
+                # whole host sleep as silence and reclaimed healthy runs seconds after wake.
+                # A None age (stamped awake value newer than this judge's reading — the
+                # reading cannot be proven to belong to this boot) must not rewrite state.
+                if stale_after is None:
+                    continue
+                age = _stale_age_seconds(
+                    row["claimed_at"], row["progress_at"],
+                    row["claimed_awake_at"], row["progress_awake_at"],
+                )
+                if age is None or age <= stale_after:
                     continue
                 reason = _OWNER_WEDGED_REASON
             handoff_started_at = row["handoff_started_at"]
@@ -551,10 +603,12 @@ def recover_interrupted_executions() -> int:
                    WHERE id=? AND status=? AND process_id=? AND pid=?
                      AND handoff_pending=?
                      AND handoff_started_at IS ?
-                     AND claimed_at=? AND progress_at IS ?""",
+                     AND claimed_at=? AND claimed_awake_at IS ?
+                     AND progress_at IS ? AND progress_awake_at IS ?""",
                 (now, reason, row["id"], row["status"], row["process_id"], row["pid"],
                  row["handoff_pending"], row["handoff_started_at"],
-                 row["claimed_at"], row["progress_at"]),
+                 row["claimed_at"], row["claimed_awake_at"],
+                 row["progress_at"], row["progress_awake_at"]),
             )
             changed += cur.rowcount
             if cur.rowcount:

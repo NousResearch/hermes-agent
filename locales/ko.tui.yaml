@@ -1229,6 +1229,7 @@ slashCmd.topup.error.sessionRevoked: "세션이 로그아웃됐어요. /portal�
 slashCmd.topup.error.stripeUnavailable: "🟡 지금 Stripe에 문제가 있어요 — 잠시 후 다시 시도하세요{0}."
 slashCmd.topup.error.upgradeCapExceeded: "🔴 일일 요금제 변경 한도(조직당 5회)에 도달했어요 — 내일 다시 시도하거나 포털에서 관리하세요."
 slashCmd.topup.notLoggedIn: "💳 Nous Portal에 로그인되어 있지 않아요 — /portal로 로그인한 뒤 /topup을 실행하세요."
+slashCmd.topup.billingUsage: "사용법: /billing [topup|upgrade]"
 slashCmd.topup.openingPortal: "포털 여는 중: {0}"
 slashCmd.topup.validate.invalid: "달러 금액을 입력하세요. 예: 100 (소수점 최대 2자리)"
 slashCmd.topup.validate.maximum: "최대 ${0}까지예요."

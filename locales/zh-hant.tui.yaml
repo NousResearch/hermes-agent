@@ -1229,6 +1229,7 @@ slashCmd.topup.error.sessionRevoked: "你的工作階段已登出。請執行 /p
 slashCmd.topup.error.stripeUnavailable: "🟡 Stripe 目前發生問題 — 請稍後再試{0}。"
 slashCmd.topup.error.upgradeCapExceeded: "🔴 已達每日方案變更上限（每個組織 5 次）— 請明天再試，或在入口網站上管理。"
 slashCmd.topup.notLoggedIn: "💳 未登入 Nous Portal — 執行 /portal 登入，然後再 /topup。"
+slashCmd.topup.billingUsage: "用法：/billing [topup|upgrade]"
 slashCmd.topup.openingPortal: "正在開啟入口網站：{0}"
 slashCmd.topup.validate.invalid: "請輸入美元金額，例如 100（最多 2 位小數）。"
 slashCmd.topup.validate.maximum: "最高為 ${0}。"

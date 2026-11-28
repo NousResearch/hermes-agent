@@ -391,6 +391,16 @@ def _sticky_notice(text: str, level: str, key: str) -> AgentNotice:
     return AgentNotice(text=text, level=level, kind=CREDITS_NOTICE_KIND, key=key, id=key)
 
 
+def is_nous_route(agent) -> bool:
+    """True for the Nous provider (or a route to a nousresearch.com host): the route whose account the credits
+    lines describe."""
+    if (getattr(agent, "provider", "") or "").strip().lower() == "nous":
+        return True
+    from utils import base_url_host_matches
+    base_url = str(getattr(agent, "base_url", "") or "")
+    return bool(base_url) and base_url_host_matches(base_url, "nousresearch.com")
+
+
 def _is_nous_welcome_route(base_url: str) -> bool:
     """True when *base_url* is the Nous welcome host, which serves only the free tier. Local data only;
     False wherever the free tier is not built in. The host is the evidence, not the model name: the paid
@@ -822,12 +832,13 @@ def forget_window_notices(session_id) -> None:
 _shown_route_notices: dict = {}
 
 
-def remember_shown_notices(session_id, latch: dict) -> None:
-    """Record which Nous lines this session's viewer shows now. Never raises."""
+def remember_shown_notices(session_id, shown_keys, cleared_keys) -> None:
+    """Add the Nous lines just sent to this session's viewer, drop the ones just cleared. A rebuilt agent's latch
+    may not know a line an earlier agent showed, so only an explicit clear forgets a key. Never raises."""
     if not session_id:
         return
-    shown = {k for k in latch.get("active", ()) if k in _ROUTE_BOUND_KEYS}
-    _shown_route_notices.pop(session_id, None)
+    shown = (_shown_route_notices.pop(session_id, set()) | {k for k in shown_keys if k in _ROUTE_BOUND_KEYS}) \
+        - set(cleared_keys)
     if shown:
         _shown_route_notices[session_id] = shown
         if len(_shown_route_notices) > _SEEN_USAGE_BANDS_MAX:
@@ -941,8 +952,10 @@ def seed_credits_at_session_start(agent) -> bool:
     warnings show at session OPEN (TUI/desktop "ready" and plain-CLI first-turn setup). Idempotent once a seed
     or real header populated _credits_state. Returns True iff it seeded this call. Never raises."""
     try:
-        if getattr(agent, "provider", "") != "nous":
+        if not is_nous_route(agent):
             clear_off_route_notices(agent)
+            return False
+        if getattr(agent, "provider", "") != "nous":
             return False
         if getattr(agent, "_credits_state", None) is not None:
             return False
@@ -954,6 +967,8 @@ def seed_credits_at_session_start(agent) -> bool:
             _hydrate_seed_state(agent, fixture)
             return True
 
+        latch_at_start = getattr(agent, "_credits_latch", None)
+
         def _bg_seed() -> None:  # FIRE-AND-FORGET: a slow portal must never delay "ready"
             try:
                 from hermes_cli.nous_account import get_nous_portal_account_info
@@ -962,6 +977,8 @@ def seed_credits_at_session_start(agent) -> bool:
                 # afford to fill it.
                 _warm_nous_pricing_cache()
                 info = get_nous_portal_account_info(force_fresh=True)
+                if getattr(agent, "_credits_latch", None) is not latch_at_start or not is_nous_route(agent):
+                    return  # a /model switch reset the credits while the fetch ran: its account is not this route's
                 if getattr(agent, "_credits_state", None) is not None:
                     # A live inference header beat us — don't clobber it, but DO re-run the policy:
                     # it evaluated against the cold cache and may be showing a banner the warm

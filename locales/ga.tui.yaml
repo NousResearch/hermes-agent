@@ -1229,6 +1229,7 @@ slashCmd.topup.error.sessionRevoked: "Logáladh do sheisiún amach. Rith /portal
 slashCmd.topup.error.stripeUnavailable: "🟡 Tá deacrachtaí ag Stripe faoi láthair — bain triail eile as ar ball{0}."
 slashCmd.topup.error.upgradeCapExceeded: "🔴 Teorainn laethúil athraithe plean sroichte (5 in aghaidh na heagraíochta) — bain triail eile as amárach, nó bainistigh é seo ar an tairseach."
 slashCmd.topup.notLoggedIn: "💳 Níl tú logáilte isteach i Nous Portal — rith /portal chun logáil isteach, ansin /topup."
+slashCmd.topup.billingUsage: "úsáid: /billing [topup|upgrade]"
 slashCmd.topup.openingPortal: "An tairseach á hoscailt: {0}"
 slashCmd.topup.validate.invalid: "Cuir isteach méid i ndollair, m.sh. 100 (2 ionad deachúlacha ar a mhéad)."
 slashCmd.topup.validate.maximum: "Is é ${0} an t-uasmhéid."

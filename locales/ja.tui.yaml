@@ -1229,6 +1229,7 @@ slashCmd.topup.error.sessionRevoked: "セッションがログアウトされま
 slashCmd.topup.error.stripeUnavailable: "🟡 Stripe で現在問題が発生しています — しばらくしてから再試行してください{0}。"
 slashCmd.topup.error.upgradeCapExceeded: "🔴 1 日あたりのプラン変更回数の上限 (組織ごとに 5 回) に達しました — 明日再試行するか、ポータルで管理してください。"
 slashCmd.topup.notLoggedIn: "💳 Nous Portal にログインしていません — /portal でログインしてから /topup を実行してください。"
+slashCmd.topup.billingUsage: "使い方: /billing [topup|upgrade]"
 slashCmd.topup.openingPortal: "ポータルを開いています: {0}"
 slashCmd.topup.validate.invalid: "ドル金額を入力してください。例: 100 (小数点以下は 2 桁まで)。"
 slashCmd.topup.validate.maximum: "上限は ${0} です。"

@@ -1229,6 +1229,7 @@ slashCmd.topup.error.sessionRevoked: "Ваш сеанс завершён. Вып
 slashCmd.topup.error.stripeUnavailable: "🟡 У Stripe сейчас неполадки — повторите чуть позже{0}."
 slashCmd.topup.error.upgradeCapExceeded: "🔴 Достигнут дневной лимит смены тарифа (5 на организацию) — повторите завтра или сделайте это на портале."
 slashCmd.topup.notLoggedIn: "💳 Вы не вошли в Nous Portal — выполните /portal для входа, затем /topup."
+slashCmd.topup.billingUsage: "использование: /billing [topup|upgrade]"
 slashCmd.topup.openingPortal: "Открываю портал: {0}"
 slashCmd.topup.validate.invalid: "Введите сумму в долларах, например 100 (не более 2 знаков после запятой)."
 slashCmd.topup.validate.maximum: "Максимум — ${0}."

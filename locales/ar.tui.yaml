@@ -1229,6 +1229,7 @@ slashCmd.topup.error.sessionRevoked: "تم تسجيل خروج جلستك. نف�
 slashCmd.topup.error.stripeUnavailable: "🟡 يواجه Stripe مشكلة حاليًا — أعد المحاولة بعد قليل{0}."
 slashCmd.topup.error.upgradeCapExceeded: "🔴 تم الوصول إلى الحد اليومي لتغيير الخطة (5 لكل مؤسسة) — أعد المحاولة غدًا، أو أدر هذا من البوابة."
 slashCmd.topup.notLoggedIn: "💳 لم تسجّل الدخول إلى Nous Portal — نفّذ /portal لتسجيل الدخول، ثم /topup."
+slashCmd.topup.billingUsage: "الاستخدام: /billing [topup|upgrade]"
 slashCmd.topup.openingPortal: "جارٍ فتح البوابة: {0}"
 slashCmd.topup.validate.invalid: "أدخل مبلغًا بالدولار، مثل 100 (بحد أقصى منزلتين عشريتين)."
 slashCmd.topup.validate.maximum: "الحد الأقصى ${0}."

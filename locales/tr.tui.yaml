@@ -1229,6 +1229,7 @@ slashCmd.topup.error.sessionRevoked: "Oturumunuz kapatıldı. Yeniden giriş yap
 slashCmd.topup.error.stripeUnavailable: "🟡 Stripe şu anda sorun yaşıyor — kısa süre sonra yeniden deneyin{0}."
 slashCmd.topup.error.upgradeCapExceeded: "🔴 Günlük plan değişikliği sınırına ulaşıldı (kuruluş başına 5) — yarın yeniden deneyin veya bunu portalda yönetin."
 slashCmd.topup.notLoggedIn: "💳 Nous Portal'a giriş yapılmadı — giriş yapmak için /portal, ardından /topup çalıştırın."
+slashCmd.topup.billingUsage: "kullanım: /billing [topup|upgrade]"
 slashCmd.topup.openingPortal: "Portal açılıyor: {0}"
 slashCmd.topup.validate.invalid: "Dolar cinsinden bir tutar girin, örn. 100 (en fazla 2 ondalık basamak)."
 slashCmd.topup.validate.maximum: "En fazla ${0}."

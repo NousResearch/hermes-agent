@@ -23,6 +23,11 @@ def git(root, *args):
                           text=True, encoding='utf-8').stdout.strip()
 
 
+def clt_stub_check(command) -> bool:
+    """The `xcode-select -p` macOS runs before Apple's /usr/bin/git (hermes_platform/resolver/git.py)."""
+    return sys.platform == 'darwin' and list(command) == ['/usr/bin/xcode-select', '-p']
+
+
 @pytest.fixture
 def update_tree(tmp_path, monkeypatch):
     monkeypatch.setenv('GIT_CONFIG_GLOBAL', str(tmp_path / 'git-config'))
@@ -138,6 +143,8 @@ def test_branch_update_uses_real_refs_and_completion_request(update_tree, monkey
         return found.stdout.strip() or '<no upstream>'
 
     def fault(command, *args, **kwargs):
+        if clt_stub_check(command):
+            return run(command, *args, **kwargs)
         assert Path(command[0]).name.lower() in {'git', 'git.exe'} or command[0] == sys.executable, command
         assert Path(kwargs['cwd']).resolve() in {t.clone, t.origin}, command
         # The upstream sync's tree move (`pull upstream main` on older updaters, a local merge of
@@ -232,6 +239,8 @@ def test_stable_git_uses_remote_identity_without_moving_local_tags(update_tree, 
 
     def guarded_run(command, *args, **kwargs):
         command = list(map(str, command))
+        if clt_stub_check(command):
+            return run(command, *args, **kwargs)
         assert Path(command[0]).name.lower() in {'git', 'git.exe'}, command
         cwd = Path(kwargs.get('cwd', os.getcwd())).resolve()
         assert cwd in {t.clone, t.origin}, (command, cwd)

@@ -873,6 +873,26 @@ _STATUS_TO_FAILOVER_REASON = {
     402: FailoverReason.billing, 429: FailoverReason.rate_limit, 401: FailoverReason.auth,
     403: FailoverReason.auth,
 }
+# Markers a LOCAL relay/firewall writes when it refuses the request BODY (guard-proxy pattern scan).
+# Such a 403 means the credential was never exercised, so it must not read as an auth failure.
+_LOCAL_GUARD_BLOCKED_MARKERS = ("guard-proxy blocked this request", "was not forwarded")
+
+
+def _demote_local_guard_blocked(
+    reason: Optional[FailoverReason], status_code: Optional[int], error_context: Optional[dict[str, Any]]
+) -> Optional[FailoverReason]:
+    """Re-label a 403 that a LOCAL relay wrote for refusing the request BODY.
+
+    The credential never reached the provider, so the failure must not be reported as auth
+    (no credential rotation, no "authentication failed" in the log). Any other 403 keeps the
+    status-code default. (#DIAG-COMMANDCODE-01)
+    """
+    if reason is not FailoverReason.auth or status_code != 403:
+        return reason
+    message = str((error_context or {}).get("message") or "").lower()
+    if any(marker in message for marker in _LOCAL_GUARD_BLOCKED_MARKERS):
+        return FailoverReason.upstream_blocked
+    return reason
 _USAGE_LIMIT_REASON_TOKENS = ("usage_limit_reached", "gousagelimit")
 _USAGE_LIMIT_MESSAGE_TOKENS = ("usage limit reached", "usage limit has been reached")
 
@@ -1005,6 +1025,7 @@ def recover_with_credential_pool(
     effective_reason = classified_reason
     if effective_reason is None:
         effective_reason = _STATUS_TO_FAILOVER_REASON.get(status_code)
+    effective_reason = _demote_local_guard_blocked(effective_reason, status_code, error_context)
 
     def _rotate_and_swap(default_status: int, label: str) -> bool:
         """Rotate away from the failed credential; True when a new entry was swapped in."""

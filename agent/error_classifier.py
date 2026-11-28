@@ -532,6 +532,14 @@ _UPSTREAM_BLOCKED_PATTERNS = (
     "challenge-error-text", "__cf_chl", "cf-error-details", "attention required! | cloudflare",
 )
 
+# A local relay/firewall (guard-proxy) refusing the request BODY: its content rules ran, the
+# credential was never exercised. Distinct from the WAF/CDN markers above, which name a vendor
+# challenge page. Kept separate so an unrelated 403 mentioning a block stays auth (#DIAG-COMMANDCODE-01).
+_LOCAL_GUARD_BLOCKED_PATTERNS = (
+    "guard-proxy blocked this request",
+    "was not forwarded",
+)
+
 
 # ── Verdicts and rule tables ────────────────────────────────────────────
 # A verdict is the ClassifiedError kwargs a stage decided on: ``reason`` plus
@@ -548,6 +556,12 @@ def _v(reason: FailoverReason, **hints: Any) -> Verdict:
 
 _ROTATE_FALLBACK = {"should_rotate_credential": True, "should_fallback": True}
 _ABORT_FALLBACK = {"retryable": False, "should_fallback": True}
+# A stream cancelled by OUR stall watchdog (no chunk for the whole stale window) is not a
+# transient hiccup: retrying the same provider re-enters the same hang and the turn can sit
+# silent for minutes (#ORC-01). Hand it to the next provider instead — it carries the same
+# verdict as a guard-proxy body block: non-auth, no credential rotation, failover now.
+_STALL_ABORT_FALLBACK = {"retryable": False, "should_fallback": True}
+_STALL_ABORT_MARKERS = ("stream stalled:", "provider stream stalled", "aborting stalled stream")
 _R = FailoverReason
 
 _V_BILLING = _v(_R.billing, retryable=False, **_ROTATE_FALLBACK)
@@ -566,6 +580,7 @@ _V_SSL_CERT = _v(_R.ssl_cert_verification, **_ABORT_FALLBACK)
 _V_CONTEXT_OVERFLOW = _v(_R.context_overflow, should_compress=True)
 _V_PAYLOAD_TOO_LARGE = _v(_R.payload_too_large, should_compress=True)
 _V_OVERLOADED, _V_SERVER_ERROR, _V_TIMEOUT, _V_UNKNOWN = map(_v, (_R.overloaded, _R.server_error, _R.timeout, _R.unknown))
+_V_STALL_ABORT = _v(_R.upstream_blocked, **_STALL_ABORT_FALLBACK)
 _V_IMAGE_TOO_LARGE, _V_IMAGE_CORRUPT = _v(_R.image_too_large), _v(_R.image_corrupt)
 _V_MULTIMODAL, _V_INVALID_ENCRYPTED = _v(_R.multimodal_tool_content_unsupported), _v(_R.invalid_encrypted_content)
 _V_REASONING_MANDATORY = _v(_R.reasoning_mandatory, should_compress=False, should_fallback=False)
@@ -1047,6 +1062,10 @@ def _by_error_code(c: _Ctx) -> Optional[Verdict]:
 def _by_message(c: _Ctx) -> Optional[Verdict]:
     """Message patterns when no status code settled it; status-less usage
     limits get the same disambiguation as 402."""
+    # Our stall watchdog's own abort message outranks the generic timeout rules: the provider is
+    # not merely slow this once, it is hung, so the turn must fail over instead of retrying it.
+    if any(p in c.msg for p in _STALL_ABORT_MARKERS):
+        return _V_STALL_ABORT
     head = _first_match(c.msg, _MESSAGE_HEAD_RULES)
     if head is not None:
         return head
@@ -1220,6 +1239,11 @@ def _status_403(c: _Ctx) -> Verdict:
     billing = xai_spend or any(p in c.msg for p in _403_404_WALL_PATTERNS)
     if billing:
         return _V_BILLING
+    # A local relay/firewall answered, not the provider: the credential never reached it, so
+    # auth guidance and credential rotation are wrong here — the 64-hex pattern scan of a
+    # guard-proxy rejects the request body (#DIAG-COMMANDCODE-01). Any other 403 stays auth.
+    if any(p in c.msg for p in _LOCAL_GUARD_BLOCKED_PATTERNS):
+        return _V_UPSTREAM_BLOCKED
     # A WAF/CDN in front of the provider answered, not the provider: the credential never
     # reached it, so key guidance and credential rotation are wrong (#53099, #70566). Gated on
     # 403 and on established block/challenge markers; any other 403 stays auth.

@@ -32,3 +32,26 @@ def test_403_waf_block_is_upstream_blocked_not_auth(body):
 ])
 def test_generic_403_and_all_401_keep_auth(body, status, reason):
     assert classify_api_error(_APIError(body, status), provider="openai-api").reason == reason
+
+
+# A local guard-proxy rejects the request BODY by pattern scan (#DIAG-COMMANDCODE-01): the
+# credential never reached the provider, so the failure must not be reported as an auth error.
+_GUARD_BODY = (
+    '{"error": "guard-proxy blocked this request: pattern ETH_PRIVATE_KEY detected in request '
+    'body. Request was NOT forwarded.", "pattern": "ETH_PRIVATE_KEY"}'
+)
+
+
+def test_403_guard_proxy_body_scan_is_not_auth():
+    result = classify_api_error(_APIError(_GUARD_BODY, 403), provider="commandcode")
+    assert result.reason == FailoverReason.upstream_blocked
+    assert result.is_auth is False and result.should_rotate_credential is False
+    assert result.should_fallback is True
+
+
+@pytest.mark.parametrize("body", [
+    '{"error": {"message": "Invalid API key", "type": "invalid_request_error"}}',
+    '{"error": "Forbidden", "status": 403}',
+])
+def test_403_without_guard_marker_stays_auth(body):
+    assert classify_api_error(_APIError(body, 403), provider="commandcode").reason == FailoverReason.auth

@@ -13,7 +13,8 @@
  * which scopes have live work. Everything else — the streak tolerance, the
  * compatibility carve-out, the bounded re-probe — lives here.
  */
-import { decideLivenessForceClose, LIVENESS_REPROBE_DELAY_MS, probeGatewayLiveness } from '@/lib/gateway-liveness-policy'
+import { decideLivenessForceClose, LIVENESS_REPROBE_DELAY_MS, probeGatewayLiveness } from '@hermes/shared'
+
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import type { Secondary } from '@/store/gateway-socket-entry'
 
@@ -22,6 +23,25 @@ export interface SecondaryLivenessHost {
   liveSocket: (entry: Secondary) => boolean
   /** Scopes (or bare profiles) with work in flight, from the registry's keep-set hook. */
   liveScopes: () => undefined | ReadonlySet<string>
+}
+
+/** The entry's scope-local work signal: counted RPCs plus a foreground turn in
+ *  this scope. Counted RPCs alone under-report in-flight work — prompt.submit
+ *  returns before the turn ends, so a foreground turn mid tool call shows
+ *  activeRequests 0, and the registry's live-scope hook supplies the turn.
+ *  Both liveness consumers read THIS number: the deferred forced-wake probe
+ *  below, and the shared channel's stall probe (whose `workingSessionCount`
+ *  option is wired to it in `createSecondary`). A busy backend must be judged
+ *  busy by both, or one of them tears a mid-turn socket down (#94769). Callers
+ *  pass a live `entry` read lazily — the channel's thunk runs long after the
+ *  entry's own construction. */
+export function secondaryWorkCount(entry: Secondary, host: SecondaryLivenessHost): number {
+  const liveScopes = host.liveScopes()
+
+  const turnInFlight =
+    liveScopes && (liveScopes.has(entry.scope) || (!entry.connectionId && liveScopes.has(entry.profile))) ? 1 : 0
+
+  return entry.activeRequests + turnInFlight
 }
 
 /** A deferred liveness re-probe for one entry: cleared when the probe is
@@ -73,16 +93,8 @@ export function probeSecondaryLiveness(entry: Secondary, host: SecondaryLiveness
       // exhausted — or immediately when nothing is in flight to protect.
       entry.livenessProbeFailures += 1
 
-      // Counted RPCs alone under-report in-flight work: prompt.submit returns
-      // before the turn ends, so a foreground turn mid tool call shows
-      // activeRequests 0. The registry's live-scope hook supplies the turn.
-      const liveScopes = host.liveScopes()
-
-      const turnInFlight =
-        liveScopes && (liveScopes.has(entry.scope) || (!entry.connectionId && liveScopes.has(entry.profile))) ? 1 : 0
-
       const decision = decideLivenessForceClose({
-        workingSessionCount: entry.activeRequests + turnInFlight,
+        workingSessionCount: secondaryWorkCount(entry, host),
         consecutiveFailures: entry.livenessProbeFailures
       })
 

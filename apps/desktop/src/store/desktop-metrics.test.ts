@@ -736,4 +736,24 @@ describe('reconnect episode (C1, t_c1f387b2)', () => {
     expect(String(logged.mock.calls[0]?.[0] ?? '')).toContain('parked_close=yes')
     expect(String(logged.mock.calls[1]?.[0] ?? '')).toContain('parked_close=no')
   })
+
+  // #t_18ba3e61: the ~50 s of silence measured BEFORE the episode clock
+  // started (t_d96e3bfc: transport died 50.07/50.99 s into a 75 s cut) is now
+  // a number on the line. The stall probe exists to shrink it; this field is
+  // where the cut is read.
+  it('carries the blind interval through the episode and prints blind_ms', () => {
+    const logged = logLines()
+
+    beginReconnectEpisode({ blindMs: 21_000, closeReason: 'timeout', visibilityAtClose: 'visible' })
+    noteReconnectDetection()
+    settleReconnectEpisode('abandoned')
+
+    expect(String(logged.mock.calls[0]?.[0] ?? '')).toMatch(/\bblind_ms=21000\b/)
+
+    // An episode no socket close opened prints n/a, never a fake number.
+    beginReconnectEpisode({ closeReason: 'wake', visibilityAtClose: 'visible' })
+    settleReconnectEpisode('abandoned')
+
+    expect(String(logged.mock.calls[1]?.[0] ?? '')).toMatch(/\bblind_ms=n\/a\b/)
+  })
 })

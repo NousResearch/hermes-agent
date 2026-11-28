@@ -32,6 +32,13 @@
  *
  * Pure and Electron-free so the streak boundaries are assertable directly
  * (mirroring gateway-liveness usage in use-gateway-boot).
+ *
+ * Two families consume it now: the window-lifecycle probes above (desktop),
+ * and the channel's stall probe in shared/json-rpc-channel.ts — a request the
+ * user is waiting on with one heartbeat interval of total silence gets this
+ * same probe/defer/close judgement instead of waiting out the 45 s heartbeat
+ * deadline. Same policy, same streak, one rule for every client (desktop and
+ * web); the caller supplies the in-flight-work signal it can see.
  */
 
 /** Ping budget for a liveness probe (primary and secondary sockets share it). */

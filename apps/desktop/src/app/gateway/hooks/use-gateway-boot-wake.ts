@@ -45,9 +45,10 @@
  *    The liveness probe keeps exactly that #95327 job on the paths that still
  *    need it: the restart-followthrough and the pool's forced sweep.
  */
+import { shouldRetireReplacedSocket } from '@hermes/shared'
+
 import type { HermesConnection } from '@/global'
 import { HermesGateway } from '@/hermes'
-import { shouldRetireReplacedSocket } from '@/lib/gateway-liveness-policy'
 import { ensureReconnectEpisode, noteReconnectDetection, settleReconnectEpisode } from '@/store/desktop-metrics'
 import { reconnectSecondaryGateways } from '@/store/gateway'
 import {
@@ -208,7 +209,7 @@ export function createWakeRecovery(host: WakeHost): WakeRecovery {
 
     // C1 episode: a wake fires no close edge, so the signal starts the clock and
     // the redial decision below ends detection.
-    ensureReconnectEpisode({ closeReason: 'wake', visibilityAtClose: windowVisibility() })
+    ensureReconnectEpisode({ blindMs: previous.silenceMs, closeReason: 'wake', visibilityAtClose: windowVisibility() })
     noteReconnectDetection()
 
     // The episode opened above describes THIS dial's replacement. Up to the
@@ -236,7 +237,7 @@ export function createWakeRecovery(host: WakeHost): WakeRecovery {
         return
       }
 
-      const successor = new HermesGateway({ beforeOpenRequests: reconnectResumeGate })
+      const successor = new HermesGateway({ beforeOpenRequests: reconnectResumeGate, workingSessionCount: () => $workingSessionIds.get().length })
       // A CONTINUATION, not a cold boot (#C2a r2): share the replay cursors
       // so this dial asks `session.events.since` for the window the old,
       // half-open socket could not deliver. Must run before connect() — the

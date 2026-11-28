@@ -1638,6 +1638,8 @@ def migrate_all_homes(*, say: Callable[[str], None] = print) -> list[str]:
                                     process_env=launched(home)):
                         installed.append(feature.plugin)
                         continue
+                    if _marked(_read_config(home), _DEFAULT_INSTALLED_KEY, feature):
+                        continue  # placed by the default installer and removed since: skipped, not failed
                     rest = homes[index + 1:]
                     if rest:
                         say(f"  ⚠ The '{feature.plugin}' plugin was not installed for "

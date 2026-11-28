@@ -367,6 +367,47 @@ def test_a_send_never_reinstalls_weixin_the_default_installer_placed_and_the_use
     assert not (home / "plugins" / "weixin").exists()
 
 
+def test_update_skips_a_profile_whose_default_weixin_was_removed_and_still_migrates_the_next(tmp_path, monkeypatch):
+    """`hermes update` queued two Weixin profiles; before it got the installer lock the default installer placed weixin
+    in the first and the user removed it. The first stays without weixin, and the update still installs it in the
+    second instead of treating the skip as a failure for the whole group."""
+    import pm.plugins_state as ps
+    from hermes_cli import default_plugins
+    homes = []
+    for name in ("first", "second"):
+        home = tmp_path / name / ".hermes"
+        home.mkdir(parents=True)
+        (home / ".env").write_text(_CREDS, encoding="utf-8")
+        (home / "config.yaml").write_text("platforms:\n  weixin:\n    enabled: false\n", encoding="utf-8")
+        homes.append(home)
+    first, second = homes
+    monkeypatch.setattr(ps, "dependency_homes", lambda: homes)
+    monkeypatch.setattr(lcm, "_home_consent", lambda home: True)
+    real_lock = default_plugins.installer_lock
+    entered: list[int] = []
+
+    def installer_lock(wait):
+        if not entered:  # the default installer ran and the user removed weixin before the update's turn
+            (first / "config.yaml").write_text("platforms:\n  weixin:\n    enabled: false\n"
+                                               "_default_plugins_installed: [weixin]\n", encoding="utf-8")
+        entered.append(1)
+        return real_lock(wait)
+    monkeypatch.setattr(default_plugins, "installer_lock", installer_lock)
+    installed: list[Path] = []
+
+    def install_into(home, **kw):
+        def install(name):
+            installed.append(home)
+            (home / "plugins" / name).mkdir(parents=True, exist_ok=True)
+            return {"ok": True}
+        return install
+    monkeypatch.setattr(lcm, "_install_into", install_into)
+    said: list[str] = []
+    assert lcm.migrate_all_homes(say=said.append) == ["weixin"]
+    assert installed == [second]
+    assert not any("was not installed" in message for message in said), said
+
+
 # A saved ``hermes-weixin`` pick (a platform_toolsets row, a cron job, a delegation parent) resolved to core tools
 # on main, Weixin plugin or not: the bundle carried core tools only. It stays out of every listing.
 def test_a_mixed_list_naming_hermes_weixin_keeps_its_core_tools_and_an_unchecked_one_stays_off():

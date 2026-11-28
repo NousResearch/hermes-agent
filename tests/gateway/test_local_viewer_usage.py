@@ -304,10 +304,18 @@ async def test_a_keep_alive_between_turns_moves_every_viewers_cache_deadline(tmp
                                 model=agent.model, provider=agent.provider, base_url=agent.base_url,
                                 api_mode=agent.api_mode)
     agent.prompt_cache_callback = idle_usage_publisher((authority, 's', 1), agent)
+    resident = {'agent': agent}
+    monkeypatch.setattr(authority, 'agent', lambda ref: resident['agent'] if ref.session_id == 's' else None)
 
     get_prompt_cache_warmer(agent)._announce()  # what a keep-alive's folded reply does
 
-    frame = next(f['params'] for f in frames if f['params']['type'] == 'session.usage')
+    usage_frames = [f['params'] for f in frames if f['params']['type'] == 'session.usage']
+    frame = usage_frames[0]
     assert frame['payload']['usage']['cache_warm_until'] == 1_300.0
     assert frame['payload']['prompt_cache_warm_until'] == 1_300.0
     EVENTS['session.usage'].payload.model_validate(frame['payload'])
+
+    # /model or /new evicted it while its refresh was on the wire: the replaced agent's window is not the session's.
+    resident['agent'] = _agent()
+    get_prompt_cache_warmer(agent)._announce()
+    assert [f['params'] for f in frames if f['params']['type'] == 'session.usage'] == usage_frames

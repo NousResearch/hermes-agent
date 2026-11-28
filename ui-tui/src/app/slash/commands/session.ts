@@ -26,14 +26,12 @@ import { runCanonicalSessionControl } from '../canonicalSessionControls.js'
 import type { SlashCommand, SlashRunCtx } from '../types.js'
 import { usageTotalsSections } from '../usagePanel.js'
 
-import { runDensity, runDetails, runFocus } from './core.js'
+import { coreCommands } from './core.js'
 
-// `/verbose <mode> [args]`: the other "how much detail do I see" controls, same handlers as their own names.
-const VERBOSE_DETAIL_MODES = new Map<string, (arg: string, ctx: SlashRunCtx) => void>([
-  ['density', runDensity],
-  ['details', runDetails],
-  ['focus', runFocus]
-])
+// `/verbose <mode> [args]`: the other "how much detail do I see" controls, run by their own entries.
+const VERBOSE_DETAIL_MODES = new Map(
+  coreCommands.filter(cmd => ['density', 'details', 'focus'].includes(cmd.name)).map(cmd => [cmd.name, cmd])
+)
 
 const TUI_SESSION_MODEL_RE = new RegExp(`(?:^|\\s)${TUI_SESSION_MODEL_FLAG}(?:\\s|$)`)
 const REASONING_SESSION_FLAGS = new Set(['--session'])
@@ -823,7 +821,9 @@ export const sessionCommands: SlashCommand[] = [
       const detailMode = VERBOSE_DETAIL_MODES.get(word.toLowerCase())
 
       if (detailMode) {
-        return detailMode(rest.join(' '), ctx)
+        const modeArg = rest.join(' ')
+
+        return detailMode.run(modeArg, ctx, `/${detailMode.name}${modeArg ? ` ${modeArg}` : ''}`)
       }
 
       ctx.gateway

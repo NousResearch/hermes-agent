@@ -66,7 +66,9 @@ just test tests/agent/test_foo.py -k test_x             # same runner; refuses t
   needs from a fixture: a server on `127.0.0.1`, a stubbed transport, a seeded cache (models.dev,
   model catalog), or `public_dns` for SSRF-guard lookups. Only secrets-gated canaries
   (`@pytest.mark.live`) and PM toolchain/wheel downloads (`@pytest.mark.allow_network`) open it.
-  Child processes a test spawns are outside the fence: give them a seeded home.
+  Child processes a test spawns are outside the fence: give them a seeded home. A minimal child `env`
+  (key allowlist, `HERMES_*` scrub) must carry `HERMES_DISABLE_LAZY_INSTALLS`, or a real CLI/daemon boot
+  spawns the detached default-plugin installer, which outlives it and writes into the temp home.
 
 ## Don't fake the host OS
 

@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # hermetic test process still carries; POSIX only ever uses the first three.
 _CHILD_ENV_KEYS = ('PATH', 'LANG', 'TZ', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP',
                    'PATHEXT', 'LOCALAPPDATA', 'APPDATA', 'PROGRAMDATA', 'NUMBER_OF_PROCESSORS',
-                   'PROCESSOR_ARCHITECTURE')
+                   'PROCESSOR_ARCHITECTURE', 'HERMES_DISABLE_LAZY_INSTALLS')
 
 
 class Model(BaseHTTPRequestHandler):

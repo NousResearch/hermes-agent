@@ -62,6 +62,7 @@ def hermetic_env(home: Path, extra: dict[str, str] | None = None) -> dict[str, s
     env.update(
         HOME=str(home),
         HERMES_HOME=str(home / ".hermes"),
+        HERMES_DISABLE_LAZY_INSTALLS="1",  # no detached default-plugin installer outliving the child
         XDG_STATE_HOME=str(home / ".local" / "state"),
         PYTHONPATH=str(REPO_ROOT),
         NO_COLOR="1",

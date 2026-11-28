@@ -323,7 +323,8 @@ def test_the_enable_command_run_from_another_shell_enables_only_the_inspected_ho
     # A shell somewhere else follows the notice: its own HERMES_HOME (or none), with HERMES_HOME set when told to.
     repo = Path(__file__).resolve().parents[2]
     env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_")}
-    env.update(HOME=str(tmp_path), PYTHONPATH=str(repo), **({"HERMES_HOME": str(tmp_path / shell)} if shell else {}))
+    env.update(HOME=str(tmp_path), PYTHONPATH=str(repo), HERMES_DISABLE_LAZY_INSTALLS="1",
+               **({"HERMES_HOME": str(tmp_path / shell)} if shell else {}))
     told = re.search(r"with HERMES_HOME set to (.+)\.$", notice)
     if told:
         env["HERMES_HOME"] = told.group(1)

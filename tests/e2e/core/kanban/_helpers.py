@@ -100,6 +100,8 @@ class Board:
             "HOME": str(self.home), "HERMES_HOME": str(self.hermes_home),
             "HERMES_BIN": str(self.hermes_bin), "PYTHONPATH": str(REPO),
             "NO_COLOR": "1", "TERM": "dumb",
+            # No detached default-plugin installer outliving a child and writing into ``root``.
+            "HERMES_DISABLE_LAZY_INSTALLS": "1",
             # Children keep pytest's PYTEST_VERSION, which arms the live-DB guard against the scratch
             # HOME's own state.db; the whole tree is under ``root`` (asserted below), so let workers
             # open their real session store.

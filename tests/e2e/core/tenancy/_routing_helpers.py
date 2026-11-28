@@ -62,6 +62,7 @@ def hermetic_env(home: Path, hermes_home: Path | None = None, proxy: str | None 
     env.update(
         HOME=str(home),
         HERMES_HOME=str(hermes_home or home / ".hermes"),
+        HERMES_DISABLE_LAZY_INSTALLS="1",  # no detached default-plugin installer outliving the child
         PYTHONPATH=str(REPO_ROOT),
         NO_COLOR="1",
         TERM="dumb",

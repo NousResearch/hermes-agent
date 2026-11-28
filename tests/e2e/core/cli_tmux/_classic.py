@@ -171,7 +171,7 @@ class ClassicHome:
 
     def env(self) -> dict[str, str]:
         """Allowlisted child env: no inherited HERMES_*, provider keys, display or TMUX variables."""
-        keep = ("PATH", "LANG", "USER", "LOGNAME", "SHELL", "TMPDIR")
+        keep = ("PATH", "LANG", "USER", "LOGNAME", "SHELL", "TMPDIR", "HERMES_DISABLE_LAZY_INSTALLS")
         env = {k: os.environ[k] for k in keep if k in os.environ}
         env.update({
             "LC_ALL": "C.UTF-8", "LANG": "C.UTF-8", "TERM": "xterm-256color", "TZ": "UTC",

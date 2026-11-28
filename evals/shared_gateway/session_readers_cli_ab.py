@@ -36,7 +36,7 @@ for (label, tree), (name, command), populated in itertools.product(TREES.items()
     with tempfile.TemporaryDirectory(prefix='hermes-readers-cli-ab-') as tmp:
         home = Path(tmp) / 'profile'
         home.mkdir()
-        env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ') if k in os.environ}
+        env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'HERMES_DISABLE_LAZY_INSTALLS') if k in os.environ}
         env.update(HOME=tmp, USERPROFILE=tmp, HERMES_HOME=str(home), PYTHONPATH=str(tree))
         def run(args):
             return subprocess.run([PYTHON, *args], cwd=tree, env=env, stdin=subprocess.DEVNULL,

@@ -122,6 +122,7 @@ def hermetic_env(home: Path, hermes_home: Path, tag: str) -> dict[str, str]:
     env.update({
         "HOME": str(home),
         "HERMES_HOME": str(hermes_home),
+        "HERMES_DISABLE_LAZY_INSTALLS": "1",  # no detached default-plugin installer outliving the child
         "OPENAI_API_KEY": "sk-fake-chaos",
         "PYTHONPATH": str(REPO_ROOT),
         "PYTHONUNBUFFERED": "1",

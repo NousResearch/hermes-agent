@@ -847,8 +847,8 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-stroke-hairline` | `var(--portal-raw-ink-5)` | ″ | Strokes. Card edges, the panel-to-stage edge, page footer rules (1038:7803). |
 | `--portal-stroke-divider` | `var(--portal-raw-ink-3)` | `var(--portal-raw-ink-5)` | Between rows inside a card and under the page tabs (877:4229, 1038:7499); light takes one step more to stay visible on #f2f2f2. |
 | `--portal-stroke-edge` | `var(--portal-raw-ink-10)` | ″ | The chat sidebar's edge and header rule (Var1 147:7470: light/10). |
-| `--portal-stroke-control` | `var(--portal-raw-ink-10)` | `var(--portal-raw-ink-14)` |  |
-| `--portal-stroke-field` | `var(--portal-raw-ink-14)` | `color-mix(in srgb, var(--ui-base) 18%, transparent)` |  |
+| `--portal-stroke-control` | `color-mix(in srgb, var(--ui-base) 18%, transparent)` | `color-mix(in srgb, var(--ui-base) 26%, transparent)` |  |
+| `--portal-stroke-field` | `color-mix(in srgb, var(--ui-base) 24%, transparent)` | `color-mix(in srgb, var(--ui-base) 32%, transparent)` |  |
 | `--portal-stroke-strong` | `var(--portal-raw-ink-28)` | ″ | Selects, checkbox and radio at rest. |
 | `--portal-stroke-selected` | `var(--portal-raw-ink-5)` | ″ |  |
 | `--portal-stroke-floating` | `var(--portal-raw-ink-10)` | ″ |  |
@@ -881,7 +881,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-type-meta-size` | `0.75rem` | ″ | Timestamps, row meta, the composer's model row (906:19738). |
 | `--portal-type-micro-size` | `0.6875rem` | ″ | Nav counts, tags, keycaps, the "You" label (1036:7434). |
 | `--portal-type-caption-size` | `0.625rem` | ″ | UPPERCASE group labels, table headers, stat labels, menu labels (1036:7408). |
-| `--portal-type-chip-size` | `0.5625rem` | ″ | UPPERCASE DEFAULT / RUNNING / EMPTY chips (1036:7318). |
+| `--portal-type-chip-size` | `0.625rem` | ″ | UPPERCASE DEFAULT / RUNNING / EMPTY chips (1036:7318): 10px minimum for legibility. |
 | `--portal-type-field-touch-min` | `16px` | ″ | The smallest text a field may use on a coarse pointer in the browser: iOS Safari zooms into any focused field under 16px (px, not rem: the zoom rule reads CSS pixels). |
 | `--portal-settings-h1-line` | `3rem` | ″ | Global Settings (16292:16447): the H1 at Figma's 48px line and -1px tracking; row labels in the 16px body (Nous/Body 22.4 line); descriptions in the mono signal font. |
 | `--portal-settings-h1-tracking` | `-1px` | ″ |  |
@@ -938,7 +938,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-status-bar-glyph` | `0.8125rem` | ″ |  |
 | `--portal-welcome-glyph` | `1rem` | ″ | The first-time splash's glyph (Onboarding 18695:17165): 16 on a place's row. |
 | `--portal-notice-strip-height` | `1.5rem` | ″ | The notice strip (app/shell/butterbar.tsx: the terms) is one 24px row at the window's floor, under the frame; while it shows, the status bar stands on it rather than over it. |
-| `--portal-column-page` | `61.25rem` | ″ | The one column every rail page shares (Capabilities 919:9281: 980): Agents, Capabilities, Library, Routines, Messaging, Webhooks and the Spawn tree all centre it in their stage through the page stage contract (portal-pages.css), which is its only reader outside this folder (scripts/check_desktop_design_tokens.py). Figma draws forms and details at 840 (1036:7189); the owner keeps one width so no heading moves between pages. Then the conversation shared by the transcript and the docked composer: as wide as its stage allows, up to 960. The composer's card is the column's width and the turns stand inside it by the card's own inset, so a reply starts where the composer's text does and a prompt ends inside the card's far edge. Figma draws 440 (chat 16292:16175) and the column was 640; at either, a wide window left most of the stage empty beside a narrow column, and dragging the sidebar narrower gave the chat nothing. It now takes the room there is, as classic's does, with a cap so a line never runs the width of a wide monitor. |
+| `--portal-column-page` | `61.25rem` | ″ | The one column every rail page shares (Capabilities 919:9281: 980): Agents, Capabilities, Library, Routines, Messaging, Webhooks and the Spawn tree all centre it in their stage through the page stage contract (portal-pages.css), which is its only reader outside this folder (scripts/check_desktop_design_tokens.py). Figma draws forms and details at 840 (1036:7189); the owner keeps one width so no heading moves between pages. Then the conversation shared by the transcript and the docked composer: as wide as its stage allows, up to 960. The composer's card is the column's width and the turns stand inside it by the card's own inset, so a reply starts where the composer's text does and a prompt ends inside the card's far edge. Figma draws 440 (chat 16292:16175) and the column was 640; at either, a wide window left most of the stage empty beside a narrow column, and dragging the sidebar narrower gave the chat nothing. It now takes the room there is, as classic's does, with a cap so a line never runs the width of a wide monitor. `(min-width: 1440px)`: `72rem`; `(min-width: 1760px)`: `80rem`. |
 | `--portal-column-conversation` | `60rem` | ″ |  |
 | `--portal-column-conversation-gutter` | `1rem` | ″ |  |
 | `--portal-composer-inset` | `1.25rem` | ″ | `(max-width: 639.98px)`: `var(--portal-space-compact)`. |
@@ -959,7 +959,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-panel-title-inset` | `1.875rem` | ″ |  |
 | `--portal-panel-title-line` | `2.25rem` | ″ |  |
 | `--portal-panel-first-row` | `7.625rem` | ″ |  |
-| `--portal-settings-column` | `40rem` | ″ | Global Settings ("Prod - Desktop" 06 · Settings/Account, Panel/flexible 16292:16447): a 640px column centred in the stage, its header 104px under the stage's top; the header, section heads and card rows share a 32px text inset; cards pad 16px over and under their rows, rows 12px. |
+| `--portal-settings-column` | `40rem` | ″ | Global Settings ("Prod - Desktop" 06 · Settings/Account, Panel/flexible 16292:16447): a 640px column centred in the stage, its header 104px under the stage's top; the header, section heads and card rows share a 32px text inset; cards pad 16px over and under their rows, rows 12px. `(min-width: 1440px)`: `52rem`; `(min-width: 1760px)`: `58rem`. |
 | `--portal-settings-top` | `6.5rem` | ″ | `(max-width: 1023.98px)`: `var(--portal-page-top)`. |
 | `--portal-page-eyebrow-top` | `max(var(--portal-page-top), calc(var(--portal-settings-top) - 1.25rem))` | ″ | A page whose header opens with an eyebrow line (the agent page, 18563:12658) starts that line one eyebrow (a 16px line and its 4px gap) above the Settings top, so its H1 lands where a Settings page's does; below wide it is the page top, as Settings' is. |
 | `--portal-settings-inset` | `2rem` | ″ | `(max-width: 639.98px)`: `1rem`. |

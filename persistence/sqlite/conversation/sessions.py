@@ -193,6 +193,7 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         git_metadata_generation=int(row.get("git_metadata_generation") or 0),
         title=row.get("title"),
         title_source=_TITLE_SOURCES.get(row.get("title_source")),
+        caller=row.get("caller"),
         last_activity_at=row.get("last_activity_at"),
         last_activity_description=row.get("last_activity_description"),
         last_activity_provenance=row.get("last_activity_provenance"),
@@ -352,6 +353,7 @@ class SQLiteSessionRepository:
                     git_repo_root=spec.git_repo_root,
                     origin_json=json.dumps(dict(spec.origin)) if spec.origin else None,
                     display_name=spec.display_name, transport_profile=spec.transport_profile,
+                    caller=spec.caller,
                 )
             except AuthorityRefusal as exc:
                 if exc.reason != "not_found":

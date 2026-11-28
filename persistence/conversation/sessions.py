@@ -160,7 +160,7 @@ SESSION_ROW_COLUMNS: tuple[str, ...] = (
     "compression_failure_cooldown_until", "compression_failure_error", "compression_fallback_streak",
     "compression_ineffective_count", "compression_recovery_deadline", "compression_overload_streak", "profile_name",
     "transport_profile", "rewind_count", "archived", "auto_archived", "pinned", "hidden", "last_read_at",
-    "tool_names", "transcript_revision", "prompt_cache_clock",
+    "tool_names", "caller", "transcript_revision", "prompt_cache_clock",
 )
 
 #: The columns a ``compact_rows`` listing does not read.
@@ -370,6 +370,10 @@ class NewSession:
     model_config: Optional[Mapping[str, JsonValue]] = None
     system_prompt: Optional[str] = None
     display_name: Optional[str] = None
+    # Caller tag written by the row INSERT: for a oneshot run, the script/cron/terminal that
+    # invoked it. A dedicated column, never the title: titles are unique among non-NULL rows
+    # and repeated caller tags are the point.
+    caller: Optional[str] = None
     origin: Optional[Mapping[str, JsonValue]] = None
     transport_profile: Optional[str] = None
     profile_name: Optional[str] = None
@@ -434,6 +438,8 @@ class SessionRecord:
     git_metadata_generation: int
     title: Optional[str]
     title_source: Optional[TitleSource]
+    #: The caller tag stamped at row creation (a oneshot run's invoking script/cron/terminal); ``None`` otherwise.
+    caller: Optional[str]
     last_activity_at: Optional[float]
     last_activity_description: Optional[str]
     last_activity_provenance: Optional[str]

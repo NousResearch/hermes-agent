@@ -158,6 +158,11 @@ def _add_top_level_flags(parser: argparse.ArgumentParser) -> None:
         "(estimated cost, token counts, model, api_calls) to PATH. "
         "The report is written even when the run fails, so pipelines "
         "can always account for spend. No effect outside -z/--oneshot."))
+    add("--caller", metavar="TAG", default=None, help=(
+        "Caller tag recorded as the title of a oneshot session row, so cost reports name the "
+        "script that ran it instead of one anonymous 'oneshot' bucket. Defaults to "
+        "HERMES_ONESHOT_CALLER, then the invoking cron run or parent script. No effect on "
+        "interactive sessions."))
     add("--cpu-profile", metavar="PATH", default=None, help=(
         "Profile this process with cProfile and write PATH (pstats) plus PATH.txt (top functions) "
         "on exit. A relative PATH goes under the profile's logs/profiles/. Adds overhead for as "
@@ -245,6 +250,9 @@ def _build_chat_parser(subparsers) -> argparse.ArgumentParser:
         "('-' reads stdin). Safe for arbitrary text: nothing is shell-"
         "interpreted, so quotes, $(...), and backticks are preserved "
         "verbatim. Mutually exclusive with -q."))
+    add("--caller", metavar="TAG", default=SUPPRESS, help=(
+        "Caller tag recorded as the title of a oneshot session row (cost reports group spend by "
+        "it). Defaults to HERMES_ONESHOT_CALLER, then the invoking cron run or parent script."))
     # Distinct dest: the top-level `-z/--oneshot PROMPT` is value-taking and its dispatch sites do
     # read `args.oneshot` as the prompt — a shared boolean dest would be passed as the prompt.
     add("--oneshot", dest="oneshot_exit", action="store_true", default=False, help=(

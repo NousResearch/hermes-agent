@@ -89,14 +89,15 @@ def _details_root_meta(candidate: str) -> str:
     return "cycle global mode" if candidate == "cycle" else "global mode"
 
 
-def _details_completions(text: str) -> list[dict] | None:
-    """Argument completions for ``/details [section] [mode]``; None when ``text`` is not that command."""
-    if not text.lower().startswith("/details"):
+def _details_completions(text: str, command: str = "/details") -> list[dict] | None:
+    """Argument completions for ``/details [section] [mode]`` (or ``/verbose details ...``: pass that as
+    *command*); None when ``text`` is not that command."""
+    if not text.lower().startswith(command):
         return None
-    stripped = text.strip()
-    if stripped and not "/details".startswith(stripped.lower().split()[0]):
+    head = text[len(command):]
+    if head and not head.startswith(" "):
         return None
-    body = text[len("/details") :].removeprefix(" ")
+    body = head.removeprefix(" ")
     parts = body.split()
     trailing = text.endswith(" ")
     root_candidates = (*_DETAILS_MODES, "cycle", *_DETAILS_SECTIONS)
@@ -119,6 +120,20 @@ def _details_completions(text: str) -> list[dict] | None:
         prefix = parts[1].lower()
         return [_item(c, section_meta(c)) for c in mode_candidates if c.startswith(prefix) and c != prefix]
     return []
+
+
+# `/verbose` modes only the TUI runs (Ink's /details and /density); the registry's subcommands are the CLI's too.
+_TUI_VERBOSE_MODES = (("details", "Control agent detail visibility"), ("density", "Toggle compact display mode"))
+
+
+def _tui_verbose_mode_completions(text: str) -> list[dict]:
+    """``/verbose <partial>`` completions for the TUI-only modes (empty for any other text)."""
+    head, sep, partial = text.partition(" ")
+    if head.lower() != "/verbose" or not sep or " " in partial:
+        return []
+    word = partial.lower()
+    return [{**_item(name, meta), "kind": "command"} for name, meta in _TUI_VERBOSE_MODES
+            if name.startswith(word) and name != word]
 
 
 class _Catalog:
@@ -297,6 +312,9 @@ def slash_completions(text: str = "", scope=None) -> dict:
     for extra_text, extra_meta in _SLASH_EXTRAS:
         if extra_text.startswith(text_lower) and not any(item["text"] == extra_text for item in items):
             items.append({**_item(extra_text, extra_meta), "kind": "command"})
-    if (details_items := _details_completions(text)) is not None:
-        return {"items": details_items, "replace_from": text.rfind(" ") + 1 if " " in text else len(text)}
+    items += _tui_verbose_mode_completions(text)
+    for command in ("/details", "/verbose details"):
+        if (details_items := _details_completions(text, command)) is not None:
+            bare = not text[len(command):]  # `/details` itself: the candidates carry their own leading space
+            return {"items": details_items, "replace_from": len(text) if bare else text.rfind(" ") + 1}
     return {"items": items, "replace_from": text.rfind(" ") + 1 if " " in text else 1}

@@ -209,7 +209,7 @@ COMMAND_REGISTRY: list[CommandDef] = [
                subcommands=("staged", "all", "session")),
     CommandDef("verbose", "Cycle tool progress display: off -> new -> all -> verbose",
                "Configuration", cli_only=True, gateway_config_gate="display.tool_progress_command",
-               args_hint="[off|new|all|verbose|focus [on|off|status]]",
+               args_hint="[off|new|all|verbose]",
                subcommands=("off", "new", "all", "verbose", "focus"),
                busy_policy="dispatch", desktop="terminal"),
     CommandDef("focus", "Toggle focus view — show only your prompt and the final response",

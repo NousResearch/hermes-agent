@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import base64
 import logging
+import math
 import os
 import re
 import subprocess
 import sys
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from tools.computer_use.backend import ActionResult, CaptureResult, UIElement
@@ -22,6 +24,9 @@ from tools.computer_use.cua_backend_parse import (
 )
 
 logger = logging.getLogger("tools.computer_use.cua_backend")
+
+# Allow headroom over native window enumeration, measured in tens of milliseconds on macOS.
+_COORDINATE_PREFLIGHT_TIMEOUT = 1.0
 
 # Whole-screen intents: app="screen"/... -> composited `get_desktop_state` (pixels only); app="desktop" -> the OS
 # shell window via list_windows, WITH interactable elements (icons, taskbar).
@@ -92,12 +97,25 @@ def _sorted_windows(out: dict[str, Any]) -> list[dict[str, Any]]:
     """Normalised list_windows rows, ``z_index`` DESCENDING (frontmost first = default capture/focus target)."""
     return sorted(_ingest_windows(_windows_from_tool_result(out)), key=lambda w: w["z_index"], reverse=True)
 
+def _structured_ax_window_title(structured: Any) -> str:
+    """Return the first non-empty AXWindow label from ``structuredContent.elements``."""
+    sc_elements = structured.get("elements") if isinstance(structured, dict) else None
+    if not isinstance(sc_elements, list) or not sc_elements:
+        return ""
+    return next((e.label for e in _parse_elements_from_structured(sc_elements) if e.role == "AXWindow" and e.label), "")
+
+
 def _tree_and_title(out: dict[str, Any]) -> tuple[str, str]:
     """``(tree_markdown, window_title)`` from a get_window_state result."""
     tree = _split_tree_text(data if isinstance((data := out.get("data")), str) else "")[1]
     title = (out.get("structuredContent") or {}).get("window_title")
     if not isinstance(title, str) or not title:
-        title = match.group(1) if (match := re.search(r'AXWindow\s+"([^"]+)"', tree)) else ""
+        match = re.search(
+            r'AXWindow\s+"([^\r\n]*)"(?:\s+(?:\(\d+\)|id=[^\s\[\]]+|\[(?:[^\[\]"\r\n]|\[[^\[\]"\r\n]*\])*\]))*\s*$',
+            tree,
+            re.MULTILINE,
+        )
+        title = match.group(1) if match else ""
     return tree, title
 
 def _gws_is_empty(out: dict[str, Any]) -> bool:
@@ -107,6 +125,21 @@ def _gws_is_empty(out: dict[str, Any]) -> bool:
     return not (out.get("images") or sc_.get("elements") or sc_.get("screenshot_png_b64")
                 or _parse_elements_from_tree(_tree_and_title(out)[0]))
 
+@dataclass(frozen=True)
+class _CoordinateCapture:
+    title: Optional[str]
+    size: Optional[tuple[float, float]]
+    from_screenshot: bool = True
+
+
+def _window_bounds(raw: Any) -> Optional[tuple[float, float, float, float]]:
+    if isinstance(raw, dict):
+        x, y, width, height = (raw.get(key) for key in ("x", "y", "width", "height"))
+        if (all(isinstance(v, (int, float)) and math.isfinite(v) for v in (x, y, width, height))
+                and width > 0 and height > 0):
+            return x, y, width, height
+    return None
+
 def _png_metrics(png_b64: str, width: int, height: int) -> tuple[int, int, int]:
     """``(png_bytes_len, width, height)``; the sniffed size wins when the bytes carry a readable PNG/JPEG header."""
     try:
@@ -115,6 +148,17 @@ def _png_metrics(png_b64: str, width: int, height: int) -> tuple[int, int, int]:
         return len(png_b64) * 3 // 4, width, height
     detected_width, detected_height = _image_dimensions_from_bytes(raw)
     return len(raw), *((detected_width, detected_height) if detected_width and detected_height else (width, height))
+
+
+_MIN_PROVIDER_IMAGE_DIMENSION = 8
+
+
+def _image_usable_for_provider(png_b64: Optional[str]) -> bool:
+    """True when *png_b64* is non-empty and not below the provider's minimum image dimension."""
+    if not png_b64:
+        return False
+    _, width, height = _png_metrics(png_b64, 0, 0)
+    return not (width and height and min(width, height) < _MIN_PROVIDER_IMAGE_DIMENSION)
 
 def _is_desktop_window(w: dict[str, Any], names: tuple[str, ...] = _DESKTOP_WINDOW_NAMES) -> bool:
     return any(name in f"{w.get('app_name', '')} {w.get('title', '')}".lower() for name in names)
@@ -178,6 +222,38 @@ class _CaptureMixin:
             "list_windows", {"on_screen_only": True, "session": self._session_id}, 20.0, "list_windows",
             lambda out: not _sorted_windows(out),
             "cua-driver list_windows returned no windows over MCP; re-fetching via CLI transport"))
+
+    def _coordinate_window_change(self, pid: int, window_id: int) -> Optional[str]:
+        captured = self._coordinate_captures.get((pid, window_id))
+        if captured is None:
+            return None
+        args: dict[str, Any] = {"on_screen_only": True, "session": self._session_id}
+        if self._session.supports_input_property("list_windows", "pid"):
+            args["pid"] = pid
+        try:
+            out = self._session.call_tool_once("list_windows", args, timeout=_COORDINATE_PREFLIGHT_TIMEOUT)
+        except Exception:
+            logger.debug("cua-driver could not refresh coordinate window metadata", exc_info=True)
+            return None
+        if out.get("isError"):
+            logger.debug("cua-driver list_windows returned an error during the coordinate preflight")
+            return None
+        current = next((w for w in _windows_from_tool_result(out) if isinstance(w, dict)
+                        and _positive_int(w.get("pid")) == pid and _positive_int(w.get("window_id")) == window_id), None)
+        if current is None:
+            # Exact-window input also works on backends where discovery cannot enumerate the target.
+            logger.debug("cua-driver list_windows did not report the coordinate target (pid=%s, window_id=%s)",
+                         pid, window_id)
+            return None
+        title = current.get("title")
+        prefix = "window changed since the capture these coordinates came from"
+        if captured.title is not None and isinstance(title, str) and title and title != captured.title:
+            return f"{prefix}; capture again"
+        bounds = _window_bounds(current.get("bounds"))
+        if captured.size is not None and bounds is not None and bounds[2:] != captured.size:
+            old_width, old_height = captured.size
+            return f"{prefix}: size {old_width:g}x{old_height:g} -> {bounds[2]:g}x{bounds[3]:g}; capture again"
+        return None
 
     def _match_windows_for_app(self, windows: list[dict[str, Any]], app: str) -> list[dict[str, Any]]:
         """Resolve ``app=``: exact window names, then exact list_apps aliases (Linux ``list_windows`` can
@@ -264,22 +340,45 @@ class _CaptureMixin:
             args["tree_format"] = "elements"
         return args
 
+    def _record_coordinate_capture(self, title: Optional[str], raw_bounds: Any, *, has_image: bool = True) -> None:
+        if self._active_pid is None or self._active_window_id is None:
+            return
+        if not hasattr(self, "_coordinate_captures"):
+            return
+        key = (self._active_pid, self._active_window_id)
+        prior = self._coordinate_captures.get(key)
+        # Never let an imageless or AX-only refresh overwrite a prior screenshot's title or size baseline.
+        if not has_image and prior is not None and prior.from_screenshot:
+            return
+        native_bounds = _window_bounds(raw_bounds)
+        resolved_title = title or getattr(self, "_active_window_title", None) or None
+        size = native_bounds[2:] if has_image and native_bounds is not None else None
+        if resolved_title is not None or size is not None:
+            self._coordinate_captures[key] = _CoordinateCapture(resolved_title, size, from_screenshot=has_image)
+        else:
+            self._coordinate_captures.pop(key, None)
+
     def _capture_vision(self) -> tuple[Optional[str], Optional[str], list[UIElement], str]:
         """Pixels only, ``elements`` always empty: ``(png_b64, mime, [], window_title)``. Drivers advertising the
         cheaper standalone ``screenshot`` tool use it; current drivers folded PNG capture into ``get_window_state``
         (tree DISCARDED here). Before discovery ran we still try ``screenshot`` first and fall back, so the path
         self-heals on any driver version."""
-        png_b64, image_mime_type, window_title = None, None, ""
+        png_b64, image_mime_type, window_title, structured = None, None, "", {}
         args = self._gws_args()
         args.pop("tree_format", None)
         if self._session._has_tool("screenshot") or not self._session.capabilities_discovered:
-            png_b64, image_mime_type = _image_from_tool_result(self._call_capture_tool("screenshot", {
-                "window_id": self._active_window_id, "format": "jpeg", "quality": 85, "session": self._session_id}))
+            shot_out = self._call_capture_tool("screenshot", {
+                "window_id": self._active_window_id, "format": "jpeg", "quality": 85, "session": self._session_id})
+            png_b64, image_mime_type = _image_from_tool_result(shot_out)
+            if png_b64:
+                structured = shot_out.get("structuredContent") or {}
         if not png_b64:
             # "Unknown tool: screenshot" or an empty image part -> get_window_state. The title is cheap
             # and useful; `elements` stays empty by contract. Keep the compact default on both transports.
             gws_out = self._call_capture_tool("get_window_state", args)
             (png_b64, image_mime_type), (_, window_title) = _image_from_tool_result(gws_out), _tree_and_title(gws_out)
+            structured = gws_out.get("structuredContent") or {}
+            window_title = window_title or _structured_ax_window_title(structured)
         if not png_b64:
             cli_out = self._cli_refetch(
                 "get_window_state", args, 30.0, "vision screenshot",
@@ -287,6 +386,15 @@ class _CaptureMixin:
                 self._active_window_id) or {}
             if cli_out.get("images"):
                 png_b64, image_mime_type = cli_out["images"][0], "image/png"
+                _, cli_title = _tree_and_title(cli_out)
+                structured = cli_out.get("structuredContent") or cli_out
+                window_title = cli_title or _structured_ax_window_title(structured)
+        if _image_usable_for_provider(png_b64):
+            native_title = structured.get("window_title") if isinstance(structured, dict) else None
+            raw_bounds = structured.get("window_bounds") if isinstance(structured, dict) else None
+            freshness_title = (native_title if isinstance(native_title, str) and native_title
+                               else (window_title or getattr(self, "_active_window_title", "") or None))
+            self._record_coordinate_capture(freshness_title, raw_bounds, has_image=True)
         return png_b64, image_mime_type, [], window_title
 
     def _capture_window_state(self) -> tuple[Optional[str], Optional[str], list[UIElement], str]:
@@ -304,14 +412,27 @@ class _CaptureMixin:
         # array (trycua/cua#1961). Falls back to markdown regex parsing for cua-driver builds that didn't
         # carry the structured shape — those bounds come back (0,0,0,0); the structured path preserves real
         # frames.
-        sc_elements = (gws_out.get("structuredContent") or {}).get("elements")
-        elements = (_parse_elements_from_structured(sc_elements) if isinstance(sc_elements, list) and sc_elements
-                    else _parse_elements_from_tree(tree) if tree else [])
+        structured = gws_out.get("structuredContent") or {}
+        sc_elements = structured.get("elements")
+        structured_elements = (_parse_elements_from_structured(sc_elements)
+                               if isinstance(sc_elements, list) and sc_elements else [])
+        elements = structured_elements if structured_elements else (_parse_elements_from_tree(tree) if tree else [])
+        structured_ax_title = _structured_ax_window_title(structured)
         # Elements-only responses omit the Markdown that previously supplied the title.
-        window_title = window_title or next((e.label for e in elements if e.role == "AXWindow"), "")
+        window_title = window_title or structured_ax_title or next((e.label for e in elements if e.role == "AXWindow"), "")
         # Tokens are tied to this snapshot: overwrite the whole map (and clear it when the new capture carries none).
         self._snapshot_tokens = {e.index: e.element_token for e in elements if e.element_token}
-        return *_image_from_tool_result(gws_out), elements, window_title
+        png_b64, image_mime_type = _image_from_tool_result(gws_out)
+        surface_screenshot = getattr(self, "_surface_capture_screenshot", True)
+        has_usable_image = _image_usable_for_provider(png_b64) and surface_screenshot
+        if has_usable_image or elements:
+            native_title = structured.get("window_title")
+            freshness_title = (native_title if isinstance(native_title, str) and native_title
+                               else (structured_ax_title or window_title
+                                     or getattr(self, "_active_window_title", "") or None))
+            self._record_coordinate_capture(
+                freshness_title, structured.get("window_bounds"), has_image=has_usable_image)
+        return png_b64, image_mime_type, elements, window_title
 
     def capture(self, mode: str = "som", app: Optional[str] = None, pid: Optional[int] = None,
                 window_id: Optional[int] = None) -> CaptureResult:
@@ -328,14 +449,33 @@ class _CaptureMixin:
         windows = self._resolve_capture_windows(mode, app, pid, window_id)
         if isinstance(windows, CaptureResult):
             return windows
+        prior_target = (getattr(self, "_active_pid", None), getattr(self, "_active_window_id", None))
         self._set_active_target(target := _select_capture_target(windows, app_requested=bool(app), exact_target=exact_target))
         app_name = target["app_name"]
         # Record the resolved app so capture_after= follow-ups re-target the same app rather than falling back
         # to the frontmost window.
         if app or not self._last_app:
             self._last_app = app_name or app or ""
-        png_b64, image_mime_type, elements, window_title = (
-            self._capture_vision() if mode == "vision" else self._capture_window_state())
+        self._active_window_title = target.get("title") or ""
+        if mode == "vision":
+            png_b64, image_mime_type, elements, window_title = self._capture_vision()
+        else:
+            prev_surface = getattr(self, "_surface_capture_screenshot", True)
+            self._surface_capture_screenshot = mode != "ax"
+            try:
+                png_b64, image_mime_type, elements, window_title = self._capture_window_state()
+            finally:
+                self._surface_capture_screenshot = prev_surface
+        usable_image = _image_usable_for_provider(png_b64) and mode != "ax"
+        # Empty som/vision captures provide neither usable pixels nor elements; disarm unless refreshing the same
+        # already-captured window that still holds a coordinate baseline (so retries never arm an uncaptured window).
+        same_captured_baseline = (
+            prior_target == (target["pid"], target["window_id"])
+            and prior_target in getattr(self, "_coordinate_captures", {})
+        )
+        if not usable_image and not elements and mode != "ax" and not same_captured_baseline:
+            if callable(clear_target := getattr(self, "_clear_active_target", None)):
+                clear_target()
         png_bytes_len, width, height = _png_metrics(png_b64, 0, 0) if png_b64 else (0, 0, 0)
         return CaptureResult(mode=mode, width=width, height=height, png_b64=png_b64, elements=elements, app=app_name,
                              window_title=window_title, png_bytes_len=png_bytes_len, image_mime_type=image_mime_type,

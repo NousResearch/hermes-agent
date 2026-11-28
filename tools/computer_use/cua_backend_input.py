@@ -3,19 +3,21 @@ value-setter methods (mixed into ``CuaDriverBackend``)."""
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from tools.computer_use.backend import ActionResult
 from tools.computer_use.cua_backend_parse import _parse_key_combo
+
+_INPUT_FENCE: ContextVar[Optional[Callable[[], None]]] = ContextVar("cua_input_fence", default=None)
 
 _NO_TARGET_MSG = "No active window — call capture() first."
 _BTF_UNSUPPORTED_MSG = "The connected cua-driver does not advertise the standalone bring_to_front tool."
 _FOREGROUND_UNSUPPORTED_MSG = ("The connected cua-driver action schema does not accept delivery_mode, so foreground "
                                "delivery is unavailable. Use another verified rung without assuming the reported "
                                "package version describes the live schema.")
-# (what, extra args) pointer addressing form; ``extra`` is None when the caller did not supply that form and
-# may be a callable when computing it has side effects (capability probes) that must follow the refusal checks.
-_Variant = tuple[str, None | dict[str, Any] | Callable[[], dict[str, Any]]]
+# (what, extra args) pointer addressing form; ``extra`` is None when the caller did not supply that form.
+_Variant = tuple[str, None | dict[str, Any]]
 
 def _refuse(action: str, message: str, **fields: Any) -> ActionResult:
     return ActionResult(ok=False, action=action, message=message, **fields)
@@ -38,7 +40,7 @@ class _InputMixin:
             if extra is not None:
                 if self._active_window_id is None:
                     return _refuse(tool, f"No active window_id for {what}.")
-                args.update(extra() if callable(extra) else extra, window_id=self._active_window_id)
+                args.update(extra, window_id=self._active_window_id)
                 return None
         return _refuse(tool, missing_msg) if missing_msg else None
 
@@ -69,6 +71,16 @@ class _InputMixin:
         refusal = self._apply_delivery(action, args, delivery_mode)
         if refusal is not None:
             return refusal
+        if "x" in args or "from_x" in args:
+            if change := self._coordinate_window_change(args["pid"], args["window_id"]):
+                return _refuse(action, change, code="stale_coordinate", effect="refused")
+            # Re-verify the operator/human lease after preflight I/O so a takeover during list_windows blocks input.
+            if (input_fence := _INPUT_FENCE.get()) is not None:
+                input_fence()
+            # Some drivers accept point scroll only via this capability. Check freshness even when the
+            # requested point has to fall back to a window scroll on the wire.
+            if action == "scroll" and not self._session.supports_capability("input.scroll.coordinates", tool="scroll"):
+                del args["x"], args["y"]
         if bring_to_front:
             if delivery_mode != "foreground":
                 return _refuse(action, "bring_to_front requires delivery_mode='foreground'.",
@@ -132,16 +144,11 @@ class _InputMixin:
         if refusal is not None:
             return refusal
         args.update(direction=direction, amount=max(1, min(50, amount)))
-        # An element without a known window_id is not an addressing form here; scrolling then falls through
-        # to the coordinate form or the bare window. Some driver schemas reject x/y on scroll: only send
-        # coordinates when the driver advertises support; otherwise it scrolls the targeted window
-        # (window_id is still sent for routing).
-        xy = lambda: ({"x": x, "y": y}
-                      if self._session.supports_capability("input.scroll.coordinates", tool="scroll") else {})
+        # An element without a known window_id falls through to the point or bare window.
         refusal = self._pointer_args("scroll", args, (
             ("element scroll", {"element_index": element}
              if element is not None and self._active_window_id is not None else None),
-            ("coordinate scroll", xy if x is not None and y is not None else None),
+            ("coordinate scroll", {"x": x, "y": y} if x is not None and y is not None else None),
         ), None)
         return refusal if refusal is not None else self._run_input_action("scroll", args, delivery_mode, bring_to_front)
 

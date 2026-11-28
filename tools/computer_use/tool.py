@@ -17,6 +17,7 @@ import sys
 import threading
 import uuid
 from collections import namedtuple
+from contextvars import ContextVar
 from functools import partial
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
@@ -99,6 +100,10 @@ _escalation_warned: set = set()               # sids already warned that a bypas
 # could evict the image the note refers to. State is per session; sessionless calls never dedup.
 _screenshot_dedup_lock = threading.Lock()
 _last_screenshot_state: dict[str, dict[str, Any]] = {}  # session_id -> {"digest", "target": (app, window), "streak"}
+_screenshot_dedup_epochs: dict[str, int] = {}
+_screenshot_dedup_active_calls: dict[str, int] = {}
+_screenshot_dedup_global_epoch = 0
+_DEDUP_CALL_EPOCH: ContextVar[Optional[tuple[str, int, int]]] = ContextVar("cua_dedup_call_epoch", default=None)
 _SCREENSHOT_DEDUP_MAX_STREAK = 2
 
 def _screenshot_dedup_check(session_id: str, digest: str, target: tuple[str, str]) -> bool:
@@ -106,6 +111,10 @@ def _screenshot_dedup_check(session_id: str, digest: str, target: tuple[str, str
     bytes for the same target and the omission streak is below _SCREENSHOT_DEDUP_MAX_STREAK. Any miss (new pixels,
     new target, streak exhausted, first capture) resets the stored state to this digest so the image goes out."""
     with _screenshot_dedup_lock:
+        bound = _DEDUP_CALL_EPOCH.get()
+        if bound is not None and bound[0] == session_id:
+            if _screenshot_dedup_global_epoch != bound[1] or _screenshot_dedup_epochs.get(session_id, 0) != bound[2]:
+                return False
         state = _last_screenshot_state.get(session_id)
         if (state is not None and state.get("digest") == digest and state.get("target") == target
                 and int(state.get("streak", 0)) < _SCREENSHOT_DEDUP_MAX_STREAK):
@@ -116,11 +125,57 @@ def _screenshot_dedup_check(session_id: str, digest: str, target: tuple[str, str
 
 def _reset_screenshot_dedup(session_id: Optional[str] = None) -> None:
     """Forget dedup state (all sessions, or one scoped key)."""
+    global _screenshot_dedup_global_epoch
     with _screenshot_dedup_lock:
         if session_id is None:
             _last_screenshot_state.clear()
+            _screenshot_dedup_epochs.clear()
+            _screenshot_dedup_global_epoch += 1
         else:
             _last_screenshot_state.pop(session_id, None)
+            if session_id in _screenshot_dedup_active_calls:
+                _screenshot_dedup_epochs[session_id] = _screenshot_dedup_epochs.get(session_id, 0) + 1
+
+
+def _enter_dedup_call_epoch(scoped_sid: str) -> tuple[tuple[str, int, int], Optional[Any]]:
+    with _screenshot_dedup_lock:
+        _screenshot_dedup_active_calls[scoped_sid] = _screenshot_dedup_active_calls.get(scoped_sid, 0) + 1
+        existing = _DEDUP_CALL_EPOCH.get()
+        if existing is not None and existing[0] == scoped_sid:
+            return existing, None
+        bound = (scoped_sid, _screenshot_dedup_global_epoch, _screenshot_dedup_epochs.get(scoped_sid, 0))
+        return bound, _DEDUP_CALL_EPOCH.set(bound)
+
+
+def _exit_dedup_call_epoch(scoped_sid: str, ctx_token: Optional[Any]) -> None:
+    if ctx_token is not None:
+        _DEDUP_CALL_EPOCH.reset(ctx_token)
+    with _screenshot_dedup_lock:
+        remaining = _screenshot_dedup_active_calls.get(scoped_sid, 0) - 1
+        if remaining <= 0:
+            _screenshot_dedup_active_calls.pop(scoped_sid, None)
+            _screenshot_dedup_epochs.pop(scoped_sid, None)
+        else:
+            _screenshot_dedup_active_calls[scoped_sid] = remaining
+
+
+_MISSING = object()
+
+
+def _snapshot_dedup_state(scoped_sid: str) -> Any:
+    with _screenshot_dedup_lock:
+        state = _last_screenshot_state.get(scoped_sid)
+        return dict(state) if state is not None else _MISSING
+
+
+def _restore_dedup_state(scoped_sid: str, prior_dedup: Any, prior_global_epoch: int, prior_sid_epoch: int) -> None:
+    with _screenshot_dedup_lock:
+        if (_screenshot_dedup_global_epoch == prior_global_epoch
+                and _screenshot_dedup_epochs.get(scoped_sid, 0) == prior_sid_epoch):
+            if prior_dedup is _MISSING:
+                _last_screenshot_state.pop(scoped_sid, None)
+            else:
+                _last_screenshot_state[scoped_sid] = dict(prior_dedup)
 
 def reset_screenshot_dedup(session_id: str) -> None:
     """Compaction boundary hook (mirrors ``reset_file_dedup``): the summary may have dropped the frame an
@@ -169,6 +224,7 @@ def _install_backend(sid: str, backend: ComputerUseBackend, permission_mode: str
 
 def _detach_locked(sid: str) -> tuple[Optional[ComputerUseBackend], Optional[threading.RLock]]:
     """Remove one session's cache entries. Caller holds ``_backend_lock``."""
+    _reset_screenshot_dedup(sid)  # atomic with detach so already-admitted calls stay pinned to the pre-detach epoch
     _backend_permission_modes.pop(sid, None), _backend_displays.pop(sid, None)
     backend, call_lock = _backends.pop(sid, None), _backend_call_locks.pop(sid, None)
     return backend, call_lock
@@ -237,7 +293,12 @@ def _backend_for_call(session_id: str = "") -> Iterator[ComputerUseBackend]:
                 if (_backend_permission_modes.get(sid) != _cua_permission_mode(str(session_id or ""))
                         or backend_display_stale(_backend_displays.get(sid, ""), desktop_identity())):
                     continue
-            yield backend
+                epoch_ctx = _enter_dedup_call_epoch(sid)[1] if session_id else None
+            try:
+                yield backend
+            finally:
+                if session_id:
+                    _exit_dedup_call_epoch(sid, epoch_ctx)
             return
 
 
@@ -246,7 +307,6 @@ def release_computer_use_session(session_id: str) -> bool:
     Cache entries are removed BEFORE stopping so new lookups cannot retain the stale target/ref namespace. Approval
     grants are not touched here: they live in the shared store and die with ``tools.approval.clear_session``."""
     sid = _scoped_sid(session_id)
-    _reset_screenshot_dedup(sid)  # the next capture of a re-created session must deliver pixels
     with _backend_lock:
         backend, call_lock = _detach_locked(sid)
     if backend is None:
@@ -268,6 +328,7 @@ def _shutdown_backend_atexit() -> None:
     with _backend_lock:
         unique = {id(b): (b, _backend_call_locks.get(sid)) for sid, b in _backends.items()}
         _backends.clear(), _backend_call_locks.clear(), _backend_permission_modes.clear(), _backend_displays.clear()
+        _reset_screenshot_dedup()
     with _approval_lock:
         _escalation_warned.clear()
     for backend, call_lock in unique.values():
@@ -329,8 +390,9 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
                         "A human took over this desktop while the action ran; its result was discarded. "
                         "Tell the user what you need and re-capture once they hand back.")
             _fence()  # input actions never receive fence=; refuse before the device op starts
-            result = _dispatch(backend, action, args, fence=_fence, session_id=session_id or None)
-            _fence()
+            with _coordinate_capture_rollback(backend, session_id=session_id or None):
+                result = _dispatch(backend, action, args, fence=_fence, session_id=session_id or None)
+                _fence()
             return result
     except _bd_lease.HumanHasControl as e:
         return _refused(e)
@@ -395,13 +457,120 @@ def _do_scroll(backend, action, args, **delivery):
     return backend.scroll(direction=args.get("direction", "down"), amount=int(args.get("amount", 3)),
                           element=args.get("element"), **_scroll_xy(args), modifiers=args.get("modifiers"), **delivery)
 
+_STICKY_TARGET_ATTRS = (
+    "_active_pid",
+    "_active_window_id",
+    "_last_app",
+    "_last_target",
+    "_active_window_title",
+    "_snapshot_tokens",
+)
+
+
+@contextlib.contextmanager
+def _coordinate_capture_rollback(backend, session_id: Optional[str] = None):
+    """Snapshot capture-side session state (coordinate baselines, sticky target, dedup cache) and roll back on failure.
+
+    Transport resets advance ``_transport_reset_epoch``; if one occurred mid-call, exception paths invalidate
+    rather than resurrecting pre-reset metadata. Dedup resets advance per-active-call/global epochs so teardown or
+    compaction resets reject stale writes and cannot be undone by an in-flight rollback without retaining keys for
+    closed sessions. Intentional ``_disarming()`` (non-``HumanHasControl`` errors that already set ``_active_pid = None``)
+    is preserved.
+    """
+    prior_reset_epoch = getattr(backend, "_transport_reset_epoch", 0)
+    captures = getattr(backend, "_coordinate_captures", None)
+    prior_captures = dict(captures) if isinstance(captures, dict) else None
+    prior_target_id = (getattr(backend, "_active_pid", None), getattr(backend, "_active_window_id", None))
+    scoped_sid = _scoped_sid(session_id) if session_id else None
+    epoch_ctx = None
+    prior_dedup: Any = _MISSING
+    prior_global_epoch = 0
+    prior_sid_epoch = 0
+    if scoped_sid is not None:
+        bound, epoch_ctx = _enter_dedup_call_epoch(scoped_sid)
+        prior_global_epoch, prior_sid_epoch = bound[1], bound[2]
+        prior_dedup = _snapshot_dedup_state(scoped_sid)
+    backend_dict = getattr(backend, "__dict__", {})
+    prior_target: dict[str, tuple[bool, Any]] = {}
+    for attr in _STICKY_TARGET_ATTRS:
+        val = getattr(backend, attr, _MISSING)
+        prior_target[attr] = (attr in backend_dict, dict(val) if isinstance(val, dict) else val)
+
+    def _reconcile_unshown(cap: CaptureResult, resp: Any) -> None:
+        if not isinstance(resp, str):
+            return
+        with contextlib.suppress(ValueError, TypeError):
+            parsed = json.loads(resp)
+            if not (isinstance(parsed, dict) and parsed.get("vision_unavailable")):
+                return
+            current_captures = getattr(backend, "_coordinate_captures", None)
+            key = (getattr(backend, "_active_pid", None), getattr(backend, "_active_window_id", None))
+            transport_reset = getattr(backend, "_transport_reset_epoch", 0) != prior_reset_epoch
+            if not cap.elements:
+                if transport_reset:
+                    if isinstance(current_captures, dict):
+                        current_captures.clear()
+                    if callable(clear_target := getattr(backend, "_clear_active_target", None)):
+                        clear_target()
+                else:
+                    if prior_captures is not None and isinstance(current_captures, dict):
+                        current_captures.clear()
+                        current_captures.update(prior_captures)
+                    if not (prior_target_id == key and prior_captures is not None and key in prior_captures):
+                        if callable(clear_target := getattr(backend, "_clear_active_target", None)):
+                            clear_target()
+            elif not transport_reset and prior_captures is not None and (
+                    prior_entry := prior_captures.get(key)) is not None and prior_entry.from_screenshot:
+                if isinstance(current_captures, dict):
+                    current_captures[key] = prior_entry
+            elif isinstance(current_captures, dict) and (cur := current_captures.get(key)) is not None:
+                if cur.title is not None:
+                    current_captures[key] = type(cur)(cur.title, None, from_screenshot=False)
+                else:
+                    current_captures.pop(key, None)
+
+    try:
+        yield _reconcile_unshown
+    except BaseException as exc:
+        if scoped_sid is not None:
+            _restore_dedup_state(scoped_sid, prior_dedup, prior_global_epoch, prior_sid_epoch)
+        transport_reset = getattr(backend, "_transport_reset_epoch", 0) != prior_reset_epoch
+        current_captures = getattr(backend, "_coordinate_captures", None)
+        if transport_reset:
+            if isinstance(current_captures, dict):
+                current_captures.clear()
+            if callable(clear_target := getattr(backend, "_clear_active_target", None)):
+                clear_target()
+        else:
+            if prior_captures is not None and isinstance(current_captures, dict):
+                current_captures.clear()
+                current_captures.update(prior_captures)
+            from tools.bot_desktop.lease import HumanHasControl
+            if isinstance(exc, HumanHasControl) or getattr(backend, "_active_pid", None) is not None:
+                live_dict = getattr(backend, "__dict__", None)
+                for attr, (in_dict, val) in prior_target.items():
+                    if val is _MISSING or not in_dict:
+                        if isinstance(live_dict, dict):
+                            live_dict.pop(attr, None)
+                    else:
+                        setattr(backend, attr, dict(val) if isinstance(val, dict) else val)
+        raise
+    finally:
+        if scoped_sid is not None:
+            _exit_dedup_call_epoch(scoped_sid, epoch_ctx)
+
+
 def _do_capture(backend, action, args, fence=lambda: None, session_id=None, **_):
     if (mode := str(args.get("mode", "som"))) not in {"som", "vision", "ax"}:
         return json.dumps({"error": f"bad mode {mode!r}; use som|vision|ax"})
-    # pid/window_id forwarded only when given so older backends keep their defaults.
-    cap = backend.capture(mode=mode, app=args.get("app"), **{k: args[k] for k in ("pid", "window_id") if args.get(k) is not None})
-    fence()
-    return _capture_response(cap, session_id=session_id)
+    with _coordinate_capture_rollback(backend, session_id=session_id) as reconcile_unshown:
+        # pid/window_id forwarded only when given so older backends keep their defaults.
+        cap = backend.capture(mode=mode, app=args.get("app"), **{k: args[k] for k in ("pid", "window_id") if args.get(k) is not None})
+        fence()
+        resp = _capture_response(cap, session_id=session_id)
+        reconcile_unshown(cap, resp)
+        fence()
+        return resp
 
 def _do_listing(backend, action, args, key, **_):
     return json.dumps({key: (items := getattr(backend, action)()), "count": len(items)})
@@ -469,10 +638,18 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
             "— input actions always hit the sticky target from the last capture/focus_app. "
             f"Call capture(app={requested_app.strip()!r}) or focus_app first, then retry.")})
     # delivery_mode / bring_to_front thread through every input action (background → foreground ladder); input
-    # handlers forward their kwargs to the backend verbatim, so the lease fence and the dedup session key ride
-    # only on read handlers (delivery kwargs would leak into backend input calls, and vice versa).
-    res = spec.handler(backend, action, args, **(dict(delivery_mode=args.get("delivery_mode"), bring_to_front=bool(args.get("bring_to_front")))
-                                                 if spec.input else dict(fence=fence, session_id=session_id)))
+    # handlers forward their kwargs to the backend verbatim, so the lease fence rides in a ContextVar on input
+    # actions and explicitly on read handlers.
+    if spec.input:
+        from tools.computer_use.cua_backend_input import _INPUT_FENCE
+        token = _INPUT_FENCE.set(fence)
+        try:
+            res = spec.handler(backend, action, args, delivery_mode=args.get("delivery_mode"),
+                               bring_to_front=bool(args.get("bring_to_front")))
+        finally:
+            _INPUT_FENCE.reset(token)
+    else:
+        res = spec.handler(backend, action, args, fence=fence, session_id=session_id)
     return res if isinstance(res, (str, dict)) else _maybe_follow_capture(backend, res, bool(args.get("capture_after")), fence,
                                                                          session_id=session_id)
 
@@ -482,6 +659,8 @@ def _classify_action_result(res: ActionResult) -> dict[str, Any]:
     a confirmed effect nor licenses repeating input."""
     if res.effect == "confirmed" or res.verified is True:
         return {"decision": "done"}
+    if res.code == "stale_coordinate":
+        return {"decision": "verify_fresh_state"}
     if res.effect == "unverifiable":
         return {"decision": "verify_fresh_state", "hint": ("Input was delivered but not confirmed. Re-capture and check the "
                 "result BEFORE any retry — do not repeat the input on an escalation recommendation alone.")}
@@ -657,40 +836,53 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
     v = _capture_view(cap, max_elements)
     lines = _capture_summary_lines(v)
     summary, extra = "\n".join(lines), None  # multimodal/aux paths use this; text paths append notes and rebuild
-    if v.has_image and session_id and _screenshot_dedup_check(
-            _scoped_sid(session_id), _capture_digest(cap), (str(cap.app or ""), str(cap.window_title or ""))):
-        # Unchanged frame: same pixels for the same target in this session — no image (and no aux-vision call);
-        # the text metadata is fresh and the note says which earlier result still applies.
-        lines.append("  (screen unchanged since the previous capture — image omitted to save context; the previous "
-                     "capture's screenshot/analysis still shows the current state. Element indices below are fresh "
-                     "and remain the preferred way to act.)")
-        extra = {"screen_unchanged": True}
-    elif v.has_image:
-        # Hand the screenshot to auxiliary.vision (text-only result) when the main model may not consume images
-        # natively; returning the multimodal envelope unconditionally tripped HTTP 404/400 at the provider.
-        if not _should_route_through_aux_vision():  # envelope carrying the screenshot (not the elements array, so no truncation note)
-            return {
-                "_multimodal": True,
-                "content": [{"type": "text", "text": summary},
-                            {"type": "image_url", "image_url": {"url": f"data:{_capture_image_format(cap)[0]};base64,{cap.png_b64}"}}],
-                "text_summary": summary,
-                "meta": {"mode": cap.mode, "width": v.width, "height": v.height, "elements": v.total, "png_bytes": cap.png_bytes_len,
-                         **_present(screenshot_path=v.screenshot_path, elements_file=v.elements_file, bounds_scale=v.bounds_scale)},
-            }
-        # Decide whether to hand the screenshot to the auxiliary.vision pipeline (text-only result) or keep
-        # the multimodal envelope (main model handles vision natively). Issue #24015: previously the
-        # multimodal envelope was returned unconditionally, so non-vision main models tripped HTTP 404 / 400
-        # at the provider boundary even when auxiliary.vision was explicitly configured to handle this.
-        routed = _route_capture_through_aux_vision(
-            cap, summary, visible_elements=v.visible, truncated_elements=v.truncated,
-            elements_file=v.elements_file, screenshot_path=v.screenshot_path)
-        if routed is not None:
-            return routed
-        # Aux routing requested but failed (vision node down, empty analysis...): the multimodal envelope could
-        # now break with a provider error, so degrade to text.
-        lines.append("  (vision unavailable: the auxiliary vision model could not be reached; screenshot "
-                     "omitted. Element-index actions still work — drive via the element list above.)")
-        extra = {"vision_unavailable": True}
+    scoped_sid = _scoped_sid(session_id) if (v.has_image and session_id) else None
+    dedup_ctx = None
+    dedup_bound: Optional[tuple[str, int, int]] = None
+    prior_dedup: Any = _MISSING
+    if scoped_sid is not None:
+        dedup_bound, dedup_ctx = _enter_dedup_call_epoch(scoped_sid)
+        prior_dedup = _snapshot_dedup_state(scoped_sid)
+    try:
+        if scoped_sid is not None and _screenshot_dedup_check(
+                scoped_sid, _capture_digest(cap), (str(cap.app or ""), str(cap.window_title or ""))):
+            # Unchanged frame: same pixels for the same target in this session — no image (and no aux-vision call);
+            # the text metadata is fresh and the note says which earlier result still applies.
+            lines.append("  (screen unchanged since the previous capture — image omitted to save context; the previous "
+                         "capture's screenshot/analysis still shows the current state. Element indices below are fresh "
+                         "and remain the preferred way to act.)")
+            extra = {"screen_unchanged": True}
+        elif v.has_image:
+            # Hand the screenshot to auxiliary.vision (text-only result) when the main model may not consume images
+            # natively; returning the multimodal envelope unconditionally tripped HTTP 404/400 at the provider.
+            if not _should_route_through_aux_vision():  # envelope carrying the screenshot (not the elements array, so no truncation note)
+                return {
+                    "_multimodal": True,
+                    "content": [{"type": "text", "text": summary},
+                                {"type": "image_url", "image_url": {"url": f"data:{_capture_image_format(cap)[0]};base64,{cap.png_b64}"}}],
+                    "text_summary": summary,
+                    "meta": {"mode": cap.mode, "width": v.width, "height": v.height, "elements": v.total, "png_bytes": cap.png_bytes_len,
+                             **_present(screenshot_path=v.screenshot_path, elements_file=v.elements_file, bounds_scale=v.bounds_scale)},
+                }
+            # Decide whether to hand the screenshot to the auxiliary.vision pipeline (text-only result) or keep
+            # the multimodal envelope (main model handles vision natively). Issue #24015: previously the
+            # multimodal envelope was returned unconditionally, so non-vision main models tripped HTTP 404 / 400
+            # at the provider boundary even when auxiliary.vision was explicitly configured to handle this.
+            routed = _route_capture_through_aux_vision(
+                cap, summary, visible_elements=v.visible, truncated_elements=v.truncated,
+                elements_file=v.elements_file, screenshot_path=v.screenshot_path)
+            if routed is not None:
+                return routed
+            # Aux routing requested but failed (vision node down, empty analysis...): the multimodal envelope could
+            # now break with a provider error, so degrade to text without caching an unshown frame in dedup.
+            if scoped_sid is not None and dedup_bound is not None:
+                _restore_dedup_state(scoped_sid, prior_dedup, dedup_bound[1], dedup_bound[2])
+            lines.append("  (vision unavailable: the auxiliary vision model could not be reached; screenshot "
+                         "omitted. Element-index actions still work — drive via the element list above.)")
+            extra = {"vision_unavailable": True}
+    finally:
+        if scoped_sid is not None:
+            _exit_dedup_call_epoch(scoped_sid, dedup_ctx)
     if v.truncated:  # text paths carry the `elements` array, so the truncation note applies
         lines.append(f"  (response truncated to {len(v.visible)} of {v.total} elements; the full tree is in "
                      "elements_file — read_file/search_files it, or pass app= to narrow scope)")
@@ -701,17 +893,24 @@ def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_cap
     # No follow-up capture after a failed action: a normal-looking screenshot would suggest success.
     if not do_capture or not res.ok:
         return _text_response(res)
-    try:
-        # Recapture the exact window when known: on Linux several unrelated windows may share an app name, so
-        # app-only recapture can switch targets.
-        exact = {k: (getattr(backend, "_last_target", None) or {}).get(k) for k in ("pid", "window_id")}
-        cap = backend.capture(mode=_capture_after_mode(), **(exact if None not in exact.values()
-                                                            else {"app": getattr(backend, "_last_app", None)}))
-    except Exception as e:
-        logger.warning("follow-up capture failed: %s", e)
-        return _text_response(res)
-    fence()  # a frame taken after a takeover never reaches the dedup cache nor the model
-    resp, payload = _capture_response(cap, session_id=session_id), _action_payload(res)
+    with _coordinate_capture_rollback(backend, session_id=session_id) as reconcile_unshown:
+        try:
+            with _coordinate_capture_rollback(backend, session_id=session_id):
+                # Recapture the exact window when known: on Linux several unrelated windows may share an app name, so
+                # app-only recapture can switch targets.
+                exact = {k: (getattr(backend, "_last_target", None) or {}).get(k) for k in ("pid", "window_id")}
+                cap = backend.capture(mode=_capture_after_mode(), **(exact if None not in exact.values()
+                                                                    else {"app": getattr(backend, "_last_app", None)}))
+        except Exception as e:
+            from tools.bot_desktop.lease import HumanHasControl
+            if isinstance(e, HumanHasControl):
+                raise
+            logger.warning("follow-up capture failed: %s", e)
+            return _text_response(res)
+        fence()  # a frame taken after a takeover never reaches the dedup cache nor the model
+        resp, payload = _capture_response(cap, session_id=session_id), _action_payload(res)
+        reconcile_unshown(cap, resp)
+        fence()
     if isinstance(resp, dict) and resp.get("_multimodal"):
         # Keep the evidence/verdict contract visible alongside the image — it governs whether input may repeat.
         resp["content"][0]["text"] = resp["text_summary"] = json.dumps(payload) + "\n\n" + resp["text_summary"]

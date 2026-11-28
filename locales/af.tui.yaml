@@ -1229,6 +1229,7 @@ slashCmd.topup.error.sessionRevoked: "Jou sessie is afgemeld. Voer /portal uit o
 slashCmd.topup.error.stripeUnavailable: "🟡 Stripe ondervind tans probleme — probeer binnekort weer{0}."
 slashCmd.topup.error.upgradeCapExceeded: "🔴 Daaglikse limiet vir planveranderings bereik (5 per organisasie) — probeer môre weer, of bestuur dit op die portaal."
 slashCmd.topup.notLoggedIn: "💳 Nie by Nous Portal aangemeld nie — voer /portal uit om aan te meld, dan /topup."
+slashCmd.topup.billingUsage: "gebruik: /billing [topup|upgrade]"
 slashCmd.topup.openingPortal: "Maak portaal oop: {0}"
 slashCmd.topup.validate.invalid: "Voer 'n dollarbedrag in, bv. 100 (maks. 2 desimale)."
 slashCmd.topup.validate.maximum: "Maksimum is ${0}."

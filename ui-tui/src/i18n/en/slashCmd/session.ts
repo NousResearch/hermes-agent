@@ -192,6 +192,7 @@ export const slashCmdSessionEn = {
         '🔴 Daily plan-change limit reached (5 per org) — try again tomorrow, or manage this on the portal.'
     },
     notLoggedIn: '💳 Not logged into Nous Portal — run /portal to log in, then /topup.',
+    billingUsage: 'usage: /billing [topup|upgrade]',
     openingPortal: (url: string) => `Opening portal: ${url}`,
     validate: {
       invalid: 'Enter a dollar amount, e.g. 100 (max 2 decimal places).',

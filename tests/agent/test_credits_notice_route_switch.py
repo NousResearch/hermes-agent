@@ -65,3 +65,26 @@ def test_an_agent_rebuilt_off_nous_clears_the_line_its_predecessor_showed():
     seed_credits_at_session_start(agent)
     seed_credits_at_session_start(agent)  # every turn calls it; the clear goes out once
     assert cleared == ["credits.depleted"]
+
+
+def test_a_line_survives_a_rebuilt_nous_agent_that_does_not_reshow_it():
+    """Nous agent A shows the line; rebuilt Nous agent B (fresh latch) re-evaluates without re-showing it; agent C
+    off Nous still clears it, because only an explicit clear forgets a shown line."""
+    from agent.credits_tracker import seed_credits_at_session_start
+    depleted = CreditsState(version=1, paid_access=False, captured_at=time.time(), from_header=True)
+    with patch("agent.credits_tracker.rewarm_pricing_before_depleted_notice", return_value=False):
+        sid = None
+        for free in (False, True):  # A: paid model shows it; B: a free model, so the policy stays silent
+            with patch("agent.credits_tracker.is_free_tier_model", return_value=free):
+                nous = _make_agent(provider="nous", base_url=NOUS_URL)
+                nous.session_id = sid = sid or nous.session_id
+                nous.notice_callback, nous.notice_clear_callback = (lambda _n: None), (lambda _k: None)
+                nous._credits_notices_enabled_cache = True
+                nous._credits_state = depleted
+                nous._emit_credits_notices()
+    off = _make_agent(provider="custom", base_url="https://other.example/v1")
+    off.session_id = sid
+    cleared = []
+    off.notice_callback, off.notice_clear_callback = (lambda _n: None), cleared.append
+    seed_credits_at_session_start(off)
+    assert cleared == ["credits.depleted"]

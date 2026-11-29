@@ -116,8 +116,14 @@
     pointer-events: none;
   }
 
+  /* The highlight is a top-edge inset shadow; cap the overlay to the top corners so it does not
+     overlap scrolling page bodies and promote a full-viewport GPU layer. */
   :root[data-shell='portal'] [data-slot='layout-cover']::after {
     z-index: 1;
+    inset-block-end: auto;
+    block-size: calc(var(--portal-radius-frame) * 2);
+    border-end-start-radius: 0;
+    border-end-end-radius: 0;
     box-shadow: var(--portal-shadow-workspace-highlight);
   }
 
@@ -147,8 +153,10 @@
     content: '';
     position: absolute;
     z-index: 1;
-    inset: 0;
-    border-radius: inherit;
+    inset: 0 0 auto;
+    block-size: calc(var(--portal-radius-frame) * 2);
+    border-start-start-radius: inherit;
+    border-start-end-radius: inherit;
     box-shadow: var(--portal-shadow-workspace-highlight);
     pointer-events: none;
   }

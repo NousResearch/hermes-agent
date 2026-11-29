@@ -1087,7 +1087,9 @@
   border-radius: var(--portal-radius-chip);
   background-color: var(--portal-surface-control);
   box-shadow: none;
-  backdrop-filter: blur(5px);
+  /* Every row renders a CTA button; 50+ backdrop-filter passes over fixed artwork exhaust
+     Chromium's GPU tile/render-pass budget and corrupt buttons and adjacent header bands. */
+  backdrop-filter: none;
   color: var(--portal-text-primary);
   font-family: var(--portal-font-body);
   font-size: var(--portal-type-meta-size);

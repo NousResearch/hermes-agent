@@ -606,7 +606,7 @@
   }
 }
 
-:root[data-shell='portal'] :is([data-page-surface] [role='tablist'], .catalog-filter-chips) {
+:root[data-shell='portal'] .catalog-filter-chips {
   animation: portal-scroll-fade-x linear both;
   animation-timeline: scroll(self inline);
   mask-image: linear-gradient(
@@ -614,4 +614,18 @@
     var(--portal-raw-black) calc(100% - var(--portal-scroll-fade-end)),
     transparent
   );
+}
+
+/* Page tablists only overflow horizontally at compact widths (portal-page-header.css); avoid
+   promoting a masked scroll-timeline layer on desktop where all tabs fit. */
+@media (max-width: 639.98px) {
+  :root[data-shell='portal'] [data-page-surface] [role='tablist'] {
+    animation: portal-scroll-fade-x linear both;
+    animation-timeline: scroll(self inline);
+    mask-image: linear-gradient(
+      to right,
+      var(--portal-raw-black) calc(100% - var(--portal-scroll-fade-end)),
+      transparent
+    );
+  }
 }

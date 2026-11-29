@@ -27,7 +27,7 @@ from acp.schema import (
 
 from acp_adapter.auth import TERMINAL_SETUP_AUTH_METHOD_ID, build_auth_methods, detect_provider
 from acp_adapter.commands import SlashCommandsMixin, _estimate_tokens
-from acp_adapter.content import PromptBlock, _content_blocks_to_openai_user_content, _extract_text
+from acp_adapter.content import PromptBlock, _content_blocks_to_openai_user_content, _extract_text, attach_interrupted_prompt
 from acp_adapter.events import (
     AssistantMessageIdAllocator, _build_plan_update_from_todo_result, _send_update, flush_open_tool_calls,
     make_message_cb, make_step_cb, make_thinking_cb, make_tool_progress_cb,
@@ -236,10 +236,6 @@ def _bind_guarded(stack: contextlib.ExitStack, label: str, setup: Callable[[], C
             logger.debug("Could not restore ACP %s", label, exc_info=True)
 
     stack.callback(_teardown)
-
-
-def _attach_interrupted_prompt(interrupted_prompt: str, guidance: str) -> str:
-    return f"{interrupted_prompt}\n\nUser correction/guidance after interrupt: {guidance}"
 
 
 def _take_interrupted_prompt(state: SessionState) -> tuple[bool, str]:
@@ -773,10 +769,10 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                 return user_text, user_content
             idle, interrupted_prompt = _take_interrupted_prompt(state)
             if interrupted_prompt:
-                return (_attach_interrupted_prompt(interrupted_prompt, steer_text),) * 2
+                return (attach_interrupted_prompt(interrupted_prompt, steer_text),) * 2
             return (steer_text, steer_text) if idle else (user_text, user_content)
         if not user_text.startswith("/") and (interrupted_prompt := _take_interrupted_prompt(state)[1]):
-            return (_attach_interrupted_prompt(interrupted_prompt, user_text),) * 2
+            return (attach_interrupted_prompt(interrupted_prompt, user_text),) * 2
         return user_text, user_content
 
     def _claim_turn_or_queue(

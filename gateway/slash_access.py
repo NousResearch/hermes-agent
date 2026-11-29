@@ -28,6 +28,16 @@ _RETIRED_COMMAND_KEYS = {"subgoal": "goal-add", "codex-runtime": "model-runtime"
                          "commands": "help-pages", "topup": "billing"}
 
 
+# How a folded key reads in a user-facing list: the invocation it admits, never the key itself.
+_FOLDED_KEY_DISPLAY = {"goal-add": "/goal add|remove|subgoals", "model-runtime": "/model --runtime",
+                       "status-egress": "/status (egress)", "help-pages": "/help <page>"}
+
+
+def display_command(key: str) -> str:
+    """``/name`` for a command, or the invocation a folded permission key admits."""
+    return _FOLDED_KEY_DISPLAY.get(key, f"/{key}")
+
+
 def invocation_keys(canonical: str, args: str) -> tuple[str, ...]:
     """The permission keys, any one of which admits ``/<canonical> <args>``: a folded form needs its
     own key and NOT its parent command's (``goal-add`` alone runs /goal add|remove|subgoals but never

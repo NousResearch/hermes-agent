@@ -524,3 +524,14 @@ async def test_egress_grant_answers_status_with_the_egress_proxy_status_only(mon
     assert await runner._handle_message(_make_event("/status", src)) == "EGRESS-STATUS"
     runner._handle_status_command.assert_not_awaited()
     assert "⛔" in await runner._handle_message(_make_event("/model --runtime auto", src))
+
+
+@pytest.mark.asyncio
+async def test_denial_and_whoami_name_folded_grants_by_their_invocation():
+    runner = _gated(["subgoal", "codex-runtime"])
+    src = _make_source(user_id="999")
+    denial = await runner._handle_message(_make_event("/goal clear", src))
+    whoami = await runner._handle_message(_make_event("/whoami", src))
+    for text in (denial, whoami):
+        assert "/goal add" in text and "/model --runtime" in text
+        assert "/goal-add" not in text and "/model-runtime" not in text

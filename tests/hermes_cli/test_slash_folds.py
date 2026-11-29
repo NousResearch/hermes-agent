@@ -169,8 +169,8 @@ async def test_folded_forms_keep_the_folded_commands_slash_access():
     source = SessionSource(platform=Platform.DISCORD, chat_id="c", user_id="u", user_name="u", chat_type="dm")
     _reset_runtime()
     denied = await runner._handle_model_command(MessageEvent(text="/model --runtime codex_app_server", source=source))
-    assert "model-runtime" in denied and load_config()["model"]["openai_runtime"] == "auto"
-    assert "goal-add" in await runner._handle_goal_command(MessageEvent(text="/goal add tests pass", source=source))
+    assert "/model --runtime is admin-only" in denied and load_config()["model"]["openai_runtime"] == "auto"
+    assert "/goal add|remove|subgoals is admin-only" in await runner._handle_goal_command(MessageEvent(text="/goal add tests pass", source=source))
     assert runner._status_egress_lines(source) == []
 
 

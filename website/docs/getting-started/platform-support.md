@@ -62,8 +62,10 @@ Debian 13 `glibc 2.39+`) are built and install-smoked on canary tags. A canary
 updates the in-app updater feeds (`releases/linux/canary/canary-linux{,-arm64}.yml`)
 only when both architectures build and pass that smoke; otherwise the feeds keep
 the previous canary. A stable release cut with `release.py release --with linux`
-updates `releases/linux/stable/stable-linux{,-arm64}.yml` under the same
-condition, after the release publishes. Until Linux joins default release
+updates `releases/linux/stable/stable-linux{,-arm64}.yml` only after the release
+publishes, and only when the stable sequencer's reconcile finds the receipt
+recording that both architectures passed; otherwise the stable feeds stay where
+they were. Until Linux joins default release
 gating, default stable cuts leave Linux feeds unchanged and [`install.sh`](./installation.md#linux--macos--wsl2)
 remains the primary Linux installer.
 

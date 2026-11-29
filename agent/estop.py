@@ -20,6 +20,7 @@ from typing import Optional
 
 # Same profile-aware / fleet-root resolvers the file-safety guards use (fail-open to ~/.hermes).
 from agent.file_safety import _hermes_home_path as _hermes_home, _hermes_root_path as _canonical_root
+from agent.i18n import t
 
 SENTINEL_NAME = "ESTOP"
 
@@ -117,6 +118,21 @@ def paused_reply() -> Optional[str]:
         return None
     tag = f" ({state['reason']})" if state.get("reason") else ""
     return f"⏸️ Hermes is paused{tag}. New work is on hold; run `hermes resume` to pick things back up."
+
+
+def pause_command(args: str) -> str:
+    """``/pause [reason]`` / ``/pause off``: the reply every surface (messaging, CLI, TUI) shows. The
+    sentinel is global, so the effect is the same wherever it is typed."""
+    args = args.strip()
+    if args.lower() in {"off", "resume", "stop", "disengage"}:
+        return t("gateway.pause.resumed") if disengage() else t("gateway.pause.not_paused")
+    state = get_state()
+    if state is not None and not args:
+        suffix = t("gateway.pause.reason_suffix", reason=state.get("reason")) if state.get("reason") else ""
+        return t("gateway.pause.already_paused", suffix=suffix)
+    engage(reason=args or None)
+    suffix = t("gateway.pause.reason_suffix", reason=args) if args else ""
+    return t("gateway.pause.paused", suffix=suffix)
 
 
 def check_paused(component: str, logger: logging.Logger) -> bool:

@@ -176,6 +176,6 @@ export const enErrorCodes: ThreadCopy['errorCodes'] = {
   },
   usage_window: {
     title: 'Included usage used up',
-    body: "Your plan's included usage is used up until it resets. Add credits in /topup to keep going."
+    body: "Your plan's included usage is used up until it resets. Add credits in /billing topup to keep going."
   }
 }

@@ -402,11 +402,12 @@ async def test_a_person_arriving_while_an_injected_turn_waits_does_not_inherit_i
 
 
 def _queued(probe, count):
-    from hermes_state_runtime import list_session_admissions
+    from gateway.session_authority import admission_row
 
     authority = probe.adapter.gateway_runner.session_authority
     sid = authority.logical_owner(authority.runner.session_store.lookup_by_session_key(probe.session_key).session_id)
-    return sum(row["status"] == "queued" for row in list_session_admissions(authority.db, session_id=sid)) == count
+    rows = map(admission_row, authority.persistence.admissions.list(session_id=sid))
+    return sum(row["status"] == "queued" for row in rows) == count
 
 
 @pytest.mark.asyncio
@@ -458,8 +459,6 @@ async def test_another_plugin_message_does_not_end_the_wait(monkeypatch, probe, 
 # Every busy control a person's message is accepted as ends the wait at the point it is accepted:
 # queued behind the plugin's turn (queue mode, an ordinary interrupt) or taken into it (a steer, an
 # active-turn redirect, neither ever queued). The background work is then superseded at once.
-
-WELL_INSIDE_THE_GRACE = 1.0  # seconds; the grace is 120 s
 
 # control -> (busy_input_mode, the agent redirects its active turn, the person's text runs as its own
 # turn, what the person sends)
@@ -523,7 +522,7 @@ async def test_every_busy_control_a_person_sends_ends_the_wait(monkeypatch, prob
         assert await asyncio.to_thread(bg.handle.wait, 10)
         bg.refine.thread.join(10)
 
-    assert waiting == (False, False, False) and superseded_after < WELL_INSIDE_THE_GRACE
+    assert waiting == (False, False, False) and superseded_after < FAR_INSIDE_THE_GRACE
     assert (len(controls), probe.turns, bg.handle.outcome, bg.refine.outcome) == (
         int(control != "queue" and not refine), ["A", PROMPT, "B"] if own_turn else ["A", PROMPT],
         "cancelled", ["cancelled" if refine else "completed"])

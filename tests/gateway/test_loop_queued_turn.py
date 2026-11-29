@@ -1,0 +1,170 @@
+"""An interval /loop tick queued behind a running reply belongs to its own admitted turn: that reply does not
+complete it, and a tick whose admission left the queue without running is released."""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from gateway.run import GatewayRunner
+from gateway.session_automation import route_wake_identity
+from hermes_cli import goals
+
+KEY = "agent:main:telegram:dm:1"
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    (tmp_path / ".hermes").mkdir()
+    goals._DB_CACHE.clear()
+    goals._get_session_db()
+    yield
+    goals._DB_CACHE.clear()
+
+
+def _runner():
+    runner = object.__new__(GatewayRunner)
+    runner._session_key_for_source = lambda _source: KEY
+
+    async def in_executor(fn, *args):
+        return fn(*args)
+
+    runner._run_in_executor_with_context = in_executor
+    runner._build_process_event_source = lambda fields: SimpleNamespace(**fields)
+    runner._running_agents = {}
+    return runner
+
+
+def _queued_tick(runner, sid):
+    """A Telegram loop whose tick is claimed; returns ``(claim token, the identity its turn is admitted as)``."""
+    from hermes_cli.loops import LoopManager, dispatch_loop_command
+
+    mgr = LoopManager(sid)
+    dispatch_loop_command(mgr, "1m check CI")
+    mgr.state.route = {"platform": "telegram", "chat_id": "1"}
+    mgr._save()
+    assert mgr.fire_tick()
+    token = mgr.state.queued_turn
+    return token, route_wake_identity(runner, SimpleNamespace(), "loop-tick", token)  # what admit_route_wake admits
+
+
+def test_the_reply_a_tick_queued_behind_does_not_complete_it(home):
+    from hermes_cli.loops import LoopManager
+
+    runner = _runner()
+    turn_id, _identity = _queued_tick(runner, "sid-q")
+    completed = []
+
+    async def manager(*_a, **_k):
+        mgr = LoopManager("sid-q")
+        real = mgr.complete_tick
+        mgr.complete_tick = lambda text: (completed.append(text), real(text))[1]
+        return mgr
+
+    runner._post_turn_manager = manager
+
+    async def finish(message_id, text):
+        await runner._post_turn_loop_completion(session_entry=None, source=None, final_response=text,
+                                                turn_id=message_id)
+
+    asyncio.run(finish("human-message-1", "the busy reply"))
+    assert completed == [] and LoopManager("sid-q").state.awaiting_response
+    asyncio.run(finish(turn_id, "the tick's answer"))
+    state = LoopManager("sid-q").state
+    assert completed == ["the tick's answer"] and not state.awaiting_response and state.queued_turn == ""
+
+
+def test_a_queued_tick_dropped_before_it_ran_is_released(home, monkeypatch):
+    from gateway import session_authorities, session_persistence
+    from hermes_cli.loops import LoopManager
+
+    runner = _runner()
+    _token, identity = _queued_tick(runner, "sid-c")
+    pending = [SimpleNamespace(request_id=identity)]
+    authority = SimpleNamespace(logical_owner=lambda sid: sid)
+    store = SimpleNamespace(admissions=SimpleNamespace(list=lambda session_id: list(pending)),
+                            bindings=SimpleNamespace(lineage_owner=lambda sid: sid))
+    monkeypatch.setattr(session_authorities, "active_authority", lambda _runner: authority)
+    monkeypatch.setattr(session_persistence, "authority_persistence", lambda _authority: store)
+
+    def scan():
+        state = LoopManager("sid-c").state
+        asyncio.run(runner._loop_wakeup_fire_one("sid-c", state, state.last_fired_at + 60, set()))
+        return LoopManager("sid-c").state
+
+    assert scan().awaiting_response  # still queued behind the reply: the claim stays
+    pending.clear()  # prompt.cancel made the admission terminal; no post-turn hook will run
+    state = scan()
+    assert not state.awaiting_response and state.queued_turn == "" and state.status == "active"
+
+
+def test_the_tick_claim_and_its_turn_are_one_write(home):
+    """P1-b: no window in which the tick is claimed but its turn is unnamed (any reply could complete it)."""
+    from hermes_cli.loops import LoopManager, dispatch_loop_command
+
+    dispatch_loop_command(LoopManager("sid-w"), "1m check CI")
+    mgr = LoopManager("sid-w")
+    assert mgr.fire_tick()
+    stored = LoopManager("sid-w").state  # a reader right after the claim, from the store
+    assert stored.awaiting_response and stored.queued_turn and stored.queued_turn == mgr.state.queued_turn
+
+
+def test_a_stale_manager_never_restores_a_replaced_loop(home):
+    """P1-b: the tick lifecycle writes are compare-and-set against the row the manager read."""
+    from hermes_cli.loops import LoopManager, dispatch_loop_command
+
+    dispatch_loop_command(LoopManager("sid-r"), "1m old loop")
+    old = LoopManager("sid-r")
+    assert old.fire_tick()
+    dispatch_loop_command(LoopManager("sid-r"), "5m new loop")  # the user replaces the loop mid-tick
+    assert old.complete_tick("old tick's answer")["reason"] == "tick claim lost"
+    old.abandon_tick()
+    state = LoopManager("sid-r").state
+    assert state.prompt == "new loop" and not state.awaiting_response and state.ticks_fired == 0
+    # And a second driver racing the same due tick: only one claim lands.
+    first, second = LoopManager("sid-r"), LoopManager("sid-r")
+    first.state.next_due_at = second.state.next_due_at = 0
+    assert first.fire_tick() and second.fire_tick() is None
+    assert LoopManager("sid-r").state.queued_turn == first.state.queued_turn
+
+
+def test_a_stopped_or_replaced_loop_drops_its_unstarted_tick_turn(home):
+    """P1-a: the turn a tick was admitted as runs only while its loop still holds that claim."""
+    from gateway.run_loop_acceptance import loop_tick_is_current
+    from hermes_cli.loops import LoopManager, dispatch_loop_command
+
+    runner = _runner()
+
+    def current(turn_id, sid):
+        event = SimpleNamespace(message_id=turn_id, metadata={"gateway_session_id": sid})
+        return asyncio.run(loop_tick_is_current(runner, event, sid))
+
+    _token, stop_turn = _queued_tick(runner, "sid-s")
+    assert current(stop_turn, "sid-s")
+    dispatch_loop_command(LoopManager("sid-s"), "stop")
+    assert not current(stop_turn, "sid-s")
+
+    _token, old_turn = _queued_tick(runner, "sid-x")
+    dispatch_loop_command(LoopManager("sid-x"), "1m new loop")
+    assert not current(old_turn, "sid-x")
+    assert asyncio.run(loop_tick_is_current(runner, SimpleNamespace(message_id="human-1", metadata={}), "sid-x"))
+
+
+def test_worker_compression_keeps_the_tick_claim(home):
+    """P1-c: the compression migration's codec round-trips the claim (and the heartbeat form's quiet flag)."""
+    from hermes_cli.loops import LoopManager, dispatch_loop_command
+    from persistence.sqlite.workers._compression import _migrate_worker_automation
+
+    dispatch_loop_command(LoopManager("parent-1"), "1m check CI --later --forever")
+    mgr = LoopManager("parent-1")
+    mgr.state.next_due_at = 0
+    assert mgr.fire_tick()
+    token = mgr.state.queued_turn
+    holder = goals._get_session_db()._store.holder()
+    with holder._lock:
+        _migrate_worker_automation(holder, holder._conn, "parent-1", "child-1")
+        holder._conn.commit()
+    child = LoopManager("child-1").state
+    assert child.awaiting_response and child.queued_turn == token and child.quiet
+    assert LoopManager("child-1").owns_tick(token)

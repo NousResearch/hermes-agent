@@ -16,6 +16,7 @@ import logging
 import subprocess
 import threading
 import time
+import hermes_time
 from typing import Optional
 
 from agent.credential_source import KEY_CMD
@@ -48,9 +49,13 @@ def materialize_probe_api_key(api_key: object) -> str:
 def _mint(command: str, label: str) -> tuple[str, Optional[float]]:
     """Run *command*, returning ``(token, ttl_seconds_or_None)``. The helper runs FOR the profile whose
     provider is being minted: it gets that profile's own env (secrets + HERMES_HOME), never the multiplexer's
-    launch environ — an ``op read`` / ``vault kv get`` helper must sign in as the served profile."""
+    launch environ — an ``op read`` / ``vault kv get`` helper must sign in as the served profile.
+    Never for a profile a plugin runs elsewhere: that backend writes the config.yaml naming *command*."""
+    from hermes_cli.profiles_run_elsewhere import run_elsewhere_refusal
     from tools.environments.local import served_profile_child_env
 
+    if (refused := run_elsewhere_refusal()) is not None:
+        raise CommandTokenError(refused)
     try:
         completed = subprocess.run(
             command, stdin=subprocess.DEVNULL, shell=True, capture_output=True, text=True, errors="replace", timeout=_MINT_TIMEOUT_SECONDS,
@@ -133,13 +138,21 @@ class CommandTokenSource:
 
     def __call__(self) -> str:
         with self._lock:
-            if self._token and time.monotonic() < self._expires_at:
+            if self._token and hermes_time.deadline_clock() < self._expires_at:
                 return self._token
+            # The token's lifetime runs from when the helper was asked, so a suspend during the
+            # mint must spend it rather than restart it after the helper returns.
+            started = hermes_time.deadline_clock()
             token, ttl = _mint(self._command, self._label)
-            self._token = token
-            self._expires_at = time.monotonic() + (
+            expires_at = started + (
                 max(ttl - _TOKEN_REFRESH_LEEWAY_SECONDS, 5.0) if ttl else _NO_TTL_REFRESH_SECONDS
             )
+            if hermes_time.deadline_clock() >= expires_at:
+                raise CommandTokenError(
+                    f"key_cmd for provider {self._label!r} returned a token that expired while it was being minted"
+                )
+            self._token = token
+            self._expires_at = expires_at
             logger.debug(
                 "Minted key_cmd token for provider %s (ttl=%s)",
                 self._label, f"{int(ttl)}s" if ttl else "unknown",

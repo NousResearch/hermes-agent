@@ -8,6 +8,7 @@ import logging
 import sys
 
 from agent.i18n import t
+from agent.notice_clear import deliver_notice_clear
 from agent.session_activity import ActivityProvenance
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
@@ -197,9 +198,16 @@ class StatusOutputMixin:
         """Fire a structured ``AgentNotice`` to the active driver (TUI / CLI)."""
         self._call_callback("notice_callback", notice, origin="_emit_notice")
 
-    def _emit_notice_clear(self, key: str) -> None:
-        """Clear a previously-fired sticky notice by ``key`` (e.g. on recovery)."""
-        self._call_callback("notice_clear_callback", key, origin="_emit_notice_clear")
+    def _emit_notice_clear(self, key: str, *, scope: str | None = None) -> None:
+        """Clear a previously-fired sticky notice by ``key``; ``scope`` names what ended
+        (``NotificationClearPayload.scope``: ``session`` | ``account``). Never raises."""
+        cb = getattr(self, "notice_clear_callback", None)
+        if cb is None:
+            return
+        try:
+            deliver_notice_clear(cb, key, scope)
+        except Exception:
+            logger.debug("notice_clear_callback error in _emit_notice_clear", exc_info=True)
 
     def _emit_wait_notice(self, text: str) -> None:
         """Rewrite the live status line (CLI spinner, TUI ``thinking.delta``, gateway activity)
@@ -242,24 +250,21 @@ class StatusOutputMixin:
             buf.clear()
 
     def _emit_pending_fallback_notice(self) -> None:
-        """Surface the one-shot fallback-switch notice on successful recovery: a provider switch is durable
-        state operators must see, unlike the retry chatter ``_clear_status_buffer`` drops. Emitted once, then
-        cleared; on terminal failure the buffered switch line is flushed instead (``_flush_status_buffer``)."""
+        """Surface a fallback switch decided before the turn (the primary's credentials failed while the
+        agent was built) at turn start, before the fallback answers. In-turn switches announce themselves
+        when they happen (``fallback_notice.announce_fallback_switch``). Emitted once, then cleared."""
         notice = getattr(self, "_pending_fallback_notice", None)
         if not notice:
             return
         # Clear before emitting so a (swallowed) callback error can't leave a stale re-emit.
         self._pending_fallback_notice = None
+        from agent.fallback_notice import announce_fallback_switch
         for item in notice if isinstance(notice, list) else [notice]:
-            try:
-                self._emit_diagnostic_status(item)
-            except Exception:
-                # One surface failure must not hide later switches from the same chain.
-                continue
+            announce_fallback_switch(self, item)
 
     def _flush_status_buffer(self) -> None:
         """Emit buffered retry messages — call on terminal failure so the user sees what was tried."""
-        # The buffered trace already carries the switch line; drop the one-shot notice.
+        # A pre-turn switch notice was already shown at turn start; never repeat it after a failure.
         self._pending_fallback_notice = None
         buf = getattr(self, "_retry_status_buffer", None)
         if not buf:

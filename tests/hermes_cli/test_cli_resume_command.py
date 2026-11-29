@@ -123,25 +123,6 @@ class TestCliResumeRestoresCwd:
         mock_chdir.assert_called_once_with(recorded)
 
 
-    def test_sessions_command_restores_recorded_cwd(self, tmp_path):
-        # /sessions <id> delegates to the resume flow, so it restores cwd too.
-        recorded = str(tmp_path)
-        cli_obj = self._resumable_cli({"id": "sess_dir", "title": "Dir", "cwd": recorded})
-
-        with (
-            patch("hermes_cli.main._resolve_session_by_name_or_id", return_value="sess_dir"),
-            patch("cli._cprint"),
-            patch.object(cli_obj, "_console_print"),
-            patch("os.chdir") as mock_chdir,
-            patch.dict(os.environ, {}, clear=False),
-        ):
-            cli_obj._handle_sessions_command("/sessions Dir")
-            # Assert inside the patch.dict scope — it restores os.environ on exit.
-            assert os.environ.get("TERMINAL_CWD") == recorded
-
-        mock_chdir.assert_called_once_with(recorded)
-
-
 class TestPendingResumeNumberedSelection:
     """Bare `/resume` arms a one-shot prompt so the next bare number resumes.
 

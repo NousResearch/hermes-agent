@@ -91,4 +91,18 @@ describe('canonical session.usage tick', () => {
     expect(usageFromTick({ input_tokens: 0, prompt_tokens: 1000 })).toEqual({ input: 1000, prompt: 1000 })
     expect(usageFromTick({ model: 'only-a-model' })).toBeUndefined()
   })
+
+  it("keeps the live usage when a session.info frame carries none (the stored snapshot's is stale)", () => {
+    const warmUntil = Date.now() / 1000 + 300
+    patchUiState({
+      info: { model: 'fake-model', usage: { ...ZERO, model: 'fake-model' } } as any,
+      sid: 'sess-1',
+      usage: { ...ZERO, cache_warm_until: warmUntil, calls: 2, total: 140 }
+    })
+    const onEvent = createGatewayEventHandler(ctx())
+
+    onEvent({ payload: { model: 'fake-model' }, session_id: 'sess-1', type: 'session.info' } as any)
+
+    expect(getUiState().usage).toMatchObject({ cache_warm_until: warmUntil, calls: 2, total: 140 })
+  })
 })

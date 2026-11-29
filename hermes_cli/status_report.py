@@ -104,6 +104,14 @@ def build_status_fields(
     }
 
 
+def egress_status_lines() -> list[str]:
+    """The Docker egress proxy status, as a trailing ``/status`` section (blank line first); empty unless the
+    egress proxy is enabled in config or has been set up, so users without it see no extra noise."""
+    from hermes_cli.proxy_cli import egress_status_section
+    text = egress_status_section()
+    return ["", *text.splitlines()] if text else []
+
+
 def status_lines(fields: dict[str, Any], *keys: str) -> list[str]:
     """``Label: value`` lines for *keys* in order (English surfaces). An empty title is skipped;
     an unresolved model/provider shows a placeholder rather than an empty parenthesis."""

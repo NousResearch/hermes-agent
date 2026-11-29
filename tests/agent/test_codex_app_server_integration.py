@@ -651,7 +651,7 @@ class TestErrorHandling:
         assert result["completed"] is False
         assert result["partial"] is True
         assert "subprocess died" in result["error"]
-        assert "codex-runtime auto" in result["final_response"]
+        assert "model --runtime auto" in result["final_response"]
 
     def test_interrupted_turn_marked_partial(self, monkeypatch):
         def interrupted_turn(self, user_input, **kwargs):

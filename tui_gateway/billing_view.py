@@ -112,7 +112,7 @@ def _serialize_billing_state(state, *, free_tier_account: bool = False) -> dict:
         "monthly_cap": mc, "auto_reload": _serialize_auto_reload(state.auto_reload, format_money),
         "keep_going_on_credits": getattr(state, "keep_going_on_credits", None),
         "portal_url": state.portal_url, "error": state.error,
-        # Shared two-bar dollar usage model so /topup matches /usage and /subscription; fail-open.
+        # Shared two-bar dollar usage model so /billing topup matches /usage and /billing upgrade; fail-open.
         "usage": _usage_payload(state),
         # Usage-window gauges (today / week / month / large models): what Desktop Settings → Billing
         # draws for window plans. Fail-open None.
@@ -141,7 +141,7 @@ def _plan_usage_payload(state) -> Optional[dict]:
 
 
 def _usage_payload(state) -> dict:
-    """Shared usage model for the /topup + /subscription bars: only when logged in, fail-open."""
+    """Shared usage model for the /billing topup + /billing upgrade bars: only when logged in, fail-open."""
     if not getattr(state, "logged_in", False):
         return {"available": False}
     try:

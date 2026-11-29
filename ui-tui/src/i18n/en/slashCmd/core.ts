@@ -55,13 +55,13 @@ export const slashCmdCoreEn = {
       set: (title: string, suffix: string) => `session title set: ${title}${suffix}`
     },
     density: {
-      usage: 'usage: /density [on|off|toggle]',
+      usage: 'usage: /verbose density [on|off|toggle]',
       state: (mode: string) => `density ${mode}`
     },
     details: {
       usage:
-        'usage: /details [hidden|collapsed|expanded|cycle]  or  /details <section> [hidden|collapsed|expanded|reset]',
-      sectionUsage: 'usage: /details <section> [hidden|collapsed|expanded|reset]',
+        'usage: /verbose details [hidden|collapsed|expanded|cycle]  or  /verbose details <section> [hidden|collapsed|expanded|reset]',
+      sectionUsage: 'usage: /verbose details <section> [hidden|collapsed|expanded|reset]',
       // {0}=mode, {1}=overrides summary ('' or '  (a=b c=d)')
       current: (mode: string, overrides: string) => `details: ${mode}${overrides}`,
       // {0}=section, {1}=mode or 'reset'
@@ -117,7 +117,7 @@ export const slashCmdCoreEn = {
     focus: {
       statusOn: 'focus view on — only your prompt and the final response',
       statusOff: 'focus view off',
-      usage: 'usage: /focus [on|off|status]',
+      usage: 'usage: /verbose focus [on|off|status]',
       enabled: 'focus view enabled — just your prompt and the final response',
       disabled: 'focus view disabled'
     },
@@ -131,7 +131,7 @@ export const slashCmdCoreEn = {
         `battery indicator ${state} — currently ${icon} ${percent}%`,
       statusNoBattery: (state: string) => `battery indicator ${state} — no battery detected on this machine`,
       state: (state: string) => `battery indicator ${state}`,
-      usage: 'usage: /battery [on|off|status]'
+      usage: 'usage: /statusbar battery [on|off|status]'
     },
     queue: {
       countOne: (count: string) => `${count} queued message`,

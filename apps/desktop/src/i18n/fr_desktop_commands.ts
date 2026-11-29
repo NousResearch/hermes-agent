@@ -30,6 +30,7 @@ export const frDesktopCommands = {
   historyYou: 'Vous',
   historyHermes: 'Hermes',
   saveUsage: 'utilisation : /save [json|md|html] [filename] [redact]',
+  backupUsage: 'utilisation : /backup export [profile] | /backup import — /backup snapshot s’exécute dans le terminal',
   saveLegacyRefused:
     'Non enregistré : cette passerelle ne peut pas exporter de copie expurgée, nommée ou autre que JSON. Mettez à jour la passerelle, ou lancez /save sans option pour écrire le JSON brut sur l’hôte de la passerelle.',
   savedOnHost: (path: string) => `Enregistré sur l’hôte de la passerelle : ${path}`,

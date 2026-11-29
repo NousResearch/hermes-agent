@@ -342,8 +342,10 @@ class MattermostAdapter(BasePlatformAdapter):
         from gateway.platforms.helpers import ssrf_checked_aiohttp_get
         from tools.url_safety import is_safe_url
 
-        async def fallback() -> SendResult:
-            return await self.send(chat_id, f"{caption or ''}\n{url}".strip(), reply_to, metadata=metadata)
+        async def fallback() -> SendResult:  # the URL as text is not the media (#160210)
+            sent = await self.send(chat_id, f"{caption or ''}\n{url}".strip(), reply_to, metadata=metadata)
+            sent.link_fallback = True
+            return sent
 
         if not is_safe_url(url):
             logger.warning("Mattermost: blocked unsafe URL (SSRF protection)")
@@ -437,9 +439,8 @@ class MattermostAdapter(BasePlatformAdapter):
                     loaded = await self._load_batch_image(image_url, len(file_ids))
                     if loaded is None and not image_url.startswith("file://"):
                         # Refused/failed remote image already left the reply text: keep the link.
-                        sent = await self.send(chat_id, f"{alt_text}\n{image_url}" if alt_text else image_url,
-                                               metadata=metadata)
-                        delivered = delivered or sent.success
+                        await self.send(chat_id, f"{alt_text}\n{image_url}" if alt_text else image_url,
+                                        metadata=metadata)
                         retry.remove((image_url, alt_text))
                         continue
                     if alt_text:
@@ -736,8 +737,8 @@ def interactive_setup() -> None:
     print()
     info("📬 Home Channel: where Hermes delivers cron job results and notifications.",
          "   To get a channel ID: click channel name → View Info → copy the ID",
-         "   You can also set this later by typing /set-home in a Mattermost channel.")
-    home_channel = prompt("Home channel ID (leave empty to set later with /set-home)").strip()
+         "   You can also set this later by typing /sethome in a Mattermost channel.")
+    home_channel = prompt("Home channel ID (leave empty to set later with /sethome)").strip()
     if home_channel:
         save_env_value("MATTERMOST_HOME_CHANNEL", home_channel)
     elif remove_env_value("MATTERMOST_HOME_CHANNEL"):

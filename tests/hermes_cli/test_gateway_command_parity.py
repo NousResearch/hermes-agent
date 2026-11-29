@@ -18,7 +18,7 @@ def test_committed_parity_table_matches_every_client_verdict():
     changes without re-running the generator is drift; every registry command has a row."""
     gen = _generator()
     rendered = gen.render()
-    assert gen.OUT.read_text(encoding="utf-8") == rendered, (
+    assert gen.OUT.read_text(encoding="utf-8-sig") == rendered, (
         "website/docs/developer-guide/gateway-command-parity.md is stale — run "
         "scripts/gen_gateway_command_parity.py")
     from hermes_cli.commands import COMMAND_REGISTRY

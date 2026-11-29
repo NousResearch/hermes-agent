@@ -19,10 +19,17 @@ _HERMES_PROVIDER_ENV_FORCE_PREFIX = "_HERMES_FORCE_"
 # blocklisted name (GHSA-rhgp-j443-p4rf), so blocking it would be unrecoverable.
 _AWS_SDK_CREDENTIAL_ENV_VARS = frozenset({"AWS_BEARER_TOKEN_BEDROCK"})
 
-_STATIC_PROVIDER_ENV_BLOCKLIST = frozenset({
+# URLs a hosting deployment stamps into the gateway's launch environment, each with its credential:
+# the status report URL and the brokered sleep URL. Tier 1, so the scrub drops them (the terminal
+# tool, credentialed CLIs) and ``served_profile_child_env`` drops them whatever its base; the
+# gateway launch builders (``gateway_child_env``) put them back.
+DEPLOYMENT_STAMP_ENV: frozenset[str] = frozenset({"GATEWAY_STATUS_REPORT_URL", "GATEWAY_RELAY_SLEEP_URL"})
+
+_STATIC_PROVIDER_ENV_BLOCKLIST = DEPLOYMENT_STAMP_ENV | frozenset({
     "OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_API_BASE", "OPENAI_ORG_ID",
     "OPENAI_ORGANIZATION", "OPENROUTER_API_KEY", "ANTHROPIC_BASE_URL",
     "ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "LLM_MODEL", "GOOGLE_API_KEY",
+    "GEMINI_API_KEY", "GEMINI_BASE_URL",
     # Path to a GCP service-account JSON, not a bare key, so OPTIONAL_ENV_VARS
     # marks it password=False and the registry loop skips it.
     "VERTEX_CREDENTIALS_PATH", "GOOGLE_APPLICATION_CREDENTIALS", "DEEPSEEK_API_KEY",
@@ -41,6 +48,8 @@ _STATIC_PROVIDER_ENV_BLOCKLIST = frozenset({
     # The dashboard PTY child's WS URLs carry that token (or the gated internal
     # credential) in their query string; the TUI reads them at start-up, no child does.
     "HERMES_TUI_SIDECAR_URL", "HERMES_TUI_GATEWAY_URL",
+    # OSC 7577 Program Resume token authenticates terminal resume records for the pane.
+    "OSC7577_TOKEN",
     "GATEWAY_ALLOWED_USERS", "GH_TOKEN", "GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY_PATH",
     "GITHUB_APP_INSTALLATION_ID", "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET",
     "DAYTONA_API_KEY", "GATEWAY_RELAY_ID", "GATEWAY_RELAY_SECRET",
@@ -55,6 +64,9 @@ _STATIC_PROVIDER_ENV_BLOCKLIST = frozenset({
     "HERMES_ANON_API_SECRET", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD",
     "HERMES_DASHBOARD_BASIC_AUTH_SECRET", "HERMES_DASHBOARD_DRAIN_SECRET",
     "HERMES_DASHBOARD_OIDC_CLIENT_SECRET", "HERMES_MEET_REALTIME_KEY",
+    # Keys of the ByteRover/RetainDB providers (now Hermes Labs plugins): a profile's .env still loads
+    # them, and no OPTIONAL_ENV_VARS row declares them any more.
+    "BRV_API_KEY", "RETAINDB_API_KEY", "RETAINDB_BASE_URL",
 })
 
 
@@ -117,7 +129,7 @@ def _build_provider_env_blocklist() -> frozenset:
 def _build_adapter_secret_env() -> frozenset:
     """Secrets the messaging adapters declare, process-wide: core ``password`` messaging entries
     of OPTIONAL_ENV_VARS, the bundled platform plugin manifests' secret entries, and the
-    secret-named keys the gateway env-override table reads (WEIXIN_TOKEN, FEISHU_ENCRYPT_KEY, ...).
+    secret-named keys the gateway env-override table reads (FEISHU_ENCRYPT_KEY, ...).
     Declared names only: a user's own ``SLACK_USER_TOKEN`` or ``LOCAL_LLM_API_KEY`` is not Hermes's.
     A profile's user-installed platform plugins are per home: :func:`_home_adapter_secret_env`.
     Nothing here fails soft: an unreadable bundled manifest or env table fails the import rather
@@ -127,16 +139,20 @@ def _build_adapter_secret_env() -> frozenset:
     from hermes_cli.profile_channels import config_env_table_keys
     # Read in code only, declared nowhere else: the Microsoft Graph app secret and webhook
     # clientState, the QQ bot's speech-to-text key, and secrets only a plugin's ``env_overrides``
-    # reads (Feishu webhook keys; Yuanbao's legacy app key, kept while the plugin is absent). Those rows live on the adapter's
+    # reads (Feishu webhook keys; Yuanbao's legacy app key and the QQ bot's client secret, kept while their
+    # catalog plugins are absent: gateway_restart_env reads this set too). Those rows live on the adapter's
     # PlatformEntry, which this import-time policy cannot load without importing every adapter;
     # tests/gateway/test_platform_env_overrides.py pins that every such secret is listed here.
-    names: set[str] = {"MSGRAPH_CLIENT_SECRET", "MSGRAPH_WEBHOOK_CLIENT_STATE", "QQ_STT_API_KEY",
+    names: set[str] = {"MSGRAPH_CLIENT_SECRET", "MSGRAPH_WEBHOOK_CLIENT_STATE", "QQ_STT_API_KEY", "QQ_CLIENT_SECRET",
                        "FEISHU_ENCRYPT_KEY", "FEISHU_VERIFICATION_TOKEN", "YUANBAO_APP_KEY"}
     names.update(name.upper() for name, meta in OPTIONAL_ENV_VARS.items()
                  if name in CORE_DECLARED_ENV_NAMES
                  and meta.get("category") == "messaging" and meta.get("password"))
     names |= platform_manifest_secret_envs(source="bundled", strict=True)
     names.update(n.upper() for n in config_env_table_keys() if n.upper().endswith(PLATFORM_SECRET_ENV_SUFFIXES))
+    # A platform that left core: its manifest secrets stay adapter secrets while the plugin is absent.
+    from hermes_cli.left_core_migration import LEFT_CORE
+    names.update(name for feature in LEFT_CORE if feature.platform for name in feature.secret_env)
     return frozenset(names)
 
 
@@ -190,16 +206,69 @@ def _registered_adapter_secret_env() -> frozenset:
     return _registry_adapter_secret_env() | _home_adapter_secret_env()
 
 
+_HOME_DECLARED_KEY_ENV_CACHE: dict[str, tuple] = {}
+
+
+def _home_declared_key_env() -> frozenset:
+    """Env names the bound profile's config.yaml points a credential at, upper-folded: pointer
+    fields (``key_env``, ``api_key_env``, ``keyEnv``, ... :func:`_config_declared_key_envs`) and
+    ``${VAR}`` refs in credential fields (:func:`_config_credential_env_refs`), ``mcp_servers``
+    skipped. A custom endpoint's key lives under a name the operator chose, which neither
+    ``PROVIDER_REGISTRY`` nor ``OPTIONAL_ENV_VARS`` can know, so it reached terminal children and
+    the persisted session snapshot (#147329). Provider tier, not internal: a credentialed child
+    still drives the endpoint.
+
+    The raw file, not ``load_config``: the merged config holds expanded values, not names, and
+    loading it creates the home as a side effect of a scrub. Per home, recomputed only when the
+    read-only raw reader hands back a new object (it caches on the file signature), so an edit
+    takes effect on the next spawn. An unreadable file falls back to the newest ``good`` backup and
+    keeps the names this home already denied instead of reopening the leak."""
+    from hermes_cli.config import FailedConfigRead, get_config_path, read_raw_config_readonly
+    from hermes_cli.config_backups import load_newest_good_backup
+    from hermes_constants import hermes_home_key
+
+    key = hermes_home_key()
+    raw = read_raw_config_readonly()
+    cached = _HOME_DECLARED_KEY_ENV_CACHE.get(key)
+    if cached is None or cached[0] is not raw:
+        failed = isinstance(raw, FailedConfigRead)
+        source = (load_newest_good_backup(get_config_path()) or {}) if failed else raw
+        source = {k: v for k, v in source.items() if k != "mcp_servers"}
+        pointers = _config_declared_key_envs(source)
+        names = frozenset(n.upper() for n in pointers | _config_credential_env_refs(source))
+        templates = frozenset(p for p in pointers if "${" in p)
+        if failed and cached is not None:
+            names, templates = names | cached[1], templates | cached[2]
+        cached = _HOME_DECLARED_KEY_ENV_CACHE[key] = (None if failed else raw, names, templates)
+    return cached[1] | _expanded_key_env_pointers(cached[2])
+
+
+def _expanded_key_env_pointers(templates: frozenset) -> frozenset:
+    """The names ``key_env: "${KEY_SLOT}"``-style pointers name once the config loader expands them:
+    the provider reads the expanded name, not the literal. Expanded on every call, not cached on the
+    file signature, because the referenced value can change without the file changing."""
+    if not templates:
+        return frozenset()
+    from hermes_cli.config import _expand_env_vars
+
+    expanded = (str(_expand_env_vars(t)).strip() for t in templates)
+    return frozenset(n.upper() for n in expanded if n and "${" not in n)
+
+
 def _is_provider_env_blocklisted(name: str, _registered: frozenset | None = None) -> bool:
     """``name`` is a blocklisted provider/tool credential or adapter secret, matched the way the
     platform's environment resolves names: exact plus case-folded. On Windows the environment
     block is case-insensitive, so ``openai_api_key`` IS ``OPENAI_API_KEY``; consistent with
-    ``_is_hermes_internal_secret``, which already folds (``key.upper()``). Loops pass
-    ``_registered`` so the registry is read once per env, not once per key."""
+    ``_is_hermes_internal_secret``, which already folds (``key.upper()``). The per-profile names
+    (adapter secrets, config-declared key holders) default to :func:`_registered_adapter_secret_env`
+    | :func:`_home_declared_key_env`; loops pass ``_registered`` so they are read once per env, not
+    once per key."""
     upper = name.upper()
     if name in _HERMES_PROVIDER_ENV_BLOCKLIST or upper in _HERMES_PROVIDER_ENV_BLOCKLIST:
         return True
-    return upper in (_registered_adapter_secret_env() if _registered is None else _registered)
+    if _registered is None:
+        _registered = _registered_adapter_secret_env() | _home_declared_key_env()
+    return upper in _registered
 
 
 # First-party platform credentials (``BUZZ_*``, driving the platform-mandated ``buzz``
@@ -363,6 +432,12 @@ def _is_hermes_internal_secret(key: str) -> bool:
 _CONFIG_KEY_ENV_FIELD_RE = re.compile(r"(?:^|_)(?:key|token|secret|password)_env$", re.IGNORECASE)
 
 
+def _snake_field(key: Any) -> str:
+    """*key* with camelCase folded to snake_case: the provider readers accept ``keyEnv`` /
+    ``apiKeyEnv`` / ``apiKey`` for ``key_env`` / ``api_key`` (``config_providers._CAMEL_ALIASES``)."""
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(key))
+
+
 def _config_declared_key_envs(node: Any) -> set:
     """Every env name a credential-pointer field (:data:`_CONFIG_KEY_ENV_FIELD_RE`) anywhere in
     *node* points at. The readers (``model``, ``custom_providers[]``, ``providers.*``,
@@ -374,7 +449,7 @@ def _config_declared_key_envs(node: Any) -> set:
     if not isinstance(node, dict):
         return set()
     names = {str(v).strip() for k, v in node.items()
-             if isinstance(v, str) and _CONFIG_KEY_ENV_FIELD_RE.search(str(k))}
+             if isinstance(v, str) and _CONFIG_KEY_ENV_FIELD_RE.search(_snake_field(k))}
     names.discard("")
     return names.union(*(_config_declared_key_envs(value) for value in node.values()))
 
@@ -404,7 +479,7 @@ def _config_credential_env_refs(node: Any) -> set:
             return set()
         names = set()
         for key, value in item.items():
-            if isinstance(value, str) and _CONFIG_CREDENTIAL_FIELD_RE.search(str(key)):
+            if isinstance(value, str) and _CONFIG_CREDENTIAL_FIELD_RE.search(_snake_field(key)):
                 names |= ref_name(value)
             else:
                 names |= walk(value)
@@ -505,12 +580,16 @@ _EXTRA_GATE_ENV_PREFIXES = frozenset({"GATEWAY", "QQ"})
 
 @functools.lru_cache(maxsize=1)
 def _static_gate_env_prefixes() -> frozenset:
-    """Built-in ``Platform`` values plus bundled platform plugins (directory names and manifest
+    """Built-in ``Platform`` values, platforms that left core (their ``LEFT_CORE`` row: gates owned while the
+    plugin is absent, as when core shipped them) plus bundled platform plugins (directory names and manifest
     aliases) — fixed for the life of the process, so scanned once."""
-    names = set(_EXTRA_GATE_ENV_PREFIXES)
+    from hermes_cli.left_core_migration import LEFT_CORE
+    names = set(_EXTRA_GATE_ENV_PREFIXES) | {feature.platform for feature in LEFT_CORE if feature.platform}
     try:
         from gateway.config import Platform
         names.update(m.value for m in Platform.__members__.values())
+        from hermes_cli.left_core_migration import LEFT_CORE  # platforms that left core keep their gates
+        names.update(f.platform for f in LEFT_CORE if f.platform)
         bundled, aliases = Platform._scan_bundled_plugin_platforms()
         names.update(bundled)
         names.update(aliases)
@@ -581,6 +660,8 @@ _ALWAYS_STRIP_KEYS: frozenset[str] = frozenset({
     # enumerated here to stay stripped on the inherit_credentials=True path.
     "GATEWAY_RELAY_ID", "GATEWAY_RELAY_SECRET", "GATEWAY_RELAY_DELIVERY_KEY",
     "EMAIL_PASSWORD", "HERMES_DASHBOARD_SESSION_TOKEN", "HERMES_TUI_SIDECAR_URL", "HERMES_TUI_GATEWAY_URL",
+    # OSC 7577 Program Resume token authenticates pane resume records; children must not inherit it.
+    "OSC7577_TOKEN",
     # Dashboard auth: the basic-auth password and session-signing secret, the OIDC client
     # secret and the drain bearer. They let a holder mint or forge dashboard sessions, and no
     # child (credentialed CLIs included) consumes them.
@@ -588,6 +669,6 @@ _ALWAYS_STRIP_KEYS: frozenset[str] = frozenset({
     "HERMES_DASHBOARD_OIDC_CLIENT_SECRET", "HERMES_DASHBOARD_DRAIN_SECRET",
     # Remote-compute / infrastructure secrets
     "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", "DAYTONA_API_KEY",
-}) | _ADAPTER_SECRET_ENV | _left_core_env(secrets_only=True) | _secret_source_bootstrap_env()
-# ^ every declared adapter secret and every secret source's bootstrap token is Tier 1
+}) | _ADAPTER_SECRET_ENV | _left_core_env(secrets_only=True) | _secret_source_bootstrap_env() | DEPLOYMENT_STAMP_ENV
+# ^ every declared adapter secret, every secret source's bootstrap token and every deployment stamp is Tier 1
 _ALWAYS_STRIP_FOLDED: frozenset[str] = frozenset(k.upper() for k in _ALWAYS_STRIP_KEYS)

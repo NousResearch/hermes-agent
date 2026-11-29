@@ -15,6 +15,7 @@ from rich.table import Table
 
 from agent.proxy_sources import iron_proxy as ip
 from agent.redact import mask_secret
+from hermes_cli._secrets_common import console_safe
 from hermes_cli.config import load_config, load_env, save_config
 
 
@@ -393,7 +394,7 @@ def cmd_start(args: argparse.Namespace) -> int:
             bitwarden_config=bw_cfg,
         )
     except Exception as exc:
-        console.print(f"[red]✗ failed to start iron-proxy:[/red] {exc}")
+        console.print(f"[red]✗ failed to start iron-proxy:[/red] {console_safe(str(exc))}")
         return 1
     if not status.pid:
         console.print("[red]✗ iron-proxy did not come up cleanly[/red]")
@@ -470,6 +471,16 @@ def format_status_text(*, show_tokens: bool = False) -> str:
     elif bool(proxy_cfg.get("enabled")) and not (status.pid and status.listening):
         lines.extend(["", "Next: run `hermes egress start` before launching Docker sandboxes."])
     return "\n".join(lines)
+
+
+def egress_status_section() -> str:
+    """:func:`format_status_text` when the egress proxy is enabled or set up, else ``""`` (``/status``)."""
+    # Cheap file checks first: /status runs this for every user, most of whom never set egress up.
+    state = ip._proxy_state_dir_ro()
+    set_up = (state / "proxy.yaml").exists() and (state / "ca.crt").exists()
+    if not (set_up or bool((load_config().get("proxy") or {}).get("enabled"))):
+        return ""
+    return format_status_text()
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -562,7 +573,7 @@ def _bitwarden_env_names(console: Console) -> Optional[list[str]]:
         console.print(f"  Pulled {len(names)} env names from Bitwarden.")
         return names
     except Exception as exc:
-        console.print(f"  [red]✗ Could not enumerate Bitwarden secrets: {exc}[/red]")
+        console.print(f"  [red]✗ Could not enumerate Bitwarden secrets: {console_safe(str(exc))}[/red]")
         console.print(
             "  Either fix the Bitwarden config and retry, or rerun setup "
             "without --from-bitwarden (the proxy will read secrets from the host process env at start time)."

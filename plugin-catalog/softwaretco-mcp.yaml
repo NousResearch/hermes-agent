@@ -1,0 +1,18 @@
+name: softwaretco-mcp
+title: SoftwareTCO
+repo: https://github.com/0xnirlin/softwaretco-mcp
+sha: df769bdd6b7782e743167e623c06ca054897a6a5
+version: "1.0.0"
+description: "Connects the agent to SoftwareTCO's public read-only MCP server (Streamable HTTP at https://softwaretco.com/mcp/, no sign-in, no API keys) for deterministic 3-year Total Cost of Ownership calculators and audited hidden-fee rate cards across vertical B2B SaaS (MedSpa/salon, field service/construction, restaurant/SMB POS, property management, and business VoIP/AI receptionists). Bundles one workflow skill (softwaretco-audit) plus five read-only tools: list_vendors, get_vendor_audit, calculate_3yr_tco, compare_vendors_tco, and audit_saas_domain. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: hosted-only read-only connector with no local execution required; tool calls go to softwaretco.com/mcp/, which requires zero authentication and returns canonical SoftwareTCO pricing audits and calculator URLs. Every tool is annotated readOnlyHint: true and the package marks the server untrusted. The tool set is served by the remote endpoint at runtime and is not covered by the pinned sha."
+maintainer: SoftwareTCO Research Desk
+tier: community
+category: tools
+docs_url: https://softwaretco.com/docs/mcp/
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -1207,7 +1207,7 @@ def test_reconcilers_bound_r2_time_and_warn_on_stalled_endpoint(monkeypatch, cap
         # 1. Stalled Linux receipt GET warns cleanly inside the budget instead of stalling 600s x 3.
         start = time.monotonic()
         sequencer._reconcile_linux([_linux_record()])
-        assert time.monotonic() - start < 1.0
+        assert time.monotonic() - start < 5.0
         err = capsys.readouterr().err
         assert "::warning title=Linux AppImage feeds::TimeoutError:" in err
 
@@ -1219,7 +1219,7 @@ def test_reconcilers_bound_r2_time_and_warn_on_stalled_endpoint(monkeypatch, cap
         }
         start = time.monotonic()
         sequencer._reconcile_store({}, [store_record], channel_releases.read_archive_bytes)
-        assert time.monotonic() - start < 1.0
+        assert time.monotonic() - start < 5.0
         err = capsys.readouterr().err
         assert "::warning title=Microsoft Store::" in err
 

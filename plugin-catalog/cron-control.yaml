@@ -1,21 +1,22 @@
 name: cron-control
 repo: https://github.com/metamindedu/hermes-cron-control
-sha: b9790ad62bd903aa48f386a2dbde4ca567835e94
+sha: fd42d6c65c64ced7ade6f0875118fdeaaed5d0a8
 title: "Cron Control"
-description: "Korean-first Windows Desktop dashboard for every local Hermes profile's scheduled jobs, retained results, and completion notifications. It lists, creates, edits, pauses or resumes, runs, stops and deletes cron jobs across the local profiles; shows execution, delivery, overdue and missed-schedule attention signals; provides a retained-results inbox with Markdown preview and read state; and lets the operator pin a job's model, provider and reasoning effort and mute only that job's completion toast. A read-only AI diagnosis can summarize selected jobs after explicit confirmation, sending anonymized references, profile-group numbers, error categories, minute-level times and counts to the configured model; it does not send prompts, result text, raw errors, job names or job IDs. The dashboard backend requires a same-user native HTTP grant for the local default profile and has no remote-Gateway mode. Uses private Hermes core imports; a Hermes upgrade may break it. No telemetry, credential store or self-updater."
+description: "English-first Windows Desktop dashboard for every local Hermes profile's scheduled jobs, retained results, and completion notifications, with an in-plugin Korean UI toggle. It lists, creates, edits, pauses or resumes, runs, stops and deletes cron jobs across the local profiles; shows execution, delivery, overdue and missed-schedule attention signals; provides a retained-results inbox with Markdown preview and read state; and lets the operator pin a job's model, provider and reasoning effort and mute only that job's completion toast. A read-only AI diagnosis can summarize selected jobs after explicit confirmation, sending anonymized references, profile-group numbers, error categories, minute-level times and counts to the configured model; it does not send prompts, result text, raw errors, job names or job IDs. The dashboard backend requires a same-user native HTTP grant for the local default profile and has no remote-Gateway mode. Uses private Hermes core imports; a Hermes upgrade may break it. No telemetry, credential store or self-updater."
 maintainer: metamindedu
 tier: community
 category: desktop
 requires_hermes: ">=0.23.1"
-version: "0.3.0"
+version: "0.4.0"
 docs_url: https://github.com/metamindedu/hermes-cron-control#readme
 readme: true
 platforms:
 - windows
 screenshots:
-- https://raw.githubusercontent.com/metamindedu/hermes-cron-control/b9790ad62bd903aa48f386a2dbde4ca567835e94/docs/cron-control.png
+- https://raw.githubusercontent.com/metamindedu/hermes-cron-control/fd42d6c65c64ced7ade6f0875118fdeaaed5d0a8/docs/cron-control.png
 known_issues:
 - "Windows-only; requires Hermes >=0.23.1 and a running local Gateway. Install in the default profile. The plugin refuses registration in other profiles and reads all local profiles from the default backend; there is no remote-Gateway integration."
+- "The UI is English by default with an in-plugin Korean toggle. Korean is not a bundled Hermes Desktop UI locale, so the plugin does not rely on display.language; other app locales still see English."
 - "Uses private Hermes core imports (cron, hermes_cli web, auth and plugin-isolation modules). A Hermes upgrade can break the dashboard, AI diagnosis or review tools; re-run hermes plugins validate and the focused tests after upgrading."
 - "AI diagnosis is an explicit network call to the operator's configured provider/model and may bill. It sends anonymized metadata only, not task prompts, result text, raw errors, job names or job IDs. Review sessions run in a normal default-profile chat and receive the selected job IDs and evidence."
 - "The dashboard reads all local profiles' cron jobs and results and can write selected job definitions and cron defaults. Install only on a trusted same-user Desktop. Completion notifications depend on Desktop and OS notification permissions and are not a delivery guarantee."

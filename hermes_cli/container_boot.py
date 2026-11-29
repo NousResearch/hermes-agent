@@ -10,6 +10,8 @@ import json
 import logging
 import os
 import re
+import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Sequence
@@ -148,7 +150,10 @@ def reconcile_profile_gateways(
         should_start = name in standalone and prior_state in _AUTOSTART_STATES and name != foreground
         if not dry_run:
             _cleanup_stale_runtime_files(entry)
-            _register_service(scandir, name, start=should_start)
+            _register_service(
+                scandir, name, start=should_start,
+                wait_for_default=scandir / "gateway-default" if should_start and default_should_start else None,
+            )
         actions.append(_slot_action(name, entry, prior_state, should_start,
                                     folded_into_root=name in folded))
     if not dry_run:
@@ -335,7 +340,7 @@ def _write_exec(path: Path, content: str) -> None:
     path.chmod(0o755)
 
 
-def _register_service(scandir: Path, profile: str, *, start: bool) -> None:
+def _register_service(scandir: Path, profile: str, *, start: bool, wait_for_default: Path | None = None) -> None:
     """Recreate the s6 service slot for one profile.
 
     Mirrors ``S6ServiceManager.register_profile_gateway`` but sets start state via the ``down``
@@ -364,7 +369,8 @@ def _register_service(scandir: Path, profile: str, *, start: bool) -> None:
         (tmp_dir / "type").write_text("longrun\n", encoding="utf-8")
         # Manager's own rendering keeps both registration paths consistent; per-profile env
         # comes from the profile's config.yaml, so extra_env is empty.
-        _write_exec(tmp_dir / "run", S6ServiceManager._render_run_script(profile, extra_env={}))
+        _write_exec(tmp_dir / "run", S6ServiceManager._render_run_script(
+            profile, extra_env={}, wait_for_default=wait_for_default))
         _write_exec(tmp_dir / "finish", S6ServiceManager._render_finish_script())
         (tmp_dir / "log").mkdir()
         _write_exec(tmp_dir / "log" / "run", S6ServiceManager._render_log_run(profile))
@@ -395,7 +401,6 @@ def _write_reconcile_log(hermes_home: Path, actions: list[ReconcileAction]) -> N
     without pulling in logrotate or s6-log machinery just for this one append-only file (PR #30136 review
     item O3).
     """
-    import time
     log_dir = hermes_home / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     log_path = log_dir / "container-boot.log"
@@ -410,6 +415,24 @@ def _write_reconcile_log(hermes_home: Path, actions: list[ReconcileAction]) -> N
             f.write(f"{ts} profile={a.profile} prior_state={a.prior_state} "
                     f"action={a.action} prior_exit={a.prior_exit} "
                     f"folded_into_root={a.folded_into_root}\n")
+
+
+def _wait_for_default_gateway(default_slot: Path, timeout: float = 90.0) -> None:
+    """Wait for the host gateway to publish its served profiles before starting a standalone slot."""
+    if not default_slot.is_dir() or (default_slot / "down").exists():
+        return
+
+    from gateway.control_socket import identify_gateway
+    from gateway.status import live_gateway_pid_for_home
+
+    home = Path(os.environ.get("HERMES_HOME") or "/opt/data")
+    deadline = time.monotonic() + timeout
+    while (remaining := deadline - time.monotonic()) > 0:
+        identity = identify_gateway(home, timeout=min(1.5, remaining))
+        if identity and (pid := live_gateway_pid_for_home(home)) and pid == identity.get("pid"):
+            return
+        time.sleep(max(0.0, min(0.5, deadline - time.monotonic())))
+    print("Standalone gateway: default control socket did not become ready; continuing", file=sys.stderr)
 
 
 def main() -> int:
@@ -435,4 +458,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--wait-for-default"]:
+        _wait_for_default_gateway(Path(sys.argv[2]))
+        command = sys.argv[3:]
+        os.execvp(command[0], command)
     raise SystemExit(main())

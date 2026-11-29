@@ -16,6 +16,7 @@ import pytest
 
 from hermes_cli.container_boot import (
     ReconcileAction,
+    _wait_for_default_gateway,
     reconcile_profile_gateways,
 )
 
@@ -355,3 +356,53 @@ def test_a_stopped_fleet_still_boots_nothing(tmp_path: Path) -> None:
 
     assert [a.action for a in actions] == ["registered"] * 3
     assert not any(a.folded_into_root for a in actions)
+
+
+@pytest.mark.parametrize("default_state", ["running", "stopped"])
+def test_only_co_autostarted_standalone_slot_waits(tmp_path: Path, default_state: str) -> None:
+    hermes_home = tmp_path / "data"
+    hermes_home.mkdir()
+    _seed_default_root(hermes_home, state=default_state)
+    for name, state in [("solo", "running"), ("parked", "stopped")]:
+        profile = _make_profile(hermes_home, name, state=None, desired_state=state)
+        (profile / "config.yaml").write_text("gateway:\n  standalone: true\n")
+    scandir = tmp_path / "svc"
+
+    reconcile_profile_gateways(hermes_home=hermes_home, scandir=scandir, container_argv=())
+
+    for name in ("default", "parked"):
+        assert "--wait-for-default" not in (scandir / f"gateway-{name}" / "run").read_text()
+    solo_run = (scandir / "gateway-solo" / "run").read_text()
+    assert ("--wait-for-default" in solo_run) == (default_state == "running")
+
+
+@pytest.mark.parametrize("becomes_ready", [True, False])
+def test_wait_requires_control_reply_from_live_default_gateway(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, becomes_ready: bool,
+) -> None:
+    default_slot = tmp_path / "gateway-default"
+    default_slot.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    now = 0.0
+    timeouts = []
+    answers = iter([None, {"pid": 123}, {"pid": 456}])
+
+    def identify(home: Path, *, timeout: float) -> dict[str, int] | None:
+        assert home == tmp_path
+        timeouts.append(timeout)
+        return next(answers)
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr("gateway.control_socket.identify_gateway", identify)
+    monkeypatch.setattr("gateway.status.live_gateway_pid_for_home", lambda home: 456 if becomes_ready else None)
+    monkeypatch.setattr("hermes_cli.container_boot.time.monotonic", lambda: now)
+    monkeypatch.setattr("hermes_cli.container_boot.time.sleep", advance)
+
+    _wait_for_default_gateway(default_slot, timeout=1.25)
+
+    assert timeouts == [1.25, 0.75, 0.25]
+    assert ("continuing" in capsys.readouterr().err) == (not becomes_ready)
+    assert now == (1.0 if becomes_ready else 1.25)

@@ -488,7 +488,9 @@ class S6ServiceManager:
         return self.scandir / f"{S6_SERVICE_PREFIX}{profile}"
 
     @staticmethod
-    def _render_run_script(profile: str, extra_env: dict[str, str]) -> str:
+    def _render_run_script(
+        profile: str, extra_env: dict[str, str], *, wait_for_default: Path | None = None,
+    ) -> str:
         """Run script for a profile-gateway s6 service.
 
         Sources HERMES_HOME via with-contenv (run time, not baked in), resets ``HOME`` before the
@@ -537,6 +539,12 @@ class S6ServiceManager:
             gateway_cmd = "hermes gateway run --replace"
         else:
             gateway_cmd = f"hermes -p {shlex.quote(profile)} gateway run --replace"
+        if wait_for_default is not None:
+            # exec through the waiter so s6 tracks the same PID before and after readiness.
+            gateway_cmd = (
+                "/opt/hermes/.venv/bin/python -m hermes_cli.container_boot --wait-for-default "
+                f"{shlex.quote(str(wait_for_default))} {gateway_cmd}"
+            )
         # Skip the drop when already non-root (setgroups() lacks CAP_SETGID → s6 boot-loop).
         lines.append(f'[ "$(id -u)" = 0 ] || exec {gateway_cmd}')
         lines.append(f"exec s6-setuidgid hermes {gateway_cmd}")

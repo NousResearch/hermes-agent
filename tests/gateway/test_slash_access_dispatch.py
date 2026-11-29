@@ -519,10 +519,10 @@ async def test_egress_grant_answers_status_with_the_egress_proxy_status_only(mon
     from hermes_cli import proxy_cli
     monkeypatch.setattr(proxy_cli, "format_status_text", lambda: "EGRESS-STATUS")
     runner = _gated(["egress"])
-    runner._handle_status_command = AsyncMock(return_value="session-status")
     src = _make_source(user_id="999")
     assert await runner._handle_message(_make_event("/status", src)) == "EGRESS-STATUS"
-    runner._handle_status_command.assert_not_awaited()
+    # An admitted command, not an answer from the gate: the command hooks still see it.
+    assert any(call.args[0] == "command:status" for call in runner.hooks.emit_collect.await_args_list)
     assert "⛔" in await runner._handle_message(_make_event("/model --runtime auto", src))
 
 

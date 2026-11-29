@@ -295,9 +295,12 @@ class GatewayStatusCommandsMixin:
     """Read-only gateway introspection commands: /status, /context, /usage, /agents, /insights, /topup."""
 
     async def _handle_status_command(self, event: MessageEvent) -> str:
-        """Handle /status command."""
+        """Handle /status command. A caller granted ``status-egress`` without ``status`` gets only the
+        egress proxy status (what /egress showed), never the session's status."""
         from gateway.run import _AGENT_PENDING_SENTINEL
         source = event.source
+        if self._check_slash_access(source, "status") and not self._check_slash_access(source, "status-egress"):
+            return await asyncio.to_thread(self._egress_status_text, source)
         session_entry = await self.async_session_store.get_or_create_session(source)
         session_key = session_entry.session_key
         # Keep the sentinel distinct: a starting/pending run is not a usable agent for

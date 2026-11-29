@@ -45,6 +45,7 @@ from hermes_cli.cli_footer_split import FooterSplit
 from hermes_cli.cli_modal_mixin import ClarifyLine
 from hermes_cli.cli_panel import _Panel
 from hermes_cli.cli_tui_wrap import _prefix_wrapped_rows, _wrap_rows
+from hermes_cli.gateway_connection import stop_newest_wait
 
 # Rows below an overlay panel taken by spinner/tool-progress, status bar, input, separators and
 # prompt symbol (measured ~6 during live PTY approval prompts) — shared by every panel budget.
@@ -925,16 +926,16 @@ class CLITuiMixin:
             event.app.exit()
 
     def _tui_handle_ctrl_c(self, event):
-        """Ctrl+C priority: cancel voice recording → cancel foreground UI/overlay prompt or the wait for a
-        command on its own gateway socket (a plugin command, /cron) → clear a typed draft, even mid-run (a correction must never kill the turn)
-        → interrupt the running agent → force exit (second press within 2s) → when idle and empty, exit."""
+        """Ctrl+C priority: cancel voice recording → foreground UI/overlay prompt or the newest wait on the gateway
+        (stop_newest_wait) → clear a typed draft, even mid-run (a correction must never kill the turn) →
+        interrupt the running agent → force exit (second press within 2s) → when idle and empty, exit."""
         now = time.time()
         if self._tui_cancel_voice_recording(event):
             return
         if self._tui_cancel_foreground_ui(event, closers=(
             ("_slash_confirm_state", lambda: self._submit_slash_confirm_response("cancel")),
             ("_model_picker_state", self._close_model_picker), ("_command_palette_state", self._close_command_palette),
-            ("_gateway_command_wait", lambda: self._gateway_command_wait.set()))):
+            ("_gateway_command_waits", lambda: stop_newest_wait(self)))):
             return
         overlay_cleared = self._tui_clear_blocking_overlays(event)
         if overlay_cleared and not (self._agent_running and self.agent):
@@ -1454,8 +1455,7 @@ class CLITuiMixin:
         starting the /bg side task after the turn it should run alongside (#75221). The
         foreground turn is left alone: no interrupt, no steer. agent.steer() is thread-safe.
         Every branch invalidates after reset: process_command() prints through patch_stdout and never
-        invalidates the app, so the cleared input area would keep showing the submitted text.
-        """
+        invalidates the app, so the cleared input area would keep showing the submitted text."""
         if self._should_handle_model_command_inline(text, has_images=has_images):
             if not self.process_command(text):
                 self._should_exit = True

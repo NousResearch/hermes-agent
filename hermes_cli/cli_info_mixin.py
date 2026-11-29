@@ -534,7 +534,8 @@ class CLIInfoMixin:
     def _run_plugin_command_beside_turn(self, text: str) -> None:
         """Run ``text`` (a mid-turn plugin command) on a thread of its own, never the UI thread: its
         handler (on the gateway: a ``slash.exec`` with no deadline) may ask a choice through the
-        clarify panel, which the UI thread must stay free to draw and answer."""
+        clarify panel, which the UI thread must stay free to draw and answer. Several may run at once,
+        each holding its own Ctrl+C wait (``gateway_connection.hold_wait``)."""
         from agent.memory_provider import spawn_context_thread
         spawn_context_thread(self.process_command, args=(text,), name="hermes-plugin-command").start()
 

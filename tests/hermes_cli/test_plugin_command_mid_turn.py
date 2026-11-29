@@ -6,6 +6,7 @@ the turn to end; a command registered without it still waits. Real plugin discov
 from __future__ import annotations
 
 import os
+import queue
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +15,8 @@ import hermes_yaml as yaml
 import pytest
 
 import hermes_cli.plugins as plugins_mod
+from hermes_cli.gateway_connection import CallStopped
+from tests.waiting import wait_until
 
 _BODY = (
     "def register(ctx):\n"
@@ -49,3 +52,61 @@ def test_busy_enter_dispatches_only_the_opted_in_plugin_command_beside_the_turn(
     assert done.wait(5)
     assert ran == [("/side-look where is the cap", "hermes-plugin-command")]  # never the UI thread
     assert cli._tui_enter_inline_command(event, "/later x", has_images=False) is False  # queued as on main
+
+
+class _CommandConn:
+    """The gateway end of ``slash.exec`` (``GatewayConnection.call_until``): the call waits on its wake,
+    which the answer sets (``answer``) or Ctrl+C does (then :class:`CallStopped`)."""
+
+    def __init__(self):
+        self.events, self.wakes, self.answered = queue.Queue(), {}, set()
+
+    def owned_requests(self, owner):
+        return queue.Queue()
+
+    def drop_owned_requests(self, owner):
+        pass
+
+    def state(self, session_id):
+        return SimpleNamespace(request_listeners=[])
+
+    def call_until(self, method, wake, *, command, **params):
+        self.wakes[command] = wake
+        wake.wait()
+        if command not in self.answered:
+            raise CallStopped("stopped")
+        return {"type": "exec", "output": command + " done"}
+
+    def answer(self, command):
+        self.answered.add(command)
+        self.wakes[command].set()
+
+
+def test_ctrl_c_stops_the_command_still_running_after_an_earlier_one_finished(monkeypatch):
+    """Two mid-turn plugin commands, each on its own thread: A starts, B starts, A finishes first. Ctrl+C
+    then stops waiting for B (the newest live wait) and never interrupts the turn."""
+    from cli import HermesCLI
+    from hermes_cli import gateway_plugin_commands
+    interrupts: list = []
+    monkeypatch.setattr("hermes_cli.cli_tui_mixin.request_hard_interrupt", interrupts.append)
+    cli = HermesCLI.__new__(HermesCLI)
+    cli.session_id, cli._agent_running, cli.agent = "s1", True, object()
+    cli._voice_lock, cli._voice_recording, cli._voice_recorder = threading.Lock(), False, None
+    cli._slash_confirm_state = cli._model_picker_state = cli._command_palette_state = None
+    cli._sudo_state = cli._secret_state = cli._approval_state = cli._clarify_state = cli._connection_state = None
+    cli._attached_images, cli._last_ctrl_c_time = [], 0.0
+    conn, results = _CommandConn(), {}
+
+    def run(name):
+        results[name] = gateway_plugin_commands.call_unbounded(cli, conn, name, name)
+    threads = {name: threading.Thread(target=run, args=(name,), daemon=True) for name in ("a", "b")}
+    for name in ("a", "b"):
+        threads[name].start()
+        wait_until(lambda: name in conn.wakes, what=f"/{name} sent")
+    conn.answer("a")
+    threads["a"].join(5)
+    app = SimpleNamespace(current_buffer=SimpleNamespace(text="", reset=lambda **kw: None), invalidate=lambda: None)
+    cli._tui_handle_ctrl_c(SimpleNamespace(app=app))
+    threads["b"].join(5)
+    assert results == {"a": {"type": "exec", "output": "a done"}, "b": gateway_plugin_commands.STOPPED}
+    assert interrupts == []  # the turn keeps running

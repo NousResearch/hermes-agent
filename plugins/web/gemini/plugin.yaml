@@ -1,0 +1,7 @@
+name: web-gemini
+version: 1.0.0
+description: "Google Gemini web search — grounded Google Search via the Gemini API (answer + cited sources). Search-only; set GEMINI_API_KEY — https://aistudio.google.com/apikey."
+author: NousResearch
+kind: backend
+provides_web_providers:
+  - gemini

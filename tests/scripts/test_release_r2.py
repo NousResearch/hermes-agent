@@ -1011,13 +1011,13 @@ def test_copy_object_stays_inside_disposable_scope(r2_server, monkeypatch):
     assert put_headers["x-amz-copy-source"] == f"/{bucket}/{scope.key(src_key)}"
 
 
-def _stalling_tcp_server():
-    """Accept loopback connections and hold them silent until released (zero sleeps)."""
+def _stalling_tcp_server(respond=None):
+    """Accept loopback connections and hold them silent, or hand each to `respond(conn, release)`, until released."""
     import socket
     import threading
 
     release = threading.Event()
-    accepted = []
+    accepted, workers = [], []
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.bind(("127.0.0.1", 0))
     srv.listen(8)
@@ -1033,6 +1033,9 @@ def _stalling_tcp_server():
                 continue
             except OSError:
                 break
+            if respond is not None:
+                workers.append(threading.Thread(target=respond, args=(conn, release), daemon=True))
+                workers[-1].start()
 
     thread = threading.Thread(target=loop, daemon=True)
     thread.start()
@@ -1042,9 +1045,27 @@ def _stalling_tcp_server():
         srv.close()
         for conn in accepted:
             conn.close()
-        thread.join(timeout=2.0)
+        for worker in (thread, *workers):
+            worker.join(timeout=2.0)
 
     return port, accepted, close
+
+
+def _trickle(prefix: bytes, seconds: float = 10.0):
+    """Send `prefix`, then one byte every 20 ms for `seconds`, then hold silent: every socket wait in
+    the trickle succeeds, and no read completes."""
+    import time
+
+    def respond(conn, release):
+        conn.sendall(prefix)
+        stop = time.monotonic() + seconds
+        while not release.wait(0.02) and time.monotonic() < stop:
+            try:
+                conn.sendall(b"x")
+            except OSError:
+                return
+
+    return respond
 
 
 def test_time_budget_aborts_stalled_signed_request_and_stream_without_oversleeping():
@@ -1073,5 +1094,53 @@ def test_time_budget_aborts_stalled_signed_request_and_stream_without_oversleepi
         with pytest.raises(TimeoutError), r2.time_budget(0.15, per_request_timeout=0.06):
             r2.verify_remote_artifact(url, creds, NOW, expected_size=10, digest="AA==")
         assert time.monotonic() - start < 1.0
+    finally:
+        close()
+
+
+@pytest.mark.parametrize("phase", ["headers", "body"])
+@pytest.mark.parametrize("reader", ["signed_request", "read_public_receipt", "download_public_object",
+                                    "verify_remote_artifact"])
+def test_time_budget_bounds_a_response_that_trickles_in(phase, reader, tmp_path):
+    import time
+
+    prefix = b"HTTP/1.1 200 OK\r\n" + (b"X-Slow: " if phase == "headers" else b"Content-Length: 1000000\r\n\r\n")
+    port, _accepted, close = _stalling_tcp_server(_trickle(prefix))
+    base = f"http://127.0.0.1:{port}"
+    key = "releases/tag/rc.1-v0.23.6/linux-evidence.json"
+    url = f"{base}/hermes-releases/{key}"
+    creds = {"access_key_id": "test-inert", "secret_key": "test-inert"}
+    read = {
+        "signed_request": lambda: r2.signed_request("GET", url, creds=creds, now=NOW),
+        "read_public_receipt": lambda: r2.read_public_receipt(base, key),
+        "download_public_object": lambda: r2.download_public_object(
+            base, key, tmp_path / "artifact", expected_size=1_000_000, expected_sha256="0" * 64),
+        "verify_remote_artifact": lambda: r2.verify_remote_artifact(
+            url, creds, NOW, expected_size=1_000_000, digest="AA=="),
+    }[reader]
+    try:
+        start = time.monotonic()
+        with pytest.raises(TimeoutError), r2.time_budget(0.5):
+            read()
+        # Every socket wait gets a byte in time, so only a deadline on the whole read ends it before the
+        # 10 s trickle does.
+        assert time.monotonic() - start < 5.0
+    finally:
+        close()
+
+
+def test_time_budget_cuts_the_last_socket_wait_at_the_deadline():
+    import time
+
+    # Bytes arrive for 2.5 s, then none: the wait that starts then gets the 0.5 s the budget has left,
+    # not the 3 s the connection opened with.
+    port, _accepted, close = _stalling_tcp_server(_trickle(b"HTTP/1.1 200 OK\r\nX-Slow: ", seconds=2.5))
+    url = f"http://127.0.0.1:{port}/hermes-releases/releases/tag/rc.1-v0.23.6/linux-evidence.json"
+    try:
+        start = time.monotonic()
+        with pytest.raises(TimeoutError), r2.time_budget(3.0):
+            r2.signed_request("GET", url, creds={"access_key_id": "test-inert", "secret_key": "test-inert"},
+                              now=NOW)
+        assert time.monotonic() - start < 5.0
     finally:
         close()

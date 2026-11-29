@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import hmac
 import http.client
+import io
 import os
 import re
 import sys
@@ -213,10 +214,14 @@ def _connection(url: str, timeout: float) -> http.client.HTTPConnection:
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     if parsed.scheme == "https":
         import ssl
-        return http.client.HTTPSConnection(
+        conn = http.client.HTTPSConnection(
             parsed.hostname, port, context=ssl.create_default_context(), timeout=timeout
         )
-    return http.client.HTTPConnection(parsed.hostname, port, timeout=timeout)
+    else:
+        conn = http.client.HTTPConnection(parsed.hostname, port, timeout=timeout)
+    if _ACTIVE_BUDGET.get() is not None:
+        conn.response_class = _BudgetedResponse
+    return conn
 
 
 _RETRYABLE_STATUSES = {500, 502, 503, 504}
@@ -261,19 +266,34 @@ def _effective_timeout(default: float) -> float:
     return min(default, budget.per_request_timeout, remaining)
 
 
-def _clamp_socket_timeout(conn: http.client.HTTPConnection, default: float) -> None:
-    """Tighten an open socket's timeout to the remaining active time budget before a chunk read."""
-    if _ACTIVE_BUDGET.get() is None:
-        return
-    remaining = _effective_timeout(default)
-    if conn.sock is not None:
-        conn.sock.settimeout(remaining)
+class _BudgetedSocketReader(io.RawIOBase):
+    """Give every socket wait only the time the active budget has left.
+
+    A socket timeout bounds one wait, not one read: a peer that trickles header or body bytes keeps
+    each wait short while a single ``readline()`` or ``read(n)`` runs past the deadline."""
+
+    def __init__(self, sock, raw: io.RawIOBase) -> None:
+        super().__init__()
+        self._sock, self._raw, self._timeout = sock, raw, sock.gettimeout()
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int | None:
+        self._sock.settimeout(_effective_timeout(self._timeout))
+        return self._raw.readinto(buffer)
+
+    def close(self) -> None:
+        self._raw.close()
+        super().close()
 
 
-def _check_budget() -> None:
-    budget = _ACTIVE_BUDGET.get()
-    if budget is not None and time.monotonic() >= budget.deadline:
-        raise TimeoutError("R2 request time budget exhausted")
+class _BudgetedResponse(http.client.HTTPResponse):
+    """Read the status line, headers and body under the active time budget."""
+
+    def __init__(self, sock, *args, **kwargs) -> None:
+        super().__init__(sock, *args, **kwargs)
+        self.fp = io.BufferedReader(_BudgetedSocketReader(sock, self.fp.detach()))
 
 
 def _retry_sleep(delay: float) -> bool:
@@ -460,12 +480,7 @@ def _download_url(url: str, file: Path, request_headers: Callable[[int], dict[st
             digest, size = hashlib.sha256(), 0
             with tempfile.NamedTemporaryFile(dir=file.parent, prefix=f".{file.name}.", delete=False) as output:
                 temporary = Path(output.name)
-                while True:
-                    _clamp_socket_timeout(conn, 600.0)
-                    chunk = response.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    _check_budget()
+                while chunk := response.read(1024 * 1024):
                     digest.update(chunk)
                     size += len(chunk)
                     if size > expected_size:
@@ -507,12 +522,7 @@ def _stream_and_hash(url: str, creds: dict[str, str], now: str, algorithm: str):
         res = conn.getresponse()
         if res.status >= 400:
             raise R2RequestError("GET", parsed.path, res.status)
-        while True:
-            _clamp_socket_timeout(conn, 600.0)
-            chunk = res.read(1024 * 1024)
-            if not chunk:
-                break
-            _check_budget()
+        while chunk := res.read(1024 * 1024):
             hash_obj.update(chunk)
             size += len(chunk)
     finally:

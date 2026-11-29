@@ -31,5 +31,7 @@ def test_config_show_reports_compression_tail_policy(
     if expected_mode == "legacy":
         assert "Target ratio: 35% of threshold preserved" in output
     else:
-        assert "Target ratio:" not in output
+        # lean never sizes the tail from target_ratio; it only sets the re-compaction floor.
+        assert "Target ratio: 35% of threshold (re-compaction floor, not tail size)" in output
+        assert "of threshold preserved" not in output
     assert f"Tail mode:    {expected_mode}" in output

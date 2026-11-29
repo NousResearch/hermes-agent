@@ -22,6 +22,7 @@ docker/entrypoint.sh text eol=lf
 # at check-in; `eol=lf` also checks out as LF so the working tree matches
 # the index on every platform. PowerShell files are the deliberate
 # exception (PS 5.1 tooling expects CRLF).
+.gitattributes text eol=lf
 *.py    text eol=lf
 *.ts    text eol=lf
 *.tsx   text eol=lf

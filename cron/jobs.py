@@ -34,7 +34,8 @@ from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
 from cron.constants import CLAIM_TTL_INACTIVITY_HEADROOM, FIRE_CLAIM_SKEW_SECONDS, FIRE_CLAIM_TTL_SECONDS
 from cron.env_settings import cron_env_setting
-from cron.jobs_invariants import _validate_job_mode_invariants, validate_schedule_knobs
+from cron.jobs_invariants import (
+    _validate_job_mode_invariants, validate_job_mode_update, validate_schedule_knobs)
 from cron.jobs_tristate import normalize_catch_up as _normalize_catch_up, normalize_wrap_response
 from cron.jobs_model_pin import _main_model_pin
 from cron.jobs_normalize import (
@@ -1656,6 +1657,8 @@ def _complete_job_record(job: dict[str, Any]) -> None:
 
 def _activate_job_record(job: dict[str, Any]) -> None:
     """Clear pause markers in place so *job* is runnable again."""
+    validate_job_mode_update(
+        {**job, "enabled": True, "state": "scheduled"}, {"enabled": True})
     job.update(enabled=True, state="scheduled", paused_at=None, paused_reason=None)
 
 
@@ -1839,7 +1842,8 @@ def create_job(
     normalized_attach = attach_to_session if isinstance(attach_to_session, bool) else None
     normalized_reasoning_effort = _normalize_reasoning_effort(reasoning_effort)
 
-    _validate_job_mode_invariants(f["monitor_script"], f["monitor_url"], f["no_agent"], f["script"])
+    _validate_job_mode_invariants(
+        f["monitor_script"], f["monitor_url"], f["no_agent"], f["script"], armed=not paused)
     validate_schedule_knobs(parsed_schedule, f["timezone"], f["grace_minutes"])
     prompt_text = _coerce_job_text(prompt).strip()
     if not prompt_text and not f["script"] and not normalized_skills:
@@ -2096,13 +2100,7 @@ def update_job(job_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]
         _apply_pin_update(job, updates)
         updated = _apply_skill_fields({**job, **updates})
         _reject_terminal_activation(job, updated, job_id)
-        # Re-check on the MERGED record; scoped to changed fields so legacy records keep loading.
-        if {"monitor_script", "monitor_url", "no_agent", "script"}.intersection(updates):
-            _validate_job_mode_invariants(
-                updated.get("monitor_script") or None,
-                updated.get("monitor_url") or None,
-                bool(updated.get("no_agent")),
-                _normalize_job_optional_text(updated.get("script")))
+        validate_job_mode_update(updated, updates)
         if any(k in updates for k in _PAYLOAD_FIELDS) and job_payload_is_empty(updated):
             raise ValueError(EMPTY_PAYLOAD_ERROR)
         if {"timezone", "grace_minutes"}.intersection(updates):
@@ -2258,12 +2256,12 @@ def rearm_oneshot(job_id: str, run_at: Any) -> Optional[dict[str, Any]]:
             raise ValueError("Cannot re-arm one-shot over a live fire claim.")
         if job.get("schedule", {}).get("kind") != "once":
             raise ValueError(_REARM_RECURRING_ERROR)
+        _activate_job_record(job)
         repeat = job.get("repeat") or {}
         repeat["completed"] = 0
         job.update(
             schedule=parsed_schedule, schedule_display=parsed_schedule.get("display", str(run_at)),
             repeat=repeat, run_claim=None, fire_claim=None)
-        _activate_job_record(job)
         job["next_run_at"] = next_run_at
         save_jobs(jobs)
         return _normalize_job_record(job)

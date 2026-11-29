@@ -60,8 +60,8 @@ from cron.job_args import (
     _split_monitor_arg,
     _validate_bot_chat_deliver,
     _validate_context_from_refs,
-    _validate_cron_base_url,
-    _validate_cron_script_path)
+    _validate_cron_base_url)
+from cron.jobs_invariants import _validate_cron_script_path
 from cron.inbox import default_deliver as _inbox_default_deliver
 from cron.inbox import script_job_error as _inbox_script_job_error
 from tools.delegate_tool_config import _get_max_async_children

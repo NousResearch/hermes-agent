@@ -1,7 +1,7 @@
 name: deepseek-quota
 title: DeepSeek Quota
 repo: https://github.com/dmrn210/hermes-deepseek-quota
-sha: 1ab1c7bfe86059928e7fa6de20295f362ebab29e
+sha: 1ce8147f0f7301958e2c75e9420ee6ddf29c699b
 version: "1.0.0"
 description: |
   A one-number status-bar chip for the running session's DeepSeek spend, plus the tariff window and the account balance in its tooltip.

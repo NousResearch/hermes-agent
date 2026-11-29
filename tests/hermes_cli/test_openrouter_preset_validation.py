@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from hermes_cli.models_validate import validate_requested_model
+from tests.fixtures.child_env import hermes_child_env
 
 
 @pytest.mark.parametrize(
@@ -153,6 +154,16 @@ def test_preset_reference_does_not_bypass_custom_endpoint_validation():
     assert result["recognized"] is False
 
 
+@pytest.mark.parametrize("provider", ["custom", "custom:openrouter"])
+def test_custom_provider_on_openrouter_host_accepts_preset_without_catalog_note(provider):
+    """A custom provider pointed at openrouter.ai is OpenRouter: its dashboard presets never appear in
+    /v1/models, so the switch must not carry a "not found" note whose URL Telegram previews as models.json."""
+    with patch("hermes_cli.models.probe_api_models", side_effect=AssertionError("must not probe /models")):
+        result = validate_requested_model(
+            "@preset/email-copywriter", provider, api_key="key", base_url="https://openrouter.ai/api/v1")
+    assert result == {"accepted": True, "persist": True, "recognized": False, "message": None}
+
+
 def test_configured_alias_switches_preset_through_real_resolution_chain(tmp_path):
     """Exercise config loading, alias resolution, runtime resolution, and validation."""
     (tmp_path / "config.yaml").write_text(
@@ -191,14 +202,10 @@ result = model_switch.switch_model(
 )
 print(json.dumps(vars(result)))
 """
-    env = {
-        "HOME": str(tmp_path),
-        "HERMES_HOME": str(tmp_path),
-        "LANG": "C.UTF-8",
-        "OPENROUTER_API_KEY": "key",
-        "PATH": os.environ.get("PATH", ""),
-        "PYTHONIOENCODING": "utf-8",
-    }
+    env = hermes_child_env(
+        ("PATH",), HOME=str(tmp_path), HERMES_HOME=str(tmp_path), LANG="C.UTF-8",
+        OPENROUTER_API_KEY="key", PYTHONIOENCODING="utf-8",
+    )
     completed = subprocess.run(
         [sys.executable, "-c", script],
         cwd=Path(__file__).resolve().parents[2],

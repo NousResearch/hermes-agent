@@ -55,7 +55,7 @@ class CorrectionModel(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def owner(tmp_path, config=None):
+def owner(tmp_path, config=None, env_extra=None):
     root = Path(__file__).resolve().parents[2]
     home, user = tmp_path / 'state', tmp_path / 'user'
     home.mkdir(mode=0o700)
@@ -69,12 +69,18 @@ def owner(tmp_path, config=None):
     (home / 'config.yaml').write_text(json.dumps({
         'gateway': {'multiplex_profiles': False}, 'display': {'busy_input_mode': 'steer'},
         'model': {'provider': 'custom', 'default': 'controls-fixture', 'base_url': url},
-        'auxiliary': {'title_generation': {'enabled': False}}, **(config or {}),
+        'auxiliary': {'title_generation': {'enabled': False}},
+        # The daemon builds the model picker on its RPC thread (model.options, session.create): keep it
+        # off the internet. A cold models.dev fetch blocks for up to 15 s and the catalog for ~8 s per
+        # URL, so a degraded runner network pushed model.options past the 20 s RPC bound.
+        'model_catalog': {'enabled': False},
+        'models_dev': {'url': url.removesuffix('/v1') + '/models-dev-offline'},
+        **(config or {}),
     }))
     env = child_env()
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
         OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1',
-        HERMES_DASHBOARD_SESSION_TOKEN='other-controls-actor')
+        HERMES_DASHBOARD_SESSION_TOKEN='other-controls-actor', **(env_extra or {}))
     try:
         with daemon(root, home, env, barrier=False) as (_, desc):
             yield home, peer, desc

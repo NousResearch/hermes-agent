@@ -15,7 +15,10 @@ import os
 import uuid
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
+
+if TYPE_CHECKING:
+    from hermes_cli.nous_billing import BillingLookupFailure
 
 logger = logging.getLogger(__name__)
 
@@ -159,8 +162,12 @@ class BillingState(OrgRoleCapability):
     payment_method: Optional[PaymentMethodInfo] = None
     monthly_cap: Optional[MonthlyCap] = None
     auto_reload: Optional[AutoReload] = None
+    # Window plans only: "Keep going on credits". None below ADMIN, on any
+    # other plan, and from a portal that predates the setting (no control offered).
+    keep_going_on_credits: Optional[bool] = None
     portal_url: Optional[str] = None
     error: Optional[str] = None  # set when the fetch failed (vs cleanly not-logged-in)
+    failure: Optional[BillingLookupFailure] = None  # set on any failed fetch: credential refused vs outage
 
     @property
     def can_charge(self) -> bool:
@@ -241,8 +248,15 @@ def billing_state_from_payload(payload: dict[str, Any], *, portal_url: Optional[
         payment_method=_parse_payment_method(payload.get("paymentMethod")),
         monthly_cap=_parse_monthly_cap(payload.get("monthlyCap")),
         auto_reload=_parse_auto_reload(payload.get("autoReload")),
+        keep_going_on_credits=_parse_keep_going_on_credits(payload.get("keepGoingOnCredits")),
         portal_url=portal_url,
     )
+
+
+def _parse_keep_going_on_credits(raw: Any) -> Optional[bool]:
+    """``{enabled: bool}`` → the bool; anything else (null, absent, malformed) → None."""
+    enabled = raw.get("enabled") if isinstance(raw, dict) else None
+    return enabled if isinstance(enabled, bool) else None
 
 
 def fetch_portal_state(
@@ -251,8 +265,8 @@ def fetch_portal_state(
 ):
     """Shared fail-open fetch+parse for the billing/subscription overview builders.
 
-    ``failed(**kw)`` builds the ``logged_in=False`` struct: bare on auth failure, with ``error``
-    set on a portal/HTTP failure. Portal URL: server ``portalUrl`` (absolutized), else
+    ``failed(**kw)`` builds the ``logged_in=False`` struct: no ``error`` on auth failure, ``error``
+    set on a portal/HTTP failure; ``failure`` always carries the classified verdict. Portal URL: server ``portalUrl`` (absolutized), else
     ``portal_fallback(portal_base_url)``.
     """
     try:
@@ -261,14 +275,14 @@ def fetch_portal_state(
         return failed(error="billing client unavailable")
     try:
         payload = getattr(nb, endpoint)(timeout=timeout)
-    except nb.BillingAuthError:
-        return failed()
+    except nb.BillingAuthError as exc:  # still logged-out to existing callers; ``failure`` says why
+        return failed(failure=nb.classify_billing_lookup_failure(exc))
     except nb.BillingError as exc:
         log.debug("%s ▸ /state fetch failed (fail-open)", label, exc_info=True)
-        return failed(error=str(exc))
-    except Exception:
+        return failed(error=str(exc), failure=nb.classify_billing_lookup_failure(exc))
+    except Exception as exc:
         log.debug("%s ▸ /state unexpected error (fail-open)", label, exc_info=True)
-        return failed(error=f"could not load {label} state")
+        return failed(error=f"could not load {label} state", failure=nb.classify_billing_lookup_failure(exc))
     raw_portal = payload.get("portalUrl") if isinstance(payload, dict) else None
     portal_url = nb._absolutize_portal_url(raw_portal) if raw_portal else None
     if not portal_url:
@@ -313,7 +327,7 @@ def _dev_fixture_billing_state() -> Optional[BillingState]:
     if name == "logged-out":
         return BillingState(logged_in=False)
 
-    # Prod portal host (matches subscription_view._DEV_FIXTURE_PORTAL) + the /topup deep-link suffix.
+    # Prod portal host (matches subscription_view._DEV_FIXTURE_PORTAL) + the /billing topup deep-link suffix.
     common: dict[str, Any] = dict(
         logged_in=True, org_id="org_acme", org_slug="acme", org_name="Acme Inc", role="OWNER",
         balance_usd=Decimal("3.40"), cli_billing_enabled=True, min_usd=Decimal(5), max_usd=Decimal(500),

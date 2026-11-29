@@ -16,16 +16,17 @@ import queue
 import threading
 import time
 
-from hermes_cli.gateway_client import DEFAULT_RPC_TIMEOUT, RESUME_KEY_MISMATCH, GatewayClientError, GatewayRPCError
+from hermes_cli.gateway_client import (DEFAULT_RPC_TIMEOUT, DISCONNECTED, NOT_SENT, RESUME_KEY_MISMATCH,
+                                       GatewayClientError, GatewayRPCError)
 
 logger = logging.getLogger(__name__)
 
-DISCONNECTED = ("Gateway disconnected; turn outcome is unknown. Resume the printed session ID to check "
-                "whether it completed or was interrupted; do not resend the work.")
-# A request refused before it reached any socket: nothing is in doubt, so never the copy above.
-NOT_SENT = "Gateway disconnected before the request was sent; nothing was sent."
-# Resume refusals meaning the session itself is gone for this viewer (gateway/session_controls).
-_GONE = frozenset({"not_found", "permission_denied", "profile_mismatch"})
+# ``session.resume`` refusals that mean "this viewer may not open that session": the caller keeps the
+# session it is on instead of adopting the target (startup resume, bare -c fallback).
+RESUME_REFUSALS = frozenset({"not_found", "permission_denied"})
+# Resume refusals meaning the session itself is gone for this viewer (gateway/session_controls): the
+# above plus profile_mismatch, raised for another profile's session (reconnect, /resume switch).
+RESUME_GONE = RESUME_REFUSALS | {"profile_mismatch"}
 # Keyed-resume refusals a plain resume answers as main did: the key does not apply to this session
 # (``rebind_launch_key``: keyless or non-local, another key held, another fingerprint), or the viewer
 # lacks the ``session:control`` a rebind needs but may still read. Any other refusal is the resume's.
@@ -56,6 +57,19 @@ def lost_before(frame, epoch) -> bool:
     return isinstance(frame, Exception) and lost is not None and epoch is not None and lost < epoch
 
 
+# Keys that make a usage dict speak for the prompt cache's end: a complete dict's counters, or the end itself.
+WARM_UNTIL_SOURCES = frozenset({"api_calls", "calls", "prompt_cache_warm_until", "cache_warm_until"})
+
+
+def usage_warm_until(usage):
+    """``(speaks, end)``: whether *usage* says anything about the prompt cache's end, and that end (None =
+    unknown now). A complete dict without one, or the cold frame (``0.0``), replaces an older end."""
+    if not isinstance(usage, dict) or not usage.keys() & WARM_UNTIL_SOURCES:
+        return False, None
+    end = usage.get("prompt_cache_warm_until", usage.get("cache_warm_until"))
+    return True, float(end) if isinstance(end, (int, float)) and not isinstance(end, bool) else None
+
+
 class SessionState:
     """What the gateway last told this viewer about one session (plain attributes, GIL-atomic
     reads from the prompt_toolkit render thread; never an RPC per paint)."""
@@ -64,12 +78,16 @@ class SessionState:
         self.session_id = session_id
         self.info: dict = {}
         self.title: str | None = None
-        self.todos: list = []
+        self.todo_state: dict | None = None  # the session's {todos, revision}: resume snapshot, then todo.updated
         self.revision = None
         self.subscription_id = None
         self.execution_generation = None
         self.messages: list = []
         self.usage: dict = {}
+        # The prompt cache's end (epoch s): seeded by an attach snapshot's usage (the saved clock, before any
+        # agent exists), then moved by every ``session.usage`` frame that speaks for it (a keep-alive, the
+        # cold frame another viewer's ``/model`` or compaction publishes). None while unknown.
+        self.cache_warm_until: float | None = None
         # Called (loop thread) with each ``session.usage`` payload; GatewayAgent maps it onto main's
         # agent attributes, so a frame landing between turns is never dropped with the turn queue.
         self.usage_listeners: list = []
@@ -78,16 +96,43 @@ class SessionState:
         self.request_listeners: list = []
         # A gateway-admitted notification turn the idle CLI queued a header for (gateway_tools_notify).
         self.admitted_turn: dict | None = None
+        # The owner's pending admissions as last published (snapshot or ``session.info``), and the
+        # ``/queue`` inputs this viewer admitted there (``admission_id -> text``), so the turn the owner
+        # runs for one is painted like a typed turn (``gateway_tools_notify.queue_admitted_turn``).
+        self.pending: list = []
+        self.queued_inputs: dict = {}
+        # Started ``/queue`` admissions waiting for their turn (``admission_id -> receipt-like``), and the
+        # one whose item the input loop just took (``gateway_tools_notify.arm_adopted``).
+        self.adopted: dict = {}
+        self.armed_admission: str | None = None
+        # Each pending list the owner published (or a snapshot carried) bumps ``pending_seq``; a
+        # ``/queue`` admission whose ``message.start`` this viewer dropped unpainted (a local turn's
+        # drain or pump) is in ``missed``. Both make the idle tick read its receipt (``recover_queued``).
+        self.pending_seq = 0
+        # ``admission_id -> pending_seq`` when this viewer queued it: the dock shows it only until the
+        # owner publishes a list after that (``gateway_queue.published_queue``).
+        self.queued_at: dict = {}
+        self.recovered_seq = 0
+        self.missed: set = set()
         # ``session.replay_gap``s seen, and how many a re-attach covered: the owner retired this viewer's
         # subscription on overflow, so its frames stop until ``GatewayConnection.reattach``.
         self.gaps = self.attached_gaps = 0
 
     def adopt_snapshot(self, snapshot):
         self.info = dict(snapshot.get("info") or {})
+        speaks, end = usage_warm_until(self.info.get("usage"))
+        if speaks:
+            self.cache_warm_until = end
         self.revision = snapshot.get("revision", self.revision)
         self.subscription_id = snapshot.get("subscription_id", self.subscription_id)
         self.execution_generation = snapshot.get("execution_generation", self.execution_generation)
         self.messages = list(snapshot.get("messages") or [])
+        if "todo_state" in snapshot:  # null clears an earlier plan; a missing key (older gateway) keeps it
+            todo_state = snapshot["todo_state"]
+            self.todo_state = dict(todo_state) if isinstance(todo_state, dict) else None
+        if isinstance(snapshot.get("pending"), list):
+            self.pending = list(snapshot["pending"])
+            self.pending_seq += 1  # a (re)attach replays no frames: the idle tick checks this viewer's /queue rows
         if self.info.get("title"):
             self.title = self.info["title"]
 
@@ -100,10 +145,13 @@ class SessionState:
     def apply_event(self, kind, payload):
         if kind in ("session.info", "session.updated") and isinstance(payload, dict):
             self.info.update({k: v for k, v in payload.items() if k != "session_id"})
+            if isinstance(payload.get("pending"), list):
+                self.pending = list(payload["pending"])
+                self.pending_seq += 1
             if payload.get("title"):
                 self.title = payload["title"]
         elif kind == "todo.updated" and isinstance(payload, dict):
-            self.todos = list(payload.get("todos") or [])
+            self.todo_state = {"todos": list(payload.get("todos") or []), "revision": payload.get("revision")}
         elif kind == "session.usage" and isinstance(payload, dict):
             # The gateway's frame carries the flat counters next to a nested TUI ``usage`` view this
             # reader can't map (``session_usage.usage_frame``): the counters win when present.
@@ -121,6 +169,9 @@ class SessionState:
         if not isinstance(usage, dict):
             return
         self.usage = dict(usage)
+        speaks, end = usage_warm_until(usage)
+        if speaks:
+            self.cache_warm_until = end
         for listener in list(self.usage_listeners):
             listener(self.usage)
 
@@ -273,7 +324,7 @@ class GatewayConnection:
             try:
                 state.adopt_snapshot(await self._resume(client, session_id))
             except GatewayClientError as exc:
-                if str(exc) not in _GONE:
+                if str(exc) not in RESUME_GONE:
                     raise
                 logger.debug("session.resume %s after reconnect: %s", session_id, exc)
                 state.subscription_id = None

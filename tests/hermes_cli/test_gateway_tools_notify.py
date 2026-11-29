@@ -26,7 +26,7 @@ def _gateway_frames():
         # _admitted -> _publish_pending: the queued row (its public input text) before any claim.
         {"jsonrpc": "2.0", "method": "event", "params": {
             "type": "session.info", "session_id": SID, "payload": {
-                "running": False, "pending": [{"admission_id": "adm-9", "input_id": "x", "text": MODEL_TEXT}]}}},
+                "running": False, "pending": [{"admission_id": "adm-9", "status": "queued", "input_id": "x", "text": MODEL_TEXT}]}}},
         frame("message.start", {"display_kind": "process_complete", "display_text": DISPLAY, "text": MODEL_TEXT},
               generation=9, admission="adm-9"),
         frame("message.delta", {"text": "STEP13 notified "}, generation=9, admission="adm-9"),
@@ -260,5 +260,22 @@ def test_idle_cli_prints_the_gateway_background_review_summary(capsys):
         cli._drain_process_notifications("cli-idle")
         assert "  💾 Self-improvement review: Memory updated" in capsys.readouterr().out
         assert cli._pending_input.empty()  # a report, not a turn
+    finally:
+        conn.close()
+
+
+def test_idle_cli_prints_a_plugin_card_once(capsys):
+    """A plugin's card (``ctx.post_card``) is a note between turns: the gateway publishes
+    ``plugin.card`` and an idle classic CLI prints its text once, as a status line, never a turn."""
+    conn, client = _connected()
+    try:
+        cli = _idle_cli(conn)
+        _play(conn, client, [frame("plugin.card", {"plugin_id": "cwplug", "card_id": "share-1",
+                                                   "text": "Share deploy-checklist with your team?"},
+                                   admission=None)])
+        cli._drain_process_notifications("cli-idle")
+        cli._drain_process_notifications("cli-idle")
+        assert capsys.readouterr().out.count("  Share deploy-checklist with your team?") == 1
+        assert cli._pending_input.empty()  # a card, not a turn
     finally:
         conn.close()

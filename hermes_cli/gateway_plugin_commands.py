@@ -16,13 +16,16 @@ from __future__ import annotations
 import logging
 import threading
 
+from hermes_cli.commands import registered_command_key
 from hermes_cli.gateway_client import GatewayClientError
 
 logger = logging.getLogger(__name__)
 
 _CATEGORY = "Plugin commands"  # tui_gateway/command_discovery.py
 GONE = object()  # run(): the gateway no longer has the command; the caller dispatches the name again
+STOPPED = object()  # call_unbounded(): Ctrl+C stopped the wait (the stopped line is printed)
 _GONE_LINE = "  /{}: the gateway no longer has this plugin command; nothing was run."
+_CHOICE_POLL_S = 0.1  # how often a running command's clarify requests are looked for
 _STOPPED_LINE = "  /{}: stopped waiting. The command keeps running in the gateway and its reply will not be shown."
 
 
@@ -82,7 +85,7 @@ def _catalog(cli, connection, session):
 
 
 def invalidate(cli):
-    """Drop ``cli``'s copy of the gateway's catalog after a skill rescan (``/reload-skills``, ``/skills
+    """Drop ``cli``'s copy of the gateway's catalog after a skill rescan (``/reload skills``, ``/skills
     install``): the next read asks the gateway again."""
     cli._gateway_plugin_commands = cli._gateway_skills = None
 
@@ -172,9 +175,20 @@ def toolsets(cli):
         return [], set()
     rows = [(str(r.get("key")), str(r.get("label") or r.get("key")), str(r.get("description") or ""))
             for r in reply.get("toolsets") or [] if isinstance(r, dict) and isinstance(r.get("key"), str)]
+    scoped = {str(r["key"]): frozenset(map(str, r["default_platforms"])) for r in reply.get("toolsets") or []
+              if isinstance(r, dict) and isinstance(r.get("key"), str) and isinstance(r.get("default_platforms"), list)
+              and r["default_platforms"]}
     found = (rows, {str(n) for n in reply.get("portable_mcp_servers") or [] if isinstance(n, str)})
     cli._gateway_plugin_toolsets = (boundary, found)
+    cli._gateway_plugin_toolset_platforms = scoped
     return found
+
+
+def toolset_default_platforms(cli):
+    """``{toolset: platforms it defaults on for}`` from the same ``plugins.list`` read as :func:`toolsets`
+    (an older gateway or a failed read: none, so every plugin toolset defaults on everywhere)."""
+    toolsets(cli)
+    return getattr(cli, "_gateway_plugin_toolset_platforms", None) or {}
 
 
 def names(cli):
@@ -194,7 +208,14 @@ def names(cli):
 
 
 def lookup(cli, name):
-    """Whether ``/name`` is one of the gateway's plugin commands; None off the gateway. A name the
+    """Whether ``/name`` is one of the gateway's plugin commands (:func:`resolve`); None off the gateway."""
+    registered = resolve(cli, name)
+    return None if registered is None else bool(registered)
+
+
+def resolve(cli, name):
+    """The gateway's plugin command typed as ``/name`` (exact spelling, then case-insensitive, then
+    ``_``/``-``: :func:`registered_command_key`), ``""`` when none, None off the gateway. A name the
     cached list lacks re-reads it once. A failed read is not evidence the name is no plugin: it is
     printed and :class:`CatalogUnavailable` raised, so no skill, bundle or expansion stands in."""
     from hermes_cli.gateway_side import connection_for
@@ -203,13 +224,69 @@ def lookup(cli, name):
         return None
     found = _cached(cli, connection)
     if found is not None and name in found:
-        return True
-    try:
-        return name in _read(cli, connection)
+        return name
+    try:  # a folded match is read fresh: a sibling registered since (`my_tool` beside `my-tool`) wins it
+        return registered_command_key(_read(cli, connection), name) or ""
     except GatewayClientError as exc:
         from cli import _cprint
         _cprint(f"  /{name}: the gateway's command list is unavailable ({exc}); nothing was run.")
         raise CatalogUnavailable(name) from exc
+
+
+def call_unbounded(cli, connection, name, command):
+    """``slash.exec`` of *command* with no answer deadline, on a socket of its own so the session's prompts
+    and interrupts never queue behind it (GatewayConnection.call_until). Ctrl+C stops waiting: the stopped
+    line is printed and :data:`STOPPED` returned (a KeyboardInterrupt still propagates after it)."""
+    from cli import _cprint
+    from hermes_cli.gateway_connection import CallStopped
+    wake = cli._gateway_command_wait = threading.Event()  # set by Ctrl+C (cli_tui_mixin)
+    from agent.memory_provider import spawn_context_thread
+    answering: list = []  # the clarify request id the panel is answering, while it is open
+    spawn_context_thread(_answer_choices, args=(cli, connection, wake, answering), name="hermes-command-choices").start()
+    try:
+        return connection.call_until("slash.exec", wake, session_id=cli.session_id, command=command)
+    except (CallStopped, KeyboardInterrupt) as exc:
+        _cprint(_STOPPED_LINE.format(name))
+        if isinstance(exc, KeyboardInterrupt):
+            raise
+        return STOPPED
+    finally:
+        cli._gateway_command_wait = None
+        if answering:  # the command is over: its picker must not keep the input
+            cli._withdraw_gateway_modal("clarify")
+
+
+def _answer_choices(cli, connection, wake, answering):
+    """While the command runs, answer the ``clarify`` server requests its handler sends to this session
+    (``ctx.ask_choice``, ``gateway/plugin_command_choice.py``) with the CLI's clarify panel. No turn
+    pump reads the session's frames between turns, so they are taken here; every other frame stays
+    queued, in order, for the turn that owns it."""
+    from hermes_cli.gateway_agent import clarify_reply
+    events, state = connection.events, connection.state(cli.session_id)
+
+    def withdrawn(payload):
+        # ``request.cancel`` for the request the panel is answering (another viewer picked, or the gateway's
+        # wait ended): close the panel, as GatewayAgent does for a turn's modal.
+        if answering and payload.get("id") == answering[0]:
+            cli._withdraw_gateway_modal("clarify")
+
+    state.request_listeners.append(withdrawn)
+    try:
+        while not wake.wait(_CHOICE_POLL_S):
+            with events.mutex:
+                asks = [frame for frame in events.queue if isinstance(frame, dict) and frame.get("method") == "clarify"
+                        and "id" in frame and (frame.get("params") or {}).get("session_id") == cli.session_id]
+                for frame in asks:
+                    events.queue.remove(frame)
+            for frame in asks:
+                answering[:] = [frame["id"]]
+                try:
+                    reply = clarify_reply(cli._clarify_callback, frame["params"])
+                finally:
+                    answering.clear()
+                connection.reply(frame["id"], reply)
+    finally:
+        state.request_listeners.remove(withdrawn)
 
 
 def run(cli, name, arg):
@@ -223,18 +300,9 @@ def run(cli, name, arg):
         return False
     from cli import _cprint
     from hermes_cli.gateway_client import GatewayRPCError
-    from hermes_cli.gateway_connection import CallStopped
-    # No answer deadline: main's CLI waited for the handler, which may wait minutes (ctx.call_mcp). On
-    # a socket of its own, so the session's prompts and interrupts never queue behind it.
-    wake = cli._plugin_command_wait = threading.Event()  # set by Ctrl+C (cli_tui_mixin)
+    # No answer deadline: main's CLI waited for the handler, which may wait minutes (ctx.call_mcp).
     try:
-        reply = connection.call_until("slash.exec", wake, session_id=cli.session_id,
-                                      command=name + (" " + arg if arg else ""))
-    except (CallStopped, KeyboardInterrupt) as exc:
-        _cprint(_STOPPED_LINE.format(name))
-        if isinstance(exc, KeyboardInterrupt):
-            raise
-        return True
+        reply = call_unbounded(cli, connection, name, name + (" " + arg if arg else ""))
     except GatewayRPCError as exc:
         if str(exc) != "unsupported_command":
             _cprint(f"  /{name}: {exc}")
@@ -243,8 +311,8 @@ def run(cli, name, arg):
     except GatewayClientError as exc:
         _cprint(f"  /{name}: {exc}")
         return True
-    finally:
-        cli._plugin_command_wait = None
+    if reply is STOPPED:
+        return True
     reply = reply or {}
     if reply.get("type", "exec") != "exec":  # it lost the plugin since lookup: a refusal or skill reply
         if _dropped(cli, connection, name):
@@ -298,7 +366,7 @@ def observe(cli, name, arg, *, runs=True):
     try:
         connection.call("command.observe", session_id=cli.session_id, name=name, arg=arg)
     except GatewayRPCError as exc:
-        if exc.code != -32601 and str(exc) != "unknown_method":
+        if not exc.unknown_method:
             logger.debug("command.observe /%s refused: %s", name, exc)
             return True
         cli._observe_unsupported = (connection, epoch)
@@ -326,7 +394,7 @@ def loaded(cli):
     try:
         rows = (connection.call("plugins.list") or {}).get("plugins") or []
     except GatewayRPCError as exc:
-        older = exc.code == -32601 or str(exc) == "unknown_method"
+        older = exc.unknown_method
         _cprint("  This gateway doesn't report its loaded plugins (it predates this CLI); restart it for load details."
                 if older else f"  The gateway's plugin list is unavailable ({exc}).")
         return {}

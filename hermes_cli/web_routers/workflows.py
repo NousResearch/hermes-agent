@@ -69,12 +69,18 @@ def _can_author_scripts(request: Request) -> bool:
     """Use the existing host execution boundary for inline workflow code."""
     if getattr(request.state, "native_http_principal", None):
         return True
+    from hermes_cli.web_server import _require_token
+    from hermes_cli.web_server_surface import dashboard_workflows_enabled
+
+    if dashboard_workflows_enabled(request.app.state):
+        _require_token(request)
+        return True
     return host_terminal_allowed(request.app.state)
 
 
 def _refuse_script_author() -> None:
     """Explain how to open the editor from a session with host execution access."""
-    raise HTTPException(403, "Script editing requires a local Desktop connection or an authorized Webapp")
+    raise HTTPException(403, "Script editing requires a local Desktop connection or an authorized browser editor")
 
 
 @router.get("")

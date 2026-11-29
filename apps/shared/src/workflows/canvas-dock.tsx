@@ -1,7 +1,6 @@
 import type { ComponentProps } from 'react'
 
-import { Codicon } from '@/components/ui/codicon'
-import { Tip } from '@/components/ui/tooltip'
+import { useWorkflowHost } from './host'
 
 import type { HistoryCommands } from './draft-history'
 import { KIND_LABEL, type StepKind } from './model'
@@ -28,9 +27,10 @@ interface CanvasIconProps extends ComponentProps<'button'> {
 
 /** Use the app tooltip while keeping the native button's focus, drag, and accessible name. */
 function CanvasIcon({ icon, label, tip = label, flip, ...button }: CanvasIconProps) {
+  const { Icon, Tip } = useWorkflowHost()
   return <Tip label={tip}>
     <button {...button} type="button" aria-label={label} className="workflows-icon-button">
-      <Codicon name={icon} size="1.05rem" className={flip ? 'workflows-flip-icon' : undefined} />
+      <Icon name={icon} size="1.05rem" className={flip ? 'workflows-flip-icon' : undefined} />
     </button>
   </Tip>
 }

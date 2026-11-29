@@ -1,7 +1,7 @@
-import { useQuery } from '@hermes/plugin-sdk'
+import { useQuery } from '@tanstack/react-query'
 import type { ModelOptionsResult } from '@hermes/shared'
 
-import { hermesApi, profileScoped } from '@/api/client'
+import { useWorkflowHost } from './host'
 
 import type { StepConfig } from './model'
 
@@ -14,16 +14,16 @@ interface AgentSettingsProps {
 
 /** Fetch the model catalog for the target profile and apply a session-only selection. */
 export function AgentSettings({ config, change, connection, owner }: AgentSettingsProps) {
+  const { api } = useWorkflowHost()
   const target = config.profile || owner
   const profiles = useQuery<{ profiles: { name: string }[] }>({
     queryKey: ['workflows', connection, owner, 'agent-profiles'],
-    queryFn: () => hermesApi({ ...profileScoped(owner), connectionId: connection, path: '/api/profiles' }),
+    queryFn: () => api('/api/profiles', owner),
     staleTime: 30_000
   })
   const catalog = useQuery<ModelOptionsResult>({
     queryKey: ['workflows', connection, target, 'agent-models'],
-    queryFn: () => hermesApi({ ...profileScoped(target), connectionId: connection,
-      path: `/api/model/options?explicit_only=1&profile=${encodeURIComponent(target)}` }),
+    queryFn: () => api('/api/model/options?explicit_only=1', target),
     staleTime: 60_000
   })
   const names = [...new Set([owner, target, ...(profiles.data?.profiles ?? []).map(profile => profile.name)])].sort()

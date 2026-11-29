@@ -130,10 +130,11 @@ def _get_webhook_base_url() -> str:
     return f"http://{display_host}:{wh.get('port', 8644)}"
 
 
-def _route_url(name: str, route: dict) -> str:
+def _route_url(name: str, route: dict, *, base_url: str | None = None) -> str:
+    """Use the profile prefix accepted by the shared webhook listener."""
     profile = route.get("profile", "default")
     prefix = f"/p/{profile}" if profile != "default" else ""
-    return f"{_get_webhook_base_url()}{prefix}/webhooks/{name}"
+    return f"{base_url or _get_webhook_base_url()}{prefix}/webhooks/{name}"
 
 
 def _setup_hint() -> str:

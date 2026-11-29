@@ -14,14 +14,18 @@ for operator configuration.
 
 | Area | Source | Responsibility |
 | --- | --- | --- |
-| Desktop | `apps/desktop/src/plugins/workflows` | `page.tsx` owns the editor draft and test fixtures. `step-test.tsx` edits pins and reads step results. `run-panel.tsx` controls saved runs and opens agent chats. |
+| Shared editor | `apps/shared/src/workflows` | `page.tsx` owns the draft and test fixtures. `step-test.tsx` edits pins and reads step results. `run-panel.tsx` controls saved runs and opens agent chats. |
+| Desktop and Webapp | `apps/desktop/src/plugins/workflows/page.tsx` | Supplies plugin connections, CodeMirror, toasts, and navigation to the shared editor. |
+| Standalone Dashboard | `web/src/pages/WorkflowsPage.tsx` | Supplies profile-scoped REST, browser editing controls, and the native Dashboard session route. |
 | Dashboard API | `hermes_cli/web_routers/workflows.py` | Resolves the authenticated request's profile and handles definitions, run controls, and schedules. |
 | Webhook | `gateway/platforms/webhook.py` | Authenticates and filters the event, applies the optional route transform, and acknowledges after admission commits. |
 | Cron | `hermes_cli/workflows/schedule.py` | Installs a launcher for an ordinary no-agent job. Each fire admits a run and puts its ID in the cron output. |
 | Graph | `hermes_cli/workflows/graph.py` | Validates version 1 definitions, output handles, and the acyclic execution order. Uses deterministic predicates. |
 | Storage and execution | `hermes_cli/workflows/store.py`, `runner.py`, `steps.py` | Persists state, advances ready steps, and runs local scripts or submits turns to the canonical gateway. |
 
-Desktop keys queries by connection and profile. The run panel renders the
+The editor keys queries by connection and profile. The standalone Dashboard
+reads `dashboard.workflows` from the launch profile at startup and uses its
+existing authenticated REST session for script authoring. The run panel renders the
 definition saved with the selected run. An Agent node records the destination
 profile and session ID, so **Open session** opens the chat on the same connection
 even if the workflow belongs to a different profile.

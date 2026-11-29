@@ -1,8 +1,6 @@
 import type { ReactNode } from 'react'
 import { Tabs as TabsPrimitive } from 'radix-ui'
 
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-
 export type TrayPanel = 'step' | 'test' | 'history'
 
 export const TRAY_LABEL: Record<TrayPanel, string> = {
@@ -29,14 +27,14 @@ export function WorkflowTray({ panel, stepTitle, children, close }: {
 
 /** Keep one step panel visible while preserving draft text and test fixtures across tab changes. */
 export function StepTrayTabs({ settings, test, connections }: { settings: ReactNode; test: ReactNode; connections: ReactNode }) {
-  return <Tabs defaultValue="settings" className="workflows-step-tabs">
-    <TabsList aria-label="Step panels">
-      <TabsTrigger value="settings">Settings</TabsTrigger>
-      <TabsTrigger value="test">Test</TabsTrigger>
-      <TabsTrigger value="connections">Connections</TabsTrigger>
-    </TabsList>
+  return <TabsPrimitive.Root defaultValue="settings" className="workflows-step-tabs">
+    <TabsPrimitive.List className="workflows-tabs-list" aria-label="Step panels">
+      <TabsPrimitive.Trigger value="settings">Settings</TabsPrimitive.Trigger>
+      <TabsPrimitive.Trigger value="test">Test</TabsPrimitive.Trigger>
+      <TabsPrimitive.Trigger value="connections">Connections</TabsPrimitive.Trigger>
+    </TabsPrimitive.List>
     <TabsPrimitive.Content value="settings" forceMount>{settings}</TabsPrimitive.Content>
     <TabsPrimitive.Content value="test" forceMount>{test}</TabsPrimitive.Content>
     <TabsPrimitive.Content value="connections" forceMount>{connections}</TabsPrimitive.Content>
-  </Tabs>
+  </TabsPrimitive.Root>
 }

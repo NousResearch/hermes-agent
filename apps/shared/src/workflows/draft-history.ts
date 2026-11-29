@@ -1,6 +1,6 @@
 import { type RefObject, useCallback, useEffect, useReducer, useRef } from 'react'
 
-import { isRedoShortcut, isUndoShortcut } from '@/app/chat/composer/undo-history'
+import { isRedoShortcut, isUndoShortcut } from '../undo-shortcuts'
 
 import type { Step, StepConfig, Workflow } from './model'
 

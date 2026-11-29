@@ -17,6 +17,19 @@ def launcher_name(workflow: str, trigger: str | None = None) -> str:
     return f"hermes-workflow-trigger-{key}.py"
 
 
+def launcher_targets(home: Path) -> dict[str, dict]:
+    """Index installed launcher names by their saved workflow and entry node."""
+    targets = {}
+    for document in Store(home).definitions():
+        workflow = document["id"]
+        target = {"id": workflow, "name": document["name"]}
+        targets[launcher_name(workflow)] = target
+        for step in document["scenario"]["steps"]:
+            if step["kind"] == "schedule":
+                targets[launcher_name(workflow, step["id"])] = {**target, "trigger": step["id"]}
+    return targets
+
+
 def prepare(home: Path, workflow: str, schedule: str, *, trigger: str | None = None) -> str:
     """Validate the schedule and return the profile-local cron launcher filename.
 

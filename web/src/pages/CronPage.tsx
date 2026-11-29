@@ -1,3 +1,5 @@
+import { Link } from "react-router";
+import { isDashboardWorkflowsEnabled } from "@/lib/dashboard-flags";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   type CronTriggerController,
@@ -10,8 +12,8 @@ import { Select, SelectOption } from "@nous-research/ui/ui/components/select";
 import { Spinner } from "@nous-research/ui/ui/components/spinner";
 import { H2 } from "@nous-research/ui/ui/components/typography/h2";
 import { api } from "@/lib/api";
+import type { CronJob } from "@/lib/api-cron";
 import type {
-  CronJob,
   CronDeliveryTarget,
   ModelOptionsResult,
   ProfileInfo,
@@ -492,10 +494,19 @@ function getRepeatDisplay(job: CronJob): string {
   return completed > 0 ? `${completed}/${repeat.times}` : `${repeat.times} times`;
 }
 
-function getJobMode(job: CronJob): string {
-  if (job.no_agent) return "no_agent";
-  if (job.script) return "script+agent";
-  return "agent";
+/** Show what a cron job runs and link to its workflow in the owning profile. */
+function CronExecutionTarget({ job, profile }: { job: CronJob; profile: string }) {
+  if (job.workflow_target && isDashboardWorkflowsEnabled()) {
+    const { id, name } = job.workflow_target;
+    return (
+      <Link className="text-xs text-primary underline underline-offset-2"
+        to={"/workflows?" + new URLSearchParams({ workflow: id, profile })}>
+        Workflow · {name}
+      </Link>
+    );
+  }
+  if (job.no_agent) return <Badge tone="outline">Script</Badge>;
+  return <Badge tone="outline">{job.script ? "Script → Agent" : "Agent"}</Badge>;
 }
 
 function getModelDisplay(job: CronJob): string {
@@ -1137,7 +1148,6 @@ export default function CronPage() {
           const deliver = asText(job.deliver);
           const profile = getJobProfile(job);
           const jobKey = getJobKey(job);
-          const mode = getJobMode(job);
           const modelDisplay = getModelDisplay(job);
           const toolsets = Array.isArray(job.enabled_toolsets)
             ? job.enabled_toolsets.filter(Boolean)
@@ -1175,9 +1185,7 @@ export default function CronPage() {
                           : `${job.skills.length} skills`}
                       </Badge>
                     )}
-                    {mode !== "agent" && (
-                      <Badge tone="outline">{mode}</Badge>
-                    )}
+                    <CronExecutionTarget job={job} profile={profile} />
                     {modelDisplay && (
                       <Badge tone="outline" title={modelDisplay}>
                         model

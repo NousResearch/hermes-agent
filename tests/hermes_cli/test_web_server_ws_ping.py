@@ -99,6 +99,20 @@ def test_start_server_applies_process_local_ssh_bootstrap_state(monkeypatch, tmp
     assert len(owner_watchdogs) == 1
 
 
+def test_start_server_reads_dashboard_workflows_from_launch_config(monkeypatch):
+    from hermes_cli.config import atomic_config_write
+    from hermes_cli.web_server_surface import dashboard_workflows_enabled
+    from hermes_constants import get_hermes_home
+
+    _stub_uvicorn(monkeypatch)
+    monkeypatch.setattr(web_server.app.state, "dashboard_workflows", False, raising=False)
+    atomic_config_write(get_hermes_home() / "config.yaml", {"dashboard": {"workflows": True}})
+    web_server.start_server(host="127.0.0.1", port=0, open_browser=False)
+    assert dashboard_workflows_enabled(web_server.app.state)
+    web_server.start_server(host="127.0.0.1", port=0, open_browser=False, headless=True)
+    assert not dashboard_workflows_enabled(web_server.app.state)
+
+
 def test_start_server_disables_ws_ping_on_loopback(monkeypatch):
     """Loopback binds (the Desktop case) MUST disable uvicorn's protocol-level
     keepalive ping so an event-loop stall can never trigger a false disconnect.

@@ -1,9 +1,8 @@
-import { useQuery } from '@hermes/plugin-sdk'
+import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 
-import { notify } from '@/store/notifications'
+import { type WorkflowRequest, useWorkflowHost } from './host'
 
-import type { WorkflowRequest } from './api'
 import type { Step, StepConfig } from './model'
 
 interface ScheduleJob {
@@ -35,6 +34,7 @@ function ScheduleTriggerSettings({ workflow, step, profile, connection, stepSave
     queryFn: () => request(path),
     refetchOnWindowFocus: true
   })
+  const { notify } = useWorkflowHost()
   const [applying, setApplying] = useState(false)
   const [error, setError] = useState('')
   const expression = step.config.schedule ?? ''
@@ -47,7 +47,7 @@ function ScheduleTriggerSettings({ workflow, step, profile, connection, stepSave
     try {
       await request(path, 'PUT')
       await status.refetch()
-      notify({ kind: 'success', message: 'Schedule applied' })
+      notify('Schedule applied')
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure))
     } finally {

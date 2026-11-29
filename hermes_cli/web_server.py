@@ -38,7 +38,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from hermes_constants import WEBAPP_ATTACHMENT_MAX_BYTES
-from hermes_cli.config import load_config
+from hermes_cli.config import cfg_get, load_config
 from hermes_cli.version_info import get_version_info
 
 try:
@@ -1486,6 +1486,8 @@ def _start_server_runtime(
     # The SPA bootstrap reads this so profile-less deep links (/chat?resume=<id>) inherit the
     # launcher's preselected profile instead of silently running in the launch scope (#73085).
     app.state.initial_profile = str(initial_profile or "")
+    # This grants host-local script authoring. Resolve it from the launch profile once.
+    app.state.dashboard_workflows = not headless and cfg_get(load_config(), "dashboard", "workflows") is True
     # Before multi-profile activation can mirror a turn's profile into HERMES_HOME.
     from hermes_cli.isolated_scope import record_launch_scope
     record_launch_scope(isolated=isolated, desktop_owned=is_desktop_owned_backend())

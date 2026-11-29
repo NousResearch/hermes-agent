@@ -4,7 +4,7 @@ import {
 } from '@hermes/plugin-sdk'
 
 import { WorkflowPage } from './page'
-import './workflows.css'
+import '@hermes/shared/workflows/workflows.css'
 
 const path = '/workflows'
 

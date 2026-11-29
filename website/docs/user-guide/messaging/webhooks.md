@@ -782,11 +782,10 @@ This is the same trust model that applies to everything the agent reads: web pag
 ## Route a signed webhook to a workflow
 
 In Hermes Desktop or Hermes Webapp, open **Capabilities → Plugins** and enable
-**Workflows**. Add a **Webhook trigger** from the canvas toolbar and set its
+**Workflows**. For the standalone `hermes dashboard`, [enable Automation](../features/web-dashboard.md#automation)
+then open **Automation → Workflows**. Add a **Webhook trigger** from the canvas toolbar and set its
 **Webhook route** name. Save the workflow, then use its **Workflow ID** and the
 same route name in a static signed route in the gateway config.
-The standalone UI served by `hermes dashboard` has its own Webhooks page. The
-workflow editor and run history are available in Hermes Webapp.
 
 ```yaml
 platforms:
@@ -848,12 +847,13 @@ different branches or feed the same downstream step.
   shows the endpoint path and Workflow ID to use in the gateway configuration.
   See [Route a signed webhook to a workflow](#route-a-signed-webhook-to-a-workflow).
 
-- **Script** has a built-in editor with Python and JavaScript syntax highlighting.
+- **Script** has a built-in editor for Python and JavaScript.
   The step reads one JSON document on stdin and prints one JSON value to stdout.
   Save the definition to use the edited source in future runs. On an existing
   file-based step, **Open in editor** copies the file into the workflow.
-  Inline editing uses the local Desktop or authorized Webapp's host execution
-  access. Scripts have a two-minute timeout and a 1 MiB output limit.
+  Inline editing requires host execution access through local Desktop, an authorized
+  Webapp, or an authenticated Dashboard with workflows enabled. Scripts have a
+  two-minute timeout and a 1 MiB output limit.
   JavaScript requires Node.js.
 - **If** routes to `true` or `false`. **Switch** uses the first matching case,
   or `default`. Use paths such as `payload.kind`, `inputs.normalize.type`,

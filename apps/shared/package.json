@@ -36,7 +36,11 @@
     "./slash-input": "./src/slash-input.ts",
     "./slash-score": "./src/slash-score.ts",
     "./theme-presets": "./src/theme-presets.ts",
-    "./usage-tick": "./src/usage-tick.ts"
+    "./usage-tick": "./src/usage-tick.ts",
+    "./workflows/*": "./src/workflows/*.ts",
+    "./undo-shortcuts": "./src/undo-shortcuts.ts",
+    "./workflows/page": "./src/workflows/page.tsx",
+    "./workflows/workflows.css": "./src/workflows/workflows.css"
   },
   "types": "./src/index.ts",
   "scripts": {
@@ -50,6 +54,12 @@
   "devDependencies": {
     "@types/node": "22.20.5",
     "typescript": "6.0.3",
-    "vitest": "4.1.12"
+    "vitest": "4.1.12",
+    "@types/react": "19.3.0"
+  },
+  "dependencies": {
+    "@tanstack/react-query": "5.104.1",
+    "radix-ui": "1.7.0",
+    "react": "19.3.0"
   }
 }

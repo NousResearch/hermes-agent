@@ -137,18 +137,27 @@ async def clear_pending_pairing(profile: Optional[str] = None):
 # hot-reloads it. Per-route HMAC secrets are redacted on read, surfaced once on create.
 
 
-def _webhook_route_summary(name: str, route: dict[str, Any], base_url: str) -> dict[str, Any]:
+def _webhook_route_summary(
+    name: str, route: dict[str, Any], base_url: str, *, gateway_managed: bool = False,
+) -> dict[str, Any]:
+    """Describe a webhook destination without exporting expanded gateway templates."""
+    from hermes_cli.webhook import _route_url
+
     return {
         "name": name,
-        "description": route.get("description", ""),
+        "description": "" if gateway_managed else route.get("description", ""),
         "events": list(route.get("events") or []),
         "deliver": route.get("deliver", "log"),
         "deliver_only": bool(route.get("deliver_only")),
-        "prompt": route.get("prompt", ""),
-        "script": route.get("script", ""),
-        "skills": list(route.get("skills") or []),
+        "workflow": route.get("workflow"),
+        "cron_job": route.get("cron_job"),
+        "profile": route.get("profile", "default"),
+        "source": "gateway" if gateway_managed else "subscription",
+        "prompt": "" if gateway_managed else route.get("prompt", ""),
+        "script": "" if gateway_managed else route.get("script", ""),
+        "skills": [] if gateway_managed else list(route.get("skills") or []),
         "created_at": route.get("created_at"),
-        "url": f"{base_url}/webhooks/{name}",
+        "url": _route_url(name, route, base_url=base_url),
         "signature": route.get("signature"),
         "secret_set": bool(route.get("secret")),
         # Default-enabled; only an explicit enabled:false turns a route off.
@@ -161,13 +170,19 @@ async def list_webhooks(profile: Optional[str] = None):
     def _run():
         import hermes_cli.webhook as wh
 
+        from gateway.config import Platform, load_gateway_config
+
         base_url = wh._get_webhook_base_url()
+        platform = load_gateway_config().platforms.get(Platform.WEBHOOK)
+        configured = platform.extra.get("routes") if platform is not None else None
+        static = {key: value for key, value in configured.items() if isinstance(value, dict)} if isinstance(configured, dict) else {}
+        subscriptions = {**wh._load_subscriptions(), **static}
         return {
             "enabled": wh._is_webhook_enabled(),
             "base_url": base_url,
             "subscriptions": [
-                _webhook_route_summary(name, route, base_url)
-                for name, route in wh._load_subscriptions().items()
+                _webhook_route_summary(name, route, base_url, gateway_managed=name in static)
+                for name, route in subscriptions.items()
             ],
         }
 

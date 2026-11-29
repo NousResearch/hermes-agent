@@ -1,224 +1,32 @@
-import { useQuery, useQueryClient } from '@hermes/plugin-sdk'
-import { useMemo, useState } from 'react'
+import { host } from '@hermes/plugin-sdk'
+import { WorkflowPage as Editor } from '@hermes/shared/workflows/page'
+import { WorkflowHostProvider } from '@hermes/shared/workflows/host'
 
+import { hermesApi, profileScoped } from '@/api/client'
+import { ComboboxInput } from '@/app/settings/combobox-input'
+import { CodeEditor } from '@/components/chat/code-editor'
+import { Codicon } from '@/components/ui/codicon'
+import { Tip } from '@/components/ui/tooltip'
 import { notify } from '@/store/notifications'
 
 import { workflowRequest } from './api'
-import { Canvas } from './canvas'
-import type { AddableStep } from './canvas-dock'
-import { Inspector } from './inspector'
-import { type EditOptions, stepEditOptions, useDraftHistory } from './draft-history'
-import { addStep, canConnect, compatibleTestPins, isTrigger, type Edge, newWorkflow, type Position, type Run, type ScriptSource, type StepConfig, stepTitle,
-  testEntry, type TestPin, type TestPins, type Workflow } from './model'
-import { Connections } from './connections'
-import { WorkflowTestControls } from './execution-controls'
-import { RunPanel, useWorkflowRuns } from './run-panel'
-import { StepTest } from './step-test'
-import { StepTrayTabs, type TrayPanel, WorkflowTray } from './tray'
-import { WorkflowHeader } from './workflow-header'
-import { TriggerSettings } from './trigger-settings'
 
-interface PageProps { connection: string; profile: string }
-
-/** Coordinate a local graph draft with saved definitions and run history for one owner. */
-export function WorkflowPage({ connection, profile }: PageProps) {
-  const request = workflowRequest(connection, profile)
-  const queryClient = useQueryClient()
-  const collectionKey = ['workflows', connection, profile]
-  const collection = useQuery<Workflow[]>({
-    queryKey: collectionKey,
-    queryFn: () => request('')
-  })
-  const [busy, setBusy] = useState(false)
-  const { history, root, commands, dirty, openDraft, markSaved, edit } = useDraftHistory(busy)
-  const { draft } = history
-  const [selection, setSelection] = useState('trigger')
-  const [panel, setPanel] = useState<TrayPanel | null>(null)
-  const [runId, setRunId] = useState('')
-  const [payload, setPayload] = useState('{}')
-  const [testPins, setPins] = useState<TestPins>({})
-  const [testTrigger, setTestTrigger] = useState('')
-  const [error, setError] = useState('')
-  const [testError, setTestError] = useState<{ through?: string; message: string }>()
-  const scenario = draft?.scenario
-  const step = scenario?.steps.find(item => item.id === selection)
-  const visiblePanel = panel === 'step' && !step ? null : panel
-  const pins = useMemo(() => compatibleTestPins(scenario?.steps ?? [], testPins), [scenario?.steps, testPins])
-  const saved = collection.data?.find(item => item.id === draft?.id)
-  const triggers = scenario?.steps.filter(item => isTrigger(item.kind)) ?? []
-  const startAt = testEntry(triggers, testTrigger)
-  const runs = useWorkflowRuns(connection, profile, request, draft?.id, runId, step?.kind)
-
-  const report = (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure))
-  /** Select a node and reveal its settings over the canvas. */
-  function inspect(id: string) {
-    setSelection(id)
-    setPanel('step')
-  }
-
-  /** Switch drafts after confirming any unsaved edits and clear the previous run selection. */
-  function open(workflow: Workflow | null) {
-    if (dirty && !window.confirm('Discard unsaved workflow changes?')) return
-    openDraft(workflow)
-    setSelection(workflow?.scenario.steps[0]?.id ?? 'trigger')
-    setPanel(null)
-    setRunId('')
-    setPayload('{}')
-    setPins({})
-    setTestTrigger('')
-    setError('')
-    setTestError(undefined)
-  }
-
-  /** Apply a canvas or inspector mutation to the draft scenario. */
-  function graph(update: (scenario: Workflow['scenario']) => Workflow['scenario'], options?: EditOptions) {
-    edit(workflow => {
-      const next = update(workflow.scenario)
-      return next === workflow.scenario ? workflow : { ...workflow, scenario: next }
-    }, options)
-  }
-
-  /** Show the progress and outcome of a user-initiated request. */
-  async function perform(action: () => Promise<void>, onError = report) {
-    setBusy(true)
-    setError('')
-    try { await action() } catch (failure) { onError(failure) } finally { setBusy(false) }
-  }
-
-  /** Persist the draft and publish the returned definition to the owner-scoped query cache. */
-  async function save() {
-    if (!draft) return
-    const stored = await request<Workflow>('', 'PUT', draft)
-    await queryClient.cancelQueries({ queryKey: collectionKey, exact: true })
-    queryClient.setQueryData<Workflow[]>(collectionKey, prior =>
-      [...(prior ?? []).filter(item => item.id !== stored.id), stored]
-    )
-    markSaved(draft)
-    notify({ kind: 'success', message: 'Workflow saved' })
-  }
-
-  /** Execute the current editor snapshot, optionally stopping after the selected step. */
-  async function runTest(through?: string) {
-    if (!draft) return
-    let data: unknown
-    try { data = JSON.parse(payload) } catch { throw new Error('Test payload must be valid JSON.') }
-    const run = await request<Run>(`/${draft.id}/test-runs`, 'POST', {
-      document: dirty || !saved ? draft : undefined, payload: data, through, pins,
-      ...(!through && triggers.length > 1 && startAt ? { trigger: startAt } : {})
-    })
-    setRunId(run.id)
-  }
-
-  /** Keep rejected test submissions beside the control that started them. */
-  function test(through?: string) {
-    setTestError(undefined)
-    void perform(() => runTest(through), failure =>
-      setTestError({ through, message: failure instanceof Error ? failure.message : String(failure) }))
-  }
-
-  /** Update the test fixture for one step without marking the published graph dirty. */
-  function pinStep(id: string, pin?: TestPin) {
-    setPins(prior => {
-      const next = { ...prior }
-      if (pin) next[id] = pin
-      else delete next[id]
-      return next
-    })
-  }
-
-  /** Load a previous run's payload and any pins that still match the current draft. */
-  function loadTestData(run: Run) {
-    setPayload(JSON.stringify(run.payload, null, 2))
-    setPins(compatibleTestPins(scenario?.steps ?? [], run.test?.pins ?? {}))
-    setTestTrigger(run.trigger ?? '')
-    setTestError(undefined)
-    notify({ kind: 'success', message: 'Run data loaded into the test editor' })
-    setPanel('test')
-  }
-
-  /** Create a step at a drop point or the next layout position. */
-  function add(kind: AddableStep, at?: Position) {
-    if (!scenario || scenario.steps.length >= 80) return
-    const step = addStep(kind, profile, scenario.steps.length)
-    graph(value => ({ ...value, steps: [...value.steps, { ...step, position: at ?? step.position }] }))
-    if (at) setSelection(step.id)
-    else inspect(step.id)
-  }
-
-  /** Add a connection only when its endpoints and direction make a valid DAG edge. */
-  function connect(edge: Edge) {
-    if (!scenario || !canConnect(scenario.edges, edge)) {
-      setError('This connection already exists or would create a cycle.')
-      return
-    }
-    setError('')
-    graph(value => ({ ...value, edges: [...value.edges, edge] }))
-  }
-
-  /** Update the selected step through the same undo history as canvas edits. */
-  function configure(config: StepConfig) {
-    if (!step) return
-    graph(value => ({
-      ...value, steps: value.steps.map(item => item.id === step.id ? { ...item, config } : item)
-    }), stepEditOptions(step, config))
-  }
-
-  /** Remove a node and its edges, then close the inspector. */
-  function removeStep() {
-    if (!step || (isTrigger(step.kind) && triggers.length === 1)) return
-    graph(value => ({ ...value, steps: value.steps.filter(item => item.id !== step.id),
-      edges: value.edges.filter(edge => edge.source !== step.id && edge.target !== step.id) }))
-    setSelection(triggers.find(item => item.id !== step.id)?.id ?? '')
-    setPanel(null)
-  }
-
-  return <main className="workflows-page" ref={root}>
-    <WorkflowHeader options={collection.data ?? []} draft={draft} saved={Boolean(saved)} dirty={dirty}
-      busy={busy} panel={visiblePanel} open={open} create={() => open(newWorkflow())}
-      name={name => edit(item => item.name === name ? item : { ...item, name }, { group: 'name' })} save={() => void perform(save)}
-      remove={() => void perform(async () => {
-        await request(`/${draft!.id}`, 'DELETE')
-        openDraft(null)
-        await collection.refetch()
-      })} toggle={item => setPanel(panel === item ? null : item)} />
-    {collection.error && <p role="alert">{collection.error.message}</p>}
-    {error && <p role="alert">{error}</p>}
-    {draft && scenario ? <section className="workflows-stage" aria-label="Workflow editor">
-      <Canvas key={draft.id} scenario={scenario} selection={selection} choose={inspect} add={add} connect={connect}
-        run={runs.run} history={commands} frameRevision={history.frameRevision}
-        format={next => graph(() => next, { reframe: true })}
-        move={(id, at) => graph(value => ({ ...value, steps: value.steps.map(item => item.id === id ? { ...item, position: at } : item) }))} />
-      <WorkflowTray panel={visiblePanel} close={() => setPanel(null)} stepTitle={panel === 'step' && step ? stepTitle(step) : undefined}>
-        {panel === 'step' && step && <StepTrayTabs key={`${draft.id}:${step.id}`}
-          settings={<Inspector step={step} connection={connection} profile={profile}
-            triggerSettings={<TriggerSettings step={step} workflow={draft.id} profile={profile} connection={connection}
-              stepSaved={Boolean(saved?.scenario.steps.some(item => item.id === step.id))} busy={busy} dirty={dirty}
-              request={request} change={configure} />}
-            busy={busy} sourceRevision={history.sourceRevision}
-            save={() => void perform(save)} edges={scenario.edges} exampleRun={runs.example} testPayload={payload} pins={pins}
-            importScript={() => void perform(async () => {
-              const code = await request<ScriptSource>(`/${draft.id}/scripts/${step.id}`)
-              graph(value => ({
-                ...value, steps: value.steps.map(item => item.id === step.id
-                  ? { ...item, config: { title: item.config.title, ...code } }
-                  : item)
-              }))
-            })}
-            change={configure} remove={triggers.length > 1 || !isTrigger(step.kind) ? removeStep : undefined} />}
-          test={<StepTest step={step} run={runs.run}
-            pin={Object.hasOwn(pins, step.id) ? pins[step.id] : undefined} disabled={busy}
-            error={testError?.through === step.id ? testError.message : undefined}
-            test={() => test(step.id)} changePin={pin => pinStep(step.id, pin)} />}
-          connections={<Connections step={step} scenario={scenario} change={edges =>
-            graph(value => ({ ...value, edges }))
-          } />} />}
-        {panel === 'test' && <WorkflowTestControls payload={payload} setPayload={setPayload} pinCount={Object.keys(pins).length}
-          testError={testError?.through === undefined ? testError?.message : undefined} test={() => test()} busy={busy}
-          triggers={triggers} trigger={startAt} changeTrigger={setTestTrigger} />}
-        {panel === 'history' && <RunPanel connection={connection} history={runs.history} request={request}
-          runId={runId} run={runs.run} runError={runs.runError} refresh={runs.refresh} select={setRunId}
-          loadTestData={loadTestData} report={report} />}
-      </WorkflowTray>
-    </section> : <p className="workflows-empty">Select a saved workflow or create one.</p>}
-  </main>
+/** Mount the workflow editor with Desktop's owner-scoped connection and controls. */
+export function WorkflowPage({ connection, profile }: { connection: string; profile: string }) {
+  return <WorkflowHostProvider value={{
+    request: workflowRequest(connection, profile),
+    api: (path, target) => {
+      const route = new URL(path, 'http://localhost')
+      if (route.pathname !== '/api/profiles') route.searchParams.set('profile', target)
+      return hermesApi({ ...profileScoped(target), connectionId: connection, path: route.pathname + route.search })
+    },
+    notify: message => notify({ kind: 'success', message }),
+    openSession: (id, owner) => host.openSession(id, { profile: owner,
+      route: { connectionId: connection, mode: connection === 'local' ? 'local' : 'remote', profile: owner, targetProfile: owner },
+      intent: 'tab' }),
+    Icon: Codicon,
+    Tip,
+    Combobox: ComboboxInput,
+    CodeEditor,
+  }}><Editor connection={connection} profile={profile} /></WorkflowHostProvider>
 }

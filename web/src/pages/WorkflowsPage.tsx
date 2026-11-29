@@ -1,0 +1,100 @@
+import { WorkflowPage } from "@hermes/shared/workflows/page";
+import { WorkflowHostProvider, type WorkflowHost } from "@hermes/shared/workflows/host";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useToast } from "@nous-research/ui/hooks/use-toast";
+import { Toast } from "@nous-research/ui/ui/components/toast";
+import {
+  Bot, Calendar, CircleCheck, Code, GitBranch, Maximize, Network, PanelsTopLeft,
+  Radio, Redo, Timer, Workflow, ZoomIn, ZoomOut,
+} from "lucide-react";
+import { cloneElement, type ReactElement, useEffect, useId, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router";
+
+import { useProfileScope } from "@/contexts/useProfileScope";
+import { fetchJSON } from "@/lib/api";
+
+import "@hermes/shared/workflows/workflows.css";
+import "./workflows-dashboard.css";
+
+const icons: Record<string, typeof Workflow> = {
+  calendar: Calendar, broadcast: Radio, code: Code, "git-branch": GitBranch,
+  "type-hierarchy-sub": Network, hubot: Bot, pass: CircleCheck, watch: Timer,
+  layout: PanelsTopLeft, redo: Redo, "zoom-in": ZoomIn, "zoom-out": ZoomOut, "screen-full": Maximize,
+};
+
+const Icon: WorkflowHost["Icon"] = ({ name, size, className }) => {
+  const Glyph = icons[name] ?? Workflow;
+  return <Glyph aria-hidden className={className} size={size} />;
+};
+
+const Tip: WorkflowHost["Tip"] = ({ children, label }) =>
+  cloneElement(children as ReactElement<{ title?: string }>, { title: label });
+
+const Combobox: WorkflowHost["Combobox"] = ({ id, value, onChange, options, placeholder }) => {
+  const list = useId();
+  return <>
+    <input id={id} list={list} value={value} placeholder={placeholder} onChange={event => onChange(event.target.value)} />
+    <datalist id={list}>{options.map(option => <option key={option} value={option} />)}</datalist>
+  </>;
+};
+
+const CodeEditor: WorkflowHost["CodeEditor"] = ({ ariaLabel, disabled, initialValue, onChange, onSave }) =>
+  <textarea aria-label={ariaLabel} className="workflows-dashboard-code" defaultValue={initialValue}
+    disabled={disabled} spellCheck={false} onChange={event => onChange(event.target.value)}
+    onKeyDown={event => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s" && onSave) {
+        event.preventDefault();
+        onSave();
+      }
+    }} />;
+
+/** Reuse the graph editor with the Dashboard's normal session, profile switcher, and chat route. */
+export default function WorkflowsPage() {
+  const { profile, currentProfile, profiles, setProfile } = useProfileScope();
+  const [params, setParams] = useSearchParams();
+  const linkedProfile = params.get("profile");
+  const owner = linkedProfile && profiles.includes(linkedProfile) ? linkedProfile : profile || currentProfile;
+  useEffect(() => {
+    if (!linkedProfile || !profiles.includes(linkedProfile)) return;
+    if (profile !== linkedProfile) setProfile(linkedProfile);
+    setParams(current => {
+      const next = new URLSearchParams(current);
+      next.delete("profile");
+      return next;
+    }, { replace: true });
+  }, [linkedProfile, profile, profiles, setParams, setProfile]);
+  const workflowId = params.get("workflow") || undefined;
+  const navigate = useNavigate();
+  const { toast, showToast } = useToast();
+  const [query] = useState(() => new QueryClient());
+  const address = (path: string, target: string) => {
+    const url = new URL(path, window.location.origin);
+    if (path !== "/api/profiles") url.searchParams.set("profile", target);
+    return url.pathname + url.search;
+  };
+  const host: WorkflowHost = {
+    request: (path, method = "GET", body) =>
+      fetchJSON(address("/api/workflows" + path, owner), {
+        method,
+        ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+      }),
+    api: (path, target) => fetchJSON(address(path, target)),
+    notify: message => showToast(message, "success"),
+    openSession: async (id, target) => {
+      setProfile(target);
+      await navigate("/chat?resume=" + encodeURIComponent(id));
+    },
+    Icon,
+    Tip,
+    Combobox,
+    CodeEditor,
+  };
+  return <div className="dashboard-workflows">
+    <QueryClientProvider client={query}>
+      <WorkflowHostProvider value={host}>
+        <WorkflowPage key={JSON.stringify([owner, workflowId])} connection="dashboard" profile={owner} workflowId={workflowId} showTitle={false} />
+      </WorkflowHostProvider>
+    </QueryClientProvider>
+    <Toast toast={toast} />
+  </div>;
+}

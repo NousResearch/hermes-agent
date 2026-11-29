@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 
-import { conditionPaths } from './condition-paths'
-import type { Edge, Run, Workflow } from './model'
+import { conditionPaths } from '@hermes/shared/workflows/condition-paths'
+import type { Edge, Run, Workflow } from '@hermes/shared/workflows/model'
 
 const edges: Edge[] = [
   { source: 'trigger', target: 'normalize', sourceHandle: 'out' },

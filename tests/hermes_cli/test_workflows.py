@@ -160,11 +160,37 @@ def test_dashboard_save_run_schedule_and_owner_scope(tmp_path):
     assert scheduled.status_code == 201, scheduled.text
     job = scheduled.json()
     assert job["no_agent"] is True
+    cron = client.get("/api/cron/jobs?profile=default")
+    assert cron.status_code == 200, cron.text
+    assert next(row for row in cron.json() if row["id"] == job["id"])["workflow_target"]["id"] == "workflow"
     ok, _, out, error = run_job(job)
     assert ok, error
     queued = default.read(json.loads(out)["run_id"])
     assert queued["source"] == "schedule"
     assert queued["status"] == "queued"
+
+
+def test_dashboard_lists_gateway_webhook_target_without_credentials():
+    from hermes_cli import web_server
+    from hermes_cli.config import atomic_config_write
+
+    route = {
+        "signature": "github", "secret": "fixture-webhook-secret", "profile": "research",
+        "workflow": "intake", "prompt": "fixture-private-template",
+    }
+    atomic_config_write(get_hermes_home() / "config.yaml", {"platforms": {"webhook": {
+        "enabled": True, "extra": {"routes": {"review-request": route}},
+    }}})
+    client = TestClient(web_server.app, headers={web_server._SESSION_HEADER_NAME: web_server._SESSION_TOKEN})
+    response = client.get("/api/webhooks?profile=default")
+    assert response.status_code == 200, response.text
+    target, = response.json()["subscriptions"]
+    assert (target["name"], target["workflow"], target["profile"], target["source"]) == (
+        "review-request", "intake", "research", "gateway",
+    )
+    assert target["url"].endswith("/p/research/webhooks/review-request")
+    assert "fixture-webhook-secret" not in response.text
+    assert "fixture-private-template" not in response.text
 
 
 def test_graph_rejects_disconnected_cycle_and_invalid_port():
@@ -205,6 +231,11 @@ def test_script_editor_requires_host_access_and_imports_only_saved_references(mo
     assert client.put("/api/workflows", json=inline).status_code == 403
     assert client.get(source_url).status_code == 403
 
+    monkeypatch.setattr(web_server.app.state, "dashboard_workflows", True, raising=False)
+    anonymous = TestClient(web_server.app, base_url="http://127.0.0.1")
+    assert anonymous.put("/api/workflows", json=inline).status_code == 401
+    assert client.put("/api/workflows", json=inline).status_code == 200
+    assert client.put("/api/workflows", json=legacy).status_code == 200
     monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp")
     monkeypatch.setattr(web_server.app.state, "bound_host", "127.0.0.1", raising=False)
     response = client.get(source_url)

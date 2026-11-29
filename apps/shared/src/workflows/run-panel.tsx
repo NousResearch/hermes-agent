@@ -1,11 +1,10 @@
-import { host, useQuery } from '@hermes/plugin-sdk'
+import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 
-import type { WorkflowRequest } from './api'
+import { type WorkflowRequest, useWorkflowHost } from './host'
 import { type Run, type RunSummary, type StepKind, stepOutcome, stepTitle } from './model'
 
 interface RunPanelProps {
-  connection: string
   request: WorkflowRequest
   history: ReturnType<typeof useWorkflowRuns>['history']
   runId: string
@@ -42,8 +41,9 @@ export function useWorkflowRuns(connection: string, profile: string, request: Wo
 }
 
 /** Read durable run history and apply controls to the selected run. */
-export function RunPanel({ connection, request, history, runId, run, runError, refresh,
+export function RunPanel({ request, history, runId, run, runError, refresh,
   select, loadTestData, report }: RunPanelProps) {
+  const { openSession } = useWorkflowHost()
   const [busy, setBusy] = useState(false)
   const trigger = run?.definition.scenario.steps.find(step => step.id === run.trigger)
 
@@ -95,9 +95,7 @@ export function RunPanel({ connection, request, history, runId, run, runError, r
               <strong>{stepTitle(step)}</strong><small>{stepOutcome(item)}</small>
               {item?.session_id && item.profile && <button type="button" onClick={() => {
                 const owner = item.profile!
-                void host.openSession(item.session_id!, {
-                  profile: owner, route: { connectionId: connection, mode: connection === 'local' ? 'local' : 'remote', profile: owner, targetProfile: owner }, intent: 'tab'
-                }).catch(report)
+                void openSession(item.session_id!, owner).catch(report)
               }}>Open session</button>}
             </div>
             {item?.status === 'approval' && <>

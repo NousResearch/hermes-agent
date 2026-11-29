@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 
-import type { Run, Workflow } from './model'
+import type { Run, Workflow } from '@hermes/shared/workflows/model'
 import { WorkflowPage } from './page'
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }))

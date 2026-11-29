@@ -222,3 +222,14 @@
 @container workflows (width < 52rem) {
   .workflows-navigation { inset-block-end: 4.5rem; }
 }
+
+.workflows-tabs-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem;
+}
+
+.workflows-tabs-list button[data-state='active'] {
+  color: var(--dt-accent);
+  border-color: currentColor;
+}

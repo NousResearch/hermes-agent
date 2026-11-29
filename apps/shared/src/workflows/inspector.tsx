@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useId, useMemo, useState } from 'react'
 
-import { ComboboxInput } from '@/app/settings/combobox-input'
+import { useWorkflowHost } from './host'
 
 import { conditionPaths } from './condition-paths'
 import { AgentSettings } from './agent-settings'
@@ -28,6 +28,7 @@ type PathOptions = { paths: string[]; types: Map<string, string> }
 
 /** Offer example paths while leaving expressions editable as plain text. */
 function DataPath({ value, change, options }: { value: string; change: (next: string) => void; options: PathOptions }) {
+  const { Combobox: ComboboxInput } = useWorkflowHost()
   const field = useId()
   return <div className="workflows-path-field">
     <label htmlFor={field}>Data path</label>

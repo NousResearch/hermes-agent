@@ -1,4 +1,4 @@
-import { CodeEditor } from '@/components/chat/code-editor'
+import { useWorkflowHost } from './host'
 
 import { SCRIPT_STARTERS, type ScriptLanguage, type StepConfig } from './model'
 
@@ -15,6 +15,7 @@ const FILE_PATH: Record<ScriptLanguage, string> = { python: 'workflow.py', javas
 
 /** Edit inline code or open a saved file reference as a copy in the editor. */
 export function ScriptEditor({ config, change, importScript, save, busy, sourceRevision }: ScriptEditorProps) {
+  const { CodeEditor } = useWorkflowHost()
   if (config.file) {
     return <div className="workflows-script-import">
       <div>Script file <code>{config.file}</code></div>

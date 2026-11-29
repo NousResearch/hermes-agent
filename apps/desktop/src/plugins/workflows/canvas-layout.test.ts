@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest'
 
-import { fitCamera, zoomCamera } from './canvas-camera'
-import { formatScenario, graphBounds, NODE_WIDTH, nodeHeight } from './canvas-layout'
-import type { Edge, Step, Workflow } from './model'
+import { fitCamera, zoomCamera } from '@hermes/shared/workflows/canvas-camera'
+import { formatScenario, graphBounds, NODE_WIDTH, nodeHeight } from '@hermes/shared/workflows/canvas-layout'
+import type { Edge, Step, Workflow } from '@hermes/shared/workflows/model'
 
 /** Create test steps with arbitrary saved positions so formatting must use topology. */
 function step(id: string, kind: Step['kind'] = 'script'): Step {

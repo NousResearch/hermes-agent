@@ -40,7 +40,8 @@
     "react-router": "8.4.0",
     "tailwind-merge": "3.7.0",
     "tailwindcss": "4.3.3",
-    "unicode-animations": "1.0.3"
+    "unicode-animations": "1.0.3",
+    "@tanstack/react-query": "5.104.1"
   },
   "devDependencies": {
     "@babel/core": "8.0.7",

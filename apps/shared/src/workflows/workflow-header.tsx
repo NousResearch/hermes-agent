@@ -4,6 +4,7 @@ import { type Workflow } from './model'
 import { TRAY_LABEL, type TrayPanel } from './tray'
 
 interface WorkflowHeaderProps {
+  showTitle: boolean
   options: Workflow[]
   draft: Workflow | null
   saved: boolean
@@ -19,11 +20,11 @@ interface WorkflowHeaderProps {
 }
 
 /** Keep workflow selection and primary actions in the canvas header. */
-export function WorkflowHeader({ options, draft, saved, dirty, busy, panel, open,
+export function WorkflowHeader({ showTitle, options, draft, saved, dirty, busy, panel, open,
   create, name, save, remove, toggle }: WorkflowHeaderProps) {
   return <header className="workflows-actions workflows-header">
     <div className="workflows-actions">
-      <h1>Workflows</h1>
+      {showTitle && <h1>Workflows</h1>}
       <select aria-label="Saved workflows" disabled={busy} value={saved ? draft?.id : ''}
         onChange={event => {
           const picked = options.find(item => item.id === event.target.value)

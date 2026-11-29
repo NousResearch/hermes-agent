@@ -1,4 +1,4 @@
-import { isTrigger, ports, position, type Position, type Step, type Workflow } from './model'
+import { isTrigger, ports, position, type Step, type Workflow } from './model'
 
 export const NODE_WIDTH = 154
 export const MIN_NODE_HEIGHT = 62

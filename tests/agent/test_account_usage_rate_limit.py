@@ -1,0 +1,139 @@
+"""Anthropic usage 429s (#160978): ``retry-after`` is honoured, and the failure is
+reported as a rate limit — not as "no credential is configured"."""
+
+import email.utils
+import time
+from datetime import datetime, timedelta, timezone, UTC
+
+import httpx
+import pytest
+
+import agent.account_usage_cache as cache
+from agent.account_usage import (
+    AccountUsageSnapshot,
+    AccountUsageWindow,
+    fetch_account_usage,
+    render_account_usage_lines,
+)
+
+_FAKE_OAUTH = "sk-ant-oat01-fake-token"
+
+
+class _429Client:
+    """httpx.Client stand-in answering every GET with the configured 429."""
+
+    def __init__(self, retry_after=None, status=429):
+        self._retry_after = retry_after
+        self._status = status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def get(self, url, headers=None):
+        headers = (
+            {} if self._retry_after is None else {"retry-after": self._retry_after}
+        )
+        response = httpx.Response(
+            self._status, headers=headers, request=httpx.Request("GET", url)
+        )
+        response.raise_for_status()
+        return response.json()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_cache(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    tables = [cache._snapshots, cache._started, cache._last_try, cache._inflight]
+    if hasattr(cache, "_rate_limited_until"):
+        tables.append(cache._rate_limited_until)
+    for table in tables:
+        table.clear()
+    yield
+    for table in tables:
+        table.clear()
+
+
+def _fake_429(monkeypatch, retry_after="288", status=429):
+    monkeypatch.setattr(
+        "agent.account_usage.httpx.Client",
+        lambda timeout=15.0: _429Client(retry_after, status),
+    )
+
+
+def test_anthropic_429_reports_rate_limit_and_holds_refresh_until_retry_after(
+    monkeypatch,
+):
+    """The 429 becomes an honest unavailable snapshot; the picker does not re-poll
+    inside the retry-after window, and the last good snapshot stays cached."""
+    good = AccountUsageSnapshot(
+        provider="anthropic",
+        source="oauth_usage_api",
+        fetched_at=datetime.now(UTC),
+        windows=(AccountUsageWindow(label="Current session", used_percent=30.0),),
+    )
+    cache.remember_account_usage("anthropic", good)
+    _fake_429(monkeypatch, "288")
+
+    snapshot = fetch_account_usage("anthropic", api_key=_FAKE_OAUTH)
+
+    assert snapshot is not None
+    assert snapshot.windows == ()
+    assert "Rate limited" in (snapshot.unavailable_reason or "")
+    assert "in 4m" in (snapshot.unavailable_reason or ""), snapshot.unavailable_reason
+    assert any("Rate limited" in line for line in render_account_usage_lines(snapshot))
+    # The failed fetch must not blank the gauge the picker was showing.
+    assert cache.cached_account_usage("anthropic") is good
+
+    key = cache._key("anthropic")
+    now = time.monotonic()
+    assert cache._claim_refresh(key, now + 130) is False, (
+        "a re-poll inside retry-after would restart the provider's penalty clock"
+    )
+    assert cache._claim_refresh(key, now + 300) is True
+
+
+def test_anthropic_429_retry_after_accepts_http_date_and_defaults_when_absent(
+    monkeypatch,
+):
+    future = email.utils.format_datetime(datetime.now(UTC) + timedelta(seconds=300))
+    _fake_429(monkeypatch, future)
+    snapshot = fetch_account_usage("anthropic", api_key=_FAKE_OAUTH)
+    assert snapshot is not None and "Rate limited" in (
+        snapshot.unavailable_reason or ""
+    )
+    key = cache._key("anthropic")
+    now = time.monotonic()
+    assert cache._claim_refresh(key, now + 240) is False
+
+    _fake_429(monkeypatch, None)
+    snapshot = fetch_account_usage("anthropic", api_key=_FAKE_OAUTH)
+    assert snapshot is not None and "Rate limited" in (
+        snapshot.unavailable_reason or ""
+    )
+    now = time.monotonic()
+    assert cache._claim_refresh(key, now + 60) is False, (
+        "without a header the refresh interval is the fallback deadline"
+    )
+    assert cache._claim_refresh(key, now + 130) is True
+
+
+def test_anthropic_non_429_errors_still_return_none(monkeypatch):
+    _fake_429(monkeypatch, "288", status=500)
+    assert fetch_account_usage("anthropic", api_key=_FAKE_OAUTH) is None
+    assert getattr(cache, "_rate_limited_until", {}) == {}
+
+
+def test_per_credential_429_blocks_both_the_account_and_the_legacy_slot(monkeypatch):
+    _fake_429(monkeypatch, "288")
+    snapshot = fetch_account_usage(
+        "anthropic", api_key=_FAKE_OAUTH, identity_id="acct-1"
+    )
+    assert snapshot is not None and "Rate limited" in (
+        snapshot.unavailable_reason or ""
+    )
+    now = time.monotonic()
+    assert cache._claim_refresh(cache._key("anthropic", "acct-1"), now + 130) is False
+    assert cache._claim_refresh(cache._key("anthropic"), now + 130) is False

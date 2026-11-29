@@ -1149,18 +1149,18 @@ def test_time_budget_cuts_the_last_socket_wait_at_the_deadline():
 
 
 def test_time_budget_skips_put_object_retry_sleeps_it_cannot_cover(monkeypatch):
-    sleeps = []
+    sleeps, puts = [], []
     monkeypatch.setattr(r2.time, "sleep", sleeps.append)
-    port, accepted, close = _stalling_tcp_server(
-        lambda conn, _release: conn.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"))
-    creds = {"access_key_id": "test-inert", "secret_key": "test-inert"}
-    try:
-        with pytest.raises(r2.R2RequestError) as raised, r2.time_budget(0.5):
-            r2.put_object(creds, f"http://127.0.0.1:{port}", "hermes-releases", "releases/stable/latest-linux.yml",
-                          b"version: 0.23.6\n", NOW, None)
-        # The PUT's own 503 ends it: no 1 s retry sleep past a budget that has less than that left.
-        assert raised.value.status == 503
-        assert sleeps == []
-        assert len(accepted) == 1
-    finally:
-        close()
+
+    def unavailable(**request):
+        puts.append(request["method"])
+        raise r2.R2RequestError("PUT", "/releases/stable/latest-linux.yml", 503)
+
+    with pytest.raises(r2.R2RequestError) as raised, r2.time_budget(0.5):
+        r2.put_object({"access_key_id": "test-inert", "secret_key": "test-inert"}, "https://r2.invalid",
+                      "hermes-releases", "releases/stable/latest-linux.yml", b"version: 0.23.6\n", NOW, None,
+                      fetcher=unavailable)
+    # The PUT's own 503 ends it: no 1 s retry sleep past a budget that has less than that left.
+    assert raised.value.status == 503
+    assert sleeps == []
+    assert puts == ["PUT"]

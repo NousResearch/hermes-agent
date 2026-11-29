@@ -16,6 +16,7 @@ interface RunPanelProps {
 
 const FINISHED = new Set(['completed', 'failed', 'cancelled', 'interrupted'])
 
+/** Read durable run progress separately from the editable graph. */
 export function RunPanel({ connection, profile, workflow, request, runId, select, report }: RunPanelProps) {
   const [busy, setBusy] = useState(false)
   const scope = ['workflows', connection, profile]
@@ -32,6 +33,7 @@ export function RunPanel({ connection, profile, workflow, request, runId, select
   })
   const run = detail.data
 
+  /** Apply a control request and refresh both the selected run and its history row. */
   async function control(action: string, step?: string) {
     setBusy(true)
     try {

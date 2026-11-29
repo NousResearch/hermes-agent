@@ -842,3 +842,5 @@ requests stop the active step and prevent later steps from starting. A worker cr
 during a step marks the result interrupted so Hermes cannot repeat side effects
 without review. Workflow inputs and outputs are stored in the owner profile’s run
 history. Keep credentials in your profile’s secret store and out of workflow data.
+
+For the implementation and run state model, see [Workflow internals](../../developer-guide/workflows-internals.md).

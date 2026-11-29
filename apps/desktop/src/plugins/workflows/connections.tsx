@@ -8,6 +8,7 @@ interface ConnectionsProps {
   change: (edges: Edge[]) => void
 }
 
+/** Edit the selected node's outgoing edges using its declared output handles. */
 export function Connections({ step, scenario, change }: ConnectionsProps) {
   const [port, setPort] = useState('')
   const [target, setTarget] = useState('')

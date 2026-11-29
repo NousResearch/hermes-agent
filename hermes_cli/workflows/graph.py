@@ -18,12 +18,14 @@ MISSING = object()
 
 
 def identifier(value: Any) -> str:
+    """Return a validated ID that can also be used as a filename component."""
     if not isinstance(value, str) or not _ID.fullmatch(value):
         raise ValueError("IDs must be 1–64 letters, digits, hyphens or underscores")
     return value
 
 
 def json_text(value: Any, limit: int = MAX_PAYLOAD_BYTES) -> str:
+    """Encode bounded JSON for storage or a step input. Reject nonfinite numbers."""
     encoded = json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
     if len(encoded) > limit:
         raise ValueError("Workflow data exceeds the size limit")
@@ -32,6 +34,7 @@ def json_text(value: Any, limit: int = MAX_PAYLOAD_BYTES) -> str:
 
 @dataclass(frozen=True)
 class Graph:
+    """A validated definition and the topology the runner reads from it."""
     document: dict
     order: tuple[str, ...]
     steps: dict[str, dict]
@@ -39,6 +42,7 @@ class Graph:
 
 
 def _fields(config: dict, allowed: set[str]) -> None:
+    """Reject unrecognized config fields and validate the title shared by every step."""
     if config.keys() - allowed - {"title"}:
         raise ValueError("Unknown step configuration field")
     if "title" in config and (not isinstance(config["title"], str) or len(config["title"]) > 120):
@@ -46,6 +50,7 @@ def _fields(config: dict, allowed: set[str]) -> None:
 
 
 def _predicate_config(config: dict) -> None:
+    """Validate the shape of a condition before the runner evaluates its data path."""
     if (not isinstance(config.get("path"), str)
             or not config["path"].startswith(("payload.", "inputs.", "outputs."))
             or any(not part for part in config["path"].split("."))):
@@ -58,6 +63,7 @@ def _predicate_config(config: dict) -> None:
 
 
 def _ports(kind: str, config: dict) -> set[str]:
+    """Validate config for the step kind and return the output handles its edges can use."""
     if kind == "if":
         _fields(config, {"path", "op", "value"})
         _predicate_config(config)
@@ -95,6 +101,7 @@ def _ports(kind: str, config: dict) -> set[str]:
 
 
 def _steps(raw: list) -> tuple[dict, dict]:
+    """Index steps and their valid output handles while rejecting duplicate IDs."""
     steps, ports = {}, {}
     for step in raw:
         if not isinstance(step, dict) or set(step) - {"id", "kind", "config", "position"}:
@@ -113,6 +120,11 @@ def _steps(raw: list) -> tuple[dict, dict]:
 
 
 def _connections(raw: list, ports: dict) -> tuple[dict, dict]:
+    """Index edges in both directions after validating their endpoints and output handles.
+
+    Incoming edges keep their handles so the runner can tell whether a predecessor
+    selected that edge.
+    """
     incoming, outgoing = defaultdict(list), defaultdict(list)
     seen = set()
     for edge in raw:
@@ -130,6 +142,11 @@ def _connections(raw: list, ports: dict) -> tuple[dict, dict]:
 
 
 def _execution_order(steps: dict, incoming: dict, outgoing: dict) -> tuple[str, ...]:
+    """Order all steps from the single trigger.
+
+    A step reached through multiple edges enters the order only after every
+    incoming edge is counted. Unvisited steps indicate a cycle.
+    """
     roots = [key for key in steps if not incoming[key]]
     triggers = [key for key, step in steps.items() if step["kind"] == "trigger"]
     if len(roots) != 1 or roots != triggers:
@@ -149,6 +166,10 @@ def _execution_order(steps: dict, incoming: dict, outgoing: dict) -> tuple[str, 
 
 
 def parse(document: dict) -> Graph:
+    """Validate a versioned workflow definition and build its execution topology.
+
+    Invalid definitions raise ValueError before they can be saved or executed.
+    """
     if not isinstance(document, dict) or set(document) != {"id", "name", "scenario"}:
         raise ValueError("Workflow needs an ID, name and scenario")
     identifier(document["id"])
@@ -168,6 +189,11 @@ def parse(document: dict) -> Graph:
 
 
 def matches(config: dict, data: dict) -> bool:
+    """Evaluate a condition over payload, direct inputs, or ancestor outputs.
+
+    Missing paths are distinct from JSON null. Equality compares normalized JSON,
+    so object key order is ignored and booleans retain their JSON type.
+    """
     value = data
     for key in config["path"].split("."):
         if isinstance(value, dict) and key in value:

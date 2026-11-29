@@ -8,6 +8,7 @@ interface InspectorProps {
   remove: () => void
 }
 
+/** Keep intermediate typing in the field and pass parsed JSON values to the draft. */
 function JsonValue({ value, change }: { value: unknown; change: (value: unknown) => void }) {
   const text = JSON.stringify(value ?? null)
   const [draft, setDraft] = useState(text)
@@ -23,6 +24,7 @@ function JsonValue({ value, change }: { value: unknown; change: (value: unknown)
   </label>
 }
 
+/** Edit the path, operator, and comparison value shared by If and Switch. */
 function Condition({ predicate, change }: { predicate: Partial<Predicate>; change: (value: Partial<Predicate>) => void }) {
   return <>
     <label>Data path<input value={predicate.path ?? ''} placeholder="inputs.step-id.field"
@@ -36,6 +38,7 @@ function Condition({ predicate, change }: { predicate: Partial<Predicate>; chang
   </>
 }
 
+/** Edit Switch cases in the same order the gateway will evaluate them. */
 function Cases({ cases, change }: { cases: SwitchCase[]; change: (value: SwitchCase[]) => void }) {
   const update = (index: number, value: SwitchCase) => change(cases.map((item, i) => i === index ? value : item))
   return <>
@@ -51,6 +54,7 @@ function Cases({ cases, change }: { cases: SwitchCase[]; change: (value: SwitchC
   </>
 }
 
+/** Select the configuration controls for the current step kind. */
 export function Inspector({ step, change, remove }: InspectorProps) {
   const config = step.config
   const text = (field: 'file' | 'profile' | 'prompt' | 'message', label: string, multiline = false) => {

@@ -8,6 +8,7 @@ import './workflows.css'
 
 const path = '/workflows'
 
+/** Remount the editor on an owner change so drafts and run selections stay with their gateway and profile. */
 function ScopedPage() {
   const profile = useValue(host.state.profile) || 'default'
   const connection = useValue(host.state.connectionId) || 'local'
@@ -19,6 +20,7 @@ const plugin: HermesPlugin = {
   name: 'Workflows',
   description: 'Build workflows, route events to agents, and review runs.',
   defaultEnabled: false,
+  /** Expose the opt-in editor through the sidebar and command palette. */
   register(ctx) {
     ctx.registerMany([
       { id: 'page', area: ROUTES_AREA, data: { path } satisfies RouteContribution, render: () => <ScopedPage /> },

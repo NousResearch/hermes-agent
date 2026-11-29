@@ -793,6 +793,10 @@ class WebhookAdapter(BasePlatformAdapter):
                                         delivery_id, now)
 
     async def _dispatch_workflow(self, workflow, route, payload, raw_body, headers):
+        """Admit an authenticated and filtered event into the routed profile's workflow store.
+
+        Acknowledge only after the store commits the run or identifies a duplicate.
+        """
         from hermes_cli.workflows.runner import start
         from hermes_constants import get_hermes_home
 

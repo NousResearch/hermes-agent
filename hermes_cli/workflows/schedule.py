@@ -9,6 +9,11 @@ from .store import Store
 
 
 def prepare(home: Path, workflow: str, schedule: str) -> str:
+    """Validate the schedule and return the profile-local cron launcher filename.
+
+    The same workflow can reuse its generated launcher across cron jobs.
+    The launcher derives the owner home from its installed location.
+    """
     from cron.jobs import parse_schedule
 
     workflow = identifier(workflow)
@@ -37,7 +42,10 @@ def prepare(home: Path, workflow: str, schedule: str) -> str:
 
 
 def admit_scheduled(home: Path, workflow: str) -> None:
-    # This process may exit as soon as it prints the receipt. The gateway's
-    # owner tick picks up the committed run, including after a restart.
+    """Commit a queued run and print its ID for the cron job's output.
+
+    The launcher can then exit. The owning gateway picks up the run on a
+    maintenance tick, including after a restart.
+    """
     run, _created = Store(home).admit(workflow, None, "schedule")
     print(json.dumps({"workflow": workflow, "run_id": run["id"]}))

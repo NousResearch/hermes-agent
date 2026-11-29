@@ -26,6 +26,11 @@ class StepInterrupted(RuntimeError):
 
 
 def script(home: Path, config: dict, data: dict, cancelled) -> object:
+    """Run a profile-local Python or JavaScript file with JSON on stdin and stdout.
+
+    The worker owns the subprocess and bounds runtime and output. Poll the
+    durable cancel callback while it runs.
+    """
     directory = (home / "workflows" / "scripts").resolve()
     path = (directory / config["file"]).resolve()
     if path.parent != directory or not path.is_file():
@@ -68,6 +73,11 @@ def script(home: Path, config: dict, data: dict, cancelled) -> object:
 
 
 async def _await_turn(client, session_id, admission, cancelled, checkpoint):
+    """Wait for the authoritative receipt and forward a cancellation at most once.
+
+    Track pending chat prompts for Desktop using their IDs. The prompts
+    themselves stay in the session.
+    """
     sent_cancel = False
     pending = set()
     while True:
@@ -98,6 +108,12 @@ async def _await_turn(client, session_id, admission, cancelled, checkpoint):
 
 
 async def _agent(owner, config, data, identity, cancelled, checkpoint):
+    """Submit an Agent step through its destination profile's running gateway.
+
+    Check cross-profile consent before opening a connection. Save the session
+    and admission IDs as they become known so Desktop can open the chat even
+    when the workflow loses contact with the gateway.
+    """
     profile = config["profile"]
     if not profile_exists(profile):
         raise ValueError(f"Unknown agent profile: {profile}")
@@ -138,4 +154,5 @@ async def _agent(owner, config, data, identity, cancelled, checkpoint):
 
 
 def agent(owner: Path, config: dict, data: dict, identity: str, cancelled, checkpoint) -> dict:
+    """Run the asynchronous gateway client from a synchronous workflow worker."""
     return asyncio.run(_agent(owner, config, data, identity, cancelled, checkpoint))

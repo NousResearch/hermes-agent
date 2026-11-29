@@ -107,6 +107,11 @@ _FIELD_OPERATORS: tuple[tuple[str, Callable[[Any, Any], bool]], ...] = (
 
 @dataclass(frozen=True)
 class WebhookBranch:
+    """One ordered decision on an agent route after preprocessing.
+
+    A missing predicate is the fallback. A missing prompt means skip.
+    Missing skills inherit the route defaults, while an empty list clears them.
+    """
     when: Optional[dict]
     prompt: Optional[str]  # None is an explicit skip
     skills: Optional[tuple[str, ...]]
@@ -149,6 +154,7 @@ def _is_branch_predicate(spec: Any, depth: int = 0) -> bool:
 
 
 def _parse_branch(raw: Any, label: str) -> WebhookBranch:
+    """Validate one branch and distinguish a prompt from an explicit skip."""
     if not isinstance(raw, dict) or raw.keys() - {"when", "prompt", "skip", "skills"}:
         raise ValueError(f"{label}: expected when, prompt, skip, or skills")
     when = raw.get("when")
@@ -166,6 +172,7 @@ def _parse_branch(raw: Any, label: str) -> WebhookBranch:
 
 
 def _parse_branch_skills(skills: Any, label: str) -> tuple[str, ...]:
+    """Validate the branch's skill overrides and preserve an explicit empty list."""
     if not isinstance(skills, list) or not all(isinstance(item, str) and item.strip() for item in skills):
         raise ValueError(f"{label}: skills must be a list of non-empty names")
     return tuple(skills)

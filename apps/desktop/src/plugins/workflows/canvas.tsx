@@ -11,6 +11,7 @@ interface CanvasProps {
 const WIDTH = 154
 const HEIGHT = 54
 
+/** Render the draft graph and preview pointer movement before updating its stored layout. */
 export function Canvas({ scenario, selection, choose, move }: CanvasProps) {
   const dragging = useRef<{ id: string; start: Position; origin: Position } | null>(null)
   const [preview, setPreview] = useState<{ id: string; at: Position } | null>(null)
@@ -19,6 +20,7 @@ export function Canvas({ scenario, selection, choose, move }: CanvasProps) {
   const width = Math.max(620, ...Array.from(locations.values(), at => at.x + WIDTH + 40))
   const height = Math.max(350, ...Array.from(locations.values(), at => at.y + HEIGHT + 54))
 
+  /** Capture the initial position and pointer so dragging continues outside the node. */
   function down(event: PointerEvent<HTMLButtonElement>, id: string) {
     if (event.button !== 0) return
     choose(id)
@@ -26,6 +28,7 @@ export function Canvas({ scenario, selection, choose, move }: CanvasProps) {
     event.currentTarget.setPointerCapture(event.pointerId)
   }
 
+  /** Move the preview within the scrollable canvas without changing the draft. */
   function drag(event: PointerEvent<HTMLButtonElement>) {
     const active = dragging.current
     if (!active) return
@@ -34,6 +37,7 @@ export function Canvas({ scenario, selection, choose, move }: CanvasProps) {
     setPreview({ id: active.id, at: { x, y } })
   }
 
+  /** Commit a completed drag and discard previews from cancelled gestures. */
   function finish(commit: boolean) {
     if (commit && preview) move(preview.id, preview.at)
     dragging.current = null

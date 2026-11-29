@@ -10,6 +10,7 @@ import { RunPanel } from './run-panel'
 
 interface PageProps { connection: string; profile: string }
 
+/** Coordinate a local graph draft with saved definitions and run history for one owner. */
 export function WorkflowPage({ connection, profile }: PageProps) {
   const request = workflowRequest(connection, profile)
   const queryClient = useQueryClient()
@@ -36,6 +37,7 @@ export function WorkflowPage({ connection, profile }: PageProps) {
   const report = (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure))
   const choose = setSelection
 
+  /** Switch drafts after confirming any unsaved edits and clear the previous run selection. */
   function open(workflow: Workflow | null) {
     if (dirty && !window.confirm('Discard unsaved workflow changes?')) return
     setDraft(workflow)
@@ -47,16 +49,19 @@ export function WorkflowPage({ connection, profile }: PageProps) {
     setNotice('')
   }
 
+  /** Apply a draft edit and mark that version as unsaved. */
   function edit(update: (workflow: Workflow) => Workflow) {
     setDraft(value => value ? update(value) : value)
     setDirty(true)
     setNotice('')
   }
 
+  /** Apply a canvas or inspector mutation to the draft scenario. */
   function graph(update: (scenario: Workflow['scenario']) => Workflow['scenario']) {
     edit(workflow => ({ ...workflow, scenario: update(workflow.scenario) }))
   }
 
+  /** Show the progress and outcome of a user-initiated request. */
   async function perform(action: () => Promise<void>) {
     setBusy(true)
     setError('')
@@ -64,6 +69,7 @@ export function WorkflowPage({ connection, profile }: PageProps) {
     try { await action() } catch (failure) { report(failure) } finally { setBusy(false) }
   }
 
+  /** Persist the draft and publish the returned definition to the owner-scoped query cache. */
   async function save() {
     if (!draft) return
     const stored = await request<Workflow>('', 'PUT', draft)

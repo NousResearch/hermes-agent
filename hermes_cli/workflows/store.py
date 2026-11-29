@@ -28,12 +28,23 @@ class Conflict(ValueError):
 
 
 class Store:
+    """Keep workflow definitions and run checkpoints in one owner's profile.
+
+    Each run has a JSON snapshot and indexed status fields. Writes update them
+    together so the history and recovery queries see the same transition.
+    """
     def __init__(self, home: Path):
+        """Resolve storage paths from the caller's already selected profile home."""
         self.root = home / "workflows"
         self.path = self.root / "workflows.sqlite3"
 
     @contextmanager
     def _db(self, write=False):
+        """Open a short-lived connection and serialize write transactions before reading state.
+
+        BEGIN IMMEDIATE prevents a worker and a control request from updating the
+        same run based on stale copies of its checkpoint.
+        """
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600)
         os.close(fd)
@@ -48,24 +59,33 @@ class Store:
             conn.close()
 
     def definitions(self) -> list:
+        """List saved definitions in stable ID order without creating an empty store."""
         if not self.path.exists():
             return []
         with self._db() as conn:
             return [json.loads(row[0]) for row in conn.execute("SELECT document FROM definitions ORDER BY id")]
 
     def save(self, doc: dict) -> dict:
+        """Validate and save a definition for future runs."""
         parse(doc)
         with self._db(write=True) as conn:
             conn.execute("INSERT OR REPLACE INTO definitions VALUES (?, ?)", (doc["id"], json_text(doc)))
         return doc
 
     def delete(self, workflow: str) -> None:
+        """Remove the definition used for future admissions. Existing runs keep their snapshots."""
         identifier(workflow)
         with self._db(write=True) as conn:
             if not conn.execute("DELETE FROM definitions WHERE id=?", (workflow,)).rowcount:
                 raise KeyError(workflow)
 
     def admit(self, workflow: str, payload, source: str, delivery: str | None = None) -> tuple[dict, bool]:
+        """Snapshot the definition and persist a queued run in one transaction.
+
+        When delivery is provided, use its source and delivery key as the run
+        identity within this profile. Return (run, created) for new and repeated
+        deliveries.
+        """
         identifier(workflow)
         json_text(payload)
         run_id = (hashlib.sha256(json_text([source, delivery]).encode()).hexdigest() if delivery
@@ -86,18 +106,25 @@ class Store:
             return state, True
 
     def read(self, run_id: str) -> dict:
+        """Return the latest persisted checkpoint or raise KeyError for an unknown run."""
         identifier(run_id)
         with self._db() as conn:
             return self._read(conn, run_id)
 
     @staticmethod
     def _read(conn, run_id: str) -> dict:
+        """Read within the caller's connection so a write can use the same transaction."""
         found = conn.execute("SELECT state FROM runs WHERE id=?", (run_id,)).fetchone()
         if found is None:
             raise KeyError(run_id)
         return json.loads(found[0])
 
     def change(self, run_id: str, update) -> dict:
+        """Apply a checkpoint mutation to the latest state and return the committed snapshot.
+
+        The update callback mutates the state in place. An exception rolls back
+        the transaction.
+        """
         identifier(run_id)
         with self._db(write=True) as conn:
             state = self._read(conn, run_id)
@@ -108,6 +135,7 @@ class Store:
             return state
 
     def history(self, workflow: str) -> list:
+        """Return the 50 newest run summaries for a workflow, including deleted definitions."""
         identifier(workflow)
         if not self.path.exists():
             return []
@@ -118,6 +146,11 @@ class Store:
                         (workflow,))]
 
     def pending(self, *, recover_running=True) -> list[str]:
+        """List up to 100 queued runs, due waits, and optionally runs to reconcile.
+
+        Recovery includes running rows so it can detect lost workers after taking
+        the per-run lock. A worker draining the queue can skip those rows.
+        """
         if not self.path.exists():
             return []
         with self._db() as conn:
@@ -127,6 +160,10 @@ class Store:
                 (recover_running, time.time()))]
 
     def has_pending_work(self) -> bool:
+        """Check whether a gateway should stay awake for queued, running or timed work.
+
+        Runs parked solely for approval can wait for the next operator request.
+        """
         if not self.path.exists():
             return False
         with self._db() as conn:
@@ -135,7 +172,13 @@ class Store:
             ).fetchone() is not None
 
     def request(self, run_id: str, action: str, step: str | None = None) -> dict:
+        """Apply a control request or raise Conflict if the run has moved on.
+
+        Approval decisions select a node output. Pause and cancel on an active
+        run leave a durable request for its worker to observe.
+        """
         def change(state):
+            """Validate the transition against the current run inside the write transaction."""
             if state["status"] in _TERMINAL:
                 raise Conflict("This run has ended")
             if action in ("approve", "reject"):

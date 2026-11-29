@@ -1,0 +1,76 @@
+---
+title: "Workflow internals"
+---
+
+# Workflow internals
+
+A workflow definition belongs to one Hermes profile. Every run holds a copy of
+the saved definition and its input, so editing the canvas affects future runs.
+See the [workflow setup guide](../user-guide/messaging/webhooks.md#route-a-signed-webhook-to-a-workflow)
+for operator configuration.
+
+## Follow an event through the code
+
+| Area | Source | Responsibility |
+| --- | --- | --- |
+| Desktop | `apps/desktop/src/plugins/workflows` | `page.tsx` keeps the unsaved draft. `canvas.tsx`, `inspector.tsx`, and `connections.tsx` edit it. `run-panel.tsx` reads saved run state and opens agent chats. |
+| Dashboard API | `hermes_cli/web_routers/workflows.py` | Resolves the authenticated request's profile and handles definitions, run controls, and schedules. |
+| Webhook | `gateway/platforms/webhook.py` | Authenticates and filters the event, applies the optional route transform, and acknowledges after admission commits. |
+| Cron | `hermes_cli/workflows/schedule.py` | Installs a launcher for an ordinary no-agent job. Each fire admits a run and puts its ID in the cron output. |
+| Graph | `hermes_cli/workflows/graph.py` | Validates version 1 definitions, output handles, and the acyclic execution order. Uses deterministic predicates. |
+| Storage and execution | `hermes_cli/workflows/store.py`, `runner.py`, `steps.py` | Persists state, advances ready steps, and runs local scripts or submits turns to the canonical gateway. |
+
+Desktop keys queries by connection and profile. The run panel renders the
+definition saved with the selected run. An Agent node records the destination
+profile and session ID, so **Open session** opens the chat on the same connection
+even if the workflow belongs to a different profile.
+
+## Run ownership and checkpoints
+
+1. `Store.admit()` writes the definition snapshot and a queued run together.
+   An authenticated webhook delivery key returns the prior run on retry.
+   Manual runs and cron fires get fresh IDs.
+2. `runner.advance()` takes the run's cross-process file lock. The worker saves
+   a node's running checkpoint before executing external work. Store writes
+   use short transactions, so operator controls can update the run while the
+   worker is waiting on a script or agent.
+3. `runner._choose()` waits for all incoming predecessors to finish or skip.
+   Each completed predecessor activates the edges whose `sourceHandle` matches
+   its recorded output port. A node with zero live incoming edges is skipped.
+   Independent ready branches can progress while another branch waits.
+4. `runner._run_one()` rechecks controls when it commits the outcome. A confirmed
+   cancel takes precedence over a late result. An unknown external outcome
+   remains interrupted. After restart, recovery can continue completed
+   checkpoints and due waits. A lost worker that left an active node is
+   recorded as interrupted for operator review.
+
+The store keeps the current run status, the next wake time, and the JSON
+checkpoint in one SQLite transaction. Approval decisions write the
+`approved` or `rejected` output to the node. A pending agent approval or
+clarification is separately indicated on its run node, with the response
+handled by the original chat. Wait nodes persist their deadline and resume
+when the gateway's profile maintenance pass finds it due.
+
+## Step inputs and profile access
+
+Script and Agent steps receive `payload`, `inputs`, and `outputs`. Direct live
+predecessors appear in `inputs`. `outputs` follows recorded live parents back
+through the graph, so it can refer to a script result across an intervening
+branch or approval node. Graph conditions use the same data envelope.
+
+The workflow owner's home owns definitions, script files, and run history. Agent
+nodes targeting another profile check that profile's `workflows.allow_from`
+before opening a gateway connection. The destination gateway owns the session,
+its tools, and its credential scope. Workflow history keeps the session
+reference and a signal when the chat needs input.
+
+## Tests
+
+- `tests/hermes_cli/test_workflows.py` covers graph behavior, script execution,
+  controls across processes, and the dashboard and cron entry points.
+- `tests/gateway/test_workflow_webhook.py` covers signed admission and delivery
+  retries.
+- `tests/e2e/core/workflows/test_workflow_agent_profiles.py` exercises profile
+  consent and a real gateway session with a loopback test provider.
+- `apps/desktop/src/plugins/workflows/page.test.tsx` exercises graph authoring,
+  manual runs, and approvals in the renderer.

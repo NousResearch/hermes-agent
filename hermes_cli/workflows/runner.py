@@ -20,6 +20,7 @@ _MAX_WORKERS = 4
 
 
 def _control(state):
+    """Apply a pending pause or cancel at a safe boundary and report whether execution must stop."""
     if request := state["control"]:
         state.update(status="cancelled" if request == "cancel" else "paused", wake=None, control=None)
     return state["status"] in ("cancelled", "paused")
@@ -47,6 +48,7 @@ def _choose(state: dict, graph, now: float) -> tuple[str | None, dict]:
 
 
 def _ancestors(nodes, inputs):
+    """Collect outputs through recorded live parents so skipped branches stay out of step inputs."""
     found = {}
     frontier = list(inputs)
     while frontier:
@@ -58,6 +60,12 @@ def _ancestors(nodes, inputs):
 
 
 def _plan(state, graph):
+    """Prepare the next transition inside the run's write transaction.
+
+    Record an active step before returning its work to the worker. Approval
+    and wait nodes park themselves in this transaction and free the worker
+    to advance any independent branch.
+    """
     if _control(state):
         return
     now = time.time()
@@ -83,6 +91,11 @@ def _plan(state, graph):
 
 
 def _execute(home, state, step, data, cancelled, checkpoint):
+    """Return the selected output handle and JSON value for a runnable step.
+
+    Agent identity is stable for this run and node so the gateway can associate
+    the session and submission with the same step.
+    """
     kind, config = step["kind"], step.get("config", {})
     if kind == "trigger":
         return "out", data["payload"]
@@ -99,6 +112,11 @@ def _execute(home, state, step, data, cancelled, checkpoint):
 
 
 def _claim(state):
+    """Reconcile a running checkpoint after taking the exclusive run lock.
+
+    An active node at this point belonged to a worker that released the lock
+    without settling it. Preserve the uncertainty instead of replaying its work.
+    """
     if state["status"] != "running":
         return
     running = [row for row in state["nodes"].values() if row["status"] == "running"]
@@ -112,6 +130,11 @@ def _claim(state):
 
 
 def advance(home: Path, run_id: str) -> bool:
+    """Advance a persisted run while holding its cross-process lock.
+
+    Return False when another worker owns the lock. Return True after acquiring
+    it, including when there is no runnable work.
+    """
     store = Store(home)
     with (store.root / (run_id + ".lock")).open("ab+") as lock:
         if not _try_acquire_file_lock(lock):
@@ -124,15 +147,18 @@ def advance(home: Path, run_id: str) -> bool:
 
 
 def _advance_claimed(home, store, state, graph):
+    """Persist one transition at a time and run external work outside the database transaction."""
     run_id = state["id"]
 
     def cancelled():
+        """Read the current cancel request, including writes from another process."""
         return store.read(run_id)["control"] == "cancel"
 
     while state["status"] in ("queued", "waiting", "running"):
         planned = None
 
         def plan(current):
+            """Check the latest state before planning so a concurrent control decision takes effect."""
             nonlocal planned
             if current["status"] in ("queued", "waiting", "running"):
                 planned = _plan(current, graph)
@@ -147,9 +173,16 @@ def _advance_claimed(home, store, state, graph):
 
 
 def _run_one(home, store, state, step, data, cancelled):
+    """Execute a prepared node and settle its checkpoint.
+
+    The completion transaction rereads operator controls before it commits the
+    result. A confirmed cancel wins over a late result. Unknown outcomes remain
+    interrupted so operators know to check for side effects.
+    """
     run_id, key = state["id"], step["id"]
 
     def checkpoint(**fields):
+        """Expose session metadata while the agent step is still running."""
         store.change(run_id, lambda current: current["nodes"][key].update(fields))
 
     try:
@@ -166,7 +199,7 @@ def _run_one(home, store, state, step, data, cancelled):
         result = {"status": "failed", "error": "Unexpected workflow step failure. See the Hermes logs."}
 
     def finish(current):
-        # A cross-process cancel must win even if the worker returned successfully in the same tick.
+        """Settle the node against the latest control state under the store's write lock."""
         if current["control"] == "cancel" and result["status"] != "interrupted":
             current["nodes"][key].update(status="cancelled", finished=time.time(), awaiting=False)
             _control(current)
@@ -179,6 +212,7 @@ def _run_one(home, store, state, step, data, cancelled):
 
 
 def _launch(home, run_id):
+    """Request a bounded in-process worker for a durable run. Recovery picks up any deferred work."""
     key = (home, run_id)
     with _guard:
         if key in _workers or len(_workers) >= _MAX_WORKERS:
@@ -186,6 +220,7 @@ def _launch(home, run_id):
         _workers.add(key)
 
     def work():
+        """Advance the run and offer freed worker capacity to other ready runs in this profile."""
         acquired = False
         try:
             acquired = advance(home, run_id)
@@ -209,6 +244,7 @@ def _launch(home, run_id):
 
 
 def dispatch(home: Path, run_id: str) -> None:
+    """Wake a worker for a run that is already in the profile's store."""
     _launch(home.resolve(), run_id)
 
 
@@ -220,6 +256,11 @@ def recover() -> None:
 
 
 def start(home: Path, workflow: str, payload, source: str, delivery: str | None = None):
+    """Admit a run and offer queued work to the local worker pool.
+
+    Return the durable run and whether this call created it. A delivery retry
+    returns the existing run, including when it has already finished.
+    """
     run, created = Store(home).admit(workflow, payload, source, delivery)
     if created or run["status"] == "queued":
         dispatch(home, run["id"])

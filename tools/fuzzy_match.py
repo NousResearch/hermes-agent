@@ -467,7 +467,7 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
             if drift_err:
                 return content, 0, None, drift_err
 
-        effective_new = _maybe_unescape_new_string(new_string, content, matches)
+        effective_new = _maybe_unescape_new_string(new_string, content, matches, old_string)
         new_content = _apply_replacements(
             content, matches, effective_new,
             old_string=old_string if strategy_name != "exact" else None,
@@ -582,7 +582,8 @@ def _detect_newline_literal_drift(content: str, matches: list[Span],
     multiply the file-side count under replace_all. new_string must carry a literal
     ``\\n`` too: that is what gets written in place of a line break, since
     _maybe_unescape_new_string deliberately never rewrites ``\\n``. ``\\r`` needs no
-    guard here -- that helper converts it whenever the region has a real CR. Drift in
+    guard here -- that helper converts it whenever old_string carries the same literal
+    and the region has a real CR. Drift in
     new_string alone is indistinguishable from an edit that adds a ``\\n`` literal.
     """
     if "\\n" not in new_string:
@@ -659,15 +660,26 @@ def _detect_backslash_doubling(matched_regions: str, old_string: str,
         "as they appear in the file.")
 
 
-def _maybe_unescape_new_string(new_string: str, content: str, matches: list[Span]) -> str:
-    """Convert literal ``\\t``/``\\r`` in new_string to control chars, per sequence, only
-    when the matched region already contains the real control char (so ``sep = "\\t"`` files
-    are left alone). ``\\n`` is excluded: rewriting it would mangle source escape literals."""
+# (literal escape, control char, how old_string shows it typed the real char). A CR of a
+# CRLF line ending is no evidence: a LF old_string matches CRLF lines, and a CR inside
+# ``\r\n`` is the file's line ending, not text the model meant.
+_UNESCAPABLE = (("\\t", "\t", re.compile("\t")), ("\\r", "\r", re.compile("\r(?!\n)")))
+
+
+def _maybe_unescape_new_string(new_string: str, content: str, matches: list[Span],
+                               old_string: str) -> str:
+    """Convert literal ``\\t``/``\\r`` in new_string to control chars, per sequence, only when
+    the matched region holds the real char AND old_string carries it (real, or as the same
+    literal escape). Serialization drift hits both strings alike, so a region char old_string
+    never mentioned -- a tab or CR the fuzzy match absorbed as wrap whitespace or a line
+    ending -- leaves new_string's ``C:\\reports`` verbatim. ``sep = "\\t"`` files are left
+    alone (no real tab in the region); ``\\n`` is excluded: it would mangle source literals."""
     if "\\t" not in new_string and "\\r" not in new_string:
         return new_string
     matched_regions = _matched_regions(content, matches)
-    for literal, control in (("\\t", "\t"), ("\\r", "\r")):
-        if literal in new_string and control in matched_regions:
+    for literal, control, typed in _UNESCAPABLE:
+        if (literal in new_string and control in matched_regions
+                and (literal in old_string or typed.search(old_string))):
             new_string = new_string.replace(literal, control)
     return new_string
 

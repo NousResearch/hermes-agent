@@ -38,12 +38,12 @@ def plugin_home(tmp_path, monkeypatch):
     home = tmp_path / ".hermes"
     plugin = home / "plugins" / "pick"
     plugin.mkdir(parents=True)
-    (plugin / "plugin.yaml").write_text(json.dumps({"name": "pick", "version": "0.1.0"}))
+    (plugin / "plugin.yaml").write_text(json.dumps({"name": "pick", "version": "0.1.0"}), encoding="utf-8")
     (plugin / "__init__.py").write_text(
         "def register(ctx):\n"
         f"    choices = {_CHOICES!r}\n"
         "    ctx.register_command('delegation', lambda arg: 'MODE=%s' % ctx.ask_choice('Delegation mode', choices))\n")
-    (home / "config.yaml").write_text(json.dumps({"plugins": {"enabled": ["pick"]}}))
+    (home / "config.yaml").write_text(json.dumps({"plugins": {"enabled": ["pick"]}}), encoding="utf-8")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: tmp_path / "empty-bundled")
@@ -131,7 +131,7 @@ def test_a_settled_choice_closes_the_cli_picker(monkeypatch, capsys):
         opened.set()
         closed.wait(10)  # a withdrawn panel returns nothing
     cli._clarify_callback = panel
-    cli._withdraw_gateway_modal = lambda method: closed.set() if method == "clarify" else None
+    cli._withdraw_gateway_modal = lambda method, owner=None: closed.set() if method == "clarify" else None
     connection = _GatewayConnection("s1")
 
     def other_viewer_answers(method, wake, **params):

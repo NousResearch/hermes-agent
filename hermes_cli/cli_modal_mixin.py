@@ -40,6 +40,48 @@ def _approval_outcome_label(result) -> str:
     return t(key) if key else str(result)
 
 
+class ClarifyLine:
+    """The one owner of the clarify panel. A turn and a plugin command running beside it (``ctx.ask_choice``)
+    can ask at once; they show one at a time, in the order they asked, each keyed by the asking thread so a
+    gateway withdrawal (``request.cancel``) reaches the question it settles, shown or still waiting."""
+
+    def __init__(self):
+        self._turns = threading.Condition()
+        self._line: list[dict] = []
+
+    def enter(self) -> Optional[dict]:
+        """Block until every earlier asker is done; the caller's ticket, or None when withdrawn while waiting."""
+        ticket = {"owner": threading.get_ident(), "withdrawn": False}
+        with self._turns:
+            self._line.append(ticket)
+            self._turns.wait_for(lambda: ticket["withdrawn"] or self._line[0] is ticket)
+            if ticket["withdrawn"]:
+                self._line.remove(ticket)
+                self._turns.notify_all()
+                return None
+        return ticket
+
+    def leave(self, ticket: dict) -> None:
+        with self._turns:
+            self._line.remove(ticket)
+            self._turns.notify_all()
+
+    def withdraw_waiting(self, owner) -> bool:
+        """Drop ``owner``'s question while it still waits behind another; False when it is the shown one
+        (or none): the caller closes the panel instead."""
+        with self._turns:
+            for ticket in self._line[1:]:
+                if ticket["owner"] == owner:
+                    ticket["withdrawn"] = True
+                    self._turns.notify_all()
+                    return True
+        return False
+
+    def shows(self, owner) -> bool:
+        with self._turns:
+            return bool(self._line) and self._line[0]["owner"] == owner
+
+
 def _approval_gate_on(key: str) -> bool:
     """Read ``approvals.<key>`` (default on); any load failure keeps the prompt enabled."""
     from cli import load_cli_config
@@ -995,7 +1037,17 @@ class CLIModalMixin:
         """Clarify-tool platform callback (agent thread, #18450): the batch panel (A-compact) shows
         all questions, one active, and blocks until the key bindings lock every answer. Returns
         ``{"answers": {qid: raw | None}, "outcome"}`` (None = skipped): ``submitted`` when every
-        question is locked, ``timed_out`` when the deadline expires, ``cancelled`` on an interrupt."""
+        question is locked, ``timed_out`` when the deadline expires, ``cancelled`` on an interrupt.
+        Concurrent askers (a mid-turn plugin command beside the turn) wait their turn in ``_clarify_line``."""
+        ticket = self._clarify_line.enter()
+        if ticket is None:  # its request was withdrawn before the panel reached it
+            return {"answers": {}, "outcome": "cancelled"}
+        try:
+            return self._clarify_panel(questions)
+        finally:
+            self._clarify_line.leave(ticket)
+
+    def _clarify_panel(self, questions):
         from cli import CLI_CONFIG, _DIM, _RST, _cprint
         from tools.clarify_gateway import resolve_clarify_timeout
 
@@ -1029,11 +1081,15 @@ class CLIModalMixin:
         _cprint(f"\n{_DIM}{t('cli.clarify.timed_out_locked_answers', timeout=timeout)}{_RST}")
         return {"answers": partial, "outcome": "timed_out"}
 
-    def _withdraw_gateway_modal(self, method) -> None:
+    def _withdraw_gateway_modal(self, method, owner=None) -> None:
         """The gateway withdrew the server request this CLI's modal is answering (``request.cancel``:
         another viewer completed it, or its wait ended): close that modal as if cancelled locally, so
-        the blocked agent thread returns. Called from the gateway connection's thread."""
+        the blocked agent thread returns. Called from the gateway connection's thread. ``owner`` is the
+        thread asking: its clarify question may still wait behind another asker's, which stays open."""
         # Each modal's response queue is an unbounded queue.Queue: put() never blocks or raises.
+        if method == "clarify" and owner is not None and (
+                self._clarify_line.withdraw_waiting(owner) or not self._clarify_line.shows(owner)):
+            return
         if method == "clarify" and self._clarify_state:
             state = self._clarify_state
             self._clarify_teardown()

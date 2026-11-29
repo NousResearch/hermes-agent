@@ -257,7 +257,7 @@ def call_unbounded(cli, connection, name, command):
     from hermes_cli.gateway_connection import CallStopped
     wake = cli._gateway_command_wait = threading.Event()  # set by Ctrl+C (cli_tui_mixin)
     from agent.memory_provider import spawn_context_thread
-    answering: list = []  # the clarify request id the panel is answering, while it is open
+    answering: list = []  # [request id, asking thread] of the clarify the panel answers, while it is open
     spawn_context_thread(_answer_choices, args=(cli, connection, wake, answering), name="hermes-command-choices").start()
     try:
         return connection.call_until("slash.exec", wake, session_id=cli.session_id, command=command)
@@ -269,7 +269,7 @@ def call_unbounded(cli, connection, name, command):
     finally:
         cli._gateway_command_wait = None
         if answering:  # the command is over: its picker must not keep the input
-            cli._withdraw_gateway_modal("clarify")
+            cli._withdraw_gateway_modal("clarify", owner=answering[1])
 
 
 def _answer_choices(cli, connection, wake, answering):
@@ -284,7 +284,7 @@ def _answer_choices(cli, connection, wake, answering):
         # ``request.cancel`` for the request the panel is answering (another viewer picked, or the gateway's
         # wait ended): close the panel, as GatewayAgent does for a turn's modal.
         if answering and payload.get("id") == answering[0]:
-            cli._withdraw_gateway_modal("clarify")
+            cli._withdraw_gateway_modal("clarify", owner=answering[1])
 
     state.request_listeners.append(withdrawn)
     try:
@@ -295,7 +295,7 @@ def _answer_choices(cli, connection, wake, answering):
                 for frame in asks:
                     events.queue.remove(frame)
             for frame in asks:
-                answering[:] = [frame["id"]]
+                answering[:] = [frame["id"], threading.get_ident()]
                 try:
                     reply = clarify_reply(cli._clarify_callback, frame["params"])
                 finally:

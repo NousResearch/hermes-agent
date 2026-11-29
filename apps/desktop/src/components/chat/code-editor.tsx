@@ -9,7 +9,7 @@ import { tryFormatJson } from '@/lib/json-format'
 import { cn } from '@/lib/utils'
 import { useTheme } from '@/themes/context'
 
-import { githubEditorTheme } from './code-editor-theme'
+import { githubEditorTheme } from '@hermes/shared/code-editor-theme'
 
 type FormatOutcome = { ok: true } | { ok: false; error: string }
 

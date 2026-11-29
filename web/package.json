@@ -18,6 +18,12 @@
     "check": "pnpm run typecheck && pnpm run test && pnpm run lint"
   },
   "dependencies": {
+    "@codemirror/commands": "6.11.1",
+    "@codemirror/lang-javascript": "6.2.5",
+    "@codemirror/lang-python": "6.2.1",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.43.14",
     "@hermes/shared": "workspace:*",
     "@nous-research/ui": "0.19.1",
     "@observablehq/plot": "0.6.17",

@@ -16,11 +16,28 @@
   height: calc(100dvh - 9rem);
 }
 
-.dashboard-workflows-code {
-  min-height: 14rem;
-  width: 100%;
-  padding: .75rem;
-  resize: vertical;
-  font: .875rem/1.6 var(--font-mono, monospace);
-  tab-size: 4;
+.dashboard-workflows .workflows-code { padding: 0; }
+
+.dashboard-workflow-code {
+  block-size: 100%;
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+.dashboard-workflows .workflows-tabs-list [role=tab] {
+  padding: .35rem .65rem;
+  border: 1px solid transparent;
+  border-radius: .375rem;
+  color: var(--ui-text-secondary);
+}
+
+.dashboard-workflows .workflows-tabs-list [data-state=active] {
+  border-color: var(--dt-border);
+  background: var(--dt-accent);
+  color: var(--dt-foreground);
+}
+
+.dashboard-workflows .workflows-tabs-list [role=tab]:focus-visible {
+  outline: 2px solid var(--dt-ring);
+  outline-offset: 2px;
 }

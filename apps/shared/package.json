@@ -13,6 +13,7 @@
     "./billing-policy": "./src/billing-policy.ts",
     "./charge-settlement": "./src/charge-settlement.ts",
     "./circular-buffer": "./src/circular-buffer.ts",
+    "./code-editor-theme": "./src/code-editor-theme.ts",
     "./color": "./src/color.ts",
     "./format": "./src/format.ts",
     "./fuzzy": "./src/fuzzy.ts",
@@ -58,6 +59,10 @@
     "@types/react": "19.3.0"
   },
   "dependencies": {
+    "@codemirror/language": "6.13.1",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.43.14",
+    "@lezer/highlight": "1.2.5",
     "@tanstack/react-query": "5.104.1",
     "radix-ui": "1.7.0",
     "react": "19.3.0"

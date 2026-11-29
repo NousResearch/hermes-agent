@@ -15,6 +15,7 @@ import { fetchJSON } from "@/lib/api";
 
 import "@hermes/shared/workflows/workflows.css";
 import "./workflows-dashboard.css";
+import { WorkflowCodeEditor } from "./workflow-code-editor";
 
 const icons: Record<string, typeof Workflow> = {
   calendar: Calendar, broadcast: Radio, code: Code, "git-branch": GitBranch,
@@ -37,16 +38,6 @@ const Combobox: WorkflowHost["Combobox"] = ({ id, value, onChange, options, plac
     <datalist id={list}>{options.map(option => <option key={option} value={option} />)}</datalist>
   </>;
 };
-
-const CodeEditor: WorkflowHost["CodeEditor"] = ({ ariaLabel, disabled, initialValue, onChange, onSave }) =>
-  <textarea aria-label={ariaLabel} className="workflows-dashboard-code" defaultValue={initialValue}
-    disabled={disabled} spellCheck={false} onChange={event => onChange(event.target.value)}
-    onKeyDown={event => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s" && onSave) {
-        event.preventDefault();
-        onSave();
-      }
-    }} />;
 
 /** Reuse the graph editor with the Dashboard's normal session, profile switcher, and chat route. */
 export default function WorkflowsPage() {
@@ -87,7 +78,7 @@ export default function WorkflowsPage() {
     Icon,
     Tip,
     Combobox,
-    CodeEditor,
+    CodeEditor: WorkflowCodeEditor,
   };
   return <div className="dashboard-workflows">
     <QueryClientProvider client={query}>

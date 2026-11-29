@@ -1,0 +1,97 @@
+"""A scratch directory stays until the worker recorded on the closing run is gone.
+
+``complete_task`` removes the scratch directory immediately after the card
+closes. The worker that just closed it is still running in that directory, so
+the removal has to wait. The dispatcher tick removes it once that process is
+no longer the one named on the run (#161501).
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_db_connect as kbc
+from hermes_cli import kanban_db_dispatch as kbd
+
+
+@pytest.fixture
+def conn(tmp_path, monkeypatch):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    db_path = kb.kanban_db_path(board="default")
+    kb._INITIALIZED_PATHS.discard(str(db_path.resolve()))
+    kb.init_db()
+    with kbc.connect() as c:
+        yield c
+
+
+def _scratch(conn, tid: str) -> Path:
+    ws = kb.workspaces_root() / tid
+    ws.mkdir(parents=True)
+    (ws / "note.txt").write_text("in progress", encoding="utf-8")
+    with kb.write_txn(conn):
+        conn.execute(
+            "UPDATE tasks SET workspace_kind='scratch', workspace_path=? WHERE id=?",
+            (str(ws), tid),
+        )
+    return ws
+
+
+def _kinds(conn, tid: str) -> list[str]:
+    return [row["kind"] for row in conn.execute(
+        "SELECT kind FROM task_events WHERE task_id=? ORDER BY id", (tid,),
+    )]
+
+
+def test_completion_keeps_scratch_while_its_worker_is_alive(conn):
+    tid = kb.create_task(conn, title="own card", assignee="coder")
+    assert kb.claim_task(conn, tid, claimer=kb._claimer_id()) is not None
+    run_id = kb._current_run_id(conn, tid)
+    kbd._set_worker_pid(conn, tid, os.getpid())
+    ws = _scratch(conn, tid)
+
+    assert kb.complete_task(conn, tid, result="done", expected_run_id=run_id) is True
+
+    assert (ws / "note.txt").read_text(encoding="utf-8") == "in progress"
+    assert "workspace_cleanup_deferred_worker" in _kinds(conn, tid)
+    assert "workspace_cleanup_finished" not in _kinds(conn, tid)
+    run = conn.execute(
+        "SELECT worker_pid FROM task_runs WHERE id=?", (run_id,),
+    ).fetchone()
+    assert run["worker_pid"] == os.getpid()
+
+
+def test_completion_removes_scratch_when_no_worker_is_alive(conn):
+    tid = kb.create_task(conn, title="idle card", assignee="coder")
+    assert kb.claim_task(conn, tid, claimer=kb._claimer_id()) is not None
+    ws = _scratch(conn, tid)
+
+    assert kb.complete_task(conn, tid, result="done") is True
+
+    assert not ws.exists()
+    assert "workspace_cleanup_deferred_worker" not in _kinds(conn, tid)
+
+
+def test_dispatcher_tick_removes_scratch_after_the_worker_exits(conn):
+    tid = kb.create_task(conn, title="finishing", assignee="coder")
+    assert kb.claim_task(conn, tid, claimer=kb._claimer_id()) is not None
+    run_id = kb._current_run_id(conn, tid)
+    kbd._set_worker_pid(conn, tid, os.getpid())
+    ws = _scratch(conn, tid)
+    assert kb.complete_task(conn, tid, result="done", expected_run_id=run_id) is True
+    assert ws.is_dir()
+
+    conn.execute(
+        "UPDATE task_runs SET worker_pid=? WHERE id=?",
+        (2**22 + 9, run_id),
+    )
+    kbd.reap_terminal_workers(conn)
+
+    assert not ws.exists()
+    assert "workspace_cleanup_finished" in _kinds(conn, tid)

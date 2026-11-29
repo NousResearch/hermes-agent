@@ -47,7 +47,9 @@ def _race_second_writer_into_first_writers_dump(monkeypatch, first, second, time
     loads the stale document and its dump is erased by ``first``'s
     stale dump. With the write lock, ``second`` blocks before its load,
     ``first``'s wait times out, and the two writes serialize."""
-    import utils as utils_mod
+    # Patch the names in the module that defines them: after the utils/
+    # facade split, _roundtrip_dump/_roundtrip_load live in utils.files.
+    import utils.files as utils_mod
 
     real_dump, real_load = utils_mod._roundtrip_dump, utils_mod._roundtrip_load
     first_at_dump, second_loaded = threading.Event(), threading.Event()

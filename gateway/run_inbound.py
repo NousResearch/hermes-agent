@@ -388,6 +388,12 @@ class GatewayInboundMixin(
             return None
         if _pending_clarify is None or self._refused_clarify(event, _pending_clarify.clarify_id):
             return None  # another member's message is their own message, not this clarify's answer
+        # The user is demonstrably present: refresh the wait window so a slow-but-active answer is
+        # never cut off mid-typing (#33567). Best-effort; a settled/unknown prompt is a no-op.
+        try:
+            _clarify_mod.touch_clarify_deadline(_pending_clarify.clarify_id)
+        except Exception:
+            logger.debug("clarify deadline touch failed", exc_info=True)
         _clarify_has_audio = bool(self._pending_event_audio_paths(event))
         _raw_clarify_reply = await self._prepare_clarify_reply_text(event)
 

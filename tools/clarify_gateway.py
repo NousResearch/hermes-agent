@@ -29,6 +29,11 @@ class _ClarifyEntry:
     awaiting_text: bool = False  # set when user picked "Other" or clarify is open-ended
     # Who may answer it from a chat (``gateway.approval_actor.clarify_refusal``).
     authority: Optional[dict] = None
+    # Activity-aware timeout (#33567): the wait window and its current monotonic deadline.
+    # ``touch_clarify_deadline`` refreshes the deadline whenever the user shows they are present
+    # (an inbound message, a keystroke in a client form), so a prompt cannot expire mid-answer.
+    timeout_seconds: Optional[float] = None
+    deadline: Optional[float] = None
 
 
 _lock = threading.RLock()
@@ -76,8 +81,14 @@ def wait_for_response(clarify_id: str, timeout: float) -> Optional[str]:
         touch_activity_if_due = None
     from tools.interrupt import is_interrupted
     deadline = None if timeout is None or float(timeout) <= 0.0 else time.monotonic() + float(timeout)
+    with _lock:
+        # Publish the window on the entry so ``touch_clarify_deadline`` can extend a live wait.
+        entry.timeout_seconds = None if deadline is None else float(timeout)
+        entry.deadline = deadline
     activity_state = {"last_touch": time.monotonic(), "start": time.monotonic()}
     while True:
+        with _lock:
+            deadline = entry.deadline
         remaining = 1.0 if deadline is None else deadline - time.monotonic()
         if remaining <= 0 or entry.event.wait(timeout=min(1.0, remaining)):
             break
@@ -112,6 +123,26 @@ def resolve_gateway_clarify(clarify_id: str, response: str) -> bool:
             return False
         entry.response = str(response) if response is not None else ""
         entry.event.set()
+        return True
+
+
+def touch_clarify_deadline(clarify_id: str, timeout: Optional[float] = None) -> bool:
+    """Extend a pending clarify's deadline because the user is present (#33567).
+
+    Any sign of life — an inbound chat message, an adapter button interaction, a keystroke in a
+    client form — refreshes the window, so a prompt never expires while the user is answering it.
+    The window is the one ``wait_for_response`` published on the entry (or *timeout* when given);
+    an unlimited wait (``timeout <= 0``) is left alone. False when the entry is unknown or already
+    settled, so callers can ignore the result.
+    """
+    with _lock:
+        entry = _entries.get(clarify_id)
+        if entry is None or entry.event.is_set():
+            return False
+        window = timeout if timeout is not None else entry.timeout_seconds
+        if window is None or float(window) <= 0.0:
+            return False
+        entry.deadline = time.monotonic() + float(window)
         return True
 
 

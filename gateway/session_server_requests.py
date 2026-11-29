@@ -25,12 +25,15 @@ _POLL_S = 0.25
 
 
 class _Pending:
-    __slots__ = ("event", "events", "locked", "method", "params", "qids", "replay", "result", "session_id", "value")
+    __slots__ = ("activity", "event", "events", "locked", "method", "params", "qids", "replay", "result", "session_id", "value")
 
     def __init__(self, session_id, qids=None, events=None, method=None, params=None, replay=True):
         self.event = threading.Event()
         self.session_id = session_id
         self.method = method
+        # Bumped by every ``clarify.lock``: the wait loop restarts its window on it, so a user
+        # filling a multi-question form is never cut off mid-answer (#33567).
+        self.activity = 0
         # The frame's params as sent, so a viewer that reconnects gets the request again; ``replay`` False
         # for an automatic window request (a preview click), which a second delivery would run twice.
         self.params = params or {}
@@ -171,6 +174,7 @@ def lock_answer(request_id, question_id, answer, *, session_ok=lambda session_id
         if question_id not in pending.qids:
             raise ValueError(question_id)
         pending.locked[question_id] = answer
+        pending.activity += 1  # an answered question restarts the timeout window (#33567)
         remaining = [qid for qid in pending.qids if qid not in pending.locked]
         if not remaining:
             _open.pop(request_id, None)
@@ -191,9 +195,14 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
     from gateway import session_prompt_hooks
     hooked = session_prompt_hooks.request_opened(events, session_id, request_id, method, pending.params, replay)
     waited = 0.0
+    seen_activity = pending.activity
     reason = "timeout"
     while not pending.event.wait(_POLL_S):
         waited += _POLL_S
+        if pending.activity != seen_activity:
+            # The user locked an answer: they are present, so the window restarts (#33567).
+            seen_activity = pending.activity
+            waited = 0.0
         if cancelled():
             reason = "interrupted"
             break

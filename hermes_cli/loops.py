@@ -700,6 +700,11 @@ def _saved_heartbeat_line(hb: Any) -> str:
     return f"⏸ Loop ({hb.status}, {every}{fired}): {hb.prompt}"
 
 
+def heartbeat_control_output(heartbeat: Any, word: str) -> str:
+    """Apply ``pause | resume | stop`` to a saved heartbeat (``HeartbeatManager``) and say what happened."""
+    return _HEARTBEAT_CONTROLS[word](heartbeat)
+
+
 def _heartbeat_control(mgr: LoopManager, heartbeat: Any, word: str) -> Optional[dict[str, Any]]:
     """``/loop <word>`` applied to the session's heartbeat, or None when the loop row answers it."""
     if heartbeat is None or not heartbeat.has_heartbeat():
@@ -793,6 +798,7 @@ __all__ = [
     "dispatch_loop_command",
     "format_interval",
     "goal_blocks_loop_tick",
+    "heartbeat_control_output",
     "list_active_loops",
     "load_loop",
     "migrate_loop_to_session",

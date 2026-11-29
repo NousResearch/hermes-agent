@@ -27,7 +27,7 @@ _CONTROL_COMMANDS = frozenset({'title'})
 # local session: goal/loop/heartbeat state on the session's row, the review/refine forks of its
 # cached agent, the /debug summary upload, /blueprint's job creation, /pause's global estop sentinel. A turn the handler would have
 # pushed onto the adapter FIFO comes back as a ``send`` directive (gateway/session_command_sink.py).
-_HANDLER_CONTROLS = frozenset({'goal', 'loop', 'heartbeat', 'review', 'refine', 'debug', 'curator',
+_HANDLER_CONTROLS = frozenset({'goal', 'loop', 'review', 'refine', 'debug', 'curator',
                                'login', 'autoprune', 'pause'})
 # Idle-path commands the messaging gateway answers by rewriting the turn (``_hm_cmd_<name>``,
 # gateway/run_inbound.py): the rewritten text is returned as the client's ``send`` directive.
@@ -50,8 +50,8 @@ _INFO_READS = frozenset({'toolsets', 'platforms'})
 # send /cron there) answers its reads, prompts and interrupts one request at a time with a deadline, and a
 # /cron run lasts as long as its job, so it keeps main's refusal whichever surface created the session.
 _OWNER_COMMANDS = frozenset({'cron'})
-# Commands that move the session's goal/loop/heartbeat state: every viewer's cards repaint after them.
-_AUTOMATION_COMMANDS = frozenset({'goal', 'loop', 'heartbeat'})
+# Commands that move the session's goal/loop state (a saved heartbeat answers to /loop too): every viewer's cards repaint after them.
+_AUTOMATION_COMMANDS = frozenset({'goal', 'loop'})
 
 # Kanban verbs that only read the board. ``create`` would also subscribe the LOCAL chat to
 # messaging notifications, and every other verb mutates the board.

@@ -359,7 +359,11 @@ _NAME_STUB_DESCRIPTION = (f"Deferred tool: load its parameters with `{TOOL_DESCR
 
 def name_stub_schemas(deferrable: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """One name-only stub per deferred tool, in catalog order (stable bytes across turns)."""
-    return [_bridge_schema(name, _NAME_STUB_DESCRIPTION, {}, [])
+    # No ``properties`` key: an empty one reads to a grammar as "no keys allowed", so the
+    # arguments would arrive as ``{}``. An open object lets them through to the bridge.
+    return [{"type": "function", "function": {
+        "name": name, "description": _NAME_STUB_DESCRIPTION,
+        "parameters": {"type": "object", "additionalProperties": True}}}
             for name in _tool_def_names(deferrable) if name]
 
 

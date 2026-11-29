@@ -58,8 +58,9 @@ def test_on_declares_each_deferred_name_after_the_bridge():
                      "cronjob_manage", "process_manage"]
     stubs = [t for t in result.tool_defs if is_name_stub(t)]
     assert [t["function"]["name"] for t in stubs] == ["cronjob_manage", "process_manage"]
-    # A stub never leaks the real schema: it is a free-form object like tool_call's arguments.
-    assert all(t["function"]["parameters"] == {"type": "object", "properties": {}, "required": []}
+    # A stub never leaks the real schema, and declares no (empty) properties: a grammar reads
+    # ``properties: {}`` as "no keys", which would strip the arguments to ``{}``.
+    assert all(t["function"]["parameters"] == {"type": "object", "additionalProperties": True}
                for t in stubs)
 
 

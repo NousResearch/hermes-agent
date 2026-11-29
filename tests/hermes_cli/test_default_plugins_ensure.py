@@ -748,3 +748,15 @@ def test_start_waits_for_a_provider_default_but_not_for_a_platform_default(tmp_p
     assert (home / "plugins" / "chatplat").is_dir()
     assert default_plugins._recorded(home) == {"chatplat", "memprov"}
     assert not list((home / "cache").glob("default-plugins.result-*.json")), "a result nobody reads was left"
+
+
+def test_the_ensure_child_answers_once_when_platform_defaults_go_on_installing(tmp_path, monkeypatch):
+    """Its early answer is the run's only result: a final write after it would land beside an ensure that
+    may already have read and removed the answer, a file nobody reads."""
+    platform = entry_from_mapping({**_entry_dict("chatplat"), "category": "platform"}, "chatplat")
+    home = _setup_env(tmp_path, monkeypatch, [platform], [{"entries": [_entry_dict("chatplat")]}])
+    monkeypatch.setattr(lcm_migrate, "_install_into", _fake_install_into([]))
+    assert default_plugins._ensure_child_work("run-once", None, say=lambda _m: None) == 0
+    result = json.loads(default_plugins._result_path(home, "run-once").read_text(encoding="utf-8"))
+    assert result == {"run_id": "run-once", "installed": [], "owed": [], "background": ["chatplat"]}
+    assert default_plugins._recorded(home) == {"chatplat"}

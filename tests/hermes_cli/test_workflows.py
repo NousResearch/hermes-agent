@@ -122,12 +122,56 @@ def test_active_process_has_one_owner(tmp_path, action, outcome):
         else:
             store.request(run["id"], action)
             child.wait(timeout=5)
-        assert store.read(run["id"])["status"] == outcome
+        final = store.read(run["id"])
+        assert final["status"] == outcome
+        assert "execution_outcome" not in final["nodes"]["work"]
         assert (directory / "calls").read_text().splitlines() == ["start"]
     finally:
         if child.poll() is None:
             child.kill()
             child.wait(timeout=5)
+
+
+@pytest.mark.parametrize("settlement", ["completed", "cancelled", "interrupted"])
+def test_agent_settlement_preserves_known_completion_on_cancel(tmp_path, monkeypatch, settlement):
+    from hermes_cli.workflows.steps import StepInterrupted
+
+    store = Store(tmp_path)
+    store.save(document(
+        [step("first", "agent", profile="default", prompt="First"),
+         step("successor", "agent", profile="default", prompt="Successor")],
+        [edge("trigger", "first"), edge("first", "successor")],
+    ))
+    run, _ = store.admit("workflow", {}, "manual")
+    calls = []
+
+    def agent(home, config, data, identity, cancelled, checkpoint):
+        calls.append(config["prompt"])
+        if config["prompt"] == "First":
+            checkpoint(session_id="first-session", profile="default", admission="first-admission")
+            if settlement != "completed":
+                store.request(run["id"], "cancel")
+            if settlement == "interrupted":
+                raise StepInterrupted("The terminal receipt is unknown")
+        return {"response": "agent result"}
+
+    monkeypatch.setattr("hermes_cli.workflows.steps.agent", agent)
+    assert advance(tmp_path, run["id"])
+    final = Store(tmp_path).read(run["id"])
+    assert final["status"] == settlement
+    assert final["control"] is None
+    node = final["nodes"]["first"]
+    assert (node["session_id"], node["profile"], node["admission"]) == ("first-session", "default", "first-admission")
+    assert node.get("execution_outcome") == ("completed_before_settlement" if settlement == "cancelled" else None)
+    if settlement == "completed":
+        assert node["status"] == "done"
+        assert node["output"] == {"response": "agent result"}
+        assert calls == ["First", "Successor"]
+    else:
+        assert node["status"] == settlement
+        assert "output" not in node and "port" not in node
+        assert "successor" not in final["nodes"]
+        assert calls == ["First"]
 
 
 def test_dashboard_save_run_schedule_and_owner_scope(tmp_path):

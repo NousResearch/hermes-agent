@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 
 import type { Run, Workflow } from '@hermes/shared/workflows/model'
@@ -187,6 +187,38 @@ it('configures triggers from their nodes and starts a test at the requested entr
       path: `/api/workflows/${saved!.id}/test-runs?profile=career`,
       body: expect.objectContaining({ trigger: webhook.id })
     })))
+  } finally {
+    view.unmount()
+    query.clear()
+  }
+})
+
+
+it('shows a known step completion in the history of a cancelled run', async () => {
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const graph: Workflow = { id: 'intake', name: 'Intake', scenario: { version: 1, steps: [
+    { id: 'trigger', kind: 'trigger', config: {} },
+    { id: 'agent', kind: 'agent', config: { title: 'Check request', profile: 'career', prompt: 'Check this request' } }
+  ], edges: [{ source: 'trigger', target: 'agent', sourceHandle: 'out' }] } }
+  const run: Run = { id: 'cancelled-run', status: 'cancelled', source: 'manual', definition: graph, created: 1,
+    payload: {}, nodes: { agent: { status: 'cancelled', execution_outcome: 'completed_before_settlement',
+      session_id: 'agent-session', profile: 'career' } } }
+  request.mockImplementation(async ({ path }) => {
+    const route = path.split('?')[0]
+    if (route === '/api/workflows') return [graph]
+    return route.endsWith(`/runs/${run.id}`) ? run : [run]
+  })
+  const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
+  try {
+    await screen.findByRole('option', { name: 'Intake' })
+    fireEvent.change(screen.getByLabelText('Saved workflows'), { target: { value: graph.id } })
+    fireEvent.click(screen.getByRole('button', { name: 'Run history' }))
+    const history = within(screen.getByRole('region', { name: 'Run history' }))
+    await history.findByRole('option', { name: /cancelled/ })
+    fireEvent.change(history.getByLabelText('Run to inspect'), { target: { value: run.id } })
+    expect(await history.findByText('Cancelled · execution completed')).toBeTruthy()
+    expect(history.getByRole('button', { name: 'Open session' })).toBeTruthy()
+    expect(history.queryByText('Output', { exact: true })).toBeNull()
   } finally {
     view.unmount()
     query.clear()

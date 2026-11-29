@@ -178,8 +178,8 @@ def _run_one(home, store, state, step, data, cancelled):
     """Execute a prepared node and settle its checkpoint.
 
     The completion transaction rereads operator controls before it commits the
-    result. A confirmed cancel wins over a late result. Unknown outcomes remain
-    interrupted so operators know to check for side effects.
+    result. Cancellation stops the graph even after an external step returns.
+    The checkpoint records any known completion. Unknown outcomes remain interrupted.
     """
     run_id, key = state["id"], step["id"]
 
@@ -187,8 +187,10 @@ def _run_one(home, store, state, step, data, cancelled):
         """Expose session metadata while the agent step is still running."""
         store.change(run_id, lambda current: current["nodes"][key].update(fields))
 
+    completed_execution = False
     try:
         port, output = _execute(home, state, step, data, cancelled, checkpoint)
+        completed_execution = step["kind"] in ("agent", "script")
         json_text(output)
         result = {"status": "done", "port": port, "output": output}
     except (ValueError, OSError, RuntimeError) as exc:
@@ -202,11 +204,14 @@ def _run_one(home, store, state, step, data, cancelled):
 
     def finish(current):
         """Settle the node against the latest control state under the store's write lock."""
+        row = current["nodes"][key]
         if current["control"] == "cancel" and result["status"] != "interrupted":
-            current["nodes"][key].update(status="cancelled", finished=time.time(), awaiting=False)
+            row.update(status="cancelled", finished=time.time(), awaiting=False)
+            if completed_execution:
+                row["execution_outcome"] = "completed_before_settlement"
             _control(current)
             return
-        current["nodes"][key].update(result, finished=time.time(), awaiting=False)
+        row.update(result, finished=time.time(), awaiting=False)
         if result["status"] != "done":
             current.update(status=result["status"], wake=None, control=None)
 

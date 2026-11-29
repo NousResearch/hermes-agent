@@ -47,10 +47,12 @@ even if the workflow belongs to a different profile.
    its recorded output port. A node with zero live incoming edges is skipped.
    Independent ready branches can progress while another branch waits.
 4. `runner._run_one()` rechecks controls when it commits the outcome. A confirmed
-   cancel takes precedence over a late result. An unknown external outcome
-   remains interrupted. After restart, recovery can continue completed
-   checkpoints and due waits. A lost worker that left an active node is
-   recorded as interrupted for operator review.
+   cancel stops the graph. If an agent or script already returned successfully,
+   the cancelled node records `execution_outcome: completed_before_settlement`
+   alongside any session or admission reference. The result payload is discarded.
+   An unknown external outcome remains interrupted. After restart, recovery can
+   continue completed checkpoints and due waits. A lost worker that left an
+   active node is recorded as interrupted for operator review.
 
 The store keeps the current run status, the next wake time, and the JSON
 checkpoint in one SQLite transaction. Approval decisions write the

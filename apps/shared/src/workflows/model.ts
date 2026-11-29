@@ -58,6 +58,7 @@ export type TestPins = Record<string, TestPin>
 /** One step's checkpoint. Parents are the IDs that supplied its live inputs. */
 export interface RunNode {
   status: string
+  execution_outcome?: 'completed_before_settlement'
   parents?: string[]
   profile?: string
   output?: unknown
@@ -109,7 +110,8 @@ export function stepOutcome(node?: RunNode): string {
     case 'delay': return 'Waiting'
     case 'running': return 'Running'
     case 'failed': return 'Failed'
-    case 'cancelled': return 'Cancelled'
+    case 'cancelled':
+      return node.execution_outcome === 'completed_before_settlement' ? 'Cancelled · execution completed' : 'Cancelled'
     case 'interrupted': return 'Interrupted'
     default: return 'Pending'
   }

@@ -1626,6 +1626,38 @@ def _ensure_fts_schema(holder: StoreHolder, cursor: sqlite3.Cursor, table_name: 
         return False
 
 
+def _canonical_tables_pass_integrity_check(conn: sqlite3.Connection) -> bool:
+    """True when canonical base tables (``sessions``, ``messages``) pass ``PRAGMA integrity_check(table)``.
+
+    Requires SQLite >= 3.42.0 where ``PRAGMA integrity_check(table_name)`` scopes the check to
+    that table (excluding FTS5 shadow tables). Fails closed (False) on older SQLite or on any
+    error/non-'ok' row (#149585).
+    """
+    if conn is None or sqlite3.sqlite_version_info < (3, 42, 0):
+        return False
+    try:
+        for table in ("sessions", "messages"):
+            rows = conn.execute(f"PRAGMA integrity_check({table})").fetchall()
+            if len(rows) != 1 or rows[0][0] != "ok":
+                return False
+        return True
+    except sqlite3.DatabaseError:
+        return False
+
+
+def _fts_attributed_error(table: str, exc: sqlite3.DatabaseError) -> sqlite3.DatabaseError:
+    """Wrap an unattributed corruption error as FTS-scoped once canonical tables are proven intact."""
+    from storage_errors import SQLITE_CORRUPT_VTAB
+
+    wrapped = sqlite3.DatabaseError(f"fts5: corrupt {table} ({exc})")
+    try:
+        wrapped.sqlite_errorcode = SQLITE_CORRUPT_VTAB
+        wrapped.sqlite_errorname = "SQLITE_CORRUPT_VTAB"
+    except AttributeError:
+        pass
+    return wrapped
+
+
 def _is_fts_write_corruption_error(exc: sqlite3.DatabaseError) -> bool:
     """Corruption SQLite identifies as FTS-scoped (SQLITE_CORRUPT_VTAB, or an ``fts5:``
     report naming ``messages_fts*`` on builds without result codes); a bare malformed

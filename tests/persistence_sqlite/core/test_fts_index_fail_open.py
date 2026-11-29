@@ -253,3 +253,62 @@ def test_quarantine_while_detach_waits_commits_nothing(tmp_path, monkeypatch):
     finally:
         db.close()
         reset_storage_state(db_path)
+
+
+class _BareCorruptError(sqlite3.DatabaseError):
+    sqlite_errorcode = sqlite3.SQLITE_CORRUPT
+
+
+def test_bare_corrupt_on_fts_search_does_not_quarantine_when_base_tables_ok(tmp_path):
+    """#149585: bare SQLITE_CORRUPT from an FTS5 MATCH must not quarantine state.db when canonical tables pass integrity_check."""
+    from persistence.sqlite._state.health import STORAGE_OK, reset_storage_state, storage_state
+    from persistence.sqlite.conversation._store import search as search_mod
+    from storage_errors import is_fts_scoped_corruption_error
+
+    db_path = tmp_path / "state.db"
+    reset_storage_state(db_path)
+    db = StoreHolder(db_path)
+    try:
+        create_session(db, "s1", source="whatsapp")
+        append_message(db, "s1", "user", "hello trigram needle world")
+
+        bare_exc = _BareCorruptError("database disk image is malformed")
+        with db._read_ctx() as conn:
+            attributed = search_mod._attribute_ranked_corruption(conn, "messages_fts_trigram", "needle", "date", bare_exc)
+        assert is_fts_scoped_corruption_error(attributed) is True
+        assert storage_state(db_path) == STORAGE_OK
+
+        # Canonical writes must continue working
+        append_message(db, "s1", "assistant", "still writable")
+        assert storage_state(db_path) == STORAGE_OK
+    finally:
+        db.close()
+        reset_storage_state(db_path)
+
+
+def test_bare_corrupt_on_write_detaches_fts_when_base_tables_ok(tmp_path):
+    """#149585: bare SQLITE_CORRUPT during a write detaches FTS rather than quarantining when canonical tables are intact."""
+    from persistence.sqlite._state.health import STORAGE_OK, reset_storage_state, storage_state
+
+    db_path = tmp_path / "state.db"
+    reset_storage_state(db_path)
+    db = StoreHolder(db_path)
+    try:
+        create_session(db, "s1", source="whatsapp")
+        bare_exc = _BareCorruptError("database disk image is malformed")
+        attempts = {"n": 0}
+
+        def _flaky_op(conn):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise bare_exc
+            conn.execute("SELECT 1")
+
+        db._execute_write(_flaky_op)
+        assert attempts["n"] == 2
+        assert db._fts_stale is True
+        assert storage_state(db_path) == STORAGE_OK
+        append_message(db, "s1", "user", "write succeeds after FTS detach")
+    finally:
+        db.close()
+        reset_storage_state(db_path)

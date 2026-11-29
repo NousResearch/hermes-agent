@@ -64,8 +64,8 @@ from storage_errors import is_malformed_db_error, is_sqlite_lock_error
 from storage_user_copy import set_last_init_error
 
 from ._schema import (
-    _enter_fts_fail_open, _fts_table_probe, _init_schema, _is_fts_write_corruption_error,
-    _try_incremental_merge_fts, declared_schema_drift,
+    _canonical_tables_pass_integrity_check, _enter_fts_fail_open, _fts_attributed_error, _fts_table_probe,
+    _init_schema, _is_fts_write_corruption_error, _try_incremental_merge_fts, declared_schema_drift,
 )
 
 # Pre-split logger identity so log filtering/capture is unchanged.
@@ -929,8 +929,17 @@ class StoreHolder:
                     # rows are intact: detach the derived indexes atomically and retry (never rebuild here).
                     if _enter_fts_fail_open(self, exc, deadline=deadline, patience_s=patience_s):
                         continue
-                    # What survives both checks is structural damage: quarantine.
+                    # What survives both checks is structural damage — unless FTS is enabled and the
+                    # canonical base tables still pass integrity_check (#149585).
                     if self._is_structural_corruption_error(exc):
+                        if self._fts_enabled:
+                            with self._lock:
+                                base_ok = _canonical_tables_pass_integrity_check(self._conn)
+                            if base_ok and _enter_fts_fail_open(
+                                self, _fts_attributed_error("messages_fts", exc),
+                                deadline=deadline, patience_s=patience_s,
+                            ):
+                                continue
                         self._halt_db_corrupt(exc)
                 raise
 

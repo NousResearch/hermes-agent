@@ -11,9 +11,12 @@ from persistence.sqlite._state.common import fts_rebuild_admission
 from persistence.sqlite._state.errors import _DISK_IO_ERROR_MARKER
 from persistence.sqlite._state.health import note_storage_error
 from sqlite_support import routed_sessions_setting
-from storage_errors import is_fts_scoped_corruption_error, is_malformed_db_error
+from storage_errors import classify_persistence_error, is_fts_scoped_corruption_error, is_malformed_db_error
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite._schema import _enter_fts_fail_open, _mark_fts_detached, _present_fts_tables
+from persistence.sqlite._schema import (
+    _canonical_tables_pass_integrity_check, _enter_fts_fail_open, _fts_attributed_error,
+    _mark_fts_detached, _present_fts_tables,
+)
 from persistence.sqlite._schema_ddl import (
     FTS_STALE_KEY, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_EXCLUDED_SOURCES, fts_trigram_session_sql,
 )
@@ -488,22 +491,29 @@ def _attribute_ranked_corruption(
     For that case only, re-ask the index on the same connection without the sort, which keeps the
     extended code. A disk I/O error from that probe raises ``_RankProbeIoerr`` for a replay; any other
     outcome keeps *exc*, so damage the index does not reproduce fails closed."""
-    if order_by_sql != _FTS_RANK_ORDER_BY or getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_CORRUPT:
+    if is_fts_scoped_corruption_error(exc) or classify_persistence_error(exc) != "corrupt":
         return exc
-    try:
-        # bm25() is refused inside an aggregate, so stream the rows.
-        for _ in conn.execute(f"SELECT bm25({table}) FROM {table} WHERE {table} MATCH ?", (match_query,)):
-            pass
-    except sqlite3.OperationalError as probe_exc:
-        if _DISK_IO_ERROR_MARKER in str(probe_exc).lower():
-            raise _RankProbeIoerr(probe_exc, exc) from probe_exc  # _read_retrying_ioerr replays the read
-        logger.debug("%s rank-corruption probe could not run; keeping the original error", table, exc_info=True)
-    except sqlite3.DatabaseError as probe_exc:
-        if is_fts_scoped_corruption_error(probe_exc):
-            logger.warning("%s ranked MATCH reported bare SQLITE_CORRUPT; the index alone reports %s, "
-                           "so this is index damage, not a corrupt state.db", table, probe_exc)
-            return probe_exc
-        logger.debug("%s rank-corruption probe failed another way; keeping the original error", table, exc_info=True)
+    if order_by_sql == _FTS_RANK_ORDER_BY and getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_CORRUPT:
+        try:
+            # bm25() is refused inside an aggregate, so stream the rows.
+            for _ in conn.execute(f"SELECT bm25({table}) FROM {table} WHERE {table} MATCH ?", (match_query,)):
+                pass
+        except sqlite3.OperationalError as probe_exc:
+            if _DISK_IO_ERROR_MARKER in str(probe_exc).lower():
+                raise _RankProbeIoerr(probe_exc, exc) from probe_exc  # _read_retrying_ioerr replays the read
+            logger.debug("%s rank-corruption probe could not run; keeping the original error", table, exc_info=True)
+        except sqlite3.DatabaseError as probe_exc:
+            if is_fts_scoped_corruption_error(probe_exc):
+                logger.warning("%s ranked MATCH reported bare SQLITE_CORRUPT; the index alone reports %s, "
+                               "so this is index damage, not a corrupt state.db", table, probe_exc)
+                return probe_exc
+            logger.debug("%s rank-corruption probe failed another way; checking canonical tables", table, exc_info=True)
+    # Bare SQLITE_CORRUPT on an FTS MATCH (e.g. trigram inverted index mismatch across SQLite
+    # versions) must not quarantine state.db when canonical base tables pass integrity_check (#149585).
+    if _canonical_tables_pass_integrity_check(conn):
+        logger.warning("%s MATCH reported %s, but canonical base tables pass integrity_check; "
+                       "classifying as FTS index damage, not structural state.db corruption", table, exc)
+        return _fts_attributed_error(table, exc)
     return exc
 
 

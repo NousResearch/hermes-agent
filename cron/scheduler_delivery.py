@@ -706,7 +706,11 @@ def _resolve_single_delivery_target(
         chat_id, thread_id, resolution_error = resolve_send_target(
             platform_key, rest, pass_unresolved_references=True)
         if resolution_error:
-            logger.warning("Invalid cron delivery target %r: %r", deliver_value, resolution_error)
+            # Recorded in the run result, not only logged: another target reaching its chat must not
+            # hide this one (a saved route to a platform that left core carries its install command).
+            logger.warning("Invalid cron delivery target '%s': %s", deliver_value, resolution_error)
+            if skipped is not None:
+                skipped.append(f"delivery target '{deliver_value}' skipped: {resolution_error}")
             return None
         # Chat-only target on the origin chat adopts the origin lane where it is a durable place
         # (Telegram topic, Slack thread); Matrix/Mattermost threads are per-message ids -> top-level.

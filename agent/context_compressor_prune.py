@@ -15,6 +15,8 @@ import logging
 import re
 from typing import Any, Optional
 
+from agent.message_metadata import is_unread_excerpt, mark_unread_excerpt
+
 logger = logging.getLogger("agent.context_compressor")
 # Reclaim gate on an already-expired provider cache: there is no cache break to amortize.
 _COLD_CACHE_MIN_RECLAIM_TOKENS = 16_000
@@ -96,8 +98,6 @@ _JSON_ENVELOPE_TOOLS = frozenset({"terminal", "execute_code"})
 # Head and tail kept from an unread tool result that the pressure pass must still demote. Large enough to
 # carry the shape of the output (headers, the first rows, the final error), small enough to fit the tail share.
 _UNREAD_STUB_EXCERPT_CHARS = 600
-# Opens every excerpt: a later pass in the same prune must not excerpt (or one-line) an excerpt again.
-_UNREAD_EXCERPT_OPEN = "\n--- begin excerpt ---\n"
 
 
 def tool_output_text(tool_name: str, content: str) -> str:
@@ -135,7 +135,7 @@ def unread_excerpt_stub(tool_name: str, tool_args: str, content: str) -> str:
         f"{summary} — the full output was demoted unread; its first {_UNREAD_STUB_EXCERPT_CHARS:,} and last "
         f"{_UNREAD_STUB_EXCERPT_CHARS:,} chars follow. Re-read the rest from the source (or page it with a "
         f"narrower command) rather than re-running this call."
-        f"{_UNREAD_EXCERPT_OPEN}{head}\n--- end of head / start of tail ---\n{tail}\n--- end excerpt ---"
+        f"\n--- begin excerpt ---\n{head}\n--- end of head / start of tail ---\n{tail}\n--- end excerpt ---"
     )
 
 class ProactivePruneMixin:
@@ -377,9 +377,9 @@ class ProactivePruneMixin:
         demotion instead: an unread round over the hard share must still give way."""
         cc = _cc()
         msg = result[idx]
-        content = msg.get("content", "")
-        if isinstance(content, str) and _UNREAD_EXCERPT_OPEN in content:
+        if is_unread_excerpt(msg):
             return False
+        content = msg.get("content", "")
         tool_name, tool_args = call_id_to_tool.get(msg.get("tool_call_id", ""), ("unknown", ""))
         if (
             msg.get("role") == "tool" and cc._is_demotable_text(content, min_prune_chars)
@@ -387,6 +387,7 @@ class ProactivePruneMixin:
             and len(excerpt := unread_excerpt_stub(tool_name, tool_args, content)) < len(content)
         ):
             result[idx] = {**msg, "content": excerpt}
+            mark_unread_excerpt(result[idx])
             return True
         return cls._demote_tool_result_at(result, idx, call_id_to_tool, min_prune_chars, protected_skills)
 

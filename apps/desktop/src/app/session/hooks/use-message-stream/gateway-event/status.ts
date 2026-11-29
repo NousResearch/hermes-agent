@@ -28,9 +28,12 @@ import { clearActiveSessionTodos } from '@/store/todos'
 
 import type { GatewayEventContext } from './types'
 
-/** The session a notice frame came from, scoped by its (connection, profile) backend. */
-function noticeOwner({ event, sessionId }: GatewayEventContext): NoticeOwner {
-  return { backend: registryBackendScopeKey(event.connectionId ?? null, event.profile ?? null), sessionId }
+/** The session a notice frame names (never the routed/focused one), scoped by its (connection, profile) backend. */
+function noticeOwner({ event, explicitSid }: GatewayEventContext): NoticeOwner {
+  return {
+    backend: registryBackendScopeKey(event.connectionId ?? null, event.profile ?? null),
+    sessionId: explicitSid || null
+  }
 }
 
 /** A `scope: 'session'` clear withdraws only its own session's claim; any other clear is for everyone. */

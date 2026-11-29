@@ -318,3 +318,26 @@ def test_a_child_compaction_reads_the_brief_instead_of_writing_it():
     seamed, _ = _child_compaction_cost(register=True)
     # Everything but the short TASK line is read: within 1% of the whole brief.
     assert brief_tokens * 0.99 <= plain - seamed <= brief_tokens
+
+
+# ── The seam registry is a plain dict an engine writes directly ─────────────
+
+
+def test_an_engine_replaces_a_dict_key_with_its_own_seam():
+    """No plugin hook: an engine swaps a key in CACHE_SEAMS for its own stable text."""
+    old = "an older summary layer " * 40
+    new = "the replacement summary layer " * 40
+    prompt_cache_boundary.CACHE_SEAMS[old] = "engine-v1"
+    assert is_cache_seam(old)
+
+    del prompt_cache_boundary.CACHE_SEAMS[old]
+    prompt_cache_boundary.CACHE_SEAMS[new] = "engine-v2"
+    assert not is_cache_seam(old)
+    assert is_cache_seam(new)
+
+    planned = apply_anthropic_cache_control(
+        [{"role": "system", "content": SYSTEM},
+         {"role": "user", "content": [{"type": "text", "text": new}, {"type": "text", "text": "volatile"}]}],
+        static_system_prefix=STATIC,
+    )
+    assert "cache_control" in planned[1]["content"][0]

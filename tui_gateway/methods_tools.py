@@ -357,8 +357,8 @@ def _(rid, params: dict) -> dict:
     # (Ink prints ``message`` and re-invokes with confirm=true, or flips the config).
     if not bool(params.get("confirm", False)) and _mcp_reload_confirm_required():
         message = (
-            "⚠️  /reload-mcp invalidates the prompt cache (next message re-sends full input tokens). "
-            "Reply `/reload-mcp now` to proceed, or `/reload-mcp always` to proceed and "
+            "⚠️  /reload mcp invalidates the prompt cache (next message re-sends full input tokens). "
+            "Reply `/reload mcp now` to proceed, or `/reload mcp always` to proceed and "
             "silence this prompt permanently.")
         return _ok(rid, {"status": "confirm_required", "message": message})
     if session and _session_uses_compute_host(session):
@@ -371,7 +371,7 @@ def _(rid, params: dict) -> dict:
     _mcp_agent, _mcp_lifecycle, _mcp_discovery = (
         _tools_mod("tools.mcp_tool_agent"), _tools_mod("tools.mcp_tool_lifecycle"), _tools_mod("tools.mcp_tool_discovery"))
     global _mcp_reload_gen, _mcp_reload_loaded_rev
-    # Revision the CALLER wants loaded; empty on legacy clients / manual /reload-mcp
+    # Revision the CALLER wants loaded; empty on legacy clients / manual /reload mcp
     # (generation-only coalescing).
     req_rev = str(params.get("rev") or "")
 
@@ -477,7 +477,8 @@ def _(rid, params: dict) -> dict:
 
 
 def _dispatch_quick(rid, params, session, name, arg):
-    qc = _load_cfg().get("quick_commands", {}).get(name)
+    quick = _load_cfg().get("quick_commands", {}) or {}
+    qc = quick.get(_tools_mod("hermes_cli.commands").registered_command_key(quick, name))  # exact spelling first
     if qc is None:
         return None
     if qc.get("type") == "exec":
@@ -718,7 +719,7 @@ def _cmd_focus(rid, params, session, name, arg):
     display = display if isinstance(display, dict) else {}
     action, target = fv.resolve_focus_arg(arg, cur := bool(display.get("focus_view", False)))
     if action == "usage":
-        return _err(rid, 4004, "usage: /focus [on|off|status]")
+        return _err(rid, 4004, "usage: /verbose focus [on|off|status]")
     if action == "status":
         saved = display.get("focus_saved_tool_progress") or _load_tool_progress_mode()
         return _exec_out(rid, fv.format_focus_status(cur, saved))
@@ -804,7 +805,9 @@ def _cmd_loop(rid, params, session, name, arg):
     sid_key, loops, err = _session_key_or_err(rid, session, "hermes_cli.loops", "loops")
     if err:
         return err
-    result = loops.dispatch_loop_command(loops.LoopManager(session_id=sid_key), arg)
+    from hermes_cli.heartbeat import HeartbeatManager  # /loop's controls also reach the session's /heartbeat
+    result = loops.dispatch_loop_command(loops.LoopManager(session_id=sid_key), arg,
+                                         heartbeat=HeartbeatManager(session_id=sid_key))
     output = result.get("output") or ""
     if result.get("created"):
         with contextlib.suppress(Exception):
@@ -863,14 +866,16 @@ def _cmd_undo(rid, params, session, name, arg):
 
 
 def _is_snapshot_restore(arg: str) -> bool:
-    return (arg.split(maxsplit=1)[0].lower() if arg else "") in {"restore", "rewind"}
+    """``/backup snapshot restore|rewind ...``: the args after ``/backup``."""
+    words = arg.lower().split(maxsplit=2) if arg else []
+    return len(words) > 1 and words[0] == "snapshot" and words[1] in {"restore", "rewind"}
 
 
 def _cmd_snapshot(rid, params, session, name, arg):
     if not _is_snapshot_restore(arg):
         return None
     return _exec_out(
-        rid, "/snapshot restore is blocked in the TUI because it changes config/state on disk "
+        rid, "/backup snapshot restore is blocked in the TUI because it changes config/state on disk "
         "while the live agent has cached settings. Run it in the classic CLI, then restart the TUI.")
 
 
@@ -981,13 +986,15 @@ def _cmd_skills(rid, params, session, name, arg):
 _SLASH_BUILTINS = {
     "queue": _cmd_queue, "q": _cmd_queue, "learn": _cmd_learn, "plan": _cmd_plan, "init": _cmd_init,
     "moa": _cmd_moa, "focus": _cmd_focus, "retry": _cmd_retry, "steer": _cmd_steer, "goal": _cmd_goal,
-    "loop": _cmd_loop, "undo": _cmd_undo, "snapshot": _cmd_snapshot, "snap": _cmd_snapshot,
+    "loop": _cmd_loop, "undo": _cmd_undo, "backup": _cmd_snapshot,
     "compress": _cmd_compress, "compact": _cmd_compress,
     "memory": _cmd_memory, "skills": _cmd_skills}
 
 @method("command.dispatch")
 def _(rid, params: dict) -> dict:
     name, arg = _resolve_name(params.get("name", "").lstrip("/")), params.get("arg", "")
+    if retired := _tools_mod("hermes_cli.commands").retired_command_notice(name):
+        return _exec_out(rid, retired)  # renamed: runs nothing, not even a same-named quick command
     session = _sessions.get(params.get("session_id", ""))
 
     # Stage order is load-bearing: quick > plugin > bundle > skill > built-in. One home binding
@@ -1043,11 +1050,13 @@ def _(rid, params: dict) -> dict:
     base = (parts[0] if parts else "").lower()
     arg = parts[1] if len(parts) > 1 else ""
     sid = params.get("session_id", "")
+    if retired := _tools_mod("hermes_cli.commands").retired_command_notice(base):
+        return _ok(rid, {"output": retired})  # renamed: runs nothing, no slash worker
     live_output = _live_slash_command_output(sid, session, base, arg)
     if live_output is not None:
         return _ok(rid, {"output": live_output or "(no output)"})
     if base in _WORKER_BLOCKED_COMMANDS and _is_snapshot_restore(arg):
-        return _err(rid, 4018, "snapshot restore mutates live config/state; use command.dispatch for /snapshot restore")
+        return _err(rid, 4018, "snapshot restore mutates live config/state; use command.dispatch for /backup snapshot restore")
     # Pending-input built-ins route straight to command.dispatch (some clients fail the
     # error-then-retry fallback); bundles go the same way under their resolved key.
     with _session_home_scope(session):  # a secondary-only bundle must route too (#110695)
@@ -1078,7 +1087,8 @@ def _(rid, params: dict) -> dict:
         return err
     # A transcript-writing slash (/model X, /compress) claims the chat BEFORE the worker runs: the worker's CLI
     # writes the session row first, and the live mirror's gate would refuse only after that.
-    writes = base in {"compress", "compact"} or (base == "model" and bool(arg.strip()))
+    from hermes_cli.codex_runtime_switch import runtime_flag_args  # `/model --runtime` only writes config
+    writes = base in {"compress", "compact"} or (base == "model" and bool(arg.strip()) and runtime_flag_args(arg) is None)
     try:
         with _transcript_claim(session) if writes and session else contextlib.nullcontext():
             output = worker.run(cmd)

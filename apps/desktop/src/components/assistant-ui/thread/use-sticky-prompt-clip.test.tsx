@@ -24,6 +24,8 @@ it('clips only visible covered siblings, follows resize, and releases styles and
   const viewport = window.document.createElement('div')
   const content = window.document.createElement('div')
   viewport.append(content)
+  // jsdom keeps a stale computed style for a detached element.
+  window.document.body.append(viewport)
   vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(rect(0, 500))
 
   const makeGroup = () => {
@@ -33,6 +35,7 @@ it('clips only visible covered siblings, follows resize, and releases styles and
     editor.style.display = 'contents'
     const prompt = window.document.createElement('div')
     prompt.dataset.slot = 'aui_user-message-root'
+    prompt.style.position = 'sticky'
     prompt.style.top = '5px'
     const attachments = window.document.createElement('div')
     const reply = window.document.createElement('div')
@@ -137,8 +140,12 @@ it('clips only visible covered siblings, follows resize, and releases styles and
 
   visible.promptRect.mockReturnValue(rect(5, 120))
   act(() => resize([], {} as ResizeObserver))
-  flush()
   expect(visible.reply.style.getPropertyValue('--sticky-prompt-clip')).toBe('135')
+
+  visible.prompt.style.position = 'static'
+  act(() => resize([], {} as ResizeObserver))
+  expect(visible.reply.hasAttribute('data-sticky-prompt-clip')).toBe(false)
+  visible.prompt.style.position = 'sticky'
 
   visible.promptRect.mockReturnValue(rect(80, 120))
   act(() => viewport.dispatchEvent(new Event('scroll')))
@@ -166,6 +173,7 @@ it('publishes the edge of a prompt at rest, and withdraws it while the prompt is
   group.dataset.slot = 'aui_message-group'
   const prompt = window.document.createElement('div')
   prompt.dataset.slot = 'aui_user-message-root'
+  prompt.style.position = 'sticky'
   prompt.style.top = '48px'
   const reply = window.document.createElement('div')
   group.append(prompt, reply)
@@ -253,6 +261,7 @@ it('stands down while prompts are unpinned and drops the clips and edge it wrote
   group.dataset.slot = 'aui_message-group'
   const prompt = window.document.createElement('div')
   prompt.dataset.slot = 'aui_user-message-root'
+  prompt.style.position = 'sticky'
   prompt.style.top = '48px'
   const reply = window.document.createElement('div')
   group.append(prompt, reply)
@@ -329,6 +338,7 @@ it('writes unitless CSS-px numbers under browser UI scale and re-measures when U
   group.dataset.slot = 'aui_message-group'
   const prompt = window.document.createElement('div')
   prompt.dataset.slot = 'aui_user-message-root'
+  prompt.style.position = 'sticky'
   prompt.style.top = '10px'
   const reply = window.document.createElement('div')
   group.append(prompt, reply)
@@ -405,6 +415,7 @@ it('clips earlier turns above the sticky prompt without activating the edge fade
   turn2.dataset.slot = 'aui_message-group'
   const prompt2 = window.document.createElement('div')
   prompt2.dataset.slot = 'aui_user-message-root'
+  prompt2.style.position = 'sticky'
   prompt2.style.top = '48px'
   const reply2 = window.document.createElement('div')
   turn2.append(prompt2, reply2)
@@ -495,6 +506,7 @@ it('suppresses the edge fade when the unobscured transcript space above the dock
   group.dataset.slot = 'aui_message-group'
   const prompt = window.document.createElement('div')
   prompt.dataset.slot = 'aui_user-message-root'
+  prompt.style.position = 'sticky'
   prompt.style.top = '0px'
   const reply = window.document.createElement('div')
   group.append(prompt, reply)
@@ -590,6 +602,7 @@ it('tracks inset shell origins, position-only pane moves, and Glass sash-drag fr
   group.dataset.slot = 'aui_message-group'
   const prompt = window.document.createElement('div')
   prompt.dataset.slot = 'aui_user-message-root'
+  prompt.style.position = 'sticky'
   prompt.style.top = '0px'
   const reply = window.document.createElement('div')
   group.append(prompt, reply)
@@ -705,6 +718,7 @@ it('tracks inset shell origins, position-only pane moves, and Glass sash-drag fr
     glassGroup.dataset.slot = 'aui_message-group'
     const glassPrompt = window.document.createElement('div')
     glassPrompt.dataset.slot = 'aui_user-message-root'
+    glassPrompt.style.position = 'sticky'
     glassPrompt.style.top = '0px'
     const glassReply = window.document.createElement('div')
     glassGroup.append(glassPrompt, glassReply)

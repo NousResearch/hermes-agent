@@ -8,6 +8,7 @@ call and at turn end of a local-viewer turn, and returned by the ``session.stats
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import dataclasses
 import time
@@ -111,6 +112,24 @@ def safe_warm_until(agent) -> float | None:
         from agent.prompt_cache_clock import prompt_cache_warm_until
         warm_until = prompt_cache_warm_until(agent) if agent is not None else None
         return round(warm_until, 3) if warm_until is not None else None
+    return None
+
+
+def stored_warm_until(authority, ref) -> float | None:
+    """:func:`safe_warm_until` for a session no agent holds (a resume after a restart): its saved clock,
+    checked against the stored context generation and route. None when unknown, never raises."""
+    with contextlib.suppress(Exception):
+        from agent.prompt_cache_clock import current_generation, stored_prompt_cache_warm_until
+        from gateway.session_persistence import authority_persistence
+        from gateway.session_tui_reads import _context_id, _saved_route
+        store = authority_persistence(authority)
+        tip = _context_id(authority, ref)
+        row = store.sessions.get(tip)
+        if row is not None:
+            warm_until = stored_prompt_cache_warm_until(row.prompt_cache_clock, session_id=tip,
+                                                        generation=current_generation(store.usage, tip),
+                                                        saved_route=_saved_route(row))
+            return round(warm_until, 3) if warm_until is not None else None
     return None
 
 
@@ -271,7 +290,14 @@ def snapshot_usage(authority, ref, agent) -> dict | None:
         return tui_usage(result)
     from gateway.session_persistence import authority_persistence
     row = authority_persistence(authority).sessions.get(ref.session_id)
-    return tui_usage(_stored_stats(row.as_session_row())) if row else None
+    if row is None:
+        return None
+    usage = tui_usage(_stored_stats(row.as_session_row()))
+    # An agent built but not used yet restores the saved clock itself; with none, the store answers.
+    warm_until = safe_warm_until(agent) if agent is not None else stored_warm_until(authority, ref)
+    if warm_until is not None:
+        usage["cache_warm_until"] = warm_until
+    return usage
 
 
 async def account_usage(connection, ref, params):
@@ -317,4 +343,8 @@ async def stats(connection, ref, params):
     agent = connection.authority.agent(ref)
     result = usage_stats(agent)
     result["compression_count"] = carried_compression_count(connection.authority.sessions.get(ref.session_id), agent)
+    if agent is None:
+        warm_until = await asyncio.to_thread(stored_warm_until, connection.authority, ref)
+        if warm_until is not None:
+            result["prompt_cache_warm_until"] = warm_until
     return result

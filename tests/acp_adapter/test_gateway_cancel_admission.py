@@ -1,4 +1,4 @@
-"""session/cancel cancels the ACP-owned admission, never another surface's running turn."""
+"""ACP cancels only its own admission and retains text that never ran (#158471)."""
 import asyncio
 from unittest.mock import AsyncMock
 
@@ -93,6 +93,118 @@ async def test_cancel_during_submit_is_applied_when_admission_id_arrives():
         await asyncio.sleep(0)
     assert ('prompt.cancel', {'session_id': 's', 'admission_id': 'ours'}) in calls
     assert (await settle(agent, task, 'cancelled')).stop_reason == 'cancelled'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('deferred', [False, True], ids=['queued', 'awaiting-submit-ack'])
+async def test_stop_and_send_keeps_queued_prompt_text_once(deferred):
+    agent = agent_with_queued_prompt()
+    submit_sent, release_submit = asyncio.Event(), asyncio.Event()
+    cancel_sent, release_cancel = asyncio.Event(), asyncio.Event()
+    follow_up_started = asyncio.Event()
+    submitted = []
+
+    async def rpc(method, **params):
+        if method == 'prompt.cancel':
+            assert params['admission_id'] == 'ours'
+            # The completion can reach ACP before the cancel receipt does.
+            await agent._project({'session_id': 's', 'type': 'message.complete',
+                                  'admission_id': 'ours', 'payload': {'outcome': 'cancelled'}})
+            cancel_sent.set()
+            await release_cancel.wait()
+            return {'admission_id': 'ours', 'status': 'terminal', 'outcome': 'cancelled',
+                    'execution_generation': None}
+        assert method == 'prompt.submit'
+        submitted.append(params['text'])
+        if len(submitted) == 1:
+            submit_sent.set()
+            if deferred:
+                await release_submit.wait()
+            return {'admission_id': 'ours', 'status': 'queued'}
+        admission_id = params['input_id']
+        await agent._project({'session_id': 's', 'type': 'message.complete', 'admission_id': admission_id,
+                              'payload': {'outcome': 'completed'}})
+        return {'admission_id': admission_id, 'status': 'queued'}
+
+    async def send(text):
+        return await agent.prompt([TextContentBlock(type='text', text=text)], 's')
+
+    async def follow_up():
+        follow_up_started.set()
+        return await send('actually, use blue')
+
+    agent._gateway.rpc.side_effect = rpc
+    first = asyncio.create_task(send('draw a square'))
+    await asyncio.wait_for(submit_sent.wait(), 2)
+    cancel = asyncio.create_task(agent.cancel('s'))
+    if deferred:
+        await asyncio.wait_for(cancel, 2)  # notification arrives before prompt.submit returns
+    else:
+        await asyncio.wait_for(cancel_sent.wait(), 2)
+        assert (await asyncio.wait_for(first, 2)).stop_reason == 'cancelled'
+    second = asyncio.create_task(follow_up())
+    await asyncio.wait_for(follow_up_started.wait(), 2)
+    release_submit.set()
+    await asyncio.wait_for(cancel_sent.wait(), 2)
+    release_cancel.set()
+    await asyncio.wait_for(cancel, 2)
+    assert (await asyncio.wait_for(first, 2)).stop_reason == 'cancelled'
+    assert (await asyncio.wait_for(second, 2)).stop_reason == 'end_turn'
+    assert (await asyncio.wait_for(send('now draw a circle'), 2)).stop_reason == 'end_turn'
+    assert submitted == ['draw a square', 'draw a square\n\nUser correction/guidance after interrupt: '
+                                         'actually, use blue', 'now draw a circle']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['idle-steer-retry', 'reset', 'already-started'])
+async def test_only_unstarted_text_is_carried_into_a_follow_up_in_the_same_conversation(case):
+    agent = agent_with_queued_prompt()
+    original = await queued(agent)
+    submitted = []
+    snapshot = {'revision': 1, 'execution_generation': 8}
+
+    async def rpc(method, **params):
+        if method == 'prompt.cancel':
+            return {'admission_id': 'ours', 'status': 'terminal', 'outcome': 'cancelled',
+                    'execution_generation': 8 if case == 'already-started' else None}
+        if method == 'session.resume':
+            return snapshot
+        if method == 'session.mutate':
+            assert params['operation'] == 'reset'
+            return {'status': 'applied'}
+        if method == 'session.stats':
+            return {}
+        assert method == 'prompt.submit'
+        admission_id = params['input_id']
+        submitted.append((admission_id, params['text']))
+        if case == 'idle-steer-retry' and len(submitted) == 2:
+            raise GatewayClientError('submit ack lost')
+        await agent._project({'session_id': 's', 'type': 'message.complete', 'admission_id': admission_id,
+                              'payload': {'outcome': 'completed'}})
+        return {'admission_id': admission_id, 'status': 'queued'}
+
+    async def send(text):
+        return await asyncio.wait_for(agent.prompt([TextContentBlock(type='text', text=text)], 's'), 2)
+
+    agent._gateway.rpc.side_effect = rpc
+    await agent.cancel('s')
+    assert (await settle(agent, original, 'cancelled')).stop_reason == 'cancelled'
+
+    if case == 'idle-steer-retry':
+        await send('/help')
+        await send('/queue unrelated work')
+        with pytest.raises(GatewayClientError, match='submit ack lost'):
+            await send('/steer follow-up')
+        await send('/steer follow-up')
+        assert [text for _, text in submitted[:2]] == [
+            'unrelated work', 'hello\n\nUser correction/guidance after interrupt: follow-up',
+        ]
+        assert submitted[1] == submitted[2]  # exact payload and input id across the lost ack
+    else:
+        if case == 'reset':
+            await send('/reset')
+        await send('follow-up')
+        assert [text for _, text in submitted] == ['follow-up']
 
 
 @pytest.mark.asyncio

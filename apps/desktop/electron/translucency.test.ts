@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   backgroundMaterialFor,
+  chatWindowBackingOptions,
   clampIntensity,
   DEFAULT_GLASS_MATERIAL,
   DEFAULT_GLASS_SCOPE,
@@ -468,6 +469,27 @@ describe('windowBackingOptions', () => {
     expect(windowBackingOptions(glass(0), '#111111')).toEqual({ backgroundColor: '#111111' })
     expect(windowBackingOptions(clear(60), '#111111')).toEqual({ backgroundColor: '#111111' })
     expect(windowBackingOptions(clear(0), '#f7f7f7')).toEqual({ backgroundColor: '#f7f7f7' })
+  })
+})
+
+describe('chatWindowBackingOptions', () => {
+  // The Linux bug: the transparent pair was spread before windowBackingOptions,
+  // whose opaque themed backgroundColor then overwrote '#00000000'. The window
+  // kept `transparent: true` and still painted solid under a transparent DOM.
+  it('keeps a Linux chat window transparent where windowBackingOptions would paint it opaque', () => {
+    for (const state of [clear(0), clear(60), glass(0)]) {
+      expect(windowBackingOptions(state, '#111111')).toEqual({ backgroundColor: '#111111' })
+      expect(chatWindowBackingOptions(state, '#111111', true)).toEqual({
+        transparent: true,
+        backgroundColor: '#00000000'
+      })
+    }
+  })
+
+  it('leaves macOS and Windows on the existing backing', () => {
+    for (const state of [clear(60), glass(0), glass(60)]) {
+      expect(chatWindowBackingOptions(state, '#111111', false)).toEqual(windowBackingOptions(state, '#111111'))
+    }
   })
 })
 

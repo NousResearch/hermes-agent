@@ -12,7 +12,7 @@ from contextvars import ContextVar
 
 from persistence.core.errors import AuthorityRefusal
 
-_SUBMIT_FIELDS = ('turn_author', 'api_text', 'model_override', 'clarify_batch')
+_SUBMIT_FIELDS = ('turn_author', 'api_text', 'model_override', 'clarify_batch', 'requeues_steer')
 _API_TEXT_LIMIT = 1_000_000
 _cli_turn: ContextVar[tuple | None] = ContextVar('cli_turn', default=None)
 
@@ -59,6 +59,12 @@ def admit_cli_turn(params):
         # request (main's batch panel: classic CLI, Ink TUI). Viewers that never set it (an ACP
         # editor, a raw WebSocket client) answer per-question cards.
         committed['clarify_batch'] = True
+    requeues = params.get('requeues_steer')
+    if requeues is not None and type(requeues) is not bool:
+        raise AuthorityRefusal('invalid_params')
+    if requeues:
+        # Only main's HermesCLI re-queues a receipt's leftover /steer; any other viewer needs the gateway to.
+        committed['requeues_steer'] = True
     return {'cli_turn_v1': committed} if committed else {}
 
 
@@ -188,18 +194,21 @@ def clarify_batch_turn(turn):
         cli_turn(getattr(turn._ctx, 'inbound_message_id', None)).get('clarify_batch'))
 
 
-def take_cli_result_fields(result, *, aux_before=None, session_db=None, session_id=None, persistence=None):
+def take_cli_result_fields(result, *, aux_before=None, session_db=None, session_id=None, persistence=None,
+                           requeues_steer=True):
     """The receipt-only fields of a classic CLI turn, taken from the agent's raw result.
 
-    ``pending_steer`` is REMOVED from ``result``: main's CLI queues a leftover /steer as its own
-    next turn (``delivering leftover steer``), so the gateway must not also run it as a follow-up
-    inside this admission. ``final_response`` is the agent's raw text: main renders its own
-    ``chat_error_copy`` for an empty failed turn instead of the gateway's chat copy."""
+    ``pending_steer`` is REMOVED from ``result`` when the submitter declared ``requeues_steer``: main's
+    CLI queues a leftover /steer as its own next turn (``delivering leftover steer``), so the gateway
+    must not also run it as a follow-up inside this admission. Any other submitter (Ink attached to a
+    CLI-created session, a queued automation turn) never reads the receipt's copy, so the steer stays
+    in ``result`` for the gateway's own follow-up. ``final_response`` is the agent's raw text: main
+    renders its own ``chat_error_copy`` for an empty failed turn instead of the gateway's chat copy."""
     if not isinstance(result, dict):
         return {}
     fields = {key: result.get(key) for key in _RESULT_PASSTHROUGH if key in result}
     fields['final_response'] = result.get('final_response') or ''
-    steer = result.pop('pending_steer', None)
+    steer = result.pop('pending_steer', None) if requeues_steer else None
     fields['pending_steer'] = steer or None
     if aux_before is not None:
         from hermes_cli.oneshot import _attach_auxiliary_usage
@@ -242,6 +251,8 @@ def run_classic_cli_turn(turn, run):
         cli_persistence = getattr(turn._runner, "persistence", None)
         aux_before = _auxiliary_usage(cli_persistence, turn._ctx.session_id, persistence=cli_persistence)
     result = run()
+    declared = cli_turn(getattr(turn._ctx, 'inbound_message_id', None)).get('requeues_steer') is True
     turn._cli_result_fields = take_cli_result_fields(
-        result, aux_before=aux_before, session_id=turn._ctx.session_id, persistence=cli_persistence)
+        result, aux_before=aux_before, session_id=turn._ctx.session_id, persistence=cli_persistence,
+        requeues_steer=declared)
     return result

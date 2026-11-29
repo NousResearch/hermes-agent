@@ -315,10 +315,18 @@ class InterruptControlMixin:
             return False
         cleaned = text.strip()
         with _ic_lock(self, "_pending_steer_lock"):
+            if getattr(self, "_steer_closed", False):
+                # Nothing drains a closed buffer; False makes the surface queue the text as the next prompt.
+                return False
             _set_steer_parts(self, _steer_parts(self) + [(ticket, cleaned)])
         # The turn no longer ran on its own (first-task-done detection reads this off the result).
         self._turn_user_intervened = True
         return True
+
+    def reopen_steering(self) -> None:
+        """A new turn starts on this agent: ``steer()`` takes text again (see ``_drain_leftover_steer``)."""
+        with _ic_lock(self, "_pending_steer_lock"):
+            self._steer_closed = False
 
     def redirect(self, text: str) -> bool:
         """Redirect the active turn without converting it into a new task: during a model request only that
@@ -410,8 +418,12 @@ class InterruptControlMixin:
     def _drain_leftover_steer(self) -> Optional[str]:
         """The turn finalizer's drain: return and clear the ticketless steers (they become the next user
         turn) and keep each ticketed one buffered. A transfer is never a follow-up a restart may discard:
-        settlement withdraws it and its admission goes back to its own queue place."""
+        settlement withdraws it and its admission goes back to its own queue place.
+
+        Also closes the buffer: this is the last drain of the turn, so a ``steer()`` arriving between here
+        and the surface learning the turn ended would sit in a buffer nobody reads again."""
         with _ic_lock(self, "_pending_steer_lock"):
+            self._steer_closed = True
             parts = _steer_parts(self)
             _set_steer_parts(self, [part for part in parts if part[0] is not None])
         return "\n".join(text for ticket, text in parts if ticket is None) or None

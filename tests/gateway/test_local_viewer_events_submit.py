@@ -32,7 +32,7 @@ async def test_cli_turn_fields_are_admitted_and_bound_to_their_own_turn(tmp_path
         await connection.dispatch({'id': 1, 'method': 'session.resume', 'params': {'session_id': 's'}})
         for rid, extra in (
                 ('full', {'turn_author': author, 'api_text': '[voice] hi', 'clarify_batch': True,
-                          'model_override': {'model': ' gpt-x ', 'provider': 'openrouter'}}),
+                          'requeues_steer': True, 'model_override': {'model': ' gpt-x ', 'provider': 'openrouter'}}),
                 ('plain', {})):
             reply = await connection.dispatch({'id': 2, 'method': 'prompt.submit', 'params': {
                 'session_id': 's', 'submission_id': rid, 'text': rid, **extra}})
@@ -42,7 +42,8 @@ async def test_cli_turn_fields_are_admitted_and_bound_to_their_own_turn(tmp_path
                          ('extra-key', {'model_override': {'model': 'm', 'base_url': 'http://x'}}),
                          ('bad-text', {'api_text': 7}),
                          ('bad-author', {'turn_author': 'not json'}),
-                         ('bad-batch', {'clarify_batch': 'yes'})):
+                         ('bad-batch', {'clarify_batch': 'yes'}),
+                         ('bad-requeue', {'requeues_steer': 'yes'})):
             refused = await connection.dispatch({'id': 3, 'method': 'prompt.submit', 'params': {
                 'session_id': 's', 'submission_id': rid, 'text': 'x', **bad}})
             assert refused['error']['message'] == 'invalid_params', (rid, refused)
@@ -51,10 +52,10 @@ async def test_cli_turn_fields_are_admitted_and_bound_to_their_own_turn(tmp_path
 
     rows = {row.request_id: row for row in authority.persistence.admissions.list(session_id='s', pending_only=False)}
     assert rows['full'].payload['cli_turn_v1'] == {
-        'turn_author': author, 'api_text': '[voice] hi', 'clarify_batch': True,
+        'turn_author': author, 'api_text': '[voice] hi', 'clarify_batch': True, 'requeues_steer': True,
         'model_override': {'model': 'gpt-x', 'provider': 'openrouter'}}
     assert 'cli_turn_v1' not in rows['plain'].payload
-    assert not {'no-model', 'extra-key', 'bad-text', 'bad-author', 'bad-batch'} & set(rows)
+    assert not {'no-model', 'extra-key', 'bad-text', 'bad-author', 'bad-batch', 'bad-requeue'} & set(rows)
     assert seen[0] == ('full', rows['full'].payload['cli_turn_v1'], {}, author)
     # The next admission never inherits the previous turn's fields.
     assert seen[1][:3] == ('plain', {}, {})
@@ -171,34 +172,40 @@ class _SteeredAgent(_RecordingAgent):
                 "last_reasoning": "thought", "turn_exit_reason": "billing"}
 
 
-@pytest.mark.parametrize("classic", [True, False])
-def test_a_classic_cli_receipt_carries_the_run_conversation_keys(classic):
+@pytest.mark.parametrize(("classic", "declared"), [(True, True), (True, False), (False, False)])
+def test_a_classic_cli_receipt_carries_the_run_conversation_keys(classic, declared):
     from gateway.run_turn_runner import TurnRunner
+    from gateway.session_cli_turn import cli_turn_scope
     from gateway.session import SessionSource
     from gateway.session_results import execution_result
     from gateway.turn_context import TurnContext
     ctx = TurnContext(
         source=SessionSource(platform=Platform.LOCAL, chat_id="c", user_id="u"),
         message="hi", history=[], session_id="sid", session_key="key", user_config={},
-        AIAgent=_SteeredAgent, resolve_display_setting=lambda *_a: False,
+        inbound_message_id="adm-1", AIAgent=_SteeredAgent, resolve_display_setting=lambda *_a: False,
         _run_still_current=lambda: True, _hooks_ref=SimpleNamespace(loaded_hooks=False))
     captured = {}
     token = execution_result.set(captured)
     try:
-        with patch("gateway.session_cli_turn.classic_cli_turn", return_value=classic):
+        with patch("gateway.session_cli_turn.classic_cli_turn", return_value=classic), \
+                cli_turn_scope("adm-1", {"requeues_steer": True} if declared else {}):
             delivered = TurnRunner(_gateway_runner(), ctx).run_sync()
     finally:
         execution_result.reset(token)
     stored = captured["result"]
     if classic:
-        # main's CLI renders its own chat_error_copy for an empty failed turn and queues the
-        # leftover /steer itself, so the gateway must not also drain it as a follow-up.
+        # main's CLI renders its own chat_error_copy for an empty failed turn.
         assert stored["final_response"] == ""
-        assert stored["pending_steer"] == "also check the logs"
+        assert stored["pending_steer"] == ("also check the logs" if declared else None)
         assert stored["pre_transform_response"] == "raw draft" and stored["response_transformed"] is True
         assert stored["billing_block"]["provider"] == "openrouter"
         assert (stored["last_reasoning"], stored["turn_exit_reason"]) == ("thought", "billing")
-        assert "pending_steer" not in ctx.result_holder[0]
+        if declared:
+            # The submitter queues the leftover /steer itself, so the gateway must not also drain it.
+            assert "pending_steer" not in ctx.result_holder[0]
+        else:
+            # Ink on a CLI-created session reads no receipt copy: the gateway's follow-up delivers it.
+            assert ctx.result_holder[0]["pending_steer"] == "also check the logs"
     else:
         assert "pending_steer" not in stored and "billing_block" not in stored
         assert ctx.result_holder[0]["pending_steer"] == "also check the logs"

@@ -12104,6 +12104,11 @@
             "default": false,
             "title": "Clarify Batch",
             "type": "boolean"
+          },
+          "requeues_steer": {
+            "default": false,
+            "title": "Requeues Steer",
+            "type": "boolean"
           }
         },
         "required": [

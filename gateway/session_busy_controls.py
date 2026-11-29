@@ -233,6 +233,10 @@ async def correct(connection, ref, params, *, verb):
         accepted = method(params['text'])
         if accepted:
             person_input_joined(authority, ref)
-        return {'status': ({'steer': 'queued', 'redirect': 'redirected'}[verb] if accepted else 'rejected'),
-                'text': params['text'], 'execution_generation': generation,
-                'authority_epoch': authority.epoch}
+        reply = {'status': ({'steer': 'queued', 'redirect': 'redirected'}[verb] if accepted else 'rejected'),
+                 'text': params['text'], 'execution_generation': generation,
+                 'authority_epoch': authority.epoch}
+        if not accepted and verb == 'steer' and getattr(agent, '_steer_closed', False) is True:
+            # The turn's last drain already ran, so the text reached nobody: clients may re-admit it.
+            reply['delivered'] = False
+        return reply

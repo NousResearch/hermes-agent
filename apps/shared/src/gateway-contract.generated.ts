@@ -5498,6 +5498,7 @@ export interface CanonicalSubmitParams {
   api_text?: string | null
   model_override?: CanonicalModelOverride | null
   clarify_batch?: boolean
+  requeues_steer?: boolean
 }
 export interface CanonicalAttachment {
   path: string

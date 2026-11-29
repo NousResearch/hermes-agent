@@ -264,6 +264,9 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     # The submitter answers the clarify tool's whole batch in one ``clarify`` server request (main's
     # batch panel); without it the turn's viewers get one ``clarify.request`` card per question.
     clarify_batch: bool = False
+    # The submitter queues the receipt's leftover /steer as its own next turn (main's HermesCLI); without
+    # it the gateway runs a /steer that landed after the last tool batch as a follow-up.
+    requeues_steer: bool = False
 
 
 class CanonicalVoiceStopped(Result):

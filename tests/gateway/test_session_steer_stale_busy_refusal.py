@@ -72,3 +72,23 @@ async def test_a_live_agents_refusal_is_not_marked_undelivered(tmp_path, monkeyp
         assert reply['status'] == 'rejected' and 'delivered' not in reply, reply
         release.set()
         await asyncio.wait_for(authority.sessions['s'].task, 5)
+
+
+@pytest.mark.asyncio
+async def test_a_steer_the_turns_last_drain_already_passed_is_marked_undelivered(tmp_path, monkeypatch):
+    """The finalizer closed the steer buffer: the text reached nobody, so Ink may re-admit it as the next prompt."""
+    db, authority = _authority(tmp_path, monkeypatch)
+    connection = SimpleNamespace(authority=authority, actor=ACTOR)
+    with db:
+        release = await _claim_without_agent(authority, monkeypatch)
+        generation = authority._handle(REF).execution_generation
+        closed = SimpleNamespace(interrupted=0, _steer_closed=True, steer=lambda text: False)
+        _wire_turn_agent(authority, generation, closed)
+
+        reply = await correct(connection, REF, {'session_id': 's', 'text': 'just after the answer',
+                                               'execution_generation': generation}, verb='steer')
+
+        assert reply == {'status': 'rejected', 'text': 'just after the answer', 'delivered': False,
+                         'execution_generation': generation, 'authority_epoch': authority.epoch}
+        release.set()
+        await asyncio.wait_for(authority.sessions['s'].task, 5)

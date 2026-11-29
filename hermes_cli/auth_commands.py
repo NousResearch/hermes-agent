@@ -300,7 +300,7 @@ def _qwen_subscription_login(args) -> dict:
         if exc.code not in NO_LOGIN_CODES:
             raise
         creds = _qwen_subscription_device_code_login(
-            timeout_seconds=float(getattr(args, "timeout", None) or 20.0),
+            timeout_seconds=float(getattr(args, "timeout", None) or 30.0),
             open_browser=not getattr(args, "no_browser", False))
     _mark_qwen_subscription_active(creds)
     return creds

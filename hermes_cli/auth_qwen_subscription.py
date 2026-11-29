@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import time
 import uuid
@@ -25,14 +26,15 @@ from hermes_cli.auth_constants import (
     AuthError, QWEN_SUBSCRIPTION_AUTH_BASE_URL, QWEN_SUBSCRIPTION_BASE_URL,
     QWEN_SUBSCRIPTION_CLIENT_ID, QWEN_SUBSCRIPTION_DEVICE_CODE_URL,
     QWEN_SUBSCRIPTION_REFRESH_SKEW_SECONDS, QWEN_SUBSCRIPTION_SCOPE,
-    QWEN_SUBSCRIPTION_TOKEN_URL, _FORM_JSON_HEADERS, _qwen_sub_err, httpx,
+    QWEN_SUBSCRIPTION_TOKEN_URL, QWEN_SUBSCRIPTION_WEB_ORIGIN,
+    _FORM_JSON_HEADERS, _qwen_sub_err, httpx,
 )
 
 logger = logging.getLogger("hermes_cli.auth")
 
 # Aliyun WAF fronts auth.qwen.ai and answers default Python client UAs (python-httpx,
-# python-urllib) with an HTTP 200 HTML challenge instead of JSON. Every request carries
-# an explicit User-Agent, as the Qwen CLI's fetch does.
+# python-urllib) with an HTTP 200 HTML challenge instead of JSON. The CLI's undici fetch
+# passes with its default 'node' UA; Hermes names itself explicitly on every request.
 _QWEN_SUBSCRIPTION_HEADERS = {**_FORM_JSON_HEADERS, "User-Agent": "HermesAgent/1.0"}
 
 _SIGN_IN_HINT = (
@@ -74,12 +76,16 @@ def _read_qwen_subscription_credentials() -> dict[str, Any]:
         raise _qwen_sub_err(
             f"Qwen Plus subscription credentials in {auth_path} were written for a different Qwen auth "
             f"deployment (baseUrl/clientId mismatch). {_SIGN_IN_HINT}", "qwen_subscription_auth_mismatch")
+    if not str(data.get("revision", "") or "").strip():
+        raise _qwen_sub_err(f"Invalid Qwen Plus subscription credentials in {auth_path}.", "qwen_subscription_auth_invalid")
     tokens = data.get("tokens")
     if not isinstance(tokens, dict):
         raise _qwen_sub_err(
             f"Qwen Plus subscription login in {auth_path} is not completed (no tokens). {_SIGN_IN_HINT}",
             "qwen_subscription_signed_out")
     if not str(tokens.get("access_token", "") or "").strip():
+        raise _qwen_sub_err(f"Invalid Qwen Plus subscription credentials in {auth_path}.", "qwen_subscription_auth_invalid")
+    if not str(tokens.get("refresh_token", "") or "").strip():
         raise _qwen_sub_err(f"Invalid Qwen Plus subscription credentials in {auth_path}.", "qwen_subscription_auth_invalid")
     return data
 
@@ -102,11 +108,29 @@ def _qwen_subscription_token_is_expiring(
 
 
 def _retry_after_seconds(header_value: Any) -> float:
-    """Server ``Retry-After`` (delta-seconds) as a non-negative float; 0.0 when absent/invalid."""
+    """Server ``Retry-After`` as non-negative seconds: delta-seconds or HTTP-date, as the CLI parses both."""
+    text = str(header_value or "").strip()
+    if not text:
+        return 0.0
     try:
-        return max(0.0, float(str(header_value).strip()))
+        return max(0.0, float(text))
+    except Exception:
+        pass
+    try:
+        from email.utils import parsedate_to_datetime
+        return max(0.0, parsedate_to_datetime(text).timestamp() - time.time())
     except Exception:
         return 0.0
+
+
+def _is_http_url(value: Any) -> bool:
+    """The CLI deviceSchema requires .url() on the verification URIs."""
+    try:
+        from urllib.parse import urlparse
+        parsed = urlparse(str(value))
+        return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+    except Exception:
+        return False
 
 
 def _subscription_token_fields(payload: Any, *, invalid_code: str) -> dict[str, Any]:
@@ -120,7 +144,7 @@ def _subscription_token_fields(payload: Any, *, invalid_code: str) -> dict[str, 
         not access_token or not refresh_token
         or payload.get("token_type") != "Bearer"
         or not isinstance(expires_in, (int, float)) or isinstance(expires_in, bool)
-        or expires_in <= 0
+        or not math.isfinite(expires_in) or expires_in <= 0
         or not isinstance(payload.get("scope"), str)
     ):
         raise _qwen_sub_err("Qwen Plus token response missing required fields.", invalid_code)
@@ -133,7 +157,7 @@ def _subscription_token_fields(payload: Any, *, invalid_code: str) -> dict[str, 
     }
 
 
-def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: float = 20.0) -> dict[str, Any]:
+def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: float = 30.0) -> dict[str, Any]:
     """Refresh in place with the CLI's protocol, preserving revision/models/metadata."""
     from hermes_cli.auth import _save_qwen_subscription_credentials
     tokens = creds.get("tokens") or {}
@@ -172,8 +196,14 @@ def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: fl
         except Exception:
             pass
         if error_code == "invalid_grant":
-            # The grant is dead for every client sharing this file. Leave the file for the
-            # CLI to clean up on its own refresh; a new login overwrites it.
+            # The grant is dead for every client sharing this file. Mirror the CLI's own
+            # refresh cleanup (it rm's the credential file) so later reads fail locally with
+            # the sign-in hint instead of re-posting the dead grant.
+            from hermes_cli.auth import _qwen_subscription_auth_path
+            try:
+                _qwen_subscription_auth_path().unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("Could not remove stale Qwen Plus credentials: %s", exc)
             raise _qwen_sub_err(
                 f"Qwen Plus refresh token was rejected (invalid_grant). {_SIGN_IN_HINT}",
                 "qwen_subscription_refresh_invalid_grant", relogin=True)
@@ -269,7 +299,7 @@ def qwen_subscription_cached_models() -> list[str]:
 
 
 def _qwen_subscription_device_code_login(
-    *, timeout_seconds: float = 20.0, open_browser: bool = True,
+    *, timeout_seconds: float = 30.0, open_browser: bool = True,
 ) -> dict[str, Any]:
     """Run the CLI's device-code flow against auth.qwen.ai and write a CLI-compatible file.
 
@@ -299,10 +329,15 @@ def _qwen_subscription_device_code_login(
     except Exception as exc:
         raise _qwen_sub_err(
             f"Qwen Plus device authorization returned invalid JSON: {exc}", "qwen_subscription_device_invalid_response") from exc
+    interval_value = device.get("interval") if isinstance(device, dict) else None
     if not isinstance(device, dict) or not all(
         isinstance(device.get(key), str) and device.get(key)
         for key in ("device_code", "user_code", "verification_uri", "verification_uri_complete")
-    ) or not isinstance(device.get("expires_in"), (int, float)) or device.get("expires_in", 0) <= 0:
+    ) or not isinstance(device.get("expires_in"), (int, float)) or device.get("expires_in", 0) <= 0 \
+            or not isinstance(interval_value, (int, float)) or isinstance(interval_value, bool) \
+            or not math.isfinite(interval_value) or interval_value <= 0 \
+            or not _is_http_url(device.get("verification_uri")) \
+            or not _is_http_url(device.get("verification_uri_complete")):
         raise _qwen_sub_err(
             "Qwen Plus device authorization response missing required fields.", "qwen_subscription_device_invalid_response")
 
@@ -312,7 +347,7 @@ def _qwen_subscription_device_code_login(
         open_browser=open_browser and not _is_remote_session() and _can_open_graphical_browser(),
         swallow_open_errors=True)
 
-    interval = max(1.0, float(device.get("interval") or 5))
+    interval = float(device["interval"])
     delay = interval
     deadline = time.monotonic() + float(device["expires_in"])
     payload: dict[str, Any] | None = None
@@ -372,6 +407,7 @@ def _qwen_subscription_device_code_login(
     creds = {
         "baseUrl": QWEN_SUBSCRIPTION_AUTH_BASE_URL,
         "clientId": QWEN_SUBSCRIPTION_CLIENT_ID,
+        "webOrigin": QWEN_SUBSCRIPTION_WEB_ORIGIN,
         "revision": str(uuid.uuid4()),
         "tokens": {**payload, "expiresAt": expires_at_ms},
     }
@@ -411,7 +447,7 @@ def _login_qwen_subscription(args, pconfig, *, force_new_login: bool = False) ->
     print()
     print("Signing in to Qwen Plus (Qwen CLI subscription login)...")
     print()
-    timeout_seconds = float(getattr(args, "timeout", None) or 20.0)
+    timeout_seconds = float(getattr(args, "timeout", None) or 30.0)
     open_browser = not getattr(args, "no_browser", False)
     if _is_remote_session():
         open_browser = False

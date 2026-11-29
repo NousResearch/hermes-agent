@@ -17,6 +17,9 @@ def test_windows_search_keeps_escaped_glob_and_native_root(tmp_path, monkeypatch
     root.mkdir()
     (root / "sample[1].txt").write_text("needle\n", encoding="utf-8", newline="\n")
     (root / "sample1.txt").write_text("needle\n", encoding="utf-8", newline="\n")
+    if (target, engine) == ("content", "rg"):  # a hidden copy the default search skips
+        (root / ".hidden").mkdir()
+        (root / ".hidden" / "sample[1].txt").write_text("needle\n", encoding="utf-8", newline="\n")
     ops = ShellFileOperations(LocalEnvironment(cwd=str(root)), cwd=str(root))
 
     if engine != "rg":
@@ -34,6 +37,9 @@ def test_windows_search_keeps_escaped_glob_and_native_root(tmp_path, monkeypatch
     assert result.total_count == 1
     assert len(paths) == 1
     assert paths[0].endswith("sample[1].txt")
+    if (target, engine) == ("content", "rg"):
+        hidden = ops.hidden_match_counts("needle", str(root), r"sample\[1\].txt")
+        assert any(p.replace("\\", "/").endswith(".hidden/sample[1].txt") for p in hidden or {})
 
 
 @pytest.mark.platforms("windows")

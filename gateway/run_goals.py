@@ -486,6 +486,11 @@ class GatewayGoalsMixin:
         if msg and source is not None:
             await self._defer_goal_status_notice_after_delivery(source, msg, run_generation=run_generation)
 
+    def _loop_queues_behind_busy(self, state: Any) -> bool:
+        """An interval loop (not a slash-command loop) queues behind a busy reply under a session authority."""
+        return (state.mode == "interval" and not state.prompt.lstrip().startswith("/")
+                and getattr(self, "session_authority", None) is not None)
+
     async def _loop_wakeup_fire_one(
         self, sid: str, state: Any, now: float, warned_no_route: set, profile: Optional[str] = None,
     ) -> None:
@@ -527,19 +532,17 @@ class GatewayGoalsMixin:
                     "loop wakeup: no adapter for platform %r (session %s, profile %s)", platform_name, sid, profile,
                 )
             return
-        # An interval loop that comes due during a reply waits its turn behind it, as a heartbeat did:
-        # under a session authority its tick is admitted into the durable FIFO now. A self-paced loop
-        # (and any loop without an authority) waits for the chat to go idle: stays due, next scan retries.
-        command = state.prompt.lstrip().startswith("/")
-        busy = bool(session_key and session_key in self._running_agents)
-        queue_behind = state.mode == "interval" and not command and getattr(self, "session_authority", None) is not None
-        if busy and not queue_behind:
-            return
         if goal_blocks_loop_tick(sid):
             return
-
         mgr = LoopManager(session_id=sid)
         if not mgr.is_due(now):
+            return
+        # An interval loop that comes due during a reply waits its turn behind it, as a heartbeat did:
+        # under a session authority its tick is admitted into the durable FIFO now. A self-paced or
+        # slash-command loop (and any loop without an authority) waits for the chat to go idle: it stays
+        # due and the next scan retries.
+        busy = bool(session_key and session_key in self._running_agents)
+        if busy and not self._loop_queues_behind_busy(mgr.state):
             return
         from agent.estop import check_paused
 

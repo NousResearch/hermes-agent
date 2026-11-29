@@ -125,8 +125,8 @@ class CLIInitMixin:
         # tool_progress: "off" | "new" | "all" | "verbose"; YAML 1.1 parses bare `off` as False.
         _raw_tp = display.get("tool_progress", "all")
         self.tool_progress_mode = "off" if _raw_tp is False else str(_raw_tp)
-        # focus_view (/focus) is display-only: snaps tool_progress to "off" (stashing the
-        # pre-focus mode for /focus off); never changes what is sent to the model.
+        # focus_view (/verbose focus) is display-only: snaps tool_progress to "off" (stashing the
+        # pre-focus mode for /verbose focus off); never changes what is sent to the model.
         self._focus_view_enabled = bool(display.get("focus_view", False))
         self._focus_saved_tool_progress = self._focus_last_counted_tool = None
         self._focus_hidden_lines = 0

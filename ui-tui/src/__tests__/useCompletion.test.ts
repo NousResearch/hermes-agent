@@ -52,6 +52,32 @@ describe('offeredSlashCompletions', () => {
       setSlashCatalog(null)
     }
   })
+
+  it("drops a retired name on any backend: the catalog's and Ink's own folded /details /density", () => {
+    const items = ['battery', 'details', 'density', 'statusbar', 'verbose'].map(text => ({
+      display: `/${text}`,
+      kind: 'command',
+      text: `/${text}`
+    }))
+
+    setSlashCatalog({
+      canon: {},
+      categories: [],
+      commands: {},
+      pairs: [],
+      retired: { '/battery': '`/battery` is now `/statusbar battery`.' },
+      skillCount: 0,
+      sub: {}
+    })
+
+    try {
+      for (const canonical of [true, false]) {
+        expect(offeredSlashCompletions('/', items, canonical).map(i => i.display)).toEqual(['/statusbar', '/verbose'])
+      }
+    } finally {
+      setSlashCatalog(null)
+    }
+  })
 })
 
 describe('completionRequestForInput', () => {

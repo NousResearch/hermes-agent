@@ -9,16 +9,14 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-_TUI_HIDDEN: frozenset[str] = frozenset({"sethome", "set-home", "commands", "approve", "deny"})
+_TUI_HIDDEN: frozenset[str] = frozenset({"sethome", "set-home", "approve", "deny"})
 
 _TUI_EXTRA: list[tuple[str, str, str]] = [
-    ("/density", "Toggle compact display mode", "TUI"),
     ("/logs", "Show recent gateway log lines", "TUI"),
     ("/mouse", "Set mouse tracking preset [on|off|toggle|wheel|buttons|all]", "TUI"),
 ]
 
 _SLASH_EXTRAS = [
-    ("/density", "Toggle compact display mode"), ("/details", "Control agent detail visibility"),
     ("/logs", "Show recent gateway log lines"),
     ("/mouse", "Set mouse tracking preset [on|off|toggle|wheel|buttons|all]")]
 
@@ -88,9 +86,8 @@ def _details_root_meta(candidate: str) -> str:
     return "cycle global mode" if candidate == "cycle" else "global mode"
 
 
-def _details_completions(text: str, command: str = "/details") -> list[dict] | None:
-    """Argument completions for ``/details [section] [mode]`` (or ``/verbose details ...``: pass that as
-    *command*); None when ``text`` is not that command."""
+def _details_completions(text: str, command: str = "/verbose details") -> list[dict] | None:
+    """Argument completions for ``/verbose details [section] [mode]``; None when ``text`` is not that command."""
     if not text.lower().startswith(command):
         return None
     head = text[len(command):]
@@ -317,8 +314,7 @@ def slash_completions(text: str = "", scope=None) -> dict:
         if extra_text.startswith(text_lower) and not any(item["text"] == extra_text for item in items):
             items.append({**_item(extra_text, extra_meta), "kind": "command"})
     items += _tui_verbose_mode_completions(text)
-    for command in ("/details", "/verbose details"):
-        if (details_items := _details_completions(text, command)) is not None:
-            bare = not text[len(command):]  # `/details` itself: the candidates carry their own leading space
-            return {"items": details_items, "replace_from": len(text) if bare else text.rfind(" ") + 1}
+    if (details_items := _details_completions(text, "/verbose details")) is not None:
+        bare = not text[len("/verbose details"):]  # the candidates carry their own leading space
+        return {"items": details_items, "replace_from": len(text) if bare else text.rfind(" ") + 1}
     return {"items": items, "replace_from": text.rfind(" ") + 1 if " " in text else 1}

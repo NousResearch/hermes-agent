@@ -50,7 +50,7 @@ async def _subgoal(connection, ref, params, action, args):
     authority._require_admission_open()
     with _profile_runtime_scope(Path(authority.profile_id)):
         mgr, _entry = await authority.runner._get_goal_manager_for_event(
-            MessageEvent(text='/subgoal', source=live.source))
+            MessageEvent(text='/goal', source=live.source))
         if mgr is None:
             raise AuthorityRefusal('command_unavailable', detail=t('gateway.goal.unavailable'))
         if not mgr.has_goal():

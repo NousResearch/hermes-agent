@@ -20,6 +20,13 @@ _ALWAYS_ALLOWED_FOR_USERS: frozenset[str] = frozenset({"help", "whoami"})
 
 _DM_CHAT_TYPES = frozenset({"dm", "direct", "private", ""})
 
+# Forms of an allowed command that also need their own ``user_allowed_commands`` key (each was its
+# own command before it folded in): ``goal-add`` (/goal add|remove|subgoals), ``model-runtime``
+# (/model --runtime), ``status-egress`` (the egress block of /status), ``help-pages`` (/help <page>).
+# A list written before the fold still names the retired command: it grants what replaced it.
+_RETIRED_COMMAND_KEYS = {"subgoal": "goal-add", "codex-runtime": "model-runtime", "egress": "status-egress",
+                         "commands": "help-pages", "topup": "billing"}
+
 # scope -> (admin list key, user command list key)
 _SCOPE_KEYS = {
     "dm": ("allow_admin_from", "user_allowed_commands"),
@@ -87,8 +94,11 @@ def _coerce_id_list(raw: Any) -> frozenset[str]:
 
 def _coerce_command_list(raw: Any) -> frozenset[str]:
     """Command allowlist: strip leading slashes (``/help`` or ``help``) and lowercase to match
-    how ``resolve_command()`` stores names."""
-    return _coerce_list(raw, lambda s: s.lstrip("/").lower())
+    how ``resolve_command()`` stores names; a retired name becomes the key that replaced it."""
+    def _key(s: str) -> str:
+        name = s.lstrip("/").lower()
+        return _RETIRED_COMMAND_KEYS.get(name.replace("_", "-"), name)
+    return _coerce_list(raw, _key)
 
 
 def policy_from_extra(extra: dict, scope: str) -> SlashAccessPolicy:

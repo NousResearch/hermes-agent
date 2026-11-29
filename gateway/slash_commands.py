@@ -662,18 +662,19 @@ class GatewaySlashCommandsMixin(
     async def _handle_help_command(self, event: MessageEvent) -> str:
         """Handle /help — list available commands; ``/help <page>`` is the paginated full list."""
         args = event.get_command_args().strip()
-        # A page is /commands' listing; a caller /commands is closed to keeps the one-page help.
-        if args.isdigit() and not self._check_slash_access(event.source, "commands"):
-            return await self._handle_commands_command(event, command="help")
+        # A page is the full listing, its own ``help-pages`` permission; without it the one-page help.
+        if args.isdigit() and not self._check_slash_access(event.source, "help-pages"):
+            return self._help_page_reply(event)
         return self._telegramized_command_reply(
             event, _execute("help", options=self._catalog_options(event)).text)
 
-    async def _handle_commands_command(self, event: MessageEvent, command: str = "commands") -> str:
-        # Page size is a surface parameter (Telegram messages are shorter); ``command`` names the
-        # word the page links use, so /help pages point at /help N.
+    def _help_page_reply(self, event: MessageEvent) -> str:
+        """``/help <page>``: one page of every command and skill (Telegram messages are shorter)."""
+        from hermes_cli.slash_exec import EXECUTORS, CommandContext
         page_size = 15 if event.source.platform == Platform.TELEGRAM else 20
-        options = {"page_size": page_size, "command": command, **self._catalog_options(event)}
-        reply = _execute("commands", args=event.get_command_args(), options=options)
+        options = {"page_size": page_size, "command": "help", **self._catalog_options(event)}
+        reply = EXECUTORS["gateway_commands"](CommandContext(
+            surface="gateway", args=event.get_command_args(), options=options))
         return self._telegramized_command_reply(event, reply.text)
 
     async def _handle_set_home_command(self, event: MessageEvent) -> str:

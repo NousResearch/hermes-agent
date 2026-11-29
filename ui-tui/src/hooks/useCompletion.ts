@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { CompletionItem } from '../app/interfaces.js'
 import { findSlashCommand } from '../app/slash/registry.js'
 import { $slashCatalog } from '../app/slashCatalog.js'
-import { tuiOffersSlashCommand } from '../app/slashOffer.js'
+import { isRetiredSlashCommand, tuiOffersSlashCommand } from '../app/slashOffer.js'
 import { getUiState, sessionCwd } from '../app/uiStore.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import { t } from '../i18n/runtime.js'
@@ -33,18 +33,19 @@ export function mergeWidgetAppItems(input: string, items: CompletionItem[]): Com
 }
 
 /** Command-name completions the shared gateway's TUI cannot run (`tuiOffersSlashCommand`) are dropped:
- *  the backend completer is the classic CLI's, so it also offers `/handoff`, `/worktree`, `/export`. */
+ *  the backend completer is the classic CLI's, so it also offers `/handoff`, `/worktree`, `/export`.
+ *  A retired name is dropped on any backend. */
 export function offeredSlashCompletions(input: string, items: CompletionItem[], canonical: boolean): CompletionItem[] {
-  if (!canonical || input.includes(' ')) {
+  if (input.includes(' ')) {
     return items
   }
 
   const catalog = $slashCatalog.get()
 
-  return items.filter(
-    item =>
-      item.kind !== 'command' || tuiOffersSlashCommand(item.text, catalog, findSlashCommand)
-  )
+  const offered = (text: string) =>
+    canonical ? tuiOffersSlashCommand(text, catalog, findSlashCommand) : !isRetiredSlashCommand(text, catalog)
+
+  return items.filter(item => item.kind !== 'command' || offered(item.text))
 }
 
 const TAB_PATH_RE = /((?:["']?(?:[A-Za-z]:[\\/]|\.{1,2}\/|~\/|\/|@|[^"'`\s]+\/))[^\s]*)$/

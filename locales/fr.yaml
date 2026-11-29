@@ -161,7 +161,7 @@ gateway:
     branched_thread_many: "⑂ Branché vers **{title}** dans un nouveau fil ({count} messages copiés)\nFil : {thread}\nOriginal : `{parent}` — cette discussion y reste\nBranche : `{new}`\nUtilisez `/branch --here` pour brancher dans cette discussion."
     thread_fallback: "Aucun fil n'a pu être créé ici, la branche a donc remplacé la session de cette discussion."
   commands:
-    usage: "Utilisation : `/commands [page]`"
+    usage: "Utilisation : `/help [page]`"
     skill_header: "⚡ **Commandes de skill** :"
     default_desc: "Commande de skill"
     none: "Aucune commande disponible."
@@ -980,7 +980,7 @@ gateway:
     no_command: "La commande rapide '/{command}' n'a aucune commande définie."
     unsupported_type: "La commande rapide '/{command}' a un type non pris en charge (pris en charge : 'exec', 'alias')."
     no_target: "La commande rapide '/{command}' n'a aucune cible définie."
-  unknown_command: "Commande inconnue `/{command}`. Tapez /commands pour voir ce qui est disponible, ou renvoyez le texte sans la barre oblique initiale pour l'envoyer comme message normal."
+  unknown_command: "Commande inconnue `/{command}`. Tapez /help pour voir ce qui est disponible, ou renvoyez le texte sans la barre oblique initiale pour l'envoyer comme message normal."
   session:
     auto_reset_notice: |
       ◐ Session réinitialisée après un arrêt. Historique de conversation effacé.
@@ -1146,8 +1146,8 @@ gateway:
     start_failed: "Échec du démarrage de /review : {error}"
   subgoal:
     no_goal: "Aucun objectif actif. Définissez-en un avec /goal <text>."
-    usage_remove: "Usage : /subgoal remove <n>"
-    remove_not_int: "/subgoal remove : <n> doit être un entier (index commençant à 1)."
+    usage_remove: "Usage : /goal remove <n>"
+    remove_not_int: "/goal remove : <n> doit être un entier (index commençant à 1)."
     removed: "✓ Sous-objectif {index} supprimé : {text}"
     cleared_one: "✓ {count} sous-objectif effacé."
     cleared_other: "✓ {count} sous-objectifs effacés."
@@ -1839,12 +1839,8 @@ slash:
     description: "Rédiger un plan d'implémentation markdown dans .hermes/plans/ sans rien exécuter"
   moa:
     description: "Exécuter un prompt via le preset Mixture of Agents par défaut, puis restaurer votre modèle"
-  subgoal:
-    description: "Ajouter ou gérer des critères supplémentaires sur l'objectif actif"
   status:
     description: "Afficher les infos de session, modèle, tokens et contexte"
-  egress:
-    description: "Afficher l'état du proxy de sortie Docker"
   context:
     description: "Afficher une vue détaillée de la fenêtre de contexte : jauge d'utilisation, répartition par catégorie, statistiques de compression et débit"
   whoami:
@@ -1857,22 +1853,16 @@ slash:
     description: "Afficher la configuration actuelle"
   model:
     description: "Changer de modèle (pour la session ; --global pour le conserver)"
-  codex-runtime:
-    description: "Activer/désactiver le runtime codex app-server pour les modèles OpenAI/Codex"
   personality:
     description: "Définir une personnalité prédéfinie"
   statusbar:
     description: "Afficher/masquer la barre d'état contexte/modèle"
-  battery:
-    description: "Afficher/masquer un indicateur de batterie coloré dans la barre d'état"
   timestamps:
     description: "Afficher/masquer les horodatages [HH:MM] sur les messages et /history"
   diff:
     description: "Afficher les modifications git du répertoire de travail"
   verbose:
     description: "Faire défiler l'affichage de progression des outils : off -> new -> all -> verbose"
-  focus:
-    description: "Activer/désactiver la vue focus — n'afficher que votre prompt et la réponse finale"
   footer:
     description: "Afficher/masquer le pied de page de métadonnées du gateway sur les réponses finales"
   yolo:
@@ -1885,8 +1875,6 @@ slash:
     description: "Mode rapide — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)"
   skin:
     description: "Afficher ou changer le skin/thème d'affichage"
-  indicator:
-    description: "Choisir le style de l'indicateur d'activité du TUI"
   voice:
     description: "Basculer le mode vocal"
   wake:
@@ -1905,8 +1893,6 @@ slash:
     description: "Lister les bundles de skills (alias /<name> pour plusieurs skills)"
   pet:
     description: "Activer/désactiver ou adopter une mascotte petdex (/pet, /pet list, /pet <slug>)"
-  hatch:
-    description: "Générer un nouvel animal petdex à partir d'une description"
   learn:
     description: "Apprendre une skill réutilisable à partir de ce que vous décrivez (dossiers, URL, cette conversation, notes)"
   init:
@@ -1927,8 +1913,6 @@ slash:
     description: "Connecter les outils navigateur à votre navigateur Chromium via CDP"
   plugins:
     description: "Lister les plugins installés et leur état"
-  commands:
-    description: "Parcourir toutes les commandes et skills (paginé)"
   help:
     description: "Afficher les commandes disponibles (/help skills liste les commandes de skills, /help <texte> filtre)"
   palette:
@@ -1937,12 +1921,8 @@ slash:
     description: "Redémarrer proprement le gateway après avoir laissé finir les exécutions actives"
   usage:
     description: "Afficher la consommation de tokens et les limites de débit ; `reset` utilise une réinitialisation de limite Codex mise en réserve"
-  subscription:
-    description: "Voir votre forfait Nous et le modifier dans le navigateur"
   login:
     description: "Se connecter avec un compte Nous (conserve vos connecteurs)"
-  topup:
-    description: "Afficher votre solde Nous et gérer la facturation sur le portail"
   backup:
     description: "Instantanés d'état et archives de profil partageables (snapshot, export, import)"
   billing:
@@ -2906,7 +2886,7 @@ cli:
     battery_none_nothing_shown: "aucune batterie détectée, rien ne s'affichera ici"
     battery_currently: " — actuellement {reading}"
     battery_state: "Indicateur de batterie {state}{detail}"
-    battery_usage: "Usage : /battery [on|off|status]"
+    battery_usage: "Usage : /statusbar battery [on|off|status]"
     battery_on: "Indicateur de batterie activé{detail}"
     battery_off: "Indicateur de batterie désactivé"
     latency_label: "{value}s"
@@ -3011,7 +2991,7 @@ cli:
       valid_scope: "Portée :      session par défaut, --global pour conserver"
       effort_set: "✓ Effort de raisonnement défini sur '{effort}' {scope}"
     indicator:
-      usage: "Usage : /indicator [{styles}]"
+      usage: "Usage : /statusbar indicator [{styles}]"
       status: "Style de l'indicateur d'activité : {style}"
       unknown_style: "(._.) Style d'indicateur inconnu : {arg}"
       label: "Style de l'indicateur d'activité"
@@ -3031,7 +3011,7 @@ cli:
       progress_save: "┊ enregistrement…"
       progress_drawing: "┊ dessin de {state}…"
       describe_prompt: "(o_o) Décrivez votre animal : "
-      usage: "(o_o) Usage : /hatch <description>  (ex. /hatch un petit renard cyber)"
+      usage: "(o_o) Usage : /pet hatch <description>  (ex. /pet hatch un petit renard cyber)"
       default_name: "Animal"
       designing: "(o_o) Conception de '{concept}'… (une minute d'appels au modèle d'image)"
       base_failed: "(x_x) Impossible de générer l'apparence de base : {error}"
@@ -3418,8 +3398,8 @@ cli:
       goal_defers_note: "Remarque : un /goal actif pilote cette session — les réveils de boucle sont différés jusqu'à ce que l'objectif se termine, se mette en pause ou soit mis de côté."
     subgoal:
       no_goal: "Aucun objectif actif. Définissez-en un avec /goal <text>."
-      usage_remove: "Usage : /subgoal remove <n>"
-      remove_needs_int: "/subgoal remove : <n> doit être un entier (index à partir de 1)."
+      usage_remove: "Usage : /goal remove <n>"
+      remove_needs_int: "/goal remove : <n> doit être un entier (index à partir de 1)."
       removed: "✓ Sous-objectif {index} supprimé : {text}"
       cleared_one: "✓ {count} sous-objectif effacé."
       cleared_other: "✓ {count} sous-objectifs effacés."
@@ -3444,7 +3424,7 @@ cli:
       editor_failed: "(>_<) Impossible d'ouvrir l'éditeur : {error}"
       empty: "(._.) Prompt vide — rien n'a été envoyé."
     focus:
-      usage: "Usage : /focus [on|off|status]"
+      usage: "Usage : /verbose focus [on|off|status]"
     toggle:
       save_failed: "Échec de l'enregistrement du réglage {setting} dans config.yaml"
     footer:
@@ -4247,11 +4227,11 @@ tips:
   t338: "/status affiche les infos de session en un coup d'œil : ID, titre, modèle, consommation de tokens et temps écoulé."
   t339: "/image <path> joint un fichier image local à votre prochain prompt, sans coller ni glisser-déposer."
   t340: "/platforms affiche l'état de connexion du gateway et des plateformes de messagerie, directement depuis le chat."
-  t341: "/commands pagine la liste complète des commandes slash et des skills installées — pratique sur les plateformes sans complétion par tabulation."
+  t341: "/help pagine la liste complète des commandes slash et des skills installées — pratique sur les plateformes sans complétion par tabulation."
   t342: "/toolsets liste tous les toolsets disponibles pour savoir ce qu'accepte -t/--toolsets."
   t343: "/voice tts bascule en mode TTS seul — l'agent répond à voix haute mais vous continuez à taper vos prompts."
   t344: "/reload skills rescanne ~/.hermes/skills/ pour que les skills déposées apparaissent sans redémarrer la session."
-  t345: "/indicator kaomoji|emoji|unicode|ascii choisit le style de l'indicateur d'activité de la TUI affiché pendant les exécutions de l'agent."
+  t345: "/statusbar indicator kaomoji|emoji|unicode|ascii choisit le style de l'indicateur d'activité de la TUI affiché pendant les exécutions de l'agent."
   t346: "/debug upload téléverse un résumé (versions, clés de configuration, compteurs d’erreurs ; aucun texte de journal) et renvoie un lien partageable — fonctionne aussi dans le chat."
   t347: "hermes -z \"<prompt>\" est le one-shot le plus pur : la réponse finale sur stdout, rien d'autre — idéal pour les pipes dans des scripts."
   t348: "hermes chat --pass-session-id injecte l'ID de session dans le prompt système pour que l'agent puisse y faire référence lui-même."

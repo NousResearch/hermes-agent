@@ -1,4 +1,4 @@
-"""The classic CLI's /goal, /subgoal, /loop and /heartbeat managers, backed by the gateway session.
+"""The classic CLI's /goal (incl. /goal add), /loop and /heartbeat managers, backed by the gateway session.
 
 Main's ``HermesCLI`` built ``GoalManager`` / ``LoopManager`` / ``HeartbeatManager`` in-process: each
 mutation wrote ``state_meta`` through a read-write SessionDB and ``evaluate_after_turn`` called the goal

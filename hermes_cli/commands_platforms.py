@@ -111,8 +111,8 @@ _TELEGRAM_PRIORITY_TIERS: dict[str, tuple[str, ...]] = {
 # Built-ins that must survive Telegram's small visible menu cap (everything else stays
 # dispatchable when typed). Order = rank: everyday, maintenance, mid-turn control, operational.
 _TELEGRAM_MENU_PRIORITY = (
-    "help", "new", "stop", "status", "egress", "resume", "model",
-    "debug", "restart", "update", "verbose", "commands",
+    "help", "new", "stop", "status", "resume", "model",
+    "debug", "restart", "update", "verbose",
     "approve", "deny", "queue", "steer", "bg", "btw",
     "reasoning", "usage", "platforms", "profile", "whoami")
 
@@ -408,7 +408,7 @@ _SLACK_RESERVED_COMMANDS = frozenset({
 # rather than a recurring interactive surface (context, loop, save, approvals). Keep TIGHT — the
 # parity test reads this set. Aliases are never pinned ahead of canonicals.
 _SLACK_VIA_HERMES_ONLY = frozenset({
-    "topup", "billing", "moa", "debug", "egress", "init", "version", "diff", "update", "heartbeat",
+    "billing", "moa", "debug", "init", "version", "diff", "update", "heartbeat",
     "refine", "review", "pause", "whoami", "platforms", "insights", "login",
     # Recovery-only, after a restart lost a turn: `/hermes discard` reaches it.
     "discard",

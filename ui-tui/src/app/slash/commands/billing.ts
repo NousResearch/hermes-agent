@@ -14,7 +14,8 @@ const ROUTES = new Map<string, SlashCommand | undefined>([
   ['upgrade', subscription]
 ])
 
-/** `/billing` = /topup's overview; `/billing topup` = /topup; `/billing upgrade` = /subscription. */
+/** `/billing` and `/billing topup` open the balance overview; `/billing upgrade` opens the plan picker.
+ *  The topup and subscription handlers are reached only through here (their bare names are retired). */
 export const billingCommands: SlashCommand[] = [
   {
     help: 'Your Nous balance and plan — `topup` adds credits, `upgrade` changes your plan',

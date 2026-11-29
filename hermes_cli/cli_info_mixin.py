@@ -606,7 +606,7 @@ class CLIInfoMixin:
 
     def _handle_verbose_command(self, cmd_original: str) -> None:
         """``/verbose`` cycles; ``/verbose off|new|all|verbose`` sets the level; ``/verbose focus
-        [on|off|status]`` is ``/focus`` (one "how much detail do I see" command)."""
+        [on|off|status]`` toggles focus view (one "how much detail do I see" command)."""
         from cli import _cprint
         _name, word, rest = (cmd_original.strip().split(maxsplit=2) + ["", ""])[:3]
         word = word.lower()
@@ -679,7 +679,7 @@ class CLIInfoMixin:
 
     def _print_usage_account_blocks(self) -> bool:
         """`/usage`'s account blocks: the active provider's limits, then the Nous section whenever Nous is
-        signed in (its own heading off a Nous route), then the `/topup` CTA on a Nous route only. True if
+        signed in (its own heading off a Nous route), then the `/billing topup` CTA on a Nous route only. True if
         anything printed."""
         lines, nous_lines, nous_route, usage = self._account_usage_view()
         shown = self._print_account_limits(lines)

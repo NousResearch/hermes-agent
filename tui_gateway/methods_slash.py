@@ -145,13 +145,13 @@ def _usage_route(session: dict) -> dict:
 
 
 def _usage_on_nous_route(route: dict) -> bool:
-    """The /topup CTA applies to a Nous route only; another provider's session sees the balance alone."""
+    """The /billing topup CTA applies to a Nous route only; another provider's session sees the balance alone."""
     from agent.billing_links import is_nous_inference_route
     return is_nous_inference_route(route.get("provider") or "", route.get("base_url") or "")
 
 
 def _usage_nous_fields(session: dict) -> dict:
-    """``session.usage``'s Nous fields: ``nous_route`` (the /topup CTA applies), plus the balance lines
+    """``session.usage``'s Nous fields: ``nous_route`` (the /billing topup CTA applies), plus the balance lines
     whenever Nous is signed in (``nous_credits_usage_fields``, which never raises), in the session's scope."""
     from agent.account_usage_nous import nous_credits_usage_fields
     with _session_profile_runtime_scope(session):
@@ -555,7 +555,7 @@ def _mirror_slash_side_effects(sid: str, session: dict, command: str) -> str:
         name = "compress"
     from hermes_cli.codex_runtime_switch import runtime_flag_args
     if name == "model" and runtime_flag_args(arg) is not None:
-        return ""  # `/model --runtime` is /codex-runtime: a config write the worker made, nothing live to mirror
+        return ""  # `/model --runtime`: a config write the worker made, nothing live to mirror
     if name in _MUTATES_WHILE_RUNNING:
         if _session_uses_compute_host(session):
             return _compute_host_slash(sid, session, name, command)[1]

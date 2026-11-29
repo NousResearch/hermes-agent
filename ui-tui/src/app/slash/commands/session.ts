@@ -18,7 +18,6 @@ import { t } from '../../../i18n/runtime.js'
 import { formatVoiceRecordKey, parseVoiceRecordKey } from '../../../lib/platform.js'
 import type { PanelSection } from '../../../types.js'
 import { applyConfiguredTuiTheme } from '../../createGatewayEventHandler.js'
-import { DEFAULT_INDICATOR_STYLE, INDICATOR_STYLES, type IndicatorStyle } from '../../interfaces.js'
 import { patchOverlayState } from '../../overlayStore.js'
 import { getUiState, patchUiState } from '../../uiStore.js'
 import { canonicalReasoning, canonicalUsage } from '../canonicalSessionCommands.js'
@@ -26,12 +25,14 @@ import { runCanonicalSessionControl } from '../canonicalSessionControls.js'
 import type { SlashCommand, SlashRunCtx } from '../types.js'
 import { usageTotalsSections } from '../usagePanel.js'
 
-import { coreCommands } from './core.js'
+import { densityCommand, detailsCommand, focusCommand, indicatorCommand } from './display.js'
 
-// `/verbose <mode> [args]`: the other "how much detail do I see" controls, run by their own entries.
-// Looked up at run time: core.ts imports this module, so coreCommands is unset while it loads.
-const verboseDetailMode = (word: string) =>
-  ['density', 'details', 'focus'].includes(word) ? coreCommands.find(cmd => cmd.name === word) : undefined
+// `/verbose <mode> [args]`: the other "how much detail do I see" controls, run by their own handlers.
+const VERBOSE_DETAIL_MODES: Record<string, SlashCommand> = {
+  density: densityCommand,
+  details: detailsCommand,
+  focus: focusCommand
+}
 
 const TUI_SESSION_MODEL_RE = new RegExp(`(?:^|\\s)${TUI_SESSION_MODEL_FLAG}(?:\\s|$)`)
 const REASONING_SESSION_FLAGS = new Set(['--session'])
@@ -627,42 +628,7 @@ export const sessionCommands: SlashCommand[] = [
     }
   },
 
-  {
-    help: 'pick the busy indicator: kaomoji (default), emoji, unicode (braille), or ascii',
-    name: 'indicator',
-    usage: `/indicator [${INDICATOR_STYLES.join('|')}]`,
-    run: (arg, ctx) => {
-      const value = arg.trim().toLowerCase()
-
-      if (!value) {
-        return ctx.gateway
-          .rpc<ConfigGetValueResponse>('config.get', { key: 'indicator' })
-          .then(
-            ctx.guarded<ConfigGetValueResponse>(r =>
-              ctx.transcript.sys(t('slashCmd.session.indicator.current', r.value || DEFAULT_INDICATOR_STYLE))
-            )
-          )
-      }
-
-      if (!(INDICATOR_STYLES as readonly string[]).includes(value)) {
-        return ctx.transcript.sys(t('slashCmd.session.indicator.usage', INDICATOR_STYLES.join('|')))
-      }
-
-      ctx.gateway.rpc<ConfigSetResponse>('config.set', { key: 'indicator', value }).then(
-        ctx.guarded<ConfigSetResponse>(r => {
-          if (!r.value) {
-            return
-          }
-
-          // Hot-swap the running TUI immediately so the next render
-          // uses the new style without waiting for the 5s mtime poll
-          // to re-apply config.full.
-          patchUiState({ indicatorStyle: value as IndicatorStyle })
-          ctx.transcript.sys(t('slashCmd.session.indicator.switched', r.value))
-        })
-      )
-    }
-  },
+  indicatorCommand,
 
   {
     help: 'toggle yolo mode (per-session approvals)',
@@ -826,9 +792,10 @@ export const sessionCommands: SlashCommand[] = [
     name: 'verbose',
     run: (arg, ctx) => {
       const [word = '', ...rest] = arg.trim().split(/\s+/)
-      const detailMode = verboseDetailMode(word.toLowerCase())
+      const mode = word.toLowerCase()
 
-      if (detailMode) {
+      if (Object.hasOwn(VERBOSE_DETAIL_MODES, mode)) {
+        const detailMode = VERBOSE_DETAIL_MODES[mode]
         const modeArg = rest.join(' ')
 
         return detailMode.run(modeArg, ctx, `/${detailMode.name}${modeArg ? ` ${modeArg}` : ''}`)

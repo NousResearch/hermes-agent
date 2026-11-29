@@ -24,6 +24,7 @@ from pm import (
     runtime,
     uv_cache_prune,
     workspace,
+    workspace_members,
 )
 from hermes_cli import runtime_state
 
@@ -131,16 +132,20 @@ def test_workspace_member_and_replay_copy_and_members_stamp_use_long_root(tmp_pa
         return real_walk(top, *args, **kwargs)
 
     returned, seen = _track_long_root(monkeypatch, workspace, shutil.copytree, "copytree")
+    # The member snapshot walks and copies through the member module's own long_root.
+    monkeypatch.setattr(workspace_members, "long_root", workspace.long_root)
     monkeypatch.setattr(workspace.os, "walk", observe_walk)
     assert workspace.members_stamp([plugin]) == plain_digest
     assert walked_roots and _was_long_rooted(walked_roots[0], returned)
 
     root = tmp_path / "gen1" / "workspace"
     root.mkdir(parents=True)
+    walked_roots.clear()
     member = workspace._workspace_member(plugin, root, identity=plugin)
     assert (member / "src" / "mod.py").is_file()
     assert not (member / "__pycache__").exists()
-    assert seen and _was_long_rooted(seen[-1][0], returned) and _was_long_rooted(seen[-1][1], returned)
+    assert walked_roots and _was_long_rooted(walked_roots[0], returned)
+    seen.clear()
 
     # Replay branch in lock_and_sync
     (root / "pyproject.toml").write_text('[project]\nname = "core"\nversion = "0.1.0"\n', encoding="utf-8")

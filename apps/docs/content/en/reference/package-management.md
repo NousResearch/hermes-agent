@@ -169,7 +169,12 @@ an update like any other plugin that no longer builds. Pins core did not move,
 packages core's lock does not pin, and conflicts between plugins keep the
 incumbent environment's versions.
 Each candidate gets a fresh workspace with explicit source, lock seed, and
-prepared environment inputs. Plugin snapshots keep a plugin's runtime dependencies
+prepared environment inputs. A snapshot of a plugin bound to its tree holds the plugin's
+build inputs: in a plugin directory that is a git checkout, the files git keeps (tracked
+files, and untracked files its ignore rules admit; a nested checkout honors its own
+ignores); in any other directory, every file except `.git`, `.venv`, `venv`,
+`node_modules`, `__pycache__` and `*.egg-info`. On APFS, Btrfs and XFS a snapshot shares
+its data blocks with the source. Plugin snapshots keep a plugin's runtime dependencies
 and the optional extras this install selects (or the plugin's own requirements name);
 its `dependency-groups`, legacy uv development dependencies and unselected extras
 (`dev`, `test`) are left out, together with the `tool.uv.sources` entries scoped to

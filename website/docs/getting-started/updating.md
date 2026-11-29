@@ -72,9 +72,9 @@ is baked into the package (see below).
 Packaged desktop bundles require **macOS 13 Ventura or later on Apple Silicon
 (`arm64`)** (`Hermes Agent.app`), **Windows 11 22H2 or later (`10.0.22621.0`)**,
 x64 or ARM64 (both Microsoft Store and `.appinstaller` MSIX), or **Linux**
-AppImage on **Ubuntu 22.04 / Debian 12 (`glibc 2.34+`)** for `x86_64` (CUDA/ROCm
+AppImage on **Ubuntu 22.04 / Debian 12 (`glibc 2.35+`)** for `x86_64` (CUDA/ROCm
 local inference engines need `glibc 2.38+`) or **Ubuntu 24.04 / Debian 13
-(`glibc 2.38+`)** for `arm64`. Intel Macs, macOS 12 or earlier, and older/musl
+(`glibc 2.39+`)** for `arm64`. Intel Macs, macOS 12 or earlier, and older/musl
 Linux systems use the CLI / source installer (`install.sh`); Windows 10 and
 Windows 11 earlier than 22H2 use `install.ps1` or
 [WSL2](../user-guide/windows-wsl-quickstart.md).

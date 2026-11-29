@@ -17,8 +17,8 @@ sideload and Store builds (x64 and ARM64). The macOS bundle requires macOS 13
 Ventura (`13.0`) or later on Apple Silicon (`arm64`; Electron 44 dropped macOS
 11/12, and Intel macOS release bundles were dropped in `#148622`). The Linux
 AppImage bundles enforce a glibc floor audited at build time: Ubuntu 22.04 /
-Debian 12 (`glibc 2.34`) on `x86_64` (optional x86_64 CUDA/ROCm local inference
-engines require `glibc 2.38`), and Ubuntu 24.04 / Debian 13 (`glibc 2.38`) on
+Debian 12 (`glibc 2.35`) on `x86_64` (optional x86_64 CUDA/ROCm local inference
+engines require `glibc 2.38`), and Ubuntu 24.04 / Debian 13 (`glibc 2.39`) on
 `arm64`. On first launch an AppImage unpacks its bundled payload to
 `$XDG_DATA_HOME/hermes/bundles/<version>/` so CLI symlinks and the background
 gateway survive after the AppImage exits.

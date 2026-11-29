@@ -19,9 +19,15 @@ Ventura (`13.0`) or later on Apple Silicon (`arm64`; Electron 44 dropped macOS
 AppImage bundles enforce a glibc floor audited at build time: Ubuntu 22.04 /
 Debian 12 (`glibc 2.35`) on `x86_64` (optional x86_64 CUDA/ROCm local inference
 engines require `glibc 2.38`), and Ubuntu 24.04 / Debian 13 (`glibc 2.39`) on
-`arm64`. On first launch an AppImage unpacks its bundled payload to
-`$XDG_DATA_HOME/hermes/bundles/<version>/` so CLI symlinks and the background
-gateway survive after the AppImage exits.
+`arm64`. On the first launch of each build, an AppImage run from its FUSE mount
+unpacks its bundled payload to
+`$XDG_DATA_HOME/hermes/bundles/<version>-<commit>-<build time>/`
+(`~/.local/share/hermes/bundles/` when `XDG_DATA_HOME` is unset), so CLI
+symlinks and the background gateway survive after the AppImage exits. An
+extracted AppImage (`--appimage-extract-and-run`, or a `--appimage-extract`
+tree) makes no copy and runs the payload in place; `--appimage-extract-and-run`
+deletes its temporary extraction when the app quits (unless `NO_CLEANUP` is
+set), and the CLI links and gateway stop working with it.
 The source-script support ranges (`install.ps1` / `install.sh`) are separate
 from these package floors.
 Windows desktop packaging uses MSIX, not NSIS or MSI.

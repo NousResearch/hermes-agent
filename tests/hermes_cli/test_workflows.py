@@ -211,3 +211,75 @@ def test_script_editor_requires_host_access_and_imports_only_saved_references(mo
     result = wait_for(store, submitted.json()["id"], lambda row: row["status"] == "completed")
     assert result["nodes"]["normalize"]["output"] == 42
     assert not list(scripts.glob(".workflow-*"))
+
+
+def test_editor_test_snapshots_unsaved_code_pins_outputs_and_stops_at_selected_step(monkeypatch):
+    from hermes_cli import web_server
+
+    client = TestClient(web_server.app, base_url="http://127.0.0.1")
+    client.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
+    store = Store(get_hermes_home())
+    route = "/api/workflows/workflow/test-runs"
+    saved = document([step("normalize", "script", language="python", source="print('42')")],
+                     [edge("trigger", "normalize")])
+    store.save(saved)
+    forbidden_code = {"language": "python", "source": "raise RuntimeError('This step should not run')"}
+    draft = document([
+        step("normalize", "script", **forbidden_code),
+        step("branch", "if", path="inputs.normalize.ready", op="eq", value=True),
+        step("chosen", "script", language="python", source=(
+            "import json, sys\n"
+            "print(json.dumps(json.load(sys.stdin)['outputs']['normalize']))\n")),
+        step("other", "script", **forbidden_code),
+        step("after", "script", **forbidden_code),
+        step("sibling", "script", **forbidden_code),
+    ], [edge("trigger", "sibling"), edge("trigger", "normalize"), edge("normalize", "branch"),
+        edge("branch", "chosen", "true"), edge("branch", "other", "false"), edge("chosen", "after")])
+    body = {"document": draft, "through": "chosen", "payload": {"job": "example"},
+            "pins": {"normalize": {"port": "out", "output": {"ready": True}}}}
+
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "dashboard", raising=False)
+    assert client.post(route, json=body).status_code == 403
+    saved_test = client.post(route, json={"through": "normalize"})
+    assert saved_test.status_code == 202
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp")
+    monkeypatch.setattr(web_server.app.state, "bound_host", "127.0.0.1", raising=False)
+    assert client.post(route, json={**body, "through": "missing"}).status_code == 422
+    assert client.post(route, json={**body, "pins": {"branch": {"port": "out", "output": None}}}).status_code == 422
+    submitted = client.post(route, json=body)
+    assert submitted.status_code == 202, submitted.text
+    result = wait_for(store, submitted.json()["id"], lambda row: row["status"] == "completed")
+    assert result["source"] == "test" and result["test"] == {"through": "chosen", "pins": body["pins"]}
+    assert result["definition"] == draft
+    assert result["nodes"]["normalize"]["pinned"] is True
+    assert result["nodes"]["branch"]["port"] == "true"
+    assert result["nodes"]["chosen"]["parents"] == ["branch"]
+    assert result["nodes"]["chosen"]["output"] == {"ready": True}
+    assert all(result["nodes"][node]["status"] == "excluded" for node in ("after", "other", "sibling"))
+    assert store.definition("workflow") == saved
+
+    unpinned = client.post(route, json={**body, "pins": {}})
+    failed = wait_for(store, unpinned.json()["id"], lambda row: row["status"] == "failed")
+    assert "This step should not run" in failed["nodes"]["normalize"]["error"]
+    completed_saved = wait_for(store, saved_test.json()["id"], lambda row: row["status"] == "completed")
+    assert completed_saved["nodes"]["normalize"]["output"] == 42
+
+
+def test_full_editor_test_can_mock_approval_and_a_wait_without_affecting_schedules(tmp_path):
+    store = Store(tmp_path)
+    graph = document([step("review", "approval", message="Review?"), step("wait", "wait", seconds=3600)],
+                     [edge("trigger", "review"), edge("review", "wait", "approved")])
+    store.save(graph)
+    pins = {"review": {"port": "approved", "output": None}, "wait": {"port": "out", "output": None}}
+    test_run = store.admit_test("workflow", None, {}, None, pins)
+    advance(tmp_path, test_run["id"])
+    result = store.read(test_run["id"])
+    assert result["status"] == "completed"
+    assert result["nodes"]["review"]["port"] == "approved"
+    assert result["nodes"]["wait"]["pinned"] is True
+    schedule, _ = store.admit("workflow", {}, "schedule")
+    advance(tmp_path, schedule["id"])
+    actual = store.read(schedule["id"])
+    assert actual["status"] == "waiting"
+    assert actual["nodes"]["review"]["status"] == "approval"
+    assert "wait" not in actual["nodes"]

@@ -2,7 +2,7 @@ import { host, useQuery } from '@hermes/plugin-sdk'
 import { useState } from 'react'
 
 import type { WorkflowRequest } from './api'
-import { type Run, type RunSummary, stepTitle } from './model'
+import { type Run, type RunSummary, stepOutcome, stepTitle } from './model'
 
 interface RunPanelProps {
   connection: string
@@ -10,14 +10,29 @@ interface RunPanelProps {
   workflow: string
   request: WorkflowRequest
   runId: string
+  run?: Run
+  runError?: Error | null
+  refresh: () => Promise<unknown>
   select: (id: string) => void
+  loadTestData: (run: Run) => void
   report: (error: unknown) => void
 }
 
 const FINISHED = new Set(['completed', 'failed', 'cancelled', 'interrupted'])
 
-/** Read durable run progress separately from the editable graph. */
-export function RunPanel({ connection, profile, workflow, request, runId, select, report }: RunPanelProps) {
+/** Poll the selected run once for the canvas inspector and the history panel. */
+export function useWorkflowRun(connection: string, profile: string, request: WorkflowRequest, id: string) {
+  return useQuery<Run>({
+    enabled: Boolean(id),
+    queryKey: ['workflows', connection, profile, 'run', id],
+    queryFn: () => request(`/runs/${id}`),
+    refetchInterval: query => query.state.data && FINISHED.has(query.state.data.status) ? false : 1200
+  })
+}
+
+/** Read durable run history and apply controls to the selected run. */
+export function RunPanel({ connection, profile, workflow, request, runId, run, runError, refresh,
+  select, loadTestData, report }: RunPanelProps) {
   const [busy, setBusy] = useState(false)
   const scope = ['workflows', connection, profile]
   const history = useQuery<RunSummary[]>({
@@ -25,20 +40,13 @@ export function RunPanel({ connection, profile, workflow, request, runId, select
     queryFn: () => request(`/${workflow}/runs`),
     refetchInterval: 3000
   })
-  const detail = useQuery<Run>({
-    enabled: Boolean(runId),
-    queryKey: [...scope, 'run', runId],
-    queryFn: () => request(`/runs/${runId}`),
-    refetchInterval: query => query.state.data && FINISHED.has(query.state.data.status) ? false : 1200
-  })
-  const run = detail.data
 
   /** Apply a control request and refresh both the selected run and its history row. */
   async function control(action: string, step?: string) {
     setBusy(true)
     try {
       await request(`/runs/${runId}/control`, 'POST', { action, step })
-      await Promise.all([detail.refetch(), history.refetch()])
+      await Promise.all([refresh(), history.refetch()])
     } catch (error) {
       report(error)
     } finally {
@@ -58,10 +66,13 @@ export function RunPanel({ connection, profile, workflow, request, runId, select
       </select>
     </div>
     {history.error && <p role="alert">{history.error.message}</p>}
-    {detail.error && <p role="alert">{detail.error.message}</p>}
+    {runError && <p role="alert">{runError.message}</p>}
     {run && <>
       <div className="workflows-actions workflows-run-summary">
         <strong>{run.status}</strong><small>{run.source} · {run.id.slice(0, 12)}</small>
+        {run.test?.through && <small>Through {run.definition.scenario.steps.find(step => step.id === run.test?.through)?.config.title
+          || run.test.through}</small>}
+        <button type="button" onClick={() => loadTestData(run)}>Use as test data</button>
         {run.control && <small>{run.control} requested</small>}
         {!FINISHED.has(run.status) && <>
           <button type="button" disabled={busy || Boolean(run.control)} onClick={() => void control(run.status === 'paused' ? 'resume' : 'pause')}>
@@ -75,7 +86,7 @@ export function RunPanel({ connection, profile, workflow, request, runId, select
           const item = run.nodes[step.id]
           return <li key={step.id}>
             <div className="workflows-actions workflows-run-step">
-              <strong>{stepTitle(step)}</strong><small>{item?.awaiting ? 'Waiting for a response in chat' : item?.status ?? 'pending'}</small>
+              <strong>{stepTitle(step)}</strong><small>{stepOutcome(item)}</small>
               {item?.session_id && item.profile && <button type="button" onClick={() => {
                 const owner = item.profile!
                 void host.openSession(item.session_id!, {
@@ -91,7 +102,7 @@ export function RunPanel({ connection, profile, workflow, request, runId, select
               </div>
             </>}
             {item?.error && <p role="alert">{item.error}</p>}
-            {item?.output !== undefined && item.output !== null &&
+            {item?.output !== undefined &&
               <details><summary>Output</summary><pre>{JSON.stringify(item.output, null, 2)}</pre></details>}
           </li>
         })}

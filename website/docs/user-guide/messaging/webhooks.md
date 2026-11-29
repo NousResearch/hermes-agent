@@ -812,10 +812,9 @@ Configure your gateway to run continuously for unattended runs.
 ### Edit and review workflow runs
 
 Add steps on the canvas, select a step to edit it, and connect each output to its
-destination. Save the graph before triggering it. **Run workflow** accepts test JSON,
-and **Create scheduled job** registers a script-only job in Scheduled Jobs. That job
-records a workflow run ID and the gateway picks it up on its next maintenance tick.
-The scheduled trigger supplies a null payload.
+destination. Save the graph for webhook and scheduled runs. **Create scheduled job**
+registers a script-only job in Scheduled Jobs. The job supplies a null payload,
+records a workflow run ID, and lets the gateway pick it up on its next maintenance tick.
 
 - **Script** has a built-in editor with Python and JavaScript syntax highlighting.
   The step reads one JSON document on stdin and prints one JSON value to stdout.
@@ -838,6 +837,23 @@ The scheduled trigger supplies a null payload.
   `approved` or `rejected`. **Wait** continues after its recorded deadline
   on the gateway’s maintenance tick. Completed steps and decisions survive a
   restart.
+
+### Test a workflow
+
+1. Enter a sample JSON value under **Test workflow**. Select **Run workflow test** to
+   run the whole graph, or select a step and choose **Test through step** to run it and
+   the upstream steps that supply its input. Local Desktop and authorized Webapp
+   connections can test unsaved edits.
+2. Select a step on the canvas to see its input, output, selected branch, and any
+   error. **Run history** lets you inspect earlier runs. Use **Use as test data**
+   to load an earlier payload and compatible pins back into the editor.
+3. Use **Mock output** on a step to pin a JSON value and, when available, an output
+   handle. A pin substitutes that result when the test reaches the step. This lets
+   you test downstream behavior with a repeatable input or skip an Agent, Approval,
+   or Wait step. Other steps execute normally, including any calls to external services.
+
+Pins apply to editor tests only. Webhooks and scheduled runs use the saved graph.
+Test runs, including their draft snapshots and pins, appear in **Run history**.
 
 Run history shows the graph as it was when submitted, including skipped steps, output,
 and errors. Pausing lets the current step settle before parking the run. Cancellation

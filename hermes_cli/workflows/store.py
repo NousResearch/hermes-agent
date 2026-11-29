@@ -107,13 +107,40 @@ class Store:
             found = conn.execute("SELECT document FROM definitions WHERE id=?", (workflow,)).fetchone()
             if found is None:
                 raise KeyError(workflow)
-            now = time.time()
-            state = {"id": run_id, "workflow": workflow, "definition": json.loads(found[0]),
-                     "status": "queued", "source": source, "payload": payload, "nodes": {},
-                     "created": now, "updated": now, "wake": None, "control": None}
-            conn.execute("INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?)",
-                         (run_id, workflow, "queued", None, now, json_text(state, 100 * 1024 * 1024)))
-            return state, True
+            return self._insert(conn, run_id, json.loads(found[0]), payload, source), True
+
+    def admit_test(self, workflow: str, document: dict | None, payload, through: str | None, pins: dict) -> dict:
+        """Queue a saved graph or editor draft with fixtures without publishing anything."""
+        identifier(workflow)
+        json_text(payload)
+        json_text(pins)
+        if document is not None and document.get("id") != workflow:
+            raise ValueError("The draft ID must match the route")
+        with self._db(write=True) as conn:
+            if document is None:
+                found = conn.execute("SELECT document FROM definitions WHERE id=?", (workflow,)).fetchone()
+                if found is None:
+                    raise KeyError(workflow)
+                document = json.loads(found[0])
+            graph = parse(document)
+            for key, pin in pins.items():
+                if key not in graph.steps or graph.steps[key]["kind"] == "trigger" or pin["port"] not in graph.ports[key]:
+                    raise ValueError(f"Invalid pinned output for step {key}")
+            included = graph.upstream(through) if through is not None else graph.steps.keys()
+            excluded = {key: {"status": "excluded"} for key in graph.steps if key not in included}
+            return self._insert(conn, uuid.uuid4().hex, document, payload, "test",
+                                nodes=excluded, test={"through": through, "pins": pins})
+
+    @staticmethod
+    def _insert(conn, run_id, document, payload, source, **fields):
+        """Create a queued run in the caller's transaction using the same checkpoint schema."""
+        now = time.time()
+        state = {"id": run_id, "workflow": document["id"], "definition": document,
+                 "status": "queued", "source": source, "payload": payload, "nodes": {},
+                 "created": now, "updated": now, "wake": None, "control": None, **fields}
+        conn.execute("INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?)",
+                     (run_id, state["workflow"], "queued", None, now, json_text(state, 100 * 1024 * 1024)))
+        return state
 
     def read(self, run_id: str) -> dict:
         """Return the latest persisted checkpoint or raise KeyError for an unknown run."""

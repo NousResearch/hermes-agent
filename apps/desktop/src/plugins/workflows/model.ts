@@ -47,13 +47,66 @@ export interface Workflow {
 }
 /** A history row with an epoch timestamp in seconds. */
 export interface RunSummary { id: string; status: string; created: number }
+/** A substitute for a step's output during an editor test. */
+export interface TestPin { port: string; output: unknown }
+export type TestPins = Record<string, TestPin>
+/** One step's checkpoint. Parents are the IDs that supplied its live inputs. */
+export interface RunNode {
+  status: string
+  parents?: string[]
+  profile?: string
+  output?: unknown
+  port?: string
+  error?: string
+  session_id?: string
+  awaiting?: boolean
+  pinned?: boolean
+  started?: number
+  finished?: number
+}
 /** A persisted run with the definition as it existed at admission. */
 export interface Run extends RunSummary {
   definition: Workflow
   source: string
   payload: unknown
   control?: string | null
-  nodes: Record<string, { status: string; profile?: string; output?: unknown; error?: string; session_id?: string; awaiting?: boolean }>
+  nodes: Record<string, RunNode>
+  test?: { through: string | null; pins: TestPins }
+}
+
+/** Reconstruct a node's input from the saved payload and the live parents in its checkpoint. */
+export function stepInput(run: Run, id: string) {
+  const parents = run.nodes[id]?.parents
+  if (!parents) return undefined
+  const outputs = new Map<string, unknown>()
+  const pending = [...parents]
+  while (pending.length) {
+    const parent = pending.pop()!
+    if (outputs.has(parent)) continue
+    const checkpoint = run.nodes[parent]
+    outputs.set(parent, checkpoint?.output ?? null)
+    pending.push(...(checkpoint?.parents ?? []))
+  }
+  return { payload: run.payload, inputs: Object.fromEntries(parents.map(key => [key, outputs.get(key)])),
+    outputs: Object.fromEntries(outputs) }
+}
+
+/** Describe a persisted step outcome in the editor and run history. */
+export function stepOutcome(node?: RunNode): string {
+  if (node?.awaiting) return 'Waiting for a response in chat'
+  if (node?.pinned) return 'Pinned output'
+  switch (node?.status) {
+    case 'done': return 'Succeeded'
+    case 'excluded': return 'Outside test scope'
+    case 'skipped': return 'Branch not taken'
+    case 'approval': return 'Awaiting approval'
+    case 'delay': return 'Waiting'
+    case 'running': return 'Running'
+    case 'failed': return 'Failed'
+    case 'cancelled': return 'Cancelled'
+    case 'interrupted': return 'Interrupted'
+    default: return 'Pending'
+  }
 }
 
 export const KIND_LABEL: Record<StepKind, string> = {

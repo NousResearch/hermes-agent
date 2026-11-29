@@ -42,6 +42,20 @@ class Graph:
     order: tuple[str, ...]
     steps: dict[str, dict]
     incoming: dict[str, list[tuple[str, str]]]
+    ports: dict[str, set[str]]
+
+    def upstream(self, target: str) -> set[str]:
+        """Return the target and all predecessors that can contribute to its inputs."""
+        if target not in self.steps:
+            raise ValueError(f"Unknown test target: {target}")
+        needed = set()
+        pending = [target]
+        while pending:
+            key = pending.pop()
+            if key not in needed:
+                needed.add(key)
+                pending.extend(source for source, _ in self.incoming[key])
+        return needed
 
 
 def _fields(config: dict, allowed: set[str]) -> None:
@@ -213,7 +227,7 @@ def parse(document: dict) -> Graph:
     json_text(document)
     steps, ports = _steps(shape["steps"])
     incoming, outgoing = _connections(shape["edges"], ports)
-    return Graph(document, _execution_order(steps, incoming, outgoing), steps, dict(incoming))
+    return Graph(document, _execution_order(steps, incoming, outgoing), steps, dict(incoming), ports)
 
 
 def matches(config: dict, data: dict) -> bool:

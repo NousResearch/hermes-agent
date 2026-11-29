@@ -5,7 +5,8 @@ title: "Workflow internals"
 # Workflow internals
 
 A workflow definition belongs to one Hermes profile. Every run holds a copy of
-the saved definition and its input, so editing the canvas affects future runs.
+its definition and input. Webhook and schedule admissions snapshot the saved
+definition. An editor test can snapshot an unsaved draft.
 See the [workflow setup guide](../user-guide/messaging/webhooks.md#route-a-signed-webhook-to-a-workflow)
 for operator configuration.
 
@@ -13,7 +14,7 @@ for operator configuration.
 
 | Area | Source | Responsibility |
 | --- | --- | --- |
-| Desktop | `apps/desktop/src/plugins/workflows` | `page.tsx` keeps the unsaved draft. `canvas.tsx`, `inspector.tsx`, and `connections.tsx` edit it. `run-panel.tsx` reads saved run state and opens agent chats. |
+| Desktop | `apps/desktop/src/plugins/workflows` | `page.tsx` owns the editor draft and test fixtures. `step-test.tsx` edits pins and reads step results. `run-panel.tsx` controls saved runs and opens agent chats. |
 | Dashboard API | `hermes_cli/web_routers/workflows.py` | Resolves the authenticated request's profile and handles definitions, run controls, and schedules. |
 | Webhook | `gateway/platforms/webhook.py` | Authenticates and filters the event, applies the optional route transform, and acknowledges after admission commits. |
 | Cron | `hermes_cli/workflows/schedule.py` | Installs a launcher for an ordinary no-agent job. Each fire admits a run and puts its ID in the cron output. |
@@ -51,6 +52,21 @@ clarification is separately indicated on its run node, with the response
 handled by the original chat. Wait nodes persist their deadline and resume
 when the gateway's profile maintenance pass finds it due.
 
+## Editor tests
+
+`POST /api/workflows/{workflow}/test-runs` creates a durable test run. Supplying a
+draft requires the same host execution access as the inline Script editor. When
+a target is selected, `Store.admit_test()` finds the target's ancestors and records
+every other step as outside the test scope. The regular runner follows the same
+connection rules over the remaining steps.
+
+The run stores test pins separately from its definition. Each pin names a step
+output handle and a JSON value. When a pinned step would run, the runner records
+the pinned result without starting that step's script, agent turn, timer, or approval.
+Every other admission path uses the saved definition without test pins. Desktop
+reconstructs a tested step's JSON input from the run payload and recorded live
+parents, which avoids persisting a copy of every ancestor output at each step.
+
 ## Step inputs and profile access
 
 Script and Agent steps receive `payload`, `inputs`, and `outputs`. Direct live
@@ -65,8 +81,7 @@ so relative imports resolve from the same place as legacy scripts. Script
 authoring and copying an existing file use the gateway's Desktop or Webapp host
 execution access. The import route accepts only a reference from a saved step.
 
-Agent
-nodes targeting another profile check that profile's `workflows.allow_from`
+Agent nodes targeting another profile check that profile's `workflows.allow_from`
 before opening a gateway connection. The destination gateway owns the session,
 its tools, and its credential scope. Workflow history keeps the session
 reference and a signal when the chat needs input.
@@ -74,10 +89,10 @@ reference and a signal when the chat needs input.
 ## Tests
 
 - `tests/hermes_cli/test_workflows.py` covers graph behavior, script execution,
-  controls across processes, and the dashboard and cron entry points.
+  controls across processes, draft tests, pinned output, and the dashboard and cron entry points.
 - `tests/gateway/test_workflow_webhook.py` covers signed admission and delivery
   retries.
 - `tests/e2e/core/workflows/test_workflow_agent_profiles.py` exercises profile
   consent and a real gateway session with a loopback test provider.
 - `apps/desktop/src/plugins/workflows/page.test.tsx` exercises graph authoring,
-  manual runs, and approvals in the renderer.
+  testing unsaved changes, and approvals in the renderer.

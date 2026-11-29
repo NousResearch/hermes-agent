@@ -1,7 +1,7 @@
 """The Desktop workflow editor and its run controls."""
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Any, Literal
 
 from hermes_cli.web_host_terminal import request_allowed as host_terminal_allowed
@@ -21,6 +21,19 @@ router = APIRouter(prefix="/api/workflows")
 class RunInput(BaseModel):
     """JSON input for a manual run. An omitted payload becomes null."""
     payload: Any = None
+
+
+class PinnedOutput(BaseModel):
+    """Substitute a JSON output and its selected connection during an editor test."""
+    port: str
+    output: Any
+
+
+class TestRunInput(RunInput):
+    """An editor draft and optional inputs specific to one test run."""
+    document: dict | None = None
+    through: str | None = None
+    pins: dict[str, PinnedOutput] = Field(default_factory=dict)
 
 
 class Schedule(BaseModel):
@@ -107,6 +120,21 @@ def run(workflow: str, body: RunInput, profile: str | None = None):
         return start(_store(profile).root.parent, workflow, body.payload, "manual")[0]
     except (KeyError, ValueError) as exc:
         _fail(exc)
+
+
+@router.post("/{workflow}/test-runs", status_code=202)
+def test_run(workflow: str, body: TestRunInput, request: Request, profile: str | None = None):
+    """Start an editor test; unsaved drafts use the host script editor's authorization."""
+    if body.document is not None and not _can_author_scripts(request):
+        raise HTTPException(403, "Workflow draft testing requires a local Desktop connection or an authorized Webapp")
+    store = _store(profile)
+    try:
+        state = store.admit_test(workflow, body.document, body.payload, body.through,
+                                 {key: pin.model_dump() for key, pin in body.pins.items()})
+    except (KeyError, ValueError) as exc:
+        _fail(exc)
+    dispatch(store.root.parent, state["id"])
+    return state
 
 
 @router.get("/runs/{run_id}")

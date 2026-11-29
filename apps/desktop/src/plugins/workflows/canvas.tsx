@@ -1,10 +1,11 @@
 import { type PointerEvent, useRef, useState } from 'react'
 
-import { edgeKey, KIND_LABEL, type Position, position, stepTitle, type Workflow } from './model'
+import { edgeKey, KIND_LABEL, type Position, position, type Run, stepOutcome, stepTitle, type Workflow } from './model'
 
 interface CanvasProps {
   scenario: Workflow['scenario']
   selection: string
+  run?: Run
   choose: (id: string) => void
   move: (id: string, to: Position) => void
 }
@@ -12,7 +13,7 @@ const WIDTH = 154
 const HEIGHT = 54
 
 /** Render the draft graph and preview pointer movement before updating its stored layout. */
-export function Canvas({ scenario, selection, choose, move }: CanvasProps) {
+export function Canvas({ scenario, selection, run, choose, move }: CanvasProps) {
   const dragging = useRef<{ id: string; start: Position; origin: Position } | null>(null)
   const [preview, setPreview] = useState<{ id: string; at: Position } | null>(null)
   const locations = new Map(scenario.steps.map((step, index) =>
@@ -62,12 +63,14 @@ export function Canvas({ scenario, selection, choose, move }: CanvasProps) {
       })}
       {scenario.steps.map(step => {
         const at = locations.get(step.id)!
+        const node = run && Object.hasOwn(run.nodes, step.id) ? run.nodes[step.id] : undefined
         return <button key={step.id} type="button" className="workflows-node" aria-pressed={selection === step.id}
+          data-outcome={node?.status} title={node ? stepOutcome(node) : undefined}
           style={{ left: at.x, top: at.y, width: WIDTH, height: HEIGHT }}
           onPointerDown={event => down(event, step.id)} onPointerMove={drag}
           onPointerUp={() => finish(true)} onPointerCancel={() => finish(false)}
           onClick={() => choose(step.id)}>
-          <span>{stepTitle(step)}</span><small>{KIND_LABEL[step.kind]} · {step.id}</small>
+          <span>{stepTitle(step)}</span><small>{node ? stepOutcome(node) : `${KIND_LABEL[step.kind]} · ${step.id}`}</small>
         </button>
       })}
     </div>

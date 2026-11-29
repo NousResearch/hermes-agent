@@ -78,12 +78,14 @@ def _plan(state, graph):
         return
     step = graph.steps[key]
     config = step.get("config", {})
-    row = {"status": "running", "started": now}
-    if step["kind"] == "approval":
+    row = {"status": "running", "started": now, "parents": list(inputs)}
+    pin = state.get("test", {}).get("pins", {}).get(key)
+    if pin is not None:
+        row.update(status="done", port=pin["port"], output=pin["output"], pinned=True, finished=now)
+    elif step["kind"] == "approval":
         row.update(status="approval")
     elif step["kind"] == "wait":
         row.update(status="delay", wake=now + config["seconds"])
-    row["parents"] = list(inputs)
     state["nodes"][key] = row
     state["status"] = "running"
     return key, {"payload": state["payload"], "inputs": inputs,

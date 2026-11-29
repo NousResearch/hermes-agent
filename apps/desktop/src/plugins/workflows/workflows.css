@@ -93,6 +93,9 @@
   box-shadow: 0 2px 6px #0002;
 }
 .workflows-node span, .workflows-node small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workflows-node[data-outcome=done] small { color: var(--dt-ring); }
+.workflows-node[data-outcome=failed] small, .workflows-node[data-outcome=interrupted] small { color: var(--dt-destructive); }
+.workflows-node[data-outcome=excluded] { opacity: .65; }
 .workflows-wire { position: absolute; height: 0; transform-origin: left center; border-top: 2px solid var(--dt-ring); pointer-events: none; }
 .workflows-wire::after {
   content: '';
@@ -137,11 +140,30 @@
   gap: .875rem;
 }
 .workflows-launch {
-  grid-template-rows: 1fr auto;
+  grid-template-rows: auto 1fr auto;
   align-items: start;
 }
 .workflows-launch button { justify-self: end; }
-.workflows-launch textarea { resize: vertical; font-family: var(--dt-font-mono); }
+.workflows-test-fields, .workflows-pin-editor { display: grid; gap: .5rem; min-width: 0; }
+.workflows-test-fields textarea, .workflows-pin-editor textarea { resize: vertical; font-family: var(--dt-font-mono); }
+.workflows-test-actions { justify-content: end; }
+.workflows-section-heading { justify-content: space-between; }
+.workflows-pin-editor {
+  max-inline-size: 44rem;
+  padding-block-start: .75rem;
+  border-block-start: 1px solid var(--dt-border);
+}
+.workflows-step-data {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: .875rem;
+  padding-block-start: .75rem;
+  border-block-start: 1px solid var(--dt-border);
+}
+.workflows-step-data > div { display: grid; align-content: start; gap: .5rem; min-width: 0; }
+.workflows-step-data h3 { font-size: .875rem; font-weight: 600; }
+.workflows-step-data pre { padding: .75rem; background: var(--dt-background); border-radius: .375rem; }
+.workflows-step-error { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .workflows-history-header { justify-content: space-between; }
 .workflows-history-header select { flex: 0 1 20rem; min-width: min(100%, 12rem); }
@@ -158,7 +180,7 @@
   padding: .625rem .75rem;
 }
 .workflows-run-step button { margin-inline-start: auto; }
-.workflows-run pre { max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.workflows-run pre, .workflows-step-data pre { max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 @container workflows (max-width: 48rem) {
   .workflows-grid { grid-template-columns: minmax(0, 1fr); }

@@ -765,6 +765,33 @@ def cmd_mcp_remove(args):
         pass
 
 
+def _live_mcp_status() -> dict[str, str]:
+    """Read this profile's cached MCP state only if its gateway is already serving."""
+    from websockets.exceptions import WebSocketException
+    from hermes_cli.gateway_client import connect_gateway
+    from hermes_cli.gateway_runtime import discover_gateway_endpoint
+
+    owner = discover_gateway_endpoint(get_hermes_home().resolve())
+    if owner.state != "ready" or owner.endpoint is None:
+        return {}
+
+    async def read_status():
+        async with asyncio.timeout(3), connect_gateway(owner.endpoint) as client:
+            return await client.rpc("mcp.servers.status")
+
+    try:
+        result = asyncio.run(read_status())
+    except (OSError, ValueError, WebSocketException):
+        # The gateway may stop after discovery or predate the status method.
+        return {}
+    rows = result.get("servers") if isinstance(result, dict) else None
+    if not isinstance(rows, list):
+        return {}
+    states = ("connected", "failed", "connecting", "lazy", "configured", "disabled")
+    return {row["name"]: row["status"] for row in rows
+            if isinstance(row, dict) and isinstance(row.get("name"), str) and row.get("status") in states}
+
+
 def cmd_mcp_list(args=None):
     """List all configured MCP servers."""
     servers = _get_mcp_servers()
@@ -781,8 +808,9 @@ def cmd_mcp_list(args=None):
     print()
     print(color("  MCP Servers:", Colors.CYAN + Colors.BOLD))
     print()
-    print(f"  {'Name':<16} {'Transport':<30} {'Tools':<12} {'Status':<10}")
-    print(f"  {'─' * 16} {'─' * 30} {'─' * 12} {'─' * 10}")
+    live_status = _live_mcp_status()
+    print(f"  {'Name':<16} {'Transport':<30} {'Tools':<12} {'Gateway':<12} Config")
+    print(f"  {'─' * 16} {'─' * 30} {'─' * 12} {'─' * 12} {'─' * 10}")
 
     for name, cfg in servers.items():
         if "url" in cfg:
@@ -806,12 +834,12 @@ def cmd_mcp_list(args=None):
             tools_str = "all"
 
         enabled = mcp_server_enabled(cfg)
-        status = color("✓ enabled", Colors.GREEN) if enabled else color("✗ disabled", Colors.DIM)
+        status = "enabled" if enabled else "disabled"
         if not enabled and mcp_server_enabled({k: v for k, v in cfg.items() if k != "disabled"}):
             escaped = str(name).replace(".", "\\.")
             status += color(f" (legacy `disabled` key; `hermes config set mcp_servers.{escaped}.enabled true` "
                             "clears it)", Colors.DIM)
-        print(f"  {name:<16} {transport:<30} {tools_str:<12} {status}")
+        print(f"  {name:<16} {transport:<30} {tools_str:<12} {live_status.get(name, 'unavailable'):<12} {status}")
     print()
 
 

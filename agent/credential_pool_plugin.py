@@ -79,20 +79,39 @@ def external_process_login(provider: str, *, mode: Literal["select", "peek"], re
                     provider=provider, code="pool_signed_out", relogin_required=True)
 
 
-def external_process_client_credentials(provider: str) -> Optional[dict[str, Any]]:
+def external_process_client_credentials(provider: str, main_runtime: Optional[Mapping[str, Any]] = None
+                                        ) -> Optional[dict[str, Any]]:
     """``resolve_external_process_provider_credentials`` for an auxiliary client, or None when the provider is unavailable.
 
     Every pooled login benched or signed out raises there, so the CLI never runs on its default login; for a side
     task that is "no client", and the auxiliary router goes on to the task's ``fallback_chain`` (or, on the auto
-    route, the main fallback providers) instead of failing the task.
+    route, the main fallback providers) instead of failing the task. ``main_runtime`` is the main agent's: while its
+    login is still in rotation the side task runs on it, since a fresh read of the pool names another row under
+    ``round_robin`` (the saved order already moved past the pick) or ``random``.
     """
     from hermes_cli.auth import resolve_external_process_provider_credentials
 
     try:
-        return resolve_external_process_provider_credentials(provider)
+        creds = resolve_external_process_provider_credentials(provider)
     except AuthError as exc:
         logger.info("Auxiliary client: %s unavailable: %s", provider, exc)
         return None
+    main_login = (main_runtime or {}).get("api_key") if (main_runtime or {}).get("provider") == provider else None
+    if creds["source"] == "pool" and main_login != creds["api_key"] and _login_in_rotation(provider, main_login):
+        return {**creds, "api_key": main_login}
+    return creds
+
+
+def _login_in_rotation(provider: str, login: Any) -> bool:
+    """*login* is the secret of one of *provider*'s pooled rows that a request may use now."""
+    from agent.credential_pool import load_pool
+
+    if not isinstance(login, str) or not login.strip():
+        return False
+    pool = load_pool(provider)
+    with pool._lock:
+        available, _pending = pool._available_entries()
+    return any(entry.runtime_api_key == login for entry in available)
 
 
 def plugin_row_is_expiring(entry: PooledCredential) -> bool:

@@ -5188,7 +5188,7 @@ def _resolve_registry_branch(req: _ResolveRequest) -> _ResolveResult:
         return _resolve_api_key_branch(req, pconfig, resolve_api_key_provider_credentials)
     if auth_type == "external_process":
         from agent.credential_pool_plugin import external_process_client_credentials
-        creds = external_process_client_credentials(provider)  # None: unavailable; the caller walks its fallbacks
+        creds = external_process_client_credentials(provider, _normalize_main_runtime(req.main_runtime))  # None: fallbacks
         return _resolve_external_process_branch(req, creds) if creds is not None else (None, None)
     from agent.auxiliary_client_registry import REGISTRY_AUTHTYPE_ARMS
     arm = REGISTRY_AUTHTYPE_ARMS.get(auth_type)

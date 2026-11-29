@@ -239,3 +239,34 @@ def test_each_runtime_resolution_picks_the_login_the_configured_strategy_names(f
     for rt in runtimes:
         current = rt["credential_pool"].current()
         assert current is not None and current.access_token == rt["api_key"]
+
+
+def test_side_tasks_run_on_the_login_the_main_agent_is_on(fake_cli):
+    """``round_robin`` moves the saved order past the login the runtime picked, so a fresh read of the pool names the
+    other login. An auxiliary client built for the same provider (titles, compression, vision) takes the main
+    agent's login while that login is in rotation, and the pool's next one once it is benched."""
+    import time
+
+    import hermes_yaml as yaml
+    from agent.auxiliary_client import resolve_provider_client
+    from agent.credential_pool import AUTH_TYPE_OAUTH, PooledCredential, load_pool
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+    from hermes_constants import get_hermes_home
+
+    (get_hermes_home() / "config.yaml").write_text(yaml.safe_dump({"credential_pool_strategies": {"acme-acp": "round_robin"}}))
+    pool = load_pool("acme-acp")
+    for index, name in enumerate(("work", "home")):
+        pool.add_entry(PooledCredential(
+            provider="acme-acp", id=f"{name}01", label=name, auth_type=AUTH_TYPE_OAUTH, priority=index,
+            source="manual:acme_login", access_token=f"acme-login:/logins/{name}", base_url="acp://acme"))
+
+    runtime = resolve_runtime_provider(requested="acme", target_model="acme")
+    assert runtime["api_key"] == "acme-login:/logins/work"
+    main = {key: runtime[key] for key in ("provider", "base_url", "api_key", "api_mode")} | {"model": "acme"}
+    client, _model = resolve_provider_client("acme-acp", model="acme", main_runtime=main)
+    assert client[1]["api_key"] == "acme-login:/logins/work"
+
+    load_pool("acme-acp").mark_exhausted_and_rotate(status_code=429, credential_id="work01",
+                                                    error_context={"reset_at": time.time() + 600})
+    client, _model = resolve_provider_client("acme-acp", model="acme", main_runtime=main)
+    assert client[1]["api_key"] == "acme-login:/logins/home"

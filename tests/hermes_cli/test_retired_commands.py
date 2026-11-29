@@ -74,3 +74,17 @@ def test_cli_platforms_pause_points_at_a_chat(capsys):
     with patch.object(HermesCLI, "_show_gateway_status", side_effect=AssertionError("status ran")):
         _make_cli().process_command("/platforms pause telegram")
     assert "/platforms pause" in capsys.readouterr().out
+
+
+def test_retired_names_are_commands_on_input_but_never_on_a_menu():
+    """Adapters keep a typed retired name a command (the gateway answers its notice); no menu
+    lists it."""
+    from hermes_cli.commands import is_command_on_input
+    from hermes_cli.commands_platforms import slack_native_slashes, slack_subcommand_map, telegram_bot_commands
+    for old in ("topup", "commands", "subgoal", "codex-runtime", "hatch"):
+        assert is_command_on_input(old), old
+        assert slack_subcommand_map()[old] == f"/{old}"
+        assert old not in {name for name, _desc in telegram_bot_commands()}
+    assert not is_command_on_input("wow")
+    slack_names = {name.lstrip("/") for name, _desc, _hint in slack_native_slashes()}
+    assert not slack_names & {"topup", "commands", "subgoal", "codex-runtime", "hatch"}

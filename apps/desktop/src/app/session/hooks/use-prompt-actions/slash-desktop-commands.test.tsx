@@ -630,6 +630,18 @@ describe('folded command names', () => {
     }
   )
 
+  it('sends /hatch to the backend when the session has no loaded catalog', async () => {
+    const { $petGenerateOpen } = await import('@/store/pet-generate')
+    $petGenerateOpen.set(false)
+    const requestGateway = gateway(method => (method === 'slash.exec' ? { output: 'answered' } : undefined))
+    const handle = await mount(requestGateway)
+
+    await handle.submitText('/hatch a cyber fox')
+
+    expect($petGenerateOpen.get()).toBe(false)
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([expect.objectContaining({ command: 'hatch a cyber fox' })])
+  })
+
   it('opens the pet generator for /pet hatch, seeding the typed description', async () => {
     const { $petGenInput, $petGenerateOpen } = await import('@/store/pet-generate')
     $petGenerateOpen.set(false)

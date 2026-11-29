@@ -544,3 +544,12 @@ async def test_help_lists_a_folded_grant_but_not_its_parent_command():
     for form in ("/goal add|remove|subgoals", "/model --runtime", "/status (egress)"):
         assert form in help_text
     assert "`/goal [" not in help_text and "`/model [" not in help_text
+
+
+@pytest.mark.asyncio
+async def test_help_shows_a_parent_grant_without_the_forms_folded_into_it():
+    runner = _gated(["goal", "model"])
+    help_text = await runner._handle_message(_make_event("/help", _make_source(user_id="999")))
+    assert "`/goal [" in help_text and "`/model [" in help_text
+    for folded in ("/goal add", "add <criterion>", "subgoals", "--runtime"):
+        assert folded not in help_text, folded

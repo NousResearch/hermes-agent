@@ -552,6 +552,18 @@ function catalogMeta(command: string): CommandCatalogMeta | undefined {
   return lookupSlashName(commands, canonicalDesktopSlashCommand(normalized)) ?? lookupSlashName(commands, normalized)
 }
 
+/** Whether the submitting session's LOADED catalog lists *command* (a name or alias). An unloaded
+ *  catalog advertises nothing: it is not evidence of an older backend. */
+export function desktopCatalogAdvertises(command: string, sessionId?: null | string): boolean {
+  const catalog = submittingCatalog(sessionId)
+  const normalized = normalizeCommand(command)
+
+  return (
+    lookupSlashName(catalog?.canon, normalized) !== undefined ||
+    lookupSlashName(catalog?.commands, normalized) !== undefined
+  )
+}
+
 /** The live catalog's notice for a retired command name (`/set_home` -> "`/set-home` is now
  *  `/sethome`."), or null. Without a catalog the backend's slash.exec answers it instead. */
 /** The rename notice for a retired *command*, read from the submitting session's catalog when

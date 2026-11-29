@@ -13,8 +13,10 @@ from agent import title_generator as tg
 def title_config(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
-    def write(providers, title=None):
+    def write(providers, title=None, main_provider=None):
         config = {"providers": providers, "auxiliary": {"title_generation": title or {}}}
+        if main_provider:
+            config["model"] = {"provider": main_provider}
         path = tmp_path / "config.yaml"
         path.write_text(yaml.safe_dump(config), encoding="utf-8")
         return path
@@ -162,7 +164,54 @@ def test_failed_config_read_cannot_reuse_a_last_known_good_opt_in(title_config):
     assert isinstance(fallback, FailedConfigRead)
     assert fallback["providers"]["worker"]["capabilities"]["concurrent_requests"] is True
     assert tg.title_upgrade_must_wait_for_turn(runtime)
-    assert path.read_text(encoding="utf-8") == "providers: [broken YAML"
+    assert path.read_bytes() == b"providers: [broken YAML"
+    title_config({"worker": provider(value=True)})
+    assert not tg.title_upgrade_must_wait_for_turn(runtime), "a repaired config can opt in again"
+
+
+@pytest.mark.parametrize("title", [
+    {"provider": "main", "base_url": "http://elsewhere/v1"},
+    {"provider": "custom:worker", "base_url": "http://elsewhere/v1"},
+    {"base_url": "http://elsewhere/v1", "api_key": "synthetic-test-key"},
+    {"provider": "auto", "base_url": "http://elsewhere/v1", "api_key": "synthetic-test-key"},
+])
+def test_effective_url_override_keeps_independent_endpoint_concurrency(title_config, title):
+    title_config({"worker": provider(value=False)}, title, main_provider="custom:worker")
+    assert not tg.title_upgrade_must_wait_for_turn({
+        "provider": "custom:worker", "base_url": "http://localhost:8080/v1"
+    })
+
+
+@pytest.mark.parametrize("title_provider", ["custom:titles", "titles", "Titles Display"])
+@pytest.mark.parametrize("base", ["http://elsewhere/v1", "http://localhost:8080/v1"])
+def test_named_title_route_uses_the_configured_endpoint(title_config, title_provider, base):
+    title_config({"worker": provider(value=False), "titles": provider(base, name="Titles Display")},
+                 {"provider": title_provider})
+    assert tg.title_upgrade_must_wait_for_turn({
+        "provider": "custom:worker", "base_url": "http://localhost:8080/v1"
+    }) is (base == "http://localhost:8080/v1")
+
+
+@pytest.mark.parametrize("key_field", ["key_env", "api_key_env"])
+def test_unresolved_auxiliary_key_keeps_url_admission_conservative(title_config, key_field):
+    title_config({"worker": provider(value=True)},
+                 {"base_url": "http://elsewhere/v1", key_field: "TITLE_TEST_SECRET"})
+    assert tg.title_upgrade_must_wait_for_turn({
+        "provider": "custom:worker", "base_url": "http://localhost:8080/v1"
+    })
+
+
+def test_named_route_lookup_reads_neither_secrets_nor_key_commands(title_config):
+    title_config({"worker": provider(value=True, key_env="TITLE_TEST_SECRET", key_cmd="must-not-run")},
+                 {"provider": "custom:worker"})
+    with patch("hermes_cli.runtime_provider_custom.get_secret_str") as secret, \
+            patch("subprocess.run") as run, patch("subprocess.Popen") as popen:
+        assert not tg.title_upgrade_must_wait_for_turn({
+            "provider": "custom:worker", "base_url": "http://localhost:8080/v1"
+        })
+        secret.assert_not_called()
+        run.assert_not_called()
+        popen.assert_not_called()
 
 
 @pytest.mark.parametrize("title", [{"provider": "custom", "base_url": "http://elsewhere/v1"}, {"provider": "openrouter"}])
@@ -175,7 +224,7 @@ def test_independent_title_routes_keep_existing_concurrency(title_config, title)
 @pytest.mark.parametrize("capability", [True, False])
 def test_inherited_pin_uses_the_main_local_alias_route(title_config, title_provider, capability):
     title_config({"worker": provider(value=capability)},
-                 {"provider": title_provider, "base_url": "http://localhost:8080"})
+                 {"provider": title_provider, "base_url": "http://localhost:8080/v1"}, main_provider="vllm")
     assert tg.title_upgrade_must_wait_for_turn({
         "provider": "vllm", "base_url": "http://localhost:8080"
     }) is not capability
@@ -183,7 +232,7 @@ def test_inherited_pin_uses_the_main_local_alias_route(title_config, title_provi
 
 @pytest.mark.parametrize("base", ["not-a-url", "http://localhost:bad/v1", "http://[", "http://local host/v1"])
 def test_invalid_explicit_title_url_does_not_use_an_endpoint_opt_in(title_config, base):
-    title_config({"worker": provider(value=True)}, {"base_url": base})
+    title_config({"worker": provider(value=True)}, {"provider": "custom", "base_url": base})
     assert tg.title_upgrade_must_wait_for_turn({
         "provider": "custom:worker", "base_url": "http://localhost:8080/v1"
     })

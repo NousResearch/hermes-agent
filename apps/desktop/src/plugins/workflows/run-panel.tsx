@@ -1,0 +1,99 @@
+import { host, useQuery } from '@hermes/plugin-sdk'
+import { useState } from 'react'
+
+import type { WorkflowRequest } from './api'
+import { type Run, type RunSummary, stepTitle } from './model'
+
+interface RunPanelProps {
+  connection: string
+  profile: string
+  workflow: string
+  request: WorkflowRequest
+  runId: string
+  select: (id: string) => void
+  report: (error: unknown) => void
+}
+
+const FINISHED = new Set(['completed', 'failed', 'cancelled', 'interrupted'])
+
+export function RunPanel({ connection, profile, workflow, request, runId, select, report }: RunPanelProps) {
+  const [busy, setBusy] = useState(false)
+  const scope = ['workflows', connection, profile]
+  const history = useQuery<RunSummary[]>({
+    queryKey: [...scope, 'history', workflow],
+    queryFn: () => request(`/${workflow}/runs`),
+    refetchInterval: 3000
+  })
+  const detail = useQuery<Run>({
+    enabled: Boolean(runId),
+    queryKey: [...scope, 'run', runId],
+    queryFn: () => request(`/runs/${runId}`),
+    refetchInterval: query => query.state.data && FINISHED.has(query.state.data.status) ? false : 1200
+  })
+  const run = detail.data
+
+  async function control(action: string, step?: string) {
+    setBusy(true)
+    try {
+      await request(`/runs/${runId}/control`, 'POST', { action, step })
+      await Promise.all([detail.refetch(), history.refetch()])
+    } catch (error) {
+      report(error)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <section className="workflows-run" aria-label="Run history">
+    <div className="workflows-actions">
+      <h2>Run history</h2>
+      <select aria-label="Run to inspect" value={runId} onChange={event => select(event.target.value)}>
+        <option value="">Select a run</option>
+        {runId && !history.data?.some(item => item.id === runId) && <option value={runId}>Latest run</option>}
+        {history.data?.map(item => <option key={item.id} value={item.id}>
+          {new Date(item.created * 1000).toLocaleString()} · {item.status}
+        </option>)}
+      </select>
+    </div>
+    {history.error && <p role="alert">{history.error.message}</p>}
+    {detail.error && <p role="alert">{detail.error.message}</p>}
+    {run && <>
+      <div className="workflows-actions">
+        <strong>{run.status}</strong><small>{run.source} · {run.id.slice(0, 12)}</small>
+        {run.control && <small>{run.control} requested</small>}
+        {!FINISHED.has(run.status) && <>
+          <button type="button" disabled={busy || Boolean(run.control)} onClick={() => void control(run.status === 'paused' ? 'resume' : 'pause')}>
+            {run.status === 'paused' ? 'Resume' : 'Pause'}
+          </button>
+          <button type="button" disabled={busy || run.control === 'cancel'} onClick={() => void control('cancel')}>Cancel</button>
+        </>}
+      </div>
+      <ol>
+        {run.definition.scenario.steps.map(step => {
+          const item = run.nodes[step.id]
+          return <li key={step.id}>
+            <div className="workflows-actions">
+              <strong>{stepTitle(step)}</strong><small>{item?.awaiting ? 'Waiting for a response in chat' : item?.status ?? 'pending'}</small>
+              {item?.session_id && item.profile && <button type="button" onClick={() => {
+                const owner = item.profile!
+                void host.openSession(item.session_id!, {
+                  profile: owner, route: { connectionId: connection, mode: connection === 'local' ? 'local' : 'remote', profile: owner, targetProfile: owner }, intent: 'tab'
+                }).catch(report)
+              }}>Open session</button>}
+            </div>
+            {item?.status === 'approval' && <>
+              <p>{step.config.message}</p>
+              <div className="workflows-actions">
+                <button type="button" disabled={busy} onClick={() => void control('approve', step.id)}>Approve</button>
+                <button type="button" disabled={busy} onClick={() => void control('reject', step.id)}>Reject</button>
+              </div>
+            </>}
+            {item?.error && <p role="alert">{item.error}</p>}
+            {item?.output !== undefined && item.output !== null &&
+              <details><summary>Output</summary><pre>{JSON.stringify(item.output, null, 2)}</pre></details>}
+          </li>
+        })}
+      </ol>
+    </>}
+  </section>
+}

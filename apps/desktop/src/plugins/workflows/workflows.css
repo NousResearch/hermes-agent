@@ -1,0 +1,84 @@
+.workflows-page {
+  height: 100%;
+  overflow: auto;
+  padding: 24px;
+  color: var(--foreground);
+}
+
+.workflows-page h1 { font-size: 1.4rem; font-weight: 650; }
+.workflows-page h2 { font-size: .95rem; font-weight: 650; }
+.workflows-grid {
+  display: grid;
+  grid-template-columns: minmax(120px, 155px) minmax(0, 1fr);
+  gap: 20px;
+  margin-top: 14px;
+}
+.workflows-grid nav { display: grid; align-content: start; gap: 4px; }
+.workflows-grid nav button { text-align: left; overflow-wrap: anywhere; }
+.workflows-editor, .workflows-inspector { display: grid; align-content: start; gap: 12px; }
+.workflows-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.workflows-page label { display: grid; align-content: start; gap: 4px; font-size: .83rem; }
+.workflows-page small { color: var(--ui-text-tertiary); }
+.workflows-page input, .workflows-page select, .workflows-page textarea, .workflows-page button {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--background);
+  padding: 5px 9px;
+  color: inherit;
+}
+.workflows-page button:hover:not(:disabled), .workflows-page button[aria-pressed=true] {
+  border-color: var(--ring);
+  background: var(--accent);
+}
+.workflows-page button:disabled { opacity: .5; }
+.workflows-page [role=alert] { color: var(--destructive); margin-block: 5px; }
+.workflows-page fieldset { padding: 6px; border: 1px solid var(--border); }
+.workflows-page fieldset label { margin-bottom: 5px; }
+.workflows-graph { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr) minmax(170px, 230px); gap: 12px; }
+.workflows-viewport {
+  overflow: auto;
+  max-height: min(60vh, 620px);
+  min-height: 240px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background-image: radial-gradient(var(--border) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+.workflows-canvas { position: relative; }
+.workflows-page .workflows-node {
+  position: absolute;
+  display: grid;
+  align-content: center;
+  text-align: left;
+  cursor: grab;
+  touch-action: none;
+  box-shadow: 0 2px 6px #0002;
+}
+.workflows-node span, .workflows-node small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workflows-wire { position: absolute; height: 0; transform-origin: left center; border-top: 2px solid var(--ring); pointer-events: none; }
+.workflows-wire::after {
+  content: '';
+  position: absolute;
+  right: 2px;
+  top: -5px;
+  width: 8px;
+  height: 8px;
+  border-top: 2px solid var(--ring);
+  border-right: 2px solid var(--ring);
+  transform: rotate(45deg);
+}
+.workflows-wire span { position: absolute; left: 45%; top: -18px; font-size: .72rem; background: var(--background); }
+.workflows-inspector { max-height: min(60vh, 620px); overflow: auto; padding: 2px 5px; }
+.workflows-inspector :is(input, textarea, select) { width: 100%; }
+.workflows-connections, .workflows-run { border-top: 1px solid var(--border); padding-top: 8px; }
+.workflows-connections > .workflows-actions { margin-block: 4px; }
+.workflows-run ol { display: grid; gap: 6px; margin-top: 8px; }
+.workflows-run li { border: 1px solid var(--border); border-radius: 5px; padding: 7px; }
+.workflows-run pre { max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+@media (max-width: 800px) {
+  .workflows-grid { grid-template-columns: minmax(0, 1fr); }
+  .workflows-grid nav { display: flex; flex-wrap: wrap; }
+  .workflows-graph { grid-template-columns: minmax(0, 1fr); }
+}

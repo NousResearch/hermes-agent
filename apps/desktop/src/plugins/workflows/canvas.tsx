@@ -1,0 +1,68 @@
+import { type PointerEvent, useRef, useState } from 'react'
+
+import { edgeKey, KIND_LABEL, type Position, position, stepTitle, type Workflow } from './model'
+
+interface CanvasProps {
+  scenario: Workflow['scenario']
+  selection: string
+  choose: (id: string) => void
+  move: (id: string, to: Position) => void
+}
+const WIDTH = 154
+const HEIGHT = 54
+
+export function Canvas({ scenario, selection, choose, move }: CanvasProps) {
+  const dragging = useRef<{ id: string; start: Position; origin: Position } | null>(null)
+  const [preview, setPreview] = useState<{ id: string; at: Position } | null>(null)
+  const locations = new Map(scenario.steps.map((step, index) =>
+    [step.id, preview?.id === step.id ? preview.at : step.position ?? position(index)]))
+  const width = Math.max(620, ...Array.from(locations.values(), at => at.x + WIDTH + 40))
+  const height = Math.max(350, ...Array.from(locations.values(), at => at.y + HEIGHT + 54))
+
+  function down(event: PointerEvent<HTMLButtonElement>, id: string) {
+    if (event.button !== 0) return
+    choose(id)
+    dragging.current = { id, start: { x: event.clientX, y: event.clientY }, origin: locations.get(id)! }
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+
+  function drag(event: PointerEvent<HTMLButtonElement>) {
+    const active = dragging.current
+    if (!active) return
+    const x = Math.max(0, Math.min(3000, active.origin.x + event.clientX - active.start.x))
+    const y = Math.max(0, Math.min(3000, active.origin.y + event.clientY - active.start.y))
+    setPreview({ id: active.id, at: { x, y } })
+  }
+
+  function finish(commit: boolean) {
+    if (commit && preview) move(preview.id, preview.at)
+    dragging.current = null
+    setPreview(null)
+  }
+
+  return <div className="workflows-viewport" aria-label="Workflow canvas">
+    <div className="workflows-canvas" style={{ width, height }}>
+      {scenario.edges.map(edge => {
+        const start = locations.get(edge.source)
+        const end = locations.get(edge.target)
+        if (!start || !end) return null
+        const dx = end.x - start.x - WIDTH
+        const dy = end.y - start.y
+        const label = edge.sourceHandle === 'out' ? '' : edge.sourceHandle
+        return <div key={edgeKey(edge)} className="workflows-wire" aria-hidden="true"
+          style={{ left: start.x + WIDTH, top: start.y + HEIGHT / 2, width: Math.hypot(dx, dy),
+            transform: `rotate(${Math.atan2(dy, dx)}rad)` }}><span>{label}</span></div>
+      })}
+      {scenario.steps.map(step => {
+        const at = locations.get(step.id)!
+        return <button key={step.id} type="button" className="workflows-node" aria-pressed={selection === step.id}
+          style={{ left: at.x, top: at.y, width: WIDTH, height: HEIGHT }}
+          onPointerDown={event => down(event, step.id)} onPointerMove={drag}
+          onPointerUp={() => finish(true)} onPointerCancel={() => finish(false)}
+          onClick={() => choose(step.id)}>
+          <span>{stepTitle(step)}</span><small>{KIND_LABEL[step.kind]} · {step.id}</small>
+        </button>
+      })}
+    </div>
+  </div>
+}

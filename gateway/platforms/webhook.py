@@ -277,6 +277,14 @@ class WebhookAdapter(BasePlatformAdapter):
                 raise ValueError(f"[webhook] Route '{name}' sets both deliver_only and cron_job. They are mutually "
                                  f"exclusive: deliver_only pushes the rendered template as a message, cron_job fires "
                                  f"an existing cron job (which handles its own delivery).")
+        if "workflow" in route:
+            from hermes_cli.workflows.graph import identifier
+
+            identifier(route["workflow"])
+            if secret == _INSECURE_NO_AUTH or route.get("signature") not in ("generic", "github", "linear"):
+                raise ValueError(f"[webhook] Workflow route '{name}' requires a pinned signing scheme and secret")
+            if {"cron_job", "deliver_only", "coalesce", "branches", "mcp_event"} & route.keys():
+                raise ValueError(f"[webhook] Workflow route '{name}' sets a conflicting dispatch mode")
         validate_coalesce_config(name, route)
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
@@ -422,8 +430,8 @@ class WebhookAdapter(BasePlatformAdapter):
     def _dynamic_route_allowed(self, name: str, route: dict) -> bool:
         """Reject dynamic routes whose effective secret is missing, blank, or not a string
         (_is_usable_secret); INSECURE_NO_AUTH is loopback-only."""
-        if "branches" in route:
-            logger.warning("[webhook] Dynamic route '%s' skipped: branches require a static route", name)
+        if "branches" in route or "workflow" in route:
+            logger.warning("[webhook] Dynamic route '%s' skipped: branches and workflows require a static route", name)
             return False
         effective_secret = route.get("secret", self._global_secret)
         if not _is_usable_secret(effective_secret):
@@ -695,8 +703,10 @@ class WebhookAdapter(BasePlatformAdapter):
                     logger.info("[webhook] script ignored event=%s route=%s", event_type, route_name)
                     return payload, "", "script"
                 # For a branch predicate an empty transform is still replacement data.
-                if transformed or (branches and transformed is not None):
+                if transformed or ((branches or route_config.get("workflow")) and transformed is not None):
                     payload = transformed
+            if route_config.get("workflow"):
+                return payload, "", None
             if branches:
                 branch = self._route_processor.select_branch(branches, payload, event_type, headers)
                 if branch is None or branch.prompt is None:
@@ -735,6 +745,8 @@ class WebhookAdapter(BasePlatformAdapter):
         payload = self._parse_body(raw_body)
         if payload is _UNPARSEABLE:
             return _json_error("Cannot parse body", 400)
+        if not isinstance(payload, dict):
+            return _json_error("Webhook body must be an object", 400)
         mcp_control = await handle_mcp_event_control(self, route_name, route_config, payload, profile)
         if mcp_control is not None:
             return mcp_control
@@ -753,6 +765,9 @@ class WebhookAdapter(BasePlatformAdapter):
                                                                payload, event_type, headers)
         if ignored:
             return web.json_response({"status": "ignored", "reason": ignored, "route": route_name})
+        if workflow := route_config.get("workflow"):
+            with self._profile_scope(profile):
+                return await self._dispatch_workflow(workflow, route_name, payload, raw_body, headers)
         now = time.time()  # idempotency: skip duplicate deliveries (webhook retries)
         delivery_identity = _WebhookDeliveryIdentity.from_parts(profile, route_name, delivery_id)
         coalesce = route_config.get("coalesce")
@@ -776,6 +791,28 @@ class WebhookAdapter(BasePlatformAdapter):
                                       "delivery_id": delivery_id}, status=202)
         return await self._dispatch_agent_run(request, route_config, route_name, profile, payload, prompt, event_type,
                                         delivery_id, now)
+
+    async def _dispatch_workflow(self, workflow, route, payload, raw_body, headers):
+        from hermes_cli.workflows.runner import start
+        from hermes_constants import get_hermes_home
+
+        # Standard Webhooks authenticates the ID. Body-only signatures and generic V2
+        # cannot authenticate a caller-supplied delivery ID, so dedupe those by body.
+        signed_id = (headers.get("svix-id") or headers.get("webhook-id")) if (
+            headers.get("svix-signature") or headers.get("webhook-signature")) else None
+        delivery = "id:" + signed_id if signed_id else "body:" + hashlib.sha256(raw_body).hexdigest()
+        try:
+            run, created = await asyncio.to_thread(start, get_hermes_home(), workflow, payload,
+                                                   f"webhook:{route}", delivery)
+        except KeyError:
+            return _json_error("Workflow not found", 404)
+        except ValueError:
+            return _json_error("Invalid workflow payload", 400)
+        except Exception:
+            logger.exception("[webhook] Could not admit workflow %s", workflow)
+            return _json_error("Admission unavailable; retry this delivery", 503)
+        return web.json_response({"run_id": run["id"], "status": "accepted" if created else "duplicate"},
+                                 status=202 if created else 200)
 
     async def _dispatch_agent_run(self, request, route_config: dict, route_name: str, profile, payload: Any, prompt: str,
                             event_type: str, delivery_id: str, now: float) -> web.Response:

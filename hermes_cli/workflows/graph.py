@@ -1,0 +1,186 @@
+"""Validate the scenario and compute its execution order.
+
+The steps, edges and sourceHandle fields follow the canvas/runner contract from
+NousResearch/hermes-agent#94367 and patrykkopycinski/hermes-agent#3.
+"""
+
+from collections import defaultdict, deque
+from dataclasses import dataclass
+import json
+import re
+from typing import Any
+
+
+KINDS = frozenset({"trigger", "script", "if", "switch", "agent", "approval", "wait"})
+MAX_PAYLOAD_BYTES = 1024 * 1024
+_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}")
+MISSING = object()
+
+
+def identifier(value: Any) -> str:
+    if not isinstance(value, str) or not _ID.fullmatch(value):
+        raise ValueError("IDs must be 1–64 letters, digits, hyphens or underscores")
+    return value
+
+
+def json_text(value: Any, limit: int = MAX_PAYLOAD_BYTES) -> str:
+    encoded = json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+    if len(encoded) > limit:
+        raise ValueError("Workflow data exceeds the size limit")
+    return encoded
+
+
+@dataclass(frozen=True)
+class Graph:
+    document: dict
+    order: tuple[str, ...]
+    steps: dict[str, dict]
+    incoming: dict[str, list[tuple[str, str]]]
+
+
+def _fields(config: dict, allowed: set[str]) -> None:
+    if config.keys() - allowed - {"title"}:
+        raise ValueError("Unknown step configuration field")
+    if "title" in config and (not isinstance(config["title"], str) or len(config["title"]) > 120):
+        raise ValueError("Step title must be at most 120 characters")
+
+
+def _predicate_config(config: dict) -> None:
+    if (not isinstance(config.get("path"), str)
+            or not config["path"].startswith(("payload.", "inputs.", "outputs."))
+            or any(not part for part in config["path"].split("."))):
+        raise ValueError("Condition paths start with payload., inputs. or outputs.")
+    operation = config.get("op")
+    if operation not in ("eq", "ne", "exists", "missing"):
+        raise ValueError("Unknown condition operator")
+    if operation in ("eq", "ne") and "value" not in config:
+        raise ValueError("The condition needs a comparison value")
+
+
+def _ports(kind: str, config: dict) -> set[str]:
+    if kind == "if":
+        _fields(config, {"path", "op", "value"})
+        _predicate_config(config)
+        return {"true", "false"}
+    if kind == "switch":
+        _fields(config, {"cases"})
+        cases = config.get("cases")
+        if not isinstance(cases, list) or not 1 <= len(cases) <= 20:
+            raise ValueError("Switch needs 1–20 cases")
+        ports = {"default"}
+        for case in cases:
+            if not isinstance(case, dict) or set(case) - {"id", "path", "op", "value"}:
+                raise ValueError("Invalid switch case")
+            port = identifier(case.get("id"))
+            if port in ports:
+                raise ValueError("Duplicate or reserved switch case ID")
+            ports.add(port)
+            _predicate_config(case)
+        return ports
+    validators = {
+        "trigger": (set(), lambda: True),
+        "script": ({"file"}, lambda: isinstance(config.get("file"), str)
+                   and re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,110}\.(py|js|mjs|cjs)", config["file"])),
+        "agent": ({"profile", "prompt"}, lambda: bool(identifier(config.get("profile")))
+                  and isinstance(config.get("prompt"), str) and 0 < len(config["prompt"].strip()) <= 16000),
+        "approval": ({"message"}, lambda: isinstance(config.get("message"), str)
+                     and 0 < len(config["message"].strip()) <= 2000),
+        "wait": ({"seconds"}, lambda: type(config.get("seconds")) is int and 1 <= config["seconds"] <= 604800),
+    }
+    fields, valid = validators[kind]
+    _fields(config, fields)
+    if not valid():
+        raise ValueError(f"Invalid {kind} step configuration")
+    return {"approved", "rejected"} if kind == "approval" else {"out"}
+
+
+def _steps(raw: list) -> tuple[dict, dict]:
+    steps, ports = {}, {}
+    for step in raw:
+        if not isinstance(step, dict) or set(step) - {"id", "kind", "config", "position"}:
+            raise ValueError("Invalid workflow step")
+        key = identifier(step.get("id"))
+        kind, config = step.get("kind"), step.get("config", {})
+        if key in steps or not isinstance(kind, str) or kind not in KINDS or not isinstance(config, dict):
+            raise ValueError(f"Invalid or duplicate step {key}")
+        point = step.get("position", {"x": 0, "y": 0})
+        if not isinstance(point, dict) or set(point) != {"x", "y"} or any(
+                type(value) not in (int, float) or not 0 <= value <= 10000 for value in point.values()):
+            raise ValueError(f"Invalid position for step {key}")
+        ports[key] = _ports(kind, config)
+        steps[key] = step
+    return steps, ports
+
+
+def _connections(raw: list, ports: dict) -> tuple[dict, dict]:
+    incoming, outgoing = defaultdict(list), defaultdict(list)
+    seen = set()
+    for edge in raw:
+        if not isinstance(edge, dict) or set(edge) - {"source", "target", "sourceHandle"}:
+            raise ValueError("Invalid workflow connection")
+        source, target = identifier(edge.get("source")), identifier(edge.get("target"))
+        handle = identifier(edge.get("sourceHandle", "out"))
+        connection = source, target, handle
+        if handle not in ports.get(source, ()) or target not in ports or connection in seen:
+            raise ValueError(f"Invalid or duplicate connection {source} → {target} ({handle})")
+        seen.add(connection)
+        incoming[target].append((source, handle))
+        outgoing[source].append(target)
+    return incoming, outgoing
+
+
+def _execution_order(steps: dict, incoming: dict, outgoing: dict) -> tuple[str, ...]:
+    roots = [key for key in steps if not incoming[key]]
+    triggers = [key for key, step in steps.items() if step["kind"] == "trigger"]
+    if len(roots) != 1 or roots != triggers:
+        raise ValueError("A workflow needs one trigger, with every step connected downstream")
+    ready, order = deque(roots), []
+    remaining = {key: len(incoming[key]) for key in steps}
+    while ready:
+        source = ready.popleft()
+        order.append(source)
+        for target in outgoing[source]:
+            remaining[target] -= 1
+            if remaining[target] == 0:
+                ready.append(target)
+    if len(order) != len(steps):
+        raise ValueError("Workflow connections must be acyclic")
+    return tuple(order)
+
+
+def parse(document: dict) -> Graph:
+    if not isinstance(document, dict) or set(document) != {"id", "name", "scenario"}:
+        raise ValueError("Workflow needs an ID, name and scenario")
+    identifier(document["id"])
+    if not isinstance(document["name"], str) or not 0 < len(document["name"].strip()) <= 120:
+        raise ValueError("Workflow name must be 1–120 characters")
+    shape = document["scenario"]
+    if not isinstance(shape, dict) or set(shape) != {"version", "steps", "edges"} or shape["version"] != 1:
+        raise ValueError("Unsupported workflow scenario")
+    if not isinstance(shape["steps"], list) or not 1 <= len(shape["steps"]) <= 80:
+        raise ValueError("A workflow needs 1–80 steps")
+    if not isinstance(shape["edges"], list) or len(shape["edges"]) > 240:
+        raise ValueError("A workflow supports at most 240 connections")
+    json_text(document)
+    steps, ports = _steps(shape["steps"])
+    incoming, outgoing = _connections(shape["edges"], ports)
+    return Graph(document, _execution_order(steps, incoming, outgoing), steps, dict(incoming))
+
+
+def matches(config: dict, data: dict) -> bool:
+    value = data
+    for key in config["path"].split("."):
+        if isinstance(value, dict) and key in value:
+            value = value[key]
+        elif isinstance(value, list) and key.isascii() and key.isdigit() and len(key) < 10 and int(key) < len(value):
+            value = value[int(key)]
+        else:
+            value = MISSING
+            break
+    op = config["op"]
+    if op in ("exists", "missing"):
+        return (value is not MISSING) == (op == "exists")
+    if value is MISSING:
+        return False
+    same = json.dumps(value, sort_keys=True) == json.dumps(config["value"], sort_keys=True)
+    return same if op == "eq" else not same

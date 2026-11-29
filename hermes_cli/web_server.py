@@ -801,6 +801,7 @@ from hermes_cli.web_routers import (
     messaging_relay as _messaging_relay_routes,
     oauth as _oauth_routes,
     cron as _cron_routes,
+    workflows as _workflow_routes,
     mcp as _mcp_routes,
     ops as _ops_routes,
     transfer as _transfer_routes,
@@ -850,6 +851,7 @@ app.include_router(_oauth_routes.router)
 app.include_router(_sessions_routes.manage_router)
 app.include_router(_status_routes.logs_router)
 app.include_router(_cron_routes.router)
+app.include_router(_workflow_routes.router)
 app.include_router(_mcp_routes.router)
 app.include_router(_ops_routes.router)
 app.include_router(_transfer_routes.router)

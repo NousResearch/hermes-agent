@@ -778,3 +778,67 @@ This is the same trust model that applies to everything the agent reads: web pag
 | `WEBHOOK_ENABLED` | Enable the webhook platform adapter | `false` |
 | `WEBHOOK_PORT` | HTTP server port for receiving webhooks | `8644` |
 | `WEBHOOK_SECRET` | Global HMAC secret (used as fallback when routes don't specify their own) | _(none)_ |
+
+## Route a signed webhook to a workflow
+
+Enable **Workflows** in Hermes Desktop’s plugin settings. Create and save a workflow,
+then copy its **Workflow ID** into a static webhook route in the gateway config.
+
+```yaml
+platforms:
+  webhook:
+    enabled: true
+    extra:
+      host: 127.0.0.1
+      routes:
+        intake:
+          signature: generic
+          secret: "${INTAKE_WEBHOOK_SECRET}"
+          workflow: workflow-your-id
+```
+
+Use the existing signing procedures above. The route can keep its event and payload
+filters and pre-run transform. The graph owns dispatch, so `workflow` cannot be combined
+with `branches`, `coalesce`, `cron_job`, `deliver_only`, or an MCP subscription.
+For a named owner, set the route’s `profile` and use
+`/p/<profile>/webhooks/intake` on the gateway serving that profile.
+
+A successful request returns HTTP 202 and a `run_id`. A retry returns the same ID and
+HTTP 200. Standard Webhooks retries use the authenticated event ID. GitHub, Linear, and
+generic V2 deliveries use the body for deduplication because their delivery IDs are
+unsigned. Use Standard Webhooks when successive events can have identical bodies.
+Configure your gateway to run continuously for unattended runs.
+
+### Edit and review workflow runs
+
+Add steps on the canvas, select a step to edit it, and connect each output to its
+destination. Save the graph before triggering it. **Run workflow** accepts test JSON,
+and **Create scheduled job** registers a script-only job in Scheduled Jobs. That job
+records a workflow run ID and the gateway picks it up on its next maintenance tick.
+The scheduled trigger supplies a null payload.
+
+- **Script** runs a local Python or JavaScript file. Place it under the owner
+  profile’s `workflows/scripts/` directory. The process reads one JSON document
+  on stdin and writes one JSON value on stdout. It has a two-minute timeout
+  and a 1 MiB output limit. JavaScript requires Node.js.
+- **If** routes to `true` or `false`. **Switch** uses the first matching case,
+  or `default`. Use paths such as `payload.kind`, `inputs.normalize.type`,
+  or `outputs.normalize.type`. `inputs` contains active immediate predecessors
+  by step ID and `outputs` includes all active ancestors. Comparisons accept JSON
+  values. No model runs until an Agent step is reached.
+- **Agent** uses the prompt and target profile saved on the node. To route into a
+  different profile, add the owner’s profile name to the target’s `config.yaml`
+  under `workflows.allow_from`. For the default owner, use
+  `workflows: {allow_from: [default]}`. The target must be served by a running
+  gateway. Use **Open session** in a run to view the agent transcript.
+- **Approval** waits for a decision in the run history, then routes to
+  `approved` or `rejected`. **Wait** continues after its recorded deadline
+  on the gateway’s maintenance tick. Completed steps and decisions survive a
+  restart.
+
+Run history shows the graph as it was when submitted, including skipped steps, output,
+and errors. Pausing lets the current step settle before parking the run. Cancellation
+requests stop the active step and prevent later steps from starting. A worker crash
+during a step marks the result interrupted so Hermes cannot repeat side effects
+without review. Workflow inputs and outputs are stored in the owner profile’s run
+history. Keep credentials in your profile’s secret store and out of workflow data.

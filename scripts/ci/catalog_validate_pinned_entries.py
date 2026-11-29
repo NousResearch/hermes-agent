@@ -9,10 +9,11 @@ The supply-chain half of the plugin-catalog admission gate. For every entry path
 * a repo that does not clone, or a pin that is not a reachable commit object;
 * a subdir or any symlink in the clone that resolves outside the pinned clone;
 * a subdir with no ``plugin.yaml``/``plugin.yml``/``plugin.json``;
-* a failing ``hermes plugins validate --install-deps``, unless the entry's own ``requires_hermes``
+* a failing ``hermes plugins validate --install-deps``. When the entry's own ``requires_hermes``
   excludes the core it is validated against (an entry capped below this core loads on the older
-  Hermes it names, not on this one): that step is then reported as skipped, with the reason, and
-  every other gate still runs on the pinned source;
+  Hermes it names, not on this one), only the capability probe, the one check that imports the
+  pin on this core, may fail; every other admission check must pass, and the PASS line names the
+  reason;
 * an ``attested_binaries`` path that is not a regular file, or has no build-provenance attestation
   from the entry's repo at the pinned sha (README rule 17);
 * an unscannable payload: compiled binary, bytecode or archive hiding either (README rule 17);
@@ -22,7 +23,7 @@ Entries arrive in the environment, not on stdin, and every child runs with stdin
 ``hermes plugins validate`` executes plugin-declared install code that could otherwise read stdin
 and silently drain the remaining entry list. Run it with ``python3 -I``: cwd is the PR tree.
 
-Exit 0 = every entry passed (skipped validate steps included), 1 = at least one failed (one ``::error file=<entry>::`` line each).
+Exit 0 = every entry passed, 1 = at least one failed (one ``::error file=<entry>::`` line each).
 """
 
 from __future__ import annotations
@@ -272,6 +273,29 @@ def core_version() -> str:
     return running_hermes_version()
 
 
+# The admission check that imports the pin and runs register() on this core. Every other check in
+# `hermes plugins validate` reads the pinned files (manifest, scanner, core overrides, Desktop SDK use).
+_LOAD_CHECKS = frozenset({"capability probe"})
+
+
+def _validate_without_load(plugin_dir: str) -> None:
+    """``hermes plugins validate`` for a pin capped below this core: only the load may fail."""
+    run = _run(["hermes", "plugins", "validate", "--json", "--install-deps", plugin_dir],
+               timeout=_VALIDATE_SECONDS, stdout=subprocess.PIPE)
+    out = os.fsdecode(run.stdout or b"")
+    # The report is printed last, its "{" alone at column 0; the dependency sync may print first.
+    try:
+        checks = json.loads(out[out.rfind("\n{") + 1:])["checks"]
+        failed = [check["name"] for check in checks if not check["ok"]]
+    except (ValueError, KeyError, TypeError):
+        raise EntryRejected("hermes plugins validate gave no readable report") from None
+    static = [str(name).replace("\n", " ") for name in failed if name not in _LOAD_CHECKS]
+    if static:
+        raise EntryRejected(f"hermes plugins validate failed: {', '.join(static)}")
+    if run.returncode != 0 and not failed:
+        raise EntryRejected("hermes plugins validate failed")
+
+
 def core_excluded(requires_hermes: str, version: str) -> str:
     """Why the entry's ``requires_hermes`` excludes this core, or ``""`` when it admits it."""
     _import_from_workspace()
@@ -345,8 +369,8 @@ def validate_entry(entry: str, workroot: str, *, core_version: str,
                    fail_on_default_rebuild: bool = False) -> str:
     """Run every gate on one entry; raises EntryRejected on the first failure.
 
-    Returns why ``hermes plugins validate`` was skipped (the entry's ``requires_hermes`` excludes
-    ``core_version``), or ``""`` when it ran.
+    Returns why the capability probe was not required to pass (the entry's ``requires_hermes``
+    excludes ``core_version``), or ``""`` when it was.
     """
     # A symlinked or missing entry file is not a catalog entry.
     if os.path.islink(entry) or not os.path.isfile(entry):
@@ -369,10 +393,12 @@ def validate_entry(entry: str, workroot: str, *, core_version: str,
         raise EntryRejected(f"no plugin.yaml or plugin.json at subdir '{subdir}' of {repo}@{sha}")
     # Manifest schema + declared-vs-registered capability check, on this core. An entry capped
     # below it (pinned code that needs core modules this release dropped) is installed only by the
-    # older Hermes it names, so loading it here would fail an entry no user of this core can get.
+    # older Hermes it names, so its import here may fail; every check that reads files still gates.
     skipped = core_excluded(fields["REQUIRES_HERMES"], core_version)
-    validate = ["hermes", "plugins", "validate", "--install-deps", plugin_dir]
-    if not skipped and _run(validate, timeout=_VALIDATE_SECONDS).returncode != 0:
+    if skipped:
+        _validate_without_load(plugin_dir)
+    elif _run(["hermes", "plugins", "validate", "--install-deps", plugin_dir],
+              timeout=_VALIDATE_SECONDS).returncode != 0:
         raise EntryRejected("hermes plugins validate failed")
     _check_self_updater(plugin_dir, repo, sha)
     _check_attested(fields["ATTESTED"], plugin_dir, repo, sha)
@@ -408,9 +434,9 @@ def main(argv: list[str] | None = None) -> int:
             skipped = validate_entry(entry, workroot, core_version=version,
                                      fail_on_default_rebuild=args.fail_on_default_rebuild)
             if skipped:
-                print(f"::notice file={_escape_gha_property(entry)}::hermes plugins validate skipped: "
-                      f"{_escape_gha_data(skipped)}")
-                print(f"✅ PASS: {entry} (hermes plugins validate skipped: {skipped})")
+                print(f"::notice file={_escape_gha_property(entry)}::capability probe not required on this "
+                      f"core: {_escape_gha_data(skipped)}")
+                print(f"✅ PASS: {entry} (capability probe not required: {skipped})")
             else:
                 print(f"✅ PASS: {entry}")
         except EntryRejected as rejected:

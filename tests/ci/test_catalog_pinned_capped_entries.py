@@ -3,6 +3,7 @@
 Linux-only like its plugin-catalog-ci.yml job: the gate runs git and ``hermes plugins validate`` under GNU ``timeout``.
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -25,6 +26,19 @@ def _git(cwd, *args):
                           cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
+def _hermes_reports(tmp_path, *checks):
+    """A `hermes` that records its argv and answers `plugins validate` with these (name, ok) checks:
+    progress lines first (the dependency sync), then the --json report, exit 1 when any check failed."""
+    report = json.dumps({"ok": all(ok for _, ok in checks), "warnings": [], "isolation": None,
+                         "checks": [{"name": n, "ok": ok, "detail": "d"} for n, ok in checks]}, indent=2)
+    (tmp_path / "report.json").write_text(report, encoding="utf-8")
+    rc = 0 if all(ok for _, ok in checks) else 1
+    stub = tmp_path / "bin" / "hermes"
+    stub.write_text(f'#!/bin/sh\necho "$*" >> "{tmp_path / "hermes.calls"}"\necho "Installing Python dependencies"\n'
+                    f'cat "{tmp_path / "report.json"}"\nexit {rc}\n', encoding="utf-8")
+    stub.chmod(0o755)
+
+
 @pytest.fixture
 def pinned(tmp_path, monkeypatch):
     """A pinned plugin repo served at REPO_URL, and a `hermes` that records each call and fails."""
@@ -37,8 +51,7 @@ def pinned(tmp_path, monkeypatch):
     calls = tmp_path / "hermes.calls"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "hermes").write_text(f'#!/bin/sh\necho "$*" >> "{calls}"\nexit 1\n', encoding="utf-8")
-    (bin_dir / "hermes").chmod(0o755)
+    _hermes_reports(tmp_path, ("manifest", True), ("capability probe", False))
     monkeypatch.setenv("PATH", f"{bin_dir}:{Path(sys.executable).parent}:{os.environ['PATH']}")
     monkeypatch.setenv("GITHUB_WORKSPACE", str(ROOT))
     monkeypatch.setenv("GIT_TERMINAL_PROMPT", "0")
@@ -56,29 +69,45 @@ def _entry(tmp_path, origin, requires_hermes):
     return str(entry)
 
 
-def test_an_entry_capped_below_this_core_is_not_loaded_on_it_and_says_why(tmp_path, pinned):
+def test_an_entry_capped_below_this_core_passes_though_it_cannot_load_here_and_says_why(tmp_path, pinned):
     # hermes-tag: pinned code that imports core modules the next release drops, capped below it.
     origin, calls = pinned
     skipped = gate.validate_entry(_entry(tmp_path, origin, ">=0.22.5,<0.23.5"), str(tmp_path / "work"),
                                   core_version="0.23.5")
     assert skipped == "the entry requires hermes >=0.22.5,<0.23.5; this core is 0.23.5"
-    assert not calls.exists()
+    assert calls.read_text(encoding="utf-8").startswith("plugins validate --json --install-deps ")
 
 
-def test_an_entry_that_admits_this_core_is_still_validated_on_it(tmp_path, pinned):
+@pytest.mark.parametrize("static", ["manifest", "security scan", "core override", "loadable"])
+def test_a_capped_entry_still_fails_every_admission_check_that_does_not_load_it(tmp_path, pinned, static):
+    origin, _ = pinned
+    _hermes_reports(tmp_path, (static, False), ("capability probe", False))
+    with pytest.raises(gate.EntryRejected, match=f"hermes plugins validate failed: {static}$"):
+        gate.validate_entry(_entry(tmp_path, origin, "<0.23.5"), str(tmp_path / "work"), core_version="0.23.5")
+
+
+def test_a_capped_entry_without_a_readable_report_fails(tmp_path, pinned):
+    origin, _ = pinned
+    (tmp_path / "bin" / "hermes").write_text("#!/bin/sh\necho crashed\nexit 1\n", encoding="utf-8")
+    with pytest.raises(gate.EntryRejected, match="no readable report"):
+        gate.validate_entry(_entry(tmp_path, origin, "<0.23.5"), str(tmp_path / "work"), core_version="0.23.5")
+
+
+def test_an_entry_that_admits_this_core_must_load_on_it(tmp_path, pinned):
     origin, calls = pinned
-    with pytest.raises(gate.EntryRejected, match="hermes plugins validate failed"):
+    with pytest.raises(gate.EntryRejected, match="hermes plugins validate failed$"):
         gate.validate_entry(_entry(tmp_path, origin, ">=0.22.5,<0.23.6"), str(tmp_path / "work"),
                             core_version="0.23.5")
     assert calls.read_text(encoding="utf-8").startswith("plugins validate --install-deps ")
 
 
 def test_a_capped_entry_still_passes_every_supply_chain_gate(tmp_path, pinned):
-    # Older Hermes installs this pin, so its source is gated as before; only the load is skipped.
+    # Older Hermes installs this pin, so its source is gated as before; only the load may fail.
     origin, _ = pinned
     (origin / "plugin" / "dl.js").write_text("releases/download fs.writeFileSync(", encoding="utf-8")
     _git(origin, "add", "-A")
     _git(origin, "commit", "-qm", "updater")
+    _hermes_reports(tmp_path, ("manifest", True))
     with pytest.raises(gate.EntryRejected, match="self-updating code"):
         gate.validate_entry(_entry(tmp_path, origin, "<0.23.5"), str(tmp_path / "work"),
                             core_version="0.23.5")

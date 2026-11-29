@@ -705,6 +705,27 @@ describe('a command name typed with the other separator', () => {
     ])
   })
 
+  it.each(['/my_tool', '/my-tool'])('submits %s as typed when both separator spellings are registered', async typed => {
+    rememberDesktopCommandsCatalog(
+      {
+        canon: { '/my-tool': '/my-tool', '/my_tool': '/my_tool' },
+        commands: {
+          '/my-tool': { argument_mode: 'text', desktop: null },
+          '/my_tool': { argument_mode: 'text', desktop: null }
+        }
+      },
+      RUNTIME_SESSION_ID
+    )
+    const requestGateway = gateway(method => (method === 'slash.exec' ? { output: 'ran' } : undefined))
+    const handle = await mount(requestGateway)
+
+    await handle.submitText(`${typed} x`)
+
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([
+      { session_id: RUNTIME_SESSION_ID, command: `${typed.slice(1)} x` }
+    ])
+  })
+
   it("submits the spelling the session's own catalog registered, not another profile's", async () => {
     remember('/foo_bar')
     // Another profile's composer loaded its catalog last.

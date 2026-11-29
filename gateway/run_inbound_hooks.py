@@ -288,13 +288,13 @@ class GatewayInboundHooksMixin:
     ) -> tuple[bool, Optional[str], Optional[str]]:
         """Plugin-registered slash command *command* → ``(handled, result, command)``. No quick
         commands: a local session resolves those in its own profile before calling this."""
-        # Underscores normalize to hyphens so Telegram's underscored autocomplete form matches
-        # plugin commands registered with hyphens, after the exact registered name.
+        # The exact registered name first, then `_`/`-` folding (Telegram's underscored autocomplete
+        # form reaches a hyphen-registered plugin command).
         if command:
             try:
-                from hermes_cli.plugins import get_plugin_command_handler
-                plugin_handler = next(filter(None, map(get_plugin_command_handler,
-                                                       dict.fromkeys((command, command.replace("_", "-"))))), None)
+                from hermes_cli.plugins import get_plugin_command_handler, registered_plugin_command
+                registered = registered_plugin_command(command)
+                plugin_handler = get_plugin_command_handler(registered) if registered else None
                 if plugin_handler:
                     return True, await self._hm_run_plugin_handler(plugin_handler, event, source), command
             except Exception as e:

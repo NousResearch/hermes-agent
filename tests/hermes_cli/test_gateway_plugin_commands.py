@@ -86,6 +86,19 @@ def test_plugin_command_runs_in_the_gateway(monkeypatch, capsys, local_plugin_re
     assert local_plugin_reads == []
 
 
+@pytest.mark.parametrize("registered, typed, sent", [
+    (("my_tool",), "/my-tool", "my_tool"),
+    (("my_tool",), "/My_Tool", "my_tool"),
+    (("my-tool", "my_tool"), "/my_tool", "my_tool"),
+    (("my-tool", "my_tool"), "/my-tool", "my-tool"),
+])
+def test_a_plugin_command_runs_by_its_exact_name_then_separator_fold(monkeypatch, registered, typed, sent):
+    conn = _Conn({name: "Plugin command" for name in registered})
+    c = _cli(monkeypatch, conn)
+    assert c._process_unregistered_slash(f"{typed} x", f"{typed.lower()} x") is True
+    assert [p["command"] for m, p in conn.calls if m == "slash.exec"] == [f"{sent} x"]
+
+
 def test_gateway_refusal_is_printed_not_run_locally(monkeypatch, capsys, local_plugin_reads):
     conn = _Conn({"mcp-status": "Ask the MCP server"}, reply=GatewayClientError("permission_denied"))
     c = _cli(monkeypatch, conn)

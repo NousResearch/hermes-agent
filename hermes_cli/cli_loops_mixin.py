@@ -262,15 +262,24 @@ class CLILoopsMixin:
             self._handle_skills_command(cmd_original)
 
     def _cmd_statusbar(self, cmd_original: str):
-        # ``/statusbar battery|indicator [args]`` are what /battery and /indicator do.
+        # ``/statusbar battery|indicator [args]`` are what /battery and /indicator do; ``legend``
+        # prints what each field means.
         parts = cmd_original.split(None, 2)
         sub = parts[1].lower() if len(parts) > 1 else ""
+        if sub == "legend":
+            from hermes_cli.cli_status_bar_legend import print_legend
+            print_legend(self)
+            return
         if sub in _STATUSBAR_SUBCOMMANDS:
             rest = parts[2] if len(parts) > 2 else ""
             return getattr(self, _STATUSBAR_SUBCOMMANDS[sub])(f"/{sub} {rest}".strip())
         self._status_bar_visible = not self._status_bar_visible
         self._console_print(
             f"  {t('cli.display.status_bar_visible') if self._status_bar_visible else t('cli.display.status_bar_hidden')}")
+
+    def _handle_mouse_command(self, cmd_original: str):
+        from hermes_cli.cli_mouse import handle_mouse_command
+        handle_mouse_command(self, cmd_original)
 
     def _cmd_update(self, cmd_original: str) -> bool:
         # A truthy result means the process is relaunching — leave the REPL.

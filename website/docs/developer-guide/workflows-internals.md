@@ -58,7 +58,14 @@ predecessors appear in `inputs`. `outputs` follows recorded live parents back
 through the graph, so it can refer to a script result across an intervening
 branch or approval node. Graph conditions use the same data envelope.
 
-The workflow owner's home owns definitions, script files, and run history. Agent
+The workflow owner's home owns definitions, referenced script files, and run
+history. Inline source is part of the saved definition and each admitted run
+snapshot. At execution it is staged privately in the owner's scripts directory
+so relative imports resolve from the same place as legacy scripts. Script
+authoring and copying an existing file use the gateway's Desktop or Webapp host
+execution access. The import route accepts only a reference from a saved step.
+
+Agent
 nodes targeting another profile check that profile's `workflows.allow_from`
 before opening a gateway connection. The destination gateway owns the session,
 its tools, and its credential scope. Workflow history keeps the session

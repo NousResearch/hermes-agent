@@ -1,5 +1,17 @@
 export type StepKind = 'trigger' | 'script' | 'if' | 'switch' | 'agent' | 'approval' | 'wait'
 export type Operator = 'eq' | 'ne' | 'exists' | 'missing'
+export type ScriptLanguage = 'python' | 'javascript'
+
+/** Code stored in the definition and frozen into each run's snapshot. */
+export interface ScriptSource {
+  language: ScriptLanguage
+  source: string
+}
+
+export const SCRIPT_STARTERS: Record<ScriptLanguage, string> = {
+  python: 'import json\nimport sys\n\ndata = json.load(sys.stdin)\nprint(json.dumps(data["payload"]))\n',
+  javascript: "const { readFileSync } = require('node:fs')\n\nconst data = JSON.parse(readFileSync(0, 'utf8'))\nconsole.log(JSON.stringify(data.payload))\n"
+}
 
 /** A condition that reads a path from the run payload or an upstream step's output. */
 export interface Predicate {
@@ -13,7 +25,7 @@ export interface SwitchCase extends Predicate {
   id: string
 }
 
-export type StepConfig = Partial<Predicate> & {
+export type StepConfig = Partial<Predicate & ScriptSource> & {
   title?: string
   file?: string
   profile?: string
@@ -58,7 +70,7 @@ const PREDICATE: Predicate = { path: 'payload.type', op: 'eq', value: 'example' 
 
 const CONFIG: Record<StepKind, (profile: string) => StepConfig> = {
   trigger: () => ({}),
-  script: () => ({ file: '' }),
+  script: () => ({ language: 'python', source: SCRIPT_STARTERS.python }),
   if: () => ({ ...PREDICATE }),
   switch: () => ({ cases: [{ ...PREDICATE, id: 'case-1' }] }),
   agent: profile => ({ profile, prompt: '' }),

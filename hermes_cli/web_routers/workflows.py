@@ -1,14 +1,17 @@
 """The Desktop workflow editor and its run controls."""
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from typing import Any, Literal
 
+from hermes_cli.web_host_terminal import request_allowed as host_terminal_allowed
 from hermes_cli.web_models import CronJobCreate
 from hermes_cli.web_server_cron import _create_cron_job_sync
 from hermes_cli.web_server_profiles import _resolve_profile_dir
+from hermes_cli.workflows.graph import parse
 from hermes_cli.workflows.runner import dispatch, start
 from hermes_cli.workflows.schedule import prepare
+from hermes_cli.workflows.steps import import_script
 from hermes_cli.workflows.store import Conflict, Store
 from hermes_constants import get_hermes_home
 
@@ -46,6 +49,18 @@ def _fail(exc):
     raise HTTPException(422, str(exc)) from exc
 
 
+def _can_author_scripts(request: Request) -> bool:
+    """Use the existing host execution boundary for inline workflow code."""
+    if getattr(request.state, "native_http_principal", None):
+        return True
+    return host_terminal_allowed(request.app.state)
+
+
+def _refuse_script_author() -> None:
+    """Explain how to open the editor from a session with host execution access."""
+    raise HTTPException(403, "Script editing requires a local Desktop connection or an authorized Webapp")
+
+
 @router.get("")
 def definitions(profile: str | None = None):
     """List saved workflow definitions in the selected profile."""
@@ -53,9 +68,14 @@ def definitions(profile: str | None = None):
 
 
 @router.put("")
-def save(document: dict, profile: str | None = None):
+def save(document: dict, request: Request, profile: str | None = None):
     """Validate and save the definition that future runs will use."""
     try:
+        if not _can_author_scripts(request):
+            graph = parse(document)
+            if any(step["kind"] == "script" and "source" in step.get("config", {})
+                   for step in graph.steps.values()):
+                _refuse_script_author()
         return _store(profile).save(document)
     except ValueError as exc:
         _fail(exc)
@@ -121,3 +141,21 @@ def schedule(workflow: str, body: Schedule, profile: str | None = None):
     return _create_cron_job_sync(CronJobCreate(
         name=f"Workflow · {workflow}", schedule=body.schedule, script=filename,
         no_agent=True, deliver="local"), profile)
+
+
+@router.get("/{workflow}/scripts/{step_id}")
+def script_source(workflow: str, step_id: str, request: Request, profile: str | None = None):
+    """Read only a file already referenced by a saved Script step in this profile."""
+    if not _can_author_scripts(request):
+        _refuse_script_author()
+    store = _store(profile)
+    try:
+        document = store.definition(workflow)
+        step = next((node for node in document["scenario"]["steps"] if node["id"] == step_id), None)
+        if step is None or step["kind"] != "script" or "file" not in step.get("config", {}):
+            raise KeyError(step_id)
+        return import_script(store.root.parent, step["config"]["file"])
+    except FileNotFoundError as exc:
+        raise HTTPException(404, "The script file is missing from this profile") from exc
+    except (KeyError, ValueError) as exc:
+        _fail(exc)

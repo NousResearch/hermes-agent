@@ -65,6 +65,16 @@ class Store:
         with self._db() as conn:
             return [json.loads(row[0]) for row in conn.execute("SELECT document FROM definitions ORDER BY id")]
 
+    def definition(self, workflow: str) -> dict:
+        """Read one saved definition or raise KeyError if it no longer exists."""
+        identifier(workflow)
+        if self.path.exists():
+            with self._db() as conn:
+                found = conn.execute("SELECT document FROM definitions WHERE id=?", (workflow,)).fetchone()
+                if found is not None:
+                    return json.loads(found[0])
+        raise KeyError(workflow)
+
     def save(self, doc: dict) -> dict:
         """Validate and save a definition for future runs."""
         parse(doc)

@@ -817,10 +817,13 @@ and **Create scheduled job** registers a script-only job in Scheduled Jobs. That
 records a workflow run ID and the gateway picks it up on its next maintenance tick.
 The scheduled trigger supplies a null payload.
 
-- **Script** runs a local Python or JavaScript file. Place it under the owner
-  profile’s `workflows/scripts/` directory. The process reads one JSON document
-  on stdin and writes one JSON value on stdout. It has a two-minute timeout
-  and a 1 MiB output limit. JavaScript requires Node.js.
+- **Script** has a built-in editor with Python and JavaScript syntax highlighting.
+  The step reads one JSON document on stdin and prints one JSON value to stdout.
+  Save the definition to use the edited source in future runs. On an existing
+  file-based step, **Open in editor** copies the file into the workflow.
+  Inline editing uses the local Desktop or authorized Webapp's host execution
+  access. Scripts have a two-minute timeout and a 1 MiB output limit.
+  JavaScript requires Node.js.
 - **If** routes to `true` or `false`. **Switch** uses the first matching case,
   or `default`. Use paths such as `payload.kind`, `inputs.normalize.type`,
   or `outputs.normalize.type`. `inputs` contains active immediate predecessors

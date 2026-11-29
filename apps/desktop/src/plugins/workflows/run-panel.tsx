@@ -46,8 +46,8 @@ export function RunPanel({ connection, profile, workflow, request, runId, select
     }
   }
 
-  return <section className="workflows-run" aria-label="Run history">
-    <div className="workflows-actions">
+  return <section className="workflows-panel workflows-run" aria-label="Run history">
+    <div className="workflows-actions workflows-history-header">
       <h2>Run history</h2>
       <select aria-label="Run to inspect" value={runId} onChange={event => select(event.target.value)}>
         <option value="">Select a run</option>
@@ -60,7 +60,7 @@ export function RunPanel({ connection, profile, workflow, request, runId, select
     {history.error && <p role="alert">{history.error.message}</p>}
     {detail.error && <p role="alert">{detail.error.message}</p>}
     {run && <>
-      <div className="workflows-actions">
+      <div className="workflows-actions workflows-run-summary">
         <strong>{run.status}</strong><small>{run.source} · {run.id.slice(0, 12)}</small>
         {run.control && <small>{run.control} requested</small>}
         {!FINISHED.has(run.status) && <>
@@ -74,7 +74,7 @@ export function RunPanel({ connection, profile, workflow, request, runId, select
         {run.definition.scenario.steps.map(step => {
           const item = run.nodes[step.id]
           return <li key={step.id}>
-            <div className="workflows-actions">
+            <div className="workflows-actions workflows-run-step">
               <strong>{stepTitle(step)}</strong><small>{item?.awaiting ? 'Waiting for a response in chat' : item?.status ?? 'pending'}</small>
               {item?.session_id && item.profile && <button type="button" onClick={() => {
                 const owner = item.profile!

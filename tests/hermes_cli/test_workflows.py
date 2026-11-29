@@ -38,18 +38,23 @@ def wait_for(store, run_id, predicate, timeout=12):
     pytest.fail(f"Run never reached the expected state: {store.read(run_id)}")
 
 
+@pytest.mark.parametrize("inline", [False, True], ids=["file", "editor"])
 @pytest.mark.parametrize("suffix,body", [
     ("py", "import json,sys\nprint(json.dumps({'type': json.load(sys.stdin)['payload']['type'].lower()}))\n"),
     ("cjs", "const data = JSON.parse(require('node:fs').readFileSync(0,'utf8'));\n"
             "console.log(JSON.stringify({type:data.payload.type.toLowerCase()}));\n"),
 ])
-def test_script_switch_join_and_approval_checkpoint(tmp_path, monkeypatch, suffix, body):
+def test_script_switch_join_and_approval_checkpoint(tmp_path, monkeypatch, suffix, body, inline):
     if suffix == "cjs" and not locate_command("node").found:
         pytest.skip("JavaScript execution requires Node.js")
     store = Store(tmp_path)
     scripts = store.root / "scripts"
-    scripts.mkdir(parents=True)
-    (scripts / f"normalize.{suffix}").write_text(body, encoding="utf-8")
+    if inline:
+        config = {"language": "python" if suffix == "py" else "javascript", "source": body}
+    else:
+        scripts.mkdir(parents=True)
+        (scripts / f"normalize.{suffix}").write_text(body, encoding="utf-8")
+        config = {"file": f"normalize.{suffix}"}
     approvals = [step("review", "approval", message="Confirm deployment?"),
                  step("wrong", "approval", message="Wrong branch"),
                  step("join", "agent", profile="career", prompt="Summarize inputs")]
@@ -63,7 +68,7 @@ def test_script_switch_join_and_approval_checkpoint(tmp_path, monkeypatch, suffi
     monkeypatch.setattr("hermes_cli.workflows.steps.agent", agent)
     check = {"id": "career", "path": "inputs.normalize.type", "op": "eq", "value": "career"}
     store.save(document(
-        [step("normalize", "script", file=f"normalize.{suffix}"), step("choose", "switch", cases=[check]), *approvals],
+        [step("normalize", "script", **config), step("choose", "switch", cases=[check]), *approvals],
         [edge("trigger", "normalize"), edge("normalize", "choose"), edge("choose", "review", "career"),
          edge("choose", "wrong", "default"), edge("review", "join", "approved"), edge("wrong", "join", "approved")],
     ))
@@ -74,6 +79,7 @@ def test_script_switch_join_and_approval_checkpoint(tmp_path, monkeypatch, suffi
     assert waiting["status"] == "waiting" and not calls
     assert waiting["nodes"]["wrong"]["status"] == "skipped"
     assert waiting["nodes"]["normalize"]["output"] == {"type": "career"}
+    assert not list(scripts.glob(".workflow-*"))
 
     # Subsequent edits and a new process never change which graph this run will continue.
     store.save(document([], []))
@@ -167,3 +173,41 @@ def test_graph_rejects_disconnected_cycle_and_invalid_port():
         parse(document(items, [edge("one", "two"), edge("two", "one")]))
     with pytest.raises(ValueError, match="Invalid or duplicate connection"):
         parse(document(items, [edge("trigger", "one", "typo")]))
+
+
+def test_script_editor_requires_host_access_and_imports_only_saved_references(monkeypatch):
+    from hermes_cli import web_server
+
+    client = TestClient(web_server.app, base_url="http://127.0.0.1")
+    client.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
+    store = Store(get_hermes_home())
+    scripts = store.root / "scripts"
+    scripts.mkdir(parents=True)
+    original = scripts / "normalize.py"
+    original.write_text("print('null')\n", encoding="utf-8")
+    connections = [edge("trigger", "normalize")]
+    legacy = document([step("normalize", "script", file="normalize.py")], connections)
+    inline = document([step("normalize", "script", language="python", source="print('42')")], connections)
+    source_url = "/api/workflows/workflow/scripts/normalize"
+
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "dashboard", raising=False)
+    assert client.put("/api/workflows", json=legacy).status_code == 200
+    assert client.put("/api/workflows", json=inline).status_code == 403
+    assert client.get(source_url).status_code == 403
+
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp")
+    monkeypatch.setattr(web_server.app.state, "bound_host", "127.0.0.1", raising=False)
+    response = client.get(source_url)
+    assert response.json() == {"language": "python", "source": "print('null')\n"}
+    assert client.get("/api/workflows/workflow/scripts/trigger").status_code == 404
+    original.unlink()
+    assert client.get(source_url).status_code == 404
+
+    saved = client.put("/api/workflows", json=inline)
+    assert saved.status_code == 200, saved.text
+    assert client.get(source_url).status_code == 404
+    submitted = client.post("/api/workflows/workflow/runs", json={"payload": {}})
+    assert submitted.status_code == 202, submitted.text
+    result = wait_for(store, submitted.json()["id"], lambda row: row["status"] == "completed")
+    assert result["nodes"]["normalize"]["output"] == 42
+    assert not list(scripts.glob(".workflow-*"))

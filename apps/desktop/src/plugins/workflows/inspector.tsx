@@ -1,11 +1,15 @@
 import { type ReactNode, useEffect, useState } from 'react'
 
 import { type Operator, type Predicate, type Step, type StepConfig, type SwitchCase } from './model'
+import { ScriptEditor } from './script-editor'
 
 interface InspectorProps {
   step: Step
   change: (config: StepConfig) => void
   remove: () => void
+  importScript: () => void
+  save: () => void
+  busy: boolean
 }
 
 /** Keep intermediate typing in the field and pass parsed JSON values to the draft. */
@@ -55,16 +59,16 @@ function Cases({ cases, change }: { cases: SwitchCase[]; change: (value: SwitchC
 }
 
 /** Select the configuration controls for the current step kind. */
-export function Inspector({ step, change, remove }: InspectorProps) {
+export function Inspector({ step, change, remove, importScript, save, busy }: InspectorProps) {
   const config = step.config
-  const text = (field: 'file' | 'profile' | 'prompt' | 'message', label: string, multiline = false) => {
+  const text = (field: 'profile' | 'prompt' | 'message', label: string, multiline = false) => {
     const props = { value: config[field] ?? '', onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
       change({ ...config, [field]: event.target.value }) }
     return <label>{label}{multiline ? <textarea {...props} rows={5} /> : <input {...props} />}</label>
   }
   const controls: Record<Step['kind'], () => ReactNode> = {
     trigger: () => <p>Receives the run payload from a manual, signed webhook, or scheduled trigger.</p>,
-    script: () => <>{text('file', 'Python or JavaScript file')}<small>Place the file in this profile’s workflows/scripts directory.</small></>,
+    script: () => <ScriptEditor config={config} change={change} importScript={importScript} save={save} busy={busy} />,
     if: () => <Condition predicate={config} change={predicate => change({ ...config, ...predicate })} />,
     switch: () => <Cases cases={config.cases ?? []} change={cases => change({ ...config, cases })} />,
     agent: () => <>{text('profile', 'Hermes profile')}{text('prompt', 'Prompt', true)}</>,

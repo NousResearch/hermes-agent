@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { workflowRequest } from './api'
 import { Canvas } from './canvas'
 import { Inspector } from './inspector'
-import { addStep, KIND_LABEL, newWorkflow, position, type Run, type StepKind, type Workflow } from './model'
+import { addStep, KIND_LABEL, newWorkflow, position, type Run, type ScriptSource, type StepKind, type Workflow } from './model'
 import { Connections } from './connections'
 import { RunPanel } from './run-panel'
 
@@ -82,9 +82,11 @@ export function WorkflowPage({ connection, profile }: PageProps) {
   }
 
   return <main className="workflows-page">
-    <header className="workflows-actions">
-      <h1>Workflows</h1><small>{profile}</small>
-      <button type="button" disabled={busy} onClick={() => open(newWorkflow())}>New workflow</button>
+    <header className="workflows-actions workflows-header">
+      <div className="workflows-actions">
+        <h1>Workflows</h1><small>{profile}</small>
+      </div>
+      <button className="workflows-primary" type="button" disabled={busy} onClick={() => open(newWorkflow())}>New workflow</button>
     </header>
     {collection.error && <p role="alert">{collection.error.message}</p>}
     {error && <p role="alert">{error}</p>}
@@ -95,23 +97,31 @@ export function WorkflowPage({ connection, profile }: PageProps) {
           disabled={busy} onClick={() => open(item)}>{item.name}</button>)}
       </nav>
       {draft && scenario && <section className="workflows-editor" aria-label="Workflow editor">
-        <div className="workflows-actions">
-          <label>Workflow name<input value={draft.name} onChange={event => {
-            const name = event.target.value
-            edit(item => ({ ...item, name }))
-          }} /></label>
-          <button type="button" disabled={busy || (!dirty && saved)} onClick={() => void perform(save)}>Save</button>
+        <div className="workflows-definition">
+          <div className="workflows-actions workflows-field-row">
+            <label className="workflows-name">Workflow name
+              <input value={draft.name} onChange={event => {
+                const name = event.target.value
+                edit(item => ({ ...item, name }))
+              }} />
+            </label>
+            <div className="workflows-actions">
+              <button className="workflows-primary" type="button" disabled={busy || (!dirty && saved)}
+                onClick={() => void perform(save)}>Save</button>
+              {saved && <button type="button" disabled={busy}
+                onClick={() => setDeleting(!deleting)}>Delete workflow</button>}
+              {deleting && <button className="workflows-danger" type="button" disabled={busy} onClick={() => void perform(async () => {
+                await request(`/${draft.id}`, 'DELETE')
+                setDraft(null)
+                setDirty(false)
+                setDeleting(false)
+                await collection.refetch()
+              })}>Confirm deletion</button>}
+            </div>
+          </div>
           <small>Workflow ID <code>{draft.id}</code></small>
-          {saved && <button type="button" disabled={busy} onClick={() => setDeleting(!deleting)}>Delete workflow</button>}
-          {deleting && <button type="button" disabled={busy} onClick={() => void perform(async () => {
-            await request(`/${draft.id}`, 'DELETE')
-            setDraft(null)
-            setDirty(false)
-            setDeleting(false)
-            await collection.refetch()
-          })}>Confirm deletion</button>}
         </div>
-        <div className="workflows-actions">
+        <div className="workflows-actions workflows-steps">
           <select aria-label="Step type" value={kind} onChange={event => setKind(event.target.value as StepKind)}>
             {Object.entries(KIND_LABEL).filter(([type]) => type !== 'trigger').map(([type, label]) =>
               <option key={type} value={type}>{label}</option>)}
@@ -125,12 +135,21 @@ export function WorkflowPage({ connection, profile }: PageProps) {
             ...value, steps: value.steps.map((item, index) => ({ ...item, position: position(index) }))
           }))}>Arrange steps</button>
         </div>
-        <div className="workflows-graph">
+        <div className={step?.kind === 'script' ? 'workflows-graph workflows-script-layout' : 'workflows-graph'}>
           <Canvas scenario={scenario} selection={selection} choose={choose}
             move={(id, at) => graph(value => ({ ...value, steps: value.steps.map(item => item.id === id ? { ...item, position: at } : item) }))} />
-          {step && <Inspector key={step.id} step={step} change={config => graph(value => ({
-            ...value, steps: value.steps.map(item => item.id === step.id ? { ...item, config } : item)
-          }))} remove={() => {
+          {step && <Inspector key={`${draft.id}:${step.id}`} step={step} busy={busy} save={() => void perform(save)}
+            importScript={() => void perform(async () => {
+              const code = await request<ScriptSource>(`/${draft.id}/scripts/${step.id}`)
+              graph(value => ({
+                ...value, steps: value.steps.map(item => item.id === step.id
+                  ? { ...item, config: { title: item.config.title, ...code } }
+                  : item)
+              }))
+            })}
+            change={config => graph(value => ({
+              ...value, steps: value.steps.map(item => item.id === step.id ? { ...item, config } : item)
+            }))} remove={() => {
             graph(value => ({ ...value, steps: value.steps.filter(item => item.id !== step.id),
               edges: value.edges.filter(edge => edge.source !== step.id && edge.target !== step.id) }))
             choose(scenario.steps.find(item => item.kind === 'trigger')!.id)
@@ -140,20 +159,26 @@ export function WorkflowPage({ connection, profile }: PageProps) {
           graph(value => ({ ...value, edges }))
         } />}
         {saved && <>
-          <div className="workflows-actions">
-            <label>Test payload (JSON)<textarea rows={2} value={payload} onChange={event => setPayload(event.target.value)} /></label>
-            <button type="button" disabled={busy || dirty} onClick={() => void perform(async () => {
-              const run = await request<Run>(`/${draft.id}/runs`, 'POST', { payload: JSON.parse(payload) })
-              setRunId(run.id)
-            })}>Run workflow</button>
-          </div>
-          <div className="workflows-actions">
-            <label>Schedule<input placeholder="0 9 * * *" value={schedule} onChange={event => setSchedule(event.target.value)} /></label>
-            <button type="button" disabled={busy || dirty || !schedule.trim()} onClick={() => void perform(async () => {
-              const job = await request<{ name: string }>(`/${draft.id}/schedule`, 'POST', { schedule })
-              setSchedule('')
-              setNotice(`Created scheduled job “${job.name}”`)
-            })}>Create scheduled job</button>
+          <div className="workflows-execution">
+            <div className="workflows-panel workflows-launch">
+              <label>Test payload (JSON)
+                <textarea rows={2} value={payload} onChange={event => setPayload(event.target.value)} />
+              </label>
+              <button className="workflows-primary" type="button" disabled={busy || dirty} onClick={() => void perform(async () => {
+                const run = await request<Run>(`/${draft.id}/runs`, 'POST', { payload: JSON.parse(payload) })
+                setRunId(run.id)
+              })}>Run workflow</button>
+            </div>
+            <div className="workflows-panel workflows-launch">
+              <label>Schedule
+                <input placeholder="0 9 * * *" value={schedule} onChange={event => setSchedule(event.target.value)} />
+              </label>
+              <button type="button" disabled={busy || dirty || !schedule.trim()} onClick={() => void perform(async () => {
+                const job = await request<{ name: string }>(`/${draft.id}/schedule`, 'POST', { schedule })
+                setSchedule('')
+                setNotice(`Created scheduled job “${job.name}”`)
+              })}>Create scheduled job</button>
+            </div>
           </div>
           <RunPanel connection={connection} profile={profile} workflow={draft.id} request={request}
             runId={runId} select={setRunId} report={report} />

@@ -13,6 +13,9 @@ from typing import Any
 
 KINDS = frozenset({"trigger", "script", "if", "switch", "agent", "approval", "wait"})
 MAX_PAYLOAD_BYTES = 1024 * 1024
+MAX_SCRIPT_SOURCE_BYTES = 64 * 1024
+SCRIPT_EXTENSIONS = {"python": ".py", "javascript": ".js"}
+_SCRIPT_FILENAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,110}\.(py|js|mjs|cjs)")
 _ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}")
 MISSING = object()
 
@@ -62,6 +65,30 @@ def _predicate_config(config: dict) -> None:
         raise ValueError("The condition needs a comparison value")
 
 
+def script_language(filename: str) -> str:
+    """Validate a profile-local script filename and identify its language."""
+    if not isinstance(filename, str) or not _SCRIPT_FILENAME.fullmatch(filename):
+        raise ValueError("Script file must be a Python or JavaScript filename")
+    return "python" if filename.endswith(".py") else "javascript"
+
+
+def _script_config(config: dict) -> None:
+    """Accept a legacy filename or a bounded inline program as mutually exclusive formats."""
+    _fields(config, {"file", "language", "source"})
+    if "file" in config:
+        if "source" in config or "language" in config:
+            raise ValueError("Use a script file or inline source for each step")
+        script_language(config["file"])
+        return
+    if config.get("language") not in ("python", "javascript"):
+        raise ValueError("Choose Python or JavaScript for the script")
+    source = config.get("source")
+    if not isinstance(source, str) or not source.strip():
+        raise ValueError("Script source cannot be empty")
+    if len(source.encode("utf-8")) > MAX_SCRIPT_SOURCE_BYTES:
+        raise ValueError("Script source must be at most 64 KiB")
+
+
 def _ports(kind: str, config: dict) -> set[str]:
     """Validate config for the step kind and return the output handles its edges can use."""
     if kind == "if":
@@ -83,10 +110,11 @@ def _ports(kind: str, config: dict) -> set[str]:
             ports.add(port)
             _predicate_config(case)
         return ports
+    if kind == "script":
+        _script_config(config)
+        return {"out"}
     validators = {
         "trigger": (set(), lambda: True),
-        "script": ({"file"}, lambda: isinstance(config.get("file"), str)
-                   and re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,110}\.(py|js|mjs|cjs)", config["file"])),
         "agent": ({"profile", "prompt"}, lambda: bool(identifier(config.get("profile")))
                   and isinstance(config.get("prompt"), str) and 0 < len(config["prompt"].strip()) <= 16000),
         "approval": ({"message"}, lambda: isinstance(config.get("message"), str)

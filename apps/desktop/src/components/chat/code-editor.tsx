@@ -39,6 +39,7 @@ export interface CodeEditorApi {
 
 interface CodeEditorProps {
   apiRef?: RefObject<CodeEditorApi | null>
+  ariaLabel?: string
   className?: string
   /** Read-only: block edits (e.g. while a save is in flight) without unmounting. */
   disabled?: boolean
@@ -176,6 +177,7 @@ const FRAMED_THEME = EditorView.theme({
 // light/dark mode is followed live without losing the cursor.
 export function CodeEditor({
   apiRef,
+  ariaLabel,
   className,
   disabled = false,
   formatJson = false,
@@ -241,6 +243,7 @@ export function CodeEditor({
         // Gutter only outside framed mode — framed prose reads better flush.
         ...(framed ? [] : [lineNumbers()]),
         history(),
+        ...(ariaLabel ? [EditorView.contentAttributes.of({ 'aria-label': ariaLabel })] : []),
         drawSelection(),
         indentOnInput(),
         bracketMatching(),

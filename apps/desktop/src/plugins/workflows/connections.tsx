@@ -17,13 +17,13 @@ export function Connections({ step, scenario, change }: ConnectionsProps) {
   const possible = scenario.steps.filter(item => item.id !== step.id && item.kind !== 'trigger')
   const destination = possible.find(item => item.id === target)
   const edges = scenario.edges.filter(edge => edge.source === step.id)
-  return <section aria-label="Connections" className="workflows-connections">
+  return <section aria-label="Connections" className="workflows-panel workflows-connections">
     <h2>Connections from {stepTitle(step)}</h2>
-    <div className="workflows-actions">
+    <div className="workflows-actions workflows-field-row workflows-wiring">
       <label>Output<select value={sourceHandle} onChange={event => setPort(event.target.value)}>
         {outputs.map(output => <option key={output}>{output}</option>)}
       </select></label>
-      <label>Target step<select value={destination?.id ?? ''} onChange={event => setTarget(event.target.value)}>
+      <label className="workflows-target">Target step<select value={destination?.id ?? ''} onChange={event => setTarget(event.target.value)}>
         <option value="">Select a step</option>
         {possible.map(item => <option key={item.id} value={item.id}>{stepTitle(item)} · {item.id}</option>)}
       </select></label>
@@ -31,14 +31,16 @@ export function Connections({ step, scenario, change }: ConnectionsProps) {
         edge.target === target && edge.sourceHandle === sourceHandle
       )} onClick={() => change([...scenario.edges, { source: step.id, target, sourceHandle }])}>Connect</button>
     </div>
-    {edges.map(edge => {
-      const node = scenario.steps.find(item => item.id === edge.target)
-      return <div key={edgeKey(edge)} className="workflows-actions">
-        <span>{edge.sourceHandle} → {node ? stepTitle(node) : edge.target}</span>
-        <button type="button" onClick={() => change(scenario.edges.filter(item => edgeKey(item) !== edgeKey(edge)))}>
-          Remove connection
-        </button>
-      </div>
-    })}
+    {edges.length > 0 && <ul className="workflows-edges">
+      {edges.map(edge => {
+        const node = scenario.steps.find(item => item.id === edge.target)
+        return <li key={edgeKey(edge)} className="workflows-actions workflows-connection">
+          <span><code>{edge.sourceHandle}</code> <span aria-hidden="true">→</span> {node ? stepTitle(node) : edge.target}</span>
+          <button type="button" onClick={() => change(scenario.edges.filter(item => edgeKey(item) !== edgeKey(edge)))}>
+            Remove connection
+          </button>
+        </li>
+      })}
+    </ul>}
   </section>
 }

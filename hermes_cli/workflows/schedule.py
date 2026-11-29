@@ -18,9 +18,7 @@ def prepare(home: Path, workflow: str, schedule: str) -> str:
 
     workflow = identifier(workflow)
     parse_schedule(schedule)
-    store = Store(home)
-    if not any(doc["id"] == workflow for doc in store.definitions()):
-        raise KeyError(workflow)
+    Store(home).definition(workflow)
     scripts = home / "scripts"
     scripts.mkdir(mode=0o700, parents=True, exist_ok=True)
     filename = f"hermes-workflow-{workflow}.py"

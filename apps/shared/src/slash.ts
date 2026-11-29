@@ -12,7 +12,7 @@ export const SLASH_COMMAND_RE = /^\/[^\s/]*(?:\s|$)/
 
 export const looksLikeSlashCommand = (text: string): boolean => SLASH_COMMAND_RE.test(text)
 
-/** `/Reload_MCP` -> `/reload-mcp`: command names are case-insensitive and treat `_` and `-` as one
+/** `/Codex_Runtime` -> `/codex-runtime`: command names are case-insensitive and treat `_` and `-` as one
  *  character, hyphen being the canonical spelling. */
 export function hyphenatedSlashName(name: string): string {
   return name.toLowerCase().replaceAll('_', '-')

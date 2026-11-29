@@ -120,10 +120,8 @@ Type `/` in the CLI to open the autocomplete menu. Built-in commands are case-in
 | `/blueprint [name] [slot=value ...]` (alias: `/bp`) | Set up an automation from a blueprint template. Bare `/blueprint` lists the catalog; `/blueprint <name>` starts a guided slot-filling flow on the next agent turn; `/blueprint <name> slot=value ...` creates the job directly. |
 | `/curator` | Background skill maintenance — `status`, `run`, `pin`, `archive`. See [Curator](../user-guide/features/curator.md). |
 | `/kanban <action>` | Drive the multi-profile, multi-project collaboration board without leaving chat. Full `hermes kanban` surface is available: `/kanban list`, `/kanban show t_abc`, `/kanban create "title" --assignee X`, `/kanban comment t_abc "text"`, `/kanban unblock t_abc`, `/kanban dispatch`, etc. Multi-board support included: `/kanban boards list`, `/kanban boards create <slug>`, `/kanban boards switch <slug>`, `/kanban --board <slug> <action>`. See [Kanban slash command](../user-guide/features/kanban.md#kanban-slash-command). |
-| `/reload-mcp` | Reload MCP servers from config.yaml and re-probe tool availability (credentials/daemons that appeared mid-session) |
 | `/connectors` | TUI-only. Open the connector accounts list: one row per account, `app · name · status`. Keys: ↑/↓ select, `r` rename (inline input; Enter saves, Esc cancels), `a` add another account (pick the app, enter a name, then open the link), `c` reconnect the selected account (offered only when it needs repair: failed, expired, revoked or inactive), `x` remove (asks to confirm), Tab show or hide retired accounts, Esc or `q` close. See [Multiple connector accounts](../user-guide/features/tool-gateway.md#multiple-connector-accounts). |
-| `/reload-skills` | Re-scan `~/.hermes/skills/` for newly installed or removed skills |
-| `/reload` | Reload `.env` variables into the running session (picks up new API keys without restarting) |
+| `/reload [mcp\|skills]` | Bare `/reload` reloads `.env` variables into the running session (picks up new API keys without restarting). `/reload mcp` reloads MCP servers from config.yaml and re-probes tool availability (credentials/daemons that appeared mid-session); it asks first, because it invalidates the prompt cache (`/reload mcp now` skips the question once, `/reload mcp always` for good). `/reload skills` re-scans `~/.hermes/skills/` for newly installed or removed skills. |
 | `/plugins [update\|auto-update [on\|off]]` | List installed plugins and their status; `update` updates every plugin that has an update, `auto-update` shows or sets unattended plugin updates |
 | `/pet [list\|<slug>]` | Toggle or adopt a [petdex](../user-guide/features/pets.md) mascot. `/pet` toggles the pane, `/pet list` shows installed pets, `/pet <slug>` adopts a specific one, `/pet hatch <description>` is `/hatch`. |
 | `/hatch <description>` (alias: `/generate-pet`) | Generate a brand-new petdex pet from a text description, using the configured image backend (OpenRouter / Nous Portal). See [Pets](../user-guide/features/pets.md). Same as `/pet hatch <description>`. |
@@ -294,7 +292,7 @@ The messaging gateway supports the following built-in commands inside Telegram, 
 | `/learn <what to learn from>` | Distill a reusable skill from anything you describe. |
 | `/plan [task]` | Write a markdown implementation plan to `.hermes/plans/`; no execution. |
 | `/bundles` | List configured skill bundles (`/<name>` aliases that preload several skills). |
-| `/reload-skills` | Re-scan `~/.hermes/skills/` for newly installed or removed skills. |
+| `/reload skills` | Re-scan `~/.hermes/skills/` for newly installed or removed skills. |
 | `/footer [on\|off\|status]` | Toggle the runtime-metadata footer on final replies (shows model, context %, and cwd). |
 | `/mute [duration]` | Toggle silence for this chat: `/mute` mutes, `/mute` again unmutes. While muted, the gateway drops incoming messages deterministically (no agent turn, no tokens, no reply, no typing indicator or reactions); slash commands still work, including the turns they start (`/queue`, `/goal`). `/mute 30m`, `/mute 2h`, `/mute 1d` mute for that long instead (bare numbers are minutes). Messages count by when they arrived: one sent just before `/mute` still runs, one sent while muted stays dropped. A turn already running finishes (use `/stop` to end it); messages sent meanwhile never reach it, except an answer to a question it is waiting on (a clarify prompt, or a bare `yes`/`no` to a command approval). The mute belongs to this bot in this chat and survives gateway restarts. |
 | `/curator [status\|run\|pin\|archive]` | Background skill maintenance controls. |
@@ -304,7 +302,7 @@ The messaging gateway supports the following built-in commands inside Telegram, 
 | `/skills [pending\|approve\|reject\|diff\|approval]` | Review pending **skill** writes staged by the write-approval gate (`skills.write_approval`). Shows a one-line gist per staged write; `/skills diff <id>` is truncated for chat — read the full diff on the CLI or in `~/.hermes/pending/skills/<id>.json`. Only appears when the gate is on (or staged writes remain); search/install stay CLI-only. |
 | `/kanban <action>` | Drive the multi-profile, multi-project collaboration board from chat — identical argument surface to the CLI. Bypasses the running-agent guard, so `/kanban unblock t_abc`, `/kanban comment t_abc "…"`, `/kanban list --mine`, `/kanban boards switch <slug>`, etc. work mid-turn. `/kanban create …` auto-subscribes the originating chat to the new task's terminal events. See [Kanban slash command](../user-guide/features/kanban.md#kanban-slash-command). |
 | `/platforms [list\|pause <name>\|resume <name>]` | Status of every adapter (bare or `list`); `pause <name>` stops retrying an adapter that is already failing, `resume <name>` re-queues a paused one. A connected adapter cannot be paused. |
-| `/reload-mcp` | Reload MCP servers from config and re-probe tool availability. |
+| `/reload mcp` | Reload MCP servers from config and re-probe tool availability (asks first: it invalidates the prompt cache). Bare `/reload` lists both subcommands. |
 | `/verbose [off\|new\|all\|verbose\|log]` | Cycle tool progress display, or set it with a mode word. **Off by default on messaging** — enable with `display.tool_progress_command: true` in `config.yaml`. |
 | `/yolo` | Toggle YOLO mode — skip all dangerous command approval prompts. |
 | `/commands [page]` | Browse all commands and skills (paginated). Same as `/help <page>`. |
@@ -318,14 +316,14 @@ The messaging gateway supports the following built-in commands inside Telegram, 
 
 ## Notes
 
-- `/skin`, `/backup`, `/reload`, `/tools`, `/toolsets`, `/browser`, `/config`, `/cron`, `/paste`, `/image`, `/statusbar`, `/battery`, `/focus`, `/plugins`, `/indicator`, `/wake`, `/journey`, `/redraw`, `/clear`, `/history`, `/copy`, `/handoff`, `/prompt`, `/pet`, `/hatch`, `/timestamps`, `/subscription`, and `/quit` are **CLI-only** commands.
+- `/skin`, `/backup`, bare `/reload` (`.env`), `/tools`, `/toolsets`, `/browser`, `/config`, `/cron`, `/paste`, `/image`, `/statusbar`, `/battery`, `/focus`, `/plugins`, `/indicator`, `/wake`, `/journey`, `/redraw`, `/clear`, `/history`, `/copy`, `/handoff`, `/prompt`, `/pet`, `/hatch`, `/timestamps`, `/subscription`, and `/quit` are **CLI-only** commands.
 - `/skills` is **CLI-only for search/browse/install**; its write-approval review subcommands (`pending`, `approve`, `reject`, `diff`, `approval`) also work on messaging platforms when `skills.write_approval` is on. `/memory` works on **both** surfaces.
 - `/verbose` is **CLI-only by default**, but can be enabled for messaging platforms by setting `display.tool_progress_command: true` in `config.yaml`. When enabled, it cycles the `display.tool_progress` mode and saves to config.
 - `/focus` and `/verbose` share one suppression path (`display.tool_progress`), so they can never contradict each other: `/focus on` pins tool progress to `off` and stashes your mode under `display.focus_saved_tool_progress`; `/focus off` restores it; cycling `/verbose` while focus is on takes the mode back and clears the focus badge. Focus view is display-only — it never changes conversation history, the system prompt, or anything sent to the model, so it has zero prompt-cache impact.
 - `/sethome`, `/restart`, `/approve`, `/deny`, `/topic`, `/mute`, `/start`, and `/commands` are **messaging-only** commands. Typed in the CLI, they answer that they run in messaging chats instead of suggesting a different command. The TUI and Desktop do not offer them, except `/approve` and `/deny` (they answer a pending approval there too) and `/commands` (Desktop opens its command list).
 - `/discard` works in the CLI (`/discard <admission_id>`) and in messaging chats (bare `/discard`).
 - The TUI and Desktop offer only the commands they run. The TUI does not suggest the classic-CLI-only `/handoff`, `/worktree`, `/backup`, `/hatch` or `/palette`; Desktop does not offer `/prompt`, `/battery`, `/focus`, `/tools` or `/subscription` (Settings shows the plan).
-- `/status`, `/egress`, `/version`, `/whoami`, `/bg`, `/btw`, `/queue`, `/steer`, `/voice`, `/reload-mcp`, `/reload-skills`, `/rollback`, `/diff`, `/debug`, `/fast`, `/approvals`, `/busy`, `/footer`, `/curator`, `/kanban`, `/topup`, `/billing`, `/login`, `/suggestions`, `/blueprint`, `/learn`, `/init`, `/resume`, `/loop`, `/pause`, and `/yolo` work in **both** the CLI and the messaging gateway.
+- `/status`, `/egress`, `/version`, `/whoami`, `/bg`, `/btw`, `/queue`, `/steer`, `/voice`, `/reload mcp`, `/reload skills`, `/rollback`, `/diff`, `/debug`, `/fast`, `/approvals`, `/busy`, `/footer`, `/curator`, `/kanban`, `/topup`, `/billing`, `/login`, `/suggestions`, `/blueprint`, `/learn`, `/init`, `/resume`, `/loop`, `/pause`, and `/yolo` work in **both** the CLI and the messaging gateway.
 - `/voice join`, `/voice channel`, and `/voice leave` are only meaningful on Discord.
 - `/connectors` is **TUI-only**.
 - In the TUI, bare `/resume` opens the session switcher (live sessions in this TUI process plus saved ones). `hermes --tui --resume <id-or-title>` opens a saved transcript at launch.
@@ -349,7 +347,7 @@ Set `approvals.destructive_slash_confirm: false` in `~/.hermes/config.yaml` to d
 
 ## Renamed commands
 
-A renamed command runs nothing: typing the old name answers one line pointing at the new one. `_` and `-` are the same character in every command name (`/reload_mcp` is `/reload-mcp`), so underscore spellings are not listed.
+A renamed command runs nothing: typing the old name answers one line pointing at the new one. `_` and `-` are the same character in every command name (`/codex_runtime` is `/codex-runtime`), so underscore spellings are not listed.
 
 | Old | New |
 |---|---|
@@ -360,3 +358,5 @@ A renamed command runs nothing: typing the old name answers one line pointing at
 | `/export` | `/backup export` |
 | `/import` | `/backup import` |
 | `/sessions`, `/session`, `/switch` | `/resume` (`/sessions all` → `/resume all`, `/sessions full` → `/resume full`, `/sessions search <q>` → `/resume search <q>`) |
+| `/reload-mcp` | `/reload mcp` |
+| `/reload-skills` | `/reload skills` |

@@ -20,7 +20,7 @@ export interface LocalSlashNames {
 }
 
 /** Canonical name for a normalized command: local alias, then the hyphen respelling of a local
- *  name (`/reload_mcp` -> `/reload-mcp`), then the catalog's canon, else itself. */
+ *  name (`/codex_runtime` -> `/codex-runtime`), then the catalog's canon, else itself. */
 export function canonicalSlashName(
   normalized: string,
   local: LocalSlashNames,

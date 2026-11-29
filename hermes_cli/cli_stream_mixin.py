@@ -33,9 +33,8 @@ _SLOW_COMMAND_STATUS = (
     ("/skills inspect", "cli.stream.busy_skills_inspect"), ("/skills install", "cli.stream.busy_skills_install"),
     ("/skills", "cli.stream.busy_skills"), ("/browser", "cli.stream.busy_browser"))
 _SLOW_COMMAND_STATUS_EXACT = {
-    "/reload-mcp": "cli.stream.busy_reload_mcp",
-    "/reload-skills": "cli.stream.busy_reload_skills",
-    "/reload_skills": "cli.stream.busy_reload_skills"}
+    "/reload mcp": "cli.stream.busy_reload_mcp",
+    "/reload skills": "cli.stream.busy_reload_skills"}
 
 
 def _thinking_prefix() -> str:

@@ -188,7 +188,7 @@ def _authority_refusal(authority: Any, actor_id: Any, admin_ids: Any, extra: Any
 
 def slash_confirm_refusal(session_key: str, confirm_id: str, actor_id: Any, *, admin_ids: Any = (),
                           extra: Any = None, admitted: bool = True) -> Optional[str]:
-    """:func:`approval_refusal` for the slash-command confirmation (``/reload-mcp``) a click or typed
+    """:func:`approval_refusal` for the slash-command confirmation (``/reload mcp``) a click or typed
     reply would resolve: the same rule, read from the pending confirm, with the confirmed command as
     the slash floor (answering runs it). Nothing pending (or another confirm id) is never refused: the
     resolver reports it as before."""

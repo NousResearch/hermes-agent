@@ -1018,6 +1018,7 @@
   "slashCmd.ops.pluginsUpdate.updated",
   "slashCmd.ops.reloadEnv.reloadedOne",
   "slashCmd.ops.reloadEnv.reloadedOther",
+  "slashCmd.ops.reloadEnv.usage",
   "slashCmd.ops.reloadMcp.complete",
   "slashCmd.ops.reloadMcp.confirmRequired",
   "slashCmd.ops.reloadMcp.reloaded",

@@ -484,7 +484,7 @@ def _mirror_fast(sid, session, agent, arg) -> None:
 
 
 def _mirror_reload_mcp(sid, session, agent, arg) -> None:
-    if agent and hasattr(agent, "reload_mcp_tools"):
+    if arg.split()[:1] == ["mcp"] and agent and hasattr(agent, "reload_mcp_tools"):
         agent.reload_mcp_tools()
 
 
@@ -514,7 +514,7 @@ _SLASH_MIRRORS = {
     "compress": lambda sid, session, agent, arg: (
         _compress_live_with_feedback(sid, session, agent, arg, snapshot_kwargs=False) if agent else ""),
     "fast": _mirror_fast,
-    "reload-mcp": _mirror_reload_mcp, "stop": _mirror_stop,
+    "reload": _mirror_reload_mcp, "stop": _mirror_stop,
     "autoprune": _mirror_autoprune}
 
 

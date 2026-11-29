@@ -308,9 +308,9 @@ gateway:
     more_lines: "\n_... (他 {count} 行)_"
     block: "💭 **推論:**\n```\n{reasoning}\n```\n\n{response}"
   reload_mcp:
-    cancelled: "🟡 /reload-mcp をキャンセルしました。MCP ツールは変更されていません。"
-    always_followup: "ℹ️ 今後の `/reload-mcp` は確認なしで実行されます。`config.yaml` で `approvals.mcp_reload_confirm: true` を設定すると再有効化できます。"
-    confirm_prompt: "⚠️ **/reload-mcp の確認**\n\nMCP サーバーを再読み込みすると、このセッションのツールセットが再構築され、**プロバイダーのプロンプトキャッシュが無効化されます** — 次のメッセージで完全な入力トークンが再送信されます。長コンテキストや高推論モデルではコストが高くなる可能性があります。\n\n選択してください:\n• **一度だけ承認** — 今すぐ再読み込み\n• **常に承認** — 今すぐ再読み込みし、このプロンプトを永続的に非表示\n• **キャンセル** — MCP ツールを変更しない\n\n_テキスト代替: `/approve`、`/always`、または `/cancel` と返信してください。_"
+    cancelled: "🟡 /reload mcp をキャンセルしました。MCP ツールは変更されていません。"
+    always_followup: "ℹ️ 今後の `/reload mcp` は確認なしで実行されます。`config.yaml` で `approvals.mcp_reload_confirm: true` を設定すると再有効化できます。"
+    confirm_prompt: "⚠️ **/reload mcp の確認**\n\nMCP サーバーを再読み込みすると、このセッションのツールセットが再構築され、**プロバイダーのプロンプトキャッシュが無効化されます** — 次のメッセージで完全な入力トークンが再送信されます。長コンテキストや高推論モデルではコストが高くなる可能性があります。\n\n選択してください:\n• **一度だけ承認** — 今すぐ再読み込み\n• **常に承認** — 今すぐ再読み込みし、このプロンプトを永続的に非表示\n• **キャンセル** — MCP ツールを変更しない\n\n_テキスト代替: `/approve`、`/always`、または `/cancel` と返信してください。_"
     header: "🔄 **MCP サーバーを再読み込みしました**\n"
     reconnected: "♻️ 再接続: {names}"
     added: "➕ 追加: {names}"
@@ -1161,6 +1161,8 @@ platform:
         description: "利用可能なコマンドを表示します"
       insights:
         arg_days: "分析する日数 (デフォルト: 7)"
+      reload:
+        arg_target: "再読み込みする対象"
       reload_skills:
         description: "~/.hermes/skills/ を再スキャンしてスキルの追加・削除を反映します"
       voice:
@@ -1674,11 +1676,7 @@ slash:
   kanban:
     description: "マルチプロファイルの協業ボード（タスク、リンク、コメント）"
   reload:
-    description: ".env の変数を実行中のセッションに再読み込み"
-  reload-mcp:
-    description: "設定から MCP サーバーを再読み込み"
-  reload-skills:
-    description: "~/.hermes/skills/ を再スキャンし、新規インストールまたは削除されたスキルを検出"
+    description: ".env、MCP サーバー (mcp)、またはスキル (skills) を再読み込み"
   browser:
     description: "ブラウザツールを CDP 経由で使用中の Chromium 系ブラウザに接続"
   plugins:
@@ -3283,7 +3281,7 @@ cli:
   mcp_watch:
     changed_reload_skipped: "🔄 MCP サーバー設定が変更されました — 再読み込みをスキップしました（自動再読み込みは無効）。"
     not_applied_run: "新しい設定はまだ適用されていません。今すぐ適用するには、次を実行してください:"
-    cache_note: "⚠️  注意: /reload-mcp はツールセットを再構築し、プロバイダーのプロンプトキャッシュを無効化します（次のメッセージで完全な入力トークンが再送信されます）。"
+    cache_note: "⚠️  注意: /reload mcp はツールセットを再構築し、プロバイダーのプロンプトキャッシュを無効化します（次のメッセージで完全な入力トークンが再送信されます）。"
     changed_reloading: "🔄 MCP サーバー設定が変更されました — 接続を再読み込みしています..."
   plugin:
     command_error: "プラグインコマンドのエラー: {error}"
@@ -3295,7 +3293,7 @@ cli:
     timed_out: "クイックコマンドがタイムアウトしました（30秒）"
     error: "クイックコマンドのエラー: {error}"
   reload_mcp:
-    title: "⚠️  /reload-mcp — プロンプトキャッシュ無効化の警告"
+    title: "⚠️  /reload mcp — プロンプトキャッシュ無効化の警告"
     detail: "MCP サーバーを再読み込みすると、このセッションのツールセットが再構築され、\nプロバイダーのプロンプトキャッシュが無効化されます。次のメッセージでは\n完全な入力トークンが再送信されます（長コンテキストや高推論モデルでは\nコストが高くなる可能性があります）。"
     choice_once: "一度だけ承認"
     choice_once_hint: "今すぐ再読み込み"
@@ -3304,7 +3302,7 @@ cli:
     choice_cancel: "キャンセル"
     choice_cancel_hint: "MCP ツールを変更しない"
     unchanged: "MCP ツールは変更されていません。"
-    always_msg: "🔒 今後の /reload-mcp は確認なしで実行されます。"
+    always_msg: "🔒 今後の /reload mcp は確認なしで実行されます。"
     once_verb: "再読み込み中"
     reloading: "🔄 MCP サーバーを再読み込みしています..."
     reconnected: "♻️  再接続: {names}"
@@ -3614,7 +3612,7 @@ tips:
   t022: "/browser connect は CDP 経由で、起動中の Chromium 系ブラウザにブラウザツールを接続します。"
   t023: "/plugins はインストール済みのプラグインとその状態を一覧表示します。"
   t024: "/cron はスケジュールされたタスクを管理します。任意のプラットフォームへ配信する定期プロンプトを設定できます。"
-  t025: "/reload-mcp は再起動せずに MCP サーバー設定をホットリロードします。"
+  t025: "/reload mcp は再起動せずに MCP サーバー設定をホットリロードします。"
   t026: "/usage はトークン使用量、コストの内訳、セッションの経過時間を表示します。"
   t027: "/insights は過去 30 日間の使用状況の分析を表示します。"
   t028: "/paste はクリップボードに画像があるか確認し、次のメッセージに添付します。"
@@ -3933,7 +3931,7 @@ tips:
   t341: "/commands はスラッシュコマンドとインストール済みスキルの全一覧をページ送りで表示します。タブ補完のないプラットフォームで便利です。"
   t342: "/toolsets は利用可能なすべてのツールセットを一覧表示し、-t/--toolsets に何を渡せるかがわかります。"
   t343: "/voice tts は TTS のみのモードを切り替えます。エージェントの応答は音声で読み上げられ、プロンプトはこれまで通りタイプします。"
-  t344: "/reload-skills は ~/.hermes/skills/ を再スキャンするため、セッションを再起動せずに追加したスキルが現れます。"
+  t344: "/reload skills は ~/.hermes/skills/ を再スキャンするため、セッションを再起動せずに追加したスキルが現れます。"
   t345: "/indicator kaomoji|emoji|unicode|ascii で、エージェント実行中に表示される TUI のビジーインジケーターのスタイルを選べます。"
   t346: "/debug upload はサマリー（バージョン、設定キー名、エラー件数。ログ本文なし）をアップロードして共有用リンクを返します。チャットでも使えます。"
   t347: "hermes -z \"<prompt>\" は最も純粋なワンショット実行です。最終回答だけを stdout に出力するため、スクリプトでのパイプ処理に理想的です。"
@@ -4009,3 +4007,4 @@ commands:
   retired: "`/{old}` は `/{new}` になりました。"
   platforms_messaging_only: "`/platforms {action}` は実行中のゲートウェイのアダプターに作用します。メッセージングのチャットから送信してください。"
   backup_usage: "使い方: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes の設定と状態のスナップショット\n/backup export [profile] [-o output.tar.gz] — プロファイルを共有可能なアーカイブにエクスポート\n/backup import <archive.tar.gz> [--name <name>] — 共有されたプロファイルアーカイブを新しいプロファイルとしてインポート"
+  reload_usage: "使い方: /reload <mcp|skills>\n/reload mcp — 設定から MCP サーバーを再読み込み\n/reload skills — ~/.hermes/skills/ を再スキャンし、新規インストールまたは削除されたスキルを検出"

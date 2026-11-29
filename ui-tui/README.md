@@ -271,9 +271,9 @@ The following commands are handled directly by the TUI client. Unrecognized comm
 `/indicator`, `/yolo`, `/reasoning`, `/fast`, `/busy`, `/verbose`, `/usage`
 
 ### Ops (`ops.ts`)
-`/stop`, `/reload-mcp` (alias `/reload_mcp`), `/reload`, `/browser`,
+`/stop`, `/reload` (`.env`; `/reload mcp`, `/reload skills`), `/browser`,
 `/rollback`, `/agents` (alias `/tasks`), `/replay`, `/replay-diff`,
-`/skills`, `/reload-skills` (alias `/reload_skills`), `/plugins`, `/tools`
+`/skills`, `/plugins`, `/tools`
 
 ### Credits (`credits.ts`)
 `/credits` — Nous credit balance and browser top-up

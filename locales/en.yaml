@@ -312,9 +312,9 @@ gateway:
     more_lines: "\n_... ({count} more lines)_"
     block: "💭 **Reasoning:**\n```\n{reasoning}\n```\n\n{response}"
   reload_mcp:
-    cancelled: "🟡 /reload-mcp cancelled. MCP tools unchanged."
-    always_followup: "ℹ️ Future `/reload-mcp` calls will run without confirmation. Re-enable via `approvals.mcp_reload_confirm: true` in config.yaml."
-    confirm_prompt: "⚠️ **Confirm /reload-mcp**\n\nReloading MCP servers rebuilds the tool set for this session and **invalidates the provider prompt cache** — the next message will re-send full input tokens.  On long-context or high-reasoning models this can be expensive.\n\nChoose:\n• **Approve Once** — reload now\n• **Always Approve** — reload now and silence this prompt permanently\n• **Cancel** — leave MCP tools unchanged\n\n_Text fallback: reply `/approve`, `/always`, or `/cancel`._"
+    cancelled: "🟡 /reload mcp cancelled. MCP tools unchanged."
+    always_followup: "ℹ️ Future `/reload mcp` calls will run without confirmation. Re-enable via `approvals.mcp_reload_confirm: true` in config.yaml."
+    confirm_prompt: "⚠️ **Confirm /reload mcp**\n\nReloading MCP servers rebuilds the tool set for this session and **invalidates the provider prompt cache** — the next message will re-send full input tokens.  On long-context or high-reasoning models this can be expensive.\n\nChoose:\n• **Approve Once** — reload now\n• **Always Approve** — reload now and silence this prompt permanently\n• **Cancel** — leave MCP tools unchanged\n\n_Text fallback: reply `/approve`, `/always`, or `/cancel`._"
     header: "🔄 **MCP Servers Reloaded**\n"
     reconnected: "♻️ Reconnected: {names}"
     added: "➕ Added: {names}"
@@ -1212,6 +1212,8 @@ platform:
         description: "Show available commands"
       insights:
         arg_days: "Number of days to analyze (default: 7)"
+      reload:
+        arg_target: "What to reload"
       reload_skills:
         description: "Re-scan ~/.hermes/skills/ for new or removed skills"
       voice:
@@ -1742,11 +1744,7 @@ slash:
   kanban:
     description: "Multi-profile collaboration board (tasks, links, comments)"
   reload:
-    description: "Reload .env variables into the running session"
-  reload-mcp:
-    description: "Reload MCP servers from config"
-  reload-skills:
-    description: "Re-scan ~/.hermes/skills/ for newly installed or removed skills"
+    description: "Reload .env, MCP servers (mcp) or skills (skills)"
   browser:
     description: "Connect browser tools to your live Chromium-family browser via CDP"
   plugins:
@@ -3381,7 +3379,7 @@ cli:
   mcp_watch:
     changed_reload_skipped: "🔄 MCP server config changed — reload skipped (auto-reload disabled)."
     not_applied_run: "New settings are NOT applied yet. To apply them now, run:"
-    cache_note: "⚠️  Note: /reload-mcp rebuilds the tool set and invalidates the provider prompt cache (next message re-sends full input tokens)."
+    cache_note: "⚠️  Note: /reload mcp rebuilds the tool set and invalidates the provider prompt cache (next message re-sends full input tokens)."
     changed_reloading: "🔄 MCP server config changed — reloading connections..."
   plugin:
     command_error: "Plugin command error: {error}"
@@ -3393,7 +3391,7 @@ cli:
     timed_out: "Quick command timed out (30s)"
     error: "Quick command error: {error}"
   reload_mcp:
-    title: "⚠️  /reload-mcp — Prompt cache invalidation warning"
+    title: "⚠️  /reload mcp — Prompt cache invalidation warning"
     detail: "Reloading MCP servers rebuilds the tool set for this session and\ninvalidates the provider prompt cache. The next message will\nre-send full input tokens (can be expensive on long-context or\nhigh-reasoning models)."
     choice_once: "Approve Once"
     choice_once_hint: "reload now"
@@ -3402,7 +3400,7 @@ cli:
     choice_cancel: "Cancel"
     choice_cancel_hint: "leave MCP tools unchanged"
     unchanged: "MCP tools unchanged."
-    always_msg: "🔒 Future /reload-mcp calls will run without confirmation."
+    always_msg: "🔒 Future /reload mcp calls will run without confirmation."
     once_verb: "reloading"
     reloading: "🔄 Reloading MCP servers..."
     reconnected: "♻️  Reconnected: {names}"
@@ -3725,7 +3723,7 @@ tips:
   t022: "/browser connect attaches browser tools to your running Chromium-family browser via CDP."
   t023: "/plugins lists installed plugins and their status."
   t024: "/cron manages scheduled tasks — set up recurring prompts with delivery to any platform."
-  t025: "/reload-mcp hot-reloads MCP server configuration without restarting."
+  t025: "/reload mcp hot-reloads MCP server configuration without restarting."
   t026: "/usage shows token usage, cost breakdown, and session duration."
   t027: "/insights shows usage analytics for the last 30 days."
   t028: "/paste checks your clipboard for an image and attaches it to your next message."
@@ -4044,7 +4042,7 @@ tips:
   t341: "/commands paginates the full slash-command + installed-skill list — useful on platforms without tab completion."
   t342: "/toolsets lists every available toolset so you know what -t/--toolsets accepts."
   t343: "/voice tts toggles TTS-only mode — agent replies out loud but you still type your prompts."
-  t344: "/reload-skills re-scans ~/.hermes/skills/ so drop-in skills appear without restarting the session."
+  t344: "/reload skills re-scans ~/.hermes/skills/ so drop-in skills appear without restarting the session."
   t345: "/indicator kaomoji|emoji|unicode|ascii picks the TUI busy-indicator style shown during agent runs."
   t346: "/debug upload uploads a summary (versions, config keys, error counts; no log text) and returns a shareable link — works in chat too."
   t347: "hermes -z \"<prompt>\" is the purest one-shot: final answer on stdout, nothing else — ideal for piping in scripts."
@@ -4121,3 +4119,4 @@ commands:
   retired: "`/{old}` is now `/{new}`."
   platforms_messaging_only: "`/platforms {action}` acts on a running gateway's adapter: send it from a messaging chat."
   backup_usage: "Usage: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — state snapshots of Hermes config/state\n/backup export [profile] [-o output.tar.gz] — export a profile to a shareable archive\n/backup import <archive.tar.gz> [--name <name>] — import a shared profile archive as a new profile"
+  reload_usage: "Usage: /reload <mcp|skills>\n/reload mcp — Reload MCP servers from config\n/reload skills — Re-scan ~/.hermes/skills/ for newly installed or removed skills"

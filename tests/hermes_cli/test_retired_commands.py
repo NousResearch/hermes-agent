@@ -23,7 +23,7 @@ def _make_cli():
 def test_underscore_and_hyphen_name_the_same_command():
     assert resolve_command("/memory_graph").name == "journey"
     assert resolve_command("generate_pet").name == "hatch"
-    assert resolve_command("Reload_MCP").name == "reload-mcp"
+    assert resolve_command("Codex_Runtime").name == "codex-runtime"
 
 
 @pytest.mark.parametrize("typed", sorted(RETIRED_COMMANDS))

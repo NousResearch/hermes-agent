@@ -45,7 +45,7 @@ def _tool_progress_label(mode: str) -> str:
 
 
 def _reload_mcp_choices() -> list[tuple[str, str, str]]:
-    """(id, label, hint) rows for the /reload-mcp confirm modal, in the active language."""
+    """(id, label, hint) rows for the /reload mcp confirm modal, in the active language."""
     return [
         ("once", t("cli.reload_mcp.choice_once"), t("cli.reload_mcp.choice_once_hint")),
         ("always", t("cli.reload_mcp.choice_always"), t("cli.reload_mcp.choice_always_hint")),
@@ -918,12 +918,12 @@ class CLIInfoMixin:
         CONFIG_WATCH_INTERVAL seconds) and react.
 
         Default (``mcp.auto_reload_on_config_change: true``) auto-triggers ``_reload_mcp()``.
-        When opted out it only notifies and points at ``/reload-mcp`` — every reload rebuilds the
+        When opted out it only notifies and points at ``/reload mcp`` — every reload rebuilds the
         tool surface and INVALIDATES the provider prompt cache (next message re-sends the full
         prefix), so silent reloads are wrong when external tooling rewrites config.yaml often.
 
-        Instead it notifies the user that the config changed and that they can apply it with ``/reload-mcp``
-        — while warning that ``/reload-mcp`` rebuilds the tool surface and **invalidates the provider prompt
+        Instead it notifies the user that the config changed and that they can apply it with ``/reload mcp``
+        — while warning that ``/reload mcp`` rebuilds the tool surface and **invalidates the provider prompt
         cache** (the next message re-sends the full input prefix, expensive on long-context / high-reasoning
         models). See #1474.
         """
@@ -966,7 +966,7 @@ class CLIInfoMixin:
             print()
             print(t("cli.mcp_watch.changed_reload_skipped"))
             print(f"   {t('cli.mcp_watch.not_applied_run')}")
-            print("     /reload-mcp")
+            print("     /reload mcp")
             print(f"   {t('cli.mcp_watch.cache_note')}")
             return
 
@@ -976,12 +976,12 @@ class CLIInfoMixin:
         threading.Thread(target=self._reload_mcp, daemon=True).start()
 
     def _confirm_and_reload_mcp(self, cmd_original: str = "") -> None:
-        """Interactive /reload-mcp — confirm (Approve Once / Always Approve / Cancel, gated by
+        """Interactive /reload mcp — confirm (Approve Once / Always Approve / Cancel, gated by
         ``approvals.mcp_reload_confirm``, default on), then reload. The config watcher's
         auto-reload calls ``_reload_mcp`` directly. Reloading invalidates the provider prompt cache
         (tool schemas are baked into the system prompt), hence the warning."""
         choice = _gated_confirm(
-            self, "reload-mcp", "mcp_reload_confirm",
+            self, "reload mcp", "mcp_reload_confirm",
             title=t("cli.reload_mcp.title"),
             detail=t("cli.reload_mcp.detail"),
             choices=_reload_mcp_choices(),
@@ -994,7 +994,7 @@ class CLIInfoMixin:
             self._reload_mcp()
 
     def _reload_gateway_mcp(self, connection):
-        """``/reload-mcp`` on the shared gateway: the gateway owns the MCP servers and the session's
+        """``/reload mcp`` on the shared gateway: the gateway owns the MCP servers and the session's
         agent, so it reconciles them with config and refreshes its agents (``reload.mcp``); main's
         "Agent updated" line then counts the tools the gateway session now loads."""
         from hermes_cli.gateway_client import GatewayClientError

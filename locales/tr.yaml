@@ -308,9 +308,9 @@ gateway:
     more_lines: "\n_... ({count} satır daha)_"
     block: "💭 **Akıl yürütme:**\n```\n{reasoning}\n```\n\n{response}"
   reload_mcp:
-    cancelled: "🟡 /reload-mcp iptal edildi. MCP araçları değiştirilmedi."
-    always_followup: "ℹ️ Bundan sonraki `/reload-mcp` çağrıları onaysız çalışacak. `config.yaml` içinde `approvals.mcp_reload_confirm: true` ile yeniden etkinleştirebilirsiniz."
-    confirm_prompt: "⚠️ **/reload-mcp Onayı**\n\nMCP sunucularını yeniden yüklemek bu oturumdaki araç kümesini yeniden oluşturur ve **sağlayıcı prompt önbelleğini geçersiz kılar** — bir sonraki mesaj tüm giriş token'larını yeniden gönderir. Uzun bağlam veya yüksek akıl yürütmeli modellerde bu maliyetli olabilir.\n\nSeçim yapın:\n• **Bir Kez Onayla** — şimdi yeniden yükle\n• **Her Zaman Onayla** — şimdi yeniden yükle ve bu onayı kalıcı olarak sustur\n• **İptal** — MCP araçlarını değiştirme\n\n_Metin alternatifi: `/approve`, `/always` veya `/cancel` ile yanıtlayın._"
+    cancelled: "🟡 /reload mcp iptal edildi. MCP araçları değiştirilmedi."
+    always_followup: "ℹ️ Bundan sonraki `/reload mcp` çağrıları onaysız çalışacak. `config.yaml` içinde `approvals.mcp_reload_confirm: true` ile yeniden etkinleştirebilirsiniz."
+    confirm_prompt: "⚠️ **/reload mcp Onayı**\n\nMCP sunucularını yeniden yüklemek bu oturumdaki araç kümesini yeniden oluşturur ve **sağlayıcı prompt önbelleğini geçersiz kılar** — bir sonraki mesaj tüm giriş token'larını yeniden gönderir. Uzun bağlam veya yüksek akıl yürütmeli modellerde bu maliyetli olabilir.\n\nSeçim yapın:\n• **Bir Kez Onayla** — şimdi yeniden yükle\n• **Her Zaman Onayla** — şimdi yeniden yükle ve bu onayı kalıcı olarak sustur\n• **İptal** — MCP araçlarını değiştirme\n\n_Metin alternatifi: `/approve`, `/always` veya `/cancel` ile yanıtlayın._"
     header: "🔄 **MCP Sunucuları Yeniden Yüklendi**\n"
     reconnected: "♻️ Yeniden bağlanan: {names}"
     added: "➕ Eklenen: {names}"
@@ -1161,6 +1161,8 @@ platform:
         description: "Kullanılabilir komutları göster"
       insights:
         arg_days: "Analiz edilecek gün sayısı (varsayılan: 7)"
+      reload:
+        arg_target: "Neyin yeniden yükleneceği"
       reload_skills:
         description: "Yeni veya kaldırılmış skill'ler için ~/.hermes/skills/ dizinini yeniden tara"
       voice:
@@ -1674,11 +1676,7 @@ slash:
   kanban:
     description: "Çok profilli iş birliği panosu (görevler, bağlantılar, yorumlar)"
   reload:
-    description: ".env değişkenlerini çalışan oturuma yeniden yükle"
-  reload-mcp:
-    description: "MCP sunucularını yapılandırmadan yeniden yükle"
-  reload-skills:
-    description: "Yeni kurulan veya kaldırılan skill'ler için ~/.hermes/skills/ dizinini yeniden tara"
+    description: ".env, MCP sunucularını (mcp) veya becerileri (skills) yeniden yükle"
   browser:
     description: "Tarayıcı araçlarını CDP ile canlı Chromium tabanlı tarayıcınıza bağla"
   plugins:
@@ -3283,7 +3281,7 @@ cli:
   mcp_watch:
     changed_reload_skipped: "🔄 MCP sunucu yapılandırması değişti — yeniden yükleme atlandı (otomatik yeniden yükleme devre dışı)."
     not_applied_run: "Yeni ayarlar henüz uygulanMADI. Şimdi uygulamak için çalıştırın:"
-    cache_note: "⚠️  Not: /reload-mcp araç setini yeniden oluşturur ve sağlayıcı istem önbelleğini geçersiz kılar (sonraki mesaj tüm giriş token'larını yeniden gönderir)."
+    cache_note: "⚠️  Not: /reload mcp araç setini yeniden oluşturur ve sağlayıcı istem önbelleğini geçersiz kılar (sonraki mesaj tüm giriş token'larını yeniden gönderir)."
     changed_reloading: "🔄 MCP sunucu yapılandırması değişti — bağlantılar yeniden yükleniyor..."
   plugin:
     command_error: "Eklenti komutu hatası: {error}"
@@ -3295,7 +3293,7 @@ cli:
     timed_out: "Hızlı komut zaman aşımına uğradı (30 sn)"
     error: "Hızlı komut hatası: {error}"
   reload_mcp:
-    title: "⚠️  /reload-mcp — İstem önbelleği geçersiz kılma uyarısı"
+    title: "⚠️  /reload mcp — İstem önbelleği geçersiz kılma uyarısı"
     detail: "MCP sunucularını yeniden yüklemek bu oturumun araç setini yeniden oluşturur\nve sağlayıcının istem önbelleğini geçersiz kılar. Bir sonraki mesajda\ngiriş tokenlarının tamamı yeniden gönderilir (uzun bağlamlı veya yoğun\nakıl yürüten modellerde pahalı olabilir)."
     choice_once: "Bir Kez Onayla"
     choice_once_hint: "şimdi yeniden yükle"
@@ -3304,7 +3302,7 @@ cli:
     choice_cancel: "İptal"
     choice_cancel_hint: "MCP araçlarını olduğu gibi bırak"
     unchanged: "MCP araçları değişmedi."
-    always_msg: "🔒 Bundan sonraki /reload-mcp çağrıları onay istenmeden çalışacak."
+    always_msg: "🔒 Bundan sonraki /reload mcp çağrıları onay istenmeden çalışacak."
     once_verb: "yeniden yükleniyor"
     reloading: "🔄 MCP sunucuları yeniden yükleniyor..."
     reconnected: "♻️  Yeniden bağlanıldı: {names}"
@@ -3614,7 +3612,7 @@ tips:
   t022: "/browser connect tarayıcı araçlarını CDP üzerinden çalışan Chromium tabanlı tarayıcınıza bağlar."
   t023: "/plugins kurulu eklentileri ve durumlarını listeler."
   t024: "/cron zamanlanmış görevleri yönetir — herhangi bir platforma teslim edilen yinelenen istemler kurun."
-  t025: "/reload-mcp MCP sunucu yapılandırmasını yeniden başlatmadan anında yeniden yükler."
+  t025: "/reload mcp MCP sunucu yapılandırmasını yeniden başlatmadan anında yeniden yükler."
   t026: "/usage token kullanımını, maliyet dağılımını ve oturum süresini gösterir."
   t027: "/insights son 30 günün kullanım analizlerini gösterir."
   t028: "/paste panonuzda görsel olup olmadığını kontrol eder ve sonraki mesajınıza ekler."
@@ -3933,7 +3931,7 @@ tips:
   t341: "/commands, tüm slash komutu + kurulu skill listesini sayfalar halinde gösterir — tab tamamlaması olmayan platformlarda işe yarar."
   t342: "/toolsets, -t/--toolsets seçeneğinin neleri kabul ettiğini bilmeniz için mevcut tüm araç setlerini listeler."
   t343: "/voice tts, yalnızca TTS modunu açıp kapatır — ajan yanıtlarını sesli okur ama istemlerinizi yine siz yazarsınız."
-  t344: "/reload-skills, ~/.hermes/skills/ dizinini yeniden tarar; böylece eklenen skill'ler oturumu yeniden başlatmadan görünür."
+  t344: "/reload skills, ~/.hermes/skills/ dizinini yeniden tarar; böylece eklenen skill'ler oturumu yeniden başlatmadan görünür."
   t345: "/indicator kaomoji|emoji|unicode|ascii, ajan çalışırken TUI'de gösterilen meşgul göstergesi stilini seçer."
   t346: "/debug upload bir özet (sürümler, yapılandırma anahtarları, hata sayıları; günlük metni yok) yükler ve paylaşılabilir bir bağlantı döndürür — sohbette de çalışır."
   t347: "hermes -z \"<prompt>\" en saf tek seferlik kullanımdır: stdout'a yalnızca nihai yanıt, başka hiçbir şey yok — betiklerde borulamak için idealdir."
@@ -4009,3 +4007,4 @@ commands:
   retired: "`/{old}` artık `/{new}`."
   platforms_messaging_only: "`/platforms {action}` çalışan bir ağ geçidinin bağdaştırıcısına etki eder: bir mesajlaşma sohbetinden gönderin."
   backup_usage: "Kullanım: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes yapılandırma/durum anlık görüntüleri\n/backup export [profile] [-o output.tar.gz] — bir profili paylaşılabilir bir arşive aktar\n/backup import <archive.tar.gz> [--name <name>] — paylaşılan bir profil arşivini yeni profil olarak içe aktar"
+  reload_usage: "Kullanım: /reload <mcp|skills>\n/reload mcp — MCP sunucularını yapılandırmadan yeniden yükle\n/reload skills — Yeni kurulan veya kaldırılan skill'ler için ~/.hermes/skills/ dizinini yeniden tara"

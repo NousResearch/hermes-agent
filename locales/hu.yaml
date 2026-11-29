@@ -311,9 +311,9 @@ gateway:
     more_lines: "\n_... (még {count} sor)_"
     block: "💭 **Gondolatmenet:**\n```\n{reasoning}\n```\n\n{response}"
   reload_mcp:
-    cancelled: "🟡 /reload-mcp megszakítva. Az MCP-eszközök változatlanok."
-    always_followup: "ℹ️ A jövőbeli `/reload-mcp` hívások megerősítés nélkül futnak. Újra engedélyezhető az `approvals.mcp_reload_confirm: true` beállítással a config.yaml fájlban."
-    confirm_prompt: "⚠️ **A /reload-mcp megerősítése**\n\nAz MCP-szerverek újratöltése újraépíti az eszközkészletet ehhez a munkamenethez, és **érvényteleníti a szolgáltató prompt-gyorsítótárát** — a következő üzenet újraküldi a teljes bemeneti tokent. Hosszú kontextusú vagy magas gondolkodási szintű modelleknél ez költséges lehet.\n\nVálassz:\n• **Egyszeri jóváhagyás** — újratöltés most\n• **Mindig jóváhagy** — újratöltés most, és ennek a kérdésnek a végleges elnémítása\n• **Megszakítás** — az MCP-eszközök változatlanok maradnak\n\n_Szöveges alternatíva: válaszolj `/approve`, `/always` vagy `/cancel` paranccsal._"
+    cancelled: "🟡 /reload mcp megszakítva. Az MCP-eszközök változatlanok."
+    always_followup: "ℹ️ A jövőbeli `/reload mcp` hívások megerősítés nélkül futnak. Újra engedélyezhető az `approvals.mcp_reload_confirm: true` beállítással a config.yaml fájlban."
+    confirm_prompt: "⚠️ **A /reload mcp megerősítése**\n\nAz MCP-szerverek újratöltése újraépíti az eszközkészletet ehhez a munkamenethez, és **érvényteleníti a szolgáltató prompt-gyorsítótárát** — a következő üzenet újraküldi a teljes bemeneti tokent. Hosszú kontextusú vagy magas gondolkodási szintű modelleknél ez költséges lehet.\n\nVálassz:\n• **Egyszeri jóváhagyás** — újratöltés most\n• **Mindig jóváhagy** — újratöltés most, és ennek a kérdésnek a végleges elnémítása\n• **Megszakítás** — az MCP-eszközök változatlanok maradnak\n\n_Szöveges alternatíva: válaszolj `/approve`, `/always` vagy `/cancel` paranccsal._"
     header: "🔄 **MCP-szerverek újratöltve**\n"
     reconnected: "♻️ Újracsatlakozva: {names}"
     added: "➕ Hozzáadva: {names}"
@@ -1178,6 +1178,8 @@ platform:
         description: "Elérhető parancsok megjelenítése"
       insights:
         arg_days: "Elemzendő napok száma (alapértelmezett: 7)"
+      reload:
+        arg_target: "Mit töltsön újra"
       reload_skills:
         description: "A ~/.hermes/skills/ újraolvasása új vagy törölt skillek után"
       voice:
@@ -1691,11 +1693,7 @@ slash:
   kanban:
     description: "Többprofilos együttműködési tábla (feladatok, hivatkozások, hozzászólások)"
   reload:
-    description: "A .env változók újratöltése a futó munkamenetbe"
-  reload-mcp:
-    description: "MCP szerverek újratöltése a konfigurációból"
-  reload-skills:
-    description: "A ~/.hermes/skills/ újraolvasása az újonnan telepített vagy eltávolított skillekért"
+    description: ".env, MCP-szerverek (mcp) vagy skillek (skills) újratöltése"
   browser:
     description: "Böngészőeszközök csatlakoztatása a futó Chromium-alapú böngésződhez CDP-n"
   plugins:
@@ -3300,7 +3298,7 @@ cli:
   mcp_watch:
     changed_reload_skipped: "🔄 Az MCP-konfiguráció megváltozott — újratöltés kihagyva (automatikus újratöltés kikapcsolva)."
     not_applied_run: "Az új beállítások még NINCSENEK érvényben. Azonnali alkalmazásukhoz futtasd:"
-    cache_note: "⚠️  Megjegyzés: a /reload-mcp újraépíti az eszközkészletet és érvényteleníti a szolgáltató prompt-cache-ét (a következő üzenet újra elküldi a teljes bemenetet)."
+    cache_note: "⚠️  Megjegyzés: a /reload mcp újraépíti az eszközkészletet és érvényteleníti a szolgáltató prompt-cache-ét (a következő üzenet újra elküldi a teljes bemenetet)."
     changed_reloading: "🔄 Az MCP-szerver konfigurációja megváltozott — kapcsolatok újratöltése..."
   plugin:
     command_error: "Pluginparancs-hiba: {error}"
@@ -3312,7 +3310,7 @@ cli:
     timed_out: "A gyorsparancs időtúllépésbe futott (30s)"
     error: "Gyorsparancs-hiba: {error}"
   reload_mcp:
-    title: "⚠️  /reload-mcp — figyelmeztetés a prompt-cache érvénytelenítésére"
+    title: "⚠️  /reload mcp — figyelmeztetés a prompt-cache érvénytelenítésére"
     detail: "Az MCP-szerverek újratöltése újraépíti a munkamenet eszközkészletét, és\nérvényteleníti a szolgáltató prompt-cache-ét. A következő üzenet újra\nelküldi a teljes bemenetet (hosszú kontextusú vagy erősen érvelő\nmodelleknél drága lehet)."
     choice_once: "Jóváhagyás egyszer"
     choice_once_hint: "újratöltés most"
@@ -3321,7 +3319,7 @@ cli:
     choice_cancel: "Mégse"
     choice_cancel_hint: "MCP-eszközök változatlanul hagyása"
     unchanged: "Az MCP-eszközök változatlanok."
-    always_msg: "🔒 A jövőbeli /reload-mcp hívások megerősítés nélkül futnak."
+    always_msg: "🔒 A jövőbeli /reload mcp hívások megerősítés nélkül futnak."
     once_verb: "újratöltés"
     reloading: "🔄 MCP-szerverek újratöltése..."
     reconnected: "♻️  Újracsatlakozva: {names}"
@@ -3631,7 +3629,7 @@ tips:
   t022: "A /browser connect CDP-n keresztül csatolja a böngészőeszközöket a futó Chromium-alapú böngésződhöz."
   t023: "A /plugins kilistázza a telepített pluginokat és állapotukat."
   t024: "A /cron az ütemezett feladatokat kezeli — állíts be ismétlődő promptokat, kézbesítéssel bármelyik platformra."
-  t025: "A /reload-mcp újraindítás nélkül, menet közben tölti újra az MCP-szerverek konfigurációját."
+  t025: "A /reload mcp újraindítás nélkül, menet közben tölti újra az MCP-szerverek konfigurációját."
   t026: "A /usage megmutatja a tokenhasználatot, a költségek bontását és a munkamenet időtartamát."
   t027: "A /insights az utolsó 30 nap használati statisztikáit mutatja."
   t028: "A /paste képet keres a vágólapodon, és csatolja a következő üzenetedhez."
@@ -3950,7 +3948,7 @@ tips:
   t341: "A /commands lapozva listázza az összes slash-parancsot és telepített skillt — hasznos ott, ahol nincs tab-kiegészítés."
   t342: "A /toolsets kilistázza az összes elérhető eszközkészletet, így tudod, mit fogad el a -t/--toolsets."
   t343: "A /voice tts a csak-TTS módot kapcsolja — az ügynök hangosan válaszol, de a promptjaidat továbbra is gépeled."
-  t344: "A /reload-skills újraolvassa a ~/.hermes/skills/ mappát, így a bemásolt skillek a munkamenet újraindítása nélkül megjelennek."
+  t344: "A /reload skills újraolvassa a ~/.hermes/skills/ mappát, így a bemásolt skillek a munkamenet újraindítása nélkül megjelennek."
   t345: "A /indicator kaomoji|emoji|unicode|ascii kiválasztja a TUI elfoglaltságjelzőjének stílusát, amely az ügynök futása alatt látszik."
   t346: "A /debug upload feltölt egy összefoglalót (verziók, konfigurációs kulcsok, hibaszámok; naplószöveg nélkül), és megosztható linket ad vissza — chatben is működik."
   t347: "A hermes -z \"<prompt>\" a legtisztább egylövetű mód: csak a végső válasz a stdout-on, semmi más — ideális szkriptekben csövezéshez."
@@ -4026,3 +4024,4 @@ commands:
   retired: "A `/{old}` mostantól `/{new}`."
   platforms_messaging_only: "A `/platforms {action}` egy futó gateway adapterén hat: küldd el egy üzenetküldő csevegésből."
   backup_usage: "Használat: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — állapot-pillanatképek a Hermes beállításairól\n/backup export [profile] [-o output.tar.gz] — profil exportálása megosztható archívumba\n/backup import <archive.tar.gz> [--name <name>] — megosztott profilarchívum importálása új profilként"
+  reload_usage: "Használat: /reload <mcp|skills>\n/reload mcp — MCP szerverek újratöltése a konfigurációból\n/reload skills — A ~/.hermes/skills/ újraolvasása az újonnan telepített vagy eltávolított skillekért"

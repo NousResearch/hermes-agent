@@ -308,9 +308,9 @@ gateway:
     more_lines: "\n_... ({count} líneas más)_"
     block: "💭 **Razonamiento:**\n```\n{reasoning}\n```\n\n{response}"
   reload_mcp:
-    cancelled: "🟡 /reload-mcp cancelado. Las herramientas MCP no han cambiado."
-    always_followup: "ℹ️ Las próximas llamadas a `/reload-mcp` se ejecutarán sin confirmación. Reactiva mediante `approvals.mcp_reload_confirm: true` en `config.yaml`."
-    confirm_prompt: "⚠️ **Confirmar /reload-mcp**\n\nRecargar los servidores MCP reconstruye el conjunto de herramientas de esta sesión e **invalida la caché de prompt del proveedor** — el siguiente mensaje reenviará los tokens de entrada completos. En modelos de contexto largo o de razonamiento alto esto puede resultar costoso.\n\nElige:\n• **Aprobar una vez** — recargar ahora\n• **Aprobar siempre** — recargar ahora y silenciar esta confirmación permanentemente\n• **Cancelar** — dejar las herramientas MCP sin cambios\n\n_Alternativa de texto: responde `/approve`, `/always` o `/cancel`._"
+    cancelled: "🟡 /reload mcp cancelado. Las herramientas MCP no han cambiado."
+    always_followup: "ℹ️ Las próximas llamadas a `/reload mcp` se ejecutarán sin confirmación. Reactiva mediante `approvals.mcp_reload_confirm: true` en `config.yaml`."
+    confirm_prompt: "⚠️ **Confirmar /reload mcp**\n\nRecargar los servidores MCP reconstruye el conjunto de herramientas de esta sesión e **invalida la caché de prompt del proveedor** — el siguiente mensaje reenviará los tokens de entrada completos. En modelos de contexto largo o de razonamiento alto esto puede resultar costoso.\n\nElige:\n• **Aprobar una vez** — recargar ahora\n• **Aprobar siempre** — recargar ahora y silenciar esta confirmación permanentemente\n• **Cancelar** — dejar las herramientas MCP sin cambios\n\n_Alternativa de texto: responde `/approve`, `/always` o `/cancel`._"
     header: "🔄 **Servidores MCP recargados**\n"
     reconnected: "♻️ Reconectados: {names}"
     added: "➕ Añadidos: {names}"
@@ -1161,6 +1161,8 @@ platform:
         description: "Mostrar los comandos disponibles"
       insights:
         arg_days: "Número de días a analizar (predeterminado: 7)"
+      reload:
+        arg_target: "Qué recargar"
       reload_skills:
         description: "Volver a escanear ~/.hermes/skills/ en busca de skills nuevas o eliminadas"
       voice:
@@ -1674,11 +1676,7 @@ slash:
   kanban:
     description: "Tablero de colaboración multiperfil (tareas, enlaces, comentarios)"
   reload:
-    description: "Recargar las variables de .env en la sesión en curso"
-  reload-mcp:
-    description: "Recargar los servidores MCP"
-  reload-skills:
-    description: "Volver a escanear ~/.hermes/skills/ en busca de skills instaladas o eliminadas"
+    description: "Recargar .env, servidores MCP (mcp) o skills (skills)"
   browser:
     description: "Conectar las herramientas de navegador a tu navegador Chromium en uso vía CDP"
   plugins:
@@ -3283,7 +3281,7 @@ cli:
   mcp_watch:
     changed_reload_skipped: "🔄 La configuración de servidores MCP cambió — recarga omitida (recarga automática desactivada)."
     not_applied_run: "Los nuevos ajustes aún NO se aplicaron. Para aplicarlos ahora, ejecuta:"
-    cache_note: "⚠️  Nota: /reload-mcp reconstruye el conjunto de herramientas e invalida la caché de prompt del proveedor (el próximo mensaje reenviará todos los tokens de entrada)."
+    cache_note: "⚠️  Nota: /reload mcp reconstruye el conjunto de herramientas e invalida la caché de prompt del proveedor (el próximo mensaje reenviará todos los tokens de entrada)."
     changed_reloading: "🔄 La configuración de servidores MCP cambió — recargando conexiones..."
   plugin:
     command_error: "Error en comando de plugin: {error}"
@@ -3295,7 +3293,7 @@ cli:
     timed_out: "Comando rápido: tiempo agotado (30 s)"
     error: "Error en comando rápido: {error}"
   reload_mcp:
-    title: "⚠️  /reload-mcp — Aviso de invalidación de la caché de prompt"
+    title: "⚠️  /reload mcp — Aviso de invalidación de la caché de prompt"
     detail: "Recargar los servidores MCP reconstruye el conjunto de herramientas de esta sesión e\ninvalida la caché de prompt del proveedor. El próximo mensaje\nreenviará todos los tokens de entrada (puede ser costoso en modelos de\ncontexto largo o razonamiento intenso)."
     choice_once: "Aprobar una vez"
     choice_once_hint: "recargar ahora"
@@ -3304,7 +3302,7 @@ cli:
     choice_cancel: "Cancelar"
     choice_cancel_hint: "dejar las herramientas MCP sin cambios"
     unchanged: "Herramientas MCP sin cambios."
-    always_msg: "🔒 Las próximas llamadas a /reload-mcp se ejecutarán sin confirmación."
+    always_msg: "🔒 Las próximas llamadas a /reload mcp se ejecutarán sin confirmación."
     once_verb: "recargando"
     reloading: "🔄 Recargando servidores MCP..."
     reconnected: "♻️  Reconectados: {names}"
@@ -3614,7 +3612,7 @@ tips:
   t022: "/browser connect conecta las herramientas del navegador a tu navegador basado en Chromium en ejecución mediante CDP."
   t023: "/plugins lista los plugins instalados y su estado."
   t024: "/cron gestiona las tareas programadas: configura prompts recurrentes con entrega a cualquier plataforma."
-  t025: "/reload-mcp recarga en caliente la configuración de los servidores MCP sin reiniciar."
+  t025: "/reload mcp recarga en caliente la configuración de los servidores MCP sin reiniciar."
   t026: "/usage muestra el uso de tokens, el desglose de costos y la duración de la sesión."
   t027: "/insights muestra el análisis de uso de los últimos 30 días."
   t028: "/paste busca una imagen en tu portapapeles y la adjunta a tu siguiente mensaje."
@@ -3933,7 +3931,7 @@ tips:
   t341: "/commands pagina la lista completa de comandos slash + skills instaladas — útil en plataformas sin autocompletado con Tab."
   t342: "/toolsets enumera todos los conjuntos de herramientas disponibles para que sepas qué acepta -t/--toolsets."
   t343: "/voice tts activa o desactiva el modo solo TTS — el agente responde en voz alta, pero tú sigues escribiendo tus prompts."
-  t344: "/reload-skills vuelve a escanear ~/.hermes/skills/ para que las skills copiadas a mano aparezcan sin reiniciar la sesión."
+  t344: "/reload skills vuelve a escanear ~/.hermes/skills/ para que las skills copiadas a mano aparezcan sin reiniciar la sesión."
   t345: "/indicator kaomoji|emoji|unicode|ascii elige el estilo del indicador de actividad de la TUI que se muestra mientras el agente trabaja."
   t346: "/debug upload sube un resumen (versiones, claves de configuración, recuentos de errores; sin texto de registros) y devuelve un enlace para compartir — también funciona en el chat."
   t347: "hermes -z \"<prompt>\" es el modo de una sola pasada más puro: la respuesta final en stdout y nada más — ideal para encadenar en scripts."
@@ -4009,3 +4007,4 @@ commands:
   retired: "`/{old}` ahora es `/{new}`."
   platforms_messaging_only: "`/platforms {action}` actúa sobre el adaptador de un gateway en ejecución: envíalo desde un chat de mensajería."
   backup_usage: "Uso: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — instantáneas del estado y la configuración de Hermes\n/backup export [profile] [-o output.tar.gz] — exportar un perfil a un archivo compartible\n/backup import <archive.tar.gz> [--name <name>] — importar un archivo de perfil compartido como perfil nuevo"
+  reload_usage: "Uso: /reload <mcp|skills>\n/reload mcp — Recargar los servidores MCP\n/reload skills — Volver a escanear ~/.hermes/skills/ en busca de skills instaladas o eliminadas"

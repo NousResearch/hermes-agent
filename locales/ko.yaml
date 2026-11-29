@@ -309,8 +309,8 @@ gateway:
     block: "💭 **추론:**\n```\n{reasoning}\n```\n\n{response}"
   reload_mcp:
     cancelled: "🟡 /reload-mcp가 취소되었습니다. MCP 도구는 변경되지 않았습니다."
-    always_followup: "ℹ️ 이후 `/reload-mcp` 호출은 확인 없이 실행됩니다. config.yaml의 `approvals.mcp_reload_confirm: true`로 다시 활성화할 수 있습니다."
-    confirm_prompt: "⚠️ **/reload-mcp 확인**\n\nMCP 서버를 재로드하면 이 세션의 도구 세트가 재구성되며 **제공자 프롬프트 캐시가 무효화됩니다** — 다음 메시지에서 전체 입력 토큰이 다시 전송됩니다. 긴 컨텍스트 또는 고도 추론 모델에서는 비용이 클 수 있습니다.\n\n선택하세요:\n• **한 번 승인** — 지금 재로드\n• **항상 승인** — 지금 재로드하고 이 프롬프트를 영구 비활성화\n• **취소** — MCP 도구를 변경하지 않음\n\n_텍스트 대체: `/approve`, `/always`, `/cancel`로 응답하세요._"
+    always_followup: "ℹ️ 이후 `/reload mcp` 호출은 확인 없이 실행됩니다. config.yaml의 `approvals.mcp_reload_confirm: true`로 다시 활성화할 수 있습니다."
+    confirm_prompt: "⚠️ **/reload mcp 확인**\n\nMCP 서버를 재로드하면 이 세션의 도구 세트가 재구성되며 **제공자 프롬프트 캐시가 무효화됩니다** — 다음 메시지에서 전체 입력 토큰이 다시 전송됩니다. 긴 컨텍스트 또는 고도 추론 모델에서는 비용이 클 수 있습니다.\n\n선택하세요:\n• **한 번 승인** — 지금 재로드\n• **항상 승인** — 지금 재로드하고 이 프롬프트를 영구 비활성화\n• **취소** — MCP 도구를 변경하지 않음\n\n_텍스트 대체: `/approve`, `/always`, `/cancel`로 응답하세요._"
     header: "🔄 **MCP 서버가 재로드되었습니다**\n"
     reconnected: "♻️ 재연결됨: {names}"
     added: "➕ 추가됨: {names}"
@@ -1161,6 +1161,8 @@ platform:
         description: "사용 가능한 명령 보기"
       insights:
         arg_days: "분석할 일수 (기본값: 7)"
+      reload:
+        arg_target: "다시 불러올 대상"
       reload_skills:
         description: "~/.hermes/skills/를 다시 스캔해 새로 추가되거나 삭제된 스킬 반영"
       voice:
@@ -1674,11 +1676,7 @@ slash:
   kanban:
     description: "다중 프로필 협업 보드 (작업, 링크, 댓글)"
   reload:
-    description: ".env 변수를 실행 중인 세션에 다시 불러오기"
-  reload-mcp:
-    description: "설정에서 MCP 서버 다시 불러오기"
-  reload-skills:
-    description: "~/.hermes/skills/를 다시 스캔해 새로 설치되거나 제거된 스킬 반영"
+    description: ".env, MCP 서버(mcp) 또는 스킬(skills) 다시 불러오기"
   browser:
     description: "CDP로 브라우저 도구를 실행 중인 Chromium 계열 브라우저에 연결"
   plugins:
@@ -3295,7 +3293,7 @@ cli:
     timed_out: "빠른 명령이 시간 초과되었어요 (30초)"
     error: "빠른 명령 오류: {error}"
   reload_mcp:
-    title: "⚠️  /reload-mcp — 프롬프트 캐시 무효화 경고"
+    title: "⚠️  /reload mcp — 프롬프트 캐시 무효화 경고"
     detail: "MCP 서버를 다시 불러오면 이 세션의 도구 세트가 다시 구성되고\n제공자 프롬프트 캐시가 무효화돼요. 다음 메시지에서 전체 입력\n토큰이 다시 전송돼요 (긴 컨텍스트나 고도 추론 모델에서는\n비용이 클 수 있어요)."
     choice_once: "한 번 승인"
     choice_once_hint: "지금 다시 불러오기"
@@ -3304,7 +3302,7 @@ cli:
     choice_cancel: "취소"
     choice_cancel_hint: "MCP 도구를 변경하지 않음"
     unchanged: "MCP 도구가 변경되지 않았어요."
-    always_msg: "🔒 앞으로 /reload-mcp 호출은 확인 없이 실행돼요."
+    always_msg: "🔒 앞으로 /reload mcp 호출은 확인 없이 실행돼요."
     once_verb: "다시 불러오는 중"
     reloading: "🔄 MCP 서버를 다시 불러오는 중..."
     reconnected: "♻️  다시 연결됨: {names}"
@@ -4009,3 +4007,4 @@ commands:
   retired: "`/{old}`은(는) 이제 `/{new}`입니다."
   platforms_messaging_only: "`/platforms {action}`은(는) 실행 중인 게이트웨이의 어댑터에 적용됩니다. 메시징 채팅에서 보내세요."
   backup_usage: "사용법: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes 설정/상태 스냅샷\n/backup export [profile] [-o output.tar.gz] — 프로필을 공유 가능한 아카이브로 내보내기\n/backup import <archive.tar.gz> [--name <name>] — 공유된 프로필 아카이브를 새 프로필로 가져오기"
+  reload_usage: "사용법: /reload <mcp|skills>\n/reload mcp — 설정에서 MCP 서버 다시 불러오기\n/reload skills — ~/.hermes/skills/를 다시 스캔해 새로 설치되거나 제거된 스킬 반영"

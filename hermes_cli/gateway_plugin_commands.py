@@ -84,7 +84,7 @@ def _catalog(cli, connection, session):
 
 
 def invalidate(cli):
-    """Drop ``cli``'s copy of the gateway's catalog after a skill rescan (``/reload-skills``, ``/skills
+    """Drop ``cli``'s copy of the gateway's catalog after a skill rescan (``/reload skills``, ``/skills
     install``): the next read asks the gateway again."""
     cli._gateway_plugin_commands = cli._gateway_skills = None
 

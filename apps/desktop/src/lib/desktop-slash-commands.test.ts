@@ -221,8 +221,8 @@ describe('desktop slash command curation', () => {
   })
 
   it('treats _ and - as the same character in command names', () => {
-    expect(canonicalDesktopSlashCommand('/reload_mcp')).toBe('/reload-mcp')
-    expect(resolveDesktopCommand('/reload_mcp')).toEqual(resolveDesktopCommand('/reload-mcp'))
+    expect(canonicalDesktopSlashCommand('/codex_runtime')).toBe('/codex-runtime')
+    expect(resolveDesktopCommand('/codex_runtime')).toEqual(resolveDesktopCommand('/codex-runtime'))
 
     rememberDesktopCommandsCatalog({
       ...REGISTRY_CATALOG,
@@ -273,7 +273,7 @@ describe('desktop slash command curation', () => {
     expect(isDesktopSlashSuggestionWithOptions('/fork', { exactAlias: '/reset' })).toBe(false)
     // Aliases whose canonical has no desktop surface stay hidden even on an
     // exact match (isDesktopSlashCommand gate).
-    expect(isDesktopSlashSuggestionWithOptions('/reload_mcp', { exactAlias: '/reload_mcp' })).toBe(false)
+    expect(isDesktopSlashSuggestionWithOptions('/sb', { exactAlias: '/sb' })).toBe(false)
   })
 
   it('filters built-in catalog noise but keeps skill / quick-command extensions', () => {

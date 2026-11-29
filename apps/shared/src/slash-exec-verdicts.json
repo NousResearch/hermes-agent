@@ -78,8 +78,6 @@
   "/redraw": false,
   "/refine": true,
   "/reload": false,
-  "/reload-mcp": false,
-  "/reload-skills": false,
   "/reset": false,
   "/restart": false,
   "/resume": false,

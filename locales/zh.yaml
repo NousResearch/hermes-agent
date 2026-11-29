@@ -308,9 +308,9 @@ gateway:
     more_lines: "\n_……（还有 {count} 行）_"
     block: "💭 **推理：**\n```\n{reasoning}\n```\n\n{response}"
   reload_mcp:
-    cancelled: "🟡 已取消 /reload-mcp。MCP 工具未更改。"
-    always_followup: "ℹ️ 后续 `/reload-mcp` 调用将不再确认。可在 `config.yaml` 中将 `approvals.mcp_reload_confirm: true` 重新启用。"
-    confirm_prompt: "⚠️ **确认 /reload-mcp**\n\n重新加载 MCP 服务器会为本会话重建工具集，并**使提供方提示词缓存失效** — 下一条消息将重新发送完整输入令牌。在长上下文或高推理模型上，这可能开销较大。\n\n请选择：\n• **批准一次** — 立即重新加载\n• **始终批准** — 立即重新加载并永久静默此提示\n• **取消** — 保持 MCP 工具不变\n\n_文本备用：回复 `/approve`、`/always` 或 `/cancel`。_"
+    cancelled: "🟡 已取消 /reload mcp。MCP 工具未更改。"
+    always_followup: "ℹ️ 后续 `/reload mcp` 调用将不再确认。可在 `config.yaml` 中将 `approvals.mcp_reload_confirm: true` 重新启用。"
+    confirm_prompt: "⚠️ **确认 /reload mcp**\n\n重新加载 MCP 服务器会为本会话重建工具集，并**使提供方提示词缓存失效** — 下一条消息将重新发送完整输入令牌。在长上下文或高推理模型上，这可能开销较大。\n\n请选择：\n• **批准一次** — 立即重新加载\n• **始终批准** — 立即重新加载并永久静默此提示\n• **取消** — 保持 MCP 工具不变\n\n_文本备用：回复 `/approve`、`/always` 或 `/cancel`。_"
     header: "🔄 **MCP 服务器已重新加载**\n"
     reconnected: "♻️ 已重新连接：{names}"
     added: "➕ 已添加：{names}"
@@ -1161,6 +1161,8 @@ platform:
         description: "查看可用命令"
       insights:
         arg_days: "要分析的天数（默认：7）"
+      reload:
+        arg_target: "要重新加载的内容"
       reload_skills:
         description: "重新扫描 ~/.hermes/skills/ 以发现新增或移除的技能"
       voice:
@@ -1674,11 +1676,7 @@ slash:
   kanban:
     description: "多配置档协作看板（任务、链接、评论）"
   reload:
-    description: "将 .env 变量重新加载到运行中的会话"
-  reload-mcp:
-    description: "从配置重新加载 MCP 服务器"
-  reload-skills:
-    description: "重新扫描 ~/.hermes/skills/ 以发现新安装或已移除的技能"
+    description: "重新加载 .env、MCP 服务器（mcp）或技能（skills）"
   browser:
     description: "通过 CDP 将浏览器工具接入你正在运行的 Chromium 系浏览器"
   plugins:
@@ -3283,7 +3281,7 @@ cli:
   mcp_watch:
     changed_reload_skipped: "🔄 MCP 服务器配置已更改 — 已跳过重新加载（自动重载已禁用）。"
     not_applied_run: "新设置尚未生效。如需立即应用，请运行："
-    cache_note: "⚠️  注意：/reload-mcp 会重建工具集并使提供方的提示词缓存失效（下一条消息将重新发送全部输入 tokens）。"
+    cache_note: "⚠️  注意：/reload mcp 会重建工具集并使提供方的提示词缓存失效（下一条消息将重新发送全部输入 tokens）。"
     changed_reloading: "🔄 MCP 服务器配置已更改 — 正在重新连接..."
   plugin:
     command_error: "插件命令出错：{error}"
@@ -3295,7 +3293,7 @@ cli:
     timed_out: "快捷命令超时（30 秒）"
     error: "快捷命令出错：{error}"
   reload_mcp:
-    title: "⚠️  /reload-mcp — 提示词缓存失效警告"
+    title: "⚠️  /reload mcp — 提示词缓存失效警告"
     detail: "重新加载 MCP 服务器会重建本会话的工具集，\n并使提供方的提示词缓存失效。下一条消息将\n重新发送全部输入 tokens（在长上下文或\n高推理模型上可能开销较大）。"
     choice_once: "批准一次"
     choice_once_hint: "立即重新加载"
@@ -3304,7 +3302,7 @@ cli:
     choice_cancel: "取消"
     choice_cancel_hint: "保持 MCP 工具不变"
     unchanged: "MCP 工具未更改。"
-    always_msg: "🔒 以后的 /reload-mcp 调用将无需确认直接执行。"
+    always_msg: "🔒 以后的 /reload mcp 调用将无需确认直接执行。"
     once_verb: "正在重新加载"
     reloading: "🔄 正在重新加载 MCP 服务器..."
     reconnected: "♻️  已重新连接：{names}"
@@ -3614,7 +3612,7 @@ tips:
   t022: "/browser connect 通过 CDP 把浏览器工具连接到你正在运行的 Chromium 系浏览器。"
   t023: "/plugins 列出已安装的插件及其状态。"
   t024: "/cron 管理定时任务——设置周期性提示词，并投递到任意平台。"
-  t025: "/reload-mcp 无需重启即可热重载 MCP 服务器配置。"
+  t025: "/reload mcp 无需重启即可热重载 MCP 服务器配置。"
   t026: "/usage 显示 token 用量、费用明细和会话时长。"
   t027: "/insights 显示最近 30 天的用量分析。"
   t028: "/paste 会检查剪贴板中是否有图片，并将其附加到你的下一条消息。"
@@ -3933,7 +3931,7 @@ tips:
   t341: "/commands 分页列出全部斜杠命令和已安装技能——在没有 Tab 补全的平台上很有用。"
   t342: "/toolsets 列出所有可用工具集，让你知道 -t/--toolsets 接受哪些值。"
   t343: "/voice tts 切换仅 TTS 模式——代理的回复会朗读出来，但你仍然用打字输入提示词。"
-  t344: "/reload-skills 重新扫描 ~/.hermes/skills/，让直接放入的技能无需重启会话即可出现。"
+  t344: "/reload skills 重新扫描 ~/.hermes/skills/，让直接放入的技能无需重启会话即可出现。"
   t345: "/indicator kaomoji|emoji|unicode|ascii 选择代理运行期间 TUI 忙碌指示器的样式。"
   t346: "/debug upload 上传摘要（版本、配置键名、错误计数；不含日志文本）并返回可分享的链接——在聊天中也能用。"
   t347: "hermes -z \"<prompt>\" 是最纯粹的一次性调用：只在 stdout 输出最终答案，别无其他——非常适合在脚本中做管道处理。"
@@ -4009,3 +4007,4 @@ commands:
   retired: "`/{old}` 现在是 `/{new}`。"
   platforms_messaging_only: "`/platforms {action}` 作用于运行中网关的适配器：请从消息聊天中发送。"
   backup_usage: "用法: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes 配置/状态快照\n/backup export [profile] [-o output.tar.gz] — 将配置档导出为可分享的归档\n/backup import <archive.tar.gz> [--name <name>] — 将分享的配置档归档导入为新配置档"
+  reload_usage: "用法: /reload <mcp|skills>\n/reload mcp — 从配置重新加载 MCP 服务器\n/reload skills — 重新扫描 ~/.hermes/skills/ 以发现新安装或已移除的技能"

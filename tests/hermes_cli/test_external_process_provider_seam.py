@@ -334,3 +334,20 @@ def test_a_signed_out_pool_keeps_refusing_after_the_dead_row_ages(fake_cli, dead
             resolve_external_process_provider_credentials("acme-acp", login="select")
         assert refused.value.relogin_required
     assert [row["id"] for row in read_credential_pool("acme-acp")] == ["work01"]
+
+
+def test_two_chats_in_one_process_get_side_tasks_on_their_own_logins(fake_cli):
+    """The gateway serves many chats from one process. Under ``round_robin`` chat 1 runs on work and chat 2 on home;
+    a side task configured for the same provider (titles) is served from the client cache, which must not hand chat 2
+    the client built with chat 1's login."""
+    from agent.auxiliary_client import _get_cached_client
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    _two_logins("round_robin")
+    runtimes = [resolve_runtime_provider(requested="acme", target_model="acme") for _chat in range(2)]
+    served = []
+    for runtime in runtimes:  # both chats are open before either asks for its title
+        main = {key: runtime[key] for key in ("provider", "base_url", "api_key", "api_mode")} | {"model": "acme"}
+        client, _model = _get_cached_client("acme-acp", model="acme", main_runtime=main, task="title_generation")
+        served.append((runtime["api_key"], client[1]["api_key"]))
+    assert served == [("acme-login:/logins/work",) * 2, ("acme-login:/logins/home",) * 2]

@@ -96,22 +96,28 @@ def external_process_client_credentials(provider: str, main_runtime: Optional[Ma
     except AuthError as exc:
         logger.info("Auxiliary client: %s unavailable: %s", provider, exc)
         return None
-    main_login = (main_runtime or {}).get("api_key") if (main_runtime or {}).get("provider") == provider else None
-    if creds["source"] == "pool" and main_login != creds["api_key"] and _login_in_rotation(provider, main_login):
-        return {**creds, "api_key": main_login}
+    if creds["source"] == "pool" and (entry := main_login_entry(provider, main_runtime)) is not None:
+        return {**creds, "api_key": entry.runtime_api_key}
     return creds
 
 
-def _login_in_rotation(provider: str, login: Any) -> bool:
-    """*login* is the secret of one of *provider*'s pooled rows that a request may use now."""
-    from agent.credential_pool import load_pool
+def main_login_entry(provider: str, main_runtime: Optional[Mapping[str, Any]], pool: Optional[CredentialPool] = None
+                     ) -> Optional[PooledCredential]:
+    """The pooled agent-CLI row *main_runtime* runs on, while a request may still use it; None for any other provider.
 
-    if not isinstance(login, str) or not login.strip():
-        return False
-    pool = load_pool(provider)
+    A side task follows it (see ``external_process_client_credentials``), so a cached auxiliary client is keyed on it
+    too: two chats on two logins in one process must not share the client built for the first.
+    """
+    from agent.credential_pool import load_pool
+    from hermes_cli.auth_plugin_providers import pool_is_per_profile
+
+    login = (main_runtime or {}).get("api_key") if (main_runtime or {}).get("provider") == provider else None
+    if not isinstance(login, str) or not login.strip() or not pool_is_per_profile(provider):
+        return None
+    pool = pool or load_pool(provider)
     with pool._lock:
         available, _pending = pool._available_entries()
-    return any(entry.runtime_api_key == login for entry in available)
+    return next((entry for entry in available if entry.runtime_api_key == login), None)
 
 
 def plugin_row_is_expiring(entry: PooledCredential) -> bool:

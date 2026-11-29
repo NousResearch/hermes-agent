@@ -1120,7 +1120,7 @@ def test_reconcile_promotes_linux_stable_feeds_only_after_actual_publication(tmp
     monkeypatch.setattr(linux, "publish_stable_record", lambda _rec: (_ for _ in ()).throw(ValueError("simulated R2 outage")))
     capsys.readouterr()
     assert sequencer.reconcile(env, run=run, read_head=lambda: head[0], read_archive=lambda _k: manifest_bytes) == []
-    assert "::warning title=Linux AppImage feeds::simulated R2 outage" in capsys.readouterr().err
+    assert "::warning title=Linux AppImage feeds::ValueError: simulated R2 outage" in capsys.readouterr().err
 
 
 def _linux_record(archive="rc.1-v0.23.6"):
@@ -1165,3 +1165,25 @@ def test_reconcile_linux_warns_when_the_smoke_receipt_is_missing(r2_server, caps
     assert (f"::warning title=Linux AppImage feeds::missing staged Linux smoke evidence receipt at "
             f"{linux.evidence_key(record['claim_tag'])}") in captured.err
     assert [method for method, _path, _ in r2_server.requests] == ["GET"]
+
+
+def test_reconcile_linux_warns_when_the_live_feed_is_not_yaml(tmp_path, r2_server, capsys):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    from scripts.releases import linux, sequencer
+    from tests.scripts.test_release_linux import COMMIT, _stage_both_arches_via_handoff
+
+    record = {**_linux_record(), "commit": COMMIT}
+    _stage_both_arches_via_handoff(tmp_path, record["tag"], archive=record["claim_tag"])
+    evidence = {arch: linux.ArchEvidence(arch=arch, claim_tag=record["claim_tag"], commit=COMMIT,
+                                         staged=True, smoke_passed=True) for arch in linux.ARCHES}
+    assert linux.record_evidence(tag=record["tag"], commit=COMMIT, arch_evidence=evidence,
+                                 archive=record["claim_tag"])["recorded"] is True
+    live = linux.linux_feed_spec("stable", "x64")["key"]
+    r2_server.store[live] = (b"version: [0.23.5\n", '"live"')
+    r2_server.requests.clear()
+    capsys.readouterr()
+
+    sequencer._reconcile_linux([record])
+
+    assert "::warning title=Linux AppImage feeds::" in capsys.readouterr().err
+    assert r2_server.store[live] == (b"version: [0.23.5\n", '"live"')
+    assert [path for method, path, _ in r2_server.requests if method == "PUT"] == []

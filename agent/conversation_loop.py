@@ -1107,15 +1107,20 @@ def _suggest_tool_name(name: str, valid_tool_names, registered_tool_names=()) ->
     A tool with the same ``_``-separated words in another order wins (``search_web`` ->
     ``web_search``) when exactly one matches. Otherwise the closest name is taken from the
     available AND the registered tools, and returned only if it is available: a typo of a tool
-    this session withholds gets no hint instead of a sibling that does something else."""
-    from difflib import get_close_matches
+    this session withholds gets no hint instead of a sibling that does something else. Two names
+    tied for closest get no hint either: picking one would steer the model arbitrarily."""
+    from difflib import SequenceMatcher
     cleaned = _fold_tool_name(name)
     words = sorted(cleaned.split("_"))
     reordered = [t for t in valid_tool_names if t != cleaned and sorted(t.split("_")) == words]
     if len(reordered) == 1:
         return reordered[0]
-    matches = get_close_matches(cleaned, {*valid_tool_names, *registered_tool_names}, n=1, cutoff=0.7)
-    return matches[0] if matches and matches[0] in valid_tool_names else None
+    scored = sorted(((SequenceMatcher(None, cleaned, t).ratio(), t)
+                     for t in {*valid_tool_names, *registered_tool_names}), reverse=True)
+    scored = [s for s in scored if s[0] >= 0.7]
+    if not scored or (len(scored) > 1 and scored[1][0] == scored[0][0]):
+        return None
+    return scored[0][1] if scored[0][1] in valid_tool_names else None
 
 
 def _invalid_tool_name_error_content(name: str, valid_tool_names) -> str:

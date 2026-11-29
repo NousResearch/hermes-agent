@@ -23,13 +23,14 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import fields, replace
-from typing import TYPE_CHECKING, Any, Mapping, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional, Tuple
 
 from hermes_cli.auth import _OAUTH_GRANT_DEAD_CODES
 from hermes_cli.auth_constants import AuthError
 
 if TYPE_CHECKING:  # pragma: no cover
     from agent.credential_pool import CredentialPool, PooledCredential
+    from hermes_cli.runtime_provider import PoolKey
 
 logger = logging.getLogger(__name__)
 
@@ -37,37 +38,39 @@ _EXPIRY_SKEW_MS = 120_000
 
 
 def external_process_pool_key(provider: str) -> Optional[str]:
-    """The pooled login an ``external_process`` provider's client is handed as ``api_key``, or None.
+    """The pooled login an ``external_process`` provider's client is handed as ``api_key``, or None (read-only).
 
     A subprocess provider (an agent CLI) keeps its login outside Hermes, so a pool row's secret is
     whatever the plugin's ``auth_handler`` stored to name one login (a token, or a reference to a CLI
-    config dir). Every client core builds for the provider — the main agent, its rotation rebuild and
-    the auxiliary client — receives the row the pool is on (``peek``: the current row, else the first
-    available one; exhausted and dead rows are skipped). None when the pool has no usable row, so the
-    client keeps its own default login.
+    config dir). This reads the row the pool would serve next (``peek``: exhausted and dead rows are
+    skipped) without counting or rotating it, for spawns core does not make (setup probes, ``/usage``).
+    None when the pool has no usable row, so the client keeps its own default login.
     """
-    from agent.credential_pool import load_pool
-
-    entry = load_pool(provider).peek()
-    key = entry.runtime_api_key if entry is not None else ""
-    return key.strip() if isinstance(key, str) and key.strip() else None
+    picked = external_process_login(provider, mode="peek", refuse=False)
+    return picked.api_key.strip() if picked is not None else None
 
 
-def external_process_runtime_key(provider: str) -> Optional[str]:
-    """The pooled login for a request (``external_process_pool_key``), refusing a pool whose every row is out.
+def external_process_login(provider: str, *, mode: Literal["select", "peek"], refuse: bool = True) -> Optional[PoolKey]:
+    """The pooled login a client of an ``external_process`` provider is built with, refusing a pool whose every row is out.
 
-    None only for an empty pool (one login per profile, the CLI's own). Rows that are all benched for a usage limit,
-    or all signed out, are not "no pool": the placeholder would start the CLI on its default login, which is another
-    account or none, and the user would be told to sign in. Raises ``AuthError`` naming the soonest reset (code
-    ``model_rate_limited``) or the re-sign-in instead.
+    ``mode="select"`` is the runtime's pick: it goes through the pool's selection, so ``credential_pool_strategies``
+    applies (``fill_first``, the default, stays on one login until it is benched, which keeps one account's prompt
+    cache; ``round_robin`` moves on each resolution) and the returned pool is on the picked row. ``peek`` reads the
+    row without moving the pool (the auxiliary client, probes). None only for an empty pool (one login per profile,
+    the CLI's own). Rows that are all benched for a usage limit, or all signed out, are not "no pool": the
+    placeholder would start the CLI on its default login, which is another account or none, and the user would be
+    told to sign in. Raises ``AuthError`` naming the soonest reset (code ``model_rate_limited``) or the re-sign-in
+    instead; ``refuse=False`` returns None there.
     """
     from agent.auxiliary_unavailable import pool_cooldown_message
     from agent.credential_pool import load_pool
     from hermes_cli.auth_constants import MODEL_RATE_LIMITED_CODE
+    from hermes_cli.runtime_provider import choose_pool_key
 
-    key = external_process_pool_key(provider)
-    if key is not None or not load_pool(provider).entries():
-        return key
+    pool = load_pool(provider)
+    picked = choose_pool_key(pool, provider, mode=mode)
+    if picked is not None or not refuse or not pool.entries():
+        return picked
     cooldown = pool_cooldown_message(provider)
     if cooldown:
         raise AuthError(cooldown, provider=provider, code=MODEL_RATE_LIMITED_CODE)

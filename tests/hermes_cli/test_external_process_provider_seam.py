@@ -212,3 +212,30 @@ def test_an_aux_task_whose_pooled_logins_are_all_out_takes_its_configured_fallba
     assert response.choices[0].message.content == "Backup title"
     assert [r["model"] for r in seen] == ["backup-model"]
 
+
+@pytest.mark.parametrize("strategy, served", [
+    (None, ["work", "work", "work", "work"]),  # fill_first: stays on one login (one account's prompt cache)
+    ("round_robin", ["work", "home", "work", "home"]),
+])
+def test_each_runtime_resolution_picks_the_login_the_configured_strategy_names(fake_cli, strategy, served):
+    """``credential_pool_strategies`` applies to agent-CLI logins like any pool: every runtime resolution (a new
+    session, a one-shot run) selects through the pool, so ``round_robin`` moves to the next login, and the runtime
+    carries the pool already on the login it picked (a 429 benches that row)."""
+    import hermes_yaml as yaml
+    from agent.credential_pool import AUTH_TYPE_OAUTH, PooledCredential, load_pool
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+    from hermes_constants import get_hermes_home
+
+    if strategy:
+        (get_hermes_home() / "config.yaml").write_text(yaml.safe_dump({"credential_pool_strategies": {"acme-acp": strategy}}))
+    pool = load_pool("acme-acp")
+    for index, name in enumerate(("work", "home")):
+        pool.add_entry(PooledCredential(
+            provider="acme-acp", id=f"{name}01", label=name, auth_type=AUTH_TYPE_OAUTH, priority=index,
+            source="manual:acme_login", access_token=f"acme-login:/logins/{name}", base_url="acp://acme"))
+
+    runtimes = [resolve_runtime_provider(requested="acme", target_model="acme") for _ in served]
+    assert [rt["api_key"].rsplit("/", 1)[-1] for rt in runtimes] == served
+    for rt in runtimes:
+        current = rt["credential_pool"].current()
+        assert current is not None and current.access_token == rt["api_key"]

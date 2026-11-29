@@ -203,6 +203,29 @@ def test_read_prompt_page_starts_at_a_displayed_prompt(backend, scope_a):
     assert repo.read_prompt_page(OTHER, ids[0]) is None
 
 
+def test_read_row_page_reads_only_the_rows_next_to_a_displayed_row(backend, scope_a):
+    ids = dialogue(backend, scope_a)
+    repo = backend.open(scope_a).messages
+    after = repo.read_row_page(S, ids[1])  # any displayed row, not only a prompt; the row itself is not repeated
+    assert [r.id for r in after.messages] == ids[2:]
+    assert (after.row_id, after.before, after.limit, after.returned, after.offset, after.total, after.has_older,
+            after.has_newer) == (ids[1], False, 120, 4, 2, 6, True, False)
+    narrow = repo.read_row_page(S, ids[1], limit=2)
+    assert [r.id for r in narrow.messages] == ids[2:4]
+    assert (narrow.offset, narrow.has_newer) == (2, True)
+    tail = repo.read_row_page(S, ids[5])  # a client already holding the newest row reads nothing
+    assert (tail.messages, tail.returned, tail.offset, tail.has_older, tail.has_newer) == ((), 0, 6, True, False)
+    back = repo.read_row_page(S, ids[4], before=True, limit=2)
+    assert [r.id for r in back.messages] == ids[2:4]
+    assert (back.before, back.returned, back.offset, back.has_older, back.has_newer) == (True, 2, 2, True, True)
+    head = repo.read_row_page(S, ids[0], before=True)
+    assert (head.messages, head.offset, head.has_older, head.has_newer) == ((), 0, False, True)
+    rewind_from(repo, S, ids[4])
+    assert repo.read_row_page(S, ids[4]) is None  # a rewound row is not displayed: the client rereads a page
+    assert [r.id for r in repo.read_row_page(S, ids[1]).messages] == ids[2:4]
+    assert repo.read_row_page(OTHER, ids[0]) is None
+
+
 def test_resolve_active_row_id_follows_a_compaction_clone(backend, scope_a):
     ids = dialogue(backend, scope_a)
     repo = backend.open(scope_a).messages

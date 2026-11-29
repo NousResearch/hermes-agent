@@ -141,6 +141,61 @@ def test_cursor_survives_compaction_between_pages(timeline_store):
     assert empty["pagination"]["has_more"] is False
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_since_reads_only_the_rows_after_or_before_a_held_row(timeline_store, legacy):
+    db, client, _ = timeline_store
+    sid = "timeline-root"
+    _append_batch(db, sid, [{"role": "user" if i % 2 == 0 else "assistant", "content": f"row {i}", "timestamp": 100 + i}
+                            for i in range(6)])
+    if legacy:
+        _write_sql(db, "UPDATE messages SET display_identity = NULL, display_order = NULL WHERE session_id = ?", (sid,))
+    ids = [row["id"] for row in transcript_rows(db, sid)]
+    since = f"/api/sessions/{sid}/messages/since"
+    nothing = client.get(f"{since}?after_row_id={ids[-1]}").json()
+    assert nothing["messages"] == []
+    assert nothing["pagination"] == {"after_row_id": ids[-1], "limit": 120, "returned": 0, "order": "oldest", "offset": 6,
+                                     "total": 6, "has_older": True, "has_newer": False}
+
+    # A turn lands: the client holding the transcript up to ids[-1] gets the turn's rows and nothing else,
+    # exactly as /messages projects them.
+    _append_batch(db, sid, [{"role": "user", "content": "new ask", "timestamp": 200},
+                            {"role": "assistant", "content": "new answer", "timestamp": 201}])
+    if legacy:
+        _write_sql(db, "UPDATE messages SET display_identity = NULL, display_order = NULL WHERE session_id = ?", (sid,))
+    turn = client.get(f"{since}?after_row_id={ids[-1]}").json()
+    newest = client.get(f"/api/sessions/{sid}/messages?order=latest&limit=2&include_compacted=true").json()
+    assert [row["content"] for row in turn["messages"]] == ["new ask", "new answer"]
+    assert turn["messages"] == newest["messages"]
+    assert (turn["session_id"], turn["pagination"]["offset"], turn["pagination"]["total"]) == (sid, 6, 8)
+    first = client.get(f"{since}?after_row_id={ids[-1]}&limit=1").json()
+    assert [row["content"] for row in first["messages"]] == ["new ask"]
+    assert first["pagination"]["has_newer"] is True
+
+    back = client.get(f"{since}?before_row_id={ids[3]}&limit=2").json()
+    assert [row["content"] for row in back["messages"]] == ["row 1", "row 2"]
+    assert back["pagination"] == {"before_row_id": ids[3], "limit": 2, "returned": 2, "order": "oldest", "offset": 1,
+                                  "total": 8, "has_older": True, "has_newer": True}
+    start = client.get(f"{since}?before_row_id={ids[0]}").json()
+    assert (start["messages"], start["pagination"]["has_older"]) == ([], False)
+
+    # A row the client holds that is no longer displayed (rewound, or replaced by a compaction copy): 409, reread.
+    _write_sql(db, "UPDATE messages SET active = 0, compacted = 0 WHERE id = ?", (ids[-1],))
+    assert client.get(f"{since}?after_row_id={ids[-1]}").status_code == 409
+    if not legacy:
+        _compact(db, sid, transcript_rows(db, sid)[-2:])
+        assert client.get(f"{since}?after_row_id={ids[1]}").status_code == 200
+        newest_id = client.get(f"/api/sessions/{sid}/messages?order=latest&limit=1&include_compacted=true").json()["messages"][0]["id"]
+        old_copy = turn["messages"][-1]["id"]
+        assert newest_id != old_copy
+        assert client.get(f"{since}?after_row_id={old_copy}").status_code == 409
+        assert client.get(f"{since}?after_row_id={newest_id}").json()["messages"] == []
+
+    assert client.get(since).status_code == 400
+    assert client.get(f"{since}?after_row_id={ids[0]}&before_row_id={ids[1]}").status_code == 400
+    assert client.get(f"{since}?after_row_id={ids[0]}&limit=121").status_code == 422
+    assert client.get(f"/api/sessions/absent/messages/since?after_row_id={ids[0]}").status_code == 404
+
+
 def test_exact_owner_lineage_validation_and_bounded_jump(timeline_store):
     db, client, home = timeline_store
     sid = "timeline-root"

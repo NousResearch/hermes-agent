@@ -453,3 +453,83 @@ def test_explicit_model_pin_respects_allowance_cooldown(go_pool):
     assert go_pool.select(model=GO_PAID_A) is None
     assert go_pool.select(model=GO_FREE) is not None
 
+
+def _zen_free_usage_limit(model="deepseek-v3.2-free", reset_at=None):
+    body = {
+        "type": "error",
+        "error": {
+            "type": "FreeUsageLimitError",
+            "message": "Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go",
+        },
+    }
+    headers = {}
+    if reset_at is not None:
+        headers["retry-after"] = str(max(1, int(reset_at - time.time())))
+    return _Err(429, body, headers=headers)
+
+
+def test_zen_free_usage_limit_is_scoped_not_credential_wide(zen_pool):
+    """A Zen FreeUsageLimitError must block free Zen routes but not PAYG/wallet routes."""
+    reset = time.time() + 3600
+    verdict = classify_api_error(_zen_free_usage_limit(reset_at=reset), provider="opencode-zen", model="deepseek-v3.2-free")
+    assert verdict.reason == FailoverReason.billing
+    assert verdict.should_fallback is True
+    ctx = verdict.error_context or {}
+    assert ctx.get("allowance_scope") == "zen_free_usage"
+    assert ctx.get("allowance_free_exempt") is not True
+
+    from agent.agent_runtime_helpers import recover_with_credential_pool
+
+    entry = zen_pool.entries()[0]
+    agent = types.SimpleNamespace(
+        provider="opencode-zen", model="deepseek-v3.2-free", base_url="https://opencode.ai/zen/v1",
+        api_key=entry.runtime_api_key, _credential_pool=zen_pool, _credential_pool_entry_id="zen1",
+        _swap_credential=MagicMock(return_value=False),
+        _is_entitlement_failure=lambda *_a, **_k: False,
+    )
+    recover_with_credential_pool(
+        agent, status_code=429, has_retried_429=True,
+        classified_reason=verdict.reason, error_context=ctx,
+    )
+    assert zen_pool.select(model=ZEN_PAID) is not None
+    assert zen_pool.select(model="deepseek-v3.2-free") is None
+    assert zen_pool.select(model=ZEN_FREE_AUTH) is None
+
+
+def test_zen_free_usage_limit_does_not_block_go_pool(go_pool, zen_pool):
+    reset = time.time() + 3600
+    verdict = classify_api_error(_zen_free_usage_limit(reset_at=reset), provider="opencode-zen", model="deepseek-v3.2-free")
+    from agent.agent_runtime_helpers import recover_with_credential_pool
+
+    agent = types.SimpleNamespace(
+        provider="opencode-zen", model="deepseek-v3.2-free", base_url="https://opencode.ai/zen/v1",
+        api_key=zen_pool.entries()[0].runtime_api_key, _credential_pool=zen_pool, _credential_pool_entry_id="zen1",
+        _swap_credential=MagicMock(return_value=False),
+        _is_entitlement_failure=lambda *_a, **_k: False,
+    )
+    recover_with_credential_pool(
+        agent, status_code=429, has_retried_429=True,
+        classified_reason=verdict.reason, error_context=verdict.error_context,
+    )
+    assert zen_pool.select(model=ZEN_PAID) is not None
+    assert go_pool.select(model=GO_PAID_A) is not None
+    assert go_pool.select(model=GO_FREE) is not None
+
+
+def test_legacy_zen_free_usage_limit_credential_exhaustion_is_recovered(zen_pool):
+    """Persisted mis-scoped credential-wide exhaustion from FreeUsageLimitError should not
+    suppress independently eligible PAYG routes after the fix is installed."""
+    from agent.credential_pool import STATUS_EXHAUSTED
+
+    entry = zen_pool.entries()[0]
+    entry.last_status = STATUS_EXHAUSTED
+    entry.last_error_code = 429
+    entry.last_status_at = time.time()
+    entry.last_error_reason = "billing"
+    entry.last_error_message = "FreeUsageLimitError: Free usage limit reached"
+    entry.last_error_reset_at = time.time() + 3600
+    zen_pool._persist()
+
+    assert zen_pool.select(model=ZEN_PAID) is not None
+    assert zen_pool.select(model="deepseek-v3.2-free") is None
+

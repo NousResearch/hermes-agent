@@ -96,6 +96,10 @@ def _scope_blocks_model(scope: str, model: Optional[str], *, cooldowns: Optional
             if free_exempt and _is_structurally_free_model(model):
                 return False
             return True
+        # Zen free-usage allowance: blocks structurally free Zen routes only. It is not evidence
+        # that PAYG/wallet-backed routes on the same credential are exhausted.
+        if name in ("zen_free_usage", "zen_free"):
+            return _is_structurally_free_model(model)
         # Unknown named allowance: fail closed for non-free, allow free only if explicitly exempt.
         if free_exempt:
             return not _is_structurally_free_model(model)
@@ -264,15 +268,31 @@ class CredentialPoolModelCooldownMixin:
                 "go_subscription_paid", "paid_subscription", "subscription_paid",
             }
             known_wallet_scopes = {"zen_wallet", "wallet"}
+            known_free_block_scopes = {"zen_free_usage", "zen_free"}
             if not model:
-                return free_exempt or scope in known_free_exempt_scopes or scope in known_wallet_scopes
+                return (
+                    free_exempt
+                    or scope in known_free_exempt_scopes
+                    or scope in known_wallet_scopes
+                    or scope in known_free_block_scopes
+                )
             probe_cooldowns = {f"allowance:{scope}:free_exempt": 1.0} if free_exempt else {}
             blocks_this = _scope_blocks_model(f"allowance:{scope}", model, cooldowns=probe_cooldowns)
             if not blocks_this:
-                # Does not block this model, but may block others (free-exempt scope). Keep scoped.
-                return free_exempt or scope in known_free_exempt_scopes or scope in known_wallet_scopes
+                # Does not block this model, but may block others. Keep scoped.
+                return (
+                    free_exempt
+                    or scope in known_free_exempt_scopes
+                    or scope in known_wallet_scopes
+                    or scope in known_free_block_scopes
+                )
             # Blocks this model; scoped if some other model class remains eligible.
-            if free_exempt or scope in known_free_exempt_scopes or scope in known_wallet_scopes:
+            if (
+                free_exempt
+                or scope in known_free_exempt_scopes
+                or scope in known_wallet_scopes
+                or scope in known_free_block_scopes
+            ):
                 return True
             # Unknown named allowance with no exemption: fail closed as credential-wide.
             return False

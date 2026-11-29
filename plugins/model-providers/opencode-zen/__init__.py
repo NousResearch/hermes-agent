@@ -81,13 +81,40 @@ def _classify_go_error(error, *, status_code, message, body=None, **_):
     return None
 
 
-def _classify_zen_error(error, *, status_code, message, body=None, **_):
-    """Zen wallet exhaustion blocks wallet-backed routes on the same credential.
+def _zen_free_usage_limit_scope(status_code, body, message: str) -> str | None:
+    """Return Zen free-allowance scope for a FreeUsageLimitError, else None.
 
-    Only an independently authorized zero-cost route may remain eligible; structural
-    free naming is not authorization evidence, so we do not set ``allowance_free_exempt``.
+    OpenCode Zen reports free-route exhaustion as ``FreeUsageLimitError`` (429).
+    That blocks Zen free allowance routes but is not evidence that PAYG/wallet-backed
+    routes on the same credential are exhausted. Unknown/ambiguous signals fail closed.
+    """
+    if status_code != 429:
+        return None
+    b = body if isinstance(body, dict) else {}
+    err = b.get("error") if isinstance(b.get("error"), dict) else {}
+    err_type = str(err.get("type") or b.get("type") or "").lower()
+    err_msg = str(err.get("message") or "").lower()
+    text = f"{(message or '').lower()} {err_msg} {err_type}"
+    if "freeusagelimiterror" in text or "free usage limit reached" in text:
+        return "zen_free_usage"
+    return None
+
+
+def _classify_zen_error(error, *, status_code, message, body=None, **_):
+    """Classify Zen allowance failures.
+
+    - ``FreeUsageLimitError`` (429): exhausts Zen free allowance only; PAYG/wallet-backed
+      routes on the same credential remain eligible.
+    - Wallet/balance exhaustion (402): blocks wallet-backed routes; structural free naming
+      is not authorization evidence, so ``allowance_free_exempt`` is not set.
     Unknown/ambiguous billing falls through to generic classification (fail closed).
     """
+    scope = _zen_free_usage_limit_scope(status_code, body or {}, message)
+    if scope is not None:
+        ctx = {"allowance_scope": scope}
+        return {"reason": "billing", "retryable": False, "should_rotate_credential": True,
+                "should_fallback": True, "error_context": ctx}
+
     if status_code != 402:
         return None
     b = body if isinstance(body, dict) else {}

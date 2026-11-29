@@ -268,7 +268,8 @@ class SessionManager:
     def list_sessions(self, cwd: str | None = None) -> list[dict[str, Any]]:
         """Return lightweight info dicts for all sessions (memory + database)."""
         normalized_cwd = _normalize_cwd_for_compare(cwd) if cwd else None
-        persisted_rows = self._catalog_rows()
+        persisted_rows = {sid: row for sid, row in self._catalog_rows().items()
+                          if row.get('source') == 'acp'}
 
         def _matches(session_cwd: str) -> bool:
             return not normalized_cwd or _normalize_cwd_for_compare(session_cwd) == normalized_cwd

@@ -79,6 +79,24 @@ Missing credentials refuse execution; a changed specification or secret refuses
 reattachment rather than silently changing the session. Start a new session when
 changing the server configuration. Commands and paths run on the gateway host.
 
+## Importing existing conversations
+
+Zed's **Import Threads** picker and other ACP session lists include conversations
+created in Hermes Desktop, the terminal UI, the CLI, and ACP editors under the
+same operating-system account and Hermes profile. When the editor supplies a
+workspace directory, the list keeps that directory filter; it does not fall back
+to conversations from other folders. Archived, hidden, internal and subagent
+histories remain excluded. Messaging conversations and API-imported histories
+are not offered by this picker.
+
+Listing history only reads storage. Opening a conversation attaches through the
+existing gateway owner, which checks access and adopts eligible older local
+history without copying its messages. Opening does not submit a model turn.
+The conversation retains its existing execution policy; importing a Desktop
+conversation does not replace its tools with the ACP defaults. Loading it from
+a different folder uses the existing workspace-move checks and can be refused
+while work is running.
+
 ## Installation
 
 Install Hermes normally, then add the ACP extra from the install checkout:

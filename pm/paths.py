@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -32,6 +33,36 @@ def install_stamp_path(project_root: Path) -> Path:
     if root.resolve() == repo_root():
         root = install_root()
     return root / "install-stamp.json"
+
+
+def read_install_stamp(project_root: Path) -> dict:
+    """The build stamp of ``project_root``, or ``{}``.
+
+    Tolerant by design: steward classification must not crash a refusal
+    path on a malformed stamp — a tree we cannot prove is ours still
+    refuses (see :func:`sealed_steward`), so garbage degrades safely.
+    """
+    try:
+        data = json.loads(install_stamp_path(project_root).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def sealed_steward(project_root: Path) -> str | None:
+    """The steward owning the sealed tree at ``project_root``, or ``None``.
+
+    ``None`` means the tree is a git checkout (``.git`` present — a
+    directory, or a worktree/submodule gitfile) and is ours to mutate.
+    Everything else is sealed: the stamp's ``distribution`` names the
+    steward, and a missing or unreadable stamp gives ``"unknown"`` —
+    a tree we cannot prove is ours is not ours to remove.
+    """
+    root = Path(project_root)
+    if (root / ".git").exists():
+        return None
+    distribution = read_install_stamp(root).get("distribution")
+    return distribution if isinstance(distribution, str) and distribution else "unknown"
 
 
 def lockfile_path() -> Path:

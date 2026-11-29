@@ -19,10 +19,10 @@ desktop app's Settings -> About page).
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
-from typing import Optional
+
+from pm.paths import read_install_stamp, sealed_steward
 
 UPDATE_MECHANISMS = ("self", "app-installer", "electron-updater", "external", "microsoft-store")
 
@@ -176,22 +176,6 @@ def steward_uninstall_message(steward: str, platform: str | None = None) -> str:
     return _STEWARD_UNINSTALL_FALLBACK.format(steward=steward)
 
 
-def read_install_stamp(project_root: Path) -> dict:
-    """The build stamp of ``project_root``, or ``{}``.
-
-    Tolerant by design: steward classification must not crash a refusal
-    path on a malformed stamp — a tree we cannot prove is ours still
-    refuses (see :func:`sealed_steward`), so garbage degrades safely.
-    """
-    from pm.paths import install_stamp_path
-
-    try:
-        data = json.loads(install_stamp_path(project_root).read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
 def is_bundled_payload(project_root: Path) -> bool:
     """True when ``project_root`` is a bundled desktop payload's ``repo/``.
 
@@ -205,22 +189,6 @@ def is_bundled_payload(project_root: Path) -> bool:
         return read_install_stamp(Path(project_root)).get("payload") == "bundled"
     except Exception:
         return False
-
-
-def sealed_steward(project_root: Path) -> Optional[str]:
-    """The steward owning the sealed tree at ``project_root``, or ``None``.
-
-    ``None`` means the tree is a git checkout (``.git`` present — a
-    directory, or a worktree/submodule gitfile) and is ours to mutate.
-    Everything else is sealed: the stamp's ``distribution`` names the
-    steward, and a missing or unreadable stamp gives ``"unknown"`` —
-    a tree we cannot prove is ours is not ours to remove.
-    """
-    root = Path(project_root)
-    if (root / ".git").exists():
-        return None
-    distribution = read_install_stamp(root).get("distribution")
-    return distribution if isinstance(distribution, str) and distribution else "unknown"
 
 
 def classify_install(project_root: Path) -> tuple[str, bool]:

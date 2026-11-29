@@ -65,6 +65,32 @@ def test_a_bare_install_provisions_pnpm_only_where_it_builds_the_frontends(monke
     assert "pnpm" not in registry.source_install_packages(names)
 
 
+@pytest.mark.parametrize(("distribution", "checkout", "expect_pnpm"), [
+    ("docker", False, False), ("docker", True, True), ("nix", False, True),
+])
+def test_drift_only_exempts_build_time_pnpm_in_the_docker_image(
+        tmp_path, monkeypatch, distribution, checkout, expect_pnpm):
+    import pm
+    from pm import install
+
+    project = tmp_path / "project"
+    project.mkdir()
+    if checkout:
+        (project / ".git").mkdir()
+    (project / "install-stamp.json").write_text(
+        json.dumps({"distribution": distribution, "updateMechanism": "external"}), encoding="utf-8")
+    monkeypatch.setattr(paths, "repo_root", lambda: project)
+    monkeypatch.delenv("HERMES_INSTALL_ROOT", raising=False)
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(tmp_path / "tools"))
+    paths.facts_path().parent.mkdir()
+    paths.facts_path().write_text('{"packages": {}}', encoding="utf-8")
+    monkeypatch.setattr(install, "current_target", lambda: "linux-x64")
+
+    problems = pm.drift(include_venv=False)
+    assert ("pnpm" in problems) == expect_pnpm
+    assert problems["node"] == "not installed or outdated"
+
+
 @pytest.mark.parametrize(("locked", "expected", "status"), [
     (("pnpm",), ["? pnpm: not installed"], 0),
     (("node", "pnpm"), ["✗ node: not installed", "? pnpm: not installed"], 1),

@@ -149,7 +149,10 @@ class ContextEngine(ABC):
         cache-control and every request sanitizer, so a malformed replacement never
         reaches the provider and the default no-op keeps the request byte-identical;
         an engine that replaces the list changes its own cache prefix (breakpoints are
-        re-derived on the selected list). ``request_messages`` is the assembled request
+        re-derived on the selected list). A part the engine keeps byte-identical across its
+        rewrites (an append-only summary layer) can be sent as its own text block and passed to
+        ``agent.prompt_cache_boundary.register_cache_seam``: it then keeps a breakpoint of its
+        own, and a later rewrite after it re-writes only what follows it. ``request_messages`` is the assembled request
         (system prompt + history + ephemeral prefill); ``conversation_messages`` is the
         persisted history for reference only (do not mutate); ``budget_tokens`` is the
         model's context length or 0 if unknown.

@@ -41,8 +41,9 @@ class CredentialPoolSelectionMixin:
         gone was removed (`hermes auth remove`): it leaves memory, so the next write cannot bring it back. A row whose
         health another process changed since this pool's last look (a session benched it, `hermes auth reset` cleared
         it) takes the newer observation, so a retry never picks a login benched elsewhere; this pool's own decisions
-        (a lifted cooldown, a reset) stand. ``counters`` also takes the store's use counts and order, which other
-        runtimes advance between this pool's loads; the caller's pick and write then happen under the same lock.
+        (a lifted cooldown, a reset) stand. Use counts take the larger value, so a write never puts back older ones;
+        ``counters`` also takes the store's order, which other runtimes advance between this pool's loads, and the
+        caller's pick and write then happen under the same lock.
         """
         from hermes_cli.auth import _auth_store_lock, _entry_ids, read_credential_pool
         if self._store_seen is None:
@@ -196,7 +197,8 @@ def seen_in_store(rows) -> dict[str, tuple]:
 
 def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *, health: bool) -> PooledCredential:
     """*entry* with the store *row*'s health when another process changed it (``health``) and its observation is the
-    newer one, and with ``counters`` its use count (the larger) and its place in the order."""
+    newer one, the larger use count, and with ``counters`` its place in the order (a plain write keeps its own
+    round-robin move)."""
     from agent.credential_pool_timestamps import _parse_absolute_timestamp
     from hermes_cli.auth import _POOL_STATUS_FIELDS, _merge_disk_cooldown_state
     updates: dict[str, Any] = {}
@@ -206,7 +208,8 @@ def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *,
         status["last_status_at"] = _parse_absolute_timestamp(status["last_status_at"])
         if (status["last_status"], status["last_status_at"]) != (entry.last_status, entry.last_status_at):
             updates = status
+    if int(row.get("request_count") or 0) > entry.request_count:  # counts only grow: never write older ones back
+        updates["request_count"] = int(row["request_count"])
     if counters:
-        updates |= {"request_count": max(entry.request_count, int(row.get("request_count") or 0)),
-                    "priority": int(row.get("priority", entry.priority) or 0)}
+        updates["priority"] = int(row.get("priority", entry.priority) or 0)
     return replace(entry, **updates) if updates else entry

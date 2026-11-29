@@ -946,6 +946,15 @@ describe('createSlashHandler', () => {
     expect(ctx.transcript.sys).not.toHaveBeenCalledWith(expect.stringContaining('ambiguous command'))
   })
 
+  it.each(['/foo_bar', '/foo-bar'])('runs %s as registered when both separator spellings are', async typed => {
+    const ctx = buildCtx({ local: { catalog: { canon: { '/foo-bar': '/foo-bar', '/foo_bar': '/foo_bar' } } } })
+
+    expect(createSlashHandler(ctx)(`${typed} x`)).toBe(true)
+    await vi.waitFor(() => {
+      expect(gatewayWork(ctx)).toEqual([['slash.exec', { command: `${typed.slice(1)} x`, session_id: null }]])
+    })
+  })
+
   it('keeps ambiguous prefix handling when there is no exact catalog match', () => {
     const ctx = buildCtx({
       local: {

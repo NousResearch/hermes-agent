@@ -561,16 +561,33 @@ describe('retired command names', () => {
   )
 })
 
-describe('/backup snapshot', () => {
-  it('runs on the backend', async () => {
-    const requestGateway = gateway(method => (method === 'slash.exec' ? { output: 'snapshots: none' } : undefined))
+describe('/backup on the desktop', () => {
+  // The registry's desktop slice of /backup; slash.exec refuses the family (cli_only).
+  const offered = resolveDesktopCommand('/backup')?.desktopSubcommands ?? []
+
+  it('offers only the forms it runs locally', () => {
+    expect([...offered].sort()).toEqual(['export', 'import'])
+  })
+
+  it.each(['', ...offered])('runs `/backup %s` locally, never reaching slash.exec', async sub => {
+    const requestGateway = gateway(() => undefined)
     const handle = await mount(requestGateway)
 
-    await handle.submitText('/backup snapshot list')
+    await handle.submitText(`/backup ${sub}`.trim())
 
-    expect(callsOf(requestGateway, 'slash.exec')).toEqual([
-      expect.objectContaining({ command: 'backup snapshot list' })
-    ])
+    for (const method of ['slash.exec', 'command.dispatch']) {
+      expect(callsOf(requestGateway, method)).toEqual([])
+    }
+  })
+
+  it.each(['', 'snapshot list'])('answers `/backup %s` with the forms that run here', async arg => {
+    const requestGateway = gateway(() => undefined)
+    const handle = await mount(requestGateway)
+
+    await handle.submitText(`/backup ${arg}`.trim())
+
+    expect(renderedText(handle)).toContain(copy.backupUsage)
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
   })
 })
 
@@ -648,11 +665,14 @@ describe('/export and /import across backend versions', () => {
 describe('a command name typed with the other separator', () => {
   afterEach(() => rememberDesktopCommandsCatalog(undefined))
 
-  const remember = (registered: string) =>
-    rememberDesktopCommandsCatalog({
-      canon: { [registered]: registered },
-      commands: { [registered]: { argument_mode: 'text', desktop: null } }
-    })
+  const remember = (registered: string, sessionId = RUNTIME_SESSION_ID) =>
+    rememberDesktopCommandsCatalog(
+      {
+        canon: { [registered]: registered },
+        commands: { [registered]: { argument_mode: 'text', desktop: null } }
+      },
+      sessionId
+    )
 
   it.each([
     ['/my_tool', '/my-tool'],
@@ -667,6 +687,18 @@ describe('a command name typed with the other separator', () => {
     expect(callsOf(requestGateway, 'slash.exec')).toEqual([
       { session_id: RUNTIME_SESSION_ID, command: `${registered.slice(1)} some  Arg` }
     ])
+  })
+
+  it("submits the spelling the session's own catalog registered, not another profile's", async () => {
+    remember('/foo_bar')
+    // Another profile's composer loaded its catalog last.
+    remember('/foo-bar', 'session-in-profile-b')
+    const requestGateway = gateway(method => (method === 'slash.exec' ? { output: 'ran' } : undefined))
+    const handle = await mount(requestGateway)
+
+    await handle.submitText('/foo-bar x')
+
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([{ session_id: RUNTIME_SESSION_ID, command: 'foo_bar x' }])
   })
 
   it('falls back to command.dispatch under the registered spelling', async () => {

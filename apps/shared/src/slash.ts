@@ -12,6 +12,57 @@ export const SLASH_COMMAND_RE = /^\/[^\s/]*(?:\s|$)/
 
 export const looksLikeSlashCommand = (text: string): boolean => SLASH_COMMAND_RE.test(text)
 
+/** `/Reload_MCP` -> `/reload-mcp`: command names are case-insensitive and treat `_` and `-` as one
+ *  character, hyphen being the canonical spelling. */
+export function hyphenatedSlashName(name: string): string {
+  return name.toLowerCase().replaceAll('_', '-')
+}
+
+const NAME_INDEXES = new WeakMap<object, ReadonlyMap<string, string>>()
+
+/** Hyphen spelling -> registered key, built once per record. When two keys collide, the one
+ *  already in hyphen spelling wins; otherwise the first registered does. */
+function nameIndex(record: Readonly<Record<string, unknown>>): ReadonlyMap<string, string> {
+  let index = NAME_INDEXES.get(record)
+
+  if (!index) {
+    const built = new Map<string, string>()
+
+    for (const key of Object.keys(record)) {
+      const hyphen = hyphenatedSlashName(key)
+
+      if (!built.has(hyphen) || key.toLowerCase() === hyphen) {
+        built.set(hyphen, key)
+      }
+    }
+
+    NAME_INDEXES.set(record, (index = built))
+  }
+
+  return index
+}
+
+/** The key *record* registered for *name*: the exact spelling first, then the `_`/`-`/case-insensitive
+ *  match. Exact-first is what keeps plugins `/foo-bar` and `/foo_bar` apart; every surface (TUI,
+ *  desktop) resolves typed names through this one rule. */
+export function registeredSlashKey(
+  record: Readonly<Record<string, unknown>> | undefined,
+  name: string
+): string | undefined {
+  if (!record) {
+    return undefined
+  }
+
+  return Object.hasOwn(record, name) ? name : nameIndex(record).get(hyphenatedSlashName(name))
+}
+
+/** The value *record* holds for *name* under the same matching rule. */
+export function lookupSlashName<T>(record: Readonly<Record<string, T>> | undefined, name: string): T | undefined {
+  const key = registeredSlashKey(record, name)
+
+  return record && key !== undefined ? record[key] : undefined
+}
+
 // `[\s\S]*` (not `.*`): the arg may span newlines — `/goal <multi-line text>`
 // or a skill command with a long pasted context. A `.*$` regex fails the
 // whole match on any newline, so every multiline slash command parsed as an

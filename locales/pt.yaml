@@ -995,6 +995,7 @@ gateway:
   topup:
     billing_usage: "Uso: /billing [topup|upgrade]"
     upgrade_link: "Mude seu plano no portal: {url}"
+    billing_unreachable: "Não foi possível acessar o serviço de cobrança — verifique sua conexão e tente novamente."
     header: "💳 **Saldo Nous**"
     portal_link: "Gerencie o faturamento no portal: {url}"
     hint: "Recarregue e gerencie o faturamento no navegador — seu saldo é atualizado aqui depois."

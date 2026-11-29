@@ -995,6 +995,7 @@ gateway:
   topup:
     billing_usage: "用法：/billing [topup|upgrade]"
     upgrade_link: "在入口網站變更方案：{url}"
+    billing_unreachable: "無法連線到帳務服務 — 請檢查網路連線後再重試。"
     header: "💳 **Nous 餘額**"
     portal_link: "在入口網站管理帳務：{url}"
     hint: "請在瀏覽器中儲值並管理帳務 — 完成後你的餘額會在此更新。"

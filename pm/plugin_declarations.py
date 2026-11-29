@@ -297,6 +297,7 @@ def read_core_base_closure(
     project_root: Path | None = None,
     *,
     target_env: Mapping[str, str] | None = None,
+    root_extras: Iterable[str] = (),
 ) -> CoreBaseClosure | None:
     """Resolve Hermes core's guaranteed base dependency closure from ``<core_root> / 'uv.lock'``.
 
@@ -304,7 +305,8 @@ def read_core_base_closure(
     ``dev-dependencies``, or any plugin generation), evaluating PEP 508 markers against
     *target_env*. Defaults *project_root* to the canonical core root (never a generation
     ``workspace/``). Returns ``None`` if the root or lockfile is missing, unreadable, malformed,
-    or does not cover *target_env*, so callers fail conservatively.
+    or does not cover *target_env*, so callers fail conservatively. *root_extras* adds the
+    closure of those core extras, as a sync selecting them installs it.
     """
     from packaging.markers import default_environment
     from packaging.utils import canonicalize_name
@@ -319,11 +321,13 @@ def read_core_base_closure(
     except OSError:
         return None
     env = dict(default_environment()) if target_env is None else dict(target_env)
-    cache_key = (lock_path, stat.st_mtime_ns, stat.st_size, tuple(sorted(env.items())))
+    selected = tuple(sorted({_normalize_extra(str(extra)) for extra in root_extras}))
+    cache_key = (lock_path, stat.st_mtime_ns, stat.st_size, tuple(sorted(env.items())), selected)
     if cache_key in _CORE_LOCK_CLOSURE_CACHE:
         return _CORE_LOCK_CLOSURE_CACHE[cache_key]
 
-    result = _parse_core_base_closure(lock_path, root, env, canonicalize_name, Version, InvalidVersion)
+    result = _parse_core_base_closure(lock_path, root, env, canonicalize_name, Version, InvalidVersion,
+                                      root_extras=selected)
     if len(_CORE_LOCK_CLOSURE_CACHE) >= 32:
         _CORE_LOCK_CLOSURE_CACHE.clear()
     _CORE_LOCK_CLOSURE_CACHE[cache_key] = result
@@ -396,6 +400,8 @@ def _parse_core_base_closure(
     canonicalize_name,
     Version,
     InvalidVersion,
+    *,
+    root_extras: tuple[str, ...] = (),
 ) -> CoreBaseClosure | None:
     try:
         data = tomllib.loads(lock_path.read_text(encoding="utf-8-sig"))
@@ -422,6 +428,8 @@ def _parse_core_base_closure(
 
     queue: list[tuple[dict, tuple[str, ...]]] = []
     _enqueue_edges(root.get("dependencies", ()), queue, by_name, env, canonicalize_name)
+    if root_extras:
+        queue.append((root, root_extras))
 
     while queue:
         node, req_extras = queue.pop()

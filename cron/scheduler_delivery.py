@@ -659,7 +659,9 @@ def _resolve_single_delivery_target(
     token (``all``) rather than written by the user; broadcast expansions carry no mirror
     provenance (fan-out is never continuable), while a user-written bare platform token is a
     deliberate home-channel address and gets the ``home`` tag. ``skipped`` collects the error of
-    each saved home the origin fallback passed over because its platform plugin is not loaded."""
+    each saved home the origin fallback passed over because its platform plugin is not loaded.
+    Control characters are stripped from the target before it reaches logs or run results."""
+    deliver_value = deliver_value.replace("\r", " ").replace("\n", " ")
     origin = _resolve_origin(job)
     if deliver_value == "local":
         return None

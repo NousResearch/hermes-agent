@@ -430,10 +430,12 @@ def _update_refuses(co: _Checkout, target: str, home: Path) -> bool:
     """The updater's downgrade refusal, asked read-only. An embedded checkout has no git to ask."""
     if co.embedded:
         return False
+    from hermes_cli._subprocess_compat import bounded_probe_run
     from hermes_cli.update_downgrade_guard import would_refuse
 
     def git(*args: str) -> int:
-        result = _git_run(list(args), cwd=co.root, git=co.git, text=False, timeout=20)
+        # A passive checker can exit before the timeout, leaving Git and its helpers behind.
+        result = bounded_probe_run([co.git, *args], cwd=co.root, env=source_git_env(), timeout=20, owned=True)
         return -1 if result is None else result.returncode
 
     def remote(sha: str) -> Optional[bool]:

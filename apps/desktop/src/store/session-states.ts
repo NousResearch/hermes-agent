@@ -66,6 +66,7 @@ import {
   $lastReadAtBySessionId,
   $messagingSessions,
   $selectedStoredSessionId,
+  $sessionOwnerHintsRevision,
   $sessions,
   $unlistedSessionOwnerRows,
   $workspaceCwdOwner,
@@ -1776,7 +1777,27 @@ function syncPreviewScope() {
   setPreviewScope(railScopeForActiveSession())
 }
 
-$activeSessionId.subscribe(syncPreviewScope)
+// Not just the focus: the owner of the chat in view often resolves AFTER focus
+// moved (its tile, owner hint or session row lands later), and until then the
+// scope falls back to `$activeGatewayProfile`. Re-run on every input of
+// `knownOwnerForSession` so the rail re-homes once the real owner is known,
+// instead of staying on the fallback bot's tabs. `setPreviewScope` is a no-op
+// when the scope did not change, so the extra runs are cheap.
+// Known limit: buckets are keyed by profile name only, so a local and a remote
+// bot that share a name (two `default`s) still share one rail.
+for (const store of [
+  $activeSessionId,
+  $activeGatewayProfile,
+  $sessionTiles,
+  $sessions,
+  $cronSessions,
+  $messagingSessions,
+  $unlistedSessionOwnerRows,
+  $sessionOwnerHintsRevision
+] as const) {
+  store.listen(syncPreviewScope)
+}
+
 syncPreviewScope()
 
 /** The mode of the backend that serves `owner`: the route's own `mode`, else

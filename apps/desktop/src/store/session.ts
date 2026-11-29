@@ -1233,7 +1233,12 @@ function normalizeOwnerRoute(route: SessionOwnerRoute): SessionOwnerRoute {
   }
 }
 
+/** Bumped whenever the owner-hint ledger changes, so derived views that read it
+ *  (the preview rail's scope) can re-run when an owner resolves late. */
+export const $sessionOwnerHintsRevision = atom(0)
+
 function persistSessionOwnerHints(): void {
+  $sessionOwnerHintsRevision.set($sessionOwnerHintsRevision.get() + 1)
   writeJson(
     SESSION_OWNER_HINTS_KEY,
     sessionOwnerHints.size === 0 ? null : [...sessionOwnerHints.values()].map(entry => [entry.id, entry.route])

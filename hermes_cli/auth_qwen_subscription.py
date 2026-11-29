@@ -397,12 +397,14 @@ def qwen_subscription_pool_seed() -> tuple[str, dict[str, Any]] | None:
     }
 
 
-def get_qwen_subscription_auth_status() -> dict[str, Any]:
+def get_qwen_subscription_auth_status(*, refresh: bool = True) -> dict[str, Any]:
     from hermes_cli.auth import _qwen_subscription_auth_path, resolve_qwen_subscription_runtime_credentials
     auth_path = _qwen_subscription_auth_path()
     try:
-        # Refresh-validate: otherwise stale CLI tokens read as "logged in" and break `hermes model`.
-        creds = resolve_qwen_subscription_runtime_credentials(refresh_if_expiring=True)
+        # refresh=True (picker gate): refresh-validate so stale CLI tokens do not read as
+        # "logged in" and break `hermes model`. refresh=False (read-only `hermes status`,
+        # #68004): report the stored login without burning a refresh token.
+        creds = resolve_qwen_subscription_runtime_credentials(refresh_if_expiring=refresh)
         return {
             "logged_in": True, "auth_file": str(auth_path), "source": creds.get("source"),
             "api_key": creds.get("api_key"), "expires_at_ms": creds.get("expires_at_ms"),

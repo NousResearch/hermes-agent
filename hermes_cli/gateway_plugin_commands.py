@@ -274,8 +274,9 @@ def call_unbounded(cli, connection, name, command):
 
 def _exec(cli, connection, name, command, owner):
     from cli import _cprint
-    from hermes_cli.gateway_connection import CallStopped
-    wake = cli._gateway_command_wait = threading.Event()  # set by Ctrl+C (cli_tui_mixin)
+    from hermes_cli.gateway_connection import CallStopped, hold_wait, release_wait
+    wake = threading.Event()
+    hold_wait(cli, wake)  # Ctrl+C stops the newest held wait (cli_tui_mixin), never another command's
     from agent.memory_provider import spawn_context_thread
     answering: list = []  # [request id, asking thread] of the clarify the panel answers, while it is open
     inbox = connection.owned_requests(owner) if owner else queue.Queue()
@@ -290,7 +291,7 @@ def _exec(cli, connection, name, command, owner):
             raise
         return STOPPED
     finally:
-        cli._gateway_command_wait = None
+        release_wait(cli, wake)
         if owner:
             connection.drop_owned_requests(owner)
         if answering:  # the command is over: its picker (only ever its own ask) must not keep the input

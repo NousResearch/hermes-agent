@@ -37,6 +37,35 @@ class CallStopped(GatewayClientError):
     """The caller stopped waiting (:meth:`GatewayConnection.call_until`); the request was sent."""
 
 
+_WAITS_LOCK = threading.Lock()
+
+
+def hold_wait(cli, wake) -> None:
+    """Make *wake* (a wait on the gateway: a plugin command, /cron, an owner restart) a Ctrl+C target of
+    *cli*. Several run at once (each mid-turn plugin command has a thread of its own), so each holds its
+    own entry in ``cli._gateway_command_waits``, newest last, and drops only that (:func:`release_wait`)."""
+    with _WAITS_LOCK:
+        cli._gateway_command_waits = (*getattr(cli, "_gateway_command_waits", ()), wake)
+
+
+def release_wait(cli, wake) -> None:
+    with _WAITS_LOCK:
+        cli._gateway_command_waits = tuple(w for w in getattr(cli, "_gateway_command_waits", ()) if w is not wake)
+
+
+def stop_newest_wait(cli) -> bool:
+    """Ctrl+C: stop the newest live wait (the one the user started last, whose wait line they just saw);
+    the next press stops the one before it, and only with none left does Ctrl+C reach the turn. False
+    when no wait is held."""
+    with _WAITS_LOCK:
+        *older, newest = getattr(cli, "_gateway_command_waits", ()) or (None,)
+        if newest is None:
+            return False
+        cli._gateway_command_waits = tuple(older)
+    newest.set()
+    return True
+
+
 def _resume_plain(exc, session_id, typed):
     """A keyed ``session.resume`` the owner refused with ``exc``: returns when the caller resumes plain,
     else raises. Only a refusal in ``_KEY_NOT_TAKEN`` resumes plain (a keyed startup alias on a Desktop/TUI

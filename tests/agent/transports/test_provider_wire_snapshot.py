@@ -56,7 +56,7 @@ MESSAGES = [
 # A representative model per provider (else the profile's first curated model).
 MODELS = {
     "nous": "anthropic/claude-opus-5.5", "openai-codex": "gpt-5.5", "openai-api": "gpt-5.5",
-    "xai-oauth": "grok-4", "qwen-oauth": "qwen3-coder-plus", "lmstudio": "qwen/qwen3-8b",
+    "xai-oauth": "grok-4", "qwen-oauth": "qwen3-coder-plus", "qwen-subscription": "qwen3.8-max", "lmstudio": "qwen/qwen3-8b",
     "gemini": "gemini-3-pro", "kimi-coding": "kimi-k3", "kimi-coding-cn": "kimi-k2.5",
     "stepfun": "step-3", "arcee": "trinity-large", "actual": "actual-1", "minimax": "MiniMax-M3",
     "minimax-oauth": "MiniMax-M3", "minimax-cn": "MiniMax-M3", "anthropic": "claude-opus-5.5",

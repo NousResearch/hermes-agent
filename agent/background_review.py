@@ -301,6 +301,45 @@ def _review_input_token_budget(
     return budget if budget > 0 else None
 
 
+def wait_for_managed_worker_review(agent: Any, timeout_s: float = 120.0) -> bool:
+    """Wait (bounded) for this session's review to finish, so a worker is not killed mid-review.
+
+    Joins the review thread when the spawn left a handle: ``request_done`` is published the moment
+    the review's provider-capable phase returns (``finish_background_review_run``), while the
+    completion log, the summary and the publish callback are written *after* it - so waiting on the
+    thread is what makes "the review landed" true, and waiting on the signal alone is not. Falls
+    back to ``request_done`` when no thread handle exists (a review requeued rather than run in
+    place), and returns True when nothing is in flight, so the caller never blocks its own shutdown
+    on a review it never spawned.
+
+    Named for the managed worker rather than ``wait_for_background_review``: the generic name is
+    taken by the one-shot CLI shutdown helper, in this same module.
+    """
+    thread = getattr(agent, "_background_review_thread", None)
+    if thread is not None and thread.is_alive():
+        try:
+            thread.join(timeout_s)
+            return not thread.is_alive()
+        except Exception:
+            logger.debug("background review join raised", exc_info=True)
+            return True
+    run = getattr(agent, "_background_review_run", None)
+    if run is None:
+        # The run token is published just before the thread starts; give a spawn that is still in
+        # the turn's tail a moment to appear rather than reading "nothing in flight" too early.
+        deadline = time.monotonic() + 2.0
+        while run is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+            run = getattr(agent, "_background_review_run", None)
+    if run is None:
+        return True
+    try:
+        return bool(run.request_done.wait(timeout_s))
+    except Exception:
+        logger.debug("background review wait raised", exc_info=True)
+        return True
+
+
 def load_background_review_settings() -> tuple[bool, dict[str, Any]]:
     """Single config read -> ``(enabled, task_cfg)``. Fail-open (``enabled=True``) so a broken
     config never silently disables reviews — but WARN so the cost is visible."""

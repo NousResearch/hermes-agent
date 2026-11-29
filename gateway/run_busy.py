@@ -1442,6 +1442,18 @@ class GatewayBusySessionMixin:
             suffix = t("gateway.unauthorized.admin_only_none")
         return t("gateway.unauthorized.admin_only", command=canonical_cmd, suffix=suffix)
 
+    async def _slash_access_reply(self, source: SessionSource, canonical: str, args: str) -> Optional[str]:
+        """What to answer instead of running ``/<canonical> <args>``, else None: the denial when no key
+        of ``invocation_keys`` admits the invocation. /status admitted by ``status-egress`` alone answers
+        only the egress proxy status (what /egress showed), never the session's status."""
+        from gateway.slash_access import invocation_keys
+        denials = [self._check_slash_access(source, key) for key in invocation_keys(canonical, args)]
+        if denials[0] is None:
+            return None
+        if None in denials:  # only /status: its egress-only grant
+            return await asyncio.to_thread(self._egress_status_text, source)
+        return denials[0]
+
     def _same_chat_runs(self, source: SessionSource, own_key: str) -> list[tuple[str, str, str]]:
         """``(key, chat_type, tail)`` for every OTHER running turn in the caller's chat (``tail`` is
         the key text after the chat id, ``""`` when the key ends there).

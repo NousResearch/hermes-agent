@@ -474,3 +474,53 @@ async def test_gating_isolated_per_platform():
     tg_src = _make_source(platform=Platform.TELEGRAM, user_id="999", chat_id="t1")
     result = await runner._handle_message(_make_event("/whoami", tg_src))
     assert "Tier: unrestricted" in result
+
+
+# ---------------------------------------------------------------------------
+# Folded forms — an operator list naming a retired command (``subgoal``, ``codex-runtime``,
+# ``egress``) admits exactly the folded action through the real dispatch gate, never the
+# parent command's other actions.
+# ---------------------------------------------------------------------------
+
+
+def _gated(allowed):
+    return _make_runner(platform_extra={"allow_admin_from": ["111"], "user_allowed_commands": allowed})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("busy", [False, True])
+async def test_subgoal_grant_runs_goal_criteria_but_not_the_goal_itself(busy):
+    runner = _gated(["subgoal"])
+    runner._handle_goal_command = AsyncMock(return_value="goal-ran")
+    runner._busy_goal_command = AsyncMock(return_value="goal-ran")
+    src = _make_source(user_id="999")
+    if busy:
+        sk = build_session_key(src)
+        runner._running_agents[sk] = MagicMock()
+        runner._session_state(sk).turn.started_ts = 0
+    for allowed in ("/goal add tests pass", "/goal remove 1", "/goal subgoals"):
+        assert await runner._handle_message(_make_event(allowed, src)) == "goal-ran", allowed
+    for denied in ("/goal ship it", "/goal clear"):
+        assert "⛔" in await runner._handle_message(_make_event(denied, src)), denied
+
+
+@pytest.mark.asyncio
+async def test_codex_runtime_grant_runs_model_runtime_but_not_a_model_switch():
+    runner = _gated(["codex-runtime"])
+    runner._handle_codex_runtime_command = AsyncMock(return_value="runtime-ran")
+    src = _make_source(user_id="999")
+    assert await runner._handle_message(_make_event("/model --runtime auto", src)) == "runtime-ran"
+    assert "⛔" in await runner._handle_message(_make_event("/model gpt-5", src))
+    runner._handle_codex_runtime_command.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_egress_grant_answers_status_with_the_egress_proxy_status_only(monkeypatch):
+    from hermes_cli import proxy_cli
+    monkeypatch.setattr(proxy_cli, "format_status_text", lambda: "EGRESS-STATUS")
+    runner = _gated(["egress"])
+    runner._handle_status_command = AsyncMock(return_value="session-status")
+    src = _make_source(user_id="999")
+    assert await runner._handle_message(_make_event("/status", src)) == "EGRESS-STATUS"
+    runner._handle_status_command.assert_not_awaited()
+    assert "⛔" in await runner._handle_message(_make_event("/model --runtime auto", src))

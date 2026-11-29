@@ -395,6 +395,13 @@ class GatewayStatusCommandsMixin:
             logger.debug("/status egress section failed", exc_info=True)
             return []
 
+    def _egress_status_text(self, source) -> str:
+        """The egress proxy status under the owning profile: /status's answer to a caller admitted by
+        ``status-egress`` alone (what /egress showed)."""
+        from hermes_cli.proxy_cli import format_status_text
+        with self._profile_scope_for_source(source):
+            return format_status_text()
+
     def _status_next_turn_route(self, source, session_key) -> tuple[str, str]:
         """``(model, provider)`` the next turn resolves for this session, from the turn's own resolver
         (``_resolve_session_agent_runtime``: a LOCAL session's frozen launch policy, channel_overrides

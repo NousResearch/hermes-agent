@@ -3918,6 +3918,7 @@ export const deOverrides = {
       '/memory': 'Ausstehende Gedächtnis-Schreibvorgänge prüfen / Genehmigungssperre umschalten',
       '/bundles': 'Skill-Bundles auflisten (Aliasse /<name> für mehrere Skills)',
       '/pet': 'Ein Petdex-Maskottchen umschalten oder adoptieren (/pet, /pet list, /pet boba)',
+      '/hatch': 'Ein neues Haustier erzeugen (öffnet den Generator)',
       '/learn':
         'Einen wiederverwendbaren Skill aus allem lernen, was Sie beschreiben (Ordner, URLs, dieser Chat, Notizen)',
       '/init': 'AGENTS.md-Projektanweisungen aus einem Repo-Scan erzeugen oder aktualisieren',

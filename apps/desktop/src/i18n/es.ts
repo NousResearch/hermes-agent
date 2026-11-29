@@ -3908,6 +3908,7 @@ export const esOverrides = {
       '/memory': 'Revisar las escrituras de memoria pendientes / activar o desactivar la aprobación',
       '/bundles': 'Listar los paquetes de skills (alias /<name> para varias skills)',
       '/pet': 'Mostrar u ocultar o adoptar una mascota de petdex (/pet, /pet list, /pet boba)',
+      '/hatch': 'Generar una mascota nueva (abre el generador)',
       '/learn': 'Aprender una skill reutilizable a partir de lo que describas (carpetas, URL, este chat, notas)',
       '/init': 'Generar o actualizar las instrucciones de proyecto AGENTS.md a partir de un análisis del repositorio',
       '/suggestions': 'Revisar las automatizaciones sugeridas (aceptar/descartar)',

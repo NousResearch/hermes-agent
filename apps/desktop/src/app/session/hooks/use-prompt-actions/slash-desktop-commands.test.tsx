@@ -610,6 +610,26 @@ describe('folded command names', () => {
     expect(callsOf(requestGateway, 'slash.exec')).toEqual([expect.objectContaining({ command: 'billing topup' })])
   })
 
+  it.each(['/hatch a cyber fox', '/generate-pet a cyber fox'])(
+    'opens the pet generator for %s when the catalog predates `retired` (older backend)',
+    async typed => {
+      const { $petGenInput, $petGenerateOpen } = await import('@/store/pet-generate')
+      $petGenerateOpen.set(false)
+      rememberDesktopCommandsCatalog(
+        { canon: { '/hatch': '/hatch', '/generate-pet': '/hatch' }, commands: { '/hatch': { desktop: null } } },
+        RUNTIME_SESSION_ID
+      )
+      const requestGateway = gateway(() => undefined)
+      const handle = await mount(requestGateway)
+
+      await handle.submitText(typed)
+
+      expect($petGenerateOpen.get()).toBe(true)
+      expect($petGenInput.get()).toBe('a cyber fox')
+      expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
+    }
+  )
+
   it('opens the pet generator for /pet hatch, seeding the typed description', async () => {
     const { $petGenInput, $petGenerateOpen } = await import('@/store/pet-generate')
     $petGenerateOpen.set(false)

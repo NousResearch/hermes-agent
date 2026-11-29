@@ -79,6 +79,7 @@ export type DesktopActionId =
   | 'config'
   | 'export'
   | 'handoff'
+  | 'hatch'
   | 'help'
   | 'history'
   | 'import'
@@ -336,6 +337,14 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
     description: 'Toggle or adopt a petdex mascot (/pet, /pet list, /pet boba)',
     surface: action('pet'),
     argumentMode: 'options'
+  },
+  // Older backends (no catalog `retired`) still advertise /hatch; a current one retires it to
+  // `/pet hatch`, and the dispatcher answers its notice before reaching this row.
+  {
+    name: '/hatch',
+    description: 'Generate a new pet (opens the pet generator)',
+    aliases: ['/generate-pet'],
+    surface: action('hatch')
   },
   // T11: commands the shared gateway refuses as slash.exec (or Desktop marked terminal-only), on the
   // owner's existing verbs (slash-desktop-commands.ts).

@@ -106,8 +106,11 @@ def _skill_commands() -> dict:
 
 
 def _exec_help(ctx: CommandContext) -> CommandReply:
-    """Core gateway /help body (pre platform mention decoration)."""
+    """Core gateway /help body (pre platform mention decoration); ``/help <page>`` is one page of
+    every command and skill, ``ctx.options["page_size"]`` long (a surface parameter)."""
     from hermes_cli.commands import gateway_help_lines
+    if (ctx.args or "").strip().isdigit():
+        return _exec_commands(ctx)
     # ``allowed_commands`` (gateway, non-admin caller): only the commands the slash-access
     # policy lets this user run; skill commands are hidden too since the gate refuses them.
     allowed = ctx.options.get("allowed_commands")
@@ -127,11 +130,7 @@ def _exec_help(ctx: CommandContext) -> CommandReply:
 
 
 def _exec_commands(ctx: CommandContext) -> CommandReply:
-    """Core gateway ``/help <page>`` body — paginated command + skill listing.
-
-    ``ctx.options["page_size"]`` is a surface parameter (Telegram uses 15, everything else 20);
-    ``ctx.options["command"]`` is the command word the page links name (``help``).
-    """
+    """``/help <page>``: the paginated command + skill listing (``ctx.options["page_size"]``, default 20)."""
     from hermes_cli.commands import gateway_help_lines
     try:
         requested_page = int((ctx.args or "").strip() or 1)
@@ -168,9 +167,8 @@ def _exec_commands(ctx: CommandContext) -> CommandReply:
     lines = [t("gateway.commands.header", total=len(entries), page=page, total_pages=total_pages),
              "", *entries[start:start + page_size]]
     if total_pages > 1:
-        command = str(ctx.options.get("command") or "help")  # the word the page links repeat
-        nav_parts = ([t("gateway.commands.nav_prev", page=page - 1, command=command)] if page > 1 else []) + (
-            [t("gateway.commands.nav_next", page=page + 1, command=command)] if page < total_pages else [])
+        nav_parts = ([t("gateway.commands.nav_prev", page=page - 1, command="help")] if page > 1 else []) + (
+            [t("gateway.commands.nav_next", page=page + 1, command="help")] if page < total_pages else [])
         lines.extend(["", " | ".join(nav_parts)])
     if page != requested_page:
         lines.append(t("gateway.commands.out_of_range", requested=requested_page, page=page))
@@ -182,8 +180,7 @@ EXECUTORS: dict[str, Callable[[CommandContext], CommandReply]] = {
     "profile": _exec_profile,
     "bundles": _exec_bundles,
     "autoprune": _exec_autoprune,
-    "gateway_help": _exec_help,
-    "gateway_commands": _exec_commands}
+    "gateway_help": _exec_help}
 
 
 def resolve_executor(cmd_def: Any) -> Callable[[CommandContext], CommandReply] | None:

@@ -1242,15 +1242,25 @@ button.portal-section-title:hover {
 }
 
 /* Keep Show more + Show less pinned at the bottom edge of the Agents scroll viewport while an
-   agent is expanded so collapsing back never requires scrolling past 10+ revealed chats. The
-   downward shadow masks the scroller's 1.25rem bottom padding so no scrolled chat peeks below it. */
+   agent is expanded so collapsing back never requires scrolling past 10+ revealed chats. Match the
+   panel's own opaque veil/noise/art (never a flat dark slab or downward shadow that clips the next
+   agent card below it). */
 .portal-session-more-row[data-expanded='true'] {
   position: sticky;
   bottom: 0;
   z-index: 1;
   border-top: 1px solid var(--portal-sidebar-agent-rule);
-  background: var(--portal-sidebar-background);
-  box-shadow: 0 1.25rem 0 0 var(--portal-sidebar-background);
+  background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background)), var(--artwork-paint);
+  background-color: var(--portal-surface-canvas);
+  background-blend-mode: normal, normal, var(--artwork-blend);
+}
+
+[data-slot='gateway-group'][data-open='true'] .portal-session-more-row[data-expanded='true'] {
+  background:
+    linear-gradient(var(--portal-sidebar-machine-fill), var(--portal-sidebar-machine-fill)),
+    var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background)), var(--artwork-paint);
+  background-color: var(--portal-surface-canvas);
+  background-blend-mode: normal, normal, normal, var(--artwork-blend);
 }
 .portal-session-more {
   display: flex;

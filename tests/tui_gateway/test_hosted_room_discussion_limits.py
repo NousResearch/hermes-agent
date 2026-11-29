@@ -26,20 +26,20 @@ def store_fixture(tmp_path):
     handle.close()
 
 
-def _service(store) -> HostedRoomService:
+def _service(store, profiles: tuple[str, ...] = PROFILES) -> HostedRoomService:
     server = SimpleNamespace(_methods={}, _sessions={}, _sessions_lock=threading.Lock())
     service = HostedRoomService(server, store=store, placement="profile")
-    service.local_profiles = lambda: PROFILES
+    service.local_profiles = lambda: profiles
     return service
 
 
-def _create(service: HostedRoomService, member_count: int) -> None:
+def _create(service: HostedRoomService, member_count: int, profiles: tuple[str, ...] = PROFILES) -> None:
     service.create_room(
         room_id=ROOM_ID,
         name="Budget test",
         members=[
             {"member_id": profile, "profile": profile, "handle": profile}
-            for profile in PROFILES[:member_count]
+            for profile in profiles[:member_count]
         ],
     )
     service.send(
@@ -49,14 +49,16 @@ def _create(service: HostedRoomService, member_count: int) -> None:
     )
 
 
-def _settle(service: HostedRoomService, index: int, text: str = "@everyone next") -> None:
+def _settle(
+    service: HostedRoomService, index: int, text: str = "@everyone next", profiles: tuple[str, ...] = PROFILES,
+) -> None:
     binding = service.bindings()[0]
     queued = driver.list_tasks(service.store, placement=service.placement, room_id=ROOM_ID, status="queued")
     assert len(queued) == 1, f"expected reply {index + 1} to be admitted"
     task = queued[0]
     events = service._events(ROOM_ID)
     # Exercise the same persisted-task reconstruction used after a worker restart.
-    discussion.reconstruct_task_plan(service._room(ROOM_ID), events, task, local_profiles=PROFILES)
+    assert discussion.reconstruct_task_plan(service._room(ROOM_ID), events, task, local_profiles=profiles).identity == task["identity"]
     lease = driver.acquire_lease(
         service.store, placement=service.placement,
         room_id=ROOM_ID,
@@ -255,3 +257,15 @@ def test_lowered_member_limit_keeps_a_larger_room_working(tmp_path, store):
 def test_invalid_member_limit_falls_back_to_the_default(tmp_path, store, value):
     (tmp_path / "config.yaml").write_text(f"hosted_rooms:\n  max_members: {value}\n")
     assert _big_service(store).discussion_limits.max_members == discussion.DEFAULT_MAX_MEMBERS
+
+
+def test_seats_past_the_sixth_survive_restart_reconstruction(tmp_path, store):
+    """Turn ids encode the seat; a raised cap must not strand seats 6+ when tasks are replayed."""
+    profiles = PROFILES + ("seventh", "eighth")
+    (tmp_path / "config.yaml").write_text("hosted_rooms:\n  max_members: 8\n")
+    service = _service(store, profiles)
+    _create(service, len(profiles), profiles)
+    for index in range(len(profiles)):
+        _settle(service, index, profiles=profiles)
+    replies = [e for e in service._events(ROOM_ID) if e["kind"] == "message.member"]
+    assert [e["payload"]["member_index"] for e in replies] == list(range(len(profiles)))

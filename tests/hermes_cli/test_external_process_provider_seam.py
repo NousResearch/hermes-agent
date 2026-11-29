@@ -94,3 +94,36 @@ def test_a_pooled_login_reaches_every_client_of_an_external_process_provider(fak
 
     client, _model = resolve_provider_client("acme-acp", model="acme")
     assert client[1]["api_key"] == "acme-login:/logins/work"
+
+
+def test_a_pool_whose_every_login_is_out_never_falls_back_to_the_cli_default_login(fake_cli):
+    """Every pooled login benched for its usage limit (or signed out) is not "no pool": the placeholder key would start
+    the CLI on its own default login, which is another account or none, and the user would be told to sign in. The
+    runtime refuses with the soonest reset instead, and a pool of signed-out logins says to sign in again."""
+    import time
+
+    from agent.credential_pool import AUTH_TYPE_OAUTH, STATUS_DEAD, STATUS_EXHAUSTED, PooledCredential, load_pool
+    from hermes_cli.auth import resolve_external_process_provider_credentials
+    from hermes_cli.auth_constants import MODEL_RATE_LIMITED_CODE, AuthError
+
+    pool = load_pool("acme-acp")
+    for index, name in enumerate(("work", "home")):
+        pool.add_entry(PooledCredential(
+            provider="acme-acp", id=f"{name}01", label=name, auth_type=AUTH_TYPE_OAUTH, priority=index,
+            source="manual:acme_login", access_token=f"acme-login:/logins/{name}", base_url="acp://acme"))
+    soon = time.time() + 1800
+    for entry_id, reset in (("work01", time.time() + 3600), ("home01", soon)):
+        pool.mark_exhausted_and_rotate(status_code=429, credential_id=entry_id, error_context={"reset_at": reset})
+    assert {e.last_status for e in load_pool("acme-acp").entries()} == {STATUS_EXHAUSTED}
+
+    with pytest.raises(AuthError) as limited:
+        resolve_external_process_provider_credentials("acme-acp")
+    assert limited.value.code == MODEL_RATE_LIMITED_CODE and "cooling down" in str(limited.value)
+
+    for entry in load_pool("acme-acp").entries():
+        load_pool("acme-acp").mark_exhausted_and_rotate(
+            status_code=401, credential_id=entry.id, error_context={"reason": "invalid_token"})
+    assert {e.last_status for e in load_pool("acme-acp").entries()} == {STATUS_DEAD}
+    with pytest.raises(AuthError) as signed_out:
+        resolve_external_process_provider_credentials("acme-acp")
+    assert signed_out.value.relogin_required and "hermes auth list acme-acp" in str(signed_out.value)

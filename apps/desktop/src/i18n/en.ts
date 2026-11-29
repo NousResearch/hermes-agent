@@ -2529,6 +2529,20 @@ export const en: Translations = {
   },
 
   messaging: {
+    catalog: {
+      sectionTitle: 'Available to install',
+      badges: { official: 'Official', verified: 'Verified' },
+      notInstalled: 'Not installed',
+      intro: (name: string) => `${name} is a plugin from the Hermes catalog. Install turns it on, then you can enter its credentials here.`,
+      disclosure: 'Disclosure:',
+      install: 'Install',
+      installing: 'Installing…',
+      installed: (name: string) => `${name} installed`,
+      installedDetail: 'Enter its credentials to connect it.',
+      installFailed: (name: string) => `Could not install ${name}`,
+      lazyOff: 'Automatic plugin installs are off (security.allow_lazy_installs), so Hermes does not install it from here.',
+      runCommand: 'Install it from a terminal:',
+    },
     search: 'Search messaging...',
     statusFilter: {
       all: 'All',
@@ -4146,6 +4160,8 @@ export const en: Translations = {
       messagingPlatforms: 'Messaging platforms'
     },
     approvalMode: {
+      perProfile: 'Per profile',
+      perProfileDescription: 'Approval modes are set per profile. Open a bot or profile to change its mode.',
       title: 'Approval mode',
       ariaLabel: mode => `Approval mode: ${mode}`,
       manual: 'Manual',
@@ -4177,6 +4193,12 @@ export const en: Translations = {
       closeCommandCenter: 'Close Command Center',
       openCommandCenter: 'Open Command Center',
       showTerminal: 'Show terminal',
+      promptCacheLive: 'Cache live',
+      promptCacheCold: 'Cache cold',
+      promptCacheLiveTitle: until =>
+        `Prompt cache is live until ${until} — your next message reuses it, so it costs less and starts faster`,
+      promptCacheColdTitle: 'Prompt cache is cold — your next message re-processes the whole prompt at full price',
+      togglePromptCache: 'Prompt cache',
       hideTerminal: 'Hide terminal',
       gateway: 'Gateway',
       backend: 'Backend',

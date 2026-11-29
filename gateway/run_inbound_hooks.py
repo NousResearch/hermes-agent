@@ -134,6 +134,14 @@ class GatewayInboundHooksMixin:
         qc = (cfg.get("quick_commands") if isinstance(cfg, dict) else getattr(cfg, "quick_commands", None)) or {}
         return qc if isinstance(qc, dict) else {}
 
+    def _hm_quick_command(self, command: Optional[str]) -> tuple[Optional[str], Optional[dict]]:
+        """The quick command typed as *command* → ``(registered name, entry)``; ``(command, None)``
+        when none. The exact spelling wins, so ``/report_now`` never runs a sibling ``report-now``."""
+        from hermes_cli.commands import registered_command_key
+        quick = self._hm_quick_commands()
+        key = registered_command_key(quick, command) if command else None
+        return (key, quick[key]) if key is not None else (command, None)
+
     @staticmethod
     def _hm_expand_alias_quick_command(event: MessageEvent, qcmd: dict) -> Optional[str]:
         """Rewrite ``event.text`` to an alias quick command's target; returns the new command name."""
@@ -247,14 +255,14 @@ class GatewayInboundHooksMixin:
             return True, t("gateway.busy.drain_rejected_new_work", action=self._status_action_gerund()), command
 
         # User-defined quick commands (bypass agent loop, no LLM call)
-        qcmd = self._hm_quick_commands().get(command) if command else None
+        command, qcmd = self._hm_quick_command(command)
         if qcmd is not None:
             # Quick commands are slash capabilities too — and type:exec ones run a shell command in
             # the gateway process. They are never in the registry, so the early gate never fires for
             # them; apply the same admin/user policy to the raw typed name here.
             # The early gate above only fires for registry-known commands, so quick commands (never in the
             # registry) would otherwise reach this dispatch sink unchecked. (#44727)
-            _denied = self._check_slash_access(source, command)
+            _denied = self._check_slash_access(source, command.lower())  # the allowlist is stored lowercase
             if _denied is not None:
                 return True, _denied, command
             qtype = qcmd.get("type")
@@ -280,13 +288,17 @@ class GatewayInboundHooksMixin:
     ) -> tuple[bool, Optional[str], Optional[str]]:
         """Plugin-registered slash command *command* → ``(handled, result, command)``. No quick
         commands: a local session resolves those in its own profile before calling this."""
-        # Underscores normalize to hyphens so Telegram's underscored autocomplete form matches
-        # plugin commands registered with hyphens.
+        # The exact registered name first, then `_`/`-` folding (Telegram's underscored autocomplete
+        # form reaches a hyphen-registered plugin command).
         if command:
             try:
-                from hermes_cli.plugins import get_plugin_command_handler
-                plugin_handler = get_plugin_command_handler(command.replace("_", "-"))
+                from hermes_cli.plugins import get_plugin_command_handler, registered_plugin_command
+                registered = registered_plugin_command(command)
+                plugin_handler = get_plugin_command_handler(registered) if registered else None
                 if plugin_handler:
+                    # The early gate only knows exact names: gate the registered one `/my-tool` resolved to.
+                    if (denied := self._check_slash_access(source, registered)) is not None:
+                        return True, denied, command
                     return True, await self._hm_run_plugin_handler(plugin_handler, event, source), command
             except Exception as e:
                 logger.warning("Plugin command dispatch failed: %s", e, exc_info=True)

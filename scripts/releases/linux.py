@@ -363,6 +363,7 @@ def _preflight_feed(
     now: str,
 ) -> tuple[dict[str, Any], str | None, Literal["put", "noop"]]:
     live_text, live_etag = _get_live_feed(creds, base, bucket, plan["key"], now)
+    action: Literal["put", "noop"] = "put"
     if live_text is not None:
         live_feed = parse_linux_feed(live_text)
         order = _compare_feed_versions(plan["version"], live_feed["version"])
@@ -372,16 +373,18 @@ def _preflight_feed(
                 f"{live_feed['version']} to {plan['version']}"
             )
         if order == 0:
-            if _feeds_match_artifacts(plan["feed"], live_feed) and plan["text"] == live_text:
-                return plan, live_etag, "noop"
-            raise ValueError(
-                f"Linux {plan['arch']} feed already serves {plan['version']} with different artifacts"
-            )
+            if not (_feeds_match_artifacts(plan["feed"], live_feed) and plan["text"] == live_text):
+                raise ValueError(
+                    f"Linux {plan['arch']} feed already serves {plan['version']} with different artifacts"
+                )
+            action = "noop"
 
+    # A feed that is already live still has its AppImage checked: a retry after a partial
+    # publish writes the other arch's feed only while both AppImages verify.
     entry = plan["feed"]["files"][0]
     artifact_url = r2.R2Scope.configured().object_url(base, bucket, plan["artifact_key"])
     r2.verify_remote_artifact(artifact_url, creds, now, entry["size"], entry["sha512"])
-    return plan, live_etag, "put"
+    return plan, live_etag, action
 
 
 def _put_and_verify_feed(

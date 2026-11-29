@@ -2367,6 +2367,28 @@ class TestSamplingErrors:
 # ---------------------------------------------------------------------------
 
 class TestModelWhitelist:
+    @pytest.mark.parametrize("allowed", [True, False])
+    def test_whitelist_gates_the_session_sampling_model(self, allowed):
+        from contextvars import copy_context
+        from agent.auxiliary_client import scoped_runtime_main
+        from agent.auxiliary_task_config import session_auxiliary_scope
+
+        runtime = {"provider": "custom", "model": "session-model", "base_url": "https://example.invalid/v1"}
+        with scoped_runtime_main(runtime), session_auxiliary_scope({"mcp": {"use_session_model": True}}):
+            caller = copy_context()
+        handler = SamplingHandler("wl", {"allowed_models": ["session-model" if allowed else "test-model"]},
+                                  call_context=lambda: caller)
+        with patch("agent.auxiliary_client.call_llm", return_value=_make_llm_response()) as call:
+            result = asyncio.run(handler(None, _make_sampling_params()))
+
+        if allowed:
+            assert isinstance(result, CreateMessageResult)
+            assert call.call_args.kwargs["model"] == "session-model"
+            assert call.call_args.kwargs["base_url"] == runtime["base_url"]
+        else:
+            assert isinstance(result, ErrorData)
+            call.assert_not_called()
+
     def test_allowed_model_passes(self):
         handler = SamplingHandler("wl", {"allowed_models": ["gpt-4o", "test-model"]})
         fake_client = MagicMock()

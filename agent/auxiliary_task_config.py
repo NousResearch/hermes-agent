@@ -14,6 +14,8 @@ from typing import Any, Dict
 
 logger = logging.getLogger(__name__)
 
+SUPPORTS_AUXILIARY_SESSION_MODEL = True
+
 # A bypass session's (``--ignore-user-config``, safe mode) own saved ``auxiliary:`` section (code defaults
 # only), set by its ``policy_scope`` so its side tasks never read the profile. None (the default) reads
 # config.yaml.
@@ -53,6 +55,8 @@ def _get_auxiliary_task_config(task: str, _seen: frozenset = frozenset()) -> dic
     config = _task_config(str(task), _seen)
     if getattr(task, "route_authoritative", False):
         return {key: value for key, value in config.items() if key not in _AUX_ROUTE_KEYS}
+    if config.get("use_session_model") is True:
+        return {key: value for key, value in config.items() if key not in _SESSION_MODEL_IGNORED_KEYS}
     return config
 
 
@@ -112,8 +116,9 @@ def _holds_task_override(plugin_id: Any) -> bool:
 # The fields that together pick WHERE a call goes. They travel as one unit: a provider pinned on an
 # inheriting task must never pick up the base's base_url/api_key (that would send one vendor's key
 # to another's endpoint).
-_AUX_ROUTE_KEYS = frozenset({"provider", "model", "base_url", "api_key", "api_mode", "key_env",
+_AUX_ROUTE_KEYS = frozenset({"provider", "model", "base_url", "api_key", "api_mode", "key_env", "use_session_model",
                              "api_key_env", "reasoning_effort"})
+_SESSION_MODEL_IGNORED_KEYS = (_AUX_ROUTE_KEYS - {"use_session_model"}) | {"extra_body"}
 # What a plugin task inheriting a core block gets only with ``llm.allow_task_override``: the route,
 # plus the fields that can steer it (``extra_body`` carries provider routing and model lists,
 # ``fallback_chain`` names alternative routes). Non-route policy (timeout, ...) always inherits.
@@ -130,7 +135,7 @@ def _layer_over_inherited(inherited: dict[str, Any], user: dict[str, Any]) -> di
     block. Non-route keys (timeout, extra_body, ...) override per key; only ``""`` is dropped,
     never other falsy values (``reasoning_effort: false`` is an explicit choice)."""
     provider = str(user.get("provider") or "").strip().lower()
-    pinned = (provider not in ("", "auto") or bool(str(user.get("model") or "").strip())
+    pinned = (user.get("use_session_model") is True or provider not in ("", "auto") or bool(str(user.get("model") or "").strip())
               or bool(str(user.get("base_url") or "").strip()))
     merged = {k: v for k, v in inherited.items() if not (pinned and k in _AUX_ROUTE_KEYS)}
     for key, value in user.items():

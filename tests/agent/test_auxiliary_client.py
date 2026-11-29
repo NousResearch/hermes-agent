@@ -82,6 +82,19 @@ def _clean_env(monkeypatch):
 
 
 class TestResolveTaskProviderModel:
+    @pytest.mark.parametrize("task", ["compression", "title_generation", "vision", "mcp", "curator"])
+    def test_session_model_uses_live_route_without_changing_auto(self, monkeypatch, task):
+        cfg = {"provider": "auto", "use_session_model": True}
+        monkeypatch.setattr("agent.auxiliary_client._get_auxiliary_task_config", lambda _: cfg)
+        runtime = {"provider": "anthropic", "model": "session-model", "base_url": "https://example.invalid",
+                   "api_key": "session-key", "api_mode": "anthropic_messages"}
+        assert _resolve_task_provider_model(task, main_runtime=runtime) == (
+            "anthropic", "session-model", "https://example.invalid", "session-key", "anthropic_messages",
+        )
+        assert _resolve_task_provider_model(task, main_runtime={}) == ("auto", None, None, None, None)
+        cfg.pop("use_session_model")
+        assert _resolve_task_provider_model(task, main_runtime=runtime) == ("auto", None, None, None, None)
+
     @pytest.mark.parametrize(
         "provider",
         [

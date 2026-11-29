@@ -169,8 +169,40 @@
 .workflows-tray-heading h2 { min-width: 0; overflow-wrap: anywhere; font-size: 1.125rem; }
 .workflows-page button.workflows-close { font-size: 1.125rem; line-height: 1; inline-size: 2.25rem; flex: none; }
 .workflows-tray-content { overflow: auto; overscroll-behavior: contain; padding: 1rem 1.125rem 1.25rem; }
-.workflows-step-tabs { gap: 1rem; }
-.workflows-step-tabs [role=tablist] { align-self: start; max-inline-size: 100%; }
+.workflows-step-tabs { display: grid; gap: 1rem; min-inline-size: 0; }
+.workflows-tabs-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .375rem;
+  padding: .3125rem;
+  border: 1px solid var(--dt-border);
+  border-radius: .625rem;
+  background: var(--dt-background);
+}
+.workflows-tabs-list [role=tab] {
+  flex: 1 0 auto;
+  min-block-size: 2.25rem;
+  padding: .375rem .625rem;
+  border: 1px solid var(--dt-border);
+  border-radius: .375rem;
+  background: var(--ui-bg-elevated);
+  color: var(--dt-foreground);
+  font-size: .875rem;
+  font-weight: 550;
+  line-height: 1.25;
+  cursor: pointer;
+}
+.workflows-tabs-list [role=tab]:hover {
+  border-color: var(--dt-ring);
+  background: var(--dt-accent);
+}
+.workflows-tabs-list [role=tab][aria-selected=true] {
+  border-color: var(--dt-primary-solid);
+  background: var(--dt-primary-solid);
+  color: var(--dt-primary-solid-foreground);
+  font-weight: 650;
+}
+.workflows-tabs-list [role=tab]:focus-visible { outline: 2px solid var(--dt-ring); outline-offset: 2px; }
 .workflows-step-tabs [role=tabpanel][data-state=inactive] { display: none; }
 .workflows-step-tabs [role=tabpanel] { min-width: 0; }
 .workflows-inspector, .workflows-script-editor, .workflows-script-import { display: grid; align-content: start; gap: .875rem; min-width: 0; }
@@ -221,15 +253,4 @@
 @media (prefers-reduced-motion: reduce) { .workflows-tray { transition: none; } }
 @container workflows (width < 52rem) {
   .workflows-navigation { inset-block-end: 4.5rem; }
-}
-
-.workflows-tabs-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: .25rem;
-}
-
-.workflows-tabs-list button[data-state='active'] {
-  color: var(--dt-accent);
-  border-color: currentColor;
 }

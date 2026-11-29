@@ -23,21 +23,3 @@
   min-block-size: 0;
   overflow: hidden;
 }
-
-.dashboard-workflows .workflows-tabs-list [role=tab] {
-  padding: .35rem .65rem;
-  border: 1px solid transparent;
-  border-radius: .375rem;
-  color: var(--ui-text-secondary);
-}
-
-.dashboard-workflows .workflows-tabs-list [data-state=active] {
-  border-color: var(--dt-border);
-  background: var(--dt-accent);
-  color: var(--dt-foreground);
-}
-
-.dashboard-workflows .workflows-tabs-list [role=tab]:focus-visible {
-  outline: 2px solid var(--dt-ring);
-  outline-offset: 2px;
-}

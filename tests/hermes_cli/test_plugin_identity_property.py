@@ -43,8 +43,9 @@ def _spellings(p: str) -> list[str]:
             f"team/{p}", f"my-{p}", f"{p}-team", "unrelated", f" {p}"]
 
 
-# (relative dir, manifest name) per tree; ``{p}`` is the plugin's catalog name. A ``None`` name is a tree
-# without a manifest; a trailing ``!`` marks a folder nobody can read.
+# (relative dir, manifest name) per tree; ``{p}`` is the plugin's catalog name, ``{old}`` its first core-era key
+# (``old-{p}`` for a plugin core never shipped). A ``None`` name is a tree without a manifest; a trailing ``!``
+# marks a folder nobody can read.
 _SHAPES = {
     "catalog": [("{p}", "{p}")],
     "fork-at-core-path": [("platforms/{p}", "my-{p}")],
@@ -57,13 +58,17 @@ _SHAPES = {
     "manifestless": [("{p}", None)],
     "catalog+unreadable": [("{p}", "{p}"), ("zz-broken!", "zz-broken")],
     "impostor": [("other-{p}", "{p}")],
+    # The home's own manifest-less dir at the core-era key beside the catalog copy: PM selects the own dir by its
+    # path, never in place of the catalog tree the loader loads under that key.
+    "catalog+own-dir-at-old-key": [("{p}", "{p}"), ("{old}", None)],
 }
 
 
 def _install(home: Path, shape: str, plugin: str) -> list[Path]:
     trees = []
+    old = (_old_names(plugin) or [f"old-{plugin}"])[0]
     for rel, name in _SHAPES[shape]:
-        tree = home / "plugins" / rel.format(p=plugin).rstrip("!")
+        tree = home / "plugins" / rel.format(p=plugin, old=old).rstrip("!")
         tree.mkdir(parents=True, exist_ok=True)
         if name is not None:
             (tree / "plugin.yaml").write_text(f"name: {name.format(p=plugin)}\n", encoding="utf-8")
@@ -105,7 +110,8 @@ def _evicted(entries: list, tree: Path) -> tuple[list, list]:
 
 
 def _check(home: Path, row, entry, plugin: str, enabled: list, disabled: list, trees: list) -> list:
-    from hermes_cli import default_plugins, left_core_migration as lcm, plugins_cmd
+    from hermes_cli import default_plugins, plugins_cmd
+    from hermes_cli.left_core_migration import homes as lcm_homes
     from hermes_cli.memory_provider_migration import _failure_stamp
     from hermes_cli.plugin_identity import installed_trees, registry_key
     from hermes_cli.plugins_discovery import scan_directory
@@ -142,15 +148,15 @@ def _check(home: Path, row, entry, plugin: str, enabled: list, disabled: list, t
     if catalog_tree in loader:
         # Left unfinished by an automatic installer: only the user's own choice settles it.
         chose = loader[catalog_tree] != "off"
-        stamp = _failure_stamp(home, default_plugins._attempt(entry))
+        stamp = _failure_stamp(home, default_plugins._attempt(entry.name))
         stamp.parent.mkdir(parents=True, exist_ok=True)
         stamp.write_text("")
         if default_plugins._settled(home, entry) != chose:
             failures.append(("_settled", not chose))
         if row is not None:
-            lcm._placed(home, plugin).parent.mkdir(parents=True, exist_ok=True)
-            lcm._placed(home, plugin).write_text("")
-            if lcm._installed_for_good(home, plugin) != chose:
+            lcm_homes._placed(home, plugin).parent.mkdir(parents=True, exist_ok=True)
+            lcm_homes._placed(home, plugin).write_text("")
+            if lcm_homes._installed_for_good(home, plugin) != chose:
                 failures.append(("_installed_for_good", not chose))
     return failures
 
@@ -178,6 +184,8 @@ def test_every_plugin_list_reader_gives_the_loaders_verdict(tmp_path, monkeypatc
         ("catalog+unreadable", [p], []), ("catalog+unreadable", [], []),  # an unreadable unrelated folder
         ("impostor", [p], []),  # a flat folder claiming a bundled key from another directory name
         ("catalog+nested-same-name", [p], []),  # evicting one of two same-named trees keeps the other on
+        # the home's own dir at the core-era key never displaces the catalog plugin that key loads
+        ("catalog+own-dir-at-old-key", [old[0]], []), ("catalog+own-dir-at-old-key", [old[0]], [p]),
     ]
     failures = []
     for i in range(_CASES):

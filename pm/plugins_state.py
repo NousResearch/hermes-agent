@@ -5,6 +5,7 @@ Plugin admission owns writes; discovery never edits a profile's selection.
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 from typing import Any, Optional
 import logging
@@ -23,17 +24,17 @@ def _profiles_root() -> Path:
 
 
 def _selection_readers(config_path: Path):
-    """``(version(path), read(path))`` for a home's selection. PM's dependency runtime reads the
-    LOCAL file it publishes to and compare-and-swaps (``pm.publication``): it has neither the
-    remote config backend's client nor the plane credential, so a remote deployment never fails
-    PM closed there. Every other process reads through the selected config backend; a file
-    deployment never asks whether this is PM's runtime (the selector is all it needs)."""
+    """``(version(path), read(path), local)`` for a home's selection; *local*: it is read from the file at
+    *path*. PM's dependency runtime reads the LOCAL file it publishes to and compare-and-swaps
+    (``pm.publication``): it has neither the remote config backend's client nor the plane credential, so a
+    remote deployment never fails PM closed there. Every other process reads through the selected config
+    backend; a file deployment never asks whether this is PM's runtime (the selector is all it needs)."""
     import os
 
     from hermes_cli import config_backend
 
     if os.environ.get(config_backend.BACKEND_ENV, "").strip().lower() in ("", "file"):
-        return config_backend.config_version, config_backend.read_config_doc
+        return config_backend.config_version, config_backend.read_config_doc, True
     from pm.package import InstallError
     from pm.runtime import is_runtime
     try:
@@ -41,9 +42,16 @@ def _selection_readers(config_path: Path):
     except InstallError:  # an application process whose packaged PM runtime is damaged: not PM's runtime
         in_runtime = False
     if not in_runtime:
-        return config_backend.config_version, config_backend.read_config_doc
+        return config_backend.config_version, config_backend.read_config_doc, False
     backend, home = config_backend.local_file_layer(config_path)
-    return (lambda _path: backend.version(home)), (lambda _path: backend.read_user_doc(home))
+    return (lambda _path: backend.version(home)), (lambda _path: backend.read_user_doc(home)), True
+
+
+def _bytes_or_none(path: Path) -> Optional[bytes]:
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
 
 
 def read_home_selection(home: Path) -> Optional[dict[str, Any]]:
@@ -54,7 +62,7 @@ def read_home_selection(home: Path) -> Optional[dict[str, Any]]:
     empty YAML is an explicit empty configuration, as in the CLI loader.
     """
     config_path = home / "config.yaml"
-    config_version, read_config_doc = _selection_readers(config_path)
+    config_version, read_config_doc, local = _selection_readers(config_path)
     # Stat before the YAML stack: a home without config needs none (PM's own runtime tree has none).
     # Only a missing file means "no config"; a symlink loop or permission error still refuses.
     try:
@@ -63,6 +71,29 @@ def read_home_selection(home: Path) -> Optional[dict[str, Any]]:
         return None
     except OSError as exc:
         raise ValueError(f"could not read plugin selection: {config_path}") from exc
+    if not local:  # a remote config backend: no file to key a parse on
+        return _parse_home_selection(config_path, read_config_doc)
+    seen = _bytes_or_none(config_path)
+    cached = _SELECTIONS.get(config_path)
+    if seen is not None and cached is not None and cached[0] == seen:
+        return copy.deepcopy(cached[1])
+    config = _parse_home_selection(config_path, read_config_doc)
+    if config is not None and seen is not None and _bytes_or_none(config_path) == seen:  # the parse is of *seen*
+        if len(_SELECTIONS) >= _SELECTIONS_MAX:
+            _SELECTIONS.clear()
+        _SELECTIONS[config_path] = (seen, copy.deepcopy(config))
+    return config
+
+
+# config.yaml path -> (the bytes parsed, validated selection). Every PM request reads every home's selection, and a
+# worker serving a whole default-plugins pass (pm.client.one_worker) sends one or two requests per home: re-parsing
+# each unchanged config.yaml per request made the pass quadratic in the profile count.
+_SELECTIONS: dict[Path, tuple[bytes, dict[str, Any]]] = {}
+_SELECTIONS_MAX = 1024
+
+
+def _parse_home_selection(config_path: Path, read_config_doc) -> Optional[dict[str, Any]]:
+    """:func:`read_home_selection`'s parse and validation of *config_path* (None: it vanished)."""
     # Missing YAML support is a broken runtime, not an empty plugin selection.
     from ruamel.yaml.error import YAMLError
     try:
@@ -95,12 +126,13 @@ def read_home_selection(home: Path) -> Optional[dict[str, Any]]:
 def _enabled_from_config(config: dict[str, Any], plugins_dir: Optional[Path] = None,
                          installing: Path | None = None) -> list[tuple[str, Optional[Path]]]:
     """``(entry, tree)`` for every plugin *config*'s ``plugins.enabled`` turns on in *plugins_dir*, in config
-    order. Each entry is resolved to the installed trees discovery loads for it, and each tree is kept unless
-    ``plugins.disabled`` names it: both by the loader's own rule (``hermes_cli.plugin_identity``), so a fork,
-    a nested copy or a core-era key gets the verdict the loader gives it. ``tree`` is ``None`` for an entry no
-    installed tree answers to (a bundled plugin, a staged install, a manifest-less tree): the caller resolves
-    it by path (``pm.workspace.selected_plugin_dir``), judged by the identity its name gives."""
-    from hermes_cli.plugin_identity import installed_trees, plugin_identity, plugin_listed
+    order. Each entry is resolved to the installed trees discovery loads for it and the dir it names by path in
+    *plugins_dir* (``plugin_identity.path_tree``: a manifest-less or staged tree, the home's own ``<entry>``
+    before a core-era key's catalog dir), and each tree is kept unless ``plugins.disabled`` names it: all by the
+    loader's own rule (``hermes_cli.plugin_identity``), so a fork, a nested copy or a core-era key gets the
+    verdict the loader gives it. ``tree`` is ``None`` for an entry nothing in *plugins_dir* answers to (a bundled
+    plugin): the caller resolves it (``pm.workspace.selected_plugin_dir``), judged by the identity its name gives."""
+    from hermes_cli.plugin_identity import installed_trees, path_tree, plugin_identity, plugin_listed
     plugins_cfg = config.get("plugins")
     if not isinstance(plugins_cfg, dict):
         return []
@@ -115,6 +147,8 @@ def _enabled_from_config(config: dict[str, Any], plugins_dir: Optional[Path] = N
     out: list[tuple[str, Optional[Path]]] = []
     for name in dict.fromkeys(n for n in enabled if isinstance(n, str) and n.strip()):
         hits = [(tree, identity) for tree, identity in trees.items() if name in identity]
+        by_path = path_tree(plugins_dir, name, trees) if plugins_dir is not None else None
+        hits += [by_path] if by_path is not None else []
         if not hits:
             from hermes_cli.left_core_migration import legacy_plugin_alias
             if not plugin_listed(plugin_identity(legacy_plugin_alias(name) or name, name), disabled):
@@ -180,26 +214,28 @@ def enabled_selection(*, proposed_home=None, enabled=None, disabled=None, instal
     plugins.enabled — without this, a provider's dep plugin never joins
     the union. Admission refuses a conflicting candidate without changing
     the active environment or disabling an existing provider."""
+    from hermes_cli.plugin_identity import one_bundled_walk
     out: dict[Path, list[tuple[str, Optional[Path]]]] = {}
     homes = dependency_homes()
-    for home in homes:
-        # ONE parse per home feeds both queries (enabled + provider).
-        try:
-            config = read_home_selection(home)
-        except ValueError as exc:
-            if not skip_invalid_secondary or home == homes[0]:
-                raise
-            LOG.warning("Skipping broken secondary profile %s during dependency verification: %s", home, exc)
-            continue
-        config = config or {}
-        if proposed_home is not None and home.resolve() == Path(proposed_home).resolve():
-            config = {**config, "plugins": {"enabled": list(enabled or ()), "disabled": list(disabled or ())}}
-        selected = _enabled_from_config(config, home / "plugins", installing)
-        provider = _provider_from_config(home, config, installing=installing)
-        if provider and provider not in {name for name, _tree in selected}:
-            selected.append((provider, None))
-        if selected:
-            out[home / "plugins"] = selected
+    with one_bundled_walk():  # every home's flat trees are judged against one walk of the bundled dir
+        for home in homes:
+            # ONE parse per home feeds both queries (enabled + provider).
+            try:
+                config = read_home_selection(home)
+            except ValueError as exc:
+                if not skip_invalid_secondary or home == homes[0]:
+                    raise
+                LOG.warning("Skipping broken secondary profile %s during dependency verification: %s", home, exc)
+                continue
+            config = config or {}
+            if proposed_home is not None and home.resolve() == Path(proposed_home).resolve():
+                config = {**config, "plugins": {"enabled": list(enabled or ()), "disabled": list(disabled or ())}}
+            selected = _enabled_from_config(config, home / "plugins", installing)
+            provider = _provider_from_config(home, config, installing=installing)
+            if provider and provider not in {name for name, _tree in selected}:
+                selected.append((provider, None))
+            if selected:
+                out[home / "plugins"] = selected
     return out
 
 

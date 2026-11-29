@@ -2577,8 +2577,8 @@ def _profile_seeds_pool(provider: str) -> bool:
 
 
 def _seed_qwen_singleton(seed: _Seeder) -> None:
-    # Qwen OAuth tokens live in ~/.qwen/oauth_creds.json (written by the Qwen
-    # CLI). refresh_if_expiring=False avoids network calls during pool loading.
+    # Qwen OAuth tokens live in ~/.qwen/oauth_creds.json (written by older Qwen
+    # CLI versions). refresh_if_expiring=False avoids network calls during pool loading.
     try:
         from hermes_cli.auth import resolve_qwen_runtime_credentials
         creds = resolve_qwen_runtime_credentials(refresh_if_expiring=False)

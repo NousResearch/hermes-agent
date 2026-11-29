@@ -13,7 +13,7 @@ from agent.i18n import t
 
 # Bar order; the meaning of each is ``cli.status_bar.legend_<field>``.
 _LEGEND_FIELDS = (
-    "model", "context_detail", "context_pct", "cache_hit", "latency", "tps", "compressions",
+    "model", "context_detail", "context_pct", "cache_hit", "cache_state", "latency", "tps", "compressions",
     "bg_tasks", "bg_processes", "bg_subagents", "plugin_badges", "goal", "git_branch", "duration",
     "prompt_elapsed", "idle_since", "focus", "yolo", "total_tokens", "stash", "battery", "title")
 
@@ -44,7 +44,7 @@ def _samples() -> dict[str, str]:
     timers = f"{bar._format_prompt_elapsed(None, 12.0, live=True)} · {bar._format_prompt_elapsed(None, 63.0)}"
     return {
         "model": "☤ claude-sonnet-4", "context_detail": "~15.7K/1M", "context_pct": "[██░░░░░░░░] 21%",
-        "cache_hit": "◎ 48.4%", "latency": "◷ " + t("cli.status_bar.latency_label", value="4.8"),
+        "cache_hit": "◎ 48.4%", "cache_state": f"{t('cli.status_bar.cache_live')} 4m", "latency": "◷ " + t("cli.status_bar.latency_label", value="4.8"),
         "tps": "↑ " + t("cli.status_bar.velocity_label", value="55"), "compressions": "🗜️ 2",
         "bg_tasks": "▶ 1", "bg_processes": "⚙ 1", "bg_subagents": "⛓ 2",
         "plugin_badges": "◈ live",

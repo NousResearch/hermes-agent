@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 import hermes_cli.left_core_migration as lcm
+from hermes_cli.left_core_migration import migrate as lcm_migrate
 
 _BOT_ENV = "WECOM_BOT_ID=b\nWECOM_SECRET=s\n"
 _CALLBACK_ENV = "WECOM_CALLBACK_CORP_ID=c\nWECOM_CALLBACK_CORP_SECRET=s\n"
@@ -22,7 +23,7 @@ _CORE_ERA = "_config_version: 54\n"  # a config.yaml from before v55: the proof 
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
-    monkeypatch.setattr(lcm, "_attempted", set())
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
     for name in ("WECOM_BOT_ID", "WECOM_SECRET", "WECOM_CALLBACK_CORP_ID", "WECOM_CALLBACK_CORP_SECRET"):
         monkeypatch.delenv(name, raising=False)
     import hermes_cli.memory_provider_migration as mpm
@@ -144,7 +145,7 @@ def test_a_home_that_cannot_prove_it_ran_core_wecom_is_told_the_install_command(
     home = _home(tmp_path, env=_BOT_ENV + _CALLBACK_ENV, config=config)
     for _ in range(2):
         said = []
-        lcm._attempted.clear()
+        lcm_migrate._attempted.clear()
         (home / "cache" / "left-core.failed-wecom").unlink(missing_ok=True)
         assert lcm.migrate_home(home, install=lambda name: pytest.fail("Labs code is installed only when asked"),
                                 say=said.append) == []

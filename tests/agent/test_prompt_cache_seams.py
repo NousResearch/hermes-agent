@@ -123,13 +123,16 @@ def test_registry_matches_exact_text_only_and_ignores_blank():
     assert not is_cache_seam(None)
 
 
-def test_registry_is_bounded_and_keeps_the_newest():
-    for n in range(prompt_cache_boundary._MAX_SEAMS + 5):
-        register_cache_seam(f"seam {n}")
-    assert len(prompt_cache_boundary._seams) == prompt_cache_boundary._MAX_SEAMS
-    assert not is_cache_seam("seam 0")
-    assert is_cache_seam(f"seam {prompt_cache_boundary._MAX_SEAMS + 4}")
-    assert sum(prompt_cache_boundary._seam_lengths.values()) == prompt_cache_boundary._MAX_SEAMS
+def test_dict_has_no_hidden_bound_and_clear_forgets_every_key():
+    # A plain dict: the caller owns the keys, so nothing is silently evicted.
+    for n in range(80):
+        register_cache_seam(f"seam {n}", owner=f"engine-{n % 2}")
+    assert len(prompt_cache_boundary.CACHE_SEAMS) == 80
+    assert is_cache_seam("seam 0")
+    assert prompt_cache_boundary.CACHE_SEAMS["seam 79"] == "engine-1"
+    clear_cache_seams()
+    assert not is_cache_seam("seam 79")
+    assert prompt_cache_boundary.CACHE_SEAMS == {}
 
 
 # ── Layout ──────────────────────────────────────────────────────────────────

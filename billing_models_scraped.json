@@ -1,0 +1,83 @@
+{
+  "_meta": {
+    "scraped_at": "2026-11-29",
+    "unit": "USD per 1M tokens unless stated",
+    "sources": {
+      "anthropic": "https://docs.anthropic.com/en/docs/about-claude/pricing and https://claude.com/pricing#api",
+      "codex": "https://learn.chatgpt.com/docs/pricing and https://developers.openai.com/codex/pricing/",
+      "openai_api": "https://openai.com/api/pricing/",
+      "nous": "https://portal.nousresearch.com/info",
+      "openrouter": "https://openrouter.ai/pricing"
+    }
+  },
+  "anthropic": {
+    "rule": "A request pays cache-read for leading tokens also sent in the previous request and the 5-minute cache-write price for the rest. A model with tiers picks the tier from the WHOLE prompt (cache reads and writes count toward it); up_to is inclusive. 5m write is 1.25x input; 1h write is 2x input; cache hits are 0.1x input (0.05x for Opus 5.5 and Fable 5.2). Caching pays back after 1 read (5m) or 2 reads (1h).",
+    "models": {
+      "claude-fable-5-2": {"input": 8.00, "output": 40.00, "cache_read": 0.20, "cache_write_5m": 10.00, "cache_write_1h": 16.00},
+      "claude-opus-5-5": {"input": 4.00, "output": 20.00, "cache_read": 0.20, "cache_write_5m": 5.00, "cache_write_1h": 8.00},
+      "claude-sonnet-5-5": {"input": 2.00, "output": 10.00, "cache_read": 0.10, "cache_write_5m": 2.50, "cache_write_1h": 4.00},
+      "claude-haiku-5-5": {
+        "tier_rule": "Whole prompt including cache reads; up_to inclusive; every rate 5x above 100,000 tokens",
+        "tiers": [
+          {"up_to": 100000, "input": 0.10, "output": 0.50, "cache_read": 0.01, "cache_write_5m": 0.125, "cache_write_1h": 0.20},
+          {"up_to": null, "input": 0.50, "output": 2.50, "cache_read": 0.05, "cache_write_5m": 0.625, "cache_write_1h": 1.00}
+        ]
+      },
+      "claude-fable-5-1": {"input": 10.00, "output": 50.00, "cache_read": 0.25, "cache_write_5m": 12.50},
+      "claude-haiku-4-5": {"input": 1.00, "output": 5.00, "cache_read": 0.10, "cache_write_5m": 1.25},
+      "claude-sonnet-5": {"input": 2.00, "output": 10.00, "cache_read": 0.20, "cache_write_5m": 2.50},
+      "claude-opus-5": {"input": 5.00, "output": 25.00, "cache_read": 0.50, "cache_write_5m": 6.25},
+      "claude-fable-5": {"input": 10.00, "output": 50.00, "cache_read": 1.00, "cache_write_5m": 12.50},
+      "claude-opus-4-8": {"input": 5.00, "output": 25.00, "cache_read": 0.50, "cache_write_5m": 6.25},
+      "claude-opus-4-7": {"input": 5.00, "output": 25.00, "cache_read": 0.50, "cache_write_5m": 6.25},
+      "claude-opus-4-6": {"input": 5.00, "output": 25.00, "cache_read": 0.50, "cache_write_5m": 6.25},
+      "claude-opus-4-5": {"input": 5.00, "output": 25.00, "cache_read": 0.50, "cache_write_5m": 6.25},
+      "claude-sonnet-4-6": {"input": 3.00, "output": 15.00, "cache_read": 0.30, "cache_write_5m": 3.75},
+      "claude-sonnet-4-5": {"input": 3.00, "output": 15.00, "cache_read": 0.30, "cache_write_5m": 3.75}
+    },
+    "features": {
+      "batch": "50% off",
+      "data_residency": "US-only inference at 1.1x input and output",
+      "fast_mode": "2x standard pricing for Opus 5.5 and Fable 5.2, full context window",
+      "long_context": "1M tokens at standard rates for 4.6+ except Haiku 5.5",
+      "web_search": "$10 per 1,000 searches plus standard token costs",
+      "managed_agents": "$0.08 per session-hour active runtime",
+      "code_execution": "$0.05 per hour per container after 50 free hours/day org-wide",
+      "bash_tool_tokens": "325 for 4.7+/Mythos, 244 for 4.6 and earlier",
+      "tool_use_tokens_auto_none": 286,
+      "tool_use_tokens_any_tool": 406
+    }
+  },
+  "codex": {
+    "rule": "ChatGPT Work and Codex share plan/credits. API-key sessions bill at OpenAI API pricing, not the subscription allowance. Codex credit billing has no separate cache-write charge.",
+    "credit_rates_per_1m": {
+      "gpt-6-2-astra": [200, 10, 1000], "gpt-6-astra": [250, 25, 1250],
+      "gpt-6-2-sol": [50, 2.5, 250], "gpt-6-1-sol": [50, 2.5, 250],
+      "gpt-6-1-terra": [25, 1.25, 125], "gpt-6-sol": [50, 5, 250], "gpt-6-luna": [2.5, 0.25, 12.5],
+      "gpt-5-6-sol": [100, 10, 500], "gpt-5-6-terra": [50, 5, 300], "gpt-5-6-luna": [5, 0.5, 30]
+    },
+    "usd_rate": {"gpt-6-2-astra": [8.00, 0.40, 40.00], "gpt-6-2-sol": [2.00, 0.10, 10.00]},
+    "speed_multipliers": {"fast": [2, 2.5], "ultrafast": [6, 8]},
+    "voice": "$0.05/minute (1.25 credits/min on credit billing)"
+  },
+  "openai_api": {
+    "standard_under_272k": {
+      "gpt-6-2-astra": [8.00, 0.40, 40.00], "gpt-6-2-sol": [2.00, 0.10, 10.00],
+      "gpt-6-1-terra": [1.00, 0.05, 5.00], "gpt-6-luna": [0.10, 0.01, 0.50]
+    },
+    "features": {"batch": "50% off", "data_residency": "+10%", "web_search": "$10/1k calls"}
+  },
+  "nous": {
+    "rule": "Portal is a subscription gateway over 325 OpenRouter-backed models; subscribers get 10% off token-billed providers. Hermes 4 is chat/reasoning and not recommended for the agent loop.",
+    "models": {
+      "hermes-4-70b": {"prompt": 0.05, "completion": 0.20, "context": 128000},
+      "hermes-4-405b": {"prompt": 0.09, "completion": 0.37, "context": 128000}
+    },
+    "tools": {"browser_session_minute": 0.0011, "browser_proxy_gb": 4.20, "firecrawl_credit": 0.0005}
+  },
+  "openrouter": {
+    "rule": "No inference markup: provider list price on every plan. Fee charged when buying credits, not per request. Failed/fallback attempts not billed.",
+    "platform_fee": {"free": null, "standard": 0.055, "business": 0.08, "enterprise": "negotiated", "byok_above_25k": 0.05},
+    "free_model_limits": "20 rpm, 50/day (1,000/day after $10 credits)"
+  }
+}

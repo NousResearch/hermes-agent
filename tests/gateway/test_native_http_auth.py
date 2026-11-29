@@ -15,6 +15,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
 
 from tests.gateway.test_normal_runtime_boot import control
+from tests.fixtures.child_env import hermes_child_env
 
 
 @contextmanager
@@ -34,7 +35,7 @@ def daemon(tmp_path):
         'auxiliary': {'title_generation': {'enabled': False}},
     }))
     root = Path(__file__).resolve().parents[2]
-    env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
+    env = hermes_child_env(('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED'))
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home),
                PYTHONPATH=str(root), PYTHONUNBUFFERED='1',
                HERMES_DASHBOARD_SESSION_TOKEN='normal-http-owner')
@@ -228,7 +229,7 @@ async def test_native_http_preserves_gated_auth_and_actual_socket_boundary(tmp_p
                          for info in entries if info.family == socket.AF_INET
                          and not ipaddress.ip_address(info.address).is_loopback}
             assert addresses, 'real non-loopback interface required for this invariant'
-            address = sorted(addresses)[0]
+            address = min(addresses)
             async with httpx.AsyncClient(base_url=f'http://{address}:{port}', trust_env=False) as remote:
                 assert (await remote.get('/api/config', headers={**headers(mint()),
                     'X-Forwarded-For': '127.0.0.1', 'Host': f'127.0.0.1:{port}'})).status_code == 401

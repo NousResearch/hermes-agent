@@ -25,8 +25,8 @@ logger = logging.getLogger("tools.approval")
 
 class _ApprovalEntry:
     """One pending dangerous-command approval inside a gateway session."""
-    __slots__ = ("acknowledged", "authority", "cancelled", "card_deny_only", "data", "event", "expired", "identity",
-                 "observers", "owner", "reason", "result", "settle")
+    __slots__ = ("authority", "cancelled", "card_deny_only", "data", "event", "expired", "identity", "observers",
+                 "owner", "reason", "result", "settle")
 
     def __init__(self, data: dict):
         self.owner = None
@@ -36,12 +36,15 @@ class _ApprovalEntry:
         self.event = threading.Event()
         self.data = dict(data)
         self.data.setdefault("request_id", uuid.uuid4().hex)
-        # True: a card tap may only deny until a renderer proves its card shows the whole command (#62359).
-        self.card_deny_only = False
+        # Born Deny-only: a card tap may only deny until a renderer proves its card shows the whole
+        # command (#62359), so no tap can approve an entry in the window before its card is drawn.
+        self.card_deny_only = True
         # Who may answer (gateway.approval_actor): the turn's actor, approvers and admins. Kept off
         # ``data`` so the prompt and replay payloads sent to clients stay exactly what was raised.
         self.authority = _ctx.prompt_authority()
-        self.acknowledged = False
+        # Pin the exec-specific policy with the request, not a later config reload.
+        if _ctx._get_approval_config().get("approvers_only") is True:
+            self.authority["approvers_only"] = True
         # Surface hook run once when the wait ends by ANY path (answer, timeout, interrupt, /approve from
         # another client): the tui_gateway withdraws its open server→client request through it.
         self.settle = None
@@ -64,6 +67,8 @@ def _same_answerers(leader: dict, follower: dict) -> bool:
     """A follower adopts its leader's answer only when the same people may give it: the default
     (``approvers: ["*"]``, anyone admitted) or the same requester. Otherwise another requester's
     deny (or grant) would answer this wait without its own requester's say."""
+    if leader.get("approvers_only") != follower.get("approvers_only"):
+        return False
     if "*" in (follower.get("approvers") or []) and "*" in (leader.get("approvers") or []):
         return True
     return leader.get("requester_id") == follower.get("requester_id") and leader.get("approvers") == follower.get("approvers")
@@ -191,13 +196,10 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     from tools.approval_notify_lease import current
     owner = current(session_key)
     keys = list(approval_data.get("pattern_keys") or [])
-    # Born Deny-only: the mark exists before the entry is published, so no tap can approve it in the window
-    # before its renderer has decided whether the card shows the whole command.
     entry = _ApprovalEntry(approval_data)
     if identity is not None:
         # Two commands that render alike after redaction must not share one session/always answer.
         entry.identity = _identity_digest(identity)
-    entry.card_deny_only = True
     entry.owner = owner
     # Captured before the entry is published: a coalesced follower can find it while the pre-request
     # hooks still run, and must wait this same timeout rather than re-read a since-edited config.

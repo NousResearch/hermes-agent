@@ -21,6 +21,7 @@ import pytest
 from hermes_cli.observability.shared_metrics_consent import OFFER_VERSION
 
 from tests.gateway.test_normal_runtime_boot import control
+from tests.fixtures.child_env import hermes_child_env
 
 
 @pytest.mark.platforms("linux")
@@ -43,7 +44,7 @@ def test_native_classic_fresh_resume_and_oneshot(tmp_path, model_peer, request):
         # does: main's interactive chat asks it first on a home that never answered.
         "telemetry": {"shared_metrics": {"enabled": False, "send": False, "offer_version": OFFER_VERSION}},
     }))
-    env = {k: os.environ[k] for k in ("PATH", "LANG", "TZ") if k in os.environ}
+    env = hermes_child_env(("PATH", "LANG", "TZ"))
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home),
                PYTHONPATH=str(root), PYTHONUNBUFFERED="1",
                OPENAI_API_KEY="loopback-only", OPENAI_BASE_URL=model_url)
@@ -118,12 +119,15 @@ finally:
             def type_line(text):
                 # As the A/B harness types: main's prompt_toolkit drops an Enter in the same burst.
                 tmux("send-keys", "-t", "chat", "-l", text)
-                until(text, 10)
+                # The prompt's own echo, not the tty's: keys typed before the REPL takes the
+                # terminal echo raw onto the banner and their Enter is lost.
+                until(f"❯ {text}", 10)
                 time.sleep(1)  # health: allow HX013 -- main drops an Enter sent in the same burst as the text (probe_pty.py); the gap is the input timing
                 tmux("send-keys", "-t", "chat", "Enter")
 
             launch("--cli", "chat")
             first = until("Welcome to Hermes Agent")
+            until("❯ ")  # the banner prints before the prompt accepts input
             type_line("WS_SHARED")
             fresh = until("LOCAL_ACK_WS_SHARED")
             type_line("/title")

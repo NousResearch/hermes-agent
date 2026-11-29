@@ -1,5 +1,5 @@
 import { skillInvocationText } from '@hermes/shared'
-import { parseCommandDispatch, parseSlashCommand } from '@hermes/shared'
+import { mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid } from '@hermes/shared'
 import { type MutableRefObject, useCallback, useRef } from 'react'
 
 import { mergeOlderTranscriptPage } from '@/app/chat/transcript-backfill'
@@ -7,6 +7,7 @@ import { prepareDefaultNewSession } from '@/app/session/new-session-route'
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { getProfiles } from '@/hermes'
 import type { Translations } from '@/i18n'
+import { translateNow } from '@/i18n/runtime'
 import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
 import { sessionTitle } from '@/lib/chat-runtime'
 import {
@@ -14,10 +15,12 @@ import {
   type DesktopActionId,
   type DesktopCommandSurface,
   type DesktopPickerId,
+  desktopRetiredSlashNotice,
   desktopSlashUnavailableMessage,
   desktopSubcommandUnavailableMessage,
   isDesktopSlashCommand,
-  resolveDesktopCommand
+  resolveDesktopCommand,
+  submittedDesktopSlashName
 } from '@/lib/desktop-slash-commands'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { type GuardedModelSwitchResult, surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
@@ -32,10 +35,12 @@ import { setPetScale } from '@/store/pet-gallery'
 import { $petGenInput, openPetGenerate } from '@/store/pet-generate'
 import {
   $activeGatewayProfile,
-  $newChatProfile,
   captureNewChatSource,
+  currentNewChatIntent,
   ensureGatewayProfile,
-  normalizeProfileKey
+  invalidateNewChatIntent,
+  normalizeProfileKey,
+  pinNewChatProfile
 } from '@/store/profile'
 import {
   $connection,
@@ -69,9 +74,11 @@ import type {
   SlashExecResponse
 } from '../../../types'
 
+import { remoteBrowserManageRefusal } from './browser-manage-refusal'
 import { adoptPreparedSubmission, preparedSubmissionKey } from './prepared-submissions'
 import { queueKickoffIfSessionBusy } from './queue-if-busy'
 import { resolveTargetSessionId } from './resolve-target-session'
+import { desktopReadCommandHandlers } from './slash-desktop-commands'
 import { sessionCommandHandlers } from './slash-session-commands'
 import { captureSubmissionDestination } from './submission-destination'
 import {
@@ -175,6 +182,17 @@ interface SlashCommandDeps {
 /** The /slash command dispatcher, extracted from usePromptActions. */
 type CommandDispatch = NonNullable<ReturnType<typeof parseCommandDispatch>>
 
+/** /hatch and `/pet hatch`: open the pet generator overlay, a typed description seeding its prompt. */
+function openPetGenerator(arg: string): void {
+  const concept = arg.trim()
+
+  if (concept) {
+    $petGenInput.set(concept)
+  }
+
+  openPetGenerate()
+}
+
 function dispatchDisplayText(dispatch: CommandDispatch, message: string): string | undefined {
   const projected = 'display' in dispatch ? dispatch.display?.trim() : ''
 
@@ -265,7 +283,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         return false
       }
 
-      const submissionId = options?.submission_id ?? crypto.randomUUID()
+      const submissionId = options?.submission_id ?? randomUuid()
 
       // Resolve the session this command targets through the SHARED ladder that
       // submit.ts uses. A slash command runs backend commands against a runtime
@@ -642,6 +660,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           updateSessionState,
           withSlashOutput
         }),
+        ...desktopReadCommandHandlers<SlashActionCtx>({ requestGateway, updateSessionState, withSlashOutput }),
         new: async () => {
           prepareDefaultNewSession()
           startFreshSessionDraft()
@@ -920,7 +939,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             const usage = { ...result?.usage, ...result?.info?.usage }
 
             if (Object.keys(usage).length && activeSessionIdRef.current === sessionId) {
-              setCurrentUsage(current => ({ ...current, ...usage }))
+              setCurrentUsage(current => mergeUsage(current, usage))
             }
 
             if (result?.info?.title !== undefined) {
@@ -1019,10 +1038,16 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               return
             }
 
-            const result = await requestGateway<{ value?: string }>('config.set', params)
+            const result = await requestGateway<{ status?: string; value?: string }>('config.set', params)
+            const value = result.value || params.value
 
             applyReasoningSlashResult(result.value)
-            renderSlashOutput(`reasoning: ${result.value || params.value}`)
+            // Typed while a reply streams: the owner applies the level from the next turn.
+            renderSlashOutput(
+              result.status === 'deferred'
+                ? translateNow('shell.modelMenu.pickDeferred', value)
+                : `reasoning: ${value}`
+            )
           } catch (err) {
             if (isMissingRpcMethod(err)) {
               await runExec(ctx)
@@ -1160,8 +1185,16 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             return
           }
 
+          invalidateNewChatIntent()
+          let intent = currentNewChatIntent()
+
           try {
             const { profiles } = await getProfiles()
+
+            if (intent !== currentNewChatIntent()) {
+              return
+            }
+
             const match = profiles.find(profile => profile.name === target)
 
             if (!match) {
@@ -1174,16 +1207,22 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               return
             }
 
-            const key = normalizeProfileKey(match.name)
-
-            $newChatProfile.set(key)
+            const key = pinNewChatProfile(match.name)
+            intent = currentNewChatIntent()
             await ensureGatewayProfile(key)
+
+            if (intent !== currentNewChatIntent()) {
+              return
+            }
+
             // Capture the source the swap landed on (null on the v1 profile path)
             // so the draft's owner matches the socket that will mint it.
             captureNewChatSource()
             notify({ kind: 'success', message: copy.newChatsProfile(match.name) })
           } catch (err) {
-            notifyError(err, copy.setProfileFailed)
+            if (intent === currentNewChatIntent()) {
+              notifyError(err, copy.setProfileFailed)
+            }
           }
         },
         skin: async ({ arg, command, recordInput, sessionHint }) => {
@@ -1270,18 +1309,15 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         // /hatch opens the pet generator overlay (the desktop's rich, multi-step
         // generate→pick→hatch→adopt flow). A typed description seeds the prompt
         // so `/hatch a cyber fox` lands on the composer step prefilled.
-        hatch: async ({ arg }) => {
-          const concept = arg.trim()
-
-          if (concept) {
-            $petGenInput.set(concept)
-          }
-
-          openPetGenerate()
-        },
+        hatch: async ({ arg }) => openPetGenerator(arg),
         pet: async ctx => {
           const [sub = '', rawValue = ''] = ctx.arg.trim().split(/\s+/)
           const lower = sub.toLowerCase()
+
+          // `/pet hatch <description>` is /hatch.
+          if (lower === 'hatch') {
+            return openPetGenerator(ctx.arg.trim().slice(sub.length))
+          }
 
           if (lower === 'list' || lower === 'gallery' || lower === 'browse' || lower === 'all') {
             openCommandPalettePage('pets')
@@ -1312,8 +1348,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         // gateway host, mirroring the TUI's browser.manage RPC. It mutates
         // BROWSER_CDP_URL (and may launch Chrome) in the gateway process — only
         // meaningful when that process runs on this machine, so those two are
-        // gated to local connections. `status` and `use [off]` (the profile's
-        // browser.backend, applied to new chats) are right on any backend.
+        // gated to local connections. `status` is right on any backend.
         browser: async ctx => {
           const resolved = await withSlashOutput(ctx)
 
@@ -1325,26 +1360,16 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           const [rawAction = 'status', ...rest] = ctx.arg.trim().split(/\s+/).filter(Boolean)
           const cmdAction = rawAction.toLowerCase()
 
-          if (!['connect', 'disconnect', 'status', 'use'].includes(cmdAction)) {
+          if (!['connect', 'disconnect', 'status'].includes(cmdAction)) {
             renderSlashOutput(
-              'usage: /browser [connect|disconnect|status|use] [url] · persistent: set browser.cdp_url in config.yaml'
+              'usage: /browser [connect|disconnect|status] [url] · persistent: set browser.cdp_url in config.yaml'
             )
 
             return
           }
 
           if ((cmdAction === 'connect' || cmdAction === 'disconnect') && $connection.get()?.mode === 'remote') {
-            renderSlashOutput(
-              '/browser connect manages a Chromium-family browser on the gateway host — only available when connected to a local gateway.'
-            )
-
-            return
-          }
-
-          const mode = cmdAction === 'use' ? (rest[0] ?? 'on').toLowerCase() : undefined
-
-          if (mode && mode !== 'on' && mode !== 'off') {
-            renderSlashOutput('usage: /browser use [off]')
+            renderSlashOutput(remoteBrowserManageRefusal(cmdAction))
 
             return
           }
@@ -1359,24 +1384,12 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             const result = await requestGateway<BrowserManageResponse>('browser.manage', {
               action: cmdAction,
               session_id: sessionId,
-              ...(url && { url }),
-              ...(mode && { enabled: mode === 'on' })
+              ...(url && { url })
             })
 
             // Without a streamed session subscription, the gateway bundles its
             // progress lines into `messages` — flush them inline.
             result?.messages?.forEach(message => renderSlashOutput(message))
-
-            if (cmdAction === 'use') {
-              renderSlashOutput(
-                mode === 'on'
-                  ? 'Browser Use mode enabled — browser_exec via the Browser Use CLI 3.0'
-                  : 'Browser Use mode disabled — built-in browser tools restored'
-              )
-              renderSlashOutput('applies to new chats — this one keeps its current tools (/new to start one)')
-
-              return
-            }
 
             if (cmdAction === 'status') {
               renderSlashOutput(
@@ -1384,10 +1397,6 @@ export function useSlashCommand(deps: SlashCommandDeps) {
                   ? `browser connected: ${result.url || '(url unavailable)'}`
                   : 'browser not connected (try /browser connect <url> or set browser.cdp_url in config.yaml)'
               )
-
-              if (result?.browser_use) {
-                renderSlashOutput('Browser: Browser Use mode (browser_exec via the Browser Use CLI 3.0)')
-              }
 
               return
             }
@@ -1460,16 +1469,16 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       // The whole dispatcher: resolve the command's desktop surface, then act on
       // its kind. No per-command ladder — behavior lives in the registry.
       async function runSlash(commandText: string, sessionHint?: string, recordInput = true): Promise<void> {
-        const command = commandText.trim()
-        const { name, arg } = parseSlashCommand(command)
+        const typedCommand = commandText.trim()
+        const { name: typedName, arg } = parseSlashCommand(typedCommand)
 
-        if (!name) {
+        if (!typedName) {
           // The composer draft was already cleared on submit, and slash input
           // never lands in the Up-arrow history ring (it derives from sent user
           // messages) — so without this restore, any payload after a degenerate
           // slash (`/ text`, `/` + newline) is lost forever. Hand it back.
-          if (command.replace(/^\/+/, '').trim()) {
-            setComposerDraft(command)
+          if (typedCommand.replace(/^\/+/, '').trim()) {
+            setComposerDraft(typedCommand)
           }
 
           const sessionId = await ensureSessionId(sessionHint)
@@ -1477,6 +1486,23 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           if (sessionId) {
             appendSessionTextMessage(sessionId, 'system', copy.emptySlashCommand)
           }
+
+          return
+        }
+
+        // A plugin's `/my_tool` typed as `/my-tool` runs under the spelling THIS session's catalog
+        // registered (`_` and `-` are one character); the argument text is kept verbatim.
+        const submittingSession = sessionHint || initialRuntimeId
+        const name = submittedDesktopSlashName(`/${typedName}`, submittingSession).slice(1)
+        const command = name === typedName ? typedCommand : `/${name}${typedCommand.replace(/^\/+\S+/, '')}`
+        const ctx: SlashActionCtx = { arg, command, name, recordInput, sessionHint }
+        // A retired name answers with the catalog's notice and runs nothing: no alias rewrite, no
+        // skill routing. Without a catalog, slash.exec answers it the same way.
+        const retiredNotice = desktopRetiredSlashNotice(`/${name}`, submittingSession)
+
+        if (retiredNotice) {
+          const resolved = await withSlashOutput(ctx)
+          resolved?.render(retiredNotice)
 
           return
         }
@@ -1494,7 +1520,6 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           }).catch(() => undefined)
         }
 
-        const ctx: SlashActionCtx = { arg, command, name, recordInput, sessionHint }
         const surface = resolveDesktopCommand(`/${name}`)?.surface
 
         switch (surface?.kind) {

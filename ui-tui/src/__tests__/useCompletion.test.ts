@@ -1,6 +1,58 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
-import { completionRequestForInput } from '../hooks/useCompletion.js'
+import { setSlashCatalog } from '../app/slashCatalog.js'
+import { patchUiState, resetUiState } from '../app/uiStore.js'
+import { completionRequestForInput, offeredSlashCompletions } from '../hooks/useCompletion.js'
+
+// What `complete.slash` (the classic CLI's completer) returns for `/`, trimmed, with the catalog's
+// `slash_exec` for each registry name (tui_gateway/command_discovery.py).
+const BACKEND = [
+  'handoff',
+  'worktree',
+  'snapshot',
+  'export',
+  'import',
+  'hatch',
+  'palette',
+  'discard',
+  'tools',
+  'clear',
+  'status'
+]
+  .map(text => ({ display: `/${text}`, kind: 'command', text }))
+  .concat([{ display: '/my-skill', kind: 'skill', text: 'my-skill' }])
+
+const SLASH_EXEC: Record<string, boolean> = { status: true }
+
+describe('offeredSlashCompletions', () => {
+  it('offers only what the TUI runs on the shared gateway: its own commands, owner-run ones, skills', () => {
+    setSlashCatalog({
+      canon: {},
+      categories: [],
+      commands: Object.fromEntries(
+        BACKEND.filter(i => i.kind === 'command').map(i => [`/${i.text}`, { slash_exec: SLASH_EXEC[i.text] ?? false }])
+      ),
+      pairs: [],
+      skillCount: 0,
+      sub: {}
+    })
+
+    try {
+      expect(offeredSlashCompletions('/', BACKEND, true).map(i => i.display)).toEqual([
+        '/tools',
+        '/clear',
+        '/status',
+        '/my-skill'
+      ])
+      // A standalone backend runs them in its slash worker: nothing is dropped.
+      expect(offeredSlashCompletions('/', BACKEND, false)).toHaveLength(BACKEND.length)
+      // Argument completions are not command names.
+      expect(offeredSlashCompletions('/handoff ', BACKEND, true)).toHaveLength(BACKEND.length)
+    } finally {
+      setSlashCatalog(null)
+    }
+  })
+})
 
 describe('completionRequestForInput', () => {
   it('routes real slash commands to slash completion', () => {
@@ -31,5 +83,37 @@ describe('completionRequestForInput', () => {
 
   it('leaves plain text alone', () => {
     expect(completionRequestForInput('hello there')).toBeNull()
+  })
+
+  // The shared gateway's own cwd is its daemon folder: the listing must name the session's.
+  it('lists paths in the session folder, else the launch folder', () => {
+    try {
+      vi.stubEnv('HERMES_CWD', '/launch/dir')
+      patchUiState({ info: { cwd: '/work/repo' } as never })
+      expect(completionRequestForInput('read @file:sr')).toMatchObject({
+        method: 'complete.path',
+        params: { word: '@file:sr', cwd: '/work/repo' }
+      })
+      resetUiState()
+      expect(completionRequestForInput('./sr')).toMatchObject({ params: { word: './sr', cwd: '/launch/dir' } })
+    } finally {
+      resetUiState()
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('names the asking session, whose folder the shared gateway lists', () => {
+    try {
+      patchUiState({ sid: 'sess-1' })
+      expect(completionRequestForInput('read @file:sr')).toMatchObject({
+        method: 'complete.path',
+        params: { word: '@file:sr', session_id: 'sess-1' }
+      })
+      resetUiState()
+      expect(completionRequestForInput('./sr')?.params).not.toHaveProperty('session_id')
+    } finally {
+      resetUiState()
+      vi.unstubAllEnvs()
+    }
   })
 })

@@ -97,10 +97,7 @@ def _make_runner(*, platform_extra: dict | None = None,
     runner._running_agents = {}
     runner._primary_profile_name = "primary"
     runner._profile_configs = {}
-    runner._running_agents_ts = {}
-    runner._session_run_generation = {}
     runner._pending_messages = {}
-    runner._pending_approvals = {}
     runner._session_sources = {}
     runner._session_db = MagicMock()
     runner._session_db.get_session_title.return_value = None
@@ -113,7 +110,6 @@ def _make_runner(*, platform_extra: dict | None = None,
     runner._set_session_env = lambda _context: None
     runner._should_send_voice_reply = lambda *_args, **_kwargs: False
     runner._send_voice_reply = AsyncMock()
-    runner._capture_gateway_honcho_if_configured = lambda *args, **kwargs: None
     runner._emit_gateway_run_progress = AsyncMock()
     return runner
 
@@ -320,6 +316,36 @@ async def test_admin_runs_quick_command_when_gating_enabled():
     assert result == "quick-command-admin"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("typed", ["/my_tool", "/my-tool"])
+async def test_non_admin_denied_a_plugin_command_under_either_separator(monkeypatch, typed):
+    """The access check sees the registered plugin name however it was typed: `/my-tool` reaches
+    plugin `my_tool` (separator folding) only through the same gate `/my_tool` meets."""
+    from hermes_cli import plugins as plugins_mod
+    ran = []
+    monkeypatch.setattr(plugins_mod, "get_plugin_commands", lambda: {"my_tool": {"description": "probe"}})
+    monkeypatch.setattr(plugins_mod, "get_plugin_command_handler",
+                        lambda name: (lambda raw: ran.append(raw) or "ran") if name == "my_tool" else None)
+    runner = _make_runner(platform_extra={"allow_admin_from": ["111"], "user_allowed_commands": []})
+
+    result = await runner._handle_message(_make_event(typed, _make_source(user_id="999")))
+
+    assert "⛔" in (result or "")
+    assert ran == []
+
+
+@pytest.mark.asyncio
+async def test_allowed_user_runs_a_mixed_case_quick_command_by_its_folded_spelling():
+    """The access check sees the registered quick-command name the way the allowlist stores it
+    (lowercase), so a `Report_Now` quick command allowed as `report_now` runs from `/report-now`."""
+    runner = _make_runner(platform_extra={"allow_admin_from": ["111"], "user_allowed_commands": ["Report_Now"]})
+    runner.config.quick_commands = {"Report_Now": {"type": "exec", "command": "printf ran-report-now"}}
+
+    result = await runner._handle_message(_make_event("/report-now", _make_source(user_id="999")))
+
+    assert result == "ran-report-now"
+
+
 # ---------------------------------------------------------------------------
 # Running-agent fast-path gating — admin/user split must hold even when an
 # agent is already running. The fast-path block in _handle_message dispatches
@@ -346,7 +372,7 @@ async def test_running_agent_fastpath_allows_admin_command():
     src = _make_source(user_id="111")  # admin
     sk = build_session_key(src)
     runner._running_agents[sk] = MagicMock()
-    runner._running_agents_ts[sk] = 0
+    runner._session_state(sk).turn.started_ts = 0
     # Mock the restart handler so it doesn't actually try to restart anything.
     runner._handle_restart_command = AsyncMock(return_value="restart-handled")
 
@@ -429,10 +455,7 @@ async def test_gating_isolated_per_platform():
     runner.session_store.rewrite_transcript = MagicMock()
     runner.session_store.update_session = MagicMock()
     runner._running_agents = {}
-    runner._running_agents_ts = {}
-    runner._session_run_generation = {}
     runner._pending_messages = {}
-    runner._pending_approvals = {}
     runner._session_sources = {}
     runner._session_db = MagicMock()
     runner._session_db.get_session_title.return_value = None
@@ -445,7 +468,6 @@ async def test_gating_isolated_per_platform():
     runner._set_session_env = lambda _context: None
     runner._should_send_voice_reply = lambda *_args, **_kwargs: False
     runner._send_voice_reply = AsyncMock()
-    runner._capture_gateway_honcho_if_configured = lambda *args, **kwargs: None
     runner._emit_gateway_run_progress = AsyncMock()
 
     # Same user_id on Telegram → must be unrestricted (Telegram has no admin list).

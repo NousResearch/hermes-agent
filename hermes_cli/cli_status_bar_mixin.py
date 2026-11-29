@@ -13,6 +13,7 @@ import threading
 import time
 
 from agent.i18n import t
+from agent import terminal_image
 from agent.pet import render as pet_render
 from hermes_cli.banner import _format_context_length
 from typing import Any, Dict, Optional
@@ -69,6 +70,39 @@ class CLIStatusBarMixin:
     def _cache_hit_rate_style(self, cache_pct: float) -> str:
         """Higher is better (opposite of context %)."""
         return _threshold_style(cache_pct, ((70, "good"), (40, "warn")), "bad")
+
+    def _cache_segments(self, snapshot: dict, precision: int) -> list[tuple[str, str, str]]:
+        """``(field, style, text)`` for the cache hit rate and the prompt cache's live/cold state, each when known."""
+        segments = []
+        if cache := self._cache_hit_rate(snapshot, precision=precision):
+            segments.append(("cache_hit", self._cache_hit_rate_style(cache[0]), cache[1]))
+        if state := self._prompt_cache_state(snapshot):
+            segments.append(("cache_state", *state))
+        return segments
+
+    def _prompt_cache_state(self, snapshot: dict) -> tuple[str, str] | None:
+        """``(style, "● live")`` before the gateway's prompt cache goes cold, ``"○ cold"`` after; None
+        while unknown. The idle bar repaints only on input, so a live state arms one repaint at its end."""
+        warm_until = snapshot.get("prompt_cache_warm_until")
+        if not isinstance(warm_until, (int, float)) or isinstance(warm_until, bool):
+            return None
+        if time.time() < warm_until:
+            self._arm_cache_repaint(float(warm_until))
+            return "class:status-bar-good", t("cli.status_bar.cache_live")
+        return "class:status-bar-warn", t("cli.status_bar.cache_cold")
+
+    def _arm_cache_repaint(self, warm_until: float) -> None:
+        """One repaint just past ``warm_until``, so the bar turns cold on time; a keep-alive's later deadline is
+        read on that repaint and re-arms. A new deadline replaces the pending timer: one sleeping thread at most."""
+        app = getattr(self, "_app", None)
+        if app is None or getattr(self, "_cache_repaint_at", None) == warm_until:
+            return
+        self._cache_repaint_at = warm_until
+        if (pending := getattr(self, "_cache_repaint_timer", None)) is not None:
+            pending.cancel()
+        timer = self._cache_repaint_timer = threading.Timer(max(0.0, warm_until - time.time()) + 0.5, app.invalidate)
+        timer.daemon = True
+        timer.start()
 
     @staticmethod
     def _battery_status_style(category: str) -> str:
@@ -218,6 +252,7 @@ class CLIStatusBarMixin:
                 prompt_start, getattr(self, "_prompt_duration", 0.0), live=turn_live),
             "idle_since": self._format_idle_since(
                 getattr(self, "_last_turn_finished_at", None), turn_live=turn_live),
+            "prompt_cache_warm_until": getattr(agent, "prompt_cache_warm_until", None),
             "context_tokens": 0,
             "context_length": None,
             "context_percent": None,
@@ -330,9 +365,10 @@ class CLIStatusBarMixin:
                 context_tokens = min(context_tokens, context_length)
             snapshot["context_tokens"] = context_tokens
             snapshot["context_length"] = context_length or None
-            from agent.context_pin import is_context_pinned
-            snapshot["context_pinned"] = is_context_pinned(
-                context_length, getattr(compressor, "_config_context_length", None))
+            from agent.context_pin import agent_context_marker
+            marker = agent_context_marker(agent)
+            snapshot["context_pinned"] = marker == "pinned"
+            snapshot["context_fallback"] = marker == "fallback"
             snapshot["compressions"] = getattr(compressor, "compression_count", 0) or 0
             if context_length:
                 pct = round((context_tokens / context_length) * 100)
@@ -412,7 +448,7 @@ class CLIStatusBarMixin:
         db = getattr(self, "_session_db", None)
         if not pending and db is not None and session_id:
             try:
-                title = str(db.get_session_title(session_id) or "").strip()
+                title = str(db.get_session_title(self._title_session_id()) or "").strip()
             except Exception:
                 title = ""
         self._status_bar_title_session_id = session_id
@@ -539,14 +575,14 @@ class CLIStatusBarMixin:
 
     def _agent_spacer_height(self, width: Optional[int] = None) -> int:
         """Spacer height above the status bar while the agent runs."""
-        if not getattr(self, "_agent_running", False):
+        if not getattr(self, "_agent_running", False) or getattr(self, "_modern_layout", False):
             return 0
         return 0 if self._use_minimal_tui_chrome(width=width) else 1
 
     def _spinner_widget_height(self, width: Optional[int] = None) -> int:
         """Visible height of the spinner/status line above the status bar."""
         spinner_line = self._render_spinner_text()
-        if not spinner_line or self._use_minimal_tui_chrome(width=width):
+        if not spinner_line or self._use_minimal_tui_chrome(width=width) or getattr(self, "_modern_layout", False):
             return 0
         width = width or self._get_tui_terminal_width()
         if width and width > 10:
@@ -597,7 +633,9 @@ class CLIStatusBarMixin:
         if getattr(self, "tool_progress_mode", "all") == "off":
             return False
         agent = getattr(self, "agent", None)
-        if agent is not None and getattr(agent, "quiet_mode", False):
+        # The interactive agent itself runs quiet unless --verbose, so in the classic layout this
+        # line only shows under --verbose; the glyph layout closes every interactive turn with it.
+        if agent is not None and getattr(agent, "quiet_mode", False) and not getattr(self, "_modern_layout", False):
             return False
         return bool(getattr(self, "_interactive_turn", False))
 
@@ -638,7 +676,10 @@ class CLIStatusBarMixin:
         try:
             started = getattr(self, "_turn_summary_start", 0.0) or 0.0
             line = collector.render(max(0.0, time.monotonic() - started) if started else 0.0)
-            if line:
+            if line and getattr(self, "_modern_layout", False):
+                from hermes_cli.cli_modern_layout import turn_footer
+                _cprint(turn_footer(line))
+            elif line:
                 _cprint(f"  {_D}{line}{_RST}")
         except Exception:
             logger.debug("Turn summary render failed", exc_info=True)
@@ -673,7 +714,7 @@ class CLIStatusBarMixin:
             # Placeholders only on kitty/Ghostty: WezTerm speaks kitty APC but not U+10EEEE
             # while detect_terminal_graphics() still says kitty, hence the narrower gate.
             use_kitty = (
-                configured_mode in ("", "auto", "kitty") and pet_render.supports_kitty_placeholders()
+                configured_mode in ("", "auto", "kitty") and terminal_image.supports_kitty_placeholders()
             )
             renderer_mode = "kitty" if use_kitty else "unicode"
 
@@ -842,7 +883,7 @@ class CLIStatusBarMixin:
             payload = self._pet_kitty_payload_for(state)
             if not payload:
                 return []
-            color = pet_render.kitty_color_hex(payload["image_id"])
+            color = terminal_image.kitty_color_hex(payload["image_id"])
             for y, row in enumerate(payload["placeholder"]):
                 if y:
                     frags.append(("", "\n"))
@@ -942,7 +983,7 @@ class CLIStatusBarMixin:
         re-reading config per render could advertise a chord that isn't bound — and this sits on
         the hot render path.
 
-        Two reasons (Copilot round-13 on 19835): See #19835.
+        Two reasons (review round-13 on 19835): See #19835.
         """
         return getattr(self, "_voice_record_key_display_cache", None) or "Ctrl+B"
 
@@ -989,7 +1030,7 @@ class CLIStatusBarMixin:
         """Visible status-bar fields from ``display.status_bar.fields`` (module-level
         ``CLI_CONFIG``; no per-render YAML parse). ``None`` = not customized, show everything.
 
-        Fields: model, context_detail, context_pct, cache_hit, latency, tps, compressions,
+        Fields: model, context_detail, context_pct, cache_hit, cache_state, latency, tps, compressions,
         bg_tasks, bg_processes, bg_subagents, goal, git_branch (opt-in only), duration,
         prompt_elapsed, idle_since, focus, yolo, stash, battery, title, total_tokens
         (opt-in only). Order is fixed; the config controls visibility only.
@@ -1051,7 +1092,8 @@ class CLIStatusBarMixin:
                 if snapshot["context_length"]:
                     ctx_total = _format_context_length(snapshot["context_length"])
                     ctx_used = format_token_count_compact(snapshot["context_tokens"])
-                    pin = t("cli.status_bar.ctx_pinned") if snapshot.get("context_pinned") else ""
+                    pin = (t("cli.status_bar.ctx_pinned") if snapshot.get("context_pinned")
+                           else t("cli.status_bar.ctx_fallback") if snapshot.get("context_fallback") else "")
                     context_label = f"{mark}{ctx_used}/{ctx_total}{pin}"
                 else:
                     context_label = t("cli.status_bar.ctx_unknown")
@@ -1064,9 +1106,8 @@ class CLIStatusBarMixin:
                     ])
                 else:
                     segs.append([(bar_style, percent_label)])
-            cache = self._cache_hit_rate(snapshot, precision=1 if wide else 0)
-            if cache:
-                add("cache_hit", self._cache_hit_rate_style(cache[0]), cache[1])
+            for name, style, text in self._cache_segments(snapshot, precision=1 if wide else 0):
+                add(name, style, text)
             if wide:
                 for name, key, glyph in (
                     ("latency", "avg_latency_label", "◷"), ("tps", "avg_velocity_label", "↑")):
@@ -1131,6 +1172,9 @@ class CLIStatusBarMixin:
             or getattr(self, "_model_picker_state", None)
             or getattr(self, "_command_palette_state", None)):
             return []
+        if getattr(self, "_modern_layout", False):
+            from hermes_cli.cli_modern_layout import status_line_fragments
+            return status_line_fragments(self)
         try:
             snapshot = self._get_status_bar_snapshot()
             # prompt_toolkit's own width: shutil's can be stale (esp. over SSH) and an overflow

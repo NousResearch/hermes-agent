@@ -1,12 +1,15 @@
+import type { CompletionResponse } from '@hermes/shared/gateway-types'
 import { looksLikeSlashCommand } from '@hermes/shared/slash'
+import { inlineSlashTrigger } from '@hermes/shared/slash-input'
+import { rankSlashItems } from '@hermes/shared/slash-score'
 import { useEffect, useRef, useState } from 'react'
 
 import type { CompletionItem } from '../app/interfaces.js'
-import { rankSlashItems } from '../app/slash/fuzzyScore.js'
-import { getUiState } from '../app/uiStore.js'
-import { inlineSlashTrigger } from '../domain/slash.js'
+import { findSlashCommand } from '../app/slash/registry.js'
+import { $slashCatalog } from '../app/slashCatalog.js'
+import { tuiOffersSlashCommand } from '../app/slashOffer.js'
+import { getUiState, sessionCwd } from '../app/uiStore.js'
 import type { GatewayClient } from '../gatewayClient.js'
-import type { CompletionResponse } from '../gatewayTypes.js'
 import { t } from '../i18n/runtime.js'
 import { asRpcResult } from '../lib/rpc.js'
 import { listWidgetApps } from '../sdk/registry.js'
@@ -29,12 +32,27 @@ export function mergeWidgetAppItems(input: string, items: CompletionItem[]): Com
   return [...items, ...local]
 }
 
+/** Command-name completions the shared gateway's TUI cannot run (`tuiOffersSlashCommand`) are dropped:
+ *  the backend completer is the classic CLI's, so it also offers `/handoff`, `/worktree`, `/export`. */
+export function offeredSlashCompletions(input: string, items: CompletionItem[], canonical: boolean): CompletionItem[] {
+  if (!canonical || input.includes(' ')) {
+    return items
+  }
+
+  const catalog = $slashCatalog.get()
+
+  return items.filter(
+    item =>
+      item.kind !== 'command' || tuiOffersSlashCommand(item.text, catalog, findSlashCommand)
+  )
+}
+
 const TAB_PATH_RE = /((?:["']?(?:[A-Za-z]:[\\/]|\.{1,2}\/|~\/|\/|@|[^"'`\s]+\/))[^\s]*)$/
 
 export function completionRequestForInput(
   input: string
 ):
-  | { method: 'complete.path'; params: { word: string }; replaceFrom: number }
+  | { method: 'complete.path'; params: { word: string; cwd?: string; session_id?: string }; replaceFrom: number }
   | { method: 'complete.slash'; params: { text: string }; replaceFrom: number; skillsOnly?: boolean }
   | null {
   const isSlashCommand = looksLikeSlashCommand(input)
@@ -72,9 +90,13 @@ export function completionRequestForInput(
     return null
   }
 
+  const cwd = sessionCwd()
+  // The shared gateway lists the session's own folder, so it must know which session is asking.
+  const sid = getUiState().sid
+
   return {
     method: 'complete.path',
-    params: { word: pathWord },
+    params: { word: pathWord, ...(cwd ? { cwd } : {}), ...(sid ? { session_id: sid } : {}) },
     replaceFrom: input.length - pathWord.length
   }
 }
@@ -134,7 +156,9 @@ export function useCompletion(input: string, blocked: boolean, gw: GatewayClient
           const r = asRpcResult<CompletionResponse>(raw)
 
           const fetched =
-            request.method === 'complete.slash' ? mergeWidgetAppItems(input, r?.items ?? []) : (r?.items ?? [])
+            request.method === 'complete.slash'
+              ? mergeWidgetAppItems(input, offeredSlashCompletions(input, r?.items ?? [], Boolean(gw.isCanonical)))
+              : (r?.items ?? [])
 
           // Mid-message offers SKILLS only. A built-in like `/model` or `/new`
           // acts on the app, so it's meaningless as a reference inside prose —

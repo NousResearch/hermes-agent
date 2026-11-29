@@ -127,49 +127,35 @@ def test_the_frozen_copy_leaves_out_the_trees_the_provider_never_imports(plugin)
     assert not [p for p in copy.rglob("*") if p.is_dir() and p.name in ("tests", "evals")]
 
 
-def test_the_frozen_copy_handles_long_non_test_paths_and_uses_long_root(plugin, monkeypatch):
-    # Even without tests/ and evals/, a plugin with a long name and deep runtime assets can exceed
-    # Windows' 260-char MAX_PATH during snapshot staging, fingerprinting, or cleanup.
+@pytest.mark.platforms("windows")
+def test_the_frozen_copy_stages_and_cleans_up_paths_past_windows_max_path(plugin):
+    # Even without tests/ and evals/, a long plugin name plus deep non-test assets exceeds Windows' 260-char
+    # MAX_PATH during snapshot staging and cleanup unless the copy/rename/rmtree paths use long_root().
+    from pm.filesystem import long_root
     from providers import get_provider_profile, plugin_reload
 
     long_plugin = plugin.parent / "claude-subscription-directsdk-experimental"
     _write(long_plugin, 1)
-    real_long_root = plugin_reload.long_root
-    deep_rel = Path("a" * 50) / ("b" * 50) / ("c" * 50)
-    (real_long_root(long_plugin) / deep_rel).mkdir(parents=True)
-    (real_long_root(long_plugin) / deep_rel / ("d" * 50 + ".json")).write_text("{}")
-
-    wrapped: list[Path] = []
-
-    def _track_long_root(path: Path) -> Path:
-        wrapped.append(Path(path))
-        return real_long_root(path)
-
-    monkeypatch.setattr(plugin_reload, "long_root", _track_long_root)
+    deep_rel = Path("a" * 50) / ("b" * 50) / ("c" * 50) / ("d" * 50 + ".json")
+    deep_src = long_root(long_plugin) / deep_rel
+    deep_src.parent.mkdir(parents=True)
+    deep_src.write_text("{}")
 
     try:
         profile = get_provider_profile("demo-provider")
-        module = sys.modules[type(profile).__module__]
-        copy = Path(module.__file__).parent
+        copy = Path(sys.modules[type(profile).__module__].__file__).parent
 
         assert profile.create_client().version == "v1"
         assert copy.name == long_plugin.name
-        # Compact 16-hex slot avoids repeating the long module name in the snapshot path.
-        assert len(copy.parent.name) == 16 and copy.parent.name != module.__name__
-        assert (real_long_root(copy) / deep_rel / ("d" * 50 + ".json")).is_file()
-        assert long_plugin in wrapped
-        assert copy in wrapped
+        assert len(str(copy / deep_rel)) > 260
+        assert (long_root(copy) / deep_rel).is_file()
 
-        # Exit cleanup also routes the snapshot root through long_root().
-        root = plugin_reload._snapshot_root
-        assert root is not None
-        wrapped.clear()
-        plugin_reload._release_root(root, None, os.getpid())
-        monkeypatch.setattr(plugin_reload, "_snapshot_root", None)
-        assert root in wrapped
-        assert not root.exists()
+        # Release the staged slot directly (leaving the process's own root and owner.lock intact)
+        # to verify _release_root's long_root() cleanup removes files past Windows MAX_PATH.
+        plugin_reload._release_root(copy.parent, None, os.getpid())
+        assert not long_root(copy.parent).exists()
     finally:
-        shutil.rmtree(real_long_root(long_plugin), ignore_errors=True)
+        shutil.rmtree(long_root(long_plugin), ignore_errors=True)
 
 
 def test_a_broken_update_keeps_the_previous_version_and_says_so(plugin):

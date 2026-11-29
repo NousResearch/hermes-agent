@@ -151,7 +151,7 @@ def _snapshot(plugin_dir: Path, module_name: str) -> Path:
         if _snapshot_root is None:
             _snapshot_root = _new_root()
     # A short digest of module_name avoids repeating the plugin name twice under Windows MAX_PATH, while
-    # long_root() keeps copy/rename/cleanup safe even when files inside the plugin still exceed 260 chars.
+    # long_root() keeps copy, rename, and cleanup safe when files inside the plugin still exceed 260 chars.
     slot = hashlib.sha1(module_name.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
     target = _snapshot_root / slot / plugin_dir.name
     target_fs = long_root(target)
@@ -185,7 +185,7 @@ def tree_fingerprint(plugin_dir: Path) -> str:
                 except OSError:
                     continue
                 entries.append(f"{os.path.relpath(path, walk_root)}:{st.st_size}:{st.st_mtime_ns}")
-    return hashlib.sha1("\n".join(entries).encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha1("\n".join(entries).encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
 
 
 def import_into_layer(plugin_dir: Path, source: str, base_name: str) -> None:

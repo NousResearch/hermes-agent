@@ -10,7 +10,8 @@ from typing import Any
 
 from agent.i18n import t
 from hermes_cli.commands import (
-    COMMAND_REGISTRY, _is_gateway_available, _iter_plugin_command_entries, _resolve_config_gates)
+    COMMAND_REGISTRY, RETIRED_COMMANDS, _is_gateway_available, _iter_plugin_command_entries,
+    _resolve_config_gates)
 
 # Logger name parity with the origin module (tests capture "hermes_cli.commands").
 logger = logging.getLogger("hermes_cli.commands")
@@ -111,10 +112,10 @@ _TELEGRAM_PRIORITY_TIERS: dict[str, tuple[str, ...]] = {
 # Built-ins that must survive Telegram's small visible menu cap (everything else stays
 # dispatchable when typed). Order = rank: everyday, maintenance, mid-turn control, operational.
 _TELEGRAM_MENU_PRIORITY = (
-    "help", "new", "stop", "status", "egress", "resume", "sessions", "model",
-    "debug", "restart", "update", "verbose", "commands",
+    "help", "new", "stop", "status", "resume", "model",
+    "debug", "restart", "update", "verbose",
     "approve", "deny", "queue", "steer", "bg", "btw",
-    "reasoning", "usage", "platforms", "platform", "profile", "whoami")
+    "reasoning", "usage", "platforms", "profile", "whoami")
 
 
 def _telegram_command_menu_config() -> dict[str, Any]:
@@ -186,8 +187,8 @@ def _prioritize_telegram_menu_candidates(
 def _iter_gateway_skills(platform: str):
     """Yield ``(cmd_key, info, rel_parts)`` for skills eligible as gateway slash commands.
 
-    Scan roots: ``SKILLS_DIR`` plus ``skills.external_dirs`` / trusted project skills dirs;
-    anything elsewhere or under ``SKILLS_DIR/.hub`` is skipped, as are skills disabled for
+    Scan roots: the active profile's skills dir plus ``skills.external_dirs`` / trusted project
+    skills dirs; anything elsewhere or under that dir's ``.hub`` is skipped, as are skills disabled for
     *platform*. Paths are resolved on both sides (symlinked roots still match) and matched per
     path component (``/my-skills`` never admits ``/my-skills-extra``). ``rel_parts`` is the skill
     dir relative to its root (``("creative", "ascii-art")``). Alphabetical so first-wins
@@ -198,14 +199,15 @@ def _iter_gateway_skills(platform: str):
     from agent.skill_commands import get_skill_commands
     from agent.skill_utils import (
         get_disabled_skill_names, get_external_skills_dirs, get_project_skills_dirs)
-    from tools.skills_tool import SKILLS_DIR
+    from tools.skills_tool import _skills_dir
 
+    skills_dir = _skills_dir()
     try:
         disabled = get_disabled_skill_names(platform=platform)
     except Exception:
         disabled = set()
-    hub_dir = (SKILLS_DIR / ".hub").resolve()
-    roots = [SKILLS_DIR.resolve()]
+    hub_dir = (skills_dir / ".hub").resolve()
+    roots = [skills_dir.resolve()]
     for getter in (get_external_skills_dirs, get_project_skills_dirs):
         try:
             for d in getter():
@@ -407,8 +409,8 @@ _SLACK_RESERVED_COMMANDS = frozenset({
 # rather than a recurring interactive surface (context, loop, save, approvals). Keep TIGHT — the
 # parity test reads this set. Aliases are never pinned ahead of canonicals.
 _SLACK_VIA_HERMES_ONLY = frozenset({
-    "topup", "moa", "debug", "egress", "init", "version", "diff", "update", "heartbeat",
-    "refine", "review", "pause", "whoami", "platform", "insights", "login",
+    "billing", "moa", "debug", "init", "version", "diff", "update",
+    "refine", "review", "pause", "whoami", "platforms", "insights", "login",
     # Recovery-only, after a restart lost a turn: `/hermes discard` reaches it.
     "discard",
     # One-time answer to the low-disk prompt; `/hermes autoprune on` reaches it.
@@ -461,10 +463,13 @@ def slack_app_manifest(
 
 
 def slack_subcommand_map() -> dict[str, str]:
-    """name/alias -> "/command" for the Slack ``/hermes`` handler, plugin commands included."""
+    """name/alias -> "/command" for the Slack ``/hermes`` handler (input only), plugin commands and
+    retired names included: ``/hermes topup`` reaches the gateway as ``/topup`` and its rename notice."""
     mapping: dict[str, str] = {
         name: f"/{name}"
         for cmd in _gateway_available_commands() for name in (cmd.name, *cmd.aliases)}
     for name, _description, _args_hint in _iter_plugin_command_entries():
+        mapping.setdefault(name, f"/{name}")
+    for name in RETIRED_COMMANDS:
         mapping.setdefault(name, f"/{name}")
     return mapping

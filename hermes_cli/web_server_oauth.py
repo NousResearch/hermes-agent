@@ -140,7 +140,7 @@ _OAUTH_PROVIDER_CATALOG: tuple[dict[str, Any], ...] = (
     {"id": "openai-codex", "name": "ChatGPT or Codex Subscription", "flow": "device_code",
      "cli_command": "hermes auth add openai-codex", "docs_url": "https://platform.openai.com/docs",
      "status_fn": None},
-    {"id": "qwen-oauth", "name": "Qwen (via Qwen CLI)", "flow": "external",
+    {"id": "qwen-oauth", "name": "Qwen (legacy Qwen CLI login, discontinued)", "flow": "external",
      "cli_command": "hermes auth add qwen-oauth", "docs_url": "https://github.com/QwenLM/qwen-code",
      "status_fn": None},
     # Structurally device-code (verification URI + user code + token polling) with a PKCE
@@ -248,8 +248,8 @@ def _nous_sign_in_poller(session_id: str, sess: dict[str, Any]) -> None:
 
     The generator was created and advanced to its ``Code`` state by ``_start_nous_device_code``, so
     it is already holding the device code and its HTTP client. Nothing here is wrapped in
-    ``_profile_scope``: that context manager holds a process-global lock and swaps module
-    attributes across its ``yield``, and this loop can last the sign-in code's whole expiry. The
+    ``_profile_scope``: that context manager holds a process-global lock across its
+    ``yield``, and this loop can last the sign-in code's whole expiry. The
     generator scopes its own short config/auth-store sections instead.
     """
     gen = sess.get("_sign_in")

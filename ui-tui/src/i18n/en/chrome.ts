@@ -16,6 +16,8 @@ export const chromeEn = {
     resumesWhenSubagentsFinish: (count: number) => `↩ resumes when ${count} subagents finish`,
     bgTasks: (count: number) => `${count} bg`,
     compressions: (count: number) => `cmp ${count}`,
+    cacheLive: '● live',
+    cacheCold: '○ cold',
     fast: 'fast'
   },
   composer: {

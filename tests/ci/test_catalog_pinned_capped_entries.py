@@ -82,12 +82,13 @@ def test_a_capped_entry_shows_the_validate_report_reviewers_read(tmp_path, pinne
     # A caution scan passes admission, but its findings are what the reviewer must see in the log.
     origin, _ = pinned
     _hermes_reports(tmp_path, ("security scan", True), ("capability probe", False),
-                    warnings=["security scan caution: eval (x.py:3)", "line one\n::error::forged"])
+                    warnings=["security scan caution: eval (x.py:3)", "line one\n::error::forged",
+                              "inline ::error::forged"])
     gate.validate_entry(_entry(tmp_path, origin, "<0.23.5"), str(tmp_path / "work"), core_version="0.23.5")
     out = capsys.readouterr().out
     assert "⚠ security scan caution: eval (x.py:3)" in out
     assert "✗ capability probe — d" in out
-    assert not any(line.startswith("::error::forged") for line in out.splitlines())
+    assert "::error::forged" not in out  # neither at a line start nor inline
 
 
 @pytest.mark.parametrize("static", ["manifest", "security scan", "core override", "loadable"])

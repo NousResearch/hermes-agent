@@ -191,3 +191,11 @@ export function promptCacheTimeLeft(warmUntil: number, nowMs: number): string {
 export function promptCacheNextChangeMs(warmUntil: number, nowMs: number): number {
   return (warmUntil - 60 * Math.floor(Math.max(0, warmUntil - nowMs / 1000) / 60)) * 1000
 }
+
+/** The widest label `promptCacheTimeLeft` can show from `nowMs` to the deadline: the countdown is not
+ *  monotonic in width (`1m` → `<1m`, `2h` → `1h 59m`), so a bar that reserves space up front reserves this. */
+export function promptCacheWidestTimeLeft(warmUntil: number, nowMs: number): string {
+  const hours = Math.floor(Math.max(0, warmUntil - nowMs / 1000) / 3600)
+
+  return hours ? `${hours}h 59m` : '<1m'
+}

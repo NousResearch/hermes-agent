@@ -1414,7 +1414,7 @@ class GatewayBusySessionMixin:
     async def _busy_loop_command(self, event: MessageEvent, quick_key: str, source):
         # Mirrors /goal: control verbs are safe mid-run; a new loop is rejected.
         _loop_arg = (event.get_command_args() or "").strip().lower()
-        if not _loop_arg or _loop_arg in {"status", "pause", "resume", "stop", "clear", "cancel", "help", "--help", "-h"}:
+        if not _loop_arg or _loop_arg in {"status", "pause", "resume", "stop", "clear", "cancel", "off", "help", "--help", "-h"}:
             await _busy_accepted()
             return await self._handle_loop_command(event)
         return t("gateway.busy.reject_loop")

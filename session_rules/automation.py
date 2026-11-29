@@ -200,6 +200,12 @@ class LoopState:
     # Gateway routing (platform / chat_id / chat_type / thread_id) captured at creation so the
     # idle watcher can inject ticks into the right chat. Empty for CLI/TUI (own schedulers).
     route: dict[str, str] = field(default_factory=dict)
+    # The tick claim token, written with ``awaiting_response`` in one store write; the gateway admits the tick
+    # as the turn ``["loop-tick", route, <token>]``. Only that turn completes the tick, and only while the row
+    # still holds this claim; a stop or replace drops it, which also drops the tick's unstarted turn.
+    queued_turn: str = ""
+    # Set in the /heartbeat form (``--later --forever``): ticks deliver as quietly as heartbeats did.
+    quiet: bool = False
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)

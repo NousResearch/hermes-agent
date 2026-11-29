@@ -13,10 +13,11 @@ import json
 import logging
 import re
 import time
-from dataclasses import dataclass, field, fields, asdict
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_cli.heartbeat import interval_seconds as heartbeat_interval_seconds
+from session_rules.automation import LoopState as _StoredLoopState
 
 logger = logging.getLogger(__name__)
 
@@ -184,55 +185,9 @@ def self_paced_ceiling_seconds() -> int:
     return _config_int("self_paced_ceiling_seconds", max(floor, DEFAULT_SELF_PACED_CEILING_SECONDS), floor)
 
 
-@dataclass
-class LoopState:
-    """Serializable /loop state stored per session."""
-
-    prompt: str
-    status: str = "active"            # active | paused | done | cleared
-    mode: str = "interval"            # interval | self_paced
-    interval_seconds: float = 0.0     # fixed cadence (mode == "interval")
-    current_delay: float = 0.0        # live cadence (self-paced backoff)
-    times: int = 0                    # user cap (--times N); 0 = none
-    until: str = ""                   # judged stop condition; "" = none
-    max_ticks: int = DEFAULT_MAX_TICKS  # config backstop; 0 = unlimited
-    ticks_fired: int = 0
-    created_at: float = 0.0
-    last_fired_at: float = 0.0
-    next_due_at: float = 0.0
-    # True between "wakeup injected" and "that turn's response evaluated": stops a tick from
-    # double-firing mid-turn and tells the post-turn hook the turn that just ended was ours.
-    awaiting_response: bool = False
-    last_response_digest: str = ""    # self-paced change detection
-    paused_reason: Optional[str] = None
-    last_stop_reason: Optional[str] = None
-    # Gateway routing (platform / chat_id / chat_type / thread_id) captured at creation so the
-    # idle watcher can inject ticks into the right chat. Empty for CLI/TUI (own schedulers).
-    route: dict[str, str] = field(default_factory=dict)
-    # The admitted turn a tick queued behind a busy reply runs as; only that turn completes the tick.
-    queued_turn: str = ""
-
-    def to_json(self) -> str:
-        return json.dumps(asdict(self), ensure_ascii=False)
-
-    @classmethod
-    def from_json(cls, raw: str) -> LoopState:
-        data = json.loads(raw)
-        route = data.get("route")
-        kwargs: dict[str, Any] = {
-            "prompt": data.get("prompt", ""),
-            "status": data.get("status", "active"),
-            "mode": data.get("mode", "interval"),
-            "paused_reason": data.get("paused_reason"),
-            "last_stop_reason": data.get("last_stop_reason"),
-            "route": route if isinstance(route, dict) else {},
-        }
-        # Remaining scalar fields: missing key -> dataclass default; present-but-falsy -> type zero.
-        casts = {"str": str, "int": int, "float": float, "bool": bool}
-        for f in fields(cls):
-            if f.name not in kwargs:
-                kwargs[f.name] = casts[f.type](data.get(f.name, f.default) or casts[f.type]())
-        return cls(**kwargs)
+class LoopState(_StoredLoopState):
+    """Serializable /loop state stored per session; its fields and codec live in ``session_rules.automation``
+    (the one owner, so worker compression and the store migrations round-trip every field)."""
 
     def cadence_label(self) -> str:
         if self.mode == "self_paced":
@@ -288,13 +243,18 @@ def _parse_state(raw: str, session_id: str = "") -> Optional[LoopState]:
         return None
 
 
-def load_loop(session_id: str) -> Optional[LoopState]:
-    """Load the loop for a session, or None if none exists."""
+def _load_raw(session_id: str) -> tuple[Optional[LoopState], Optional[str]]:
+    """``(state, stored JSON)`` for a session: the JSON is the compare-and-set token a claimed write checks."""
     db = _get_session_db() if session_id else None
     if db is None:
-        return None
+        return None, None
     raw = _db_op("get_meta", lambda: db.state_meta.get(_meta_key(session_id)))
-    return _parse_state(raw, session_id) if raw else None
+    return (_parse_state(raw, session_id) if raw else None), raw
+
+
+def load_loop(session_id: str) -> Optional[LoopState]:
+    """Load the loop for a session, or None if none exists."""
+    return _load_raw(session_id)[0]
 
 
 def save_loop(session_id: str, state: LoopState) -> None:
@@ -407,7 +367,8 @@ class LoopManager:
 
     def __init__(self, session_id: str):
         self.session_id = session_id
-        self._state: Optional[LoopState] = load_loop(session_id)
+        self._state: Optional[LoopState]
+        self._state, self._raw = _load_raw(session_id)
 
     @property
     def state(self) -> Optional[LoopState]:
@@ -415,7 +376,7 @@ class LoopManager:
 
     def refresh(self) -> None:
         """Re-read state from the DB (cross-process safety for the gateway)."""
-        self._state = load_loop(self.session_id)
+        self._state, self._raw = _load_raw(self.session_id)
 
     def is_active(self) -> bool:
         return self._state is not None and self._state.status == "active"
@@ -425,7 +386,28 @@ class LoopManager:
 
     def _save(self) -> LoopState:
         save_loop(self.session_id, self._state)
+        self._raw = self._state.to_json()
         return self._state
+
+    def _save_claimed(self) -> bool:
+        """Compare-and-set write for the tick lifecycle (fire, complete, abandon): it lands only while the
+        stored row is still the one this manager read, so a stop, a replace or another driver's write since
+        wins and this manager reloads instead of restoring the old loop. True when it wrote."""
+        db = _get_session_db()
+        new = self._state.to_json()
+        if db is None or self._raw is None:
+            return False
+        if _db_op("replace_meta", lambda: db.state_meta.replace(_meta_key(self.session_id), self._raw, new), False):
+            self._raw = new
+            return True
+        self.refresh()
+        return False
+
+    def owns_tick(self, claim: str) -> bool:
+        """The in-flight tick claim is *claim* (the tick's admitted turn may still run)."""
+        s = self._state
+        return bool(claim) and s is not None and s.status == "active" and s.awaiting_response \
+            and s.queued_turn == claim
 
     def status_line(self) -> str:
         s = self._state
@@ -482,6 +464,7 @@ class LoopManager:
             created_at=now,
             next_due_at=now,
             route=dict(route or {}),
+            quiet=bool(forever and later),  # the /heartbeat form keeps heartbeat's quiet delivery
         )
         if later:
             state.next_due_at = now + state.current_delay
@@ -527,17 +510,21 @@ class LoopManager:
         The message is the wakeup-framed prompt, or the raw command when the loop's prompt is
         itself a slash command (``/loop 10m /recap``). Marks ``awaiting_response`` so the tick
         can't double-fire; drivers MUST follow up with ``complete_tick`` (or ``abandon_tick``).
+        The claim gets a fresh token (``queued_turn``) in the same compare-and-set write; a driver that
+        admits the tick as a turn names that turn with it, so no other turn can complete the tick and a
+        loop changed since this manager read it is never overwritten (None: someone else won).
         """
         s = self._state
         if s is None or not self.is_due():
             return None
         s.ticks_fired += 1
         s.last_fired_at = time.time()
-        s.awaiting_response = True
+        s.awaiting_response, s.queued_turn = True, uuid.uuid4().hex
         # Provisional schedule from NOW: complete_tick reschedules from turn end, but if the
         # process dies mid-turn this keeps the persisted loop from being 'due' in a tight loop.
         s.next_due_at = s.last_fired_at + (s.current_delay or s.interval_seconds or self_paced_floor_seconds())
-        self._save()
+        if not self._save_claimed():
+            return None
 
         if s.prompt.lstrip().startswith("/"):
             return s.prompt.strip()
@@ -545,21 +532,14 @@ class LoopManager:
         template = WAKEUP_PROMPT_WITH_UNTIL_TEMPLATE if s.until else WAKEUP_PROMPT_TEMPLATE
         return template.format(tick=s.ticks_fired, cadence=cadence, prompt=s.prompt, until=s.until)
 
-    def mark_queued(self, turn_id: str) -> None:
-        """The fired tick was admitted behind a busy reply as turn *turn_id*: the reply that is running
-        now must not complete it (``complete_tick`` callers check ``queued_turn``)."""
-        if self._state is not None and self._state.awaiting_response:
-            self._state.queued_turn = turn_id
-            self._save()
-
     def abandon_tick(self) -> None:
-        """Roll back a fired tick whose injection failed (nothing ran)."""
+        """Roll back a fired tick whose injection failed (nothing ran); a loop changed since is left alone."""
         s = self._state
         if s is None or not s.awaiting_response:
             return
         s.awaiting_response, s.queued_turn = False, ""
         s.ticks_fired = max(0, s.ticks_fired - 1)
-        self._save()
+        self._save_claimed()
 
     def _stop(self, status: str, reason: str, message: str) -> dict[str, Any]:
         """Persist a terminal (``done``) or recoverable (``paused``) stop and build the result."""
@@ -569,8 +549,14 @@ class LoopManager:
             s.last_stop_reason = reason
         else:
             s.paused_reason = reason
-        self._save()
+        if not self._save_claimed():
+            return self._claim_lost()
         return {"status": status, "stopped": True, "reason": reason, "message": message}
+
+    def _claim_lost(self) -> dict[str, Any]:
+        """The row changed since the tick was claimed (stopped, replaced, paused): nothing was written."""
+        s = self._state
+        return {"status": s.status if s else None, "stopped": False, "reason": "tick claim lost", "message": ""}
 
     def complete_tick(self, last_response: str) -> dict[str, Any]:
         """Evaluate the finished wakeup turn and schedule what's next.
@@ -632,7 +618,8 @@ class LoopManager:
         else:
             s.current_delay = s.interval_seconds
         s.next_due_at = now + s.current_delay
-        self._save()
+        if not self._save_claimed():
+            return self._claim_lost()
         return {"status": "active", "stopped": False, "reason": "loop continues", "message": ""}
 
 

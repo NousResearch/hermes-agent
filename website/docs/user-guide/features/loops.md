@@ -126,7 +126,7 @@ A real user message always wins over both — a wakeup never interrupts a runnin
 | `/heartbeat clear` | `/loop stop` (or `/loop off`) |
 | `/proactive …` | `/loop …` |
 
-`--later --forever` reproduces a heartbeat exactly: the first run waits one interval and there is no run limit.
+`--later --forever` reproduces a heartbeat exactly: the first run waits one interval, there is no run limit, and each run is delivered as quietly as a heartbeat was (no typing indicator, tool progress or status notices, only the reply). Other loops keep showing progress.
 
 Heartbeats saved before the change keep firing, uncapped, on their old schedule. `/loop status` lists one as `↻ Loop (active, every 10m, no limit, next in …): <prompt>`, and `/loop pause`, `/loop resume` and `/loop stop` act on it while the session has no `/loop` of its own. A new `/loop` does not replace a saved heartbeat — both run, and `/loop status` lists both. While both exist, the controls act on the `/loop`; once it is stopped, `/loop stop` ends the heartbeat.
 

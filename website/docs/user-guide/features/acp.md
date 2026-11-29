@@ -92,10 +92,20 @@ are not offered by this picker.
 Listing history only reads storage. Opening a conversation attaches through the
 existing gateway owner, which checks access and adopts eligible older local
 history without copying its messages. Opening does not submit a model turn.
-The conversation retains its existing execution policy; importing a Desktop
-conversation does not replace its tools with the ACP defaults. Loading it from
-a different folder uses the existing workspace-move checks and can be refused
-while work is running.
+Older history is eligible only when its stored profile and owner information
+pass the existing access checks. Adoption is refused while another live process
+owns the transcript; listing a conversation does not guarantee that it can
+currently be opened.
+
+Opening uses the conversation's original surface, not the ACP tool defaults.
+Existing gateway resume rules still refresh configuration-derived settings;
+explicitly selected settings remain in effect.
+
+A workspace-filtered list does not offer conversations from other folders. If
+an editor loads an already-known conversation ID with a different directory,
+Hermes moves that conversation's execution directory for every viewer. The move
+requires an idle session and is refused while work is queued, running, or has an
+unknown outcome.
 
 ## Installation
 

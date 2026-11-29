@@ -16,15 +16,15 @@ def test_show_status_all_does_not_print_keenable_key_value(monkeypatch, capsys, 
     assert sentinel not in output
 
 
-def test_show_status_all_does_not_print_tavily_key_value(monkeypatch, capsys, tmp_path):
+def test_show_status_all_does_not_print_gemini_key_value(monkeypatch, capsys, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    sentinel = "NONSECRET_SENTINEL_VALUE_DO_NOT_PRINT_TAVILY_123456"
-    monkeypatch.setenv("TAVILY_API_KEY", sentinel)
+    sentinel = "NONSECRET_SENTINEL_VALUE_DO_NOT_PRINT_GEMINI_123456"
+    monkeypatch.setenv("GEMINI_API_KEY", sentinel)
 
     show_status(SimpleNamespace(full=True, deep=False))
 
     output = capsys.readouterr().out
-    assert "Tavily" in output
+    assert "Gemini" in output
     assert sentinel not in output
 
 

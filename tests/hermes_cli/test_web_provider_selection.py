@@ -3,7 +3,7 @@
 import pytest
 
 
-@pytest.mark.parametrize("managed,backend", [(True, "firecrawl"), (False, "perplexity"), (False, "exa")])
+@pytest.mark.parametrize("managed,backend", [(True, "firecrawl"), (False, "gemini"), (False, "exa")])
 def test_web_selection_reports_the_backend_it_writes(monkeypatch, managed, backend):
     import hermes_cli.tools_config_providers as providers
 

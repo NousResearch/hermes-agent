@@ -2,8 +2,8 @@
 
 Covers:
 
-- All bundled plugins (brave-free, ddgs, searxng, exa, parallel,
-  tavily, firecrawl, keenable, xai) instantiate and self-report the expected
+- All bundled plugins (brave-free, ddgs, searxng, exa, gemini,
+  parallel, firecrawl, keenable, xai) instantiate and self-report the expected
   capabilities + ABC-derived defaults.
 - Each plugin's ``is_available()`` correctly reflects env-var presence.
 - The web_search_registry resolves an active provider in the documented
@@ -34,8 +34,6 @@ def _clear_web_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "BRAVE_SEARCH_API_KEY",
         "SEARXNG_URL",
         "KEENABLE_API_KEY",
-        "TAVILY_API_KEY",
-        "TAVILY_BASE_URL",
         "EXA_API_KEY",
         "PARALLEL_API_KEY",
         "PARALLEL_SEARCH_MODE",
@@ -45,6 +43,9 @@ def _clear_web_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "TOOL_GATEWAY_DOMAIN",
         "TOOL_GATEWAY_USER_TOKEN",
         "XAI_API_KEY",
+        "GEMINI_API_KEY",
+        "GEMINI_SEARCH_MODEL",
+        "GEMINI_API_BASE_URL",
     ):
         monkeypatch.delenv(k, raising=False)
 
@@ -103,16 +104,6 @@ class TestIsAvailable:
         assert p is not None
         assert p.is_available() is False
         monkeypatch.setenv("KEENABLE_API_KEY", "real")
-        assert p.is_available() is True
-
-    def test_tavily_requires_api_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _ensure_plugins_loaded()
-        from agent.web_search_registry import get_provider
-
-        p = get_provider("tavily")
-        assert p is not None
-        assert p.is_available() is False
-        monkeypatch.setenv("TAVILY_API_KEY", "real")
         assert p.is_available() is True
 
     def test_exa_requires_api_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -180,6 +171,33 @@ class TestIsAvailable:
         assert p.is_available() is False  # no XAI_API_KEY, no auth.json
         monkeypatch.setenv("XAI_API_KEY", "real")
         assert p.is_available() is True
+
+    def test_gemini_requires_api_key(self, monkeypatch: pytest.MonKeyPatch) -> None:
+        """Gemini grounding needs GEMINI_API_KEY; search-only (extract stays on its own backend)."""
+        _ensure_plugins_loaded()
+        from agent.web_search_registry import get_provider
+
+        p = get_provider("gemini")
+        assert p is not None
+        assert p.name == "gemini"
+        assert p.supports_search() is True
+        assert p.supports_extract() is False  # grounding returns answer + sources, not page contents
+        assert p.is_available() is False
+        monkeypatch.setenv("GEMINI_API_KEY", "real")
+        assert p.is_available() is True
+
+    def test_gemini_missing_key_fails_with_key_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Without a key, search() fails fast with the AI Studio URL instead of calling out."""
+        _clear_web_env(monkeypatch)
+        _ensure_plugins_loaded()
+        from agent.web_search_registry import get_provider
+
+        p = get_provider("gemini")
+        assert p is not None
+        result = p.search("anything", 5)
+        assert result["success"] is False
+        assert "GEMINI_API_KEY" in result["error"]
+        assert "aistudio.google.com" in result["error"]
 
 
 # ---------------------------------------------------------------------------

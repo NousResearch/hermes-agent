@@ -21,7 +21,7 @@ logger = logging.getLogger("tools.web_tools")
 
 _NO_RESULT_ERROR = "Extract backend returned no result for this URL"
 _DEFAULT_EXTRACT_TIMEOUT_S = 120.0
-_EXTRACT_BACKENDS_HINT = "firecrawl, tavily, keenable, exa, or parallel."
+_EXTRACT_BACKENDS_HINT = "firecrawl, keenable, exa, or parallel."
 _INVALID_ITEM_ERROR = (
     "Invalid URL item at index {}: expected a URL string or an object with a string 'url' or 'href' field"
 )
@@ -217,7 +217,7 @@ async def _gate_final_urls(results: list[dict], requested: set[str]) -> list[dic
     """Re-gate every page a provider reports under a URL other than one we asked for (a redirect
     target, a canonicalised host): the SSRF and website-policy checks only ever saw the requested URL.
     Covers every provider shape — Keenable reports the target in ``url`` with ``sourceURL`` = requested,
-    Exa/Parallel/Tavily report the vendor's URL in both — and rescued batches alike."""
+    Exa/Parallel report the vendor's URL in both — and rescued batches alike."""
     gated = []
     for fetched in results:
         url = fetched.get("url")

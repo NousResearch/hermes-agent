@@ -35,11 +35,10 @@ def _show_managed_banner() -> None:
 _SHOW_CONFIG_API_KEYS = (
     ("OPENROUTER_API_KEY", "OpenRouter"),
     ("VOICE_TOOLS_OPENAI_KEY", "OpenAI (STT/TTS)"),
+    ("GEMINI_API_KEY", "Gemini"),
     ("EXA_API_KEY", "Exa"),
     ("PARALLEL_API_KEY", "Parallel"),
     ("FIRECRAWL_API_KEY", "Firecrawl"),
-    ("TAVILY_API_KEY", "Tavily"),
-    ("PERPLEXITY_API_KEY", "Perplexity"),
     ("BROWSERBASE_API_KEY", "Browserbase"),
     ("BROWSER_USE_API_KEY", "Browser Use"),
     ("FAL_KEY", "FAL"))

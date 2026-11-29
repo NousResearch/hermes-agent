@@ -116,7 +116,7 @@ Chat 标签页是每次 `hermes dashboard` 启动的一部分——内嵌的浏�
 管理存储 API 密钥和凭据的 `.env` 文件。密钥按类别分组：
 
 - **LLM Providers** — OpenRouter、Anthropic、OpenAI、DeepSeek 等
-- **Tool API Keys** — Browserbase、Firecrawl、Tavily、ElevenLabs 等
+- **Tool API Keys** — Browserbase、Firecrawl、Gemini、ElevenLabs 等
 - **Messaging Platforms** — Telegram、Discord、Slack bot token 等
 - **Agent Settings** — 非敏感环境变量，如 `API_SERVER_ENABLED`
 

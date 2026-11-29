@@ -40,9 +40,7 @@ def local_gateway(monkeypatch):
     thread.start()
     base = f"http://127.0.0.1:{server.server_port}"
     monkeypatch.setenv("TOOL_GATEWAY_USER_TOKEN", "test-nous-token")
-    monkeypatch.setenv("PERPLEXITY_GATEWAY_URL", base + "/perplexity")
     monkeypatch.setenv("FIRECRAWL_GATEWAY_URL", base)
-    monkeypatch.setenv("PERPLEXITY_BASE_URL", base + "/direct")
     # Only entitlement is stubbed: route and credential resolution remain real.
     monkeypatch.setattr(managed_tool_gateway, "managed_nous_tools_enabled", lambda **kw: True)
 
@@ -68,86 +66,65 @@ def local_gateway(monkeypatch):
         thread.join(timeout=2)
 
 
-@pytest.mark.parametrize(
-    "selection,direct_key,expected_paths",
-    [
-        ({"backend": "nous"}, False, ["/perplexity/search", "/v2/search"]),
-        ({"backend": "nous"}, True, ["/direct/search"]),
-        ({"backend": "nous", "search_backend": "perplexity"}, True, ["/direct/search"]),
-        ({"search_backend": "perplexity"}, False, []),
-        ({"backend": "nous", "search_backend": "perplexity"}, False, []),
-        ({"backend": "perplexity"}, False, []),
-        ({"backend": "firecrawl", "search_backend": "perplexity"}, False, []),
-        ({}, False, ["/perplexity/search", "/v2/search"]),
-        ({"extract_backend": "exa"}, False, ["/perplexity/search", "/v2/search"]),
-    ],
-)
-def test_only_managed_search_may_use_billed_fallback(
-    monkeypatch, tmp_path, local_gateway, selection, direct_key, expected_paths,
-):
+def test_managed_nous_search_serves_from_firecrawl(monkeypatch, tmp_path, local_gateway):
+    """A ``nous`` search selection is served by the managed Firecrawl gateway: one billed
+    call, and no per-call fallback layer (the retired free fast-search tier's rescue path)."""
     from hermes_cli.config import atomic_config_write
     from tools import web_tools
     from tests.tools.conftest import register_all_web_providers
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     atomic_config_write(tmp_path / "config.yaml", {
-        "web": {**selection, "keyless_rescue": False, "cache_enabled": True},
+        "web": {"backend": "nous", "keyless_rescue": False, "cache_enabled": True},
     })
-    if direct_key:
-        monkeypatch.setenv("PERPLEXITY_API_KEY", "test-direct-key")
-    else:
-        monkeypatch.delenv("PERPLEXITY_API_KEY", raising=False)
+    for key in ("GEMINI_API_KEY", "EXA_API_KEY", "FIRECRAWL_API_KEY", "FIRECRAWL_API_URL"):
+        monkeypatch.delenv(key, raising=False)
     register_all_web_providers()
-    expected = [
-        (path, "Bearer test-direct-key" if path == "/direct/search" else "Bearer test-nous-token")
-        for path in expected_paths
+
+    assert web_tools._get_search_backend() == "firecrawl"
+    assert web_tools._get_extract_backend() == "firecrawl"
+
+    result = json.loads(web_tools.web_search_tool("local fixture", limit=3))
+    assert result["success"] is True, result
+    assert [(path, headers["Authorization"]) for path, headers, _ in local_gateway] == [
+        ("/v2/search", "Bearer test-nous-token"),
     ]
-    for attempt in (1, 2):
-        result = json.loads(web_tools.web_search_tool("local fixture", limit=3))
-        # A fallback must not be cached: the identical query retries Perplexity.
-        assert [(path, headers["Authorization"]) for path, headers, _ in local_gateway] == expected * attempt
-        assert result["success"] == bool(expected_paths and expected_paths[-1] == "/v2/search")
-        if result["success"]:
-            assert result["data"]["fallback_from"] == "managed_primary"
-            assert "local test outage" in result["data"]["backend_error"]
-            assert web_tools._get_extract_backend() == selection.get("extract_backend", "firecrawl")
-    for path, headers, body in local_gateway:
-        if path != "/v2/search":
-            managed = path == "/perplexity/search"
-            assert body.get("search_type") == ("fast" if managed else None)
-            assert body["search_context_size"] == "low"
-            assert headers.get("X-Pplx-Integration") == (None if managed else "hermes-agent")
+    assert "fallback_from" not in result["data"]
 
 
-def test_managed_search_without_identity_names_the_gateway(monkeypatch, tmp_path, local_gateway):
+def test_unentitled_managed_search_fails_without_billed_fallback(monkeypatch, tmp_path, local_gateway):
+    """Without entitlement the gateway stays closed: no billed fallback, no call at all."""
     from hermes_cli.config import atomic_config_write
     from tools import managed_tool_gateway, web_tools
     from tests.tools.conftest import register_all_web_providers
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     atomic_config_write(tmp_path / "config.yaml", {"web": {"backend": "nous", "keyless_rescue": False}})
-    monkeypatch.delenv("PERPLEXITY_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("FIRECRAWL_API_KEY", raising=False)
     monkeypatch.delenv("TOOL_GATEWAY_USER_TOKEN", raising=False)
     monkeypatch.setattr(managed_tool_gateway, "managed_nous_tools_enabled", lambda **kw: False)
     register_all_web_providers()
 
-    error = json.loads(web_tools.web_search_tool("local fixture", limit=3))["error"]
-    assert "no usable Nous identity" in error and "hermes tools" in error
-    assert "PERPLEXITY_API_KEY" not in error
+    result = json.loads(web_tools.web_search_tool("local fixture", limit=3))
+    assert not result.get("success"), result
     assert local_gateway == []
 
 
-def test_unentitled_managed_search_gets_fast_search_but_no_billed_fallback(monkeypatch, tmp_path, local_gateway):
+@pytest.mark.parametrize("removed", ["tavily", "perplexity"])
+@pytest.mark.parametrize("key", ["backend", "search_backend"])
+def test_removed_provider_names_never_reach_the_gateway(monkeypatch, tmp_path, local_gateway, removed, key):
+    """Config naming a removed provider dispatches nowhere: no silent rerouting to the
+    managed gateway, and no keyless-ring network traffic from a test."""
     from hermes_cli.config import atomic_config_write
-    from tools import managed_tool_gateway, web_tools
+    from tools import web_tools
     from tests.tools.conftest import register_all_web_providers
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    atomic_config_write(tmp_path / "config.yaml", {"web": {"backend": "nous", "keyless_rescue": False}})
-    monkeypatch.delenv("PERPLEXITY_API_KEY", raising=False)
-    monkeypatch.setattr(managed_tool_gateway, "managed_nous_tools_enabled", lambda **kw: False)
+    atomic_config_write(tmp_path / "config.yaml", {
+        "web": {key: removed, "keyless_rescue": False, "keyless_fallback": False},
+    })
     register_all_web_providers()
 
-    # The fixture 503s the Perplexity route; an entitled caller would then be served by /v2/search.
-    assert json.loads(web_tools.web_search_tool("local fixture", limit=3))["success"] is False
-    assert [(path, body.get("search_type")) for path, _, body in local_gateway] == [("/perplexity/search", "fast")]
+    assert not json.loads(web_tools.web_search_tool("local fixture", limit=3)).get("success")
+    assert local_gateway == []

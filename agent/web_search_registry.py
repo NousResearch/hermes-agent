@@ -51,16 +51,17 @@ def _read_config_key(*path: str) -> Optional[str]:
 
 def _configured_backend(capability: str) -> Optional[str]:
     """``web.<capability>_backend`` (preferred) or ``web.backend`` (shared fallback). The managed ``nous``
-    selection names no provider: it is served by Perplexity (search) and Firecrawl (extract)."""
+    selection names no provider: it is served by the managed Firecrawl gateway."""
     configured = _read_config_key("web", f"{capability}_backend") or _read_config_key("web", "backend")
     if configured and configured.lower() == "nous":
-        return "perplexity" if capability == "search" else "firecrawl"
+        return "firecrawl"
     return configured
 
 
-# Paid providers first so existing paid setups don't get downgraded to a free
-# tier on upgrade; filtered by ``is_available()`` at walk time.
-_LEGACY_PREFERENCE = ("firecrawl", "parallel", "tavily", "perplexity", "exa", "searxng", "brave-free", "ddgs")
+# Gemini (grounded Google Search) is the preferred default; Exa is the first fallback. Paid
+# providers next so existing paid setups don't get downgraded to a free tier on upgrade;
+# filtered by ``is_available()`` at walk time.
+_LEGACY_PREFERENCE = ("gemini", "exa", "firecrawl", "parallel", "keenable", "searxng", "brave-free", "ddgs")
 
 # Anonymous public free tiers (see plugins/web/keyless_mcp.py); strictly last
 # resort, i.e. zero web credentials and no importable ddgs. Unpinned keyless

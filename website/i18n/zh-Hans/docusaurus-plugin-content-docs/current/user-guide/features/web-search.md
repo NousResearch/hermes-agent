@@ -25,12 +25,12 @@ Hermes Agent 内置两个可供模型调用的网页工具，由多个提供商�
 | **SearXNG** | `SEARXNG_URL` | ✔ | — | ✔ 免费（自托管） |
 | **Brave Search（免费层级）** | `BRAVE_SEARCH_API_KEY` | ✔ | — | 2 000 次查询/月 |
 | **DDGS (DuckDuckGo)** | —（无需密钥） | ✔ | — | ✔ 免费 |
-| **Tavily** | `TAVILY_API_KEY` | ✔ | ✔ | 1 000 次搜索/月 |
+| **Gemini（Google 搜索接地）** | `GEMINI_API_KEY` | ✔ | — | 免费（AI Studio） |
 | **Exa** | `EXA_API_KEY` | ✔ | ✔ | 1 000 次搜索/月 |
 | **Parallel** | `PARALLEL_API_KEY` | ✔ | ✔ | 付费 |
 | **xAI (Grok)** | `XAI_API_KEY` 或 `hermes auth login xai-oauth` | ✔ | — | 付费（SuperGrok 或按 token 计费） |
 
-Brave Search、DDGS 和 xAI 均为**仅搜索**——如果同时需要 `web_extract`，可将其中任意一个与 Firecrawl/Tavily/Exa/Parallel 配合使用。DDGS 底层使用 [`ddgs` Python 包](https://pypi.org/project/ddgs/)；若尚未安装，请运行 `python -c "import pm; pm.sync_venv(['ddgs'], explicit=True)"`（或让 Hermes 在首次使用时懒加载安装）。xAI 通过 Responses API 运行 Grok 服务端的 `web_search` 工具——结果由 LLM 生成而非基于索引，因此标题、描述和 URL 选择均为模型输出（参见下方[信任模型说明](#xai-grok)）。
+Brave Search、DDGS、Gemini 和 xAI 均为**仅搜索**——如果同时需要 `web_extract`，可将其中任意一个与 Firecrawl/Exa/Parallel 配合使用。DDGS 底层使用 [`ddgs` Python 包](https://pypi.org/project/ddgs/)；若尚未安装，请运行 `python -c "import pm; pm.sync_venv(['ddgs'], explicit=True)"`（或让 Hermes 在首次使用时懒加载安装）。xAI 通过 Responses API 运行 Grok 服务端的 `web_search` 工具——结果由 LLM 生成而非基于索引，因此标题、描述和 URL 选择均为模型输出（参见下方[信任模型说明](#xai-grok)）。
 
 **按能力拆分：** 搜索和提取可分别使用不同的提供商——例如搜索使用 SearXNG（免费），提取使用 Firecrawl。详见下方[按能力配置](#per-capability-configuration)。
 
@@ -211,23 +211,23 @@ SearXNG 负责搜索；`web_extract` 需要单独的提供商。使用按能力�
 # ~/.hermes/config.yaml
 web:
   search_backend: "searxng"
-  extract_backend: "firecrawl"   # 或 tavily、exa、parallel
+  extract_backend: "firecrawl"   # 或 exa、parallel
 ```
 
 使用此配置，Hermes 对所有搜索查询使用 SearXNG，对 URL 提取使用 Firecrawl——将免费搜索与高质量提取相结合。
 
 ---
 
-### Tavily
+### Gemini（Google 搜索接地）
 
-针对 AI 优化的搜索和提取，免费层级慷慨。
+通过 [Gemini API](https://ai.google.dev/gemini-api/docs) 实现接地 Google 搜索：模型基于实时 Google 搜索作答并引用来源，因此 `web_search` 返回接地的 `answer` 加引用链接，而非纯结果列表。只要设置了 `GEMINI_API_KEY`，即默认使用此后端。仅限搜索——如需 `web_extract`，请与 Firecrawl/Exa/Parallel 配合使用。
 
 ```bash
 # ~/.hermes/.env
-TAVILY_API_KEY=tvly-your-key-here
+GEMINI_API_KEY=***
 ```
 
-在 [app.tavily.com](https://app.tavily.com/home) 获取密钥。免费层级包含每月 1 000 次搜索。
+在 [AI Studio](https://aistudio.google.com/apikey) 获取密钥。可设置 `GEMINI_SEARCH_MODEL` 固定模型（默认 `gemini-flash-latest`，滚动别名），或 `GEMINI_API_BASE_URL` 走代理。
 
 ---
 
@@ -296,10 +296,10 @@ web:
     timeout: 90                  # 秒（默认）
 ```
 
-**仅搜索**——如果同时需要 `web_extract`，请与 Firecrawl / Tavily / Exa / Parallel 配合使用。遇到 401 时，提供商会执行一次强制 OAuth token 刷新并重试（覆盖窗口中途吊销和主动过期检查无法解码的不透明 token）；环境变量凭证跳过重试。
+**仅搜索**——如果同时需要 `web_extract`，请与 Firecrawl / Exa / Parallel 配合使用。遇到 401 时，提供商会执行一次强制 OAuth token 刷新并重试（覆盖窗口中途吊销和主动过期检查无法解码的不透明 token）；环境变量凭证跳过重试。
 
 :::caution 信任模型
-与基于索引的提供商（Brave、Tavily、Exa）返回逐字搜索引擎结果不同，xAI 是由 LLM 选择要呈现的 URL 并自行撰写标题和描述。查询的*内容*会影响输出，因此恶意构造的查询（例如通过 agent 获取的不可信上游输入注入）原则上可以引导 Grok 输出攻击者指定的 URL。对返回的 URL 应与对待任何模型生成链接一样——在获取前进行验证，尤其是当查询来自不可信输入时。
+与基于索引的提供商（Brave、Exa）返回逐字搜索引擎结果不同，xAI 是由 LLM 选择要呈现的 URL 并自行撰写标题和描述。查询的*内容*会影响输出，因此恶意构造的查询（例如通过 agent 获取的不可信上游输入注入）原则上可以引导 Grok 输出攻击者指定的 URL。对返回的 URL 应与对待任何模型生成链接一样——在获取前进行验证，尤其是当查询来自不可信输入时。
 :::
 
 ---
@@ -313,7 +313,7 @@ web:
 ```yaml
 # ~/.hermes/config.yaml
 web:
-  backend: "searxng"   # firecrawl | searxng | brave-free | ddgs | tavily | exa | parallel | xai
+  backend: "searxng"   # gemini | firecrawl | searxng | brave-free | ddgs | exa | parallel | xai
 ```
 
 ### 按能力配置 {#per-capability-configuration}
@@ -342,7 +342,7 @@ web:
 |--------------------|-----------------------|
 | `FIRECRAWL_API_KEY` 或 `FIRECRAWL_API_URL` | firecrawl |
 | `PARALLEL_API_KEY` | parallel |
-| `TAVILY_API_KEY` | tavily |
+| `GEMINI_API_KEY` | gemini |
 | `EXA_API_KEY` | exa |
 | `SEARXNG_URL` | searxng |
 
@@ -391,7 +391,7 @@ SearXNG 无法提取 URL 内容。将 `web.extract_backend` 设置为支持提�
 ```yaml
 web:
   search_backend: "searxng"
-  extract_backend: "firecrawl"  # 或 tavily / exa / parallel
+  extract_backend: "firecrawl"  # 或 exa / parallel
 ```
 
 ### SearXNG 返回 0 条结果

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import email.utils
 import logging
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 import httpx
@@ -23,6 +24,62 @@ logger = logging.getLogger(__name__)
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+class AccountUsageRateLimited(Exception):
+    """A usage endpoint answered 429: do not re-poll before ``reset_at``.
+
+    Raised by a fetcher (today: Anthropic ``/api/oauth/usage``) and turned into an
+    honest unavailable snapshot by :func:`fetch_account_usage` — the provider is
+    rate-limited, not missing a credential. ``retry_after_s`` is the parsed
+    ``retry-after`` value (delta-seconds, or an HTTP-date converted to a delay);
+    ``reset_at`` is the wall-clock time the limit lifts.
+    """
+
+    def __init__(self, retry_after_s: float) -> None:
+        self.retry_after_s = max(0.0, float(retry_after_s))
+        self.reset_at = _utc_now() + timedelta(seconds=self.retry_after_s)
+        super().__init__(
+            f"usage endpoint rate-limited; retry after {self.retry_after_s:g}s"
+        )
+
+
+# No ``retry-after`` header (or an unparseable one): fall back to the picker's normal
+# refresh interval instead of hammering the endpoint on every picker open.
+DEFAULT_RATE_LIMIT_S = 120.0
+
+
+def _retry_after_seconds(response: Any) -> Optional[float]:
+    """Parse a 429 response's ``retry-after`` header: delta-seconds, or an HTTP-date.
+
+    Returns ``None`` when the header is absent or unparseable (caller falls back to
+    :data:`DEFAULT_RATE_LIMIT_S`). A date in the past yields 0 — retry immediately.
+    """
+    raw = None
+    headers = getattr(response, "headers", None)
+    if headers is not None:
+        try:
+            raw = headers.get("retry-after")
+        except (AttributeError, TypeError):
+            return None
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        return max(0.0, float(text))
+    except ValueError:
+        pass
+    try:
+        parsed = email.utils.parsedate_to_datetime(text)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if parsed is None:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return max(0.0, (parsed - _utc_now()).total_seconds())
 
 
 @dataclass(frozen=True)
@@ -683,6 +740,13 @@ def _fetch_anthropic_account_usage(
         # inference ran (e.g. dashboards polling `hermes usage`) answers 401 here forever. Refresh
         # exactly that row through the pool (locked, single-use-safe, persisted) and retry once.
         # An explicit credential belongs to its caller's refresh path and is never rotated here.
+        # A 429 is a rate limit, not a missing credential: surface the retry-after
+        # deadline instead of collapsing to None (which every surface reports as
+        # "no credential is configured").
+        if exc.response.status_code == 429:
+            raise AccountUsageRateLimited(
+                _retry_after_seconds(exc.response) or DEFAULT_RATE_LIMIT_S
+            ) from exc
         if exc.response.status_code != 401 or explicit:
             raise
         refreshed = _refresh_anthropic_usage_token(token)
@@ -820,6 +884,22 @@ def fetch_account_usage(
 
             profile = get_provider_profile(slug)
             snapshot = _call_plugin_usage_hook(profile, base_url, api_key) if profile else None
+    except AccountUsageRateLimited as exc:
+        # Rate-limited, not credential-less: record the deadline so the background
+        # refresh does not re-poll before it (each 429 would restart the penalty),
+        # and report it honestly instead of "no credential is configured". The last
+        # good snapshot stays cached — a windowless snapshot is never stored.
+        from agent.account_usage_cache import note_rate_limited
+
+        note_rate_limited(
+            provider, exc.retry_after_s, identity_id=identity_id, base_url=base_url
+        )
+        return _snapshot(
+            slug, "oauth_usage_api", [], [],
+            unavailable_reason=(
+                f"Rate limited by Anthropic; retry after {_format_reset(exc.reset_at)}"
+            ),
+        )
     except Exception as exc:  # health: allow BLE001 -- fail-open /usage boundary; no exc_info: a plugin traceback can carry an opaque credential
         # No handler means logging setup failed: lastResort would add a second stderr line to the
         # CLI's one-line contract, while the caller still gets the cause through ``on_error``.

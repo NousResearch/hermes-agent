@@ -467,3 +467,32 @@ class TestConcurrentAskers:
         cli._clarify_batch_enter(cli._clarify_state)
         first.join(2)
         assert first_result == {"answers": {"q0": "a"}, "outcome": "submitted"}
+
+    def test_a_question_withdrawn_at_the_handoff_never_opens(self, monkeypatch):
+        """The plugin's question is answered, the turn's becomes first in line, and the withdrawal lands
+        before the turn's thread puts its panel up: the question returns cancelled and never opens."""
+        from tools import clarify_gateway
+        handed, go = threading.Event(), threading.Event()
+        timeouts = iter([60, 3])
+
+        def _timeout(_cfg):
+            value = next(timeouts)
+            if value == 3:  # the turn's thread: past enter(), before its panel is up
+                handed.set()
+                go.wait(10)
+            return value
+        monkeypatch.setattr(clarify_gateway, "resolve_clarify_timeout", _timeout)
+        cli = _make_cli_stub()
+        first, first_result = _ask_on_thread(cli, [_q(0, "Plugin pick?", ["a", "b"])])
+        wait_until(lambda: cli._clarify_state is not None)
+        second, second_result = _ask_on_thread(cli, [_q(0, "Turn pick?", ["x", "y"])])
+        wait_until(lambda: _second_asked(cli))
+        cli._clarify_batch_enter(cli._clarify_state)
+        first.join(2)
+        assert first_result == {"answers": {"q0": "a"}, "outcome": "submitted"}
+        assert handed.wait(5)
+        cli._withdraw_gateway_modal("clarify", owner=second.ident)  # another viewer answered the turn's
+        go.set()
+        second.join(10)
+        assert second_result == {"answers": {}, "outcome": "cancelled"}
+        assert cli._clarify_state is None

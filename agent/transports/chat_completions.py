@@ -155,10 +155,6 @@ def is_router_timeout_shim(response: Any) -> bool:
     return not _has_positive_completion_tokens(getattr(response, "usage", None))
 
 
-# GLM-5.3 on Z.AI's own hosts refuses ``medium``; the rule and its measurements live with the
-# effort vocabulary (agent/reasoning_effort.py) so the auxiliary and MoA clients apply the same one.
-
-
 def _reasoning_config_for_model(model: str, reasoning_config: dict | None, base_url: str | None = None) -> dict | None:
     """Clamp Hermes' extended effort set (``ultra``) to the OpenAI-compat wire vocabulary.
 

@@ -6551,10 +6551,7 @@ def _build_call_kwargs(
             extra_body.pop("reasoning")
             if reasoning_config is None:
                 reasoning_config = task_reasoning
-    reasoning_config = clamp_reasoning_config(known_reasoning_floor(reasoning_config, provider_norm, effective_base, model, task), chat_endpoint_efforts(model, effective_base))
-    # Z.AI's own hosts refuse ``medium`` for GLM-5.3 on every endpoint; the same host-scoped clamp the
-    # main transport applies must run here too, or an aux/MoA task sends the doomed level and 400s.
-    reasoning_config = clamp_glm53_effort(model, reasoning_config, effective_base)
+    reasoning_config = clamp_glm53_effort(model, clamp_reasoning_config(known_reasoning_floor(reasoning_config, provider_norm, effective_base, model, task), chat_endpoint_efforts(model, effective_base)), effective_base)
     projection = _project_provider_profile(provider, provider_norm, model, effective_base, reasoning_config, data_use_requirement(messages))
     kwargs.update(projection.top_level)
     merged_extra = _merge_aux_extra_body(extra_body, projection, reasoning_config, provider_norm)

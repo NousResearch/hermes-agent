@@ -14,9 +14,11 @@ class RecordingEnvironment:
     def __init__(self, cwd):
         self.cwd = str(cwd)
         self.commands = []
+        self.cwds = []
 
     def execute(self, command, cwd=None, **kwargs):
         self.commands.append(command)
+        self.cwds.append(cwd)
         if command.startswith("test -e"):
             return {"output": "exists\n", "returncode": 0}
         if command.startswith("command -v"):
@@ -118,6 +120,7 @@ def test_rg_multi_root_scopes_protected_globs_and_restores_absolute_paths(monkey
 
     def execute(command, cwd=None, **kwargs):
         env.commands.append(command)
+        env.cwds.append(cwd)
         if command.startswith("test -e"):
             output = "not_found\n" if "'/Users/alice /repo'" in command else "exists\n"
             return {"output": output, "returncode": 0}
@@ -140,7 +143,10 @@ def test_rg_multi_root_scopes_protected_globs_and_restores_absolute_paths(monkey
     commands = _rg_files_commands(env.commands)
     assert len(commands) == 1
     command = commands[0]
-    assert command.startswith("set -o pipefail; cd '/' && ")
+    # Run from the common ancestor as the exec cwd: a ``cd`` in the command
+    # would move the session cwd.
+    assert env.cwds[env.commands.index(command)] == "/"
+    assert " cd " not in command
     assert "--sortr=modified" in command
     assert "'!Users/alice/Downloads/**'" in command
     assert "'!repo/Downloads/**'" not in command
@@ -159,6 +165,7 @@ def test_rg_scoped_multi_root_terminates_options_before_dash_prefixed_root(monke
 
     def execute(command, cwd=None, **kwargs):
         env.commands.append(command)
+        env.cwds.append(cwd)
         if command.startswith("test -e"):
             output = "not_found\n" if "'., --version'" in command else "exists\n"
             return {"output": output, "returncode": 0}
@@ -172,7 +179,7 @@ def test_rg_scoped_multi_root_terminates_options_before_dash_prefixed_root(monke
     result = ops.search("*.txt", path="., --version", target="files")
 
     command = _rg_files_commands(env.commands)[0]
-    assert "cd '/Users/alice' &&" in command
+    assert env.cwds[env.commands.index(command)] == "/Users/alice"
     assert " -- '.' '--version'" in command
     assert result.error is None
 
@@ -251,7 +258,7 @@ def test_zero_match_probe_does_not_descend_into_protected_folder(tmp_path, monke
 def test_file_search_directory_supplement_does_not_descend_into_protected_folder(tmp_path, monkeypatch):
     """rg --files is supplemented by a find for matching directories; that find
     must prune the protected folders too."""
-    home, elsewhere = _home_with_protected_needle(tmp_path)
+    home, _elsewhere = _home_with_protected_needle(tmp_path)
     (home / "Library" / "matchdir").mkdir()
     (home / "safe" / "matchdir").mkdir()
     monkeypatch.setattr(file_operations, "_HOME", str(home))
@@ -265,13 +272,14 @@ def test_file_search_directory_supplement_does_not_descend_into_protected_folder
 @pytest.mark.platforms("macos")
 def test_shell_lane_runs_rg_from_the_root_when_pruning(monkeypatch):
     """Non-native (shell) transport: the protected globs only bind when rg runs
-    from the root, so the command must cd there and pass the root absolute."""
+    from the root, so rg gets the root as its exec cwd and ``.`` as its root."""
     env = RecordingEnvironment("/work/space")
     ops = ShellFileOperations(env)
     monkeypatch.setattr(file_operations, "_HOME", "/Users/alice")
 
     def execute(command, cwd=None, **kwargs):
         env.commands.append(command)
+        env.cwds.append(cwd)
         if command.startswith("test -e"):
             return {"output": "exists\n", "returncode": 0}
         if command.startswith("command -v"):
@@ -282,11 +290,67 @@ def test_shell_lane_runs_rg_from_the_root_when_pruning(monkeypatch):
     ops.search("*.txt", path="/Users/alice", target="files")
     ops.search("needle", path="/Users/alice", target="content")
 
-    rg_commands = [c for c in env.commands if "'!Library/**'" in c]
+    rg_commands = [(c, cwd) for c, cwd in zip(env.commands, env.cwds) if "'!Library/**'" in c]
     assert rg_commands, env.commands
-    for command in rg_commands:
-        assert "cd '/Users/alice' && " in command, command
-        assert "-- '/Users/alice'" in command, command
+    for command, cwd in rg_commands:
+        assert cwd == "/Users/alice", (cwd, command)
+        assert " cd " not in command, command
+        assert "-- '.' " in command, command
+
+
+@pytest.mark.platforms("macos")
+@pytest.mark.parametrize("native", ["0", "1"])
+def test_pruned_search_does_not_move_the_session_cwd(tmp_path, monkeypatch, native):
+    """Running rg from the root must not leave the agent's session cwd there:
+    the next terminal call would run in $HOME."""
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+    home, elsewhere = _home_with_protected_needle(tmp_path)
+    monkeypatch.setattr(file_operations, "_HOME", str(home))
+    env = LocalEnvironment(cwd=str(elsewhere))
+    ops = ShellFileOperations(env)
+
+    for kwargs in ({"target": "content"}, {"target": "content", "output_mode": "files_only"},
+                   {"target": "files"}):
+        ops.search("*.txt" if kwargs["target"] == "files" else "needle", path=str(home), **kwargs)
+        assert Path(env.cwd).resolve() == elsewhere.resolve(), (kwargs, env.cwd)
+    ops.search("NOPE", path=str(home), target="content")
+    assert Path(env.cwd).resolve() == elsewhere.resolve(), env.cwd
+
+
+@pytest.mark.platforms("macos")
+@pytest.mark.parametrize("native", ["0", "1"])
+def test_real_ripgrep_prunes_protected_folder_under_a_symlinked_root(tmp_path, monkeypatch, native):
+    """A root reached through a symlink (/var -> /private/var, a linked home)
+    is not rg's canonical getcwd, so absolute-root globs would not bind. The
+    pruning must hold anyway, and paths come back in the caller's form."""
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+    real = tmp_path / "real"
+    real.mkdir()
+    _home_with_protected_needle(real)
+    linked = tmp_path / "linked"
+    linked.symlink_to(real, target_is_directory=True)
+    home = linked / "Users" / "alice"
+    monkeypatch.setattr(file_operations, "_HOME", str(home))
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(linked / "workspace")))
+    visible = str(home / "safe" / "visible.txt")
+
+    for output_mode in ("content", "files_only"):
+        result = ops.search("needle", path=str(home), target="content", output_mode=output_mode)
+        paths = [match.path for match in result.matches] or list(result.files)
+        assert paths == [visible], (output_mode, paths)
+    assert ops.search("*.txt", path=str(home), target="files").files == [visible]
+
+
+@pytest.mark.platforms("macos")
+def test_pruned_search_keeps_the_callers_relative_root_form(tmp_path, monkeypatch):
+    """rg prints ``<root arg>/<rel>``; the ``.``-rooted run must give the same."""
+    home, _elsewhere = _home_with_protected_needle(tmp_path)
+    monkeypatch.setattr(file_operations, "_HOME", str(home))
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(home)))
+
+    result = ops.search("needle", path=".", target="content", output_mode="files_only")
+
+    assert result.files == ["./safe/visible.txt"]
 
 
 @pytest.mark.platforms("macos")

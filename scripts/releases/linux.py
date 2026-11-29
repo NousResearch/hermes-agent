@@ -340,54 +340,18 @@ def _get_live_feed(
     bucket: str,
     key: str,
     now: str,
-    *,
-    fetcher=None,
 ) -> tuple[str | None, str | None]:
     url = r2.R2Scope.configured().object_url(base, bucket, key)
     try:
-        response = (
-            fetcher(method="GET", url=url, body_hash=r2.EMPTY_SHA)
-            if fetcher is not None
-            else r2.signed_request("GET", url, creds=creds, now=now)
-        )
+        response = r2.signed_request("GET", url, creds=creds, now=now)
     except r2.R2RequestError as err:
         if err.status == 404:
             return None, None
         raise
-    if response.status == 404:
-        return None, None
-    if response.status >= 400:
-        raise r2.R2RequestError("GET", key, response.status)
     etag = response.header("etag")
     if not etag:
         raise ValueError(f"No ETag for {key}")
     return response.text(), etag
-
-
-def _verify_r2_artifact(
-    creds: dict[str, str],
-    base: str,
-    bucket: str,
-    key: str,
-    expected_size: int,
-    expected_sha512: str,
-    now: str,
-    *,
-    fetcher=None,
-) -> None:
-    url = r2.R2Scope.configured().object_url(base, bucket, key)
-    if fetcher is None:
-        r2.verify_remote_artifact(url, creds, now, expected_size, expected_sha512)
-        return
-    response = fetcher(method="GET", url=url, body_hash=r2.EMPTY_SHA)
-    if response.status >= 400:
-        raise r2.R2RequestError("GET", key, response.status)
-    data = response.data
-    if len(data) != expected_size:
-        raise ValueError(f"R2 artifact {key} size mismatch: {len(data)} != {expected_size}")
-    actual_sha512 = base64.b64encode(hashlib.sha512(data).digest()).decode("ascii")
-    if actual_sha512 != expected_sha512:
-        raise ValueError(f"R2 artifact {key} checksum mismatch")
 
 
 def _preflight_feed(
@@ -396,10 +360,8 @@ def _preflight_feed(
     bucket: str,
     plan: dict[str, Any],
     now: str,
-    *,
-    fetcher=None,
 ) -> tuple[dict[str, Any], str | None, Literal["put", "noop"]]:
-    live_text, live_etag = _get_live_feed(creds, base, bucket, plan["key"], now, fetcher=fetcher)
+    live_text, live_etag = _get_live_feed(creds, base, bucket, plan["key"], now)
     if live_text is not None:
         live_feed = parse_linux_feed(live_text)
         order = _compare_feed_versions(plan["version"], live_feed["version"])
@@ -416,16 +378,8 @@ def _preflight_feed(
             )
 
     entry = plan["feed"]["files"][0]
-    _verify_r2_artifact(
-        creds,
-        base,
-        bucket,
-        plan["artifact_key"],
-        entry["size"],
-        entry["sha512"],
-        now,
-        fetcher=fetcher,
-    )
+    artifact_url = r2.R2Scope.configured().object_url(base, bucket, plan["artifact_key"])
+    r2.verify_remote_artifact(artifact_url, creds, now, entry["size"], entry["sha512"])
     return plan, live_etag, "put"
 
 
@@ -436,36 +390,18 @@ def _put_and_verify_feed(
     plan: dict[str, Any],
     live_etag: str | None,
     now: str,
-    *,
-    fetcher=None,
 ) -> None:
-    payload = plan["text"].encode("utf-8")
-    extra_headers: dict[str, str] = (
-        {"If-Match": live_etag} if live_etag else {"If-None-Match": "*"}
+    r2.put_object(
+        creds,
+        base,
+        bucket,
+        plan["key"],
+        plan["text"].encode("utf-8"),
+        now,
+        "application/yaml",
+        {"If-Match": live_etag} if live_etag else {"If-None-Match": "*"},
     )
-    if fetcher is None:
-        r2.put_object(
-            creds,
-            base,
-            bucket,
-            plan["key"],
-            payload,
-            now,
-            "application/yaml",
-            extra_headers,
-        )
-    else:
-        headers = {
-            "Content-Type": "application/yaml",
-            "Cache-Control": r2.cache_control_for(plan["key"]) or "no-store",
-            **extra_headers,
-        }
-        url = r2.R2Scope.configured().object_url(base, bucket, plan["key"])
-        body_hash = hashlib.sha256(payload).hexdigest()
-        response = fetcher(method="PUT", url=url, body=payload, body_hash=body_hash, extra_headers=headers)
-        if response.status >= 400:
-            raise r2.R2RequestError("PUT", plan["key"], response.status)
-    readback_text, _ = _get_live_feed(creds, base, bucket, plan["key"], now, fetcher=fetcher)
+    readback_text, _ = _get_live_feed(creds, base, bucket, plan["key"], now)
     if readback_text != plan["text"]:
         raise ValueError(f"Linux {plan['arch']} feed readback differs after PUT to {plan['key']}")
 
@@ -478,7 +414,6 @@ def publish_admitted(
     arch_evidence: Mapping[str, ArchEvidence],
     authority: ChannelAuthority,
     archive: str | None = None,
-    fetcher=None,
 ) -> dict[str, Any]:
     """Publish both Linux updater feeds only when admission and preflight pass for both arches.
 
@@ -502,7 +437,7 @@ def publish_admitted(
     now = r2.amz_timestamp()
 
     prepared = [
-        _preflight_feed(creds, base, bucket, plans[arch], now, fetcher=fetcher)
+        _preflight_feed(creds, base, bucket, plans[arch], now)
         for arch in ARCHES
     ]
 
@@ -512,7 +447,7 @@ def publish_admitted(
         if action == "noop":
             skipped.append(plan["key"])
             continue
-        _put_and_verify_feed(creds, base, bucket, plan, live_etag, now, fetcher=fetcher)
+        _put_and_verify_feed(creds, base, bucket, plan, live_etag, now)
         written.append(plan["key"])
 
     return {
@@ -543,18 +478,9 @@ def _get_r2_bytes(
     bucket: str,
     key: str,
     now: str,
-    *,
-    fetcher=None,
 ) -> bytes:
     url = r2.R2Scope.configured().object_url(base, bucket, key)
-    response = (
-        fetcher(method="GET", url=url, body_hash=r2.EMPTY_SHA)
-        if fetcher is not None
-        else r2.signed_request("GET", url, creds=creds, now=now)
-    )
-    if response.status >= 400:
-        raise r2.R2RequestError("GET", key, response.status)
-    return response.data if hasattr(response, "data") else response._body
+    return r2.signed_request("GET", url, creds=creds, now=now)._body
 
 
 def fetch_staged_feeds(
@@ -562,7 +488,6 @@ def fetch_staged_feeds(
     commit: str,
     *,
     archive: str | None = None,
-    fetcher=None,
 ) -> dict[str, str]:
     """Fetch and receipt-verify both staged Linux feed YAML files from R2."""
     archive_tag = archive or tag
@@ -574,14 +499,14 @@ def fetch_staged_feeds(
     for arch in ARCHES:
         name = f"linux-{arch}"
         receipt_key = prefix + handoff.receipt_name(name)
-        receipt = json.loads(_get_r2_bytes(creds, base, bucket, receipt_key, now, fetcher=fetcher).decode("utf-8"))
+        receipt = json.loads(_get_r2_bytes(creds, base, bucket, receipt_key, now).decode("utf-8"))
         files = handoff.validate_receipt(receipt, archive_tag, commit, name)
         spec = linux_feed_spec(channel, arch)
         row = next((entry for entry in files if entry["path"] == spec["fileName"]), None)
         if row is None:
             raise ValueError(f"Linux {arch} handoff receipt {receipt_key} is missing {spec['fileName']}")
         feed_key = prefix + row["path"]
-        raw = _get_r2_bytes(creds, base, bucket, feed_key, now, fetcher=fetcher)
+        raw = _get_r2_bytes(creds, base, bucket, feed_key, now)
         if len(raw) != row["size"] or hashlib.sha256(raw).hexdigest() != row["sha256"]:
             raise ValueError(f"Staged Linux {arch} feed {feed_key} does not match handoff receipt")
         feeds[arch] = raw.decode("utf-8-sig")
@@ -592,7 +517,7 @@ def _is_true(value: str | None) -> bool:
     return (value or "").strip().lower() == "true"
 
 
-def publish_from_env(env: Mapping[str, str] | None = None, *, fetcher=None) -> dict[str, Any]:
+def publish_from_env(env: Mapping[str, str] | None = None) -> dict[str, Any]:
     """Evaluate admission from workflow env; fetch and publish feeds only when admitted."""
     source = os.environ if env is None else env
     tag = (source.get("RELEASE_TAG") or "").strip()
@@ -632,7 +557,7 @@ def publish_from_env(env: Mapping[str, str] | None = None, *, fetcher=None) -> d
             "skipped": [],
             "reasons": list(admission.reasons),
         }
-    feeds = fetch_staged_feeds(tag, commit, archive=archive, fetcher=fetcher)
+    feeds = fetch_staged_feeds(tag, commit, archive=archive)
     return publish_admitted(
         tag=tag,
         commit=commit,
@@ -640,7 +565,6 @@ def publish_from_env(env: Mapping[str, str] | None = None, *, fetcher=None) -> d
         feeds_by_arch=feeds,
         arch_evidence=evidence,
         authority=authority,
-        fetcher=fetcher,
     )
 
 

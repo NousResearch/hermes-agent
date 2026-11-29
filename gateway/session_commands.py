@@ -112,6 +112,7 @@ _CONTROL_ARGUMENTS = {
 # unbalanced quote in any other `/voice` argument still reaches the handler.
 _REFUSED_ARGUMENTS = {
     'voice': lambda arg: arg.strip().lower() == 'tts',
+    'platforms': lambda arg: _first_word(arg) in {'pause', 'resume'},  # a running gateway's adapter, from a chat
 }
 
 
@@ -124,6 +125,8 @@ REFUSAL_HINTS = {
     'backup import': 'Run `hermes profile import <archive> [--name <name>]` in a terminal.',
     'backup snapshot': 'Run `hermes backup --quick` in a terminal (restore: `hermes --cli`, then /backup snapshot restore).',
     'backup': 'Run `hermes backup --quick` or `hermes profile export|import` in a terminal.',
+    'platforms pause': 'Send `/platforms pause <name>` from a messaging chat: it acts on the running gateway.',
+    'platforms resume': 'Send `/platforms resume <name>` from a messaging chat: it acts on the running gateway.',
     'handoff': 'Hand off from the classic CLI: `hermes --cli --resume <session>`, then /handoff <platform>.',
     'hatch': 'Generate a pet from the classic CLI (`hermes --cli`, then /hatch), or use /pet to pick one.',
     'worktree': 'Start in a fresh worktree with `hermes -w`, or use the classic CLI (`hermes --cli`).',
@@ -428,15 +431,10 @@ def _refuse_unsupported(connection, ref, verdict, canonical, arg):
             f'{canonical} {_first_word(arg)}', REFUSAL_HINTS.get(canonical)))
 
 
-def _notice_only(typed, name, arg):
-    """The one line a command answers without running anything, else None: a retired typed name
-    (no quick alias may claim it) or alias target, and ``/platforms pause|resume`` (messaging-only)."""
-    from hermes_cli.cli_info_lines import platforms_verb_notice
-    from hermes_cli.commands import resolve_command, retired_command_notice
-    if notice := retired_command_notice(typed) or retired_command_notice(name):
-        return notice
-    definition = resolve_command(name)
-    return platforms_verb_notice(arg) if definition is not None and definition.name == 'platforms' else None
+def _notice_only(typed, name):
+    """The rename line for a retired typed name (no quick alias may claim it) or alias target, else None."""
+    from hermes_cli.commands import retired_command_notice
+    return retired_command_notice(typed) or retired_command_notice(name)
 
 
 async def execute_command(connection, ref, params, *, dispatch=False):
@@ -455,7 +453,7 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         with _profile_runtime_scope(home):
             return _resolve_alias(name, arg)
     name, arg = await asyncio.to_thread(resolve)
-    if (notice := _notice_only(typed_name, name, arg)) is not None:
+    if (notice := _notice_only(typed_name, name)) is not None:
         return {'type': 'exec', 'output': notice}
     definition = resolve_command(name)
     canonical = definition.name if definition else name

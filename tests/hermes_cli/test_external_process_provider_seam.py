@@ -354,9 +354,11 @@ def test_two_chats_in_one_process_get_side_tasks_on_their_own_logins(fake_cli):
 
 
 def test_least_used_spreads_fresh_runtimes_and_overlapping_picks_both_count(fake_cli, monkeypatch):
-    """Each one-shot run or new chat is a fresh runtime. ``least_used`` must see the uses earlier runtimes recorded,
-    and two resolutions that load the pool at the same moment must not both take the same login and record one use."""
+    """Each one-shot run or new chat is a fresh runtime. ``least_used`` must see the uses earlier runtimes recorded, a
+    chat that loaded the pool earlier must not write its older counts back, and two resolutions that load the pool at
+    the same moment must not both take the same login and record one use."""
     import threading
+    import time
     from concurrent.futures import ThreadPoolExecutor
 
     from agent import credential_pool
@@ -364,8 +366,11 @@ def test_least_used_spreads_fresh_runtimes_and_overlapping_picks_both_count(fake
     from hermes_cli.runtime_provider import resolve_runtime_provider
 
     _two_logins("least_used")
+    held = credential_pool.load_pool("acme-acp")  # a chat that loaded the pool before these runs
     picks = [resolve_runtime_provider(requested="acme", target_model="acme")["api_key"][-4:] for _ in range(6)]
     assert picks == ["work", "home"] * 3
+    held.mark_exhausted_and_rotate(status_code=429, credential_id="home01", error_context={"reset_at": time.time() + 60})
+    assert {row["id"]: row["request_count"] for row in read_credential_pool("acme-acp")} == {"work01": 4, "home01": 3}
 
     _two_logins("round_robin", names=("aa", "bb"))
     real_load, both_loaded = credential_pool.load_pool, threading.Barrier(2)

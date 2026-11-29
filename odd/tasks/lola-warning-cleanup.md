@@ -8,12 +8,12 @@ Scope: startup warning cleanup followed by the requested desktop `chained-pr` wa
 3. **S3** — "arregla todo lo necesario para que quede todo en perfectas condiciones"
 
 ## Tasks
-- T1 — S1 — Remove the stale Pi model pattern and make the configured CodeGraph MCP executable resolvable; preserve CodeGraph integration; commit: not requested.
-- T2 — S1 — Verify Pi startup, configuration JSON, and CodeGraph reachability; commit: not requested.
-- T3 — S2 — Remove the unmatched desktop/Gentle Shell `chained-pr` profile entry without changing desktop voice `chained`; commit: not requested.
-- T4 — S2 — Verify both warning fixes and report any remaining warnings; commit: not requested.
-- T5 — S3 — Remove remaining Node 26 and jsdom test-environment warnings from the desktop test setup without changing runtime behavior; commit: not requested.
-- T6 — S3 — Run final warning-free verification and preserve unrelated dirty changes; commit: not requested.
+- T1 — S1 — Remove the stale Pi model pattern and make the configured CodeGraph MCP executable resolvable; preserve CodeGraph integration; commit: 625fe59.
+- T2 — S1 — Verify Pi startup, configuration JSON, and CodeGraph reachability; commit: 625fe59.
+- T3 — S2 — Remove the unmatched desktop/Gentle Shell `chained-pr` profile entry without changing desktop voice `chained`; commit: 625fe59.
+- T4 — S2 — Verify both warning fixes and report any remaining warnings; commit: 625fe59.
+- T5 — S3 — Remove remaining Node 26 and jsdom test-environment warnings from the desktop test setup without changing runtime behavior; commit: 625fe59.
+- T6 — S3 — Run final warning-free verification and preserve unrelated dirty changes; commit: 625fe59.
 
 ## Log
 - L1 — arregla los warnings, ojo que codegraph se usa mucho
@@ -30,3 +30,4 @@ Scope: startup warning cleanup followed by the requested desktop `chained-pr` wa
 - L12 — The warning-free UI rerun passed all 1607 files and 13763 tests but surfaced one unhandled timer error from a success notification created by `plugin-install-modal.test.tsx`. Diagnosis: the test reset `$notifications` directly and did not cancel the notification timers; production notification behavior is correct. The smallest fix is test teardown/reset through `clearNotifications()`.
 - L13 — The focused plugin-install test then exposed existing React `act(...)` warnings around the successful combined-package case. The direct store cleanup after the async UI update must run inside `act`; this is test synchronization, not a product defect.
 - L14 — Final verification passed: full desktop UI suite 1607 files and 13763 tests with no targeted warnings/errors; post-fix typecheck passed; canonical Hermes/MCP tests passed 11/11; focused plugin-install tests passed 21/21; Pi startup and CodeGraph status remained clean. No commit was created and unrelated dirty files were preserved.
+- L15 — The human authorized committing and pushing all current changes. They belong to the canonical Lola checkout; commit `625fe59` was created on `chore/lola-pending` using the authenticated GitHub identity, with unrelated current changes included as requested.

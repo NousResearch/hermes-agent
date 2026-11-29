@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 
 import hermes_yaml as yaml
 import pytest
@@ -459,3 +460,147 @@ def test_publish_admitted_rejects_downgrade_and_conflicting_same_version(r2_serv
             authority=linux.ChannelAuthority("stable", newer_tag, COMMIT, sequencer_promoted=True),
         )
     assert [m for m, _, _ in r2_server.requests if m == "PUT"] == []
+
+
+def _stage_both_arches_via_handoff(tmp_path, tag: str, *, archive: str | None = None):
+    from scripts.releases import handoff
+
+    archive_tag = archive or tag
+    feeds, bytes_by_key = _inputs(tag, archive=archive_tag)
+    channel = "canary" if tag.startswith("canary.") else "stable"
+    for arch in linux.ARCHES:
+        stage_root = tmp_path / f"stage-{arch}"
+        stage_root.mkdir(parents=True)
+        feed_name = linux.linux_feed_spec(channel, arch)["fileName"]
+        (stage_root / feed_name).write_text(feeds[arch], encoding="utf-8")
+        appimage_key = next(k for k in bytes_by_key if f"-linux-{linux.APPIMAGE_ARCH[arch]}.AppImage" in k)
+        appimage_name = appimage_key.rsplit("/", 1)[-1]
+        (stage_root / appimage_name).write_bytes(bytes_by_key[appimage_key])
+        handoff.stage(archive_tag, COMMIT, f"linux-{arch}", stage_root, [appimage_name, feed_name])
+    return feeds, bytes_by_key
+
+
+def test_publish_from_env_fetches_receipt_verified_feeds_and_publishes_both_arches(tmp_path, r2_server, monkeypatch, capsys):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    tag = "canary.20261129T064100Z-v0.23.5"
+    _stage_both_arches_via_handoff(tmp_path, tag)
+    capsys.readouterr()
+    r2_server.requests.clear()
+
+    env = {
+        "RELEASE_TAG": tag,
+        "RELEASE_ARCHIVE_TAG": tag,
+        "RELEASE_COMMIT": COMMIT,
+        "LINUX_X64_STAGED": "true",
+        "LINUX_X64_SMOKE_PASSED": "true",
+        "LINUX_ARM64_STAGED": "true",
+        "LINUX_ARM64_SMOKE_PASSED": "true",
+        "PUBLISH_CANARY_RESULT": "success",
+    }
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+    rc = linux.main(["publish"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert out["published"] is True
+    assert out["written"] == [
+        "releases/linux/canary/canary-linux.yml",
+        "releases/linux/canary/canary-linux-arm64.yml",
+    ]
+    # Both published feeds exist with literal '+' preserved, no-store cache-control, and post-PUT GET readback ran.
+    for key in out["written"]:
+        body, _etag = r2_server.store[key]
+        parsed = linux.parse_linux_feed(body.decode("utf-8"))
+        assert parsed["version"] == "0.23.5+canary.20261129T064100Z"
+        assert "+canary.20261129T064100Z" in parsed["files"][0]["url"]
+    put_headers = [{k.lower(): v for k, v in headers.items()} for method, _, headers in r2_server.requests if method == "PUT"]
+    assert len(put_headers) == 2
+    assert all(h.get("cache-control") == "no-store" for h in put_headers)
+    # Verify post-PUT GET readback happened on both published keys in production (fetcher=None) mode.
+    for key in out["written"]:
+        methods_for_key = [m for m, p, _ in r2_server.requests if p.endswith(key)]
+        assert "PUT" in methods_for_key
+        assert methods_for_key[-1] == "GET"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"LINUX_X64_SMOKE_PASSED": "false"},
+        {"LINUX_ARM64_SMOKE_PASSED": ""},
+        {"LINUX_ARM64_STAGED": "false"},
+        {"PUBLISH_CANARY_RESULT": "skipped"},
+        {"RELEASE_TAG": "v0.23.6", "RELEASE_ARCHIVE_TAG": "rc.2-v0.23.6", "SEQUENCER_PROMOTED": "false"},
+        {"CLAIM_ABANDONED": "true"},
+    ],
+)
+def test_publish_from_env_writes_zero_requests_when_unadmitted(r2_server, monkeypatch, capsys, overrides):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    base_env = {
+        "RELEASE_TAG": "canary.20261129T064100Z-v0.23.5",
+        "RELEASE_ARCHIVE_TAG": "canary.20261129T064100Z-v0.23.5",
+        "RELEASE_COMMIT": COMMIT,
+        "LINUX_X64_STAGED": "true",
+        "LINUX_X64_SMOKE_PASSED": "true",
+        "LINUX_ARM64_STAGED": "true",
+        "LINUX_ARM64_SMOKE_PASSED": "true",
+        "PUBLISH_CANARY_RESULT": "success",
+        "SEQUENCER_PROMOTED": "false",
+        "CLAIM_ABANDONED": "false",
+        **overrides,
+    }
+    for key, value in base_env.items():
+        monkeypatch.setenv(key, value)
+
+    rc = linux.main(["publish"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["published"] is False
+    assert out["written"] == []
+    assert out["reasons"]
+    assert r2_server.requests == []
+
+
+def test_publish_from_env_rejects_tampered_staged_feed_before_any_put(tmp_path, r2_server):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    tag = "canary.20261129T064100Z-v0.23.5"
+    _stage_both_arches_via_handoff(tmp_path, tag)
+    # Tamper the staged x64 feed after its handoff receipt was written.
+    tampered_key = f"releases/tag/{tag}/canary-linux.yml"
+    r2_server.store[tampered_key] = (b"version: 9.9.9\n", '"tampered"')
+    r2_server.requests.clear()
+
+    env = {
+        "RELEASE_TAG": tag,
+        "RELEASE_ARCHIVE_TAG": tag,
+        "RELEASE_COMMIT": COMMIT,
+        "LINUX_X64_STAGED": "true",
+        "LINUX_X64_SMOKE_PASSED": "true",
+        "LINUX_ARM64_STAGED": "true",
+        "LINUX_ARM64_SMOKE_PASSED": "true",
+        "PUBLISH_CANARY_RESULT": "success",
+    }
+    with pytest.raises(ValueError, match="does not match handoff receipt"):
+        linux.publish_from_env(env)
+    assert [m for m, _, _ in r2_server.requests if m == "PUT"] == []
+
+
+def test_put_and_verify_feed_fails_on_readback_mismatch_in_production_mode(r2_server, monkeypatch):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    tag = "canary.20261129T064100Z-v0.23.5"
+    feeds, bytes_by_key = _inputs(tag)
+    _seed_artifacts(r2_server, bytes_by_key)
+    real_get = linux._get_live_feed
+
+    def corrupt_after_put(creds, base, bucket, key, now, *, fetcher=None):
+        text, etag = real_get(creds, base, bucket, key, now, fetcher=fetcher)
+        if text is not None and key == "releases/linux/canary/canary-linux.yml":
+            return text + "# corrupted readback\n", etag
+        return text, etag
+
+    monkeypatch.setattr(linux, "_get_live_feed", corrupt_after_put)
+    with pytest.raises(ValueError, match="readback differs"):
+        linux.publish_admitted(
+            tag=tag,
+            commit=COMMIT,
+            feeds_by_arch=feeds,
+            arch_evidence=_good_evidence(tag),
+            authority=linux.ChannelAuthority("canary", tag, COMMIT, publish_canary_succeeded=True),
+        )

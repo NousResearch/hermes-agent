@@ -87,6 +87,16 @@ def test_release_reuses_whole_ci_and_docker_before_publication():
         assert {"tag", "claim-tag", "claim-object"} <= set(call["with"])
     for gated in ("candidate-manifest", "publish-canary", "acceptance", "publish-bundles", "publication", "complete"):
         assert set(diagnostic_calls).isdisjoint(ancestors(jobs, gated)), gated
+    # Diagnostic Linux updater feed publication is strictly one-way downstream of
+    # publish-canary and both single-arch diagnostic Linux calls, and never gates any release job.
+    linux_pub = jobs["publish-linux-updater"]
+    assert set(direct_needs(jobs, "publish-linux-updater")) == {
+        "admit", "candidates-linux-x64", "candidates-linux-arm64", "publish-canary",
+    }
+    assert linux_pub.get("continue-on-error") == "true"
+    for gated in ("candidate-manifest", "publish-canary", "acceptance", "publish-bundles",
+                  "publication", "complete", "track-canary-red"):
+        assert "publish-linux-updater" not in ancestors(jobs, gated), gated
     # B4: each install arm starts from its own receipt, and the manifest is
     # written after every candidate call (so after every smoke).
     for name in ("transitions", "macos-packaged"):
@@ -188,6 +198,31 @@ def test_a_canary_runs_every_stable_job_with_every_lane_and_differs_only_in_publ
     assert evaluate(prefix, {"tag": "commit.20261021T064100Z-v1.2.3"}, {}) == "Commit"
     assert claim_run_title("rc.1-v1.2.3") == "Stable release rc.1-v1.2.3"
     assert claim_run_title("commit.20261021T064100Z-v1.2.3") == "Commit release commit.20261021T064100Z-v1.2.3"
+
+
+def test_diagnostic_linux_updater_feed_runs_only_after_canary_publication():
+    """publish-linux-updater runs only after publish-canary succeeds on a canary run; never on stable rehearsals or commit builds."""
+    jobs = workflow("stable-release.yml")["jobs"]
+    pub = jobs["publish-linux-updater"]
+    canary_needs = {
+        "admit": {"result": "success", "outputs": {"policy": "canary"}},
+        "candidates-linux-x64": {"result": "success"},
+        "candidates-linux-arm64": {"result": "success"},
+        "publish-canary": {"result": "success"},
+    }
+    assert gate(pub["if"], {}, canary_needs)
+    # Must never run on stable (including green rehearsals) or commit builds.
+    for policy in ("stable", "commit"):
+        assert not gate(pub["if"], {}, {**canary_needs, "admit": {"result": "success", "outputs": {"policy": policy}}}), policy
+    # Must never run if publish-canary did not succeed or if the run was cancelled.
+    for state in ("failure", "skipped", "cancelled"):
+        assert not gate(pub["if"], {}, {**canary_needs, "publish-canary": {"result": state}}), state
+    assert not gate(pub["if"], {}, canary_needs, cancelled=True)
+    # Must invoke scripts.releases.linux through ruamel-provisioned python_packages (bootstrap Python lacks ruamel).
+    run_steps = [step.get("run", "") for step in pub["steps"]]
+    assert any("scripts.ci.python_packages ruamel.yaml==" in cmd and "-m scripts.releases.linux publish" in cmd for cmd in run_steps)
+    for key in ("LINUX_X64_STAGED", "LINUX_X64_SMOKE_PASSED", "LINUX_ARM64_STAGED", "LINUX_ARM64_SMOKE_PASSED", "PUBLISH_CANARY_RESULT"):
+        assert key in pub["env"], key
 
 
 def test_canary_publication_follows_its_claims_green_policy_and_never_touches_stable():

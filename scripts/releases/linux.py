@@ -8,11 +8,13 @@ publication authority (``publish-canary`` for canary; verified ordered
 
 from __future__ import annotations
 
+import argparse
 import base64
 import binascii
 from collections.abc import Mapping
 from dataclasses import dataclass
 import hashlib
+import json
 import os
 import re
 from typing import Any, Literal
@@ -20,7 +22,7 @@ from typing import Any, Literal
 import hermes_yaml as yaml
 
 from hermes_cli.update_channel import is_canary_tag, release_version
-from scripts.releases import r2
+from scripts.releases import handoff, r2
 from scripts.releases.semver import compare as semver_compare, is_valid_version
 
 ARCHES: tuple[Literal["x64", "arm64"], ...] = ("x64", "arm64")
@@ -452,17 +454,17 @@ def _put_and_verify_feed(
             "application/yaml",
             extra_headers,
         )
-        return
-    headers = {
-        "Content-Type": "application/yaml",
-        "Cache-Control": r2.cache_control_for(plan["key"]) or "no-store",
-        **extra_headers,
-    }
-    url = r2.R2Scope.configured().object_url(base, bucket, plan["key"])
-    body_hash = hashlib.sha256(payload).hexdigest()
-    response = fetcher(method="PUT", url=url, body=payload, body_hash=body_hash, extra_headers=headers)
-    if response.status >= 400:
-        raise r2.R2RequestError("PUT", plan["key"], response.status)
+    else:
+        headers = {
+            "Content-Type": "application/yaml",
+            "Cache-Control": r2.cache_control_for(plan["key"]) or "no-store",
+            **extra_headers,
+        }
+        url = r2.R2Scope.configured().object_url(base, bucket, plan["key"])
+        body_hash = hashlib.sha256(payload).hexdigest()
+        response = fetcher(method="PUT", url=url, body=payload, body_hash=body_hash, extra_headers=headers)
+        if response.status >= 400:
+            raise r2.R2RequestError("PUT", plan["key"], response.status)
     readback_text, _ = _get_live_feed(creds, base, bucket, plan["key"], now, fetcher=fetcher)
     if readback_text != plan["text"]:
         raise ValueError(f"Linux {plan['arch']} feed readback differs after PUT to {plan['key']}")
@@ -533,3 +535,126 @@ def load_feeds_from_dir(directory: str, tag: str) -> dict[str, str]:
         with open(path, encoding="utf-8-sig") as handle:
             feeds[arch] = handle.read()
     return feeds
+
+
+def _get_r2_bytes(
+    creds: dict[str, str],
+    base: str,
+    bucket: str,
+    key: str,
+    now: str,
+    *,
+    fetcher=None,
+) -> bytes:
+    url = r2.R2Scope.configured().object_url(base, bucket, key)
+    response = (
+        fetcher(method="GET", url=url, body_hash=r2.EMPTY_SHA)
+        if fetcher is not None
+        else r2.signed_request("GET", url, creds=creds, now=now)
+    )
+    if response.status >= 400:
+        raise r2.R2RequestError("GET", key, response.status)
+    return response.data if hasattr(response, "data") else response._body
+
+
+def fetch_staged_feeds(
+    tag: str,
+    commit: str,
+    *,
+    archive: str | None = None,
+    fetcher=None,
+) -> dict[str, str]:
+    """Fetch and receipt-verify both staged Linux feed YAML files from R2."""
+    archive_tag = archive or tag
+    channel = "canary" if is_canary_tag(tag) else "stable"
+    creds, base, bucket = r2.credentials()
+    now = r2.amz_timestamp()
+    prefix = r2.staging_key_for(archive_tag, "")
+    feeds: dict[str, str] = {}
+    for arch in ARCHES:
+        name = f"linux-{arch}"
+        receipt_key = prefix + handoff.receipt_name(name)
+        receipt = json.loads(_get_r2_bytes(creds, base, bucket, receipt_key, now, fetcher=fetcher).decode("utf-8"))
+        files = handoff.validate_receipt(receipt, archive_tag, commit, name)
+        spec = linux_feed_spec(channel, arch)
+        row = next((entry for entry in files if entry["path"] == spec["fileName"]), None)
+        if row is None:
+            raise ValueError(f"Linux {arch} handoff receipt {receipt_key} is missing {spec['fileName']}")
+        feed_key = prefix + row["path"]
+        raw = _get_r2_bytes(creds, base, bucket, feed_key, now, fetcher=fetcher)
+        if len(raw) != row["size"] or hashlib.sha256(raw).hexdigest() != row["sha256"]:
+            raise ValueError(f"Staged Linux {arch} feed {feed_key} does not match handoff receipt")
+        feeds[arch] = raw.decode("utf-8-sig")
+    return feeds
+
+
+def _is_true(value: str | None) -> bool:
+    return (value or "").strip().lower() == "true"
+
+
+def publish_from_env(env: Mapping[str, str] | None = None, *, fetcher=None) -> dict[str, Any]:
+    """Evaluate admission from workflow env; fetch and publish feeds only when admitted."""
+    source = os.environ if env is None else env
+    tag = (source.get("RELEASE_TAG") or "").strip()
+    archive = (source.get("RELEASE_ARCHIVE_TAG") or tag).strip()
+    commit = (source.get("RELEASE_COMMIT") or "").strip()
+    channel: Literal["canary", "stable"] = "canary" if is_canary_tag(tag) else "stable"
+
+    evidence = {
+        "x64": ArchEvidence(
+            arch="x64",
+            claim_tag=archive,
+            commit=commit,
+            staged=_is_true(source.get("LINUX_X64_STAGED")),
+            smoke_passed=_is_true(source.get("LINUX_X64_SMOKE_PASSED")),
+        ),
+        "arm64": ArchEvidence(
+            arch="arm64",
+            claim_tag=archive,
+            commit=commit,
+            staged=_is_true(source.get("LINUX_ARM64_STAGED")),
+            smoke_passed=_is_true(source.get("LINUX_ARM64_SMOKE_PASSED")),
+        ),
+    }
+    authority = ChannelAuthority(
+        channel=channel,
+        claim_tag=archive,
+        commit=commit,
+        publish_canary_succeeded=(source.get("PUBLISH_CANARY_RESULT") or "").strip().lower() == "success",
+        sequencer_promoted=_is_true(source.get("SEQUENCER_PROMOTED")),
+        abandoned=_is_true(source.get("CLAIM_ABANDONED")),
+    )
+    admission = admit_publication(tag, commit, evidence, authority, archive=archive)
+    if not admission.admitted:
+        return {
+            "published": False,
+            "written": [],
+            "skipped": [],
+            "reasons": list(admission.reasons),
+        }
+    feeds = fetch_staged_feeds(tag, commit, archive=archive, fetcher=fetcher)
+    return publish_admitted(
+        tag=tag,
+        commit=commit,
+        archive=archive,
+        feeds_by_arch=feeds,
+        arch_evidence=evidence,
+        authority=authority,
+        fetcher=fetcher,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Linux AppImage updater feed publication")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("publish", help="Publish Linux updater feeds when admission and preflight pass")
+    args = parser.parse_args(argv)
+    if args.command == "publish":
+        result = publish_from_env()
+        print(json.dumps(result, sort_keys=True))
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

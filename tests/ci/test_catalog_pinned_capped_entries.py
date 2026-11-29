@@ -26,10 +26,10 @@ def _git(cwd, *args):
                           cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
-def _hermes_reports(tmp_path, *checks):
+def _hermes_reports(tmp_path, *checks, warnings=()):
     """A `hermes` that records its argv and answers `plugins validate` with these (name, ok) checks:
     progress lines first (the dependency sync), then the --json report, exit 1 when any check failed."""
-    report = json.dumps({"ok": all(ok for _, ok in checks), "warnings": [], "isolation": None,
+    report = json.dumps({"ok": all(ok for _, ok in checks), "warnings": list(warnings), "isolation": None,
                          "checks": [{"name": n, "ok": ok, "detail": "d"} for n, ok in checks]}, indent=2)
     (tmp_path / "report.json").write_text(report, encoding="utf-8")
     rc = 0 if all(ok for _, ok in checks) else 1
@@ -76,6 +76,18 @@ def test_an_entry_capped_below_this_core_passes_though_it_cannot_load_here_and_s
                                   core_version="0.23.5")
     assert skipped == "the entry requires hermes >=0.22.5,<0.23.5; this core is 0.23.5"
     assert calls.read_text(encoding="utf-8").startswith("plugins validate --json --install-deps ")
+
+
+def test_a_capped_entry_shows_the_validate_report_reviewers_read(tmp_path, pinned, capsys):
+    # A caution scan passes admission, but its findings are what the reviewer must see in the log.
+    origin, _ = pinned
+    _hermes_reports(tmp_path, ("security scan", True), ("capability probe", False),
+                    warnings=["security scan caution: eval (x.py:3)", "line one\n::error::forged"])
+    gate.validate_entry(_entry(tmp_path, origin, "<0.23.5"), str(tmp_path / "work"), core_version="0.23.5")
+    out = capsys.readouterr().out
+    assert "⚠ security scan caution: eval (x.py:3)" in out
+    assert "✗ capability probe — d" in out
+    assert not any(line.startswith("::error::forged") for line in out.splitlines())
 
 
 @pytest.mark.parametrize("static", ["manifest", "security scan", "core override", "loadable"])

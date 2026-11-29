@@ -161,7 +161,7 @@ def _steps(raw: list) -> tuple[dict, dict]:
             raise ValueError(f"Invalid or duplicate step {key}")
         point = step.get("position", {"x": 0, "y": 0})
         if not isinstance(point, dict) or set(point) != {"x", "y"} or any(
-                type(value) not in (int, float) or not 0 <= value <= 10000 for value in point.values()):
+                type(value) not in (int, float) or not -10000 <= value <= 10000 for value in point.values()):
             raise ValueError(f"Invalid position for step {key}")
         ports[key] = _ports(kind, config)
         steps[key] = step

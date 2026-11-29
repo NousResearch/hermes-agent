@@ -10,7 +10,7 @@ export function draggedStep(data: DataTransfer): AddableStep | undefined {
 }
 
 /** Offer the same node creation by click, keyboard, or drag from the canvas dock. */
-export function CanvasDock({ add, arrange, full }: { add: (kind: AddableStep) => void; arrange: () => void; full: boolean }) {
+export function CanvasDock({ add, format, full }: { add: (kind: AddableStep) => void; format: () => void; full: boolean }) {
   return <div className="workflows-dock" role="toolbar" aria-label="Canvas tools">
     {STEP_TYPES.map(kind => <button key={kind} type="button" disabled={full} draggable={!full}
       aria-label={`Add ${KIND_LABEL[kind]} step`} onClick={() => add(kind)}
@@ -18,6 +18,26 @@ export function CanvasDock({ add, arrange, full }: { add: (kind: AddableStep) =>
         event.dataTransfer.setData(STEP_DRAG_TYPE, kind)
         event.dataTransfer.effectAllowed = 'copy'
       }}>{KIND_LABEL[kind]}</button>)}
-    <button type="button" onClick={arrange}>Arrange steps</button>
+    <button className="workflows-format" type="button" onClick={format} title="Format the graph left to right">Format</button>
+  </div>
+}
+
+interface CanvasNavigationProps {
+  zoom: number
+  min: number
+  max: number
+  magnify: (direction: 1 | -1) => void
+  fit: () => void
+}
+
+/** Keep the current zoom and framing commands visible without obstructing the editor. */
+export function CanvasNavigation({ zoom, min, max, magnify, fit }: CanvasNavigationProps) {
+  return <div className="workflows-navigation" role="toolbar" aria-label="Canvas navigation">
+    <button type="button" aria-label="Zoom out" title="Zoom out (−)" disabled={zoom <= min}
+      onClick={() => magnify(-1)}>−</button>
+    <output aria-label="Canvas zoom">{Math.round(zoom * 100)}%</output>
+    <button type="button" aria-label="Zoom in" title="Zoom in (+)" disabled={zoom >= max}
+      onClick={() => magnify(1)}>+</button>
+    <button type="button" aria-label="Fit to view" title="Fit to view (0)" onClick={fit}>Fit</button>
   </div>
 }

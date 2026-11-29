@@ -175,6 +175,16 @@ def test_graph_rejects_disconnected_cycle_and_invalid_port():
         parse(document(items, [edge("trigger", "one", "typo")]))
 
 
+def test_graph_accepts_nodes_above_and_left_of_the_origin():
+    graph = document([], [])
+    trigger = graph["scenario"]["steps"][0]
+    trigger["position"] = {"x": -240, "y": -80}
+    assert parse(graph).steps["trigger"]["position"] == {"x": -240, "y": -80}
+    trigger["position"]["x"] = -10001
+    with pytest.raises(ValueError, match="Invalid position"):
+        parse(graph)
+
+
 def test_script_editor_requires_host_access_and_imports_only_saved_references(monkeypatch):
     from hermes_cli import web_server
 

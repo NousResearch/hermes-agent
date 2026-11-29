@@ -1,6 +1,8 @@
-import { type DragEvent, type PointerEvent, useId, useRef, useState } from 'react'
+import { type DragEvent, type PointerEvent, useId, useMemo, useRef, useState } from 'react'
 
-import { draggedStep, STEP_DRAG_TYPE, type AddableStep } from './canvas-dock'
+import { MAX_ZOOM, MIN_ZOOM, useCanvasCamera } from './canvas-camera'
+import { CanvasDock, CanvasNavigation, draggedStep, STEP_DRAG_TYPE, type AddableStep } from './canvas-dock'
+import { formatScenario, graphBounds, MIN_NODE_HEIGHT, NODE_WIDTH, nodeHeight } from './canvas-layout'
 import { edgeKey, KIND_LABEL, ports, type Edge, type Position, position, type Run,
   type Step, stepOutcome, stepTitle, type Workflow } from './model'
 
@@ -10,32 +12,34 @@ interface CanvasProps {
   run?: Run
   choose: (id: string) => void
   move: (id: string, to: Position) => void
-  add: (kind: AddableStep, to: Position) => void
+  add: (kind: AddableStep, to?: Position) => void
   connect: (edge: Edge) => void
+  format: (scenario: Workflow['scenario']) => void
 }
 
 type Outlet = Pick<Edge, 'source' | 'sourceHandle'>
 type NodeLayout = { at: Position; height: number; outlets: string[] }
-const WIDTH = 154
-const MIN_HEIGHT = 62
-
-/** Convert coordinates on the screen into coordinates on the scrolling graph. */
-function graphPoint(element: HTMLElement, clientX: number, clientY: number): Position {
+/** Invert the current canvas transform to place a point in graph coordinates. */
+function graphPoint(element: HTMLElement, zoom: number, clientX: number, clientY: number): Position {
   const bounds = element.getBoundingClientRect()
-  return { x: Math.max(0, Math.min(9800, clientX - bounds.left)),
-    y: Math.max(0, Math.min(9800, clientY - bounds.top)) }
+  return { x: (clientX - bounds.left) / zoom, y: (clientY - bounds.top) / zoom }
+}
+
+/** Keep a changed node inside the coordinates accepted by saved workflows. */
+function nodePoint({ x, y }: Position): Position {
+  return { x: Math.max(-9800, Math.min(9800, x)), y: Math.max(-9800, Math.min(9800, y)) }
 }
 
 /** Derive the stable locations for wires and the controls that anchor them. */
 function layout(step: Step, at: Position): NodeLayout {
   const outlets = ports(step)
-  return { at, height: Math.max(MIN_HEIGHT, outlets.length * 21 + 18), outlets }
+  return { at, height: nodeHeight(step), outlets }
 }
 
 /** Anchor an outgoing wire at the center of its named port. */
 function outlet(layout: NodeLayout, handle: string): Position {
   const index = Math.max(0, layout.outlets.indexOf(handle))
-  return { x: layout.at.x + WIDTH, y: layout.at.y + layout.height * (index + 1) / (layout.outlets.length + 1) }
+  return { x: layout.at.x + NODE_WIDTH, y: layout.at.y + layout.height * (index + 1) / (layout.outlets.length + 1) }
 }
 
 /** Bend wires outward from the ports, including when a target lies to the left. */
@@ -45,17 +49,20 @@ function wire(from: Position, to: Position): string {
 }
 
 /** Render the live graph and handle canvas drops plus pointer and keyboard connections. */
-export function Canvas({ scenario, selection, run, choose, move, add, connect }: CanvasProps) {
+export function Canvas({ scenario, selection, run, choose, move, add, connect, format }: CanvasProps) {
   const graph = useRef<HTMLDivElement>(null)
   const arrow = useId()
+  const bounds = useMemo(() => graphBounds(scenario.steps), [scenario.steps])
+  const navigation = useCanvasCamera(bounds)
+  const { x, y, zoom } = navigation.camera
   const [preview, setPreview] = useState<{ id: string; at: Position }>()
   const [armed, setArmed] = useState<Outlet>()
   const [pointer, setPointer] = useState<Position>()
   const portStart = useRef<Position | null>(null)
-  const locations = new Map(scenario.steps.map((step, index) =>
-    [step.id, layout(step, preview?.id === step.id ? preview.at : step.position ?? position(index))]))
-  const width = Math.max(640, ...Array.from(locations.values(), item => item.at.x + WIDTH + 100))
-  const height = Math.max(410, ...Array.from(locations.values(), item => item.at.y + item.height + 120))
+  const locations = useMemo(() => new Map(scenario.steps.map((step, index) =>
+    [step.id, layout(step, preview?.id === step.id ? preview.at : step.position ?? position(index))])),
+    [scenario.steps, preview])
+  const grid = Math.max(8, 18 * zoom)
 
   /** Resolve a click or keyboard activation at the target end of an armed edge. */
   function select(step: Step) {
@@ -80,7 +87,7 @@ export function Canvas({ scenario, selection, run, choose, move, add, connect }:
   function movePort(event: PointerEvent<HTMLButtonElement>) {
     const start = portStart.current
     if (graph.current && start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) {
-      setPointer(graphPoint(graph.current, event.clientX, event.clientY))
+      setPointer(graphPoint(graph.current, zoom, event.clientX, event.clientY))
     }
   }
 
@@ -97,46 +104,65 @@ export function Canvas({ scenario, selection, run, choose, move, add, connect }:
     setArmed(undefined)
   }
 
-  /** Drop a dock item at the pointer after accounting for canvas scrolling. */
+  /** Drop a dock item at the pointer in the transformed canvas. */
   function drop(event: DragEvent) {
     const kind = draggedStep(event.dataTransfer)
     if (!kind || !graph.current) return
     event.preventDefault()
-    add(kind, graphPoint(graph.current, event.clientX - WIDTH / 2, event.clientY - MIN_HEIGHT / 2))
+    const point = graphPoint(graph.current, zoom, event.clientX, event.clientY)
+    add(kind, nodePoint({ x: point.x - NODE_WIDTH / 2, y: point.y - MIN_NODE_HEIGHT / 2 }))
   }
 
-  return <div className="workflows-viewport" aria-label="Workflow canvas" onDrop={drop}
-    onDragOver={event => {
-      if (!event.dataTransfer.types.includes(STEP_DRAG_TYPE)) return
-      event.preventDefault()
-      event.dataTransfer.dropEffect = 'copy'
-    }} onKeyDown={event => {
-      if (event.key === 'Escape') { setArmed(undefined); setPointer(undefined) }
-    }}>
-    <div className="workflows-canvas" style={{ width, height }} ref={graph}
-      onClick={event => { if (event.target === event.currentTarget) setArmed(undefined) }}>
-      <svg aria-hidden="true" className="workflows-wires" width="100%" height="100%">
-        <defs>
-          <marker id={arrow} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-            <path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="currentColor" strokeWidth="1.6" />
-          </marker>
-        </defs>
-        {scenario.edges.map(edge => {
-          const start = locations.get(edge.source)
-          const end = locations.get(edge.target)
-          return start && end && <path key={edgeKey(edge)} markerEnd={`url(#${arrow})`}
-            d={wire(outlet(start, edge.sourceHandle), { x: end.at.x, y: end.at.y + end.height / 2 })} />
-        })}
-        {armed && <DraftWire layout={locations.get(armed.source)} handle={armed.sourceHandle} pointer={pointer} />}
-      </svg>
-      {scenario.steps.map(step => <CanvasNode key={step.id} step={step} layout={locations.get(step.id)!}
-        selected={selection === step.id} status={run?.nodes[step.id]} armed={armed}
-        select={() => select(step)} move={to => move(step.id, to)}
-        preview={to => setPreview(to ? { id: step.id, at: to } : undefined)}
-        begin={(event, source) => beginPort(event, source)} track={movePort} finish={finishPort}
-        cancel={() => { portStart.current = null; setPointer(undefined); setArmed(undefined) }} arm={setArmed} />)}
+  /** Apply the new graph coordinates and immediately frame the result. */
+  function formatAndFit() {
+    const next = formatScenario(scenario)
+    format(next)
+    navigation.fit(graphBounds(next.steps))
+  }
+
+  return <>
+    <div className="workflows-viewport" aria-label="Workflow canvas" tabIndex={0} ref={navigation.viewport}
+      data-panning={navigation.panning}
+      style={{ backgroundPosition: `${x % grid}px ${y % grid}px`, backgroundSize: `${grid}px ${grid}px` }}
+      onPointerDown={navigation.start} onPointerMove={navigation.move}
+      onPointerUp={navigation.stop} onPointerCancel={navigation.stop} onLostPointerCapture={navigation.stop}
+      onClick={event => { if (!(event.target as Element).closest('.workflows-node')) setArmed(undefined) }}
+      onAuxClick={event => { if (event.button === 1) event.preventDefault() }}
+      onDrop={drop} onDragOver={event => {
+        if (!event.dataTransfer.types.includes(STEP_DRAG_TYPE)) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'copy'
+      }} onKeyDown={event => {
+        if (event.key === 'Escape') { setArmed(undefined); setPointer(undefined) }
+        navigation.key(event, bounds)
+      }}>
+      <div className="workflows-canvas" style={{ transform: `translate(${x}px, ${y}px) scale(${zoom})` }} ref={graph}>
+        <svg aria-hidden="true" className="workflows-wires" width="1" height="1">
+          <defs>
+            <marker id={arrow} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="currentColor" strokeWidth="1.6" />
+            </marker>
+          </defs>
+          {scenario.edges.map(edge => {
+            const start = locations.get(edge.source)
+            const end = locations.get(edge.target)
+            return start && end && <path key={edgeKey(edge)} markerEnd={`url(#${arrow})`}
+              d={wire(outlet(start, edge.sourceHandle), { x: end.at.x, y: end.at.y + end.height / 2 })} />
+          })}
+          {armed && <DraftWire layout={locations.get(armed.source)} handle={armed.sourceHandle} pointer={pointer} />}
+        </svg>
+        {scenario.steps.map(step => <CanvasNode key={step.id} step={step} layout={locations.get(step.id)!}
+          selected={selection === step.id} status={run?.nodes[step.id]} armed={armed} zoom={zoom}
+          select={() => select(step)} move={to => move(step.id, to)}
+          preview={to => setPreview(to ? { id: step.id, at: to } : undefined)}
+          begin={(event, source) => beginPort(event, source)} track={movePort} finish={finishPort}
+          cancel={() => { portStart.current = null; setPointer(undefined); setArmed(undefined) }} arm={setArmed} />)}
+      </div>
     </div>
-  </div>
+    <CanvasDock add={add} full={scenario.steps.length >= 80} format={formatAndFit} />
+    <CanvasNavigation zoom={zoom} min={MIN_ZOOM} max={MAX_ZOOM} magnify={navigation.magnify}
+      fit={() => navigation.fit(bounds)} />
+  </>
 }
 
 /** Draw the pending wire above existing connections until the pointer reaches a destination. */
@@ -149,6 +175,7 @@ interface CanvasNodeProps {
   layout: NodeLayout
   status?: Run['nodes'][string]
   selected: boolean
+  zoom: number
   armed?: Outlet
   select: () => void
   move: (to: Position) => void
@@ -161,14 +188,14 @@ interface CanvasNodeProps {
 }
 
 /** Keep node movement independent of port gestures and open settings only on activation. */
-function CanvasNode({ step, layout, status, selected, armed, select, move, preview,
+function CanvasNode({ step, layout, status, selected, armed, zoom, select, move, preview,
   begin, track, finish, cancel, arm }: CanvasNodeProps) {
   const drag = useRef<{ start: Position; at: Position; next?: Position } | undefined>(undefined)
   const suppressClick = useRef(false)
   const { at, outlets, height } = layout
   return <div className="workflows-node" data-workflow-target={step.kind !== 'trigger' ? step.id : undefined}
     data-outcome={status?.status} data-connecting={Boolean(armed && armed.source !== step.id && step.kind !== 'trigger')}
-    style={{ left: at.x, top: at.y, width: WIDTH, height }}>
+    style={{ left: at.x, top: at.y, width: NODE_WIDTH, height }}>
     <button type="button" className="workflows-node-card" aria-pressed={selected} title={status ? stepOutcome(status) : undefined}
       onPointerDown={event => {
         if (event.button !== 0) return
@@ -182,7 +209,7 @@ function CanvasNode({ step, layout, status, selected, armed, select, move, previ
         const dx = event.clientX - active.start.x
         const dy = event.clientY - active.start.y
         if (Math.hypot(dx, dy) <= 4 && !active.next) return
-        active.next = { x: Math.max(0, Math.min(9800, active.at.x + dx)), y: Math.max(0, Math.min(9800, active.at.y + dy)) }
+        active.next = nodePoint({ x: active.at.x + dx / zoom, y: active.at.y + dy / zoom })
         preview(active.next)
       }}
       onPointerUp={() => {

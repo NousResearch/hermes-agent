@@ -811,10 +811,17 @@ Configure your gateway to run continuously for unattended runs.
 
 ### Edit and review workflow runs
 
+Workflows open centered and fitted to the canvas. Drag empty space to pan, or
+scroll on the canvas. Use **+**, **−**, or Ctrl/Command-scroll to zoom, and **Fit**
+to bring the full graph back into view. With the canvas focused, the arrow keys
+pan and **0** fits the graph. **Format** aligns connected steps left to right,
+spaces out branches, and fits the new layout. Save to keep the positions.
+
 Drag steps from the canvas dock, or select a step type there to add it. Drag an
 output port to another step to connect them. You can also select an output and
-then its destination, or use **Connections** in the step's settings tray.
-Click a step to edit it in the tray. Save the graph for webhook and scheduled runs.
+then its destination, or use the step tray's **Connections** tab. Click a step to
+open its tray, where **Settings**, **Test**, and **Connections** each have their
+own tab. Save the graph for webhook and scheduled runs.
 **Create scheduled job**
 registers a script-only job in Scheduled Jobs. The job supplies a null payload,
 records a workflow run ID, and lets the gateway pick it up on its next maintenance tick.
@@ -849,10 +856,10 @@ records a workflow run ID, and lets the gateway pick it up on its next maintenan
 ### Test a workflow
 
 1. Enter a sample JSON value under **Test workflow**. Select **Run workflow test** to
-   run the whole graph, or select a step and choose **Test through step** to run it and
+   run the whole graph, or open a step's **Test** tab and choose **Test through step** to run it and
    the upstream steps that supply its input. Local Desktop and authorized Webapp
    connections can test unsaved edits.
-2. Select a step on the canvas to see its input, output, selected branch, and any
+2. Open a step's **Test** tab to see its input, output, selected branch, and any
    error. **Run history** lets you inspect earlier runs. Use **Use as test data**
    to load an earlier payload and compatible pins back into the editor.
 3. Use **Mock output** on a step to pin a JSON value and, when available, an output

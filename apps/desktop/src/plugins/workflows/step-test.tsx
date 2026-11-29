@@ -1,6 +1,6 @@
 import { useState } from 'react'
 
-import { ports, type Run, type RunNode, type Step, stepInput, stepOutcome, stepTitle, type TestPin } from './model'
+import { ports, type Run, type RunNode, type Step, stepInput, stepOutcome, type TestPin } from './model'
 
 interface StepTestProps {
   step: Step
@@ -46,7 +46,6 @@ export function StepTest({ step, run, pin, error: submitError, disabled, test, c
   return <section className="workflows-panel workflows-step-test" aria-label="Step testing">
     <div className="workflows-actions workflows-section-heading">
       <div className="workflows-actions">
-        <h2>Test {stepTitle(step)}</h2>
         {node && <small role="status">{stepOutcome(node)}</small>}
         {pin && !node?.pinned && <small>Output pinned for tests</small>}
       </div>
@@ -86,17 +85,14 @@ function StepData({ run, id, node }: { run: Run; id: string; node: RunNode }) {
   return <>
     {node.error && <p className="workflows-step-error" role="alert">{node.error}</p>}
     <div className="workflows-step-data">
-      <div>
-        <h3>Input</h3>
-        {input ? <pre>{JSON.stringify(input, null, 2)}</pre> : <small>No input recorded</small>}
-      </div>
-      <div>
-        <div className="workflows-actions">
-          <h3>Output</h3>
-          {node.port && <small>Handle <code>{node.port}</code></small>}
-        </div>
+      <details open>
+        <summary>Output {node.port && <small>· {node.port}</small>}</summary>
         {node.output !== undefined ? <pre>{JSON.stringify(node.output, null, 2)}</pre> : <small>No output recorded</small>}
-      </div>
+      </details>
+      <details>
+        <summary>Input</summary>
+        {input ? <pre>{JSON.stringify(input, null, 2)}</pre> : <small>No input recorded</small>}
+      </details>
     </div>
   </>
 }

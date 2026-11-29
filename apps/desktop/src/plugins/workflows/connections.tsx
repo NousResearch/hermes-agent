@@ -19,7 +19,7 @@ export function Connections({ step, scenario, change }: ConnectionsProps) {
   const edges = scenario.edges.filter(edge => edge.source === step.id)
   const candidate = { source: step.id, target, sourceHandle }
   return <section aria-label="Connections" className="workflows-panel workflows-connections">
-    <h2>Connections from {stepTitle(step)}</h2>
+    {edges.length === 0 && <p className="workflows-tray-empty">No outgoing connections.</p>}
     <div className="workflows-actions workflows-field-row workflows-wiring">
       <label>Output<select value={sourceHandle} onChange={event => setPort(event.target.value)}>
         {outputs.map(output => <option key={output}>{output}</option>)}

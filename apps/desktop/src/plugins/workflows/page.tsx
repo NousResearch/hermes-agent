@@ -3,15 +3,15 @@ import { useState } from 'react'
 
 import { workflowRequest } from './api'
 import { Canvas } from './canvas'
-import { CanvasDock, type AddableStep } from './canvas-dock'
+import type { AddableStep } from './canvas-dock'
 import { Inspector } from './inspector'
-import { addStep, canConnect, type Edge, newWorkflow, ports, type Position, position, type Run, type ScriptSource,
+import { addStep, canConnect, type Edge, newWorkflow, ports, type Position, type Run, type ScriptSource, stepTitle,
   type TestPin, type TestPins, type Workflow } from './model'
 import { Connections } from './connections'
 import { WorkflowScheduleControls, WorkflowTestControls } from './execution-controls'
 import { RunPanel, useWorkflowRuns } from './run-panel'
 import { StepTest } from './step-test'
-import { type TrayPanel, WorkflowTray } from './tray'
+import { StepTrayTabs, type TrayPanel, WorkflowTray } from './tray'
 import { WorkflowHeader } from './workflow-header'
 
 interface PageProps { connection: string; profile: string }
@@ -181,14 +181,11 @@ export function WorkflowPage({ connection, profile }: PageProps) {
     {notice && <p role="status">{notice}</p>}
     {draft && scenario ? <section className="workflows-stage" aria-label="Workflow editor">
       <Canvas key={draft.id} scenario={scenario} selection={selection} choose={inspect} add={add} connect={connect}
-        run={runs.run}
+        run={runs.run} format={next => graph(() => next)}
         move={(id, at) => graph(value => ({ ...value, steps: value.steps.map(item => item.id === id ? { ...item, position: at } : item) }))} />
-      <CanvasDock add={add} full={scenario.steps.length >= 80} arrange={() => graph(value => ({
-        ...value, steps: value.steps.map((item, index) => ({ ...item, position: position(index) }))
-      }))} />
-      <WorkflowTray panel={panel} close={() => setPanel(null)}>
-        {panel === 'step' && step && <>
-          <Inspector key={`${draft.id}:${step.id}`} step={step} connection={connection} profile={profile} busy={busy}
+      <WorkflowTray panel={panel} close={() => setPanel(null)} stepTitle={panel === 'step' && step ? stepTitle(step) : undefined}>
+        {panel === 'step' && step && <StepTrayTabs key={`${draft.id}:${step.id}`}
+          settings={<Inspector step={step} connection={connection} profile={profile} busy={busy}
             save={() => void perform(save)} edges={scenario.edges} exampleRun={runs.example} testPayload={payload} pins={pins}
             importScript={() => void perform(async () => {
               const code = await request<ScriptSource>(`/${draft.id}/scripts/${step.id}`)
@@ -206,15 +203,14 @@ export function WorkflowPage({ connection, profile }: PageProps) {
                 edges: value.edges.filter(edge => edge.source !== step.id && edge.target !== step.id) }))
               setSelection(scenario.steps.find(item => item.kind === 'trigger')!.id)
               setPanel(null)
-            }} />
-          <StepTest key={`${draft.id}:${step.id}`} step={step} run={runs.run}
+            }} />}
+          test={<StepTest step={step} run={runs.run}
             pin={Object.hasOwn(pins, step.id) ? pins[step.id] : undefined} disabled={busy}
             error={testError?.through === step.id ? testError.message : undefined}
-            test={() => test(step.id)} changePin={pin => pinStep(step.id, pin)} />
-          <Connections key={step.id} step={step} scenario={scenario} change={edges =>
+            test={() => test(step.id)} changePin={pin => pinStep(step.id, pin)} />}
+          connections={<Connections step={step} scenario={scenario} change={edges =>
             graph(value => ({ ...value, edges }))
-          } />
-        </>}
+          } />} />}
         {panel === 'test' && <WorkflowTestControls payload={payload} setPayload={setPayload} pinCount={Object.keys(pins).length}
           testError={testError?.through === undefined ? testError?.message : undefined} test={() => test()} busy={busy} />}
         {panel === 'schedule' && <WorkflowScheduleControls expression={schedule} change={setSchedule}

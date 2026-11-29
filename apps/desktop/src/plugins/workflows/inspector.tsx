@@ -106,6 +106,6 @@ export function Inspector({ step, connection, profile, edges, exampleRun, testPa
   return <section className="workflows-inspector" aria-label="Step settings">
     <label>Step name<input value={config.title ?? ''} onChange={event => change({ ...config, title: event.target.value })} /></label>
     {controls[step.kind]()}
-    {step.kind !== 'trigger' && <button type="button" onClick={remove}>Remove step</button>}
+    {step.kind !== 'trigger' && <button type="button" className="workflows-danger workflows-remove-step" onClick={remove}>Remove step</button>}
   </section>
 }

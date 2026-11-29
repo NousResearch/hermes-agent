@@ -21,7 +21,7 @@ class CanonicalSessionParams(ProfileParams):
 
 class CanonicalCreateParams(ProfileParams):
     request_id: str | None = None
-    source: Literal['cli', 'tui', 'gui', 'acp', 'tool', 'oneshot'] = 'cli'
+    source: Literal['cli', 'tui', 'gui', 'desktop', 'acp', 'tool', 'oneshot'] = 'cli'
     cwd: str | None = None
     # The sessions-row ``cwd`` when it differs from the execution ``cwd`` (the classic CLI records
     # main's stamp: the launch dir, ``""`` = none); ``cwd`` stays where the tools run.
@@ -32,6 +32,10 @@ class CanonicalCreateParams(ProfileParams):
     api_key: str | None = None
     toolsets: list[str] | None = None
     reasoning: str | None = None
+    # The same level under the name every pre-canonical client sends (Redde's legacy branch, 0.22-era
+    # Desktop). ``create_overrides`` reads it, so refusing it here made a create that carries a
+    # reasoning level fail ``4001 invalid_params`` while the keyless one succeeded.
+    reasoning_effort: str | None = None
     max_turns: int | str | None = None
     ignore_rules: bool = False
     yolo: bool = False
@@ -44,6 +48,13 @@ class CanonicalCreateParams(ProfileParams):
     editor: dict[str, JsonValue] | None = None
     title: str | None = None
     hidden: bool = False
+    # Both are legacy ``SessionCreateParams`` keys the handler still reads (the per-connection
+    # session record and the create-idempotency registry). The canonical key set omitted them,
+    # so clients that send them (Redde's "start fresh", sidecar/dashboard sessions) were refused
+    # ``4001 invalid_params`` and withheld the feature; ``runtime.describe``'s advertised
+    # ``session_create.parameters`` hid them for the same reason (``gateway.session_policy``).
+    close_on_disconnect: bool = False
+    idempotency_key: str | None = None
     follow_profile_config: bool | None = None
     service_tier: str | None = None
     cwd_explicit: bool | None = None

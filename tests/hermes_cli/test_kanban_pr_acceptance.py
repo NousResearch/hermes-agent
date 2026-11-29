@@ -656,3 +656,30 @@ def test_assigned_card_with_unresolvable_profile_is_auth_not_ambient(tmp_path, m
             "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'", (tid,)).fetchone()[0])
     assert receipt["classification"] == "auth"
     assert "'ghost'" in receipt["detail"] and "cannot be resolved" in receipt["detail"]
+
+@pytest.mark.platforms("linux")
+def test_tmp_local_acceptance_flow(github):
+    github.update(no_required=True)
+    evidence = {"head_sha": github["head"], "checks": {"local-verification": {
+        "command": "python -m pytest -q", "passed": 133, "output_sha256": "4" * 64}}}
+    with connect() as conn:
+        local_id = kb.create_task(conn, title="Local evidence", completion_contract="local-only")
+        assert kb.complete_task(conn, local_id, result="done", summary="local green")
+        from hermes_cli.kanban_pr_acceptance_store import record_local_acceptance
+        receipt = record_local_acceptance(
+            conn, local_id, pr_url=PR, head_sha=github["head"],
+            local_ci_evidence=evidence, assignee=None)
+        assert receipt["ok"] is True
+        assert receipt["classification"] == "no_required_checks"
+        pr_id = kb.create_task(conn, title="PR task", completion_contract="acme/repo")
+        ok = kb.complete_task(conn, pr_id, result="done", metadata={
+            "published_pr": PR, "local_ci_evidence": evidence,
+            "local_acceptance_task_id": local_id})
+        assert ok is True
+        assert kb.get_task(conn, pr_id).status == "done"
+        rows = conn.execute("SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'", (pr_id,)).fetchall()
+        pr_receipt = json.loads(rows[-1][0])
+        assert pr_receipt["classification"] == "no_required_checks"
+        assert pr_receipt["acceptance_basis"]["kind"] == "linked_local_accept_card"
+        # no parent link
+        assert kb.unsatisfied_parents(conn, pr_id) == []

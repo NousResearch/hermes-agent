@@ -159,12 +159,20 @@ def _assignee_profile_home(assignee: str | None) -> str | None:
 
 
 def collect_acceptance(contract: str, published_pr: str | None,
-                       assignee: str | None = None) -> dict:
-    return _collect_acceptance(contract, published_pr, assignee)
+                       assignee: str | None = None, *, local_ci_evidence: object = None,
+                       conn=None, local_acceptance_task_id=None,
+                       local_acceptance_card=None, evidence_task_id=None) -> dict:
+    return _collect_acceptance(contract, published_pr, assignee,
+                              local_ci_evidence=local_ci_evidence, conn=conn,
+                              local_acceptance_task_id=local_acceptance_task_id,
+                              local_acceptance_card=local_acceptance_card,
+                              evidence_task_id=evidence_task_id)
 
 
 def _collect_acceptance(contract: str, published_pr: str | None, assignee: str | None,
-                        *, local_ci_evidence: object = None) -> dict:
+                        *, local_ci_evidence: object = None, conn=None,
+                        local_acceptance_task_id=None, local_acceptance_card=None,
+                        evidence_task_id=None) -> dict:
     receipt = {"ok": False, "classification": "missing", "head_sha": None,
                "pr_url": published_pr, "checks": [],
                "recovery": "Fix required failures or verify infrastructure availability, then retry completion. "
@@ -210,8 +218,10 @@ def _collect_acceptance(contract: str, published_pr: str | None, assignee: str |
                                     for r in rule["parameters"]["required_status_checks"])
         receipt["required"] = [{"context": c, "app_id": a} for c, a in sorted(required, key=str)]
         if not required:
+            eid = local_acceptance_task_id or local_acceptance_card or evidence_task_id
             return _no_required_receipt(repo, number, receipt, sha, branch,
-                                        local_ci_evidence, profile_home)
+                                        local_ci_evidence, profile_home,
+                                        conn=conn, local_acceptance_task_id=eid)
         runs = _check_runs(repo, sha, "latest", profile_home)
         statuses = [{**s, "sha": sha} for page in _api(f"repos/{repo}/commits/{sha}/statuses?per_page=100",
                                                        paginate=True, profile_home=profile_home) for s in page]
@@ -379,19 +389,56 @@ def _local_acceptance_basis(repo: str, number: int, pr: dict, sha: str,
 
 
 def _no_required_receipt(repo: str, number: int, receipt: dict, sha: str, branch: str,
-                         evidence: object, profile_home: str | None) -> dict:
+                         evidence: object, profile_home: str | None, *, conn=None,
+                         local_acceptance_task_id=None, local_acceptance_card=None,
+                         evidence_task_id=None) -> dict:
     """Empty required set on a PR contract: complete only on an independent
     exact-head ACCEPT basis plus recorded local evidence, under a distinct
     classification — never success, never ci_unavailable. Without both, refuse
     exactly as before (a local-only contract owns non-CI tasks)."""
+    eid = local_acceptance_task_id or local_acceptance_card or evidence_task_id
     endpoint = f"repos/{repo}/pulls/{number}"
     current = _api(endpoint, profile_home=profile_home)
-    basis = _local_acceptance_basis(repo, number, current, sha, profile_home) \
-        if _current_pr(current, sha, branch) else None
-    if basis and basis["kind"] == "independent_accept":
-        # The review was read against this base revision.
-        recheck = _api(endpoint, profile_home=profile_home)
-        if (recheck["base"].get("sha") != current["base"].get("sha")
+    # Source evidence from the recorded receipt when the caller did not pass any.
+    if evidence is None and eid and conn is not None:
+        try:
+            row = conn.execute(
+                "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance' "
+                "ORDER BY created_at DESC, id DESC LIMIT 1", (eid,)).fetchone()
+            if row and row[0]:
+                parsed = json.loads(row[0])
+                if isinstance(parsed, dict):
+                    evidence = parsed.get("local_ci_evidence")
+        except (ValueError, TypeError, KeyError):
+            pass
+
+    independent_kinds = {"independent_accept", "linked_local_accept_card",
+                        "recorded_local_acceptance"}
+    if eid and conn is not None:
+        basis = _native_acceptance_basis(conn, eid, repo, number, sha)
+    else:
+        basis = _local_acceptance_basis(repo, number, current, sha, profile_home) \
+            if _current_pr(current, sha, branch) else None
+
+    # Base stability recheck for any independent basis.
+    if basis is not None and basis.get("kind") in independent_kinds:
+        if not _current_pr(current, sha, branch):
+            receipt.update(classification="stale", detail="PR head/base changed while collecting evidence; retry.")
+            return receipt
+        # Recorded base sha must still match the PR's current base.
+        recorded_base = basis.get("policy_base_sha")
+        if isinstance(recorded_base, str) and recorded_base != current.get("base", {}).get("sha"):
+            receipt.update(classification="stale", detail="PR base changed while collecting review evidence; retry.")
+            return receipt
+        try:
+            recheck = _api(endpoint, profile_home=profile_home)
+        except _GateAuthError as exc:
+            receipt.update(classification="auth", detail=f"GitHub refused the acceptance read ({exc}).")
+            return receipt
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, IndexError):
+            receipt.update(classification="infra", detail="GitHub acceptance evidence unavailable or incomplete.")
+            return receipt
+        if (recheck.get("base", {}).get("sha") != current.get("base", {}).get("sha")
                 or not _default_base(recheck)):
             receipt.update(classification="stale", detail="PR base changed while collecting review evidence; retry.")
             return receipt
@@ -400,6 +447,10 @@ def _no_required_receipt(repo: str, number: int, receipt: dict, sha: str, branch
         receipt.update(classification="stale", detail="PR head/base changed while collecting evidence; retry.")
         return receipt
     if basis is not None and _validated_no_required_evidence(evidence, sha) is not None:
+        # Preserve compatibility alias for the basis kind.
+        if isinstance(basis, dict) and basis.get("kind") in {"independent_accept"} and eid:
+            basis = dict(basis)
+            basis["kind"] = "linked_local_accept_card"
         return _local_receipt(receipt, {}, basis, evidence, classification="no_required_checks")
     receipt["detail"] = "No repository-required checks are configured; explicitly use a local-only contract for non-CI tasks."
     return receipt
@@ -509,3 +560,70 @@ def _classify(check: dict, sha: str, outcome: str | None, is_run: bool) -> str:
     if outcome is None:
         return "infra"
     return {"success": "success", "failure": "failure", "error": "infra", "pending": "pending"}.get(outcome, "infra")
+
+
+def _native_acceptance_basis(conn, evidence_task_id, repo, number, sha):
+    """Read an explicitly referenced task's latest ``pr_acceptance`` receipt and
+    derive an independent acceptance basis from it (no task_links scan)."""
+    if not evidence_task_id:
+        return None
+    row = conn.execute(
+        "SELECT id, status, completion_contract FROM tasks WHERE id=?", (evidence_task_id,)
+    ).fetchone()
+    if row is None or row["status"] != "done":
+        return None
+    ev = conn.execute(
+        "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance' "
+        "ORDER BY created_at DESC, id DESC LIMIT 1", (evidence_task_id,)
+    ).fetchone()
+    if not ev or not ev[0]:
+        return None
+    try:
+        payload = json.loads(ev[0])
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("ok") is not True:
+        return None
+    if payload.get("classification") != "no_required_checks":
+        return None
+    expected_pr = f"https://github.com/{repo}/pull/{number}"
+    if payload.get("pr_url") != expected_pr:
+        return None
+    if payload.get("head_sha") != sha:
+        return None
+    basis = payload.get("acceptance_basis")
+    if not isinstance(basis, dict):
+        return None
+    kind = basis.get("kind")
+    if kind not in {"independent_accept", "linked_local_accept_card",
+                    "recorded_local_acceptance"}:
+        return None
+    reviewer_id = basis.get("reviewer_id")
+    implementer_id = basis.get("implementer_id")
+    if type(reviewer_id) is not int or type(implementer_id) is not int:
+        return None
+    if reviewer_id == implementer_id:
+        return None
+    base_sha = basis.get("policy_base_sha")
+    if not (isinstance(base_sha, str) and _SHA.fullmatch(base_sha)):
+        return None
+    # Optional review-family policy: if families are present, they must be
+    # known and distinct from the author/implementer family.
+    if any(k in basis for k in ("reviewer_family", "author_family", "implementer_family")):
+        reviewer_family = basis.get("reviewer_family")
+        author_family = basis.get("author_family", basis.get("implementer_family"))
+        if (not isinstance(reviewer_family, str) or not reviewer_family.strip()
+                or not isinstance(author_family, str) or not author_family.strip()
+                or reviewer_family == author_family):
+            return None
+    evidence = payload.get("local_ci_evidence")
+    if _validated_no_required_evidence(evidence, sha) is None:
+        return None
+    result = dict(basis)
+    result["kind"] = "linked_local_accept_card"
+    result["reviewer_id"] = reviewer_id
+    result["implementer_id"] = implementer_id
+    result["policy_base_sha"] = base_sha
+    return result

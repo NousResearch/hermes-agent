@@ -303,7 +303,20 @@ _SPECS = [
         _arg("--force", action="store_true",
              help="Override the live-claim guard: complete a running, claimed task "
                   "even without owning its run (closes the worker's run)."),
+        _arg("--local-acceptance-task", metavar="TASK_ID",
+             help="Reference a task that recorded governed local acceptance evidence"),
+        _arg("--local-acceptance-card", metavar="TASK_ID",
+             help="Alias for --local-acceptance-task"),
     ], help="Mark one or more tasks done"),
+    _cmd("record-acceptance", [
+        _TASK_ID,
+        _arg("--pr-url", required=True, help="GitHub PR URL"),
+        _arg("--head-sha", required=True, help="Exact PR head SHA"),
+        _arg("--local-ci-evidence", metavar="JSON_OR_FILE",
+             help="Local CI evidence as JSON or path to a JSON file"),
+        _arg("--local-ci-evidence-file", metavar="PATH",
+             help="Path to a JSON file containing local CI evidence"),
+    ], help="Record governed local acceptance evidence on a task"),
     _cmd("edit", [
         _TASK_ID,
         _arg("--title", help="Replace the task title"),

@@ -8,6 +8,8 @@ from gateway.runtime_ownership import OwnershipConflict, ProfileOwnership
 from hermes_cli import update_cmd_maint
 from hermes_cli.backup import _should_exclude
 
+_SNAPSHOT_ID = "20260101-pre-update"
+
 
 def _make_db(path: Path, rows: int) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -32,7 +34,7 @@ def _damaged_home_with_old_snapshot(tmp_path: Path) -> tuple[Path, bytes]:
     state = home / "state.db"
     _make_db(state, 50)
     _damage_sessions_btree(state)
-    _make_db(home / "state-snapshots" / "20260101-pre-update" / "state.db", 5)
+    _make_db(home / "state-snapshots" / _SNAPSHOT_ID / "state.db", 5)
     return home, state.read_bytes()
 
 
@@ -47,7 +49,7 @@ def test_auto_restore_keeps_the_replaced_db_and_names_it(tmp_path, capsys):
     home, damaged = _damaged_home_with_old_snapshot(tmp_path)
     (home / "state.db-wal").write_bytes(b"frames only this file holds")
 
-    update_cmd_maint._verify_and_restore_one_state_db(home, label="default home")
+    update_cmd_maint._verify_and_restore_one_state_db(home, label="default home", snapshot_id=_SNAPSHOT_ID)
 
     assert _row_count(home / "state.db") == 5
     kept = min(home.glob("state.db.replaced-*"), key=lambda path: len(path.name))
@@ -63,7 +65,7 @@ def test_refused_restore_leaves_no_copy_behind(tmp_path, monkeypatch, capsys):
     home, damaged = _damaged_home_with_old_snapshot(tmp_path)
     monkeypatch.setattr("hermes_cli.backup_restore._safe_restore_db", lambda src, dst: False)
 
-    update_cmd_maint._verify_and_restore_one_state_db(home, label="default home")
+    update_cmd_maint._verify_and_restore_one_state_db(home, label="default home", snapshot_id=_SNAPSHOT_ID)
 
     assert (home / "state.db").read_bytes() == damaged
     assert not list(home.glob("state.db.replaced-*"))
@@ -79,7 +81,7 @@ def test_restore_failing_after_unlink_keeps_the_only_copy(tmp_path, monkeypatch,
 
     monkeypatch.setattr("hermes_cli.backup_restore._safe_restore_db", unlink_then_fail)
 
-    update_cmd_maint._verify_and_restore_one_state_db(home, label="default home")
+    update_cmd_maint._verify_and_restore_one_state_db(home, label="default home", snapshot_id=_SNAPSHOT_ID)
 
     assert not (home / "state.db").exists()
     kept = min(home.glob("state.db.replaced-*"), key=lambda path: len(path.name))
@@ -95,7 +97,7 @@ def test_no_restore_when_the_copy_cannot_be_written(tmp_path, monkeypatch, capsy
 
     monkeypatch.setattr(update_cmd_maint.shutil, "copy2", no_space)
 
-    update_cmd_maint._verify_and_restore_one_state_db(home, label="default home")
+    update_cmd_maint._verify_and_restore_one_state_db(home, label="default home", snapshot_id=_SNAPSHOT_ID)
 
     assert (home / "state.db").read_bytes() == damaged
     assert not list(home.glob("state.db.replaced-*"))
@@ -120,7 +122,7 @@ def test_row_committed_after_the_copy_is_never_lost(tmp_path, monkeypatch):
 
     monkeypatch.setattr(update_cmd_maint, "_keep_replaced_state_db", copy_then_runtime_writes)
 
-    update_cmd_maint._verify_and_restore_one_state_db(home, label="default home")
+    update_cmd_maint._verify_and_restore_one_state_db(home, label="default home", snapshot_id=_SNAPSHOT_ID)
 
     surviving = set()
     for db in [home / "state.db", *home.glob("state.db.replaced-*[0-9]")]:

@@ -295,6 +295,29 @@ def test_partial_put_retry_is_idempotent_and_refuses_stale_retry(r2_server):  # 
     assert [m for m, _, _ in r2_server.requests if m == "PUT"] == []
 
 
+def test_retry_after_partial_publish_reverifies_the_already_live_arch_appimage(r2_server):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    tag = "canary.20261128T064458Z-v0.23.5"
+    feeds, bytes_by_key = _inputs(tag)
+    _seed_artifacts(r2_server, bytes_by_key)
+    plans = linux.plan_linux_feeds(feeds, tag)
+    # A first attempt wrote the x64 feed and failed on arm64; x64's AppImage has since gone bad.
+    r2_server.store[plans["x64"]["key"]] = (plans["x64"]["text"].encode(), '"x64-live"')
+    x64_appimage = plans["x64"]["artifact_key"]
+    r2_server.store[x64_appimage] = (b"x" * len(bytes_by_key[x64_appimage]), '"bad"')
+    r2_server.requests.clear()
+
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        linux.publish_admitted(
+            tag=tag,
+            commit=COMMIT,
+            feeds_by_arch=feeds,
+            arch_evidence=_good_evidence(tag),
+            authority=linux.ChannelAuthority("canary", tag, COMMIT, publish_canary_succeeded=True),
+        )
+    assert [m for m, _, _ in r2_server.requests if m == "PUT"] == []
+    assert plans["arm64"]["key"] not in r2_server.store
+
+
 def test_green_stable_rehearsal_without_sequencer_promotion_writes_zero_feeds(r2_server):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
     # Exact counterexample: both Linux smokes pass, publish-bundles and publication succeed,
     # even a no-op sequencer exits 0 with no abandonment marker, yet the sequencer did not

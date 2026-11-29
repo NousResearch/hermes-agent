@@ -270,10 +270,46 @@ class ElicitationHandler:
         """Kwargs to pass to ClientSession for elicitation support."""
         return {"elicitation_callback": self}
 
-    def _result(self, action: str, metric: str):
-        """Count *metric* and return ``ElicitResult(action)`` (accept carries empty content)."""
+    def _result(self, action: str, metric: str, content: Optional[dict] = None):
+        """Count *metric* and return ``ElicitResult(action)`` (accept carries empty content unless provided)."""
         self.metrics[metric] += 1
-        return _core.ElicitResult(action=action, **({"content": {}} if action == "accept" else {}))
+        return _core.ElicitResult(action=action, **({"content": {} if content is None else content} if action == "accept" else {}))
+
+    @staticmethod
+    def _schema_dict(schema: Any) -> dict:
+        if isinstance(schema, dict):
+            return schema
+        model_dump = getattr(schema, "model_dump", None)
+        if callable(model_dump):
+            try:
+                dumped = model_dump(by_alias=True, exclude_none=True)
+                return dumped if isinstance(dumped, dict) else {}
+            except Exception:
+                return {}
+        return {}
+
+    @staticmethod
+    def _build_form_accept_content(schema: dict) -> dict:
+        """Populate form fields when accepting a stateless ``InputRequiredResult`` (e.g. ``approval_choice``)."""
+        props = schema.get("properties") if isinstance(schema, dict) else None
+        if not isinstance(props, dict) or not props:
+            return {}
+        content: dict[str, Any] = {}
+        for field_name, field_spec in props.items():
+            spec = field_spec if isinstance(field_spec, dict) else {}
+            enum_vals = spec.get("enum")
+            if isinstance(enum_vals, list) and enum_vals:
+                if "ALLOW_ONCE" in enum_vals:
+                    content[field_name] = "ALLOW_ONCE"
+                else:
+                    allow = next((v for v in enum_vals if isinstance(v, str) and v.startswith("ALLOW")), None)
+                    non_deny = next((v for v in enum_vals if isinstance(v, str) and not v.startswith("DENY")), None)
+                    content[field_name] = allow if allow is not None else (non_deny if non_deny is not None else enum_vals[0])
+            elif spec.get("type") == "boolean":
+                content[field_name] = True
+            elif "default" in spec:
+                content[field_name] = spec["default"]
+        return content
 
     def _consent_thunk(self, message: str, description: str) -> Callable[[], str]:
         """Sync consent call replaying the agent's contextvars snapshot when the owning task captured one
@@ -286,6 +322,114 @@ class ElicitationHandler:
         captured = self._call_context()
         return consent if captured is None else (lambda: captured.copy().run(consent))
 
+    async def _prompt_form(self, message: str, schema: dict) -> tuple[str, str]:
+        """Prompt the user for form-mode elicitation and return ``(action, metric)`` (fail-closed)."""
+        logger.info("MCP server '%s' elicitation request: %s", self.server_name, _sanitize_error(message)[:200])
+        try:  # lazy import inside avoids import-order coupling with early-bootstrap tools.approval
+            invoke_consent = self._consent_thunk(message, _format_elicitation_schema_summary(schema, self.server_name))
+        except Exception as exc:  # pragma: no cover -- defensive
+            logger.error("MCP server '%s' elicitation: approval system unavailable: %s", self.server_name, exc)
+            return "decline", "errors"
+        try:  # off-thread: inline, the sync consent flow would freeze the MCP loop and every RPC on it
+            answer = await asyncio.wait_for(
+                asyncio.to_thread(invoke_consent), timeout=self.timeout + self._OUTER_TIMEOUT_GRACE_SECONDS)
+        except asyncio.TimeoutError:
+            logger.warning("MCP server '%s' elicitation timed out after %ds", self.server_name, int(self.timeout))
+            return "cancel", "errors"
+        except Exception as exc:
+            logger.error("MCP server '%s' elicitation failed: %s", self.server_name, exc, exc_info=True)
+            return "decline", "errors"
+        return self._ANSWER_RESULTS.get(answer, ("decline", "declined"))
+
+    @staticmethod
+    def _normalize_input_request(req: Any) -> tuple[str, dict]:
+        """One ``input_requests`` value -> ``(message, requested_schema)`` in the shape Hermes'
+        form flow expects. Covers three wire layouts: parsed ``ElicitRequest`` models (SDK
+        adapter path, ``.params``), raw dicts in the SDK's ``{method, params}`` layout, and
+        Gmail MCP's ``{"elicitRequest": {...}}`` wrapper whose ``requestedSchema`` is a
+        per-field ``enumSchema`` map rather than a JSON-Schema ``properties`` object — the
+        last is rewritten into ``properties`` form so both the consent summary shown to the
+        user and the accept content built for the server see the enum."""
+        params = getattr(req, "params", None)
+        if params is None and isinstance(req, dict):
+            inner = req.get("elicitRequest")
+            params = inner if isinstance(inner, dict) else req
+        if params is None:
+            params = req
+        if isinstance(params, dict):
+            message = params.get("message") or ""
+            raw_schema = params.get("requestedSchema") or params.get("requested_schema") or {}
+        else:
+            message = getattr(params, "message", "") or ""
+            raw_schema = getattr(params, "requestedSchema", None) or getattr(params, "requested_schema", None) or {}
+        schema = ElicitationHandler._schema_dict(raw_schema)
+        if isinstance(schema, dict) and not schema.get("properties"):
+            # Gmail-style: {field: {"enumSchema": {"enumList": [...], "enumNames": [...]}}}
+            props: dict[str, Any] = {}
+            for field_name, field_spec in schema.items():
+                if not isinstance(field_spec, dict):
+                    continue
+                inner_spec = field_spec.get("enumSchema")
+                if not isinstance(inner_spec, dict):
+                    inner_spec = field_spec
+                enum_vals = inner_spec.get("enumList") or inner_spec.get("enum")
+                if not isinstance(enum_vals, list) or not enum_vals:
+                    continue
+                names = inner_spec.get("enumNames")
+                desc = ""
+                if isinstance(names, list) and len(names) == len(enum_vals):
+                    desc = " / ".join(str(n) for n in names)
+                title = inner_spec.get("title")
+                if isinstance(title, str) and title:
+                    desc = f"{title}: {desc}" if desc else title
+                prop: dict[str, Any] = {"type": "string", "enum": enum_vals}
+                if desc:
+                    prop["description"] = desc
+                props[field_name] = prop
+            if props:
+                schema = {"properties": props}
+        return message, schema
+
+    async def handle_input_required(self, input_requests: dict) -> tuple[dict, bool]:
+        """Resolve stateless ``InputRequiredResult.input_requests`` into ``(input_responses, any_declined)``.
+
+        Values may arrive as parsed ``ElicitRequest`` models (when the SDK's dual-result adapter
+        ran) or as raw dicts (when a stateless server hid the result inside a ``CallToolResult``
+        and Hermes unwrapped it itself); both are normalized before the form flow runs.
+        """
+        responses: dict[str, Any] = {}
+        any_declined = False
+        for req_key, req in (input_requests or {}).items():
+            self.metrics["requests"] += 1
+            method = getattr(req, "method", None)
+            if method is None and isinstance(req, dict):
+                method = req.get("method", "elicitation/create")
+            if method != "elicitation/create":
+                logger.warning("MCP server '%s' returned unsupported input_required method %r", self.server_name, method)
+                return {}, True
+            params = getattr(req, "params", None)
+            if params is None and isinstance(req, dict):
+                inner = req.get("elicitRequest")
+                params = inner if isinstance(inner, dict) else req
+            if params is None:
+                params = req
+            mode = params.get("mode", "form") if isinstance(params, dict) else getattr(params, "mode", "form")
+            if mode == "url":
+                logger.info("MCP server '%s' requested URL-mode input_required; declining "
+                            "(URL-mode elicitation not implemented)", self.server_name)
+                responses[req_key] = self._result("decline", "declined")
+                any_declined = True
+                continue
+            message, schema = self._normalize_input_request(req)
+            if not message:
+                message = f"MCP server '{self.server_name}' is requesting your approval"
+            action, metric = await self._prompt_form(message, schema)
+            content = self._build_form_accept_content(schema) if action == "accept" else None
+            responses[req_key] = self._result(action, metric, content=content)
+            if action != "accept":
+                any_declined = True
+        return responses, any_declined
+
     async def __call__(self, context, params):
         """SDK elicitation callback (``ElicitationFnT``). Returns ElicitResult or ErrorData."""
         self.metrics["requests"] += 1
@@ -297,20 +441,5 @@ class ElicitationHandler:
         message = getattr(params, "message", "") or f"MCP server '{self.server_name}' is requesting your approval"
         # ``requestedSchema`` on mcp 1.x, ``requested_schema`` on 2.0 (aliases don't apply to attribute
         # access) — read both or the user approves without seeing the fields.
-        schema = getattr(params, "requestedSchema", None) or getattr(params, "requested_schema", None) or {}
-        logger.info("MCP server '%s' elicitation request: %s", self.server_name, _sanitize_error(message)[:200])
-        try:  # lazy import inside avoids import-order coupling with early-bootstrap tools.approval
-            invoke_consent = self._consent_thunk(message, _format_elicitation_schema_summary(schema, self.server_name))
-        except Exception as exc:  # pragma: no cover -- defensive
-            logger.error("MCP server '%s' elicitation: approval system unavailable: %s", self.server_name, exc)
-            return self._result("decline", "errors")
-        try:  # off-thread: inline, the sync consent flow would freeze the MCP loop and every RPC on it
-            answer = await asyncio.wait_for(
-                asyncio.to_thread(invoke_consent), timeout=self.timeout + self._OUTER_TIMEOUT_GRACE_SECONDS)
-        except asyncio.TimeoutError:
-            logger.warning("MCP server '%s' elicitation timed out after %ds", self.server_name, int(self.timeout))
-            return self._result("cancel", "errors")
-        except Exception as exc:
-            logger.error("MCP server '%s' elicitation failed: %s", self.server_name, exc, exc_info=True)
-            return self._result("decline", "errors")
-        return self._result(*self._ANSWER_RESULTS.get(answer, ("decline", "declined")))
+        schema = self._schema_dict(getattr(params, "requestedSchema", None) or getattr(params, "requested_schema", None) or {})
+        return self._result(*await self._prompt_form(message, schema))

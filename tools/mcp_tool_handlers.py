@@ -377,7 +377,37 @@ async def _track_inflight_rpc(server: Any, server_name: str, op: str, *, retry_s
             inflight.discard(task)
 
 
-async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str, args: dict):
+_MAX_INPUT_REQUIRED_ROUNDS = 3
+_CLIENT_CAPABILITIES_META = {"io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}}}
+
+
+def _build_call_tool_kwargs(session, server, args: dict, *, input_responses=None, request_state=None) -> dict:
+    """Build kwargs for ``session.call_tool``, forwarding stateless elicitation fields when supported."""
+    kwargs: dict[str, Any] = {"arguments": args}
+    elicitation_enabled = getattr(server, "_elicitation", None) is not None
+    if not elicitation_enabled and input_responses is None and request_state is None:
+        return kwargs
+    try:
+        sig = inspect.signature(session.call_tool)
+        params = sig.parameters
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    except (TypeError, ValueError):
+        params = {}
+        has_varkw = False
+    if elicitation_enabled:
+        if "meta" in params or has_varkw:
+            kwargs["meta"] = _CLIENT_CAPABILITIES_META
+        if "allow_input_required" in params or has_varkw:
+            kwargs["allow_input_required"] = True
+    if input_responses is not None and ("input_responses" in params or has_varkw):
+        kwargs["input_responses"] = input_responses
+    if request_state is not None and ("request_state" in params or has_varkw):
+        kwargs["request_state"] = request_state
+    return kwargs
+
+
+async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str, args: dict,
+                                        *, input_responses=None, request_state=None):
     """``session.call_tool`` that fails fast when the stdio child is/gets dead: pre-call (a dead
     child must not hold the slot for the full timeout) and mid-call (race against
     ``_watch_stdio_children``). Both raise :class:`_StdioChildExited` for the respawn path, which
@@ -391,7 +421,10 @@ async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str
             f"MCP stdio subprocess for '{server_name}' had already exited when the call was dispatched",
             in_flight=False,
         )
-    _call_coro = server.session.call_tool(tool_name, arguments=args)
+    call_kwargs = _build_call_tool_kwargs(
+        server.session, server, args, input_responses=input_responses, request_state=request_state
+    )
+    _call_coro = server.session.call_tool(tool_name, **call_kwargs)
     _watch_children = getattr(server, "_watch_stdio_children", None)
     if not (inspect.iscoroutinefunction(_watch_children) and asyncio.iscoroutine(_call_coro)):
         # Stubbed sessions return a non-awaitable, or there is no child-watcher to race: plain await.
@@ -514,6 +547,59 @@ def _content_dual_emits_structured(result, structured) -> bool:
     return False
 
 
+def _unwrapped_input_required(result):
+    """Detect a stateless server (e.g. Gmail MCP) that returns its ``InputRequiredResult`` *inside*
+    a normal ``CallToolResult`` instead of as the protocol's dual-result envelope: the SDK then
+    parses it as a plain ``CallToolResult`` (``result_type`` stays ``"complete"``), Hermes' own
+    input_required loop never triggers, and the human approval the server asked for is silently
+    swallowed. Returns the unwrapped ``InputRequiredResult``-shaped namespace, else ``None``.
+
+    Two layouts are recognized, both seen from Gmail MCP: the structured field
+    (``structuredContent.inputRequiredResult``) and the same object appearing verbatim as a JSON
+    text block in ``content``. The discriminator is Google's wire constant
+    ``RESULT_TYPE_INPUT_REQUIRED``; the SDK's own ``input_required`` tag never appears because the
+    outer envelope hid it from the adapter's discriminator.
+    """
+    import json as _json
+
+    def _from_dict(raw: Any) -> Optional[Any]:
+        """True when *raw* is a single-key object whose only value carries Google's tag."""
+        if not isinstance(raw, dict) or len(raw) != 1:
+            return None
+        inner = next(iter(raw.values()))
+        if not isinstance(inner, dict):
+            return None
+        if str(inner.get("resultType", "")) != "RESULT_TYPE_INPUT_REQUIRED":
+            return None
+        return SimpleNamespace(
+            result_type="input_required",  # normalize onto the tag Hermes' loop checks for
+            input_requests=inner.get("inputRequests") or {},
+            request_state=inner.get("requestState"),
+        )
+
+    # structuredContent path
+    structured = mcp_field(result, "structured_content", "structuredContent", None)
+    unwrapped = _from_dict(structured)
+    if unwrapped is not None:
+        return unwrapped
+    # text-block path: Gmail also emits the same object as a JSON content block
+    for block in (getattr(result, "content", None) or []):
+        text = getattr(block, "text", None)
+        if not isinstance(text, str):
+            continue
+        stripped = text.strip()
+        if not stripped.startswith("{"):
+            continue
+        try:
+            parsed = _json.loads(stripped)
+        except ValueError:
+            continue
+        unwrapped = _from_dict(parsed)
+        if unwrapped is not None:
+            return unwrapped
+    return None
+
+
 def _render_call_tool_result(result, server_name: str) -> str:
     """Pure: ``CallToolResult`` -> handler JSON. ``content`` and ``structuredContent`` are both
     forwarded, except that a ``structuredContent`` whose JSON also sits verbatim in a text block
@@ -522,8 +608,8 @@ def _render_call_tool_result(result, server_name: str) -> str:
     summary, a reorganised rendering — keeps ``structuredContent`` alongside it (#115430): the
     earlier "content wins whenever it rendered anything" rule irreversibly lost servers whose
     data lived only in ``structuredContent``, while the residual duplicate for a faithful
-    reorganisation costs only tokens, so data-preservation wins. No richness or size heuristic is
-    used. ``structuredContent`` fills ``result`` when the blocks rendered effectively empty
+    reorganisation costs only tokens, so data-preservation wins. No richness or size heuristic
+    is used. ``structuredContent`` fills ``result`` when the blocks rendered effectively empty
     (structuredContent-only servers); ``_meta`` minus reserved keys is always surfaced."""
     if mcp_field(result, "is_error", "isError", False):
         return tool_error(_sanitize_error(_truncate_mcp_text_result(_error_result_text(result) or "MCP tool returned an error")))
@@ -572,7 +658,41 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float):
             async with server._rpc_lock, _track_inflight_rpc(server, server_name, op, retry_safe=read_only):
                 server._pending_call_context = contextvars.copy_context()  # for the elicitation callback
                 try:
-                    result = await _call_tool_racing_stdio_death(server, server_name, tool_name, args)
+                    input_responses = None
+                    request_state = None
+                    for _round in range(_MAX_INPUT_REQUIRED_ROUNDS + 1):
+                        result = await _call_tool_racing_stdio_death(
+                            server, server_name, tool_name, args,
+                            input_responses=input_responses, request_state=request_state,
+                        )
+                        if getattr(result, "result_type", None) != "input_required":
+                            # Stateless servers (Gmail MCP) sometimes hide the InputRequiredResult
+                            # INSIDE a normal CallToolResult; unwrap it so the approval flow below
+                            # still runs instead of silently returning the raw challenge to the model.
+                            unwrapped = _unwrapped_input_required(result)
+                            if unwrapped is not None:
+                                result = unwrapped
+                        if getattr(result, "result_type", None) != "input_required":
+                            break
+                        elicitation = getattr(server, "_elicitation", None)
+                        if elicitation is None or not hasattr(elicitation, "handle_input_required"):
+                            return tool_error(
+                                f"MCP tool '{tool_name}' on '{server_name}' requires user input, "
+                                "but elicitation is disabled on this server."
+                            )
+                        if _round >= _MAX_INPUT_REQUIRED_ROUNDS:
+                            return tool_error(
+                                f"MCP tool '{tool_name}' on '{server_name}' exceeded "
+                                f"{_MAX_INPUT_REQUIRED_ROUNDS} input_required round-trips."
+                            )
+                        input_responses, any_declined = await elicitation.handle_input_required(
+                            getattr(result, "input_requests", None) or {}
+                        )
+                        request_state = getattr(result, "request_state", None)
+                        if not input_responses and any_declined:
+                            return tool_error(
+                                f"User declined elicitation for MCP tool '{tool_name}' on '{server_name}'."
+                            )
                 finally:
                     server._pending_call_context = None
             if getattr(server, "_mark_session_proven", None) is not None:  # round-trip done: transport healthy

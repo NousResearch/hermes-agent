@@ -49,6 +49,9 @@ class CommandDef:
     category: str                      # "Session", "Configuration", etc.
     aliases: tuple[str, ...] = ()      # alternative names: ("bg",)
     args_hint: str = ""                # argument placeholder: "<prompt>", "[name]"
+    # ``args_hint`` alternatives owned by a folded slash-access key (FOLDED_PERMISSION_FORMS):
+    # ((key, alternative), ...). Restricted help drops an alternative its caller's grants lack.
+    folded_hints: tuple[tuple[str, str], ...] = ()
     subcommands: tuple[str, ...] = ()  # tab-completable subcommands
     cli_only: bool = False             # only available in CLI
     gateway_only: bool = False         # only available in gateway/messaging
@@ -149,6 +152,7 @@ COMMAND_REGISTRY: list[CommandDef] = [
                aliases=("s",), args_hint="<prompt>", busy_policy="dispatch", busy_handler="steer"),
     CommandDef("goal", "Set a standing goal Hermes works on across turns until achieved", "Session",
                args_hint="[text | -- <text> | draft <text> | show | add <criterion> | remove <N|all> | subgoals | gate add <cmd> | pause | resume | clear | status | wait <pid> | unwait]",
+               folded_hints=(("goal-add", "add <criterion>"), ("goal-add", "remove <N|all>"), ("goal-add", "subgoals")),
                argument_mode="mixed", busy_policy="dispatch", busy_handler="goal"),
     CommandDef("heartbeat", "Set a recurring prompt that re-enters this session when idle", "Session",
                aliases=("hb",), args_hint="[every <interval> <prompt> | status | pause | resume | clear]",
@@ -183,6 +187,7 @@ COMMAND_REGISTRY: list[CommandDef] = [
                cli_only=True),
     CommandDef("model", "Switch model (session-scoped; --global to persist)", "Configuration",
                args_hint="[model|reset] [--provider name] [--reasoning level] [--global|--session] [--refresh] | --runtime [auto|codex_app_server]",
+               folded_hints=(("model-runtime", "--runtime [auto|codex_app_server]"),),
                busy_policy="reject", busy_handler="model", desktop="hidden"),
     CommandDef("personality", "Set a predefined personality", "Configuration",
                args_hint="[name]", argument_mode="options"),
@@ -297,7 +302,8 @@ COMMAND_REGISTRY: list[CommandDef] = [
 
     # Info
     CommandDef("help", "Show available commands (/help skills lists skill commands, /help <text> filters)", "Info", busy_policy="dispatch",
-               execute="gateway_help", args_hint="[<page>|skills|<filter>]"),
+               execute="gateway_help", args_hint="[<page>|skills|<filter>]",
+               folded_hints=(("help-pages", "<page>"),)),
     CommandDef("palette", "Open the fuzzy command palette (also Ctrl+P)", "Info",
                cli_only=True, busy_policy="dispatch"),
     CommandDef("restart", "Gracefully restart the gateway after draining active runs", "Session",
@@ -595,21 +601,14 @@ def _is_gateway_available(cmd: CommandDef, config_overrides: set[str] | None = N
 FOLDED_PERMISSION_FORMS: dict[str, str] = {
     "goal-add": "/goal add|remove|subgoals", "model-runtime": "/model --runtime",
     "status-egress": "/status (egress)", "help-pages": "/help <page>"}
-# The parent command's usage-hint parts each folded form owns: a restricted caller without that grant
-# sees the parent's hint without them (``/goal`` holders are not told about ``/goal add``).
-_FOLDED_HINT_PARTS: dict[str, tuple[str, tuple[str, ...]]] = {
-    "goal-add": ("goal", ("add <criterion> | ", "remove <N|all> | ", "subgoals | ")),
-    "model-runtime": ("model", (" | --runtime [auto|codex_app_server]",)),
-    "help-pages": ("help", ("<page>|",))}
-
-
 def _hint_for(cmd: CommandDef, allowed_set: Optional[set]) -> str:
-    """``cmd``'s usage hint, minus the folded forms ``allowed_set`` (a restricted caller) lacks."""
+    """``cmd``'s usage hint, minus the ``folded_hints`` alternatives ``allowed_set`` (a restricted
+    caller) holds no grant for, with the ``|`` separator beside each one."""
     hint = cmd.args_hint
-    for key, (parent, parts) in _FOLDED_HINT_PARTS.items():
-        if allowed_set is not None and parent == cmd.name and key not in allowed_set:
-            for part in parts:
-                hint = hint.replace(part, "")
+    for key, alternative in cmd.folded_hints:
+        if allowed_set is not None and key not in allowed_set:
+            alt = re.escape(alternative)
+            hint = re.sub(rf"(?<![^\s\[|]){alt}\s*\|\s*|\s*\|\s*{alt}(?![^\s\]|])", "", hint, count=1)
     return hint
 
 

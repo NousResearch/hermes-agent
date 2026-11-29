@@ -461,7 +461,9 @@ class GatewaySlashCommandsMixin(
         # A turn the app started while the chat was elsewhere still runs on its own key (/resume).
         from gateway.session_detached import chat_running_key
         run_key = chat_running_key(self, session_key, session_entry)
-        processes = chat_process_ids({session_key, run_key})  # before any yield: a later turn's stay
+        processes = chat_process_ids(  # before any yield: a later turn's stay
+            {session_key, run_key}, (getattr(session_entry, "session_id", None),
+                                     getattr(self._running_agents.get(run_key), "session_id", None)))
         await self._hm_stop_owner_turn(session_key)  # also between turns, before the next claim (N53)
 
         async def _stop(key: str, invalidation_reason: str) -> None:

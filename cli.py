@@ -1124,20 +1124,22 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         "profile": ("_handle_profile_command", False), "toolsets": ("show_toolsets", False),
         "config": ("show_config", False), "redraw": ("_cmd_redraw", True), "clear": ("_cmd_clear", True),
         "history": ("show_history", False), "title": ("_cmd_title", True), "new": ("_cmd_new", True),
-        "model": ("_handle_model_switch", True), "codex-runtime": ("_handle_codex_runtime", True),
+        "model": ("_handle_model_switch", True),
         "retry": ("_cmd_retry", True), "prompt": ("_handle_prompt_compose_command", True),
         "undo": ("_cmd_undo", True), "save": ("save_conversation", True), "skills": ("_cmd_skills", True),
-        "platforms": ("_show_gateway_status", False), "status": ("_show_session_status", False),
-        "context": ("_show_context_breakdown", True), "egress": ("_cmd_egress", True),
-        "statusbar": ("_cmd_statusbar", True), "verbose": ("_toggle_verbose", False), "yolo": ("_toggle_yolo", False),
-        "compress": ("_manual_compress", True), "subscription": ("_show_subscription", False),
-        "topup": ("_show_billing", True), "insights": ("_show_insights", True), "update": ("_cmd_update", True),
+        "platforms": ("_cmd_platforms", True), "status": ("_show_session_status", False),
+        "context": ("_show_context_breakdown", True),
+        "statusbar": ("_cmd_statusbar", True), "verbose": ("_handle_verbose_command", True), "yolo": ("_toggle_yolo", False),
+        "compress": ("_manual_compress", True), "insights": ("_show_insights", True), "update": ("_cmd_update", True),
         "version": ("_cmd_version", True), "paste": ("_handle_paste_command", False), "reload": ("_cmd_reload", True),
-        "reload-mcp": ("_confirm_and_reload_mcp", True), "reload-skills": ("_cmd_reload_skills", True),
-        "plugins": ("_cmd_plugins", True), "stop": ("_handle_stop_command", False),
+        "plugins": ("_cmd_plugins", True), "backup": ("_cmd_backup", True), "stop": ("_handle_stop_command", False),
         "agents": ("_handle_agents_command", False), "bg": ("_handle_background_command", True),
         "queue": ("_cmd_queue", True), "steer": ("_cmd_steer", True), "moa": ("_cmd_moa", True),
     }
+
+    def _cmd_backup(self, cmd: str) -> None:
+        from hermes_cli.cli_backup_command import run_backup_command
+        run_backup_command(self, cmd)
 
     @classmethod
     def _slash_handler(cls, canonical: str) -> tuple[str, bool] | None:
@@ -1160,18 +1162,21 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         cmd_original = command.strip()
 
         # Aliases resolve via the central registry (hermes_cli/commands.py).
-        from hermes_cli.commands import resolve_command as _resolve_cmd
+        from hermes_cli.commands import resolve_command as _resolve_cmd, retired_command_notice
         _base_word = cmd_lower.split()[0].lstrip("/")
         _cmd_def = _resolve_cmd(_base_word)
         canonical = _cmd_def.name if _cmd_def else _base_word
         if not redispatch and self._slash_metrics_surface:
             from hermes_cli.observability.shared_metrics_events import record_slash_command
             record_slash_command(command=canonical, surface=self._slash_metrics_surface)
+        if _cmd_def is None and (retired := retired_command_notice(_base_word)):
+            _cprint(retired)  # a renamed command runs nothing: no quick command, skill or prefix expansion
+            return True
 
         # A bare `/resume` prompt is one-shot: any other command disarms it so a later
         # number isn't swallowed as a stale selection.
         # See #34584.
-        if canonical not in {"resume", "sessions"}:
+        if canonical != "resume":
             # Armed when a bare `/resume` prints the recent-sessions list so the very next bare numeric
             # input (e.g. `3`) resolves to that session. Holds the exact list used for index resolution;
             # one-shot (cleared on the next submitted input, whether it's the selection or anything else).
@@ -1208,19 +1213,23 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         base_cmd = cmd_lower.split()[0]
         bare = base_cmd.lstrip("/")
         skill_bundles = get_skill_bundles()
-        quick_commands = self.config.get("quick_commands", {})
+        quick_commands = self.config.get("quick_commands", {}) or {}
         user_args = cmd_original[len(base_cmd):].strip()
-        if bare in quick_commands:
-            return self._run_quick_command(base_cmd, quick_commands[bare], user_args)
+        from hermes_cli.commands import registered_command_key
+        quick = registered_command_key(quick_commands, bare)  # the typed spelling first: report_now ≠ report-now
+        if quick is not None:
+            return self._run_quick_command(f"/{quick}", quick_commands[quick], user_args)
         from hermes_cli import gateway_plugin_commands
         try:
-            plugin = gateway_plugin_commands.lookup(self, bare)  # the gateway's; None off the gateway
+            plugin = gateway_plugin_commands.resolve(self, bare)  # the gateway's registered name; None off it
         except gateway_plugin_commands.CatalogUnavailable:
             return True  # printed; an unreadable catalog never selects a skill, bundle or expansion
         gone = False
         skill_commands = _session_skill_commands(self)  # after lookup: the catalog its miss re-read
-        if plugin or (plugin is None and bare in _get_plugin_cmd_handler_names()):
-            gone = self._run_plugin_slash_command(base_cmd, user_args) is gateway_plugin_commands.GONE
+        if plugin is None:  # off the gateway: this process's plugins, under the same exact-first rule
+            plugin = registered_command_key(_get_plugin_cmd_handler_names(), bare)
+        if plugin:
+            gone = self._run_plugin_slash_command(f"/{plugin}", user_args) is gateway_plugin_commands.GONE
             if not gone:
                 return True
             skill_commands = _session_skill_commands(self)  # the reload may have changed the skills
@@ -1351,8 +1360,13 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
 
     def _expand_slash_prefix(self, cmd_original: str, cmd_lower: str, skill_commands, skill_bundles) -> bool:
         """Unique-prefix expansion against built-in COMMANDS + skill commands/bundles (agrees with tab-completion)."""
-        from hermes_cli.commands import COMMANDS
+        from hermes_cli.commands import COMMANDS, resolve_command
         typed_base = cmd_lower.split()[0]
+        registered = resolve_command(typed_base)
+        if registered is not None and registered.gateway_only:  # a real command, just not one this CLI runs
+            from hermes_cli.cli_unknown_command import messaging_only_line
+            _cprint(f"{_ACCENT}{messaging_only_line(typed_base.lstrip('/'))}{_RST}")
+            return True
         all_known = set(COMMANDS) | set(skill_commands) | set(skill_bundles)
         matches = [c for c in all_known if c.startswith(typed_base)]
         if len(matches) > 1:

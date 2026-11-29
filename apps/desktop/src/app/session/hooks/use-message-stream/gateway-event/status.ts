@@ -1,3 +1,5 @@
+import { registryBackendScopeKey } from '@hermes/shared'
+
 import { isSessionNotOwnedError } from '@/app/session/hooks/use-prompt-actions/utils'
 import { runtimeTranslations, translateNow } from '@/i18n'
 import { textPart } from '@/lib/chat-messages'
@@ -5,7 +7,13 @@ import { coerceGatewayText } from '@/lib/chat-runtime'
 import type { ErrorSurface } from '@/lib/error-surface'
 import { errorCardText } from '@/lib/error-surface-copy'
 import { isProviderSetupErrorCode, isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
-import { type AgentNoticePayload, clearAgentNotice, nativeNoticeInput, showAgentNotice } from '@/store/agent-notices'
+import {
+  type AgentNoticePayload,
+  clearAgentNotice,
+  nativeNoticeInput,
+  type NoticeOwner,
+  showAgentNotice
+} from '@/store/agent-notices'
 import { clearSettledClarifyRequest } from '@/store/clarify'
 import { reconcileSessionCompacting, setSessionCompacting, takeCompressDeferred } from '@/store/compaction'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
@@ -19,6 +27,11 @@ import { setTurnStartedAt } from '@/store/session'
 import { clearActiveSessionTodos } from '@/store/todos'
 
 import type { GatewayEventContext } from './types'
+
+/** The session a notice frame came from, scoped by its (connection, profile) backend. */
+function noticeOwner({ event, sessionId }: GatewayEventContext): NoticeOwner {
+  return { backend: registryBackendScopeKey(event.connectionId ?? null, event.profile ?? null), sessionId }
+}
 
 /** Lifecycle text that announces the session left its selected model for a fallback. */
 export function isFallbackSwitchStatus(kind: string | undefined, text: string): boolean {
@@ -281,7 +294,7 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
     // which session is focused.
     const notice = event.payload as AgentNoticePayload | undefined
 
-    showAgentNotice(notice)
+    showAgentNotice(notice, noticeOwner(ctx))
 
     // The urgent pair (access paused / restored) also breaks through as a
     // native OS notification when Hermes is backgrounded; dispatch is gated
@@ -304,9 +317,11 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
 
   if (event.type === 'notification.clear') {
     // Key-matched dismissal (e.g. credits restored clears the depleted
-    // notice). notify() keys the toast by the notice key, so this maps
-    // straight to dismissNotification(key).
-    clearAgentNotice((event.payload as AgentNoticePayload | undefined)?.key)
+    // notice). A `scope: 'session'` clear (this chat left the Nous route)
+    // keeps the shared toast while another chat still raised it.
+    const cleared = event.payload as AgentNoticePayload | undefined
+
+    clearAgentNotice(cleared?.key, cleared?.scope === 'session' ? noticeOwner(ctx) : undefined)
 
     return true
   }

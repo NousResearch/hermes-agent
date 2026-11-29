@@ -41,6 +41,16 @@ def test_switch_off_nous_clears_the_credits_line_and_forgets_the_account_state(d
     assert [n.key for n in shown] == ["credits.depleted"]
 
 
+def test_the_off_route_clear_is_scoped_to_the_session_that_left_nous(depleted_nous_agent):
+    """Another session of the same viewer may still be on Nous and still need the line: the clear says it is this
+    session's (a one-argument callback still gets the plain clear: the test above)."""
+    agent, _shown, plain = depleted_nous_agent
+    scoped = []
+    agent.notice_clear_callback = lambda key, scope=None: scoped.append((key, scope))
+    _switch(agent, "other-model", "custom", "https://other.example/v1")
+    assert scoped == [("credits.depleted", "session")] and plain == []
+
+
 def test_switch_between_nous_models_keeps_the_credits_line(depleted_nous_agent):
     agent, _shown, cleared = depleted_nous_agent
     _switch(agent, "Hermes-4-405B", "nous", NOUS_URL)

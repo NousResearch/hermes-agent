@@ -15,6 +15,8 @@ closed, so a drifted emitter fails the suite (``registry.check_payload`` raises 
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field
 
 from .base import JsonValue, Payload, WireEnum
@@ -519,7 +521,12 @@ class NotificationShowPayload(Payload):
 
 
 class NotificationClearPayload(Payload):
+    """``scope``: ``session`` when only the emitting session stopped needing the notice (its first turn off
+    the Nous route); a client that shows one notice per key for many sessions withdraws it only once no
+    session still raised it. Absent: the notice is gone for every session (e.g. credits restored)."""
+
     key: str
+    scope: Literal["session"] | None = None
 
 
 event("notification.show", NotificationShowPayload, doc="Show / replace a keyed out-of-band notice (toast or status bar).")

@@ -1555,7 +1555,7 @@ slash:
   rollback:
     description: "Listar o restaurar puntos de control del sistema de archivos (la restauración conserva tus ediciones manuales; --all las anula)"
   stop:
-    description: "Interrumpe el turno en curso y detiene el trabajo en segundo plano (mensajería: los procesos de turnos anteriores siguen en marcha)"
+    description: "Interrumpe el turno en curso y detiene los subagentes y procesos en segundo plano de esta sesión"
   discard:
     description: "Descarta un turno perdido al reiniciar Hermes para que la cola de este chat continúe"
   pause:

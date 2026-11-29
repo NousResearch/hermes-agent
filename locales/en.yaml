@@ -1623,7 +1623,7 @@ slash:
   rollback:
     description: "List or restore filesystem checkpoints (restores keep your hand-edits; --all overrides)"
   stop:
-    description: "Interrupt the running turn and stop background work (messaging: processes from earlier turns keep running)"
+    description: "Interrupt the running turn and stop this session's background subagents and processes"
   discard:
     description: "Drop a turn lost when Hermes restarted so this chat's queue runs again"
   pause:

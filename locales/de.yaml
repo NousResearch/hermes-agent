@@ -1555,7 +1555,7 @@ slash:
   rollback:
     description: "Dateisystem-Checkpoints auflisten oder wiederherstellen (Ihre manuellen Änderungen bleiben erhalten; --all überschreibt)"
   stop:
-    description: "Laufenden Durchgang unterbrechen und Hintergrundarbeit stoppen (Messaging: Prozesse früherer Durchgänge laufen weiter)"
+    description: "Laufenden Durchgang unterbrechen und Hintergrund-Subagenten und -Prozesse dieser Sitzung stoppen"
   discard:
     description: "Einen beim Neustart von Hermes verlorenen Turn verwerfen, damit die Warteschlange dieses Chats weiterläuft"
   pause:

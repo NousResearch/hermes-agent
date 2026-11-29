@@ -1555,7 +1555,7 @@ slash:
   rollback:
     description: "列出或恢复文件系统检查点（恢复时保留你的手动修改；--all 强制覆盖）"
   stop:
-    description: "中断正在运行的回合并停止后台工作（消息平台：之前回合的进程会继续运行）"
+    description: "中断正在运行的回合，并停止此会话的后台子代理和进程"
   discard:
     description: "丢弃 Hermes 重启时丢失的回合，让此聊天的队列继续运行"
   pause:

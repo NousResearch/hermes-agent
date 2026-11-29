@@ -1555,7 +1555,7 @@ slash:
   rollback:
     description: "Elenca o ripristina i checkpoint del filesystem (il ripristino conserva le tue modifiche manuali; --all le sovrascrive)"
   stop:
-    description: "Interrompe il turno in corso e ferma il lavoro in background (messaggistica: i processi dei turni precedenti continuano)"
+    description: "Interrompe il turno in corso e ferma i sottoagenti e i processi in background di questa sessione"
   discard:
     description: "Scarta un turno perso al riavvio di Hermes così la coda di questa chat riprende"
   pause:

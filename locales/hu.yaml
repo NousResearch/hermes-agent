@@ -1572,7 +1572,7 @@ slash:
   rollback:
     description: "Fájlrendszer-ellenőrzőpontok listázása vagy visszaállítása (a kézi szerkesztéseid megmaradnak; a --all felülírja)"
   stop:
-    description: "Megszakítja a futó kört és leállítja a háttérmunkát (üzenetküldés: a korábbi körök folyamatai tovább futnak)"
+    description: "Megszakítja a futó kört és leállítja a munkamenet háttérben futó alágenseit és folyamatait"
   discard:
     description: "Egy Hermes újraindításakor elveszett kör elvetése, hogy a csevegés sora újra fusson"
   pause:

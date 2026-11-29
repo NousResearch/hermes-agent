@@ -53,6 +53,29 @@ def external_process_pool_key(provider: str) -> Optional[str]:
     return key.strip() if isinstance(key, str) and key.strip() else None
 
 
+def external_process_runtime_key(provider: str) -> Optional[str]:
+    """The pooled login for a request (``external_process_pool_key``), refusing a pool whose every row is out.
+
+    None only for an empty pool (one login per profile, the CLI's own). Rows that are all benched for a usage limit,
+    or all signed out, are not "no pool": the placeholder would start the CLI on its default login, which is another
+    account or none, and the user would be told to sign in. Raises ``AuthError`` naming the soonest reset (code
+    ``model_rate_limited``) or the re-sign-in instead.
+    """
+    from agent.auxiliary_unavailable import pool_cooldown_message
+    from agent.credential_pool import load_pool
+    from hermes_cli.auth_constants import MODEL_RATE_LIMITED_CODE
+
+    key = external_process_pool_key(provider)
+    if key is not None or not load_pool(provider).entries():
+        return key
+    cooldown = pool_cooldown_message(provider)
+    if cooldown:
+        raise AuthError(cooldown, provider=provider, code=MODEL_RATE_LIMITED_CODE)
+    raise AuthError(f"Every login in this profile's '{provider}' credential pool is signed out or out of rotation. "
+                    f"Sign one in again (see `hermes auth list {provider}`), then `hermes auth reset {provider}`.",
+                    provider=provider, code="pool_signed_out", relogin_required=True)
+
+
 def plugin_row_is_expiring(entry: PooledCredential) -> bool:
     """An expiry-stamped OAuth row (a plugin's, or Anthropic's) is due within the skew of ``expires_at_ms``.
 

@@ -2251,8 +2251,8 @@ def resolve_external_process_provider_credentials(provider_id: str) -> dict[str,
             f"Could not find the '{provider_id}' CLI command "
             f"'{command or '(none configured)'}'. Install it{_hint}.", provider=provider_id, code="missing_external_process_cli")
     # api_key names the pooled login (`hermes auth add <provider>`), else it is a placeholder keyed on the provider id.
-    from agent.credential_pool_plugin import external_process_pool_key
-    pooled = external_process_pool_key(provider_id)
+    from agent.credential_pool_plugin import external_process_runtime_key
+    pooled = external_process_runtime_key(provider_id)  # raises when every pooled login is out
     return {
         "provider": provider_id, "api_key": pooled or pconfig.id or provider_id,
         "base_url": base_url.rstrip("/"), "command": resolved_command or command, "args": args,

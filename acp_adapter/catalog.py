@@ -47,8 +47,10 @@ def _owned_interactive_row(persistence, row, owners):
     if row.profile_name not in (None, '', own_profile):
         return False
     owner = owners.get(row.session_id)
-    if row.source == 'local' or owner is not None:
-        if owner is None:
+    marks = persistence.bindings.binding_marks(row.chat_id or row.session_id)
+    if row.source == 'local' or owner is not None or marks.policy:
+        owner = owner or row.chat_id or row.session_id
+        if not persistence.bindings.binding_marks(owner).policy:
             return False
         receipt = persistence.bindings.receipt(owner)
         return same_owner(receipt.principal_id, rule.host_subject, rule)

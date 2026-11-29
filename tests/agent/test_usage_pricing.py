@@ -14,6 +14,14 @@ from agent.usage_pricing import (
 )
 
 
+@pytest.mark.parametrize("provider", ["claude-pro", "google-ai-pro"])
+def test_subscription_cli_provider_is_billed_to_a_plan_window(provider):
+    route = resolve_billing_route("model", provider=provider)
+
+    assert route.provider == provider
+    assert route.billing_mode == "subscription_included"
+
+
 def test_astra_whole_request_price_tier_includes_cache_writes():
     below = estimate_usage_cost(
         "gpt-6-astra",

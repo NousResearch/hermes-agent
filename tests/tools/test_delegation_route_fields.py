@@ -160,13 +160,16 @@ def test_labelled_route_result_reports_what_the_child_ran_on():
 
     _, _, (deep, local) = _spawn([{**CODEX, "reasoning_effort": "high", "service_tier": "fast", "label": "deep"},
                                   {**LOCAL, "reasoning_effort": "none", "label": "local"}])
+    deep.session_id = "child-deep"
+    local.session_id = "child-local"
     entry = _build_result_entry(deep, {"final_response": "ok", "completed": True}, 0, 1.0,
                                 _SchemaOutcome(None, None, [], 0))
     assert entry["route"] == {"backend": "route-fields", "label": "deep", "provider": "openai-codex",
-                              "model": "gpt-6-astra", "reasoning_effort": "high", "service_tier": "fast"}
+                              "model": "gpt-6-astra", "reasoning_effort": "high", "service_tier": "fast",
+                              "session_id": "child-deep"}
     assert _fabricated_entry(1, "error", "boom", local)["route"] == {
         "backend": "route-fields", "label": "local", "provider": "custom", "model": "qwen3-local",
-        "reasoning_effort": "none", "service_tier": "normal"}
+        "reasoning_effort": "none", "service_tier": "normal", "session_id": "child-local"}
 
 
 def test_every_backend_routed_result_names_its_backend_and_the_default_keeps_its_shape():
@@ -180,6 +183,7 @@ def test_every_backend_routed_result_names_its_backend_and_the_default_keeps_its
                                    _SchemaOutcome(None, None, [], 0))
 
     _, _, (routed,) = _spawn([{**LOCAL, "reasoning_effort": "high"}])
+    routed.session_id = ""
     assert entry_of(routed)["route"] == {"backend": "route-fields", "provider": "custom", "model": "qwen3-local",
                                          "reasoning_effort": "high", "service_tier": "normal"}
     _, _, (plain,) = _spawn([None], cfg=LOCAL, provider=get_active_provider({}))

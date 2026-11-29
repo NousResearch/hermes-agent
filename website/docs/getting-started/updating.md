@@ -91,12 +91,17 @@ flow requests install and relaunch. An ordinary quit does not install a pending
 download. Download or verification failures leave backends running.
 
 On Linux, AppImage builds check their channel feed (`releases/linux/<channel>/<channel>-linux{,-arm64}.yml`)
-through `electron-updater` (`AppImageUpdater`). Apply uses the embedded blockmap
-for differential downloads, replaces the AppImage file in place, drains and
-restarts app-owned backends, and relaunches into the new version (which, when it
-runs from its FUSE mount, unpacks its `agent-payload` into a new
-`$XDG_DATA_HOME/hermes/bundles/<version>-<commit>-<build time>/` directory and
-updates CLI links).
+through `electron-updater` (`AppImageUpdater`). Apply first checks that the
+AppImage's folder is writable; if it is not, Apply stops and asks you to download
+the new AppImage and replace the file yourself. Otherwise it downloads the update
+(using the embedded blockmap for differential downloads), stops app-owned
+backends, moves the new AppImage into the same folder, and relaunches into the
+new version (which, when it runs from its FUSE mount, unpacks its `agent-payload`
+into a new `$XDG_DATA_HOME/hermes/bundles/<version>-<commit>-<build time>/`
+directory and updates CLI links). A versioned file name such as
+`HermesBundled-<version>-linux-x86_64.AppImage` gives way to the new version's
+file name, and the old file is removed once the new one is in place; a file name
+without a version number is kept.
 An ordinary quit does not install a pending download, and local builds without a
 baked feed URL are replaced externally.
 

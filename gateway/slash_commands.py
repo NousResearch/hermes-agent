@@ -20,8 +20,9 @@ from pathlib import Path
 from typing import Optional, Union
 
 from agent.i18n import t
+from gateway.chat_mute import any_mutes, clear_chat_mute, event_muted, format_remaining, parse_mute_duration, set_chat_mute
 from gateway.config import HomeChannel, Platform, PlatformConfig, persist_home_channel
-from gateway.platforms.base import EphemeralReply
+from gateway.platforms.base import BasePlatformAdapter, EphemeralReply
 from gateway.platforms.event import MessageEvent
 from gateway.session import AsyncSessionStore
 from gateway.session_transcript import TranscriptReadError
@@ -353,6 +354,7 @@ class GatewaySlashCommandsMixin(
     async def _handle_kanban_command(self, event: MessageEvent) -> str:
         """Handle /kanban — delegate to the shared kanban CLI (DB work in a thread pool). Allowed
         while an agent runs: the board is profile-agnostic and never touches agent state."""
+        from hermes_cli.config_backend import ConfigBackendUnavailable
         from hermes_cli.kanban import run_slash
 
         # Strip the leading "/kanban" (with or without slash), leaving args.
@@ -383,8 +385,8 @@ class GatewaySlashCommandsMixin(
             try:
                 if await self._kanban_auto_subscribe(event, task_id, requested_board):
                     output = output.rstrip() + "\n" + t("gateway.kanban.subscribed_suffix", task_id=task_id)
-            except Exception as exc:
-                logger.warning("kanban create auto-subscribe failed: %s", exc)
+            except (ConfigBackendUnavailable, Exception) as exc:
+                logger.warning("kanban create auto-subscribe failed: %s", exc, exc_info=True)
 
         # Gateway messages have practical length caps; truncate long listings.
         if len(output) > 3800:
@@ -393,7 +395,7 @@ class GatewaySlashCommandsMixin(
 
     async def _kanban_auto_subscribe(self, event: MessageEvent, task_id: str, requested_board) -> bool:
         """Subscribe the event's chat to *task_id* notifications (notify+wake). False when the
-        source has no platform/chat to route back to."""
+        profile disables auto-subscription or the source has no platform/chat to route back to."""
         source = event.source
 
         def _field(name: str) -> Optional[str]:
@@ -408,14 +410,30 @@ class GatewaySlashCommandsMixin(
             return False
 
         def _sub():
-            from hermes_cli import kanban_db as _kb
+            from hermes_cli.config import load_config
             from hermes_cli import kanban_db_connect as _kbc
             from hermes_cli import kanban_db_notify as _kbn
+
+            # Match kanban_create's opt-out. Read inside the worker so config
+            # I/O stays off-loop; asyncio.to_thread carries the profile scope.
+            if not cfg_get(load_config(), "kanban", "auto_subscribe_on_create", default=True):
+                return False
             conn = _kbc.connect(board=requested_board)
             try:
+                thread_id = _field("thread_id")
+                if any(
+                    sub["platform"] == platform_str
+                    and sub["chat_id"] == chat_id
+                    and (sub["thread_id"] or "") == (thread_id or "")
+                    for sub in _kbn.list_notify_subs(conn, task_id)
+                ):
+                    # An idempotent create can run this path again. Keep the
+                    # existing row's explicit delivery policy instead of
+                    # overwriting it with the automatic notify+wake default.
+                    return True
                 _kbn.add_notify_sub(
                     conn, task_id=task_id, platform=platform_str, chat_id=chat_id, chat_type=chat_type,
-                    thread_id=_field("thread_id"), user_id=_field("user_id"),
+                    thread_id=thread_id, user_id=_field("user_id"),
                     # Also persist the stable alt id (Signal UUID, Feishu union_id): build_session_key
                     # keys the participant on ``user_id_alt or user_id``, so a replayed wake rebuilds
                     # the same session key only when the alt id survives the round-trip.
@@ -423,10 +441,10 @@ class GatewaySlashCommandsMixin(
                     notifier_profile=_field("profile") or getattr(self, "_kanban_notifier_profile", None) or self._active_profile_name(),
                     # Subscribing from chat: deliver the passive message and wake the destination agent.
                     delivery_mode="notify+wake", delivery_metadata=delivery_metadata)
+                return True
             finally:
                 conn.close()
-        await asyncio.to_thread(_sub)
-        return True
+        return await asyncio.to_thread(_sub)
 
     async def _handle_stop_command(self, event: MessageEvent) -> str | EphemeralReply:
         """Handle /stop command - interrupt a running agent.  A truly hung agent (blocked thread
@@ -687,6 +705,54 @@ class GatewaySlashCommandsMixin(
         platform_config = self.config.platforms.setdefault(source.platform, PlatformConfig(enabled=not via_relay))
         platform_config.home_channel = home
         return t("gateway.set_home.success", name=chat_name, chat_id=chat_id)
+
+    async def _handle_mute_command(self, event: MessageEvent) -> str:
+        """Handle /mute — a harness-level toggle that silences this chat.
+
+        While muted, the gateway drops this chat's inbound conversational messages
+        deterministically (no agent turn, no tokens, no reply); slash commands always
+        pierce it. A bare ``/mute`` toggles; ``/mute 30m|2h|1d`` (bare number =
+        minutes) mutes for that long, replacing any current mute.
+        """
+        key, arrived = self._voice_key_for_source(event.source), event._received_at
+        arg = event.get_command_args().strip().lower()
+        self._flush_chat_text_batch(event)
+
+        if not arg and clear_chat_mute(key, at=arrived):
+            return t("gateway.mute.unmuted")
+
+        ok, duration_seconds = parse_mute_duration(arg)
+        if not ok:
+            return t("gateway.mute.usage")
+
+        entry = set_chat_mute(key, duration_seconds, at=arrived)
+        if duration_seconds is not None:
+            return t("gateway.mute.muted_timed", remaining=format_remaining(entry))
+        return t("gateway.mute.muted_indefinite")
+
+    def _flush_chat_text_batch(self, event: MessageEvent) -> None:
+        """A text batch never spans a ``/mute`` toggle: the chat's text still waiting for its quiet
+        period (Telegram runs a command at once) is dispatched now, on its own, and judged by when
+        it arrived; text after the toggle starts a new batch."""
+        adapter = self._intake_adapter_for(event.source)
+        if not isinstance(adapter, BasePlatformAdapter):
+            return
+        # The adapter takes the batch synchronously (later text starts a new one) and owns its
+        # dispatch; it runs as a task so a per-chat guard /mute itself holds cannot deadlock it.
+        task = asyncio.ensure_future(adapter._flush_text_batch_now(adapter._text_batch_key(event)))
+        adapter._background_tasks.add(task)
+        task.add_done_callback(adapter._background_tasks.discard)
+
+    def _mute_drops(self, event: MessageEvent) -> bool:
+        """True when ``/mute`` silences *event*: a person's ordinary message that arrived while its
+        (bot, chat) pair was muted. A turn the session FIFO admitted is never re-judged: it passed
+        this gate when offered (direct adapters here, relay at producer admission) or a slash
+        command produced it."""
+        from gateway.session_ingress import executing_admission
+        if executing_admission.get() or not any_mutes():
+            return False
+        # The voice-mode key: mute, like voice, belongs to the bot that received the chat.
+        return event_muted(event, self._voice_key_for_source(event.source))
 
     async def _handle_voice_command(self, event: MessageEvent) -> str:
         """Handle /voice [on|off|tts|channel|leave|status] command."""
@@ -1367,7 +1433,8 @@ class GatewaySlashCommandsMixin(
         if src.platform not in self._UPDATE_ALLOWED_PLATFORMS:
             try:
                 from gateway.platform_registry import platform_registry
-                entry = platform_registry.get(src.platform.value)
+                # The answering bot's registration: a routed chat's profile may not load that plugin.
+                entry = self._under_authorization_profile(src, lambda: platform_registry.get(src.platform.value))
                 if not entry or not entry.allow_update_command:
                     return t("gateway.update.platform_not_messaging")
             except Exception:
@@ -1410,9 +1477,12 @@ class GatewaySlashCommandsMixin(
             "user_id": src.user_id, "session_key": self._session_key_for_source(src),
             "timestamp": datetime.now().isoformat(), "authority": opener_authority(event)}  # who answers its prompts
         # ``profile``: the update watcher (possibly the NEXT gateway process) must answer through the
-        # requester's own profile bot, not the default profile's adapter for the same platform.
+        # requester's own profile bot, not the default profile's adapter for the same platform;
+        # ``transport_profile`` names the bot that received /update when a route re-homed the chat.
+        from gateway.session_identity import transport_profile_of
         pending.update({k: v for k, v in (("thread_id", src.thread_id), ("message_id", event.message_id),
-                                          ("profile", getattr(src, "profile", None))) if v})
+                                          ("profile", getattr(src, "profile", None)),
+                                          ("transport_profile", transport_profile_of(src))) if v})
         _tmp_pending = pending_path.with_suffix(".tmp")
         _tmp_pending.write_text(json.dumps(pending), encoding="utf-8")
         _tmp_pending.replace(pending_path)

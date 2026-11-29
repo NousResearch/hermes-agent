@@ -2972,9 +2972,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 file_uploads, initial_comment_parts, refused = await collect_image_uploads(
                     chunk, _unquote, _is_safe_url, create_ssrf_safe_async_client, safe_url_for_log)
                 for image_url, alt_text in refused:  # already left the reply text: keep the link
-                    sent = await self.send(chat_id, f"{alt_text}\n{image_url}" if alt_text else image_url,
-                                           metadata=metadata)
-                    delivered = delivered or sent.success
+                    await self.send(chat_id, f"{alt_text}\n{image_url}" if alt_text else image_url,
+                                    metadata=metadata)
                     retry.remove((image_url, alt_text))
                 if not file_uploads:
                     continue
@@ -3441,10 +3440,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             logger.warning(
                 "[Slack] Failed to upload image from URL %s, falling back to text: %s",
                 safe_url_for_log(image_url), e, exc_info=True)
-            # Fall back to sending the URL as text
-            text = f"{caption}\n{image_url}" if caption else image_url
-            return await self.send(
-                chat_id=chat_id, content=text, reply_to=reply_to, metadata=metadata)
+            return await super().send_image(chat_id, image_url, caption, reply_to, metadata=metadata)
 
     async def send_voice(
         self, chat_id: str, audio_path: str, caption: Optional[str] = None,

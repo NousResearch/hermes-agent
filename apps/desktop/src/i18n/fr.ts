@@ -2928,6 +2928,20 @@ export const frOverrides = {
     }
   },
   messaging: {
+    catalog: {
+      sectionTitle: 'Disponibles à installer',
+      badges: { official: 'Officiel', verified: 'Vérifié' },
+      notInstalled: 'Non installé',
+      intro: (name: string) => `${name} est un plugin du catalogue Hermes. L'installation l'active, puis vous pouvez saisir ses identifiants ici.`,
+      disclosure: 'Divulgation :',
+      install: 'Installer',
+      installing: 'Installation…',
+      installed: (name: string) => `${name} installé`,
+      installedDetail: 'Saisissez ses identifiants pour le connecter.',
+      installFailed: (name: string) => `Impossible d'installer ${name}`,
+      lazyOff: 'Les installations automatiques de plugins sont désactivées (security.allow_lazy_installs) : Hermes ne l\'installe donc pas d\'ici.',
+      runCommand: 'L\'installer depuis un terminal :',
+    },
     search: 'Rechercher dans la messagerie...',
     statusFilter: {
       all: 'Tous',
@@ -4628,6 +4642,12 @@ export const frOverrides = {
       closeCommandCenter: 'Fermer le centre de commandes',
       openCommandCenter: 'Ouvrir le centre de commandes',
       showTerminal: 'Afficher le terminal',
+      promptCacheLive: 'Cache actif',
+      promptCacheCold: 'Cache froid',
+      promptCacheLiveTitle: until =>
+        `Le cache du prompt reste actif jusqu'à ${until} — votre prochain message le réutilise, coûte moins et démarre plus vite`,
+      promptCacheColdTitle: 'Le cache du prompt est froid — votre prochain message retraite tout le prompt au prix plein',
+      togglePromptCache: 'Cache du prompt',
       hideTerminal: 'Masquer le terminal',
       gateway: 'Gateway',
       gatewayReady: 'prêt',

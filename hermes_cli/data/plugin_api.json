@@ -155,6 +155,7 @@
         "tools.approval:resolve_gateway_approval",
         "tools.approval:resolve_gateway_approval_card",
         "gateway.approval_actor:approval_refusal",
+        "gateway.approval_actor:approval_is_list_only",
         "gateway.approval_actor:refusal_text",
         "gateway.approval_actor:slash_confirm_refusal",
         "gateway.approval_actor:clarify_refusal",

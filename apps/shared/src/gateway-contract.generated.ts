@@ -607,6 +607,7 @@ export interface Usage {
   cost_usd?: number | null
   cost_status?: string | null
   plan_gauge?: PlanGauge | null
+  cache_warm_until?: number | null
   [key: string]: unknown
 }
 /** ``gateway/session_usage.py::plan_gauge``: a window plan's allowance for the status bar. */
@@ -3691,6 +3692,7 @@ export interface SessionUsageResult {
   cost_usd?: number | null
   cost_status?: string | null
   plan_gauge?: PlanGauge | null
+  cache_warm_until?: number | null
   credits_lines?: string[] | null
   credits_usage_window?: boolean | null
   nous_route?: boolean | null
@@ -4596,6 +4598,7 @@ export interface PluginToolsetRow {
   key: string
   label: string
   description: string
+  default_platforms?: string[] | null
 }
 /** ``toggle``: ``key``/``name`` + ``enable``; ``install``: ``identifier``/``repo`` or ``catalog_name`` (+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no ``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``; ``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always with ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) — the desktop half onto the host that serves this client; ``remove_desktop``: ``name`` (+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin that widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only); ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only); ``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields; ``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it). */
 export interface PluginsManageParams {
@@ -5002,6 +5005,7 @@ export interface SessionStats {
   provider: string
   fallback_model?: string | null
   plan_gauge?: PlanGauge | null
+  prompt_cache_warm_until?: number | null
 }
 export interface SessionAccountUsageParams {
   session_id: string
@@ -6131,6 +6135,7 @@ export interface SessionUsagePayload {
   provider?: string | null
   fallback_model?: string | null
   plan_gauge?: PlanGauge | null
+  prompt_cache_warm_until?: number | null
 }
 /** ``prompt_turn._invoke_agent`` ``_on_session_title`` hook. */
 export interface SessionTitlePayload {
@@ -6144,6 +6149,17 @@ export interface ReactionPayload {
 /** ``server`` background_review_callback. */
 export interface ReviewSummaryPayload {
   text: string
+}
+/** ``gateway.session_completion_notes`` after a plugin card's note row committed. */
+export interface PluginCardPayload {
+  plugin_id: string
+  card_id: string
+  text: string
+  directive?: PluginCardDirectivePayload | null
+}
+export interface PluginCardDirectivePayload {
+  name: string
+  attrs?: Record<string, string>
 }
 /** A session-authority local-viewer turn: one line the agent printed through ``_print_fn`` (subagent completion, compaction, errors, budget notices), which main's classic CLI rendered through ``_agent_status_print``. */
 export interface AgentPrintPayload {
@@ -7498,6 +7514,8 @@ export interface BackendGatewayEventMap {
   'pet.hatch.progress': PetHatchProgressPayload
   /** gateway_state.json moved; refetch platform status. */
   'platforms.changed': ChangeSignalPayload
+  /** A plugin posted a card into the session (a note, no model turn). */
+  'plugin.card': PluginCardPayload
   /** Close the preview pane or one tab. */
   'preview.close': PreviewClosePayload
   /** Open a URL / file in the desktop preview pane. */
@@ -7621,6 +7639,7 @@ export const GATEWAY_EVENT_TYPES = [
   'pet.generate.progress',
   'pet.hatch.progress',
   'platforms.changed',
+  'plugin.card',
   'preview.close',
   'preview.open',
   'preview.restart.complete',

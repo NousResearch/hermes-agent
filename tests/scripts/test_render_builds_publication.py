@@ -26,15 +26,19 @@ _SPEC.loader.exec_module(rbt)
 def release_body(monkeypatch):
     state = {'body': '# Notes\n\n<!-- HERMES_BUILDS_TABLE -->\n\n## Changes\n- x\n', 'edits': []}
 
+    # gh as PATH and PATHEXT resolve it (gh.cmd on Windows); both calls must run that path.
+    resolved = '/fake/bin/gh.cmd'
+
     def gh(argv, **kwargs):
-        if argv[:3] == ['gh', 'release', 'view']:
+        if argv[:3] == [resolved, 'release', 'view']:
             return subprocess.CompletedProcess(argv, 0, json.dumps({'body': state['body']}), '')
-        assert argv[:3] == ['gh', 'release', 'edit']
+        assert argv[:3] == [resolved, 'release', 'edit']
         state['body'] = kwargs['input']
         state['edits'].append(state['body'])
         return subprocess.CompletedProcess(argv, 0, '', '')
 
     monkeypatch.setattr(rbt.subprocess, 'run', gh)
+    monkeypatch.setattr(rbt.shutil, 'which', lambda name: resolved if name == 'gh' else None)
     return state
 
 
@@ -144,20 +148,23 @@ def test_failed_linux_builds_still_advance_the_channel_page(monkeypatch, r2_serv
     r2_server.store['releases/canary/index.html'] = (b'previous good page', '"e"')
     monkeypatch.setenv('RELEASE_NEEDS', json.dumps({
         'build-win32-x64': {'result': 'success'}, 'termux-deb': {'result': 'success'},
-        'build-linux-x64': {'result': 'failure'}, 'build-linux-arm64': {'result': 'skipped'}}))
+        'build-linux-x64': {'result': 'failure'}, 'build-linux-arm64': {'result': 'skipped'},
+        'smoke-linux-x64': {'result': 'failure'}, 'smoke-linux-arm64': {'result': 'skipped'}}))
     monkeypatch.setattr(sys, 'argv', ['renderer', '--tag', tag, '--r2-base-url', base])
     assert rbt.main() == 0
     page = r2_server.store['releases/canary/index.html'][0].decode()
     for output in (page, release_body['body']):
-        assert 'Build incomplete' not in output and 'build-linux' not in output
+        assert 'Build incomplete' not in output and 'build-linux' not in output and 'smoke-linux' not in output
         assert rbt.r2.public_url_for(base, key) in output
 
     monkeypatch.setenv('RELEASE_NEEDS', json.dumps({
-        'termux-deb': {'result': 'failure'}, 'build-linux-x64': {'result': 'failure'}}))
+        'termux-deb': {'result': 'failure'}, 'build-linux-x64': {'result': 'failure'},
+        'smoke-linux-arm64': {'result': 'failure'}}))
     r2_server.store['releases/canary/index.html'] = (b'previous good page', '"e"')
     assert rbt.main() == 0
     assert r2_server.store['releases/canary/index.html'][0] == b'previous good page'
-    assert 'termux-deb (failure)' in release_body['body'] and 'build-linux' not in release_body['body']
+    assert 'termux-deb (failure)' in release_body['body']
+    assert 'build-linux' not in release_body['body'] and 'smoke-linux' not in release_body['body']
 
 
 def test_attempt_page_warns_and_canary_page_does_not():

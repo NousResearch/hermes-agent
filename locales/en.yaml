@@ -390,6 +390,11 @@ gateway:
     more_untracked: "\n... and {count} more"
     untracked_label: "**Untracked:**"
     truncated_note: "\n... (truncated — {lines} lines total; use /diff --stat for a summary)"
+  mute:
+    unmuted: "🔊 Unmuted — I'm listening to this chat again."
+    usage: "Usage: `/mute [duration]` — e.g. `/mute`, `/mute 30m`, `/mute 2h`."
+    muted_timed: "🔇 Muted for {remaining}. I'll ignore messages in this chat until then — slash commands still work, and `/mute` again lifts it early."
+    muted_indefinite: "🔇 Muted. I'll ignore messages in this chat until you send `/mute` again — slash commands still work."
   set_home:
     save_failed: "Failed to save home channel: {error}"
     success: "✅ Home channel set to **{name}** (ID: {chat_id}).\nCron jobs and cross-platform messages will be delivered here."
@@ -447,7 +452,7 @@ gateway:
     cache_unknown_runtime: "Prompt cache: unknown (this runtime sets its own cache options, which Hermes cannot observe)."
     cache_unknown_storage: "Prompt cache: unknown (the session store could not be read)."
     cache_warming_off: "Keep-alives: off (missed twice)."
-    cache_tier_pending: "Tier: 5m until the first pause over 5 minutes, then 1h."
+    cache_tier_pending: "Tier: 5m until the 5-minute cache first expires, then 1h."
     cache_learned: "Learned: {rule}."
     cache_confidence:
       proven: "proven"
@@ -563,6 +568,9 @@ gateway:
     label_cost_included: "Cost: included"
     label_context: "Context: {used} / {total} ({pct}%)"
     label_compressions: "Compressions: {count}"
+    label_prompt_cache: "Prompt cache: {state}"
+    cache_live: "live, {remaining} left (until {until})"
+    cache_cold: "cold (the next message re-processes the full prompt)"
     breakdown_header: "🧩 **Context breakdown** _(estimated)_"
     breakdown_line: "• {label}: ~{count} ({pct}%)"
     breakdown_cat_system_prompt: "System prompt"
@@ -1068,8 +1076,6 @@ platform:
       file_failed: "⚠️ Couldn't deliver the file attachment ({name})."
       attachment_failed: "⚠️ Couldn't deliver the attachment."
 
-  weixin:
-    voice_as_attachment: "[voice message as attachment]"
   signal:
     batch_pacing_notice: "(More images coming — pausing ~{wait} for Signal rate limit, batch {batch}/{total}.)"
     wait_seconds: "{count}s"
@@ -1469,35 +1475,6 @@ platform:
       unauthorized: "Only an authorized Matrix user can use these controls."
       not_requester: "Only the user who requested this action can use these controls."
 
-  feishu:
-    clarify:
-      title: "Hermes needs your input"
-      other: "✏️ Other (type answer)"
-      awaiting_typed: "Awaiting typed response from {user}…"
-    picker:
-      apply_error: "Error applying selection: {error}"
-    approval:
-      # Feishu keeps shorter button words than the shared card (emoji prefixes are added in code).
-      action_session: "Session"
-      action_always: "Always"
-      resolved_once: "Approved once"
-      resolved_session: "Approved for session"
-      resolved_always: "Approved permanently"
-      resolved_deny: "Denied"
-      resolved_fallback: "Resolved"
-      resolved_by_user: "{icon} **{label}** by {user}"
-    update_prompt:
-      title: "☤ Update Needs Your Input"
-      default_hint: "\n\nDefault: `{default}`"
-      answer_yes: "✓ Yes"
-      answer_no: "✗ No"
-      word_yes: "Yes"
-      word_no: "No"
-      answered_title: "{icon} Update prompt answered: {answer}"
-      answered_by: "Answered by **{user}**"
-    media:
-      gif_downgraded: "[GIF downgraded to file]"
-      gif_downgraded_caption: "[GIF downgraded to file]\n{caption}"
 
   google_chat:
     clarify:
@@ -1560,24 +1537,9 @@ platform:
     standalone:
       attachments_not_deliverable: "[{count} attachment(s) generated; not deliverable from cron]"
 
-  wecom:
-    media:
-      # Shipped in Chinese before i18n; zh.yaml keeps that original text.
-      kind_image: "Image"
-      kind_video: "Video"
-      kind_voice: "Voice message"
-      file_too_large: "File size {size_mb}MB exceeds WeCom's 20MB limit and cannot be sent. Try compressing the file or reducing its size."
-      voice_format_downgraded: "Voice format {content_type} is not supported (WeCom only accepts AMR); sent as a file instead."
-      size_downgraded: "{label} size {size_mb}MB exceeds the {cap} limit; sent as a file instead."
-
   email:
     image_line: "Image: {url}"
     standalone_subject: "Hermes Agent"
-
-  dingtalk:
-    emotion:
-      thinking: "🤔Thinking"
-      done: "🥳Done"
 
   irc:
     quit_message: "Hermes Agent shutting down"
@@ -2783,6 +2745,8 @@ cli:
     ctx_fallback: " fallback"
     ctx_unknown: "ctx --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● live"
+    cache_cold: "○ cold"
     stash_header_one: "📌 Stash ({count} item)"
     stash_header_other: "📌 Stash ({count} items)"
     stash_footer: "↑↓ Enter=restore  D=delete  Esc"
@@ -3492,6 +3456,7 @@ cli:
     label_current_context: "Current context:"
     label_messages: "Messages:"
     label_compressions: "Compressions:"
+    label_prompt_cache: "Prompt cache:"
   verbose:
     label_off: "Tool progress: OFF"
     detail_off: "silent mode, just the final response."

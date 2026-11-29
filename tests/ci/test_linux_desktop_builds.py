@@ -4,11 +4,13 @@ import os
 import re
 import subprocess
 
+import hermes_yaml
 import pytest
 
-from scripts.releases.job_groups import DIAGNOSTIC_JOBS
+from scripts.releases.job_groups import DIAGNOSTIC_JOBS, phase_jobs
 from tests.ci.desktop_release_roles import (
-    CANARY_TAG, DOWNLOADABLE_DISPATCHES, DRY_DISPATCH, SHA, admitted, gate, linux_builds,
+    CANARY_TAG, DOWNLOADABLE_DISPATCHES, DRY_DISPATCH, ROOT, SHA, admitted, gate, linux_builds,
+    linux_smoke_callers, needs_of, phase_result,
 )
 from tests.ci.test_commit_build_staging import shell_step
 from tests.ci.test_desktop_release_tag_admission import _workflow
@@ -91,7 +93,8 @@ def test_linux_checkout_exemption_survives_the_preparation_home(tmp_path, target
 def test_linux_builds_run_for_candidate_phase_only():
     jobs = _workflow()["jobs"]
     builds = linux_builds(jobs)
-    assert set(builds.values()) == DIAGNOSTIC_JOBS
+    smokes = linux_smoke_callers(jobs)
+    assert set(builds.values()) | set(smokes.values()) == DIAGNOSTIC_JOBS
     for target, name in builds.items():
         job, needs = jobs[name], admitted(["validate"])
         for dispatch, runs in (("candidate", True), ("commit", False), ("channel", False)):
@@ -101,6 +104,52 @@ def test_linux_builds_run_for_candidate_phase_only():
         assert not gate(job["if"], {**DOWNLOADABLE_DISPATCHES["candidate"], "release-phase": "publish"}, needs)
         needs["validate"]["outputs"][target] = "false"
         assert not gate(job["if"], DOWNLOADABLE_DISPATCHES["candidate"], needs)
+
+
+def test_linux_smokes_are_diagnostic_and_require_a_staged_candidate():
+    jobs = _workflow()["jobs"]
+    builds = linux_builds(jobs)
+    smokes = linux_smoke_callers(jobs)
+    verdict = phase_result(jobs)
+    verdict_needs = set(needs_of(jobs[verdict]))
+    assert not (set(smokes.values()) & verdict_needs)
+    for phase in ("candidate", "publish"):
+        assert not (set(smokes.values()) & set(phase_jobs({"linux-x64": True, "linux-arm64": True}, phase)))
+
+    smoke_wf = hermes_yaml.safe_load((ROOT / ".github/workflows/desktop-bundle-smoke.yml").read_text(encoding="utf-8-sig"))
+    linux_job = smoke_wf["jobs"]["linux"]
+    assert linux_job["continue-on-error"] == "${{ inputs.diagnostic == true }}"
+    assert "blacksmith-4vcpu-ubuntu-2404-arm" in linux_job["runs-on"]
+    assert "blacksmith-4vcpu-ubuntu-2404" in linux_job["runs-on"]
+
+    for target, smoke_name in smokes.items():
+        build_name = builds[target]
+        build_job, smoke_job = jobs[build_name], jobs[smoke_name]
+        assert build_job.get("outputs", {}).get("staged") == "${{ steps.stage.outcome }}"
+        assert _stage_step(build_job).get("id") == "stage"
+        assert smoke_job["with"]["diagnostic"] is True
+        assert smoke_job["with"]["format"] == "appimage"
+        assert set(needs_of(smoke_job)) == {"validate", build_name}
+
+        base_needs = admitted(["validate", build_name])
+        base_needs[build_name]["outputs"] = {"staged": "success"}
+        candidate = {**DOWNLOADABLE_DISPATCHES["candidate"], "skip-tests": False}
+        assert gate(smoke_job["if"], candidate, base_needs)
+        assert not gate(smoke_job["if"], {**candidate, "skip-tests": True}, base_needs)
+        for dispatch in ("commit", "channel"):
+            assert not gate(smoke_job["if"], {**DOWNLOADABLE_DISPATCHES[dispatch], "skip-tests": False}, base_needs)
+        assert not gate(smoke_job["if"], {**DRY_DISPATCH, "skip-tests": False}, base_needs)
+        assert not gate(smoke_job["if"], {**candidate, "release-phase": "publish"}, base_needs)
+
+        # continue-on-error on the build keeps result == 'success', so staged must gate smoke.
+        unstage = {**base_needs, build_name: {"result": "success", "outputs": {"staged": "skipped"}}}
+        assert not gate(smoke_job["if"], candidate, unstage)
+        failed_stage = {**base_needs, build_name: {"result": "success", "outputs": {"staged": "failure"}}}
+        assert not gate(smoke_job["if"], candidate, failed_stage)
+        deselected = admitted(["validate", build_name])
+        deselected["validate"]["outputs"][target] = "false"
+        deselected[build_name]["outputs"] = {"staged": "success"}
+        assert not gate(smoke_job["if"], candidate, deselected)
 
 
 @pytest.mark.parametrize("target", ["linux-x64", "linux-arm64"])

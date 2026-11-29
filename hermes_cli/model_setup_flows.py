@@ -427,12 +427,15 @@ def _model_flow_qwen_oauth(_config, current_model=""):
     from hermes_cli.main_provider_setup import _DEFAULT_QWEN_PORTAL_MODELS
     from hermes_cli.auth import (
         get_qwen_auth_status, resolve_qwen_runtime_credentials, _prompt_model_selection, DEFAULT_QWEN_BASE_URL)
+    from hermes_cli.auth_qwen import QWEN_OAUTH_DISCONTINUED
     from hermes_cli.models import fetch_api_models
     status = get_qwen_auth_status()
     if not status.get("logged_in"):
-        _say("Not logged into Qwen CLI OAuth.", "Run: qwen auth qwen-oauth",
+        error = status.get("error") or ""
+        _say("Qwen OAuth credentials unavailable.",
              *([f"Expected credentials file: {status.get('auth_file')}"] if status.get("auth_file") else []),
-             *([f"Error: {status.get('error')}"] if status.get("error") else []))
+             *([f"Error: {error}"] if error else []),
+             *([] if QWEN_OAUTH_DISCONTINUED in error else [QWEN_OAUTH_DISCONTINUED]))
         return
 
     # Try live model discovery, fall back to curated list.

@@ -386,6 +386,11 @@ gateway:
     more_untracked: "\n... e altri {count}"
     untracked_label: "**Non tracciati:**"
     truncated_note: "\n... (troncato — {lines} righe in totale; usa /diff --stat per un riepilogo)"
+  mute:
+    unmuted: "🔊 Chat riattivata — sono di nuovo in ascolto."
+    usage: "Uso: `/mute [duration]` — ad es. `/mute`, `/mute 30m`, `/mute 2h`."
+    muted_timed: "🔇 Silenziata per {remaining}. Fino ad allora ignorerò i messaggi in questa chat — i comandi slash funzionano ancora, `/mute` la riattiva prima."
+    muted_indefinite: "🔇 Silenziata. Ignorerò i messaggi in questa chat finché non invii `/mute` — i comandi slash funzionano ancora."
   set_home:
     save_failed: "Salvataggio del canale home non riuscito: {error}"
     success: "✅ Canale home impostato su **{name}** (ID: {chat_id}).\nI cron job e i messaggi cross-platform verranno consegnati qui."
@@ -443,7 +448,7 @@ gateway:
     cache_unknown_runtime: "Cache del prompt: sconosciuta (questo runtime imposta le proprie opzioni di cache, che Hermes non può osservare)."
     cache_unknown_storage: "Cache del prompt: sconosciuta (impossibile leggere l'archivio della sessione)."
     cache_warming_off: "Keep-alive: disattivati (mancati due volte)."
-    cache_tier_pending: "Livello: 5m fino alla prima pausa oltre 5 minuti, poi 1h."
+    cache_tier_pending: "Livello: 5m finché la cache da 5 minuti non scade per la prima volta, poi 1h."
     cache_learned: "Appreso: {rule}."
     cache_confidence:
       proven: "provato"
@@ -559,6 +564,9 @@ gateway:
     label_cost_included: "Costo: incluso"
     label_context: "Contesto: {used} / {total} ({pct}%)"
     label_compressions: "Compressioni: {count}"
+    label_prompt_cache: "Cache del prompt: {state}"
+    cache_live: "attiva, restano {remaining} (fino alle {until})"
+    cache_cold: "fredda (il prossimo messaggio rielabora tutto il prompt)"
     breakdown_header: "🧩 **Suddivisione del contesto** _(stimata)_"
     breakdown_line: "• {label}: ~{count} ({pct}%)"
     breakdown_cat_system_prompt: "Prompt di sistema"
@@ -1022,8 +1030,6 @@ platform:
       video_failed: "⚠️ Impossibile consegnare il video allegato."
       file_failed: "⚠️ Impossibile consegnare il file allegato ({name})."
       attachment_failed: "⚠️ Impossibile consegnare l'allegato."
-  weixin:
-    voice_as_attachment: "[messaggio vocale come allegato]"
   signal:
     batch_pacing_notice: "(Altre immagini in arrivo — pausa di ~{wait} per il limite di frequenza di Signal, gruppo {batch}/{total}.)"
     wait_seconds: "{count}s"
@@ -1408,34 +1414,6 @@ platform:
     reaction:
       unauthorized: "Solo un utente Matrix autorizzato può usare questi controlli."
       not_requester: "Solo l'utente che ha richiesto questa azione può usare questi controlli."
-  feishu:
-    clarify:
-      title: "Hermes ha bisogno del tuo contributo"
-      other: "✏️ Altro (digita)"
-      awaiting_typed: "In attesa della risposta digitata da {user}…"
-    picker:
-      apply_error: "Errore nell'applicare la selezione: {error}"
-    approval:
-      action_session: "Sessione"
-      action_always: "Sempre"
-      resolved_once: "Approvato una volta"
-      resolved_session: "Approvato per la sessione"
-      resolved_always: "Approvato in modo permanente"
-      resolved_deny: "Negato"
-      resolved_fallback: "Risolto"
-      resolved_by_user: "{icon} **{label}** da {user}"
-    update_prompt:
-      title: "☤ L'aggiornamento richiede il tuo input"
-      default_hint: "\n\nPredefinito: `{default}`"
-      answer_yes: "✓ Sì"
-      answer_no: "✗ No"
-      word_yes: "Sì"
-      word_no: "No"
-      answered_title: "{icon} Risposta alla richiesta di aggiornamento: {answer}"
-      answered_by: "Risposta di **{user}**"
-    media:
-      gif_downgraded: "[GIF convertita in file]"
-      gif_downgraded_caption: "[GIF convertita in file]\n{caption}"
   google_chat:
     clarify:
       other_button: "Altro / digita la risposta"
@@ -1493,21 +1471,9 @@ platform:
       expired: "Questa richiesta è scaduta — invia di nuovo il messaggio."
     standalone:
       attachments_not_deliverable: "[Allegati generati: {count}; non consegnabili da cron]"
-  wecom:
-    media:
-      kind_image: "Immagine"
-      kind_video: "Video"
-      kind_voice: "Messaggio vocale"
-      file_too_large: "La dimensione del file ({size_mb}MB) supera il limite di 20MB di WeCom e non può essere inviato. Prova a comprimere il file o a ridurne la dimensione."
-      voice_format_downgraded: "Il formato vocale {content_type} non è supportato (WeCom accetta solo AMR); inviato come file."
-      size_downgraded: "{label}: la dimensione di {size_mb}MB supera il limite di {cap}; inviato come file."
   email:
     image_line: "Immagine: {url}"
     standalone_subject: "Hermes Agent"
-  dingtalk:
-    emotion:
-      thinking: "🤔Sto ragionando"
-      done: "🥳Fatto"
   irc:
     quit_message: "Hermes Agent in arresto"
     standalone_quit: "consegnato"
@@ -2682,6 +2648,8 @@ cli:
     ctx_fallback: " predefinito"
     ctx_unknown: "ctx --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● attiva"
+    cache_cold: "○ fredda"
     stash_header_one: "📌 Stash ({count} elemento)"
     stash_header_other: "📌 Stash ({count} elementi)"
     stash_footer: "↑↓ Enter=ripristina  D=elimina  Esc"
@@ -3390,6 +3358,7 @@ cli:
     label_current_context: "Contesto attuale:"
     label_messages: "Messaggi:"
     label_compressions: "Compressioni:"
+    label_prompt_cache: "Cache del prompt:"
   verbose:
     label_off: "Avanzamento strumenti: OFF"
     detail_off: "modalità silenziosa, solo la risposta finale."

@@ -981,6 +981,11 @@ gateway:
     failed: "Earráid agus an seisiún á easpórtáil: {error}"
   sessions:
     usage_search: "Úsáid: `/resume search <query>`"
+    listing_empty: "Níor aimsíodh aon seisiún.\nÚsáid `/title Mo Sheisiún` chun an comhrá seo a ainmniú, nó `/resume full` chun seisiúin gan ainm a chur san áireamh."
+    listing_current: "(reatha)"
+    listing_footer_pick: "Atosaigh: `{command} 1` (uimhir thuas), `/resume <teideal>` nó `/resume <aitheantas seisiúin>`."
+    listing_footer_ids: "Atosaigh: `/resume <teideal>` nó `/resume <aitheantas seisiúin>`."
+    listing_footer_more: "Tuilleadh: `/resume all`, `/resume full`, `/resume search <ceist>`."
     all_requires_admin: "_Nóta: teastaíonn riarthóir cumraithe le `all` (liostú traschomhrá); ní thaispeántar ach seisiúin an chomhrá seo._"
     title_matching: "Seisiúin ag teacht le “{query}”"
     title_all: "Seisiúin"

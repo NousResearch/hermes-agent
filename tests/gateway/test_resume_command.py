@@ -431,6 +431,7 @@ class TestResumeListingNumbers:
         assert "• **—** (current)" in listing
         assert "1. **—** — `unnamed_newer`" in listing
         assert "2. **Named Older**" in listing
+        assert "`/resume full 1`" in listing  # the footer's example re-runs this listing
 
         pick = _make_event(text="/resume full 1")
         runner = _make_runner(session_db=db, event=pick)

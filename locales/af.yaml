@@ -981,6 +981,11 @@ gateway:
     failed: "Fout met uitvoer van sessie: {error}"
   sessions:
     usage_search: "Gebruik: `/resume search <query>`"
+    listing_empty: "Geen sessies gevind nie.\nGebruik `/title My Sessie` om hierdie klets te benoem, of `/resume full` om onbenoemde sessies in te sluit."
+    listing_current: "(huidig)"
+    listing_footer_pick: "Hervat: `{command} 1` ('n nommer hierbo), `/resume <titel>` of `/resume <sessie-id>`."
+    listing_footer_ids: "Hervat: `/resume <titel>` of `/resume <sessie-id>`."
+    listing_footer_more: "Meer: `/resume all`, `/resume full`, `/resume search <navraag>`."
     all_requires_admin: "_Let wel: `all` (kruis-geselslys) vereis 'n opgestelde administrateur; slegs hierdie geselsie se sessies word gewys._"
     title_matching: "Sessies wat by “{query}” pas"
     title_all: "Sessies"

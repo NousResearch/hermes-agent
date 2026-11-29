@@ -981,6 +981,11 @@ gateway:
     failed: "Ошибка экспорта сеанса: {error}"
   sessions:
     usage_search: "Использование: `/resume search <запрос>`"
+    listing_empty: "Сессии не найдены.\nИспользуйте `/title Моя сессия`, чтобы назвать этот чат, или `/resume full`, чтобы включить безымянные сессии."
+    listing_current: "(текущая)"
+    listing_footer_pick: "Продолжить: `{command} 1` (номер выше), `/resume <название>` или `/resume <id сессии>`."
+    listing_footer_ids: "Продолжить: `/resume <название>` или `/resume <id сессии>`."
+    listing_footer_more: "Ещё: `/resume all`, `/resume full`, `/resume search <запрос>`."
     all_requires_admin: "_Примечание: `all` (список по всем чатам) требует настроенного администратора; показаны только сеансы этого чата._"
     title_matching: "Сеансы по запросу «{query}»"
     title_all: "Сеансы"

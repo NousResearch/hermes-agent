@@ -981,6 +981,11 @@ gateway:
     failed: "セッションのエクスポート中にエラーが発生しました: {error}"
   sessions:
     usage_search: "使い方: `/resume search <クエリ>`"
+    listing_empty: "セッションが見つかりません。\n`/title マイセッション` でこのチャットに名前を付けるか、`/resume full` で名前のないセッションも表示します。"
+    listing_current: "(現在)"
+    listing_footer_pick: "再開: `{command} 1`（上の番号）、`/resume <タイトル>` または `/resume <セッションID>`。"
+    listing_footer_ids: "再開: `/resume <タイトル>` または `/resume <セッションID>`。"
+    listing_footer_more: "その他: `/resume all`、`/resume full`、`/resume search <クエリ>`。"
     all_requires_admin: "_注: `all` (チャット横断の一覧) には管理者の設定が必要です。このチャットのセッションのみ表示しています。_"
     title_matching: "「{query}」に一致するセッション"
     title_all: "セッション"

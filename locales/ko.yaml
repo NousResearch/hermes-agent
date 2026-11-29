@@ -981,6 +981,11 @@ gateway:
     failed: "세션 내보내기 오류: {error}"
   sessions:
     usage_search: "사용법: `/resume search <검색어>`"
+    listing_empty: "세션을 찾을 수 없습니다.\n`/title 내 세션`으로 이 채팅에 이름을 붙이거나, `/resume full`로 이름 없는 세션도 포함하세요."
+    listing_current: "(현재)"
+    listing_footer_pick: "재개: `{command} 1`(위의 번호), `/resume <제목>` 또는 `/resume <세션 ID>`."
+    listing_footer_ids: "재개: `/resume <제목>` 또는 `/resume <세션 ID>`."
+    listing_footer_more: "더 보기: `/resume all`, `/resume full`, `/resume search <검색어>`."
     all_requires_admin: "_참고: `all`(모든 채팅 목록)은 설정된 관리자가 필요해요. 이 채팅의 세션만 표시해요._"
     title_matching: "“{query}”와(과) 일치하는 세션"
     title_all: "세션"

@@ -1167,6 +1167,11 @@ gateway:
     failed: "Erreur lors de l'export de la session : {error}"
   sessions:
     usage_search: "Usage : `/resume search <query>`"
+    listing_empty: "Aucune session trouvée.\nUtilisez `/title Ma session` pour nommer ce chat, ou `/resume full` pour inclure les sessions sans nom."
+    listing_current: "(actuelle)"
+    listing_footer_pick: "Reprendre : `{command} 1` (un numéro ci-dessus), `/resume <titre>` ou `/resume <id de session>`."
+    listing_footer_ids: "Reprendre : `/resume <titre>` ou `/resume <id de session>`."
+    listing_footer_more: "Plus : `/resume all`, `/resume full`, `/resume search <requête>`."
     all_requires_admin: "_Remarque : `all` (liste de toutes les discussions) nécessite un admin configuré ; seules les sessions de cette discussion sont affichées._"
     title_matching: "Sessions correspondant à « {query} »"
     title_all: "Sessions"

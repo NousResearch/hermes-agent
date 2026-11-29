@@ -981,6 +981,11 @@ gateway:
     failed: "Errore durante l'esportazione della sessione: {error}"
   sessions:
     usage_search: "Uso: `/resume search <query>`"
+    listing_empty: "Nessuna sessione trovata.\nUsa `/title La mia sessione` per dare un nome a questa chat, oppure `/resume full` per includere le sessioni senza nome."
+    listing_current: "(corrente)"
+    listing_footer_pick: "Riprendi: `{command} 1` (un numero qui sopra), `/resume <titolo>` o `/resume <id sessione>`."
+    listing_footer_ids: "Riprendi: `/resume <titolo>` o `/resume <id sessione>`."
+    listing_footer_more: "Altro: `/resume all`, `/resume full`, `/resume search <query>`."
     all_requires_admin: "_Nota: `all` (elenco tra tutte le chat) richiede un admin configurato; vengono mostrate solo le sessioni di questa chat._"
     title_matching: "Sessioni corrispondenti a “{query}”"
     title_all: "Sessioni"

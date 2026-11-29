@@ -981,6 +981,11 @@ gateway:
     failed: "Oturum dışa aktarılırken hata: {error}"
   sessions:
     usage_search: "Kullanım: `/resume search <query>`"
+    listing_empty: "Oturum bulunamadı.\nBu sohbete ad vermek için `/title Oturumum`, adsız oturumları da dahil etmek için `/resume full` kullanın."
+    listing_current: "(geçerli)"
+    listing_footer_pick: "Devam et: `{command} 1` (yukarıdaki bir numara), `/resume <başlık>` veya `/resume <oturum kimliği>`."
+    listing_footer_ids: "Devam et: `/resume <başlık>` veya `/resume <oturum kimliği>`."
+    listing_footer_more: "Daha fazla: `/resume all`, `/resume full`, `/resume search <sorgu>`."
     all_requires_admin: "_Not: `all` (sohbetler arası listeleme) yapılandırılmış bir yönetici gerektirir; yalnızca bu sohbetin oturumları gösteriliyor._"
     title_matching: "“{query}” ile eşleşen oturumlar"
     title_all: "Oturumlar"

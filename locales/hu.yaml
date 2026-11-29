@@ -995,6 +995,11 @@ gateway:
     failed: "Hiba a munkamenet exportálásakor: {error}"
   sessions:
     usage_search: "Használat: `/resume search <lekérdezés>`"
+    listing_empty: "Nem található munkamenet.\nA `/title Saját munkamenet` paranccsal nevezd el ezt a csevegést, vagy a `/resume full` paranccsal vedd fel a névtelen munkameneteket is."
+    listing_current: "(aktuális)"
+    listing_footer_pick: "Folytatás: `{command} 1` (egy fenti szám), `/resume <cím>` vagy `/resume <munkamenet-azonosító>`."
+    listing_footer_ids: "Folytatás: `/resume <cím>` vagy `/resume <munkamenet-azonosító>`."
+    listing_footer_more: "Továbbiak: `/resume all`, `/resume full`, `/resume search <lekérdezés>`."
     all_requires_admin: "_Megjegyzés: az `all` (csevegéseken átívelő lista) beállított admint igényel; csak ennek a csevegésnek a munkamenetei látszanak._"
     title_matching: "Munkamenetek erre: „{query}”"
     title_all: "Munkamenetek"

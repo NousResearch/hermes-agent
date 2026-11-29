@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from agent.i18n import t
 from utils import is_truthy_value
 
 _LIST_WORDS = {"list", "ls", "browse"}
@@ -137,27 +138,25 @@ def format_gateway_session_listing(
     include_source: bool = False,
     title: str = "Sessions",
     notice: str | None = None,
+    resume_command: str | None = "/resume",
 ) -> str:
     """Render a compact Markdown-ish session list for gateway messengers.
 
-    Rows other than the current session are numbered in order, so ``/resume <n>`` (with the same
-    ``all``/``full`` words) picks row *n*; the current session is listed unnumbered. ``notice`` adds an explanatory line above the footer — e.g. when a requested scope widening
+    Rows other than the current session are numbered in order and ``resume_command`` (``/resume``
+    with the listing's ``all``/``full`` words) plus a number picks that row; ``None`` (a search,
+    which numbers cannot re-run) offers titles and ids only. The current session is listed
+    unnumbered. ``notice`` adds an explanatory line above the footer — e.g. when a requested scope widening
     (``all``) was declined, so the caller isn't left guessing why sessions are missing.
     """
     if not rows:
-        return "\n".join([
-            "No sessions found.\n"
-            "Use `/title My Session` to name this chat, or `/resume full` "
-            "to include unnamed sessions.",
-            *([notice] if notice else []),
-        ])
+        return "\n".join([t("gateway.sessions.listing_empty"), *([notice] if notice else [])])
     lines = [f"📋 **{title}**", ""]
     numbered = 0
     for row in rows:
         current = bool(row.get("is_current_session"))
         numbered += not current
         marker = "•" if current else f"{numbered}."
-        current_part = " (current)" if current else ""
+        current_part = f" {t('gateway.sessions.listing_current')}" if current else ""
         preview = str(row.get("preview") or "")[:40]
         source = str(row.get("source") or "")
         source_part = f" `{source}`" if include_source and source else ""
@@ -168,6 +167,7 @@ def format_gateway_session_listing(
         )
     return "\n".join([
         *lines, "", *([notice] if notice else []),
-        "Resume: `/resume 1` (a number above), `/resume <title>` or `/resume <session id>`.",
-        "More: `/resume all`, `/resume full`, `/resume search <query>`.",
+        t("gateway.sessions.listing_footer_pick", command=resume_command) if resume_command
+        else t("gateway.sessions.listing_footer_ids"),
+        t("gateway.sessions.listing_footer_more"),
     ])

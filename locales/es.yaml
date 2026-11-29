@@ -981,6 +981,11 @@ gateway:
     failed: "Error al exportar la sesión: {error}"
   sessions:
     usage_search: "Uso: `/resume search <consulta>`"
+    listing_empty: "No se encontraron sesiones.\nUsa `/title Mi sesión` para nombrar este chat, o `/resume full` para incluir sesiones sin nombre."
+    listing_current: "(actual)"
+    listing_footer_pick: "Reanudar: `{command} 1` (un número de arriba), `/resume <título>` o `/resume <id de sesión>`."
+    listing_footer_ids: "Reanudar: `/resume <título>` o `/resume <id de sesión>`."
+    listing_footer_more: "Más: `/resume all`, `/resume full`, `/resume search <consulta>`."
     all_requires_admin: "_Nota: `all` (listado entre chats) requiere un administrador configurado; se muestran solo las sesiones de este chat._"
     title_matching: "Sesiones que coinciden con “{query}”"
     title_all: "Sesiones"

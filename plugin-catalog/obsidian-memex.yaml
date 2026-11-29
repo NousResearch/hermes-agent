@@ -1,7 +1,7 @@
 name: obsidian-memex
 repo: https://github.com/m1n1m0th42/ObsidianMemex
-sha: 301541dacc0a4b9e3dc90fc770d1560b9e5191e6
-version: "0.5.2"
+sha: 8bee3a449a0ae9cb3f3d6e25ebb552b8ed488e75
+version: "0.5.3"
 title: "Obsidian Memex"
 description: "Long-term memory for a Hermes agent, kept as Markdown notes in an Obsidian vault the user already owns: ranked full-text search across every vault, link trails, a date clock, and guarded write, supersede, annotate and follow-up tools confined to the folders the agent owns. Local only, no server, no API key, no network. Disclosure: every vault on the machine is indexed, including notes the agent never writes to; the SQLite index is cached under ~/.hermes/cache/obsidian-index; the agent can write only inside the folders it owns, has no delete tool, supersede keeps the old text in a History block, and annotate is append-only."
 maintainer: m1n1m0th42

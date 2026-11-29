@@ -263,24 +263,34 @@ describe('merged hover timestamps and touch actions', () => {
     $displayTimestamps.set(false)
     const onCancel = vi.fn()
     const onRestoreToMessage = vi.fn()
-    render(<Harness isRunning={isRunning} onCancel={onCancel} onRestoreToMessage={onRestoreToMessage} />)
+
+    const { container } = render(
+      <Harness isRunning={isRunning} onCancel={onCancel} onRestoreToMessage={onRestoreToMessage} />
+    )
+
+    // Touch has no hover: Stop belongs to the composer, never pinned over the
+    // prompt. Restore lives in the bubble's action row, beside Edit.
+    expect(screen.queryByRole('button', { name: en.assistant.thread.stop })).toBeNull()
+
+    if (isRunning) {
+      expect(container.querySelector('[data-slot="aui_user-touch-restore"]')).toBeNull()
+      expect(onCancel).not.toHaveBeenCalled()
+      expect(onRestoreToMessage).not.toHaveBeenCalled()
+
+      return
+    }
 
     const action = await screen.findByRole('button', {
-      name: isRunning ? en.assistant.thread.stop : en.assistant.thread.restoreCheckpoint
+      name: en.assistant.thread.restoreCheckpoint
     })
 
     expect(action.parentElement?.querySelector('time')).toBeNull()
     fireEvent.click(action)
 
-    if (isRunning) {
-      expect(onCancel).toHaveBeenCalledTimes(1)
-      expect(onRestoreToMessage).not.toHaveBeenCalled()
-    } else {
-      expect(await screen.findByRole('dialog')).toBeTruthy()
-      fireEvent.click(screen.getByRole('button', { name: en.assistant.thread.restoreConfirm }))
-      expect(onRestoreToMessage).toHaveBeenCalledWith('user-1', expect.objectContaining({ text: 'question one' }))
-      expect(onCancel).not.toHaveBeenCalled()
-    }
+    expect(await screen.findByRole('dialog')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: en.assistant.thread.restoreConfirm }))
+    expect(onRestoreToMessage).toHaveBeenCalledWith('user-1', expect.objectContaining({ text: 'question one' }))
+    expect(onCancel).not.toHaveBeenCalled()
   })
 })
 

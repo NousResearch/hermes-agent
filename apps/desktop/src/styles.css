@@ -1494,7 +1494,8 @@ button,
 }
 
 [data-slot='aui_user-message-root'] [data-slot='aui_user-touch-edit'],
-[data-slot='aui_user-message-root'] [data-slot='aui_user-touch-expand'] {
+[data-slot='aui_user-message-root'] [data-slot='aui_user-touch-expand'],
+[data-slot='aui_user-message-root'] [data-slot='aui_user-touch-restore'] {
   -webkit-user-select: none;
   user-select: none;
   min-width: 44px;

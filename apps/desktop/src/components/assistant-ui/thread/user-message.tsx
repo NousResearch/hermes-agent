@@ -257,12 +257,13 @@ interface UserBubbleActionsProps {
   runtimeUserOrdinal: RestoreMessageTarget['userOrdinal']
   showRestore: boolean
   showStop: boolean
-  touch: boolean
 }
 
-/** Bottom-right cluster: when it was sent, then Stop or Restore. Its fill
- *  masks the last line's tail while shown. Touch has no hover, so Stop/Restore
- *  stay visible there and a cluster with neither is not rendered. */
+/** Hover-only bottom-right cluster: when it was sent, then Stop or Restore.
+ *  Its fill masks the last line's tail while shown, which is fine on a mouse
+ *  because it appears only on hover/focus. Touch never renders it: without a
+ *  hover it would sit permanently over the prompt, so Stop stays in the
+ *  composer and Restore lives in TouchUserBubble's action row. */
 const UserBubbleActions: FC<UserBubbleActionsProps> = ({
   fullText,
   messageId,
@@ -270,29 +271,19 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
   onRequestRestoreConfirm,
   runtimeUserOrdinal,
   showRestore,
-  showStop,
-  touch
+  showStop
 }) => {
   const copy = useI18n().t.assistant.thread
 
-  if (touch && !showStop && !showRestore) {
-    return null
-  }
-
   return (
     <div
-      className={cn(
-        'pointer-events-none absolute right-2 bottom-2 z-10 flex items-center gap-1 rounded-md bg-(--dt-user-bubble) pl-1 transition-opacity',
-        touch
-          ? 'opacity-100'
-          : 'opacity-0 group-hover/user-message:opacity-100 group-hover/user-message:transition-none group-focus-within/user-message:opacity-100'
-      )}
+      className="pointer-events-none absolute right-2 bottom-2 z-10 flex items-center gap-1 rounded-md bg-(--dt-user-bubble) pl-1 opacity-0 transition-opacity group-hover/user-message:opacity-100 group-hover/user-message:transition-none group-focus-within/user-message:opacity-100"
     >
-      {!touch && <MessageHoverTime className={cn(!showStop && !showRestore && 'pr-0.5')} />}
+      <MessageHoverTime className={cn(!showStop && !showRestore && 'pr-0.5')} />
       {showStop ? (
         <button
           aria-label={copy.stop}
-          className={cn('pointer-events-auto', touch ? 'size-11' : 'size-5', USER_ACTION_ICON_BUTTON_CLASS)}
+          className={cn('pointer-events-auto', 'size-5', USER_ACTION_ICON_BUTTON_CLASS)}
           onClick={event => {
             event.preventDefault()
             event.stopPropagation()
@@ -306,7 +297,7 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
         <Tip label={copy.restoreFromHere}>
           <button
             aria-label={copy.restoreCheckpoint}
-            className={cn('pointer-events-auto', touch ? 'size-11' : 'size-6', USER_ACTION_ICON_BUTTON_CLASS)}
+            className={cn('pointer-events-auto', 'size-6', USER_ACTION_ICON_BUTTON_CLASS)}
             onClick={event => {
               event.preventDefault()
               event.stopPropagation()
@@ -336,25 +327,31 @@ interface TouchUserBubbleProps {
   editable: boolean
   expandable: boolean
   expanded: boolean
+  fullText: string
+  messageId: string
+  onRequestRestoreConfirm?: (messageId: string, target: RestoreMessageTarget) => void
   onToggleExpanded: () => void
+  runtimeUserOrdinal: RestoreMessageTarget['userOrdinal']
   showRestore: boolean
-  showStop: boolean
 }
 
 /** Touch bubble: the prose stays plain selectable text, so a long press keeps
  *  the platform's selection handles and Copy, and editing is an explicit button
  *  below it instead of a tap on the bubble. A clamped prompt gets an explicit
- *  expand toggle in the same row. The row leaves room for the Stop/Restore
- *  cluster pinned over its end. */
+ *  expand toggle in the same row. Restore sits there too, next to Edit: Stop
+ *  belongs to the composer, and neither control should cover the prompt text. */
 function TouchUserBubble({
   children,
   className,
   editable,
   expandable,
   expanded,
+  fullText,
+  messageId,
+  onRequestRestoreConfirm,
   onToggleExpanded,
-  showRestore,
-  showStop
+  runtimeUserOrdinal,
+  showRestore
 }: TouchUserBubbleProps) {
   const copy = useI18n().t.assistant.thread
 
@@ -363,7 +360,7 @@ function TouchUserBubble({
       <div className={cn(className, 'cursor-text')} data-selectable-text="true">
         {children}
       </div>
-      <div className={cn('flex justify-end', (showStop || showRestore) && 'pr-11')}>
+      <div className="flex justify-end">
         {expandable && (
           <Button
             aria-expanded={expanded}
@@ -391,6 +388,29 @@ function TouchUserBubble({
               <Codicon name="edit" />
             </Button>
           </ActionBarPrimitive.Edit>
+        )}
+        {showRestore && onRequestRestoreConfirm && (
+          <Button
+            aria-label={copy.restoreCheckpoint}
+            data-slot="aui_user-touch-restore"
+            onClick={() => {
+              triggerHaptic('selection')
+              onRequestRestoreConfirm(messageId, {
+                text: fullText,
+                userOrdinal: runtimeUserOrdinal
+              })
+            }}
+            onPointerDown={event => {
+              // Keep a long-press from starting a text selection before the
+              // restore confirmation opens.
+              event.preventDefault()
+              event.stopPropagation()
+            }}
+            size="icon"
+            variant="ghost"
+          >
+            <Codicon name="discard" size="0.875rem" />
+          </Button>
         )}
       </div>
     </>
@@ -628,9 +648,12 @@ export const UserMessage: FC<{
                     editable={!readOnly}
                     expandable={bodyClamped}
                     expanded={expanded}
+                    fullText={messageText}
+                    messageId={messageId}
+                    onRequestRestoreConfirm={onRequestRestoreConfirm}
                     onToggleExpanded={() => setExpanded(value => !value)}
+                    runtimeUserOrdinal={runtimeUserOrdinal}
                     showRestore={showRestore}
-                    showStop={showStop}
                   >
                     {bubbleContent}
                   </TouchUserBubble>
@@ -686,16 +709,17 @@ export const UserMessage: FC<{
                     </button>
                   </ActionBarPrimitive.Edit>
                 )}
-                <UserBubbleActions
-                  fullText={messageText}
-                  messageId={messageId}
-                  onCancel={onCancel}
-                  onRequestRestoreConfirm={onRequestRestoreConfirm}
-                  runtimeUserOrdinal={runtimeUserOrdinal}
-                  showRestore={showRestore}
-                  showStop={showStop}
-                  touch={touch}
-                />
+                {!touch && (
+                  <UserBubbleActions
+                    fullText={messageText}
+                    messageId={messageId}
+                    onCancel={onCancel}
+                    onRequestRestoreConfirm={onRequestRestoreConfirm}
+                    runtimeUserOrdinal={runtimeUserOrdinal}
+                    showRestore={showRestore}
+                    showStop={showStop}
+                  />
+                )}
               </div>
             </ReactionPicker>
             {/* Below the bubble, same register as the assistant action row:

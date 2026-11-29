@@ -510,7 +510,7 @@ class GatewayGoalsMixin:
         turn_id = getattr(state, "queued_turn", "")
         if not turn_id or now - state.last_fired_at <= _QUEUED_TICK_GRACE_SECONDS:
             return
-        from gateway.session_authorities import active_authority
+        from gateway.session_authorities import active_authority, admission_owner
         from gateway.session_persistence import authority_persistence
         from hermes_cli.loops import LoopManager
         authority = active_authority(self)
@@ -518,7 +518,8 @@ class GatewayGoalsMixin:
             return
 
         def release():
-            if any(row.request_id == turn_id for row in store.admissions.list(session_id=authority.logical_owner(sid))):
+            # The conversation's admissions, across compression and a local /new reset.
+            if any(row.request_id == turn_id for row in store.admissions.list(session_id=admission_owner(authority, sid))):
                 return  # still queued or running
             mgr = LoopManager(session_id=sid)
             if mgr.state is not None and mgr.state.queued_turn == turn_id:

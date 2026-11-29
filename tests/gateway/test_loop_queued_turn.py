@@ -79,7 +79,8 @@ def test_a_queued_tick_dropped_before_it_ran_is_released(home, monkeypatch):
     turn_id = _queued_tick(runner, "sid-c")
     pending = [SimpleNamespace(request_id=turn_id)]
     authority = SimpleNamespace(logical_owner=lambda sid: sid)
-    store = SimpleNamespace(admissions=SimpleNamespace(list=lambda session_id: list(pending)))
+    store = SimpleNamespace(admissions=SimpleNamespace(list=lambda session_id: list(pending)),
+                            bindings=SimpleNamespace(lineage_owner=lambda sid: sid))
     monkeypatch.setattr(session_authorities, "active_authority", lambda _runner: authority)
     monkeypatch.setattr(session_persistence, "authority_persistence", lambda _authority: store)
 

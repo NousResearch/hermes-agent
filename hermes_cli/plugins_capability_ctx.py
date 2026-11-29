@@ -15,6 +15,17 @@ from hermes_cli.plugins_state import _plugin_settings_entry
 logger = logging.getLogger(__name__)
 
 
+def _core_tool_grants(granted) -> frozenset:
+    """The ``fork_tools`` names that are tools Hermes ships. An MCP server's tool or another
+    plugin's tool named there grants nothing: the grant is for core tools only."""
+    if not isinstance(granted, list):
+        return frozenset()
+    from tools.registry import registry
+
+    return frozenset(name for name in granted if isinstance(name, str)
+                     and (entry := registry.get_entry(name)) is not None and registry.is_builtin(entry))
+
+
 class PluginCapabilityCtxMixin:
     """Mixed into :class:`hermes_cli.plugins.PluginContext` (``manifest``, ``_manager``, ``plugin_id``)."""
 
@@ -91,8 +102,7 @@ class PluginCapabilityCtxMixin:
         except Exception:  # health: allow BLE001 -- fail closed: unreadable config grants nothing
             cfg = {}
         granted = (_plugin_settings_entry(cfg, self.plugin_id) or {}).get("fork_tools")
-        extra = frozenset(n for n in granted if isinstance(n, str)) if isinstance(granted, list) else frozenset()
-        return self._own_tool_names() | extra
+        return self._own_tool_names() | _core_tool_grants(granted)
 
     def _own_tool_names(self) -> frozenset:
         """Tool names whose live registration is this plugin's: per name, the newest active ``tool``

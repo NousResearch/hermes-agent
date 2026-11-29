@@ -42,6 +42,7 @@ class _Lease:
     capture: SideQuestionCapture
     expires_at: float
     home_key: str  # hermes_home_key() of the profile the turn ran under
+    command: bool = False  # a slash command's lease: a new turn lease for the same turn keeps it
 
 
 _leases: dict[str, _Lease] = {}
@@ -63,9 +64,12 @@ def _consented_plugin_loaded() -> bool:
 
 
 def _purge_locked(now: float, agent: Any = None) -> None:
-    """Drop expired leases, leases whose parent is gone, and (on a new turn) ``agent``'s older ones."""
+    """Drop expired leases, leases whose parent is gone, and (on a new turn lease) ``agent``'s older
+    ones, except a slash command's lease taken in that same turn: it is still redeemable."""
+    turn_id = getattr(agent, "_current_turn_id", None) if agent is not None else None
     for stale in [t for t, lease in _leases.items()
-                  if lease.expires_at < now or (parent := lease.capture.parent_ref()) is None or parent is agent]:
+                  if lease.expires_at < now or (parent := lease.capture.parent_ref()) is None
+                  or (parent is agent and not (lease.command and lease.capture.turn_id == turn_id))]:
         del _leases[stale]
 
 
@@ -119,7 +123,7 @@ def issue_side_question_token(
         # a transcript), so the table holds one turn lease per live session agent plus the
         # command leases of the last 60 s.
         _purge_locked(now, agent if replace_older else None)
-        _leases[token] = _Lease(capture, now + LEASE_TTL_SECONDS, hermes_home_key())
+        _leases[token] = _Lease(capture, now + LEASE_TTL_SECONDS, hermes_home_key(), command=not replace_older)
     return token
 
 

@@ -1,6 +1,6 @@
 name: hermes-a2a-ui
 repo: https://github.com/Joclto/hermes-a2a-ui
-sha: b823d48de384e98aebb2d96022a014478af9b141
+sha: a9dc03e6e9cb9b1ae9fc706877f76f50620f257d
 title: A2A Console
 description: >-
   Console for Hermes's built-in A2A (agent-to-agent) platform: a Desktop page and a
@@ -15,7 +15,9 @@ maintainer: Joclto
 tier: community
 category: desktop
 requires_hermes: ">=0.23.2"
-version: "0.2.0"
+version: "0.2.1"
+screenshots:
+  - https://raw.githubusercontent.com/Joclto/hermes-a2a-ui/a9dc03e6e9cb9b1ae9fc706877f76f50620f257d/docs/screenshot-conversations.png
 docs_url: https://github.com/Joclto/hermes-a2a-ui
 platforms: []
 capabilities:

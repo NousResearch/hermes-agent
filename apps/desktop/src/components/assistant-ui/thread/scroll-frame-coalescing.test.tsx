@@ -35,6 +35,7 @@ function transcript(trace: string[]) {
   group.dataset.slot = 'aui_message-group'
   const prompt = window.document.createElement('div')
   prompt.dataset.slot = 'aui_user-message-root'
+  prompt.style.position = 'sticky'
   prompt.style.top = '5px'
   const reply = window.document.createElement('div')
   group.append(prompt, reply)

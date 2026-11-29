@@ -526,6 +526,14 @@ def is_gateway_known_command(name: str | None) -> bool:
         plugin_name == name for plugin_name, _d, _h in _iter_plugin_command_entries())
 
 
+def is_command_on_input(name: str | None) -> bool:
+    """True when a typed ``name`` must reach the gateway as a command, never as chat: a gateway
+    command or alias, a plugin command, or a retired name (the gateway answers its rename notice).
+    The rule every adapter's input normalizer (``!cmd``, Slack ``/hermes <cmd>``) uses; menus list
+    the registry, never retired names."""
+    return is_gateway_known_command(name) or retired_command(name) is not None
+
+
 # Commands with explicit mid-run handling (busy_policy != "reject"). Kept
 # under its historical name for introspection/tests; the real bypass set is
 # every resolvable command (see should_bypass_active_session).
@@ -587,6 +595,22 @@ def _is_gateway_available(cmd: CommandDef, config_overrides: set[str] | None = N
 FOLDED_PERMISSION_FORMS: dict[str, str] = {
     "goal-add": "/goal add|remove|subgoals", "model-runtime": "/model --runtime",
     "status-egress": "/status (egress)", "help-pages": "/help <page>"}
+# The parent command's usage-hint parts each folded form owns: a restricted caller without that grant
+# sees the parent's hint without them (``/goal`` holders are not told about ``/goal add``).
+_FOLDED_HINT_PARTS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "goal-add": ("goal", ("add <criterion> | ", "remove <N|all> | ", "subgoals | ")),
+    "model-runtime": ("model", (" | --runtime [auto|codex_app_server]",)),
+    "help-pages": ("help", ("<page>|",))}
+
+
+def _hint_for(cmd: CommandDef, allowed_set: Optional[set]) -> str:
+    """``cmd``'s usage hint, minus the folded forms ``allowed_set`` (a restricted caller) lacks."""
+    hint = cmd.args_hint
+    for key, (parent, parts) in _FOLDED_HINT_PARTS.items():
+        if allowed_set is not None and parent == cmd.name and key not in allowed_set:
+            for part in parts:
+                hint = hint.replace(part, "")
+    return hint
 
 
 def gateway_help_lines(allowed: Optional[Iterable[str]] = None) -> list[str]:
@@ -604,7 +628,8 @@ def gateway_help_lines(allowed: Optional[Iterable[str]] = None) -> list[str]:
             continue
         if allowed_set is not None and cmd.name not in allowed_set:
             continue
-        args = f" {cmd.args_hint}" if cmd.args_hint else ""
+        hint = _hint_for(cmd, allowed_set)
+        args = f" {hint}" if hint else ""
         alias_parts = [f"`/{a}`" for a in cmd.aliases]
         alias_note = t("slash.shared.alias_note", aliases=", ".join(alias_parts)) if alias_parts else ""
         lines.append(f"`/{cmd.name}{args}` -- {cmd.describe()}{alias_note}")

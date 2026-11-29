@@ -36,16 +36,33 @@ export function mergeWidgetAppItems(input: string, items: CompletionItem[]): Com
  *  the backend completer is the classic CLI's, so it also offers `/handoff`, `/worktree`, `/export`.
  *  A retired name is dropped on any backend. */
 export function offeredSlashCompletions(input: string, items: CompletionItem[], canonical: boolean): CompletionItem[] {
-  if (input.includes(' ')) {
-    return items
-  }
-
   const catalog = $slashCatalog.get()
+
+  if (input.includes(' ')) {
+    return canonical ? runnableArgCompletions(input, items, catalog) : items
+  }
 
   const offered = (text: string) =>
     canonical ? tuiOffersSlashCommand(text, catalog, findSlashCommand) : !isRetiredSlashCommand(text, catalog)
 
   return items.filter(item => item.kind !== 'command' || offered(item.text))
+}
+
+/** First-argument completions for a command the owner refuses on the shared gateway keep only the
+ *  arguments Ink runs itself (`/pet h` offers no `hatch`: the owner refuses `/pet hatch` there). */
+function runnableArgCompletions(
+  input: string,
+  items: CompletionItem[],
+  catalog: ReturnType<typeof $slashCatalog.get>
+): CompletionItem[] {
+  const [head = '', ...rest] = input.trimStart().split(/\s+/)
+  const local = findSlashCommand(head.replace(/^\//, ''))
+
+  if (rest.length > 1 || !local?.localArgs || tuiOffersSlashCommand(head, catalog, findSlashCommand)) {
+    return items
+  }
+
+  return items.filter(item => local.localArgs?.includes(item.text.trim().split(/\s+/)[0]?.toLowerCase() ?? ''))
 }
 
 const TAB_PATH_RE = /((?:["']?(?:[A-Za-z]:[\\/]|\.{1,2}\/|~\/|\/|@|[^"'`\s]+\/))[^\s]*)$/

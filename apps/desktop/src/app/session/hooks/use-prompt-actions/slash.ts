@@ -13,6 +13,7 @@ import { sessionTitle } from '@/lib/chat-runtime'
 import {
   type CommandsCatalogLike,
   type DesktopActionId,
+  desktopCatalogAdvertises,
   type DesktopCommandSurface,
   type DesktopPickerId,
   desktopRetiredSlashNotice,
@@ -178,6 +179,9 @@ interface SlashCommandDeps {
     storedSessionId?: string | null
   ) => ClientSessionState
 }
+
+/** Local rows kept only for backends that predate a retirement (`/hatch` is now `/pet hatch`). */
+const OLDER_BACKEND_ACTIONS: ReadonlySet<string> = new Set(['hatch'])
 
 /** The /slash command dispatcher, extracted from usePromptActions. */
 type CommandDispatch = NonNullable<ReturnType<typeof parseCommandDispatch>>
@@ -1534,6 +1538,12 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             return openPicker(surface.picker, ctx)
 
           case 'action':
+            // An older backend's fallback row runs only when that backend's loaded catalog lists the
+            // command; an unloaded catalog or a current backend gets the command, and answers it.
+            if (OLDER_BACKEND_ACTIONS.has(surface.action) && !desktopCatalogAdvertises(`/${name}`, submittingSession)) {
+              return runExec(ctx)
+            }
+
             return actionHandlers[surface.action](ctx)
 
           case 'rpc':

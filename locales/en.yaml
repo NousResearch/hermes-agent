@@ -1565,6 +1565,11 @@ platform:
     prompt_other: "✏️ Other (type answer)"
     prompt_expired: "⌛ That prompt is no longer waiting for an answer. Send your reply as a normal message."
 slash:
+  folded:
+    goal-add: "Add or manage extra criteria on the active goal"
+    model-runtime: "Toggle codex app-server runtime for OpenAI/Codex models"
+    status-egress: "Show Docker egress proxy status"
+    help-pages: "Browse all commands and skills (paginated)"
   rewind:
     description: "Rewind to an earlier prompt to edit & resend it, or fork from there (Esc Esc)"
   approve:

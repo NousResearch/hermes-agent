@@ -1497,6 +1497,11 @@ platform:
     prompt_other: "✏️ 기타 (직접 입력)"
     prompt_expired: ⌛ 이 프롬프트는 더 이상 답변을 기다리지 않아요. 일반 메시지로 답변을 보내 주세요.
 slash:
+  folded:
+    goal-add: "활성 목표에 추가 기준 추가 또는 관리"
+    model-runtime: "OpenAI/Codex 모델용 codex app-server 런타임 전환"
+    status-egress: "Docker 이그레스 프록시 상태 표시"
+    help-pages: "모든 명령과 스킬 탐색 (페이지 단위)"
   rewind:
     description: "이전 프롬프트로 되감아 편집 후 다시 보내거나, 그 지점에서 분기 (Esc Esc)"
   approve:

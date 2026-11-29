@@ -1497,6 +1497,11 @@ platform:
     prompt_other: "✏️ その他（回答を入力）"
     prompt_expired: ⌛ このプロンプトはもう回答を待っていません。通常のメッセージとして返信を送ってください。
 slash:
+  folded:
+    goal-add: "アクティブな目標に追加の条件を追加または管理"
+    model-runtime: "OpenAI/Codex モデル向けの codex app-server ランタイムを切り替え"
+    status-egress: "Docker egress プロキシの状態を表示"
+    help-pages: "すべてのコマンドとスキルを閲覧（ページ送り）"
   rewind:
     description: "以前のプロンプトまで巻き戻して編集・再送信、またはそこから分岐 (Esc Esc)"
   approve:

@@ -5,7 +5,10 @@ description: "Feishu platform override with per-chat Tier-0/Tier-1 context, stan
 maintainer: DanielLi202
 tier: community
 category: platform
-requires_hermes: ">=0.22.5"
+# This pin imports core's plugins.platforms.feishu / plugins.platforms.dingtalk, which v0.23.5 still ships
+# and the next release (0.23.6) no longer does: from there Feishu and DingTalk are plugins. A later Hermes
+# refuses to install this pin until one that loads them from the plugins is listed.
+requires_hermes: ">=0.22.5,<0.23.6"
 docs_url: https://github.com/DanielLi202/hermes-tag#readme
 version: "0.5.0"
 capabilities:

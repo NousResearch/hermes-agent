@@ -340,6 +340,10 @@ _PROVIDER_STATUS: dict[str, tuple[str, Callable[[dict], dict]]] = {
         r, "qwen_cli", r.get("auth_file") or "Qwen CLI",
         _truncate_token(r.get("api_key")), _epoch_ms_to_iso(r.get("expires_at_ms")), bool(r.get("has_refresh_token")),
     )),
+    "qwen-subscription": ("get_qwen_subscription_auth_status", lambda r: _status_card(
+        r, "qwen_cli_subscription", r.get("auth_file") or "Qwen CLI",
+        _truncate_token(r.get("api_key")), _epoch_ms_to_iso(r.get("expires_at_ms")), bool(r.get("has_refresh_token")),
+    )),
     "minimax-oauth": ("get_minimax_oauth_auth_status", lambda r: _status_card(
         r, "minimax_oauth", f"MiniMax ({r.get('region', 'global')})", None, r.get("expires_at"), True,
     )),

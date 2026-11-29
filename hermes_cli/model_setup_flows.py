@@ -452,6 +452,43 @@ def _model_flow_qwen_oauth(_config, current_model=""):
     _activate_provider_model(selected, "qwen-oauth", DEFAULT_QWEN_BASE_URL, f"Default model set to: {selected} (via Qwen OAuth)")
 
 
+def _model_flow_qwen_subscription(_config, current_model="", *, args=None):
+    """Qwen Plus subscription provider: reuse the Qwen CLI login (or sign in), then pick model."""
+    from hermes_cli.auth import (
+        AuthError, get_qwen_subscription_auth_status, resolve_qwen_subscription_runtime_credentials,
+        _prompt_model_selection, _login_qwen_subscription, qwen_subscription_cached_models,
+        PROVIDER_REGISTRY, QWEN_SUBSCRIPTION_BASE_URL)
+    from hermes_cli.auth_constants import QWEN_SUBSCRIPTION_DEFAULT_MODEL
+    from hermes_cli.models import fetch_api_models
+    login_args = argparse.Namespace(no_browser=bool(getattr(args, "no_browser", False)), timeout=getattr(args, "timeout", None))
+    if not _oauth_gate(
+        bool(get_qwen_subscription_auth_status().get("logged_in")), "Qwen Plus (Qwen CLI login)",
+        _login_qwen_subscription, login_args, PROVIDER_REGISTRY["qwen-subscription"], fresh_name="Qwen Plus"):
+        return
+
+    try:
+        creds = resolve_qwen_subscription_runtime_credentials(refresh_if_expiring=True)
+    except AuthError as exc:
+        _say("Qwen Plus subscription credentials unavailable.", f"Error: {exc}")
+        _note_setup_failure("auth")
+        return
+
+    # Live catalog first, then the ids the CLI cached in the credentials file, then the default.
+    models = None
+    with contextlib.suppress(Exception):
+        models = fetch_api_models(creds["api_key"], creds["base_url"])
+    if not models:
+        models = qwen_subscription_cached_models()
+    if not models:
+        models = [QWEN_SUBSCRIPTION_DEFAULT_MODEL]
+
+    default = current_model or models[0]
+    selected = _prompt_model_selection(models, current_model=default, confirm_provider="qwen-subscription",
+                                       confirm_base_url=creds["base_url"])
+    _activate_provider_model(selected, "qwen-subscription", creds["base_url"],
+                             f"Default model set to: {selected} (via Qwen Plus subscription)")
+
+
 def _model_flow_minimax_oauth(config, current_model="", args=None):
     """MiniMax OAuth provider: ensure logged in, then pick model."""
     from hermes_cli.auth import (

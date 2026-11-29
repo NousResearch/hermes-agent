@@ -2490,6 +2490,26 @@ def _seed_qwen_singleton(seed: _Seeder) -> None:
         logger.debug("Qwen OAuth token seed failed: %s", exc)
 
 
+def _seed_qwen_subscription_singleton(seed: _Seeder) -> None:
+    # Qwen Plus subscription tokens live in ~/.qwen/subscription_credentials.json (written
+    # by the current Qwen CLI). refresh_if_expiring=False avoids network calls during pool loading.
+    try:
+        from hermes_cli.auth import resolve_qwen_subscription_runtime_credentials
+        creds = resolve_qwen_subscription_runtime_credentials(refresh_if_expiring=False)
+        token = creds.get("api_key", "")
+        if token:
+            source_name = creds.get("source", "qwen-cli-subscription")
+            seed.upsert(source_name, {
+                "auth_type": AUTH_TYPE_OAUTH,
+                "access_token": token,
+                "expires_at_ms": creds.get("expires_at_ms"),
+                "base_url": creds.get("base_url", ""),
+                "label": creds.get("auth_file", source_name),
+            })
+    except Exception as exc:
+        logger.debug("Qwen Plus subscription token seed failed: %s", exc)
+
+
 def _seed_minimax_singleton(seed: _Seeder) -> None:
     # Read the raw auth.json state rather than resolve_minimax_oauth_runtime_credentials,
     # which always refreshes on expiry (surprise network calls during discovery).
@@ -2556,6 +2576,8 @@ def _seed_from_singletons(provider: str, entries: list[PooledCredential]) -> tup
         _seed_nous_singleton(seed, auth_store)
     elif provider == "qwen-oauth":
         _seed_qwen_singleton(seed)
+    elif provider == "qwen-subscription":
+        _seed_qwen_subscription_singleton(seed)
     elif provider == "minimax-oauth":
         _seed_minimax_singleton(seed)
     elif provider in _TOKENS_SINGLETON_PROVIDERS:

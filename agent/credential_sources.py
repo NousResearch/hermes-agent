@@ -275,6 +275,16 @@ _REGISTRY: list[RemovalStep] = [
         description="~/.qwen/oauth_creds.json",
     ),
     RemovalStep(
+        provider="qwen-subscription", source_id="qwen-cli-subscription",
+        match_fn=lambda src: src == "qwen-cli-subscription" or src.endswith(":qwen-cli-subscription"),
+        remove_fn=_suppress_only(
+            "Suppressed qwen-cli-subscription credential — it will not be re-seeded.",
+            "Note: Qwen CLI subscription credentials still live in ~/.qwen/subscription_credentials.json",
+            "Run `hermes auth add qwen-subscription` to re-enable if needed.",
+        ),
+        description="~/.qwen/subscription_credentials.json",
+    ),
+    RemovalStep(
         provider="minimax-oauth", source_id="oauth",
         remove_fn=_remove_auth_store_oauth,
         description="auth.json providers.minimax-oauth",

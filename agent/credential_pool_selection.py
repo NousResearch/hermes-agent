@@ -29,37 +29,37 @@ def _serving(entries: list, endpoint_url: Optional[str], as_called: AsCalled = N
 
 
 class CredentialPoolSelectionMixin:
-    # Ids of the rows this pool last saw in the store it writes to, or None while it holds rows it does not own (a
-    # profile reading the root's pool through the fallback), whose membership it never decides.
-    _store_ids: Optional[set] = None
+    # The store's view of each row this pool owns, as last read or written (id -> health stamp), or None while it holds
+    # rows it does not own (a profile reading the root's pool through the fallback), whose membership it never decides.
+    _store_seen: Optional[dict] = None
 
     @contextlib.contextmanager
-    def _store_synced(self, *, counters: bool = False, cleared: Optional[list] = None) -> Iterator[None]:
+    def _store_synced(self, *, counters: bool = False) -> Iterator[None]:
         """Hold the auth-store lock with this pool's rows brought in line with the store (no-op for a pool it doesn't own).
 
         A chat holds its pool for hours while other processes change the store. A row this pool saw there and that is
-        gone was removed (`hermes auth remove`): it leaves memory, so the next write cannot bring it back. Each row's
-        health follows the newer observation (another session benched it, `hermes auth reset` cleared it), so a retry
-        never picks a login benched elsewhere. ``counters`` also takes the store's use counts and order, which other
+        gone was removed (`hermes auth remove`): it leaves memory, so the next write cannot bring it back. A row whose
+        health another process changed since this pool's last look (a session benched it, `hermes auth reset` cleared
+        it) takes the newer observation, so a retry never picks a login benched elsewhere; this pool's own decisions
+        (a lifted cooldown, a reset) stand. ``counters`` also takes the store's use counts and order, which other
         runtimes advance between this pool's loads; the caller's pick and write then happen under the same lock.
-        ``cleared`` rows were reset on purpose (`hermes auth reset`, a re-sign-in) and keep their health.
         """
         from hermes_cli.auth import _auth_store_lock, _entry_ids, read_credential_pool
-        if self._store_ids is None:
+        if self._store_seen is None:
             yield
             return
         with _auth_store_lock():
-            self._adopt_store_rows(_entry_ids(read_credential_pool(self.provider)), counters=counters, cleared=cleared)
+            self._adopt_store_rows(_entry_ids(read_credential_pool(self.provider)), counters=counters)
             yield
 
-    def _adopt_store_rows(self, rows: dict[str, dict[str, Any]], *, counters: bool, cleared: Optional[list]) -> None:
-        vanished, keep = self._store_ids - rows.keys(), set(cleared or ())
-        kept = [_reconciled(e, rows[e.id], counters, health=e.id not in keep) if e.id in rows else e
-                for e in self._entries if e.id not in vanished]
-        self._entries = sorted(kept, key=lambda e: e.priority)
-        if self._current_id in vanished:
+    def _adopt_store_rows(self, rows: dict[str, dict[str, Any]], *, counters: bool) -> None:
+        seen = self._store_seen
+        kept = [_reconciled(e, rows[e.id], counters, health=seen.get(e.id) != _health(rows[e.id])) if e.id in rows else e
+                for e in self._entries if e.id in rows or e.id not in seen]
+        if self._current_id is not None and self._current_id in seen and self._current_id not in rows:
             self._current_id = None
-        self._store_ids = set(rows)
+        self._entries = sorted(kept, key=lambda e: e.priority)
+        self._store_seen = seen_in_store(rows.values())
 
     def _adopt_written_rows(self, written: list[dict[str, Any]]) -> None:
         """After a write: take the rows the store overrode with a peer's newer token pair."""
@@ -67,8 +67,8 @@ class CredentialPoolSelectionMixin:
         from hermes_cli import auth as auth_mod
         rows = auth_mod._entry_ids(written)
         self._persisted_token_pairs = auth_mod._token_pairs_by_id(written)
-        if self._store_ids is not None:
-            self._store_ids = set(rows)
+        if self._store_seen is not None:
+            self._store_seen = seen_in_store(written)
         for entry in self._entries:
             row = rows.get(entry.id)
             pair = self._persisted_token_pairs.get(entry.id, (None, None))
@@ -96,13 +96,13 @@ class CredentialPoolSelectionMixin:
         self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None,
     ) -> tuple[Optional[PooledCredential], list[PooledCredential]]:
         with self._lock:
-            if self._store_ids is None:
+            if self._store_seen is None:
                 return self._select_unlocked(model=model, endpoint_url=endpoint_url)
             # Refresh due tokens first (network, outside the store lock), then pick and record the pick
             # in one store transaction, so runtimes resolving at once each see the others' uses.
-            pending = self._available_entries(clear_expired=True, refresh=True, model=model)[1]
+            self._available_entries(clear_expired=True, refresh=True, model=model)
             with self._store_synced(counters=True):
-                return self._select_unlocked(refresh=False, model=model, endpoint_url=endpoint_url)[0], pending
+                return self._select_unlocked(model=model, endpoint_url=endpoint_url)
 
     def _select_unlocked(
         self, *, refresh: bool = True, count: bool = True, model: Optional[str] = None,
@@ -145,7 +145,7 @@ class CredentialPoolSelectionMixin:
             rotated = [candidate for candidate in self._entries if candidate.id != entry.id]
             rotated.append(replace(entry, priority=len(self._entries) - 1))
             self._entries = [replace(candidate, priority=idx) for idx, candidate in enumerate(rotated)]
-        if rotate or (count and self._store_ids is not None):
+        if rotate or (count and self._store_seen is not None):
             self._persist()
             entry = self._find(lambda candidate: candidate.id == entry.id) or entry
         self._current_id = entry.id
@@ -184,16 +184,28 @@ class CredentialPoolSelectionMixin:
             return next((e for e in available if current and e.id == current.id), next(iter(available), None))
 
 
+
+def _health(row: dict[str, Any]) -> tuple:
+    return row.get("last_status"), row.get("last_status_at"), row.get("status_cleared_at")
+
+
+def seen_in_store(rows) -> dict[str, tuple]:
+    """``_store_seen`` for the store *rows* a pool was loaded from or wrote."""
+    return {row["id"]: _health(row) for row in rows if isinstance(row, dict) and row.get("id")}
+
+
 def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *, health: bool) -> PooledCredential:
-    """*entry* with the store *row*'s health when the row's observation is newer, and with ``counters`` its use count
-    (the larger) and its place in the order."""
+    """*entry* with the store *row*'s health when another process changed it (``health``) and its observation is the
+    newer one, and with ``counters`` its use count (the larger) and its place in the order."""
     from agent.credential_pool_timestamps import _parse_absolute_timestamp
     from hermes_cli.auth import _POOL_STATUS_FIELDS, _merge_disk_cooldown_state
-    merged = _merge_disk_cooldown_state(entry.to_dict(), row, entry.provider)
-    status = {f: merged.get(f) for f in _POOL_STATUS_FIELDS}
-    status["last_status_at"] = _parse_absolute_timestamp(status["last_status_at"])
-    changed = (status["last_status"], status["last_status_at"]) != (entry.last_status, entry.last_status_at)
-    updates = status if health and changed else {}
+    updates: dict[str, Any] = {}
+    if health:
+        merged = _merge_disk_cooldown_state(entry.to_dict(), row, entry.provider)
+        status = {f: merged.get(f) for f in _POOL_STATUS_FIELDS}
+        status["last_status_at"] = _parse_absolute_timestamp(status["last_status_at"])
+        if (status["last_status"], status["last_status_at"]) != (entry.last_status, entry.last_status_at):
+            updates = status
     if counters:
         updates |= {"request_count": max(entry.request_count, int(row.get("request_count") or 0)),
                     "priority": int(row.get("priority", entry.priority) or 0)}

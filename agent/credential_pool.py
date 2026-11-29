@@ -5,7 +5,7 @@ from __future__ import annotations
 from agent.credential_pool_admin import CredentialPoolAdminMixin
 from agent.credential_pool_model_cooldowns import CredentialPoolModelCooldownMixin, model_cooldown_until
 from agent.credential_pool_errors import _normalize_error_context, redact_error_text
-from agent.credential_pool_selection import CredentialPoolSelectionMixin
+from agent.credential_pool_selection import CredentialPoolSelectionMixin, seen_in_store
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
 
 import logging
@@ -1086,7 +1086,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
     ) -> None:
         # Self-locking: snapshotting self._entries must not race a rotation; the store's own
         # changes since this pool's last look (removals, benches) are taken first.
-        with self._lock, self._store_synced(cleared=status_cleared_ids):
+        with self._lock, self._store_synced():
             written = persist_pool_entries(
                 self.provider, [entry.to_dict() for entry in self._entries], removed_ids=removed_ids,
                 status_cleared_ids=status_cleared_ids, token_bases=self._persisted_token_pairs,
@@ -2935,7 +2935,7 @@ def load_pool(provider: str) -> CredentialPool:
 
     pool = CredentialPool(provider, entries)
     pool._persisted_token_pairs = auth_mod._token_pairs_by_id(raw_entries)
-    pool._store_ids = set(disk_ids) if _profile_owns_pool_provider(provider) else None  # rows it may drop
+    pool._store_seen = seen_in_store(raw_entries) if _profile_owns_pool_provider(provider) else None  # rows it owns
     if changed:
         pool._persist(removed_ids=sorted(disk_ids - {entry.id for entry in entries}))
     # Remember the root's borrowed rows so a later ``add_entry`` in this

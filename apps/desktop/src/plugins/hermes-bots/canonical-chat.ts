@@ -321,37 +321,74 @@ export function notifyBotOpenFailure(error: unknown, bot: RosterRow, step: BotOp
  *  on the immutable captured owner — activation is a UI concern and never
  *  authorizes this RPC. */
 async function findExistingCanonicalChat(owner: RosterRow | string): Promise<CanonicalChatRow | null> {
+  const { bot, name } = botOwner(owner)
+  const rows = await listProfileSessions(owner, { title: CANONICAL_CHAT_TITLE, limit: PROFILE_SESSION_LIST_LIMIT })
+  const match = rows.find(row => isCanonicalBotChatHistory(row))
+
+  if (match) {
+    return match
+  }
+
+  // A gateway older than the exact-title lookup ignores `title` and answers
+  // with its most-recent window instead, so a busy profile pushes the hidden
+  // forever-chat off the page and the miss reads as "no Bot Chat" (#130980).
+  // A full window proves nothing: scan the whole listing for the row.
+  if (rows.length >= PROFILE_SESSION_LIST_LIMIT) {
+    const all = await listProfileSessions(owner, { limit: LEGACY_FULL_SCAN_LIMIT })
+    const legacyMatch = all.find(row => isCanonicalBotChatHistory(row))
+
+    if (legacyMatch) {
+      return legacyMatch
+    }
+
+    if (all.length >= LEGACY_FULL_SCAN_LIMIT) {
+      throw confirmRegistryError(name)
+    }
+  }
+
+  // A zero-row result can still be a lie: a profile backend mid-restart can
+  // answer `session.list` successfully with an empty list (#98383). The
+  // roster's `canonical_session` (resolved server-side by the same title) is
+  // the last positive confirmation this profile HAD one, so probe that id.
+  // A live "Bot Chat" there IS the forever-chat: open it. An archived,
+  // missing or tombstoned id (title=NULL / no longer "Bot Chat") is confirmed
+  // absence and lets the caller mint (#139779). A failed probe other than
+  // not_found is a backend error, never absence.
+  const hint = bot?.canonical_session
+
+  if (!hint?.id) {
+    return null
+  }
+
+  return (await probeLiveBotChat(bot, name, hint.id)) ? { ...hint, title: hint.title || CANONICAL_CHAT_TITLE } : null
+}
+
+/** Full-listing bound for a gateway that ignores the exact-title filter. */
+const LEGACY_FULL_SCAN_LIMIT = 10_000
+
+/** One `session.list` on the bot's own source. FAIL CLOSED: a failed lookup
+ *  MUST NOT read as "no Bot Chat exists" — that is the one remaining way to
+ *  fork a bot's forever chat. It fails in the post-update window (every
+ *  profile backend restarts and the first click races the warm-up) and more
+ *  often cross-connection, so both open paths catch and toast "try again":
+ *  retry, never mint. Every caller is a user gesture and this is its FIRST
+ *  RPC, the one that cold-spawns the bot's backend, so it dials foreground
+ *  (#105104). `include_hidden` is required: canonical chats are born hidden. */
+async function listProfileSessions(
+  owner: RosterRow | string,
+  query: { limit: number; title?: string }
+): Promise<CanonicalChatRow[]> {
   const { bot, name, route } = botOwner(owner)
-  // FAIL CLOSED. A failed registry lookup MUST NOT read as "no Bot Chat
-  // exists" — that is the one remaining way to fork a bot's forever chat.
-  // The failure lives exactly in the post-update window: the desktop
-  // restarts every profile backend, the first bot click races the warm-up,
-  // the lookup RPC fails transiently, and a swallowed error here sent
-  // createCanonicalChat() straight to session.create — minting a fresh
-  // "Bot Chat" while the real one (data intact, hidden) still held the
-  // canonical title. Users read that as "my bot lost all context after the
-  // update". Cross-connection lookups fail MORE often (network), so this
-  // matters doubly for remote bots. Both open paths catch and toast "try
-  // again", which is the correct outcome: retry, never mint.
-  let res: { sessions?: CanonicalChatRow[] }
 
   try {
-    // Every caller is a user gesture (roster click, Create Bot), and this is
-    // the FIRST RPC of the gesture — the one that cold-spawns the bot's
-    // backend on a local pool. Dial foreground so the click is not queued
-    // behind background roster hydration on a saturated pool (#105104: roster
-    // click, zero backend activity, "try again" toast).
-    res = await requestForBot<{ sessions?: CanonicalChatRow[] }>(
+    const res = await requestForBot<{ sessions?: CanonicalChatRow[] }>(
       bot,
       'session.list',
-      {
-        profile: backendTargetProfile(route, name),
-        title: CANONICAL_CHAT_TITLE,
-        limit: PROFILE_SESSION_LIST_LIMIT,
-        include_hidden: true
-      },
+      { profile: backendTargetProfile(route, name), ...query, include_hidden: true },
       { spawnPriority: 'foreground' }
     )
+
+    return res?.sessions ?? []
   } catch (error) {
     // Plugin tests and host bridges can return Error-like values from another
     // JS realm, where `instanceof Error` is false. Preserve the provider/RPC
@@ -360,57 +397,27 @@ async function findExistingCanonicalChat(owner: RosterRow | string): Promise<Can
     const detail = message ? ` (${message})` : ''
     throw new Error(`Could not check ${name}'s Bot Chat registry${detail} — not starting a new chat`)
   }
+}
 
-  const rows = res?.sessions ?? []
-  const match = rows.find(row => isCanonicalBotChatHistory(row))
+/** Does `sessionId` name a live "Bot Chat" on the bot's source? A missing id
+ *  is a definitive no; any other probe failure throws. */
+async function probeLiveBotChat(bot: null | RosterRow, name: string, sessionId: string): Promise<boolean> {
+  try {
+    const info = await requestForBot(bot, 'session.info', { session_id: sessionId }, { spawnPriority: 'foreground' })
 
-  if (match) {
-    return match
-  }
-
-  // Older gateways may ignore the title filter and return a recency window.
-  // A full page cannot prove absence, even without a canonical roster hint.
-  if (rows.length >= PROFILE_SESSION_LIST_LIMIT) {
-    throw confirmRegistryError(name)
-  }
-
-  // A zero-row result is NOT the same as a thrown error, but it is just as
-  // capable of forking the forever chat: a profile backend mid-restart can
-  // answer `session.list` successfully with an empty list rather than
-  // failing it, and `|| null` used to read that identically to "this bot
-  // never had a chat" (#98383). The roster's own `canonical_session` is the
-  // last positive confirmation this profile HAD one. Probe that id:
-  // a still-live hidden "Bot Chat" (lookup lied / backend mid-restart) stays
-  // fail-closed so minting cannot fork. An archived, missing, or tombstoned
-  // (title=NULL / no longer "Bot Chat") pointer is confirmed absence — mint
-  // is allowed (#139779). A thrown list or probe (other than not_found)
-  // stays fail-closed.
-  if (bot?.canonical_session?.id) {
-    let probe: unknown
-
-    try {
-      probe = await requestForBot(
-        bot,
-        'session.info',
-        { session_id: bot.canonical_session.id },
-        { spawnPriority: 'foreground' }
-      )
-    } catch (error) {
-      if (isMissingSessionError(error)) {
-        return null
-      }
-
-      throw confirmRegistryError(name)
-    }
-
-    if (!isLiveHiddenBotChatProbe(probe)) {
-      return null
+    return isLiveHiddenBotChatProbe(info)
+  } catch (error) {
+    if (isMissingSessionError(error)) {
+      return false
     }
 
     throw confirmRegistryError(name)
   }
+}
 
-  return null
+/** The session the gateway names as already holding the canonical title. */
+function titleHolder(error: unknown): string {
+  return /already in use by session\s+([^\s'".,;]+)/i.exec(String((error as RpcErrorLike)?.message || ''))?.[1] || ''
 }
 
 interface CreateCanonicalChatOptions {
@@ -448,6 +455,42 @@ interface OpenCanonicalChatOptions {
  *  narrows is who has to read it in English. */
 function kickoffText(): string {
   return getPluginCtx()?.i18n?.t('bot.kickoff') ?? 'Hey, tell me about yourself!'
+}
+
+/** The canonical row that beat this create to the title. The registry says
+ *  it exists, so it is adopted, never forked: the lookup first, then the
+ *  holder the gateway's own rejection names. Prompting the stray lazy row
+ *  instead is how a missed lookup turned a bot click into an unrelated chat
+ *  greeted with the kickoff (#130980). */
+async function findTitleWinner(
+  owner: RosterRow | string,
+  conflict: unknown
+): Promise<CanonicalChatRow & { id: string }> {
+  const { bot, name } = botOwner(owner)
+  const winner = await findExistingCanonicalChat(owner)
+
+  if (winner?.id) {
+    return { ...winner, id: winner.id }
+  }
+
+  const holder = titleHolder(conflict)
+
+  if (holder && (await probeLiveBotChat(bot, name, holder))) {
+    return { id: holder, title: CANONICAL_CHAT_TITLE }
+  }
+
+  throw confirmRegistryError(name)
+}
+
+/** The row a create without a stored id in its reply just registered. */
+async function findCreatedRow(owner: RosterRow | string): Promise<CanonicalChatRow & { id: string }> {
+  const created = await findExistingCanonicalChat(owner)
+
+  if (!created?.id) {
+    throw new Error(`Could not create ${botOwner(owner).name}'s Bot Chat — the gateway returned no session id`)
+  }
+
+  return { ...created, id: created.id }
 }
 
 /** Create the bot's ONE forever chat: a real session titled "Bot Chat".
@@ -526,17 +569,24 @@ export function createCanonicalChat(
 
   const canNavigate = () => !openingStillCurrent || openingStillCurrent()
 
+  // Open a registry row that already holds the title. Adopting settles
+  // IDENTITY, which is always correct to return; navigating is staleness-
+  // probed because the user may have clicked away by now. The exact-lookup
+  // gateway reports the compression-lineage tip as resolved_id: open the tip,
+  // the registry row stays the identity.
+  const adopt = async (row: CanonicalChatRow & { id: string }) => {
+    if (typeof host.openSession === 'function' && canNavigate()) {
+      await openStoredBotChat(owner, row.resolved_id || row.id, row)
+    }
+
+    return row.id
+  }
+
   const run = (async () => {
     const existing = await findExistingCanonicalChat(owner)
 
     if (existing?.id) {
-      if (typeof host.openSession === 'function' && canNavigate()) {
-        // The exact-lookup gateway reports the compression-lineage tip as
-        // resolved_id; open the tip, the registry row stays the identity.
-        await openStoredBotChat(owner, existing.resolved_id || existing.id, existing)
-      }
-
-      return existing.id
+      return adopt({ ...existing, id: existing.id })
     }
 
     // Same click gesture as the foreground lookup above: a first-ever open
@@ -595,19 +645,7 @@ export function createCanonicalChat(
         // stray lazy session holds zero messages and is simply abandoned
         // (the gateway prunes it).
         if (/already in use/i.test(String((error as RpcErrorLike)?.message || ''))) {
-          const winner = await findExistingCanonicalChat(owner)
-
-          if (winner?.id) {
-            // Adopting the winner settles IDENTITY, which is always correct to
-            // return. Navigating to it is not: this path can land a full
-            // round-trip after the user clicked another bot, and every sibling
-            // open here is staleness-probed for exactly that reason.
-            if (typeof host.openSession === 'function' && canNavigate()) {
-              await openStoredBotChat(owner, winner.resolved_id || winner.id, winner)
-            }
-
-            return winner.id
-          }
+          return adopt(await findTitleWinner(owner, error))
         }
         /* compatibility fallback: prompt.submit will persist the lazy row */
       }
@@ -662,7 +700,13 @@ export function createCanonicalChat(
       }
     }
 
-    return sid || null
+    if (sid) {
+      return sid
+    }
+
+    // No stored id in the reply: the row the create just titled (or the
+    // kickoff persisted) is the registry entry, so open it by name.
+    return adopt(await findCreatedRow(owner))
   })().finally(() => {
     if (canonicalCreations.get(key) === flight) {
       canonicalCreations.delete(key)

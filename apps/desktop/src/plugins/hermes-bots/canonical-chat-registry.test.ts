@@ -318,14 +318,12 @@ describe('a failed lookup fails CLOSED — never "no chat exists"', () => {
   })
 
   // #98383: a profile backend mid-restart can answer `session.list`
-  // SUCCESSFULLY with an empty list instead of throwing. `rows.find(...) ||
-  // null` used to read that identically to "this bot never had a chat",
-  // which minted a replacement and re-fired the kickoff on every click.
-  // #139779: an empty title lookup plus a roster pointer is no longer an
-  // automatic fail-close — probe the id. A still-live hidden "Bot Chat" at
-  // that id means the lookup lied (or the backend is mid-restart), so minting
-  // would fork. Archived / missing / tombstoned ids are the next describe.
-  it('refuses to mint on an empty lookup when the roster id still names a live Bot Chat', async () => {
+  // SUCCESSFULLY with an empty list instead of throwing, which used to read
+  // as "this bot never had a chat" and minted a replacement. The roster's
+  // server-resolved `canonical_session` is probed instead (#139779), and a
+  // live "Bot Chat" at that id IS the forever-chat: the click opens it rather
+  // than dead-ending on a "try again" toast (#130980).
+  it("opens the roster's live Bot Chat when the title lookup comes back empty", async () => {
     const calls = respondWith(method => {
       if (method === 'session.list') {
         return { sessions: [] }
@@ -336,18 +334,22 @@ describe('a failed lookup fails CLOSED — never "no chat exists"', () => {
       }
 
       if (method === 'session.create') {
-        throw new Error('must not create: a live Bot Chat at the roster id is not confirmed absence')
+        throw new Error('must not create: a live Bot Chat at the roster id exists')
       }
 
       return {}
     })
 
-    const bot = { canonical_session: { id: 'forever-chat' }, name: 'ops' } as RosterRow
+    const bot = {
+      canonical_session: { id: 'forever-chat', resolved_id: 'forever-tip', title: 'Bot Chat' },
+      name: 'ops'
+    } as RosterRow
+
     const { openBotCanonicalChat } = await loadModule()
 
-    await expect(openBotCanonicalChat(bot)).rejects.toThrow(/Could not confirm ops's Bot Chat registry/)
+    await expect(openBotCanonicalChat(bot)).resolves.toEqual({ openedId: 'forever-tip', registryId: 'forever-chat' })
+    expect(hostMock.openSession).toHaveBeenCalledWith('forever-tip', expect.objectContaining({ profile: 'ops' }))
     expect(calls.some(call => call.method === 'session.create')).toBe(false)
-    expect(hostMock.openSession).not.toHaveBeenCalled()
     expect(calls.find(call => call.method === 'session.info')?.params).toEqual({ session_id: 'forever-chat' })
   })
 
@@ -427,31 +429,35 @@ describe('#139779 stale roster canonical_session.id is absent so mint is allowed
     expect(calls.some(call => call.method === 'session.create')).toBe(true)
   })
 
-  it('refuses to mint on a full legacy listing even without a roster hint', async () => {
+  it('finds the canonical row past a legacy recency window instead of minting', async () => {
     const { openBotCanonicalChat, PROFILE_SESSION_LIST_LIMIT } = await loadModule()
 
-    // A legacy full window can exclude the hidden canonical row (#130980).
-    const legacyRows = Array.from({ length: PROFILE_SESSION_LIST_LIMIT }, (_, index) => ({
+    // A gateway that ignores `title` answers with its newest window; a busy
+    // profile pushes the hidden Bot Chat off that page (#130980).
+    const sideChats = Array.from({ length: PROFILE_SESSION_LIST_LIMIT + 50 }, (_, index) => ({
       id: `side-${index}`,
       title: `Side chat ${index}`
     }))
 
-    const calls = respondWith(method => {
+    const calls = respondWith((method, params) => {
       if (method === 'session.list') {
-        return { sessions: legacyRows }
+        const limit = Number(params.limit)
+
+        return { sessions: [...sideChats, { id: 'forever-chat', title: 'Bot Chat' }].slice(0, limit) }
       }
 
       if (method === 'session.create') {
-        throw new Error('must not create: registry absence was not confirmed')
+        throw new Error('must not create: the Bot Chat exists past the window')
       }
 
       return {}
     })
 
-    const bot = { name: 'ops' } as RosterRow
-
-    await expect(openBotCanonicalChat(bot)).rejects.toThrow(/Could not confirm.*Bot Chat registry/)
+    await expect(openBotCanonicalChat({ name: 'ops' } as RosterRow)).resolves.toEqual({
+      openedId: 'forever-chat',
+      registryId: 'forever-chat'
+    })
+    expect(hostMock.openSession).toHaveBeenCalledWith('forever-chat', expect.objectContaining({ profile: 'ops' }))
     expect(calls.some(call => call.method === 'session.create')).toBe(false)
-    expect(hostMock.openSession).not.toHaveBeenCalled()
   })
 })

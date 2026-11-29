@@ -1,6 +1,7 @@
 """Recurring prompts fire on a Relay-fronted chat: a /loop wakeup is delivered through the Relay
-that fronts the route's platform, and a heartbeat set before the chat's first ordinary message
-still fires (the route has no committed input for an automation admission to borrow yet).
+that fronts the route's platform (also after a gateway restart, when nothing warmed the Relay's
+per-chat egress routing), and a heartbeat set before the chat's first ordinary message still fires
+(the route has no committed input for an automation admission to borrow yet).
 
 Real session authority, real ``RelayAdapter`` over a loopback websocket connector; only the
 model turn is stubbed.
@@ -45,44 +46,50 @@ class _Connector:
 
 
 @asynccontextmanager
-async def _relay_only_gateway(tmp_path, monkeypatch, turns):
+async def _connector_server():
+    """The Relay connector stand-in; it outlives a gateway restart, as the real connector does."""
+    connector = _Connector()
+    async with websockets.serve(connector, '127.0.0.1', 0) as server:
+        yield connector, f'ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/relay'
+
+
+@asynccontextmanager
+async def _relay_only_gateway(tmp_path, monkeypatch, turns, served, instance_id='recurring'):
     """A gateway whose ONLY adapter is the Relay fronting telegram, with a live session authority."""
     from gateway.relay.adapter import RelayAdapter
     from gateway.relay.ws_transport import WebSocketRelayTransport
     from gateway.session_authority import initialize_session_authority
 
-    connector = _Connector()
-    async with websockets.serve(connector, '127.0.0.1', 0) as server:
-        url = f'ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/relay'
-        runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / 'sessions'))
+    connector, url = served
+    runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / 'sessions'))
 
-        async def turn(event, *_args, **_kwargs):
-            turns.append(event.text)
-            execution_result.get()['result'] = {'final_response': 'reply', 'messages': []}
-            return 'reply'
+    async def turn(event, *_args, **_kwargs):
+        turns.append(event.text)
+        execution_result.get()['result'] = {'final_response': 'reply', 'messages': []}
+        return 'reply'
 
-        monkeypatch.setattr(runner, '_handle_message_with_agent', turn)
-        authority = await initialize_session_authority(runner, profile_id='default', instance_id='recurring')
-        transport = WebSocketRelayTransport(url, 'telegram', 'fixture-bot', gateway_id='fixture-gateway',
-                                            upgrade_secret='fixture-secret', reconnect=False)
-        adapter = RelayAdapter(PlatformConfig(enabled=True), connector.descriptor, transport)
-        adapter.gateway_runner = runner
-        runner.adapters[Platform.RELAY] = adapter
-        runner._wire_adapter_handlers(adapter)
-        try:
-            assert await adapter.connect()
-            ws = await asyncio.wait_for(connector.ready.get(), 5)
+    monkeypatch.setattr(runner, '_handle_message_with_agent', turn)
+    authority = await initialize_session_authority(runner, profile_id='default', instance_id=instance_id)
+    transport = WebSocketRelayTransport(url, 'telegram', 'fixture-bot', gateway_id='fixture-gateway',
+                                        upgrade_secret='fixture-secret', reconnect=False)
+    adapter = RelayAdapter(PlatformConfig(enabled=True), connector.descriptor, transport)
+    adapter.gateway_runner = runner
+    runner.adapters[Platform.RELAY] = adapter
+    runner._wire_adapter_handlers(adapter)
+    try:
+        assert await adapter.connect()
+        ws = await asyncio.wait_for(connector.ready.get(), 5)
 
-            async def send(message_id, text):
-                await ws.send(json.dumps({'type': 'inbound', 'bufferId': message_id, 'event': {
-                    'text': text, 'message_id': message_id, 'source': {
-                        'platform': 'telegram', 'chat_id': 'relay-chat', 'chat_type': 'dm',
-                        'user_id': 'relay-user'}}}) + '\n')
+        async def send(message_id, text):
+            await ws.send(json.dumps({'type': 'inbound', 'bufferId': message_id, 'event': {
+                'text': text, 'message_id': message_id, 'source': {
+                    'platform': 'telegram', 'chat_id': 'relay-chat', 'chat_type': 'dm',
+                    'user_id': 'relay-user'}}}) + '\n')
 
-            yield runner, connector, send
-        finally:
-            await adapter.disconnect()
-            authority.persistence.close()
+        yield runner, connector, send
+    finally:
+        await adapter.disconnect()
+        authority.persistence.close()
 
 
 @pytest.mark.asyncio
@@ -90,7 +97,8 @@ async def test_loop_wakeup_fires_through_the_relay_fronting_the_routes_platform(
     from hermes_cli.loops import list_active_loops
 
     turns = []
-    async with _relay_only_gateway(tmp_path, monkeypatch, turns) as (runner, connector, send):
+    async with _connector_server() as served, \
+            _relay_only_gateway(tmp_path, monkeypatch, turns, served) as (runner, connector, send):
         await send('m-1', 'hello over relay')
         await async_wait_until(lambda: any(r.get('content') == 'reply' for r in connector.replies('relay-chat')),
                                timeout=20, what='first turn answered')
@@ -112,7 +120,8 @@ async def test_heartbeat_set_before_any_message_fires_once_due(tmp_path, monkeyp
     from hermes_cli.heartbeat import HeartbeatManager, save_heartbeat
 
     turns = []
-    async with _relay_only_gateway(tmp_path, monkeypatch, turns) as (runner, connector, send):
+    async with _connector_server() as served, \
+            _relay_only_gateway(tmp_path, monkeypatch, turns, served) as (runner, connector, send):
         await send('m-1', '/heartbeat every 1m HEARTBEAT_FIRST')
         await async_wait_until(lambda: any('Heartbeat set' in str(r)
                                            for r in connector.replies('relay-chat')),
@@ -127,3 +136,29 @@ async def test_heartbeat_set_before_any_message_fires_once_due(tmp_path, monkeyp
         await async_wait_until(lambda: any('HEARTBEAT_FIRST' in t for t in turns), timeout=20,
                                what='the due heartbeat ran as a turn')
         assert HeartbeatManager(entry.session_id).state.fire_count == 1
+
+
+@pytest.mark.asyncio
+async def test_loop_wakeup_after_a_restart_replies_with_the_chats_relay_routing(tmp_path, monkeypatch):
+    """The second gateway receives nothing live for the chat, so its Relay egress caches are cold:
+    the wakeup's reply must still carry the chat's ``user_id`` the connector routes a DM by."""
+    from hermes_cli.loops import list_active_loops
+
+    turns = []
+    async with _connector_server() as served:
+        async with _relay_only_gateway(tmp_path, monkeypatch, turns, served, 'boot-1') as (_r, connector, send):
+            await send('m-1', 'hello over relay')
+            await async_wait_until(lambda: any(r.get('content') == 'reply' for r in connector.replies('relay-chat')),
+                                   timeout=20, what='first turn answered')
+            await send('m-2', '/loop 30s LOOP_AFTER_RESTART')
+            await async_wait_until(lambda: any('Loop set' in str(r) for r in connector.replies('relay-chat')),
+                                   timeout=20, what='/loop answered')
+        turns.clear()
+        connector.outgoing.clear()
+        async with _relay_only_gateway(tmp_path, monkeypatch, turns, served, 'boot-2') as (runner, connector, _send):
+            for sid, state in list_active_loops():
+                await runner._loop_wakeup_fire_one(sid, state, time.time(), set())
+            await async_wait_until(lambda: any('LOOP_AFTER_RESTART' in t for t in turns), timeout=20,
+                                   what='the loop wakeup ran as a turn')
+            await async_wait_until(lambda: connector.replies('relay-chat'), timeout=20, what='the wakeup replied')
+            assert [(r.get('metadata') or {}).get('user_id') for r in connector.replies('relay-chat')] == ['relay-user']

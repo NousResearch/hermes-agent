@@ -8,13 +8,13 @@ The passive wire contract applies stricter bounds in hosted_room_passive_lineage
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
 from typing import Any
 
-from gateway.hosted_rooms_common import identifier
 from persistence.gateway.hosted_rooms import AuthorityHistoryError
+from session_rules.hosted_rooms import (
+    MAX_AUTHORITY_SPANS, AuthoritySpan, _gateway, at_sequence, validate_history,
+)
 
-MAX_AUTHORITY_SPANS = 1024
 #: Committed authority transfers, each the first event of its span. ``authority.claimed`` is the new
 #: owner's record; ``authority.lost`` is the record the outgoing owner commits when it is fenced to
 #: a proven newer epoch (``hosted_room_replicas.demote_room``; the standalone -> gateway handoff in
@@ -22,55 +22,6 @@ MAX_AUTHORITY_SPANS = 1024
 #: checked alike, so a store whose log holds its own fence followed by a later claim (a handed-off
 #: room, a returning gateway that reclaims) reads as one unbroken chain.
 TRANSFER_KINDS = ("authority.claimed", "authority.lost")
-
-
-@dataclass(frozen=True)
-class AuthoritySpan:
-    gateway_id: str
-    epoch: int
-    from_seq: int
-
-    def as_mapping(self) -> dict[str, Any]:
-        return {"gateway_id": self.gateway_id, "epoch": self.epoch, "from_seq": self.from_seq}
-
-
-def _gateway(value: Any) -> str:
-    result = identifier(value, label="authority gateway", error=AuthorityHistoryError, max_chars=128)
-    if result != value:
-        raise AuthorityHistoryError("authority gateway must be canonical")
-    return result
-
-
-def validate_history(value: Any, *, gateway_id: str, epoch: int) -> tuple[AuthoritySpan, ...]:
-    """Validate contextual epochs; possession of this data grants no control rights."""
-    if value is None:
-        return (AuthoritySpan(gateway_id, epoch, 0),)
-    if not isinstance(value, list) or not 1 <= len(value) <= MAX_AUTHORITY_SPANS:
-        raise AuthorityHistoryError("authority history exceeds its bound or is absent")
-    spans = []
-    for item in value:
-        if not isinstance(item, dict) or set(item) != {"gateway_id", "epoch", "from_seq"}:
-            raise AuthorityHistoryError("authority history fields are invalid")
-        source = _gateway(item["gateway_id"])
-        generation, start = item["epoch"], item["from_seq"]
-        if type(generation) is not int or not 1 <= generation < 2**63 or type(start) is not int or not 0 <= start < 2**63:
-            raise AuthorityHistoryError("authority history coordinates are invalid")
-        if not spans:
-            if generation != 1 or start != 0:
-                raise AuthorityHistoryError("authority history has no verified starting point")
-        elif generation != spans[-1].epoch + 1 or start <= spans[-1].from_seq:
-            raise AuthorityHistoryError("authority history has a gap or unordered boundary")
-        spans.append(AuthoritySpan(source, generation, start))
-    if (spans[-1].gateway_id, spans[-1].epoch) != (gateway_id, epoch):
-        raise AuthorityHistoryError("authority history does not reach the current owner")
-    return tuple(spans)
-
-
-def at_sequence(history: tuple[AuthoritySpan, ...], seq: int) -> AuthoritySpan:
-    for span in reversed(history):
-        if seq >= span.from_seq:
-            return span
-    raise AuthorityHistoryError("event precedes the known authority history")
 
 
 def origin_gateway_id(room: dict[str, Any]) -> str:

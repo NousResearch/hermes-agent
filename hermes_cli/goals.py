@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import noninteractive_git_env
 from hermes_time import safe_strftime
+from session_rules.automation import GoalGate
 
 logger = logging.getLogger(__name__)
 
@@ -339,36 +340,6 @@ def _render_extra_criteria(subgoals: list[str]) -> str:
 
 
 # ── Quality gates ─────────────────────────────────────────────────────
-
-@dataclass
-class GoalGate:
-    """A deterministic shell command that must pass before a goal can be done.
-
-    Gates run at turn boundary BEFORE the LLM judge; a failing gate short-circuits judging and its
-    bounded output becomes the continuation prompt.
-    """
-    command: str
-    timeout_seconds: int = DEFAULT_GATE_TIMEOUT_SECONDS
-    max_retries: int = DEFAULT_GATE_MAX_RETRIES
-    attempts: int = 0
-    last_exit_code: Optional[int] = None
-    last_output_tail: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-    @classmethod
-    def from_dict(cls, data: Optional[dict[str, Any]]) -> GoalGate:
-        if not isinstance(data, dict):
-            return cls(command="")
-        return cls(
-            command=str(data.get("command") or ""),
-            timeout_seconds=int(data.get("timeout_seconds") or DEFAULT_GATE_TIMEOUT_SECONDS),
-            max_retries=int(data.get("max_retries") or DEFAULT_GATE_MAX_RETRIES),
-            attempts=int(data.get("attempts") or 0),
-            last_exit_code=(int(data["last_exit_code"]) if data.get("last_exit_code") is not None else None),
-            last_output_tail=str(data.get("last_output_tail") or ""),
-        )
 
 
 def _gate_workspace() -> tuple[Optional[str], Optional[str]]:

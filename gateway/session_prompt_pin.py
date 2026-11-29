@@ -8,39 +8,9 @@ carries that snapshot so a gateway restart does not flip it (#125793).
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
-PROMPT_PIN_VERSION = 1
-
-
-def sanitize_prompt_pin(pin: Any) -> Optional[dict[str, Any]]:
-    """Validated durable snapshot of the exact ephemeral inputs reused by internal turns.
-
-    ``redact_pii`` is the ``privacy.redact_pii`` the context bytes were rendered under; a pin
-    without it cannot prove which privacy policy produced them and is refused."""
-    if not isinstance(pin, dict) or pin.get("version") != PROMPT_PIN_VERSION:
-        return None
-    context_key = pin.get("context_key")
-    context_prompt = pin.get("context_prompt")
-    redact_pii = pin.get("redact_pii")
-    channel_prompt = pin.get("channel_prompt")
-    parent_chat_id = pin.get("parent_chat_id")
-    if not isinstance(context_key, str) or not context_key or not isinstance(context_prompt, str):
-        return None
-    if not isinstance(redact_pii, bool):
-        return None
-    if channel_prompt is not None and not isinstance(channel_prompt, str):
-        return None
-    if parent_chat_id is not None and not isinstance(parent_chat_id, str):
-        return None
-    return {
-        "version": PROMPT_PIN_VERSION,
-        "context_key": context_key,
-        "context_prompt": context_prompt,
-        "redact_pii": redact_pii,
-        "channel_prompt": channel_prompt,
-        "parent_chat_id": parent_chat_id,
-    }
+from session_rules.route_entries import PROMPT_PIN_VERSION, sanitize_prompt_pin
 
 
 class SessionPromptPinMixin:

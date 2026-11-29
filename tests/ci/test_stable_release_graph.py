@@ -97,6 +97,15 @@ def test_release_reuses_whole_ci_and_docker_before_publication():
     for gated in ("candidate-manifest", "publish-canary", "acceptance", "publish-bundles",
                   "publication", "complete", "track-canary-red"):
         assert "publish-linux-updater" not in ancestors(jobs, gated), gated
+    # Cross-run Linux stable smoke evidence recorder is likewise strictly one-way and non-gating.
+    linux_ev = jobs["stage-linux-evidence"]
+    assert set(direct_needs(jobs, "stage-linux-evidence")) == {
+        "admit", "candidates-linux-x64", "candidates-linux-arm64",
+    }
+    assert linux_ev.get("continue-on-error") == "true"
+    for gated in ("candidate-manifest", "publish-canary", "acceptance", "publish-bundles",
+                  "publication", "complete", "track-canary-red"):
+        assert "stage-linux-evidence" not in ancestors(jobs, gated), gated
     # B4: each install arm starts from its own receipt, and the manifest is
     # written after every candidate call (so after every smoke).
     for name in ("transitions", "macos-packaged"):
@@ -223,6 +232,30 @@ def test_diagnostic_linux_updater_feed_runs_only_after_canary_publication():
     assert any("scripts.ci.python_packages ruamel.yaml==" in cmd and "-m scripts.releases.linux publish" in cmd for cmd in run_steps)
     for key in ("LINUX_X64_STAGED", "LINUX_X64_SMOKE_PASSED", "LINUX_ARM64_STAGED", "LINUX_ARM64_SMOKE_PASSED", "PUBLISH_CANARY_RESULT"):
         assert key in pub["env"], key
+
+
+def test_stage_linux_evidence_runs_only_for_stable_when_both_arches_pass_smoke():
+    """stage-linux-evidence runs only on stable claims where both Linux arches staged and passed smoke; never on canary, commit, or partial/failed smokes."""
+    jobs = workflow("stable-release.yml")["jobs"]
+    ev = jobs["stage-linux-evidence"]
+    both_passed = {
+        "admit": {"result": "success", "outputs": {"policy": "stable"}},
+        "candidates-linux-x64": {"result": "success", "outputs": {"linux-x64-staged": "true", "linux-x64-smoke-passed": "true"}},
+        "candidates-linux-arm64": {"result": "success", "outputs": {"linux-arm64-staged": "true", "linux-arm64-smoke-passed": "true"}},
+    }
+    assert gate(ev["if"], {}, both_passed)
+    for policy in ("canary", "commit"):
+        assert not gate(ev["if"], {}, {**both_passed, "admit": {"result": "success", "outputs": {"policy": policy}}}), policy
+    # Default stable without --with linux (candidates skipped -> empty outputs) or either arch failing smoke must skip.
+    for broken in (
+        {"candidates-linux-x64": {"result": "skipped", "outputs": {}}},
+        {"candidates-linux-x64": {"result": "success", "outputs": {"linux-x64-staged": "true", "linux-x64-smoke-passed": "false"}}},
+        {"candidates-linux-arm64": {"result": "success", "outputs": {"linux-arm64-staged": "false", "linux-arm64-smoke-passed": "true"}}},
+    ):
+        assert not gate(ev["if"], {}, {**both_passed, **broken}), broken
+    assert not gate(ev["if"], {}, both_passed, cancelled=True)
+    run_steps = [step.get("run", "") for step in ev["steps"]]
+    assert any("scripts.ci.python_packages ruamel.yaml==" in cmd and "-m scripts.releases.linux record-evidence" in cmd for cmd in run_steps)
 
 
 def test_canary_publication_follows_its_claims_green_policy_and_never_touches_stable():

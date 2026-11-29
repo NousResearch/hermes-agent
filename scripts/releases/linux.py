@@ -28,6 +28,7 @@ from scripts.releases.semver import compare as semver_compare, is_valid_version
 
 ARCHES: tuple[Literal["x64", "arm64"], ...] = ("x64", "arm64")
 APPIMAGE_ARCH: dict[str, str] = {"x64": "x86_64", "arm64": "arm64"}
+EVIDENCE_FILENAME = "linux-evidence.json"
 
 _SHA256_OR_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 _CANARY_RE = re.compile(r"\+canary\.(\d{8}T\d{6}Z)$")
@@ -496,15 +497,84 @@ def _is_true(value: str | None) -> bool:
     return (value or "").strip().lower() == "true"
 
 
-def publish_from_env(env: Mapping[str, str] | None = None) -> dict[str, Any]:
-    """Evaluate admission from workflow env; fetch and publish feeds only when admitted."""
-    source = os.environ if env is None else env
-    tag = (source.get("RELEASE_TAG") or "").strip()
-    archive = (source.get("RELEASE_ARCHIVE_TAG") or tag).strip()
-    commit = (source.get("RELEASE_COMMIT") or "").strip()
-    channel: Literal["canary", "stable"] = "canary" if is_canary_tag(tag) else "stable"
+def evidence_key(archive: str) -> str:
+    """Immutable R2 key for cross-run Linux smoke evidence under a claim archive."""
+    if not archive or "/" in archive or ".." in archive:
+        raise ValueError(f"Invalid archive tag: {archive!r}")
+    return r2.staging_key_for(archive, EVIDENCE_FILENAME)
 
-    evidence = {
+
+def _arch_evidence_reasons(
+    tag: str,
+    commit: str,
+    arch_evidence: Mapping[str, ArchEvidence],
+    archive: str,
+) -> list[str]:
+    reasons: list[str] = []
+    if not _SHA256_OR_COMMIT_RE.match(commit):
+        reasons.append(f"invalid commit SHA: {commit!r}")
+    version = release_version(tag)
+    if not version or not is_valid_version(version):
+        reasons.append(f"invalid release tag: {tag!r}")
+    for arch in ARCHES:
+        ev = arch_evidence.get(arch)
+        if ev is None:
+            reasons.append(f"missing smoke evidence for linux-{arch}")
+            continue
+        if ev.arch != arch:
+            reasons.append(f"evidence arch mismatch for linux-{arch}: got {ev.arch!r}")
+        if ev.claim_tag != archive:
+            reasons.append(f"linux-{arch} claim {ev.claim_tag!r} != {archive!r}")
+        if ev.commit != commit:
+            reasons.append(f"linux-{arch} commit {ev.commit!r} != {commit!r}")
+        if not ev.staged:
+            reasons.append(f"linux-{arch} candidate was not staged")
+        if not ev.smoke_passed:
+            reasons.append(f"linux-{arch} diagnostic smoke did not pass")
+    return reasons
+
+
+def parse_evidence(
+    raw: bytes | str,
+    *,
+    tag: str,
+    commit: str,
+    archive: str,
+) -> dict[str, ArchEvidence]:
+    """Parse and strictly identity-check a staged Linux smoke evidence receipt."""
+    text = raw.decode("utf-8-sig") if isinstance(raw, bytes) else raw
+    doc = json.loads(text)
+    if not isinstance(doc, dict) or doc.get("schema") != 1:
+        raise ValueError("Invalid Linux smoke evidence receipt: unsupported schema")
+    for field, expected in (("tag", tag), ("archive", archive), ("commit", commit)):
+        if doc.get(field) != expected:
+            raise ValueError(
+                f"Linux smoke evidence receipt {field} {doc.get(field)!r} != expected {expected!r}"
+            )
+    arches_raw = doc.get("arches")
+    if not isinstance(arches_raw, dict) or set(arches_raw) != set(ARCHES):
+        raise ValueError("Invalid Linux smoke evidence receipt: expected exact x64 and arm64 entries")
+    evidence: dict[str, ArchEvidence] = {}
+    for arch in ARCHES:
+        row = arches_raw[arch]
+        if (
+            not isinstance(row, dict)
+            or not isinstance(row.get("staged"), bool)
+            or not isinstance(row.get("smokePassed"), bool)
+        ):
+            raise ValueError(f"Invalid Linux smoke evidence entry for {arch}")
+        evidence[arch] = ArchEvidence(
+            arch=arch,
+            claim_tag=archive,
+            commit=commit,
+            staged=row["staged"],
+            smoke_passed=row["smokePassed"],
+        )
+    return evidence
+
+
+def _evidence_from_env(source: Mapping[str, str], archive: str, commit: str) -> dict[str, ArchEvidence]:
+    return {
         "x64": ArchEvidence(
             arch="x64",
             claim_tag=archive,
@@ -520,6 +590,177 @@ def publish_from_env(env: Mapping[str, str] | None = None) -> dict[str, Any]:
             smoke_passed=_is_true(source.get("LINUX_ARM64_SMOKE_PASSED")),
         ),
     }
+
+
+def _get_r2_text(
+    creds: dict[str, str],
+    base: str,
+    bucket: str,
+    key: str,
+    now: str,
+) -> str | None:
+    url = r2.R2Scope.configured().object_url(base, bucket, key)
+    try:
+        response = r2.signed_request("GET", url, creds=creds, now=now)
+    except r2.R2RequestError as err:
+        if err.status == 404:
+            return None
+        raise
+    return response.text()
+
+
+def record_evidence(
+    *,
+    tag: str,
+    commit: str,
+    arch_evidence: Mapping[str, ArchEvidence],
+    archive: str | None = None,
+) -> dict[str, Any]:
+    """Persist immutable cross-run Linux smoke evidence under releases/tag/<archive>/.
+
+    Refuses with zero R2 requests unless both architectures genuinely staged and
+    passed smoke for the exact claim and commit. Before writing, receipt-verifies
+    both staged feeds and verifies both AppImage artifacts on R2. Touches no live
+    updater feed under releases/linux/.
+    """
+    archive_tag = archive or tag
+    reasons = _arch_evidence_reasons(tag, commit, arch_evidence, archive_tag)
+    if reasons:
+        return {"recorded": False, "key": None, "reasons": reasons}
+
+    with tempfile.TemporaryDirectory() as directory:
+        feeds = fetch_staged_feeds(tag, commit, directory, archive=archive_tag)
+    plans = plan_linux_feeds(feeds, tag, archive=archive_tag)
+    creds, base, bucket = r2.credentials()
+    now = r2.amz_timestamp()
+    for arch in ARCHES:
+        entry = plans[arch]["feed"]["files"][0]
+        artifact_url = r2.R2Scope.configured().object_url(base, bucket, plans[arch]["artifact_key"])
+        r2.verify_remote_artifact(artifact_url, creds, now, entry["size"], entry["sha512"])
+
+    key = evidence_key(archive_tag)
+    payload_text = json.dumps(
+        {
+            "schema": 1,
+            "tag": tag,
+            "archive": archive_tag,
+            "commit": commit,
+            "arches": {
+                arch: {"staged": True, "smokePassed": True}
+                for arch in ARCHES
+            },
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ) + "\n"
+    payload = payload_text.encode("utf-8")
+
+    existing = _get_r2_text(creds, base, bucket, key, now)
+    if existing is not None:
+        if existing != payload_text:
+            raise ValueError(f"Conflicting Linux smoke evidence already exists at {key}")
+        return {"recorded": True, "key": key, "skipped": True, "reasons": []}
+
+    r2.put_object(creds, base, bucket, key, payload, now, "application/json", {"If-None-Match": "*"})
+    readback = _get_r2_text(creds, base, bucket, key, now)
+    if readback != payload_text:
+        raise ValueError(f"Linux smoke evidence readback differs after PUT to {key}")
+    return {"recorded": True, "key": key, "skipped": False, "reasons": []}
+
+
+def record_evidence_from_env(env: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Record cross-run Linux smoke evidence from workflow env when both arches passed."""
+    source = os.environ if env is None else env
+    tag = (source.get("RELEASE_TAG") or "").strip()
+    archive = (source.get("RELEASE_ARCHIVE_TAG") or tag).strip()
+    commit = (source.get("RELEASE_COMMIT") or "").strip()
+    evidence = _evidence_from_env(source, archive, commit)
+    return record_evidence(tag=tag, commit=commit, arch_evidence=evidence, archive=archive)
+
+
+def read_evidence(
+    tag: str,
+    commit: str,
+    *,
+    archive: str | None = None,
+) -> dict[str, ArchEvidence] | None:
+    """Read and validate staged Linux smoke evidence from R2, or return None on 404."""
+    archive_tag = archive or tag
+    creds, base, bucket = r2.credentials()
+    now = r2.amz_timestamp()
+    text = _get_r2_text(creds, base, bucket, evidence_key(archive_tag), now)
+    if text is None:
+        return None
+    return parse_evidence(text, tag=tag, commit=commit, archive=archive_tag)
+
+
+def publish_stable_record(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Publish stable Linux updater feeds for a sequencer-verified published release.
+
+    Only records whose ``state == 'published'`` and whose lanes include ``'linux'``
+    are eligible; held rehearsals, abandoned claims, and releases without the
+    opt-in Linux lane return immediately with zero R2 requests.
+    """
+    if record.get("state") != "published":
+        return {
+            "published": False,
+            "written": [],
+            "skipped": [],
+            "reasons": [f"release state is {record.get('state')!r}, not 'published'"],
+        }
+    if "linux" not in record.get("lanes", ()):
+        return {
+            "published": False,
+            "written": [],
+            "skipped": [],
+            "reasons": ["linux lane was not opted into for this release"],
+        }
+    tag = str(record["tag"])
+    archive = str(record["claim_tag"])
+    commit = str(record["commit"])
+    evidence = read_evidence(tag, commit, archive=archive)
+    if evidence is None:
+        return {
+            "published": False,
+            "written": [],
+            "skipped": [],
+            "reasons": [f"missing staged Linux smoke evidence receipt at {evidence_key(archive)}"],
+        }
+    authority = ChannelAuthority(
+        channel="stable",
+        claim_tag=archive,
+        commit=commit,
+        sequencer_promoted=True,
+    )
+    admission = admit_publication(tag, commit, evidence, authority, archive=archive)
+    if not admission.admitted:
+        return {
+            "published": False,
+            "written": [],
+            "skipped": [],
+            "reasons": list(admission.reasons),
+        }
+    with tempfile.TemporaryDirectory() as directory:
+        feeds = fetch_staged_feeds(tag, commit, directory, archive=archive)
+    return publish_admitted(
+        tag=tag,
+        commit=commit,
+        archive=archive,
+        feeds_by_arch=feeds,
+        arch_evidence=evidence,
+        authority=authority,
+    )
+
+
+def publish_from_env(env: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Evaluate admission from workflow env; fetch and publish feeds only when admitted."""
+    source = os.environ if env is None else env
+    tag = (source.get("RELEASE_TAG") or "").strip()
+    archive = (source.get("RELEASE_ARCHIVE_TAG") or tag).strip()
+    commit = (source.get("RELEASE_COMMIT") or "").strip()
+    channel: Literal["canary", "stable"] = "canary" if is_canary_tag(tag) else "stable"
+
+    evidence = _evidence_from_env(source, archive, commit)
     authority = ChannelAuthority(
         channel=channel,
         claim_tag=archive,
@@ -552,9 +793,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Linux AppImage updater feed publication")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("publish", help="Publish Linux updater feeds when admission and preflight pass")
+    sub.add_parser("record-evidence", help="Persist cross-run Linux smoke evidence under the claim archive")
     args = parser.parse_args(argv)
     if args.command == "publish":
         result = publish_from_env()
+        print(json.dumps(result, sort_keys=True))
+        return 0
+    if args.command == "record-evidence":
+        result = record_evidence_from_env()
         print(json.dumps(result, sort_keys=True))
         return 0
     return 2

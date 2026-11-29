@@ -460,6 +460,38 @@ def _reconcile_store(env: dict, records: list[dict], read_archive) -> None:
             return
 
 
+def _reconcile_linux(records: list[dict]) -> None:
+    """Promote diagnostic Linux AppImage stable feeds for the newest published opt-in release.
+
+    Strictly non-blocking and one-way: channels are already durable when this runs,
+    so a missing smoke receipt or R2 error warns without failing or rolling back
+    the release. Held rehearsals and abandoned claims are never ``published`` and
+    produce zero R2 requests.
+    """
+    candidates = [
+        record for record in sorted(records, key=lambda row: _key(row["version"]), reverse=True)
+        if record["state"] == "published" and "linux" in record["lanes"]
+    ]
+    if not candidates:
+        return
+    from scripts.releases import linux, r2
+
+    record = candidates[0]
+    log(f"Reconciling the Linux AppImage updater feeds for {record['tag']}")
+    try:
+        result = linux.publish_stable_record(record)
+    except (ValueError, OSError, r2.R2RequestError) as error:
+        print(f"::warning title=Linux AppImage feeds::{error}. The release is published; "
+              "Linux AppImage feeds remain diagnostic.")
+        return
+    if result.get("published"):
+        log(f"Linux AppImage stable feeds reconciled for {record['tag']}: "
+            f"written={result['written']} skipped={result['skipped']}")
+    else:
+        log(f"Linux AppImage stable feeds not published for {record['tag']}: "
+            + "; ".join(result.get("reasons", ())))
+
+
 def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
               read_archive=None) -> list[dict]:
     """Converge GitHub publication and protected heads oldest-first."""
@@ -588,6 +620,7 @@ def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
             raise ValueError("Stable protected head did not reach the planned version")
     if production:
         _reconcile_store(env, list(final.values()), read_archive)
+        _reconcile_linux(list(final.values()))
     log("Stable sequencer finished: " + (", ".join(
         f"{kind} {version}" for step in steps for kind, version in step.items()) or "nothing to do"))
     return steps

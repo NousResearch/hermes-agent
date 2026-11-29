@@ -92,6 +92,8 @@ def _keyed_probe(name: str, url: str, env_var: str, scheme: str, timeout: float)
     key = os.getenv(env_var, "").strip()
     if not key:
         return ProbeResult(name, "skip", "(not configured)")
+    if env_var == "FIRECRAWL_API_KEY" and os.getenv("FIRECRAWL_API_URL", "").strip():
+        return ProbeResult(name, "skip", "(self-hosted FIRECRAWL_API_URL; cloud credit probe not applicable)")
     resp = _http_get(url, headers={"Authorization": f"{scheme} {key}"}, timeout=timeout)
     return _classify_http(name, resp, env_var)
 

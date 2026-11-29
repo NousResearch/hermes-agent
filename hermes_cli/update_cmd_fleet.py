@@ -1289,6 +1289,47 @@ def _repair_unit_without_fatal_exit_park(svc_name: str, scope: str) -> None:
     )
 
 
+def _ensure_system_unit_current_for_restart(svc_name: str, scope: str, failed_or_stale_units: list) -> bool:
+    """Refuse to restart a stale system-scope unit that the updater could not refresh (#151375).
+
+    Returns True when the unit is current (or non-system / absent on disk), False when it is
+    still outdated and has been recorded in ``failed_or_stale_units``.
+    """
+    if scope != "system" or not sys.platform.startswith("linux"):
+        return True
+    from hermes_cli.gateway import (
+        get_service_name, get_systemd_unit_path, refresh_systemd_unit_if_needed, systemd_unit_is_current,
+    )
+    from hermes_cli.update_cmd_commit import past_commit_point
+
+    if svc_name != get_service_name():
+        return True
+    unit_path = get_systemd_unit_path(system=True)
+    if not unit_path.exists():
+        return True
+
+    launch_home = os.environ.get("HERMES_HOME")
+    try:
+        if systemd_unit_is_current(system=True):
+            return True
+        if not _needs_sudo(scope) and not past_commit_point():
+            if refresh_systemd_unit_if_needed(system=True) and systemd_unit_is_current(system=True):
+                return True
+    finally:
+        if launch_home is None:
+            os.environ.pop("HERMES_HOME", None)
+        else:
+            os.environ["HERMES_HOME"] = launch_home
+
+    failed_or_stale_units.append(svc_name)
+    print(
+        f"  ⚠ {svc_name} unit definition is outdated and could not be refreshed automatically.\n"
+        f"    Refusing to restart the stale unit. Refresh and restart manually:\n"
+        f"      sudo hermes gateway restart --system"
+    )
+    return False
+
+
 def _restart_one_systemd_gateway_unit(
     svc_name: str, *, scope: str, scope_cmd: list, drain_budget: float, _manage_cmd_cache: dict,
     restarted_services: list, failed_or_stale_units: list, self_restart_pending: set | None = None,
@@ -1303,6 +1344,8 @@ def _restart_one_systemd_gateway_unit(
     if not _systemd_unit_owned_by_update(scope_cmd, svc_name):
         return
     _repair_unit_without_fatal_exit_park(svc_name, scope)
+    if not _ensure_system_unit_current_for_restart(svc_name, scope, failed_or_stale_units):
+        return
 
     # None ⇒ no non-interactive privilege path; avoid manage-units verbs
     # entirely or polkit prompts inside the captured subprocess.

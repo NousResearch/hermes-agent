@@ -25,6 +25,9 @@ from tui_gateway.ws_legacy_fallback import dispatch_legacy, legacy_fallback_allo
 
 _log = logging.getLogger(__name__)
 
+# (method, code, message) of the failed requests this process already named (see _log_rpc_error).
+_RPC_ERRORS_SEEN: set[tuple] = set()
+
 # Scale-to-zero: tell the (separate) gateway process a dashboard/desktop/TUI client is attached via
 # the mtime of a marker file it reads in its idle predicate (gateway/scale_to_zero.py). Clients ping
 # every 15s; one write per 5s per process is plenty.
@@ -404,7 +407,9 @@ async def _dispatch_request(authority_connection: Any, req: Any, req_method: Any
         return None
     with serving_local_desktop(getattr(transport, "desktop_local", False)):
         if authority_connection is None:
-            return await asyncio.to_thread(server.dispatch, req, transport)
+            resp = await asyncio.to_thread(server.dispatch, req, transport)
+            _log_rpc_error(req_method, resp)
+            return resp
         resp = await authority_connection.dispatch(req)
         actor = authority_connection.actor
         if (_is_unknown_method(resp) and req_method in server._methods
@@ -414,7 +419,27 @@ async def _dispatch_request(authority_connection: Any, req: Any, req_method: Any
             # session writer keeps the authority's -32601 (ws_legacy_fallback), as does a
             # method neither side knows, which the client's capability fallbacks key on.
             resp = await asyncio.to_thread(dispatch_legacy, server, req, transport, actor)
+        _log_rpc_error(req_method, resp)
         return resp
+
+
+def _log_rpc_error(method: Any, resp: Any) -> None:
+    """Name a failed request at the wire boundary: method, code and message, once per shape.
+
+    A client shows its own wording for a refused RPC (``permission_denied (4001)``) and the layer
+    that produced it may log nothing at all (a legacy fallback handler, a forwarded owner), so this
+    is the one place every answer passes through. Repeats stay quiet: a retrying client must not
+    flood the gateway log.
+    """
+    if not isinstance(resp, dict) or not isinstance(resp.get('error'), dict):
+        return
+    error = resp['error']
+    key = (str(method), error.get('code'), str(error.get('message'))[:80])
+    if key in _RPC_ERRORS_SEEN:
+        return
+    if len(_RPC_ERRORS_SEEN) < 256:
+        _RPC_ERRORS_SEEN.add(key)
+    _log.warning('rpc %s failed: code=%s message=%s', method, error.get('code'), error.get('message'))
 
 
 def _start_backend_liveness() -> None:

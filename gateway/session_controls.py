@@ -18,6 +18,25 @@ from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, Persistenc
 logger = logging.getLogger(__name__)
 
 
+def _served_by_legacy(method: str) -> bool:
+    """Whether the legacy sidecar dispatcher in this process implements *method*.
+
+    The ws layer retries an ``unknown method`` answer against it, so such a verb still answers; only
+    a verb nothing implements is a real gap.
+    """
+    try:
+        from tui_gateway import server as legacy
+    except Exception:  # no sidecar in this process (headless gateway): nothing to fall back to
+        return False
+    registry = getattr(legacy, '_methods', None)
+    if registry is None:
+        return False
+    try:
+        return method in registry
+    except TypeError:
+        return False
+
+
 # A refusal names the check that fired: the client prints ``field``/``detail`` beside the reason
 # code, and this log line is what a report can quote when the client's copy is not enough.
 def _refusal_data(exc: AuthorityRefusal) -> dict:
@@ -65,7 +84,15 @@ def _log_refusal(profile, method, exc: AuthorityRefusal) -> None:
             f' field={exc.field}' if getattr(exc, 'field', None) else '',
             f' detail={exc.detail}' if getattr(exc, 'detail', None) else '')
     field = getattr(exc, 'field', None)
-    if exc.reason == 'session_busy' or not (field or getattr(exc, 'detail', None)):
+    if exc.reason == 'permission_denied':
+        # Which check refused is the whole question when a client reports a 4001
+        # ``permission_denied``: the first one per shape warns, a retrying client's repeats stay
+        # quiet.
+        if _seen_permission_refusal((method, *args[1:])):
+            logger.debug(line, *args)
+        else:
+            logger.warning(line, *args)
+    elif exc.reason == 'session_busy' or not (field or getattr(exc, 'detail', None)):
         logger.debug(line, *args)
     elif field == 'request_id' and exc.reason == 'admission_conflict':
         logger.info(line, *args)
@@ -79,6 +106,18 @@ def _log_refusal(profile, method, exc: AuthorityRefusal) -> None:
 
 # (method, profile, reason, field, detail) of the named storage refusals this process already warned.
 _STORAGE_REFUSALS = set()
+
+
+# (method, profile, reason, field, detail) of the permission refusals already warned about.
+_PERMISSION_REFUSALS = set()
+
+
+def _seen_permission_refusal(key) -> bool:
+    if key in _PERMISSION_REFUSALS:
+        return True
+    if len(_PERMISSION_REFUSALS) < 512:
+        _PERMISSION_REFUSALS.add(key)
+    return False
 
 
 def _seen_storage_refusal(key) -> bool:
@@ -252,7 +291,12 @@ class AuthorityConnection:
                     'plugins.list': self.plugins_list, 'command.observe': self.command_observe,
                     'slash.exec': self.slash_exec, 'command.dispatch': self.command_dispatch,
                     'session.list': self.list_sessions, 'session.info': self.info,
-                    'session.mutate': self.mutate, 'bot_relay.deliver': self.bot_deliver,
+                    'session.mutate': self.mutate, 'session.archive': self.archive,
+                    'session.title': self.title, 'session.close': self.close_session,
+                    'session.steer': self.steer, 'session.undo': self.undo,
+                    'session.branch': self.branch,
+                    'client.capabilities': self.client_capabilities,
+                    'bot_relay.deliver': self.bot_deliver,
                     'bot_relay.settle': self.bot_settle, 'bot_relay.cancel': self.bot_cancel,
                     'bot_relay.roster.sync': self.bot_roster, 'bot_relay.outbox.drain': self.bot_outbox,
                     'bot_relay.reply': self.bot_reply, 'a2a.forward': self.a2a_forward,
@@ -368,7 +412,11 @@ class AuthorityConnection:
         contract = CANONICAL_METHODS.get(method)
         if contract is not None and (problems := canonical_param_problems(contract, params)):
             # The declared wire contract (``tui_gateway/contracts/canonical.py``) is the closed
-            # key set: an unknown or missing key never reaches the handler.
+            # key set: an unknown or missing key never reaches the handler. Logged, because this
+            # refusal returns before the handler and so never reaches ``_log_refusal``: a client's
+            # 4001 with no server-side trace is otherwise unattributable.
+            logger.warning('contract refused %r for profile=%s: invalid_params fields=%s',
+                           method, getattr(self.actor, 'profile_id', None), problems)
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
                 'code': 4001, 'message': 'invalid_params', 'data': {'reason': 'invalid_params', 'fields': problems}}}
         original_params = dict(params)
@@ -400,6 +448,18 @@ class AuthorityConnection:
                     # JSON-RPC's own verdict: clients key compat fallbacks on -32601, and a
                     # 4001 'invalid_params' would read as a bad argument on a method that exists.
                     # An account-owned connector call (the Connectors page) keeps its legacy handler.
+                    # Logged: a client's compat fallback ("this Hermes is too old") hides which verb
+                    # it wanted, and an unregistered-but-declared verb is a server gap to see here.
+                    # A verb the legacy dispatcher still serves answers below this layer, so only a
+                    # verb nothing implements is a gap worth a warning.
+                    if _served_by_legacy(method):
+                        logger.debug('legacy-served method %r from %s; not on the authority',
+                                     method, getattr(self.actor, 'profile_id', None))
+                    else:
+                        logger.warning('unknown method %r from %s (%s); declared=%s',
+                                       method, getattr(self.actor, 'profile_id', None),
+                                       'connection-owned' if method in CONNECTION_METHODS else 'no handler',
+                                       method in METHODS)
                     return {'jsonrpc': '2.0', 'id': rid, 'error': {
                         'code': -32601, 'message': unknown_method_message(method),
                         'data': {'reason': 'unknown_method'}}}
@@ -670,6 +730,12 @@ class AuthorityConnection:
                 'scope': 'live'}
 
     async def resume(self, ref, params):
+        owner = await self._owner_for(ref.session_id)
+        if owner is not self:
+            # A client that names a bot's chat without its ``profile`` reaches this connection's
+            # home; resolve the owner rather than answer ``not_found`` for a session the gateway
+            # serves (``'latest'`` and profile-scoped resumes keep their own routing below).
+            return await owner.resume(SessionRef(owner.authority.profile_id, ref.session_id), params)
         from gateway.session_local_inventory import snapshot_info
         replay_from = self.replay_cursors.pop(ref.session_id, None)
         reconnect = ref.session_id in self.reconnects
@@ -835,9 +901,20 @@ class AuthorityConnection:
         return {**replay, 'open_requests': open_requests(stream, ref.session_id)}
 
     async def submit(self, ref, params):
+        owner = await self._owner_for(ref.session_id)
+        if owner is not self:
+            # Redde's bot chat is a session of the bot's own profile, and its submit names no
+            # ``profile`` (as its ``session.title`` does not): without this the admission resolves
+            # against this connection's home and answers ``not_found``.
+            return await owner.submit(SessionRef(owner.authority.profile_id, ref.session_id), params)
         if self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params):
             self._record_voice_stop(ref, params)
             return {'voice_stopped': True}
+        if ref.session_id not in self.subscriptions:
+            # A pre-canonical client types into a chat it has not resumed on this connection (Redde
+            # opened the bot's chat earlier, or reconnected since). The authority restores stored
+            # sessions on ``authorize``; attaching here also routes the turn's events to this socket.
+            await self.resume(ref, {'session_id': ref.session_id})
         # The interactive WS is the one surface a restart's after-turn wait admits (#139041).
         receipt = await self.authority.submit(self.actor, self.submission(ref, params),
                                               queue_while_restarting=self._operator is True)
@@ -905,7 +982,10 @@ class AuthorityConnection:
             raise AuthorityRefusal('invalid_params')
         request_id = params.get('submission_id') or params.get('input_id')
         if not isinstance(request_id, str) or not request_id:
-            raise AuthorityRefusal('invalid_params')
+            # A pre-canonical client sends neither (Redde's legacy branch names the message only on
+            # the canonical path). The id exists to dedupe a retried send, so mint one rather than
+            # refuse the message: a duplicate turn is the client's to avoid, a lost one is ours.
+            request_id = f'legacy-{uuid.uuid4().hex}'
         from gateway.session_finite import admit_finite
         from gateway.session_display import submit_display_fields
         from gateway.session_surface import submit_surface_fields
@@ -941,6 +1021,217 @@ class AuthorityConnection:
         if child and child not in self.subscriptions:
             await self.resume(SessionRef(ref.profile_id, child), {})
         return result
+
+    async def _owner_for(self, session_id):
+        """The connection that owns *session_id*: this one, else the sibling serving its profile.
+
+        Pre-canonical clients name a bot's chat without the ``profile`` it lives in (Redde's legacy
+        ``session.title`` sends only ``session_id`` and ``title``), so the verb would resolve against
+        this connection's home and answer ``not_found`` for a session this gateway does serve. A local
+        session id hashes its profile, so at most one served store can own one.
+        """
+        authority = self.authority
+        if session_id in getattr(authority, 'sessions', {}):
+            return self
+        registry = getattr(getattr(authority, 'runner', None), 'session_authorities', None)
+        if registry is None:
+            return self
+        for other in registry.serving():
+            if other is authority:
+                continue
+            if session_id in getattr(other, 'sessions', {}):
+                return self._routed_to(other, registry)
+        for other in registry.serving():
+            if other is authority:
+                continue
+            try:
+                row = await asyncio.to_thread(authority_persistence(other).sessions.get, session_id)
+            except Exception:  # a store that will not open owns nothing here
+                continue
+            if row is not None:
+                return self._routed_to(other, registry)
+        return self
+
+    def _routed_to(self, authority, registry):
+        """This connection bound to *authority*'s profile, or this one when the grant cannot reach it."""
+        name = registry.profile_name(authority)
+        try:
+            routed = self._sibling_for(name) if name else None
+        except AuthorityRefusal:
+            routed = None
+        return routed or self
+
+    async def archive(self, ref, params):
+        """``session.archive``: archive (or restore) a stored session.
+
+        Older clients — and any client that has not yet seen this backend's ``gateway.ready``
+        ``session_authority`` claim, which older builds do not read at all — archive through this
+        verb instead of the canonical ``session.mutate`` ``archive`` operation. The authority
+        dispatcher never registered it, so they were answered ``unknown method`` (-32601), which
+        clients such as Redde read as "this Hermes is too old" and refuse to start a bot's chat
+        over. It commits through the same canonical mutation, fenced on the row's own revision.
+        """
+        target = str(params.get('session_id') or params.get('session_key') or ref.session_id or '')
+        owner = await self._owner_for(target) if target else self
+        if owner is not self:
+            return await owner.archive(SessionRef(owner.authority.profile_id, target), params)
+        store = authority_persistence(self.authority)
+        if not target:
+            raise AuthorityRefusal('invalid_params', field='session_id')
+        archived = params.get('archived', True)
+        if not isinstance(archived, bool):
+            raise AuthorityRefusal('invalid_params', field='archived')
+        sid = await asyncio.to_thread(store.sessions.resolve_id, target)
+        if sid is None:
+            raise AuthorityRefusal('not_found', field='session_id')
+        row = await asyncio.to_thread(store.sessions.get, sid)
+        if row is None:
+            raise AuthorityRefusal('not_found', field='session_id')
+        from uuid import uuid4
+        await self.mutate(SessionRef(ref.profile_id, sid), {
+            'session_id': sid, 'request_id': f'archive-{uuid4().hex}', 'operation': 'archive',
+            'expected_revision': row.runtime_revision, 'payload': {'archived': archived}})
+        return {'archived': archived, 'session_key': row.session_key}
+
+    async def title(self, ref, params):
+        """``session.title``: read or set a stored session's title.
+
+        Same gap, same reason as ``session.archive``: declared in ``tui_gateway/contracts`` but never
+        registered on the authority dispatcher, so a client on the pre-canonical path — Redde names
+        the bot's chat immediately after making it — was answered ``unknown method`` (-32601). Setting
+        goes through the canonical ``rename`` mutation so both routes commit one write.
+        """
+        store = authority_persistence(self.authority)
+        target = str(params.get('session_id') or ref.session_id or '')
+        owner = await self._owner_for(target) if target else self
+        if owner is not self:
+            return await owner.title(SessionRef(owner.authority.profile_id, target), params)
+        if not target:
+            raise AuthorityRefusal('invalid_params', field='session_id')
+        sid = await asyncio.to_thread(store.sessions.resolve_id, target)
+        if sid is None:
+            raise AuthorityRefusal('not_found', field='session_id')
+        row = await asyncio.to_thread(store.sessions.get, sid)
+        if row is None:
+            raise AuthorityRefusal('not_found', field='session_id')
+        if 'title' not in params:
+            return {'title': row.title or '', 'session_key': row.session_key}
+        title = params.get('title')
+        if not isinstance(title, str) or not title.strip():
+            raise AuthorityRefusal('invalid_params', field='title')
+        from uuid import uuid4
+        await self.mutate(SessionRef(ref.profile_id, sid), {
+            'session_id': sid, 'request_id': f'title-{uuid4().hex}', 'operation': 'rename',
+            'expected_revision': row.runtime_revision, 'payload': {'title': title}})
+        return {'title': title, 'session_key': row.session_key}
+
+    async def close_session(self, ref, params):
+        """``session.close``: tear this connection's live session down; its stored row stays resumable."""
+        sid = ref.session_id
+        owner = await self._owner_for(sid)
+        if owner is not self:
+            return await owner.close_session(SessionRef(owner.authority.profile_id, sid), params)
+        subscription = self.subscriptions.get(sid)
+        if subscription is None:
+            return {'closed': False, 'messages': []}
+        await self.detach(SessionRef(ref.profile_id, sid),
+                          {'session_id': sid, 'subscription_id': subscription, 'end_reason': 'chat_close'})
+        return {'closed': True, 'messages': []}
+
+    async def steer(self, ref, params):
+        """``session.steer``: inject text into the running turn without interrupting it.
+
+        The canonical surface submits this as an admission with intent ``steer``; ``prompt.submit``
+        only ever builds ``queue``, so this builds the admission itself.
+        """
+        text = params.get('text')
+        if not isinstance(text, str) or not text.strip():
+            raise AuthorityRefusal('invalid_params', field='text')
+        owner = await self._owner_for(ref.session_id)
+        if owner is not self:
+            return await owner.steer(SessionRef(owner.authority.profile_id, ref.session_id), params)
+        # Steering is a submission that must wait behind a running turn rather than interrupt it
+        # (the payload's ``queued`` flag). Two corrections over the first cut: the admission layer
+        # refuses every intent but ``queue`` (``session_authority._submit``), and the authority
+        # restores a stored session on ``authorize``, so requiring this connection's own subscription
+        # answered ``permission_denied`` for a chat the client had not resumed here.
+        from uuid import uuid4
+        await self.authority.submit(
+            self.actor, Submission(f'steer-{uuid4().hex}', ref, {'text': text, 'queued': True}, 'queue'))
+        return {'status': 'queued', 'text': text}
+
+    async def undo(self, ref, params):
+        """``session.undo``: drop the last user turn (and everything after it) from an idle session.
+
+        The legacy verb names no message, so the target is read from the transcript the resume
+        snapshot carries (``row_id``), then committed as the canonical ``rewind`` mutation.
+        """
+        from uuid import uuid4
+        owner = await self._owner_for(ref.session_id)
+        if owner is not self:
+            return await owner.undo(SessionRef(owner.authority.profile_id, ref.session_id), params)
+        before = await self.resume(SessionRef(ref.profile_id, ref.session_id), {'session_id': ref.session_id})
+        rows = before.get('messages') or []
+        asked = [row for row in rows
+                 if row.get('role') == 'user' and isinstance(row.get('row_id'), int) and row['row_id'] > 0]
+        if not asked:
+            return {'removed': 0}
+        await self.mutate(SessionRef(ref.profile_id, ref.session_id), {
+            'session_id': ref.session_id, 'request_id': f'undo-{uuid4().hex}', 'operation': 'rewind',
+            'expected_revision': before.get('revision', 0),
+            'payload': {'target_message_id': asked[-1]['row_id']}})
+        after = await self.resume(SessionRef(ref.profile_id, ref.session_id), {'session_id': ref.session_id})
+        return {'removed': max(len(rows) - len(after.get('messages') or []), 0)}
+
+    async def branch(self, ref, params):
+        """``session.branch``: fork the session into a child and answer the child's snapshot."""
+        from uuid import uuid4
+        name = params.get('name')
+        owner = await self._owner_for(ref.session_id)
+        if owner is not self:
+            return await owner.branch(SessionRef(owner.authority.profile_id, ref.session_id), params)
+        store = authority_persistence(self.authority)
+        row = await asyncio.to_thread(store.sessions.get, ref.session_id)
+        if row is None:
+            raise AuthorityRefusal('not_found')
+        payload = {'title': name} if isinstance(name, str) and name else {}
+        result = await self.mutate(SessionRef(ref.profile_id, ref.session_id), {
+            'session_id': ref.session_id, 'request_id': f'branch-{uuid4().hex}', 'operation': 'branch',
+            'expected_revision': row.runtime_revision, 'payload': payload})
+        child = (result or {}).get('branched_session_id')
+        if not isinstance(child, str) or not child:
+            raise AuthorityRefusal('invalid_params', field='branch')
+        snapshot = await self.resume(SessionRef(ref.profile_id, child), {'session_id': child})
+        return {'session_id': snapshot.get('session_id', child),
+                'stored_session_id': snapshot.get('stored_session_id', child),
+                'title': (snapshot.get('info') or {}).get('title') or (name or ''),
+                'parent': ref.session_id,
+                'message_count': snapshot.get('message_count', 0),
+                'messages': snapshot.get('messages') or [],
+                'info': snapshot.get('info') or {}}
+
+    async def client_capabilities(self, ref, params):
+        """``client.capabilities``: what this connection handles, recorded for its life.
+
+        Mirrors the sidecar's handler (``tui_gateway/methods_voice.py``) minus ``desktop_local``'s
+        onboarding boot, which belongs to the sidecar's own process, not the authority owner.
+        """
+        from tui_gateway import server_requests
+        from tui_gateway.contracts import registry as contracts
+        transport = self.transport
+        if 'client' in params and hasattr(transport, 'client_identity'):
+            from gateway.session_client import client_problem, normalized_client
+            if client_problem(params['client']):
+                raise AuthorityRefusal('invalid_params', field='client')
+            transport.client_identity = normalized_client(params['client'])
+        if 'server_requests' in params:
+            server_requests.advertise(transport, bool(params.get('server_requests')))
+        if 'desktop_local' in params and hasattr(transport, 'auth_identity'):
+            from hermes_cli.process_identity import local_desktop_client
+            transport.desktop_local = local_desktop_client(transport.auth_identity, params.get('desktop_local'))
+        return {'server_requests': sorted(contracts.SERVER_REQUESTS), 'declines_not_shown': True,
+                'canonical_clarify_batch': True,
+                'client_activity': getattr(transport, 'client_presence', None) is not None}
 
     async def receipt(self, ref, params):
         receipt = await self.authority.receipt(self.actor, ref, params.get('admission_id'))

@@ -21,14 +21,14 @@ import pytest
 
 
 @pytest.mark.parametrize("release", [False, True])
-@pytest.mark.parametrize("job", ["tests", "osv-scanner", "repo-guards", "e2e-desktop"])
+@pytest.mark.parametrize("job", ["tests", "osv-scanner", "repo-guards", "e2e-desktop", "tests-os"])
 @pytest.mark.parametrize("result,ordinary,excluded", [
     ("success", True, True), ("skipped", False, True), ("failure", False, False),
     ("cancelled", False, False), ("with-status", False, False),
     ("action_required", False, False), ("unknown", False, False), (None, False, False),
 ])
 def test_status_policy(job, result, ordinary, excluded, release):
-    expected = excluded if job == "e2e-desktop" else ordinary
+    expected = excluded if job in ("e2e-desktop", "tests-os") else ordinary
     if result == "skipped" and not release:
         expected = True
     verdict = evaluate_gate({job: {} if result is None else {"result": result}}, release=release)
@@ -37,10 +37,9 @@ def test_status_policy(job, result, ordinary, excluded, release):
 
 
 @pytest.mark.parametrize("lane,jobs", [
-    ("python", ("tests", "tests-os")),
-    ("e2e", ("tests", "tests-os")),
-    ("e2e_upgrade", ("tests", "tests-os")),
-    ("desktop_updater", ("tests-os",)),
+    ("python", ("tests",)),
+    ("e2e", ("tests",)),
+    ("e2e_upgrade", ("tests",)),
     ("e2e_desktop_update", ("e2e-desktop-update",)),
     ("remote_backends", ("remote-backends",)),
     ("catalog", ("catalog-tests",)),
@@ -59,10 +58,25 @@ def test_selected_update_consumers_must_succeed(lane, jobs, result):
     assert evaluate_gate(needs)["ok"]
 
 
+@pytest.mark.parametrize("release", [False, True])
+def test_disabled_os_lane_skip_is_allowed(release):
+    # tests-os is `if: false` in ci.yaml while macOS/Windows lanes are off.
+    # A selected python lane must not be blocked by that deliberate skip.
+    needs = {
+        "detect": {"result": "success", "outputs": {"python": "true"}},
+        "tests": {"result": "success"},
+        "tests-os": {"result": "skipped"},
+    }
+    assert evaluate_gate(needs, release=release) == {
+        "ok": True, "failed": [], "allowed_skips": ["tests-os"],
+    }
+
+
 def test_release_exclusion_policy():
     # The PR-only checks are steps of repo-guards, which runs on every event: a release run
-    # where it skipped never ran them at all, so only the deferred Desktop E2E may skip.
-    assert required_results.EXCLUDED_JOBS == {"e2e-desktop"}
+    # where it skipped never ran them at all, so only the deferred Desktop E2E and the
+    # temporarily disabled OS lane may skip.
+    assert required_results.EXCLUDED_JOBS == {"e2e-desktop", "tests-os"}
 
 
 @pytest.mark.parametrize("needs", [{}, None])

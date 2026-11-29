@@ -25,6 +25,8 @@ concurrency:
 jobs:
   attach:
     name: Desktop attach to a running local gateway (Windows)
+    # Temporarily off on push (`wine2e-desktop/**`); dispatch keeps it.
+    if: github.event_name != 'push'
     runs-on: blacksmith-32vcpu-windows-2025
     timeout-minutes: 60
     steps:

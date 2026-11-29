@@ -82,6 +82,17 @@ def _pricing_api_key(base_url: Optional[str], serving: Optional[ServingCredentia
     """
     if serving is not None and serving.serves(base_url):
         return serving.api_key
+    return main_endpoint_pricing_key(base_url)
+
+
+def main_endpoint_pricing_key(base_url: Optional[str]) -> Optional[str]:
+    """The key Hermes' own pricing lookup sends to *base_url*'s ``/models``, or None to send none.
+
+    A key only when *base_url* is the configured main endpoint (``model.base_url``), so no saved key
+    reaches another host; None when a live credential source (``key_cmd``, Entra ID) owns that
+    endpoint, and None when config cannot be read (a down config backend included). Published for
+    plugins that price a main-endpoint call themselves, such as an observability exporter.
+    """
     from hermes_cli.config_backend import ConfigBackendUnavailable
     try:
         from agent.auxiliary_client import _runtime_main_value

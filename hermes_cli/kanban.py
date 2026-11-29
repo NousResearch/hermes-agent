@@ -185,6 +185,8 @@ def kanban_command(args: argparse.Namespace) -> int:
         # "no such table: tasks" on first use from a fresh HERMES_HOME.
         try:
             kb.init_db()
+        except kb.KanbanBoardConflict as exc:
+            return _err(f"kanban: {exc}")
         except Exception as exc:
             return _err(f"kanban: could not initialize database: {exc}")
 

@@ -35,6 +35,20 @@ def _default_board_display_name(slug: str) -> str:
     return " ".join(part.capitalize() for part in slug.replace("_", "-").split("-") if part) or slug
 
 
+def _board_db_path(slug: str) -> str:
+    """Display path for a board's ``kanban.db``. Board enumeration (``list_boards``)
+    and the metadata writers iterate slugs as variables, not as caller intent. Inside
+    a fence an explicit slug that contradicts the env pin raises
+    ``KanbanBoardConflict``; here we fall back to the pinned file the fenced process
+    really uses (same as the machine-flow pin). Unfenced and non-conflicting calls are
+    unchanged. The raise itself is not weakened: only this display lookup retries."""
+    try:
+        return str(_kb.kanban_db_path(slug))
+    except _kb.KanbanBoardConflict:
+        with _kb.pin_first_board_resolution():
+            return str(_kb.kanban_db_path(slug))
+
+
 def read_board_metadata(board: Optional[str] = None) -> dict:
     """``board.json`` merged over defaults, plus ``slug`` and ``db_path``. Never
     raises — a missing/malformed file yields the synthesized entry."""
@@ -62,7 +76,7 @@ def read_board_metadata(board: Optional[str] = None) -> dict:
                 meta.update(raw)
     except (OSError, json.JSONDecodeError):
         pass
-    meta["db_path"] = str(_kb.kanban_db_path(slug))
+    meta["db_path"] = _board_db_path(slug)
     return meta
 
 
@@ -96,7 +110,7 @@ def write_board_metadata(
     path.write_text(
         json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8",
     )
-    meta["db_path"] = str(_kb.kanban_db_path(slug))
+    meta["db_path"] = _board_db_path(slug)
     return meta
 
 

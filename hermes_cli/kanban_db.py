@@ -538,6 +538,36 @@ def _explicit_board_intent_pinned() -> bool:
     return explicit_board_intent_is_pinned()
 
 
+class KanbanBoardConflict(RuntimeError):
+    """An explicit ``board=`` / ``--board`` slug contradicts the env pin
+    (``HERMES_KANBAN_DB`` & friends) inside a fenced worker or delegated child.
+
+    Raised instead of silently routing the call to the pinned file, which would
+    write a card to a board the caller did not name. The message names the slug,
+    the pinning env var, the pinned path, the path the slug resolves to, and the
+    remedy."""
+
+    def __init__(self, *, slug: str, env_var: str, pinned: str, intended: str) -> None:
+        self.slug = slug
+        self.env_var = env_var
+        self.pinned = pinned
+        self.intended = intended
+        super().__init__(
+            f"KanbanBoardConflict: explicit board {slug!r} resolves to {intended}, "
+            f"but {env_var}={pinned} pins this fenced process to a different path. "
+            f"Refusing to route the call to the pinned path. Remedy: omit board= to "
+            f"act on your own pinned board; to act on board {slug!r}, go through the "
+            f"orchestrator or an unfenced session."
+        )
+
+
+def _same_board_target(a: Path, b: Path) -> bool:
+    """Resolved-path equality: tolerates symlinks, ``..`` and ``~``."""
+    return os.path.normcase(str(a.expanduser().resolve())) == os.path.normcase(
+        str(b.expanduser().resolve())
+    )
+
+
 def _board_path(
     env_var: Optional[str], board: Optional[str], default_parts: tuple[str, ...], leaf: str,
 ) -> Path:
@@ -549,10 +579,28 @@ def _board_path(
     watcher / dispatcher ticks) and dispatched or delegated workers keep
     resolving through the pin. Without explicit intent the ``env_var`` override
     pins the file, else legacy ``<root>/<default_parts>`` for the ``default``
-    board, else ``board_dir(slug)/leaf``."""
+    board, else ``board_dir(slug)/leaf``.
+
+    Fail-loud: inside a fence, an explicit slug whose intended target differs
+    from the pin raises :class:`KanbanBoardConflict` (owner decision 2026-11-27,
+    option A). A same-target slug returns the pin unchanged. Machine enumeration
+    under :func:`pin_first_board_resolution` iterates slugs as variables, not as
+    caller intent, so it keeps the silent pin."""
     pin = os.environ.get(env_var, "").strip() if env_var else ""
     slug = _explicit_board_slug(board)
     if pin and (slug is None or _explicit_board_intent_pinned()):
+        if slug is not None and not _PIN_FIRST_BOARD_RESOLUTION.get():
+            intended = (
+                kanban_home().joinpath(*default_parts) if slug == DEFAULT_BOARD
+                else board_dir(slug) / leaf
+            )
+            if not _same_board_target(Path(pin), intended):
+                raise KanbanBoardConflict(
+                    slug=slug,
+                    env_var=env_var,
+                    pinned=str(Path(pin).expanduser()),
+                    intended=str(intended),
+                )
         return Path(pin).expanduser()
     if slug is None:
         slug = get_current_board()

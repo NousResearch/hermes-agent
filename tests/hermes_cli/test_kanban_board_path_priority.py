@@ -191,33 +191,69 @@ def test_cli_board_flag_trumps_worker_env_pin_end_to_end(monkeypatch, tmp_path):
 # caller intent.
 # ---------------------------------------------------------------------------
 
-def test_dispatched_worker_board_arg_stays_pinned(monkeypatch, tmp_path):
+def test_dispatched_worker_board_arg_conflict_raises(monkeypatch, tmp_path):
     """A dispatched worker (HERMES_KANBAN_TASK, the dispatcher's own injection)
-    cannot resolve its way to another board: each env pin wins over board= for
-    its own resolver."""
+    cannot resolve its way to another board: an explicit board= whose target
+    differs from the pin raises KanbanBoardConflict, while board=None keeps the pin."""
     pinned = tmp_path / "worker-pinned.db"
     pinned_workspaces = tmp_path / "worker-pinned-workspaces"
     monkeypatch.setenv("HERMES_KANBAN_DB", str(pinned))
     monkeypatch.setenv("HERMES_KANBAN_WORKSPACES_ROOT", str(pinned_workspaces))
     monkeypatch.setenv("HERMES_KANBAN_TASK", "t_3f1c63a5")
-    assert kb.kanban_db_path(board="other-board") == pinned
-    assert kb.workspaces_root(board="other-board") == pinned_workspaces
+    with pytest.raises(kb.KanbanBoardConflict) as e:
+        kb.kanban_db_path(board="other-board")
+    assert isinstance(e.value, RuntimeError)
+    assert (e.value.slug, e.value.env_var, e.value.pinned) == (
+        "other-board", "HERMES_KANBAN_DB", str(pinned))
+    assert e.value.intended == str(kb.board_dir("other-board") / "kanban.db")
+    with pytest.raises(kb.KanbanBoardConflict) as w:
+        kb.workspaces_root(board="other-board")
+    assert w.value.env_var == "HERMES_KANBAN_WORKSPACES_ROOT"
+    assert w.value.pinned == str(pinned_workspaces)
+    assert kb.kanban_db_path(board=None) == pinned
+    assert kb.workspaces_root(board=None) == pinned_workspaces
 
 
-def test_delegated_child_board_arg_stays_pinned(monkeypatch, tmp_path):
+def test_delegated_child_board_arg_conflict_raises(monkeypatch, tmp_path):
     """A delegated child / spawned descendant (HERMES_DELEGATED_CHILD_CONTEXT
-    marker) passing an explicit board= resolves through the pin, so
-    kanban_path_is_fenced still catches the resolved path."""
+    marker) passing a conflicting explicit board= raises rather than silently
+    writing elsewhere; board=None resolves through the pin, which stays fenced."""
     from agent.delegation_context import DELEGATED_CHILD_ENV_MARKER, kanban_path_is_fenced
 
     pinned = tmp_path / "worker-pinned.db"
     monkeypatch.setenv("HERMES_KANBAN_DB", str(pinned))
     monkeypatch.setenv(DELEGATED_CHILD_ENV_MARKER, str(tmp_path))  # fenced root
-    path = kb.kanban_db_path(board="other-board")
+    with pytest.raises(kb.KanbanBoardConflict, match="HERMES_KANBAN_DB"):
+        kb.kanban_db_path(board="other-board")
+    path = kb.kanban_db_path(board=None)
     assert path == pinned
     assert kanban_path_is_fenced(path), (
-        "the explicit board escaped the dispatcher's pin-based fence"
+        "the pinned path must stay inside the dispatcher's pin-based fence"
     )
+
+
+def test_same_target_pin_returns_pin_when_fenced(monkeypatch, tmp_path):
+    """An explicit board whose intended target IS the pinned file is not a conflict:
+    a fenced worker naming its own board gets the pin back unchanged."""
+    default_pin = kb.kanban_home() / "kanban.db"
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(default_pin))
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_same_target")
+    assert kb.kanban_db_path(board="default") == default_pin
+
+    named_pin = kb.board_dir("own-board") / "kanban.db"
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(named_pin))
+    assert kb.kanban_db_path(board="own-board") == named_pin
+
+
+def test_fenced_explicit_slug_under_pin_first_returns_pin(monkeypatch, tmp_path):
+    """Machine enumeration inside a fence: an explicit slug under
+    pin_first_board_resolution() resolves to the pin instead of raising."""
+    pinned = tmp_path / "worker-pinned.db"
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(pinned))
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_pin_first")
+    with kb.pin_first_board_resolution():
+        assert kb.kanban_db_path(board="other-board") == pinned
+
 
 
 def test_pin_first_board_resolution_maps_every_slug_to_the_pin(monkeypatch, tmp_path):

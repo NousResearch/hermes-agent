@@ -100,26 +100,46 @@ class TestPathResolution:
         assert p == fresh_home / "kanban" / "boards" / "atm10-server" / "kanban.db"
 
 
-    def test_env_var_db_override_still_wins(self, fresh_home, tmp_path, monkeypatch):
+    def test_env_var_db_override_fences_explicit_board(self, fresh_home, tmp_path, monkeypatch):
         """``HERMES_KANBAN_DB`` pins the file regardless of ``board=`` arg for every
         execution the dispatcher fences (the 5ec6baa multi-boards isolation: workers
         physically cannot see other boards): its dispatched workers (``HERMES_KANBAN_TASK``)
         and delegated children / descendants (``HERMES_DELEGATED_CHILD_CONTEXT``). An
-        explicit board that outranked the pin would also escape
-        ``kanban_path_is_fenced``, which checks the pinned path / fenced root. Outside
-        those fences an explicit board is the caller's own intent and wins (see
-        ``test_explicit_board_trumps_env_var_db_override`` below)."""
+        explicit board whose target differs from the pin raises ``KanbanBoardConflict``
+        instead of escaping ``kanban_path_is_fenced``, which checks the pinned path /
+        fenced root. Outside those fences an explicit board is the caller's own intent
+        and wins (see ``test_explicit_board_trumps_env_var_db_override`` below)."""
         forced = tmp_path / "custom.db"
         monkeypatch.setenv("HERMES_KANBAN_DB", str(forced))
         assert kb.kanban_db_path() == forced
         assert kb.kanban_db_path(board=None) == forced
-        # Dispatched worker identity: the pin still fences explicit board intent.
+        # Dispatched worker identity: the pin fences explicit board intent.
         monkeypatch.setenv("HERMES_KANBAN_TASK", "t_fence_probe")
-        assert kb.kanban_db_path(board="ignored") == forced
+        with pytest.raises(kb.KanbanBoardConflict, match="'ignored'"):
+            kb.kanban_db_path(board="ignored")
+        assert kb.kanban_db_path(board=None) == forced
         # Delegated children / spawned descendants are fenced the same way.
         from agent.delegation_context import DELEGATED_CHILD_ENV_MARKER
         monkeypatch.setenv(DELEGATED_CHILD_ENV_MARKER, "1")
-        assert kb.kanban_db_path(board="ignored") == forced
+        with pytest.raises(kb.KanbanBoardConflict, match="'ignored'"):
+            kb.kanban_db_path(board="ignored")
+        assert kb.kanban_db_path(board=None) == forced
+
+    def test_fenced_list_boards_does_not_raise(self, fresh_home, tmp_path, monkeypatch):
+        """Board enumeration inside a fenced worker whose pin is not the real default DB
+        must return, not raise: ``read_board_metadata`` computes ``db_path`` for each
+        slug, and the enumerated slug is not caller intent. The default entry reports
+        the pinned file the fenced process actually uses."""
+        forced = tmp_path / "custom.db"
+        kb.create_board("fenced-enum-probe")  # create unfenced: init_db(board=) is caller intent
+        monkeypatch.setenv("HERMES_KANBAN_DB", str(forced))
+        monkeypatch.setenv("HERMES_KANBAN_TASK", "t_list_probe")
+        boards = kb.list_boards()
+        assert next(b["slug"] for b in boards) == "default"
+        assert boards[0]["db_path"] == str(forced)
+        assert "fenced-enum-probe" in [b["slug"] for b in boards]
+        meta = kb.write_board_metadata("fenced-enum-probe", description="fenced write")
+        assert meta["db_path"] == str(forced)
 
     def test_env_var_db_override_wins_when_board_not_passed(self, fresh_home, tmp_path, monkeypatch):
         """``HERMES_KANBAN_DB`` pins the file when no explicit ``board=`` is given

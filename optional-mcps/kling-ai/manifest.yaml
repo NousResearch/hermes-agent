@@ -1,11 +1,7 @@
-# Nous-approved MCP catalog entry.
-# Presence in this directory = approval. Merged via PR review.
 manifest_version: 1
-
 name: kling-ai
-connector_slug: kling-ai
-description: Connect to Kling AI Global image and video tools through OAuth.
-source: https://github.com/klingai-tech/claude-plugin
+description: Create and monitor Kling AI image and video generations.
+source: https://kling.ai/
 
 transport:
   type: http
@@ -13,30 +9,27 @@ transport:
 
 auth:
   type: oauth
-  scopes:
-    - generation.create
-    - generation.read
-    - account.credit.read
 
 suggest:
   keywords:
     - kling
     - kling ai
     - klingai
-    - kling global
     - 可灵
-    - 可灵海外
+    - 可灵ai
   hosts:
+    - klingai.com
     - kling.ai
 
 post_install: |
-  On first connection, Hermes will open a browser to authenticate with Kling.
-  Sign in with the Global-region Kling account for this endpoint.
-
-  Global and China Kling accounts, credits, and task history are separate.
-  For China-region accounts, install and use the separate `kling-ai-cn` entry.
-
-  Install the companion Skills:
+  Install all three companion Skills with:
     hermes skills install official/creative/kling-ai
     hermes skills install official/creative/kling-ai-generate-image
     hermes skills install official/creative/kling-ai-generate-video
+
+  Before first OAuth login, copy oauth.client_name, the integration header,
+  and the serial-call hint from the standalone Kling Hermes package into the
+  generated server config. The current catalog schema cannot carry these
+  required fields; this entry must not be advertised as production-ready
+  until Hermes supports them or maintainers approve an equivalent flow.
+  After applying the configuration, complete Hermes-native browser OAuth.

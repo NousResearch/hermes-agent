@@ -31,9 +31,7 @@ post_install: |
   Sign in with the China-region Kling account for this endpoint.
 
   China and Global Kling accounts, credits, and task history are separate.
-  For Global-region accounts, install and use the separate `kling-ai` entry.
+  Use this endpoint only with a China-region Kling account.
 
-  Install the companion Skills:
-    hermes skills install official/creative/kling-ai
-    hermes skills install official/creative/kling-ai-generate-image
-    hermes skills install official/creative/kling-ai-generate-video
+  For current client setup and capability details, see:
+    https://kling.ai/app/mcp/guide

@@ -42,15 +42,15 @@ def external_process_pool_key(provider: str) -> Optional[str]:
 
     A subprocess provider (an agent CLI) keeps its login outside Hermes, so a pool row's secret is
     whatever the plugin's ``auth_handler`` stored to name one login (a token, or a reference to a CLI
-    config dir). This reads the row the pool would serve next (``peek``: exhausted and dead rows are
-    skipped) without counting or rotating it, for spawns core does not make (setup probes, ``/usage``).
-    None when the pool has no usable row, so the client keeps its own default login.
+    config dir). This reads the row the pool's strategy would serve next (``choose``: exhausted and dead
+    rows are skipped, ``least_used`` reads the saved counts) without counting or rotating it, for spawns
+    core does not make (setup probes, ``/usage``). None when the pool has no usable row.
     """
-    picked = external_process_login(provider, mode="peek", refuse=False)
+    picked = external_process_login(provider, mode="choose", refuse=False)
     return picked.api_key.strip() if picked is not None else None
 
 
-def external_process_login(provider: str, *, mode: Literal["select", "peek"], refuse: bool = True) -> Optional[PoolKey]:
+def external_process_login(provider: str, *, mode: Literal["select", "choose", "peek"], refuse: bool = True) -> Optional[PoolKey]:
     """The pooled login a client of an ``external_process`` provider is built with, refusing a pool whose every row is out.
 
     ``mode="select"`` is the runtime's pick: it goes through the pool's selection, so ``credential_pool_strategies``

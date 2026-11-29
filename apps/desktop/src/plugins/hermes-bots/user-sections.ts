@@ -358,6 +358,67 @@ export function moveGroupChatsToSection(groups: string[], sectionId: null | stri
   }
 }
 
+/**
+ * The folder a group chat's members live in: the room's own section when it
+ * is filed, else the section EVERY current member shares. Null when there is
+ * none or the members disagree — then there is no obvious place to put a
+ * newcomer, and guessing would move it somewhere the user never chose.
+ */
+export function groupChatFolder(
+  group: string,
+  members: RosterRow[],
+  sections: unknown,
+  metaByName: Record<string, BotMeta>,
+  rooms: Record<string, GroupChat> = {}
+): BotSection | null {
+  const list = normalizeBotSections(sections)
+  const byId = (id: null | string) => (id ? list.find(s => s.id === id) || null : null)
+  const own = byId(groupChatSectionId(group, rooms))
+
+  if (own) {
+    return own
+  }
+
+  const ids = new Set((members || []).map(member => botSectionId(member, metaByName)))
+
+  return ids.size === 1 ? byId([...ids][0]) : null
+}
+
+/**
+ * After bots join a group chat (either door: Manage groups or Manage members),
+ * file the ones still in Unassigned into the group's folder. A bot already
+ * filed somewhere stays there — a bot can sit in several group chats, and the
+ * user put it in that folder on purpose; Manage groups offers the explicit
+ * move for that case. Layout-only: a failed write never fails the membership
+ * change that triggered it.
+ */
+export async function fileJoinedBotsInGroupFolder(
+  group: string,
+  joined: RosterRow[],
+  existingMembers: RosterRow[]
+): Promise<void> {
+  const meta = $botMeta.get()
+  const sections = $botSections.get()
+  const known = new Set(sections.map(s => s.id))
+  const folder = groupChatFolder(group, existingMembers, sections, meta, $groupChats.get())
+
+  if (!folder) {
+    return
+  }
+
+  const unfiled = (joined || []).filter(bot => {
+    const id = botSectionId(bot, meta)
+
+    return !id || !known.has(id)
+  })
+
+  try {
+    await moveBotsToSection(unfiled, folder.id)
+  } catch {
+    // Layout only: the bot is in the group either way.
+  }
+}
+
 export interface SectionBlock<TRow> {
   id: null | string
   key: string

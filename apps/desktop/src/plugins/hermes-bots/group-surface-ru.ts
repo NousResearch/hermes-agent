@@ -129,6 +129,8 @@ export const GROUP_SURFACE_RU = {
     moveTo: "Переместить в раздел",
     newSectionEllipsis: "Новый раздел…",
     removeFromSection: "Убрать из раздела",
+    moveToFolder: name => `Переместить в «${name}»`,
+    movedToFolder: (bot, name) => `${bot} перемещён в «${name}»`,
     deleted: (name, count) => count === 0 ? `Раздел «${name}» удалён` : `Раздел «${name}» удалён — ботов без раздела: ${count}`,
     undo: "Отменить"
   },

@@ -129,6 +129,8 @@ export const GROUP_SURFACE_AR = {
     moveTo: "نقل إلى قسم",
     newSectionEllipsis: "قسم جديد…",
     removeFromSection: "إزالة من القسم",
+    moveToFolder: name => `نقل إلى «${name}»`,
+    movedToFolder: (bot, name) => `تم نقل ${bot} إلى «${name}»`,
     deleted: (name, count) => count === 0 ? `تم حذف «${name}»` : `تم حذف «${name}» — عدد الروبوتات دون قسم: ${count}`,
     undo: "تراجع"
   },

@@ -6,6 +6,7 @@ device-code login Hermes runs when no Qwen CLI login exists (#156945).
 """
 
 import json
+import sys
 import time
 from unittest.mock import patch
 
@@ -312,7 +313,6 @@ def test_status_logged_out_carries_error(sub_env):
 def test_cached_models(sub_env):
     _write_subscription_creds(sub_env)
     assert qwen_subscription_cached_models() == ["qwen4-max", "qwen3.8-max"]
-    assert qwen_subscription_cached_models() == ["qwen4-max", "qwen3.8-max"]
 
 
 def test_cached_models_unreadable_is_empty(sub_env):
@@ -343,7 +343,17 @@ def test_device_login_writes_cli_compatible_file(device_env):
     responses = [_Response(payload=_DEVICE_PAYLOAD),
                  _Response(400, {"error": "authorization_pending"}),
                  _Response(payload=_token_payload(access_token="device-at"))]
-    with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=responses) as post:
+    captured = {}
+    calls = []
+
+    def side_effect(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            attempt_file = device_env / ".qwen" / "subscription_credentials.json"
+            captured["attempt"] = json.loads(attempt_file.read_text(encoding="utf-8-sig"))["signInAttempt"]
+        return responses[len(calls) - 1]
+
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=side_effect) as post:
         creds = _qwen_subscription_device_code_login(open_browser=False)
     assert creds["api_key"] == "device-at"
     assert creds["source"] == "device_code"
@@ -360,7 +370,8 @@ def test_device_login_writes_cli_compatible_file(device_env):
     assert on_disk["baseUrl"] == QWEN_SUBSCRIPTION_AUTH_BASE_URL
     assert on_disk["clientId"] == QWEN_SUBSCRIPTION_CLIENT_ID
     assert on_disk["webOrigin"] == "https://" + "chat.qwen.ai"
-    assert on_disk["revision"]
+    # The CLI's signIn writes revision = signInAttempt; pin the fidelity.
+    assert on_disk["revision"] == captured["attempt"]
     assert on_disk["tokens"]["access_token"] == "device-at"
     assert on_disk["tokens"]["expiresAt"] > int(time.time() * 1000)
     # The file Hermes wrote is a login the CLI itself accepts.
@@ -706,3 +717,88 @@ def test_retry_after_hex_not_parsed():
 def test_whitespace_token_rejected():
     with pytest.raises(AuthError):
         _subscription_token_fields({**_token_payload(), "access_token": "   "}, invalid_code="x")
+
+
+# ---------------------------------------------------------------------------
+# Round-3 pins: symlink refusal, revision-guarded shared writes, CLI ordering,
+# scene-tagged authorize URL
+# ---------------------------------------------------------------------------
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Symlinks require elevated privileges on Windows")
+def test_read_gate_refuses_symlink(sub_env, tmp_path):
+    target = tmp_path / "elsewhere.json"
+    target.write_text(json.dumps(_make_subscription_creds(access_token="symlink-at")), encoding="utf-8")
+    link = sub_env / ".qwen" / "subscription_credentials.json"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target)
+    with pytest.raises(AuthError) as exc:
+        _read_qwen_subscription_credentials()
+    assert exc.value.code == "qwen_subscription_auth_invalid"
+
+
+def test_refresh_write_skipped_when_revision_changed(sub_env):
+    creds = _make_subscription_creds()
+    _write_subscription_creds(sub_env, creds)
+
+    def side_effect(*args, **kwargs):
+        # A concurrent client rotates the shared file while this refresh is in flight.
+        _write_subscription_creds(sub_env, _make_subscription_creds(revision="winner-rev", access_token="winner-at"))
+        return _Response(payload=_token_payload(access_token="loser-at"))
+
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=side_effect):
+        result = _refresh_qwen_subscription_tokens(creds)
+    on_disk = json.loads((sub_env / ".qwen" / "subscription_credentials.json").read_text(encoding="utf-8-sig"))
+    assert on_disk["revision"] == "winner-rev"
+    assert on_disk["tokens"]["access_token"] == "winner-at"
+    assert result["tokens"]["access_token"] == "loser-at"
+
+
+def test_invalid_grant_adopts_concurrent_rotation(sub_env):
+    creds = _make_subscription_creds()
+    _write_subscription_creds(sub_env, creds)
+
+    def side_effect(*args, **kwargs):
+        _write_subscription_creds(sub_env, _make_subscription_creds(revision="winner-rev", access_token="winner-at"))
+        return _Response(400, {"error": "invalid_grant"})
+
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=side_effect):
+        result = _refresh_qwen_subscription_tokens(creds)
+    assert result["tokens"]["access_token"] == "winner-at"
+    on_disk = json.loads((sub_env / ".qwen" / "subscription_credentials.json").read_text(encoding="utf-8-sig"))
+    assert on_disk["revision"] == "winner-rev"
+    assert on_disk["tokens"]["access_token"] == "winner-at"
+
+
+def test_device_cooldown_stamps_attempt_file(device_env):
+    cooldown = {"device": int(time.time() * 1000) + 120_000}
+    _write_subscription_creds(device_env, _make_subscription_creds(retryAfter=cooldown))
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post",
+               side_effect=AssertionError("network must not be called during a recorded cooldown")):
+        with pytest.raises(AuthError) as exc:
+            _qwen_subscription_device_code_login(open_browser=False)
+    assert exc.value.code == "qwen_subscription_rate_limited"
+    on_disk = json.loads((device_env / ".qwen" / "subscription_credentials.json").read_text(encoding="utf-8-sig"))
+    # CLI ordering: the attempt marker is stamped before the cooldown gate.
+    assert on_disk["signInAttempt"]
+    assert on_disk["retryAfter"] == cooldown
+
+
+def test_authorization_url_matches_cli():
+    from hermes_cli.auth_qwen_subscription import _qwen_subscription_authorization_url
+    assert _qwen_subscription_authorization_url("ABCD-EFGH") == (
+        "https://chat.qwen.ai/authorize?user_code=ABCD-EFGH&client=cli&entry=qwen_code&paywallScene=cli")
+
+
+def test_device_display_uses_cli_authorize_url(device_env):
+    seen = {}
+
+    def capture(url, code, **kwargs):
+        seen["url"] = url
+
+    responses = [_Response(payload=_DEVICE_PAYLOAD), _Response(payload=_token_payload())]
+    with patch("hermes_cli.auth._print_device_code_instructions", side_effect=capture), \
+         patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=responses):
+        _qwen_subscription_device_code_login(open_browser=False)
+    assert seen["url"] == (
+        "https://chat.qwen.ai/authorize?user_code=" + _DEVICE_PAYLOAD["user_code"]
+        + "&client=cli&entry=qwen_code&paywallScene=cli")

@@ -56,9 +56,30 @@ def _qwen_subscription_auth_path() -> Path:
     return Path.home() / ".qwen" / "subscription_credentials.json"
 
 
+def _read_shared_subscription_file() -> dict[str, Any] | None:
+    """Raw best-effort read of the shared CLI login file.
+
+    Refuses symlinked paths: the CLI opens O_NOFOLLOW, and a planted link must not
+    redirect token reads (the 0700 parent dir is the first line of defense).
+    """
+    from hermes_cli.auth import _qwen_subscription_auth_path
+    auth_path = _qwen_subscription_auth_path()
+    if auth_path.is_symlink():
+        return None
+    try:
+        data = json.loads(auth_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def _read_qwen_subscription_credentials() -> dict[str, Any]:
     from hermes_cli.auth import _qwen_subscription_auth_path
     auth_path = _qwen_subscription_auth_path()
+    if auth_path.is_symlink():
+        raise _qwen_sub_err(
+            f"Refusing symlinked Qwen Plus subscription credentials at {auth_path}. {_SIGN_IN_HINT}",
+            "qwen_subscription_auth_invalid")
     if not auth_path.exists():
         raise _qwen_sub_err(
             f"Qwen Plus subscription credentials not found. {_SIGN_IN_HINT}", "qwen_subscription_auth_missing")
@@ -192,6 +213,7 @@ def _subscription_token_fields(payload: Any, *, invalid_code: str) -> dict[str, 
 def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: float = 30.0) -> dict[str, Any]:
     """Refresh in place with the CLI's protocol, preserving revision/models/metadata."""
     from hermes_cli.auth import _save_qwen_subscription_credentials
+    start_revision = creds.get("revision")
     tokens = creds.get("tokens") or {}
     refresh_token = str(tokens.get("refresh_token", "") or "").strip()
     if not refresh_token:
@@ -228,6 +250,19 @@ def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: fl
         except (ValueError, AttributeError, TypeError):
             error_code = ""
         if error_code == "invalid_grant":
+            # The CLI serializes shared-file access with proper-lockfile; Hermes guards by
+            # revision instead (cross-platform, no lock machinery). If another client rotated
+            # the login while this refresh was in flight, the file now holds a valid newer
+            # login — adopt it instead of destroying it with the dead-grant cleanup.
+            current = _read_shared_subscription_file()
+            if current is not None and current.get("revision") != start_revision:
+                fresh = None
+                try:
+                    fresh = _read_qwen_subscription_credentials()
+                except AuthError:
+                    fresh = None
+                if fresh is not None:
+                    return fresh
             # The grant is dead for every client sharing this file. Mirror the CLI's refresh
             # cleanup exactly: a completed login's file is removed so later reads fail locally
             # with the sign-in hint; a file still marked with a signInAttempt keeps its marker
@@ -268,12 +303,17 @@ def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: fl
             f"Qwen Plus refresh returned invalid JSON: {exc}", "qwen_subscription_refresh_invalid_json") from exc
     refreshed_tokens = _subscription_token_fields(payload, invalid_code="qwen_subscription_refresh_invalid_response")
     creds["tokens"] = {**refreshed_tokens, "expiresAt": int(time.time() * 1000) + refreshed_tokens["expires_in"] * 1000}
+    current = _read_shared_subscription_file()
+    if current is not None and current.get("revision") != start_revision:
+        # Another client already wrote a newer state; keep it (revision guard, see above).
+        logger.debug("Qwen Plus refresh write skipped: shared-file revision changed mid-refresh")
+        return creds
     _save_qwen_subscription_credentials(creds)
     return creds
 
 
 def _qwen_subscription_base_url() -> str:
-    # health: allow HX002 -- inference-endpoint override mirroring HERMES_QWEN_BASE_URL / HERMES_XAI_OAUTH_BASE_URL; an endpoint locator, not a behavioural setting.
+    # health: allow HX002 -- inference-endpoint override mirroring HERMES_QWEN_BASE_URL / HERMES_XAI_BASE_URL; an endpoint locator, not a behavioural setting.
     return os.getenv("HERMES_QWEN_SUBSCRIPTION_BASE_URL", "").strip().rstrip("/") or QWEN_SUBSCRIPTION_BASE_URL
 
 
@@ -362,6 +402,18 @@ def qwen_subscription_cached_models() -> list[str]:
     return [m for m in models if isinstance(m, str) and m.strip()]
 
 
+def _qwen_subscription_authorization_url(user_code: str) -> str:
+    """The CLI's getQwenSubscriptionAuthorizationUrl(user_code, 'cli').
+
+    The interactive signIn displays/opens this scene-tagged authorize URL instead of the
+    server's raw verification_uri_complete; mirroring it keeps the approval UX identical
+    to the CLI's proven path (the server URI is still schema-validated).
+    """
+    from urllib.parse import urlencode
+    query = urlencode({"user_code": user_code, "client": "cli", "entry": "qwen_code", "paywallScene": "cli"})
+    return f"{QWEN_SUBSCRIPTION_WEB_ORIGIN}/authorize?{query}"
+
+
 def _read_previous_subscription_for_signin() -> dict[str, Any] | None:
     """Best-effort previous-file read for the signIn attempt merge (the CLI's read()+matches).
 
@@ -369,12 +421,8 @@ def _read_previous_subscription_for_signin() -> dict[str, Any] | None:
     unreadable or foreign file falls back to a fresh config-shaped attempt instead of
     aborting — the device flow is the recovery path for exactly those broken files.
     """
-    from hermes_cli.auth import _qwen_subscription_auth_path
-    try:
-        data = json.loads(_qwen_subscription_auth_path().read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(data, dict):
+    data = _read_shared_subscription_file()
+    if data is None:
         return None
     if data.get("baseUrl") != QWEN_SUBSCRIPTION_AUTH_BASE_URL or data.get("clientId") != QWEN_SUBSCRIPTION_CLIENT_ID:
         return None
@@ -400,13 +448,15 @@ def _start_device_attempt(attempt: str) -> dict[str, Any]:
         cooldown_ms = float(cooldown_ms)
     except (TypeError, ValueError):
         cooldown_ms = 0.0
+    # CLI ordering: signIn stamps the attempt file BEFORE requestWithCooldown's gate, so
+    # during a cooldown the file already carries the new signInAttempt marker.
+    _save_qwen_subscription_credentials(attempt_creds)
     cooldown_wait = (cooldown_ms - time.time() * 1000) / 1000
     if cooldown_wait > 0:
         raise AuthError(
             f"Qwen Plus sign-in is rate-limited for another {int(cooldown_wait) + 1}s.",
             provider="qwen-subscription", code="qwen_subscription_rate_limited",
             retry_after=cooldown_wait, retryable=True)
-    _save_qwen_subscription_credentials(attempt_creds)
     return attempt_creds
 
 
@@ -480,7 +530,7 @@ def _qwen_subscription_device_code_login(
         raise _qwen_sub_err(
             "Qwen Plus device authorization response missing required fields.", "qwen_subscription_device_invalid_response")
 
-    verification_url = device["verification_uri_complete"]
+    verification_url = _qwen_subscription_authorization_url(device["user_code"])
     _print_device_code_instructions(
         verification_url, device["user_code"],
         open_browser=open_browser and not _is_remote_session() and _can_open_graphical_browser(),

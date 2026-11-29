@@ -1482,13 +1482,11 @@ def get_plugin_commands() -> dict[str, dict]:
     return _ensure_plugins_discovered()._plugin_commands
 
 
-def plugin_command_runs_mid_turn(name: str | None) -> bool:
-    """True when plugin command *name* (``/`` optional, Telegram's ``_`` read as ``-``) registered with
+def plugin_command_runs_mid_turn(registered: str | None) -> bool:
+    """True when the plugin command registered as *registered* (a name the dispatch resolver returned:
+    :func:`registered_plugin_command`, :func:`registered_command_key`; never a typed spelling) has
     ``busy_policy="dispatch"``: the classic CLI and messaging run it while the turn runs."""
-    if not name:
-        return False
-    commands, key = get_plugin_commands(), name.strip().lstrip("/").lower()
-    entry = commands.get(key) or commands.get(key.replace("_", "-"))
+    entry = get_plugin_commands().get(registered) if registered else None
     return isinstance(entry, dict) and entry.get("busy_policy") == "dispatch"
 
 

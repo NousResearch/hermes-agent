@@ -1,3 +1,5 @@
+import { clipUnits } from '@hermes/shared/text-clip'
+
 import { extractToolErrorMessage } from '@/lib/tool-result-summary'
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -22,7 +24,7 @@ export function browserExecStepLabel(code: string, maxChars = 80): null | string
     return null
   }
 
-  return label.length > maxChars ? `${label.slice(0, maxChars - 1)}…` : label
+  return label.length > maxChars ? `${clipUnits(label, maxChars - 1)}…` : label
 }
 
 export function compactPreview(value: unknown, max = 72): string {
@@ -48,7 +50,7 @@ export function compactPreview(value: unknown, max = 72): string {
 
   const line = (raw as string).replace(/\s+/g, ' ').trim()
 
-  return line.length > max ? `${line.slice(0, max - 1)}…` : line
+  return line.length > max ? `${clipUnits(line, max - 1)}…` : line
 }
 
 export function contextValue(value: unknown): string {
@@ -78,7 +80,7 @@ export function clampForDisplay(value: string, max = MAX_TOOL_RENDER_CHARS): str
 
   const omitted = value.length - max
 
-  return `${value.slice(0, max)}\n\n… ${omitted.toLocaleString()} more characters truncated — use Copy for the full output.`
+  return `${clipUnits(value, max)}\n\n… ${omitted.toLocaleString()} more characters truncated — use Copy for the full output.`
 }
 
 export function prettyJson(value: unknown): string {

@@ -10,6 +10,8 @@
  * is replacing the exact word the user right-clicked, once.
  */
 
+import { clipUnits } from '@hermes/shared/text-clip'
+
 import type {
   ComposerContextMenuAction,
   ComposerContextMenuContext,
@@ -201,7 +203,7 @@ function safeLabel(raw: unknown): null | string {
 
   const label = raw.replace(UNSAFE_LABEL_CHARS, ' ').replace(/\s+/g, ' ').trim()
 
-  return label ? (label.length > LABEL_MAX ? `${label.slice(0, LABEL_MAX - 1)}…` : label) : null
+  return label ? (label.length > LABEL_MAX ? `${clipUnits(label, LABEL_MAX - 1)}…` : label) : null
 }
 
 /** The action an item's `onSelect` receives: the same context plus a replace

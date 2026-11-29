@@ -1,3 +1,4 @@
+import { clipUnits } from '@hermes/shared/text-clip'
 import { atom } from 'nanostores'
 
 import { capitalize } from '@/lib/text'
@@ -118,7 +119,7 @@ const compact = (text: string, max = PREVIEW_MAX) => {
     return ''
   }
 
-  return line.length > max ? `${line.slice(0, max - 1)}…` : line
+  return line.length > max ? `${clipUnits(line, max - 1)}…` : line
 }
 
 const toolLabel = (name: string) => name.split('_').filter(Boolean).map(capitalize).join(' ') || name

@@ -1,3 +1,4 @@
+import { clipUnits } from '@hermes/shared/text-clip'
 import { atom, computed } from 'nanostores'
 
 /**
@@ -80,7 +81,7 @@ export function sanitizePetText(value: unknown, max = PET_MESSAGE_MAX_CHARS): st
     .replace(/\s+/g, ' ')
     .trim()
 
-  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text
+  return text.length > max ? `${clipUnits(text, max - 1).trimEnd()}…` : text
 }
 
 function clampTtl(ttlMs: unknown): number {

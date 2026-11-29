@@ -1,6 +1,7 @@
 import { stripAnsi } from '@hermes/shared/ansi'
 import { compactNumber } from '@hermes/shared/format'
 import type { ToolLabel } from '@hermes/shared/gateway-events'
+import { clipUnits } from '@hermes/shared/text-clip'
 
 import {
   LIVE_RENDER_MAX_CHARS,
@@ -47,7 +48,7 @@ const renderEstimateLine = (line: string) => {
 export const compactPreview = (s: string, max: number) => {
   const one = s.replace(WS_RE, ' ').trim()
 
-  return !one ? '' : one.length > max ? one.slice(0, max - 1) + '…' : one
+  return !one ? '' : one.length > max ? clipUnits(one, max - 1) + '…' : one
 }
 
 export const estimateTokensRough = (text: string) => (!text ? 0 : (text.length + 3) >> 2)

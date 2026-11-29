@@ -112,6 +112,7 @@ tools:
     max_search_limit: 25
     listing: auto       # embed a grouped name+description catalog manifest
     listing_max_tokens: 4000
+    declare_names: off  # also declare deferred names as stubs (constrained decoders)
     defer:              # replace the curated default; [] keeps every tool eager
       - computer_use
       - session_search
@@ -136,6 +137,7 @@ shipped curated set; the runtime fallback uses the same value.
 | `max_search_limit` | `25` | Hard upper bound the model can request via `limit` (per query). Range 1–50. |
 | `listing` | `auto` | Embed a skills-style manifest of every deferred tool (name + first sentence of its description, ≤60 chars, grouped by MCP server) in the `tool_search` bridge description. `auto` includes it when it fits the budget (falling back to names-only, then to the tier-2 server summary); `on`/`off` force either way. |
 | `listing_max_tokens` | `4000` | Absolute cap on the embedded listing, regardless of context size. Range 200–60000. Large catalogs degrade to names-only or per-server summaries, keeping full schemas available through search. |
+| `declare_names` | `off` | Also add a name-only stub to `tools[]` for each deferred tool (tier 1 only), routed through `tool_call` when called. Turn it on for servers that hold tool calls to a grammar of the declared names (llama.cpp-style grammar-constrained decoding): there, a model that calls a deferred tool by its bare name cannot emit that name, and the grammar silently completes it into a *different* declared tool with filler arguments (for example a call to `cronjob_manage` emitted as `clarify`). Each stub costs roughly one listing line. |
 | `defer` | Curated list | Tool names replaced by the bridge by default. The list may include cold built-in tools as well as MCP/plugin tools; an explicit list replaces it, and `[]` disables deferral for every tool. |
 
 Per-call array caps are internal safety bounds, not configuration. Over-cap

@@ -52,6 +52,10 @@ class ToolSearchConfig:
     listing_max_tokens: int = 4000  # budget = min(this, threshold_pct% of context)
     # None = curated default; an explicit list replaces it wholesale ([] = defer no core tools).
     defer_tools: Optional[frozenset] = None
+    # Also declare each deferred tool in tools[] as a name-only stub (tier 1 only), so a server
+    # that holds tool calls to a grammar of declared names accepts a bare-name call instead of
+    # coercing it into another declared tool. Stub calls route through tool_call.
+    declare_names: bool = False
 
     @property
     def effective_defer_tools(self) -> frozenset:
@@ -82,7 +86,8 @@ class ToolSearchConfig:
             listing=_tri_state(raw.get("listing", "auto")),
             listing_max_tokens=_clamped_int(raw.get("listing_max_tokens"), 4000, 200, 60000),
             defer_tools=(frozenset(str(n).strip() for n in defer_raw if str(n).strip())
-                         if isinstance(defer_raw, (list, tuple, set)) else None))
+                         if isinstance(defer_raw, (list, tuple, set)) else None),
+            declare_names=_tri_state(raw.get("declare_names", "off")) == "on")
 
 
 _TRI_STATE_ALIASES = {"true": "on", "1": "on", "yes": "on", "false": "off", "0": "off", "no": "off"}
@@ -342,15 +347,35 @@ class AssemblyResult:
     # 0 = passthrough; 1 = bridge + per-tool listing; 2 = bare bridge / server summary only.
     tier: int = 0
     listing_form: str = "none"  # "full" | "names" | "mixed" | "groups" | "none"
+    declared_names: int = 0  # name-only stubs appended (``declare_names``)
+
+
+# Name-only stub for a deferred tool (``declare_names``). Its parameters mirror the
+# tool_call bridge's free-form ``arguments`` object; the real schema is checked when the
+# call is routed through the bridge. The description is the stub's identity marker.
+_NAME_STUB_DESCRIPTION = (f"Deferred tool: load its parameters with `{TOOL_DESCRIBE_NAME}` "
+                          f"first; calls run through `{TOOL_CALL_NAME}`.")
+
+
+def name_stub_schemas(deferrable: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One name-only stub per deferred tool, in catalog order (stable bytes across turns)."""
+    return [_bridge_schema(name, _NAME_STUB_DESCRIPTION, {}, [])
+            for name in _tool_def_names(deferrable) if name]
+
+
+def is_name_stub(tool_def: dict[str, Any]) -> bool:
+    fn = tool_def.get("function") if isinstance(tool_def, dict) else None
+    return isinstance(fn, dict) and fn.get("description") == _NAME_STUB_DESCRIPTION
 
 
 def assemble_tool_defs(tool_defs: list[dict[str, Any]], *, context_length: Optional[int] = None,
                        config: Optional[ToolSearchConfig] = None) -> AssemblyResult:
     """Tool-defs the model should see: passthrough when inactive, else deferrable tools
-    replaced by the three bridge tools. Idempotent — existing bridge tools are stripped first."""
+    replaced by the three bridge tools (plus name-only stubs under ``declare_names``).
+    Idempotent — existing bridge tools and stubs are stripped first."""
     config = config or load_config()
     incoming = [td for td, name in zip(tool_defs, _tool_def_names(tool_defs))
-                if name not in BRIDGE_TOOL_NAMES]
+                if name not in BRIDGE_TOOL_NAMES and not is_name_stub(td)]
     visible, deferrable = classify_tools(incoming, config.effective_defer_tools)
     connections_granted = connections_in_scope(incoming)
     if not deferrable:
@@ -372,14 +397,17 @@ def assemble_tool_defs(tool_defs: list[dict[str, Any]], *, context_length: Optio
     bridge = bridge_tool_schemas(len(deferrable), listing=listing, listing_form=listing_form,
                                  connections_granted=connections_granted)
     tier = 1 if listing_form in ("full", "names", "mixed") else 2
+    # Tier 2 means even names-only overflowed the budget: stubs would cost more still.
+    stubs = name_stub_schemas(deferrable) if config.declare_names and tier == 1 else []
     logger.info(
         "tool_search activated (tier %d): %d core/visible tools kept, %d deferred "
-        "(~%d tokens), listing %s (budget ~%d tokens)",
-        tier, len(visible), len(deferrable), deferrable_tokens, listing_form, listing_budget)
+        "(~%d tokens), listing %s (budget ~%d tokens), %d name stubs",
+        tier, len(visible), len(deferrable), deferrable_tokens, listing_form, listing_budget,
+        len(stubs))
     return AssemblyResult(
-        tool_defs=visible + bridge, activated=True, deferred_count=len(deferrable),
+        tool_defs=visible + bridge + stubs, activated=True, deferred_count=len(deferrable),
         deferred_tokens=deferrable_tokens, threshold_tokens=listing_budget,
-        tier=tier, listing_form=listing_form)
+        tier=tier, listing_form=listing_form, declared_names=len(stubs))
 
 
 def is_bridge_tool(name: str) -> bool:

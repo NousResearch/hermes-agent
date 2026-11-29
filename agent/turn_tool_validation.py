@@ -125,11 +125,16 @@ def validate_tool_calls(
 
     # Repair mismatched tool names before validating (model hallucinations).
     repaired_ids = set()
+    # ``declare_names`` stubs make deferred names valid; they still route through the bridge.
+    from tools.tool_search import is_name_stub
+    stub_names = {(td.get("function") or {}).get("name")
+                  for td in getattr(agent, "tools", None) or () if is_name_stub(td)}
     for tc in tool_calls:
-        if tc.function.name not in valid_names:
+        if tc.function.name not in valid_names or tc.function.name in stub_names:
             if _route_deferred_call(agent, tc):
                 repaired_ids.add(id(tc))
                 continue
+        if tc.function.name not in valid_names:
             repaired = agent._repair_tool_call(tc.function.name)
             if repaired:
                 agent._vprint(f"{agent.log_prefix}🔧 Auto-repaired tool name: '{tc.function.name}' -> '{repaired}'",

@@ -102,10 +102,12 @@ function seedOwnership() {
 beforeEach(() => {
   calls.length = 0
   resolvers = []
-  seedOwnership()
-  // Profile B is the ACTIVE view — the ambient the old code wrongly used.
+  // Profile B is the ACTIVE view — the ambient the old code wrongly used. Set
+  // it before seeding: the preview rail re-homes when the active profile
+  // changes, so seeding first would move tab-a out of the visible rail.
   $activeConnectionId.get() // computed from $connection; irrelevant, see below
   $activeGatewayProfile.set('beta')
+  seedOwnership()
 })
 
 afterEach(() => {

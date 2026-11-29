@@ -1,8 +1,8 @@
 name: assetfeed
 repo: https://github.com/assetfeed/hermes-assetfeed
-sha: 3ce8258703e380afd932a03cdc41ca880fc632b3
+sha: 7198c3d29600579491fb3f26ecf345fdb4ad9021
 version: "0.1.0"
-description: "AssetFeed API tools: AI text check (English, 50+ words), image OCR, embeddings, rerank and finance-post classifier. Disclosure — every tool call sends its input to api.assetfeed.com with your ASSETFEED_API_KEY; the OCR tool reads the local image files it is given and sends their content; no telemetry, no background processes, no shell commands."
+description: "AssetFeed API tools: AI text check (English, 50+ words), image OCR, embeddings, rerank and finance-post classifier. Disclosure: every tool call sends its input to api.assetfeed.com with your ASSETFEED_API_KEY. The OCR tool reads the local image files it is given and sends their content. No telemetry, no background processes, no shell commands. Data handling: https://assetfeed.com/inference-data-policy."
 maintainer: assetfeed
 tier: community
 category: tools

@@ -902,6 +902,7 @@ def cmd_mcp_test(args):
         return 3
     print()
     print(color(f"  Testing '{name}'...", Colors.CYAN))
+    _info("This test opens a separate connection. Run 'hermes mcp list' with the same profile to see its gateway status.")
     if "url" in cfg:
         from agent.redact import redact_sensitive_text  # the rendered URL can carry a ?token= credential
         _info(f"Transport: HTTP → {redact_sensitive_text(cfg['url'], force=True, redact_url_credentials=True)}")

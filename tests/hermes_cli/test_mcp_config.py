@@ -89,12 +89,13 @@ class TestMcpList:
         from unittest.mock import AsyncMock
         from hermes_cli.mcp_config import cmd_mcp_list
 
-        _seed_config(tmp_path, {name: {"command": "server"} for name in ("ready", "parked", "new")})
+        _seed_config(tmp_path, {name: {"command": "server"} for name in ("ready", "parked", "cached", "new")})
         endpoint = object()
         owner = SimpleNamespace(state="ready", endpoint=endpoint)
         monkeypatch.setattr("hermes_cli.gateway_runtime.discover_gateway_endpoint", lambda home: owner)
         rpc = AsyncMock(return_value={"servers": [
             {"name": "ready", "status": "connected"}, {"name": "parked", "status": "failed"},
+            {"name": "cached", "status": "lazy"},
         ]})
 
         @asynccontextmanager
@@ -108,6 +109,7 @@ class TestMcpList:
         lines = [line.split() for line in capsys.readouterr().out.splitlines() if line.strip()]
         assert ["ready", "server", "all", "connected", "enabled"] in lines
         assert ["parked", "server", "all", "failed", "enabled"] in lines
+        assert ["cached", "server", "all", "lazy", "enabled"] in lines
         assert ["new", "server", "all", "unavailable", "enabled"] in lines
 
     def test_list_with_servers(self, tmp_path, capsys):
@@ -315,6 +317,9 @@ class TestMcpTest:
 
         monkeypatch.setattr("hermes_cli.mcp_config._probe_single_server", lambda name, cfg, **kw: [])
         assert cmd_mcp_test(_make_args(name="ink")) == 0
+        output = capsys.readouterr().out
+        assert "separate connection" in output
+        assert "hermes mcp list" in output and "same profile" in output
 
         def failing_probe(name, cfg, **kw):
             raise RuntimeError("Server returned an error response")

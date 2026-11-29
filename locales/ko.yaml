@@ -308,7 +308,7 @@ gateway:
     more_lines: "\n_... ({count}줄 더)_"
     block: "💭 **추론:**\n```\n{reasoning}\n```\n\n{response}"
   reload_mcp:
-    cancelled: "🟡 /reload-mcp가 취소되었습니다. MCP 도구는 변경되지 않았습니다."
+    cancelled: "🟡 /reload mcp가 취소되었습니다. MCP 도구는 변경되지 않았습니다."
     always_followup: "ℹ️ 이후 `/reload mcp` 호출은 확인 없이 실행됩니다. config.yaml의 `approvals.mcp_reload_confirm: true`로 다시 활성화할 수 있습니다."
     confirm_prompt: "⚠️ **/reload mcp 확인**\n\nMCP 서버를 재로드하면 이 세션의 도구 세트가 재구성되며 **제공자 프롬프트 캐시가 무효화됩니다** — 다음 메시지에서 전체 입력 토큰이 다시 전송됩니다. 긴 컨텍스트 또는 고도 추론 모델에서는 비용이 클 수 있습니다.\n\n선택하세요:\n• **한 번 승인** — 지금 재로드\n• **항상 승인** — 지금 재로드하고 이 프롬프트를 영구 비활성화\n• **취소** — MCP 도구를 변경하지 않음\n\n_텍스트 대체: `/approve`, `/always`, `/cancel`로 응답하세요._"
     header: "🔄 **MCP 서버가 재로드되었습니다**\n"
@@ -3281,7 +3281,7 @@ cli:
   mcp_watch:
     changed_reload_skipped: "🔄 MCP 서버 설정이 변경되었어요 — 다시 불러오기를 건너뛰었어요 (자동 다시 불러오기 비활성화됨)."
     not_applied_run: "새 설정이 아직 적용되지 않았어요. 지금 적용하려면 다음을 실행하세요:"
-    cache_note: "⚠️  참고: /reload-mcp는 도구 세트를 다시 구성하고 제공자 프롬프트 캐시를 무효화해요 (다음 메시지에서 전체 입력 토큰이 다시 전송돼요)."
+    cache_note: "⚠️  참고: /reload mcp는 도구 세트를 다시 구성하고 제공자 프롬프트 캐시를 무효화해요 (다음 메시지에서 전체 입력 토큰이 다시 전송돼요)."
     changed_reloading: "🔄 MCP 서버 설정이 변경되었어요 — 연결을 다시 불러오는 중..."
   plugin:
     command_error: "플러그인 명령 오류: {error}"
@@ -3612,7 +3612,7 @@ tips:
   t022: "/browser connect는 CDP를 통해 실행 중인 Chromium 계열 브라우저에 브라우저 도구를 연결해요."
   t023: "/plugins는 설치된 플러그인과 상태를 보여줘요."
   t024: "/cron은 예약 작업을 관리해요 — 반복 프롬프트를 설정하고 어떤 플랫폼으로든 전달할 수 있어요."
-  t025: "/reload-mcp는 재시작 없이 MCP 서버 설정을 즉시 다시 불러와요."
+  t025: "/reload mcp는 재시작 없이 MCP 서버 설정을 즉시 다시 불러와요."
   t026: "/usage는 토큰 사용량, 비용 내역, 세션 경과 시간을 보여줘요."
   t027: "/insights는 최근 30일간의 사용량 분석을 보여줘요."
   t028: "/paste는 클립보드에 이미지가 있는지 확인하고 다음 메시지에 첨부해요."
@@ -3931,7 +3931,7 @@ tips:
   t341: "/commands는 전체 슬래시 명령 + 설치된 스킬 목록을 페이지 단위로 보여줘요 — 탭 완성이 없는 플랫폼에서 유용해요."
   t342: "/toolsets는 사용 가능한 모든 도구 세트를 나열해서 -t/--toolsets에 무엇을 넘길 수 있는지 알려줘요."
   t343: "/voice tts는 음성 합성 전용 모드를 전환해요 — 에이전트는 소리로 답하지만 프롬프트는 계속 타이핑해요."
-  t344: "/reload-skills는 ~/.hermes/skills/를 다시 스캔해서 세션을 재시작하지 않고도 드롭인 스킬이 나타나게 해요."
+  t344: "/reload skills는 ~/.hermes/skills/를 다시 스캔해서 세션을 재시작하지 않고도 드롭인 스킬이 나타나게 해요."
   t345: "/indicator kaomoji|emoji|unicode|ascii는 에이전트가 실행 중일 때 표시되는 TUI 작업 표시기 스타일을 골라요."
   t346: "/debug upload는 요약(버전, 설정 키 이름, 오류 개수; 로그 텍스트 없음)을 업로드하고 공유 가능한 링크를 돌려줘요 — 채팅에서도 동작해요."
   t347: "hermes -z \"<prompt>\"는 가장 순수한 일회성 실행이에요: stdout에 최종 답변만 출력하고 다른 건 없어요 — 스크립트 파이프에 이상적이에요."

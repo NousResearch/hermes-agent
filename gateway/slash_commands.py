@@ -1211,7 +1211,7 @@ class GatewaySlashCommandsMixin(
                 return f"{result}\n\n" + t("gateway.reload_mcp.always_followup")
             return result
         return await self._request_slash_confirm(
-            event=event, command="reload-mcp", title="/reload mcp",
+            event=event, command="reload", title="/reload mcp",
             message=t("gateway.reload_mcp.confirm_prompt"), handler=_on_confirm)
 
     async def _handle_reload_skills_command(self, event: MessageEvent) -> str:

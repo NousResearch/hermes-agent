@@ -2633,6 +2633,7 @@ cli:
     legend_context_detail: "Konteks-tokens gebruik / venster (~ geskat, pinned = in die konfigurasie vasgestel)"
     legend_context_pct: "Hoe vol die konteksvenster is"
     legend_cache_hit: "Prompt-kas-trefsyfer sedert die laaste modelwissel of kompressie"
+    legend_cache_state: "Verskaffer se promptbuffer: lewendig solank dit warm is (tyd oor), koud sodra dit verval het"
     legend_latency: "Gemiddelde wagtyd per modelantwoord (onlangse oproepe)"
     legend_tps: "Uitsetspoed in tokens per sekonde (onlangse oproepe)"
     legend_compressions: "Kontekskompressies hierdie sessie"

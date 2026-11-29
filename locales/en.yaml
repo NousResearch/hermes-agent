@@ -2729,6 +2729,7 @@ cli:
     legend_context_detail: "Context tokens used / window (~ estimated, pinned = set in config)"
     legend_context_pct: "How full the context window is"
     legend_cache_hit: "Prompt-cache hit rate since the last model switch or compression"
+    legend_cache_state: "Provider prompt cache: live while still warm (time left), cold once expired"
     legend_latency: "Average wait per model reply (recent calls)"
     legend_tps: "Output speed in tokens per second (recent calls)"
     legend_compressions: "Context compressions this session"

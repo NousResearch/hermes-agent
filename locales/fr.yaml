@@ -2899,6 +2899,7 @@ cli:
     legend_context_detail: "Jetons de contexte utilisés / fenêtre (~ estimé, pinned = fixé dans la configuration)"
     legend_context_pct: "Remplissage de la fenêtre de contexte"
     legend_cache_hit: "Taux de succès du cache de prompt depuis le dernier changement de modèle ou la dernière compression"
+    legend_cache_state: "Cache de prompts du fournisseur : actif tant qu'il est chaud (temps restant), froid une fois expiré"
     legend_latency: "Attente moyenne par réponse du modèle (appels récents)"
     legend_tps: "Vitesse de sortie en jetons par seconde (appels récents)"
     legend_compressions: "Compressions de contexte pendant cette session"

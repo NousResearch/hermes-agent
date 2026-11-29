@@ -2633,6 +2633,7 @@ cli:
     legend_context_detail: "已用上下文 token / 窗口(~ 为估算,pinned 表示在配置中固定)"
     legend_context_pct: "上下文窗口的占用程度"
     legend_cache_hit: "自上次切换模型或压缩以来的提示缓存命中率"
+    legend_cache_state: "提供商的提示缓存:仍有效时为 live(剩余时间),过期后为 cold"
     legend_latency: "每次模型回复的平均等待(最近调用)"
     legend_tps: "输出速度,每秒 token 数(最近调用)"
     legend_compressions: "本会话的上下文压缩次数"

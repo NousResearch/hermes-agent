@@ -2633,6 +2633,7 @@ cli:
     legend_context_detail: "Kullanılan bağlam token'ı / pencere (~ tahmini, pinned = yapılandırmada sabitlenmiş)"
     legend_context_pct: "Bağlam penceresinin doluluk oranı"
     legend_cache_hit: "Son model değişikliği veya sıkıştırmadan bu yana prompt önbelleği isabet oranı"
+    legend_cache_state: "Sağlayıcının istem önbelleği: sıcakken canlı (kalan süre), süresi dolunca soğuk"
     legend_latency: "Model yanıtı başına ortalama bekleme (son çağrılar)"
     legend_tps: "Saniyede token cinsinden çıktı hızı (son çağrılar)"
     legend_compressions: "Bu oturumdaki bağlam sıkıştırmaları"

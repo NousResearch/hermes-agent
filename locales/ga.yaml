@@ -2633,6 +2633,7 @@ cli:
     legend_context_detail: "Comharthaí comhthéacs in úsáid / fuinneog (~ meastachán, pinned = socraithe sa chumraíocht)"
     legend_context_pct: "Cé chomh lán is atá fuinneog an chomhthéacs"
     legend_cache_hit: "Ráta amas thaisce na leideanna ón athrú samhla nó ón gcomhbhrú deireanach"
+    legend_cache_state: "Taisce leideanna an tsoláthraí: beo fad is atá sé te (am fágtha), fuar nuair a théann sé in éag"
     legend_latency: "Meánfhanacht in aghaidh freagra samhla (glaonna le déanaí)"
     legend_tps: "Luas aschuir i gcomharthaí sa soicind (glaonna le déanaí)"
     legend_compressions: "Comhbhrúnna comhthéacs sa seisiún seo"

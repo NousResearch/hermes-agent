@@ -2650,6 +2650,7 @@ cli:
     legend_context_detail: "Felhasznált kontextus-tokenek / ablak (~ becsült, pinned = a beállításokban rögzítve)"
     legend_context_pct: "Mennyire telt meg a kontextusablak"
     legend_cache_hit: "Prompt-gyorsítótár találati aránya az utolsó modellváltás vagy tömörítés óta"
+    legend_cache_state: "A szolgáltató prompt-gyorsítótára: élő, amíg meleg (hátralévő idő), hideg, ha lejárt"
     legend_latency: "Átlagos várakozás modellválaszonként (legutóbbi hívások)"
     legend_tps: "Kimeneti sebesség token/másodpercben (legutóbbi hívások)"
     legend_compressions: "Kontextustömörítések ebben a munkamenetben"

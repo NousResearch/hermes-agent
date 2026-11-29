@@ -2633,6 +2633,7 @@ cli:
     legend_context_detail: "Token di contesto usati / finestra (~ stimato, pinned = fissato nella configurazione)"
     legend_context_pct: "Quanto è piena la finestra di contesto"
     legend_cache_hit: "Percentuale di hit della cache dei prompt dall'ultimo cambio di modello o compressione"
+    legend_cache_state: "Cache dei prompt del provider: attiva finché è calda (tempo rimasto), fredda una volta scaduta"
     legend_latency: "Attesa media per risposta del modello (chiamate recenti)"
     legend_tps: "Velocità di output in token al secondo (chiamate recenti)"
     legend_compressions: "Compressioni del contesto in questa sessione"

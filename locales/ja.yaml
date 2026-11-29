@@ -2633,6 +2633,7 @@ cli:
     legend_context_detail: "使用中のコンテキストトークン / 上限(~ は推定、pinned は設定で固定)"
     legend_context_pct: "コンテキストウィンドウの使用率"
     legend_cache_hit: "直近のモデル切替または圧縮以降のプロンプトキャッシュヒット率"
+    legend_cache_state: "プロバイダーのプロンプトキャッシュ:有効な間は live(残り時間)、期限切れ後は cold"
     legend_latency: "モデル応答あたりの平均待ち時間(直近の呼び出し)"
     legend_tps: "出力速度(トークン/秒、直近の呼び出し)"
     legend_compressions: "このセッションのコンテキスト圧縮回数"

@@ -2633,6 +2633,7 @@ cli:
     legend_context_detail: "사용한 컨텍스트 토큰 / 창 크기(~ 추정, pinned = 설정에서 고정)"
     legend_context_pct: "컨텍스트 창이 찬 정도"
     legend_cache_hit: "마지막 모델 전환 또는 압축 이후 프롬프트 캐시 적중률"
+    legend_cache_state: "공급자 프롬프트 캐시: 유효한 동안 live(남은 시간), 만료되면 cold"
     legend_latency: "모델 응답당 평균 대기 시간(최근 호출)"
     legend_tps: "출력 속도, 초당 토큰(최근 호출)"
     legend_compressions: "이 세션의 컨텍스트 압축 횟수"

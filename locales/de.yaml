@@ -2633,6 +2633,7 @@ cli:
     legend_context_detail: "Belegte Kontext-Tokens / Fenster (~ geschätzt, pinned = in der Konfiguration festgelegt)"
     legend_context_pct: "Füllstand des Kontextfensters"
     legend_cache_hit: "Prompt-Cache-Trefferquote seit dem letzten Modellwechsel oder der letzten Komprimierung"
+    legend_cache_state: "Prompt-Cache des Anbieters: live, solange er warm ist (Restzeit), kalt nach Ablauf"
     legend_latency: "Durchschnittliche Wartezeit pro Modellantwort (letzte Aufrufe)"
     legend_tps: "Ausgabegeschwindigkeit in Tokens pro Sekunde (letzte Aufrufe)"
     legend_compressions: "Kontext-Komprimierungen in dieser Sitzung"

@@ -16,6 +16,7 @@ from acp.schema import (
 
 from hermes_cli.gateway_client import GatewayClientError, connect_gateway
 from hermes_constants import get_hermes_home
+from acp_adapter.content import _leading_text_block
 from acp_adapter.gateway_reply import GatewayReplyMixin, _text
 from acp_adapter.session import _translate_acp_cwd, _normalize_cwd_for_compare
 
@@ -659,19 +660,20 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             raise GatewayClientError("not_found")
         if self._has_unknown(session_id) and await self._refresh_unknown_for_prompt(session_id):
             return PromptResponse(stop_reason='cancelled')
+        leading_text = _leading_text_block(prompt)
         if self._has_unknown(session_id):
             # Only a text-only /discard passes a lost turn, recognised BEFORE staging: a refused
             # prompt must not write its media or retire the editor's retained retry identity.
             from acp_adapter.content import _content_blocks_to_openai_user_content
             content = _content_blocks_to_openai_user_content(prompt)
-            if not isinstance(content, str) or _slash_command(content) != 'discard':
+            if not isinstance(content, str) or _slash_command(leading_text or content) != 'discard':
                 raise GatewayClientError(self._unknown_recovery(session_id, submitted=False))
         prepared = await self._prepare_submit(session_id, prompt)
         if prepared is None:
             return PromptResponse(stop_reason='cancelled')
         retry_key, input_id, staged = prepared
         text, attachments = staged
-        answered, text = await self._run_slash(held_id, session_id, text) if not attachments else (False, text)
+        answered, text = await self._run_slash(held_id, session_id, text, leading_text) if not attachments else (False, text)
         if answered:
             return PromptResponse(stop_reason='end_turn')
         # ... and every prepared control's (a slash keeps its own key: apply retires the rest).
@@ -760,20 +762,22 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             raise GatewayClientError(self._unknown_recovery(session_id, admission_id))
         return admission_id
 
-    async def _run_slash(self, held_id, session_id, text):
+    async def _run_slash(self, held_id, session_id, text, leading_text):
         """Run a slash command's local half: ``(answered, text to submit)``; answered ends the prompt."""
-        command = _slash_command(text)
+        command_text = leading_text or text.lstrip()
+        command = _slash_command(command_text)
         if command is None:
             return False, text
         from acp_adapter.gateway_commands import CommandRefused, run_command
-        parts = text.strip().split(None, 1)
+        parts = command_text.split(None, 1)
         try:
-            reply, text = await run_command(self, session_id, command, parts[1].strip() if len(parts) > 1 else '')
+            reply, rewritten = await run_command(self, session_id, command, parts[1].strip() if len(parts) > 1 else '')
         except CommandRefused as exc:
             # A named refusal is the command's answer, shown to the user; never a failed prompt.
             reply = str(exc)
         if reply is None:
-            return False, text
+            # Commands like /queue still submit a model turn. Keep its accompanying context.
+            return False, rewritten + text.lstrip().removeprefix(command_text)
         if self._conn:
             await self._conn.session_update(session_id=held_id, update=acp.update_agent_message_text(reply + '\n'))
         return True, None

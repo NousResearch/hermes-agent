@@ -1120,7 +1120,7 @@ def test_reconcile_promotes_linux_stable_feeds_only_after_actual_publication(tmp
     monkeypatch.setattr(linux, "publish_stable_record", lambda _rec: (_ for _ in ()).throw(ValueError("simulated R2 outage")))
     capsys.readouterr()
     assert sequencer.reconcile(env, run=run, read_head=lambda: head[0], read_archive=lambda _k: manifest_bytes) == []
-    assert "::warning title=Linux AppImage feeds::simulated R2 outage" in capsys.readouterr().out
+    assert "::warning title=Linux AppImage feeds::simulated R2 outage" in capsys.readouterr().err
 
 
 def _linux_record(archive="rc.1-v0.23.6"):
@@ -1151,4 +1151,17 @@ def test_reconcile_linux_warns_when_a_truncated_r2_read_outlasts_the_retries(r2_
     sequencer._reconcile_linux([record])
 
     assert [path for method, path, _ in r2_server.requests if method == "GET"] == [f"/hermes-releases/{key}"] * 3
-    assert "::warning title=Linux AppImage feeds::" in capsys.readouterr().out
+    assert "::warning title=Linux AppImage feeds::" in capsys.readouterr().err
+
+
+def test_reconcile_linux_warns_when_the_smoke_receipt_is_missing(r2_server, capsys):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    from scripts.releases import linux, sequencer
+
+    record = _linux_record()
+    sequencer._reconcile_linux([record])
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert (f"::warning title=Linux AppImage feeds::missing staged Linux smoke evidence receipt at "
+            f"{linux.evidence_key(record['claim_tag'])}") in captured.err
+    assert [method for method, _path, _ in r2_server.requests] == ["GET"]

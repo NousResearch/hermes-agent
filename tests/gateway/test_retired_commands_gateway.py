@@ -47,3 +47,34 @@ async def test_quick_alias_cannot_claim_or_reach_a_retired_name(typed, retired):
         "platform": {"type": "alias", "target": "/status"}, "snaps": {"type": "alias", "target": "/snapshot list"}}
     result = await runner._handle_message(_make_event(typed))
     assert result == retired_command_notice(retired)
+
+
+class _Authority:
+    """Enough authority for a rename notice, which answers before any session is read."""
+
+    def __init__(self, home):
+        self.profile_id = str(home)
+
+    def authorize(self, *_args):
+        return None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("typed", ["go", "snapshot"])
+async def test_owner_slash_exec_stops_an_alias_chain_at_a_retired_name(tmp_path, monkeypatch, typed):
+    """``slash.exec`` checks the typed name, then each quick-alias hop before following it: ``go`` ->
+    ``/snapshot`` -> ``/status`` answers the rename instead of running /status, and a cyclic alias
+    named after a retired command answers it instead of refusing the cycle."""
+    import json
+    import types
+
+    from gateway.session_commands import execute_command
+
+    (tmp_path / "config.yaml").write_text(json.dumps({"quick_commands": {
+        "go": {"type": "alias", "target": "/snapshot"},
+        "snapshot": {"type": "alias", "target": "/snapshot list"} if typed == "snapshot"
+        else {"type": "alias", "target": "/status"}}}), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    connection = types.SimpleNamespace(authority=_Authority(tmp_path), actor=None, subscriptions=set())
+    result = await execute_command(connection, types.SimpleNamespace(session_id="s"), {"command": f"/{typed}"})
+    assert result == {"type": "exec", "output": retired_command_notice("snapshot")}

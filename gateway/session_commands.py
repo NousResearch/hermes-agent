@@ -174,10 +174,12 @@ def _parse(params, dispatch):
 
 def _resolve_alias(name, arg):
     from gateway.run import _load_gateway_config
-    from hermes_cli.commands import resolve_command
+    from hermes_cli.commands import resolve_command, retired_command
     quick = _load_gateway_config().get('quick_commands') or {}
     seen = set()
-    while resolve_command(name) is None and name in quick:
+    # Each hop is checked before it is followed: a retired name ends the chain (no quick alias may
+    # claim it) so the caller answers its notice, even inside a cycle.
+    while resolve_command(name) is None and retired_command(name) is None and name in quick:
         if name in seen:
             raise AuthorityRefusal('invalid_params')
         seen.add(name)
@@ -443,10 +445,10 @@ def _refuse_unsupported(connection, ref, verdict, canonical, arg, definition):
             f'{canonical} {_first_word(arg)}') or refusal_hint(canonical, definition))
 
 
-def _notice_only(typed, name):
-    """The rename line for a retired typed name (no quick alias may claim it) or alias target, else None."""
+def _notice_only(name):
+    """The rename line for a retired name (no quick alias may claim it), else None."""
     from hermes_cli.commands import retired_command_notice
-    return retired_command_notice(typed) or retired_command_notice(name)
+    return retired_command_notice(name)
 
 
 async def execute_command(connection, ref, params, *, dispatch=False):
@@ -455,7 +457,6 @@ async def execute_command(connection, ref, params, *, dispatch=False):
     name, arg = _parse(params, dispatch)
     from hermes_cli.commands import resolve_command
     from hermes_cli.profiles import profile_matches_home
-    typed_name = name
     home = Path(authority.profile_id)
     if params.get('profile') and not profile_matches_home(params['profile'], home):
         raise AuthorityRefusal('profile_mismatch')
@@ -465,7 +466,7 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         with _profile_runtime_scope(home):
             return _resolve_alias(name, arg)
     name, arg = await asyncio.to_thread(resolve)
-    if (notice := _notice_only(typed_name, name)) is not None:
+    if (notice := _notice_only(name)) is not None:  # the typed name, or the hop the chain stopped at
         return {'type': 'exec', 'output': notice}
     definition = resolve_command(name)
     canonical = definition.name if definition else name

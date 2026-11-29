@@ -44,6 +44,7 @@ from hermes_cli.cli_enter_burst import RAPID_INPUT_ENTER_WINDOW_S as _RAPID_INPU
 from hermes_cli.cli_footer_split import FooterSplit
 from hermes_cli.cli_modal_mixin import ClarifyLine
 from hermes_cli.cli_panel import _Panel
+from hermes_cli.cli_tui.inline_commands import enter_inline_command
 from hermes_cli.cli_tui_wrap import _prefix_wrapped_rows, _wrap_rows
 from hermes_cli.gateway_connection import stop_newest_wait
 
@@ -1446,32 +1447,9 @@ class CLITuiMixin:
         buf.reset(append_to_history=True)
 
     def _tui_enter_inline_command(self, event, text: str, has_images: bool) -> bool:
-        """Run /model, /steer, /bg, /btw and mid-turn plugin commands at once; True when handled.
-
-        /model needs the prompt_toolkit terminal-handoff helpers of the interactive pickers.
-        /steer, /bg and /btw while the agent runs must not queue through _pending_input: the
-        process loop is blocked inside self.chat(), so they would only run after the foreground
-        turn — turning /steer into a next-turn message (defeating mid-run injection, #34569) and
-        starting the /bg side task after the turn it should run alongside (#75221). The
-        foreground turn is left alone: no interrupt, no steer. agent.steer() is thread-safe.
-        Every branch invalidates after reset: process_command() prints through patch_stdout and never
-        invalidates the app, so the cleared input area would keep showing the submitted text."""
-        if self._should_handle_model_command_inline(text, has_images=has_images):
-            if not self.process_command(text):
-                self._should_exit = True
-                if event.app.is_running:
-                    event.app.exit()
-        elif (self._should_handle_steer_command_inline(text, has_images=has_images)
-              or self._should_handle_background_command_inline(text, has_images=has_images)
-              or self._should_handle_stop_command_inline(text, has_images=has_images)):
-            self.process_command(text)
-        elif self._should_handle_plugin_command_inline(text, has_images=has_images):
-            self._run_plugin_command_beside_turn(text)
-        else:
-            return False
-        event.app.current_buffer.reset(append_to_history=True)
-        event.app.invalidate()
-        return True
+        """Run /model, /steer, /bg, /btw, /stop and mid-turn plugin commands at once (see
+        :mod:`hermes_cli.cli_tui.inline_commands`); True when handled."""
+        return enter_inline_command(self, event, text, has_images)
 
     def _tui_enter_while_busy(self, text: str, images: list, payload, mode: str | None = None) -> None:
         """Route a submission typed while the agent runs, per ``busy_input_mode``.

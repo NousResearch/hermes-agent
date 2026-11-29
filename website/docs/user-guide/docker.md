@@ -733,6 +733,16 @@ or install rebuilds them; the generation that held them is collected once it
 is a day old. Set `security.allow_lazy_installs: false` to refuse on-demand
 installs. The old `lazy-packages` overlay is not used.
 
+Before services start, the container also installs the catalog's default
+plugins (`default: true` entries) that `/opt/data` does not have yet, with a
+300-second cap. Start waits only for the kinds read once when a process starts
+(model and memory providers, tools, hooks, skills, commands). Default
+`category: platform` plugins install after them in the background while the
+gateway boots, and the running gateway starts each platform's adapter as its
+plugin lands, without a restart. The outcome of every install is in
+`/opt/data/logs/default-plugins.log`. A home with
+`security.allow_lazy_installs: false` fetches none of them.
+
 Image provenance lives at `/etc/hermes/image-provenance.json`, outside both the
 source and data mounts. The build stamp lives at `/opt/hermes/install-stamp.json`.
 A local build without a supplied stamp reports an unknown revision rather than

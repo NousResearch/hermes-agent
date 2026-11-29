@@ -44,8 +44,10 @@ Download the package for your platform from the
   symlinks (`~/.local/bin/`) and the background gateway remain usable after the
   AppImage exits. An extracted AppImage makes no copy and runs the payload in
   place (see the note below). A daily canary updates the Linux in-app updater
-  feeds only when both AppImages pass its install smoke; a stable release cut
-  with `--with linux` does so under the same condition once it publishes.
+  feeds only when both AppImages pass its install smoke. A stable release cut
+  with `--with linux` moves them only after it publishes, and only when the
+  stable sequencer's reconcile finds the receipt recording that both passed;
+  otherwise the stable feeds stay where they were.
 
 Bundled packages contain the agent, Python, supported dependencies, and prebuilt
 interfaces. First launch does not build that base runtime. Provider access and

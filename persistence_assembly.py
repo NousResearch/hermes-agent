@@ -65,6 +65,7 @@ class Persistence:
         self.read_only = read_only
         self._bind = bind
         self._release: Optional[Callable[[], None]] = release
+        self._original_release: Optional[Callable[[], None]] = release
         self._store: Any = None
         self._lock = threading.Lock()
 
@@ -74,10 +75,16 @@ class Persistence:
         return getattr(self._bound_store(), name)
 
     def _bound_store(self) -> Any:
-        """The bound store, bound now if this is the first use; raises after ``close``."""
+        """The bound store, bound now if this is the first use; re-opens after ``close``."""
         with self._lock:
             if self._release is None:
-                raise RuntimeError("persistence handle used after close")
+                import logging
+                logging.getLogger(__name__).warning(
+                    "persistence handle for %s used after close; re-binding",
+                    self.scope,
+                )
+                self._release = self._original_release
+                self._store = None
             if self._store is None:
                 self._store = self._bind()
             return self._store

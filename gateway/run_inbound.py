@@ -1146,8 +1146,7 @@ class GatewayInboundMixin(
         """Reply for a /command that is not built-in/plugin/skill; None when it is known."""
         from gateway.run import _check_unavailable_skill
         from hermes_cli.commands import GATEWAY_KNOWN_COMMANDS
-        # Known commands never need an unavailable-skill hint (which can require a cold scan); the
-        # name is re-normalized here because an alias target may have left the resolved def stale.
+        # Known: no unavailable-skill hint (a cold scan). Re-normalized: an alias target can leave the def stale.
         if command.replace("_", "-") in GATEWAY_KNOWN_COMMANDS:
             return None
         # Known-but-disabled or uninstalled skill → actionable guidance.

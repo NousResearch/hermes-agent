@@ -316,6 +316,18 @@ async def test_admin_runs_quick_command_when_gating_enabled():
     assert result == "quick-command-admin"
 
 
+@pytest.mark.asyncio
+async def test_allowed_user_runs_a_mixed_case_quick_command_by_its_folded_spelling():
+    """The access check sees the registered quick-command name the way the allowlist stores it
+    (lowercase), so a `Report_Now` quick command allowed as `report_now` runs from `/report-now`."""
+    runner = _make_runner(platform_extra={"allow_admin_from": ["111"], "user_allowed_commands": ["Report_Now"]})
+    runner.config.quick_commands = {"Report_Now": {"type": "exec", "command": "printf ran-report-now"}}
+
+    result = await runner._handle_message(_make_event("/report-now", _make_source(user_id="999")))
+
+    assert result == "ran-report-now"
+
+
 # ---------------------------------------------------------------------------
 # Running-agent fast-path gating — admin/user split must hold even when an
 # agent is already running. The fast-path block in _handle_message dispatches

@@ -262,7 +262,7 @@ class GatewayInboundHooksMixin:
             # them; apply the same admin/user policy to the raw typed name here.
             # The early gate above only fires for registry-known commands, so quick commands (never in the
             # registry) would otherwise reach this dispatch sink unchecked. (#44727)
-            _denied = self._check_slash_access(source, command)
+            _denied = self._check_slash_access(source, command.lower())  # the allowlist is stored lowercase
             if _denied is not None:
                 return True, _denied, command
             qtype = qcmd.get("type")

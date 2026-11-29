@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 """Extract fast text from local PDFs using liteparse.
 
-liteparse is an optional speed-first fallback for local PDFs when text and
-reading order matter more than rich markdown/table fidelity. Keep pymupdf4llm
-as the default for agent-ready markdown; use marker-pdf for scanned/OCR-heavy
-docs.
+liteparse is the light OCR path (native wheel, built-in Tesseract, CPU) and
+a Markdown fallback when pymupdf's tables or reading order come out scrambled.
+pymupdf stays the default for text PDFs; marker-pdf handles equations and
+scans liteparse misreads.
 
-Install:
-    uv add 'liteparse==2.10.1'                         # existing uv project
-    uv venv && uv pip install 'liteparse==2.10.1'      # standalone virtual environment
+Install into a side environment (never Hermes's own interpreter):
+    LP="$(hermes pm environment pdf-liteparse --requirement 'liteparse==2.19.0')"
+    "$LP" extract_liteparse.py document.pdf
 
 Usage:
-    python extract_liteparse.py document.pdf
-    python extract_liteparse.py document.pdf --pages 1-3
-    python extract_liteparse.py document.pdf --max-pages 5
-    python extract_liteparse.py document.pdf --ocr       # enable OCR (slower)
+    "$LP" extract_liteparse.py document.pdf
+    "$LP" extract_liteparse.py document.pdf --pages 1-3
+    "$LP" extract_liteparse.py document.pdf --max-pages 5
+    "$LP" extract_liteparse.py document.pdf --ocr       # enable OCR (slower)
 """
 
 from __future__ import annotations
@@ -73,12 +73,12 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         from liteparse import LiteParse
+        from liteparse.types import ParseError
     except ImportError:
         print(
-            "liteparse is not installed. In a uv project, run: "
-            "uv add 'liteparse==2.10.1'\n"
-            "For a standalone environment, run: "
-            "uv venv && uv pip install 'liteparse==2.10.1'",
+            "liteparse is not installed in this interpreter. Run the helper with: "
+            "LP=\"$(hermes pm environment pdf-liteparse --requirement 'liteparse==2.19.0')\" "
+            "&& \"$LP\" extract_liteparse.py ...",
             file=sys.stderr,
         )
         return 1
@@ -92,13 +92,16 @@ def main(argv: list[str] | None = None) -> int:
             quiet=not args.verbose,
         )
         result = parser.parse(args.pdf)
-    except Exception as exc:
+    except (ParseError, ValueError, OSError) as exc:
         print(f"liteparse failed: {exc}", file=sys.stderr)
         return 1
 
     text = getattr(result, "text", None)
-    if not isinstance(text, str) or not text.strip():
-        print("liteparse returned no text", file=sys.stderr)
+    # A page with no text layer renders as an empty fenced block, not "".
+    body = text.replace("```text", "").replace("```", "") if isinstance(text, str) else ""
+    if not body.strip():
+        hint = "" if args.ocr else " (image-only pages? rerun with --ocr)"
+        print(f"liteparse returned no text{hint}", file=sys.stderr)
         return 1
 
     print(text)

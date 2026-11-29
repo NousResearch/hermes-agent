@@ -423,7 +423,8 @@ Linux helper tests. Linux desktop AppImages build on canary tags and opt-in
 `--with linux` stable claims as diagnostic artifacts with a non-gating
 install-and-chat smoke; canary feeds publish via `publish-linux-updater` only
 when both arches pass smoke, and opt-in stable claims persist
-`linux-evidence.json` for post-publication feed reconciliation in
+`linux-evidence.json` under the same condition for post-publication feed
+reconciliation in
 `scripts/releases/sequencer.py`.
 
 Focused helper tests cannot establish all of these requirements:

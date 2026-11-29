@@ -58,12 +58,13 @@ The legacy `Hermes-Setup.dmg` bootstrap installer is built for Apple Silicon
 only, so on an Intel Mac it reports "not supported on this Mac".
 Linux desktop AppImages (`x86_64` on Ubuntu 22.04 / Debian 12 `glibc 2.35+`
 with optional CUDA/ROCm engines on `glibc 2.38+`; `arm64` on Ubuntu 24.04 /
-Debian 13 `glibc 2.39+`) are built and install-smoked on canary tags with live
-in-app updater feeds (`releases/linux/canary/canary-linux{,-arm64}.yml`).
-Stable releases include Linux AppImage feeds when cut with
-`release.py release --with linux` (`releases/linux/stable/stable-linux{,-arm64}.yml`);
-until Linux joins default release gating, default stable cuts leave Linux
-feeds unchanged and [`install.sh`](./installation.md#linux--macos--wsl2)
+Debian 13 `glibc 2.39+`) are built and install-smoked on canary tags. A canary
+updates the in-app updater feeds (`releases/linux/canary/canary-linux{,-arm64}.yml`)
+only when both architectures build and pass that smoke; otherwise the feeds keep
+the previous canary. A stable release cut with `release.py release --with linux`
+updates `releases/linux/stable/stable-linux{,-arm64}.yml` under the same
+condition, after the release publishes. Until Linux joins default release
+gating, default stable cuts leave Linux feeds unchanged and [`install.sh`](./installation.md#linux--macos--wsl2)
 remains the primary Linux installer.
 
 ## Unsupported

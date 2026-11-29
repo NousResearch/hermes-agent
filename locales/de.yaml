@@ -981,6 +981,11 @@ gateway:
     failed: "Fehler beim Exportieren der Sitzung: {error}"
   sessions:
     usage_search: "Verwendung: `/resume search <query>`"
+    listing_empty: "Keine Sitzungen gefunden.\nBenenne diesen Chat mit `/title Meine Sitzung` oder nutze `/resume full`, um unbenannte Sitzungen einzuschließen."
+    listing_current: "(aktuell)"
+    listing_footer_pick: "Fortsetzen: `{command} 1` (eine Nummer oben), `/resume <Titel>` oder `/resume <Sitzungs-ID>`."
+    listing_footer_ids: "Fortsetzen: `/resume <Titel>` oder `/resume <Sitzungs-ID>`."
+    listing_footer_more: "Mehr: `/resume all`, `/resume full`, `/resume search <Suchbegriff>`."
     all_requires_admin: "_Hinweis: `all` (chatübergreifende Auflistung) erfordert einen konfigurierten Administrator; es werden nur die Sitzungen dieses Chats angezeigt._"
     title_matching: "Sitzungen passend zu „{query}“"
     title_all: "Sitzungen"

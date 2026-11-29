@@ -981,6 +981,11 @@ gateway:
     failed: "匯出工作階段時發生錯誤：{error}"
   sessions:
     usage_search: "用法：`/resume search <query>`"
+    listing_empty: "找不到工作階段。\n使用 `/title 我的工作階段` 為此聊天命名，或使用 `/resume full` 包含未命名的工作階段。"
+    listing_current: "（目前）"
+    listing_footer_pick: "繼續：`{command} 1`（上方的編號）、`/resume <標題>` 或 `/resume <工作階段 ID>`。"
+    listing_footer_ids: "繼續：`/resume <標題>` 或 `/resume <工作階段 ID>`。"
+    listing_footer_more: "更多：`/resume all`、`/resume full`、`/resume search <查詢>`。"
     all_requires_admin: "_注意：`all`（跨聊天列表）需要已設定的管理員；目前僅顯示此聊天的工作階段。_"
     title_matching: "符合「{query}」的工作階段"
     title_all: "工作階段"

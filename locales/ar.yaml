@@ -981,6 +981,11 @@ gateway:
     failed: "خطأ أثناء تصدير الجلسة: {error}"
   sessions:
     usage_search: "الاستخدام: `/resume search <query>`"
+    listing_empty: "لم يتم العثور على جلسات.\nاستخدم `/title جلستي` لتسمية هذه المحادثة، أو `/resume full` لتضمين الجلسات غير المسماة."
+    listing_current: "(الحالية)"
+    listing_footer_pick: "للاستئناف: `{command} 1` (رقم من الأعلى)، أو `/resume <العنوان>` أو `/resume <معرّف الجلسة>`."
+    listing_footer_ids: "للاستئناف: `/resume <العنوان>` أو `/resume <معرّف الجلسة>`."
+    listing_footer_more: "المزيد: `/resume all`، `/resume full`، `/resume search <استعلام>`."
     all_requires_admin: "_ملاحظة: `all` (العرض عبر جميع المحادثات) يتطلب مشرفًا مُعدًّا؛ تُعرض جلسات هذه المحادثة فقط._"
     title_matching: "الجلسات المطابقة لـ “{query}”"
     title_all: "الجلسات"

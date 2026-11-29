@@ -981,6 +981,11 @@ gateway:
     failed: "导出会话出错：{error}"
   sessions:
     usage_search: "用法：`/resume search <查询词>`"
+    listing_empty: "未找到会话。\n使用 `/title 我的会话` 为此聊天命名，或使用 `/resume full` 包含未命名的会话。"
+    listing_current: "（当前）"
+    listing_footer_pick: "恢复：`{command} 1`（上方的编号）、`/resume <标题>` 或 `/resume <会话 ID>`。"
+    listing_footer_ids: "恢复：`/resume <标题>` 或 `/resume <会话 ID>`。"
+    listing_footer_more: "更多：`/resume all`、`/resume full`、`/resume search <查询词>`。"
     all_requires_admin: "_注意：`all`（跨聊天列表）需要配置管理员；当前仅显示本聊天的会话。_"
     title_matching: "匹配“{query}”的会话"
     title_all: "会话"

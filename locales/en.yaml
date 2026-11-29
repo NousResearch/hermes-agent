@@ -1021,6 +1021,11 @@ gateway:
 
   sessions:
     usage_search: "Usage: `/resume search <query>`"
+    listing_empty: "No sessions found.\nUse `/title My Session` to name this chat, or `/resume full` to include unnamed sessions."
+    listing_current: "(current)"
+    listing_footer_pick: "Resume: `{command} 1` (a number above), `/resume <title>` or `/resume <session id>`."
+    listing_footer_ids: "Resume: `/resume <title>` or `/resume <session id>`."
+    listing_footer_more: "More: `/resume all`, `/resume full`, `/resume search <query>`."
     all_requires_admin: "_Note: `all` (cross-chat listing) requires a configured admin; showing this chat's sessions only._"
     title_matching: "Sessions matching “{query}”"
     title_all: "Sessions"

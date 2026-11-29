@@ -1328,8 +1328,10 @@ class GatewaySessionCommandsMixin:
             title = t("gateway.sessions.title_matching", query=search_query)
         else:
             title = t("gateway.sessions.title_all" if include_unnamed else "gateway.sessions.title_named")
-        return format_gateway_session_listing(rows, include_source=cross_origin, title=title,
-                                              notice=scope_notice)
+        words = " ".join(word for word, on in (("all", allow_all), ("full", include_unnamed)) if on)
+        return format_gateway_session_listing(
+            rows, include_source=cross_origin, title=title, notice=scope_notice,
+            resume_command=None if search_query else f"/resume {words}".rstrip())
 
     # ----------------------------------------------------------------------- /branch
 

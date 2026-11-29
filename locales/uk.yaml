@@ -981,6 +981,11 @@ gateway:
     failed: "Помилка експорту сеансу: {error}"
   sessions:
     usage_search: "Використання: `/resume search <query>`"
+    listing_empty: "Сесій не знайдено.\nВикористайте `/title Моя сесія`, щоб назвати цей чат, або `/resume full`, щоб включити сесії без назви."
+    listing_current: "(поточна)"
+    listing_footer_pick: "Продовжити: `{command} 1` (номер вище), `/resume <назва>` або `/resume <id сесії>`."
+    listing_footer_ids: "Продовжити: `/resume <назва>` або `/resume <id сесії>`."
+    listing_footer_more: "Більше: `/resume all`, `/resume full`, `/resume search <запит>`."
     all_requires_admin: "_Примітка: `all` (список між чатами) потребує налаштованого адміністратора; показано лише сеанси цього чату._"
     title_matching: "Сеанси за запитом «{query}»"
     title_all: "Сеанси"

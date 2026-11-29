@@ -23,6 +23,8 @@ export function tuiOffersSlashCommand(
 }
 
 /** True when `command` is a registry command or alias (the catalog's `commands` names every one,
- *  messaging-only and hidden ones too): typed exactly, it is never prefix-expanded into another. */
+ *  messaging-only and hidden ones too) or a retired name (only in `retired`, which answers its
+ *  rename notice): typed exactly, it is never prefix-expanded into another. */
 export const isRegistrySlashCommand = (command: string, catalog: null | SlashCatalog): boolean =>
-  catalog?.commands?.[`/${commandName(command)}`] !== undefined
+  catalog?.commands?.[`/${commandName(command)}`] !== undefined ||
+  catalog?.retired?.[`/${commandName(command).replaceAll('_', '-')}`] !== undefined

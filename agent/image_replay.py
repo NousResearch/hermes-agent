@@ -192,6 +192,13 @@ _REPLAY_ROLES = ("user", "tool")
 _TOOL_IMAGE_EXT = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
 
 
+def keeps_sent_size(path: Path) -> bool:
+    """Whether *path* is a retained copy that ``vision.attach_max_dimension`` must leave alone: an image a tool
+    already sized (its scale note maps to those pixels), or one an API client sent inline, which went out as sent."""
+    digest = path.parent.name
+    return len(digest) == 64 and path.stem in (f"tool_{digest[:32]}", f"api_{digest[:32]}")
+
+
 def retain_tool_image(data_url: str) -> tuple[str, Optional[str]]:
     """Keep an image a tool hands the model so a turn rebuilt from the session DB can send it again.
 

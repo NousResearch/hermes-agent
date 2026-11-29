@@ -57,6 +57,13 @@ def resolve_embed_target_bytes() -> int:
     return min(max(target, _MIN_EMBED_TARGET_BYTES), _MAX_EMBED_TARGET_BYTES)
 
 
+def resolve_attach_max_dimension() -> int:
+    """``vision.attach_max_dimension``: long-edge pixel cap for attached images; 0 (off) when unset,
+    negative or not a whole number."""
+    raw = _cfg_vision("attach_max_dimension", default=0)
+    return max(raw, 0) if isinstance(raw, int) and not isinstance(raw, bool) else 0
+
+
 def resolve_repeat_cap() -> int:
     """Per-image embed cap for this session; 0 = unlimited.
 

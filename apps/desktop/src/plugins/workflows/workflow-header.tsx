@@ -38,7 +38,7 @@ export function WorkflowHeader({ options, draft, saved, dirty, busy, panel, open
       <input aria-label="Workflow name" value={draft.name} onChange={event => name(event.target.value)} />
       <button className="workflows-primary" type="button" disabled={busy || (!dirty && saved)} onClick={save}>Save</button>
       {saved && <DeleteWorkflow key={draft.id} busy={busy} remove={remove} />}
-      {(['test', 'schedule', 'history'] as const).map(item => <button key={item} type="button"
+      {(['test', 'history'] as const).map(item => <button key={item} type="button"
         aria-expanded={panel === item} onClick={() => toggle(item)}>{TRAY_LABEL[item]}</button>)}
     </div>}
   </header>

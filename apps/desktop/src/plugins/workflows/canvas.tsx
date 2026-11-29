@@ -4,7 +4,7 @@ import { MAX_ZOOM, MIN_ZOOM, useCanvasCamera } from './canvas-camera'
 import { CanvasDock, CanvasNavigation, draggedStep, STEP_DRAG_TYPE, type AddableStep } from './canvas-dock'
 import { formatScenario, graphBounds, MIN_NODE_HEIGHT, NODE_WIDTH, nodeHeight } from './canvas-layout'
 import type { HistoryCommands } from './draft-history'
-import { edgeKey, KIND_LABEL, ports, type Edge, type Position, position, type Run,
+import { edgeKey, isTrigger, KIND_LABEL, ports, type Edge, type Position, position, type Run,
   type Step, stepOutcome, stepTitle, type Workflow } from './model'
 
 interface CanvasProps {
@@ -69,7 +69,7 @@ export function Canvas({ scenario, selection, run, choose, move, add, connect, f
 
   /** Resolve a click or keyboard activation at the target end of an armed edge. */
   function select(step: Step) {
-    if (armed && step.kind !== 'trigger' && step.id !== armed.source) {
+    if (armed && !isTrigger(step.kind) && step.id !== armed.source) {
       connect({ ...armed, target: step.id })
       setArmed(undefined)
     } else {
@@ -196,8 +196,8 @@ function CanvasNode({ step, layout, status, selected, armed, zoom, select, move,
   const drag = useRef<{ start: Position; at: Position; next?: Position } | undefined>(undefined)
   const suppressClick = useRef(false)
   const { at, outlets, height } = layout
-  return <div className="workflows-node" data-workflow-target={step.kind !== 'trigger' ? step.id : undefined}
-    data-outcome={status?.status} data-connecting={Boolean(armed && armed.source !== step.id && step.kind !== 'trigger')}
+  return <div className="workflows-node" data-workflow-target={!isTrigger(step.kind) ? step.id : undefined}
+    data-outcome={status?.status} data-connecting={Boolean(armed && armed.source !== step.id && !isTrigger(step.kind))}
     style={{ left: at.x, top: at.y, width: NODE_WIDTH, height }}>
     <button type="button" className="workflows-node-card" aria-pressed={selected} title={status ? stepOutcome(status) : undefined}
       onPointerDown={event => {
@@ -227,7 +227,7 @@ function CanvasNode({ step, layout, status, selected, armed, zoom, select, move,
       onClick={() => { if (!suppressClick.current) select(); suppressClick.current = false }}>
       <span>{stepTitle(step)}</span><small>{status ? stepOutcome(status) : `${KIND_LABEL[step.kind]} · ${step.id}`}</small>
     </button>
-    {step.kind !== 'trigger' && <button className="workflows-port workflows-inlet" type="button"
+    {!isTrigger(step.kind) && <button className="workflows-port workflows-inlet" type="button"
       aria-label={`Input of ${stepTitle(step)}`} title="Input" onClick={select} />}
     {outlets.map((handle, index) => {
       const source = { source: step.id, sourceHandle: handle }

@@ -8,14 +8,15 @@ import { Canvas } from './canvas'
 import type { AddableStep } from './canvas-dock'
 import { Inspector } from './inspector'
 import { type EditOptions, stepEditOptions, useDraftHistory } from './draft-history'
-import { addStep, canConnect, compatibleTestPins, type Edge, newWorkflow, type Position, type Run, type ScriptSource, stepTitle,
-  type TestPin, type TestPins, type Workflow } from './model'
+import { addStep, canConnect, compatibleTestPins, isTrigger, type Edge, newWorkflow, type Position, type Run, type ScriptSource, type StepConfig, stepTitle,
+  testEntry, type TestPin, type TestPins, type Workflow } from './model'
 import { Connections } from './connections'
-import { WorkflowScheduleControls, WorkflowTestControls } from './execution-controls'
+import { WorkflowTestControls } from './execution-controls'
 import { RunPanel, useWorkflowRuns } from './run-panel'
 import { StepTest } from './step-test'
 import { StepTrayTabs, type TrayPanel, WorkflowTray } from './tray'
 import { WorkflowHeader } from './workflow-header'
+import { TriggerSettings } from './trigger-settings'
 
 interface PageProps { connection: string; profile: string }
 
@@ -36,14 +37,16 @@ export function WorkflowPage({ connection, profile }: PageProps) {
   const [runId, setRunId] = useState('')
   const [payload, setPayload] = useState('{}')
   const [testPins, setPins] = useState<TestPins>({})
-  const [schedule, setSchedule] = useState('')
+  const [testTrigger, setTestTrigger] = useState('')
   const [error, setError] = useState('')
   const [testError, setTestError] = useState<{ through?: string; message: string }>()
   const scenario = draft?.scenario
   const step = scenario?.steps.find(item => item.id === selection)
   const visiblePanel = panel === 'step' && !step ? null : panel
   const pins = useMemo(() => compatibleTestPins(scenario?.steps ?? [], testPins), [scenario?.steps, testPins])
-  const saved = collection.data?.some(item => item.id === draft?.id)
+  const saved = collection.data?.find(item => item.id === draft?.id)
+  const triggers = scenario?.steps.filter(item => isTrigger(item.kind)) ?? []
+  const startAt = testEntry(triggers, testTrigger)
   const runs = useWorkflowRuns(connection, profile, request, draft?.id, runId, step?.kind)
 
   const report = (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure))
@@ -62,7 +65,7 @@ export function WorkflowPage({ connection, profile }: PageProps) {
     setRunId('')
     setPayload('{}')
     setPins({})
-    setSchedule('')
+    setTestTrigger('')
     setError('')
     setTestError(undefined)
   }
@@ -100,7 +103,8 @@ export function WorkflowPage({ connection, profile }: PageProps) {
     let data: unknown
     try { data = JSON.parse(payload) } catch { throw new Error('Test payload must be valid JSON.') }
     const run = await request<Run>(`/${draft.id}/test-runs`, 'POST', {
-      document: dirty || !saved ? draft : undefined, payload: data, through, pins
+      document: dirty || !saved ? draft : undefined, payload: data, through, pins,
+      ...(!through && triggers.length > 1 && startAt ? { trigger: startAt } : {})
     })
     setRunId(run.id)
   }
@@ -126,6 +130,7 @@ export function WorkflowPage({ connection, profile }: PageProps) {
   function loadTestData(run: Run) {
     setPayload(JSON.stringify(run.payload, null, 2))
     setPins(compatibleTestPins(scenario?.steps ?? [], run.test?.pins ?? {}))
+    setTestTrigger(run.trigger ?? '')
     setTestError(undefined)
     notify({ kind: 'success', message: 'Run data loaded into the test editor' })
     setPanel('test')
@@ -150,13 +155,21 @@ export function WorkflowPage({ connection, profile }: PageProps) {
     graph(value => ({ ...value, edges: [...value.edges, edge] }))
   }
 
-  /** Register a scheduled job through the normal cron integration. */
-  function createSchedule() {
-    void perform(async () => {
-      const job = await request<{ name: string }>(`/${draft!.id}/schedule`, 'POST', { schedule })
-      setSchedule('')
-      notify({ kind: 'success', message: `Created scheduled job “${job.name}”` })
-    })
+  /** Update the selected step through the same undo history as canvas edits. */
+  function configure(config: StepConfig) {
+    if (!step) return
+    graph(value => ({
+      ...value, steps: value.steps.map(item => item.id === step.id ? { ...item, config } : item)
+    }), stepEditOptions(step, config))
+  }
+
+  /** Remove a node and its edges, then close the inspector. */
+  function removeStep() {
+    if (!step || (isTrigger(step.kind) && triggers.length === 1)) return
+    graph(value => ({ ...value, steps: value.steps.filter(item => item.id !== step.id),
+      edges: value.edges.filter(edge => edge.source !== step.id && edge.target !== step.id) }))
+    setSelection(triggers.find(item => item.id !== step.id)?.id ?? '')
+    setPanel(null)
   }
 
   return <main className="workflows-page" ref={root}>
@@ -178,6 +191,9 @@ export function WorkflowPage({ connection, profile }: PageProps) {
       <WorkflowTray panel={visiblePanel} close={() => setPanel(null)} stepTitle={panel === 'step' && step ? stepTitle(step) : undefined}>
         {panel === 'step' && step && <StepTrayTabs key={`${draft.id}:${step.id}`}
           settings={<Inspector step={step} connection={connection} profile={profile}
+            triggerSettings={<TriggerSettings step={step} workflow={draft.id} profile={profile} connection={connection}
+              stepSaved={Boolean(saved?.scenario.steps.some(item => item.id === step.id))} busy={busy} dirty={dirty}
+              request={request} change={configure} />}
             busy={busy} sourceRevision={history.sourceRevision}
             save={() => void perform(save)} edges={scenario.edges} exampleRun={runs.example} testPayload={payload} pins={pins}
             importScript={() => void perform(async () => {
@@ -188,14 +204,7 @@ export function WorkflowPage({ connection, profile }: PageProps) {
                   : item)
               }))
             })}
-            change={config => graph(value => ({
-              ...value, steps: value.steps.map(item => item.id === step.id ? { ...item, config } : item)
-            }), stepEditOptions(step, config))} remove={() => {
-              graph(value => ({ ...value, steps: value.steps.filter(item => item.id !== step.id),
-                edges: value.edges.filter(edge => edge.source !== step.id && edge.target !== step.id) }))
-              setSelection(scenario.steps.find(item => item.kind === 'trigger')!.id)
-              setPanel(null)
-            }} />}
+            change={configure} remove={triggers.length > 1 || !isTrigger(step.kind) ? removeStep : undefined} />}
           test={<StepTest step={step} run={runs.run}
             pin={Object.hasOwn(pins, step.id) ? pins[step.id] : undefined} disabled={busy}
             error={testError?.through === step.id ? testError.message : undefined}
@@ -204,9 +213,8 @@ export function WorkflowPage({ connection, profile }: PageProps) {
             graph(value => ({ ...value, edges }))
           } />} />}
         {panel === 'test' && <WorkflowTestControls payload={payload} setPayload={setPayload} pinCount={Object.keys(pins).length}
-          testError={testError?.through === undefined ? testError?.message : undefined} test={() => test()} busy={busy} />}
-        {panel === 'schedule' && <WorkflowScheduleControls expression={schedule} change={setSchedule}
-          create={createSchedule} unavailable={busy || dirty || !saved} />}
+          testError={testError?.through === undefined ? testError?.message : undefined} test={() => test()} busy={busy}
+          triggers={triggers} trigger={startAt} changeTrigger={setTestTrigger} />}
         {panel === 'history' && <RunPanel connection={connection} history={runs.history} request={request}
           runId={runId} run={runs.run} runError={runs.runError} refresh={runs.refresh} select={setRunId}
           loadTestData={loadTestData} report={report} />}

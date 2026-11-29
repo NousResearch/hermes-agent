@@ -1,16 +1,18 @@
 """The Desktop workflow editor and its run controls."""
 
+from cron.jobs import parse_schedule
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from typing import Any, Literal
 
 from hermes_cli.web_host_terminal import request_allowed as host_terminal_allowed
 from hermes_cli.web_models import CronJobCreate
-from hermes_cli.web_server_cron import _create_cron_job_sync
+from hermes_cli.web_server_cron import _call_cron_for_profile, _create_cron_job_sync, _mutate_cron_for_profile
+from hermes_cli.active_sessions import _FileLock
 from hermes_cli.web_server_profiles import _resolve_profile_dir
 from hermes_cli.workflows.graph import parse
 from hermes_cli.workflows.runner import dispatch, start
-from hermes_cli.workflows.schedule import prepare
+from hermes_cli.workflows.schedule import launcher_name, prepare
 from hermes_cli.workflows.steps import import_script
 from hermes_cli.workflows.store import Conflict, Store
 from hermes_constants import get_hermes_home
@@ -21,6 +23,7 @@ router = APIRouter(prefix="/api/workflows")
 class RunInput(BaseModel):
     """JSON input for a manual run. An omitted payload becomes null."""
     payload: Any = None
+    trigger: str | None = None
 
 
 class PinnedOutput(BaseModel):
@@ -117,7 +120,7 @@ def history(workflow: str, profile: str | None = None):
 def run(workflow: str, body: RunInput, profile: str | None = None):
     """Admit a manual run and return its durable snapshot before background execution."""
     try:
-        return start(_store(profile).root.parent, workflow, body.payload, "manual")[0]
+        return start(_store(profile).root.parent, workflow, body.payload, "manual", trigger=body.trigger)[0]
     except (KeyError, ValueError) as exc:
         _fail(exc)
 
@@ -130,7 +133,7 @@ def test_run(workflow: str, body: TestRunInput, request: Request, profile: str |
     store = _store(profile)
     try:
         state = store.admit_test(workflow, body.document, body.payload, body.through,
-                                 {key: pin.model_dump() for key, pin in body.pins.items()})
+                                 {key: pin.model_dump() for key, pin in body.pins.items()}, trigger=body.trigger)
     except (KeyError, ValueError) as exc:
         _fail(exc)
     dispatch(store.root.parent, state["id"])
@@ -169,6 +172,67 @@ def schedule(workflow: str, body: Schedule, profile: str | None = None):
     return _create_cron_job_sync(CronJobCreate(
         name=f"Workflow · {workflow}", schedule=body.schedule, script=filename,
         no_agent=True, deliver="local"), profile)
+
+
+def _saved_schedule(store: Store, workflow: str, trigger: str) -> str:
+    """Read the schedule from the saved trigger the operator is applying."""
+    step = parse(store.definition(workflow)).steps.get(trigger)
+    if step is None or step["kind"] != "schedule":
+        raise KeyError(trigger)
+    return step["config"]["schedule"].strip()
+
+
+def _schedule_status(job: dict | None, expression: str) -> dict | None:
+    """Compare the scheduler's normalized display without exposing its full job config."""
+    if job is None:
+        return None
+    try:
+        matches = job.get("schedule_display") == parse_schedule(expression)["display"]
+    except ValueError:
+        matches = False
+    return {"id": job["id"], "enabled": job["enabled"], "schedule_display": job.get("schedule_display"),
+            "matches": matches}
+
+
+def _linked_schedule(profile: str | None, filename: str) -> dict | None:
+    """Find the one operator-managed cron job using this trigger's launcher."""
+    jobs = [job for job in _call_cron_for_profile(profile, "list_jobs", include_disabled=True)
+            if job.get("no_agent") and job.get("script") == filename]
+    if len(jobs) > 1:
+        raise Conflict("This trigger has multiple jobs. Keep one in Scheduled Jobs before applying changes.")
+    return jobs[0] if jobs else None
+
+
+@router.get("/{workflow}/schedule/{trigger}")
+def schedule_details(workflow: str, trigger: str, profile: str | None = None):
+    """Read the installed job separately from the saved workflow draft."""
+    try:
+        expression = _saved_schedule(_store(profile), workflow, trigger)
+        installed = _linked_schedule(profile, launcher_name(workflow, trigger))
+        return _schedule_status(installed, expression)
+    except (KeyError, ValueError) as exc:
+        _fail(exc)
+
+
+@router.put("/{workflow}/schedule/{trigger}")
+def apply_schedule(workflow: str, trigger: str, profile: str | None = None):
+    """Create or update the job without duplicating it on retries."""
+    store = _store(profile)
+    try:
+        store.definition(workflow)
+        with _FileLock(store.root / ".triggers.lock"):
+            expression = _saved_schedule(store, workflow, trigger)
+            filename = prepare(store.root.parent, workflow, expression, trigger=trigger)
+            existing = _linked_schedule(profile, filename)
+            if existing is not None:
+                if _schedule_status(existing, expression)["matches"]:
+                    return existing
+                return _mutate_cron_for_profile(profile, "update_job", existing["id"], {"schedule": expression})
+            return _create_cron_job_sync(CronJobCreate(
+                name=f"Workflow · {workflow} · {trigger}", schedule=expression, script=filename,
+                no_agent=True, deliver="local"), profile)
+    except (KeyError, ValueError) as exc:
+        _fail(exc)
 
 
 @router.get("/{workflow}/scripts/{step_id}")

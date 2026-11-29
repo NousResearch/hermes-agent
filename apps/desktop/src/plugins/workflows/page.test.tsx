@@ -153,3 +153,42 @@ it('offers keyboard undo and redo while leaving focused text fields to native ed
     query.clear()
   }
 })
+
+it('configures triggers from their nodes and starts a test at the requested entry', async () => {
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  let saved: Workflow | undefined
+  request.mockClear()
+  request.mockImplementation(async ({ path, method, body }) => {
+    const route = path.split('?')[0]
+    if (route === '/api/workflows') {
+      if (method === 'PUT') saved = body
+      return method === 'PUT' ? saved : saved ? [saved] : []
+    }
+    if (route.includes('/schedule/')) return null
+    return route.endsWith('/test-runs') ? { id: 'test-run' } : []
+  })
+  const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
+  try {
+    fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add Schedule trigger step' }))
+    fireEvent.change(screen.getByLabelText('Cron schedule'), { target: { value: '0 12 * * *' } })
+    expect((screen.getByRole('button', { name: 'Apply schedule' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Add Webhook trigger step' }))
+    fireEvent.change(screen.getByLabelText('Webhook route'), { target: { value: 'application-intake' } })
+    expect(screen.getByText('/p/career/webhooks/application-intake')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Schedule workflow' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(saved?.scenario.steps.map(step => step.kind)).toEqual(['trigger', 'schedule', 'webhook']))
+    const webhook = saved!.scenario.steps[2]
+    fireEvent.click(screen.getByRole('button', { name: 'Test workflow' }))
+    fireEvent.change(screen.getByLabelText('Start at'), { target: { value: webhook.id } })
+    fireEvent.click(screen.getByRole('button', { name: 'Run workflow test' }))
+    await waitFor(() => expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      path: `/api/workflows/${saved!.id}/test-runs?profile=career`,
+      body: expect.objectContaining({ trigger: webhook.id })
+    })))
+  } finally {
+    view.unmount()
+    query.clear()
+  }
+})

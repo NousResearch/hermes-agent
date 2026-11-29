@@ -781,8 +781,12 @@ This is the same trust model that applies to everything the agent reads: web pag
 
 ## Route a signed webhook to a workflow
 
-Enable **Workflows** in Hermes Desktop’s plugin settings. Create and save a workflow,
-then copy its **Workflow ID** into a static webhook route in the gateway config.
+In Hermes Desktop or Hermes Webapp, open **Capabilities → Plugins** and enable
+**Workflows**. Add a **Webhook trigger** from the canvas toolbar and set its
+**Webhook route** name. Save the workflow, then use its **Workflow ID** and the
+same route name in a static signed route in the gateway config.
+The standalone UI served by `hermes dashboard` has its own Webhooks page. The
+workflow editor and run history are available in Hermes Webapp.
 
 ```yaml
 platforms:
@@ -798,7 +802,8 @@ platforms:
 ```
 
 Use the existing signing procedures above. The route can keep its event and payload
-filters and pre-run transform. The graph owns dispatch, so `workflow` cannot be combined
+filters and pre-run transform. Only the trigger with the matching route name starts. The graph owns dispatch,
+so `workflow` cannot be combined
 with `branches`, `coalesce`, `cron_job`, `deliver_only`, or an MCP subscription.
 For a named owner, set the route’s `profile` and use
 `/p/<profile>/webhooks/intake` on the gateway serving that profile.
@@ -826,10 +831,22 @@ Drag steps from the canvas dock, or select a step type there to add it. Drag an
 output port to another step to connect them. You can also select an output and
 then its destination, or use the step tray's **Connections** tab. Click a step to
 open its tray, where **Settings**, **Test**, and **Connections** each have their
-own tab. Save the graph for webhook and scheduled runs.
-**Create scheduled job**
-registers a script-only job in Scheduled Jobs. The job supplies a null payload,
-records a workflow run ID, and lets the gateway pick it up on its next maintenance tick.
+own tab. Save the graph for webhook and scheduled runs. Trigger nodes sit at the
+start of each branch and have only an output. Multiple triggers can connect to
+different branches or feed the same downstream step.
+
+- **Trigger** accepts manual runs and editor tests. Workflows that already use
+  schedules or signed webhook routes without dedicated nodes keep their saved entry.
+- **Schedule trigger** uses a cron expression such as `0 9 * * *`. Enter it in
+  the node settings, save the workflow, then select **Apply schedule**. This
+  creates a script-only job in **Scheduled Jobs**. Apply an edited expression
+  to update that job. The job starts this node with a null payload and records
+  the run ID for the gateway to pick up on its next maintenance tick. To
+  retire the trigger, pause or remove its job in **Scheduled Jobs** before
+  removing the node.
+- **Webhook trigger** accepts the JSON sent to its named signed route. The node
+  shows the endpoint path and Workflow ID to use in the gateway configuration.
+  See [Route a signed webhook to a workflow](#route-a-signed-webhook-to-a-workflow).
 
 - **Script** has a built-in editor with Python and JavaScript syntax highlighting.
   The step reads one JSON document on stdin and prints one JSON value to stdout.
@@ -860,8 +877,9 @@ records a workflow run ID, and lets the gateway pick it up on its next maintenan
 
 ### Test a workflow
 
-1. Enter a sample JSON value under **Test workflow**. Select **Run workflow test** to
-   run the whole graph, or open a step's **Test** tab and choose **Test through step** to run it and
+1. Enter a sample JSON value under **Test workflow**. If the graph has multiple
+   entries, choose a trigger under **Start at**. Select **Run workflow test** to
+   run the branch that starts there, or open a step's **Test** tab and choose **Test through step** to run it and
    the upstream steps that supply its input. Local Desktop and authorized Webapp
    connections can test unsaved edits.
 2. Open a step's **Test** tab to see its input, output, selected branch, and any

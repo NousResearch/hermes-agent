@@ -293,3 +293,42 @@ def test_full_editor_test_can_mock_approval_and_a_wait_without_affecting_schedul
     assert actual["status"] == "waiting"
     assert actual["nodes"]["review"]["status"] == "approval"
     assert "wait" not in actual["nodes"]
+
+
+def test_schedule_node_applies_one_job_and_starts_its_own_branch():
+    """An updated schedule changes its job rather than redirecting a different entry."""
+    from cron.scheduler import run_job
+    from hermes_cli import web_server
+
+    client = TestClient(web_server.app, headers={web_server._SESSION_HEADER_NAME: web_server._SESSION_TOKEN})
+    store = Store(get_hermes_home())
+    scheduled = step("daily", "schedule", schedule="0 9 * * *")
+    webhook = step("incoming", "webhook", route="jobs")
+    node = step("review", "approval", message="Review the intake?")
+    graph = document([scheduled, webhook, node], [edge("daily", "review")])
+    assert client.put("/api/workflows", json=graph).status_code == 200
+
+    url = "/api/workflows/workflow/schedule/daily"
+    assert client.get(url).json() is None
+    response = client.put(url)
+    assert response.status_code == 200, response.text
+    first = response.json()
+    assert client.put(url).json()["id"] == first["id"]
+    scheduled["config"]["schedule"] = "0 10 * * *"
+    assert client.put("/api/workflows", json=graph).status_code == 200
+    updated = client.put(url).json()
+    assert updated["id"] == first["id"]
+    assert updated["schedule_display"] == "0 10 * * *"
+
+    ok, _, output, failure = run_job(updated)
+    assert ok, failure
+    run_id = json.loads(output)["run_id"]
+    advance(get_hermes_home(), run_id)
+    run = store.read(run_id)
+    assert run["trigger"] == "daily"
+    assert run["nodes"]["daily"]["output"] is None
+    assert run["nodes"]["incoming"]["status"] == "skipped"
+    assert run["nodes"]["trigger"]["status"] == "skipped"
+    assert run["nodes"]["review"]["status"] == "approval"
+    legacy, _ = store.admit("workflow", None, "schedule")
+    assert legacy["trigger"] == "trigger"

@@ -10,7 +10,7 @@ from agent.memory_provider import spawn_context_thread
 from gateway.status import _try_acquire_file_lock
 from hermes_constants import get_hermes_home
 from . import steps
-from .graph import json_text, matches, parse
+from .graph import TRIGGERS, json_text, matches, parse
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -99,7 +99,7 @@ def _execute(home, state, step, data, cancelled, checkpoint):
     the session and submission with the same step.
     """
     kind, config = step["kind"], step.get("config", {})
-    if kind == "trigger":
+    if kind in TRIGGERS:
         return "out", data["payload"]
     if kind == "if":
         return ("true" if matches(config, data) else "false"), None
@@ -257,13 +257,14 @@ def recover() -> None:
         _launch(home, run_id)
 
 
-def start(home: Path, workflow: str, payload, source: str, delivery: str | None = None):
+def start(home: Path, workflow: str, payload, source: str, delivery: str | None = None,
+          *, trigger: str | None = None):
     """Admit a run and offer queued work to the local worker pool.
 
     Return the durable run and whether this call created it. A delivery retry
     returns the existing run, including when it has already finished.
     """
-    run, created = Store(home).admit(workflow, payload, source, delivery)
+    run, created = Store(home).admit(workflow, payload, source, delivery, trigger=trigger)
     if created or run["status"] == "queued":
         dispatch(home, run["id"])
     return run, created

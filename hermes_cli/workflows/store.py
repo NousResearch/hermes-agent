@@ -9,7 +9,7 @@ import sqlite3
 import time
 import uuid
 
-from .graph import identifier, json_text, parse
+from .graph import TRIGGERS, Graph, identifier, json_text, parse
 
 _TERMINAL = frozenset({"completed", "failed", "cancelled", "interrupted"})
 _SCHEMA = """
@@ -89,7 +89,8 @@ class Store:
             if not conn.execute("DELETE FROM definitions WHERE id=?", (workflow,)).rowcount:
                 raise KeyError(workflow)
 
-    def admit(self, workflow: str, payload, source: str, delivery: str | None = None) -> tuple[dict, bool]:
+    def admit(self, workflow: str, payload, source: str, delivery: str | None = None,
+              *, trigger: str | None = None) -> tuple[dict, bool]:
         """Snapshot the definition and persist a queued run in one transaction.
 
         When delivery is provided, use its source and delivery key as the run
@@ -107,9 +108,13 @@ class Store:
             found = conn.execute("SELECT document FROM definitions WHERE id=?", (workflow,)).fetchone()
             if found is None:
                 raise KeyError(workflow)
-            return self._insert(conn, run_id, json.loads(found[0]), payload, source), True
+            graph = parse(json.loads(found[0]))
+            selected, nodes = self._entry(graph, source, trigger)
+            return self._insert(conn, run_id, graph.document, payload, source,
+                                trigger=selected, nodes=nodes), True
 
-    def admit_test(self, workflow: str, document: dict | None, payload, through: str | None, pins: dict) -> dict:
+    def admit_test(self, workflow: str, document: dict | None, payload, through: str | None, pins: dict,
+                   *, trigger: str | None = None) -> dict:
         """Queue a saved graph or editor draft with fixtures without publishing anything."""
         identifier(workflow)
         json_text(payload)
@@ -124,12 +129,21 @@ class Store:
                 document = json.loads(found[0])
             graph = parse(document)
             for key, pin in pins.items():
-                if key not in graph.steps or graph.steps[key]["kind"] == "trigger" or pin["port"] not in graph.ports[key]:
+                if key not in graph.steps or graph.steps[key]["kind"] in TRIGGERS or pin["port"] not in graph.ports[key]:
                     raise ValueError(f"Invalid pinned output for step {key}")
-            included = graph.upstream(through) if through is not None else graph.steps.keys()
-            excluded = {key: {"status": "excluded"} for key in graph.steps if key not in included}
+            selected, nodes = self._entry(graph, "test", trigger, through)
             return self._insert(conn, uuid.uuid4().hex, document, payload, "test",
-                                nodes=excluded, test={"through": through, "pins": pins})
+                                trigger=selected, nodes=nodes, test={"through": through, "pins": pins})
+
+    @staticmethod
+    def _entry(graph: Graph, source: str, trigger: str | None, through: str | None = None) -> tuple[str, dict]:
+        """Checkpoint inactive trigger roots and steps outside an editor's partial test."""
+        selected = graph.trigger(source, trigger, through)
+        included = graph.upstream(through) if through is not None else graph.steps
+        nodes = {key: {"status": "skipped"} for key, step in graph.steps.items()
+                 if key != selected and step["kind"] in TRIGGERS}
+        nodes.update({key: {"status": "excluded"} for key in graph.steps if key not in included})
+        return selected, nodes
 
     @staticmethod
     def _insert(conn, run_id, document, payload, source, **fields):

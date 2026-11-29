@@ -9,6 +9,7 @@ import { ScriptEditor } from './script-editor'
 
 interface InspectorProps {
   step: Step
+  triggerSettings: ReactNode
   connection: string
   profile: string
   edges: Edge[]
@@ -16,7 +17,7 @@ interface InspectorProps {
   testPayload: string
   pins: TestPins
   change: (config: StepConfig) => void
-  remove: () => void
+  remove?: () => void
   importScript: () => void
   save: () => void
   busy: boolean
@@ -86,7 +87,7 @@ function Cases({ cases, change, options }: { cases: SwitchCase[]; change: (value
 }
 
 /** Select the configuration controls for the current step kind. */
-export function Inspector({ step, connection, profile, edges, exampleRun, testPayload, pins, change, remove, importScript,
+export function Inspector({ step, triggerSettings, connection, profile, edges, exampleRun, testPayload, pins, change, remove, importScript,
   save, busy, sourceRevision }: InspectorProps) {
   const config = step.config
   const options = useMemo(() => {
@@ -95,7 +96,9 @@ export function Inspector({ step, connection, profile, edges, exampleRun, testPa
     return { types, paths: [...types.keys()] }
   }, [step.kind, step.id, edges, testPayload, pins, exampleRun])
   const controls: Record<Step['kind'], () => ReactNode> = {
-    trigger: () => <p>Receives the run payload from a manual, signed webhook, or scheduled trigger.</p>,
+    trigger: () => <p>Starts a manual run or test. Existing schedules and webhooks can still use a workflow with this entry alone.</p>,
+    schedule: () => triggerSettings,
+    webhook: () => triggerSettings,
     script: () => <ScriptEditor config={config} change={change} importScript={importScript} save={save} busy={busy}
       sourceRevision={sourceRevision} />,
     if: () => <Condition predicate={config} change={predicate => change({ ...config, ...predicate })} options={options} />,
@@ -109,6 +112,6 @@ export function Inspector({ step, connection, profile, edges, exampleRun, testPa
   return <section className="workflows-inspector" aria-label="Step settings">
     <label>Step name<input value={config.title ?? ''} onChange={event => change({ ...config, title: event.target.value })} /></label>
     {controls[step.kind]()}
-    {step.kind !== 'trigger' && <button type="button" className="workflows-danger workflows-remove-step" onClick={remove}>Remove step</button>}
+    {remove && <button type="button" className="workflows-danger workflows-remove-step" onClick={remove}>Remove step</button>}
   </section>
 }

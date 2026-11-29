@@ -11,7 +11,8 @@ import re
 from typing import Any
 
 
-KINDS = frozenset({"trigger", "script", "if", "switch", "agent", "approval", "wait"})
+TRIGGERS = frozenset({"trigger", "schedule", "webhook"})
+KINDS = TRIGGERS | {"script", "if", "switch", "agent", "approval", "wait"}
 MAX_PAYLOAD_BYTES = 1024 * 1024
 MAX_SCRIPT_SOURCE_BYTES = 64 * 1024
 SCRIPT_EXTENSIONS = {"python": ".py", "javascript": ".js"}
@@ -43,6 +44,31 @@ class Graph:
     steps: dict[str, dict]
     incoming: dict[str, list[tuple[str, str]]]
     ports: dict[str, set[str]]
+
+    def trigger(self, source: str, selected: str | None, through: str | None = None) -> str:
+        """Resolve the entry node and preserve older externally triggered single-root graphs."""
+        included = self.upstream(through) if through is not None else self.steps
+        triggers = {key: self.steps[key]["kind"] for key in self.order
+                    if key in included and self.steps[key]["kind"] in TRIGGERS}
+        kind = source.split(":", 1)[0]
+        if selected is not None:
+            if selected not in triggers or kind not in ("manual", "test", triggers[selected]):
+                raise ValueError("The requested trigger does not start this run")
+            return selected
+        if kind == "webhook" and ":" in source:
+            route = source.split(":", 1)[1]
+            matches = [key for key in triggers if self.steps[key].get("config", {}).get("route") == route]
+            if len(matches) == 1:
+                return matches[0]
+            if any(candidate == "webhook" for candidate in triggers.values()):
+                raise ValueError("This webhook route is not connected to a workflow trigger")
+        preferred = "trigger" if kind in ("manual", "test", "schedule", "webhook") else kind
+        matches = [key for key, candidate in triggers.items() if candidate == preferred]
+        if len(matches) == 1:
+            return matches[0]
+        if len(triggers) == 1 and (kind in ("manual", "test") or next(iter(triggers.values())) == "trigger"):
+            return next(iter(triggers))
+        raise ValueError("Choose which workflow trigger starts this run")
 
     def upstream(self, target: str) -> set[str]:
         """Return the target and all predecessors that can contribute to its inputs."""
@@ -129,6 +155,9 @@ def _ports(kind: str, config: dict) -> set[str]:
         return {"out"}
     validators = {
         "trigger": (set(), lambda: True),
+        "schedule": ({"schedule"}, lambda: isinstance(config.get("schedule"), str)
+                     and 0 < len(config["schedule"].strip()) <= 120),
+        "webhook": ({"route"}, lambda: bool(identifier(config.get("route")))),
         "agent": ({"profile", "prompt"}, lambda: bool(identifier(config.get("profile")))
                   and isinstance(config.get("prompt"), str) and 0 < len(config["prompt"].strip()) <= 16000),
         "approval": ({"message"}, lambda: isinstance(config.get("message"), str)
@@ -191,15 +220,20 @@ def _connections(raw: list, ports: dict) -> tuple[dict, dict]:
 
 
 def _execution_order(steps: dict, incoming: dict, outgoing: dict) -> tuple[str, ...]:
-    """Order all steps from the single trigger.
+    """Order each connected component from its trigger nodes.
 
     A step reached through multiple edges enters the order only after every
     incoming edge is counted. Unvisited steps indicate a cycle.
     """
     roots = [key for key in steps if not incoming[key]]
-    triggers = [key for key, step in steps.items() if step["kind"] == "trigger"]
-    if len(roots) != 1 or roots != triggers:
-        raise ValueError("A workflow needs one trigger, with every step connected downstream")
+    triggers = [key for key, step in steps.items() if step["kind"] in TRIGGERS]
+    if not roots or roots != triggers:
+        raise ValueError("Every workflow branch must start at a trigger node")
+    if sum(steps[key]["kind"] == "trigger" for key in triggers) > 1:
+        raise ValueError("A workflow supports one manual trigger")
+    routes = [steps[key]["config"]["route"] for key in triggers if steps[key]["kind"] == "webhook"]
+    if len(routes) != len(set(routes)):
+        raise ValueError("Each webhook trigger needs its own route")
     ready, order = deque(roots), []
     remaining = {key: len(incoming[key]) for key in steps}
     while ready:

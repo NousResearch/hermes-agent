@@ -1,4 +1,5 @@
-export type StepKind = 'trigger' | 'script' | 'if' | 'switch' | 'agent' | 'approval' | 'wait'
+export type TriggerKind = 'trigger' | 'schedule' | 'webhook'
+export type StepKind = TriggerKind | 'script' | 'if' | 'switch' | 'agent' | 'approval' | 'wait'
 export type Operator = 'eq' | 'ne' | 'exists' | 'missing'
 export type ScriptLanguage = 'python' | 'javascript'
 
@@ -35,6 +36,8 @@ export type StepConfig = Partial<Predicate & ScriptSource> & {
   message?: string
   seconds?: number
   cases?: SwitchCase[]
+  schedule?: string
+  route?: string
 }
 
 export interface Position { x: number; y: number }
@@ -70,6 +73,7 @@ export interface RunNode {
 export interface Run extends RunSummary {
   definition: Workflow
   source: string
+  trigger?: string
   payload: unknown
   control?: string | null
   nodes: Record<string, RunNode>
@@ -113,6 +117,8 @@ export function stepOutcome(node?: RunNode): string {
 
 export const KIND_LABEL: Record<StepKind, string> = {
   trigger: 'Trigger',
+  schedule: 'Schedule trigger',
+  webhook: 'Webhook trigger',
   script: 'Script',
   if: 'If',
   switch: 'Switch',
@@ -125,12 +131,24 @@ const PREDICATE: Predicate = { path: 'payload.type', op: 'eq', value: 'example' 
 
 const CONFIG: Record<StepKind, (profile: string) => StepConfig> = {
   trigger: () => ({}),
+  schedule: () => ({ schedule: '0 9 * * *' }),
+  webhook: () => ({ route: 'intake' }),
   script: () => ({ language: 'python', source: SCRIPT_STARTERS.python }),
   if: () => ({ ...PREDICATE }),
   switch: () => ({ cases: [{ ...PREDICATE, id: 'case-1' }] }),
   agent: profile => ({ profile, prompt: '' }),
   approval: () => ({ message: '' }),
   wait: () => ({ seconds: 60 })
+}
+
+/** Entry nodes have an output and cannot receive a connection. */
+export function isTrigger(kind: StepKind): kind is TriggerKind {
+  return kind === 'trigger' || kind === 'schedule' || kind === 'webhook'
+}
+
+/** Use the requested entry if it still exists, then fall back to manual. */
+export function testEntry(triggers: Step[], requested: string): string {
+  return triggers.find(step => step.id === requested)?.id ?? triggers.find(step => step.kind === 'trigger')?.id ?? ''
 }
 
 /** Create a draft node whose ID stays stable as its display name and position change. */
@@ -164,7 +182,7 @@ export function ports(step: Step): string[] {
 export function compatibleTestPins(steps: Step[], pins: TestPins): TestPins {
   const active = new Map<string, TestPin>()
   for (const step of steps) {
-    if (step.kind === 'trigger' || !Object.hasOwn(pins, step.id)) continue
+    if (isTrigger(step.kind) || !Object.hasOwn(pins, step.id)) continue
     const pin = pins[step.id]
     if (ports(step).includes(pin.port)) active.set(step.id, pin)
   }

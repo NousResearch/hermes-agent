@@ -45,6 +45,7 @@ export function useWorkflowRuns(connection: string, profile: string, request: Wo
 export function RunPanel({ connection, request, history, runId, run, runError, refresh,
   select, loadTestData, report }: RunPanelProps) {
   const [busy, setBusy] = useState(false)
+  const trigger = run?.definition.scenario.steps.find(step => step.id === run.trigger)
 
   /** Apply a control request and refresh both the selected run and its history row. */
   async function control(action: string, step?: string) {
@@ -74,6 +75,7 @@ export function RunPanel({ connection, request, history, runId, run, runError, r
     {run && <>
       <div className="workflows-actions workflows-run-summary">
         <strong>{run.status}</strong><small>{run.source} · {run.id.slice(0, 12)}</small>
+        {trigger && <small>From {stepTitle(trigger)}</small>}
         {run.test?.through && <small>Through {run.definition.scenario.steps.find(step => step.id === run.test?.through)?.config.title
           || run.test.through}</small>}
         <button type="button" onClick={() => loadTestData(run)}>Use as test data</button>

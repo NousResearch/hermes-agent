@@ -3,10 +3,10 @@ import { Tabs as TabsPrimitive } from 'radix-ui'
 
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
-export type TrayPanel = 'step' | 'test' | 'schedule' | 'history'
+export type TrayPanel = 'step' | 'test' | 'history'
 
 export const TRAY_LABEL: Record<TrayPanel, string> = {
-  step: 'Step settings', test: 'Test workflow', schedule: 'Schedule workflow', history: 'Run history'
+  step: 'Step settings', test: 'Test workflow', history: 'Run history'
 }
 
 /** Slide a scrollable inspector over the canvas while keeping the workspace dimensions stable. */

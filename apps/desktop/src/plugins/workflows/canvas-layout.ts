@@ -1,4 +1,4 @@
-import { ports, position, type Position, type Step, type Workflow } from './model'
+import { isTrigger, ports, position, type Position, type Step, type Workflow } from './model'
 
 export const NODE_WIDTH = 154
 export const MIN_NODE_HEIGHT = 62
@@ -44,7 +44,7 @@ function rankedSteps({ steps, edges }: Scenario) {
 
   const pending = new Map(steps.map(step => [step.id, parents.get(step.id)!.size]))
   const order = steps.filter(step => pending.get(step.id) === 0)
-    .sort((left, right) => Number(right.kind === 'trigger') - Number(left.kind === 'trigger'))
+    .sort((left, right) => Number(isTrigger(right.kind)) - Number(isTrigger(left.kind)))
   const ranks = new Map<string, number>()
   for (const step of order) {
     const previous = [...parents.get(step.id)!]

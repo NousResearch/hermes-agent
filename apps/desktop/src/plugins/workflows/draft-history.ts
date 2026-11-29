@@ -6,7 +6,7 @@ import type { Step, StepConfig, Workflow } from './model'
 
 const HISTORY_LIMIT = 100
 const TYPING_WINDOW_MS = 600
-const TEXT_FIELDS = new Set(['title', 'source', 'prompt', 'message', 'path'])
+const TEXT_FIELDS = new Set(['title', 'source', 'prompt', 'schedule', 'route', 'message', 'path'])
 
 type Entry = { draft: Workflow; reframe?: boolean }
 export type EditOptions = { group?: string; reframe?: boolean }

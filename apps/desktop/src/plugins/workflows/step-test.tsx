@@ -1,6 +1,6 @@
 import { useState } from 'react'
 
-import { ports, type Run, type RunNode, type Step, stepInput, stepOutcome, type TestPin } from './model'
+import { isTrigger, ports, type Run, type RunNode, type Step, stepInput, stepOutcome, type TestPin } from './model'
 
 interface StepTestProps {
   step: Step
@@ -18,7 +18,7 @@ export function StepTest({ step, run, pin, error: submitError, disabled, test, c
   const [error, setError] = useState('')
   const node = run && Object.hasOwn(run.nodes, step.id) ? run.nodes[step.id] : undefined
   const handles = ports(step)
-  const canPin = step.kind !== 'trigger'
+  const canPin = !isTrigger(step.kind)
 
   /** Edit a pinned value, seed one from the latest result, or start with an empty object. */
   function edit() {

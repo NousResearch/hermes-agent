@@ -1,6 +1,6 @@
 import { useState } from 'react'
 
-import { canConnect, type Edge, edgeKey, ports, type Step, stepTitle, type Workflow } from './model'
+import { canConnect, type Edge, edgeKey, isTrigger, ports, type Step, stepTitle, type Workflow } from './model'
 
 interface ConnectionsProps {
   step: Step
@@ -14,7 +14,7 @@ export function Connections({ step, scenario, change }: ConnectionsProps) {
   const [target, setTarget] = useState('')
   const outputs = ports(step)
   const sourceHandle = outputs.includes(port) ? port : outputs[0]
-  const possible = scenario.steps.filter(item => item.id !== step.id && item.kind !== 'trigger')
+  const possible = scenario.steps.filter(item => item.id !== step.id && !isTrigger(item.kind))
   const destination = possible.find(item => item.id === target)
   const edges = scenario.edges.filter(edge => edge.source === step.id)
   const candidate = { source: step.id, target, sourceHandle }

@@ -689,3 +689,44 @@ def _resolve_child_runtime(
     if isinstance(child_max_tokens, int):
         kwargs["max_tokens"] = child_max_tokens
     return kwargs
+
+
+def bg_route_from_delegation(model: str, runtime_kwargs: dict,
+                             delegation_cfg: Optional[dict] = None) -> tuple:
+    """``/bg`` route override: ``delegation.model`` (optionally with its own
+    provider/base_url/api_key) OVER the session runtime, so a fire-and-forget
+    background prompt defaults to the operator's designated cheap child model
+    instead of silently inheriting an expensive interactive one.
+
+    Returns ``(model, runtime_kwargs)`` — the ORIGINAL pair whenever no
+    delegation route is configured or it fails to resolve (a /bg must never
+    fail to start because of a route preference). ``runtime_kwargs`` is copied,
+    never mutated.
+    """
+    cfg = delegation_cfg if delegation_cfg is not None else _load_config()
+    if not isinstance(cfg, dict):
+        return model, runtime_kwargs
+    dmodel = str(cfg.get("model") or "").strip()
+    if not dmodel:
+        return model, runtime_kwargs
+    try:
+        explicit = str(cfg.get("provider") or "").strip() or str(cfg.get("base_url") or "").strip()
+        if explicit:
+            bundle = _resolve_delegation_credentials(cfg, None)
+            if not bundle.get("api_key"):
+                raise ValueError("delegation endpoint resolved without api_key")
+            rt = dict(runtime_kwargs)
+            for k in ("provider", "base_url", "api_key", "api_mode", "request_overrides"):
+                if bundle.get(k) is not None:
+                    rt[k] = bundle[k]
+            if bundle.get("command"):
+                rt["command"], rt["args"] = bundle["command"], list(bundle.get("args") or [])
+                rt["credential_pool"] = None
+            rt["requested_provider"] = rt.get("provider")
+            logger.info("/bg routed via delegation: model=%s provider=%s", dmodel, rt.get("provider"))
+            return dmodel, rt
+        logger.info("/bg routed via delegation.model on the session endpoint: %s -> %s", model, dmodel)
+        return dmodel, dict(runtime_kwargs)
+    except Exception as exc:
+        logger.warning("delegation route for /bg failed (%s); keeping session model %s", exc, model)
+        return model, runtime_kwargs

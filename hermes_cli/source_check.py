@@ -80,7 +80,8 @@ def _guard_probe_run(argv, *, timeout: float, cwd=None, env=None):
     from hermes_cli._subprocess_compat import bounded_probe_run
 
     try:
-        result = bounded_probe_run(argv, timeout=timeout, cwd=cwd, env=env)
+        # owned: a caller that exits mid-probe (Desktop kills a slow `--version`) takes git with it.
+        result = bounded_probe_run(argv, timeout=timeout, cwd=cwd, env=env, owned=True)
     except (OSError, subprocess.SubprocessError):
         return None
     return None if result is None else result.returncode

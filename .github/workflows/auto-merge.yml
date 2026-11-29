@@ -1,0 +1,114 @@
+name: auto-merge
+
+# Opt-in auto-merge: only PRs carrying the `automerge` label are considered.
+# GitHub's native auto-merge needs branch protection, which this fork does not
+# have, so this workflow gates on the same conditions and merges directly.
+# No checkout: PR code is never executed with the write-scoped token.
+#
+# `pull_request_review_thread` is a webhook but not an Actions trigger, and
+# `check_suite` does not fire for suites created by Actions. The schedule is
+# therefore the real driver: it catches resolved threads and finished checks.
+
+on:
+  pull_request_target:
+    types: [labeled, unlabeled, synchronize, reopened, ready_for_review]
+  pull_request_review:
+    types: [submitted, dismissed]
+  check_suite:
+    types: [completed]
+  schedule:
+    - cron: '*/5 * * * *'
+
+permissions:
+  checks: read
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: automerge-${{ github.event.pull_request.number || github.event.check_suite.pull_requests[0].number || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    name: Merge when gate is green
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    steps:
+      - name: Check gate and merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          PR: ${{ github.event.pull_request.number || github.event.check_suite.pull_requests[0].number }}
+        run: |
+          set -euo pipefail
+
+          if [ -n "$PR" ]; then
+            prs=("$PR")
+          else
+            # Schedule run: walk every open PR that opted in.
+            mapfile -t prs < <(gh pr list --repo "$REPO" --state open --label automerge --json number --jq '.[].number')
+          fi
+
+          for PR in "${prs[@]}"; do
+            pr=$(gh pr view "$PR" --repo "$REPO" \
+              --json state,isDraft,labels,reviewDecision,mergeable,headRefOid --jq '.')
+            state=$(jq -r .state <<<"$pr")
+            draft=$(jq -r .isDraft <<<"$pr")
+            labels=$(jq -r '[.labels[].name] | join(" ")' <<<"$pr")
+            decision=$(jq -r '.reviewDecision // ""' <<<"$pr")
+            mergeable=$(jq -r '.mergeable // ""' <<<"$pr")
+            sha=$(jq -r .headRefOid <<<"$pr")
+
+            if [ "$state" != OPEN ] || [ "$draft" != false ]; then
+              echo "PR #$PR is closed or draft."
+              continue
+            fi
+            case " $labels " in
+              *" automerge "*) ;;
+              *) echo "PR #$PR has no automerge label. Skipping."; continue ;;
+            esac
+            case " $labels " in
+              *" DO NOT MERGE "*) echo "PR #$PR blocked by DO NOT MERGE label."; continue ;;
+            esac
+            if [ "$decision" != APPROVED ]; then
+              echo "PR #$PR reviewDecision=$decision. Need at least one approval."
+              continue
+            fi
+            if [ "$mergeable" != MERGEABLE ]; then
+              echo "PR #$PR mergeable=$mergeable. Not merging yet."
+              continue
+            fi
+
+            threads=$(gh api graphql \
+              -f query='query($owner:String!,$repo:String!,$pr:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$pr){reviewThreads(first:100){totalCount nodes{isResolved}}}}}' \
+              -f owner="$OWNER" -f repo="${REPO#*/}" -F pr="$PR" \
+              --jq '.data.repository.pullRequest.reviewThreads')
+            total=$(jq -r .totalCount <<<"$threads")
+            unresolved=$(jq '[.nodes[] | select(.isResolved == false)] | length' <<<"$threads")
+            if [ "$total" -gt 100 ]; then
+              echo "PR #$PR has more than 100 review threads; not merging automatically."
+              continue
+            fi
+            if [ "$unresolved" -ne 0 ]; then
+              echo "PR #$PR has $unresolved unresolved review thread(s)."
+              continue
+            fi
+
+            checks=$(gh api "repos/$REPO/commits/$sha/check-runs?per_page=100" \
+              --paginate --jq '.check_runs[] | select(.name != "auto-merge") | {status, conclusion}' \
+              | jq -s '.')
+            count=$(jq 'length' <<<"$checks")
+            if [ "$count" -eq 0 ]; then
+              echo "PR #$PR has no checks registered for $sha yet."
+              continue
+            fi
+            bad=$(jq '[.[] | select(.status != "completed" or (.conclusion != "success" and .conclusion != "neutral" and .conclusion != "skipped"))] | length' <<<"$checks")
+            if [ "$bad" -ne 0 ]; then
+              echo "PR #$PR has $bad check run(s) pending or failing."
+              continue
+            fi
+
+            echo "Gate green. Squash-merging PR #$PR."
+            gh pr merge "$PR" --repo "$REPO" --squash
+          done

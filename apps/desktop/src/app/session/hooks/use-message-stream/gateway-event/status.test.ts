@@ -184,7 +184,7 @@ describe('credits notice shared across sessions', () => {
 
   const depletedToasts = () => $notifications.get().filter(item => item.id === 'credits.depleted')
 
-  it("keeps the toast when one chat leaves Nous while another still raised it", () => {
+  it('keeps the toast when one chat leaves Nous while another still raised it', () => {
     handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED))
     handleStatusEvent(frame('notification.show', 'sess-b', DEPLETED))
     expect(depletedToasts()).toHaveLength(1)

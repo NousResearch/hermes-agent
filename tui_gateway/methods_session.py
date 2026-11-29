@@ -764,20 +764,17 @@ def _resume_guard(ctx: _Resume) -> dict | None:
 
 
 def _resume_reuse_live(ctx: _Resume, sid: str, session: dict) -> dict:
-    """Reattach an already-live session under the resume lock (held across the client-gone check,
-    transport attach and reap cancel so grace expiry is atomic). _live_session_payload ATTACHES this
-    caller alongside the client(s) already streaming instead of taking the slot from them."""
+    """Reattach an already-live session under the resume lock (_reattach_live_session), then project its history
+    after release, as session.activate does: a long transcript must not hold the lock another chat's send takes."""
     with _session_resume_lock:
-        return _resume_reuse_live_locked(ctx, sid, session)
+        if (refusal := _reattach_live_session(ctx.rid, sid, session)) is not None:
+            return refusal
+    return _resume_live_payload(ctx, sid, session)
 
 
-def _resume_reuse_live_locked(ctx: _Resume, sid: str, session: dict) -> dict:
-    """Reuse with _session_resume_lock already held (including the eager double-check)."""
-    if (refusal := _reattach_refusal(ctx.rid, sid, session)) is not None:
-        return refusal
-    _cancel_ws_orphan_reap(sid)  # unconditionally: the fast path must never race the reap Timer
+def _resume_live_payload(ctx: _Resume, sid: str, session: dict) -> dict:
+    """The reattached session's resume payload (the eager double-check builds it under its lock)."""
     payload = _live_session_payload(sid, session, cols=ctx.cols, touch=True, omit_messages=ctx.omit_messages,
-                                    transport=current_transport() or _stdio_transport,
                                     inline_images=ctx.inline_images)
     payload["resumed"] = ctx.target
     if ctx.defer_history:
@@ -903,7 +900,7 @@ def _resume_eager(ctx: _Resume) -> dict:
         if live is not None:
             with contextlib.suppress(Exception):
                 agent.close()
-            return _resume_reuse_live_locked(ctx, *live)
+            return _reattach_live_session(ctx.rid, *live) or _resume_live_payload(ctx, *live)
         try:
             with _profile_build_scope(ctx.profile_home):
                 _init_session(sid, ctx.target, agent, history, cols=ctx.cols, cwd=ctx.profile_resume_cwd, session_db=ctx.db,

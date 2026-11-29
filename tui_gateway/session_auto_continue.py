@@ -244,12 +244,19 @@ def _interrupt_busy_session(sid: str, session: dict, agent: Any) -> None:
     threading.Thread(target=interrupt, daemon=True, name=f"busy-interrupt-{sid}").start()
 
 
+def _try_active_steer(agent: Any, text: str) -> bool:
+    """The inline agent can close steer intake before the session's running flag clears."""
+    steer = getattr(type(agent), "steer_active_turn", None)
+    return steer(agent, text) if steer is not None else agent.steer(text)
+
+
 def _ac_try_correction(rid, session: dict, agent: Any, method: str, plain_text: str, status: str) -> dict | None:
     """Apply ``agent.<method>(plain_text)`` (steer/redirect); on acceptance record the correction, scrub stale
     self-duplicates so the live turn's original text is not re-fired after settle, and return the ``status`` reply.
     None → caller falls through to the queue path."""
     try:
-        if not getattr(agent, method)(plain_text):
+        accepted = _try_active_steer(agent, plain_text) if method == "steer" else agent.redirect(plain_text)
+        if not accepted:
             return None
     except Exception:
         return None

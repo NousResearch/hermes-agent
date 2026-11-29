@@ -958,6 +958,16 @@ def _reattach_refusal(rid, sid: str, session: dict) -> dict | None:
     return None
 
 
+def _reattach_live_session(rid, sid: str, session: dict) -> dict | None:
+    """Under ``_session_resume_lock``: the client-gone check, reap cancel and transport attach are atomic with
+    grace expiry. Attaches this caller beside the client(s) already streaming; None once attached, else the refusal."""
+    if (refusal := _reattach_refusal(rid, sid, session)) is None:
+        _cancel_ws_orphan_reap(sid)  # unconditionally: the fast path must never race the reap Timer
+        with session.get("history_lock") or contextlib.nullcontext():
+            _rebind_live_transport(sid, session, current_transport() or _stdio_transport)
+    return refusal
+
+
 def _rebind_live_transport(sid: str, session: dict, transport: Transport) -> None:
     """Attach a live peer without displacing existing subscribers (caller holds ``history_lock``).
     Subagent control authority needs no bookkeeping here: it resolves against ``session["transport"]``

@@ -293,27 +293,31 @@ def _apply_compute_host_metadata_mirror(session: dict, frame: dict | None) -> No
 
 
 def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict) -> None:
-    with session["history_lock"]:
-        _compute_host_adopt_frame_meta(session, frame)
-        session["running"] = False
-        session["last_active"] = time.time()
-        _clear_inflight_turn(session)
-        session.pop("_compute_host_open_request", None)
-    # The isolated turn carried the queued model switch to the compute host, whose
-    # turn thread applied it. Clear the server-side stash so it isn't re-forwarded
-    # (kept on error so the fail-open in-process path can still apply it).
-    if frame.get("type") != "turn.error":
-        session.pop("pending_model_switch", None)
-    if frame.get("type") == "turn.error":
-        message = str(frame.get("message") or "compute host turn failed")
-        _emit("message.complete", sid, {"text": f"Error: {message}", "status": "error"})
-    _apply_compute_host_metadata_mirror(session, frame)
-    # Settlement of a turn whose session was closed mid-flight: the real lease was held for it.
-    _release_deferred_active_session_lease(session)
-    info = _compute_host_session_info(session)
-    if not frame.get("session_info_emitted"):
-        _emit("session.info", sid, info)
-    _drain_queued_prompt(rid, sid, session)
+    done = object()  # this turn's follow-up hand-off: a queued user prompt stays ahead of notifications until drained
+    try:
+        with session["history_lock"]:
+            _compute_host_adopt_frame_meta(session, frame)
+            _hand_off_turn_followups(session, done)
+            session["last_active"] = time.time()
+            _clear_inflight_turn(session)
+            session.pop("_compute_host_open_request", None)
+        # The isolated turn carried the queued model switch to the compute host, whose
+        # turn thread applied it. Clear the server-side stash so it isn't re-forwarded
+        # (kept on error so the fail-open in-process path can still apply it).
+        if frame.get("type") != "turn.error":
+            session.pop("pending_model_switch", None)
+        if frame.get("type") == "turn.error":
+            message = str(frame.get("message") or "compute host turn failed")
+            _emit("message.complete", sid, {"text": f"Error: {message}", "status": "error"})
+        _apply_compute_host_metadata_mirror(session, frame)
+        # Settlement of a turn whose session was closed mid-flight: the real lease was held for it.
+        _release_deferred_active_session_lease(session)
+        info = _compute_host_session_info(session)
+        if not frame.get("session_info_emitted"):
+            _emit("session.info", sid, info)
+        _drain_queued_prompt(rid, sid, session)
+    finally:
+        _end_turn_followups(session, done)
 
 
 def _submit_prompt_to_compute_host(

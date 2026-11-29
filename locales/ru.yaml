@@ -937,18 +937,6 @@ gateway:
     unknown_subcommand: "Неизвестная подкоманда /memory. Доступно: pending, approve <id>, reject <id>, approval <on|off>."
   approvals:
     admin_only: "Менять постоянный режим одобрений могут только администраторы шлюза."
-  heartbeat:
-    unavailable: "Heartbeat недоступен (нет сеанса)."
-    paused: "⏸ Heartbeat приостановлен: {prompt}"
-    none_set: "Heartbeat не задан."
-    no_resume: "Нет heartbeat для возобновления."
-    resumed: "▶ Heartbeat возобновлён (каждые {interval}): {prompt}"
-    cleared: "✓ Heartbeat удалён."
-    usage: "Использование: /heartbeat every <интервал> <промпт>  (например, /heartbeat every 10m Проверь CI)\nТакже: /heartbeat status | pause | resume | clear"
-    interval_too_small: "Интервал слишком мал — минимум {min_seconds} с."
-    prompt_required: "Использование: /heartbeat every <интервал> <промпт> — промпт обязателен."
-    invalid_prefix: "Недопустимый heartbeat"
-    set: "♥ Heartbeat задан (каждые {interval}): {prompt}\nСрабатывает как обычный ход, когда сеанс простаивает и интервал истёк. Живёт, пока работает шлюз — для постоянных расписаний используйте `hermes cron`."
   refine:
     unavailable: "Уточнение недоступно (нет сеанса)."
     nothing_yet: "Пока нечего уточнять — сначала отправьте сообщение."
@@ -1588,8 +1576,6 @@ slash:
     description: "Вставить сообщение после следующего вызова инструмента, не прерывая работу"
   goal:
     description: "Задать постоянную цель, над которой Hermes работает между ходами до её достижения"
-  heartbeat:
-    description: "Задать повторяющийся промпт, который возвращается в этот сеанс при простое"
   refine:
     description: "Проанализировать этот разговор сейчас и сохранить уроки в память/навыки"
   review:
@@ -3074,20 +3060,6 @@ cli:
       remote_gateway: "/browser connect и /browser disconnect управляют браузером Chromium на хосте шлюза — доступно только при подключении к локальному шлюзу."
       checking: "Проверка удалённой отладки браузера Chromium по адресу {url}..."
       status_gateway_default: "🌐 Браузер: стандартный браузер шлюза (нет активного CDP-подключения)"
-    heartbeat:
-      label: "Heartbeat"
-      paused: "⏸ Heartbeat приостановлен: {prompt}"
-      none_set: "Heartbeat не задан."
-      none_to_resume: "Нет heartbeat для возобновления."
-      resumed: "▶ Heartbeat возобновлён (каждые {interval}): {prompt}"
-      cleared: "✓ Heartbeat очищен."
-      usage: "Использование: /heartbeat every <интервал> <промпт>   (например, /heartbeat every 10m Проверь CI)"
-      usage_also: "Также: /heartbeat status | pause | resume | clear"
-      interval_too_small: "Интервал слишком мал — минимум {min_seconds}с."
-      prompt_required: "Использование: /heartbeat every <интервал> <промпт> — промпт обязателен."
-      invalid_label: "Недопустимый heartbeat"
-      set: "♥ Heartbeat задан (каждые {interval}): {prompt}"
-      set_note: "Срабатывает как обычный ход, когда сеанс простаивает и интервал истёк. Управление: /heartbeat pause | resume | clear; живёт только пока работает этот процесс Hermes — для постоянных расписаний используйте `hermes cron`."
     refine:
       nothing_yet: "Пока нечего уточнять — сначала отправьте сообщение."
       empty: "Пока нечего уточнять — разговор пуст."

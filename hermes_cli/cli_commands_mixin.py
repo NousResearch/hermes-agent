@@ -1427,7 +1427,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             return gateway_browser(self, connection, word, rest.strip())
         handler(self, rest.strip())
 
-    # ---- /heartbeat, /refine, /review -----------------------------------------------------
+    # ---- /refine, /review -----------------------------------------------------
     def _session_manager(self, getter, label: str):
         """The session-scoped manager from ``getter()``, or None after the standard dim
         "<label> unavailable (no active session)." line."""
@@ -1435,60 +1435,6 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if mgr is None:
             _cp(_dim_line(_t("shared.unavailable_no_session", label=label)))
         return mgr
-
-    def _handle_heartbeat_command(self, cmd: str) -> None:
-        """Dispatch /heartbeat: set / status / pause / resume / clear. ``/heartbeat every 10m <prompt>``
-        sets the session's one recurring instruction, injected as a normal user turn when due.
-        Session-scoped and in-process — use `hermes cron` for durable schedules."""
-        from hermes_cli.heartbeat import format_interval
-        arg = _command_arg(cmd)
-        lower = arg.lower()
-        mgr = self._session_manager(self._get_heartbeat_manager, _t("heartbeat.label"))
-        if mgr is None:
-            return
-        if not arg or lower == "status":
-            _cp(f"  {mgr.status_line()}")
-        elif lower == "pause":
-            state = mgr.pause()
-            _cp(f"  {_t('heartbeat.paused', prompt=state.prompt)}" if state
-                else _dim_line(_t("heartbeat.none_set")))
-        elif lower == "resume":
-            state = mgr.resume()
-            if state is None:
-                _cp(_dim_line(_t("heartbeat.none_to_resume")))
-            else:
-                self._start_heartbeat_watchdog()
-                _cp(f"  {_t('heartbeat.resumed', interval=format_interval(state.interval_seconds), prompt=state.prompt)}")
-        elif lower in {"clear", "stop", "off"}:
-            _cp(f"  {_t('heartbeat.cleared')}" if mgr.clear() else _dim_line(_t("heartbeat.none_set")))
-        else:
-            self._heartbeat_set(mgr, arg)
-
-    def _heartbeat_set(self, mgr, arg: str) -> None:
-        """Set: ``/heartbeat every 10m <prompt>`` (also accepts ``10m <prompt>``)."""
-        from hermes_cli.heartbeat import parse_interval, format_interval
-        tokens = arg.split(None, 2)
-        interval = None
-        prompt = ""
-        if tokens and tokens[0].lower() == "every" and len(tokens) >= 2:
-            interval = parse_interval(f"every {tokens[1]}")
-            prompt = tokens[2] if len(tokens) > 2 else ""
-        elif tokens:
-            interval = parse_interval(tokens[0])
-            prompt = arg[len(tokens[0]):].strip() if interval and interval > 0 else ""
-        if interval is None:
-            return _cp(f"  {_t('heartbeat.usage')}", _dim_line(_t("heartbeat.usage_also")))
-        if interval < 0:
-            from hermes_cli.heartbeat import MIN_INTERVAL_SECONDS
-            return _cp(f"  {_t('heartbeat.interval_too_small', min_seconds=MIN_INTERVAL_SECONDS)}")
-        if not prompt.strip():
-            return _cp(f"  {_t('heartbeat.prompt_required')}")
-        state = _attempt(_t("heartbeat.invalid_label"), ValueError, mgr.set, prompt, interval)
-        if state is _FAILED:
-            return
-        self._start_heartbeat_watchdog()
-        _cp(f"  {_t('heartbeat.set', interval=format_interval(state.interval_seconds), prompt=state.prompt)}",
-            _dim_line(_t("heartbeat.set_note")))
 
     def _handle_refine_command(self, cmd: str) -> None:
         """Dispatch /refine — run the memory/skill review fork on demand (same machinery as the
@@ -1560,12 +1506,12 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
     def _handle_loop_command(self, cmd: str) -> None:
         """Dispatch /loop — recurring in-session wakeups: ``/loop [interval] <prompt> [--times N]
         [--until <cond>]`` starts one; ``status | pause | resume | stop`` control it."""
-        arg = _command_arg(cmd)
-        mgr = self._session_manager(self._get_loop_manager, _t("loop.label"))
-        if mgr is None:
+        if (mgr := self._session_manager(self._get_loop_manager, _t("loop.label"))) is None:
             return
         from hermes_cli.loops import dispatch_loop_command
-        result = dispatch_loop_command(mgr, arg)
+        result = dispatch_loop_command(mgr, _command_arg(cmd), heartbeat=self._get_heartbeat_manager())
+        if result.get("heartbeat") == "resume":  # /loop resume woke the session's /heartbeat
+            self._start_heartbeat_watchdog()
         for line in (result.get("output") or "").splitlines():
             _cp(f"  {line}")
         if result.get("created"):

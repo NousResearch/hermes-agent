@@ -189,8 +189,9 @@ class GatewayLoopManager(_Remote):
     is_due = _Local.is_due
     del _Local
 
-    def set(self, prompt, *, interval_seconds=None, times=0, until="", route=None):
-        return self._rpc("set", prompt, interval_seconds=interval_seconds, times=times, until=until)
+    def set(self, prompt, *, interval_seconds=None, times=0, until="", route=None, forever=False, later=False):
+        return self._rpc("set", prompt, interval_seconds=interval_seconds, times=times, until=until,
+                         forever=forever, later=later)
 
     def pause(self, reason="user-paused"):
         return self._rpc("pause", reason=reason)

@@ -937,18 +937,6 @@ gateway:
     unknown_subcommand: "Bilinmeyen /memory alt komutu. Kullanın: pending, approve <id>, reject <id>, approval <on|off>."
   approvals:
     admin_only: "Kalıcı onay modunu yalnızca gateway yöneticileri değiştirebilir."
-  heartbeat:
-    unavailable: "Heartbeat kullanılamıyor (oturum yok)."
-    paused: "⏸ Heartbeat duraklatıldı: {prompt}"
-    none_set: "Ayarlı heartbeat yok."
-    no_resume: "Sürdürülecek heartbeat yok."
-    resumed: "▶ Heartbeat sürdürüldü (her {interval}): {prompt}"
-    cleared: "✓ Heartbeat temizlendi."
-    usage: "Kullanım: /heartbeat every <interval> <prompt>  (örn. /heartbeat every 10m CI'ı kontrol et)\nAyrıca: /heartbeat status | pause | resume | clear"
-    interval_too_small: "Aralık çok küçük — en az {min_seconds} sn olmalı."
-    prompt_required: "Kullanım: /heartbeat every <interval> <prompt> — istem zorunludur."
-    invalid_prefix: "Geçersiz heartbeat"
-    set: "♥ Heartbeat ayarlandı (her {interval}): {prompt}\nBu oturum boştayken ve aralık dolduğunda normal bir tur olarak tetiklenir. Gateway çalıştığı sürece yaşar — kalıcı zamanlamalar için `hermes cron` kullanın."
   refine:
     unavailable: "Refine kullanılamıyor (oturum yok)."
     nothing_yet: "Henüz iyileştirilecek bir şey yok — önce bir mesaj gönderin."
@@ -1588,8 +1576,6 @@ slash:
     description: "Sonraki araç çağrısından sonra kesintisiz bir mesaj ekle"
   goal:
     description: "Hermes'in ulaşılana dek turlar boyunca çalışacağı kalıcı bir hedef belirle"
-  heartbeat:
-    description: "Boşta kalınca bu oturuma yeniden giren yinelenen bir istem ayarla"
   refine:
     description: "Bu konuşmayı şimdi incele ve dersleri bellek/skill'lere kaydet"
   review:
@@ -3074,20 +3060,6 @@ cli:
       remote_gateway: "/browser connect ve /browser disconnect ağ geçidi ana makinesindeki bir Chromium tarayıcısını yönetir — yalnızca yerel ağ geçidine bağlıyken kullanılabilir."
       checking: "{url} adresinde Chromium tarayıcısı uzaktan hata ayıklaması denetleniyor..."
       status_gateway_default: "🌐 Tarayıcı: ağ geçidinin varsayılan tarayıcı arka ucu (canlı CDP bağlantısı yok)"
-    heartbeat:
-      label: "Heartbeat'ler"
-      paused: "⏸ Heartbeat duraklatıldı: {prompt}"
-      none_set: "Ayarlı heartbeat yok."
-      none_to_resume: "Sürdürülecek heartbeat yok."
-      resumed: "▶ Heartbeat sürdürüldü (her {interval}): {prompt}"
-      cleared: "✓ Heartbeat temizlendi."
-      usage: "Kullanım: /heartbeat every <interval> <prompt>   (örn. /heartbeat every 10m CI'ı kontrol et)"
-      usage_also: "Ayrıca: /heartbeat status | pause | resume | clear"
-      interval_too_small: "Aralık çok küçük — en az {min_seconds}s olmalıdır."
-      prompt_required: "Kullanım: /heartbeat every <interval> <prompt> — istem zorunludur."
-      invalid_label: "Geçersiz heartbeat"
-      set: "♥ Heartbeat ayarlandı (her {interval}): {prompt}"
-      set_note: "Oturum boşta olduğunda ve aralık dolduğunda normal bir tur olarak tetiklenir. Yönetmek için /heartbeat pause | resume | clear; yalnızca bu Hermes süreci çalıştığı sürece geçerlidir — kalıcı zamanlamalar için `hermes cron` kullanın."
     refine:
       nothing_yet: "Henüz iyileştirilecek bir şey yok — önce bir mesaj gönderin."
       empty: "Henüz iyileştirilecek bir şey yok — konuşma boş."

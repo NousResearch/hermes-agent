@@ -951,18 +951,6 @@ gateway:
     unknown_subcommand: "Ismeretlen /memory alparancs. Használható: pending, approve <id>, reject <id>, approval <on|off>."
   approvals:
     admin_only: "A tartós jóváhagyási módot csak az átjáró adminjai módosíthatják."
-  heartbeat:
-    unavailable: "A szívverés nem érhető el (nincs munkamenet)."
-    paused: "⏸ Szívverés szüneteltetve: {prompt}"
-    none_set: "Nincs szívverés beállítva."
-    no_resume: "Nincs folytatható szívverés."
-    resumed: "▶ Szívverés folytatva ({interval} időközönként): {prompt}"
-    cleared: "✓ Szívverés törölve."
-    usage: "Használat: /heartbeat every <interval> <prompt>  (pl. /heartbeat every 10m Nézd meg a CI-t)\nTovábbi: /heartbeat status | pause | resume | clear"
-    interval_too_small: "Túl kicsi időköz — a minimum {min_seconds} s."
-    prompt_required: "Használat: /heartbeat every <interval> <prompt> — a prompt megadása kötelező."
-    invalid_prefix: "Érvénytelen szívverés"
-    set: "♥ Szívverés beállítva ({interval} időközönként): {prompt}\nNormál körként fut le, amikor ez a munkamenet üresjáratban van, és letelt az időköz. Csak amíg az átjáró fut — tartós ütemezéshez használd a `hermes cron` parancsot."
   refine:
     unavailable: "A finomítás nem érhető el (nincs munkamenet)."
     nothing_yet: "Még nincs mit finomítani — küldj először egy üzenetet."
@@ -1605,8 +1593,6 @@ slash:
     description: "Üzenet beszúrása a következő eszközhívás után, megszakítás nélkül"
   goal:
     description: "Állandó cél beállítása, amin a Hermes körökön át dolgozik, amíg el nem éri"
-  heartbeat:
-    description: "Ismétlődő prompt beállítása, ami tétlenség esetén újra belép a munkamenetbe"
   refine:
     description: "A beszélgetés átnézése most, és a tanulságok mentése a memóriába/skillekbe"
   review:
@@ -3091,20 +3077,6 @@ cli:
       remote_gateway: "A /browser connect és /browser disconnect egy Chromium böngészőt kezel az átjáró gépén — csak helyi átjáróval érhető el."
       checking: "A Chromium böngésző távoli hibakeresésének ellenőrzése: {url}..."
       status_gateway_default: "🌐 Böngésző: az átjáró alapértelmezett böngésző-háttere (nincs élő CDP-kapcsolat)"
-    heartbeat:
-      label: "Szívverések"
-      paused: "⏸ Szívverés szüneteltetve: {prompt}"
-      none_set: "Nincs beállított szívverés."
-      none_to_resume: "Nincs folytatható szívverés."
-      resumed: "▶ Szívverés folytatva ({interval} időközzel): {prompt}"
-      cleared: "✓ Szívverés törölve."
-      usage: "Használat: /heartbeat every <interval> <prompt>   (pl. /heartbeat every 10m Nézd meg a CI-t)"
-      usage_also: "Továbbá: /heartbeat status | pause | resume | clear"
-      interval_too_small: "Túl kicsi időköz — a minimum {min_seconds}s."
-      prompt_required: "Használat: /heartbeat every <interval> <prompt> — a prompt megadása kötelező."
-      invalid_label: "Érvénytelen szívverés"
-      set: "♥ Szívverés beállítva ({interval} időközzel): {prompt}"
-      set_note: "Normál körként fut le, amikor a munkamenet tétlen és letelt az időköz. Kezelés: /heartbeat pause | resume | clear; csak addig él, amíg ez a Hermes folyamat fut — tartós ütemezéshez használd a `hermes cron` parancsot."
     refine:
       nothing_yet: "Még nincs mit finomítani — küldj először egy üzenetet."
       empty: "Még nincs mit finomítani — a beszélgetés üres."

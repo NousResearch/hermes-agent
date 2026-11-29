@@ -1,4 +1,4 @@
-"""Autonomy-loop gateway commands: /goal, /heartbeat, /loop, /refine, /review.
+"""Autonomy-loop gateway commands: /goal, /loop, /refine, /review.
 Bound onto ``GatewayRunner`` through ``GatewaySlashCommandsMixin``."""
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ def _mgr_call(prefix: str, fn, *args, errors=(RuntimeError, ValueError)):
 
 
 class GatewayGoalCommandsMixin:
-    """Autonomy-loop gateway commands: /goal, /heartbeat, /loop, /refine, /review."""
+    """Autonomy-loop gateway commands: /goal, /loop, /refine, /review."""
 
     async def _handle_goal_command(self, event: MessageEvent) -> str:
         from hermes_cli.goal_command import dispatch_goal_command, is_subgoal_form
@@ -116,60 +116,6 @@ class GatewayGoalCommandsMixin:
                 self._enqueue_fifo(quick_key, turn, adapter)
         except Exception as exc:
             logger.debug("goal %s failed: %s", label, exc)
-
-    async def _handle_heartbeat_command(self, event: MessageEvent) -> str:
-        """Handle /heartbeat (mirror of the CLI handler): the session's one recurring re-entry
-        prompt. The gateway-wide poller injects due heartbeats through the adapter FIFO as
-        ordinary user turns, so alternation and caching hold."""
-        from hermes_cli.heartbeat import parse_interval, format_interval, MIN_INTERVAL_SECONDS
-        args = (event.get_command_args() or "").strip()
-        lower = args.lower()
-        mgr, _session_entry = await self._get_heartbeat_manager_for_event(event)
-        if mgr is None:
-            return t("gateway.heartbeat.unavailable")
-        quick_key = self._session_key_for_source(event.source) if event.source else None
-
-        def _watch():
-            if quick_key and event.source is not None:
-                self._register_heartbeat_watch(quick_key, event.source, mgr.session_id)
-
-        if not args or lower == "status":
-            return mgr.status_line()
-        if lower == "pause":
-            state = mgr.pause()
-            return t("gateway.heartbeat.paused", prompt=state.prompt) if state else t("gateway.heartbeat.none_set")
-        if lower == "resume":
-            state = mgr.resume()
-            if state is None:
-                return t("gateway.heartbeat.no_resume")
-            _watch()
-            return t("gateway.heartbeat.resumed", interval=format_interval(state.interval_seconds), prompt=state.prompt)
-        if lower in {"clear", "stop", "off"}:
-            had = mgr.clear()
-            if quick_key:
-                self._unregister_heartbeat_watch(quick_key)
-            return t("gateway.heartbeat.cleared") if had else t("gateway.heartbeat.none_set")
-
-        # Set: `/heartbeat every 10m <prompt>` (also accepts `10m <prompt>`).
-        tokens = args.split(None, 2)
-        interval, prompt = None, ""
-        if tokens[0].lower() == "every" and len(tokens) >= 2:
-            interval = parse_interval(f"every {tokens[1]}")
-            prompt = tokens[2] if len(tokens) > 2 else ""
-        else:
-            interval = parse_interval(tokens[0])
-            prompt = args[len(tokens[0]):].strip() if interval and interval > 0 else ""
-        if interval is None:
-            return t("gateway.heartbeat.usage")
-        if interval < 0:
-            return t("gateway.heartbeat.interval_too_small", min_seconds=MIN_INTERVAL_SECONDS)
-        if not prompt.strip():
-            return t("gateway.heartbeat.prompt_required")
-        state, err = _mgr_call(t("gateway.heartbeat.invalid_prefix"), mgr.set, prompt, interval, errors=(ValueError,))
-        if err:
-            return err
-        _watch()
-        return t("gateway.heartbeat.set", interval=format_interval(state.interval_seconds), prompt=state.prompt)
 
     def _idle_cached_agent_or_error(self, event: MessageEvent, verb: str):
         """``(session_key, cached_agent, None)`` for /refine and /review, or ``(_, _, error_text)``:
@@ -307,7 +253,14 @@ class GatewayGoalCommandsMixin:
                 route = {k: v for k, v in route.items() if v}
         except Exception:
             route = {}
-        result = dispatch_loop_command(mgr, (event.get_command_args() or "").strip(), route=route)
+        from hermes_cli.heartbeat import HeartbeatManager
+        result = dispatch_loop_command(mgr, (event.get_command_args() or "").strip(), route=route,
+                                       heartbeat=HeartbeatManager(session_id=sid))
+        quick_key = self._session_key_for_source(event.source) if event.source else None
+        if quick_key and result.get("heartbeat") == "resume":
+            self._register_heartbeat_watch(quick_key, event.source, sid)
+        elif quick_key and result.get("heartbeat") in {"stop", "clear", "cancel", "off"}:
+            self._unregister_heartbeat_watch(quick_key)
         output = result.get("output") or ""
         if result.get("created") and _quiet_bool(lambda: goal_blocks_loop_tick(mgr.session_id)):
             output += t("gateway.loop.goal_defers_note")

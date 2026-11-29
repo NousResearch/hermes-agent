@@ -937,18 +937,6 @@ gateway:
     unknown_subcommand: "أمر فرعي غير معروف لـ /memory. استخدم: pending أو approve <id> أو reject <id> أو approval <on|off>."
   approvals:
     admin_only: "لا يمكن تغيير وضع الموافقة الدائم إلا لمشرفي البوّابة."
-  heartbeat:
-    unavailable: "النبض غير متاح (لا توجد جلسة)."
-    paused: "⏸ أُوقف النبض مؤقتًا: {prompt}"
-    none_set: "لم يُضبط أي نبض."
-    no_resume: "لا يوجد نبض لاستئنافه."
-    resumed: "▶ استُؤنف النبض (كل {interval}): {prompt}"
-    cleared: "✓ تم مسح النبض."
-    usage: "الاستخدام: /heartbeat every <interval> <prompt>  (مثال: /heartbeat every 10m Check CI)\nأيضًا: /heartbeat status | pause | resume | clear"
-    interval_too_small: "الفاصل الزمني صغير جدًا — الحد الأدنى {min_seconds} ثانية."
-    prompt_required: "الاستخدام: /heartbeat every <interval> <prompt> — المطالبة مطلوبة."
-    invalid_prefix: "نبض غير صالح"
-    set: "♥ تم ضبط النبض (كل {interval}): {prompt}\nيُنفَّذ كدور عادي كلما كانت هذه الجلسة خاملة وانقضى الفاصل الزمني. يستمر ما دامت البوّابة تعمل — استخدم `hermes cron` للجداول الدائمة."
   refine:
     unavailable: "التحسين غير متاح (لا توجد جلسة)."
     nothing_yet: "لا شيء لتحسينه بعد — أرسل رسالة أولًا."
@@ -1588,8 +1576,6 @@ slash:
     description: "إدراج رسالة بعد استدعاء الأداة التالي دون مقاطعة"
   goal:
     description: "تعيين هدف دائم يعمل عليه Hermes عبر الأدوار حتى تحقيقه"
-  heartbeat:
-    description: "تعيين مطالبة متكررة تعود إلى هذه الجلسة عند الخمول"
   refine:
     description: "مراجعة هذه المحادثة الآن وحفظ الدروس في الذاكرة/المهارات"
   review:
@@ -3074,20 +3060,6 @@ cli:
       remote_gateway: "‏/browser connect و /browser disconnect يديران متصفحًا من عائلة Chromium على مضيف البوابة — متاح فقط عند الاتصال ببوابة محلية."
       checking: "جارٍ التحقق من التصحيح عن بُعد لمتصفح Chromium على {url}..."
       status_gateway_default: "🌐 المتصفح: الواجهة الافتراضية لمتصفح البوابة (لا يوجد اتصال CDP مباشر)"
-    heartbeat:
-      label: "النبضات"
-      paused: "⏸ تم إيقاف النبض مؤقتًا: {prompt}"
-      none_set: "لم يُضبط أي نبض."
-      none_to_resume: "لا يوجد نبض لاستئنافه."
-      resumed: "▶ تم استئناف النبض (كل {interval}): {prompt}"
-      cleared: "✓ تم مسح النبض."
-      usage: "الاستخدام: /heartbeat every <interval> <prompt>   (مثال: /heartbeat every 10m تحقّق من CI)"
-      usage_also: "أيضًا: /heartbeat status | pause | resume | clear"
-      interval_too_small: "الفاصل الزمني قصير جدًا — الحد الأدنى {min_seconds} ثانية."
-      prompt_required: "الاستخدام: /heartbeat every <interval> <prompt> — المطالبة مطلوبة."
-      invalid_label: "نبض غير صالح"
-      set: "♥ تم ضبط النبض (كل {interval}): {prompt}"
-      set_note: "يعمل كدور عادي كلما كانت الجلسة خاملة وانقضى الفاصل الزمني. استخدم /heartbeat pause | resume | clear للإدارة؛ يبقى فقط ما دامت عملية Hermes هذه تعمل — استخدم `hermes cron` للجداول الدائمة."
     refine:
       nothing_yet: "لا شيء لتحسينه بعد — أرسل رسالة أولًا."
       empty: "لا شيء لتحسينه بعد — المحادثة فارغة."

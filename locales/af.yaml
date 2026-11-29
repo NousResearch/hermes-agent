@@ -937,18 +937,6 @@ gateway:
     unknown_subcommand: "Onbekende /memory-subopdrag. Gebruik: pending, approve <id>, reject <id>, approval <on|off>."
   approvals:
     admin_only: "Slegs gateway-administrateurs kan die permanente goedkeuringsmodus verander."
-  heartbeat:
-    unavailable: "Hartklop onbeskikbaar (geen sessie nie)."
-    paused: "⏸ Hartklop gepouseer: {prompt}"
-    none_set: "Geen hartklop gestel nie."
-    no_resume: "Geen hartklop om te hervat nie."
-    resumed: "▶ Hartklop hervat (elke {interval}): {prompt}"
-    cleared: "✓ Hartklop verwyder."
-    usage: "Gebruik: /heartbeat every <interval> <prompt>  (bv. /heartbeat every 10m Kontroleer CI)\nOok: /heartbeat status | pause | resume | clear"
-    interval_too_small: "Interval te klein — minimum is {min_seconds}s."
-    prompt_required: "Gebruik: /heartbeat every <interval> <prompt> — die prompt is verpligtend."
-    invalid_prefix: "Ongeldige hartklop"
-    set: "♥ Hartklop gestel (elke {interval}): {prompt}\nVuur as 'n gewone beurt af wanneer hierdie sessie ledig is en die interval verstreke is. Bestaan slegs terwyl die gateway loop — gebruik `hermes cron` vir blywende skedules."
   refine:
     unavailable: "Verfyn onbeskikbaar (geen sessie nie)."
     nothing_yet: "Nog niks om te verfyn nie — stuur eers 'n boodskap."
@@ -1588,8 +1576,6 @@ slash:
     description: "Voeg 'n boodskap ná die volgende gereedskapsoproep in sonder om te onderbreek"
   goal:
     description: "Stel 'n staande doelwit waaraan Hermes oor beurte heen werk totdat dit bereik is"
-  heartbeat:
-    description: "Stel 'n herhalende prompt wat hierdie sessie weer binnegaan wanneer dit ledig is"
   refine:
     description: "Hersien hierdie gesprek nou en stoor lesse in geheue/vaardighede"
   review:
@@ -3074,20 +3060,6 @@ cli:
       remote_gateway: "/browser connect en /browser disconnect bestuur 'n Chromium-blaaier op die gateway-gasheer — slegs beskikbaar wanneer aan 'n plaaslike gateway gekoppel."
       checking: "Kontroleer Chromium-blaaier se afstandontfouting by {url}..."
       status_gateway_default: "🌐 Blaaier: die gateway se verstek-blaaier (geen lewendige CDP-verbinding nie)"
-    heartbeat:
-      label: "Hartklopte"
-      paused: "⏸ Hartklop gepouseer: {prompt}"
-      none_set: "Geen hartklop gestel nie."
-      none_to_resume: "Geen hartklop om te hervat nie."
-      resumed: "▶ Hartklop hervat (elke {interval}): {prompt}"
-      cleared: "✓ Hartklop verwyder."
-      usage: "Gebruik: /heartbeat every <interval> <prompt>   (bv. /heartbeat every 10m Kontroleer CI)"
-      usage_also: "Ook: /heartbeat status | pause | resume | clear"
-      interval_too_small: "Interval te klein — minimum is {min_seconds}s."
-      prompt_required: "Gebruik: /heartbeat every <interval> <prompt> — die prompt is verpligtend."
-      invalid_label: "Ongeldige hartklop"
-      set: "♥ Hartklop gestel (elke {interval}): {prompt}"
-      set_note: "Vuur as 'n gewone beurt af wanneer die sessie ledig is en die interval verstryk het. Bestuur met /heartbeat pause | resume | clear; bestaan net solank hierdie Hermes-proses loop — gebruik `hermes cron` vir blywende skedules."
     refine:
       nothing_yet: "Nog niks om te verfyn nie — stuur eers 'n boodskap."
       empty: "Nog niks om te verfyn nie — die gesprek is leeg."

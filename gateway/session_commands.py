@@ -224,7 +224,7 @@ async def _run_runner_command(runner, live, name, arg, kind, shell):
     if kind == 'exec':
         if not shell:
             return t('gateway.quick_command.no_command', command=name)
-        refused = runner._check_slash_access(live.source, name)
+        refused = runner._check_slash_access(live.source, name.lower())  # the allowlist is stored lowercase
         if refused:
             return refused
         from gateway.session_policy import policy_for_source

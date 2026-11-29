@@ -260,6 +260,12 @@
       ]
     },
     {
+      "source": "plugins/index.md § Price a main-endpoint call with the key Hermes uses",
+      "entries": [
+        "agent.aux_accounting:main_endpoint_pricing_key"
+      ]
+    },
+    {
       "source": "plugins/index.md § Send the Hermes User-Agent header",
       "entries": [
         "hermes_cli.version_info:hermes_user_agent"

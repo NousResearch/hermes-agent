@@ -1470,6 +1470,23 @@ def wait_before_retry(response, fallback=5.0):
     time.sleep(fallback if seconds is None else seconds)
 ```
 
+### Price a main-endpoint call with the key Hermes uses
+
+Hermes prices a model on a custom OpenAI-compatible endpoint from that endpoint's `/models` list,
+and a keyed endpoint (LiteLLM, vLLM with `--api-key`) answers that list only with its key. A plugin
+that prices a call itself, such as an observability exporter, gets the same key Hermes' own pricing
+sends from `agent.aux_accounting.main_endpoint_pricing_key(base_url)`. It returns the key only when
+`base_url` is the configured main endpoint (`model.base_url`), so a saved key never goes to another
+host. It returns `None` when a credential source (`key_cmd`) owns that endpoint or when config cannot
+be read, so price without a key then. Call it per request: it reads the served profile's config.
+
+```python
+from agent.aux_accounting import main_endpoint_pricing_key
+
+def pricing_key(base_url):
+    return main_endpoint_pricing_key(base_url) or ""
+```
+
 ### Send the Hermes User-Agent header
 
 `hermes_cli.version_info.hermes_user_agent(product)` returns `<product>/<Hermes version>`, for

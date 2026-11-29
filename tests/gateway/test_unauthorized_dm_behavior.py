@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from gateway.config import GatewayConfig, Platform, PlatformConfig
-from gateway.platforms.event import MessageEvent
+from gateway.platforms.event import FILTERED, MessageEvent
 from gateway.session import SessionSource
 
 
@@ -233,7 +233,7 @@ async def test_unauthorized_dm_pairs_by_default(monkeypatch):
         )
     )
 
-    assert result is None
+    assert result is FILTERED
     runner.pairing_store.generate_code.assert_called_once_with(
         "whatsapp",
         "15551234567@s.whatsapp.net",
@@ -253,7 +253,7 @@ async def test_unauthorized_bot_dm_is_never_offered_a_pairing_code(monkeypatch):
 
     result = await runner._handle_message(_make_event(Platform.WHATSAPP, jid, jid, is_bot=True))
 
-    assert result is None
+    assert result is FILTERED
     runner.pairing_store.generate_code.assert_not_called()
     adapter.send.assert_not_awaited()
 
@@ -279,7 +279,7 @@ async def test_unauthorized_whatsapp_dm_can_be_ignored(monkeypatch):
         )
     )
 
-    assert result is None
+    assert result is FILTERED
     runner.pairing_store.generate_code.assert_not_called()
     adapter.send.assert_not_awaited()
 
@@ -309,7 +309,7 @@ async def test_signal_with_allowlist_ignores_unauthorized_dm(monkeypatch):
         _make_event(Platform.SIGNAL, "+15559999999", "+15559999999")  # not in allowlist
     )
 
-    assert result is None
+    assert result is FILTERED
     runner.pairing_store.generate_code.assert_not_called()
     adapter.send.assert_not_awaited()
 
@@ -329,7 +329,7 @@ async def test_telegram_with_allowlist_ignores_unauthorized_dm(monkeypatch):
         _make_event(Platform.TELEGRAM, "999999999", "999999999")
     )
 
-    assert result is None
+    assert result is FILTERED
     runner.pairing_store.generate_code.assert_not_called()
     adapter.send.assert_not_awaited()
 
@@ -349,7 +349,7 @@ async def test_global_allowlist_ignores_unauthorized_dm(monkeypatch):
         _make_event(Platform.SIGNAL, "+15559999999", "+15559999999")
     )
 
-    assert result is None
+    assert result is FILTERED
     runner.pairing_store.generate_code.assert_not_called()
     adapter.send.assert_not_awaited()
 
@@ -414,7 +414,7 @@ async def test_unauthorized_dm_decline_sends_once_then_stays_silent(monkeypatch)
     jid = "15551234567@s.whatsapp.net"
     runner.pairing_store.has_recent_decline.return_value = False
 
-    assert await runner._handle_message(_make_event(Platform.WHATSAPP, jid, jid)) is None
+    assert await runner._handle_message(_make_event(Platform.WHATSAPP, jid, jid)) is FILTERED
 
     runner.pairing_store.generate_code.assert_not_called()
     runner.pairing_store.record_decline.assert_called_once_with("whatsapp", jid)
@@ -424,7 +424,7 @@ async def test_unauthorized_dm_decline_sends_once_then_stays_silent(monkeypatch)
     adapter.send.reset_mock()
     runner.pairing_store.record_decline.reset_mock()
 
-    assert await runner._handle_message(_make_event(Platform.WHATSAPP, jid, jid)) is None
+    assert await runner._handle_message(_make_event(Platform.WHATSAPP, jid, jid)) is FILTERED
 
     runner.pairing_store.record_decline.assert_not_called()
     adapter.send.assert_not_awaited()

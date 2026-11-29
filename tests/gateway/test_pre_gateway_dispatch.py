@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from gateway.config import GatewayConfig, Platform, PlatformConfig
-from gateway.platforms.event import MessageEvent
+from gateway.platforms.event import FILTERED, MessageEvent
 from gateway.session import SessionSource
 from persistence_assembly import close_stores_under
 from tests.fixtures.storage_holder import raw_holder
@@ -116,7 +116,7 @@ async def test_hook_fires_without_session_store_attribute(monkeypatch):
     del runner.session_store
 
     result = await runner._handle_message(_make_event("hi"))
-    assert result is None
+    assert result is FILTERED
     # Hook actually fired (skip short-circuited before auth) with a None store.
     assert seen == {"session_store": None}
     adapter.send.assert_not_awaited()
@@ -152,7 +152,7 @@ async def test_async_hook_callback_is_awaited_on_the_gateway_loop(monkeypatch):
     runner, adapter = _make_runner(Platform.WHATSAPP)
     asyncio.create_task(_release())
     result = await asyncio.wait_for(runner._handle_message(_make_event("hi")), timeout=5)
-    assert result is None
+    assert result is FILTERED
     adapter.send.assert_not_awaited()
 
 
@@ -163,7 +163,7 @@ async def test_rewritten_message_keeps_its_callback_provenance_and_is_admitted(m
     with a rewriting plugin failed), so the rewritten event must carry the callback's provenance and
     be admitted with the rewritten text."""
     from gateway.config import GatewayConfig, Platform, PlatformConfig
-    from gateway.platforms.event import MessageEvent
+    from gateway.platforms.event import FILTERED, MessageEvent
     from gateway.run import GatewayRunner
     from gateway.session_authority import SessionAuthority, initialize_session_authority
     from gateway.session_ingress_context import capture_provenance, native_callback, register_transport_home
@@ -232,7 +232,7 @@ async def test_hook_fires_once_at_messaging_ingress_and_never_when_an_admission_
     runner._handle_message_with_agent = AsyncMock(return_value="agent-ok")
     runner._run_post_turn_hooks = AsyncMock()
 
-    assert await runner._handle_message(_make_event("drop me")) is None
+    assert await runner._handle_message(_make_event("drop me")) is FILTERED
     assert await runner._handle_message(_make_event("keep me")) == "admitted"
     assert admitted == ["keep me"] and fired == ["drop me", "keep me"]
 

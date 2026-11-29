@@ -62,6 +62,19 @@ class TestParseResponse:
         assert shell_hooks._parse_response("pre_tool_call", "") is None
         assert shell_hooks._parse_response("pre_tool_call", "   ") is None
 
+    @pytest.mark.parametrize("event, stdout, expected", [
+        ("pre_tool_call", '{"continue": false, "stopReason": "no writes"}', {"action": "block", "message": "no writes"}),
+        ("pre_tool_call", '{"continue": false, "decision": "approve"}',
+         {"action": "block", "message": shell_hooks._DEFAULT_BLOCK_MESSAGE}),
+        ("pre_llm_call", '{"continue": false, "stopReason": "no"}', {"action": "block", "message": "no"}),
+        ("pre_verify", '{"continue": false, "decision": "block", "reason": "keep going"}', None),
+        ("pre_tool_call", '{"continue": true}', None),
+    ])
+    def test_claude_code_continue_false_stops(self, event, stdout, expected):
+        """Claude-Code ``continue: false`` (it wins over ``decision``) used to parse to None,
+        so the tool the hook stopped ran anyway (port of QwenLM/qwen-code#18229/#18345)."""
+        assert shell_hooks._parse_response(event, stdout) == expected
+
 
 # ── _serialize_payload ────────────────────────────────────────────────────
 

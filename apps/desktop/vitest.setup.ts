@@ -12,11 +12,20 @@ globalThis.ResizeObserver ??= InertResizeObserver as unknown as typeof ResizeObs
 // Node 26 defines its own `localStorage` accessor on the global object, which
 // returns `undefined` unless the process was started with --localstorage-file
 // (it warns: "localStorage is not available because --localstorage-file was
-// not provided"). In the jsdom environment `globalThis` IS the window, so that
-// accessor shadows jsdom's Storage and every `localStorage.getItem(...)` in a
-// test throws "Cannot read properties of undefined". Install a real in-memory
-// Storage when the global resolves to nothing, before any test module reads it.
-if (typeof (globalThis as any).localStorage === 'undefined') {
+// not provided"). Inspect the descriptor instead of reading that accessor: the
+// read itself emits the warning before the fallback can be installed. In the
+// jsdom environment, preserve its Storage accessor when `window` is distinct;
+// when Vitest exposes the Node global as `window`, install the in-memory
+// fallback before any test module reads it.
+const windowObject = (globalThis as any).window
+const localStorageDescriptor = Object.getOwnPropertyDescriptor(windowObject ?? globalThis, 'localStorage')
+const hasUsableLocalStorage = Boolean(
+  localStorageDescriptor &&
+    ('value' in localStorageDescriptor
+      ? localStorageDescriptor.value !== undefined
+      : windowObject && windowObject !== globalThis)
+)
+if (!hasUsableLocalStorage) {
   const store = new Map<string, string>()
 
   const storage: Storage = {
@@ -37,6 +46,37 @@ if (typeof (globalThis as any).localStorage === 'undefined') {
       writable: true
     })
   }
+}
+
+// jsdom logs noisy "Not implemented" messages for browser APIs that have a
+// defined, useful fallback in unit tests. Keep their browser-facing return
+// shapes while avoiding console noise; tests that need stronger behavior can
+// still replace these methods with `vi.spyOn`.
+if (typeof HTMLCanvasElement !== 'undefined') {
+  Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', {
+    configurable: true,
+    writable: true,
+    value: () => null
+  })
+}
+if (typeof window !== 'undefined') {
+  Object.defineProperty(window, 'open', {
+    configurable: true,
+    writable: true,
+    value: () => null
+  })
+  Object.defineProperty(window, 'scrollTo', {
+    configurable: true,
+    writable: true,
+    value: () => undefined
+  })
+}
+if (typeof HTMLMediaElement !== 'undefined') {
+  Object.defineProperty(HTMLMediaElement.prototype, 'play', {
+    configurable: true,
+    writable: true,
+    value: () => Promise.resolve()
+  })
 }
 
 // jsdom has no layout or intersection delivery. Tests of observer behavior

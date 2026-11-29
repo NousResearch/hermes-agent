@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 
 import {
   launcherTargetsInstallation,
@@ -36,6 +36,7 @@ test('PM update prerequisites use the exact published launcher, not checkout ven
 
 test('earlier PM user-bin launchers are accepted only for the reported source tree', (): void => {
   const base: string = fs.mkdtempSync(path.join(os.tmpdir(), 'old-pm-launcher-'))
+  vi.stubEnv('HOME', base)
 
   try {
     const root: string = path.join(base, 'checkout')
@@ -60,6 +61,7 @@ test('earlier PM user-bin launchers are accepted only for the reported source tr
     assert.equal(launcherTargetsInstallation(launcher, root), false)
     assert.equal(resolveInstallationLauncher(root, process.platform === 'win32', home), null)
   } finally {
+    vi.unstubAllEnvs()
     fs.rmSync(base, { recursive: true, force: true })
   }
 })

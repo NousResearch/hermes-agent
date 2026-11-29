@@ -24,6 +24,8 @@ it('keeps the desktop toggle local across config refreshes', async () => {
   for (const fails of [false, true]) {
     for (const enabled of [false, true]) {
       localStorage.clear()
+      localStorage.removeItem('hermes.desktop.autoSpeakReplies')
+      localStorage.removeItem('hermes:ui-preferences:provisional')
       vi.resetModules()
       const prefs = await import('./voice-prefs')
       const write = vi.spyOn(localStorage, 'setItem')
@@ -53,6 +55,8 @@ it('migrates the legacy preference once, not on every refresh', async () => {
   for (const fails of [false, true]) {
     for (const enabled of [false, true]) {
       localStorage.clear()
+      localStorage.removeItem('hermes.desktop.autoSpeakReplies')
+      localStorage.removeItem('hermes:ui-preferences:provisional')
       vi.resetModules()
       const prefs = await import('./voice-prefs')
       const write = vi.spyOn(localStorage, 'setItem')

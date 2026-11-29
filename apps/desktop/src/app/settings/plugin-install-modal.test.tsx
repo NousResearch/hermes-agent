@@ -20,7 +20,7 @@ vi.mock('@/hermes', async importOriginal => ({
 
 import { $pluginDecisions, $pluginRecords, dropPlugin, patchPlugin, publishPlugin } from '@/contrib/plugins-store'
 import { queryClient } from '@/lib/query-client'
-import { $notifications } from '@/store/notifications'
+import { $notifications, clearNotifications } from '@/store/notifications'
 import {
   $pluginInstallRequest,
   closePluginInstallRequest,
@@ -100,6 +100,7 @@ beforeEach(() => {
   vi.stubGlobal('hermesDesktop', { probePluginRepo, installDesktopPlugin })
 })
 afterEach(() => {
+  clearNotifications()
   cleanup()
   closePluginInstallRequest()
   vi.unstubAllGlobals()
@@ -497,8 +498,10 @@ describe('Unified package desktop half on a local backend', () => {
 
     await waitFor(() => expect($pluginRecords.get()['pkg-ui']?.status).toBe('loaded'))
     expect($pluginDecisions.get()['pkg-ui']).toBe(true)
-    dropPlugin('pkg-ui')
-    $pluginDecisions.set({})
+    act(() => {
+      dropPlugin('pkg-ui')
+      $pluginDecisions.set({})
+    })
   })
 
   it('never reports a desktop half installed when the reconcile only pruned the old copy', async () => {
@@ -553,7 +556,7 @@ describe('Unified package desktop half on a local backend', () => {
     // refuses to publish the desktop half, and the dialog must say so instead of "installed".
     const reason = 'The desktop plugin contains a symbolic link (asset.txt); it is not installed.'
     const reconcileDesktopPluginsReport = vi.fn(async () => ({ published: [], refused: [{ name: 'pkg', reason }] }))
-    $notifications.set([])
+    clearNotifications()
     probePluginRepo.mockResolvedValue({ ok: true, agent: true, agentName: 'pkg', desktop: true, warnings: [] })
     requestGateway.mockImplementation(async (method, params) =>
       method === 'plugins.manage' && params?.action === 'install'

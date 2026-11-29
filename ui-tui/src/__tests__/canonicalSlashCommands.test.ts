@@ -255,13 +255,13 @@ it("/usage renders main's session totals from session.stats and /tools lists the
     {
       rows: [
         ['Model', 'fake-model'],
-        ['Input tokens', '200'],
-        ['Output tokens', '40'],
-        ['Total tokens', '240'],
-        ['API calls', '2']
+        ['Input tokens', (200).toLocaleString()],
+        ['Output tokens', (40).toLocaleString()],
+        ['Total tokens', (240).toLocaleString()],
+        ['API calls', (2).toLocaleString()]
       ]
     },
-    { text: expect.stringContaining('100 / 128,000 (0%)') }
+    { text: expect.stringContaining(`100 / ${(128000).toLocaleString()} (0%)`) }
   ])
   expect(sys.mock.calls.some(([line]) => /not available on the shared gateway/.test(line))).toBe(false)
   expect(getUiState().usage).toMatchObject({ calls: 2, total: 240, context_max: 128000 })

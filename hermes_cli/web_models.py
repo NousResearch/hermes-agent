@@ -356,6 +356,7 @@ class CronJobCreate(BaseModel):
     catch_up: Optional[StrictBool] = None
     # Header/footer wrapping: None inherits cron.wrap_response; a bool overrides it per job.
     wrap_response: Optional[StrictBool] = None
+    desktop_vault_unlock: StrictBool = False
 
 class CronJobUpdate(BaseModel):
     updates: dict

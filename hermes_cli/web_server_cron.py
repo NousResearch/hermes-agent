@@ -360,7 +360,7 @@ def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None):
             timezone=_cron_optional_text(body.timezone),
             grace_minutes=body.grace_minutes,
             wrap_response=body.wrap_response,
-            **{key: getattr(body, key) for key in ("paused", "paused_reason", "catch_up")
+            **{key: getattr(body, key) for key in ("paused", "paused_reason", "catch_up", "desktop_vault_unlock")
                if key in body.model_fields_set})
     except HTTPException:
         raise

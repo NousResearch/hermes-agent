@@ -16,5 +16,9 @@ export interface CronControlCopy {
   /** Editor field: what to do with runs missed while Hermes was not running. */
   catchUpLabel: string
   catchUpHint: string
+  allowVaultUnlock: string
+  allowVaultUnlockHint: string
+  continueVaultUnlock: string
+  vaultUnlockWaiting: (backend: string) => string
   catchUpChoices: { default: string; run: string; skip: string }
 }

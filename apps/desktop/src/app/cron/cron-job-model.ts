@@ -42,6 +42,7 @@ export function validateCronEditor(input: CronEditorValidationInput): CronEditor
 }
 
 export interface CronEditorSaveValues {
+  desktopVaultUnlock?: boolean
   /** Missed-run policy (true run once, false skip, null default); undefined = unchanged, not sent. */
   catchUp?: boolean | null
   deliver: string
@@ -154,6 +155,10 @@ export function cronEditorUpdates(values: CronEditorSaveValues, options: { scrip
   if (!options.scriptOnlyJob) {
     updates.model = values.model.trim() || null
     updates.provider = values.provider.trim() || null
+
+    if (values.desktopVaultUnlock !== undefined) {
+      updates.desktop_vault_unlock = values.desktopVaultUnlock
+    }
   }
 
   // Sent only when the user changed it, so an edit never rewrites a policy it did not touch.

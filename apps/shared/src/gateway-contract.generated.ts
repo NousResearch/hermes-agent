@@ -5812,6 +5812,7 @@ export interface VaultUnlockRequestParams {
   session_id: string
   backend: string
   display_name: string
+  origin?: string | null
 }
 export interface VaultSaveLoginRequestParams {
   session_id: string

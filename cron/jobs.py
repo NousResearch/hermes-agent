@@ -1802,6 +1802,7 @@ def create_job(
     timezone: Optional[str] = None,
     grace_minutes: Optional[int] = None,
     wrap_response: Optional[bool] = None,
+    desktop_vault_unlock: bool = False,
 ) -> dict[str, Any]:
     """Create a new cron job and return the stored record.
 
@@ -1839,6 +1840,7 @@ def create_job(
     normalized_attach = attach_to_session if isinstance(attach_to_session, bool) else None
     normalized_reasoning_effort = _normalize_reasoning_effort(reasoning_effort)
 
+    _validate_desktop_vault_unlock(desktop_vault_unlock, f["no_agent"])
     _validate_job_mode_invariants(f["monitor_script"], f["monitor_url"], f["no_agent"], f["script"])
     validate_schedule_knobs(parsed_schedule, f["timezone"], f["grace_minutes"])
     prompt_text = _coerce_job_text(prompt).strip()
@@ -1909,6 +1911,9 @@ def create_job(
     ):
         if value is not None:
             job[key] = value
+
+    if desktop_vault_unlock:
+        job["desktop_vault_unlock"] = True
 
     with _jobs_lock():
         save_jobs(load_jobs() + [job])
@@ -2083,6 +2088,13 @@ def _fill_missing_next_run(updated: dict[str, Any]) -> None:
     updated["next_run_at"] = next_run
 
 
+def _validate_desktop_vault_unlock(value: Any, no_agent: bool) -> None:
+    if not isinstance(value, bool):
+        raise ValueError("desktop_vault_unlock must be a boolean.")
+    if value and no_agent:
+        raise ValueError("desktop_vault_unlock requires an agent-backed cron job.")
+
+
 def update_job(job_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]:
     """Update a job by ID, refreshing derived schedule fields when needed."""
     # ``id`` is a path component under OUTPUT_DIR — changing it would leak path-escape values.
@@ -2096,6 +2108,8 @@ def update_job(job_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]
         _apply_pin_update(job, updates)
         updated = _apply_skill_fields({**job, **updates})
         _reject_terminal_activation(job, updated, job_id)
+        if {"desktop_vault_unlock", "no_agent"}.intersection(updates):
+            _validate_desktop_vault_unlock(updated.get("desktop_vault_unlock", False), bool(updated.get("no_agent")))
         # Re-check on the MERGED record; scoped to changed fields so legacy records keep loading.
         if {"monitor_script", "monitor_url", "no_agent", "script"}.intersection(updates):
             _validate_job_mode_invariants(

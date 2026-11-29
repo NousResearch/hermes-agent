@@ -1944,9 +1944,14 @@ def _run_agent_with_watchdog(
     _awake_idle = AwakeIdleMeter()
     _cron_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     # Carry scheduler-scoped ContextVar state (e.g. env passthrough) into the worker thread.
+    def conversation():
+        from gateway.session_cron import current_execution
+        from gateway.session_cron_vault import scheduled_vault_scope
+        with scheduled_vault_scope(current_execution(), job, task_id, agent, cancel_event):
+            return agent.run_conversation(prompt, task_id=task_id)
+
     _cron_context = contextvars.copy_context()
-    _cron_future = _cron_pool.submit(
-        _cron_context.run, agent.run_conversation, prompt, task_id=task_id)
+    _cron_future = _cron_pool.submit(_cron_context.run, conversation)
     if worker_state is not None:
         worker_state["future"] = _cron_future
     _inactivity_timeout = False

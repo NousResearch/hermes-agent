@@ -10,6 +10,10 @@ export const zhHantCronControl: CronControlCopy = {
   lastCancelled: (reason: string) => (reason ? `上次執行已取消: ${reason}` : '上次執行已取消'),
   catchUpLabel: '錯過的執行',
   catchUpHint: 'Hermes 未執行期間錯過的執行如何處理。',
+  allowVaultUnlock: '允許此工作要求解鎖密碼庫',
+  allowVaultUnlockHint: '如果工作需要使用 Bitwarden 或 1Password，請從執行記錄繼續。',
+  continueVaultUnlock: '繼續',
+  vaultUnlockWaiting: backend => `等待解鎖 ${backend}`,
   catchUpChoices: {
     default: '使用預設設定',
     run: '恢復後補跑一次',

@@ -326,7 +326,10 @@ function VaultUnlockDialog({ sessionId }: { sessionId: string | null }) {
       <DialogContent showCloseButton={false}>
         <DialogHeader>
           <DialogTitle icon={ShieldLock}>{copy.vaultUnlockTitle(request.displayName)}</DialogTitle>
-          <DialogDescription>{copy.vaultUnlockDesc(request.displayName)}</DialogDescription>
+          <DialogDescription>
+            {copy.vaultUnlockDesc(request.displayName)}
+            {request.origin && <span className="mt-1 block break-all font-mono">{request.origin}</span>}
+          </DialogDescription>
         </DialogHeader>
 
         <form

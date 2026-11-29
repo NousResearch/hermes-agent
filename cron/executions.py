@@ -99,6 +99,7 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
     add_column_if_missing(conn, "executions", "delivery_outcome", "delivery_outcome TEXT")
     add_column_if_missing(conn, "executions", "scheduled_instant", "scheduled_instant TEXT")
     add_column_if_missing(conn, "executions", "progress_at", "progress_at TEXT")
+    add_column_if_missing(conn, "executions", "vault_wait", "vault_wait TEXT")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_executions_occurrence "
         "ON executions(job_id, scheduled_instant) WHERE status='completed'"
@@ -641,6 +642,16 @@ def give_up_execution(execution_id: str, *, reason: str) -> bool:
         _prune_unlocked(conn)
     _emit_execution_state(record)
     return True
+
+
+def set_execution_vault_wait(execution_id: str, job_id: str, wait: Optional[str]) -> bool:
+    """Project an exact live attempt's masked prompt to Run History. The value contains only non-secret metadata."""
+    with _transaction() as conn:
+        row = conn.execute(
+            "UPDATE executions SET vault_wait=? WHERE id=? AND job_id=? AND status='running'",
+            (wait, execution_id, job_id),
+        )
+        return row.rowcount == 1
 
 
 def list_executions(

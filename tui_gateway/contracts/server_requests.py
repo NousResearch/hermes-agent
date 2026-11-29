@@ -265,6 +265,7 @@ server_request("secret", params=SecretRequestParams, result=ValueResult,
 class VaultUnlockRequestParams(ServerRequestParams):
     backend: str
     display_name: str
+    origin: str | None = None
 
 
 server_request("vault.unlock_prompt", params=VaultUnlockRequestParams, result=ValueResult,

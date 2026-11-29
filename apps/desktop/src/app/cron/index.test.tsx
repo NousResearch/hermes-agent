@@ -43,13 +43,13 @@ const job: CronJob = {
 
 const queuedRow = () => window.document.querySelector('[data-slot="cron-run-pending"]')
 
-async function renderCron() {
+async function renderCron(onOpenSession?: (id: string, session?: SessionInfo) => void) {
   let result!: ReturnType<typeof render>
 
   await act(async () => {
     result = render(
       <QueryClientProvider client={queryClient}>
-        <CronView onClose={vi.fn()} />
+        <CronView onClose={vi.fn()} onOpenSession={onOpenSession} />
       </QueryClientProvider>
     )
   })
@@ -88,6 +88,30 @@ afterEach(() => {
   setCronFocusJobId(null)
   setChangeEventsAvailable(false)
   vi.clearAllMocks()
+})
+
+it('opens the exact scheduled session that is waiting for a vault unlock', async () => {
+  const run = {
+    id: 'local-scheduled-portal-run',
+    scheduler_owned: true,
+    source: 'cron',
+    title: 'Portal audit',
+    vault_wait: {
+      backend: 'onepassword',
+      expires_at: Date.now() / 1000 + 120,
+      origin: 'https://portal.example',
+      session_id: 'local-scheduled-portal-run'
+    }
+  } as SessionInfo
+  getCronJobRuns.mockResolvedValue([run])
+  const onOpen = vi.fn()
+
+  await renderCron(onOpen)
+
+  const action = await screen.findByRole('button', { name: /Waiting for 1Password unlock.*Continue/ })
+
+  await act(async () => action.click())
+  expect(onOpen).toHaveBeenCalledWith(run.id, run)
 })
 
 describe('CronView queued trigger feedback (#70826)', () => {

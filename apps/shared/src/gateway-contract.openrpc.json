@@ -49216,6 +49216,18 @@
           "display_name": {
             "title": "Display Name",
             "type": "string"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Origin"
           }
         },
         "required": [

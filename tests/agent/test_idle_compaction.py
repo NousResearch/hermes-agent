@@ -102,3 +102,58 @@ class TestPostCompactionFloor:
                        last_compaction_tokens=44_000,
                        idle_gap_seconds=0.5) is False
 
+
+class TestIdleAdmissionOnPluginEngines:
+    """``idle_compaction_admission`` must tolerate engines without ``summary_target_ratio``.
+
+    The ratio is a ``ContextCompressor`` detail, used only to derive the theoretical
+    floor. A plugin context engine exposes ``threshold_tokens`` but not the ratio; an
+    unguarded read raised ``AttributeError`` inside turn-start compaction, so every
+    resume after the idle threshold died before the model was ever called.
+    """
+
+    class _Engine:
+        threshold_tokens = 100_000
+
+    class _EngineWithRatio(_Engine):
+        summary_target_ratio = 0.2
+
+    @staticmethod
+    def _agent(compressor):
+        from types import SimpleNamespace
+        return SimpleNamespace(
+            context_compressor=compressor,
+            compression_enabled=True,
+            compression_idle_compact_after_seconds=1800,
+            session_id="test-session",
+        )
+
+    @staticmethod
+    def _admit(monkeypatch, compressor):
+        import agent.turn_context as tc
+        from agent.turn_context_compaction import idle_compaction_admission
+        monkeypatch.setattr(tc, "_preflight_request_tokens", lambda *a, **k: 120_000)
+        messages = [{"role": "user", "content": "hi"}]
+        return idle_compaction_admission(
+            TestIdleAdmissionOnPluginEngines._agent(compressor), messages, "", 3600.0,
+        )
+
+    def test_engine_without_ratio_admits_with_no_floor(self, monkeypatch):
+        # Before the guard this raised AttributeError and aborted the turn.
+        admission = self._admit(monkeypatch, self._Engine())
+        assert admission is not None
+        assert admission.floor_tokens == 0
+        assert admission.tokens == 120_000
+
+    def test_native_ratio_still_derives_the_floor(self, monkeypatch):
+        admission = self._admit(monkeypatch, self._EngineWithRatio())
+        assert admission is not None
+        assert admission.floor_tokens == 20_000
+
+    def test_non_numeric_ratio_is_treated_as_no_floor(self, monkeypatch):
+        engine = self._Engine()
+        engine.summary_target_ratio = None
+        admission = self._admit(monkeypatch, engine)
+        assert admission is not None
+        assert admission.floor_tokens == 0
+

@@ -65,7 +65,8 @@ async def _relay_only_gateway(tmp_path, monkeypatch, turns, served, instance_id=
 
     async def turn(event, *_args, **_kwargs):
         turns.append(event.text)
-        execution_result.get()['result'] = {'final_response': 'reply', 'messages': []}
+        if (result := execution_result.get()) is not None:  # unset on an internal turn's direct path
+            result['result'] = {'final_response': 'reply', 'messages': []}
         return 'reply'
 
     monkeypatch.setattr(runner, '_handle_message_with_agent', turn)
@@ -162,3 +163,55 @@ async def test_loop_wakeup_after_a_restart_replies_with_the_chats_relay_routing(
                                    what='the loop wakeup ran as a turn')
             await async_wait_until(lambda: connector.replies('relay-chat'), timeout=20, what='the wakeup replied')
             assert [(r.get('metadata') or {}).get('user_id') for r in connector.replies('relay-chat')] == ['relay-user']
+
+
+
+@pytest.mark.asyncio
+async def test_saved_prompts_stop_firing_once_their_sender_leaves_the_allowlist(tmp_path, monkeypatch):
+    """A heartbeat set before any ordinary message, and a /loop tick the authority cannot admit, run
+    as internal turns, which skip the inbound allowlist. A sender the operator removed after saving
+    them must not keep starting turns; an allowed sender's still fire. The chat is made a native one
+    (no Relay delivery marker), whose access the gateway's own allowlist decides."""
+    from hermes_cli.heartbeat import HeartbeatManager, save_heartbeat
+    from hermes_cli.loops import list_active_loops, save_loop
+
+    monkeypatch.setenv('GATEWAY_ALLOWED_USERS', 'relay-user')
+    turns = []
+    async with _connector_server() as served, \
+            _relay_only_gateway(tmp_path, monkeypatch, turns, served) as (runner, connector, send):
+        await send('m-1', '/heartbeat every 1m HEARTBEAT_AFTER_REMOVAL')
+        await async_wait_until(lambda: any('Heartbeat set' in str(r) for r in connector.replies('relay-chat')),
+                               timeout=20, what='/heartbeat answered')
+        await send('m-2', '/loop 30s LOOP_AFTER_REMOVAL')
+        await async_wait_until(lambda: any('Loop set' in str(r) for r in connector.replies('relay-chat')),
+                               timeout=20, what='/loop answered')
+        entry = next(e for e in runner.session_store.list_sessions() if e.origin and e.origin.chat_id == 'relay-chat')
+        entry.origin.delivered_via_upstream_relay = False
+
+        async def tick():
+            state = HeartbeatManager(entry.session_id).state
+            state.created_at = time.time() - 120 * (state.fire_count + 1)  # an interval has elapsed
+            save_heartbeat(entry.session_id, state)
+            await runner._heartbeat_poll_once({entry.session_key: (runner._restored_source(entry), entry.session_id)})
+            await fire_loop()
+
+        async def fire_loop():
+            for sid, loop in list_active_loops():
+                loop.next_due_at = time.time() - 1
+                save_loop(sid, loop)
+                await runner._loop_wakeup_fire_one(sid, loop, time.time(), set())
+
+        monkeypatch.setenv('GATEWAY_ALLOWED_USERS', 'someone-else')  # the operator removes the sender
+        await tick()  # a refused tick returns before any turn is spawned
+        assert turns == []
+        assert HeartbeatManager(entry.session_id).state.fire_count == 0
+
+        monkeypatch.setenv('GATEWAY_ALLOWED_USERS', 'relay-user')
+        await tick()  # the heartbeat runs; the loop waits behind it
+        await async_wait_until(lambda: any('HEARTBEAT_AFTER_REMOVAL' in t for t in turns), timeout=20,
+                               what="the allowed sender's heartbeat ran")
+        await async_wait_until(lambda: not runner._is_session_running(entry.session_key), timeout=20,
+                               what='the heartbeat turn settled')
+        await fire_loop()
+        await async_wait_until(lambda: any('LOOP_AFTER_REMOVAL' in t for t in turns), timeout=20,
+                               what="the allowed sender's loop ran")

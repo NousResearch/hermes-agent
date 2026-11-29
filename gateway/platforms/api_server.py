@@ -75,6 +75,7 @@ _CAPABILITY_ENDPOINTS = (
     ("session_update", ("PATCH", "/api/sessions/{session_id}")),
     ("session_delete", ("DELETE", "/api/sessions/{session_id}")),
     ("session_messages", ("GET", "/api/sessions/{session_id}/messages")),
+    ("session_append_messages", ("POST", "/api/sessions/{session_id}/messages")),
     ("session_fork", ("POST", "/api/sessions/{session_id}/fork")),
     ("session_chat", ("POST", "/api/sessions/{session_id}/chat")),
     ("session_chat_stream", ("POST", "/api/sessions/{session_id}/chat/stream")),
@@ -132,7 +133,7 @@ from gateway.platforms._shared import coerce_port as _coerce_port, get_scoped_se
 from gateway.platforms._shared import bearer_token, secrets_match
 from gateway.platforms.tcp_site import start_tcp_site
 from persistence import RetiredSessionError, SessionWriteGuarded
-from persistence.conversation.messages import NewMessage, ReplaceMode, TranscriptRead, TranscriptView
+from persistence.conversation.messages import NewMessage, ReplaceMode
 from persistence.conversation.sessions import CanonicalTitleLocked, NewSession, RuntimeLock, SessionExists, \
     SessionLineageKind, SessionOrder, SessionQuery, SessionWindow, TitleConflict
 
@@ -1532,6 +1533,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             ("DELETE", "/api/sessions/{session_id}", self._handle_delete_session),
             ("GET", "/api/sessions/{session_id}/messages", self._handle_session_messages),
             ("GET", "/api/sessions/{session_id}/messages/{message_id}", self._handle_session_message),
+            ("POST", "/api/sessions/{session_id}/messages", self._handle_append_session_messages),
             ("POST", "/api/sessions/{session_id}/fork", self._handle_fork_session),
             ("POST", "/api/sessions/{session_id}/chat", self._handle_session_chat),
             ("POST", "/api/sessions/{session_id}/chat/stream", self._handle_session_chat_stream),
@@ -2619,41 +2621,15 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         return web.json_response({"object": "hermes.session", "session": self._session_response(session)})
 
     @_require_auth
-    async def _handle_delete_session(self, request: web.Request) -> web.Response:
+    async def _handle_delete_session(self, request):
         """DELETE /api/sessions/{session_id}."""
-        session_id = request.match_info["session_id"]
-        _session, err = await self._get_existing_session_or_404(session_id)
-        if err:
-            return err
-        store = self._store_beside(await self._ensure_store_async())
-        if store is None:
-            return self._session_db_unavailable()
-        # Same profile home the DB was resolved from (the profile middleware scopes
-        # get_hermes_home() for this request) — without it the transcript/dump scrub is skipped.
-        sessions_dir = None
-        try:
-            from hermes_constants import get_hermes_home
-            sessions_dir = Path(get_hermes_home()) / "sessions"
-        except Exception:
-            logger.debug("sessions dir unavailable for delete of %s", session_id, exc_info=True)
-        from gateway.platforms.api_server_store import delete_session
-        try:
-            deleted = await _api_drain.drain_gate(self).to_thread(delete_session, store, session_id, sessions_dir)
-        except SessionWriteGuarded as exc:
-            return _error_response(str(exc), 409, code="session_active_turn")
-        if deleted:
-            # A hard delete must also drop the gateway's durable channel→session routing entries
-            # for the id, or the next inbound message resolves the SAME id and run_agent's
-            # INSERT OR IGNORE resurrects the deleted row (#42422).
-            runner = self.gateway_runner or request.app.get("gateway_runner")
-            session_store = getattr(runner, "session_store", None)
-            if session_store is not None:
-                await asyncio.to_thread(session_store.remove_by_session_id, session_id)
-            # Retirement erased the chat's image references; bytes nothing else holds go too. Off the
-            # loop like every other media release: its holder check and unlink are one write txn.
-            from gateway.session_ingress_media import collect_unheld_api_images
-            await _api_drain.drain_gate(self).to_thread(collect_unheld_api_images, store)
-        return web.json_response({"object": "hermes.session.deleted", "id": session_id, "deleted": bool(deleted)})
+        from gateway.platforms.api_server_session_messages import delete_session_response
+        return await delete_session_response(self, request)
+
+    @_require_auth
+    async def _handle_append_session_messages(self, request):
+        from gateway.platforms.api_server_session_messages import append_messages
+        return await append_messages(self, request)
 
     @_require_auth
     async def _handle_session_messages(self, request: web.Request) -> web.Response:

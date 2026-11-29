@@ -21,8 +21,13 @@ platform-gated features are supported), see **[Platform Support](./platform-supp
 ## Quick Install
 ### Desktop packages on macOS, Windows, and Linux
 
-Download the package for your platform from the
-[Hermes website](https://hermes-agent.nousresearch.com/) (or a canary / `--with linux` release download page for Linux AppImages).
+Download the macOS or Windows package from the
+[Hermes website](https://hermes-agent.nousresearch.com/). Linux AppImages are
+built on canary and opt-in `--with linux` stable releases, but no download page
+lists them yet. Until one does, install Hermes on Linux with
+[`install.sh`](#linux--macos--wsl2), or build an AppImage yourself with
+`scripts/build-bundle.sh` (see the
+[desktop build guide](https://github.com/NousResearch/hermes-agent/blob/main/apps/desktop/BUILDING.md)).
 
 - **Windows (Windows 11 22H2 / `10.0.22621.0` or later, x64 or ARM64):**
   install from the Microsoft Store, or download the `.appinstaller` file and
@@ -32,10 +37,10 @@ Download the package for your platform from the
 - **macOS (macOS 13 Ventura or later, Apple Silicon `arm64`):** open the DMG,
   then copy `Hermes Agent.app` to Applications. The ZIP artifact carries the
   signed app used by the in-app updater.
-- **Linux (AppImage, `x86_64` or `arm64` — canary / opt-in stable):** make the
-  downloaded `.AppImage` executable (`chmod +x HermesBundled-*.AppImage`) and
-  run it. Requires **Ubuntu 22.04 / Debian 12 (`glibc 2.35`)** or later on
-  `x86_64` (optional CUDA/ROCm local inference engines require `glibc 2.38`),
+- **Linux (AppImage, `x86_64` or `arm64`):** make the `.AppImage` executable
+  (`chmod +x HermesBundled-*.AppImage`) and run it. Requires **Ubuntu 22.04 /
+  Debian 12 (`glibc 2.35`)** or later on `x86_64` (optional CUDA/ROCm local
+  inference engines require `glibc 2.38`),
   or **Ubuntu 24.04 / Debian 13 (`glibc 2.39`)** or later on `arm64`. On the
   first launch of each build from its FUSE mount, the AppImage unpacks its
   bundled `agent-payload` into

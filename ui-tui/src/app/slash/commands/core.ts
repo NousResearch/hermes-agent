@@ -31,7 +31,15 @@ import { openRewindPicker } from '../canonicalRewindPicker.js'
 import { canonicalRewind, canonicalTitle } from '../canonicalSessionCommands.js'
 import type { SlashCommand } from '../types.js'
 
-import { batteryCommand, densityCommand, detailsCommand, flagFromArg, focusCommand, indicatorCommand, saveDisplayPref } from './display.js'
+import {
+  batteryCommand,
+  densityCommand,
+  detailsCommand,
+  flagFromArg,
+  focusCommand,
+  indicatorCommand,
+  saveDisplayPref
+} from './display.js'
 
 // The JSON spellings `session.save` (the pre-export RPC) can honour.
 const LEGACY_SAVE_FORMATS = new Set(['json', 'snapshot'])
@@ -652,7 +660,9 @@ export const coreCommands: SlashCommand[] = [
     name: 'statusbar',
     run: (arg, ctx) => {
       const [sub = '', ...rest] = arg.trim().split(/\s+/)
-      const owner = Object.hasOwn(STATUSBAR_SUBCOMMANDS, sub.toLowerCase()) ? STATUSBAR_SUBCOMMANDS[sub.toLowerCase()] : undefined
+      const owner = Object.hasOwn(STATUSBAR_SUBCOMMANDS, sub.toLowerCase())
+        ? STATUSBAR_SUBCOMMANDS[sub.toLowerCase()]
+        : undefined
 
       if (owner) {
         const subArg = rest.join(' ')

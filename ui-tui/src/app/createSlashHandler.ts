@@ -106,8 +106,7 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
       }
     }
 
-    const offers = (command: string) =>
-      !gw?.isCanonical || tuiOffersSlashCommand(command, catalog, findSlashCommand)
+    const offers = (command: string) => !gw?.isCanonical || tuiOffersSlashCommand(command, catalog, findSlashCommand)
 
     const runCtx: SlashRunCtx = { ...ctx, flight, guarded, guardedErr, offers, sid, stale, ui }
 

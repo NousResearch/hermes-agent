@@ -519,6 +519,39 @@ class CLIInfoMixin:
         ``busy_policy="interrupt_then_dispatch"``, and queued it would only run after the turn it stops."""
         return self._busy_inline_command(text, has_images, ("stop",))
 
+    def _quick_command(self, name: str) -> tuple[str, dict] | None:
+        """The ``quick_commands`` entry ``/name`` runs → ``(key, entry)``; the typed spelling first
+        (report_now ≠ report-now). Idle dispatch tries it before any plugin command, so a quick command
+        owns its name mid-turn too, where it never dispatches beside the turn."""
+        from hermes_cli.commands import registered_command_key
+        quick = self.config.get("quick_commands", {}) or {}
+        key = registered_command_key(quick, name)
+        return None if key is None else (key, quick[key])
+
+    def _should_handle_plugin_command_inline(self, text: str, has_images: bool = False) -> bool:
+        """True for a plugin command registered with ``busy_policy="dispatch"`` typed while the agent
+        runs (a side thread beside the turn); any other plugin command, or a quick command shadowing
+        one (:meth:`_quick_command`), still waits for the turn."""
+        from cli import _looks_like_slash_command
+        if not text or has_images or not getattr(self, "_agent_running", False) or not _looks_like_slash_command(text):
+            return False
+        name = text.split(None, 1)[0].lstrip("/").lower()
+        if self._quick_command(name) is not None:
+            return False
+        from hermes_cli import gateway_plugin_commands
+        try:
+            return gateway_plugin_commands.runs_mid_turn(self, name)
+        except Exception:  # health: allow BLE001 -- an unreadable registry keeps main's queueing
+            return False
+
+    def _run_plugin_command_beside_turn(self, text: str) -> None:
+        """Run ``text`` (a mid-turn plugin command) on a thread of its own, never the UI thread: its
+        handler (on the gateway: a ``slash.exec`` with no deadline) may ask a choice through the
+        clarify panel, which the UI thread must stay free to draw and answer. Several may run at once,
+        each holding its own Ctrl+C wait (``gateway_connection.hold_wait``)."""
+        from agent.memory_provider import spawn_context_thread
+        spawn_context_thread(self.process_command, args=(text,), name="hermes-plugin-command").start()
+
     def handle_bang_shell(self, text: str) -> bool:
         """Run a ``!<command>`` submission. Returns True when it was handled.
 

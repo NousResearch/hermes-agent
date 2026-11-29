@@ -1213,12 +1213,10 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         base_cmd = cmd_lower.split()[0]
         bare = base_cmd.lstrip("/")
         skill_bundles = get_skill_bundles()
-        quick_commands = self.config.get("quick_commands", {}) or {}
         user_args = cmd_original[len(base_cmd):].strip()
         from hermes_cli.commands import registered_command_key
-        quick = registered_command_key(quick_commands, bare)  # the typed spelling first: report_now ≠ report-now
-        if quick is not None:
-            return self._run_quick_command(f"/{quick}", quick_commands[quick], user_args)
+        if (quick := self._quick_command(bare)) is not None:
+            return self._run_quick_command(f"/{quick[0]}", quick[1], user_args)
         from hermes_cli import gateway_plugin_commands
         try:
             plugin = gateway_plugin_commands.resolve(self, bare)  # the gateway's registered name; None off it
@@ -1303,7 +1301,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
             with bind_asker(clarify_asker(self._clarify_callback)):  # ctx.ask_choice: the clarify panel
                 result = resolve_plugin_command_result(invoke_plugin_command(
                     plugin_handler, user_args, source=None, session_id=session_id, session_key=session_id,
-                    platform="cli"))
+                    platform="cli", session_agent=getattr(self, "agent", None)))
             if result:
                 _cprint(str(result))
         except Exception as e:

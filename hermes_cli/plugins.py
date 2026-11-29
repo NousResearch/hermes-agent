@@ -1482,6 +1482,14 @@ def get_plugin_commands() -> dict[str, dict]:
     return _ensure_plugins_discovered()._plugin_commands
 
 
+def plugin_command_runs_mid_turn(registered: str | None) -> bool:
+    """True when the plugin command registered as *registered* (a name the dispatch resolver returned:
+    :func:`registered_plugin_command`, :func:`registered_command_key`; never a typed spelling) has
+    ``busy_policy="dispatch"``: the classic CLI and messaging run it while the turn runs."""
+    entry = get_plugin_commands().get(registered) if registered else None
+    return isinstance(entry, dict) and entry.get("busy_policy") == "dispatch"
+
+
 def get_plugin_auxiliary_tasks() -> list[dict[str, Any]]:
     """Plugin auxiliary-task registration dicts sorted by ``key`` (after idempotent discovery)."""
     manager = _ensure_plugins_discovered()

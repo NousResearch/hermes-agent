@@ -12496,6 +12496,18 @@
             ],
             "default": null,
             "title": "Answers"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Owner"
           }
         },
         "required": [
@@ -13233,6 +13245,13 @@
             },
             "title": "Plugin Commands",
             "type": "object"
+          },
+          "plugin_busy_commands": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Plugin Busy Commands",
+            "type": "array"
           },
           "retired": {
             "additionalProperties": {
@@ -44260,6 +44279,18 @@
             ],
             "default": null,
             "title": "Profile"
+          },
+          "ask_owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ask Owner"
           }
         },
         "required": [

@@ -203,6 +203,9 @@ class GatewayConnection:
         # waiter or the frame comes first, so an answer faster than the verb's reply is kept.
         self._side: dict[str, queue.Queue] = {}
         self._side_lock = threading.Lock()
+        # Server requests by the ``owner`` their params carry (a mid-turn plugin command's ``ctx.ask_choice``,
+        # ``slash.exec ask_owner``): only that asker reads them, never the turn pump or an idle drain.
+        self._owned: dict[str, queue.Queue] = {}
         # The wake events of :meth:`call_until` commands in flight, each on its own socket.
         self._commands: set[threading.Event] = set()
         # This CLI's launch-only key (``--api-key`` or a keyed startup alias), set by the session store:
@@ -359,7 +362,7 @@ class GatewayConnection:
                 self._put_loss(frame)
                 return
             params = frame.get("params") if isinstance(frame, dict) else None
-            if isinstance(params, dict) and self._take_side(params):
+            if isinstance(params, dict) and (self._take_owned(frame, params) or self._take_side(params)):
                 continue
             if isinstance(params, dict):
                 sid = params.get("session_id")
@@ -377,6 +380,26 @@ class GatewayConnection:
             return False
         self.side_waiter(payload["task_id"]).put(payload)
         return True
+
+    def _take_owned(self, frame, params):
+        owner = params.get("owner")
+        if "method" not in frame or "id" not in frame or not isinstance(owner, str):
+            return False
+        with self._side_lock:
+            inbox = self._owned.get(owner)
+        if inbox is None:  # another viewer's asker: shown like any session request
+            return False
+        inbox.put(frame)
+        return True
+
+    def owned_requests(self, owner) -> queue.Queue:
+        """The inbox of the server requests tagged ``owner`` (open it before the call that makes them)."""
+        with self._side_lock:
+            return self._owned.setdefault(owner, queue.Queue())
+
+    def drop_owned_requests(self, owner):
+        with self._side_lock:
+            self._owned.pop(owner, None)
 
     def side_waiter(self, task_id) -> queue.Queue:
         with self._side_lock:

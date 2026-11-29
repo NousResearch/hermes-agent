@@ -311,6 +311,8 @@ class SlashExecParams(Params):
     session_id: str
     command: str
     profile: str | None = None
+    # Opaque viewer token echoed as ``owner`` on the clarify requests the command's ``ctx.ask_choice`` sends.
+    ask_owner: str | None = None
 
 
 class SlashExecResult(Result):

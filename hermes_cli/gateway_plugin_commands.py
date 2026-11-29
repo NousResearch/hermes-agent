@@ -14,7 +14,9 @@ them, not because there are none: it is treated as a failed read and never cache
 from __future__ import annotations
 
 import logging
+import queue
 import threading
+import uuid
 
 from hermes_cli.commands import registered_command_key, resolve_command
 from hermes_cli.gateway_client import GatewayClientError
@@ -257,15 +259,31 @@ def resolve(cli, name):
 def call_unbounded(cli, connection, name, command):
     """``slash.exec`` of *command* with no answer deadline, on a socket of its own so the session's prompts
     and interrupts never queue behind it (GatewayConnection.call_until). Ctrl+C stops waiting: the stopped
-    line is printed and :data:`STOPPED` returned (a KeyboardInterrupt still propagates after it)."""
+    line is printed and :data:`STOPPED` returned (a KeyboardInterrupt still propagates after it). The
+    command's own asks carry an owner token back (``slash.exec ask_owner`` -> clarify ``owner``) that the
+    connection routes to its waiter alone, so the turn's clarify and the command's never swap. A gateway
+    older than ``ask_owner`` refuses the key before it runs anything; the command is then sent without it."""
+    from hermes_cli.gateway_client import GatewayRPCError
+    try:
+        return _exec(cli, connection, name, command, uuid.uuid4().hex)
+    except GatewayRPCError as exc:
+        if str(exc) != "invalid_params":
+            raise
+    return _exec(cli, connection, name, command, None)
+
+
+def _exec(cli, connection, name, command, owner):
     from cli import _cprint
     from hermes_cli.gateway_connection import CallStopped
     wake = cli._gateway_command_wait = threading.Event()  # set by Ctrl+C (cli_tui_mixin)
     from agent.memory_provider import spawn_context_thread
     answering: list = []  # [request id, asking thread] of the clarify the panel answers, while it is open
-    spawn_context_thread(_answer_choices, args=(cli, connection, wake, answering), name="hermes-command-choices").start()
+    inbox = connection.owned_requests(owner) if owner else queue.Queue()
+    spawn_context_thread(_answer_choices, args=(cli, connection, wake, answering, inbox),
+                         name="hermes-command-choices").start()
     try:
-        return connection.call_until("slash.exec", wake, session_id=cli.session_id, command=command)
+        return connection.call_until("slash.exec", wake, session_id=cli.session_id, command=command,
+                                     **({"ask_owner": owner} if owner else {}))
     except (CallStopped, KeyboardInterrupt) as exc:
         _cprint(_STOPPED_LINE.format(name))
         if isinstance(exc, KeyboardInterrupt):
@@ -273,17 +291,38 @@ def call_unbounded(cli, connection, name, command):
         return STOPPED
     finally:
         cli._gateway_command_wait = None
-        if answering:  # the command is over: its picker must not keep the input
+        if owner:
+            connection.drop_owned_requests(owner)
+        if answering:  # the command is over: its picker (only ever its own ask) must not keep the input
             cli._withdraw_gateway_modal("clarify", owner=answering[1])
 
 
-def _answer_choices(cli, connection, wake, answering):
+def _next_ask(cli, events, inbox):
+    """The command's next ``clarify`` request, or None after one poll. A gateway older than ``ask_owner``
+    tags none and runs no command mid-turn: between turns, when no pump reads the session's frames, its
+    untagged ask is taken from the queue as before."""
+    try:
+        return inbox.get(timeout=_CHOICE_POLL_S)
+    except queue.Empty:
+        pass
+    if getattr(cli, "_agent_running", False):
+        return None  # an untagged clarify now is the turn's own
+    with events.mutex:
+        for frame in events.queue:
+            params = frame.get("params") if isinstance(frame, dict) else None
+            if isinstance(params, dict) and frame.get("method") == "clarify" and "id" in frame \
+                    and params.get("session_id") == cli.session_id and params.get("owner") is None:
+                events.queue.remove(frame)
+                return frame
+    return None
+
+
+def _answer_choices(cli, connection, wake, answering, inbox):
     """While the command runs, answer the ``clarify`` server requests its handler sends to this session
-    (``ctx.ask_choice``, ``gateway/plugin_command_choice.py``) with the CLI's clarify panel. No turn
-    pump reads the session's frames between turns, so they are taken here; every other frame stays
-    queued, in order, for the turn that owns it."""
+    (``ctx.ask_choice``, ``gateway/plugin_command_choice.py``) with the CLI's clarify panel: only its own
+    (:func:`_next_ask`); every other frame stays queued, in order, for the turn that owns it."""
     from hermes_cli.gateway_agent import clarify_reply
-    events, state = connection.events, connection.state(cli.session_id)
+    state = connection.state(cli.session_id)
 
     def withdrawn(payload):
         # ``request.cancel`` for the request the panel is answering (another viewer picked, or the gateway's
@@ -293,19 +332,16 @@ def _answer_choices(cli, connection, wake, answering):
 
     state.request_listeners.append(withdrawn)
     try:
-        while not wake.wait(_CHOICE_POLL_S):
-            with events.mutex:
-                asks = [frame for frame in events.queue if isinstance(frame, dict) and frame.get("method") == "clarify"
-                        and "id" in frame and (frame.get("params") or {}).get("session_id") == cli.session_id]
-                for frame in asks:
-                    events.queue.remove(frame)
-            for frame in asks:
-                answering[:] = [frame["id"], threading.get_ident()]
-                try:
-                    reply = clarify_reply(cli._clarify_callback, frame["params"])
-                finally:
-                    answering.clear()
-                connection.reply(frame["id"], reply)
+        while not wake.is_set():
+            frame = _next_ask(cli, connection.events, inbox)
+            if frame is None:
+                continue
+            answering[:] = [frame["id"], threading.get_ident()]
+            try:
+                reply = clarify_reply(cli._clarify_callback, frame["params"])
+            finally:
+                answering.clear()
+            connection.reply(frame["id"], reply)
     finally:
         state.request_listeners.remove(withdrawn)
 

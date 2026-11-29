@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 
 from scripts.releases import lanes as lane_set
-from scripts.releases.progress import error as log_error, group, log, logged_run, notice
+from scripts.releases.progress import error as log_error, group, log, logged_run, notice, warning
 from scripts.releases.versioning import (
     marker_ref, outstanding_attempts, parse_attempt_ref, parse_marker_ref,
     tag_record, version_from_tag,
@@ -483,15 +483,14 @@ def _reconcile_linux(records: list[dict]) -> None:
     try:
         result = linux.publish_stable_record(record)
     except (ValueError, OSError, http.client.HTTPException, r2.R2RequestError) as error:
-        print(f"::warning title=Linux AppImage feeds::{error}. The release is published; "
-              "Linux AppImage feeds remain diagnostic.")
-        return
-    if result.get("published"):
+        result = {"published": False, "reasons": [str(error)]}
+    if result["published"]:
         log(f"Linux AppImage stable feeds reconciled for {record['tag']}: "
             f"written={result['written']} skipped={result['skipped']}")
-    else:
-        log(f"Linux AppImage stable feeds not published for {record['tag']}: "
-            + "; ".join(result.get("reasons", ())))
+        return
+    # A refusal (no smoke receipt) leaves the feeds as stale as an R2 error does, so both warn.
+    warning("; ".join(result["reasons"]) + ". The release is published; Linux AppImage feeds remain diagnostic.",
+            title="Linux AppImage feeds")
 
 
 def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,

@@ -65,6 +65,10 @@ on:
         description: Keep the smoke non-gating (continue-on-error) while a platform is diagnostic.
         default: false
         type: boolean
+    outputs:
+      smoke-passed:
+        description: Positive smoke-pass verdict unaffected by diagnostic continue-on-error.
+        value: ${{ (inputs.platform == 'darwin' && jobs.macos.outputs.smoke-passed) || (inputs.platform == 'win32' && jobs.windows.outputs.smoke-passed) || (inputs.platform == 'linux' && jobs.linux.outputs.smoke-passed) || 'false' }}
 
 permissions:
   contents: read
@@ -93,6 +97,8 @@ jobs:
     timeout-minutes: 30
     # Also constrains the recording action's nested cache to read-only.
     cache-mode: read
+    outputs:
+      smoke-passed: ${{ steps.verdict.outputs.passed == 'true' && 'true' || 'false' }}
     env: &smoke-env
       RELEASE_COMMIT: ${{ inputs.sha }}
       RELEASE_TAG: ${{ inputs.tag }}
@@ -250,6 +256,17 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File tests/install/windows-bundle-smoke.ps1 -Artifact $env:ARTIFACT -Arch $env:ARCH -Commit $env:RELEASE_COMMIT @tagArgs -Work "$env:SMOKE_ROOT/work" -Out "$env:SMOKE_ROOT/out"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Record positive smoke pass
+        id: verdict
+        if: success()
+        shell: bash
+        env:
+          CHAT_OUTCOME: ${{ runner.os == 'Linux' && steps.linux-chat.outcome || runner.os == 'macOS' && steps.macos-chat.outcome || steps.windows-chat.outcome }}
+        run: |
+          if [ "$CHAT_OUTCOME" = "success" ]; then
+            echo 'passed=true' >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Stop screen recording
         if: always()
         # Evidence only. A failed stop must not fail a chat that already passed.
@@ -289,6 +306,8 @@ jobs:
     # the MSIX leg exceeds 30 total); x64 legs complete in ~14.
     timeout-minutes: 45
     cache-mode: read
+    outputs:
+      smoke-passed: ${{ steps.verdict.outputs.passed == 'true' && 'true' || 'false' }}
     env: *smoke-env
     steps: *smoke-steps
 
@@ -300,5 +319,7 @@ jobs:
     timeout-minutes: 30
     cache-mode: read
     continue-on-error: ${{ inputs.diagnostic == true }}
+    outputs:
+      smoke-passed: ${{ steps.verdict.outputs.passed == 'true' && 'true' || 'false' }}
     env: *smoke-env
     steps: *smoke-steps

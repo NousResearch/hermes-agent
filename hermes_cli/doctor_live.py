@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from typing import Callable, List, Optional
+from urllib.parse import urlparse
 
 from hermes_cli.browser_runtime import chromium_executable
 from hermes_cli.doctor import _section, check_info
@@ -21,6 +22,13 @@ DEFAULT_PROBE_TIMEOUT = 10.0
 _KEYED_PROBES = {
     "Firecrawl": ("https://api.firecrawl.dev/v2/team/credit-usage", "FIRECRAWL_API_KEY", "Bearer"),
     "FAL": ("https://fal.ai/api/models?page=1", "FAL_KEY", "Key"),
+}
+# Cloud-only probes that must never receive a key belonging to a self-hosted
+# instance: probe name -> env var holding the instance URL. When the user
+# points that URL at another host, the backend they actually use has no cloud
+# billing endpoint, so the cloud probe is skipped (#161270).
+_CLOUD_ONLY_PROBES = {
+    "Firecrawl": "FIRECRAWL_API_URL",
 }
 # TTS/STT providers that never touch the network (nothing to probe).
 _LOCAL_AUDIO_PROVIDERS = {"", "local", "edge", "neutts", "kittentts", "piper"}
@@ -87,11 +95,34 @@ def _classify_http(name: str, resp, key_hint: str) -> ProbeResult:
     return ProbeResult(name, "fail", f"(HTTP {code} — check {key_hint})" if code in (401, 403) else f"(HTTP {code})")
 
 
+def _cloud_probe_skip(name: str, url: str) -> Optional[str]:
+    """Skip detail when a cloud-only probe must not run, else None.
+
+    A probe listed in ``_CLOUD_ONLY_PROBES`` is skipped when its instance-URL
+    env var points at a host other than the probe URL's own host: the user
+    runs a self-hosted instance, whose key must never be sent to the cloud
+    and which has no cloud billing endpoint (#161270). An unparseable URL is
+    treated as self-hosted — the safe direction.
+    """
+    url_var = _CLOUD_ONLY_PROBES.get(name)
+    if url_var is None:
+        return None
+    configured = os.getenv(url_var, "").strip()
+    if not configured:
+        return None
+    host = urlparse(configured).hostname
+    if host is None or host != urlparse(url).hostname:
+        return "(self-hosted instance — no cloud billing endpoint)"
+    return None
+
+
 def _keyed_probe(name: str, url: str, env_var: str, scheme: str, timeout: float) -> ProbeResult:
     """Metadata GET authenticated by one env var (never a generation call)."""
     key = os.getenv(env_var, "").strip()
     if not key:
         return ProbeResult(name, "skip", "(not configured)")
+    if (skip := _cloud_probe_skip(name, url)) is not None:
+        return ProbeResult(name, "skip", skip)
     resp = _http_get(url, headers={"Authorization": f"{scheme} {key}"}, timeout=timeout)
     return _classify_http(name, resp, env_var)
 

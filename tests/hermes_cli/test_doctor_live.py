@@ -56,7 +56,7 @@ def _args(live: bool = True) -> argparse.Namespace:
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
     """Strip backend credentials so each test opts in explicitly."""
-    for var in ("FIRECRAWL_API_KEY", "FAL_KEY", "OPENAI_API_KEY",
+    for var in ("FIRECRAWL_API_KEY", "FIRECRAWL_API_URL", "FAL_KEY", "OPENAI_API_KEY",
                 "ELEVENLABS_API_KEY", "GROQ_API_KEY"):
         monkeypatch.delenv(var, raising=False)
     # Default: empty config, no MCP servers, local tts/stt.
@@ -120,6 +120,36 @@ class TestConfiguredOnlySelection:
         results = {r.name: r for r in run_live_checks(issues)}
         assert results["Firecrawl"].status == "fail"
         assert any("FIRECRAWL" in i or "Firecrawl" in i for i in issues)
+
+    def test_firecrawl_self_hosted_url_skips_cloud_probe(self, monkeypatch):
+        # #161270: a self-hosted FIRECRAWL_API_URL must not send the local key
+        # to the cloud credit-usage endpoint (false 401 there).
+        monkeypatch.setenv("FIRECRAWL_API_KEY", "fc-local")
+        monkeypatch.setenv("FIRECRAWL_API_URL", "http://127.0.0.1:3002")
+
+        def _no_net(*a, **k):
+            raise AssertionError("cloud probe called for self-hosted instance")
+
+        monkeypatch.setattr(doctor_live, "_http_get", _no_net)
+        issues: list[str] = []
+        results = {r.name: r for r in run_live_checks(issues)}
+        assert results["Firecrawl"].status == "skip"
+        assert "self-hosted" in (results["Firecrawl"].detail or "")
+        assert issues == []
+
+    def test_firecrawl_cloud_url_still_probed(self, monkeypatch):
+        monkeypatch.setenv("FIRECRAWL_API_KEY", "fc-test")
+        monkeypatch.setenv("FIRECRAWL_API_URL", "https://api.firecrawl.dev")
+        calls = []
+
+        def _fake_get(url, headers=None, timeout=None):
+            calls.append(url)
+            return SimpleNamespace(status_code=200)
+
+        monkeypatch.setattr(doctor_live, "_http_get", _fake_get)
+        results = {r.name: r for r in run_live_checks([])}
+        assert results["Firecrawl"].status == "pass"
+        assert calls == ["https://api.firecrawl.dev/v2/team/credit-usage"]
 
 
     def test_mcp_servers_probed_per_configured_server(self, monkeypatch):

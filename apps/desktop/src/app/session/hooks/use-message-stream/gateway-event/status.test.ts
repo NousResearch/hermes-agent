@@ -5,7 +5,7 @@
 // where retrying reproduces the failure.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { $notifications } from '@/store/notifications'
+import { $notifications, dismissNotification } from '@/store/notifications'
 import { requestDesktopOnboarding } from '@/store/onboarding'
 import { clearAllPrompts, sessionApprovalRequests, setApprovalRequest } from '@/store/prompts'
 
@@ -182,7 +182,34 @@ describe('credits notice shared across sessions', () => {
     } as GatewayEventContext
   }
 
+  /** A frame with no `session_id` that the dispatcher routed to the focused chat. */
+  function sessionless(type: 'notification.clear' | 'notification.show', focused: string, payload: object) {
+    const ctx = frame(type, focused, payload)
+
+    return { ...ctx, event: { ...ctx.event, session_id: undefined }, explicitSid: '' } as GatewayEventContext
+  }
+
   const depletedToasts = () => $notifications.get().filter(item => item.id === 'credits.depleted')
+
+  it("a sessionless show is no chat's claim, even routed to the focused chat", () => {
+    handleStatusEvent(sessionless('notification.show', 'sess-a', DEPLETED))
+    handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED))
+
+    handleStatusEvent(frame('notification.clear', 'sess-a', { key: 'credits.depleted', scope: 'session' }))
+    expect(depletedToasts()).toHaveLength(1)
+
+    handleStatusEvent(frame('notification.clear', 'sess-a', { key: 'credits.depleted' }))
+    expect(depletedToasts()).toHaveLength(0)
+  })
+
+  it('a claim ends with its toast: once the user closes it, a later chat owns the next one alone', () => {
+    handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED))
+    dismissNotification('credits.depleted')
+
+    handleStatusEvent(frame('notification.show', 'sess-b', DEPLETED))
+    handleStatusEvent(frame('notification.clear', 'sess-b', { key: 'credits.depleted', scope: 'session' }))
+    expect(depletedToasts()).toHaveLength(0)
+  })
 
   it('keeps the toast when one chat leaves Nous while another still raised it', () => {
     handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED))

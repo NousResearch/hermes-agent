@@ -1,11 +1,5 @@
 import type { NativeNotificationInput } from '@/store/native-notifications'
-import {
-  $notifications,
-  dismissNotification,
-  type NotificationInput,
-  type NotificationKind,
-  notify
-} from '@/store/notifications'
+import { dismissNotification, type NotificationInput, type NotificationKind, notify } from '@/store/notifications'
 
 /**
  * Wire shape of a `notification.show` payload — the driver-agnostic
@@ -45,7 +39,7 @@ export interface NoticeOwner {
 // One toast per notice key is shown account-wide, so it can stand for several sessions at once. Per key, the
 // sessions whose `notification.show` raised it; a session-scoped clear withdraws only its own claim. A show
 // without a session claims as NO_SESSION, which only an unscoped clear removes. Entries live only while the
-// toast does (dropped on dismiss, reset when a show finds the toast gone), so the map holds a few keys.
+// toast does (the toast's onDismiss drops them: a clear, its ttl, the user closing it), so the map stays small.
 const NO_SESSION = '\u0000'
 const noticeOwners = new Map<string, Set<string>>()
 
@@ -54,8 +48,7 @@ function ownerId(owner: NoticeOwner | undefined): string {
 }
 
 function claimNotice(id: string, owner: NoticeOwner | undefined): void {
-  const live = $notifications.get().some(item => item.id === id)
-  const owners = (live && noticeOwners.get(id)) || new Set<string>()
+  const owners = noticeOwners.get(id) ?? new Set<string>()
 
   owners.add(ownerId(owner))
   noticeOwners.set(id, owners)
@@ -215,13 +208,20 @@ export function showLargeModelNotice(text: string): void {
 export function showAgentNotice(payload: AgentNoticePayload | undefined, owner?: NoticeOwner): void {
   const toast = noticeToToast(payload)
 
-  if (toast) {
-    if (toast.id) {
-      claimNotice(toast.id, owner)
-    }
-
-    notify(toast)
+  if (!toast) {
+    return
   }
+
+  const id = toast.id
+
+  if (!id) {
+    notify(toast)
+
+    return
+  }
+
+  claimNotice(id, owner)
+  notify({ ...toast, onDismiss: () => noticeOwners.delete(id) })
 }
 
 /**
@@ -244,7 +244,7 @@ export function clearAgentNotice(key: string | undefined, sessionOwner?: NoticeO
     }
   }
 
-  noticeOwners.delete(key)
+  noticeOwners.delete(key) // also on the toast's onDismiss; a clear for a toast already gone has no hook to run
   dismissNotification(key)
 }
 

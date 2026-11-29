@@ -29,16 +29,6 @@ import type { BotMeta, CanonicalSession, RosterRow } from './types'
 // dangled or stolen pointer that later guards then welded in. Legacy
 // ui_meta.chat keys are simply ignored.
 
-interface CanonicalCreation {
-  /** Null only between the holder literal and the assignment two statements
-   *  later; a flight is published to the map already carrying its promise. */
-  run: null | Promise<null | string>
-}
-
-// In-flight creations, keyed by bot name — double-clicking a row must not
-// mint two canonical chats.
-const canonicalCreations = new Map<string, CanonicalCreation>()
-
 /** Upper bound for per-profile session.list scans (hide sweep, canonical-chat
  *  adoption, stored-session lookups). */
 export const PROFILE_SESSION_LIST_LIMIT = 200
@@ -321,29 +311,39 @@ export function notifyBotOpenFailure(error: unknown, bot: RosterRow, step: BotOp
  *  on the immutable captured owner — activation is a UI concern and never
  *  authorizes this RPC. */
 async function findExistingCanonicalChat(owner: RosterRow | string): Promise<CanonicalChatRow | null> {
+  return (await lookupCanonicalChat(owner)).row
+}
+
+/** A registry consultation. `row` null with `absenceProven` false means the
+ *  listing could not show the whole registry: the caller may only mint if
+ *  the UNIQUE title write itself proves the title is free. */
+interface CanonicalLookup {
+  absenceProven: boolean
+  row: CanonicalChatRow | null
+}
+
+async function lookupCanonicalChat(owner: RosterRow | string): Promise<CanonicalLookup> {
   const { bot, name } = botOwner(owner)
   const rows = await listProfileSessions(owner, { title: CANONICAL_CHAT_TITLE, limit: PROFILE_SESSION_LIST_LIMIT })
   const match = rows.find(row => isCanonicalBotChatHistory(row))
 
   if (match) {
-    return match
+    return { absenceProven: true, row: match }
   }
 
-  // A gateway older than the exact-title lookup ignores `title` and answers
-  // with its most-recent window instead, so a busy profile pushes the hidden
-  // forever-chat off the page and the miss reads as "no Bot Chat" (#130980).
-  // A full window proves nothing: scan the whole listing for the row.
-  if (rows.length >= PROFILE_SESSION_LIST_LIMIT) {
-    const all = await listProfileSessions(owner, { limit: LEGACY_FULL_SCAN_LIMIT })
-    const legacyMatch = all.find(row => isCanonicalBotChatHistory(row))
+  // An exact-title reply holds only the canonical row, so a NONMATCHING row
+  // proves the gateway predates that lookup and answered with its recency
+  // window instead (#130980). Its length proves nothing either way: the
+  // legacy handler applies its row limit before hiding worker sessions, so
+  // a profile busy with tool/kanban runs answers a 200-row request with a
+  // handful of visible chats while the hidden Bot Chat sits further back.
+  // Scan the whole listing; a miss there is still not proof of absence.
+  const titleIgnored = rows.length > 0
+  const all = titleIgnored ? await listProfileSessions(owner, { limit: LEGACY_FULL_SCAN_LIMIT }) : []
+  const legacyMatch = all.find(row => isCanonicalBotChatHistory(row))
 
-    if (legacyMatch) {
-      return legacyMatch
-    }
-
-    if (all.length >= LEGACY_FULL_SCAN_LIMIT) {
-      throw confirmRegistryError(name)
-    }
+  if (legacyMatch) {
+    return { absenceProven: true, row: legacyMatch }
   }
 
   // A zero-row result can still be a lie: a profile backend mid-restart can
@@ -355,12 +355,12 @@ async function findExistingCanonicalChat(owner: RosterRow | string): Promise<Can
   // absence and lets the caller mint (#139779). A failed probe other than
   // not_found is a backend error, never absence.
   const hint = bot?.canonical_session
+  const live = hint?.id ? await probeLiveBotChat(bot, name, hint.id) : false
 
-  if (!hint?.id) {
-    return null
+  return {
+    absenceProven: !titleIgnored,
+    row: live && hint ? { ...hint, title: hint.title || CANONICAL_CHAT_TITLE } : null
   }
-
-  return (await probeLiveBotChat(bot, name, hint.id)) ? { ...hint, title: hint.title || CANONICAL_CHAT_TITLE } : null
 }
 
 /** Full-listing bound for a gateway that ignores the exact-title filter. */
@@ -421,6 +421,9 @@ function titleHolder(error: unknown): string {
 }
 
 interface CreateCanonicalChatOptions {
+  /** How to open a row that turns out to EXIST (see OpenStoredBotChatOptions.intent);
+   *  a freshly minted chat always lands in main. */
+  intent?: BotChatOpenIntent
   kickoff?: boolean
   openingStillCurrent?: (() => boolean) | null
 }
@@ -482,23 +485,47 @@ async function findTitleWinner(
   throw confirmRegistryError(name)
 }
 
-/** The row a create without a stored id in its reply just registered. */
-async function findCreatedRow(owner: RosterRow | string): Promise<CanonicalChatRow & { id: string }> {
+/** The row a create without a stored id in its reply just registered.
+ *  `confirmedEmpty`: this flight titled the row itself and sent no intro, so
+ *  it holds no messages whatever count the lookup reports (the roster hint
+ *  and older listings may carry none); the open must not wait for a paint. */
+async function findCreatedRow(
+  owner: RosterRow | string,
+  confirmedEmpty: boolean
+): Promise<CanonicalChatRow & { id: string }> {
   const created = await findExistingCanonicalChat(owner)
 
   if (!created?.id) {
     throw new Error(`Could not create ${botOwner(owner).name}'s Bot Chat — the gateway returned no session id`)
   }
 
-  return { ...created, id: created.id }
+  return { ...created, id: created.id, ...(confirmedEmpty ? { live_message_count: 0, message_count: 0 } : {}) }
 }
+
+/** What a canonical open landed on: the durable registry row that names the
+ *  chat, and the session actually opened (its compression-lineage tip). */
+export interface CanonicalChatOpen {
+  openedId: string
+  registryId: string
+}
+
+interface CanonicalCreation {
+  /** Null only between the holder literal and the assignment two statements
+   *  later; a flight is published to the map already carrying its promise. */
+  run: null | Promise<CanonicalChatOpen | null>
+}
+
+// In-flight creations, keyed by bot name — double-clicking a row must not
+// mint two canonical chats.
+const canonicalCreations = new Map<string, CanonicalCreation>()
 
 /** Create the bot's ONE forever chat: a real session titled "Bot Chat".
  *  Adopts the existing "Bot Chat" row instead of creating when the profile
  *  already has one — minting while a "Bot Chat" row exists is always wrong
  *  twice over: it forks the forever-chat AND the new row can never take the
  *  (already held) canonical title. Creates on the bot's own source via
- *  requestForBot.
+ *  requestForBot. Returns the registry id; ensureCanonicalChat reports the
+ *  opened tip beside it.
  *
  *  `kickoff` (New Agent creation ONLY): submit the self-introduction prompt
  *  so a brand-new bot greets its owner once. Every other caller — the bot
@@ -524,10 +551,17 @@ async function findCreatedRow(owner: RosterRow | string): Promise<CanonicalChatR
  *  — the one caller with no probe — opened its chat unscoped, and the
  *  composer, reading that scope to stand the branch rail down, showed the
  *  rail in a bot chat until the next click re-opened it scoped. */
-export function createCanonicalChat(
+export async function createCanonicalChat(
   owner: RosterRow | string,
-  { kickoff = false, openingStillCurrent = null }: CreateCanonicalChatOptions = {}
+  options: CreateCanonicalChatOptions = {}
 ): Promise<null | string> {
+  return (await ensureCanonicalChat(owner, options))?.registryId ?? null
+}
+
+function ensureCanonicalChat(
+  owner: RosterRow | string,
+  { intent = 'in-place', kickoff = false, openingStillCurrent = null }: CreateCanonicalChatOptions = {}
+): Promise<CanonicalChatOpen | null> {
   const { bot, name, key, route } = botOwner(owner)
   const inflight = canonicalCreations.get(key)
 
@@ -554,12 +588,12 @@ export function createCanonicalChat(
       return inflight.run!
     }
 
-    return inflight.run!.then(async sid => {
-      if (sid && openingStillCurrent() && typeof host.openSession === 'function') {
-        await openFreshCanonical(sid)
+    return inflight.run!.then(async opened => {
+      if (opened && openingStillCurrent() && typeof host.openSession === 'function') {
+        await openFreshCanonical(opened.openedId)
       }
 
-      return sid
+      return opened
     })
   }
 
@@ -569,24 +603,29 @@ export function createCanonicalChat(
 
   const canNavigate = () => !openingStillCurrent || openingStillCurrent()
 
-  // Open a registry row that already holds the title. Adopting settles
-  // IDENTITY, which is always correct to return; navigating is staleness-
-  // probed because the user may have clicked away by now. The exact-lookup
-  // gateway reports the compression-lineage tip as resolved_id: open the tip,
-  // the registry row stays the identity.
-  const adopt = async (row: CanonicalChatRow & { id: string }) => {
+  // Open a registry row that already holds the title: an EXISTING chat, so
+  // the caller's intent (tab beside main) holds. Adopting settles IDENTITY,
+  // which is always correct to return; navigating is staleness-probed
+  // because the user may have clicked away by now. The exact-lookup gateway
+  // reports the compression-lineage tip as resolved_id: open the tip and
+  // report it, the registry row stays the identity.
+  const adopt = async (row: CanonicalChatRow & { id: string }): Promise<CanonicalChatOpen> => {
+    const openedId = String(row.resolved_id || row.id)
+
     if (typeof host.openSession === 'function' && canNavigate()) {
-      await openStoredBotChat(owner, row.resolved_id || row.id, row)
+      await openStoredBotChat(owner, openedId, row, { intent })
     }
 
-    return row.id
+    return { openedId, registryId: String(row.id) }
   }
 
-  const run = (async () => {
-    const existing = await findExistingCanonicalChat(owner)
+  const fresh = (sid: string): CanonicalChatOpen => ({ openedId: sid, registryId: sid })
 
-    if (existing?.id) {
-      return adopt({ ...existing, id: existing.id })
+  const run = (async () => {
+    const lookup = await lookupCanonicalChat(owner)
+
+    if (lookup.row?.id) {
+      return adopt({ ...lookup.row, id: lookup.row.id })
     }
 
     // Same click gesture as the foreground lookup above: a first-ever open
@@ -639,11 +678,11 @@ export function createCanonicalChat(
         // ADOPT-BEFORE-MINT: a title-uniqueness rejection is not an old
         // gateway — it means another writer took the canonical title between
         // our registry miss and this write (peer dm minting server-side, a
-        // second machine, cross-connection sync). Falling through to the
-        // compat path would prompt into OUR stray session and fork the
-        // forever chat. Re-consult the registry and adopt the winner; the
-        // stray lazy session holds zero messages and is simply abandoned
-        // (the gateway prunes it).
+        // second machine, cross-connection sync), or the listing never showed
+        // it. Falling through to the compat path would prompt into OUR stray
+        // session and fork the forever chat. Re-consult the registry and adopt
+        // the winner; the stray lazy session holds zero messages and is simply
+        // abandoned (the gateway prunes it).
         if (/already in use/i.test(String((error as RpcErrorLike)?.message || ''))) {
           return adopt(await findTitleWinner(owner, error))
         }
@@ -651,62 +690,38 @@ export function createCanonicalChat(
       }
     }
 
-    // Mount the session view FIRST, then send the kickoff — submitting into
-    // an unmounted session left the intro reply invisible until reopen.
-    let opened = false
-
-    if (sid && typeof host.openSession === 'function' && canNavigate()) {
-      try {
-        await openFreshCanonical(sid)
-        opened = true
-      } catch {
-        // The stored row may not exist until the kickoff persists it. Retry
-        // after prompt.submit below instead of leaving the chat off-screen.
-      }
+    // A listing that could not show the whole registry leaves the UNIQUE
+    // title write as the only proof the Bot Chat is absent. Without it, the
+    // compat kickoff below would greet a row that may be a fork beside the
+    // real chat: refuse, and the zero-message lazy row is pruned.
+    if (!titled && !lookup.absenceProven) {
+      throw confirmRegistryError(name)
     }
 
-    if (runtime) {
-      // Intro turn: only on genuine New Agent creation (`kickoff`), or as the
-      // COMPAT persistence write when the eager title failed — an old gateway
-      // prunes the zero-message lazy session, so without some first prompt
-      // the chat never survives its own creation. A titled row needs neither:
-      // the user speaks first.
-      const submitIntro = kickoff || !titled
-
-      if (submitIntro) {
-        await new Promise(resolve => window.setTimeout(resolve, 400))
-
-        try {
-          await requestForBot(bot, 'prompt.submit', {
-            session_id: runtime,
-            text: kickoffText()
-          })
-
-          if (!opened && sid && typeof host.openSession === 'function' && canNavigate()) {
-            await openFreshCanonical(sid)
-          }
-        } catch {
-          // The chat already exists under the canonical title — the next click
-          // finds it by name instead of making a second Bot Chat.
-        }
-      } else if (!opened && sid && typeof host.openSession === 'function' && canNavigate()) {
-        // No intro turn: still finish mounting the chat when the first open
-        // raced the (now titled) row.
-        try {
-          await openFreshCanonical(sid)
-        } catch {
-          /* row is titled and persistent — the next click opens it by name */
-        }
-      }
-    }
+    // Intro turn: only on genuine New Agent creation (`kickoff`), or as the
+    // COMPAT persistence write when the eager title failed — an old gateway
+    // prunes the zero-message lazy session, so without some first prompt
+    // the chat never survives its own creation. A titled row needs neither:
+    // the user speaks first.
+    const submitIntro = kickoff || !titled
 
     if (sid) {
-      return sid
+      await mountFreshCanonical(sid, runtime, submitIntro, {
+        canNavigate,
+        open: openFreshCanonical,
+        submit: text => requestForBot(bot, 'prompt.submit', { session_id: runtime, text })
+      })
+
+      return fresh(sid)
+    }
+
+    if (runtime && submitIntro) {
+      await submitKickoff(text => requestForBot(bot, 'prompt.submit', { session_id: runtime, text }))
     }
 
     // No stored id in the reply: the row the create just titled (or the
     // kickoff persisted) is the registry entry, so open it by name.
-    return adopt(await findCreatedRow(owner))
+    return adopt(await findCreatedRow(owner, !submitIntro))
   })().finally(() => {
     if (canonicalCreations.get(key) === flight) {
       canonicalCreations.delete(key)
@@ -717,6 +732,65 @@ export function createCanonicalChat(
   canonicalCreations.set(key, flight)
 
   return run
+}
+
+interface FreshMountSeams {
+  canNavigate: () => boolean
+  open: (sid: string) => Promise<unknown>
+  submit: (text: string) => Promise<unknown>
+}
+
+/** Send the intro after the view is up; a failed submit leaves the chat
+ *  under the canonical title, so the next click finds it by name. */
+async function submitKickoff(submit: FreshMountSeams['submit']): Promise<boolean> {
+  await new Promise(resolve => window.setTimeout(resolve, 400))
+
+  try {
+    await submit(kickoffText())
+
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Mount a just-minted row, then (when asked) send the intro turn. Mounting
+ *  FIRST matters: submitting into an unmounted session left the intro reply
+ *  invisible until reopen. */
+async function mountFreshCanonical(
+  sid: string,
+  runtime: string | undefined,
+  submitIntro: boolean,
+  { canNavigate, open, submit }: FreshMountSeams
+): Promise<void> {
+  const canOpen = () => typeof host.openSession === 'function' && canNavigate()
+  let opened = false
+
+  if (canOpen()) {
+    try {
+      await open(sid)
+      opened = true
+    } catch {
+      // The stored row may not exist until the kickoff persists it. Retry
+      // after prompt.submit below instead of leaving the chat off-screen.
+    }
+  }
+
+  if (!runtime) {
+    return
+  }
+
+  if (submitIntro && !(await submitKickoff(submit))) {
+    return
+  }
+
+  if (!opened && canOpen()) {
+    try {
+      await open(sid)
+    } catch {
+      /* row is titled and persistent — the next click opens it by name */
+    }
+  }
 }
 
 /** Open the bot's ONE forever chat and return the opened registry id.
@@ -730,7 +804,7 @@ export function createCanonicalChat(
 export async function openBotCanonicalChat(
   owner: RosterRow | string,
   { background = false, openingStillCurrent = null, intent = 'in-place' }: OpenCanonicalChatOptions = {}
-): Promise<{ openedId: string; registryId: string } | null> {
+): Promise<CanonicalChatOpen | null> {
   const existing = await findExistingCanonicalChat(owner)
 
   if (existing?.id && typeof host.openSession === 'function') {
@@ -758,16 +832,10 @@ export async function openBotCanonicalChat(
     return null
   }
 
-  const created = await createCanonicalChat(owner, {
-    openingStillCurrent
-  })
-
-  return created
-    ? {
-        registryId: String(created),
-        openedId: String(created)
-      }
-    : null
+  // A row that turns up during creation (a racing writer, a title conflict)
+  // is an existing chat: it keeps the caller's tab intent and reports the
+  // tip it actually opened.
+  return ensureCanonicalChat(owner, { intent, openingStillCurrent })
 }
 
 export async function prepareBotSource(bot: RosterRow) {

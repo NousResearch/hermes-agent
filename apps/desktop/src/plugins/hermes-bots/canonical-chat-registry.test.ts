@@ -461,3 +461,147 @@ describe('#139779 stale roster canonical_session.id is absent so mint is allowed
     expect(calls.some(call => call.method === 'session.create')).toBe(false)
   })
 })
+
+// #130980 review: a gateway older than the exact-title lookup ignores `title`.
+// Its handler applies the row limit BEFORE hiding worker (tool/kanban) rows,
+// so on a profile busy with worker runs a 200-row request comes back SHORT.
+// The replies below are what the real handler returns for that profile
+// (1 visible chat, 450 newer worker rows, the hidden Bot Chat behind them).
+describe('a legacy short page is not proof the Bot Chat is absent', () => {
+  const unrelated = { id: 'visible1', message_count: 1, source: 'desktop', title: 'Unrelated chat' }
+  const botChat = { id: 'canon1', message_count: 1, source: 'tui', title: 'Bot Chat' }
+
+  it('finds the Bot Chat behind a short legacy page instead of minting beside it', async () => {
+    const calls = respondWith((method, params) => {
+      if (method === 'session.list') {
+        return { sessions: Number(params.limit) > 200 ? [unrelated, botChat] : [unrelated] }
+      }
+
+      if (method === 'session.create') {
+        throw new Error('must not create: the Bot Chat exists behind the short page')
+      }
+
+      return {}
+    })
+
+    const { openBotCanonicalChat } = await loadModule()
+
+    await expect(openBotCanonicalChat({ name: 'ops' } as RosterRow)).resolves.toEqual({
+      openedId: 'canon1',
+      registryId: 'canon1'
+    })
+    expect(hostMock.openSession).toHaveBeenCalledTimes(1)
+    expect(hostMock.openSession).toHaveBeenCalledWith('canon1', expect.objectContaining({ profile: 'ops' }))
+    expect(calls.some(call => call.method === 'session.create')).toBe(false)
+  })
+
+  it('never greets a fresh row when neither the listing nor the title write proves absence', async () => {
+    const calls = respondWith(method => {
+      if (method === 'session.list') {
+        return { sessions: [unrelated] }
+      }
+
+      if (method === 'session.create') {
+        return { session_id: 'rt-stray', stored_session_id: 'stray-1' }
+      }
+
+      if (method === 'session.title') {
+        throw new Error('method not found: session.title')
+      }
+
+      return {}
+    })
+
+    const { openBotCanonicalChat } = await loadModule()
+
+    await expect(openBotCanonicalChat({ name: 'ops' } as RosterRow)).rejects.toThrow(/Bot Chat registry/)
+    expect(calls.some(call => call.method === 'prompt.submit')).toBe(false)
+    expect(hostMock.openSession).not.toHaveBeenCalled()
+  })
+
+  it('opens the roster Bot Chat when the full legacy scan is capped', async () => {
+    const { openBotCanonicalChat } = await loadModule()
+
+    // A store larger than any request: every page, the full scan included, comes back full.
+    const calls = respondWith((method, params) => {
+      if (method === 'session.list') {
+        const rows = Number(params.limit)
+
+        return { sessions: Array.from({ length: rows }, (_, index) => ({ id: `side-${index}`, title: 'Side chat' })) }
+      }
+
+      if (method === 'session.info') {
+        return { title: 'Bot Chat' }
+      }
+
+      return {}
+    })
+
+    const bot = { canonical_session: { id: 'canon1', message_count: 4, resolved_id: 'canon-tip' }, name: 'ops' }
+
+    await expect(openBotCanonicalChat(bot as RosterRow)).resolves.toEqual({
+      openedId: 'canon-tip',
+      registryId: 'canon1'
+    })
+    expect(calls.some(call => call.method === 'session.create')).toBe(false)
+  })
+})
+
+describe('creation that lands on an existing or empty row opens it as it is', () => {
+  it('keeps the tip and the tab intent when a title race hands the click an existing chat', async () => {
+    let lists = 0
+
+    respondWith(method => {
+      if (method === 'session.list') {
+        lists += 1
+
+        return lists <= 2
+          ? { sessions: [] }
+          : { sessions: [{ id: 'root', message_count: 3, resolved_id: 'tip', title: 'Bot Chat' }] }
+      }
+
+      if (method === 'session.create') {
+        return { session_id: 'rt-stray', stored_session_id: 'stray-1' }
+      }
+
+      if (method === 'session.title') {
+        throw new Error("Title 'Bot Chat' is already in use by session root")
+      }
+
+      return {}
+    })
+
+    const { openBotCanonicalChat } = await loadModule()
+
+    await expect(openBotCanonicalChat('ops', { intent: 'tab' })).resolves.toEqual({
+      openedId: 'tip',
+      registryId: 'root'
+    })
+    expect(hostMock.openSession).toHaveBeenCalledTimes(1)
+    expect(hostMock.openSession).toHaveBeenCalledWith('tip', expect.objectContaining({ intent: 'tab' }))
+  })
+
+  it('does not wait for a painted message in the chat it just created empty', async () => {
+    let lists = 0
+
+    respondWith(method => {
+      if (method === 'session.list') {
+        lists += 1
+
+        // The created row reported without counts (roster-hint shape).
+        return lists === 1 ? { sessions: [] } : { sessions: [{ id: 'fresh-1', title: 'Bot Chat' }] }
+      }
+
+      if (method === 'session.create') {
+        return { session_id: 'rt-1' }
+      }
+
+      return {}
+    })
+
+    const { createCanonicalChat } = await loadModule()
+
+    await expect(createCanonicalChat('ops')).resolves.toBe('fresh-1')
+    expect(hostMock.openSession).toHaveBeenCalledWith('fresh-1', expect.objectContaining({ expectHistory: false }))
+  })
+})

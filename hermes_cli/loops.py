@@ -209,6 +209,8 @@ class LoopState:
     # Gateway routing (platform / chat_id / chat_type / thread_id) captured at creation so the
     # idle watcher can inject ticks into the right chat. Empty for CLI/TUI (own schedulers).
     route: dict[str, str] = field(default_factory=dict)
+    # The admitted turn a tick queued behind a busy reply runs as; only that turn completes the tick.
+    queued_turn: str = ""
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)
@@ -490,14 +492,14 @@ class LoopManager:
         s = self._state
         if not s or s.status not in {"active", "paused"}:
             return None
-        s.status, s.paused_reason, s.awaiting_response = "paused", reason, False
+        s.status, s.paused_reason, s.awaiting_response, s.queued_turn = "paused", reason, False, ""
         return self._save()
 
     def resume(self) -> Optional[LoopState]:
         s = self._state
         if not s or s.status == "cleared":
             return None
-        s.status, s.paused_reason, s.awaiting_response = "active", None, False
+        s.status, s.paused_reason, s.awaiting_response, s.queued_turn = "active", None, False, ""
         # Re-arm relative to now so a long pause doesn't fire instantly N times.
         delay = s.current_delay or s.interval_seconds or self_paced_floor_seconds()
         s.next_due_at = time.time() + min(delay, 5.0)
@@ -543,12 +545,19 @@ class LoopManager:
         template = WAKEUP_PROMPT_WITH_UNTIL_TEMPLATE if s.until else WAKEUP_PROMPT_TEMPLATE
         return template.format(tick=s.ticks_fired, cadence=cadence, prompt=s.prompt, until=s.until)
 
+    def mark_queued(self, turn_id: str) -> None:
+        """The fired tick was admitted behind a busy reply as turn *turn_id*: the reply that is running
+        now must not complete it (``complete_tick`` callers check ``queued_turn``)."""
+        if self._state is not None and self._state.awaiting_response:
+            self._state.queued_turn = turn_id
+            self._save()
+
     def abandon_tick(self) -> None:
         """Roll back a fired tick whose injection failed (nothing ran)."""
         s = self._state
         if s is None or not s.awaiting_response:
             return
-        s.awaiting_response = False
+        s.awaiting_response, s.queued_turn = False, ""
         s.ticks_fired = max(0, s.ticks_fired - 1)
         self._save()
 
@@ -572,7 +581,7 @@ class LoopManager:
         s = self._state
         if s is None or not s.awaiting_response:
             return {"status": s.status if s else None, "stopped": False, "reason": "no tick in flight", "message": ""}
-        s.awaiting_response = False
+        s.awaiting_response, s.queued_turn = False, ""
         now = time.time()
         ticks = _ticks_label(s.ticks_fired)
 

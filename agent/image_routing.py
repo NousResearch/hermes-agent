@@ -556,7 +556,33 @@ def _file_to_data_url(path: Path) -> Optional[str]:
             return None
         logger.info("image_routing: transcoded %s (%s) -> image/png for provider compatibility", path.name, mime)
         raw, mime = transcoded, "image/png"
+    if (shrunk := _shrink_to_attach_cap(path, raw, mime)) is not None:
+        return shrunk
     return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+
+
+def _shrink_to_attach_cap(path: Path, raw: bytes, mime: str) -> Optional[str]:
+    """Opt-in ``vision.attach_max_dimension``: a JPEG data URL when the long edge exceeds it,
+    else None (unset, small enough, or Pillow missing). The file on disk is never touched."""
+    try:
+        from tools.vision_tools_history_budget import _cfg_vision, resolve_embed_target_bytes
+
+        cap = int(_cfg_vision("attach_max_dimension", default=0) or 0)
+        if cap <= 0:
+            return None
+        import io
+        from PIL import Image
+
+        with Image.open(io.BytesIO(raw)) as img:
+            if max(img.size) <= cap:
+                return None
+        from tools.vision_tools import _resize_image_for_vision
+
+        return _resize_image_for_vision(path, mime, resolve_embed_target_bytes(), cap, force_jpeg=True)
+    except (ImportError, OSError, TypeError, ValueError):
+        # A failed shrink falls back to the native-size attachment, which the retry loop can still shrink.
+        logger.debug("image_routing: attach cap skipped for %s", path, exc_info=True)
+        return None
 
 
 def build_native_content_parts(

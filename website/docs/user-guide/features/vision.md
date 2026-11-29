@@ -240,6 +240,7 @@ vision:
 ```
 
 - **`embed_target_bytes`** — images above the budget (or wider than 1568 px) are downscaled to a JPEG that fits. 256 KB keeps ordinary screenshots cheap; dense phone screenshots of tables can come out unreadable at that size, so raise it (say `1048576`) when the model keeps calling figures "unreadable". Browser screenshots delivered natively use the same budget.
+- **`attach_max_dimension`** (default `0` = off) — images *you* attach are sent at native size. Set a pixel cap (say `1568`) to downscale attachments whose long edge exceeds it to a JPEG within `embed_target_bytes` before sending; the file on disk is unchanged. Useful when several large phone screenshots, re-sent by `replay_recent_images`, slow a session down.
 - **`max_calls_per_image`** — how often the *same* image (region crops of it included; local paths compare by resolved path) may be embedded per session. Once the cap is hit the tool returns `"vision_analyze refused: this image has already been loaded into context N time(s) …"` instead of another embed, so the model answers from what it already sees. Left unset, only delegated `delegate_task` subagents are capped (at 3): they run unattended and cannot be steered mid-loop from the CLI, and a re-load loop there once burned 158 calls on five files. Set a number to cap every session, or `0` for unlimited everywhere.
 
 ### Images in follow-up turns: `vision.replay_recent_images`

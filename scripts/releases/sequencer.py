@@ -7,13 +7,13 @@ IDs before advancing each eligible head oldest-first.
 from __future__ import annotations
 
 import hashlib
-import http.client
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 
@@ -465,7 +465,7 @@ def _reconcile_linux(records: list[dict]) -> None:
     """Promote diagnostic Linux AppImage stable feeds for the newest published opt-in release.
 
     Strictly non-blocking and one-way: channels are already durable when this runs,
-    so a missing smoke receipt or R2 error warns without failing or rolling back
+    so a missing smoke receipt or any failure warns without failing or rolling back
     the release. Held rehearsals and abandoned claims are never ``published`` and
     produce zero R2 requests.
     """
@@ -475,15 +475,15 @@ def _reconcile_linux(records: list[dict]) -> None:
     ]
     if not candidates:
         return
-    from scripts.releases import linux, r2
+    from scripts.releases import linux
 
     record = candidates[0]
     log(f"Reconciling the Linux AppImage updater feeds for {record['tag']}")
-    # A transfer that stays truncated through r2's retries (IncompleteRead) is an HTTPException, not an OSError.
     try:
         result = linux.publish_stable_record(record)
-    except (ValueError, OSError, http.client.HTTPException, r2.R2RequestError) as error:
-        result = {"published": False, "reasons": [str(error)]}
+    except Exception as error:  # health: allow BLE001 -- the release is already durable, so nothing in this advisory lane may fail publication; the traceback is logged
+        log(traceback.format_exc().rstrip())
+        result = {"published": False, "reasons": [f"{type(error).__name__}: {error}"]}
     if result["published"]:
         log(f"Linux AppImage stable feeds reconciled for {record['tag']}: "
             f"written={result['written']} skipped={result['skipped']}")

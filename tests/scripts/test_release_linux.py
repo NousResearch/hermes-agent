@@ -560,7 +560,8 @@ def test_publish_from_env_writes_zero_requests_when_unadmitted(r2_server, monkey
     assert r2_server.requests == []
 
 
-def test_publish_from_env_rejects_tampered_staged_feed_before_any_put(tmp_path, r2_server):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+def test_publish_from_env_rejects_tampered_staged_feed_before_any_put(tmp_path, r2_server, monkeypatch):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    monkeypatch.setattr(r2.time, "sleep", lambda _: None)  # the shared download retries a mismatched transfer
     tag = "canary.20261129T064100Z-v0.23.5"
     _stage_both_arches_via_handoff(tmp_path, tag)
     # Tamper the staged x64 feed after its handoff receipt was written.
@@ -578,9 +579,39 @@ def test_publish_from_env_rejects_tampered_staged_feed_before_any_put(tmp_path, 
         "LINUX_ARM64_SMOKE_PASSED": "true",
         "PUBLISH_CANARY_RESULT": "success",
     }
-    with pytest.raises(ValueError, match="does not match handoff receipt"):
+    with pytest.raises(ValueError, match="checksum mismatch"):
         linux.publish_from_env(env)
     assert [m for m, _, _ in r2_server.requests if m == "PUT"] == []
+
+
+def test_publish_from_env_takes_each_feed_only_from_its_own_arch_receipt(tmp_path, r2_server):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    tag = "canary.20261129T064100Z-v0.23.5"
+    _stage_both_arches_via_handoff(tmp_path, tag)
+    # Move the x64 feed's receipt row from linux-x64's receipt to linux-arm64's: the bytes still match a
+    # receipt, but not the receipt of the arch whose smoke evidence admitted it.
+    receipts = {arch: f"releases/tag/{tag}/handoff-linux-{arch}.json" for arch in linux.ARCHES}
+    x64, arm64 = (json.loads(r2_server.store[receipts[arch]][0]) for arch in linux.ARCHES)
+    row = next(row for row in x64["files"] if row["path"] == "canary-linux.yml")
+    x64["files"].remove(row)
+    arm64["files"].append(row)
+    for arch, receipt in (("x64", x64), ("arm64", arm64)):
+        r2_server.store[receipts[arch]] = (json.dumps(receipt).encode(), f'"{arch}-moved"')
+    r2_server.requests.clear()
+
+    env = {
+        "RELEASE_TAG": tag,
+        "RELEASE_ARCHIVE_TAG": tag,
+        "RELEASE_COMMIT": COMMIT,
+        "LINUX_X64_STAGED": "true",
+        "LINUX_X64_SMOKE_PASSED": "true",
+        "LINUX_ARM64_STAGED": "true",
+        "LINUX_ARM64_SMOKE_PASSED": "true",
+        "PUBLISH_CANARY_RESULT": "success",
+    }
+    with pytest.raises(ValueError):
+        linux.publish_from_env(env)
+    assert [m for m, _, _ in r2_server.requests if m == "PUT"] == []
+    assert "releases/linux/canary/canary-linux.yml" not in r2_server.store
 
 
 def test_put_and_verify_feed_fails_on_readback_mismatch_in_production_mode(r2_server, monkeypatch):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name

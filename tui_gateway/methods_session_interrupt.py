@@ -6,6 +6,7 @@ bodies close over server.py globals through ``method_ctx.bind_module`` exactly a
 from the parent's ``register()`` via ``HandlerRegistry``.
 """
 
+from .session_auto_continue import _try_active_steer
 from .method_ctx import HandlerRegistry, bind_module
 
 _registry = HandlerRegistry()
@@ -129,7 +130,9 @@ def _apply_correction(rid, session: dict, verb: str, text: str, accepted_status:
     and purge queued self-copies so post-turn drain cannot re-fire the old prompt. ``voice``: the client
     heard it said aloud (``params.voice_aside``, agent/voice_turn_route.py)."""
     try:
-        accepted = getattr(session["agent"], verb)(text, **({"voice": voice} if voice else {}))
+        agent = session["agent"]
+        kw = {"voice": voice} if voice else {}
+        accepted = _try_active_steer(agent, text, **kw) if verb == "steer" else agent.redirect(text, **kw)
     except Exception as exc:
         return _err(rid, 5000, f"{verb} failed: {exc}")
     if accepted:

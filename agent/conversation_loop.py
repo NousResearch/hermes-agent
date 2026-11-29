@@ -1844,6 +1844,7 @@ def run_conversation(
     from agent.turn_finalizer import fence_result_reply, settle_held_final
     from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming
     from agent import turn_tool_tally
+    from agent.interrupt_control import turn_steering
     from agent.voice_turn_route import end_voice_turn_route
     from tools.vision_tools_history_budget import native_turn_images
 
@@ -1854,6 +1855,7 @@ def run_conversation(
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
     with native_turn_images(user_message):
+        turn_steering(agent, open_=True)  # steer intake is open only while this turn can read it
         try:
             result = _run_conversation_turn(
                 agent,
@@ -1873,6 +1875,7 @@ def run_conversation(
                 prelude=prelude,
             )
         finally:
+            turn_steering(agent, open_=False)  # every exit; buffered steer text stays for the host
             end_voice_turn_route(agent)
             # Every turn exit (early returns included): a machine session stops warming; a chat a
             # person types into keeps its budget of keep-alives while idle (prompt_cache_lifecycle).

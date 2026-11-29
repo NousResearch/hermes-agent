@@ -166,12 +166,29 @@ def _notif_release_claim(session: dict, claim) -> None:
             session.pop("_notif_turn_claim", None)
 
 
+def _hand_off_turn_followups(session: dict, owner) -> None:
+    """The finishing turn ``owner`` releases ``running`` (caller holds ``history_lock``) and runs its follow-ups next.
+    Until it has (``_end_turn_followups``), a queued user prompt stays ahead of notifications (``_notif_claim_turn``)."""
+    session["running"] = False
+    session["_turn_followups_owner"] = owner
+
+
+def _end_turn_followups(session: dict, owner) -> None:
+    """``owner``'s follow-ups ran (its queued prompt was drained, or could not be): notifications may claim again."""
+    with session.get("history_lock") or contextlib.nullcontext():
+        if session.get("_turn_followups_owner") is owner:
+            session.pop("_turn_followups_owner", None)
+
+
 def _notif_claim_turn(session: dict) -> bool:
-    """Claim the idle session (running=True) under history_lock; False if a turn is live.
+    """Claim the idle session (running=True) under history_lock; False if a turn is live, or if a finished turn
+    is about to drain the user's queued prompt (_run_post_turn_followups): the user's message goes first.
     After the user's Stop no automatic turn starts: the cancel latch holds notifications
     (requeued by the callers) until the next user prompt clears it."""
     with _session_turn_admission(session) as admitted:
         if not admitted or session.get("running") or session.get("_turn_cancel_requested"):
+            return False
+        if session.get("queued_prompt") and session.get("_turn_followups_owner") is not None:
             return False
         session["running"] = True
         session["_notif_turn_claim"] = object()  # this claim's identity; every release of it pops the token

@@ -13,6 +13,7 @@ import threading
 import types
 
 import agent.subagents.background as ad
+from agent.interrupt_control import InterruptControlMixin
 from tui_gateway import server
 
 
@@ -380,6 +381,69 @@ def test_busy_steer_mode_injects_when_accepted(monkeypatch):
 
     assert resp["result"]["status"] == "steered"
     assert session.get("queued_prompt") is None
+
+
+# ── turn boundaries under busy steer mode ─────────────────────────────────
+
+def test_finishing_turn_does_not_acknowledge_text_into_a_drained_steer_buffer(monkeypatch):
+    """The turn remains running while the gateway publishes and cleans up its completion."""
+    monkeypatch.setattr(server, "_load_busy_input_mode", lambda: "steer")
+    monkeypatch.setattr(server, "_session_compression_in_flight", lambda session: False)
+    agent = InterruptControlMixin()
+    agent._pending_steer_lock = threading.Lock()
+    agent._pending_steer = None
+    # The model invocation has already opened the current turn.
+    agent._turn_steering_open = True
+    session = _session(agent=agent, running=True)
+
+    assert server._handle_busy_submit("early", "sid", session, "last steer", "ws-1")["result"]["status"] == "steered"
+    assert agent._drain_leftover_steer() == "last steer"
+
+    slash_result = server._cmd_steer("late-slash", {}, session, "steer", "slash follow-up")["result"]
+    assert slash_result["type"] == "send"
+    assert slash_result["message"] == "slash follow-up"
+    assert server._apply_correction("late-rpc", session, "steer", "RPC follow-up", "queued")["result"]["status"] == "rejected"
+    assert server._handle_busy_submit("late", "sid", session, "next prompt", "ws-1")["result"]["status"] == "queued"
+    assert session["queued_prompt"]["text"] == "next prompt"
+    assert agent._drain_leftover_steer() is None
+
+    agent._open_turn_steering()
+    assert agent.steer_active_turn("next steer")
+    assert agent._drain_leftover_steer() == "next steer"
+
+
+def test_helper_notification_waits_for_a_queued_user_prompt(monkeypatch):
+    session = _session(running=True)
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda _: False)
+    monkeypatch.setattr(server, "_replace_queued_user_row_for_turn", lambda *_args, **_kw: None)
+    admitted = []
+    monkeypatch.setattr(server, "_run_prompt_submit", lambda _rid, _sid, _session, text, **_kw: admitted.append(text))
+    server._enqueue_prompt(session, "person", None)
+    finished = object()
+    with session["history_lock"]:
+        server._hand_off_turn_followups(session, finished)
+
+    # The poller can wake between the finished turn releasing running and its worker draining the queue.
+    assert server._notif_claim_turn(session) is False
+    assert server._drain_queued_prompt("previous", "sid", session) is True
+    assert admitted == ["person"]
+    server._end_turn_followups(session, finished)
+    assert server._notif_claim_turn(session) is False  # the person's turn holds the session now
+
+    with session["history_lock"]:
+        session["running"] = False
+    assert server._notif_claim_turn(session) is True
+
+    # Only a finishing turn's own drain holds notifications back: a queued prompt nothing is about to drain does not.
+    stranded = _session()
+    server._enqueue_prompt(stranded, "left over", None)
+    assert server._notif_claim_turn(stranded) is True
+    # A late worker clears only its own hand-off, never a newer turn's.
+    later = _session(running=True)
+    with later["history_lock"]:
+        server._hand_off_turn_followups(later, "newer turn")
+    server._end_turn_followups(later, finished)
+    assert later["_turn_followups_owner"] == "newer turn"
 
 
 # ── steer-mode burst preservation (#86134) ─────────────────────────────────

@@ -94,7 +94,8 @@ On Linux, AppImage builds check their channel feed (`releases/linux/<channel>/<c
 through `electron-updater` (`AppImageUpdater`). Apply uses the embedded blockmap
 for differential downloads, replaces the AppImage file in place, drains and
 restarts app-owned backends, and relaunches into the new version (which unpacks
-its payload to `$XDG_DATA_HOME/hermes/bundles/<version>/` and updates CLI links).
+its payload to a new `$XDG_DATA_HOME/hermes/bundles/<version>-<commit>-<build time>/`
+directory and updates CLI links).
 An ordinary quit does not install a pending download, and local builds without a
 baked feed URL are replaced externally.
 

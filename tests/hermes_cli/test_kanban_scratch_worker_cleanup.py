@@ -16,6 +16,7 @@ import pytest
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
+from hermes_cli import kanban_db_workspace as kbw
 
 
 @pytest.fixture
@@ -93,5 +94,26 @@ def test_dispatcher_tick_removes_scratch_after_the_worker_exits(conn):
     )
     kbd.reap_terminal_workers(conn)
 
+    assert not ws.exists()
+    assert "workspace_cleanup_finished" in _kinds(conn, tid)
+
+
+def test_failed_removal_is_retried_on_the_next_tick(conn, monkeypatch):
+    tid = kb.create_task(conn, title="busy dir", assignee="coder")
+    assert kb.claim_task(conn, tid, claimer=kb._claimer_id()) is not None
+    run_id = kb._current_run_id(conn, tid)
+    kbd._set_worker_pid(conn, tid, os.getpid())
+    ws = _scratch(conn, tid)
+    assert kb.complete_task(conn, tid, result="done", expected_run_id=run_id) is True
+    conn.execute("UPDATE task_runs SET worker_pid=? WHERE id=?", (2**22 + 11, run_id))
+
+    real_rmtree = kbw.shutil.rmtree
+    monkeypatch.setattr(kbw.shutil, "rmtree", lambda *_args, **_kwargs: None)
+    kbd.reap_terminal_workers(conn)
+    assert ws.is_dir()
+    assert "workspace_cleanup_finished" not in _kinds(conn, tid)
+
+    monkeypatch.setattr(kbw.shutil, "rmtree", real_rmtree)
+    kbd.reap_terminal_workers(conn)
     assert not ws.exists()
     assert "workspace_cleanup_finished" in _kinds(conn, tid)

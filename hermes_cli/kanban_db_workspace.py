@@ -407,6 +407,8 @@ def _discard_scratch_dir(
         return
     release_lsp_clients(str(wp))
     shutil.rmtree(wp, ignore_errors=True)
+    if wp.exists():
+        return
     if _event_recorded(conn, task_id, _DEFERRED_WORKER_CLEANUP):
         _record_workspace_event(conn, task_id, _FINISHED_WORKER_CLEANUP)
     _kb._log.debug("Removed scratch workspace: %s", wp)
@@ -420,12 +422,18 @@ def reap_deferred_scratch_workspaces(conn: sqlite3.Connection) -> None:
     alive keeps it.
     """
     rows = conn.execute(
-        "SELECT DISTINCT task_id FROM task_events WHERE kind = ?",
-        (_DEFERRED_WORKER_CLEANUP,),
+        """
+        SELECT DISTINCT e.task_id
+          FROM task_events e
+         WHERE e.kind = ?
+           AND NOT EXISTS (
+               SELECT 1 FROM task_events f
+                WHERE f.task_id = e.task_id AND f.kind = ?
+           )
+        """,
+        (_DEFERRED_WORKER_CLEANUP, _FINISHED_WORKER_CLEANUP),
     ).fetchall()
     for row in rows:
-        if _event_recorded(conn, row["task_id"], _FINISHED_WORKER_CLEANUP):
-            continue
         _cleanup_workspace(conn, row["task_id"])
 
 

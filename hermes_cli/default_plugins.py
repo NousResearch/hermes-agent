@@ -400,12 +400,14 @@ def _install_defaults_for_homes(
         return summary
     from contextlib import nullcontext
     from hermes_cli.plugins_cmd_install import shared_clones
+    from pm.client import one_worker
     acquire_lock = lock if lock is not None else (lambda: installer_lock(wait))
     asked = time.monotonic()
     # The lock: never two installers in one home (an update tail beside a detached child). Every home
-    # installs each entry at the same catalog pin, so one clone serves them all; each home's install
-    # still runs whole (kill list, scan, record, publish, enable) from its own copy of it.
-    with acquire_lock(), (shared_clones() if len(homes) > 1 else nullcontext()):
+    # installs each entry at the same catalog pin, so one clone serves them all, and one PM worker
+    # serves every home's publish and enable requests in turn; each home's install still runs whole
+    # (kill list, scan, record, publish, enable) from its own copy, as its own PM requests.
+    with acquire_lock(), (shared_clones() if len(homes) > 1 else nullcontext()), one_worker():
         locked = time.monotonic()
         for home in homes:
             try:

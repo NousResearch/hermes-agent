@@ -4488,8 +4488,10 @@ Write only the summary body. Do not include any preamble or prefix."""
                 if _template_visible_role(carrier) is None:
                     # Carrier merged into a tail assistant(tool_calls) row:
                     # moving it would split it from its tool results. Keep
-                    # the head row this cycle (pre-dedup layout).
+                    # the head row and skip appending a duplicate replay with
+                    # the same message_uid (#131104).
                     compressed[:] = kept
+                    return compressed
                 else:
                     compressed.insert(first, compressed.pop(compressed.index(carrier)))
             # The summary role was picked against a head that ended on the row

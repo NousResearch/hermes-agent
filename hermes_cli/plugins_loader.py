@@ -180,6 +180,13 @@ def _serialized_replacement(method):
     return wrapped
 
 
+class PluginHomeMoved(RuntimeError):
+    """No profile name leads to a plugin manager's directory any more: a linked profile was repointed, renamed out of
+    its root or removed while the process ran (``PluginManager.owner_home``). Its plugin work is refused until a
+    restart opens the profile again: the directory alone reads as an unmarked profile, so a marked profile's
+    run-elsewhere marker would go unseen and its own launcher and files would be used."""
+
+
 @contextmanager
 def _plugin_home_scope(home: Path):
     """Bind discovery and loading to the manager's immutable Hermes home."""
@@ -248,6 +255,25 @@ def _declared_requirements(manifest: Any) -> tuple[str, ...]:
         return ()
 
 
+def hermes_fit_error(manifest: Any) -> Optional[str]:
+    """Why this Hermes is not one the plugin accepts: ``requires_hermes``, then the plugin's own
+    requirement on ``hermes-agent``. PM's build leaves such a plugin out by the same gate
+    (``pm.workspace.hermes_fit_error``), so it is skipped here rather than imported without its
+    dependencies, and loads again once Hermes fits."""
+    from hermes_cli.plugins_manifest import requires_hermes_error
+
+    reason = requires_hermes_error(manifest)
+    path = getattr(manifest, "path", None)
+    if reason or not path or not Path(path).is_dir():
+        return reason
+    from pm.plugin_declarations import read_python_declaration
+    from pm.workspace import core_requirement_error
+    try:
+        return core_requirement_error(read_python_declaration(Path(path)))
+    except (OSError, ValueError):  # a declaration PM cannot read is refused at admission, not ours to report
+        return None
+
+
 def _applies_here(req: str) -> bool:
     if ";" not in req:
         return True
@@ -276,6 +302,17 @@ def installed_in_selected_environment(requirements: list[str]) -> bool:
         site = str(site_packages(selected_venv(repo_root())))
         return bool(requirements) and all(_dist_installed(req, [site]) for req in requirements)
     except (OSError, RuntimeError, ValueError):  # unreadable or invalid selection record
+        return False
+
+
+def adopt_published_dependencies() -> bool:
+    """Whether this process just moved onto a dependency generation published after it booted."""
+    from pm.environments_adopt import adopt_published
+    from pm.paths import repo_root
+    try:
+        return adopt_published(repo_root())
+    except (OSError, RuntimeError, ValueError):  # unreadable selection: keep the restart remedy
+        logger.debug("dependency generation adoption failed", exc_info=True)
         return False
 
 
@@ -352,14 +389,13 @@ class PluginLoaderMixin:
         this a load that raised or overran its deadline at startup stays down until a forced re-discovery
         (#126356). True when a loader was re-armed."""
         from hermes_cli.plugins_discovery import _get_disabled_plugins, _get_enabled_plugins, gate_manifest
-        from hermes_cli.plugins_manifest import requires_hermes_error
-        with self._discovery_lock, _plugin_home_scope(self.home_path):
+        with self._discovery_lock, _plugin_home_scope(self.owner_home):
             failed = next((p.manifest for p in self._plugins.values()
                            if p.error and not p.enabled and p.manifest.kind == "platform"
                            and self._platform_name_from_manifest(p.manifest) == platform_name), None)
             # Re-gate: a placeholder (disabled, not enabled, catalog-removed) or a requires_hermes mismatch
             # carries the same error-set shape as a failed load but must never be imported.
-            if failed is None or requires_hermes_error(failed) or gate_manifest(
+            if failed is None or hermes_fit_error(failed) or gate_manifest(
                     failed, _get_disabled_plugins(), _get_enabled_plugins()).action not in ("defer", "load"):
                 return False
             with _ABANDONED_LOADERS_LOCK:  # its hung import is still running: another retry only leaks a thread
@@ -380,7 +416,7 @@ class PluginLoaderMixin:
             def _loader(_manifest: PluginManifest = manifest) -> None:
                 # Lock before checking cancellation: if an unload won the race it restored the predecessor
                 # and this loader must publish nothing; if loading won, unload waits and disposes the set.
-                with self._discovery_lock, _plugin_home_scope(self.home_path):
+                with self._discovery_lock, _plugin_home_scope(self.owner_home):
                     if platform_registry.is_deferred_load_cancelled(platform_name, scope=scope):
                         return
                     self._load_plugin_scoped(_manifest)
@@ -496,12 +532,21 @@ class PluginLoaderMixin:
     def _warn_python_dependencies(self, manifest: PluginManifest) -> None:
         """Report missing dependencies without installing during discovery.
 
-        Plugin admission and PM repair own dependency changes.
+        Plugin admission and PM repair own dependency changes. When the generation PM selected since this
+        process booted carries them (a platform plugin installed at gateway start, or by Desktop while the
+        gateway runs), this process adopts it first (``pm.environments_adopt.adopt_published``: only when
+        nothing it already imported would change), so the plugin loads now instead of after a restart.
         """
         missing = missing_python_dependencies(manifest)
         if not missing:
             return
         key = manifest_key(manifest)
+        if installed_in_selected_environment(missing) and adopt_published_dependencies():
+            missing = missing_python_dependencies(manifest)
+            if not missing:
+                logger.info("Plugin %s: loaded its Python dependencies from the dependency environment "
+                            "published after this process started.", key)
+                return
         if installed_in_selected_environment(missing):
             logger.warning(
                 "Plugin %s's Python dependencies were installed after this process started: %s. "
@@ -540,7 +585,7 @@ class PluginLoaderMixin:
 
     def _load_plugin(self, manifest: PluginManifest) -> None:
         """Import a plugin module and call its ``register(ctx)`` function."""
-        with self._discovery_lock, _plugin_home_scope(self.home_path):
+        with self._discovery_lock, _plugin_home_scope(self.owner_home):
             self._load_plugin_scoped(manifest)
 
     def _load_plugin_scoped(self, manifest: PluginManifest) -> None:
@@ -555,9 +600,8 @@ class PluginLoaderMixin:
         if manifest.portable:
             self._load_portable_plugin(manifest, loaded)
             return
-        # requires_hermes gate: skip cleanly (no import, no traceback) on a version mismatch.
-        from hermes_cli.plugins_manifest import requires_hermes_error
-        reason = requires_hermes_error(manifest)
+        # Version gate: skip cleanly (no import, no traceback) on a version mismatch.
+        reason = hermes_fit_error(manifest)
         if reason:
             loaded.error = reason
             logger.warning("Plugin '%s' skipped: %s", plugin_key, reason)
@@ -606,6 +650,7 @@ class PluginLoaderMixin:
         try:
             if run_with_load_deadline(plugin_key, ctx, _import_and_register):
                 self._attribute_registrations(loaded, plugin_key, registration_start)
+                self._publish_staged_registrations(ctx)
                 loaded.enabled = True
                 from hermes_cli.plugins_ledger import _hook_source_of
 
@@ -669,6 +714,11 @@ class PluginLoaderMixin:
                 if host is None:
                     host = self._plugin_host_instance = PluginHost(self)
         return host
+
+    def _running_plugin_host(self) -> Any:
+        """This manager's plugin host when its process is running, else None (never creates one)."""
+        host = getattr(self, "_plugin_host_instance", None)
+        return host if host is not None and host.alive else None
 
     def _track_tool_override_policy(self, manifest: PluginManifest, module_name: str) -> None:
         """Install the plugin's tool-override policy in tools.registry as a ledger-owned lease."""

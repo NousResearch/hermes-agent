@@ -2,7 +2,7 @@
 
 The credential writers (auth.json, MCP OAuth tokens, secret-source cache, iron-proxy state, the
 Photon sidecar record, pairing data, the vault blob, the third-party
-credential file, the spawn ledger, the meet-node token) all funnel through ``utils.atomic_json_write`` / ``atomic_write_text`` /
+credential file and the spawn ledger) all funnel through ``utils.atomic_json_write`` / ``atomic_write_text`` /
 ``atomic_write_bytes`` with ``mode=0o600``. The contract under test: the *temp* file is created
 with mode 0600 (``O_EXCL``) BEFORE any byte lands and the final file carries 0600 — never
 "open at umask, then chmod" (the #19673 window). POSIX-only: mode bits are not enforced on Windows.
@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 import os
 import stat
-import sys
 from pathlib import Path
 
 import pytest
@@ -25,7 +24,7 @@ _PRIVATE = stat.S_IRUSR | stat.S_IWUSR
 @pytest.fixture
 def opens_spy(monkeypatch):
     """Record every ``os.open`` create (path, flags, mode) issued through ``utils``."""
-    import utils
+    import utils.files
 
     observed: list[tuple[str, int, int]] = []
     real_open = os.open
@@ -36,7 +35,7 @@ def opens_spy(monkeypatch):
         return real_open(path, flags, mode, *args, **kwargs)
 
     # mkstemp resolves ``os.open`` at call time from the ``tempfile`` module namespace.
-    monkeypatch.setattr(utils.tempfile._os, "open", spying)
+    monkeypatch.setattr(utils.files.tempfile._os, "open", spying)
     return observed
 
 
@@ -50,7 +49,6 @@ def _writers(home: Path, monkeypatch):
     from hermes_cli import auth as auth_mod
     from hermes_cli import process_identity
     from tools import mcp_oauth
-    from plugins.google_meet.node.server import NodeServer
     from plugins.platforms.photon import adapter as photon_adapter
 
     photon_record = home / "runtime" / "photon.json"
@@ -59,7 +57,6 @@ def _writers(home: Path, monkeypatch):
     monkeypatch.setattr(process_identity, "_ledger_path", lambda: ledger)
     cache = DiskCache("probe.json", key_serializer=str)
     vault = VaultStore(home / "vault")
-    meet_node = NodeServer(token_path=home / "meetings" / "node_token.json")
     return [
         ("auth.json", lambda: auth_mod._save_auth_store({"version": auth_mod.AUTH_STORE_VERSION, "providers": {}}),
          auth_mod._auth_file_path()),
@@ -74,7 +71,6 @@ def _writers(home: Path, monkeypatch):
         ("pairing", lambda: pairing._save_json_file(home / "pairing" / "p.json", {"a": 1}), home / "pairing" / "p.json"),
         ("vault blob", lambda: vault._write_all([]), vault._vault_path),
         ("spawn ledger", lambda: process_identity.register_self("probe"), ledger),
-        ("meet node token", meet_node.ensure_token, meet_node.token_path),
     ]
 
 

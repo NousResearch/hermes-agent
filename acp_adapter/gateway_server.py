@@ -612,15 +612,23 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             await (await self._client()).rpc('config.set', session_id=session_id, key='fast', value=value)
         info = await (await self._client()).rpc("session.info", session_id=session_id)
         models = await asyncio.to_thread(model_state, info)
+        # The committed policy, not the mode this pick asked for: while the echo is still in flight
+        # ``_modes`` may still hold the previous one, and this reply is the picker's read-back.
+        mode = (current_mode(info) if info.get("edit_approval_policy")
+                else self._modes.get(session_id)) or current_mode(info)
         return SetSessionConfigOptionResponse(config_options=await session_config_options(
-            self._gateway, session_id, models, info, self._modes.get(session_id) or current_mode(info)))
+            self._gateway, session_id, models, info, mode))
 
     async def _set_edit_policy(self, session_id, policy):
         """The owner's ``edit_policy`` mutation; every surface attached to the session reads the
         committed policy from ``session.info``."""
-        from acp_adapter.modes import EDIT_APPROVAL_POLICY_TO_MODE
         await self._idle_control(session_id, "edit_policy", {"policy": policy}, "Mode")
-        self._modes[session_id] = EDIT_APPROVAL_POLICY_TO_MODE[policy]
+        # NOT recorded here. ``_modes`` is exactly what ``_project_mode`` compares the owner's
+        # ``session.info`` against, so writing the target now makes the owner's own echo look like
+        # "nothing changed" and the ``current_mode_update`` is never sent — while the owner did apply
+        # it. ``SetSessionModeResponse`` carries no state, so that echo is the only read-back an ACP
+        # client has; without it the editor keeps drawing the old mode. ``_project_mode`` records the
+        # mode on the owner's word instead.
 
     async def _idle_control(self, session_id, operation, payload, label):
         """A revision-fenced owner mutation that applies to idle sessions only, like a model pick."""

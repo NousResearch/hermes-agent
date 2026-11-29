@@ -156,11 +156,19 @@ class GatewayGoalsMixin:
         if local and viewer_driven(adapter.authority, source.chat_id, "viewer_heartbeat"):
             return  # the classic CLI's watchdog fires it: that CLI paints only the turns it submits
         # Both lanes below answer through this adapter: warm a Relay's egress routing first.
-        prime_revived_egress(adapter, MessageEvent(text="", source=source))
+        self._prime_revived_route(adapter, source)
+        # Under an authority the tick is admitted to its FIFO. A route that has committed no human
+        # input yet (only slash commands) gives that admission no provenance to borrow, and the
+        # authority refuses a non-internal synthetic event too: the tick runs as an internal turn
+        # there, as a /loop tick does when ``admit_route_wake`` declines.
+        internal = False
         if getattr(self, 'session_authority', None) is not None:
             from gateway.run_heartbeat_acceptance import admit_heartbeat
-            await admit_heartbeat(self, adapter, source, session_id, quick_key)
-            return
+            if await admit_heartbeat(self, adapter, source, session_id, quick_key):
+                return
+            if not self._revived_sender_authorized(source, "heartbeat", session_id):
+                return  # an internal turn skips the inbound allowlist: re-check the saved sender
+            internal = True
         if (
             self._is_session_running(quick_key)
             or quick_key in adapter._active_sessions
@@ -180,11 +188,11 @@ class GatewayGoalsMixin:
         prompt = mgr.due_prompt()
         if not prompt:
             return
-        event = self._synthetic_prompt_event(source, prompt)
+        event = self._synthetic_prompt_event(source, prompt, internal=internal)
         event.metadata["gateway_session_key"] = quick_key
         event._heartbeat_execution_started = False
-        # Provenance read by display_kind_for_event / the turn's quiet surfaces; the event stays
-        # non-internal so authorization and the emergency stop still apply.
+        # Provenance read by display_kind_for_event / the turn's quiet surfaces; without an
+        # authority the event stays non-internal so authorization and the emergency stop still apply.
         event._heartbeat_session_id = session_id
         # A pinned route skips topic recovery: no await between the idle
         # check and adapter claim. FIFO alone never wakes an idle session.
@@ -197,6 +205,26 @@ class GatewayGoalsMixin:
                 task.add_done_callback(lambda done: settle_heartbeat_attempt(event, mgr))
             elif quick_key not in adapter._active_sessions:
                 mgr.abandon_fire()
+
+    def _revived_sender_authorized(self, source: Any, kind: str, session_id: str) -> bool:
+        """Whether the sender who saved this heartbeat or /loop may still start turns. Its internal
+        turn bypasses the inbound allowlist, so a sender the operator has since removed is re-checked
+        here with the same rule an ordinary message meets; a refusal is logged once per session."""
+        if self._is_user_authorized_for_source(source):
+            return True
+        warned = self.__dict__.setdefault("_revived_unauthorized_warned", set())
+        if (kind, session_id) not in warned:
+            warned.add((kind, session_id))
+            logger.warning("%s for session %s not fired: its sender is no longer authorized on %s",
+                           kind, session_id, getattr(getattr(source, "platform", None), "value", "?"))
+        return False
+
+    @staticmethod
+    def _prime_revived_route(adapter: Any, source: Any) -> None:
+        """Warm *adapter*'s per-chat egress routing (a Relay's) before a prompt revived from saved
+        state (heartbeat, /loop wakeup) answers through it. Those caches fill only on live inbound,
+        so after a restart the reply would leave without the chat's ``user_id`` and be declined."""
+        prime_revived_egress(adapter, MessageEvent(text="", source=source))
 
     def _start_heartbeat_poller(self) -> None:
         """Start the single gateway-wide heartbeat poll task (idempotent)."""
@@ -473,25 +501,9 @@ class GatewayGoalsMixin:
         if not platform_name or not chat_id:
             return  # CLI / TUI-owned loop — their own schedulers drive it.
         profile = route.get("profile") or profile
-        # The loop's OWN profile's adapter map, fail closed: ``self.adapters`` is the default profile's,
-        # so a secondary session's wakeup would inject via the default bot on a bare chat_id (a
-        # Telegram DM lands in the user's chat with the other bot).
-        adapters = self._adapters_for_profile(profile)
-        adapter = next((a for p, a in adapters.items() if p.value == platform_name), None)
-        if adapter is None:
-            if sid not in warned_no_route:
-                warned_no_route.add(sid)
-                logger.debug(
-                    "loop wakeup: no adapter for platform %r (session %s, profile %s)", platform_name, sid, profile,
-                )
-            return
-
-        source = self._build_process_event_source({
-            "session_key": "",
-            "platform": platform_name,
-            "chat_id": chat_id,
-            **{k: route.get(k, "") for k in ("chat_type", "thread_id", "user_id", "user_name")},
-        })
+        fields = {"platform": platform_name, "chat_id": chat_id,
+                  **{k: route.get(k, "") for k in ("chat_type", "thread_id", "user_id", "user_name")}}
+        source = self._build_process_event_source({"session_key": "", **fields})
         if source is None:
             return
         if profile and not getattr(source, "profile", None):
@@ -499,6 +511,22 @@ class GatewayGoalsMixin:
         session_key = None
         with suppress(Exception):
             session_key = self._session_key_for_source(source)
+        if session_key:
+            # The chat's persisted origin when the route has one, re-pinned by ``_restored_source``
+            # like every other revival path, rather than the route snapshot alone.
+            source = self._build_process_event_source({"session_key": session_key, **fields}) or source
+        # The restored source's receiving bot (a shared bot routing into a profile with its own keeps
+        # answering through the bot it arrived on), else the loop's own profile's adapter, fail closed,
+        # else the Relay fronting the platform: ``_delivery_adapter_for``, as heartbeats resolve it.
+        # ``self.adapters`` is the default profile's: a secondary's wakeup must never borrow it.
+        adapter = self._delivery_adapter_for(source)
+        if adapter is None:
+            if sid not in warned_no_route:
+                warned_no_route.add(sid)
+                logger.debug(
+                    "loop wakeup: no adapter for platform %r (session %s, profile %s)", platform_name, sid, profile,
+                )
+            return
         if session_key and session_key in self._running_agents:
             return  # busy — stays due, next scan retries
         if goal_blocks_loop_tick(sid):
@@ -524,6 +552,8 @@ class GatewayGoalsMixin:
         # prompt.
         # #85957: same client-owns-the-turn rule as the raw-key branch above — persist the completion as a
         # delivery row, never self-post it as a new role=user prompt.
+        # After a restart nothing warmed this chat's Relay egress yet: the reply would be declined.
+        self._prime_revived_route(adapter, source)
         try:
             logger.info(
                 "loop wakeup #%s — injecting for %s chat=%s thread=%s",
@@ -534,6 +564,9 @@ class GatewayGoalsMixin:
             # Under a session authority the tick commits to the FIFO (never a classic turn beside an
             # admitted one); a slash-command loop is a command and keeps the command path.
             if wakeup.lstrip().startswith("/") or not await admit_route_wake(self, adapter, source, wakeup, "loop-tick"):
+                if not self._revived_sender_authorized(source, "loop", sid):
+                    mgr.abandon_tick()  # nothing ran; re-checked when the next interval is due
+                    return
                 await adapter.handle_message(self._synthetic_prompt_event(source, wakeup, internal=True))
             # Slash-command loops dispatch through the command path and never hit the post-turn
             # completion hook — complete the tick immediately (caps + scheduling).

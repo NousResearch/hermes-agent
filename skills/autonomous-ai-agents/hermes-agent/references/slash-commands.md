@@ -98,6 +98,7 @@ it. New commands land often; `/help` in-session is always authoritative.
 /journey (/learning)     Learned skills + memories timeline (CLI)
 /subscription (/upgrade) Nous plan info (CLI)
 /topup                   Nous balance / billing
+/billing [topup|upgrade] Nous balance; topup adds credits, upgrade changes plan
 /copy [N]                Copy last response to clipboard (CLI)
 /paste                   Attach clipboard image (CLI)
 /image <path>            Attach a local image file (CLI)

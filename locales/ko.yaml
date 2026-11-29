@@ -140,8 +140,8 @@ gateway:
     default_desc: "스킬 명령"
     none: "사용 가능한 명령이 없습니다."
     header: "📚 **명령 목록** (총 {total}개, {page}/{total_pages} 페이지)"
-    nav_prev: "`/commands {page}` ← 이전"
-    nav_next: "다음 → `/commands {page}`"
+    nav_prev: "`/{command} {page}` ← 이전"
+    nav_next: "다음 → `/{command} {page}`"
     out_of_range: "_(요청한 페이지 {requested}이(가) 범위를 벗어났습니다. {page} 페이지를 표시합니다.)_"
   compress:
     not_enough: "압축할 대화가 충분하지 않습니다 (최소 4개의 메시지가 필요합니다)."
@@ -218,7 +218,7 @@ gateway:
   help:
     header: "📖 **Hermes 명령**\n"
     skill_header: "\n⚡ **스킬 명령** ({count}개 활성):"
-    more_use_commands: "\n... 외 {count}개 더. 전체 목록은 `/commands`로 확인하세요."
+    more_use_commands: "\n... 외 {count}개 더. 전체 목록은 `/help 1`로 확인하세요."
   insights:
     invalid_days: "잘못된 --days 값: {value}"
     error: "인사이트 생성 중 오류: {error}"
@@ -386,6 +386,11 @@ gateway:
     more_untracked: "\n... 외 {count}개"
     untracked_label: "**추적되지 않음:**"
     truncated_note: "\n... (잘림 — 총 {lines}줄. 요약은 /diff --stat을 사용하세요)"
+  mute:
+    unmuted: "🔊 음소거를 해제했습니다 — 다시 듣고 있습니다."
+    usage: "사용법: `/mute [duration]` — 예: `/mute`, `/mute 30m`, `/mute 2h`."
+    muted_timed: "🔇 {remaining} 동안 음소거했습니다. 그때까지 이 채팅의 메시지를 무시합니다 — 슬래시 명령은 계속 작동하며, `/mute`로 일찍 해제할 수 있습니다."
+    muted_indefinite: "🔇 음소거했습니다. `/mute`를 보낼 때까지 이 채팅의 메시지를 무시합니다 — 슬래시 명령은 계속 작동합니다."
   set_home:
     save_failed: "홈 채널 저장에 실패했습니다: {error}"
     success: "✅ 홈 채널이 **{name}**(ID: {chat_id})(으)로 설정되었습니다.\n크론 작업과 플랫폼 간 메시지가 여기로 전달됩니다."
@@ -435,6 +440,20 @@ gateway:
       provider_usage_plus_estimate: "제공자 사용량 + 새 메시지 추정치"
     source_line: "출처: {source}. 카테고리별 수치는 로컬 추정치예요."
     hint_all: "스킬별·도구 세트별 비용은 /context all로 볼 수 있어요."
+    cache_warm: "프롬프트 캐시: {until}까지 활성 ({remaining} 남음; {ttl}, {confidence})."
+    cache_expired: "프롬프트 캐시: {ago} 전에 만료됨 ({ttl}, {confidence}). 다음 메시지에서 전체 프롬프트를 다시 처리합니다."
+    cache_maybe_warm: "프롬프트 캐시: {until}까지 유효할 수 있음 (최대 {remaining} 남음; {ttl}, {confidence})."
+    cache_unknown_moved: "프롬프트 캐시: 알 수 없음 (마지막 캐시 요청 이후 경로, 세션 또는 컨텍스트가 변경됨)."
+    cache_unknown_route: "프롬프트 캐시: 알 수 없음 (이 공급자는 캐시 보존 기간을 공개하지 않음)."
+    cache_unknown_runtime: "프롬프트 캐시: 알 수 없음 (이 런타임은 자체 캐시 옵션을 사용하며 Hermes가 관찰할 수 없습니다)."
+    cache_unknown_storage: "프롬프트 캐시: 알 수 없음 (세션 저장소를 읽을 수 없습니다)."
+    cache_warming_off: "킵얼라이브: 꺼짐 (두 번 실패)."
+    cache_tier_pending: "단계: 5분 캐시가 처음 만료될 때까지 5m, 이후 1h."
+    cache_learned: "학습됨: {rule}."
+    cache_confidence:
+      proven: "입증됨"
+      declared: "요청됨"
+      assumed: "추정"
   status:
     header: "📊 **Hermes 게이트웨이 상태**"
     matrix_scope_header: "**Matrix 범위:**"
@@ -465,6 +484,7 @@ gateway:
     stopped: "⚡ 중지되었습니다. 이 세션을 계속할 수 있습니다."
     no_active: "중지할 활성 작업이 없습니다."
     force_stopped_pending: "⚡ 강제 중지했어요. 에이전트가 아직 시작 중이었어요 — 세션 잠금을 해제했어요."
+    processes_stopped: "이 채팅에서 시작한 백그라운드 프로세스 {count}개도 중지했습니다."
   title:
     db_unavailable: "세션 데이터베이스를 사용할 수 없습니다."
     warn_prefix: "⚠️ {error}"
@@ -545,6 +565,9 @@ gateway:
     label_cost_included: "비용: 포함됨"
     label_context: "컨텍스트: {used} / {total} ({pct}%)"
     label_compressions: "압축: {count}"
+    label_prompt_cache: "프롬프트 캐시: {state}"
+    cache_live: "활성, {remaining} 남음 ({until}까지)"
+    cache_cold: "만료됨 (다음 메시지에서 전체 프롬프트를 다시 처리합니다)"
     breakdown_header: "🧩 **컨텍스트 분석** _(추정치)_"
     breakdown_line: "• {label}: 약 {count} ({pct}%)"
     breakdown_cat_system_prompt: "시스템 프롬프트"
@@ -573,6 +596,7 @@ gateway:
     mode_log: "⚙️ 도구 진행 상황: **LOG** — 채팅에는 표시되지 않으며 도구 호출이 ~/.hermes/logs/tool_calls.log에 기록됩니다."
     saved_suffix: "_(**{platform}**에 저장됨 — 다음 메시지부터 적용됩니다)_"
     save_failed: "_(설정에 저장할 수 없습니다: {error})_"
+    usage: "사용법: `/verbose`는 도구 진행 표시를 순환하고, `/verbose {modes}`는 직접 설정합니다."
   voice:
     enabled_voice_only: "음성 모드가 활성화되었습니다.\n음성 메시지를 보내시면 음성으로 답변하겠습니다.\n모든 메시지에 대해 음성으로 응답받으려면 /voice tts를 사용하세요."
     disabled_text: "음성 모드가 비활성화되었습니다. 텍스트로만 응답합니다."
@@ -882,19 +906,19 @@ gateway:
     tier_admin: "등급: **관리자**\n슬래시 명령: 모두 사용 가능"
     tier_user: "등급: 사용자\n실행 가능한 슬래시 명령: {commands}"
   platform:
-    usage: "사용법: /platform <list|pause|resume> [name]\n  /platform list — 플랫폼 상태 표시\n  /platform pause <name> — 실패하는 플랫폼의 재시도 중지\n  /platform resume <name> — 일시 중지된 플랫폼을 다시 대기열에 추가"
+    usage: "사용법: /platforms <list|pause|resume> [name]\n  /platforms list — 플랫폼 상태 표시\n  /platforms pause <name> — 실패하는 플랫폼의 재시도 중지\n  /platforms resume <name> — 일시 중지된 플랫폼을 다시 대기열에 추가"
     header: "**게이트웨이 플랫폼**"
     connected: "연결됨: {platforms}"
     reason_default: "일시 중지됨"
-    reason_manual: "/platform pause로 일시 중지됨"
-    item_paused: "  · {name} — 일시 중지됨 ({reason}). `/platform resume {name}`으로 재개하세요."
+    reason_manual: "/platforms pause로 일시 중지됨"
+    item_paused: "  · {name} — 일시 중지됨 ({reason}). `/platforms resume {name}`으로 재개하세요."
     item_retrying: "  · {name} — 재시도 중 ({attempts}번째 시도)"
     none_failed: "실패/일시 중지: (없음)"
-    usage_action: "사용법: /platform {action} <name>"
+    usage_action: "사용법: /platforms {action} <name>"
     unknown: "알 수 없는 플랫폼: {name}"
     not_queued_pause: "{name}은(는) 재시도 대기열에 없어요 (연결되어 있거나 활성화되지 않은 상태예요)."
     already_paused: "{name}은(는) 이미 일시 중지되어 있어요."
-    paused: "✓ {name}을(를) 일시 중지했어요. `/platform resume {name}`으로 재개하거나 `hermes gateway restart`로 초기화하세요."
+    paused: "✓ {name}을(를) 일시 중지했어요. `/platforms resume {name}`으로 재개하거나 `hermes gateway restart`로 초기화하세요."
     not_queued_resume: "{name}은(는) 재시도 대기열에 없어요 — 재개할 것이 없어요."
     already_retrying: "{name}은(는) 이미 재시도 중이에요 — 재개할 필요가 없어요."
     resumed: "✓ {name}을(를) 재개했어요 — 다음 감시 주기에 재시도해요."
@@ -964,6 +988,8 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ 설정을 불러올 수 없어요: {error}"
   topup:
+    billing_usage: "사용법: /billing [topup|upgrade]"
+    upgrade_link: "포털에서 플랜 변경: {url}"
     header: "💳 **Nous 잔액**"
     portal_link: "포털에서 결제 관리: {url}"
     hint: "브라우저에서 충전과 결제 관리를 하면 잔액이 여기에도 곧 반영돼요."
@@ -1008,8 +1034,6 @@ platform:
       video_failed: "⚠️ 동영상 첨부 파일을 전송할 수 없었어요."
       file_failed: "⚠️ 첨부 파일({name})을 전송할 수 없었어요."
       attachment_failed: "⚠️ 첨부 파일을 전송할 수 없었어요."
-  weixin:
-    voice_as_attachment: "[음성 메시지 첨부]"
   signal:
     batch_pacing_notice: "(이미지가 더 있어요 — Signal 요청 제한으로 약 {wait} 대기 중, 배치 {batch}/{total}.)"
     wait_seconds: "{count}초"
@@ -1394,34 +1418,6 @@ platform:
     reaction:
       unauthorized: "권한이 있는 Matrix 사용자만 이 컨트롤을 사용할 수 있어요."
       not_requester: "이 작업을 요청한 사용자만 이 컨트롤을 사용할 수 있어요."
-  feishu:
-    clarify:
-      title: "Hermes가 입력을 기다리고 있어요"
-      other: "✏️ 기타 (직접 입력)"
-      awaiting_typed: "{user}의 직접 입력을 기다리고 있어요…"
-    picker:
-      apply_error: "선택 적용 오류: {error}"
-    approval:
-      action_session: "세션"
-      action_always: "항상"
-      resolved_once: "한 번 승인됨"
-      resolved_session: "세션 동안 승인됨"
-      resolved_always: "영구 승인됨"
-      resolved_deny: "거부됨"
-      resolved_fallback: "처리됨"
-      resolved_by_user: "{icon} **{label}** — {user}"
-    update_prompt:
-      title: "☤ 업데이트에 입력이 필요해요"
-      default_hint: "\n\n기본값: `{default}`"
-      answer_yes: "✓ 예"
-      answer_no: "✗ 아니요"
-      word_yes: "예"
-      word_no: "아니요"
-      answered_title: "{icon} 업데이트 질문에 답변됨: {answer}"
-      answered_by: "**{user}**님이 답변했어요"
-    media:
-      gif_downgraded: "[GIF를 파일로 전환했어요]"
-      gif_downgraded_caption: "[GIF를 파일로 전환했어요]\n{caption}"
   google_chat:
     clarify:
       other_button: "기타 / 직접 입력"
@@ -1479,21 +1475,9 @@ platform:
       expired: "요청이 만료됐어요 — 메시지를 다시 보내 주세요."
     standalone:
       attachments_not_deliverable: "[첨부 파일 {count}개 생성됨; 크론에서는 전송할 수 없어요]"
-  wecom:
-    media:
-      kind_image: "이미지"
-      kind_video: "동영상"
-      kind_voice: "음성 메시지"
-      file_too_large: "파일 크기 {size_mb}MB가 WeCom의 20MB 한도를 넘어 보낼 수 없어요. 파일을 압축하거나 크기를 줄여 보세요."
-      voice_format_downgraded: "음성 형식 {content_type}은(는) 지원되지 않아요 (WeCom은 AMR만 허용). 대신 파일로 보냈어요."
-      size_downgraded: "{label} 크기 {size_mb}MB가 {cap} 한도를 넘어 대신 파일로 보냈어요."
   email:
     image_line: "이미지: {url}"
     standalone_subject: "Hermes Agent"
-  dingtalk:
-    emotion:
-      thinking: "🤔생각 중"
-      done: "🥳완료"
   irc:
     quit_message: "Hermes Agent를 종료하는 중"
     standalone_quit: "전송됨"
@@ -1570,14 +1554,8 @@ slash:
     description: "대화 컨텍스트 압축 ('here [N]'을 추가하면 최근 N턴 유지; --preview는 결과 미리 보기)"
   rollback:
     description: "파일 시스템 체크포인트 목록 또는 복원 (직접 편집한 내용은 유지; --all로 덮어쓰기)"
-  snapshot:
-    description: "Hermes 설정/상태의 스냅샷 생성 또는 복원"
-  export:
-    description: "프로필(설정, 스킬, 테마)을 공유 가능한 아카이브로 내보내기"
-  import:
-    description: "공유된 프로필 아카이브를 새 프로필로 가져오기"
   stop:
-    description: "실행 중인 모든 백그라운드 프로세스 종료"
+    description: "실행 중인 턴을 중단하고 이 세션의 백그라운드 서브에이전트와 프로세스를 멈춤"
   discard:
     description: "Hermes 재시작 중 손실된 턴을 버리고 이 채팅의 대기열을 다시 실행합니다"
   pause:
@@ -1716,10 +1694,12 @@ slash:
     description: "Nous 계정으로 로그인 (커넥터 유지)"
   topup:
     description: "Nous 잔액 표시 및 포털에서 결제 관리"
+  backup:
+    description: "상태 스냅샷과 공유 가능한 프로필 아카이브 (snapshot, export, import)"
+  billing:
+    description: "Nous 잔액과 플랜; `topup`은 크레딧 추가, `upgrade`는 플랜 변경"
   platforms:
-    description: "게이트웨이/메시징 플랫폼 상태 표시"
-  platform:
-    description: "오류가 난 게이트웨이 플랫폼 일시 중지, 재개 또는 목록 표시"
+    description: "메시징 플랫폼 상태 표시; 실패 중인 플랫폼의 재연결을 일시 중지하거나 재개"
   copy:
     description: "마지막 어시스턴트 응답을 클립보드에 복사"
   paste:
@@ -1763,6 +1743,7 @@ cli:
     placeholder_busy_interrupt: "입력해 이번 턴을 전환 · Tab 은 이후로 대기열에 추가"
     placeholder_busy_queue: "입력해 이번 턴 이후 메시지를 대기열에 추가"
   billing:
+    subcommand_usage: "사용법: /billing [topup|upgrade]"
     load_failed: "{label}: {error}"
     load_failed_label: "결제 정보를 불러올 수 없어요"
     not_logged_in: "Nous Portal에 로그인되어 있지 않아요."
@@ -1796,8 +1777,8 @@ cli:
     renews_suffix: " · {date} 갱신"
     plan_line: "요금제: {plan}{renews}"
     free_models_only_hint: "> 무료 · 무료 모델만 사용 가능. 유료 모델을 쓰려면 /subscription을 실행하세요."
-    low_balance_usage: "! 잔액 부족 · {amount} 남음. /topup 또는 /subscription을 실행하세요."
-    usage_cta: "요금제 변경은 /subscription · 잔액 충전은 /topup"
+    low_balance_usage: "! 잔액 부족 · {amount} 남음. /billing topup 또는 /subscription을 실행하세요."
+    usage_cta: "요금제 변경은 /billing upgrade · 잔액 충전은 /billing topup"
     choice_cancel: "취소"
     choice_back: "뒤로"
     choice_go_back: "돌아가기"
@@ -2556,7 +2537,7 @@ cli:
     delivering_leftover_steer: "⏩ 남은 /steer를 다음 턴으로 전달해요: '{preview}'"
     reasoning_label: "추론"
     reasoning_more_lines: "... ({count}줄 더 있음 — /reasoning full로 표시)"
-    billing_cta_nous: "[bold]/topup[/]으로 크레딧을 충전하거나 [bold]/subscription[/]으로 요금제를 변경하세요."
+    billing_cta_nous: "[bold]/billing topup[/]으로 크레딧을 충전하거나 [bold]/billing upgrade[/]으로 요금제를 변경하세요."
     billing_cta_provider: "{provider}에서 크레딧을 충전하세요"
     your_provider: "사용 중인 제공자"
     billing_cta_switch: "또는 [bold]/model <model> --provider <provider>[/]로 제공자를 전환하세요."
@@ -2668,6 +2649,8 @@ cli:
     ctx_fallback: " 기본값"
     ctx_unknown: "ctx --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● 활성"
+    cache_cold: "○ 만료"
     stash_header_one: "📌 스태시 ({count}개 항목)"
     stash_header_other: "📌 스태시 ({count}개 항목)"
     stash_footer: "↑↓ Enter=복원  D=삭제  Esc"
@@ -2813,9 +2796,9 @@ cli:
       chat_turn_undone: "복원된 파일 상태에 맞춰 채팅 턴을 되돌렸어요."
     snapshot:
       unknown_subcommand: "알 수 없는 하위 명령: {subcommand}"
-      usage: "사용법: /snapshot [list|create [label]|restore <id>|prune [N]]"
+      usage: "사용법: /backup snapshot [list|create [label]|restore <id>|prune [N]]"
       none_yet: "아직 상태 스냅샷이 없어요."
-      create_hint: "만들기: /snapshot create [label]"
+      create_hint: "만들기: /backup snapshot create [label]"
       list_header: "상태 스냅샷 ({dir}/state-snapshots/):"
       col_num: "#"
       col_id: "ID"
@@ -2824,21 +2807,21 @@ cli:
       col_label: "라벨"
       created: "스냅샷 생성됨: {snapshot_id}"
       nothing_to_snapshot: "스냅샷으로 저장할 상태 파일이 없어요."
-      usage_restore: "사용법: /snapshot restore <snapshot-id>"
+      usage_restore: "사용법: /backup snapshot restore <snapshot-id>"
       most_recent: "가장 최근: {snapshot_id}"
       invalid_number: "잘못된 스냅샷 번호예요. 1-{max} 사이로 지정하세요."
       restored: "상태를 복원했어요: {snapshot_id}"
       restart_recommended: "게이트웨이/대시보드 프로세스가 state.db 변경을 반영하려면 재시작을 권장해요."
       not_found: "스냅샷을 찾을 수 없어요: {snapshot_id}"
       restore_incomplete: "스냅샷 {snapshot_id}을(를) 완전히 복원하지 못했어요: 일부 파일이 거부되었어요 (로그 확인)"
-      usage_prune: "사용법: /snapshot prune [keep-count]"
+      usage_prune: "사용법: /backup snapshot prune [keep-count]"
       pruned: "오래된 스냅샷 {deleted}개를 정리했어요 ({keep}개 유지)."
     export:
-      usage: "사용법: /export [profile] [-o output.tar.gz]"
+      usage: "사용법: /backup export [profile] [-o output.tar.gz]"
       exported: "✓ '{name}'을(를) {path}(으)로 내보냈어요"
-      share_hint: "공유하기: 상대방이 /import 또는 `hermes profile import <archive>`를 실행하면 돼요."
+      share_hint: "공유하기: 상대방이 /backup import 또는 `hermes profile import <archive>`를 실행하면 돼요."
     import:
-      usage: "사용법: /import <archive.tar.gz> [--name <name>]"
+      usage: "사용법: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ 프로필 '{name}'을(를) {path}에 가져왔어요"
       wrapper_created: "래퍼 생성됨: {path}"
       use_it: "사용하기: hermes -p {name}"
@@ -3204,6 +3187,7 @@ cli:
     type_help: "전체 목록을 보려면 /help를 입력하세요."
     ambiguous: "모호한 명령이에요: {command}"
     did_you_mean_many: "이 중 하나를 입력하려던 건가요: {candidates}?"
+    messaging_only: "{command}은(는) 메시징 채팅(Telegram, Discord, Slack 등)에서 동작하며 CLI에서는 동작하지 않습니다 — 아무것도 전송되지 않았습니다."
   config:
     title: "(^_^) 설정"
     loaded: "(불러옴)"
@@ -3376,6 +3360,7 @@ cli:
     label_current_context: "현재 컨텍스트:"
     label_messages: "메시지:"
     label_compressions: "압축 횟수:"
+    label_prompt_cache: "프롬프트 캐시:"
   verbose:
     label_off: "도구 진행 표시: OFF"
     detail_off: "조용한 모드, 최종 응답만 표시해요."
@@ -3385,6 +3370,7 @@ cli:
     detail_all: "모든 도구 호출을 표시해요."
     label_verbose: "도구 진행 표시: VERBOSE"
     detail_verbose: "전체 인자, 결과, 생각 블록까지 표시해요."
+    usage: "사용법: /verbose [off|new|all|verbose] · /verbose focus [on|off|status]"
   whoami:
     you_label: "사용자:"
     you_value: "cli (로컬 터미널)"
@@ -3884,7 +3870,7 @@ tips:
   t283: "~/.hermes/skills/.hub/quarantine/의 스킬 격리 구역에는 보안 리뷰를 기다리는 스킬이 보관돼요."
   t284: "/steer <prompt>는 다음 도구 호출 뒤에 메모를 끼워 넣어요 — 중단 없이 작업 도중 방향을 조정할 수 있어요."
   t285: "/goal <text>는 지속적인 Ralph 루프 목표를 설정해요 — 판정자가 완료라고 할 때까지 Hermes가 턴을 계속 이어가요."
-  t286: "/snapshot create [label]은 Hermes 설정의 전체 상태 스냅샷을 저장하고, /snapshot restore <id>로 나중에 되돌릴 수 있어요."
+  t286: "/backup snapshot create [label]은 Hermes 설정의 전체 상태 스냅샷을 저장하고, /backup snapshot restore <id>로 나중에 되돌릴 수 있어요."
   t287: "/copy [N]은 마지막 어시스턴트 응답을 클립보드에 복사하고, 숫자를 주면 뒤에서 N번째 응답을 복사해요."
   t288: "/redraw는 UI 전체를 다시 그려서 tmux 크기 조정이나 마우스 선택 잔상으로 생긴 터미널 어긋남을 고쳐요."
   t289: "/agents(별칭 /tasks)는 현재 세션의 활동 중인 에이전트와 실행 중인 백그라운드 작업을 보여줘요."
@@ -4010,7 +3996,11 @@ plan_usage:
   large_notice_limit_stops: "대형 모델: {name} 한도에 도달했습니다({resets}). 그때까지 실행되지 않습니다."
   large_notice_percent: "대형 모델: 메시지당 플랜 사용량을 더 많이 씁니다. 대형 모델 월간 한도: {percent} 사용."
 shared:
-  # /undo's line naming the files the undone turns changed (tools/checkpoint_undo_hint.py).
+  # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ 취소한 턴에서 변경된 파일: {files}. /rollback 으로 체크포인트 목록을 보고 하나를 복원하세요."
     more: "외 {count}개"
+commands:
+  retired: "`/{old}`은(는) 이제 `/{new}`입니다."
+  platforms_messaging_only: "`/platforms {action}`은(는) 실행 중인 게이트웨이의 어댑터에 적용됩니다. 메시징 채팅에서 보내세요."
+  backup_usage: "사용법: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes 설정/상태 스냅샷\n/backup export [profile] [-o output.tar.gz] — 프로필을 공유 가능한 아카이브로 내보내기\n/backup import <archive.tar.gz> [--name <name>] — 공유된 프로필 아카이브를 새 프로필로 가져오기"

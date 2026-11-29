@@ -74,7 +74,7 @@ def _window_top_tier_line(reset_at: Optional[datetime], keep_going_on_credits: A
 
 
 _WINDOW_KEEP_GOING_OFF_STATUS = "Keep going on credits: off. Nous sessions wait for the reset."
-_WINDOW_KEEP_GOING_OFF_LINE = "Keep going on credits: off. Hermes waits for the reset (turn on in /topup)."
+_WINDOW_KEEP_GOING_OFF_LINE = "Keep going on credits: off. Hermes waits for the reset (turn on in /billing topup)."
 _WINDOW_KEEP_GOING_ON_LINE = "Keep going on credits: on. Uses your credits when included usage runs out."
 
 
@@ -139,7 +139,7 @@ def build_nous_credits_snapshot(account_info, *, cta: bool = True) -> Optional[A
             if sub is not None and (period_end := getattr(sub, "current_period_end", None)):
                 from agent.billing_usage import format_renews
                 details.append(f"Renews: {format_renews(period_end) or period_end}")
-            return _nous_snapshot(windows, details, ["Top up via /topup"] if cta else [], source="portal-account",
+            return _nous_snapshot(windows, details, ["Top up via /billing topup"] if cta else [], source="portal-account",
                                   plan=getattr(sub, "plan", None) if sub is not None else None, usage_window=True)
         # Gauge needs a positive cap AND a finite remaining <= cap (numeric fields, NOT a server *_usd); used =
         # cap - remaining clamped [0,100] so debt reads 100%. NaN/Inf (json.loads accepts bare NaN → "$nan") and
@@ -167,7 +167,7 @@ def build_nous_credits_snapshot(account_info, *, cta: bool = True) -> Optional[A
                 details.append(f"Renews: {period_end}")
         if getattr(account_info, "paid_service_access", None) is False:
             details.append(_DEPLETED_LINE)
-        tail = [f"Top up: {nous_portal_topup_url(account_info)}", "(or run /topup)"] if cta else []
+        tail = [f"Top up: {nous_portal_topup_url(account_info)}", "(or run /billing topup)"] if cta else []
         return _nous_snapshot(windows, details, tail,
                               source="portal-account", plan=getattr(sub, "plan", None) if sub is not None else None)
     except (AttributeError, TypeError):

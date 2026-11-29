@@ -521,12 +521,13 @@ class NotificationShowPayload(Payload):
 
 
 class NotificationClearPayload(Payload):
-    """``scope``: ``session`` when only the emitting session stopped needing the notice (its first turn off
-    the Nous route); a client that shows one notice per key for many sessions withdraws it only once no
-    session still raised it. Absent: the notice is gone for every session (e.g. credits restored)."""
+    """``scope`` names what ended. ``session``: the emitting session no longer needs the notice (it left the
+    Nous route, or its free model suppresses the line). ``account``: the account recovered, for every session
+    of this backend/profile. A client showing one notice per key for many sessions withdraws only those claims
+    and dismisses once no owner remains. Absent (older gateways): the notice is withdrawn outright."""
 
     key: str
-    scope: Literal["session"] | None = None
+    scope: Literal["session", "account"] | None = None
 
 
 event("notification.show", NotificationShowPayload, doc="Show / replace a keyed out-of-band notice (toast or status bar).")

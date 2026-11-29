@@ -8,6 +8,7 @@ import logging
 import sys
 
 from agent.i18n import t
+from agent.notice_clear import deliver_notice_clear
 from agent.session_activity import ActivityProvenance
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
@@ -198,17 +199,13 @@ class StatusOutputMixin:
         self._call_callback("notice_callback", notice, origin="_emit_notice")
 
     def _emit_notice_clear(self, key: str, *, scope: str | None = None) -> None:
-        """Clear a previously-fired sticky notice by ``key`` (e.g. on recovery). ``scope="session"``: only this
-        session stopped needing it (``NotificationClearPayload.scope``); a one-argument driver callback that
-        rejects the keyword still gets the plain clear."""
+        """Clear a previously-fired sticky notice by ``key``; ``scope`` names what ended
+        (``NotificationClearPayload.scope``: ``session`` | ``account``). Never raises."""
         cb = getattr(self, "notice_clear_callback", None)
-        if scope is None or cb is None:
-            self._call_callback("notice_clear_callback", key, origin="_emit_notice_clear")
+        if cb is None:
             return
         try:
-            cb(key, scope=scope)
-        except TypeError:
-            self._call_callback("notice_clear_callback", key, origin="_emit_notice_clear")
+            deliver_notice_clear(cb, key, scope)
         except Exception:
             logger.debug("notice_clear_callback error in _emit_notice_clear", exc_info=True)
 

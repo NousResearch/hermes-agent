@@ -98,6 +98,10 @@ def table_append(ws, name, row_values):
     new_row = max_row + 1
     if len(row_values) > max_col - min_col + 1:
         raise ValueError(f"Cannot append to {name}: row has more values than table columns")
+    for merged in ws.merged_cells.ranges:
+        if (merged.min_row <= new_row <= merged.max_row
+                and merged.min_col <= max_col and min_col <= merged.max_col):
+            raise ValueError(f"Cannot extend {name}: new row overlaps merged range {merged}")
     for col in range(min_col, max_col + 1):
         cell = ws.cell(row=new_row, column=col)
         if cell.value is not None:

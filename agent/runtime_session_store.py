@@ -16,11 +16,21 @@ from pathlib import Path
 import queue
 import sys
 import threading
+import time
 from hermes_dir_acl import make_user_dir
 
 logger = logging.getLogger(__name__)
 
 _worker_process = False
+
+# A late receipt is retried on a fresh link before the failure becomes sticky, sized by
+# ``_OwnerLink.REPLY_BUDGET_S``. The owner's receipt transaction is idempotent for an exact
+# (execution, sequence, digest) retry -- it returns the stored result instead of applying the
+# operation twice (persistence/sqlite/workers/_receipt.py ``apply_worker_receipt``) -- so a
+# re-send after a late ACK cannot double-write, and a second budget running out still fails
+# honestly.
+RECEIPT_RETRIES = 2
+RECEIPT_RETRY_DELAY_SECONDS = 5.0
 
 
 def is_worker_process():
@@ -82,6 +92,16 @@ class _OwnerLink:
     transport are discarded as they arrive, idle or not: left queued, websockets' bounded receive
     buffer pauses socket reads, which also stalls pongs and the close handshake. The reply to the
     one outstanding request id goes to its caller; a closed connection goes to it as the exception."""
+    # One reply waits this long. Sized above the owner's own write patience (``_WRITE_PATIENCE_S``
+    # 20 s, ``_TRANSCRIPT_WRITE_PATIENCE_S`` 60 s in ``hermes_state.SessionDB``) so a write the
+    # owner is still committing is never read as a dead worker: the owner's event loop is also
+    # stalled tens of seconds by a state.db writer-mutex handoff (a routing rewrite held it 43.5 s
+    # while workers waited). A DEAD link does not wait — the reader queues the ``ConnectionClosed``
+    # and ``receive`` raises it at once — so this budget only bounds a LIVE-but-slow owner. The
+    # 20 s literal it replaced turned every such stall into a sticky ``worker_receipt_timeout``
+    # that discarded a transcript the model had already produced.
+    REPLY_BUDGET_S = float(os.environ.get('HERMES_WORKER_RECEIPT_TIMEOUT') or 180.0)
+
     def __init__(self, ws):
         self.ws = ws
         self.awaiting = None
@@ -194,7 +214,7 @@ class WorkerRPC:
                     self._drop()
                     link = self._connection()
                     link.send(request_id, message)
-                response = link.receive(20)
+                response = link.receive(_OwnerLink.REPLY_BUDGET_S)
             except BaseException:
                 # Outcome unknown once sent: surface the error and never resend; the next call redials.
                 self._drop()
@@ -335,13 +355,33 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             self.journal = candidate
             return self.retry_pending()[0]
 
+    def _persist_entry(self, entry):
+        """Send one journal entry and return its receipt, re-sending only when the RECEIPT was late.
+
+        A late receipt is not a lost write: the owner's receipt transaction is idempotent for an
+        exact (execution, sequence, digest) retry, so re-sending the same entry returns its stored
+        result instead of applying it twice. Any other failure (a refused owner, a broken link, a
+        fenced generation) is raised untouched, as before.
+        """
+        for attempt in range(RECEIPT_RETRIES + 1):
+            try:
+                return self.rpc('worker.persist', **self.scope, **entry)
+            except TimeoutError as exc:
+                if 'worker_receipt_timeout' not in str(exc) or attempt >= RECEIPT_RETRIES:
+                    raise
+                logger.warning('worker receipt late: no answer within %ss for sequence %s; '
+                               're-sending after %ss (idempotent re-apply)',
+                               _OwnerLink.REPLY_BUDGET_S, entry['sequence'], RECEIPT_RETRY_DELAY_SECONDS)
+                time.sleep(RECEIPT_RETRY_DELAY_SECONDS)
+        raise AssertionError('unreachable')
+
     def retry_pending(self):
         with self.lock:
             results = []
             try:
                 while self.journal['pending']:
                     entry = self.journal['pending'][0]
-                    result = self.rpc('worker.persist', **self.scope, **entry)
+                    result = self._persist_entry(entry)
                     candidate = dict(self.journal, pending=self.journal['pending'][1:])
                     candidate = self._compression_receipt_journal(candidate, result)
                     self._save(candidate)

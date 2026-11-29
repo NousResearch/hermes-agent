@@ -5,10 +5,17 @@ outlived the receive budget is a lost ACK, not a broken store: the entry stays d
 for an exact retry. Latching ``failure`` on that timeout made one slow owner reply poison every
 later call in the process, so a finished turn failed at its close-time flush and the owner booked
 the attempt ``unknown`` — which the dispatcher reports as ``crashed``.
+
+The store also re-sends a late receipt itself (``RECEIPT_RETRIES``), so a single late ACK never
+reaches the caller: only a timeout that outlives every re-send is surfaced, and even then it is
+transient — pending, not latched.
 """
 import pytest
 
-from agent.runtime_session_store import RuntimeSessionStore, WorkerPersistenceError
+from agent import runtime_session_store
+from agent.runtime_session_store import RECEIPT_RETRIES, RuntimeSessionStore, WorkerPersistenceError
+
+TIMEOUTS_THAT_OUTLIVE_THE_RE_SENDS = RECEIPT_RETRIES + 1
 
 
 class _Rpc:
@@ -32,6 +39,12 @@ def scope():
     return {'epoch': 1, 'execution_id': 'worker', 'session_id': 'owned', 'generation': 0}
 
 
+@pytest.fixture(autouse=True)
+def no_retry_delay(monkeypatch):
+    """The re-send delay is a real-world backoff, not part of what these tests measure."""
+    monkeypatch.setattr(runtime_session_store, 'RECEIPT_RETRY_DELAY_SECONDS', 0)
+
+
 @pytest.fixture
 def store(tmp_path, scope):
     made = []
@@ -48,8 +61,17 @@ def store(tmp_path, scope):
         value.close()
 
 
-def test_a_timeout_leaves_the_entry_pending_and_does_not_latch(store, scope):
+def test_one_late_ack_is_re_sent_and_absorbed(store, scope):
     rpc = _Rpc(timeouts=1)
+    subject = store(rpc)
+    # A single late receipt is re-sent and resolved, so the turn never sees the timeout.
+    assert subject._apply('session.tail_role', {}) == {'value': 'assistant'}
+    assert rpc.calls == 2
+    assert subject.failure is None and subject.journal['pending'] == []
+
+
+def test_a_timeout_that_outlives_every_re_send_leaves_the_entry_pending(store, scope):
+    rpc = _Rpc(timeouts=TIMEOUTS_THAT_OUTLIVE_THE_RE_SENDS)
     subject = store(rpc)
     with pytest.raises(TimeoutError):
         subject._apply('session.tail_role', {})
@@ -61,7 +83,7 @@ def test_a_timeout_leaves_the_entry_pending_and_does_not_latch(store, scope):
 
 
 def test_a_lost_ack_does_not_block_later_operations(store, scope):
-    rpc = _Rpc(timeouts=1)
+    rpc = _Rpc(timeouts=TIMEOUTS_THAT_OUTLIVE_THE_RE_SENDS)
     subject = store(rpc)
     with pytest.raises(TimeoutError):
         subject._apply('session.tail_role', {})
@@ -71,7 +93,7 @@ def test_a_lost_ack_does_not_block_later_operations(store, scope):
 
 
 def test_flush_token_counts_settles_a_pending_entry(store, scope):
-    rpc = _Rpc(timeouts=1)
+    rpc = _Rpc(timeouts=TIMEOUTS_THAT_OUTLIVE_THE_RE_SENDS)
     subject = store(rpc)
     with pytest.raises(TimeoutError):
         subject._apply('session.tail_role', {})

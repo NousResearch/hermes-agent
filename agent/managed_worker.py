@@ -162,6 +162,11 @@ class WorkerChannel:
 # wedged turn. The owner picks the interval from that timeout (``activity_interval``).
 ACTIVITY_FRAME_SECONDS = 30
 ACTIVITY_FRAME = {'type': 'activity'}
+# How long the worker waits for the owner's ``{'type': 'finish'}`` after it published its result.
+# Sized like the store's reply budget (``runtime_session_store._OwnerLink.REPLY_BUDGET_S``): the
+# owner answers this from the same stalled event loop, so the 30 s literal expired on a load spike
+# and turned a finished turn into ``managed_finish_timeout``.
+FINISH_ACK_SECONDS = float(os.environ.get('HERMES_WORKER_FINISH_ACK_TIMEOUT') or 120.0)
 
 
 def activity_interval(wedge_timeout):
@@ -487,22 +492,26 @@ def execute(frame, channel):
             result['_turn_output_tokens'] = max(0, (getattr(agent, 'session_completion_tokens', 0) or 0) - before[1])
             retire_agent(agent)
             agent = None
+            # The produced turn is the deliverable: publish it BEFORE the closing bookkeeping, and
+            # let neither a late title upgrade nor a token-count flush discard it. Those ran first
+            # and could raise (worker_receipt_timeout was sticky), so a finished turn exited with
+            # an error frame and the board booked worker_lost instead of the result it had.
+            if result.get('final_response') is None and (result.get('interrupted') or result.get('failed')):
+                result['final_response'] = ''
+            channel.send('result', result=result_frame(result))
             # The auto-title thread bills through this store from a daemon thread; a title landing
             # after execution.finish is a stale_generation write that fails the close-time flush.
-            from agent.title_generator import wait_for_title_upgrades
-            wait_for_title_upgrades()
-            # A close-time flush asserts that the journal settled; it is not the turn's verdict.
-            # The result frame has not gone out yet, so letting this raise discarded work the turn
-            # had already finished (the owner then books the attempt ``unknown``). Pending entries
-            # stay durable in the on-disk journal for the owner to reconcile, so report the result.
+            with contextlib.suppress(Exception):
+                from agent.title_generator import wait_for_title_upgrades
+                wait_for_title_upgrades()
+            # Token counts are telemetry; the turn's outcome was published above. A close-time
+            # flush asserts that the journal settled — it is not the turn's verdict, so report it
+            # and carry on rather than turning a finished turn into a lost worker.
             try:
                 store.flush_token_counts()
             except Exception:
                 logger.exception('token flush failed at turn end; reporting the result anyway')
-            if result.get('final_response') is None and (result.get('interrupted') or result.get('failed')):
-                result['final_response'] = ''
-            channel.send('result', result=result_frame(result))
-            if not controls.finish.wait(30):
+            if not controls.finish.wait(FINISH_ACK_SECONDS):
                 raise ValueError('managed_finish_timeout')
             store.finish()
             channel.send('finished')

@@ -7,6 +7,13 @@ from agent.runtime_session_store import RuntimeSessionStore, WorkerPersistenceEr
 
 
 def test_outbox_freezes_failed_payload_and_reopens_exclusively(tmp_path):
+    """A timed-out append freezes its payload, keeps the outbox exclusive, and does not latch.
+
+    ``worker.persist`` resolves the same sequence to the same receipt, so a reply that outlived
+    the receive budget is a lost ACK and stays durably pending for an exact retry — it is not a
+    broken store. Latching ``failure`` here (the pre-#161587 behaviour) made one slow reply poison
+    every later call in the process, including the close-time flush of a turn that had finished.
+    """
     scope = {'session_id': 's', 'execution_id': 'w', 'epoch': 1}
     rows = [{'role': 'user', 'content': 'frozen'}]
     def unavailable(method, **params):
@@ -21,10 +28,15 @@ def test_outbox_freezes_failed_payload_and_reopens_exclusively(tmp_path):
         assert store.journal['pending'] == disk['pending']
         with pytest.raises(WorkerPersistenceError, match='outbox_in_use'):
             RuntimeSessionStore(unavailable, scope, tmp_path / 'private')
-        with pytest.raises(WorkerPersistenceError, match='offline'):
+        # Transient, never latched: the store stays usable and re-sends the frozen entry as-is.
+        with pytest.raises(TimeoutError):
             store.queue_token_counts('s', input_tokens=1)
+        assert store.failure is None
+        assert json.loads(store.path.read_text())['pending'][0]['payload']['messages'][0]['content'] == 'frozen'
     finally:
-        with pytest.raises(WorkerPersistenceError, match='offline'):
+        # close() flushes the last time: the ACK is still lost, so the transient timeout surfaces
+        # again (a definitive owner refusal would be the WorkerPersistenceError it latched).
+        with pytest.raises(TimeoutError):
             store.close()
     seen = []
     def commit(method, **params):
@@ -61,6 +73,50 @@ def test_outbox_capacity_failure_does_not_advance_or_discard(tmp_path):
     finally:
         with pytest.raises(WorkerPersistenceError, match='outbox_full'):
             store.close()
+
+
+def test_late_receipt_is_resent_and_never_becomes_sticky(tmp_path, monkeypatch):
+    """A ``worker_receipt_timeout`` means the owner was slow, not that the write was lost.
+
+    The board's workers died mid-turn on this: the owner's event loop was held by a state.db
+    writer-mutex handoff for 43.5 s, the 20 s receipt budget expired, and the store latched a
+    sticky failure that killed a worker which had already produced its transcript. The owner's
+    receipt transaction is idempotent per (execution, sequence, digest), so the same entry is
+    re-sent, and only a receipt that never arrives is a failure.
+    """
+    from agent import runtime_session_store as module
+    monkeypatch.setattr(module, 'RECEIPT_RETRY_DELAY_SECONDS', 0)
+    calls = []
+    def late_once(method, **params):
+        calls.append((method, params['sequence']))
+        if len(calls) == 1:
+            raise TimeoutError('worker_receipt_timeout')
+        return {'count': 1, 'annotations': [{}]}
+    store = RuntimeSessionStore(late_once, {'session_id': 's'}, tmp_path / 'private')
+    try:
+        assert store.append_messages_batch('s', [{'role': 'user', 'content': 'kept'}]) == 1
+        assert store.failure is None
+        assert store.journal['pending'] == []
+        assert calls == [('worker.persist', 1), ('worker.persist', 1)]  # same sequence, re-sent
+    finally:
+        store.close()
+
+
+def test_a_refusal_is_not_retried(tmp_path, monkeypatch):
+    """Only a late receipt is re-sent; a refused write must not be silently duplicated."""
+    from agent import runtime_session_store as module
+    monkeypatch.setattr(module, 'RECEIPT_RETRY_DELAY_SECONDS', 0)
+    calls = []
+    def refused(method, **params):
+        calls.append(method)
+        raise WorkerPersistenceError('permission_denied')
+    store = RuntimeSessionStore(refused, {'session_id': 's'}, tmp_path / 'private')
+    try:
+        with pytest.raises(WorkerPersistenceError, match='permission_denied'):
+            store.queue_token_counts('s', input_tokens=1)
+        assert calls == ['worker.persist']
+    finally:
+        store._outbox_owner.close()
 
 
 def test_worker_turn_wait_callbacks_remain_local(tmp_path):

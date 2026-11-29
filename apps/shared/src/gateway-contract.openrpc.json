@@ -4058,7 +4058,7 @@
     },
     {
       "name": "skills.reload",
-      "summary": "Re-scan skill dirs; the pre-rendered ``output`` is what /reload-skills prints.",
+      "summary": "Re-scan skill dirs; the pre-rendered ``output`` is what /reload skills prints.",
       "params": [
         {
           "name": "params",

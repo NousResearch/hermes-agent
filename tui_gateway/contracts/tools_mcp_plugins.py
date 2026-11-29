@@ -249,7 +249,7 @@ class SkillsReloadResult(Result):
 
 
 method("skills.reload", params=SkillsReloadParams, result=SkillsReloadResult,
-       doc="Re-scan skill dirs; the pre-rendered ``output`` is what /reload-skills prints.")
+       doc="Re-scan skill dirs; the pre-rendered ``output`` is what /reload skills prints.")
 
 
 # ── learning graph (/journey) ─────────────────────────────────────────────────────────────────

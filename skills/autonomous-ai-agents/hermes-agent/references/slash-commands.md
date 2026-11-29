@@ -69,8 +69,8 @@ it. New commands land often; `/help` in-session is always authoritative.
 /kanban [sub]            Multi-profile collaboration board
 /moa <prompt>            One prompt through the Mixture-of-Agents preset
 /reload                  Reload .env into the running session (CLI)
-/reload-mcp              Reload MCP servers
-/reload-skills           Re-scan skills directory
+/reload mcp              Reload MCP servers
+/reload skills           Re-scan skills directory
 /browser [connect|status] CDP connection to your live browser (CLI)
 /plugins                 List plugins (CLI)
 ```

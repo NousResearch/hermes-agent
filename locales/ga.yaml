@@ -308,9 +308,9 @@ gateway:
     more_lines: "\n_... ({count} líne eile)_"
     block: "💭 **Réasúnaíocht:**\n```\n{reasoning}\n```\n\n{response}"
   reload_mcp:
-    cancelled: "🟡 /reload-mcp cealaithe. Tá uirlisí MCP gan athrú."
-    always_followup: "ℹ️ Rithfear glaonna `/reload-mcp` amach anseo gan dearbhú. Athchumasaigh trí `approvals.mcp_reload_confirm: true` a shocrú in config.yaml."
-    confirm_prompt: "⚠️ **Dearbhaigh /reload-mcp**\n\nAthlódáil freastalaithe MCP a athchruthaíonn an tacar uirlisí don seisiún seo agus **cuireann sé taisce leid an tsoláthraí ar neamhní** — seolfaidh an chéad teachtaireacht eile na comharthaí ionchuir iomlána arís. Ar shamhlacha le comhthéacs fada nó réasúnaíocht ard, is féidir leis seo a bheith costasach.\n\nRoghnaigh:\n• **Approve Once** — athlódáil anois\n• **Always Approve** — athlódáil anois agus an leid seo a chiúnú go buan\n• **Cancel** — fág uirlisí MCP gan athrú\n\n_Cúltaca téacs: freagair `/approve`, `/always`, nó `/cancel`._"
+    cancelled: "🟡 /reload mcp cealaithe. Tá uirlisí MCP gan athrú."
+    always_followup: "ℹ️ Rithfear glaonna `/reload mcp` amach anseo gan dearbhú. Athchumasaigh trí `approvals.mcp_reload_confirm: true` a shocrú in config.yaml."
+    confirm_prompt: "⚠️ **Dearbhaigh /reload mcp**\n\nAthlódáil freastalaithe MCP a athchruthaíonn an tacar uirlisí don seisiún seo agus **cuireann sé taisce leid an tsoláthraí ar neamhní** — seolfaidh an chéad teachtaireacht eile na comharthaí ionchuir iomlána arís. Ar shamhlacha le comhthéacs fada nó réasúnaíocht ard, is féidir leis seo a bheith costasach.\n\nRoghnaigh:\n• **Approve Once** — athlódáil anois\n• **Always Approve** — athlódáil anois agus an leid seo a chiúnú go buan\n• **Cancel** — fág uirlisí MCP gan athrú\n\n_Cúltaca téacs: freagair `/approve`, `/always`, nó `/cancel`._"
     header: "🔄 **Freastalaithe MCP Athlódáilte**\n"
     reconnected: "♻️ Athcheanglaithe: {names}"
     added: "➕ Curtha leis: {names}"
@@ -1161,6 +1161,8 @@ platform:
         description: "Taispeáin na horduithe atá ar fáil"
       insights:
         arg_days: "Líon na laethanta le hanailísiú (réamhshocrú: 7)"
+      reload:
+        arg_target: "Cad atá le hathluchtú"
       reload_skills:
         description: "Athscan ~/.hermes/skills/ le haghaidh scileanna nua nó bainte"
       voice:
@@ -1674,11 +1676,7 @@ slash:
   kanban:
     description: "Clár comhoibrithe ilphróifíle (tascanna, naisc, tráchtanna)"
   reload:
-    description: "Athlódáil athróga .env isteach sa seisiún atá ag rith"
-  reload-mcp:
-    description: "Athlódáil freastalaithe MCP ón gcumraíocht"
-  reload-skills:
-    description: "Athscan ~/.hermes/skills/ do scileanna nuashuiteáilte nó bainte"
+    description: "Athluchtaigh .env, freastalaithe MCP (mcp) nó scileanna (skills)"
   browser:
     description: "Ceangail uirlisí brabhsálaí le do bhrabhsálaí beo den teaghlach Chromium trí CDP"
   plugins:
@@ -3283,7 +3281,7 @@ cli:
   mcp_watch:
     changed_reload_skipped: "🔄 Athraíodh cumraíocht freastalaí MCP — athlódáil scipeáilte (uath-athlódáil díchumasaithe)."
     not_applied_run: "NÍL na socruithe nua curtha i bhfeidhm fós. Chun iad a chur i bhfeidhm anois, rith:"
-    cache_note: "⚠️  Nóta: athchruthaíonn /reload-mcp an tacar uirlisí agus cuireann sé taisce leid an tsoláthraí ar neamhní (seolfaidh an chéad teachtaireacht eile na comharthaí ionchuir iomlána arís)."
+    cache_note: "⚠️  Nóta: athchruthaíonn /reload mcp an tacar uirlisí agus cuireann sé taisce leid an tsoláthraí ar neamhní (seolfaidh an chéad teachtaireacht eile na comharthaí ionchuir iomlána arís)."
     changed_reloading: "🔄 Athraíodh cumraíocht freastalaí MCP — ag athlódáil ceangail..."
   plugin:
     command_error: "Earráid ordú breiseáin: {error}"
@@ -3295,7 +3293,7 @@ cli:
     timed_out: "Chuaigh an t-ordú gasta thar am (30s)"
     error: "Earráid ordú gasta: {error}"
   reload_mcp:
-    title: "⚠️  /reload-mcp — Rabhadh: taisce leid á cur ar neamhní"
+    title: "⚠️  /reload mcp — Rabhadh: taisce leid á cur ar neamhní"
     detail: "Athchruthaíonn athlódáil freastalaithe MCP an tacar uirlisí don seisiún seo agus\ncuireann sé taisce leid an tsoláthraí ar neamhní. Seolfaidh an chéad teachtaireacht eile\nna comharthaí ionchuir iomlána arís (féadann sé a bheith costasach ar shamhlacha le\ncomhthéacs fada nó réasúnaíocht ard)."
     choice_once: "Ceadaigh Uair Amháin"
     choice_once_hint: "athlódáil anois"
@@ -3304,7 +3302,7 @@ cli:
     choice_cancel: "Cealaigh"
     choice_cancel_hint: "fág uirlisí MCP gan athrú"
     unchanged: "Uirlisí MCP gan athrú."
-    always_msg: "🔒 Rithfear glaonna /reload-mcp amach anseo gan dearbhú."
+    always_msg: "🔒 Rithfear glaonna /reload mcp amach anseo gan dearbhú."
     once_verb: "ag athlódáil"
     reloading: "🔄 Ag athlódáil freastalaithe MCP..."
     reconnected: "♻️  Athcheanglaithe: {names}"
@@ -3614,7 +3612,7 @@ tips:
   t022: "Ceanglaíonn /browser connect uirlisí brabhsálaí le do bhrabhsálaí de chlann Chromium atá ag rith, trí CDP."
   t023: "Liostaíonn /plugins na breiseáin shuiteáilte agus a stádas."
   t024: "Bainistíonn /cron tascanna sceidealta — socraigh leideanna athfhillteacha le seachadadh chuig ardán ar bith."
-  t025: "Athlódálann /reload-mcp cumraíocht na bhfreastalaithe MCP go beo gan atosú."
+  t025: "Athlódálann /reload mcp cumraíocht na bhfreastalaithe MCP go beo gan atosú."
   t026: "Taispeánann /usage úsáid comharthaí, miondealú costais, agus fad an tseisiúin."
   t027: "Taispeánann /insights anailísíocht úsáide don 30 lá is déanaí."
   t028: "Seiceálann /paste do ghearrthaisce le haghaidh íomhá agus ceanglaíonn í le do chéad teachtaireacht eile."
@@ -3933,7 +3931,7 @@ tips:
   t341: "Leathanaíonn /commands an liosta iomlán d'orduithe slaise + scileanna suiteáilte — úsáideach ar ardáin gan comhlánú táib."
   t342: "Liostaíonn /toolsets gach tacar uirlisí atá ar fáil ionas go mbeidh a fhios agat cad a ghlacann -t/--toolsets leis."
   t343: "Scoránaíonn /voice tts mód TTS amháin — freagraíonn an gníomhaire os ard ach clóscríobhann tú do leideanna fós."
-  t344: "Athscanann /reload-skills ~/.hermes/skills/ ionas go dtagann scileanna drop-in chun cinn gan an seisiún a atosú."
+  t344: "Athscanann /reload skills ~/.hermes/skills/ ionas go dtagann scileanna drop-in chun cinn gan an seisiún a atosú."
   t345: "Roghnaíonn /indicator kaomoji|emoji|unicode|ascii stíl an táscaire gnóthach TUI a thaispeántar le linn rití gníomhaire."
   t346: "Uaslódálann /debug upload achoimre (leaganacha, eochracha cumraíochta, comhaireamh earráidí; gan téacs loga) agus filleann nasc inroinnte — oibríonn sé sa chomhrá freisin."
   t347: "Is é hermes -z \"<prompt>\" an aon-uaire is glaine: an freagra deiridh ar stdout, gan aon rud eile — foirfe le haghaidh píopála i scripteanna."
@@ -4009,3 +4007,4 @@ commands:
   retired: "Is é `/{new}` atá in ionad `/{old}` anois."
   platforms_messaging_only: "Oibríonn `/platforms {action}` ar oiriúnaitheoir geata atá ag rith: seol é ó chomhrá teachtaireachtaí."
   backup_usage: "Úsáid: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — pictiúir staide de chumraíocht Hermes\n/backup export [profile] [-o output.tar.gz] — easpórtáil próifíl go cartlann inroinnte\n/backup import <archive.tar.gz> [--name <name>] — iompórtáil cartlann próifíle roinnte mar phróifíl nua"
+  reload_usage: "Úsáid: /reload <mcp|skills>\n/reload mcp — Athlódáil freastalaithe MCP ón gcumraíocht\n/reload skills — Athscan ~/.hermes/skills/ do scileanna nuashuiteáilte nó bainte"

@@ -6876,7 +6876,7 @@ export interface RpcMethods {
   'shell.exec': { params: ShellExecParams; result: ShellExecResult }
   /** Skills hub backend: list the profile's skills or search / browse / inspect / install from the hub. */
   'skills.manage': { params: SkillsManageParams; result: SkillsManageResult }
-  /** Re-scan skill dirs; the pre-rendered ``output`` is what /reload-skills prints. */
+  /** Re-scan skill dirs; the pre-rendered ``output`` is what /reload skills prints. */
   'skills.reload': { params: SkillsReloadParams; result: SkillsReloadResult }
   /** Execute a slash command against the session's slash worker (or a live/plugin shortcut). */
   'slash.exec': { params: SlashExecParams; result: SlashExecResult }

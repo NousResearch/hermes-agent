@@ -1173,8 +1173,15 @@ class GatewaySlashCommandsMixin(
                 example = t("gateway.footer.example_line", preview=preview)
         return t("gateway.footer.saved", state=_state(new_state), example=example)
 
+    async def _handle_reload_command(self, event: MessageEvent) -> Optional[str]:
+        """``/reload mcp|skills``: run that reload; bare or unknown lists the subcommands (the ``.env``
+        reload of a bare ``/reload`` is the terminal's: the gateway reads its own environment)."""
+        sub = (event.get_command_args().split() or [""])[0].lower()
+        handler = {"mcp": self._handle_reload_mcp_command, "skills": self._handle_reload_skills_command}.get(sub)
+        return await handler(event) if handler else t("commands.reload_usage")
+
     async def _handle_reload_mcp_command(self, event: MessageEvent) -> Optional[str]:
-        """Handle /reload-mcp — reconnect MCP servers and rebuild the cached agent. Reloading
+        """Handle /reload mcp — reconnect MCP servers and rebuild the cached agent. Reloading
         invalidates the provider prompt cache (tool schemas live in the system prompt), so it routes
         through slash-confirm; "Always Approve" persists ``approvals.mcp_reload_confirm: false``."""
         session_key = self._session_key_for_source(event.source)
@@ -1195,7 +1202,7 @@ class GatewaySlashCommandsMixin(
                 try:
                     from cli import save_config_value
                     save_config_value("approvals.mcp_reload_confirm", False)
-                    logger.info("User opted out of /reload-mcp confirmation (session=%s)", session_key)
+                    logger.info("User opted out of /reload mcp confirmation (session=%s)", session_key)
                 except Exception as exc:
                     logger.warning("Failed to persist mcp_reload_confirm=false: %s", exc)
             # once / always → run the reload
@@ -1204,11 +1211,11 @@ class GatewaySlashCommandsMixin(
                 return f"{result}\n\n" + t("gateway.reload_mcp.always_followup")
             return result
         return await self._request_slash_confirm(
-            event=event, command="reload-mcp", title="/reload-mcp",
+            event=event, command="reload-mcp", title="/reload mcp",
             message=t("gateway.reload_mcp.confirm_prompt"), handler=_on_confirm)
 
     async def _handle_reload_skills_command(self, event: MessageEvent) -> str:
-        """Handle /reload-skills — rescan skills dir, queue a note for next turn. Skills are invoked at
+        """Handle /reload skills — rescan skills dir, queue a note for next turn. Skills are invoked at
         runtime, not baked into the system prompt, so this does NOT clear the prompt cache. The diff
         goes into ``_pending_skills_reload_notes[session_key]``, prepended to the NEXT user message —
         nothing out-of-band, so alternation is preserved."""

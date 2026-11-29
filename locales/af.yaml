@@ -308,9 +308,9 @@ gateway:
     more_lines: "\n_... ({count} meer reëls)_"
     block: "💭 **Redenering:**\n```\n{reasoning}\n```\n\n{response}"
   reload_mcp:
-    cancelled: "🟡 /reload-mcp gekanselleer. MCP-gereedskap onveranderd."
-    always_followup: "ℹ️ Toekomstige `/reload-mcp`-oproepe sal sonder bevestiging loop. Heraktiveer via `approvals.mcp_reload_confirm: true` in config.yaml."
-    confirm_prompt: "⚠️ **Bevestig /reload-mcp**\n\nOm MCP-bedieners te herlaai, herbou die gereedskapsstel vir hierdie sessie en **maak die verskaffer se prompt-kasie ongeldig** — die volgende boodskap sal alle invoertokens herstuur. Op modelle met lang konteks of hoë redenering kan dit duur wees.\n\nKies:\n• **Eenmaal Goedkeur** — herlaai nou\n• **Altyd Goedkeur** — herlaai nou en stop hierdie prompt permanent\n• **Kanselleer** — laat MCP-gereedskap onveranderd\n\n_Teks-alternatief: antwoord `/approve`, `/always`, of `/cancel`._"
+    cancelled: "🟡 /reload mcp gekanselleer. MCP-gereedskap onveranderd."
+    always_followup: "ℹ️ Toekomstige `/reload mcp`-oproepe sal sonder bevestiging loop. Heraktiveer via `approvals.mcp_reload_confirm: true` in config.yaml."
+    confirm_prompt: "⚠️ **Bevestig /reload mcp**\n\nOm MCP-bedieners te herlaai, herbou die gereedskapsstel vir hierdie sessie en **maak die verskaffer se prompt-kasie ongeldig** — die volgende boodskap sal alle invoertokens herstuur. Op modelle met lang konteks of hoë redenering kan dit duur wees.\n\nKies:\n• **Eenmaal Goedkeur** — herlaai nou\n• **Altyd Goedkeur** — herlaai nou en stop hierdie prompt permanent\n• **Kanselleer** — laat MCP-gereedskap onveranderd\n\n_Teks-alternatief: antwoord `/approve`, `/always`, of `/cancel`._"
     header: "🔄 **MCP-bedieners herlaai**\n"
     reconnected: "♻️ Herverbind: {names}"
     added: "➕ Bygevoeg: {names}"
@@ -1161,6 +1161,8 @@ platform:
         description: "Wys beskikbare opdragte"
       insights:
         arg_days: "Aantal dae om te ontleed (verstek: 7)"
+      reload:
+        arg_target: "Wat om te herlaai"
       reload_skills:
         description: "Deursoek ~/.hermes/skills/ weer vir nuwe of verwyderde vaardighede"
       voice:
@@ -1674,11 +1676,7 @@ slash:
   kanban:
     description: "Multiprofiel-samewerkingsbord (take, skakels, kommentaar)"
   reload:
-    description: "Herlaai .env-veranderlikes in die lopende sessie"
-  reload-mcp:
-    description: "Herlaai MCP-bedieners vanaf konfigurasie"
-  reload-skills:
-    description: "Skandeer ~/.hermes/skills/ weer vir nuut geïnstalleerde of verwyderde vaardighede"
+    description: "Herlaai .env, MCP-bedieners (mcp) of vaardighede (skills)"
   browser:
     description: "Koppel blaaiergereedskap via CDP aan jou lewendige Chromium-familie-blaaier"
   plugins:
@@ -3283,7 +3281,7 @@ cli:
   mcp_watch:
     changed_reload_skipped: "🔄 MCP-bedienerkonfigurasie het verander — herlaai oorgeslaan (outo-herlaai gedeaktiveer)."
     not_applied_run: "Nuwe instellings is NOG NIE toegepas nie. Om dit nou toe te pas, voer uit:"
-    cache_note: "⚠️  Let wel: /reload-mcp herbou die gereedskapstel en maak die verskaffer se prompt-kasie ongeldig (volgende boodskap herstuur alle invoertokens)."
+    cache_note: "⚠️  Let wel: /reload mcp herbou die gereedskapstel en maak die verskaffer se prompt-kasie ongeldig (volgende boodskap herstuur alle invoertokens)."
     changed_reloading: "🔄 MCP-bedienerkonfigurasie het verander — herlaai verbindings..."
   plugin:
     command_error: "Plugin-opdragfout: {error}"
@@ -3295,7 +3293,7 @@ cli:
     timed_out: "Vinnige opdrag se tyd het verstryk (30s)"
     error: "Vinnige opdrag-fout: {error}"
   reload_mcp:
-    title: "⚠️  /reload-mcp — Waarskuwing: prompt-kasie word ongeldig"
+    title: "⚠️  /reload mcp — Waarskuwing: prompt-kasie word ongeldig"
     detail: "Om MCP-bedieners te herlaai, herbou die gereedskapstel vir hierdie sessie en\nmaak die verskaffer se prompt-kasie ongeldig. Die volgende boodskap sal\nalle invoertokens herstuur (kan duur wees op modelle met lang konteks of\nhoë redenering)."
     choice_once: "Eenmaal Goedkeur"
     choice_once_hint: "herlaai nou"
@@ -3304,7 +3302,7 @@ cli:
     choice_cancel: "Kanselleer"
     choice_cancel_hint: "laat MCP-gereedskap onveranderd"
     unchanged: "MCP-gereedskap onveranderd."
-    always_msg: "🔒 Toekomstige /reload-mcp-oproepe sal sonder bevestiging loop."
+    always_msg: "🔒 Toekomstige /reload mcp-oproepe sal sonder bevestiging loop."
     once_verb: "herlaai"
     reloading: "🔄 Herlaai MCP-bedieners..."
     reconnected: "♻️  Herverbind: {names}"
@@ -3614,7 +3612,7 @@ tips:
   t022: "/browser connect koppel blaaiergereedskap via CDP aan jou lopende Chromium-familie-blaaier."
   t023: "/plugins lys geïnstalleerde plugins en hul status."
   t024: "/cron bestuur geskeduleerde take — stel herhalende prompte op met aflewering na enige platform."
-  t025: "/reload-mcp herlaai die MCP-bedienerkonfigurasie sonder om te herbegin."
+  t025: "/reload mcp herlaai die MCP-bedienerkonfigurasie sonder om te herbegin."
   t026: "/usage wys tokengebruik, kosteverdeling en sessieduur."
   t027: "/insights wys gebruiksanalise vir die laaste 30 dae."
   t028: "/paste kyk of daar 'n beeld op jou knipbord is en heg dit aan jou volgende boodskap."
@@ -3933,7 +3931,7 @@ tips:
   t341: "/commands blaai deur die volledige lys van slash-opdragte + geïnstalleerde vaardighede — handig op platforms sonder tab-voltooiing."
   t342: "/toolsets lys elke beskikbare gereedskapstel sodat jy weet wat -t/--toolsets aanvaar."
   t343: "/voice tts skakel slegs-TTS-modus aan of af — die agent antwoord hardop, maar jy tik steeds jou prompte."
-  t344: "/reload-skills skandeer ~/.hermes/skills/ weer sodat inprop-vaardighede verskyn sonder om die sessie te herbegin."
+  t344: "/reload skills skandeer ~/.hermes/skills/ weer sodat inprop-vaardighede verskyn sonder om die sessie te herbegin."
   t345: "/indicator kaomoji|emoji|unicode|ascii kies die styl van die TUI-besig-aanwyser wat tydens agent-lopies gewys word."
   t346: "/debug upload laai 'n opsomming op (weergawes, konfigurasiesleutels, foutetellings; geen logteks nie) en gee 'n deelbare skakel terug — werk ook in die klets."
   t347: "hermes -z \"<prompt>\" is die suiwerste eenmalige lopie: finale antwoord op stdout, niks anders nie — ideaal om in skripte te pyp."
@@ -4009,3 +4007,4 @@ commands:
   retired: "`/{old}` is nou `/{new}`."
   platforms_messaging_only: "`/platforms {action}` werk op 'n lopende gateway se adapter: stuur dit vanuit 'n boodskapklets."
   backup_usage: "Gebruik: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — toestand-momentopnames van Hermes se konfigurasie/toestand\n/backup export [profile] [-o output.tar.gz] — voer 'n profiel uit na 'n deelbare argief\n/backup import <archive.tar.gz> [--name <name>] — voer 'n gedeelde profielargief in as 'n nuwe profiel"
+  reload_usage: "Gebruik: /reload <mcp|skills>\n/reload mcp — Herlaai MCP-bedieners vanaf konfigurasie\n/reload skills — Skandeer ~/.hermes/skills/ weer vir nuut geïnstalleerde of verwyderde vaardighede"

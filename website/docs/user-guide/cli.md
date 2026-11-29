@@ -66,7 +66,7 @@ With `hermes --tui -w`, closing the terminal detaches from the gateway-owned
 session. A clean worktree is removed with its branch on quit unless something
 still needs it. It is retained when it has uncommitted changes or unpushed
 commits, when the gateway still has a turn queued or running there, when a
-session in it has an active `/loop`, `/heartbeat` or `/goal`, when an enabled
+session in it has an active `/loop` (or a saved heartbeat) or `/goal`, when an enabled
 cron job runs in it or is bound to such a session, or when another viewer (a
 Desktop window, say) still holds that session. Resuming a session uses its
 working directory: if quit removed the worktree, `hermes --tui --resume <id>`,
@@ -324,7 +324,7 @@ Common examples:
 | `/title My Session` | Name the current session |
 | `/status` | Show session info — model/profile/tokens/duration — followed by a local **Session recap** block (recent turn counts, top tools used, files touched, latest user prompt + assistant reply). Pure local compute; no LLM call. |
 | `/context [all]` | Visual context-usage breakdown — glyph block grid + per-category token table (system prompt / tools / skills / memory / conversation / free space). `/context all` adds per-skill and per-toolset costs. |
-| `/sessions` | Open an interactive session picker right inside the classic CLI (same surface the TUI uses). Type to filter, arrow keys to navigate, Enter to resume. |
+| `/resume` | List recent sessions in the classic CLI; type a number (or `/resume <number, title or id>`) to resume one. |
 
 For the full built-in CLI and messaging lists, see [Slash Commands Reference](../reference/slash-commands.md).
 

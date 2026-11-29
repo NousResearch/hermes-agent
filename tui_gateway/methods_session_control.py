@@ -211,8 +211,8 @@ def _goal_blocks_loop_tick(session_key: str) -> bool:
 
 
 # Slash commands whose success changes the snapshot; ``command.dispatch`` (/goal, /loop built-ins) and the
-# slash worker (/heartbeat, /subgoal) both publish after these so the Desktop card never waits for a turn.
-_SESSION_CONTROL_SLASHES = frozenset({"goal", "heartbeat", "loop", "subgoal"})
+# slash worker (/heartbeat, /goal add) both publish after these so the Desktop card never waits for a turn.
+_SESSION_CONTROL_SLASHES = frozenset({"goal", "heartbeat", "loop"})
 
 
 # Tool completions publish from the agent thread while control actions and slash commands publish from
@@ -397,9 +397,9 @@ def _execute_heartbeat_action(session_key: str, action: str) -> dict:
 
 def _manager_error_message(action: str, exc: Exception) -> str:
     prefixes = {
-        "subgoal.add": "/subgoal",
-        "subgoal.remove": "/subgoal remove",
-        "subgoal.clear": "/subgoal clear",
+        "subgoal.add": "/goal add",
+        "subgoal.remove": "/goal remove",
+        "subgoal.clear": "/goal remove all",
     }
     return f"{prefixes.get(action, action)}: {exc}"
 

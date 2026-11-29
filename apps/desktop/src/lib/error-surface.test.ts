@@ -242,7 +242,7 @@ describe('managed local model server down', () => {
 
 describe('usage-window refusal', () => {
   it('shows the stop-line sentence, not the out-of-credits copy', () => {
-    const message = "You've hit your daily limit · resets 15:56 · turn on Keep going in /topup"
+    const message = "You've hit your daily limit · resets 15:56 · turn on Keep going in /billing topup"
     const surface = parseErrorSurface({ code: 'usage_window', layer: 'billing', message, retryable: false })!
     const { body, title } = errorCardText(en.assistant.thread, surface)
     expect(title).toBe(en.assistant.thread.errorCodes.usage_window.title)

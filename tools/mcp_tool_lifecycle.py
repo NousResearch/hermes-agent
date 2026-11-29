@@ -124,7 +124,7 @@ def _clear_connect_cooldowns(keys=None) -> None:
 
 def _reregister_orphaned_adopters() -> None:
     """Re-run MCP registration for profiles whose ADOPTED shared connection an owner's
-    ``/reload-mcp`` just tore down. Their tools vanished with the owner's teardown and nothing
+    ``/reload mcp`` just tore down. Their tools vanished with the owner's teardown and nothing
     re-runs their discovery until THEY reload, so they sat tool-less behind a healthy-looking
     status (#106005). Runs after the owner's rediscovery, under each adopter's own home + secret
     scope (its ``${VAR}`` refs must resolve to ITS credentials): the adopter re-adopts the owner's
@@ -161,7 +161,7 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
     """Close MCP server connections (in parallel) and stop the background loop. Each server
     Task is signalled to exit its own ``async with`` so the anyio cancel-scope cleanup runs in
     the Task that opened it. ``scope`` restricts teardown to one multiplexed profile's servers
-    (its ``/reload-mcp`` must not kill other profiles') and leaves the shared loop running if
+    (its ``/reload mcp`` must not kill other profiles') and leaves the shared loop running if
     anything else is still connected. ``names`` restricts it further to those server names
     (dropped-from-config pruning); other servers' bookkeeping is untouched. Only the bare call
     (no ``scope``, no ``names``) is the process-wide wildcard: the launch profile's registry

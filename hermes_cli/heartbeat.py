@@ -48,11 +48,16 @@ def parse_interval(text: str) -> Optional[int]:
 
     None when not an interval; below ``MIN_INTERVAL_SECONDS`` returns -1 so callers can tell "too small" apart.
     """
-    m = _INTERVAL_RE.match(text) if text else None
-    if not m:
+    seconds = interval_seconds(text)
+    if seconds is None:
         return None
-    seconds = int(float(m.group(1)) * _UNIT_SECONDS[m.group(2).lower()])
     return -1 if seconds < MIN_INTERVAL_SECONDS else seconds
+
+
+def interval_seconds(text: str) -> Optional[int]:
+    """``10m`` / ``1.5h`` / ``every 90 minutes`` → seconds with no floor (``/loop`` takes the same spellings)."""
+    m = _INTERVAL_RE.match(text) if text else None
+    return int(float(m.group(1)) * _UNIT_SECONDS[m.group(2).lower()]) if m else None
 
 
 def format_interval(seconds: int) -> str:

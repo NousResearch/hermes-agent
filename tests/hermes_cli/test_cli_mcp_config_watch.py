@@ -96,7 +96,7 @@ class TestMCPConfigWatch:
         obj._reload_mcp.assert_not_called()
 
         out = capsys.readouterr().out
-        assert "/reload-mcp" in out  # tells the user how to apply it manually
+        assert "/reload mcp" in out  # tells the user how to apply it manually
 
     def test_optout_updates_snapshot_so_reload_mcp_applies_cleanly(self, tmp_path):
         """After an opted-out change, the watcher must not re-notify every

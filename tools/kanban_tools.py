@@ -20,6 +20,7 @@ from agent.redact import redact_sensitive_text
 from hermes_cli.goals import judge_goal
 from tools.registry import no_cache_check_fn, registry, tool_error
 from hermes_cli.config import cfg_get, load_config
+from hermes_cli.kanban_db_project_link import same_dir_workspace
 from tools.kanban_tools_schemas import (
     KANBAN_ATTACH_SCHEMA,
     KANBAN_ATTACH_URL_SCHEMA, KANBAN_ATTACHMENTS_SCHEMA, KANBAN_BLOCK_SCHEMA, KANBAN_COMMENT_SCHEMA,
@@ -1144,8 +1145,13 @@ def _handle_create(args: dict, **kw) -> str:
                       or (self_task.session_id if self_task else None)
                       or _persisted_session_id(_current_origin_session_id())
                       or _persisted_session_id(get_session_env("HERMES_SESSION_ID", "")))
-        if project_id is None and workspace_kind is None and workspace_path is None:
-            if self_task is not None and self_task.project_id:
+        if project_id is None and self_task is not None and self_task.project_id:
+            # A worker's own projects.db is per-profile while the board is shared, so
+            # the parent card is handed over as the source the DB can re-check. The
+            # explicit workspace counts as the parent's only when both are the same
+            # ``dir``; a child pointed anywhere else must not acquire the project.
+            if (workspace_kind is None and workspace_path is None) or same_dir_workspace(
+                    workspace_kind, workspace_path, self_task.workspace_kind, self_task.workspace_path):
                 project_id, project_source_task_id = self_task.project_id, self_task.id
         new_tid = kb.create_task(
             conn, title=_redact(str(title).strip()), body=_redact_opt(args.get("body")),

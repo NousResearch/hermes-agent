@@ -604,6 +604,12 @@ class GatewayModelCommandsMixin:
     async def _handle_model_command(self, event: MessageEvent) -> Optional[str]:
         """Handle /model command — switch model. Taken under the switch lock BEFORE the first await so
         concurrent commands commit in issue order (see ``_model_switch_lock``)."""
+        from hermes_cli.codex_runtime_switch import runtime_flag_args
+        if (runtime_args := runtime_flag_args(event.get_command_args())) is not None:
+            # The access gate admitted /model; the runtime write is its own ``model-runtime`` permission.
+            if event.source is not None and (denied := self._check_slash_access(event.source, "model-runtime")):
+                return denied
+            return await self._handle_codex_runtime_command(event, args=runtime_args)
         async with self._model_switch_lock():
             return await self._handle_model_command_locked(event)
 
@@ -845,12 +851,15 @@ class GatewayModelCommandsMixin:
 
     # -------------------------------------------------- /codex-runtime, /personality
 
-    async def _handle_codex_runtime_command(self, event: MessageEvent) -> str:
-        """Handle /codex-runtime; a real change evicts the cached agent so the new api_mode applies
-        on the next message (avoids prompt-cache invalidation mid-session)."""
+    async def _handle_codex_runtime_command(self, event: MessageEvent, args: Optional[str] = None) -> str:
+        """Handle /codex-runtime and ``/model --runtime`` (``args`` = what follows the flag); a real change
+        evicts the cached agent so the new api_mode applies on the next message (avoids prompt-cache
+        invalidation mid-session)."""
         from hermes_cli import codex_runtime_switch as crs
 
-        new_value, errors = crs.parse_args(event.get_command_args().strip() if event else "")
+        if args is None:
+            args = event.get_command_args() if event else ""
+        new_value, errors = crs.parse_args(args.strip())
         if errors:
             return "❌ " + "\n❌ ".join(errors)
         try:

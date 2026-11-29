@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from contextlib import contextmanager
 
 from hermes_constants import get_hermes_home, get_default_hermes_root
@@ -19,6 +20,46 @@ def ack_failure(answer):
     if isinstance(answer, dict):
         return answer.get("error") or "host operation is still pending"
     return "host control socket did not answer"
+
+
+#: How long a caller follows a ``pending`` answer: the rescan horizon the not-confirmed messages name.
+SETTLE_SECONDS = 30.0
+
+
+def _settle_pending(request, name: str, *, settle: float):
+    """Send ``request`` and follow a ``pending`` answer to the host operation's own outcome.
+
+    The verbs answer within 5 s and keep working after that, so ``pending`` is a slow operation (a
+    loaded host took 5.75 s to serve a profile back), not a refused one. A host that says ``follow``
+    keeps the operation's result until it is read: each follow-up blocks up to 5 s on the host and
+    returns ``served``/``unserved`` once the teardown or adapter setup really finished, or the error
+    that ended it (parked during startup). Never the served list: it changes mid-operation. An older
+    host (no ``follow``), ``settle`` passing, or a host that stops answering keeps the pending answer,
+    which callers report as not confirmed.
+    """
+    answer = request(name)
+    deadline = time.monotonic() + settle
+    while (isinstance(answer, dict) and answer.get("pending") and answer.get("follow")
+           and not answer.get("error") and time.monotonic() < deadline):
+        followed = request(name, follow=True)
+        if followed is None:
+            break
+        answer = followed
+    return answer
+
+
+def serve_profile_hot(host_home, name, *, settle: float = SETTLE_SECONDS):
+    """``serve-profile`` for ``name``, with a ``pending`` answer followed to its outcome."""
+    from gateway.control_socket import request_serve_profile_hot
+    return _settle_pending(lambda n, **kw: request_serve_profile_hot(host_home, n, **kw), name,
+                           settle=settle)
+
+
+def unserve_profile(host_home, name, *, settle: float = SETTLE_SECONDS):
+    """``unserve-profile`` for ``name``, with a ``pending`` answer followed to its outcome."""
+    from gateway.control_socket import request_unserve_profile
+    return _settle_pending(lambda n, **kw: request_unserve_profile(host_home, n, **kw), name,
+                           settle=settle)
 
 
 def mark_planned_stop(pid: int | None = None) -> None:
@@ -63,7 +104,6 @@ def restart_all_verb_scope(owner):
 def profile_lifecycle(command: str, args) -> bool:
     """True when a named-profile command was handled (including an unconfirmed request)."""
     from hermes_cli import gateway as gw
-    from gateway.control_socket import request_unserve_profile, request_serve_profile_hot
 
     name = gw._current_profile_name()
     if not name or name == "default" or getattr(args, "all", False) or getattr(args, "force", False):
@@ -89,7 +129,7 @@ def profile_lifecycle(command: str, args) -> bool:
             if live_default_gateway_pid() is None:
                 return False  # Unpark even when today's normal start path must start the host first.
         host_home = owner.home if owner is not None else get_default_hermes_root()
-        answer = request_serve_profile_hot(host_home, name)
+        answer = serve_profile_hot(host_home, name)
         if ack_confirmed(answer, "served", name):
             print(f"Profile '{name}' served by the host gateway.")
         else:
@@ -110,7 +150,7 @@ def profile_lifecycle(command: str, args) -> bool:
     if command == "stop":
         # Persist intent BEFORE teardown: the periodic rescan must not re-add this profile.
         marker.touch()
-        answer = request_unserve_profile(host_home, name)
+        answer = unserve_profile(host_home, name)
         if ack_confirmed(answer, "unserved", name):
             print(f"Profile '{name}' parked; its bots and cron are stopped. "
                   f"Start again with: hermes -p {name} gateway start")
@@ -119,11 +159,11 @@ def profile_lifecycle(command: str, args) -> bool:
             print("The host drops it on its next rescan (within 30s).")
         return True
 
-    answer = request_unserve_profile(host_home, name)
+    answer = unserve_profile(host_home, name)
     if not ack_confirmed(answer, "unserved", name):
         print(f"Profile '{name}' restart was not confirmed: {ack_failure(answer)}.")
         return True
-    answer = request_serve_profile_hot(host_home, name)
+    answer = serve_profile_hot(host_home, name)
     if ack_confirmed(answer, "served", name):
         print(f"Profile '{name}' restarted by the host gateway.")
     else:

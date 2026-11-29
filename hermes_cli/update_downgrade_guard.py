@@ -143,7 +143,7 @@ def downgrade_refusal(git_cmd, root: Path, target_ref: str, home: Path | None = 
     for name, h in ledgered:
         snapshot = _pre_runtime_snapshot(h)
         hermes = f"hermes -p {name}" if name else "hermes"
-        lines.append(f"    {h}: run `{hermes}` and enter `/snapshot restore {snapshot}`." if snapshot else
+        lines.append(f"    {h}: run `{hermes}` and enter `/backup snapshot restore {snapshot}`." if snapshot else
                      f"    {h}: no pre-update snapshot predates the upgrade; restore a full backup taken before "
                      f"it with `{hermes} import <backup.zip>`.")
     lines += ["  Sessions created since the upgrade are not in that copy.", f"  Guide: {_DOCS}"]

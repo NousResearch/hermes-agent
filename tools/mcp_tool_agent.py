@@ -130,7 +130,7 @@ def refresh_agent_mcp_tools(
     content_aware: bool = False, preserve_prefix: bool = False) -> set:
     """Re-derive an already-built agent's tool snapshot from the live registry; returns the
     newly-added tool names (empty when unchanged). The agent snapshots ``agent.tools`` at build
-    time, so servers that connect later (slow OAuth, ``/reload-mcp``) are invisible until
+    time, so servers that connect later (slow OAuth, ``/reload mcp``) are invisible until
     rebuilt. Shared by the TUI RPC, gateway reload, late-binding thread and between-turns
     refresh: respects the toolset filter, diffs by tool NAME (a count compare misses an
     equal-size swap) and, for ``content_aware`` callers, by serialized schema bytes, re-injects the memory-provider / context-engine tools ``agent_init``
@@ -146,7 +146,7 @@ def refresh_agent_mcp_tools(
     the last snapshot: then only a ``check_fn`` flip can bring a name in, and tools[] stays frozen for
     it (bridge tools included). The caller owns the prompt-cache contract.
 
-    With ``preserve_prefix`` off (explicit ``/reload-mcp``, and a rebuild before the
+    With ``preserve_prefix`` off (explicit ``/reload mcp``, and a rebuild before the
     first turn) a same-name schema change is published. The caller has already
     accepted the cache break, or nothing has been cached yet."""
     from model_tools import get_tool_definitions
@@ -196,7 +196,7 @@ def refresh_agent_mcp_tools(
 
 
 def reprobe_tool_availability() -> None:
-    """Explicit ``/reload-mcp`` hatch out of the tools[] freeze: drop the ``check_fn`` verdict
+    """Explicit ``/reload mcp`` hatch out of the tools[] freeze: drop the ``check_fn`` verdict
     cache AND the ``get_tool_definitions`` memo (keyed on registry generation, so it would
     otherwise replay the stale verdicts)."""
     from model_tools import _clear_tool_defs_cache
@@ -417,7 +417,7 @@ def _merge_preserving_prefix(current_defs: list, new_defs: list, registered_name
 
     The carried entry freezes the whole schema (description and parameters), not just prose: if a
     server changes a live tool's input schema under the same name, the model keeps calling with
-    the old shape and the server rejects those calls until ``/reload-mcp`` or compaction.
+    the old shape and the server rejects those calls until ``/reload mcp`` or compaction.
 
     The bridge tools are synthesized by ``assemble_tool_defs``, never registered, and a fresh
     snapshot omits them when the deferred set shrinks under the activation threshold: they

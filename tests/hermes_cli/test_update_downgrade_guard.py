@@ -78,7 +78,7 @@ def test_a_pre_runtime_target_is_refused_before_the_move_with_the_snapshot_that_
     assert stopped.value.code == 1 and _git(repo, "rev-parse", "HEAD") == head
     out = capsys.readouterr().out
     assert "Downgrading is unsupported" in out and str(home / "state.db") in out
-    assert "/snapshot restore 20261001-000000-pre-update" in out and "20261008" not in out
+    assert "/backup snapshot restore 20261001-000000-pre-update" in out and "20261008" not in out
     assert "hermes gateway stop" in out and "No update was applied" in out
 
 

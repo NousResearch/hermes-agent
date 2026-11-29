@@ -249,7 +249,7 @@ class SkillsReloadResult(Result):
 
 
 method("skills.reload", params=SkillsReloadParams, result=SkillsReloadResult,
-       doc="Re-scan skill dirs; the pre-rendered ``output`` is what /reload-skills prints.")
+       doc="Re-scan skill dirs; the pre-rendered ``output`` is what /reload skills prints.")
 
 
 # ── learning graph (/journey) ─────────────────────────────────────────────────────────────────
@@ -601,6 +601,8 @@ class PluginToolsetRow(Result):
     key: str
     label: str
     description: str
+    # Platforms the toolset defaults on for (``register_tool(default_platforms=...)``); empty = every platform.
+    default_platforms: list[str] | None = None
 
 
 class PluginsListResult(Result):

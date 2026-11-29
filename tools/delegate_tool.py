@@ -787,8 +787,9 @@ _DESCRIPTION_HEAD = (
     "- Mechanical multi-step work with no reasoning needed -> execute_code\n"
     "- A single tool call -> call the tool directly\n"
     "- Tasks needing user interaction -> subagents cannot ask questions\n"
-    "- Durable work that must survive this session -> cronjob or terminal(background=True, notify=True); /stop, /new, "
-    "or process exit halts running subagents (whole tree); each returns an 'interrupted' completion with partial output.\n\n"
+    "- Durable work that must survive this session -> cronjob or terminal(background=True, notify=True, "
+    "persist_on_release=True); /stop, /new, or process exit halts running subagents (whole tree); each returns an "
+    "'interrupted' completion with partial output.\n\n"
     "RULES:\n"
     "- Children know nothing of this conversation: pass everything needed via 'context', including any required "
     "output language, tone, or style (e.g. \"respond in Chinese\").\n"
@@ -921,8 +922,8 @@ DELEGATE_TASK_SCHEMA = {
             "subagent_id": _p("string", "Required for action='steer'/'stop'/'continue' (ids from the spawn response or action='list')."),
             "message": _p(
                 "string",
-                "Required for action='steer': the course correction, appended to "
-                "the child's next tool result mid-run. Be directive and specific. "
+                "Required for action='steer': the course correction, delivered to the child as a user "
+                "message after its current tool calls. Be directive and specific. "
                 "For 'continue': the child's next instruction.",
             ),
         },
@@ -969,7 +970,7 @@ def session_joins_delegation(agent: Any) -> bool:
 def adopt_session_delegation_mode(agent: Any) -> None:
     """Re-freeze *agent*'s inline decision (``agent_joins_delegation``) from the ``delegate_task`` it carries once a
     fresh agent has restored its session's tools[] pin, so the pin is authoritative: a later rebuild from fresh
-    definitions (compaction boundary, ``/reload-mcp``, Bot Chat refresh) derives the session's variant, not the one
+    definitions (compaction boundary, ``/reload mcp``, Bot Chat refresh) derives the session's variant, not the one
     the current config would build."""
     tools = getattr(agent, "tools", None) or ()
     if any(isinstance(tool, dict) and (tool.get("function") or {}).get("name") == "delegate_task" for tool in tools):

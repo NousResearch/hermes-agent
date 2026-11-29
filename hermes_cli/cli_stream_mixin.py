@@ -33,9 +33,8 @@ _SLOW_COMMAND_STATUS = (
     ("/skills inspect", "cli.stream.busy_skills_inspect"), ("/skills install", "cli.stream.busy_skills_install"),
     ("/skills", "cli.stream.busy_skills"), ("/browser", "cli.stream.busy_browser"))
 _SLOW_COMMAND_STATUS_EXACT = {
-    "/reload-mcp": "cli.stream.busy_reload_mcp",
-    "/reload-skills": "cli.stream.busy_reload_skills",
-    "/reload_skills": "cli.stream.busy_reload_skills"}
+    "/reload mcp": "cli.stream.busy_reload_mcp",
+    "/reload skills": "cli.stream.busy_reload_skills"}
 
 
 def _thinking_prefix() -> str:
@@ -106,7 +105,7 @@ class CLIStreamMixin:
         except Exception:
             pass
 
-    def _on_notice_clear(self, key: str) -> None:
+    def _on_notice_clear(self, key: str, scope: str | None = None) -> None:
         """No-op for the REPL (lines are printed, no persistent slot to wipe); kept so the
         agent's clear callback is bound symmetrically with the show callback."""
         return

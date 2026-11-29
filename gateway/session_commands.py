@@ -19,22 +19,22 @@ logger = logging.getLogger(__name__)
 # Reviewed gateway handlers only: listing a command is not permission to run it. Each read was
 # run through its real handler against a local session (website/docs/developer-guide/
 # gateway-command-parity.md); a handler that reads messaging-only state or writes config is not here.
-_READ_COMMANDS = frozenset({'help', 'commands', 'status', 'context', 'version', 'whoami',
-                            'usage', 'insights', 'profile', 'diff', 'memory', 'kanban', 'topup',
+_READ_COMMANDS = frozenset({'help', 'status', 'context', 'version', 'whoami',
+                            'usage', 'insights', 'profile', 'diff', 'memory', 'kanban', 'billing',
                             'suggestions', 'bundles', 'skills'})
 _CONTROL_COMMANDS = frozenset({'title'})
 # Authoring/workflow commands whose messaging handler (``_command_handler_table``) runs as-is for a
 # local session: goal/loop/heartbeat state on the session's row, the review/refine forks of its
-# cached agent, the /debug summary upload, /blueprint's job creation. A turn the handler would have
+# cached agent, the /debug summary upload, /blueprint's job creation, /pause's global estop sentinel. A turn the handler would have
 # pushed onto the adapter FIFO comes back as a ``send`` directive (gateway/session_command_sink.py).
-_HANDLER_CONTROLS = frozenset({'goal', 'subgoal', 'loop', 'heartbeat', 'review', 'refine', 'debug', 'curator',
-                               'login', 'autoprune'})
+_HANDLER_CONTROLS = frozenset({'goal', 'loop', 'review', 'refine', 'debug', 'curator',
+                               'login', 'autoprune', 'pause'})
 # Idle-path commands the messaging gateway answers by rewriting the turn (``_hm_cmd_<name>``,
 # gateway/run_inbound.py): the rewritten text is returned as the client's ``send`` directive.
-_PROMPT_COMMANDS = frozenset({'plan', 'learn', 'init', 'moa', 'blueprint', 'egress'})
+_PROMPT_COMMANDS = frozenset({'plan', 'learn', 'init', 'moa', 'blueprint'})
 # Per-session settings: the messaging handler itself, made session-correct for a local session
 # (gateway/session_setting_commands.py). Admission-fenced like any control.
-_SETTING_COMMANDS = frozenset({'reasoning', 'voice', 'approvals', 'codex-runtime', 'footer', 'busy', 'verbose',
+_SETTING_COMMANDS = frozenset({'reasoning', 'voice', 'approvals', 'footer', 'busy', 'verbose',
                                'yolo', 'fast', 'personality'})
 # Typed `/approve` / `/deny`: the messaging handler resolves THIS session's waiting approval (its
 # route is the session key), the same waiter `approval.respond` answers by prompt id.
@@ -50,8 +50,8 @@ _INFO_READS = frozenset({'toolsets', 'platforms'})
 # send /cron there) answers its reads, prompts and interrupts one request at a time with a deadline, and a
 # /cron run lasts as long as its job, so it keeps main's refusal whichever surface created the session.
 _OWNER_COMMANDS = frozenset({'cron'})
-# Commands that move the session's goal/loop/heartbeat state: every viewer's cards repaint after them.
-_AUTOMATION_COMMANDS = frozenset({'goal', 'subgoal', 'loop', 'heartbeat'})
+# Commands that move the session's goal/loop state (a saved heartbeat answers to /loop too): every viewer's cards repaint after them.
+_AUTOMATION_COMMANDS = frozenset({'goal', 'loop'})
 
 # Kanban verbs that only read the board. ``create`` would also subscribe the LOCAL chat to
 # messaging notifications, and every other verb mutates the board.
@@ -102,6 +102,8 @@ _READ_ARGUMENTS = {
 # applied for this session's profile (`/memory` and `/skills` approve|reject their staged queues;
 # `approval` updates their config.yaml switch, as main's CLI wrote it).
 _CONTROL_ARGUMENTS = {
+    # `/model --runtime` is a setting (the codex runtime); every other /model form stays the client's picker.
+    'model': lambda arg: _first_word(arg) == '--runtime',
     'skills': lambda arg: _first_word(arg) in {'approve', 'apply', 'reject', 'deny', 'drop', 'approval', 'mode'},
     'memory': lambda arg: _first_word(arg) in {'approve', 'apply', 'reject', 'deny', 'drop', 'approval', 'mode'},
 }
@@ -112,6 +114,7 @@ _CONTROL_ARGUMENTS = {
 # unbalanced quote in any other `/voice` argument still reaches the handler.
 _REFUSED_ARGUMENTS = {
     'voice': lambda arg: arg.strip().lower() == 'tts',
+    'platforms': lambda arg: _first_word(arg) in {'pause', 'resume'},  # a running gateway's adapter, from a chat
 }
 
 
@@ -120,14 +123,27 @@ _REFUSED_ARGUMENTS = {
 # with the client. Rides the ``unsupported_command`` refusal as ``data.detail`` (the reason stays the
 # same, so shipped clients keep working); Ink and Desktop print it under the refusal.
 REFUSAL_HINTS = {
-    'export': 'Run `hermes profile export [name] -o <file>` in a terminal.',
-    'import': 'Run `hermes profile import <archive> [--name <name>]` in a terminal.',
-    'snapshot': 'Run `hermes backup --quick` in a terminal (restore: `hermes --cli`, then /snapshot restore).',
+    'backup export': 'Run `hermes profile export [name] -o <file>` in a terminal.',
+    'backup import': 'Run `hermes profile import <archive> [--name <name>]` in a terminal.',
+    'backup snapshot': 'Run `hermes backup --quick` in a terminal (restore: `hermes --cli`, then /backup snapshot restore).',
+    'backup': 'Run `hermes backup --quick` or `hermes profile export|import` in a terminal.',
+    'platforms pause': 'Send `/platforms pause <name>` from a messaging chat: it acts on the running gateway.',
+    'platforms resume': 'Send `/platforms resume <name>` from a messaging chat: it acts on the running gateway.',
     'handoff': 'Hand off from the classic CLI: `hermes --cli --resume <session>`, then /handoff <platform>.',
-    'hatch': 'Generate a pet from the classic CLI (`hermes --cli`, then /hatch), or use /pet to pick one.',
+    'pet hatch': 'Generate a pet from the classic CLI (`hermes --cli`, then /pet hatch), or use /pet to pick one.',
     'worktree': 'Start in a fresh worktree with `hermes -w`, or use the classic CLI (`hermes --cli`).',
     'palette': 'Type / to search commands (the composer completes and filters them).',
 }
+
+
+def refusal_hint(canonical, definition):
+    """``data.detail`` for an ``unsupported_command`` refusal: the client-local hint above, else for a
+    messaging-only registry command where it does run (not "not available yet")."""
+    if canonical in REFUSAL_HINTS:
+        return REFUSAL_HINTS[canonical]
+    if definition is not None and definition.gateway_only:
+        return f'/{canonical} only runs in a messaging chat (Telegram, Discord, Slack, ...).'
+    return None
 
 
 def command_verdict(name, arg=''):
@@ -146,7 +162,7 @@ def command_verdict(name, arg=''):
 
 
 def _parse(params, dispatch):
-    allowed = {'session_id', 'profile', 'name', 'arg'} if dispatch else {'session_id', 'profile', 'command'}
+    allowed = {'session_id', 'profile', 'name', 'arg'} if dispatch else {'session_id', 'profile', 'command', 'ask_owner'}
     if (set(params) - allowed or any(not isinstance(v, str) for v in params.values())):
         raise AuthorityRefusal('invalid_params')
     text = params.get('name', '') if dispatch else params.get('command', '')
@@ -158,10 +174,15 @@ def _parse(params, dispatch):
 
 def _resolve_alias(name, arg):
     from gateway.run import _load_gateway_config
-    from hermes_cli.commands import resolve_command
+    from hermes_cli.commands import registered_command_key, resolve_command, retired_command
     quick = _load_gateway_config().get('quick_commands') or {}
     seen = set()
-    while resolve_command(name) is None and name in quick:
+    # Each hop is checked before it is followed: a retired name ends the chain (no quick alias may
+    # claim it) so the caller answers its notice, even inside a cycle. A hop names the registered
+    # spelling, exact first, so `report_now` never runs a sibling `report-now`.
+    while (resolve_command(name) is None and retired_command(name) is None
+           and (key := registered_command_key(quick, name)) is not None):
+        name = key
         if name in seen:
             raise AuthorityRefusal('invalid_params')
         seen.add(name)
@@ -184,12 +205,14 @@ def _runner_command(name):
     slash command, else None (read in the owning profile's scope). The exact registered name wins over
     Telegram's ``_`` -> ``-`` form, as main's CLI looked it up: ``foo_bar`` is its own command."""
     from gateway.run import _load_gateway_config
-    from hermes_cli.plugins import get_plugin_command_handler
-    entry = (_load_gateway_config().get('quick_commands') or {}).get(name)
+    from hermes_cli.commands import registered_command_key
+    from hermes_cli.plugins import registered_plugin_command
+    quick = _load_gateway_config().get('quick_commands') or {}
+    entry = quick.get(registered_command_key(quick, name))
     if isinstance(entry, dict) and entry.get('type') == 'exec':
         return 'exec', str(entry.get('command') or '')
-    return next((('plugin', registered) for registered in dict.fromkeys((name, name.replace('_', '-')))
-                 if get_plugin_command_handler(registered)), None)
+    registered = registered_plugin_command(name)
+    return ('plugin', registered) if registered else None
 
 
 async def _run_runner_command(runner, live, name, arg, kind, shell):
@@ -201,7 +224,7 @@ async def _run_runner_command(runner, live, name, arg, kind, shell):
     if kind == 'exec':
         if not shell:
             return t('gateway.quick_command.no_command', command=name)
-        refused = runner._check_slash_access(live.source, name)
+        refused = runner._check_slash_access(live.source, name.lower())  # the allowlist is stored lowercase
         if refused:
             return refused
         from gateway.session_policy import policy_for_source
@@ -419,6 +442,26 @@ def _session_workspace(runner, source):
         reset_session_cwd(cwd_token)
 
 
+def _refuse_unsupported(connection, ref, verdict, canonical, arg, definition):
+    """Raise ``unsupported_command`` (with what to use instead) for a command this session cannot run."""
+    if verdict == 'refused' or (verdict == 'control' and canonical in _OWNER_COMMANDS
+                                and ref.session_id in connection.subscriptions):
+        raise AuthorityRefusal('unsupported_command', detail=REFUSAL_HINTS.get(
+            f'{canonical} {_first_word(arg)}') or refusal_hint(canonical, definition))
+
+
+def _notice_only(name):
+    """The rename line for a retired name (no quick alias may claim it), else None."""
+    from hermes_cli.commands import retired_command_notice
+    return retired_command_notice(name)
+
+
+def _ask_owner(params):
+    """The viewer's ``slash.exec ask_owner`` token, echoed on its command's clarify requests (``owner``)."""
+    owner = params.get('ask_owner')
+    return owner if isinstance(owner, str) and owner else None
+
+
 async def execute_command(connection, ref, params, *, dispatch=False):
     authority, actor = connection.authority, connection.actor
     authority.authorize(actor, ref, 'session:read')
@@ -434,6 +477,8 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         with _profile_runtime_scope(home):
             return _resolve_alias(name, arg)
     name, arg = await asyncio.to_thread(resolve)
+    if (notice := _notice_only(name)) is not None:  # the typed name, or the hop the chain stopped at
+        return {'type': 'exec', 'output': notice}
     definition = resolve_command(name)
     canonical = definition.name if definition else name
     verdict = command_verdict(canonical, arg) if definition else None
@@ -457,9 +502,7 @@ async def execute_command(connection, ref, params, *, dispatch=False):
                   'session:control' if definition or runner_command else 'session:submit')
     authority.authorize(actor, ref, capability)
     live = authority.sessions[ref.session_id]
-    if verdict == 'refused' or (verdict == 'control' and canonical in _OWNER_COMMANDS
-                                and ref.session_id in connection.subscriptions):
-        raise AuthorityRefusal('unsupported_command', detail=REFUSAL_HINTS.get(canonical))
+    _refuse_unsupported(connection, ref, verdict, canonical, arg, definition)
     from gateway.session_history_mount import is_history_mount, read_only
     if is_history_mount(live):
         raise read_only()  # no policy or agent to run even a read command against
@@ -474,7 +517,7 @@ async def execute_command(connection, ref, params, *, dispatch=False):
     if runner_command is not None:
         from gateway.plugin_command_choice import viewer_choices
         with (_profile_runtime_scope(home), _session_workspace(authority.runner, live.source),
-              viewer_choices(live, ref.session_id)):
+              viewer_choices(live, ref.session_id, _ask_owner(params))):
             output = await _run_runner_command(authority.runner, live, name, arg, *runner_command)
         return {'type': 'exec', 'output': _text(output)}
     if definition is None:

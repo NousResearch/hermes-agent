@@ -52,7 +52,8 @@ def _model_history(store, tip) -> list:
 
 def _status(authority, ref, live, policy, agent, arg) -> str:
     """``tui_gateway/methods_session.py`` ``session.status`` on main, for the owner's session."""
-    from hermes_cli.status_report import build_status_fields, status_lines
+    from gateway.run import _profile_runtime_scope
+    from hermes_cli.status_report import build_status_fields, egress_status_lines, status_lines
     from tui_gateway import server
     stored = _stored_id(authority, ref)
     row = {}
@@ -66,16 +67,17 @@ def _status(authority, ref, live, policy, agent, arg) -> str:
         tokens=getattr(agent, 'session_total_tokens', 0) if agent is not None else None,
         agent_running=running, home=authority.profile_id)
     if fields['provider'] == 'custom':  # the adapter's billing class: show the entry the session runs on
-        from gateway.run import _profile_runtime_scope
         from hermes_cli.runtime_provider_custom import session_provider_identity
         with _profile_runtime_scope(Path(authority.profile_id)):
             fields['provider'] = session_provider_identity('custom', getattr(agent, 'requested_provider', None),
                 getattr(agent, 'base_url', None) or policy.base_url, fields['model'])
     project = server._project_info_for_cwd(policy.cwd)
+    with _profile_runtime_scope(Path(authority.profile_id)):  # /egress's section reads the owner's profile
+        egress = egress_status_lines()
     return '\n'.join([
         'Hermes TUI Status', '', *status_lines(fields, 'session_id', 'path'),
         *([f"Project: {project['name']}"] if project else []),
-        *status_lines(fields, 'title', 'model', 'created', 'last_activity', 'tokens', 'agent_running')])
+        *status_lines(fields, 'title', 'model', 'created', 'last_activity', 'tokens', 'agent_running'), *egress])
 
 
 def _context(authority, ref, live, policy, agent, arg) -> str:

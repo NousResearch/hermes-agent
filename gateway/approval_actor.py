@@ -75,6 +75,19 @@ def _refusal(authority: dict, actor_id: Any, admin_ids: Any, extra: Any, command
     else:
         policy = SlashAccessPolicy(False, frozenset(str(a) for a in admin_ids), frozenset())
     approvers = _coerce_id_list(authority.get("approvers"))
+    if authority.get("approvers_only") is True and commands:
+        # A requester (including a peer bot) is not implicitly an approver.
+        # A wildcard is not an explicit approver list. Any admitted sender may
+        # deny; a sender no allowlist admitted (``admitted=False``) needs to be
+        # a listed approver or admin even to deny, as without this mode.
+        # ``_refusal`` returns a refusal name, not a bool: None means allowed.
+        if commands == ("deny",) and admitted:
+            return None if actor else _NO_REQUESTER
+        if actor and "*" not in approvers and (
+            actor in approvers or actor in policy.admin_user_ids
+        ):
+            return None
+        return _NO_REQUESTER
     if "*" in approvers:
         if commands and policy.enabled and not any(policy.can_run(actor or None, c) for c in commands):
             return _ADMIN_ONLY + commands[0]
@@ -93,6 +106,18 @@ def approval_commands(choice: Optional[str] = None) -> tuple[str, ...]:
     if choice is None:
         return ("approve", "deny")
     return ("deny",) if choice == "deny" else ("approve",)
+
+
+def _refusal_name(authority: dict, commands: tuple[str, ...]) -> str:
+    """What a refusal names: the answer's admin-only command under ``approvers: ["*"]`` (the slash
+    policy refused it), else the requester."""
+    from gateway.slash_access import _coerce_id_list
+
+    if authority.get("approvers_only") is True and commands:
+        return _NO_REQUESTER  # existing translated "admin or listed approver" message
+    if commands and "*" in _coerce_id_list(authority.get("approvers")):
+        return _ADMIN_ONLY + commands[0]
+    return str(authority.get("requester_name") or authority.get("requester_id") or _NO_REQUESTER)
 
 
 def runner_answer_policy(source: Any):
@@ -140,6 +165,18 @@ def approval_refusal(session_key: str, actor_id: Any, *, admin_ids: Any = (),
                                   request_id=request_id, extra=extra, choice=choice, admitted=admitted)[1]
 
 
+def approval_is_list_only(session_key: str, request_id: Optional[str]) -> bool:
+    """True when the pending approval *request_id* was raised under ``approvals.approvers_only``,
+    read from the policy pinned to that approval rather than today's config. Adapters use it to
+    refuse silently: in peer-bot rooms a visible refusal can itself become another bot's input."""
+    from tools.approval import list_gateway_approval_authority
+
+    return bool(request_id) and any(
+        entry.get("request_id") == request_id and entry.get("approvers_only") is True
+        for entry in list_gateway_approval_authority(session_key)
+    )
+
+
 def _authority_refusal(authority: Any, actor_id: Any, admin_ids: Any, extra: Any,
                        commands: tuple[str, ...] = (), admitted: bool = True) -> Optional[str]:
     # An empty authority ({}) records no restriction: anyone admitted answers, as on main. An
@@ -151,7 +188,7 @@ def _authority_refusal(authority: Any, actor_id: Any, admin_ids: Any, extra: Any
 
 def slash_confirm_refusal(session_key: str, confirm_id: str, actor_id: Any, *, admin_ids: Any = (),
                           extra: Any = None, admitted: bool = True) -> Optional[str]:
-    """:func:`approval_refusal` for the slash-command confirmation (``/reload-mcp``) a click or typed
+    """:func:`approval_refusal` for the slash-command confirmation (``/reload mcp``) a click or typed
     reply would resolve: the same rule, read from the pending confirm, with the confirmed command as
     the slash floor (answering runs it). Nothing pending (or another confirm id) is never refused: the
     resolver reports it as before."""

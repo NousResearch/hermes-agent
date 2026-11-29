@@ -85,11 +85,11 @@ test('the trailing "· detail" is split off as a secondary meta line, not inline
   const paused = noticeToToast({
     key: 'credits.depleted',
     level: 'error',
-    text: '✕ Credit access paused · run /topup to top up'
+    text: '✕ Credit access paused · run /billing topup to top up'
   })
 
   expect(paused?.message).toBe('Credit access paused')
-  expect(paused?.meta).toBe('run /topup to top up')
+  expect(paused?.meta).toBe('run /billing topup to top up')
 
   // grant_spent carries a `· detail` tail too.
   const grant = noticeToToast({ key: 'credits.grant_spent', level: 'info', text: '• Grant spent · $12.00 top-up left' })
@@ -103,9 +103,9 @@ test('the trailing "· detail" is split off as a secondary meta line, not inline
 })
 
 test('splitMeta splits on the first space-middot-space only', () => {
-  expect(splitMeta('Credit access paused · run /topup to top up')).toEqual([
+  expect(splitMeta('Credit access paused · run /billing topup to top up')).toEqual([
     'Credit access paused',
-    'run /topup to top up'
+    'run /billing topup to top up'
   ])
   expect(splitMeta('Grant spent · $12.00 top-up left')).toEqual(['Grant spent', '$12.00 top-up left'])
   expect(splitMeta('Credit access restored')).toEqual(['Credit access restored', undefined])
@@ -171,12 +171,12 @@ test('only credits.depleted and credits.restored map to a native notification', 
 
 test('the urgent pair maps to a global native input carrying the text as its body', () => {
   const depleted = nativeNoticeInput(
-    { key: 'credits.depleted', kind: 'sticky', level: 'error', text: '✕ Credit access paused · run /topup to top up' },
+    { key: 'credits.depleted', kind: 'sticky', level: 'error', text: '✕ Credit access paused · run /billing topup to top up' },
     'Credits'
   )
 
   expect(depleted).toEqual({
-    body: '✕ Credit access paused · run /topup to top up',
+    body: '✕ Credit access paused · run /billing topup to top up',
     global: true,
     kind: 'credits',
     title: 'Credits'
@@ -198,7 +198,7 @@ test("a window plan's limit line is no toast, but still an OS notification", () 
     key: 'credits.window_limit',
     kind: 'sticky',
     level: 'error',
-    text: "✕ You've hit your daily limit · resets 15:56 · /topup to add credits"
+    text: "✕ You've hit your daily limit · resets 15:56 · /billing topup to add credits"
   }
 
   expect(noticeToToast(limit)).toBeNull()

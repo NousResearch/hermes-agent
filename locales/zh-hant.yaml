@@ -135,13 +135,13 @@ gateway:
     branched_thread_many: "⑂ 已在新討論串中分支到 **{title}**（已複製 {count} 則訊息）\n討論串：{thread}\n原始：`{parent}` — 本聊天保持在原會話\n分支：`{new}`\n使用 `/branch --here` 可在本聊天中分支。"
     thread_fallback: "此處無法建立討論串，因此分支取代了本聊天的會話。"
   commands:
-    usage: "用法：`/commands [page]`"
+    usage: "用法：`/help [page]`"
     skill_header: "⚡ **技能指令**："
     default_desc: "技能指令"
     none: "沒有可用的指令。"
     header: "📚 **指令**（共 {total} 個，第 {page}/{total_pages} 頁）"
-    nav_prev: "`/commands {page}` ← 上一頁"
-    nav_next: "下一頁 → `/commands {page}`"
+    nav_prev: "`/{command} {page}` ← 上一頁"
+    nav_next: "下一頁 → `/{command} {page}`"
     out_of_range: "_（請求的第 {requested} 頁超出範圍，顯示第 {page} 頁。）_"
   compress:
     not_enough: "對話內容不足，無法壓縮（至少需要 4 則訊息）。"
@@ -218,7 +218,7 @@ gateway:
   help:
     header: "📖 **Hermes 指令**\n"
     skill_header: "\n⚡ **技能指令**（{count} 個作用中）："
-    more_use_commands: "\n... 還有 {count} 個。使用 `/commands` 檢視完整分頁清單。"
+    more_use_commands: "\n... 還有 {count} 個。使用 `/help 1` 檢視完整分頁清單。"
   insights:
     invalid_days: "無效的 --days 值：{value}"
     error: "產生洞察時發生錯誤：{error}"
@@ -308,9 +308,9 @@ gateway:
     more_lines: "\n_...（還有 {count} 行）_"
     block: "💭 **推理：**\n```\n{reasoning}\n```\n\n{response}"
   reload_mcp:
-    cancelled: "🟡 已取消 /reload-mcp。MCP 工具未變更。"
-    always_followup: "ℹ️ 後續 `/reload-mcp` 呼叫將不再要求確認。可在 `config.yaml` 中將 `approvals.mcp_reload_confirm: true` 重新啟用。"
-    confirm_prompt: "⚠️ **確認 /reload-mcp**\n\n重新載入 MCP 伺服器會為本工作階段重建工具集，並**使提供方提示快取失效** — 下一則訊息將重新傳送完整輸入 token。在長上下文或高推理模型上，這可能成本較高。\n\n請選擇：\n• **批准一次** — 立即重新載入\n• **永遠批准** — 立即重新載入並永久關閉此提示\n• **取消** — 保持 MCP 工具不變\n\n_文字備援：回覆 `/approve`、`/always` 或 `/cancel`。_"
+    cancelled: "🟡 已取消 /reload mcp。MCP 工具未變更。"
+    always_followup: "ℹ️ 後續 `/reload mcp` 呼叫將不再要求確認。可在 `config.yaml` 中將 `approvals.mcp_reload_confirm: true` 重新啟用。"
+    confirm_prompt: "⚠️ **確認 /reload mcp**\n\n重新載入 MCP 伺服器會為本工作階段重建工具集，並**使提供方提示快取失效** — 下一則訊息將重新傳送完整輸入 token。在長上下文或高推理模型上，這可能成本較高。\n\n請選擇：\n• **批准一次** — 立即重新載入\n• **永遠批准** — 立即重新載入並永久關閉此提示\n• **取消** — 保持 MCP 工具不變\n\n_文字備援：回覆 `/approve`、`/always` 或 `/cancel`。_"
     header: "🔄 **MCP 伺服器已重新載入**\n"
     reconnected: "♻️ 已重新連線：{names}"
     added: "➕ 已新增：{names}"
@@ -386,6 +386,11 @@ gateway:
     more_untracked: "\n... 還有 {count} 個"
     untracked_label: "**未追蹤：**"
     truncated_note: "\n...（已截斷 — 共 {lines} 行；使用 /diff --stat 查看摘要）"
+  mute:
+    unmuted: "🔊 已取消靜音 — 我又在聽了。"
+    usage: "用法：`/mute [duration]` — 例如 `/mute`, `/mute 30m`, `/mute 2h`。"
+    muted_timed: "🔇 已靜音 {remaining}。在此之前我會忽略此聊天中的訊息 — 斜線指令仍可使用，`/mute` 可提前解除。"
+    muted_indefinite: "🔇 已靜音。在你傳送 `/mute` 之前，我會忽略此聊天中的訊息 — 斜線指令仍可使用。"
   set_home:
     save_failed: "無法儲存主頻道：{error}"
     success: "✅ 主頻道已設定為 **{name}**（ID：{chat_id}）。\n排程任務和跨平台訊息將傳送至此處。"
@@ -443,7 +448,7 @@ gateway:
     cache_unknown_runtime: "提示詞快取：未知（此執行環境自行設定快取選項，Hermes 無法觀察）。"
     cache_unknown_storage: "提示詞快取：未知（無法讀取工作階段儲存）。"
     cache_warming_off: "保活：已關閉（兩次未命中）。"
-    cache_tier_pending: "層級：首次停頓超過 5 分鐘前為 5m，之後為 1h。"
+    cache_tier_pending: "層級：5 分鐘快取首次過期前為 5m，之後為 1h。"
     cache_learned: "已學習：{rule}。"
     cache_confidence:
       proven: "已證實"
@@ -479,6 +484,7 @@ gateway:
     stopped: "⚡ 已停止。你可以繼續此工作階段。"
     no_active: "沒有可停止的作用中任務。"
     force_stopped_pending: "⚡ 已強制停止。代理當時仍在啟動 — 工作階段已解鎖。"
+    processes_stopped: "也已停止此聊天啟動的 {count} 個背景程序。"
   title:
     db_unavailable: "工作階段資料庫無法使用。"
     warn_prefix: "⚠️ {error}"
@@ -559,6 +565,9 @@ gateway:
     label_cost_included: "費用：已包含"
     label_context: "上下文：{used} / {total}（{pct}%）"
     label_compressions: "壓縮次數：{count}"
+    label_prompt_cache: "提示快取：{state}"
+    cache_live: "有效，剩餘 {remaining}（至 {until}）"
+    cache_cold: "已失效（下一則訊息將重新處理完整提示）"
     breakdown_header: "🧩 **上下文明細** _(估算)_"
     breakdown_line: "• {label}：約 {count} ({pct}%)"
     breakdown_cat_system_prompt: "系統提示詞"
@@ -587,6 +596,7 @@ gateway:
     mode_log: "⚙️ 工具進度：**LOG** — 聊天中保持靜默；工具呼叫寫入 ~/.hermes/logs/tool_calls.log。"
     saved_suffix: "_（已為 **{platform}** 儲存 — 下一則訊息生效）_"
     save_failed: "_（無法儲存到設定：{error}）_"
+    usage: "用法：`/verbose` 循環切換工具進度顯示；`/verbose {modes}` 直接設定。"
   voice:
     enabled_voice_only: "語音模式已啟用。\n當你傳送語音訊息時，我會以語音回覆。\n使用 /voice tts 讓所有訊息都收到語音回覆。"
     disabled_text: "語音模式已停用。僅文字回覆。"
@@ -831,7 +841,7 @@ gateway:
     no_command: "快速指令 '/{command}' 未定義 command。"
     unsupported_type: "快速指令 '/{command}' 的類型不受支援（支援：'exec'、'alias'）。"
     no_target: "快速指令 '/{command}' 未定義 target。"
-  unknown_command: "未知指令 `/{command}`。輸入 /commands 查看可用指令，或移除開頭的斜線後重新傳送，即可當作一般訊息送出。"
+  unknown_command: "未知指令 `/{command}`。輸入 /help 查看可用指令，或移除開頭的斜線後重新傳送，即可當作一般訊息送出。"
   session:
     auto_reset_notice: "◐ 工作階段在停止後已重設。對話記錄已清除。\n使用 /resume 可瀏覽並還原先前的工作階段。\n"
     auto_reset_context_exhausted: "\n\n🔄 工作階段已自動重設 — 對話超出上下文大小上限，且無法再進一步壓縮。你的下一則訊息將開始新的工作階段。"
@@ -896,19 +906,19 @@ gateway:
     tier_admin: "層級：**管理員**\n指令：全部可用"
     tier_user: "層級：使用者\n你可執行的指令：{commands}"
   platform:
-    usage: "用法：/platform <list|pause|resume> [name]\n  /platform list — 顯示平台狀態\n  /platform pause <name> — 停止重試失敗的平台\n  /platform resume <name> — 將已暫停的平台重新排入佇列"
+    usage: "用法：/platforms <list|pause|resume> [name]\n  /platforms list — 顯示平台狀態\n  /platforms pause <name> — 停止重試失敗的平台\n  /platforms resume <name> — 將已暫停的平台重新排入佇列"
     header: "**閘道平台**"
     connected: "已連線：{platforms}"
     reason_default: "已暫停"
-    reason_manual: "透過 /platform pause 暫停"
-    item_paused: "  · {name} — 已暫停（{reason}）。使用 `/platform resume {name}` 恢復。"
+    reason_manual: "透過 /platforms pause 暫停"
+    item_paused: "  · {name} — 已暫停（{reason}）。使用 `/platforms resume {name}` 恢復。"
     item_retrying: "  · {name} — 重試中（第 {attempts} 次）"
     none_failed: "失敗／已暫停：（無）"
-    usage_action: "用法：/platform {action} <name>"
+    usage_action: "用法：/platforms {action} <name>"
     unknown: "未知平台：{name}"
     not_queued_pause: "{name} 不在重試佇列中（它已連線或未啟用）。"
     already_paused: "{name} 已經暫停。"
-    paused: "✓ {name} 已暫停。使用 `/platform resume {name}` 恢復，或用 `hermes gateway restart` 重設。"
+    paused: "✓ {name} 已暫停。使用 `/platforms resume {name}` 恢復，或用 `hermes gateway restart` 重設。"
     not_queued_resume: "{name} 不在重試佇列中 — 沒有可恢復的項目。"
     already_retrying: "{name} 已在重試中 — 無需恢復。"
     resumed: "✓ {name} 已恢復 — 將於下一次監看週期重試。"
@@ -927,18 +937,6 @@ gateway:
     unknown_subcommand: "未知的 /memory 子指令。可用：pending、approve <id>、reject <id>、approval <on|off>。"
   approvals:
     admin_only: "只有閘道管理員可以變更持久的批准模式。"
-  heartbeat:
-    unavailable: "心跳無法使用（沒有工作階段）。"
-    paused: "⏸ 心跳已暫停：{prompt}"
-    none_set: "尚未設定心跳。"
-    no_resume: "沒有可恢復的心跳。"
-    resumed: "▶ 心跳已恢復（每 {interval}）：{prompt}"
-    cleared: "✓ 心跳已清除。"
-    usage: "用法：/heartbeat every <interval> <prompt>  （例如 /heartbeat every 10m Check CI）\n其他：/heartbeat status | pause | resume | clear"
-    interval_too_small: "間隔太短 — 最小為 {min_seconds} 秒。"
-    prompt_required: "用法：/heartbeat every <interval> <prompt> — 必須提供提示。"
-    invalid_prefix: "無效的心跳"
-    set: "♥ 心跳已設定（每 {interval}）：{prompt}\n只要此工作階段閒置且間隔已到，就會以一般回合觸發。僅在閘道執行期間有效 — 需要持久排程請使用 `hermes cron`。"
   refine:
     unavailable: "Refine 無法使用（沒有工作階段）。"
     nothing_yet: "還沒有可精煉的內容 — 請先傳送一則訊息。"
@@ -952,8 +950,8 @@ gateway:
     start_failed: "/review 啟動失敗：{error}"
   subgoal:
     no_goal: "沒有活躍的目標。使用 /goal <text> 設定一個。"
-    usage_remove: "用法：/subgoal remove <n>"
-    remove_not_int: "/subgoal remove：<n> 必須是整數（從 1 開始的索引）。"
+    usage_remove: "用法：/goal remove <n>"
+    remove_not_int: "/goal remove：<n> 必須是整數（從 1 開始的索引）。"
     removed: "✓ 已移除子目標 {index}：{text}"
     cleared_one: "✓ 已清除 {count} 個子目標。"
     cleared_other: "✓ 已清除 {count} 個子目標。"
@@ -970,7 +968,12 @@ gateway:
     complete: "匯出完成。"
     failed: "匯出工作階段時發生錯誤：{error}"
   sessions:
-    usage_search: "用法：`/sessions search <query>`"
+    usage_search: "用法：`/resume search <query>`"
+    listing_empty: "找不到工作階段。\n使用 `/title 我的工作階段` 為此聊天命名，或使用 `/resume full` 包含未命名的工作階段。"
+    listing_current: "（目前）"
+    listing_footer_pick: "繼續：`{command} 1`（上方的編號）、`/resume <標題>` 或 `/resume <工作階段 ID>`。"
+    listing_footer_ids: "繼續：`/resume <標題>` 或 `/resume <工作階段 ID>`。"
+    listing_footer_more: "更多：`/resume all`、`/resume full`、`/resume search <查詢>`。"
     all_requires_admin: "_注意：`all`（跨聊天列表）需要已設定的管理員；目前僅顯示此聊天的工作階段。_"
     title_matching: "符合「{query}」的工作階段"
     title_all: "工作階段"
@@ -978,6 +981,10 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ 無法載入設定：{error}"
   topup:
+    billing_usage: "用法：/billing [topup|upgrade]"
+    upgrade_link: "在入口網站變更方案：{url}"
+    billing_unreachable: "無法連線到帳務服務 — 請檢查網路連線後再重試。"
+    team_account: "此帳戶屬於 {org}。團隊共用同一份餘額 · 使用 /billing topup 儲值。"
     header: "💳 **Nous 餘額**"
     portal_link: "在入口網站管理帳務：{url}"
     hint: "請在瀏覽器中儲值並管理帳務 — 完成後你的餘額會在此更新。"
@@ -1022,8 +1029,6 @@ platform:
       video_failed: "⚠️ 無法傳送影片附件。"
       file_failed: "⚠️ 無法傳送檔案附件（{name}）。"
       attachment_failed: "⚠️ 無法傳送附件。"
-  weixin:
-    voice_as_attachment: "[語音訊息作為附件]"
   signal:
     batch_pacing_notice: "（還有更多圖片 — 因 Signal 速率限制暫停約 {wait}，第 {batch}/{total} 批。）"
     wait_seconds: "{count} 秒"
@@ -1146,6 +1151,8 @@ platform:
         description: "顯示可用指令"
       insights:
         arg_days: "要分析的天數（預設：7）"
+      reload:
+        arg_target: "要重新載入的內容"
       reload_skills:
         description: "重新掃描 ~/.hermes/skills/ 以找出新增或移除的技能"
       voice:
@@ -1408,34 +1415,6 @@ platform:
     reaction:
       unauthorized: "只有已授權的 Matrix 使用者可以使用這些控制項。"
       not_requester: "只有提出此操作的使用者可以使用這些控制項。"
-  feishu:
-    clarify:
-      title: "Hermes 需要你的輸入"
-      other: "✏️ 其他（輸入答案）"
-      awaiting_typed: "等待 {user} 輸入回應…"
-    picker:
-      apply_error: "套用選擇時發生錯誤：{error}"
-    approval:
-      action_session: "本次工作階段"
-      action_always: "永久"
-      resolved_once: "已批准一次"
-      resolved_session: "已於本次工作階段批准"
-      resolved_always: "已永久批准"
-      resolved_deny: "已拒絕"
-      resolved_fallback: "已處理"
-      resolved_by_user: "{icon} **{label}**，由 {user} 操作"
-    update_prompt:
-      title: "☤ 更新需要你的輸入"
-      default_hint: "\n\n預設：`{default}`"
-      answer_yes: "✓ 是"
-      answer_no: "✗ 否"
-      word_yes: "是"
-      word_no: "否"
-      answered_title: "{icon} 更新提示已回答：{answer}"
-      answered_by: "由 **{user}** 回答"
-    media:
-      gif_downgraded: "[GIF 已降級為檔案]"
-      gif_downgraded_caption: "[GIF 已降級為檔案]\n{caption}"
   google_chat:
     clarify:
       other_button: "其他／輸入答案"
@@ -1493,21 +1472,9 @@ platform:
       expired: "該請求已逾期 — 請重新傳送你的訊息。"
     standalone:
       attachments_not_deliverable: "[已產生 {count} 個附件；無法從排程任務傳送]"
-  wecom:
-    media:
-      kind_image: "圖片"
-      kind_video: "影片"
-      kind_voice: "語音訊息"
-      file_too_large: "檔案大小 {size_mb}MB 超過 WeCom 的 20MB 上限，無法傳送。請嘗試壓縮檔案或縮小其大小。"
-      voice_format_downgraded: "不支援語音格式 {content_type}（WeCom 只接受 AMR）；已改以檔案傳送。"
-      size_downgraded: "{label}大小 {size_mb}MB 超過 {cap} 上限；已改以檔案傳送。"
   email:
     image_line: "圖片：{url}"
     standalone_subject: "Hermes Agent"
-  dingtalk:
-    emotion:
-      thinking: "🤔思考中"
-      done: "🥳完成"
   irc:
     quit_message: "Hermes Agent 正在關閉"
     standalone_quit: "已傳送"
@@ -1518,6 +1485,11 @@ platform:
     prompt_other: "✏️ 其他（輸入答案）"
     prompt_expired: ⌛ 該提示已不再等待回答。請以一般訊息傳送您的回覆。
 slash:
+  folded:
+    goal-add: "為目前目標新增或管理額外條件"
+    model-runtime: "切換 OpenAI/Codex 模型的 codex app-server 執行環境"
+    status-egress: "顯示 Docker 出口代理狀態"
+    help-pages: "瀏覽所有指令與技能（分頁）"
   rewind:
     description: "回溯至先前的提示以編輯並重新傳送,或從該處分支 (Esc Esc)"
   approve:
@@ -1584,14 +1556,8 @@ slash:
     description: "壓縮對話上下文（加上 'here [N]' 保留最近 N 回合；--preview 預覽結果）"
   rollback:
     description: "列出或還原檔案系統檢查點（還原會保留你的手動修改；--all 可覆寫）"
-  snapshot:
-    description: "建立或還原 Hermes 設定／狀態的快照"
-  export:
-    description: "將設定檔（設定、技能、主題）匯出為可分享的封存檔"
-  import:
-    description: "將分享的設定檔封存檔匯入為新設定檔"
   stop:
-    description: "終止所有執行中的背景程序"
+    description: "中斷執行中的回合，並停止此工作階段的背景子代理與程序"
   discard:
     description: "捨棄 Hermes 重新啟動時遺失的回合，讓此聊天的佇列繼續執行"
   pause:
@@ -1610,8 +1576,6 @@ slash:
     description: "在下一次工具呼叫後插入訊息，不中斷執行"
   goal:
     description: "設定 Hermes 跨回合持續處理直到達成的長期目標"
-  heartbeat:
-    description: "設定閒置時重新進入此工作階段的週期性提示"
   refine:
     description: "立即檢視這段對話，並將心得儲存到記憶／技能"
   review:
@@ -1622,12 +1586,8 @@ slash:
     description: "將 markdown 實作計畫寫入 .hermes/plans/，不執行任何動作"
   moa:
     description: "以預設的 Mixture of Agents 預設組執行一次提示，然後還原你的模型"
-  subgoal:
-    description: "為目前目標新增或管理額外條件"
   status:
     description: "顯示工作階段、模型、token 與上下文資訊"
-  egress:
-    description: "顯示 Docker 出口代理狀態"
   context:
     description: "顯示詳細的上下文視窗檢視：用量儀表、類別分佈、壓縮統計與吞吐量"
   whoami:
@@ -1640,22 +1600,16 @@ slash:
     description: "顯示目前設定"
   model:
     description: "切換模型（僅本次工作階段；--global 可永久儲存）"
-  codex-runtime:
-    description: "切換 OpenAI/Codex 模型的 codex app-server 執行環境"
   personality:
     description: "設定預先定義的人格"
   statusbar:
     description: "切換上下文／模型狀態列"
-  battery:
-    description: "切換狀態列中的彩色電量指示器"
   timestamps:
     description: "切換訊息與 /history 的 [HH:MM] 時間戳記"
   diff:
     description: "顯示工作目錄中的 git 變更"
   verbose:
     description: "循環切換工具進度顯示：off -> new -> all -> verbose"
-  focus:
-    description: "切換專注檢視 — 只顯示你的提示與最終回應"
   footer:
     description: "切換最終回覆的閘道執行階段中繼資料頁尾"
   yolo:
@@ -1668,8 +1622,6 @@ slash:
     description: "快速模式 — OpenAI Priority Processing／Anthropic Fast Mode（normal/fast/auto/cold）"
   skin:
     description: "顯示或變更顯示外觀／主題"
-  indicator:
-    description: "選擇 TUI 忙碌指示器樣式"
   voice:
     description: "切換語音模式"
   wake:
@@ -1688,8 +1640,6 @@ slash:
     description: "列出技能套件（以 /<name> 作為多個技能的別名）"
   pet:
     description: "切換或領養 petdex 吉祥物（/pet、/pet list、/pet <slug>）"
-  hatch:
-    description: "根據描述產生新的 petdex 寵物"
   learn:
     description: "從你描述的任何內容學習可重用技能（目錄、URL、此聊天、筆記）"
   init:
@@ -1705,17 +1655,11 @@ slash:
   kanban:
     description: "多設定檔協作看板（任務、連結、留言）"
   reload:
-    description: "將 .env 變數重新載入到執行中的工作階段"
-  reload-mcp:
-    description: "從設定重新載入 MCP 伺服器"
-  reload-skills:
-    description: "重新掃描 ~/.hermes/skills/ 以偵測新安裝或已移除的技能"
+    description: "重新載入 .env、MCP 伺服器（mcp）或技能（skills）"
   browser:
     description: "透過 CDP 將瀏覽器工具連接到你正在使用的 Chromium 系瀏覽器"
   plugins:
     description: "列出已安裝的外掛及其狀態"
-  commands:
-    description: "瀏覽所有指令與技能（分頁）"
   help:
     description: "顯示可用指令（/help skills 列出技能指令，/help <text> 篩選）"
   palette:
@@ -1724,16 +1668,14 @@ slash:
     description: "等待進行中的執行完成後，優雅地重新啟動閘道"
   usage:
     description: "顯示 token 用量與速率限制；`reset` 兌換已保留的 Codex 限制重設"
-  subscription:
-    description: "查看你的 Nous 方案，並在瀏覽器中變更"
   login:
     description: "使用 Nous 帳號登入（保留你的連接器）"
-  topup:
-    description: "顯示你的 Nous 餘額，並在入口網站管理帳務"
+  backup:
+    description: "狀態快照與可分享的設定檔封存 (snapshot, export, import)"
+  billing:
+    description: "你的 Nous 餘額與方案；`topup` 儲值額度，`upgrade` 變更方案"
   platforms:
-    description: "顯示閘道／訊息平台狀態"
-  platform:
-    description: "暫停、恢復或列出故障的閘道平台"
+    description: "顯示訊息平台狀態；暫停或恢復失敗平台的重新連線"
   copy:
     description: "將上一則助理回應複製到剪貼簿"
   paste:
@@ -1777,6 +1719,7 @@ cli:
     placeholder_busy_interrupt: "輸入以改變本輪方向 · Tab 排到之後"
     placeholder_busy_queue: "輸入以排隊一則本輪結束後的訊息"
   billing:
+    subcommand_usage: "用法：/billing [topup|upgrade]"
     load_failed: "{label}：{error}"
     load_failed_label: "無法載入帳務資訊"
     not_logged_in: "尚未登入 Nous Portal。"
@@ -1809,9 +1752,9 @@ cli:
     plan_free: "免費"
     renews_suffix: " · {date} 續訂"
     plan_line: "方案：{plan}{renews}"
-    free_models_only_hint: "> 免費 · 僅限免費模型。執行 /subscription 即可使用付費模型。"
-    low_balance_usage: "! 餘額不足 · 剩餘 {amount}。請執行 /topup 或 /subscription。"
-    usage_cta: "執行 /subscription 變更方案 · /topup 增加餘額"
+    free_models_only_hint: "> 免費 · 僅限免費模型。執行 /billing upgrade 即可使用付費模型。"
+    low_balance_usage: "! 餘額不足 · 剩餘 {amount}。請執行 /billing topup 或 /billing upgrade。"
+    usage_cta: "執行 /billing upgrade 變更方案 · /billing topup 增加餘額"
     choice_cancel: "取消"
     choice_back: "返回"
     choice_go_back: "返回上一步"
@@ -1911,16 +1854,16 @@ cli:
     monthly_cap_reached: "🔴 已達每月消費上限。"
     try_again_in_min: " （約 {minutes} 分鐘後再試）"
     too_many_charges: "🟡 目前扣款次數過多{mins}。這不是付款失敗。"
-    remote_spending_needs_approval: "🔴 遠端消費需要批准 — 執行 /topup 允許後再重試。"
+    remote_spending_needs_approval: "🔴 遠端消費需要批准 — 執行 /billing topup 允許後再重試。"
     your_topup: "你的儲值"
     charge_stepup_explain: "要從這台終端機扣款，需先允許一次遠端消費。系統會開啟瀏覽器進行授權，之後 {amount} 會在這裡接續進行。"
     charge_stepup_noninteractive: "請執行 `hermes portal` 並允許遠端消費，然後重試。"
-    charge_stepup_declined: "未進行扣款。想允許遠端消費時，請執行 /topup。"
+    charge_stepup_declined: "未進行扣款。想允許遠端消費時，請執行 /billing topup。"
     charge_stepup_not_granted: "無法允許遠端消費 — 必須由組織管理員或擁有者批准。你的卡片未被扣款。"
-    allowed_but_org_off: "這台終端機已允許遠端消費，但此組織仍為關閉狀態。帳務管理員可在 Portal 的 Hermes Agent 頁面開啟，之後再執行一次 /topup。"
+    allowed_but_org_off: "這台終端機已允許遠端消費，但此組織仍為關閉狀態。帳務管理員可在 Portal 的 Hermes Agent 頁面開啟，之後再執行一次 /billing topup。"
     allowed_no_card: "已允許遠端消費 — 但目前還沒有卡片。"
     topup_on_portal_to_continue: "請在 Portal 儲值並管理帳務以繼續。"
-    allowed_run_topup: "已允許遠端消費。執行 /topup 以繼續。"
+    allowed_run_topup: "已允許遠端消費。執行 /billing topup 以繼續。"
     choice_resume_topup: "恢復 {amount} 儲值"
     desc_resume_topup: "完成暫停的購買"
     resume_topup_title: "恢復你的儲值"
@@ -1958,7 +1901,7 @@ cli:
     load_failed_label: "無法載入訂閱資訊"
     team_header: "團隊訂閱"
     a_team_org: "團隊組織"
-    team_connected: "此終端機已連接至 {org}。團隊使用共享餘額 · 使用 /topup 儲值。"
+    team_connected: "此終端機已連接至 {org}。團隊使用共享餘額 · 使用 /billing topup 儲值。"
     personal_note: "個人訂閱屬於你的個人帳戶。"
     your_plan: "你的方案"
     cancels: "取消"
@@ -1979,7 +1922,7 @@ cli:
     low_balance: "! 餘額不足 · 剩餘 {amount}。請在執行中途被中斷前儲值或升級。"
     plan_changes_need_admin: "變更方案需要組織管理員或擁有者。"
     manage_url_line: "管理你的訂閱：{url}"
-    open_then_rerun: "在瀏覽器中開啟後，再重新執行 /subscription。"
+    open_then_rerun: "在瀏覽器中開啟後，再重新執行 /billing upgrade。"
     start_subscription: "開始訂閱"
     choose_plan: "選擇方案"
     start_opens_portal: "開始訂閱會開啟入口網站以新增你的信用卡。"
@@ -1988,7 +1931,7 @@ cli:
     cancelled_no_plan_started: "🟡 已取消。未開始任何方案。"
     opening_portal_to_start: "正在開啟入口網站以開始 {plan}…"
     open_url_to_start: "開啟此 URL 以開始 {plan}：{url}"
-    finish_in_browser: "在瀏覽器中完成後，再重新執行 /subscription。"
+    finish_in_browser: "在瀏覽器中完成後，再重新執行 /billing upgrade。"
     manage_your_subscription: "管理你的訂閱"
     desc_open_subscription_page: "在瀏覽器中開啟訂閱頁面"
     choice_copy_link: "複製連結"
@@ -2044,14 +1987,14 @@ cli:
     pending_scheduled: "已排程 — 你的方案今日不會變更。在帳務週期結束前仍維持原方案，之後才切換。"
     pending_cancel_scheduled: "已排程 — 你的方案在帳務週期結束前維持有效，之後取消。今日沒有任何變更。"
     pending_resumed: "已復原 — 你仍維持目前方案。"
-    rerun_to_review: "隨時可重新執行 /subscription 查看。"
+    rerun_to_review: "隨時可重新執行 /billing upgrade 查看。"
     stepup_explain: "要在終端機變更方案，需允許一次 Remote Spending。系統會開啟瀏覽器進行授權，之後變更會直接在這裡繼續。"
-    stepup_noninteractive: "執行 `hermes portal` 並允許 Remote Spending，然後重新執行 /subscription。"
+    stepup_noninteractive: "執行 `hermes portal` 並允許 Remote Spending，然後重新執行 /billing upgrade。"
     stepup_declined: "未做任何變更。準備好時再允許 Remote Spending。"
     stepup_not_granted: "無法允許 Remote Spending — 需由此組織的管理員或擁有者批准。"
     remote_spending_not_allowed_yet: "🟡 尚未允許 Remote Spending。請先允許，再重試。"
     upgrade_ambiguous: "🟡 無法確認升級結果 — 你的信用卡可能已扣款，也可能未扣款。"
-    rerun_to_check_plan: "再試之前，請重新執行 /subscription 確認你的方案。"
+    rerun_to_check_plan: "再試之前，請重新執行 /billing upgrade 確認你的方案。"
   model:
     switched: "✓ 已切換模型：{model}"
     acting_model: "實際使用的模型（本次執行的計費依據）：{model}"
@@ -2570,7 +2513,7 @@ cli:
     delivering_leftover_steer: "⏩ 將剩餘的 /steer 作為下一輪送出：'{preview}'"
     reasoning_label: "推理"
     reasoning_more_lines: "…（還有 {count} 行 — 執行 /reasoning full 可完整顯示）"
-    billing_cta_nous: "執行 [bold]/topup[/] 儲值額度，或 [bold]/subscription[/] 變更方案。"
+    billing_cta_nous: "執行 [bold]/billing topup[/] 儲值額度，或 [bold]/billing upgrade[/] 變更方案。"
     billing_cta_provider: "透過 {provider} 儲值額度"
     your_provider: "你的提供方"
     billing_cta_switch: "或使用 [bold]/model <model> --provider <provider>[/] 切換提供方。"
@@ -2664,7 +2607,7 @@ cli:
     battery_none_nothing_shown: "未偵測到電池，因此這裡不會顯示任何內容"
     battery_currently: " — 目前 {reading}"
     battery_state: "電池指示器{state}{detail}"
-    battery_usage: "用法：/battery [on|off|status]"
+    battery_usage: "用法：/statusbar battery [on|off|status]"
     battery_on: "電池指示器已開啟{detail}"
     battery_off: "電池指示器已關閉"
     latency_label: "{value}s"
@@ -2682,6 +2625,8 @@ cli:
     ctx_fallback: " 預設值"
     ctx_unknown: "ctx --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● 有效"
+    cache_cold: "○ 失效"
     stash_header_one: "📌 暫存（{count} 項）"
     stash_header_other: "📌 暫存（{count} 項）"
     stash_footer: "↑↓ Enter=還原  D=刪除  Esc"
@@ -2767,7 +2712,7 @@ cli:
       valid_scope: "範圍：        預設僅限本次工作階段，加上 --global 可永久儲存"
       effort_set: "✓ 推理強度已設為「{effort}」{scope}"
     indicator:
-      usage: "用法：/indicator [{styles}]"
+      usage: "用法：/statusbar indicator [{styles}]"
       status: "忙碌指示器樣式：{style}"
       unknown_style: "(._.) 未知的指示器樣式：{arg}"
       label: "忙碌指示器樣式"
@@ -2787,7 +2732,7 @@ cli:
       progress_save: "┊ 儲存中…"
       progress_drawing: "┊ 正在繪製 {state}…"
       describe_prompt: "(o_o) 描述你的寵物："
-      usage: "(o_o) 用法：/hatch <description>  （例如 /hatch a tiny cyber fox）"
+      usage: "(o_o) 用法：/pet hatch <description>  （例如 /pet hatch a tiny cyber fox）"
       default_name: "寵物"
       designing: "(o_o) 正在設計「{concept}」…（需呼叫圖片模型約一分鐘）"
       base_failed: "(x_x) 無法產生基礎造型：{error}"
@@ -2827,9 +2772,9 @@ cli:
       chat_turn_undone: "已復原聊天回合，以符合還原後的檔案狀態。"
     snapshot:
       unknown_subcommand: "未知的子指令：{subcommand}"
-      usage: "用法：/snapshot [list|create [label]|restore <id>|prune [N]]"
+      usage: "用法：/backup snapshot [list|create [label]|restore <id>|prune [N]]"
       none_yet: "尚無狀態快照。"
-      create_hint: "建立一個：/snapshot create [label]"
+      create_hint: "建立一個：/backup snapshot create [label]"
       list_header: "狀態快照（{dir}/state-snapshots/）："
       col_num: "#"
       col_id: "ID"
@@ -2838,21 +2783,21 @@ cli:
       col_label: "標籤"
       created: "已建立快照：{snapshot_id}"
       nothing_to_snapshot: "找不到可建立快照的狀態檔案。"
-      usage_restore: "用法：/snapshot restore <snapshot-id>"
+      usage_restore: "用法：/backup snapshot restore <snapshot-id>"
       most_recent: "最新：{snapshot_id}"
       invalid_number: "快照編號無效。請使用 1-{max}。"
       restored: "已從 {snapshot_id} 還原狀態"
       restart_recommended: "建議重新啟動閘道／儀表板程序，以套用 state.db 的變更。"
       not_found: "找不到快照：{snapshot_id}"
       restore_incomplete: "快照 {snapshot_id} 未完全還原：部分檔案被拒絕（請查看日誌）"
-      usage_prune: "用法：/snapshot prune [keep-count]"
+      usage_prune: "用法：/backup snapshot prune [keep-count]"
       pruned: "已清除 {deleted} 個舊快照（保留 {keep} 個）。"
     export:
-      usage: "用法：/export [profile] [-o output.tar.gz]"
+      usage: "用法：/backup export [profile] [-o output.tar.gz]"
       exported: "✓ 已將「{name}」匯出至 {path}"
-      share_hint: "分享方式：對方執行 /import 或 `hermes profile import <archive>`。"
+      share_hint: "分享方式：對方執行 /backup import 或 `hermes profile import <archive>`。"
     import:
-      usage: "用法：/import <archive.tar.gz> [--name <name>]"
+      usage: "用法：/backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ 已匯入設定檔「{name}」至 {path}"
       wrapper_created: "已建立包裝腳本：{path}"
       use_it: "使用方式：hermes -p {name}"
@@ -2938,7 +2883,7 @@ cli:
       resumed_other: "↻ 已恢復工作階段 {session_id}{title}（{count} 則使用者訊息，共 {total} 則）"
       resumed_empty: "↻ 已恢復工作階段 {session_id}{title} — 沒有訊息，重新開始。"
       not_found: "找不到工作階段：{target}"
-      not_found_hint: "使用 /sessions 或 `hermes sessions list` 查看可用的工作階段。"
+      not_found_hint: "使用 /resume 或 `hermes sessions list` 查看可用的工作階段。"
       compressed_redirect: "工作階段 {session_id} 已壓縮為 {resolved_id}；正以你的對話紀錄恢復其後續工作階段。"
     sessions:
       none_yet: "(._.) 尚無先前的工作階段。"
@@ -3115,20 +3060,6 @@ cli:
       remote_gateway: "/browser connect 與 /browser disconnect 管理閘道主機上的 Chromium 系瀏覽器 — 僅在連線至本機閘道時可用。"
       checking: "正在檢查 {url} 的 Chromium 系瀏覽器遠端偵錯..."
       status_gateway_default: "🌐 瀏覽器：閘道的預設瀏覽器後端（無即時 CDP 連線）"
-    heartbeat:
-      label: "心跳"
-      paused: "⏸ 心跳已暫停：{prompt}"
-      none_set: "尚未設定心跳。"
-      none_to_resume: "沒有可恢復的心跳。"
-      resumed: "▶ 心跳已恢復（每 {interval}）：{prompt}"
-      cleared: "✓ 心跳已清除。"
-      usage: "用法：/heartbeat every <interval> <prompt>   （例如 /heartbeat every 10m Check CI）"
-      usage_also: "另有：/heartbeat status | pause | resume | clear"
-      interval_too_small: "間隔太短 — 最小為 {min_seconds}s。"
-      prompt_required: "用法：/heartbeat every <interval> <prompt> — 必須提供提示。"
-      invalid_label: "無效的心跳"
-      set: "♥ 心跳已設定（每 {interval}）：{prompt}"
-      set_note: "只要工作階段閒置且間隔已到，就會以一般回合觸發。可用 /heartbeat pause | resume | clear 管理；僅在此 Hermes 程序執行期間有效 — 需要持久排程請使用 `hermes cron`。"
     refine:
       nothing_yet: "還沒有可精煉的內容 — 請先傳送一則訊息。"
       empty: "還沒有可精煉的內容 — 對話是空的。"
@@ -3147,8 +3078,8 @@ cli:
       goal_defers_note: "注意：目前有 /goal 正在驅動此工作階段 — 循環喚醒會延後，直到目標完成、暫停或擱置。"
     subgoal:
       no_goal: "沒有進行中的目標。使用 /goal <text> 設定一個。"
-      usage_remove: "用法：/subgoal remove <n>"
-      remove_needs_int: "/subgoal remove：<n> 必須是整數（從 1 起算的索引）。"
+      usage_remove: "用法：/goal remove <n>"
+      remove_needs_int: "/goal remove：<n> 必須是整數（從 1 起算的索引）。"
       removed: "✓ 已移除子目標 {index}：{text}"
       cleared_one: "✓ 已清除 {count} 個子目標。"
       cleared_other: "✓ 已清除 {count} 個子目標。"
@@ -3171,7 +3102,7 @@ cli:
       editor_failed: "(>_<) 無法開啟編輯器：{error}"
       empty: "(._.) 提示為空 — 未送出任何內容。"
     focus:
-      usage: "用法：/focus [on|off|status]"
+      usage: "用法：/verbose focus [on|off|status]"
     toggle:
       save_failed: "無法將 {setting} 設定儲存至 config.yaml"
     footer:
@@ -3218,6 +3149,7 @@ cli:
     type_help: "輸入 /help 查看完整清單。"
     ambiguous: "指令不明確：{command}"
     did_you_mean_many: "你是指：{candidates}？"
+    messaging_only: "{command} 在訊息聊天（Telegram、Discord、Slack 等）中使用，無法在 CLI 中執行 — 未傳送任何內容。"
   config:
     title: "(^_^) 設定"
     loaded: "（已載入）"
@@ -3308,7 +3240,7 @@ cli:
   mcp_watch:
     changed_reload_skipped: "🔄 MCP 伺服器設定已變更 — 已略過重新載入（自動重新載入已停用）。"
     not_applied_run: "新設定尚未生效。若要立即套用，請執行："
-    cache_note: "⚠️  注意：/reload-mcp 會重建工具集並使提供方的提示快取失效（下一則訊息會重新送出完整的輸入 token）。"
+    cache_note: "⚠️  注意：/reload mcp 會重建工具集並使提供方的提示快取失效（下一則訊息會重新送出完整的輸入 token）。"
     changed_reloading: "🔄 MCP 伺服器設定已變更 — 正在重新載入連線…"
   plugin:
     command_error: "外掛指令錯誤：{error}"
@@ -3320,7 +3252,7 @@ cli:
     timed_out: "快速指令已逾時（30 秒）"
     error: "快速指令錯誤：{error}"
   reload_mcp:
-    title: "⚠️  /reload-mcp — 提示快取失效警告"
+    title: "⚠️  /reload mcp — 提示快取失效警告"
     detail: "重新載入 MCP 伺服器會重建此工作階段的工具集，\n並使提供方的提示快取失效。下一則訊息將\n重新送出完整的輸入 token（在長上下文或\n高推理強度的模型上可能相當昂貴）。"
     choice_once: "批准一次"
     choice_once_hint: "立即重新載入"
@@ -3329,7 +3261,7 @@ cli:
     choice_cancel: "取消"
     choice_cancel_hint: "保持 MCP 工具不變"
     unchanged: "MCP 工具未變更。"
-    always_msg: "🔒 之後的 /reload-mcp 呼叫將不再需要確認。"
+    always_msg: "🔒 之後的 /reload mcp 呼叫將不再需要確認。"
     once_verb: "正在重新載入"
     reloading: "🔄 正在重新載入 MCP 伺服器…"
     reconnected: "♻️  已重新連線：{names}"
@@ -3390,6 +3322,7 @@ cli:
     label_current_context: "目前上下文："
     label_messages: "訊息數："
     label_compressions: "壓縮次數："
+    label_prompt_cache: "提示快取："
   verbose:
     label_off: "工具進度：OFF"
     detail_off: "靜默模式，只顯示最終回應。"
@@ -3399,6 +3332,7 @@ cli:
     detail_all: "顯示每次工具呼叫。"
     label_verbose: "工具進度：VERBOSE"
     detail_verbose: "完整引數、結果與思考區塊。"
+    usage: "用法: /verbose [off|new|all|verbose] · /verbose focus [on|off|status]"
   whoami:
     you_label: "你："
     you_value: "cli（本機終端機）"
@@ -3637,7 +3571,7 @@ tips:
   t022: "/browser connect 會透過 CDP 將瀏覽器工具連接到你正在執行的 Chromium 系列瀏覽器。"
   t023: "/plugins 會列出已安裝的外掛及其狀態。"
   t024: "/cron 用於管理排程任務 — 設定週期性提示，並將結果送達任何平台。"
-  t025: "/reload-mcp 會熱重載 MCP 伺服器設定，無需重新啟動。"
+  t025: "/reload mcp 會熱重載 MCP 伺服器設定，無需重新啟動。"
   t026: "/usage 會顯示 token 用量、費用明細與工作階段持續時間。"
   t027: "/insights 會顯示最近 30 天的用量分析。"
   t028: "/paste 會檢查你的剪貼簿是否有圖片，並將其附加到你的下一則訊息。"
@@ -3898,7 +3832,7 @@ tips:
   t283: "~/.hermes/skills/.hub/quarantine/ 的技能隔離區存放等待安全審查的技能。"
   t284: "/steer <prompt> 會在下一次工具呼叫後注入一則備註 — 在任務進行中調整方向而不中斷。"
   t285: "/goal <text> 會設定一個持續的 Ralph 循環目標 — Hermes 會一輪接一輪自動繼續，直到評審判定完成。"
-  t286: "/snapshot create [label] 會儲存 Hermes 設定的完整狀態快照；之後可用 /snapshot restore <id> 還原。"
+  t286: "/backup snapshot create [label] 會儲存 Hermes 設定的完整狀態快照；之後可用 /backup snapshot restore <id> 還原。"
   t287: "/copy [N] 會把最後一則助理回覆複製到剪貼簿，加上數字則複製倒數第 N 則。"
   t288: "/redraw 會強制重繪整個 UI，修正 tmux 調整大小或滑鼠選取殘影造成的終端機錯位。"
   t289: "/agents（別名 /tasks）會顯示目前工作階段中活躍的代理與執行中的背景任務。"
@@ -3953,11 +3887,11 @@ tips:
   t338: "/status 一眼掌握工作階段資訊：ID、標題、模型、token 用量與已耗時。"
   t339: "/image <path> 會為你的下一個提示附加本機圖片檔，不必貼上或拖放。"
   t340: "/platforms 可直接在聊天中查看閘道與訊息平台的連線狀態。"
-  t341: "/commands 會分頁列出完整的指令與已安裝技能清單 — 在沒有 Tab 補全的平台上特別實用。"
+  t341: "/help 會分頁列出完整的指令與已安裝技能清單 — 在沒有 Tab 補全的平台上特別實用。"
   t342: "/toolsets 列出所有可用的工具集，讓你知道 -t/--toolsets 接受哪些值。"
   t343: "/voice tts 切換純 TTS 模式 — 代理以語音回覆，但你仍以打字輸入提示。"
-  t344: "/reload-skills 會重新掃描 ~/.hermes/skills/，讓直接放入的技能無需重啟工作階段即可出現。"
-  t345: "/indicator kaomoji|emoji|unicode|ascii 可選擇代理執行期間 TUI 顯示的忙碌指示器樣式。"
+  t344: "/reload skills 會重新掃描 ~/.hermes/skills/，讓直接放入的技能無需重啟工作階段即可出現。"
+  t345: "/statusbar indicator kaomoji|emoji|unicode|ascii 可選擇代理執行期間 TUI 顯示的忙碌指示器樣式。"
   t346: "/debug upload 會上傳摘要（版本、設定鍵名、錯誤計數；不含日誌文字）並回傳可分享的連結 — 在聊天中也能用。"
   t347: "hermes -z \"<prompt>\" 是最純粹的單次執行：只將最終答案輸出到 stdout，別無其他 — 最適合在腳本中串接管線。"
   t348: "hermes chat --pass-session-id 會將工作階段 ID 注入系統提示詞，讓代理能自我引用。"
@@ -4028,3 +3962,8 @@ shared:
   undo_rollback:
     list: "↶ 已復原回合中變更的檔案：{files}。執行 /rollback 列出檢查點並還原其中一個。"
     more: "另外 {count} 個"
+commands:
+  retired: "`/{old}` 現在是 `/{new}`。"
+  platforms_messaging_only: "`/platforms {action}` 作用於執行中閘道的轉接器：請從訊息聊天中傳送。"
+  backup_usage: "用法: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes 設定／狀態快照\n/backup export [profile] [-o output.tar.gz] — 將設定檔匯出為可分享的封存檔\n/backup import <archive.tar.gz> [--name <name>] — 將分享的設定檔封存匯入為新設定檔"
+  reload_usage: "用法: /reload <mcp|skills>\n/reload mcp — 從設定重新載入 MCP 伺服器\n/reload skills — 重新掃描 ~/.hermes/skills/ 以偵測新安裝或已移除的技能"

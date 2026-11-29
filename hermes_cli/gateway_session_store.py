@@ -347,6 +347,13 @@ class GatewaySessionStore:
             state.subscription_id = None
         return subscription
 
+    def snapshot_cache_warm_until(self, session_id):
+        """The session's prompt-cache end as this viewer last heard it (``SessionState.cache_warm_until``: the
+        attach snapshot's saved clock, then every usage frame), or None: the status bar's live/cold state for a
+        resumed session before its first turn builds an agent."""
+        state = self.connection.states.get(session_id)
+        return state.cache_warm_until if state is not None else None
+
     def delete_session(self, session_id, sessions_dir=None):
         self.snapshots.pop(session_id, None)
         snapshot = self.call("session.resume", session_id=session_id)

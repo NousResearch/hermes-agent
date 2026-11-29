@@ -73,7 +73,7 @@ def record_local_acceptance(conn, task_id, *, pr_url, head_sha, local_ci_evidenc
     from hermes_cli.kanban_pr_acceptance import (
         _PR, _SHA, _api, _current_pr, _local_acceptance_basis,
         _validated_no_required_evidence, _assignee_profile_home,
-        _GateAuthError, _default_base,
+        _GateAuthError, _default_base, _normalize_family,
     )
 
     receipt = {"ok": False, "classification": "missing", "head_sha": head_sha,
@@ -136,6 +136,18 @@ def record_local_acceptance(conn, task_id, *, pr_url, head_sha, local_ci_evidenc
         receipt["detail"] = ("No eligible independent exact-head APPROVED review basis on this PR; "
                              "an APPROVED review at the exact head is required.")
         return receipt
+
+    reviewer_family = _normalize_family(basis.get("reviewer_family"))
+    author_family = _normalize_family(basis.get("author_family", basis.get("implementer_family")))
+    if reviewer_family is None or author_family is None or reviewer_family == author_family:
+        receipt["detail"] = (
+            "No eligible different-family exact-head APPROVED review basis on this PR; "
+            "trusted reviewer/implementer family provenance is required."
+        )
+        return receipt
+    basis = dict(basis)
+    basis["reviewer_family"] = reviewer_family
+    basis["implementer_family"] = author_family
 
     # Validate local CI evidence.
     validated = _validated_no_required_evidence(local_ci_evidence, head_sha)

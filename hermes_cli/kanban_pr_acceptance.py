@@ -10,6 +10,7 @@ org's private repos (#122689).
 """
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import re
@@ -35,6 +36,8 @@ _PRE_RUN_FAILURES = {
 # only this message on only this endpoint is forgiven; every other 401/403/404
 # stays fail-closed (#149143).
 _PLAN_GATE_MESSAGE = "Upgrade to GitHub Pro or make this repository public"
+_FAMILY_POLICY_PATH = ".github/peak-ci-review-families.json"
+_UNKNOWN_FAMILIES = {"", "unknown", "unspecified", "none", "null", "n/a", "na"}
 
 
 def validate_contract(value: str | None) -> str:
@@ -358,6 +361,109 @@ def _pre_runner_failure(repo: str, sha: str, run: dict, profile_home: str | None
     return None
 
 
+
+
+def _normalize_family(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    family = value.strip().lower()
+    if not family or family in _UNKNOWN_FAMILIES or family.startswith("unknown"):
+        return None
+    return family
+
+
+def _family_policy_from_contents(contents: object) -> dict[str, str] | None:
+    """Parse a trusted-base family policy payload into id/login -> family."""
+    if not isinstance(contents, dict):
+        return None
+    payload = contents
+    # GitHub contents API shape: {content, encoding, ...}
+    if "content" in contents and "encoding" in contents:
+        if contents.get("encoding") != "base64":
+            return None
+        raw = contents.get("content")
+        if not isinstance(raw, str):
+            return None
+        try:
+            decoded = base64.b64decode(raw.encode("utf-8"), validate=False)
+            payload = json.loads(decoded.decode("utf-8"))
+        except Exception:
+            return None
+    if not isinstance(payload, dict):
+        return None
+    # Accept either {"families": {...}} or a direct mapping.
+    mapping = payload.get("families") if isinstance(payload.get("families"), dict) else payload
+    if not isinstance(mapping, dict) or not mapping:
+        return None
+    out: dict[str, str] = {}
+    for key, value in mapping.items():
+        family = _normalize_family(value)
+        if family is None:
+            return None
+        keys: list[str] = []
+        if isinstance(key, int) and not isinstance(key, bool):
+            keys.append(str(key))
+        elif isinstance(key, str):
+            k = key.strip()
+            if not k:
+                return None
+            keys.append(k)
+            keys.append(k.lower())
+            if k.lstrip("-").isdigit():
+                keys.append(str(int(k)))
+        else:
+            return None
+        for k in keys:
+            existing = out.get(k)
+            if existing is not None and existing != family:
+                return None
+            out[k] = family
+    return out or None
+
+
+def _trusted_family_policy(repo: str, base_sha: str, profile_home: str | None) -> dict[str, str] | None:
+    """Read review-family policy from the trusted base only; fail closed."""
+    if not (isinstance(repo, str) and repo and isinstance(base_sha, str) and _SHA.fullmatch(base_sha)):
+        return None
+    endpoint = f"repos/{repo}/contents/{_FAMILY_POLICY_PATH}?ref={quote(base_sha, safe='')}"
+    try:
+        contents = _api(endpoint, profile_home=profile_home)
+    except Exception:
+        return None
+    return _family_policy_from_contents(contents)
+
+
+def _identity_family(policy: dict[str, str] | None, *, user_id: object = None, login: object = None) -> str | None:
+    if not isinstance(policy, dict) or not policy:
+        return None
+    candidates: list[str] = []
+    if isinstance(user_id, int) and not isinstance(user_id, bool):
+        candidates.append(str(user_id))
+    elif isinstance(user_id, str) and user_id.strip().lstrip("-").isdigit():
+        candidates.append(str(int(user_id.strip())))
+    if isinstance(login, str) and login.strip():
+        candidates.append(login.strip())
+        candidates.append(login.strip().lower())
+    for key in candidates:
+        family = policy.get(key)
+        family = _normalize_family(family)
+        if family is not None:
+            return family
+    return None
+
+
+def _reviewer_login(review: dict) -> str | None:
+    user = review.get("user") if isinstance(review, dict) else None
+    login = user.get("login") if isinstance(user, dict) else None
+    return login.strip() if isinstance(login, str) and login.strip() else None
+
+
+def _pr_author_login(pr: dict) -> str | None:
+    user = pr.get("user") if isinstance(pr, dict) else None
+    login = user.get("login") if isinstance(user, dict) else None
+    return login.strip() if isinstance(login, str) and login.strip() else None
+
+
 def _default_base(pr: dict) -> bool:
     base = pr["base"]
     return base["ref"] == (base.get("repo") or {}).get("default_branch")
@@ -373,6 +479,12 @@ def _local_acceptance_basis(repo: str, number: int, pr: dict, sha: str,
     author = (pr.get("user") or {}).get("id")
     if not _default_base(pr) or not _SHA.fullmatch(base_sha or "") or not author:
         return None
+    family_policy = _trusted_family_policy(repo, base_sha, profile_home)
+    if family_policy is None:
+        return None
+    author_family = _identity_family(family_policy, user_id=author, login=_pr_author_login(pr))
+    if author_family is None:
+        return None
     reviews = _api(f"repos/{repo}/pulls/{number}/reviews?per_page=100",
                    paginate=True, profile_home=profile_home)
     latest = {}
@@ -383,8 +495,12 @@ def _local_acceptance_basis(repo: str, number: int, pr: dict, sha: str,
                 latest[review["user"]["id"]] = review
     for reviewer, review in latest.items():
         if (reviewer != author and review["state"] == "APPROVED" and review["commit_id"] == sha):
+            reviewer_family = _identity_family(family_policy, user_id=reviewer, login=_reviewer_login(review))
+            if reviewer_family is None or reviewer_family == author_family:
+                return None
             return {"kind": "independent_accept", "review_id": review["id"], "reviewer_id": reviewer,
-                    "implementer_id": author, "policy_base_sha": base_sha}
+                    "implementer_id": author, "policy_base_sha": base_sha,
+                    "reviewer_family": reviewer_family, "implementer_family": author_family}
     return None
 
 
@@ -609,15 +725,10 @@ def _native_acceptance_basis(conn, evidence_task_id, repo, number, sha):
     base_sha = basis.get("policy_base_sha")
     if not (isinstance(base_sha, str) and _SHA.fullmatch(base_sha)):
         return None
-    # Optional review-family policy: if families are present, they must be
-    # known and distinct from the author/implementer family.
-    if any(k in basis for k in ("reviewer_family", "author_family", "implementer_family")):
-        reviewer_family = basis.get("reviewer_family")
-        author_family = basis.get("author_family", basis.get("implementer_family"))
-        if (not isinstance(reviewer_family, str) or not reviewer_family.strip()
-                or not isinstance(author_family, str) or not author_family.strip()
-                or reviewer_family == author_family):
-            return None
+    reviewer_family = _normalize_family(basis.get("reviewer_family"))
+    author_family = _normalize_family(basis.get("author_family", basis.get("implementer_family")))
+    if reviewer_family is None or author_family is None or reviewer_family == author_family:
+        return None
     evidence = payload.get("local_ci_evidence")
     if _validated_no_required_evidence(evidence, sha) is None:
         return None
@@ -626,4 +737,6 @@ def _native_acceptance_basis(conn, evidence_task_id, repo, number, sha):
     result["reviewer_id"] = reviewer_id
     result["implementer_id"] = implementer_id
     result["policy_base_sha"] = base_sha
+    result["reviewer_family"] = reviewer_family
+    result["implementer_family"] = author_family
     return result

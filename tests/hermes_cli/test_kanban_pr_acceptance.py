@@ -28,7 +28,15 @@ def github(tmp_path, monkeypatch):
                 if segment in self.path:
                     self.send_error(*error)
                     return
-            if self.path == "/graphql":
+            if self.path.startswith("/repos/acme/repo/contents/.github/peak-ci-review-families.json"):
+                # Trusted base policy read; fail-closed in production when absent.
+                value = state.get("family_policy", {
+                    "families": {
+                        "10": "implementer-family",
+                        "20": "reviewer-family",
+                    }
+                })
+            elif self.path == "/graphql":
                 contexts = [("required", 15368)] if not state.get("no_required") else []
                 if state.get("second_required"):
                     contexts.append(("second", 15368))

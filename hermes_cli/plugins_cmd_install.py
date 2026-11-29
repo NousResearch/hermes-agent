@@ -716,6 +716,7 @@ def cmd_install(
     force: bool = False,
     enable: Optional[bool] = None,
     ref: Optional[str] = None,
+    setup_consent=None,
     allow_removed: bool = False,
     no_deps: bool = False,
     yes_deps: bool = False,
@@ -831,13 +832,15 @@ def cmd_install(
         from hermes_cli.plugins_admission import AdmissionRefused
 
         try:
-            _pc()._set_plugin_enabled(installed_name, enable=True, console=console)
+            result = _pc()._enable_plugin_cli(installed_name, console, setup_consent=setup_consent)
         except AdmissionRefused:
             console.print(
                 "[dim]The plugin stays installed but disabled; re-enable "
                 "after resolving the conflict.[/dim]"
             )
         else:
+            if not result.get("ok"):
+                _pc()._fail(console, result["error"] + " Plugin files were installed; retry `hermes plugins enable`.")
             activate = True
             console.print(
                 f"[green]✓[/green] Plugin [bold]{installed_name}[/bold] enabled.",
@@ -989,7 +992,7 @@ _ENABLE_RACE_ATTEMPTS = 3
 
 
 def _enable_placed(installed_name: str, deps, step: Callable[[InstallPhase], None], *,
-                   unless_disabled: bool) -> dict:
+                   unless_disabled: bool, setup_consent=None, python_dependencies=None) -> dict:
     """``{"enabled": bool}`` (False: *unless_disabled* and ``plugins.disabled`` names it when the enable
     writes), else the refusal result (``"ok": False``). Enabling admits the plugin, and admission resolves
     its Python dependencies."""
@@ -997,28 +1000,36 @@ def _enable_placed(installed_name: str, deps, step: Callable[[InstallPhase], Non
 
     if deps:
         step(InstallPhase.python_packages)
-    try:
-        # _set_plugin_enabled serializes per home itself (parallel install-card rows). It re-reads the
-        # selection each attempt, so an enable another writer's selection change beat (a second
-        # installer, a profile's gateway, an operator's disable) re-applies to theirs; past a few such
-        # races it is reported.
-        for attempt in range(_ENABLE_RACE_ATTEMPTS):
-            try:
-                enabled = _pc()._set_plugin_enabled(installed_name, enable=True, unless_disabled=unless_disabled)
-                break
-            except SelectionRaced:
-                if attempt == _ENABLE_RACE_ATTEMPTS - 1:
-                    raise
-    except (AdmissionRefused, _pc().PluginOperationError) as exc:
-        # raced: other writers kept changing the selection; a later attempt has nothing to wait out.
-        return {"ok": False, "error": f"enable refused: {exc}", "plugin_name": installed_name, "enabled": False,
-                **({"raced": True} if isinstance(exc, SelectionRaced) else {})}
+    # Keep setup and enable admission under the same owning-profile lock.
+    with _pc()._setup_lock_for(installed_name):
+        if unless_disabled and _pc()._kept_disabled(installed_name):
+            return {"enabled": False}  # nothing to enable, so no native setup to run or ask consent for
+        refusal = _pc()._setup_refusal(installed_name, setup_consent)
+        if refusal:
+            return {**refusal, "installed": True, "plugin_name": installed_name,
+                    "python_dependencies": python_dependencies}
+        try:
+            # _set_plugin_enabled serializes per home itself (parallel install-card rows). It re-reads the
+            # selection each attempt, so an enable another writer's selection change beat (a second
+            # installer, a profile's gateway, an operator's disable) re-applies to theirs; past a few such
+            # races it is reported.
+            for attempt in range(_ENABLE_RACE_ATTEMPTS):
+                try:
+                    enabled = _pc()._set_plugin_enabled(installed_name, enable=True, unless_disabled=unless_disabled)
+                    break
+                except SelectionRaced:
+                    if attempt == _ENABLE_RACE_ATTEMPTS - 1:
+                        raise
+        except (AdmissionRefused, _pc().PluginOperationError) as exc:
+            # raced: other writers kept changing the selection; a later attempt has nothing to wait out.
+            return {"ok": False, "error": f"enable refused: {exc}", "plugin_name": installed_name, "enabled": False,
+                    **({"raced": True} if isinstance(exc, SelectionRaced) else {})}
     return {"enabled": enabled}
 
 
 def dashboard_install_plugin(
     identifier: str, *, force: bool, enable: bool, catalog_name: Optional[str] = None,
-    ref: Optional[str] = None, assume_deps_consent: Optional[bool] = None,
+    ref: Optional[str] = None, setup_consent=None, assume_deps_consent: Optional[bool] = None,
     on_step: Optional[Callable[[InstallPhase], None]] = None, inspected_sha: Optional[str] = None,
     unattended: bool = False,
 ) -> dict[str, Any]:
@@ -1064,7 +1075,8 @@ def dashboard_install_plugin(
             needs_python_sync = True
     kept_disabled = False
     if enable:
-        outcome = _enable_placed(installed_name, needs_python_sync, step, unless_disabled=unattended)
+        outcome = _enable_placed(installed_name, needs_python_sync, step, unless_disabled=unattended,
+                                 setup_consent=setup_consent, python_dependencies=deps)
         if outcome.get("ok") is False:
             return outcome
         kept_disabled, enable = not outcome["enabled"], outcome["enabled"]

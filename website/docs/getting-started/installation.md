@@ -34,9 +34,9 @@ Download the package for your platform from the
   signed app used by the in-app updater.
 - **Linux (AppImage, `x86_64` or `arm64` — canary / opt-in stable):** make the
   downloaded `.AppImage` executable (`chmod +x HermesBundled-*.AppImage`) and
-  run it. Requires **Ubuntu 22.04 / Debian 12 (`glibc 2.34`)** or later on
+  run it. Requires **Ubuntu 22.04 / Debian 12 (`glibc 2.35`)** or later on
   `x86_64` (optional CUDA/ROCm local inference engines require `glibc 2.38`),
-  or **Ubuntu 24.04 / Debian 13 (`glibc 2.38`)** or later on `arm64`. On first
+  or **Ubuntu 24.04 / Debian 13 (`glibc 2.39`)** or later on `arm64`. On first
   launch, the AppImage unpacks its bundled payload to
   `$XDG_DATA_HOME/hermes/bundles/<version>/` so CLI symlinks (`~/.local/bin/`)
   and the background gateway remain usable after the AppImage exits. Canary
@@ -60,7 +60,7 @@ from **Settings → Gateways**; see
 :::note Desktop bundle OS requirements and fallbacks
 - **macOS Desktop Bundle:** requires **macOS 13 Ventura or later on Apple Silicon (`arm64`)**. Intel (x86_64) Macs and macOS 12 Monterey or earlier are not supported by the desktop bundle — use the [CLI / source installer (`install.sh`)](#linux--macos--wsl2) below.
 - **Windows Desktop Bundle (Microsoft Store & `.appinstaller` MSIX):** requires **Windows 11 22H2 or later (`10.0.22621.0`)**, x64 or ARM64. On Windows 10 or Windows 11 earlier than 22H2, use the [Windows source installer (`install.ps1`)](#windows-native) below or [WSL2](../user-guide/windows-wsl-quickstart.md).
-- **Linux Desktop AppImage:** requires **Ubuntu 22.04 / Debian 12 (`glibc 2.34+`)** on `x86_64` (CUDA/ROCm local engines need `glibc 2.38+`) or **Ubuntu 24.04 / Debian 13 (`glibc 2.38+`)** on `arm64`, with FUSE (`libfuse2` / FUSE 3) or `--appimage-extract-and-run`. Older glibc systems, musl distros, and headless servers use [`install.sh`](#linux--macos--wsl2) below.
+- **Linux Desktop AppImage:** requires **Ubuntu 22.04 / Debian 12 (`glibc 2.35+`)** on `x86_64` (CUDA/ROCm local engines need `glibc 2.38+`) or **Ubuntu 24.04 / Debian 13 (`glibc 2.39+`)** on `arm64`, with FUSE (`libfuse2` / FUSE 3) or `--appimage-extract-and-run`. Older glibc systems, musl distros, and headless servers use [`install.sh`](#linux--macos--wsl2) below.
 :::
 
 ### Without Hermes Desktop:

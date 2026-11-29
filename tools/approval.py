@@ -655,6 +655,11 @@ def _blocked(message: str, *, pattern_key: str, description: str) -> dict:
     return {"approved": False, "message": message, "pattern_key": pattern_key, "description": description}
 
 
+_FORK_DENIED = (
+    "BLOCKED: this needs the user's approval ({description}), but a background task cannot ask "
+    "the user. Do NOT retry; find an approach that needs no approval."
+)
+
 _SCAN_INCOMPLETE_BLOCK_MESSAGE = (
     "BLOCKED: this command is too long or complex for the approval guard to read to the end, so "
     "only a human may approve it, and {why}. Split it into smaller commands the guard can read, "
@@ -1025,7 +1030,15 @@ def _human_decision(spec: _GateSpec, *, command: str, description: str,
     (#141346). The human answer then covers this one command; session/always are not offered.
     """
     from agent.redact import redact_approval_display
+    from agent.turn_facade import detached_fork_origin
 
+    if fork := detached_fork_origin():
+        # A detached fork (background review, side question, plugin fork) keeps the calling
+        # session's CLI/gateway context, but nobody watches it: deny before any transport,
+        # notifier, smart-approval or panel could reach the user's chat on its behalf.
+        logger.warning("approval: %s denied in detached fork %s (pattern: %s)", spec.noun, fork, pattern_key)
+        return _denied(_FORK_DENIED.format(description=description), pattern_key=pattern_key,
+                       description=description, outcome="blocked", noun=spec.noun)
     smart_denied = False
     manual_only = not SMART_MANUAL_ONLY_DESCRIPTIONS.isdisjoint(pattern_keys)
     if smart and not manual_only:

@@ -434,6 +434,21 @@ def resolve_command(name: str) -> CommandDef | None:
     return _COMMAND_LOOKUP.get(normalize_command_name(name))
 
 
+def registered_command_key(names: Iterable[str], name: str) -> str | None:
+    """The key *names* (quick or plugin command names) registered for typed *name*: the exact spelling,
+    then the case-insensitive one, then the ``_``/``-`` match, where a hyphen-spelled key wins a
+    collision. Exact-first keeps ``report-now`` and ``report_now`` two commands; the TS twin is
+    ``apps/shared/src/slash.ts::registeredSlashKey``."""
+    bare = name.strip().lstrip("/")
+    keys = [key for key in names if isinstance(key, str)]
+    if bare in keys:
+        return bare
+    hyphen = normalize_command_name(bare)
+    folded = [key for key in keys if normalize_command_name(key) == hyphen]
+    return next((key for key in folded if key.lower() == bare.lower()),
+                next((key for key in folded if key.lower() == hyphen), folded[0] if folded else None))
+
+
 def retired_command(name: str | None) -> str | None:
     """Replacement invocation for a retired command name, else None."""
     return RETIRED_COMMANDS.get(normalize_command_name(name)) if name else None

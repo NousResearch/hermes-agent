@@ -948,6 +948,15 @@ describe('createSlashHandler', () => {
     })
   })
 
+  it('runs a case-different spelling as the quick command it folds to exactly, not its separator sibling', async () => {
+    const ctx = buildCtx({ local: { catalog: { canon: { '/report-now': '/report-now', '/report_now': '/report_now' } } } })
+
+    expect(createSlashHandler(ctx)('/Report_Now x')).toBe(true)
+    await vi.waitFor(() => {
+      expect(gatewayWork(ctx)).toEqual([['slash.exec', { command: 'report_now x', session_id: null }]])
+    })
+  })
+
   it('keeps ambiguous prefix handling when there is no exact catalog match', () => {
     const ctx = buildCtx({
       local: {

@@ -70,7 +70,8 @@ export const zhHantRedesign: RedesignOverlay = {
       importRemote:
         '/import 會在連線的機器上安裝智慧體，而連線的機器不是這台電腦。請在該機器上執行 `hermes profile import <archive>`。',
       historyHermes: '智慧體',
-      checkpointsDisabled: '此對話未啟用檢查點（在 config.yaml 中設定 checkpoints.enabled）。'
+      checkpointsDisabled: '此對話未啟用檢查點（在 config.yaml 中設定 checkpoints.enabled）。',
+      backupUsage: '用法：/backup export [agent] | /backup import — /backup snapshot 需在終端機中執行'
     },
     sessionCommands: {
       busy: (command: string) =>

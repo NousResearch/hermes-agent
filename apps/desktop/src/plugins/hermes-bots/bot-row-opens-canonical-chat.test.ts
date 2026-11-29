@@ -140,7 +140,10 @@ describe('a row click lands on the canonical chat, never a remembered side tab',
       expect($selectedStoredSessionId.get()).toBe('current-conversation')
       expect($openBotChat.get()).toBeNull()
       expect($pendingBotOpen.get()).toBeNull()
-      expect(notifyBotOpenFailure).toHaveBeenCalledWith(expect.any(Error), bot, 'open', expect.any(String))
+      expect(notifyBotOpenFailure).toHaveBeenCalledWith(expect.any(Error), bot, 'open', {
+        botName: 'Alpha',
+        explain: false
+      })
     } finally {
       newChat.mockRestore()
       navigate.mockRestore()

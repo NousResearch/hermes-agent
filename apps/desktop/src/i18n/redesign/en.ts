@@ -139,7 +139,8 @@ export const enRedesign: RedesignOverlay = {
         '/export packages an agent from the machine running Hermes, which is not this computer. Run `hermes profile export` on that machine.',
       importRemote:
         '/import installs an agent on the machine running Hermes, which is not this computer. Run `hermes profile import <archive>` on that machine.',
-      checkpointsDisabled: 'Checkpoints are not enabled for this chat (set checkpoints.enabled in config.yaml).'
+      checkpointsDisabled: 'Checkpoints are not enabled for this chat (set checkpoints.enabled in config.yaml).',
+      backupUsage: 'usage: /backup export [agent] | /backup import — /backup snapshot runs in the terminal'
     }
   },
   sendDiagnostics: {

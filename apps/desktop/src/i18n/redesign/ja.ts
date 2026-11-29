@@ -71,7 +71,8 @@ export const jaRedesign: RedesignOverlay = {
         '/import は接続先のマシンにエージェントをインストールしますが、そのマシンはこのコンピューターではありません。そのマシンで `hermes profile import <archive>` を実行してください。',
       historyHermes: 'エージェント',
       checkpointsDisabled:
-        'このチャットではチェックポイントが有効になっていません（config.yaml で checkpoints.enabled を設定してください）。'
+        'このチャットではチェックポイントが有効になっていません（config.yaml で checkpoints.enabled を設定してください）。',
+      backupUsage: '使い方: /backup export [agent] | /backup import — /backup snapshot はターミナルで実行します'
     },
     sessionCommands: {
       busy: (command: string) =>

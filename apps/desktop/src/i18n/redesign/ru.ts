@@ -85,7 +85,8 @@ export const ruRedesign: RedesignOverlay = {
         '/export упаковывает агента с подключённого компьютера, а не с этого устройства. Выполните `hermes profile export` на подключённом компьютере.',
       importRemote:
         '/import устанавливает агента на подключённый компьютер, а не на это устройство. Выполните `hermes profile import <archive>` на подключённом компьютере.',
-      checkpointsDisabled: 'Контрольные точки для этого чата не включены (задайте checkpoints.enabled в config.yaml).'
+      checkpointsDisabled: 'Контрольные точки для этого чата не включены (задайте checkpoints.enabled в config.yaml).',
+      backupUsage: 'использование: /backup export [agent] | /backup import — /backup snapshot работает в терминале'
     }
   },
   keybinds: {

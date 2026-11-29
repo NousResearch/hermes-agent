@@ -119,7 +119,8 @@ export const frRedesign: RedesignOverlay = {
       importRemote:
         '/import installe un agent sur la machine qui exécute Hermes, qui n’est pas cet appareil. Lancez `hermes profile import <archive>` sur cette machine.',
       checkpointsDisabled:
-        'Les points de restauration ne sont pas activés pour cette discussion (définissez checkpoints.enabled dans config.yaml).'
+        'Les points de restauration ne sont pas activés pour cette discussion (définissez checkpoints.enabled dans config.yaml).',
+      backupUsage: 'utilisation : /backup export [agent] | /backup import — /backup snapshot s’exécute dans le terminal'
     }
   },
   keepAwakeOffer: {

@@ -1497,6 +1497,11 @@ platform:
     prompt_other: "✏️ Eile (clóscríobh freagra)"
     prompt_expired: ⌛ Níl an leid sin ag fanacht le freagra a thuilleadh. Seol do fhreagra mar ghnáth-theachtaireacht.
 slash:
+  folded:
+    goal-add: "Cuir critéir bhreise leis an sprioc ghníomhach nó bainistigh iad"
+    model-runtime: "Scoránaigh am rite codex app-server do shamhlacha OpenAI/Codex"
+    status-egress: "Taispeáin stádas seachfhreastalaí asraoin Docker"
+    help-pages: "Brabhsáil gach ordú agus scil (ar leathanaigh)"
   rewind:
     description: "Athchas go leid níos luaithe chun í a chur in eagar & a athsheoladh, nó gabhlaigh as sin (Esc Esc)"
   approve:

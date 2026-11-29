@@ -1497,6 +1497,11 @@ platform:
     prompt_other: "✏️ غير ذلك (اكتب الإجابة)"
     prompt_expired: ⌛ لم يعد هذا الطلب ينتظر إجابة. أرسل ردك كرسالة عادية.
 slash:
+  folded:
+    goal-add: "إضافة معايير إضافية إلى الهدف النشط أو إدارتها"
+    model-runtime: "تبديل بيئة تشغيل codex app-server لنماذج OpenAI/Codex"
+    status-egress: "عرض حالة وكيل الخروج الشبكي (proxy) في Docker"
+    help-pages: "استعراض كل الأوامر والمهارات (مع تقسيم إلى صفحات)"
   rewind:
     description: "الإرجاع إلى موجّه سابق لتعديله وإعادة إرساله، أو التفريع من هناك (Esc Esc)"
   approve:

@@ -1497,6 +1497,11 @@ platform:
     prompt_other: "✏️ Diğer (yanıt yazın)"
     prompt_expired: ⌛ Bu istem artık yanıt beklemiyor. Yanıtınızı normal bir mesaj olarak gönderin.
 slash:
+  folded:
+    goal-add: "Aktif hedefe ek ölçütler ekle veya yönet"
+    model-runtime: "OpenAI/Codex modelleri için codex app-server çalışma zamanını aç/kapat"
+    status-egress: "Docker çıkış proxy durumunu göster"
+    help-pages: "Tüm komutlara ve skill'lere göz at (sayfalı)"
   rewind:
     description: "Düzenleyip yeniden göndermek için önceki bir isteme geri sar veya oradan çatalla (Esc Esc)"
   approve:

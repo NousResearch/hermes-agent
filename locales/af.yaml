@@ -1497,6 +1497,11 @@ platform:
     prompt_other: "✏️ Ander (tik antwoord)"
     prompt_expired: ⌛ Daardie navraag wag nie meer op 'n antwoord nie. Stuur jou antwoord as 'n gewone boodskap.
 slash:
+  folded:
+    goal-add: "Voeg ekstra kriteria by die aktiewe doelwit of bestuur dit"
+    model-runtime: "Wissel die codex app-server-looptyd vir OpenAI/Codex-modelle"
+    status-egress: "Wys Docker-uitgangsinstaanbediener-status"
+    help-pages: "Blaai deur alle opdragte en vaardighede (bladsy vir bladsy)"
   rewind:
     description: "Spoel terug na 'n vroeëre opdrag om dit te wysig & weer te stuur, of vurk van daar af (Esc Esc)"
   approve:

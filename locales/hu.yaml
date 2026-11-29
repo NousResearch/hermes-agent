@@ -1514,6 +1514,11 @@ platform:
     prompt_other: "✏️ Egyéb (írd be a választ)"
     prompt_expired: ⌛ Ez a kérdés már nem vár válaszra. Küldd el a válaszodat normál üzenetként.
 slash:
+  folded:
+    goal-add: "További kritériumok hozzáadása vagy kezelése az aktív célhoz"
+    model-runtime: "A codex app-server futtatókörnyezet be-/kikapcsolása OpenAI/Codex modellekhez"
+    status-egress: "A Docker kimenő proxy állapotának megjelenítése"
+    help-pages: "Minden parancs és skill böngészése (lapozva)"
   rewind:
     description: "Visszatekerés egy korábbi prompthoz a szerkesztéshez és újraküldéshez, vagy elágazás onnan (Esc Esc)"
   approve:

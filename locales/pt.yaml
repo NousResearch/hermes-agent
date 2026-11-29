@@ -1497,6 +1497,11 @@ platform:
     prompt_other: "✏️ Outro (digitar resposta)"
     prompt_expired: ⌛ Essa solicitação não está mais aguardando resposta. Envie sua resposta como uma mensagem normal.
 slash:
+  folded:
+    goal-add: "Adicionar ou gerenciar critérios extras no objetivo ativo"
+    model-runtime: "Alternar o runtime codex app-server para modelos OpenAI/Codex"
+    status-egress: "Mostrar o status do proxy de saída do Docker"
+    help-pages: "Navegar por todos os comandos e skills (paginado)"
   rewind:
     description: "Retroceder a um prompt anterior para editá-lo e reenviá-lo, ou bifurcar a partir dali (Esc Esc)"
   approve:

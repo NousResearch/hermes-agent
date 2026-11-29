@@ -535,3 +535,12 @@ async def test_denial_and_whoami_name_folded_grants_by_their_invocation():
     for text in (denial, whoami):
         assert "/goal add" in text and "/model --runtime" in text
         assert "/goal-add" not in text and "/model-runtime" not in text
+
+
+@pytest.mark.asyncio
+async def test_help_lists_a_folded_grant_but_not_its_parent_command():
+    runner = _gated(["subgoal", "codex-runtime", "egress"])
+    help_text = await runner._handle_message(_make_event("/help", _make_source(user_id="999")))
+    for form in ("/goal add|remove|subgoals", "/model --runtime", "/status (egress)"):
+        assert form in help_text
+    assert "`/goal [" not in help_text and "`/model [" not in help_text

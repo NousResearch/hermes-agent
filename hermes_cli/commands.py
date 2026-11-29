@@ -582,6 +582,13 @@ def _is_gateway_available(cmd: CommandDef, config_overrides: set[str] | None = N
     return cmd.name in overrides
 
 
+# Forms folded into another command that keep their own slash-access key (gateway.slash_access):
+# key -> the invocation a user-facing list names it by. Their descriptions are ``slash.folded.<key>``.
+FOLDED_PERMISSION_FORMS: dict[str, str] = {
+    "goal-add": "/goal add|remove|subgoals", "model-runtime": "/model --runtime",
+    "status-egress": "/status (egress)", "help-pages": "/help <page>"}
+
+
 def gateway_help_lines(allowed: Optional[Iterable[str]] = None) -> list[str]:
     """Generate gateway help text lines from the registry.
 
@@ -601,6 +608,9 @@ def gateway_help_lines(allowed: Optional[Iterable[str]] = None) -> list[str]:
         alias_parts = [f"`/{a}`" for a in cmd.aliases]
         alias_note = t("slash.shared.alias_note", aliases=", ".join(alias_parts)) if alias_parts else ""
         lines.append(f"`/{cmd.name}{args}` -- {cmd.describe()}{alias_note}")
+    # A restricted caller granted a folded form alone sees that form, never its parent's other actions.
+    lines += [f"`{form}` -- {t(f'slash.folded.{key}')}" for key, form in FOLDED_PERMISSION_FORMS.items()
+              if allowed_set is not None and key in allowed_set]
     return lines
 
 

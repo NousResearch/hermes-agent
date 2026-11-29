@@ -28,14 +28,10 @@ _RETIRED_COMMAND_KEYS = {"subgoal": "goal-add", "codex-runtime": "model-runtime"
                          "commands": "help-pages", "topup": "billing"}
 
 
-# How a folded key reads in a user-facing list: the invocation it admits, never the key itself.
-_FOLDED_KEY_DISPLAY = {"goal-add": "/goal add|remove|subgoals", "model-runtime": "/model --runtime",
-                       "status-egress": "/status (egress)", "help-pages": "/help <page>"}
-
-
 def display_command(key: str) -> str:
-    """``/name`` for a command, or the invocation a folded permission key admits."""
-    return _FOLDED_KEY_DISPLAY.get(key, f"/{key}")
+    """``/name`` for a command, or the invocation a folded permission key admits (never the key)."""
+    from hermes_cli.commands import FOLDED_PERMISSION_FORMS
+    return FOLDED_PERMISSION_FORMS.get(key, f"/{key}")
 
 
 def invocation_keys(canonical: str, args: str) -> tuple[str, ...]:

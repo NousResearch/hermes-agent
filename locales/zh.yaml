@@ -1497,6 +1497,11 @@ platform:
     prompt_other: "✏️ 其他（输入回答）"
     prompt_expired: ⌛ 该提示已不再等待回答。请以普通消息发送您的回复。
 slash:
+  folded:
+    goal-add: "为当前目标添加或管理附加标准"
+    model-runtime: "为 OpenAI/Codex 模型开关 codex app-server 运行时"
+    status-egress: "显示 Docker 出站代理状态"
+    help-pages: "浏览全部命令与技能（分页）"
   rewind:
     description: "回溯到之前的提示以编辑并重新发送,或从该处分叉 (Esc Esc)"
   approve:

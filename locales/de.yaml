@@ -1497,6 +1497,11 @@ platform:
     prompt_other: "✏️ Eigene Antwort"
     prompt_expired: ⌛ Diese Abfrage wartet nicht mehr auf eine Antwort. Senden Sie Ihre Antwort als normale Nachricht.
 slash:
+  folded:
+    goal-add: "Zusätzliche Kriterien zum aktiven Ziel hinzufügen oder verwalten"
+    model-runtime: "codex app-server-Runtime für OpenAI/Codex-Modelle umschalten"
+    status-egress: "Status des Docker-Egress-Proxys anzeigen"
+    help-pages: "Alle Befehle und Skills durchsuchen (seitenweise)"
   rewind:
     description: "Zu einem früheren Prompt zurückspulen, um ihn zu bearbeiten & erneut zu senden, oder von dort abzweigen (Esc Esc)"
   approve:

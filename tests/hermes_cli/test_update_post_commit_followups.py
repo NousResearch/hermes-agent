@@ -82,11 +82,13 @@ def test_live_running_record_is_not_reclaimed(tmp_path, monkeypatch):
     own_id = update_receipt._current.get().data["update_id"]
     for path in (tmp_path / "logs/update_receipts").glob("*.json"):
         data = json.loads(path.read_text())
-        from hermes_cli.process_identity import _process_create_time
+        from hermes_cli.process_identity import _process_create_time, _verified_boot_start
 
         parent_time = _process_create_time(os.getppid())
+        parent_boot = _verified_boot_start(os.getppid(), parent_time)
         data.update(pid=os.getppid(), writer_pid=os.getppid(),
-                    pid_create_time=parent_time, writer_create_time=parent_time)
+                    pid_create_time=parent_time, writer_create_time=parent_time,
+                    pid_boot_start=parent_boot, writer_boot_start=parent_boot)
         path.write_text(json.dumps(data))
     assert update_receipt.reconcile_interrupted_runs() == []
     (archived,) = (tmp_path / "logs/update_receipts").glob(f"update_*_{own_id}.json")

@@ -1711,10 +1711,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         ``kill_all`` fans out into per-target ``kill_process`` calls that do blocking work
         (registry checkpoint disk I/O, ``subprocess.run`` for systemd scopes, sandbox exec),
         so running the sweep inline would monopolize the gateway event loop (#116327).
-        Offloaded with ``asyncio.to_thread`` — the loop's default executor, deliberately NOT
-        the gateway-owned ``self._executor``, which ``_stop_quiesce_and_close_session_dbs``
-        drains right after this phase. Phase order is preserved: callers await this before
-        cron notices / adapter teardown. If the surrounding stop task is cancelled while the
+        Uses the loop's default executor, not ``self._executor`` (drained by the next phase).
+        Callers await this before cron notices / adapter teardown. If the stop task is cancelled while the
         worker runs, the thread is left to finish on its own; the thread-based shutdown
         watchdog remains the hard backstop.
         """
@@ -1727,6 +1725,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         logger.info("Stopping gateway%s...", " for restart" if self._restart_requested else "")
         ctx.started_at = time.monotonic()
         self._running = False
+        from gateway.messaging_cache_indicator import stop as stop_cache_indicators
+        await stop_cache_indicators(self)
         self._clear_plugin_message_injector()
         self._draining = True
         from gateway.run_runtime import drain_gateway_runtime

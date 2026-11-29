@@ -2621,15 +2621,15 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         when content is unchanged."""
         return SendResult(success=False, error="Not supported")
 
-    async def delete_message(self, chat_id: str, message_id: str) -> bool:
-        """Delete a sent message; True on success (platforms without a deletion API return False and
-        callers leave it). Used by the stream consumer's fresh-final cleanup to remove stale
-        previews.
+    supports_message_pinning: bool = False
 
-        Used by the stream consumer's fresh-final cleanup path (see openclaw/openclaw#72038) to remove
-        long-lived preview messages after sending the completed reply as a fresh message so the platform's
-        visible timestamp reflects completion time.
-        """
+    async def pin_message(self, chat_id: str, message_id: str) -> SendResult:
+        """Silently pin an existing message when supported; never creates a replacement message."""
+        return SendResult(success=False, error="Not supported")
+
+    async def delete_message(self, chat_id: str, message_id: str) -> bool:
+        """Delete a sent message; False if unsupported. Stream fresh-final cleanup uses this to
+        remove stale previews after posting the final with a fresh timestamp (openclaw#72038)."""
         return False
 
     def _get_ephemeral_system_ttl_default(self) -> int:

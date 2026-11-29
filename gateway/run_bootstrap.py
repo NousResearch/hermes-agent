@@ -1031,6 +1031,8 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
             # READY only once adapters, cron and housekeeping run; missing systemd state just disables watchdog.
             publish_gateway_runtime_ready(runner)
             runner._start_systemd_watchdog()
+            from gateway.messaging_cache_indicator import restore as restore_cache_indicators
+            await restore_cache_indicators(runner)
             if idle_exit:
                 from gateway.run_idle_exit import arm_unmanaged_idle_exit
                 arm_unmanaged_idle_exit(runner)

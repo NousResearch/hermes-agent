@@ -45,6 +45,19 @@ approval:
     second_other: "{count} seconds"
 
 gateway:
+  cache_indicator:
+    help: "Use /usage cache off|notify|pinned. Default: off; current session only."
+    denied: "Only an explicitly configured slash-command admin can change the indicator in a group."
+    capacity: "Cache indicator watcher limit reached; disable another indicator first."
+    no_session: "Start a conversation before enabling the cache indicator."
+    unavailable: "Cache indicator unavailable; normal replies are unaffected."
+    configured: "Prompt-cache indicator: {mode}. This does not enable or change cache warming."
+    fallback: "Pinned indicator unavailable ({reason}); using transition notifications instead."
+    unknown_time: "not known"
+    unknown: "unknown"
+    live: "estimated live"
+    cold: "estimated cold / rewritten"
+    status: "Prompt cache: {status}.\nEstimated expiry: {deadline}.\nLast updated: {updated}.\nAn estimate, not a guarantee of a cache hit or savings."
   approval_expired: "⚠️ Approval expired (agent is no longer waiting). Ask the agent to try again."
   draining: "⏳ Draining {count} active agent(s) before restart..."
   goal_cleared: "✓ Goal cleared."

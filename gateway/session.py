@@ -1162,14 +1162,20 @@ class SessionStore(
             entry = self._entry_locked(session_key)
             return default if entry is None else entry.metadata.get(key, default)
 
-    def set_session_metadata(self, session_key: str, key: str, value: Any) -> bool:
+    def set_session_metadata(
+        self, session_key: str, key: str, value: Any, *, expected_session_id: Optional[str] = None,
+    ) -> bool:
         """Persist a small JSON-serializable metadata value. Deliberately does NOT advance
         ``updated_at``: a background write must not make an idle session look fresh.
 
         Internal bookkeeping must not advance the user-activity clock used by housekeeping
         and restart recovery.
         """
-        return self._update_entry(session_key, lambda e: e.metadata.__setitem__(key, value))
+        def apply(entry):
+            if expected_session_id is not None and entry.session_id != expected_session_id:
+                return False
+            entry.metadata[key] = value
+        return self._update_entry(session_key, apply)
 
     def set_model_override(self, session_key: str, override: Optional[dict[str, Any]]) -> None:
         """Persist (or clear, with ``None``) the /model override; non-secret keys only."""

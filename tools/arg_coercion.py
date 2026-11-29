@@ -203,6 +203,33 @@ def _schema_allows_null(schema: dict | None) -> bool:
                for union_key in ("anyOf", "oneOf"))
 
 
+def broken_json_arg_error(parameters: Any, args: Any) -> str | None:
+    """Why a call is refused when a top-level argument whose schema wants an array or object
+    (and never a string) arrived as text that opens like JSON but does not parse.
+
+    Providers pass a malformed structured argument on as a string (DashScope with tool
+    streaming off). A downstream "must be an object" / "operations[0] needs an 'action'"
+    never says the TEXT is broken, so the model resends the same text. Names the parse error
+    and its offset only, never the payload (port of QwenLM/qwen-code#18481)."""
+    properties = parameters.get("properties") if isinstance(parameters, dict) else None
+    if not isinstance(properties, dict) or not isinstance(args, dict):
+        return None
+    for key, value in args.items():
+        spec = properties.get(key)
+        if not isinstance(value, str) or not isinstance(spec, dict) or not value.strip().startswith(("[", "{")):
+            continue
+        kinds = [k for k in ("array", "object") if _schema_accepts_kind(spec, k, parameters)]
+        if not kinds or _schema_accepts_kind(spec, "string", parameters):
+            continue
+        try:
+            json.loads(value.strip())
+        except ValueError as exc:
+            expected = " or ".join(f"a JSON {k}" for k in kinds)
+            return (f"{key} must be {expected}, but the text sent for it is not valid JSON ({exc}). "
+                    f"Fix the JSON syntax and send {key} as a native {' or '.join(kinds)}, not a quoted string.")
+    return None
+
+
 def _parses_as_json(value: str) -> bool:
     """True when *value* is well-formed JSON (any kind); False on parse failure."""
     try:

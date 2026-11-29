@@ -113,6 +113,10 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
         except Exception:
             logger.debug("Deferred-argument coercion failed for %s", name, exc_info=True)
             candidate_args = dict(args)
+        from tools.arg_coercion import broken_json_arg_error
+        if broken := broken_json_arg_error(params, candidate_args):
+            return _validation_error(f"tool_call to '{name}': {broken} The tool was NOT invoked.",
+                                     path="arguments", constraint="type", parameters=params)
         try:
             from jsonschema.exceptions import best_match
             from jsonschema.validators import validator_for

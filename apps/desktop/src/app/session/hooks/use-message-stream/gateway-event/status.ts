@@ -33,6 +33,11 @@ function noticeOwner({ event, sessionId }: GatewayEventContext): NoticeOwner {
   return { backend: registryBackendScopeKey(event.connectionId ?? null, event.profile ?? null), sessionId }
 }
 
+/** A `scope: 'session'` clear withdraws only its own session's claim; any other clear is for everyone. */
+function sessionClearOwner(ctx: GatewayEventContext, cleared: AgentNoticePayload | undefined): NoticeOwner | undefined {
+  return cleared?.scope === 'session' ? noticeOwner(ctx) : undefined
+}
+
 /** Lifecycle text that announces the session left its selected model for a fallback. */
 export function isFallbackSwitchStatus(kind: string | undefined, text: string): boolean {
   if (kind === 'fallback') {
@@ -321,7 +326,7 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
     // keeps the shared toast while another chat still raised it.
     const cleared = event.payload as AgentNoticePayload | undefined
 
-    clearAgentNotice(cleared?.key, cleared?.scope === 'session' ? noticeOwner(ctx) : undefined)
+    clearAgentNotice(cleared?.key, sessionClearOwner(ctx, cleared))
 
     return true
   }

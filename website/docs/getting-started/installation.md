@@ -43,9 +43,9 @@ Download the package for your platform from the
   (`~/.local/share/hermes/bundles/` when `XDG_DATA_HOME` is unset), so CLI
   symlinks (`~/.local/bin/`) and the background gateway remain usable after the
   AppImage exits. An extracted AppImage makes no copy and runs the payload in
-  place (see the note below). Canary
-  AppImages publish daily with in-app updates; stable releases include Linux
-  AppImages when cut with `--with linux`.
+  place (see the note below). A daily canary updates the Linux in-app updater
+  feeds only when both AppImages pass its install smoke; a stable release cut
+  with `--with linux` does so under the same condition once it publishes.
 
 Bundled packages contain the agent, Python, supported dependencies, and prebuilt
 interfaces. First launch does not build that base runtime. Provider access and

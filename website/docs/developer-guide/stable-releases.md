@@ -337,9 +337,10 @@ out `termux`, `linux`, and any other disabled lane). The `linux` lane runs
 `candidate-manifest` and `acceptance`: on canaries `publish-linux-updater`
 publishes `releases/linux/canary/canary-linux{,-arm64}.yml` one-way after
 `publish-canary` when both arches stage and pass smoke; on opt-in `--with linux`
-stable claims `stage-linux-evidence` records `releases/tag/<archive>/linux-evidence.json`,
-which `scripts/releases/sequencer.py` reconciles to `releases/linux/stable/`
-only after publication succeeds. The Mac arch and the Windows bundle
+stable claims `stage-linux-evidence` records `releases/tag/<archive>/linux-evidence.json`
+under the same condition, and `scripts/releases/sequencer.py` reconciles
+`releases/linux/stable/` from it only after publication succeeds (a release with
+no evidence receipt leaves the stable feeds unchanged). The Mac arch and the Windows bundle
 stage a receipt, and each install arm starts from its own receipt as soon as
 its own bytes are staged. `acceptance` is the one join that blocks publication.
 

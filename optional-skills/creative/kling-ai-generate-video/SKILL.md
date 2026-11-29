@@ -22,7 +22,7 @@ Use for Kling video generation and controlled variations; use the core Skill for
 
 ## Prerequisites
 
-Install the core `kling-ai` Skill alongside this Skill and authorize the single `kling-ai` server at `https://kling.ai/mcp/plugin` through Hermes-native OAuth. Follow the core connection and billing contract.
+Install the core `kling-ai` Skill alongside this Skill and authorize the matching Hermes catalog server: `kling-ai` for Global accounts or `kling-ai-cn` for China accounts. Use the matching account and regional credits only. Follow the core connection and billing contract.
 
 ## How to Run
 

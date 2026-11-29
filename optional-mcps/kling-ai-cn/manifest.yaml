@@ -4,7 +4,7 @@ manifest_version: 1
 
 name: kling-ai-cn
 connector_slug: kling-ai-cn
-description: Connect to Kling AI's China-region image and video tools through OAuth.
+description: Connect to Kling AI China-region image and video tools through OAuth.
 source: https://github.com/klingai-tech/claude-plugin-cn
 
 transport:
@@ -13,6 +13,10 @@ transport:
 
 auth:
   type: oauth
+  scopes:
+    - generation.create
+    - generation.read
+    - account.credit.read
 
 suggest:
   keywords:
@@ -27,7 +31,9 @@ post_install: |
   Sign in with the China-region Kling account for this endpoint.
 
   China and Global Kling accounts, credits, and task history are separate.
-  Generation uses credits from the connected China-region account.
+  For Global-region accounts, install and use the separate `kling-ai` entry.
 
-  For current client setup and capability details, see:
-    https://kling.ai/app/mcp/guide
+  Install the companion Skills:
+    hermes skills install official/creative/kling-ai
+    hermes skills install official/creative/kling-ai-generate-image
+    hermes skills install official/creative/kling-ai-generate-video

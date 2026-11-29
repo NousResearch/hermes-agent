@@ -378,6 +378,7 @@ def test_retired_names_and_platform_verbs_answer_a_local_session(tmp_path):
                 for command in ('snapshot list', 'export', 'platform pause telegram', 'set_home'):
                     answer = (await rpc(ws, 'slash.exec', command=command, session_id=sid))['result']
                     assert answer['output'] == retired_command_notice(command.split()[0]), (command, answer)
-                paused = (await rpc(ws, 'slash.exec', command='platforms pause telegram', session_id=sid))['result']
-                assert '`/platforms pause`' in paused['output'], paused
+                paused = (await rpc(ws, 'slash.exec', command='platforms pause telegram', session_id=sid))['error']
+                assert paused['message'] == 'unsupported_command', paused
+                assert '/platforms pause' in paused['data'].get('detail', ''), paused
         asyncio.run(probe())

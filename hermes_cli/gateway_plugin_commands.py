@@ -223,9 +223,9 @@ def resolve(cli, name):
     if connection is None:
         return None
     found = _cached(cli, connection)
-    if found is not None and (registered := registered_command_key(found, name)):
-        return registered
-    try:
+    if found is not None and name in found:
+        return name
+    try:  # a folded match is read fresh: a sibling registered since (`my_tool` beside `my-tool`) wins it
         return registered_command_key(_read(cli, connection), name) or ""
     except GatewayClientError as exc:
         from cli import _cprint

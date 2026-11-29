@@ -296,6 +296,9 @@ class GatewayInboundHooksMixin:
                 registered = registered_plugin_command(command)
                 plugin_handler = get_plugin_command_handler(registered) if registered else None
                 if plugin_handler:
+                    # The early gate only knows exact names: gate the registered one `/my-tool` resolved to.
+                    if (denied := self._check_slash_access(source, registered)) is not None:
+                        return True, denied, command
                     return True, await self._hm_run_plugin_handler(plugin_handler, event, source), command
             except Exception as e:
                 logger.warning("Plugin command dispatch failed: %s", e, exc_info=True)

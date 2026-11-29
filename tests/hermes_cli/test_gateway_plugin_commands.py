@@ -99,6 +99,15 @@ def test_a_plugin_command_runs_by_its_exact_name_then_separator_fold(monkeypatch
     assert [p["command"] for m, p in conn.calls if m == "slash.exec"] == [f"{sent} x"]
 
 
+def test_a_cached_sibling_spelling_never_stands_in_for_the_exact_name_the_gateway_gained(monkeypatch):
+    conn = _Conn({"my-tool": "Plugin command"})
+    c = _cli(monkeypatch, conn)
+    assert c._process_unregistered_slash("/my-tool", "/my-tool") is True  # caches the catalog
+    conn._plugins["my_tool"] = "Plugin command"  # a plugin registered since
+    assert c._process_unregistered_slash("/my_tool x", "/my_tool x") is True
+    assert [p["command"] for m, p in conn.calls if m == "slash.exec"] == ["my-tool", "my_tool x"]
+
+
 def test_gateway_refusal_is_printed_not_run_locally(monkeypatch, capsys, local_plugin_reads):
     conn = _Conn({"mcp-status": "Ask the MCP server"}, reply=GatewayClientError("permission_denied"))
     c = _cli(monkeypatch, conn)

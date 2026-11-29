@@ -36,6 +36,23 @@ logger = logging.getLogger(__name__)
 _EXPIRY_SKEW_MS = 120_000
 
 
+def external_process_pool_key(provider: str) -> Optional[str]:
+    """The pooled login an ``external_process`` provider's client is handed as ``api_key``, or None.
+
+    A subprocess provider (an agent CLI) keeps its login outside Hermes, so a pool row's secret is
+    whatever the plugin's ``auth_handler`` stored to name one login (a token, or a reference to a CLI
+    config dir). Every client core builds for the provider — the main agent, its rotation rebuild and
+    the auxiliary client — receives the row the pool is on (``peek``: the current row, else the first
+    available one; exhausted and dead rows are skipped). None when the pool has no usable row, so the
+    client keeps its own default login.
+    """
+    from agent.credential_pool import load_pool
+
+    entry = load_pool(provider).peek()
+    key = entry.runtime_api_key if entry is not None else ""
+    return key.strip() if isinstance(key, str) and key.strip() else None
+
+
 def plugin_row_is_expiring(entry: PooledCredential) -> bool:
     """An expiry-stamped OAuth row (a plugin's, or Anthropic's) is due within the skew of ``expires_at_ms``.
 

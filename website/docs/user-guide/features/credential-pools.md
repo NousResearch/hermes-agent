@@ -256,6 +256,10 @@ the remaining cooldown (or the `hermes auth add <provider>` re-login for a dead 
 "No inference provider is configured yet" wizard is offered only when the resolver finds nothing
 configured at all.
 
+## Agent-CLI providers (several logins in one profile)
+
+A provider plugin that runs an agent CLI (for example the Claude Subscription DirectSDK plugin, which runs Claude Code) can pool that CLI's logins the same way: `hermes auth add <provider>` stores one row per login (the plugin decides what a row is: a CLI config directory, or a long-lived token), and every request, auxiliary call and rotation hands the selected row to the CLI. A usage-limit error benches that login until its reset time and the next request uses the next login; a signed-out login shows as `signed out (left rotation; sign in again)` in `hermes auth list` and is skipped. Keep the default `fill_first` strategy for these: every switch to another account starts with a cold prompt cache there.
+
 ## Custom Endpoint Pools
 
 Custom OpenAI-compatible endpoints (Together.ai, RunPod, local servers) get their own pools, keyed by the endpoint name from the `providers:` dict in config.yaml (or the legacy `custom_providers` list, which is auto-migrated).

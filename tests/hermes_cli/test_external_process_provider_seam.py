@@ -73,3 +73,24 @@ def test_an_out_of_tree_external_process_provider_resolves_end_to_end(fake_cli, 
 
     runtime = resolve_runtime_provider(requested="acme", target_model="acme")
     assert (runtime["provider"], runtime["base_url"], runtime["source"]) == ("acme-acp", "acp://acme", "process")
+
+
+def test_a_pooled_login_reaches_every_client_of_an_external_process_provider(fake_cli):
+    """`hermes auth add <provider>` rows for an agent CLI: the main runtime keeps its launch command and carries the
+    pool (so a usage limit rotates), and the auxiliary client (titles, compression) gets the same row, not the
+    placeholder that makes the CLI fall back to its default login (another account, or none)."""
+    from agent.auxiliary_client import resolve_provider_client
+    from agent.credential_pool import AUTH_TYPE_OAUTH, PooledCredential, load_pool
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    load_pool("acme-acp").add_entry(PooledCredential(
+        provider="acme-acp", id="work01", label="work", auth_type=AUTH_TYPE_OAUTH, priority=0,
+        source="manual:acme_login", access_token="acme-login:/logins/work", base_url="acp://acme"))
+
+    runtime = resolve_runtime_provider(requested="acme", target_model="acme")
+    assert Path(runtime["command"]) == fake_cli / ("acme-cli.exe" if os.name == "nt" else "acme-cli")
+    assert (runtime["api_key"], runtime["args"]) == ("acme-login:/logins/work", ["--acp"])
+    assert runtime["credential_pool"].provider == "acme-acp"
+
+    client, _model = resolve_provider_client("acme-acp", model="acme")
+    assert client[1]["api_key"] == "acme-login:/logins/work"

@@ -32,6 +32,10 @@ _TEXT_RESOURCE_MIME_TYPES = {
 }
 
 
+def attach_interrupted_prompt(interrupted_prompt: str, guidance: str) -> str:
+    return f"{interrupted_prompt}\n\nUser correction/guidance after interrupt: {guidance}"
+
+
 def _resource_display_name(uri: str, name: str | None = None, title: str | None = None) -> str:
     """Human-readable attachment name for prompt context."""
     raw_name = (name or "").strip()

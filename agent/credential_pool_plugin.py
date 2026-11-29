@@ -76,6 +76,22 @@ def external_process_runtime_key(provider: str) -> Optional[str]:
                     provider=provider, code="pool_signed_out", relogin_required=True)
 
 
+def external_process_client_credentials(provider: str) -> Optional[dict[str, Any]]:
+    """``resolve_external_process_provider_credentials`` for an auxiliary client, or None when the provider is unavailable.
+
+    Every pooled login benched or signed out raises there, so the CLI never runs on its default login; for a side
+    task that is "no client", and the auxiliary router goes on to the task's ``fallback_chain`` (or, on the auto
+    route, the main fallback providers) instead of failing the task.
+    """
+    from hermes_cli.auth import resolve_external_process_provider_credentials
+
+    try:
+        return resolve_external_process_provider_credentials(provider)
+    except AuthError as exc:
+        logger.info("Auxiliary client: %s unavailable: %s", provider, exc)
+        return None
+
+
 def plugin_row_is_expiring(entry: PooledCredential) -> bool:
     """An expiry-stamped OAuth row (a plugin's, or Anthropic's) is due within the skew of ``expires_at_ms``.
 

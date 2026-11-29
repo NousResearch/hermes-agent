@@ -159,3 +159,56 @@ def test_a_named_profile_never_borrows_the_root_profiles_agent_cli_logins(fake_c
         source="manual:acme_login", access_token="acme-login:/logins/own", base_url="acp://acme"))
     assert [e["id"] for e in json.loads((profile / "auth.json").read_text())["credential_pool"]["acme-acp"]] == ["own01"]
     assert resolve_external_process_provider_credentials("acme-acp")["api_key"] == "acme-login:/logins/own"
+
+
+def test_an_aux_task_whose_pooled_logins_are_all_out_takes_its_configured_fallback(fake_cli, monkeypatch):
+    """Every pooled agent-CLI login benched: the main turn refuses (the CLI must never fall back to its default login),
+    but an auxiliary task with a configured ``fallback_chain`` answers from that backup instead of failing outright."""
+    import json
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    import hermes_yaml as yaml
+    from agent.auxiliary_client import call_llm
+    from agent.credential_pool import AUTH_TYPE_OAUTH, PooledCredential, load_pool
+    from hermes_constants import get_hermes_home
+
+    seen = []
+
+    class _Backup(BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            body = json.dumps({"id": "c1", "object": "chat.completion", "created": 0, "model": "backup-model",
+                               "choices": [{"index": 0, "finish_reason": "stop",
+                                            "message": {"role": "assistant", "content": "Backup title"}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Backup)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("BACKUP_KEY", "sk-backup")
+    (get_hermes_home() / "config.yaml").write_text(yaml.safe_dump({
+        "model": {"provider": "acme-acp", "default": "acme"},
+        "providers": {"backup": {"base_url": f"http://127.0.0.1:{server.server_address[1]}/v1", "key_env": "BACKUP_KEY"}},
+        "auxiliary": {"title_generation": {"provider": "acme-acp", "model": "acme",
+                                           "fallback_chain": [{"provider": "custom:backup", "model": "backup-model"}]}}}))
+    pool = load_pool("acme-acp")
+    pool.add_entry(PooledCredential(provider="acme-acp", id="work01", label="work", auth_type=AUTH_TYPE_OAUTH,
+                                    priority=0, source="manual:acme_login", access_token="acme-login:/logins/work",
+                                    base_url="acp://acme"))
+    pool.mark_exhausted_and_rotate(status_code=429, credential_id="work01", error_context={"reset_at": time.time() + 600})
+
+    try:
+        response = call_llm(task="title_generation", messages=[{"role": "user", "content": "name this chat"}])
+    finally:
+        server.shutdown()
+    assert response.choices[0].message.content == "Backup title"
+    assert [r["model"] for r in seen] == ["backup-model"]
+

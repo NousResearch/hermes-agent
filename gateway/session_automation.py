@@ -955,7 +955,8 @@ def route_wake_identity(runner, source, producer, request_id=None) -> str:
     return json.dumps([producer, key, request_id or uuid.uuid4().hex], separators=(',', ':'))
 
 
-async def admit_route_wake(runner, adapter, source, text, producer, metadata=None, *, request_id=None, replay=None):
+async def admit_route_wake(runner, adapter, source, text, producer, metadata=None, *, request_id=None, replay=None,
+                           heartbeat_session_id=None):
     """Commit a producer wake (Kanban push wake, /loop tick) for ``source``'s route into the
     authority FIFO, like heartbeats and process completions, instead of a classic turn that
     interrupts or races the admitted one. ``False`` when no authority serves the scope or the
@@ -985,6 +986,7 @@ async def admit_route_wake(runner, adapter, source, text, producer, metadata=Non
                              message_id=identity, metadata={'gateway_session_key': key,
                                                             'gateway_session_id': entry.session_id,
                                                             **(metadata or {})})
+        event._heartbeat_session_id = heartbeat_session_id
         await authority.admit_automation(adapter, event, identity, replay=replay)
         return True
     from gateway.session_envelope import restore_native
@@ -998,5 +1000,7 @@ async def admit_route_wake(runner, adapter, source, text, producer, metadata=Non
                          message_id=identity, metadata={'gateway_session_key': key,
                                                         'gateway_session_id': entry.session_id,
                                                         **(metadata or {})})
+    # A heartbeat-form wake (``/loop … --later --forever``) delivers as quietly as a heartbeat did.
+    event._heartbeat_session_id = heartbeat_session_id
     await authority.admit_automation(adapter, event, identity, replay=replay)
     return True

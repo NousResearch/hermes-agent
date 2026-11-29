@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from gateway.config import Platform
 from gateway.delivery import prime_revived_egress
+from gateway.run_loop_acceptance import LOOP_TICK_METADATA, claim_of_identity, loop_tick_id
 from gateway.platforms.event import MessageEvent, MessageType
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
@@ -422,8 +423,10 @@ class GatewayGoalsMixin:
         # folder is gone) is no evidence either (the TUI's hook skips it the same way): the tick is
         # released with no text, so a --until judge never grades it.
         failed = self._turn_failed()
-        hooks = [("loop completion", functools.partial(self._post_turn_loop_completion,
-                                                        turn_id=getattr(event, "message_id", None)))]
+        # The turn's tick claim; an unnamed internal wake (no message id) is None and may complete the
+        # tick, any other turn ("") never does while a claim is held.
+        tick = loop_tick_id(event) or (None if is_internal and not getattr(event, "message_id", None) else "")
+        hooks = [("loop completion", functools.partial(self._post_turn_loop_completion, turn_id=tick))]
         if final_text.strip() and not failed:
             hooks.insert(0, ("goal continuation", self._post_turn_goal_continuation))
         for label, hook in hooks:
@@ -474,7 +477,8 @@ class GatewayGoalsMixin:
         run_generation: int | None = None, turn_id: str | None = None,
     ) -> None:
         """Complete a /loop wakeup tick after a gateway turn. No-op unless a tick is in flight
-        (``awaiting_response``, set when the wakeup was injected); applies the LOOP_COMPLETE marker
+        (``awaiting_response``, set when the wakeup was injected) and *turn_id* is its claim (None: an
+        unnamed internal wake, which may complete it); applies the LOOP_COMPLETE marker
         / --until judge / caps and schedules the next tick for the idle wakeup watcher."""
         def _load():
             from hermes_cli.loops import LoopManager
@@ -484,8 +488,8 @@ class GatewayGoalsMixin:
         state = mgr.state if mgr is not None else None
         if state is None or not state.awaiting_response:
             return
-        if getattr(state, "queued_turn", "") and turn_id != state.queued_turn:
-            return  # the reply the tick queued behind finished: the tick's own turn completes it
+        if getattr(state, "queued_turn", "") and turn_id is not None and turn_id != state.queued_turn:
+            return  # another turn (the reply the tick queued behind): only the tick's own turn completes it
         # The --until judge is a sync aux-LLM call — keep it off the event loop, but carry the
         # contextvars: a bare executor hop drops the profile HERMES_HOME override and secret scope,
         # so a served secondary's tick would be written into the DEFAULT profile's state.db.
@@ -493,15 +497,6 @@ class GatewayGoalsMixin:
         msg = decision.get("message") or ""
         if msg and source is not None:
             await self._defer_goal_status_notice_after_delivery(source, msg, run_generation=run_generation)
-
-    async def _name_queued_turn(self, mgr: Any, source: Any) -> str:
-        """Before a tick queues behind a busy reply, record the turn it will run as: the reply running
-        now ends first and must not complete it. Returns the admission's ``request_id``."""
-        from gateway.session_automation import route_wake_identity
-        request_id = uuid.uuid4().hex
-        await self._run_in_executor_with_context(
-            mgr.mark_queued, route_wake_identity(self, source, "loop-tick", request_id))
-        return request_id
 
     async def _release_dropped_queued_tick(self, sid: str, state: Any, now: float) -> None:
         """A tick queued behind a busy reply whose admission left the queue without running (cancelled
@@ -519,11 +514,12 @@ class GatewayGoalsMixin:
 
         def release():
             # The conversation's admissions, across compression and a local /new reset.
-            if any(row.request_id == turn_id for row in store.admissions.list(session_id=admission_owner(authority, sid))):
+            if any(claim_of_identity(row.request_id) == turn_id
+                   for row in store.admissions.list(session_id=admission_owner(authority, sid))):
                 return  # still queued or running
             mgr = LoopManager(session_id=sid)
-            if mgr.state is not None and mgr.state.queued_turn == turn_id:
-                mgr.abandon_tick()
+            if mgr.owns_tick(turn_id):
+                mgr.abandon_tick()  # compare-and-set: a loop stopped or replaced since keeps its row
 
         await self._run_in_executor_with_context(release)
 
@@ -532,29 +528,13 @@ class GatewayGoalsMixin:
         return (state.mode == "interval" and not state.prompt.lstrip().startswith("/")
                 and getattr(self, "session_authority", None) is not None)
 
-    async def _loop_wakeup_fire_one(
-        self, sid: str, state: Any, now: float, warned_no_route: set, profile: Optional[str] = None,
-    ) -> None:
-        """Inject one due /loop wakeup into its session, applying every deferral rule. ``profile`` is
-        the store being scanned (None = default); a ``profile`` persisted in the route wins."""
-        from hermes_cli.loops import LoopManager, goal_blocks_loop_tick
-
-        if state.awaiting_response:
-            await self._release_dropped_queued_tick(sid, state, now)
-            return
-        if now < state.next_due_at:
-            return
-        route = state.route or {}
-        platform_name = route.get("platform", "")
-        chat_id = route.get("chat_id", "")
-        if not platform_name or not chat_id:
-            return  # CLI / TUI-owned loop — their own schedulers drive it.
-        profile = route.get("profile") or profile
-        fields = {"platform": platform_name, "chat_id": chat_id,
+    def _loop_route_source(self, route: dict, profile: Optional[str]) -> tuple[Any, Optional[str]]:
+        """``(source, session_key)`` a gateway-owned loop's route resolves to (source None: unroutable)."""
+        fields = {"platform": route.get("platform", ""), "chat_id": route.get("chat_id", ""),
                   **{k: route.get(k, "") for k in ("chat_type", "thread_id", "user_id", "user_name")}}
         source = self._build_process_event_source({"session_key": "", **fields})
         if source is None:
-            return
+            return None, None
         if profile and not getattr(source, "profile", None):
             source.profile = profile  # session key + runtime scope of the injected turn
         session_key = None
@@ -564,6 +544,41 @@ class GatewayGoalsMixin:
             # The chat's persisted origin when the route has one, re-pinned by ``_restored_source``
             # like every other revival path, rather than the route snapshot alone.
             source = self._build_process_event_source({"session_key": session_key, **fields}) or source
+        return source, session_key
+
+    def _loop_tick_event(self, source: Any, wakeup: str, claim: Optional[str], quiet_sid: Optional[str]) -> Any:
+        """The adapter-path tick turn: internal, carrying its claim token, and heartbeat-quiet when asked."""
+        event = self._synthetic_prompt_event(source, wakeup, internal=True)
+        if claim:
+            event.metadata = {**(event.metadata or {}), LOOP_TICK_METADATA: claim}
+        if quiet_sid:
+            event._heartbeat_session_id = quiet_sid  # heartbeat's quiet delivery (no typing, chrome or notices)
+        return event
+
+    async def _loop_wakeup_fire_one(
+        self, sid: str, state: Any, now: float, warned_no_route: set, profile: Optional[str] = None,
+    ) -> None:
+        """Inject one due /loop wakeup into its session, applying every deferral rule. ``profile`` is
+        the store being scanned (None = default); a ``profile`` persisted in the route wins."""
+        from hermes_cli.loops import LoopManager, goal_blocks_loop_tick
+
+        if not state.awaiting_response and now < state.next_due_at:
+            return
+        route = state.route or {}
+        platform_name = route.get("platform", "")
+        chat_id = route.get("chat_id", "")
+        if not platform_name or not chat_id:
+            return  # CLI / TUI-owned loop — their own schedulers drive it.
+        profile = route.get("profile") or profile
+        source, session_key = self._loop_route_source(route, profile)
+        if source is None:
+            return
+        if state.awaiting_response:
+            # A claimed tick: its turn is queued or running. Once the chat is idle, a claim whose turn
+            # left the queue without running is released (a turn running now completes it itself).
+            if not (session_key and session_key in self._running_agents):
+                await self._release_dropped_queued_tick(sid, state, now)
+            return
         # The restored source's receiving bot (a shared bot routing into a profile with its own keeps
         # answering through the bot it arrived on), else the loop's own profile's adapter, fail closed,
         # else the Relay fronting the platform: ``_delivery_adapter_for``, as heartbeats resolve it.
@@ -600,6 +615,10 @@ class GatewayGoalsMixin:
         wakeup = await self._run_in_executor_with_context(mgr.fire_tick)
         if not wakeup:
             return
+        # The claim token fire_tick wrote (one compare-and-set write with the claim) names the tick's turn:
+        # no other turn completes the tick, and a /loop stop or replace drops the claim and with it the turn.
+        claim = getattr(mgr.state, "queued_turn", "") or None
+        quiet = bool(getattr(mgr.state, "quiet", False))
         # #85957: after the parent turn's event.complete the CLIENT owns the next turn on this stateless
         # surface. Persist the completion as a durable delivery row — never self-post it as a new role=user
         # prompt.
@@ -616,16 +635,16 @@ class GatewayGoalsMixin:
             from gateway.session_automation import admit_route_wake
             # Under a session authority the tick commits to the FIFO (never a classic turn beside an
             # admitted one); a slash-command loop is a command and keeps the command path.
-            request_id = await self._name_queued_turn(mgr, source) if busy else None
             if wakeup.lstrip().startswith("/") or not await admit_route_wake(
-                    self, adapter, source, wakeup, "loop-tick", request_id=request_id):
+                    self, adapter, source, wakeup, "loop-tick", request_id=claim,
+                    heartbeat_session_id=sid if quiet else None):
                 if busy:
                     mgr.abandon_tick()  # no committed input to queue behind yet: wait for idle (heartbeat's rule)
                     return
                 if not self._revived_sender_authorized(source, "loop", sid):
                     mgr.abandon_tick()  # nothing ran; re-checked when the next interval is due
                     return
-                await adapter.handle_message(self._synthetic_prompt_event(source, wakeup, internal=True))
+                await adapter.handle_message(self._loop_tick_event(source, wakeup, claim, sid if quiet else None))
             # Slash-command loops dispatch through the command path and never hit the post-turn
             # completion hook — complete the tick immediately (caps + scheduling).
             if wakeup.lstrip().startswith("/"):

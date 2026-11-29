@@ -4945,11 +4945,8 @@ def _named_custom_openai_wire_client(custom_base: str, custom_key: Any, extra_he
     runtime lifts it onto every request, so aux must too (#109595). SECURITY: never log the values."""
     _clean_base, _dq = _extract_url_query_params(_to_openai_base_url(custom_base))
     _extra = {"default_query": _dq} if _dq else {}
-    _headers = _apply_user_default_headers(None)
     if extra_headers:
-        _headers = {**(_headers or {}), **extra_headers}
-    if _headers:
-        _extra["default_headers"] = _headers
+        _extra["default_headers"] = extra_headers
     return _create_openai_client(api_key=custom_key, base_url=_clean_base, **_extra)
 
 
@@ -4985,8 +4982,9 @@ def _resolve_named_custom_branch(req: _ResolveRequest) -> Optional[_ResolveResul
     if not custom_base:
         logger.warning("resolve_provider_client: named custom provider %r has no base_url", provider)
         return None, None
+    from agent.client_lifecycle import named_entry_headers
     from hermes_cli.config import normalize_extra_headers
-    entry_headers = normalize_extra_headers(custom_entry.get("extra_headers"))
+    entry_headers = named_entry_headers(provider, normalize_extra_headers(custom_entry.get("extra_headers")))
     final_model = _normalize_resolved_model(
         req.model
         or custom_entry.get("model")

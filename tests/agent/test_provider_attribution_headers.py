@@ -182,3 +182,30 @@ def test_openrouter_headers_no_cache_when_disabled(mock_openai):
     assert headers["HTTP-Referer"] == "https://hermes-agent.nousresearch.com"
     assert "X-OpenRouter-Cache" not in headers
     assert "X-OpenRouter-Cache-TTL" not in headers
+
+
+def test_empty_routed_custom_headers_are_not_the_sdk_user_agent():
+    """An empty ``_custom_headers`` must not copy ``User-Agent: OpenAI/Python``."""
+    from agent.agent_init import _client_kwargs_from_routed
+
+    client = SimpleNamespace(
+        api_key="k",
+        base_url="http://127.0.0.1:9934/v1",
+        _custom_headers={},
+        default_headers={"User-Agent": "OpenAI/Python 2.54.0", "Accept": "application/json"},
+    )
+    kwargs = _client_kwargs_from_routed(client, None)
+    assert "default_headers" not in kwargs
+
+
+def test_mock_without_custom_headers_keeps_its_default_headers():
+    from agent.agent_init import _client_kwargs_from_routed
+
+    client = SimpleNamespace(
+        api_key="k",
+        base_url="http://127.0.0.1:9/v1",
+        default_headers={"X-Test": "1"},
+    )
+    kwargs = _client_kwargs_from_routed(client, 5)
+    assert kwargs["default_headers"] == {"X-Test": "1"}
+    assert kwargs["timeout"] == 5

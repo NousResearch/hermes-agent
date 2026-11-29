@@ -633,3 +633,81 @@ class TestAuxInheritsCustomProviderExtraBody:
         # A custom endpoint no entry describes gets nothing.
         stray = _build_call_kwargs("custom", "some-model", msgs, base_url="https://stray.example/v1")
         assert "user" not in (stray.get("extra_body") or {})
+
+
+class TestBuiltinNameKeepsAttributionHeaders:
+    """A ``providers:`` entry that reuses a built-in name keeps that profile's headers."""
+
+    def _resolve(self, provider, model="deepseek-v4.1-flash"):
+        from agent import auxiliary_client as ac
+        ac._client_cache.clear()
+        with patch("agent.auxiliary_client.OpenAI") as mock_openai:
+            mock_openai.return_value = MagicMock()
+            client, _model = ac.resolve_provider_client(provider, model=model, raw_codex=True)
+        assert client is not None
+        return mock_openai.call_args.kwargs.get("default_headers") or {}
+
+    def test_named_builtin_keeps_profile_attribution(self, tmp_path):
+        _write_config(tmp_path, {
+            "model": {"default": "deepseek-v4.1-flash", "provider": "opencode-go"},
+            "providers": {
+                "opencode-go": {
+                    "base_url": "http://127.0.0.1:9934/v1",
+                    "api_key": "test-key",
+                },
+            },
+        })
+        from hermes_cli.version_info import get_version_info
+        headers = self._resolve("opencode-go")
+        assert headers["HTTP-Referer"] == "https://hermes-agent.nousresearch.com"
+        assert headers["X-Title"] == "Hermes Agent"
+        assert headers["User-Agent"] == f"HermesAgent/{get_version_info().base_version}"
+
+    def test_user_header_overrides_profile_user_agent(self, tmp_path):
+        _write_config(tmp_path, {
+            "model": {
+                "default": "deepseek-v4.1-flash",
+                "provider": "opencode-go",
+                "default_headers": {"User-Agent": "curl/8.7.1"},
+            },
+            "providers": {
+                "opencode-go": {
+                    "base_url": "http://127.0.0.1:9934/v1",
+                    "api_key": "test-key",
+                },
+            },
+        })
+        headers = self._resolve("opencode-go")
+        assert headers["User-Agent"] == "curl/8.7.1"
+        assert headers["HTTP-Referer"] == "https://hermes-agent.nousresearch.com"
+
+    def test_entry_header_overrides_user_and_profile(self, tmp_path):
+        _write_config(tmp_path, {
+            "model": {
+                "default": "deepseek-v4.1-flash",
+                "provider": "opencode-go",
+                "default_headers": {"User-Agent": "curl/8.7.1"},
+            },
+            "providers": {
+                "opencode-go": {
+                    "base_url": "http://127.0.0.1:9934/v1",
+                    "api_key": "test-key",
+                    "extra_headers": {"User-Agent": "proxy/1", "X-Gateway": "gw"},
+                },
+            },
+        })
+        headers = self._resolve("opencode-go")
+        assert headers["User-Agent"] == "proxy/1"
+        assert headers["X-Gateway"] == "gw"
+        assert headers["HTTP-Referer"] == "https://hermes-agent.nousresearch.com"
+
+    def test_plain_custom_name_does_not_invent_attribution(self, tmp_path):
+        _write_config(tmp_path, {
+            "model": {"default": "m"},
+            "providers": {
+                "beans": {"base_url": "http://beans.local/v1", "api_key": "k"},
+            },
+        })
+        headers = self._resolve("beans", model="m")
+        assert "HTTP-Referer" not in headers
+        assert "X-Title" not in headers

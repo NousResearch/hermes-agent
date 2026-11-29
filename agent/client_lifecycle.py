@@ -6,6 +6,7 @@
 import logging
 import threading
 import time
+from collections.abc import Mapping
 from contextlib import suppress
 from typing import Any, Optional
 
@@ -81,6 +82,42 @@ def _jwt_expired(token: str) -> bool:
     return isinstance(exp, (int, float)) and exp <= time.time()
 
 
+_MISSING_HEADERS = object()
+
+
+def caller_set_headers(client) -> Optional[dict]:
+    """Headers the caller set on a routed client.
+
+    OpenAI stores those in ``_custom_headers``. An empty map means none:
+    ``default_headers`` on current SDKs is the merged platform map, including
+    ``User-Agent: OpenAI/Python``, and copying it onto a new client drops the
+    profile's own attribution. A mock that only sets ``default_headers`` still
+    falls through.
+    """
+    custom = getattr(client, "_custom_headers", _MISSING_HEADERS)
+    if isinstance(custom, Mapping):
+        return dict(custom) or None
+    fallback = getattr(client, "default_headers", None) or getattr(client, "_default_headers", None)
+    if isinstance(fallback, Mapping) and fallback:
+        return dict(fallback)
+    return None
+
+
+def named_entry_headers(provider: str, extra_headers: Optional[dict]) -> Optional[dict]:
+    """Profile attribution, then ``model.default_headers``, then the entry's headers.
+
+    The entry wins, so a proxy tag can replace the profile User-Agent. An empty
+    result is None and the SDK keeps its own defaults. SECURITY: values may be
+    credentials, so never log them.
+    """
+    from agent.auxiliary_client import _apply_user_default_headers, _profile_default_headers
+
+    merged = _apply_user_default_headers(_profile_default_headers(provider) if provider else None)
+    if extra_headers:
+        merged = {**(merged or {}), **extra_headers}
+    return merged or None
+
+
 def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb_base_url: str, fb_api_mode: str) -> None:
     """Install the fallback client(s) in place, honoring request_timeout_seconds (None = SDK default)."""
     timeout = get_provider_request_timeout(fb_provider, fb_model)
@@ -108,7 +145,7 @@ def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb
     agent.client = fb_client
     # Keep provider headers resolve_provider_client() baked into fb_client (SDK: _custom_headers), else
     # later request-client rebuilds drop them and User-Agent-sentinel providers (Kimi Coding) 403.
-    fb_headers = getattr(fb_client, "_custom_headers", None) or getattr(fb_client, "default_headers", None)
+    fb_headers = caller_set_headers(fb_client)
     agent._client_kwargs = {"api_key": credential, "base_url": fb_base_url}
     if fb_headers:
         agent._client_kwargs["default_headers"] = dict(fb_headers)

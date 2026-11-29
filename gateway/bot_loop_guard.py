@@ -19,7 +19,29 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Deque, Dict, Hashable, Tuple
 
-__all__ = ["BotLoopGuard", "BotLoopGuardSettings", "configured_bot_user", "load_settings", "settings_from_config"]
+__all__ = [
+    "BotLoopGuard", "BotLoopGuardSettings", "configured_bot_user",
+    "is_terminal_error_echo_text", "load_settings", "settings_from_config",
+]
+
+_TERMINAL_ERROR_ECHO_PREFIXES = (
+    "Billing or credits exhausted:",
+    "Provider reported usage/credit exhaustion",
+)
+
+
+def is_terminal_error_echo_text(text: str) -> bool:
+    """True when *text* is a Hermes terminal API/billing failure banner (#143940)."""
+    stripped = str(text or "").strip()
+    if not stripped:
+        return False
+    if stripped.startswith(_TERMINAL_ERROR_ECHO_PREFIXES):
+        return True
+    first_line = stripped.splitlines()[0]
+    return first_line.startswith("❌") and (
+        "rejected the request and retrying won't help" in first_line
+        or "Billing or credits exhausted" in first_line
+    )
 
 _TRUTHY = frozenset({"true", "1", "yes", "on"})
 _FALSY = frozenset({"false", "0", "no", "off"})
@@ -117,6 +139,7 @@ class BotLoopGuard:
         self._cooldown_until: dict[Hashable, float] = {}
         self._last_sweep = 0.0
         self._chains: dict[Hashable, _Chain] = {}
+        self._terminal_errors: dict[Hashable, deque[tuple[str, float]]] = {}
 
     @property
     def tracked_conversations(self) -> int:
@@ -194,6 +217,37 @@ class BotLoopGuard:
             chain = self._chains.get(conversation)
             if chain is not None:
                 chain.replied_to = recipient
+
+    def note_terminal_error(self, conversation: Hashable, error_text: str, *, ttl_seconds: float = 300.0) -> None:
+        """Record a terminal error sent to *conversation* so an echo never re-triggers a turn (#143940)."""
+        normalized = str(error_text or "").strip()
+        if not normalized:
+            return
+        digest = hashlib.sha256(normalized.encode("utf-8", errors="replace")).hexdigest()
+        now = self._clock()
+        with self._lock:
+            dq = self._terminal_errors.setdefault(conversation, deque(maxlen=16))
+            dq.append((digest, now + ttl_seconds))
+
+    def is_terminal_error_echo(self, conversation: Hashable, text: str, *, is_bot: bool = False) -> bool:
+        """True if *text* is a bot-echoed Hermes terminal error or matches a recent terminal error on *conversation*."""
+        normalized = str(text or "").strip()
+        if not normalized:
+            return False
+        if is_bot and is_terminal_error_echo_text(normalized):
+            return True
+        digest = hashlib.sha256(normalized.encode("utf-8", errors="replace")).hexdigest()
+        now = self._clock()
+        with self._lock:
+            dq = self._terminal_errors.get(conversation)
+            if not dq:
+                return False
+            while dq and dq[0][1] <= now:
+                dq.popleft()
+            if not dq:
+                del self._terminal_errors[conversation]
+                return False
+            return any(entry_digest == digest for entry_digest, _ in dq)
 
     def _sweep(self, now: float, settings: BotLoopGuardSettings) -> None:
         """Drop idle conversations at most once per window so memory stays bounded."""

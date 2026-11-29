@@ -730,6 +730,13 @@ class GatewayTurnPersistenceMixin:
             event, source, session_entry, session_key, run_generation,
             agent_result, agent_messages, response, footer_line, intentional_silence,
         )
+        if agent_result.get("error") or agent_result.get("failure_reason"):
+            from gateway.bot_loop_guard import is_terminal_error_echo_text
+            if response and (is_terminal_error_echo_text(response) or agent_result.get("failure_reason") in (
+                "billing", "auth", "auth_permanent", "model_not_found", "format",
+                "content_policy_blocked", "guardrail_blocked", "upstream_blocked",
+            )):
+                self._note_terminal_error(source, response)
         if (delivered or agent_result.get("already_sent")) and not intentional_silence:
             self._note_bot_reply(source)
         if isinstance(agent_result.get("usage_limit"), dict):

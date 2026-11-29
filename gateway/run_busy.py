@@ -973,6 +973,12 @@ class GatewayBusySessionMixin:
                 event.source.platform.value if event.source.platform else "unknown", session_key,
             )
             return True  # handled (silently dropped); do not fall through
+        if self._is_terminal_error_echo(event):
+            logger.warning(
+                "Dropping echoed terminal error message in active %s chat %s (#143940)",
+                event.source.platform.value if event.source.platform else "", event.source.chat_id,
+            )
+            return True
         # A steered or queued follow-up never reaches _hm_admit_event, so the budget is charged here.
         if not (self._admit_bot_message_for_source(event.source) and self._admit_bot_chain(event)):
             return True

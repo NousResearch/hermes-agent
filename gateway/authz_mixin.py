@@ -852,6 +852,28 @@ class GatewayAuthorizationMixin:
             self._under_authorization_profile(source, lambda: self._bot_loop_guard_instance().note_reply(
                 self._bot_loop_guard_conversation(source), str(source.user_id or "")))
 
+    @staticmethod
+    def _terminal_error_conversation(source: SessionSource) -> tuple:
+        platform = source.platform.value if source.platform else ""
+        return (platform, str(source.chat_id or ""))
+
+    def _note_terminal_error(self, source: SessionSource, error_text: str) -> None:
+        """Record a delivered terminal error on *source*'s conversation so echoes never re-trigger turns (#143940)."""
+        self._bot_loop_guard_instance().note_terminal_error(
+            self._terminal_error_conversation(source), error_text
+        )
+
+    def _is_terminal_error_echo(self, event) -> bool:
+        """True when *event* is an echoed terminal API/billing error that must not start or steer a turn (#143940)."""
+        source = getattr(event, "source", None)
+        if source is None:
+            return False
+        return self._bot_loop_guard_instance().is_terminal_error_echo(
+            self._terminal_error_conversation(source),
+            getattr(event, "text", "") or "",
+            is_bot=bool(getattr(source, "is_bot", False)),
+        )
+
     def _is_user_authorized(self, source: SessionSource, *, allow_adapter_delegation: bool = True) -> bool:
         """Whether a user may use the bot.
 

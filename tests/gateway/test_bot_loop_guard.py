@@ -272,3 +272,37 @@ def test_load_settings_reads_config_yaml(monkeypatch):
 
     monkeypatch.setattr(hermes_config, "load_config_readonly", boom)
     assert load_settings() == BotLoopGuardSettings()
+
+
+def test_bot_echoed_terminal_error_never_admitted(clock):
+    """#143940: a bot echoing a Hermes 402/non-retryable error must not trigger even a single turn."""
+    from gateway.bot_loop_guard import is_terminal_error_echo_text
+
+    guard = BotLoopGuard(clock=clock.now)
+    billing = "Billing or credits exhausted: HTTP 402: spend limit exceeded"
+    nonretryable = "❌ custom rejected the request and retrying won't help: HTTP 402"
+    assert is_terminal_error_echo_text(billing) is True
+    assert is_terminal_error_echo_text(nonretryable) is True
+    assert is_terminal_error_echo_text("Hello, how are you?") is False
+
+    assert guard.is_terminal_error_echo(("telegram", "123"), billing, is_bot=True) is True
+    assert guard.is_terminal_error_echo(("telegram", "123"), nonretryable, is_bot=True) is True
+
+
+def test_recorded_terminal_error_echo_dropped_even_when_is_bot_false(monkeypatch, runner, clock):
+    """#143940: an echoed terminal error on the same conversation is dropped even if is_bot=False."""
+    from types import SimpleNamespace
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+
+    src = SessionSource(platform=Platform.TELEGRAM, chat_id="999", user_id="1", chat_type="group", is_bot=False)
+    err_text = "Billing or credits exhausted: HTTP 402: spend limit exceeded"
+    runner._note_terminal_error(src, err_text)
+
+    echo_event = SimpleNamespace(source=src, text=err_text)
+    normal_event = SimpleNamespace(source=src, text="Please check my balance")
+    assert runner._is_terminal_error_echo(echo_event) is True
+    assert runner._is_terminal_error_echo(normal_event) is False
+
+    clock.advance(301)
+    assert runner._is_terminal_error_echo(echo_event) is False

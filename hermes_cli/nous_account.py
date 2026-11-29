@@ -219,10 +219,10 @@ def format_usage_window_block_guidance(account_info: Optional[NousPortalAccountI
     action = credits_action(getattr(window, "keep_going_on_credits", None),
                             int(purchased * 1_000_000) if isinstance(purchased, (int, float)) else None)
     if action == USE_CREDITS:
-        return f"Turn on Keep going in /topup to use your credits now: {nous_portal_billing_url(account_info)}"
+        return f"Turn on Keep going in /billing topup to use your credits now: {nous_portal_billing_url(account_info)}"
     if action == ADD_CREDITS_AND_KEEP_GOING:
         # With the setting off the gateway refuses whatever the balance, so a top-up alone won't do.
-        return f"Add credits and turn on Keep going in /topup to keep going now: {nous_portal_billing_url(account_info)}"
+        return f"Add credits and turn on Keep going in /billing topup to keep going now: {nous_portal_billing_url(account_info)}"
     lines = [f"Add credits to keep going now: {nous_portal_topup_url(account_info)}"]
     if getattr(window, "auto_top_up_enabled", None) is False:
         lines.append("Turn on auto top-up in the same place so this doesn't stop you next time.")

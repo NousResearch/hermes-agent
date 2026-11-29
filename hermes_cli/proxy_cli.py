@@ -473,6 +473,16 @@ def format_status_text(*, show_tokens: bool = False) -> str:
     return "\n".join(lines)
 
 
+def egress_status_section() -> str:
+    """:func:`format_status_text` when the egress proxy is enabled or set up, else ``""`` (``/status``)."""
+    # Cheap file checks first: /status runs this for every user, most of whom never set egress up.
+    state = ip._proxy_state_dir_ro()
+    set_up = (state / "proxy.yaml").exists() and (state / "ca.crt").exists()
+    if not (set_up or bool((load_config().get("proxy") or {}).get("enabled"))):
+        return ""
+    return format_status_text()
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     console = Console()
     cfg = load_config()

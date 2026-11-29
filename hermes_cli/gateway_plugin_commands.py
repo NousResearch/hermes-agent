@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import threading
 
-from hermes_cli.commands import registered_command_key
+from hermes_cli.commands import registered_command_key, resolve_command
 from hermes_cli.gateway_client import GatewayClientError
 
 logger = logging.getLogger(__name__)
@@ -218,7 +218,12 @@ def runs_mid_turn(cli, name):
     if connection is None:
         from hermes_cli.plugins import plugin_command_runs_mid_turn
         return plugin_command_runs_mid_turn(name)
-    names(cli)  # reads the catalog once per session and gateway life, which fills the busy set too
+    found = names(cli)  # reads the catalog once per session and gateway life, which fills the busy set too
+    if found is not None and name not in found and resolve_command(name) is None:
+        try:  # a plugin enabled on the gateway since that read: read it again, as resolve() does
+            _read(cli, connection)
+        except GatewayClientError:
+            return False
     boundary, busy = getattr(cli, "_gateway_busy_plugin_commands", None) or (None, frozenset())
     return boundary == _boundary(cli, connection) and name in busy
 

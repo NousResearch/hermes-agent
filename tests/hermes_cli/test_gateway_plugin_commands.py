@@ -500,3 +500,15 @@ def test_the_gateway_plugins_list_reply_carries_default_platforms_under_its_cont
     reply = asyncio.run(list_plugins(authority, actor, {}))
     assert reply["toolsets"][0]["default_platforms"] == ["slack"]
     METHODS["plugins.list"].result.model_validate(reply)
+
+
+def test_a_dispatch_command_the_gateway_gained_after_the_catalog_read_runs_mid_turn(monkeypatch):
+    """busy_policy="dispatch" on a plugin enabled after the CLI cached the catalog: the busy check reads
+    the catalog again on a miss (as dispatch does), so the command runs beside the turn instead of waiting."""
+    from hermes_cli import gateway_plugin_commands
+    conn = _Conn({})
+    c = _cli(monkeypatch, conn)
+    assert gateway_plugin_commands.runs_mid_turn(c, "side-look") is False  # caches a catalog without it
+    conn._plugins["side-look"] = "Look aside"
+    conn.extra["plugin_busy_commands"] = ["/side-look"]
+    assert gateway_plugin_commands.runs_mid_turn(c, "side-look") is True

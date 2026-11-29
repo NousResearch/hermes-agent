@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- growth is only the qwen-subscription seed registration; the seed logic lives in hermes_cli/auth_qwen_subscription.py
 """Persistent multi-credential pool for same-provider failover."""
 
 from __future__ import annotations
@@ -2491,23 +2492,11 @@ def _seed_qwen_singleton(seed: _Seeder) -> None:
 
 
 def _seed_qwen_subscription_singleton(seed: _Seeder) -> None:
-    # Qwen Plus subscription tokens live in ~/.qwen/subscription_credentials.json (written
-    # by the current Qwen CLI). refresh_if_expiring=False avoids network calls during pool loading.
-    try:
-        from hermes_cli.auth import resolve_qwen_subscription_runtime_credentials
-        creds = resolve_qwen_subscription_runtime_credentials(refresh_if_expiring=False)
-        token = creds.get("api_key", "")
-        if token:
-            source_name = creds.get("source", "qwen-cli-subscription")
-            seed.upsert(source_name, {
-                "auth_type": AUTH_TYPE_OAUTH,
-                "access_token": token,
-                "expires_at_ms": creds.get("expires_at_ms"),
-                "base_url": creds.get("base_url", ""),
-                "label": creds.get("auth_file", source_name),
-            })
-    except Exception as exc:
-        logger.debug("Qwen Plus subscription token seed failed: %s", exc)
+    # Seed logic lives in hermes_cli/auth_qwen_subscription.py (offline read, boundary logging).
+    from hermes_cli.auth import qwen_subscription_pool_seed
+    entry = qwen_subscription_pool_seed()
+    if entry:
+        seed.upsert(entry[0], {"auth_type": AUTH_TYPE_OAUTH, **entry[1]})
 
 
 def _seed_minimax_singleton(seed: _Seeder) -> None:

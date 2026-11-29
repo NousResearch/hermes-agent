@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- growth is only qwen-subscription facade re-exports and registry rows; the logic lives in hermes_cli/auth_qwen_subscription.py
 """Multi-provider authentication system for Hermes Agent.
 
 - ``ProviderConfig`` / ``PROVIDER_REGISTRY`` describe every known inference provider.
@@ -99,7 +100,7 @@ from hermes_cli.auth_qwen_subscription import (
     _qwen_subscription_token_is_expiring, _read_qwen_subscription_credentials,
     _refresh_qwen_subscription_tokens, _save_qwen_subscription_credentials,
     get_qwen_subscription_auth_status, qwen_subscription_cached_models,
-    resolve_qwen_subscription_runtime_credentials)
+    qwen_subscription_pool_seed, resolve_qwen_subscription_runtime_credentials)
 from hermes_cli.auth_constants import (
     _decode_jwt_claims, AUTH_STORE_VERSION, AUTH_LOCK_TIMEOUT_SECONDS, DEFAULT_NOUS_PORTAL_URL,
     DEFAULT_NOUS_INFERENCE_URL, DEFAULT_NOUS_CLIENT_ID, NOUS_BILLING_MANAGE_SCOPE,

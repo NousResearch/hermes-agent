@@ -47,15 +47,19 @@ def _validate(agent, tool_calls, messages):
     )
 
 
-@pytest.mark.parametrize("offered, emitted, hint", [
-    ({"probe"}, "probes", "probe"),
-    ({"kanban_unblock"}, "kanban_block", None),           # an operation never becomes its inverse
-    ({"video_generate"}, "image_generate", None),
-    ({"terminal"}, "read_terminal", None),
-    ({"web_search", "search_files"}, "search_web", "web_search"),
+@pytest.mark.parametrize("offered, emitted, expected", [
+    # Not a Hermes tool at all: the hint names the one close available tool.
+    ({"probe"}, "probes", "does not exist. Did you mean `probe`?"),
+    ({"web_search", "search_files"}, "search_web", "does not exist. Did you mean `web_search`?"),
+    # A real Hermes tool this session does not offer: never steered to the sibling (an inverse,
+    # another medium, a shell) that a 0.7 similarity guess used to run.
+    ({"kanban_unblock"}, "kanban_block", "does not exist in this session. Available tools:"),
+    ({"video_generate"}, "image_generate", "does not exist in this session. Available tools:"),
+    ({"terminal"}, "read_terminal", "does not exist in this session. Available tools:"),
 ])
-def test_a_near_miss_name_is_never_run_as_another_tool(monkeypatch, offered, emitted, hint):
-    monkeypatch.setattr(registry, "get_all_tool_names", lambda: sorted(offered | {"read_file"}))
+def test_a_near_miss_name_is_never_run_as_another_tool(monkeypatch, offered, emitted, expected):
+    registered = offered | {"read_file", "kanban_block", "image_generate", "read_terminal"}
+    monkeypatch.setattr(registry, "get_all_tool_names", lambda: sorted(registered))
     agent, messages = _agent(offered | {"read_file"}), []
     good, near = _tool_call("c1", "read_file", '{"path": "a"}'), _tool_call("c2", emitted)
 
@@ -64,11 +68,11 @@ def test_a_near_miss_name_is_never_run_as_another_tool(monkeypatch, offered, emi
 
     assert verdict.action == "ok" and verdict.mixed_invalid_batch is True  # the valid call still runs
     assert (good.function.name, near.function.name) == ("read_file", emitted)  # never rewritten
-    assert f"Tool '{emitted}' does not exist." in content
-    assert (f"Did you mean `{hint}`?" in content) if hint else ("Did you mean" not in content)
+    assert f"Tool '{emitted}' {expected}" in content
+    assert content.count("Did you mean") == ("Did you mean" in expected)
 
 
-def test_a_withheld_tool_is_reported_unavailable_not_steered_to_a_sibling(monkeypatch):
+def test_a_withheld_tool_is_reported_missing_not_steered_to_a_sibling(monkeypatch):
     monkeypatch.setattr(registry, "get_all_tool_names", lambda: ["kanban_link", "kanban_list"])
     agent, messages = _agent({"kanban_link"}), []
     call = _tool_call("c1", "kanban_list")
@@ -76,5 +80,5 @@ def test_a_withheld_tool_is_reported_unavailable_not_steered_to_a_sibling(monkey
     verdict = _validate(agent, [call], messages)
 
     assert verdict.action == "continue" and call.function.name == "kanban_list"
-    assert "Tool 'kanban_list' is not available in this session." in messages[-1]["content"]
+    assert "Tool 'kanban_list' does not exist in this session." in messages[-1]["content"]
     assert "Did you mean" not in messages[-1]["content"]

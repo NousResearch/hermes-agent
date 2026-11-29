@@ -1122,7 +1122,7 @@ def _invalid_tool_name_error_content(name: str, valid_tool_names) -> str:
     """Error content for an unknown tool name. A blank name is a model echoing tool-call
     syntax seen in data (#47967) — dumping the catalog feeds that loop, so it gets a terse
     error; a nonempty wrong name still gets the catalog to self-correct. A name this session
-    withholds (registered, but not among the available tools) is reported as unavailable, with
+    withholds (registered, but not among the available tools) is reported missing from this session, with
     no hint; any other name gets a "Did you mean" hint when one available tool is a close match."""
     if not (name or "").strip():
         return (
@@ -1134,7 +1134,7 @@ def _invalid_tool_name_error_content(name: str, valid_tool_names) -> str:
     available = ", ".join(sorted(valid_tool_names))
     registered = set(registry.get_all_tool_names())
     if _fold_tool_name(name) in registered - set(valid_tool_names):
-        return f"Tool '{name}' is not available in this session. Available tools: {available}"
+        return f"Tool '{name}' does not exist in this session. Available tools: {available}"
     suggestion = _suggest_tool_name(name, valid_tool_names, registered)
     hint = f" Did you mean `{suggestion}`?" if suggestion else ""
     return f"Tool '{name}' does not exist.{hint} Available tools: {available}"

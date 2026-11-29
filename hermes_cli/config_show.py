@@ -125,7 +125,8 @@ def _show_compression_section(config: dict[str, Any]) -> None:
     tail_mode = str(compression.get('tail_mode', 'lean')).strip().lower()
     if tail_mode != 'legacy':
         tail_mode = 'lean'
-    print(f"  Tail mode:    {tail_mode}")
+    # lean sizes the kept tail from the model's context window, so target_ratio is not consulted.
+    print(f"  Tail mode:    {tail_mode}" + (" (sized from the context window; target_ratio unused)" if tail_mode == 'lean' else ""))
     if tail_mode == 'legacy':
         print(f"  Target ratio: {compression.get('target_ratio', 0.20) * 100:.0f}% of threshold preserved")
     print(f"  Protect last: {compression.get('protect_last_n', 20)} messages")

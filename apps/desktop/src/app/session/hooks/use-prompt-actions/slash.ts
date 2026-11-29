@@ -1492,12 +1492,13 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
         // A plugin's `/my_tool` typed as `/my-tool` runs under the spelling THIS session's catalog
         // registered (`_` and `-` are one character); the argument text is kept verbatim.
-        const name = submittedDesktopSlashName(`/${typedName}`, sessionHint || initialRuntimeId).slice(1)
+        const submittingSession = sessionHint || initialRuntimeId
+        const name = submittedDesktopSlashName(`/${typedName}`, submittingSession).slice(1)
         const command = name === typedName ? typedCommand : `/${name}${typedCommand.replace(/^\/+\S+/, '')}`
         const ctx: SlashActionCtx = { arg, command, name, recordInput, sessionHint }
         // A retired name answers with the catalog's notice and runs nothing: no alias rewrite, no
         // skill routing. Without a catalog, slash.exec answers it the same way.
-        const retiredNotice = desktopRetiredSlashNotice(`/${name}`)
+        const retiredNotice = desktopRetiredSlashNotice(`/${name}`, submittingSession)
 
         if (retiredNotice) {
           const resolved = await withSlashOutput(ctx)

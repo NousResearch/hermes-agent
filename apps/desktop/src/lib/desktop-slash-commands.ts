@@ -497,7 +497,8 @@ const SESSION_CATALOG_LIMIT = 32
 const sessionCatalogs = new Map<string, CommandsCatalogLike>()
 
 /** Last catalog the composer saw — used so Space/Enter know argument mode
- *  without waiting for another `/` keystroke. With *sessionId*, also that session's catalog. */
+ *  without waiting for another `/` keystroke. With *sessionId*, also that session's catalog;
+ *  `undefined` with no session forgets every catalog. */
 export function rememberDesktopCommandsCatalog(
   catalog: CommandsCatalogLike | undefined,
   sessionId?: null | string
@@ -505,6 +506,10 @@ export function rememberDesktopCommandsCatalog(
   rememberedCatalog = catalog
 
   if (!sessionId) {
+    if (!catalog) {
+      sessionCatalogs.clear()
+    }
+
     return
   }
 
@@ -524,9 +529,15 @@ export function rememberDesktopCommandsCatalog(
  *  the backend matches it — rather than borrowing another profile's spelling. No session (a fresh
  *  draft) uses the last catalog a composer loaded. */
 export function submittedDesktopSlashName(typed: string, sessionId?: null | string): string {
-  const catalog = sessionId ? sessionCatalogs.get(sessionId) : liveCatalog()
+  const catalog = submittingCatalog(sessionId)
 
   return submittedSlashName(typed, canonicalSlashName(normalizeCommand(typed), LOCAL_NAMES, catalog?.canon))
+}
+
+/** The catalog a submit from *sessionId* answers to: that session's own, else none (the backend
+ *  decides); with no session, the last one a composer loaded. */
+function submittingCatalog(sessionId?: null | string): CommandsCatalogLike | undefined {
+  return sessionId ? sessionCatalogs.get(sessionId) : liveCatalog()
 }
 
 function liveCatalog(): CommandsCatalogLike | undefined {
@@ -542,8 +553,12 @@ function catalogMeta(command: string): CommandCatalogMeta | undefined {
 
 /** The live catalog's notice for a retired command name (`/set_home` -> "`/set-home` is now
  *  `/sethome`."), or null. Without a catalog the backend's slash.exec answers it instead. */
-export function desktopRetiredSlashNotice(command: string): string | null {
-  return liveCatalog()?.retired?.[hyphenatedSlashName(normalizeCommand(command))] ?? null
+/** The rename notice for a retired *command*, read from the submitting session's catalog when
+ *  *sessionId* is given: an older backend open beside a current one retires different names. */
+export function desktopRetiredSlashNotice(command: string, sessionId?: null | string): string | null {
+  const catalog = sessionId === undefined ? liveCatalog() : submittingCatalog(sessionId)
+
+  return catalog?.retired?.[hyphenatedSlashName(normalizeCommand(command))] ?? null
 }
 
 function asUnavailableReason(value: string | null | undefined): DesktopUnavailableReason | null {

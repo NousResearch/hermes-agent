@@ -539,14 +539,17 @@ describe('retired command names', () => {
   it.each(['/platform', '/snap', '/set_home'])(
     'answers a typed %s with the catalog notice and runs nothing',
     async command => {
-      rememberDesktopCommandsCatalog({
-        canon: { '/platforms': '/platforms', '/snapshot-x': '/snapshot-x' },
-        retired: {
-          '/platform': '`/platform` is now `/platforms`.',
-          '/set-home': '`/set-home` is now `/sethome`.',
-          '/snap': '`/snap` is now `/backup snapshot`.'
-        }
-      })
+      rememberDesktopCommandsCatalog(
+        {
+          canon: { '/platforms': '/platforms', '/snapshot-x': '/snapshot-x' },
+          retired: {
+            '/platform': '`/platform` is now `/platforms`.',
+            '/set-home': '`/set-home` is now `/sethome`.',
+            '/snap': '`/snap` is now `/backup snapshot`.'
+          }
+        },
+        RUNTIME_SESSION_ID
+      )
       const requestGateway = gateway(() => undefined)
       const handle = await mount(requestGateway)
 
@@ -619,13 +622,24 @@ describe('/backup export and /backup import (profile archives)', () => {
 })
 
 describe('/export and /import across backend versions', () => {
+  // Each session answers to its own backend's catalog: an older backend predates `retired`.
+  const OLDER_BACKEND_CATALOG = {
+    canon: { '/export': '/export', '/import': '/import' },
+    commands: { '/export': { desktop: null }, '/import': { desktop: null } }
+  }
+
+  const CURRENT_BACKEND_CATALOG = {
+    canon: { '/backup': '/backup' },
+    retired: {
+      '/export': '`/export` is now `/backup export`.',
+      '/import': '`/import` is now `/backup import`.'
+    }
+  }
+
   afterEach(() => rememberDesktopCommandsCatalog(undefined))
 
   it('keep the local archive flows when the catalog predates `retired` (older backend)', async () => {
-    rememberDesktopCommandsCatalog({
-      canon: { '/export': '/export', '/import': '/import' },
-      commands: { '/export': { desktop: null }, '/import': { desktop: null } }
-    })
+    rememberDesktopCommandsCatalog(OLDER_BACKEND_CATALOG, RUNTIME_SESSION_ID)
     const requestGateway = gateway(() => undefined)
     const handle = await mount(requestGateway)
 
@@ -637,14 +651,16 @@ describe('/export and /import across backend versions', () => {
     expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
   })
 
-  it('answer with the rename notice when the backend retired them', async () => {
-    rememberDesktopCommandsCatalog({
-      canon: { '/backup': '/backup' },
-      retired: {
-        '/export': '`/export` is now `/backup export`.',
-        '/import': '`/import` is now `/backup import`.'
-      }
-    })
+  it.each([
+    ['', false],
+    ['even when an older backend in another session loaded its catalog last', true]
+  ])('answer with the rename notice when the backend retired them %s', async (_label, olderLoadedLast) => {
+    rememberDesktopCommandsCatalog(CURRENT_BACKEND_CATALOG, RUNTIME_SESSION_ID)
+
+    if (olderLoadedLast) {
+      rememberDesktopCommandsCatalog(OLDER_BACKEND_CATALOG, 'session-on-an-older-backend')
+    }
+
     const requestGateway = gateway(() => undefined)
     const handle = await mount(requestGateway)
 

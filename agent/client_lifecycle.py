@@ -81,6 +81,16 @@ def _jwt_expired(token: str) -> bool:
     return isinstance(exp, (int, float)) and exp <= time.time()
 
 
+def _follow_swap_in_aux_runtime(old_key: Any, new_key: Any, route_changed: bool) -> None:
+    """Move the turn's published aux runtime off a key a pool swap replaced (same route only).
+
+    ``auto`` aux calls (approvals, goal judge, plugin llm) pin the key published at turn start. A pool
+    refresh revokes the old OAuth token, so without this they 401 for the rest of the turn."""
+    if not route_changed and old_key and old_key != new_key:
+        from agent.auxiliary_key_rotation import rotate_runtime_main_api_key
+        rotate_runtime_main_api_key(old_key, new_key)
+
+
 def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb_base_url: str, fb_api_mode: str) -> None:
     """Install the fallback client(s) in place, honoring request_timeout_seconds (None = SDK default)."""
     timeout = get_provider_request_timeout(fb_provider, fb_model)
@@ -1071,6 +1081,7 @@ class ClientLifecycleMixin:
         self._credential_pool_entry_id = getattr(entry, "id", None)
         from hermes_cli.route_identity import normalize_route_base_url
         route_changed = normalize_route_base_url(self.base_url) != normalize_route_base_url(runtime_base)
+        old_key = getattr(self, "api_key", None)
         if self.api_mode == "anthropic_messages":
             with suppress(Exception):
                 self._anthropic_client.close()
@@ -1078,11 +1089,13 @@ class ClientLifecycleMixin:
             self._anthropic_client = self._build_direct_anthropic_client(runtime_key, self._anthropic_base_url)
             self._is_anthropic_oauth = self._anthropic_oauth_flag(runtime_key)
             self.api_key, self.base_url = runtime_key, stripped_base
+            _follow_swap_in_aux_runtime(old_key, runtime_key, route_changed)
             if route_changed:
                 from agent.route_verdicts import reset_route_verdicts
                 reset_route_verdicts(self)
             return True
         self.api_key, self.base_url = runtime_key, stripped_base
+        _follow_swap_in_aux_runtime(old_key, runtime_key, route_changed)
         # Inlined (not _sync_client_kwargs_credentials): tests call this unbound on a SimpleNamespace agent.
         self._client_kwargs["api_key"] = self.api_key
         self._client_kwargs["base_url"] = self.base_url

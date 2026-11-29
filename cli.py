@@ -1222,13 +1222,15 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
             return self._run_quick_command(f"/{quick}", quick_commands[quick], user_args)
         from hermes_cli import gateway_plugin_commands
         try:
-            plugin = gateway_plugin_commands.lookup(self, bare)  # the gateway's; None off the gateway
+            plugin = gateway_plugin_commands.resolve(self, bare)  # the gateway's registered name; None off it
         except gateway_plugin_commands.CatalogUnavailable:
             return True  # printed; an unreadable catalog never selects a skill, bundle or expansion
         gone = False
         skill_commands = _session_skill_commands(self)  # after lookup: the catalog its miss re-read
-        if plugin or (plugin is None and bare in _get_plugin_cmd_handler_names()):
-            gone = self._run_plugin_slash_command(base_cmd, user_args) is gateway_plugin_commands.GONE
+        if plugin is None:  # off the gateway: this process's plugins, under the same exact-first rule
+            plugin = registered_command_key(_get_plugin_cmd_handler_names(), bare)
+        if plugin:
+            gone = self._run_plugin_slash_command(f"/{plugin}", user_args) is gateway_plugin_commands.GONE
             if not gone:
                 return True
             skill_commands = _session_skill_commands(self)  # the reload may have changed the skills

@@ -31,6 +31,7 @@ from hermes_constants import (
 )
 from registration_lifecycle import replacement_coordinator
 from utils import env_var_enabled
+from hermes_cli.commands import registered_command_key
 from hermes_cli.config import load_config_readonly
 from hermes_cli.config_env_routing import note_loaded_plugin_env
 from hermes_cli.middleware import VALID_MIDDLEWARE
@@ -1466,6 +1467,14 @@ def get_plugin_command_handler(name: str) -> Optional[Callable]:
     """Return the handler for a plugin-registered slash command, or ``None``."""
     entry = _ensure_plugins_discovered()._plugin_commands.get(name)
     return entry["handler"] if entry else None
+
+
+def registered_plugin_command(name: str) -> Optional[str]:
+    """The registered plugin command typed as *name* (a handler answers it), else None: the exact
+    spelling, then the case-insensitive and ``_``/``-`` match (:func:`registered_command_key`), then
+    Telegram's ``_`` -> ``-`` respelling. Exact-first keeps plugins ``my_tool`` and ``my-tool`` apart."""
+    candidates = (name, registered_command_key(get_plugin_commands(), name), name.replace("_", "-"))
+    return next((key for key in dict.fromkeys(candidates) if key and get_plugin_command_handler(key)), None)
 
 
 def get_plugin_commands() -> dict[str, dict]:

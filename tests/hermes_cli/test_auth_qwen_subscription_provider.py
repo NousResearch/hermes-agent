@@ -19,6 +19,7 @@ from hermes_cli.auth_constants import (
 from hermes_cli.auth_qwen_subscription import (
     _qwen_subscription_device_code_login, _qwen_subscription_token_is_expiring,
     _read_qwen_subscription_credentials, _refresh_qwen_subscription_tokens,
+    _retry_after_seconds, _subscription_token_fields,
     get_qwen_subscription_auth_status, qwen_subscription_cached_models,
     resolve_qwen_subscription_runtime_credentials,
 )
@@ -503,8 +504,14 @@ def test_read_requires_refresh_token(sub_env):
     assert exc.value.code == "qwen_subscription_auth_invalid"
 
 
-def test_device_requires_interval(device_env):
-    payload = {k: v for k, v in _DEVICE_PAYLOAD.items() if k != "interval"}
+@pytest.mark.parametrize("interval", [None, True, 0, -5, float("inf"), float("nan")],
+                         ids=["missing", "bool", "zero", "negative", "inf", "nan"])
+def test_device_requires_interval(device_env, interval):
+    payload = dict(_DEVICE_PAYLOAD)
+    if interval is None:
+        payload.pop("interval", None)
+    else:
+        payload["interval"] = interval
     with patch("hermes_cli.auth_qwen_subscription.httpx.post", return_value=_Response(payload=payload)):
         with pytest.raises(AuthError) as exc:
             _qwen_subscription_device_code_login(open_browser=False)
@@ -536,3 +543,166 @@ def test_device_login_429_backs_off(device_env):
     assert creds["api_key"] == "refreshed-at"
     # The wait after the 429 honors Retry-After (30s), not just interval doubling.
     assert sleeps[1] >= 30
+
+
+# ---------------------------------------------------------------------------
+# Round-2 fidelity pins: CLI credentialSchema/deviceSchema boundaries, signIn
+# attempt lifecycle, device-stage cooldown, poll error dispatch
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("mutate", [
+    lambda t: t.update(token_type="mac"),
+    lambda t: t.pop("scope"),
+    lambda t: t.update(scope=5),
+    lambda t: t.update(expires_in=float("inf")),
+    lambda t: t.pop("expires_in"),
+    lambda t: t.update(expires_in=True),
+    lambda t: t.update(expiresAt=float("nan")),
+    lambda t: t.pop("expiresAt"),
+], ids=["token_type_mac", "scope_missing", "scope_non_str", "expires_in_inf",
+        "expires_in_missing", "expires_in_bool", "expiresAt_nan", "expiresAt_missing"])
+def test_read_gate_tokens_subschema(sub_env, mutate):
+    creds = _make_subscription_creds()
+    mutate(creds["tokens"])
+    _write_subscription_creds(sub_env, creds)
+    with pytest.raises(AuthError) as exc:
+        _read_qwen_subscription_credentials()
+    assert exc.value.code == "qwen_subscription_auth_invalid"
+
+
+@pytest.mark.parametrize("retry_after", ["garbage", [1], {"refresh": "x"}, {"device": True}],
+                         ids=["string", "list", "non_numeric_value", "bool_value"])
+def test_read_gate_retryAfter_shape(sub_env, retry_after):
+    _write_subscription_creds(sub_env, _make_subscription_creds(retryAfter=retry_after))
+    with pytest.raises(AuthError) as exc:
+        _read_qwen_subscription_credentials()
+    assert exc.value.code == "qwen_subscription_auth_invalid"
+
+
+def test_read_gate_retryAfter_numeric_ok(sub_env):
+    _write_subscription_creds(sub_env, _make_subscription_creds(retryAfter={"refresh": 123.0}))
+    assert _read_qwen_subscription_credentials()["retryAfter"] == {"refresh": 123.0}
+
+
+@pytest.mark.parametrize("attempt", ["", "   ", 5], ids=["empty", "whitespace", "non_str"])
+def test_read_gate_signin_attempt_shape(sub_env, attempt):
+    _write_subscription_creds(sub_env, _make_subscription_creds(signInAttempt=attempt))
+    with pytest.raises(AuthError) as exc:
+        _read_qwen_subscription_credentials()
+    assert exc.value.code == "qwen_subscription_auth_invalid"
+
+
+def test_read_gate_signin_attempt_ok(sub_env):
+    _write_subscription_creds(sub_env, _make_subscription_creds(signInAttempt="attempt-1"))
+    assert _read_qwen_subscription_credentials()["signInAttempt"] == "attempt-1"
+
+
+def test_refresh_429_non_dict_retryAfter_is_autherror(sub_env):
+    creds = _make_subscription_creds(retryAfter="garbage")
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post",
+               return_value=_Response(429, {"error": "rate_limited"}, headers={"Retry-After": "120"})):
+        with pytest.raises(AuthError) as exc:
+            _refresh_qwen_subscription_tokens(creds)
+    assert exc.value.code == "qwen_subscription_rate_limited"
+
+
+@pytest.mark.parametrize("expires_in", [float("inf"), float("nan"), True, 0, -1, "600", None],
+                         ids=["inf", "nan", "bool", "zero", "negative", "string", "missing"])
+def test_device_expires_in_validation(device_env, expires_in):
+    payload = dict(_DEVICE_PAYLOAD)
+    if expires_in is None:
+        payload.pop("expires_in", None)
+    else:
+        payload["expires_in"] = expires_in
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post", return_value=_Response(payload=payload)):
+        with pytest.raises(AuthError) as exc:
+            _qwen_subscription_device_code_login(open_browser=False)
+    assert exc.value.code == "qwen_subscription_device_invalid_response"
+
+
+def test_device_code_429_records_cooldown(device_env):
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post",
+               return_value=_Response(429, {"error": "rate_limited"}, headers={"Retry-After": "120"})) as post:
+        with pytest.raises(AuthError) as exc:
+            _qwen_subscription_device_code_login(open_browser=False)
+    assert exc.value.code == "qwen_subscription_rate_limited"
+    assert exc.value.retryable is True
+    assert 110 <= exc.value.retry_after <= 121
+    assert post.call_count == 1
+    on_disk = json.loads((device_env / ".qwen" / "subscription_credentials.json").read_text(encoding="utf-8-sig"))
+    assert on_disk["signInAttempt"]
+    assert on_disk["retryAfter"]["device"] >= time.time() * 1000 + 110_000
+
+
+def test_device_honors_recorded_device_cooldown(device_env):
+    creds = _make_subscription_creds(retryAfter={"device": int(time.time() * 1000) + 120_000})
+    _write_subscription_creds(device_env, creds)
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post",
+               side_effect=AssertionError("network must not be called during a recorded cooldown")) as post:
+        with pytest.raises(AuthError) as exc:
+            _qwen_subscription_device_code_login(open_browser=False)
+    assert exc.value.code == "qwen_subscription_rate_limited"
+    assert post.call_count == 0
+
+
+def test_device_attempt_preserves_previous_login(device_env):
+    _write_subscription_creds(device_env, _make_subscription_creds(access_token="prev-at"))
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post", return_value=_Response(403, text="forbidden")):
+        with pytest.raises(AuthError):
+            _qwen_subscription_device_code_login(open_browser=False)
+    on_disk = json.loads((device_env / ".qwen" / "subscription_credentials.json").read_text(encoding="utf-8-sig"))
+    assert on_disk["tokens"]["access_token"] == "prev-at"
+    assert on_disk["signInAttempt"]
+
+
+def test_device_session_changed_guard(device_env):
+    path = device_env / ".qwen" / "subscription_credentials.json"
+    calls = []
+
+    def side_effect(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            return _Response(payload=_DEVICE_PAYLOAD)
+        path.write_text(json.dumps({
+            "baseUrl": QWEN_SUBSCRIPTION_AUTH_BASE_URL, "clientId": QWEN_SUBSCRIPTION_CLIENT_ID,
+            "revision": "other", "signInAttempt": "other-attempt",
+        }), encoding="utf-8")
+        return _Response(payload=_token_payload())
+
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=side_effect):
+        with pytest.raises(AuthError) as exc:
+            _qwen_subscription_device_code_login(open_browser=False)
+    assert exc.value.code == "qwen_subscription_session_changed"
+
+
+def test_device_poll_invalid_json_terminates(device_env):
+    responses = [_Response(payload=_DEVICE_PAYLOAD), _Response(200, text="<html>challenge</html>")]
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=responses) as post:
+        with pytest.raises(AuthError) as exc:
+            _qwen_subscription_device_code_login(open_browser=False)
+    assert exc.value.code == "qwen_subscription_login_invalid_response"
+    assert post.call_count == 2
+
+
+def test_invalid_grant_signin_attempt_strips_tokens(sub_env):
+    creds = _make_subscription_creds(signInAttempt="attempt-1")
+    _write_subscription_creds(sub_env, creds)
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post",
+               return_value=_Response(400, {"error": "invalid_grant"})):
+        with pytest.raises(AuthError) as exc:
+            _refresh_qwen_subscription_tokens(creds)
+    assert exc.value.code == "qwen_subscription_refresh_invalid_grant"
+    on_disk = json.loads((sub_env / ".qwen" / "subscription_credentials.json").read_text(encoding="utf-8-sig"))
+    assert "tokens" not in on_disk and "models" not in on_disk and "modelMetadata" not in on_disk
+    assert on_disk["signInAttempt"] == "attempt-1"
+
+
+def test_retry_after_hex_not_parsed():
+    # RFC 7231 delta-seconds are decimal; the CLI's Number() hex acceptance is unpinned
+    # exotic input no real server sends — document the deliberate deviation.
+    assert _retry_after_seconds("0x10") == 0.0
+
+
+def test_whitespace_token_rejected():
+    with pytest.raises(AuthError):
+        _subscription_token_fields({**_token_payload(), "access_token": "   "}, invalid_code="x")

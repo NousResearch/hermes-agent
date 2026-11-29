@@ -1,0 +1,26 @@
+name: hermes-pi-lane
+repo: https://github.com/Akshxdev/hermes-pi-lane
+sha: "80140cb0ac606ce89fe5591238124a58a9c09244"
+title: Hermes Pi Lane
+description: "Run the pi coding agent from Hermes as a worker. The plugin adds two tools. `pi_delegate` runs one task and returns the final text, the token count and the session id. Send the same session id in a later call to continue the work. `pi_lane` keeps one pi child alive over the pi RPC protocol. You can send more work, correct a run while it works, read the status, read the log and stop the child. A lane keeps its session across agent turns. The plugin allows one writer for each working directory and session id. The plugin makes no network calls of its own and has no Python dependencies. It bundles one skill, `pi-lane`, that tells the agent which tool to use. Disclosure: the plugin starts the `pi` binary with your user permissions. pi has no sandbox. pi can read and write files and run commands in the working directory. pi uses its own provider, model and credentials, and it inherits the environment of the Hermes process. The plugin writes one JSONL log for each lane, with mode 0600, under the plugin data directory of the profile. It keeps a small ledger of lane ids in the same directory. It reads two environment variables that only the operator sets: `HERMES_PI_LANE_PI` selects the pi binary and `HERMES_PI_LANE_TRUST` enables project-local pi files. The agent cannot set them. RPC mode has no user interface, so the plugin cancels an approval dialog and records the event."
+maintainer: Akshxdev
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+version: "0.1.0"
+docs_url: https://github.com/Akshxdev/hermes-pi-lane#readme
+image: https://raw.githubusercontent.com/Akshxdev/hermes-pi-lane/80140cb0ac606ce89fe5591238124a58a9c09244/assets/banner-catalog.png
+platforms: [linux, macos]
+known_issues:
+  - "pi is not bundled. Install it first, or set `HERMES_PI_LANE_PI` to its path."
+  - "pi runs with your user permissions and has no sandbox. It can read, write and run commands in the working directory."
+  - "Windows is not listed and not tested. An orphan process is never signalled there: the plugin clears the record instead."
+  - "Any caller in the Hermes process can send to any open lane. There is no per-session ownership."
+  - "The lane limit (4), the delegation budget (240 s) and the log cap are constants. There is no `config_schema`."
+  - "A dead lane is released when `status` or `stop` runs. There is no background reaper."
+  - "pi inherits the environment of the Hermes process, including provider keys."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

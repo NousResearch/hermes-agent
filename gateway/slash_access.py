@@ -27,6 +27,24 @@ _DM_CHAT_TYPES = frozenset({"dm", "direct", "private", ""})
 _RETIRED_COMMAND_KEYS = {"subgoal": "goal-add", "codex-runtime": "model-runtime", "egress": "status-egress",
                          "commands": "help-pages", "topup": "billing"}
 
+
+def invocation_keys(canonical: str, args: str) -> tuple[str, ...]:
+    """The permission keys, any one of which admits ``/<canonical> <args>``: a folded form needs its
+    own key and NOT its parent command's (``goal-add`` alone runs /goal add|remove|subgoals but never
+    sets or clears the goal; ``model-runtime`` alone runs /model --runtime but never switches models).
+    /status also admits ``status-egress`` alone, which answers only what /egress showed. /help pages
+    stay on the always-allowed /help: its handler falls back to the one-page help without
+    ``help-pages``."""
+    if canonical == "goal":
+        from hermes_cli.goal_command import is_subgoal_form
+        return ("goal-add",) if is_subgoal_form(args) else (canonical,)
+    if canonical == "model":
+        from hermes_cli.codex_runtime_switch import runtime_flag_args
+        return ("model-runtime",) if runtime_flag_args(args) is not None else (canonical,)
+    if canonical == "status":
+        return ("status", "status-egress")
+    return (canonical,)
+
 # scope -> (admin list key, user command list key)
 _SCOPE_KEYS = {
     "dm": ("allow_admin_from", "user_allowed_commands"),

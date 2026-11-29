@@ -3478,6 +3478,7 @@ export const en: Translations = {
       '/memory': 'Review pending memory writes / toggle the approval gate',
       '/bundles': 'List skill bundles (aliases /<name> for multiple skills)',
       '/pet': 'Toggle or adopt a petdex mascot (/pet, /pet list, /pet boba)',
+      '/hatch': 'Generate a new pet (opens the pet generator)',
       '/learn': 'Learn a reusable skill from anything you describe (dirs, URLs, this chat, notes)',
       '/init': 'Generate or update AGENTS.md project instructions from a repo scan',
       '/suggestions': 'Review suggested automations (accept/dismiss)',

@@ -1307,6 +1307,8 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         journey: async () => {
           openMemoryGraph()
         },
+        // An older backend's /hatch (a current one retires it before this table): `/pet hatch`.
+        hatch: async ({ arg }) => openPetGenerator(arg),
         pet: async ctx => {
           const [sub = '', rawValue = ''] = ctx.arg.trim().split(/\s+/)
           const lower = sub.toLowerCase()

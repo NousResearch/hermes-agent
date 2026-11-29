@@ -3372,6 +3372,7 @@ export const zhOverrides = {
       '/memory': '查看待处理的记忆写入，或切换批准闸门',
       '/bundles': '列出技能包（可用 /<name> 作为多个技能的别名）',
       '/pet': '切换或领养 petdex 吉祥物（/pet、/pet list、/pet boba）',
+      '/hatch': '生成新的宠物（打开宠物生成器）',
       '/learn': '从你描述的任何内容（目录、URL、此聊天、笔记）学习可复用的技能',
       '/init': '扫描仓库并生成或更新 AGENTS.md 项目指引',
       '/suggestions': '查看建议的自动化项目（接受或跳过）',

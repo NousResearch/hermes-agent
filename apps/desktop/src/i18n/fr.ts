@@ -3926,6 +3926,7 @@ export const frOverrides = {
       '/memory': 'Examiner les écritures mémoire en attente / activer ou désactiver la validation',
       '/bundles': 'Lister les lots de skills (alias /<name> pour plusieurs skills)',
       '/pet': 'Afficher/masquer ou adopter une mascotte petdex (/pet, /pet list, /pet boba)',
+      '/hatch': 'Générer une nouvelle mascotte (ouvre le générateur)',
       '/learn':
         'Apprendre une skill réutilisable à partir de ce que vous décrivez (dossiers, URL, cette conversation, notes)',
       '/init': 'Générer ou mettre à jour les instructions de projet AGENTS.md à partir d’une analyse du dépôt',

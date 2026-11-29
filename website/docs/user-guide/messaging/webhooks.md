@@ -826,8 +826,10 @@ records a workflow run ID, and lets the gateway pick it up on its next maintenan
 - **If** routes to `true` or `false`. **Switch** uses the first matching case,
   or `default`. Use paths such as `payload.kind`, `inputs.normalize.type`,
   or `outputs.normalize.type`. `inputs` contains active immediate predecessors
-  by step ID and `outputs` includes all active ancestors. Comparisons accept JSON
-  values. No model runs until an Agent step is reached.
+  by step ID and `outputs` includes all active ancestors. Focus **Data path**
+  to browse fields from the test payload, pinned outputs, and the selected or
+  latest run. Type to filter the suggestions or enter a path directly.
+  Comparisons accept JSON values. No model runs until an Agent step is reached.
 - **Agent** uses the prompt and target profile saved on the node. To route into a
   different profile, add the owner’s profile name to the target’s `config.yaml`
   under `workflows.allow_from`. For the default owner, use

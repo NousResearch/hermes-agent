@@ -66,3 +66,47 @@ it('tests an unsaved graph through the selected approval, then saves it', async 
     query.clear()
   }
 })
+
+it('offers captured upstream fields in If and Switch without selecting the run in history', async () => {
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const rule = { path: 'payload.old', op: 'eq' as const, value: true }
+  const graph: Workflow = { id: 'workflow', name: 'Example workflow', scenario: { version: 1, steps: [
+    { id: 'trigger', kind: 'trigger', config: {} },
+    { id: 'enrich', kind: 'script', config: { title: 'Enrich' } },
+    { id: 'filter', kind: 'if', config: { ...rule, title: 'Filter' } },
+    { id: 'route', kind: 'switch', config: { title: 'Route', cases: [{ ...rule, id: 'match' }] } }
+  ], edges: [
+    { source: 'trigger', target: 'enrich', sourceHandle: 'out' },
+    { source: 'enrich', target: 'filter', sourceHandle: 'out' },
+    { source: 'filter', target: 'route', sourceHandle: 'true' }
+  ] } }
+  const run: Run = { id: 'captured', status: 'completed', source: 'webhook', definition: graph, created: 1,
+    payload: { kind: 'job' }, nodes: { enrich: { status: 'done', output: { isApplication: true } } } }
+  request.mockImplementation(async ({ path }) => {
+    const route = path.split('?')[0]
+    if (route === '/api/workflows') return [graph]
+    return route.endsWith(`/${run.id}`) ? run : [run]
+  })
+  const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
+  try {
+    fireEvent.click(await screen.findByRole('button', { name: 'Example workflow' }))
+    fireEvent.click(screen.getByRole('button', { name: /Filter\s*If/i }))
+    const field = screen.getByRole('combobox', { name: 'Data path' })
+    fireEvent.focus(field)
+    expect(await screen.findByRole('option', { name: /inputs\.enrich\.isApplication/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole('option', { name: /inputs\.enrich\.isApplication/ }))
+    expect((field as HTMLInputElement).value).toBe('inputs.enrich.isApplication')
+    expect((screen.getByLabelText('Run to inspect') as HTMLSelectElement).value).toBe('')
+
+    fireEvent.click(screen.getByRole('button', { name: /Route\s*Switch/i }))
+    const switchField = screen.getByRole('combobox', { name: 'Data path' })
+    fireEvent.focus(switchField)
+    expect(await screen.findByRole('option', { name: /outputs\.enrich\.isApplication/ })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: /inputs\.enrich\.isApplication/ })).toBeNull()
+    fireEvent.change(switchField, { target: { value: 'outputs.enrich.custom' } })
+    expect((switchField as HTMLInputElement).value).toBe('outputs.enrich.custom')
+  } finally {
+    view.unmount()
+    query.clear()
+  }
+})

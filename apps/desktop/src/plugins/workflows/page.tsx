@@ -8,7 +8,7 @@ import { addStep, KIND_LABEL, newWorkflow, ports, position, type Run, type Scrip
   type StepKind, type TestPin, type TestPins, type Workflow } from './model'
 import { Connections } from './connections'
 import { ExecutionControls } from './execution-controls'
-import { RunPanel, useWorkflowRun } from './run-panel'
+import { RunPanel, useWorkflowRuns } from './run-panel'
 import { StepTest } from './step-test'
 
 interface PageProps { connection: string; profile: string }
@@ -38,7 +38,7 @@ export function WorkflowPage({ connection, profile }: PageProps) {
   const scenario = draft?.scenario
   const step = scenario?.steps.find(item => item.id === selection)
   const saved = collection.data?.some(item => item.id === draft?.id)
-  const result = useWorkflowRun(connection, profile, request, runId)
+  const runs = useWorkflowRuns(connection, profile, request, draft?.id, runId, step?.kind)
 
   const report = (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure))
   const choose = setSelection
@@ -187,9 +187,10 @@ export function WorkflowPage({ connection, profile }: PageProps) {
         </div>
         <div className={step?.kind === 'script' ? 'workflows-graph workflows-script-layout' : 'workflows-graph'}>
           <Canvas scenario={scenario} selection={selection} choose={choose}
-            run={result.data}
+            run={runs.run}
             move={(id, at) => graph(value => ({ ...value, steps: value.steps.map(item => item.id === id ? { ...item, position: at } : item) }))} />
           {step && <Inspector key={`${draft.id}:${step.id}`} step={step} busy={busy} save={() => void perform(save)}
+            edges={scenario.edges} exampleRun={runs.example} testPayload={payload} pins={pins}
             importScript={() => void perform(async () => {
               const code = await request<ScriptSource>(`/${draft.id}/scripts/${step.id}`)
               graph(value => ({
@@ -207,7 +208,7 @@ export function WorkflowPage({ connection, profile }: PageProps) {
             choose(scenario.steps.find(item => item.kind === 'trigger')!.id)
           }} />}
         </div>
-        {step && <StepTest key={`${draft.id}:${step.id}`} step={step} run={result.data}
+        {step && <StepTest key={`${draft.id}:${step.id}`} step={step} run={runs.run}
           pin={Object.hasOwn(pins, step.id) ? pins[step.id] : undefined} disabled={busy}
           error={testError?.through === step.id ? testError.message : undefined}
           test={() => test(step.id)} changePin={pin => pinStep(step.id, pin)} />}
@@ -221,8 +222,8 @@ export function WorkflowPage({ connection, profile }: PageProps) {
               setSchedule('')
               setNotice(`Created scheduled job “${job.name}”`)
           }) } : undefined} />
-        <RunPanel connection={connection} profile={profile} workflow={draft.id} request={request}
-          runId={runId} run={result.data} runError={result.error} refresh={result.refetch} select={setRunId}
+        <RunPanel connection={connection} history={runs.history} request={request}
+          runId={runId} run={runs.run} runError={runs.runError} refresh={runs.refresh} select={setRunId}
           loadTestData={loadTestData} report={report} />
       </section>}
     </div>

@@ -31,7 +31,7 @@
 
 .workflows-page label { display: grid; align-content: start; gap: .375rem; font-size: .875rem; min-width: 0; }
 .workflows-page small { color: var(--ui-text-tertiary); }
-.workflows-page :is(input, select, textarea, button) {
+.workflows-page :is(input, select, textarea, button:not(.workflows-path-field *)) {
   min-block-size: 2.25rem;
   max-inline-size: 100%;
   border: 1px solid var(--dt-border);
@@ -40,11 +40,11 @@
   padding: .375rem .625rem;
   color: inherit;
 }
-.workflows-page :is(input, select, textarea):focus-visible, .workflows-page button:focus-visible {
+.workflows-page :is(input, select, textarea, button:not(.workflows-path-field *)):focus-visible {
   outline: 2px solid var(--dt-ring);
   outline-offset: 2px;
 }
-.workflows-page button:hover:not(:disabled), .workflows-page button[aria-pressed=true] {
+.workflows-page button:is(:hover:not(:disabled), [aria-pressed=true]):not(.workflows-path-field *) {
   border-color: var(--dt-ring);
   background: var(--dt-accent);
 }
@@ -111,6 +111,10 @@
 .workflows-wire span { position: absolute; left: 50%; top: -10px; padding-inline: 3px; font-size: .72rem; background: var(--dt-background); }
 .workflows-inspector { max-height: min(60vh, 620px); overflow: auto; padding: 2px 5px; }
 .workflows-inspector :is(input, textarea, select) { width: 100%; }
+.workflows-path-field { display: grid; min-width: 0; gap: .375rem; }
+.workflows-page .workflows-path-field input { padding-inline-end: 1.875rem; }
+.workflows-page fieldset .workflows-path-field label { margin-block-end: 0; }
+.workflows-page fieldset .workflows-path-field { margin-block-end: .375rem; }
 .workflows-panel {
   display: grid;
   min-width: 0;

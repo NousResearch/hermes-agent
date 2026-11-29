@@ -2,13 +2,12 @@ import { host, useQuery } from '@hermes/plugin-sdk'
 import { useState } from 'react'
 
 import type { WorkflowRequest } from './api'
-import { type Run, type RunSummary, stepOutcome, stepTitle } from './model'
+import { type Run, type RunSummary, type StepKind, stepOutcome, stepTitle } from './model'
 
 interface RunPanelProps {
   connection: string
-  profile: string
-  workflow: string
   request: WorkflowRequest
+  history: ReturnType<typeof useWorkflowRuns>['history']
   runId: string
   run?: Run
   runError?: Error | null
@@ -20,26 +19,32 @@ interface RunPanelProps {
 
 const FINISHED = new Set(['completed', 'failed', 'cancelled', 'interrupted'])
 
-/** Poll the selected run once for the canvas inspector and the history panel. */
-export function useWorkflowRun(connection: string, profile: string, request: WorkflowRequest, id: string) {
-  return useQuery<Run>({
-    enabled: Boolean(id),
-    queryKey: ['workflows', connection, profile, 'run', id],
-    queryFn: () => request(`/runs/${id}`),
-    refetchInterval: query => query.state.data && FINISHED.has(query.state.data.status) ? false : 1200
-  })
-}
-
-/** Read durable run history and apply controls to the selected run. */
-export function RunPanel({ connection, profile, workflow, request, runId, run, runError, refresh,
-  select, loadTestData, report }: RunPanelProps) {
-  const [busy, setBusy] = useState(false)
+/** Share the selected run and use the latest one as an example when editing a condition. */
+export function useWorkflowRuns(connection: string, profile: string, request: WorkflowRequest,
+  workflow: string | undefined, selected: string, kind?: StepKind) {
   const scope = ['workflows', connection, profile]
   const history = useQuery<RunSummary[]>({
+    enabled: Boolean(workflow),
     queryKey: [...scope, 'history', workflow],
     queryFn: () => request(`/${workflow}/runs`),
     refetchInterval: 3000
   })
+  const latest = kind === 'if' || kind === 'switch' ? history.data?.[0]?.id : undefined
+  const id = selected || latest || ''
+  const detail = useQuery<Run>({
+    enabled: Boolean(id),
+    queryKey: [...scope, 'run', id],
+    queryFn: () => request(`/runs/${id}`),
+    refetchInterval: query => query.state.data && FINISHED.has(query.state.data.status) ? false : 1200
+  })
+  return { history, example: detail.data, run: selected ? detail.data : undefined,
+    runError: selected ? detail.error : null, refresh: detail.refetch }
+}
+
+/** Read durable run history and apply controls to the selected run. */
+export function RunPanel({ connection, request, history, runId, run, runError, refresh,
+  select, loadTestData, report }: RunPanelProps) {
+  const [busy, setBusy] = useState(false)
 
   /** Apply a control request and refresh both the selected run and its history row. */
   async function control(action: string, step?: string) {

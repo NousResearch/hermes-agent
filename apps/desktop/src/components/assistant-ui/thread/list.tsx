@@ -50,7 +50,7 @@ import { responseMessageRole, ResponseMessages } from './response-group'
 import { holdSessionSwitching } from './session-switching'
 import { resolveShowEarlierAction, shouldAutoShowEarlier, useTranscriptWindow } from './transcript-window'
 import { useMessagesBelow } from './use-messages-below'
-import { useStickyPromptClip } from './use-sticky-prompt-clip'
+import { STICKY_PROMPT_CLIP_REMEASURE_EVENT, useStickyPromptClip } from './use-sticky-prompt-clip'
 import { useTimelineReveal } from './use-timeline-reveal'
 import { useWheelScrollHoverRest } from './use-wheel-scroll-hover-rest'
 
@@ -965,6 +965,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         !hasTranscriptTextSelection(el)
       ) {
         el.scrollTop = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, nextResizeMetrics)
+        el.dispatchEvent(new Event(STICKY_PROMPT_CLIP_REMEASURE_EVENT))
       }
 
       previousResizeMetrics = nextResizeMetrics
@@ -1109,6 +1110,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     const applyTarget = (node: HTMLElement) => {
       node.scrollTop = threadScrollTargetTop(target, node)
       ownScrollTop = node.scrollTop
+      node.dispatchEvent(new Event(STICKY_PROMPT_CLIP_REMEASURE_EVENT))
     }
 
     applyRestoreRef.current = () => {

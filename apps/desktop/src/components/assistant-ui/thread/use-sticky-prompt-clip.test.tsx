@@ -15,6 +15,8 @@ it('clips only visible covered siblings, follows resize, and releases styles and
   const viewport = window.document.createElement('div')
   const content = window.document.createElement('div')
   viewport.append(content)
+  // jsdom keeps a stale computed style for a detached element.
+  window.document.body.append(viewport)
   vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(rect(0, 500))
 
   const makeGroup = () => {
@@ -24,6 +26,7 @@ it('clips only visible covered siblings, follows resize, and releases styles and
     editor.style.display = 'contents'
     const prompt = window.document.createElement('div')
     prompt.dataset.slot = 'aui_user-message-root'
+    prompt.style.position = 'sticky'
     prompt.style.top = '5px'
     const attachments = window.document.createElement('div')
     const reply = window.document.createElement('div')
@@ -127,8 +130,8 @@ it('clips only visible covered siblings, follows resize, and releases styles and
   expect(disconnect).not.toHaveBeenCalled()
 
   visible.promptRect.mockReturnValue(rect(5, 120))
+  // No frame runs here: the delivery itself must fix the clip before paint.
   act(() => resize([], {} as ResizeObserver))
-  flush()
   expect(visible.reply.style.getPropertyValue('--sticky-prompt-clip')).toBe('135px')
 
   visible.promptRect.mockReturnValue(rect(80, 120))
@@ -141,6 +144,12 @@ it('clips only visible covered siblings, follows resize, and releases styles and
   act(() => viewport.dispatchEvent(new Event('scroll')))
   flush()
   expect(visible.reply.hasAttribute('data-sticky-prompt-clip')).toBe(true)
+
+  // HUD prompts, agent deliveries and process notes keep the slot and inset but are static.
+  visible.prompt.style.position = 'static'
+  act(() => resize([], {} as ResizeObserver))
+  expect(visible.reply.hasAttribute('data-sticky-prompt-clip')).toBe(false)
+
   rerender({ ...options, paneVisible: false })
   expect(visible.reply.style.getPropertyValue('--sticky-prompt-clip')).toBe('')
   expect(disconnect).toHaveBeenCalledTimes(2)
@@ -157,6 +166,7 @@ it('publishes the edge of a prompt at rest, and withdraws it while the prompt is
   group.dataset.slot = 'aui_message-group'
   const prompt = window.document.createElement('div')
   prompt.dataset.slot = 'aui_user-message-root'
+  prompt.style.position = 'sticky'
   prompt.style.top = '48px'
   const reply = window.document.createElement('div')
   group.append(prompt, reply)

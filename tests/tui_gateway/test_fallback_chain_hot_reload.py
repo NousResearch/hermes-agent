@@ -84,8 +84,14 @@ def test_torn_config_keeps_the_last_known_good_chain_but_removal_still_applies(m
     assert agent._fallback_chain == []
     assert agent._fallback_model is None
 
-    # While a cooldown holds the agent on an activated fallback, the sync leaves the chain alone.
+    # While a cooldown holds the agent on an activated fallback, the sync still applies config
+    # edits. Removal must take effect so turn start never revives a route the operator removed.
     agent._fallback_chain, agent._fallback_activated = list(FALLBACK), True
+    agent._fallback_model = FALLBACK[0]
+    agent._fallback_index = 1
     agent._rate_limited_until = time.monotonic() + 600
     _admit_turn(monkeypatch, tmp_path, session, "model:\n  provider: openai\n")
-    assert agent._fallback_chain == FALLBACK
+    assert agent._fallback_chain == []
+    assert agent._fallback_model is None
+    assert agent._fallback_index == 1
+    assert agent._fallback_activated is True

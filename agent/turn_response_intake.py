@@ -249,4 +249,7 @@ def normalize_model_response(
     if hasattr(agent, "_codex_incomplete_retries"):
         agent._codex_incomplete_retries = 0
         agent._codex_reasoning_only_streak = 0
+    if (content or "").strip() or assistant_message.tool_calls:
+        from agent.fallback_cooldown import confirm_primary_recovery
+        confirm_primary_recovery(agent)
     return _verdict("fallthrough")

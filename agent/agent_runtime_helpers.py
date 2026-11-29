@@ -965,6 +965,34 @@ def _primary_quota_reopened_early(agent, primary_provider, primary_model, matche
         return False
 
 
+def _reconsider_active_fallback(agent) -> None:
+    """Use current config order, not the cursor left by the last turn's failure walk."""
+    from agent.fallback_cooldown import NoEligibleFallback, _is_entitlement_rejected
+    from hermes_cli.chat_catalog import is_known_non_chat_model
+    active = getattr(agent, "_active_fallback_entry", None)
+    if not getattr(agent, "_provider_fallback_active", False) or active is None:
+        return  # temporary model binding, not a configured fallback
+    chain = agent._fallback_chain
+    before = next((i for i, entry in enumerate(chain) if entry == active), len(chain))
+    active_in_chain = before < len(chain)
+    pool = getattr(agent, "_credential_pool", None)
+    from agent.credential_pool import credential_pool_matches_provider
+    pool_matches_active = pool is not None and credential_pool_matches_provider(
+        pool, agent.provider, base_url=getattr(agent, "base_url", "")
+    )
+    active_eligible = active_in_chain and not (
+        _is_entitlement_rejected(agent, agent.provider, agent.model)
+        or is_known_non_chat_model(agent.model)
+        or (pool_matches_active and pool.has_credentials() and not pool.has_available(model=agent.model))
+    )
+    agent._fallback_index = 0
+    if agent._try_activate_fallback(turn_start_before=before if active_eligible else len(chain)):
+        return
+    if not active_in_chain or not chain:
+        raise NoEligibleFallback("The primary is unavailable and no configured fallback is eligible yet.")
+    agent._fallback_index = before + 1
+
+
 def restore_primary_runtime(agent) -> bool:
     """Restore the primary runtime at the start of a new turn so fallback stays turn-scoped
     (long-lived CLI agents and the gateway's cached agents)."""
@@ -984,7 +1012,8 @@ def restore_primary_runtime(agent) -> bool:
         or is_known_non_chat_model(primary_model)
     ):
         # Unentitled (#106475) or already known non-chat: restoring would announce a recovery
-        # that was never verified and re-fail every turn. Stay on the fallback.
+        # that was never verified and re-fail every turn.
+        _reconsider_active_fallback(agent)
         return False
     primary_runtime_base_url = str((rt or {}).get("base_url") or "")
 
@@ -999,11 +1028,13 @@ def restore_primary_runtime(agent) -> bool:
     if _primary_quota_reopened_early(agent, primary_provider, primary_model, _matches_primary, _load_primary_pool):
         agent._rate_limited_until = 0
     if getattr(agent, "_rate_limited_until", 0) > time.monotonic():
-        return False  # primary still in rate-limit cooldown, stay on fallback
+        _reconsider_active_fallback(agent)
+        return False
     blocked, prefetched_pool, prefetched = _primary_reset_gate_blocks(
         agent, rt, primary_provider, primary_runtime_base_url, _matches_primary, _load_primary_pool
     )
     if blocked:
+        _reconsider_active_fallback(agent)
         return False
     agent._restore_wait_logged = False
     fallback_route = getattr(agent, "_provider_fallback_route", None)
@@ -1016,12 +1047,14 @@ def restore_primary_runtime(agent) -> bool:
         reinstall_primary_runtime(
             agent, rt, primary_provider, primary_model, _matches_primary, _load_primary_pool, prefetched_pool, prefetched,
         )
-        logger.info("Primary runtime restored for new turn: %s (%s)", agent.model, agent.provider)
+        logger.debug("Primary runtime selected for new turn: %s (%s)", agent.model, agent.provider)
         agent._provider_fallback_active = False
         agent._provider_fallback_route = None
+        agent._active_fallback_entry = None
         if provider_fallback_active:
-            from agent.fallback_notice import announce_primary_restored
-            announce_primary_restored(agent, previous_model, previous_provider)
+            agent._pending_primary_recovery = (previous_model, previous_provider)
+        else:
+            agent._rate_limit_backoff_count = 0
         return True
     except Exception as e:
         logger.warning("Failed to restore primary runtime: %s", e)

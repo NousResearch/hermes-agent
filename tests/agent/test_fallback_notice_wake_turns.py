@@ -24,7 +24,9 @@ class _Provider(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if body.get("model") == "primary-model":
+        model = body.get("model")
+        self.server.inference_calls.append(model)
+        if model == "primary-model" and not self.server.primary_available:
             data = json.dumps({"error": {"message": "Insufficient credits", "type": "billing_error",
                                          "code": "insufficient_quota"}}).encode()
             self.send_response(402)
@@ -48,6 +50,8 @@ class _Provider(BaseHTTPRequestHandler):
 @pytest.fixture
 def agent_and_notices():
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Provider)
+    server.inference_calls = []
+    server.primary_available = False
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}/v1"
     shown = []
@@ -59,7 +63,7 @@ def agent_and_notices():
         status_callback=lambda kind, text: shown.append(str(text)),
     )
     agent.compression_enabled = False
-    yield agent, shown
+    yield agent, shown, server
     server.shutdown()
     server.server_close()
 
@@ -73,7 +77,7 @@ def _turn(agent, shown, kind=None):
 
 
 def test_wake_turns_stay_quiet_and_the_next_user_turn_discloses_the_fallback(agent_and_notices):
-    agent, shown = agent_and_notices
+    agent, shown, _ = agent_and_notices
     assert _turn(agent, shown, WAKE) == []
     assert _turn(agent, shown, WAKE) == []
     # The quota cooldown keeps the backup serving: the user's turn is told before it runs, once.
@@ -83,7 +87,7 @@ def test_wake_turns_stay_quiet_and_the_next_user_turn_discloses_the_fallback(age
 
 
 def test_wake_turn_after_cooldown_posts_no_restore_or_switch_chatter(agent_and_notices):
-    agent, shown = agent_and_notices
+    agent, shown, _ = agent_and_notices
     assert _turn(agent, shown, WAKE) == []
     agent._rate_limited_until = 0  # cooldown over: the next turn retries the (still failing) primary
     assert _turn(agent, shown, WAKE) == []
@@ -92,3 +96,33 @@ def test_wake_turn_after_cooldown_posts_no_restore_or_switch_chatter(agent_and_n
     # it never saw.
     notices = _turn(agent, shown)
     assert len(notices) == 1 and notices[0].startswith("⚠️ Model fallback")
+
+
+def test_primary_recovery_requires_a_usable_reply(agent_and_notices):
+    agent, shown, server = agent_and_notices
+    _turn(agent, shown)
+    agent._rate_limited_until = 0
+    notices = _turn(agent, shown)
+    assert not any("Primary model restored" in notice for notice in notices)
+    assert agent._rate_limit_backoff_count == 2
+    agent._rate_limited_until = 0
+    server.primary_available = True
+    server.inference_calls.clear()
+    notices = _turn(agent, shown)
+    assert server.inference_calls == ["primary-model"]
+    assert len(notices) == 1 and "Primary model restored" in notices[0]
+    assert agent._rate_limit_backoff_count == 0
+
+
+def test_removed_active_fallback_is_not_called(agent_and_notices):
+    from gateway.run import GatewayRunner
+
+    agent, shown, server = agent_and_notices
+    _turn(agent, shown)
+    assert server.inference_calls[-1] == "backup-model"
+    GatewayRunner._apply_fallback_chain_to_agent(agent, [])
+    server.inference_calls.clear()
+    result = agent.run_conversation("new request", conversation_history=[])
+    assert result["failed"] and result["api_calls"] == 0
+    assert "no configured fallback is eligible" in result["error"]
+    assert server.inference_calls == []

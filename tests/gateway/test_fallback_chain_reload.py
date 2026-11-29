@@ -48,8 +48,8 @@ def test_refresh_fallback_model_rereads_config(tmp_path, monkeypatch):
     assert runner._fallback_model == updated
 
 
-def test_apply_fallback_chain_skips_while_cooldown_holds_fallback():
-    """Do not clobber a live fallback activation during its cooldown window."""
+def test_apply_fallback_chain_reloads_while_cooldown_holds_fallback():
+    """Expose removal to turn-start selection without changing the live runtime here."""
     from gateway.run import GatewayRunner
 
     live = [{"provider": "deepseek", "model": "deepseek-v4-flash"}]
@@ -60,12 +60,10 @@ def test_apply_fallback_chain_skips_while_cooldown_holds_fallback():
         _fallback_activated=True,
         _rate_limited_until=time.monotonic() + 30,
     )
-    GatewayRunner._apply_fallback_chain_to_agent(
-        agent,
-        [{"provider": "openrouter", "model": "anthropic/claude-sonnet-4.6"}],
-    )
+    updated = [{"provider": "openrouter", "model": "anthropic/claude-sonnet-4.6"}]
+    GatewayRunner._apply_fallback_chain_to_agent(agent, updated)
 
-    assert agent._fallback_chain == live
+    assert agent._fallback_chain == updated
     assert agent._fallback_index == 1
     assert agent._fallback_activated is True
 

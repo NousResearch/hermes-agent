@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import time
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
@@ -758,19 +757,12 @@ class GatewayConfigLoadersMixin:
     def _apply_fallback_chain_to_agent(agent: Any, chain: list | None) -> None:
         """Keep a cached agent's fallback chain aligned with current config.
 
-        Skips the rewrite while a cooldown holds the agent on an activated fallback provider
-        (``restore_primary_runtime`` owns that lifecycle); otherwise replaces the chain so
-        mid-uptime ``fallback_providers`` edits apply without a restart.
-
-        When primary is active (or cooldown expired), replace the chain so mid-uptime ``fallback_providers``
-        edits take effect without requiring a gateway restart (#60955).
+        Refresh even during a primary cooldown: turn start reconciles the active entry and
+        cursor against the new list without reviving a route the operator just removed.
         """
         if agent is None:
             return
         new_chain = list(chain or [])
-        rate_limited_until = getattr(agent, "_rate_limited_until", 0) or 0
-        if getattr(agent, "_fallback_activated", False) and rate_limited_until > time.monotonic():
-            return
         old_chain = list(getattr(agent, "_fallback_chain", []) or [])
         agent._fallback_chain = new_chain
         agent._fallback_model = new_chain[0] if new_chain else None

@@ -10,6 +10,21 @@ logger = logging.getLogger(__name__)
 
 _RATE_LIMIT_FAILOVER_REASONS = frozenset({FailoverReason.rate_limit, FailoverReason.billing, FailoverReason.upstream_rate_limit})
 
+class NoEligibleFallback(RuntimeError):
+    """The primary is blocked and no configured fallback can start this turn."""
+
+
+def confirm_primary_recovery(agent) -> None:
+    """A newly bound primary is only eligible; a usable reply proves it recovered."""
+    previous = getattr(agent, "_pending_primary_recovery", None)
+    if not isinstance(previous, tuple) or not _on_primary_route(agent):
+        return
+    agent._pending_primary_recovery = None
+    agent._rate_limit_backoff_count = 0
+    from agent.fallback_notice import announce_primary_restored
+    announce_primary_restored(agent, *previous)
+
+
 
 def _provider_reset_delay(reset_at) -> float | None:
     """Seconds until the provider-declared reset, or None when missing/invalid/expired."""

@@ -1706,6 +1706,7 @@ def _run_conversation_turn(
     agent._hold_stream = bool(agent._held_transforms)
 
     # Per-turn setup: build_turn_context mutates ``agent`` and returns the locals the loop reads.
+    from agent.fallback_cooldown import NoEligibleFallback
     try:
         _ctx = build_turn_context(
             agent, user_message, system_message, conversation_history, task_id,
@@ -1728,6 +1729,9 @@ def _run_conversation_turn(
         )
     except PreflightCompressionTimedOut as _preflight_timeout_exc:
         return _preflight_timeout_result(agent, _preflight_timeout_exc, conversation_history)
+    except NoEligibleFallback as exc:
+        return dict(final_response=str(exc), error=str(exc), failed=True, completed=False,
+                    api_calls=0, messages=list(conversation_history or []))
     # Voice turns may run on auxiliary.voice_chat: bound after the prompt/row/compaction were settled
     # against the main model, undone in finalize_turn (and run_conversation's finally on early exits).
     from agent.voice_turn_route import begin_voice_turn_route

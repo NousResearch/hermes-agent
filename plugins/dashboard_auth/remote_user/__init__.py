@@ -55,6 +55,12 @@ Proxy best practices (see the web-dashboard docs for Apache + nginx examples):
     until it reaches a trusted proxy. This provider therefore decides trust
     from the actual socket peer (``request.client.host``), not from any
     forwarded header.
+  * A proxy on the SAME host is trusted by uvicorn itself: loopback is always
+    in its forwarded-allow list, so when that proxy sends ``X-Forwarded-For``,
+    ``request.client`` becomes the end client and every peer check here
+    declines — fail closed, but silently signed out. Run the proxy off-loopback
+    or stop it setting that header; the registration warning only covers
+    proxies also listed in ``dashboard.trusted_proxies``.
   * The proxy must OVERWRITE (not append) the identity header — strip any
     inbound value a client could have set, then set it from the authenticated
     user (Apache: ``RequestHeader unset X-Remote-User`` then ``set ...`` from

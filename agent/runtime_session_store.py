@@ -317,7 +317,12 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             if self.failure:
                 raise WorkerPersistenceError(self.failure)
             if self.journal['pending']:
-                raise WorkerPersistenceError('pending_receipt')
+                # A pending entry is a write whose ACK was lost, not a refusal: it is still
+                # durable in the journal, ``worker.persist`` resolves the same sequence to the
+                # same receipt, and only then may this call append its own. Refusing here made
+                # one slow owner reply brick the store for the rest of the process, which is how
+                # a lost ACK crashed an otherwise finished turn AND blocked its own recovery.
+                self.retry_pending()
             entry = {'sequence': self.journal['next_sequence'], 'operation': operation, 'payload': payload}
             candidate = json.loads(json.dumps(self.journal))
             candidate['pending'].append(json.loads(json.dumps(entry, allow_nan=False)))
@@ -343,6 +348,14 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                     self.scope = candidate['scope']
                     self.journal = candidate
                     results.append(result)
+            except TimeoutError:
+                # The owner can still commit a request whose reply outlived the receive budget,
+                # and a retry of the same sequence resolves to that same receipt. So a timeout is
+                # a transient loss, not a broken store: leave the entry pending for an exact
+                # retry. Latching ``failure`` here was unrecoverable (nothing in a turn clears
+                # it), so every later call failed too — including the turn-lease acquire that
+                # ``recover_failed_kanban_turns`` needs to save the turn.
+                raise
             except Exception as exc:
                 self.failure = str(exc)
                 raise
@@ -413,7 +426,10 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             if self.failure:
                 raise WorkerPersistenceError(self.failure)
             if self.journal['pending']:
-                raise WorkerPersistenceError('pending_receipt')
+                # The last write's ACK was lost. Try the exact retry once before calling it a
+                # failure: a close-time flush is the last chance to settle the journal, not a
+                # place to refuse, and the retry resolves the original receipt.
+                self.retry_pending()
             return True
 
     def get_session_title(self, session_id):

@@ -154,6 +154,7 @@ def main():
 
 
 def _submit():
+    from hermes_cli.gateway_client import GatewayClientError
     try:
         params = {'board': os.environ['HERMES_KANBAN_BOARD'], 'task_id': os.environ['HERMES_KANBAN_TASK'],
             'run_id': int(os.environ['HERMES_KANBAN_RUN_ID']), 'claim_lock': os.environ['HERMES_KANBAN_CLAIM_LOCK']}
@@ -166,6 +167,12 @@ def _submit():
         for key in ('HERMES_SESSION_SOURCE', 'HERMES_TENANT', 'TERMINAL_CWD'):
             os.environ.pop(key, None)
         return asyncio.run(run(params, board_db))
+    except GatewayClientError as exc:
+        # ``_exit_code`` raises this for an admission the owner retained as ``unknown``: the worker
+        # lost its execution, the owner did not refuse its claim. Keeping the two apart is what
+        # makes a fleet-wide crash read as a worker loss instead of a board refusal.
+        print(f'Kanban worker lost: {exc}', file=sys.stderr)
+        return 1
     except (KeyError, ValueError, OSError) as exc:
         print(f'Kanban owner refused: {exc}', file=sys.stderr)
         return 1

@@ -491,7 +491,14 @@ def execute(frame, channel):
             # after execution.finish is a stale_generation write that fails the close-time flush.
             from agent.title_generator import wait_for_title_upgrades
             wait_for_title_upgrades()
-            store.flush_token_counts()
+            # A close-time flush asserts that the journal settled; it is not the turn's verdict.
+            # The result frame has not gone out yet, so letting this raise discarded work the turn
+            # had already finished (the owner then books the attempt ``unknown``). Pending entries
+            # stay durable in the on-disk journal for the owner to reconcile, so report the result.
+            try:
+                store.flush_token_counts()
+            except Exception:
+                logger.exception('token flush failed at turn end; reporting the result anyway')
             if result.get('final_response') is None and (result.get('interrupted') or result.get('failed')):
                 result['final_response'] = ''
             channel.send('result', result=result_frame(result))
@@ -504,11 +511,13 @@ def execute(frame, channel):
         unregister_gateway_notify(frame['route'])
         if agent is not None:
             retire_agent(agent)
-        try:
+        with contextlib.suppress(Exception):
+            # A failing close must never replace the turn's outcome: the journal is durable and the
+            # owner reconciles it, while raising here turns an accepted result into a lost worker
+            # (``managed_worker_failed`` -> admission ``unknown`` -> a card booked ``crashed``).
             store.close()
-        finally:
-            with contextlib.suppress(Exception):  # a failing socket close never replaces the turn's outcome
-                rpc.close()
+        with contextlib.suppress(Exception):  # a failing socket close never replaces the turn's outcome
+            rpc.close()
 
 
 def _construct_agent(frame, factory, policy, **kwargs):

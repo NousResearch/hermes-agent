@@ -1633,17 +1633,14 @@ def check_respawn_guard(
             conn, "task_events", task_id, success, "AND kind IN ('status', 'promoted', 'unblocked', 'reclaimed')")):
         return "recent_success"
 
-    # 4. GitHub PR URL in a recent comment — prior worker already opened a PR —
-    #    attributed to THIS card, not merely cited from a sibling's PR; unknown
-    #    authorship still counts (#111910). A sibling's own record lifts the hold only
-    #    when it was filed (run closed) BEFORE this comment: cards that handled the PR
-    #    afterwards say nothing about who spoke first, and must not de-protect the card
-    #    that opened it. An unparsable comment stamp is passed as unknown, so it anchors
-    #    (as above) but cannot be out-ordered into a lift. Exception: a handoff AFTER the
-    #    newest PR comment (operator reassign, reviewer changes_requested, review reopen)
-    #    names the profile that must now work on THAT PR — a closer or the
-    #    implementer finishing it, not a duplicate implementation. A crash/reclaim
-    #    is not a handoff, so the worker that opened the PR is still not re-spawned.
+    # 4. GitHub PR URL in a recent comment — attributed to THIS card (own publication
+    #    or a comment naming the sibling), not merely cited; unknown authorship still
+    #    anchors (#111910). A sibling's record lifts the hold only when its run closed
+    #    BEFORE the comment; a later mention proves nothing about who spoke first. An
+    #    unparsable stamp anchors but cannot be out-ordered into a lift. Exception: a
+    #    handoff AFTER the newest PR comment (operator reassign, changes_requested,
+    #    review reopen) names the profile that must now work on THAT PR — a crash or
+    #    reclaim is not a handoff, so the opener is still not re-spawned.
     pr_times = [t for t, c in _rows_since(conn, "task_comments", task_id, now - _RESPAWN_GUARD_PR_WINDOW,
                                           cols=", body", unreadable=now)  # duplicate-PR risk: fail closed
                 if _kpa.comment_anchors_active_pr(conn, task_id, _kb._lossy_text(c["body"]) or "",

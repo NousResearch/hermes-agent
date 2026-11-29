@@ -16,6 +16,7 @@ Choose the update method for the installation that is running:
 | Windows sideload MSIX | The desktop Update control and Windows App Installer. |
 | Microsoft Store package | Microsoft Store updates. |
 | macOS bundled app | The desktop Update control, through `electron-updater`. |
+| Linux bundled AppImage | The desktop Update control, through `electron-updater` (`AppImageUpdater`). |
 | Docker image | Pull the chosen image and recreate the container with the same data mount. |
 | Nix | Update the flake/profile and rebuild. |
 | Termux APT | `pkg update`, then `pkg upgrade hermes-agent`. |
@@ -69,10 +70,13 @@ is baked into the package (see below).
 ### Bundled desktop updates
 
 Packaged desktop bundles require **macOS 13 Ventura or later on Apple Silicon
-(`arm64`)** (`Hermes Agent.app`) or **Windows 11 22H2 or later (`10.0.22621.0`)**,
-x64 or ARM64 (both Microsoft Store and `.appinstaller` MSIX). Intel Macs and
-macOS 12 or earlier use the CLI / source installer (`install.sh`); Windows 10
-and Windows 11 earlier than 22H2 use `install.ps1` or
+(`arm64`)** (`Hermes Agent.app`), **Windows 11 22H2 or later (`10.0.22621.0`)**,
+x64 or ARM64 (both Microsoft Store and `.appinstaller` MSIX), or **Linux**
+AppImage on **Ubuntu 22.04 / Debian 12 (`glibc 2.34+`)** for `x86_64` (CUDA/ROCm
+local inference engines need `glibc 2.38+`) or **Ubuntu 24.04 / Debian 13
+(`glibc 2.38+`)** for `arm64`. Intel Macs, macOS 12 or earlier, and older/musl
+Linux systems use the CLI / source installer (`install.sh`); Windows 10 and
+Windows 11 earlier than 22H2 use `install.ps1` or
 [WSL2](../user-guide/windows-wsl-quickstart.md).
 
 On Windows, the sideload app checks the registered App Installer source. Apply
@@ -85,6 +89,14 @@ On macOS, apply downloads the signed ZIP update and waits for Squirrel.Mac to
 accept the signed app before stopping backends. Only that apply
 flow requests install and relaunch. An ordinary quit does not install a pending
 download. Download or verification failures leave backends running.
+
+On Linux, AppImage builds check their channel feed (`releases/linux/<channel>/<channel>-linux{,-arm64}.yml`)
+through `electron-updater` (`AppImageUpdater`). Apply uses the embedded blockmap
+for differential downloads, replaces the AppImage file in place, drains and
+restarts app-owned backends, and relaunches into the new version (which unpacks
+its payload to `$XDG_DATA_HOME/hermes/bundles/<version>/` and updates CLI links).
+An ordinary quit does not install a pending download, and local builds without a
+baked feed URL are replaced externally.
 
 Store packages use the Store instead of either sideload feed. A broken or
 unavailable update check must not be interpreted as "already up to date."
@@ -105,6 +117,10 @@ time. The sizes below are approximate and change between releases:
   your host architecture and apply differential block updates between releases,
   so incremental downloads are typically smaller than a fresh install, followed
   by local package deployment.
+- **Linux (AppImage):** full AppImages are ~1.88 GiB (`x86_64`) and ~1.72 GiB
+  (`arm64`). In-app updates use the AppImage's embedded blockmap for HTTP
+  range differential downloads (typically a small fraction of the full image),
+  followed by first-launch payload extraction to `$XDG_DATA_HOME/hermes/bundles/`.
 
 Stable and canary desktop bundles are separate applications. Installing canary
 does not replace stable, including on Windows with MSIX. Each application keeps

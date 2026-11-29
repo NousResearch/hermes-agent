@@ -157,10 +157,16 @@ class GatewayGoalsMixin:
             return  # the classic CLI's watchdog fires it: that CLI paints only the turns it submits
         # Both lanes below answer through this adapter: warm a Relay's egress routing first.
         prime_revived_egress(adapter, MessageEvent(text="", source=source))
+        # Under an authority the tick is admitted to its FIFO. A route that has committed no human
+        # input yet (only slash commands) gives that admission no provenance to borrow, and the
+        # authority refuses a non-internal synthetic event too: the tick runs as an internal turn
+        # there, as a /loop tick does when ``admit_route_wake`` declines.
+        internal = False
         if getattr(self, 'session_authority', None) is not None:
             from gateway.run_heartbeat_acceptance import admit_heartbeat
-            await admit_heartbeat(self, adapter, source, session_id, quick_key)
-            return
+            if await admit_heartbeat(self, adapter, source, session_id, quick_key):
+                return
+            internal = True
         if (
             self._is_session_running(quick_key)
             or quick_key in adapter._active_sessions
@@ -180,11 +186,11 @@ class GatewayGoalsMixin:
         prompt = mgr.due_prompt()
         if not prompt:
             return
-        event = self._synthetic_prompt_event(source, prompt)
+        event = self._synthetic_prompt_event(source, prompt, internal=internal)
         event.metadata["gateway_session_key"] = quick_key
         event._heartbeat_execution_started = False
-        # Provenance read by display_kind_for_event / the turn's quiet surfaces; the event stays
-        # non-internal so authorization and the emergency stop still apply.
+        # Provenance read by display_kind_for_event / the turn's quiet surfaces; without an
+        # authority the event stays non-internal so authorization and the emergency stop still apply.
         event._heartbeat_session_id = session_id
         # A pinned route skips topic recovery: no await between the idle
         # check and adapter claim. FIFO alone never wakes an idle session.
@@ -473,19 +479,6 @@ class GatewayGoalsMixin:
         if not platform_name or not chat_id:
             return  # CLI / TUI-owned loop — their own schedulers drive it.
         profile = route.get("profile") or profile
-        # The loop's OWN profile's adapter map, fail closed: ``self.adapters`` is the default profile's,
-        # so a secondary session's wakeup would inject via the default bot on a bare chat_id (a
-        # Telegram DM lands in the user's chat with the other bot).
-        adapters = self._adapters_for_profile(profile)
-        adapter = next((a for p, a in adapters.items() if p.value == platform_name), None)
-        if adapter is None:
-            if sid not in warned_no_route:
-                warned_no_route.add(sid)
-                logger.debug(
-                    "loop wakeup: no adapter for platform %r (session %s, profile %s)", platform_name, sid, profile,
-                )
-            return
-
         source = self._build_process_event_source({
             "session_key": "",
             "platform": platform_name,
@@ -496,6 +489,19 @@ class GatewayGoalsMixin:
             return
         if profile and not getattr(source, "profile", None):
             source.profile = profile  # session key + runtime scope of the injected turn
+        # The loop's OWN profile's adapter map, fail closed: ``self.adapters`` is the default profile's,
+        # so a secondary session's wakeup would inject via the default bot on a bare chat_id (a
+        # Telegram DM lands in the user's chat with the other bot). With no native adapter for the
+        # platform, the Relay fronting it answers, as ``_delivery_adapter_for`` resolves heartbeats.
+        adapter = self._adapters_for_profile(profile).get(source.platform) or self._fronting_relay(
+            source.platform, profile)
+        if adapter is None:
+            if sid not in warned_no_route:
+                warned_no_route.add(sid)
+                logger.debug(
+                    "loop wakeup: no adapter for platform %r (session %s, profile %s)", platform_name, sid, profile,
+                )
+            return
         session_key = None
         with suppress(Exception):
             session_key = self._session_key_for_source(source)

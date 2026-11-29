@@ -93,9 +93,10 @@ download. Download or verification failures leave backends running.
 On Linux, AppImage builds check their channel feed (`releases/linux/<channel>/<channel>-linux{,-arm64}.yml`)
 through `electron-updater` (`AppImageUpdater`). Apply uses the embedded blockmap
 for differential downloads, replaces the AppImage file in place, drains and
-restarts app-owned backends, and relaunches into the new version (which unpacks
-its payload to a new `$XDG_DATA_HOME/hermes/bundles/<version>-<commit>-<build time>/`
-directory and updates CLI links).
+restarts app-owned backends, and relaunches into the new version (which, when it
+runs from its FUSE mount, unpacks its `agent-payload` into a new
+`$XDG_DATA_HOME/hermes/bundles/<version>-<commit>-<build time>/` directory and
+updates CLI links).
 An ordinary quit does not install a pending download, and local builds without a
 baked feed URL are replaced externally.
 
@@ -121,7 +122,8 @@ time. The sizes below are approximate and change between releases:
 - **Linux (AppImage):** full AppImages are ~1.88 GiB (`x86_64`) and ~1.72 GiB
   (`arm64`). In-app updates use the AppImage's embedded blockmap for HTTP
   range differential downloads (typically a small fraction of the full image),
-  followed by first-launch payload extraction to `$XDG_DATA_HOME/hermes/bundles/`.
+  followed by the new build's payload copy under `$XDG_DATA_HOME/hermes/bundles/`
+  on its first FUSE-mounted launch.
 
 Stable and canary desktop bundles are separate applications. Installing canary
 does not replace stable, including on Windows with MSIX. Each application keeps

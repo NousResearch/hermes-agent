@@ -278,6 +278,10 @@ def core_version() -> str:
 _LOAD_CHECKS = frozenset({"capability probe"})
 
 
+def _report_line(text: object) -> str:
+    return "  " + str(text).replace("\r", " ").replace("\n", " ")
+
+
 def _validate_without_load(plugin_dir: str) -> None:
     """``hermes plugins validate`` for a pin capped below this core: only the load may fail."""
     run = _run(["hermes", "plugins", "validate", "--json", "--install-deps", plugin_dir],
@@ -285,10 +289,18 @@ def _validate_without_load(plugin_dir: str) -> None:
     out = os.fsdecode(run.stdout or b"")
     # The report is printed last, its "{" alone at column 0; the dependency sync may print first.
     try:
-        checks = json.loads(out[out.rfind("\n{") + 1:])["checks"]
+        report = json.loads(out[out.rfind("\n{") + 1:])
+        checks, warnings = report["checks"], report.get("warnings") or []
         failed = [check["name"] for check in checks if not check["ok"]]
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, AttributeError):
         raise EntryRejected("hermes plugins validate gave no readable report") from None
+    # The report the plain run prints, for the reviewer: caution scan findings pass admission and
+    # are read here. Details are plugin-controlled, so each stays on one indented line and can
+    # never start a workflow command.
+    for check in checks:
+        print(_report_line(f"{'✓' if check['ok'] else '✗'} {check['name']} — {check.get('detail') or ''}"))
+    for warning in warnings:
+        print(_report_line(f"⚠ {warning}"))
     static = [str(name).replace("\n", " ") for name in failed if name not in _LOAD_CHECKS]
     if static:
         raise EntryRejected(f"hermes plugins validate failed: {', '.join(static)}")

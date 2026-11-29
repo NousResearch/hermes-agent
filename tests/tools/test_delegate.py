@@ -973,10 +973,10 @@ class TestDelegationCredentialResolution(unittest.TestCase):
         self.assertEqual(creds["model"], "deepseek-v4-pro-CEER")
         self.assertEqual(creds["base_url"], "https://api.crof.ai/v1")
         self.assertEqual(creds["api_key"], "crof-key-abc")
-        # Verify resolve_runtime_provider was called with the configured name
-        mock_resolve.assert_called_once_with(
-            requested="crof.ai", target_model="deepseek-v4-pro-CEER"
-        )
+        # The configured name, not the generic runtime type, must reach the resolver.
+        mock_resolve.assert_called_once()
+        self.assertEqual(mock_resolve.call_args.kwargs["requested"], "crof.ai")
+        self.assertEqual(mock_resolve.call_args.kwargs["target_model"], "deepseek-v4-pro-CEER")
 
 class TestDelegationProviderIntegration(unittest.TestCase):
     """Integration tests: delegation config → _run_single_child → AIAgent construction."""

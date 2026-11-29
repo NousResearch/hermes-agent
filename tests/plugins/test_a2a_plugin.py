@@ -727,6 +727,22 @@ class TestReplyCapture:
         finally:
             adapter._pop_pending("task-fail")
 
+    def test_on_processing_complete_resolves_filtered_as_cancelled(self):
+        from gateway.platforms.event import ProcessingOutcome
+
+        adapter = _bare_adapter()
+        fut = adapter._add_pending("task-filtered", "ctx-filtered")
+        event = SimpleNamespace(message_id="task-filtered")
+
+        async def run():
+            await adapter.on_processing_complete(event, ProcessingOutcome.FILTERED)
+
+        try:
+            asyncio.run(run())
+            assert fut.result(timeout=0) == (protocol.STATE_CANCELED, "")
+        finally:
+            adapter._pop_pending("task-filtered")
+
     def test_on_processing_complete_does_not_clobber_reply(self):
         from gateway.platforms.event import ProcessingOutcome
 

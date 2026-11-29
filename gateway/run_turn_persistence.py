@@ -730,8 +730,6 @@ class GatewayTurnPersistenceMixin:
             event, source, session_entry, session_key, run_generation,
             agent_result, agent_messages, response, footer_line, intentional_silence,
         )
-        if (delivered or agent_result.get("already_sent")) and not intentional_silence:
-            self._note_bot_reply(source)
         if isinstance(agent_result.get("usage_limit"), dict):
             self._schedule_usage_limit_offer(event, agent_result["usage_limit"], session_key=session_key,
                                              generation=run_generation)
@@ -826,9 +824,13 @@ class GatewayTurnPersistenceMixin:
                 except Exception as _e:
                     logger.debug("trailing footer send failed: %s", _e)
             # Return None so the body isn't sent twice; stash the delivered text on the event for the
-            # /loop and /goal hooks that read the return value.
+            # /loop and /goal hooks that read the return value. Completion acknowledgements require
+            # a confirmed stream delivery: an uncertain timeout is ledgered above, not called success.
             with suppress(Exception):
                 event._streamed_final_response = str(response or "")
+                event._streamed_final_delivery_confirmed = bool(
+                    response and not agent_result.get("delivery_uncertain")
+                )
             return None
 
         return response

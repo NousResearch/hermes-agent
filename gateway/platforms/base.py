@@ -446,7 +446,7 @@ from gateway.platforms.base_exec_approval import (
     card_shows_whole_command, render_exec_approval)
 from gateway.platforms.base_streaming_tts import (
     AudioFormat, StreamingTTSHandle, streaming_tts_should_skip_whole_file, streaming_tts_turn_key)
-from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
+from gateway.platforms.event import FILTERED, FilteredResult, MessageEvent, MessageType, ProcessingOutcome
 from gateway.warning_notifications import diagnostic_wake_muted
 from hermes_cli.observability.shared_metrics_gateway import records_delivery, stop_reply_clock
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, SECRET_CACHE_STORES
@@ -1717,8 +1717,11 @@ _RETRYABLE_ERROR_PATTERNS = (
     "connecterror", "connectionerror", "connectionreset", "connectionrefused", "connecttimeout",
     "network", "broken pipe", "remotedisconnected", "eoferror")
 
-# Handler result: str (reply), ``EphemeralReply`` (auto-delete) or None (already delivered).
-MessageHandler = Callable[[MessageEvent], Awaitable[Optional[Union[str, "EphemeralReply"]]]]
+# Handler result: str (reply), ``EphemeralReply`` (auto-delete), ``FILTERED`` (deliberate
+# ingress drop) or None (already delivered / intentionally silent).
+MessageHandler = Callable[
+    [MessageEvent], Awaitable[Optional[Union[str, "EphemeralReply", FilteredResult]]]
+]
 
 
 def resolve_channel_prompt(config_extra: dict, channel_id: str, parent_id: str | None = None) -> str | None:
@@ -3409,6 +3412,24 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         except Exception as e:
             logger.warning("[%s] %s hook failed: %s", self.name, hook_name, e)
 
+    async def _complete_queued_terminal_event(
+        self, event: MessageEvent, outcome: ProcessingOutcome,
+    ) -> None:
+        """Settle an in-band queued turn against the terminal reply's actual delivery result."""
+        terminal_event = event._queued_terminal_event
+        if terminal_event is None:
+            return
+        terminal_source = event._queued_terminal_source or terminal_event.source
+        try:
+            from gateway.run_turn_followup_ack import _run_followup_processing_hook
+            intake_adapter = getattr(self.gateway_runner, "_intake_adapter_for", None)
+            terminal_adapter = intake_adapter(terminal_source) if callable(intake_adapter) else None
+            await _run_followup_processing_hook(
+                terminal_adapter, terminal_event, "on_processing_complete", outcome)
+        finally:
+            event._queued_terminal_event = None
+            event._queued_terminal_source = None
+
     @staticmethod
     def _is_retryable_error(error: Optional[str]) -> bool:
         """Return True if the error string looks like a transient network failure."""
@@ -4350,6 +4371,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             await self._run_processing_hook("on_processing_start", event)
             event._turn_marker_handoff = self.gateway_runner is not None  # it can release the marker
             response = await self._message_handler(event)
+            filtered = response is FILTERED
+            if filtered:
+                response = None
             generation = getattr(interrupt_event, "_hermes_run_generation", None)
             # A muted diagnostic wake ran for the session; its reply is not presented. The
             # policy read binds the routed profile; delivery itself stays in the launch scope.
@@ -4410,14 +4434,30 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                     anything_sent=delivery_attempted or _tts_caption_delivered,
                     record_delivery=_record_delivery)
             await self._release_turn_marker(event)
-            processing_ok = delivery_succeeded if delivery_attempted else not bool(response)
+            streamed_delivery = bool(
+                getattr(event, "_streamed_final_delivery_confirmed", False)
+                and getattr(event, "_streamed_final_response", "")
+            )
+            if filtered:
+                processing_outcome = ProcessingOutcome.FILTERED
+            elif delivery_succeeded or streamed_delivery:
+                processing_outcome = ProcessingOutcome.SUCCESS
+            elif delivery_attempted or response:
+                processing_outcome = ProcessingOutcome.FAILURE
+            else:
+                processing_outcome = ProcessingOutcome.FILTERED
+            terminal_source = event._queued_terminal_source or event.source
+            if processing_outcome == ProcessingOutcome.SUCCESS:
+                note_bot_reply = getattr(self.gateway_runner, "_note_bot_reply", None)
+                if callable(note_bot_reply):
+                    note_bot_reply(terminal_source)
+            await self._complete_queued_terminal_event(event, processing_outcome)
             # Clean up the per-turn streaming-TTS flag.
             self._streaming_tts_completed_turns.discard(self._streaming_tts_turn_key(
                 session_key, getattr(interrupt_event, "_hermes_run_generation", None),
                 event=event) or "")
             await self._run_processing_hook(
-                "on_processing_complete", event,
-                ProcessingOutcome.SUCCESS if processing_ok else ProcessingOutcome.FAILURE)
+                "on_processing_complete", event, processing_outcome)
             # Force-flush an unfired debounce timer so this task hands off to a fresh drain task.
             # Clear the Event BEFORE the stop-typing await so concurrent inbound sees a live guard.
             await self._flush_text_debounce_now(session_key)
@@ -4434,11 +4474,14 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 return  # Drain task owns the session now.
         except asyncio.CancelledError:
             expected = asyncio.current_task() in self._expected_cancelled_tasks
+            terminal_outcome = ProcessingOutcome.CANCELLED if expected else ProcessingOutcome.FAILURE
+            await self._complete_queued_terminal_event(event, terminal_outcome)
             await self._run_processing_hook(
                 "on_processing_complete", event,
-                ProcessingOutcome.CANCELLED if expected else ProcessingOutcome.FAILURE)
+                terminal_outcome)
             raise
         except BaseException as e:
+            await self._complete_queued_terminal_event(event, ProcessingOutcome.FAILURE)
             await self._run_processing_hook("on_processing_complete", event, ProcessingOutcome.FAILURE)
             logger.error("[%s] Error handling message: %s", self.name, e, exc_info=True)
             await self._notify_turn_error(event, e)

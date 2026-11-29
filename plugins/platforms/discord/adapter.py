@@ -2844,6 +2844,14 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 )
             self._with_discord_recovery_db(_complete)
             return
+        if outcome == ProcessingOutcome.FILTERED:
+            def _filtered(conn):
+                conn.execute(
+                    "UPDATE discord_messages SET status='filtered', updated_at=? WHERE message_id=?",
+                    (now, message_id),
+                )
+            self._with_discord_recovery_db(_filtered)
+            return
         status = "cancelled" if outcome == ProcessingOutcome.CANCELLED else "failed"
 
         def _op(conn):
@@ -2914,7 +2922,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             if not row:
                 return False
             status, replied, outage = row
-            return status == "responded" and bool(replied) and not bool(outage)
+            return (status == "responded" and bool(replied) and not bool(outage)) or status == "filtered"
         return bool(self._with_discord_recovery_db(_op, default=False))
 
     def _discord_message_has_active_claim(self, message_id: str) -> bool:

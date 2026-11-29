@@ -371,11 +371,12 @@ async def test_fifo_depth_limit_preserves_every_accepted_message(monkeypatch, tm
 
     async def handler(event):
         outer_ids.append(event.message_id)
-        await runner._run_agent(
+        result = await runner._run_agent(
             message=event.text, context_prompt="", history=[], source=event.source,
             session_id="fifo-depth", session_key=SESSION_KEY,
             inbound_message_id=event.message_id, event_message_id=event.message_id,
         )
+        return result["final_response"]
 
     adapter.set_message_handler(handler)
     events = [MessageEvent(text=f"M{i}", source=_source(), message_id=f"M{i}")

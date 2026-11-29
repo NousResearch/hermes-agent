@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock
 
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.base import SendResult
-from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.event import FILTERED, MessageEvent, MessageType
 from gateway.run import (
     GatewayRunner,
     _is_slack_ignored_channel,
@@ -47,7 +47,7 @@ async def test_runner_drops_slack_ignored_channel_before_auth_hooks_and_sessions
         ),
     )
 
-    assert await runner._handle_message(event) is None
+    assert await runner._handle_message(event) is FILTERED
 
 
 def test_slack_ignored_channels_env_bridge_fallback(monkeypatch):

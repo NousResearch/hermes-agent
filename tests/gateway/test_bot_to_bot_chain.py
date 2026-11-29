@@ -76,39 +76,69 @@ def test_chain_rules_follow_enabled_and_config(clock):
     assert settings_from_config({}).max_hops == 4 and settings_from_config({}).bot_replies_expect_reply is False
 
 
-@pytest.mark.asyncio
-async def test_ingress_drops_the_bot_reply_and_still_admits_the_human(monkeypatch, clock):
+def test_ingress_drops_the_bot_reply_and_still_admits_the_human(monkeypatch, clock):
     from gateway.platforms.base import MessageEvent
-    from gateway.run import GatewayRunner
+    from gateway.authz_mixin import GatewayAuthorizationMixin
 
-    runner = object.__new__(GatewayRunner)
-    runner._scale_to_zero_note_real_inbound = lambda: None
-
-    async def _passthrough(event, source):
-        return event
-    runner._hm_pre_gateway_dispatch_hook = _passthrough
-    runner._is_user_authorized_for_source = lambda source, **kw: True
+    runner = object.__new__(GatewayAuthorizationMixin)
     runner._bot_loop_guard = _guard(clock)
     runner._adapter_profile_for_source = lambda source: ""
+    runner._under_authorization_profile = lambda source, call: call()
 
     def _event(user, text, is_bot):
         source = SessionSource(platform=Platform.MATTERMOST, chat_id=CHAT, chat_type="dm", user_id=user, is_bot=is_bot)
         return MessageEvent(text=text, message_id=text, source=source)
 
-    from gateway.session_ingress import executing_admission
-
     first = _event(PEER, "question", True)
-    assert await runner._hm_admit_event(first) is not None
+    assert runner._admit_bot_chain(first) is True
     runner._note_bot_reply(first.source)  # the turn's reply was delivered
-    # The session authority executes the admitted row through the same handler: not a second hop.
-    token = executing_admission.set(True)
-    try:
-        assert await runner._hm_admit_event(first) is not None
-    finally:
-        executing_admission.reset(token)
-    assert await runner._hm_admit_event(_event(PEER, "answer to your answer", True)) is None
-    assert await runner._hm_admit_event(_event(HUMAN, "hi", False)) is not None
-    assert await runner._hm_admit_event(_event(PEER, "new question", True)) is not None
+    assert runner._admit_bot_chain(_event(PEER, "answer to your answer", True)) is False
+    assert runner._admit_bot_chain(_event(HUMAN, "hi", False)) is True
+    assert runner._admit_bot_chain(_event(PEER, "new question", True)) is True
+
+
+def test_slack_chain_state_is_scoped_by_profile_channel_and_thread_root(clock):
+    """A delivered reply in one Slack root must not mark another root/profile as reply-to-reply."""
+    from gateway.platforms.base import MessageEvent
+    from gateway.authz_mixin import GatewayAuthorizationMixin
+
+    runner = object.__new__(GatewayAuthorizationMixin)
+    runner._bot_loop_guard = _guard(clock)
+    runner._adapter_profile_for_source = lambda source: source.profile or "default"
+    runner._under_authorization_profile = lambda source, call: call()
+
+    def _event(thread_root: str, *, profile: str = "default", text: str = "question"):
+        source = SessionSource(
+            platform=Platform.SLACK, chat_id="<channel>", chat_type="group",
+            user_id=PEER, is_bot=True, thread_id=thread_root, profile=profile,
+        )
+        return MessageEvent(text=text, message_id=f"{thread_root}:{text}", source=source)
+
+    first = _event("1000.000001")
+    assert runner._admit_bot_chain(first) is True
+    runner._note_bot_reply(first.source)
+
+    assert runner._admit_bot_chain(_event("1000.000001", text="answer")) is False
+    assert runner._admit_bot_chain(_event("2000.000002", text="independent root")) is True
+    assert runner._admit_bot_chain(
+        _event("1000.000001", profile="research", text="independent profile")) is True
+
+
+def test_slack_rate_budget_remains_channel_scoped_across_thread_roots(clock):
+    from gateway.authz_mixin import GatewayAuthorizationMixin
+
+    runner = object.__new__(GatewayAuthorizationMixin)
+    runner._bot_loop_guard = _guard(clock, max_events=1)
+    runner._adapter_profile_for_source = lambda source: source.profile or "default"
+
+    def _source(root):
+        return SessionSource(
+            platform=Platform.SLACK, chat_id="<channel>", chat_type="group",
+            user_id=PEER, is_bot=True, thread_id=root, profile="default",
+        )
+
+    assert runner._admit_bot_message(_source("1000.000001")) is True
+    assert runner._admit_bot_message(_source("2000.000002")) is False
 
 
 def test_bot_users_marks_a_peer_on_a_platform_without_a_bot_flag():

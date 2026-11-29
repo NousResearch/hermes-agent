@@ -68,6 +68,22 @@ class ProcessingOutcome(Enum):
     SUCCESS = "success"
     FAILURE = "failure"
     CANCELLED = "cancelled"
+    FILTERED = "filtered"
+
+
+class FilteredResult:
+    """Explicit handler result for an inbound event deliberately dropped before a turn starts."""
+
+    __slots__ = ()
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __repr__(self) -> str:
+        return "FILTERED"
+
+
+FILTERED = FilteredResult()
 
 
 @dataclass
@@ -163,6 +179,12 @@ class MessageEvent:
     # A turn the gateway already accepted (queued, or produced by a slash command): ``/mute`` never
     # re-judges it on replay, so a ``/queue`` sent while muted still runs.
     _mute_exempt: bool = field(default=False, kw_only=True, repr=False, compare=False)
+    # The startup gate queued this event for replay; ``None`` from admission means deferred, not filtered.
+    _gateway_deferred: bool = field(default=False, init=False, repr=False, compare=False)
+    # A queued follow-up produced the terminal response. The opening adapter owns final delivery, but
+    # lifecycle acknowledgement and bot-chain state belong to this terminal event/source.
+    _queued_terminal_source: Optional[SessionSource] = field(default=None, init=False, repr=False, compare=False)
+    _queued_terminal_event: Optional["MessageEvent"] = field(default=None, init=False, repr=False, compare=False)
 
     def set_turn_origin(self, origin: Any) -> None:
         """Name the Hermes producer of this event's input; any value outside ``TURN_ORIGINS`` is none."""
@@ -186,6 +208,7 @@ class MessageEvent:
         while event is not None:
             event._turn_origin = None
             event = getattr(event, "_rewritten_from", None)
+
 
     def accept_interrupt(self) -> None:
         """The runner's stop/reset handler ran (past admission and slash access): the receiving adapter

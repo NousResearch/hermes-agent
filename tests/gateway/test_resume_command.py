@@ -440,6 +440,29 @@ class TestResumeListingNumbers:
         db.close()
 
 
+    @pytest.mark.asyncio
+    async def test_listing_speaks_the_configured_language(self, tmp_path, monkeypatch):
+        from agent import i18n
+        db = _storage_handle(tmp_path)
+        lane_key = _session_key_for_event(_make_event(text="/resume"))
+        for sid in ("named_older", "current_session_001"):
+            seed_session(db, sid, "telegram", session_key=lane_key, user_id="12345", chat_id="67890")
+            seed_messages(db, sid, {"role": "user", "content": f"hello from {sid}"})
+        db.sessions.set_title("named_older", "Named Older")
+        monkeypatch.setenv("HERMES_LANGUAGE", "de")
+        i18n.reset_language_cache()
+        try:
+            event = _make_event(text="/resume full")
+            listing = await _make_runner(session_db=db, event=event)._handle_resume_command(event)
+        finally:
+            monkeypatch.delenv("HERMES_LANGUAGE")
+            i18n.reset_language_cache()
+        assert "(aktuell)" in listing
+        assert "Fortsetzen: `/resume full 1`" in listing
+        assert "Mehr: `/resume all`" in listing
+        db.close()
+
+
 class TestHandleSessionsCommand:
     """The /resume listing forms (all, full, search) that replaced /sessions."""
 

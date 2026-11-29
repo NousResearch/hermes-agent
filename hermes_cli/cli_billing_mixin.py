@@ -250,11 +250,10 @@ class CLIBillingMixin:
 
     # ── /usage — Nous balance block ──
 
-    def _print_nous_credits_block(self) -> bool:
-        """Nous dollar balance block (two bars); True if anything printed. Shared dollar model first, then
-        legacy ``nous_credits_lines``. Agent-independent (TUI slash-worker has no live agent). Fail-open."""
+    def _print_nous_balance(self, usage, lines: list[str]) -> bool:
+        """Nous dollar balance block (two bars) from *usage* (``UsageModel`` or None), else *lines* (the
+        usage-window layout, or an owner that sent no model); True if anything printed. Reads nothing."""
         from cli import _cprint, _b, _d
-        usage = self._try_usage_model()
         if usage is not None and usage.available:
             from agent.billing_usage import format_renews
             plan = usage.plan_name or (t("cli.billing.plan_free") if usage.status == "free" else None)
@@ -279,10 +278,6 @@ class CLIBillingMixin:
                 _cprint(ln)
             if head or tail:
                 return True
-        from agent.account_usage import nous_credits_lines
-        lines = nous_credits_lines(
-            credits_state=getattr(getattr(self, "agent", None), "_credits_state", None),
-        )
         if not lines:
             return False
         print()
@@ -301,7 +296,7 @@ class CLIBillingMixin:
         from agent.subscription_view import build_subscription_state, subscription_manage_url
         state = build_subscription_state()
         if not state.logged_in:
-            self._print_logged_out(state, t("cli.subscription.load_failed_label"), "/subscription")
+            self._print_logged_out(state, t("cli.subscription.load_failed_label"), "/billing upgrade")
             return
         if state.context == "team":  # no personal plan — teams run on a shared balance
             self._block_header("☤", t("cli.subscription.team_header"))
@@ -678,13 +673,24 @@ class CLIBillingMixin:
 
     # ── /topup — Remote Spending (CLI surface, all 5 screens) ──
 
-    def _show_billing(self, command: str = "/topup"):
+    def _handle_billing_command(self, cmd_original: str = "") -> None:
+        """`/billing` = /topup's view; `/billing topup` = /topup; `/billing upgrade` = /subscription."""
+        words = cmd_original.split()
+        sub = words[1].lower() if len(words) > 1 else ""
+        routes = {"": self._show_billing, "topup": self._show_billing, "upgrade": self._show_subscription}
+        route = routes.get(sub)
+        if route is None:
+            print(f"  {t('cli.billing.subcommand_usage')}")
+            return
+        route()
+
+    def _show_billing(self, command: str = "/billing topup"):
         """`/topup` — ZERO sub-commands (argument ignored; Overview is the only route). Non-interactive never
         prompts. Money is Decimal end-to-end; the terminal never collects card details."""
         from agent.billing_view import build_billing_state
         state = build_billing_state()
         if not state.logged_in:
-            self._print_logged_out(state, t("cli.billing.load_failed_label"), "/topup")
+            self._print_logged_out(state, t("cli.billing.load_failed_label"), "/billing topup")
             return
         self._billing_overview(state)
 

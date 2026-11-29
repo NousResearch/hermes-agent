@@ -1,5 +1,5 @@
-import { compactNumber } from '@hermes/shared'
-import { useState } from 'react'
+import { compactNumber, promptCacheLive } from '@hermes/shared'
+import { useEffect, useState } from 'react'
 
 import { StableText } from '@/components/chat/stable-text'
 import { useViewedInterval } from '@/hooks/use-viewed-interval'
@@ -85,4 +85,28 @@ export function LiveDuration({ since }: { since: number | null | undefined }) {
   }
 
   return <StableText>{formatDuration(now - since)}</StableText>
+}
+
+/** Whether the prompt cache is live now (undefined while its window is unknown). Re-renders once, at the
+ *  deadline, so the bar flips to cold on time; a keep-alive's `session.usage` frame moves the deadline. */
+export function usePromptCacheLive(warmUntil: number | undefined): boolean | undefined {
+  const [now, setNow] = useState(() => Date.now())
+  const live = promptCacheLive(warmUntil, now)
+
+  useEffect(() => {
+    if (!live || warmUntil === undefined) {
+      return
+    }
+
+    const id = setTimeout(() => setNow(Date.now()), Math.max(0, warmUntil * 1000 - Date.now()) + 50)
+
+    return () => clearTimeout(id)
+  }, [live, warmUntil])
+
+  return live
+}
+
+/** `14:32`: when a live prompt cache goes cold, in the viewer's own clock. */
+export function promptCacheUntilLabel(warmUntil: number): string {
+  return new Date(warmUntil * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }

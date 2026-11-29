@@ -84,7 +84,7 @@ def _catalog(cli, connection, session):
 
 
 def invalidate(cli):
-    """Drop ``cli``'s copy of the gateway's catalog after a skill rescan (``/reload-skills``, ``/skills
+    """Drop ``cli``'s copy of the gateway's catalog after a skill rescan (``/reload skills``, ``/skills
     install``): the next read asks the gateway again."""
     cli._gateway_plugin_commands = cli._gateway_skills = None
 
@@ -174,9 +174,20 @@ def toolsets(cli):
         return [], set()
     rows = [(str(r.get("key")), str(r.get("label") or r.get("key")), str(r.get("description") or ""))
             for r in reply.get("toolsets") or [] if isinstance(r, dict) and isinstance(r.get("key"), str)]
+    scoped = {str(r["key"]): frozenset(map(str, r["default_platforms"])) for r in reply.get("toolsets") or []
+              if isinstance(r, dict) and isinstance(r.get("key"), str) and isinstance(r.get("default_platforms"), list)
+              and r["default_platforms"]}
     found = (rows, {str(n) for n in reply.get("portable_mcp_servers") or [] if isinstance(n, str)})
     cli._gateway_plugin_toolsets = (boundary, found)
+    cli._gateway_plugin_toolset_platforms = scoped
     return found
+
+
+def toolset_default_platforms(cli):
+    """``{toolset: platforms it defaults on for}`` from the same ``plugins.list`` read as :func:`toolsets`
+    (an older gateway or a failed read: none, so every plugin toolset defaults on everywhere)."""
+    toolsets(cli)
+    return getattr(cli, "_gateway_plugin_toolset_platforms", None) or {}
 
 
 def names(cli):
@@ -347,7 +358,7 @@ def observe(cli, name, arg, *, runs=True):
     try:
         connection.call("command.observe", session_id=cli.session_id, name=name, arg=arg)
     except GatewayRPCError as exc:
-        if exc.code != -32601 and str(exc) != "unknown_method":
+        if not exc.unknown_method:
             logger.debug("command.observe /%s refused: %s", name, exc)
             return True
         cli._observe_unsupported = (connection, epoch)
@@ -375,7 +386,7 @@ def loaded(cli):
     try:
         rows = (connection.call("plugins.list") or {}).get("plugins") or []
     except GatewayRPCError as exc:
-        older = exc.code == -32601 or str(exc) == "unknown_method"
+        older = exc.unknown_method
         _cprint("  This gateway doesn't report its loaded plugins (it predates this CLI); restart it for load details."
                 if older else f"  The gateway's plugin list is unavailable ({exc}).")
         return {}

@@ -55,7 +55,7 @@ def _approval_gate_on(key: str) -> bool:
 
 def _gated_confirm(self, command, key, *, title, detail, choices, unchanged, always_msg, once_verb=None,
                    persist_failed_msg=None):
-    """Shared once/always/cancel confirm behind ``approvals.<key>`` (destructive slash, /reload-mcp).
+    """Shared once/always/cancel confirm behind ``approvals.<key>`` (destructive slash, /reload mcp).
 
     Returns ``"once"`` without prompting when the gate is off; ``None`` on cancel / no input /
     unrecognized answer (already reported to the user). Picking "always" persists the opt-out.
@@ -347,12 +347,14 @@ class CLIModalMixin:
                 "selected": 0,
                 "response_queue": response_queue}
             self._slash_confirm_deadline = _time.monotonic() + timeout
+            self._sync_program_status()  # repaints via the throttled path, not _paint_now
             self._invalidate()
 
         def _teardown_modal() -> None:
             self._slash_confirm_state = None
             self._slash_confirm_deadline = 0
             self._restore_modal_input_snapshot()
+            self._sync_program_status()
             self._invalidate()
 
         def _run_on_app_loop(fn) -> bool:

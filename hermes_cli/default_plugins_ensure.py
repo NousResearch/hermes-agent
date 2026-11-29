@@ -100,7 +100,8 @@ def _read_child_result(root: Path, run_id: str) -> Optional[dict]:
 class _StartReady:
     """The ensure child's early answer: once the defaults a start waits for are settled (installed or owed),
     the waiting ``ensure`` gets the outcome so far plus the platform defaults this child goes on installing
-    (``background``). Written at most once; with nothing left for later, the final result is the answer."""
+    (``background``). The run's only answer once sent (the platform installs after it are logged); with
+    nothing left for later, the final result is the answer."""
 
     def __init__(self, root: Path, run_id: str) -> None:
         self.root, self.run_id, self.sent = root, run_id, False
@@ -114,12 +115,6 @@ class _StartReady:
         _dp._write_child_result(self.root, self.run_id, {**outcome, "background": background})
         logger.info("default plugins: the start goes on; %s install in the background (a running gateway "
                     "serves each platform as it lands)", ", ".join(background))
-
-    def consumed(self) -> bool:
-        """The waiting ensure read the early answer: nobody is left to read a final one."""
-        from hermes_cli import default_plugins as _dp
-
-        return self.sent and not _dp._result_path(self.root, self.run_id).exists()
 
 
 def _install_subset_and_record(
@@ -189,7 +184,7 @@ def _ensure_child_work(run_id: str, home: Optional[Path], *, say: Callable[[str]
         logger.exception("default plugin install failed")
         _note_failure(root, _dp._BACKOFF)
         outcome = {"installed": [], "owed": [f"error: {exc}"]}
-    if not start_ready.consumed():  # not on a BaseException: no result reads as owed
+    if not start_ready.sent:  # one answer per run; not on a BaseException: no result reads as owed
         _dp._write_child_result(root, run_id, outcome)
     return 1 if outcome["owed"] else 0
 

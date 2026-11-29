@@ -1,19 +1,19 @@
 name: cron-control
 repo: https://github.com/metamindedu/hermes-cron-control
-sha: fd42d6c65c64ced7ade6f0875118fdeaaed5d0a8
+sha: b6f7b86bc4a102ea98f5cf20a6d8595da25613a6
 title: "Cron Control"
 description: "English-first Windows Desktop dashboard for every local Hermes profile's scheduled jobs, retained results, and completion notifications, with an in-plugin Korean UI toggle. It lists, creates, edits, pauses or resumes, runs, stops and deletes cron jobs across the local profiles; shows execution, delivery, overdue and missed-schedule attention signals; provides a retained-results inbox with Markdown preview and read state; and lets the operator pin a job's model, provider and reasoning effort and mute only that job's completion toast. A read-only AI diagnosis can summarize selected jobs after explicit confirmation, sending anonymized references, profile-group numbers, error categories, minute-level times and counts to the configured model; it does not send prompts, result text, raw errors, job names or job IDs. The dashboard backend requires a same-user native HTTP grant for the local default profile and has no remote-Gateway mode. Uses private Hermes core imports; a Hermes upgrade may break it. No telemetry, credential store or self-updater."
 maintainer: metamindedu
 tier: community
 category: desktop
 requires_hermes: ">=0.23.1"
-version: "0.4.0"
+version: "0.4.1"
 docs_url: https://github.com/metamindedu/hermes-cron-control#readme
 readme: true
 platforms:
 - windows
 screenshots:
-- https://raw.githubusercontent.com/metamindedu/hermes-cron-control/fd42d6c65c64ced7ade6f0875118fdeaaed5d0a8/docs/cron-control.png
+- https://raw.githubusercontent.com/metamindedu/hermes-cron-control/b6f7b86bc4a102ea98f5cf20a6d8595da25613a6/docs/cron-control.png
 known_issues:
 - "Windows-only; requires Hermes >=0.23.1 and a running local Gateway. Install in the default profile. The plugin refuses registration in other profiles and reads all local profiles from the default backend; there is no remote-Gateway integration."
 - "The UI is English by default with an in-plugin Korean toggle. Korean is not a bundled Hermes Desktop UI locale, so the plugin does not rely on display.language; other app locales still see English."

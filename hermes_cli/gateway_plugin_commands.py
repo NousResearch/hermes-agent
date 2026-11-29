@@ -66,6 +66,8 @@ def _read(cli, connection):
     served = (connection, epoch, session)
     if _boundary(cli, connection) == served:
         cli._gateway_plugin_commands = (served, found)
+        cli._gateway_busy_plugin_commands = (served, frozenset(
+            name.lstrip("/") for name in catalog.get("plugin_busy_commands") or () if isinstance(name, str)))
         cli._gateway_skills = (served, skills, str(catalog.get("warning") or ""))
     return found
 
@@ -205,6 +207,20 @@ def names(cli):
         except GatewayClientError:
             return {}  # not cached: the next read asks again
     return found
+
+
+def runs_mid_turn(cli, name):
+    """Whether plugin command ``/name`` registered with ``busy_policy="dispatch"``, so the classic CLI
+    runs it while the turn runs instead of queueing it: the gateway's catalog on its session (an
+    unreadable catalog or an older gateway: False, main's queueing), this process's registry off it."""
+    from hermes_cli.gateway_side import connection_for
+    connection = connection_for(cli)
+    if connection is None:
+        from hermes_cli.plugins import plugin_command_runs_mid_turn
+        return plugin_command_runs_mid_turn(name)
+    names(cli)  # reads the catalog once per session and gateway life, which fills the busy set too
+    boundary, busy = getattr(cli, "_gateway_busy_plugin_commands", None) or (None, frozenset())
+    return boundary == _boundary(cli, connection) and name in busy
 
 
 def lookup(cli, name):

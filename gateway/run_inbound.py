@@ -666,7 +666,6 @@ class GatewayInboundMixin(
         _cmd_def_inner = _resolve_cmd_inner(_evt_cmd) if _evt_cmd else None
         if _cmd_def_inner is None and (retired := retired_command_notice(_evt_cmd)):
             return True, retired  # renamed: answered mid-run, never queued as the next turn
-
         if _cmd_def_inner:
             # /status and /context are intentionally pre-gate so users always see session state.
             if _cmd_def_inner.name == "status":
@@ -684,9 +683,10 @@ class GatewayInboundMixin(
             # Any recognized slash command dispatches per its declared busy_policy (dispatch /
             # interrupt_then_dispatch / reject). Unrecognized commands and plain text fall through.
             return True, await self._dispatch_busy_slash_command(event, _cmd_def_inner, _quick_key, source)
-
-        # Telegram photo bursts arrive as near-simultaneous updates — never interrupt for a
-        # photo-only follow-up; adapter-level batching absorbs them.
+        _handled, _result = await self._hm_busy_plugin_command(event, source, _evt_cmd)
+        if _handled:  # a plugin command registered to run mid-turn (register_command busy_policy)
+            return True, _result
+        # Telegram photo bursts arrive near-simultaneously: never interrupt, adapter batching absorbs them.
         if event.message_type == MessageType.PHOTO:
             logger.debug("PRIORITY photo follow-up for session %s — queueing without interrupt", _quick_key)
             self._hm_merge_pending_for_source(source, _quick_key, event)

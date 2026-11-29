@@ -13234,6 +13234,13 @@
             "title": "Plugin Commands",
             "type": "object"
           },
+          "plugin_busy_commands": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Plugin Busy Commands",
+            "type": "array"
+          },
           "retired": {
             "additionalProperties": {
               "type": "string"

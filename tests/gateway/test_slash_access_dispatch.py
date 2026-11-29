@@ -553,3 +553,17 @@ async def test_help_shows_a_parent_grant_without_the_forms_folded_into_it():
     assert "`/goal [" in help_text and "`/model [" in help_text
     for folded in ("/goal add", "add <criterion>", "subgoals", "--runtime"):
         assert folded not in help_text, folded
+
+
+def test_every_folded_hint_names_a_live_hint_alternative():
+    """A registry wording change that orphans a folded alternative fails here, never silently in help."""
+    from hermes_cli.commands import COMMAND_REGISTRY, FOLDED_PERMISSION_FORMS, _hint_for
+
+    owners = [cmd for cmd in COMMAND_REGISTRY if cmd.folded_hints]
+    assert {key for cmd in owners for key, _ in cmd.folded_hints} <= set(FOLDED_PERMISSION_FORMS)
+    for cmd in owners:
+        parent_only = _hint_for(cmd, {cmd.name})
+        for _key, alternative in cmd.folded_hints:
+            assert alternative in cmd.args_hint, (cmd.name, alternative)
+            assert alternative not in parent_only, (cmd.name, alternative)
+        assert "||" not in parent_only.replace(" ", "") and _hint_for(cmd, None) == cmd.args_hint

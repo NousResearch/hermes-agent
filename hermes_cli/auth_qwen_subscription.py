@@ -18,6 +18,7 @@ import logging
 import math
 import os
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 from typing import Any
@@ -54,6 +55,17 @@ NO_LOGIN_CODES = frozenset({
 
 def _qwen_subscription_auth_path() -> Path:
     return Path.home() / ".qwen" / "subscription_credentials.json"
+
+
+def _qwen_subscription_model_id_valid(value: Any) -> bool:
+    """CLI subscriptionModelIdSchema: string().trim().min(1).max(256) with the regex
+    /^[^,\\p{C}\\p{Zl}\\p{Zp}]+$/u — no comma, no Unicode C/Zl/Zp characters."""
+    if not isinstance(value, str):
+        return False
+    trimmed = value.strip()
+    if not 1 <= len(trimmed) <= 256 or "," in trimmed:
+        return False
+    return all(unicodedata.category(ch) not in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp") for ch in trimmed)
 
 
 def _read_shared_subscription_file() -> dict[str, Any] | None:
@@ -122,13 +134,23 @@ def _read_qwen_subscription_credentials() -> dict[str, Any]:
     ):
         raise _qwen_sub_err(f"Invalid Qwen Plus subscription credentials in {auth_path}.", "qwen_subscription_auth_invalid")
     retry_after = data.get("retryAfter")
-    if retry_after is not None and (
-        not isinstance(retry_after, dict)
-        or any(not isinstance(v, (int, float)) or isinstance(v, bool) for v in retry_after.values())
-    ):
-        raise _qwen_sub_err(f"Invalid Qwen Plus subscription credentials in {auth_path}.", "qwen_subscription_auth_invalid")
+    if retry_after is not None:
+        if not isinstance(retry_after, dict):
+            raise _qwen_sub_err(f"Invalid Qwen Plus subscription credentials in {auth_path}.", "qwen_subscription_auth_invalid")
+        # zod's default object strips unknown keys; only the three stage cooldowns are
+        # schema-checked, and z.number() rejects non-finite values.
+        for key in ("device", "refresh", "userinfo"):
+            v = retry_after.get(key)
+            if v is not None and (not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v)):
+                raise _qwen_sub_err(f"Invalid Qwen Plus subscription credentials in {auth_path}.", "qwen_subscription_auth_invalid")
     sign_in_attempt = data.get("signInAttempt")
     if sign_in_attempt is not None and (not isinstance(sign_in_attempt, str) or not sign_in_attempt.strip()):
+        raise _qwen_sub_err(f"Invalid Qwen Plus subscription credentials in {auth_path}.", "qwen_subscription_auth_invalid")
+    models = data.get("models")
+    if models is not None and (
+        not isinstance(models, list) or not models
+        or not all(_qwen_subscription_model_id_valid(m) for m in models)
+    ):
         raise _qwen_sub_err(f"Invalid Qwen Plus subscription credentials in {auth_path}.", "qwen_subscription_auth_invalid")
     return data
 
@@ -503,7 +525,7 @@ def _qwen_subscription_device_code_login(
     """
     from hermes_cli.auth import (
         _can_open_graphical_browser, _is_remote_session, _print_device_code_instructions,
-        _save_qwen_subscription_credentials,
+        _qwen_subscription_auth_path, _save_qwen_subscription_credentials,
     )
     # The CLI's signIn lifecycle: mark the file with a signInAttempt before device/code
     # (preserving a matching previous login), honor a recorded device-stage cooldown, and

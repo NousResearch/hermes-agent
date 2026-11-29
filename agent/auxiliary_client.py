@@ -5890,7 +5890,7 @@ def _builtin_provider_present(name: str) -> bool:
         return get_provider(name) is not None
     except Exception:
         # Catalog unavailable (early import/test paths): still keep the high-risk provider-backed routes.
-        return (name in {"anthropic", "minimax-oauth", "nous", "openai-codex", "qwen-oauth", "xai-oauth"}
+        return (name in {"anthropic", "minimax-oauth", "nous", "openai-codex", "qwen-oauth", "qwen-subscription", "xai-oauth"}
                 or _profile_credentials_bypass_custom(name))
 
 

@@ -229,6 +229,16 @@ def test_discontinued_guidance_names_the_subscription_provider():
     assert "Alibaba Cloud (Token Plan)" in QWEN_OAUTH_DISCONTINUED
 
 
+def test_models_dev_mapping():
+    from agent.models_dev import PROVIDER_TO_MODELS_DEV
+    assert PROVIDER_TO_MODELS_DEV["qwen-subscription"] == "alibaba"
+
+
+def test_kanban_preflight_base_url_env():
+    from hermes_cli.kanban_worker_preflight import _RUNTIME_BASE_URL_ENV
+    assert _RUNTIME_BASE_URL_ENV["qwen-subscription"] == "HERMES_QWEN_SUBSCRIPTION_BASE_URL"
+
+
 def test_picker_catalog_row():
     from hermes_cli.models_catalog_static import CANONICAL_PROVIDERS
     row = next(p for p in CANONICAL_PROVIDERS if p.slug == "qwen-subscription")

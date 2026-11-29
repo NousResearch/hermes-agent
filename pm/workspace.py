@@ -54,6 +54,8 @@ def members_stamp(plugin_dirs) -> str:
     A metadata-only member counts by its content key (``_shared_member_key``), once however many
     homes enable it: a profile enabling a plugin another profile already brings builds nothing new.
     """
+    from pm.workspace_members import member_files
+
     h = hashlib.sha256()
     shared: set[str] = set()
     for identity, entry in sorted(member_sources(plugin_dirs).items()):
@@ -70,14 +72,12 @@ def members_stamp(plugin_dirs) -> str:
             h.update(b"\0")
         if (entry / "pyproject.toml").is_file():
             walk_root = long_root(entry)
-            for directory, dirs, files in os.walk(walk_root):
-                dirs[:] = sorted(set(dirs) - set(_member_ignored(directory, dirs)))
-                for name in sorted(set(files) - set(_member_ignored(directory, files))):
-                    path = Path(directory) / name
-                    h.update(path.relative_to(walk_root).as_posix().encode())
-                    h.update(b"\0")
-                    h.update(os.readlink(path).encode() if path.is_symlink() else path.read_bytes())
-                    h.update(b"\0")
+            for relative in member_files(entry):  # the same list the snapshot copies
+                path = walk_root / relative
+                h.update(relative.encode())
+                h.update(b"\0")
+                h.update(os.readlink(path).encode() if path.is_symlink() else path.read_bytes())
+                h.update(b"\0")
     for key in sorted(shared):
         h.update(b"shared\0")
         h.update(key.encode("utf-8"))
@@ -174,6 +174,8 @@ def _copy_core_inputs(source: Path, destination: Path) -> None:
     import fnmatch
     import tomllib
 
+    from pm.workspace_members import clone_file
+
     metadata = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8-sig"))
     project = metadata.get("project", {})
     setuptools = metadata.get("tool", {}).get("setuptools", {})
@@ -215,7 +217,7 @@ def _copy_core_inputs(source: Path, destination: Path) -> None:
                      or entry.name in _ROOT_DATA_DIRS
                      or any(fnmatch.fnmatchcase(entry.name, pattern) for pattern in package_roots))):
             target = destination / entry.name
-            shutil.copytree(long_root(entry), long_root(target), ignore=ignore)
+            shutil.copytree(long_root(entry), long_root(target), ignore=ignore, copy_function=clone_file)
     for name in files:
         entry = source / name
         if not entry.is_file() or entry.is_symlink():
@@ -224,7 +226,7 @@ def _copy_core_inputs(source: Path, destination: Path) -> None:
             raise InstallError("venv", f"build input escapes the core project: {name}")
         target = destination / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(entry, target)
+        clone_file(entry, target)
 
 
 def _generate_pyproject(plugin_dirs: list[Path] | Mapping[Path, Path], root: Path, *, source: Path,
@@ -764,6 +766,8 @@ def _workspace_member(plugin_dir: Path, root: Path, *, identity: Path, extras: I
     import json
     import tomllib
 
+    from pm.workspace_members import copy_member
+
     declaration = read_python_declaration(plugin_dir)
     pyproject = declaration.pyproject
     shared = _shared_member_inputs(declaration)
@@ -782,8 +786,7 @@ def _workspace_member(plugin_dir: Path, root: Path, *, identity: Path, extras: I
     if pyproject is not None:
         key = _member_key(identity)
         member = root / "plugin-sources" / key
-        shutil.copytree(long_root(plugin_dir), long_root(member), symlinks=True,
-                        ignore=_member_ignored)
+        copy_member(plugin_dir, member)
         document = tomllib.loads(pyproject.read_text(encoding="utf-8-sig"))
         # uv identifies a workspace member by [project].name, so the same virtual
         # plugin enabled in two profiles would declare one name twice and fail
@@ -1032,7 +1035,10 @@ def lock_and_sync(
         # Sibling generations keep external relative paths at the same depth;
         # snapshotted members and their exact lock travel with the workspace.
         # Use the snapshot's exclusions: build/ may hold an in-tree backend.
-        shutil.copytree(long_root(replay), long_root(root), symlinks=True, ignore=_member_ignored)
+        from pm.workspace_members import clone_file
+
+        shutil.copytree(long_root(replay), long_root(root), symlinks=True, ignore=_member_ignored,
+                        copy_function=clone_file)
         # A generation recorded before the cutoff left the user's machine still carries it.
         manifest = root / "pyproject.toml"
         manifest.write_text(_without_release_age(manifest.read_text(encoding="utf-8-sig")), encoding="utf-8")

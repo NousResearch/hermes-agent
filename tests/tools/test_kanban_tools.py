@@ -1375,6 +1375,96 @@ def test_maybe_auto_subscribe_swallows_add_notify_sub_failure(monkeypatch, worke
 # ---------------------------------------------------------------------------
 
 
+def test_attach_expected_sha256_match_stores(worker_env):
+    import base64
+    import hashlib
+
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    tid = worker_env
+    payload = b"hello kanban attachment\n"
+    expected = hashlib.sha256(payload).hexdigest().upper()
+    out = kt._handle_attach({
+        "filename": "note.txt",
+        "content_base64": base64.b64encode(payload).decode(),
+        "expected_sha256": expected,
+    })
+    d = json.loads(out)
+    assert d["ok"] is True
+
+    with kbc.connect() as conn:
+        atts = kb.list_attachments(conn, tid)
+    assert len(atts) == 1
+    stored = atts[0].stored_path
+    assert (kb.task_attachments_dir(tid) / stored.split("/")[-1]).read_bytes() == payload
+    # Also verify via the actual stored path on disk.
+    from pathlib import Path
+    assert Path(stored).read_bytes() == payload
+
+
+def test_attach_expected_sha256_mismatch_rejects(worker_env):
+    import base64
+
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    tid = worker_env
+    payload = b"payload"
+    wrong = "0" * 64
+    out = kt._handle_attach({
+        "filename": "note.txt",
+        "content_base64": base64.b64encode(payload).decode(),
+        "expected_sha256": wrong,
+    })
+    d = json.loads(out)
+    assert "error" in d
+    assert "mismatch" in d["error"]
+
+    att_dir = kb.task_attachments_dir(tid)
+    assert not att_dir.exists() or not any(att_dir.iterdir())
+    with kbc.connect() as conn:
+        assert kb.list_attachments(conn, tid) == []
+
+
+def test_attach_without_expected_sha256_unchanged(worker_env):
+    import base64
+
+    from tools import kanban_tools as kt
+
+    payload = b"no checksum"
+    out = kt._handle_attach({
+        "filename": "plain.txt",
+        "content_base64": base64.b64encode(payload).decode(),
+    })
+    d = json.loads(out)
+    assert d["ok"] is True
+
+
+def test_attach_malformed_expected_sha256_rejects(worker_env):
+    import base64
+
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    tid = worker_env
+    out = kt._handle_attach({
+        "filename": "note.txt",
+        "content_base64": base64.b64encode(b"payload").decode(),
+        "expected_sha256": "zz",
+    })
+    d = json.loads(out)
+    assert "error" in d
+
+    att_dir = kb.task_attachments_dir(tid)
+    assert not att_dir.exists() or not any(att_dir.iterdir())
+    with kbc.connect() as conn:
+        assert kb.list_attachments(conn, tid) == []
+
+
 def test_attach_url_rejects_non_http_scheme(worker_env):
     from tools import kanban_tools as kt
 

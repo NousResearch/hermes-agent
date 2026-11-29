@@ -345,6 +345,7 @@ KANBAN_ATTACH_SCHEMA = _schema(
             "description": "The file contents, base64-encoded. Max 25 MB decoded.",
         },
         "content_type": _prop("string", "Optional MIME type (e.g. 'application/pdf')."),
+        "expected_sha256": _prop("string", ("Optional sha256 hex digest of the decoded bytes. When provided, the attachment is rejected (nothing is stored) if the content's sha256 does not match. Use for payloads that traveled through base64 transport to catch byte corruption.")),
     },
     ["filename", "content_base64"],
 )

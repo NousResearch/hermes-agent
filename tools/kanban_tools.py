@@ -8,6 +8,7 @@ shlex quoting of JSON metadata, structured-JSON failures). Humans use CLI/dashbo
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import logging
 import os
@@ -1000,6 +1001,17 @@ def _handle_attach(args: dict, **kw) -> str:
         data = base64.b64decode(str(content_b64), validate=True)
     except (binascii.Error, ValueError) as e:
         raise _Reject(f"content_base64 is not valid base64: {e}")
+    expected = (args.get("expected_sha256") or "").strip().lower()
+    if expected:
+        if len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
+            raise _Reject(
+                "expected_sha256 must be a 64-character hex digest, "
+                f"got {expected!r}")
+        actual = hashlib.sha256(data).hexdigest()
+        if actual != expected:
+            raise _Reject(
+                f"expected_sha256 mismatch: expected {expected}, got {actual}; "
+                "nothing was stored")
     return _store_attachment(args.get("board"), tid, filename, data, args.get("content_type"))
 
 

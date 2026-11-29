@@ -10,12 +10,18 @@ commands package the current desktop build; they do not stage a fresh runtime.
 | Windows x64 / ARM64, sideload | Signed per-architecture MSIX packages, combined into a universal `.msixbundle`; `.appinstaller` descriptor | Windows App Installer |
 | Windows x64 / ARM64, Store | Store-identity MSIX packages and a separate Store bundle | Microsoft Store |
 | macOS ARM64 (Apple Silicon) | Signed, notarized `Hermes Agent.app` in DMG and ZIP artifacts | `electron-updater` with Squirrel.Mac |
-| Linux x64 / ARM64 | AppImage, built on canary tags as an unpublished diagnostic artifact and by the local builder | Canary builds: `electron-updater` from the canary feed, published only when both arches pass the diagnostic smoke. Builds without a baked feed URL (local builder): external replacement. No stable Linux feed yet |
+| Linux x64 / ARM64 | AppImage (`x86_64` and `arm64`), built and install-smoked on canary tags and opt-in `--with linux` stable claims, and by the local builder | Canary and opt-in stable builds: `electron-updater` (`AppImageUpdater`) from `releases/linux/<channel>/<channel>-linux{,-arm64}.yml`, published only when both arches pass smoke (stable reconciled post-publication via `linux-evidence.json`). Local builds without a baked feed URL: external replacement |
 
 The current MSIX manifest requires Windows 11 22H2 (`10.0.22621.0`) for both
 sideload and Store builds (x64 and ARM64). The macOS bundle requires macOS 13
 Ventura (`13.0`) or later on Apple Silicon (`arm64`; Electron 44 dropped macOS
-11/12, and Intel macOS release bundles were dropped in `#148622`).
+11/12, and Intel macOS release bundles were dropped in `#148622`). The Linux
+AppImage bundles enforce a glibc floor audited at build time: Ubuntu 22.04 /
+Debian 12 (`glibc 2.34`) on `x86_64` (optional x86_64 CUDA/ROCm local inference
+engines require `glibc 2.38`), and Ubuntu 24.04 / Debian 13 (`glibc 2.38`) on
+`arm64`. On first launch an AppImage unpacks its bundled payload to
+`$XDG_DATA_HOME/hermes/bundles/<version>/` so CLI symlinks and the background
+gateway survive after the AppImage exits.
 The source-script support ranges (`install.ps1` / `install.sh`) are separate
 from these package floors.
 Windows desktop packaging uses MSIX, not NSIS or MSI.

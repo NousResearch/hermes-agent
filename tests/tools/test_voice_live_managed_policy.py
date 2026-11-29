@@ -34,6 +34,15 @@ def test_bad_overlay_is_not_absent_for_voice(managed, document, monkeypatch):
             operation()
 
 
+def test_absent_user_policy_is_distinct_from_broken_link(tmp_path, managed):
+    user = tmp_path / "config.yaml"
+    user.unlink()
+    assert "audio" in voice_live.build_session_config()
+    user.symlink_to(tmp_path / "missing-policy.yaml")
+    with pytest.raises(ValueError, match="Cannot read GPT-Live billing configuration"):
+        voice_live.build_session_config()
+
+
 def test_absent_and_valid_overlay(managed):
     assert "audio" in voice_live.build_session_config()
     managed.write_text("voice: {gpt_live: {auth: subscription}}")

@@ -2135,6 +2135,11 @@ def _load_config_impl(*, want_deepcopy: bool, strict_managed: bool = False) -> d
 
         config = copy.deepcopy(DEFAULT_CONFIG)
 
+        if strict_managed and user_sig is None:
+            from hermes_cli.config_backend import FileBackend, get_config_backend
+            if isinstance(get_config_backend(), FileBackend) and config_path.is_symlink():
+                raise ValueError("Cannot resolve linked billing configuration")
+
         if user_sig is not None:
             try:
                 user_config = config_mapping(read_config_doc(config_path))

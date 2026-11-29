@@ -41,10 +41,7 @@ export function offeredSlashCompletions(input: string, items: CompletionItem[], 
 
   const catalog = $slashCatalog.get()
 
-  return items.filter(
-    item =>
-      item.kind !== 'command' || tuiOffersSlashCommand(item.text, catalog, findSlashCommand)
-  )
+  return items.filter(item => item.kind !== 'command' || tuiOffersSlashCommand(item.text, catalog, findSlashCommand))
 }
 
 const TAB_PATH_RE = /((?:["']?(?:[A-Za-z]:[\\/]|\.{1,2}\/|~\/|\/|@|[^"'`\s]+\/))[^\s]*)$/

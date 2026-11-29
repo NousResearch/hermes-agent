@@ -6,7 +6,7 @@ from agent import retry_utils
 from types import SimpleNamespace
 
 from agent.retry_utils import adaptive_rate_limit_backoff, jittered_backoff
-from datetime import UTC
+from datetime import UTC, timezone
 
 
 def test_backoff_is_exponential():
@@ -129,6 +129,17 @@ def test_zai_overload_ceiling_makes_long_tier_reachable(monkeypatch):
 # ---------------------------------------------------------------------------
 # parse_retry_after_seconds — shared Retry-After parser
 # ---------------------------------------------------------------------------
+
+
+def test_absolute_reset_instant_needs_its_zone():
+    """A zoned reset instant becomes the wait until it; a naive one stays unknown (no zone to anchor)."""
+    from datetime import datetime, timedelta
+
+    soon = datetime.now(UTC) + timedelta(minutes=7)
+    for message in (f"resets at {soon:%Y-%m-%dT%H:%M:%SZ}", f"rests until {soon:%Y-%m-%dT%H:%M:%S}+00:00 (quota)",
+                    f"Your quota will reset at {soon.astimezone(timezone(timedelta(hours=8))):%Y-%m-%d %H:%M:%S+0800}"):
+        assert 400 < (retry_utils.reset_delay_from_message(message) or 0) <= 420, message
+    assert retry_utils.reset_delay_from_message("Your limit will reset at 2026-09-04 19:01:25") is None
 
 
 class TestParseRetryAfterSeconds:

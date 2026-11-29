@@ -761,8 +761,7 @@ def put_object(
                 )
                 response = None
                 break
-            if err.status in _RETRYABLE_STATUSES:
-                time.sleep(1.0)
+            if err.status in _RETRYABLE_STATUSES and _retry_sleep(1.0):
                 continue
             raise
     else:

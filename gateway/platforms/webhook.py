@@ -41,7 +41,9 @@ from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.tcp_site import start_tcp_site
 from gateway.platforms.webhook_coalesce import WebhookCoalescer, validate_coalesce_config
-from gateway.platforms.webhook_filters import DEFAULT_SCRIPT_TIMEOUT_SECONDS, WebhookRouteProcessor
+from gateway.platforms.webhook_filters import (
+    DEFAULT_SCRIPT_TIMEOUT_SECONDS, WebhookRouteProcessor, parse_route_branches,
+)
 from gateway.platforms.webhook_mcp_events import (
     handle_mcp_event_control, mcp_event_delivery_id, render_mcp_event_prompt)
 from gateway.response_filters import is_autonomous_silence_response
@@ -217,6 +219,8 @@ class WebhookAdapter(BasePlatformAdapter):
         self._port: int = int(extra.get("port", DEFAULT_PORT))
         self._global_secret: str = extra.get("secret", "")
         self._static_routes: dict[str, dict] = extra.get("routes", {})
+        self._branches = {name: parse_route_branches(name, route) for name, route in self._static_routes.items()
+                          if isinstance(route, dict) and "branches" in route}
         self._dynamic_routes: dict[str, dict] = {}
         self._dynamic_routes_stat: Optional[tuple] = None
         self._routes: dict[str, dict] = dict(self._static_routes)
@@ -418,6 +422,9 @@ class WebhookAdapter(BasePlatformAdapter):
     def _dynamic_route_allowed(self, name: str, route: dict) -> bool:
         """Reject dynamic routes whose effective secret is missing, blank, or not a string
         (_is_usable_secret); INSECURE_NO_AUTH is loopback-only."""
+        if "branches" in route:
+            logger.warning("[webhook] Dynamic route '%s' skipped: branches require a static route", name)
+            return False
         effective_secret = route.get("secret", self._global_secret)
         if not _is_usable_secret(effective_secret):
             logger.warning("[webhook] Dynamic route '%s' skipped: 'secret' is missing, blank, or not a string. "
@@ -659,7 +666,7 @@ class WebhookAdapter(BasePlatformAdapter):
         return route_name, route_config, profile, None
 
     @staticmethod
-    def _apply_skills(prompt: str, skills: list) -> str:
+    def _apply_skills(prompt: str, skills: list | tuple[str, ...]) -> str:
         """Inject the first matching skill via build_skill_invocation_message() directly — /skill-name slash
         commands would be intercepted by the command parser."""
         try:
@@ -676,6 +683,34 @@ class WebhookAdapter(BasePlatformAdapter):
         except Exception as e:
             logger.warning("[webhook] Skill loading failed: %s", e)
         return prompt
+
+    async def _prepare_content(self, route_name: str, route_config: dict, profile: Optional[str],
+                               payload: dict, event_type: str, headers: Any) -> tuple[dict, str, Optional[str]]:
+        """Transform and select work in the profile that authenticated this route."""
+        branches = self._branches.get(route_name)
+        with self._profile_scope(profile):
+            if script := route_config.get("script"):
+                keep, transformed = await asyncio.to_thread(self._route_processor.run_route_script, script, payload)
+                if not keep:
+                    logger.info("[webhook] script ignored event=%s route=%s", event_type, route_name)
+                    return payload, "", "script"
+                # For a branch predicate an empty transform is still replacement data.
+                if transformed or (branches and transformed is not None):
+                    payload = transformed
+            if branches:
+                branch = self._route_processor.select_branch(branches, payload, event_type, headers)
+                if branch is None or branch.prompt is None:
+                    return payload, "", "branch"
+                template = branch.prompt
+                skills = branch.skills if branch.skills is not None else route_config.get("skills", [])
+            else:
+                template, skills = route_config.get("prompt", ""), route_config.get("skills", [])
+            prompt = (render_mcp_event_prompt(self, route_config, payload, event_type, route_name)
+                      or self._render_prompt(template, payload, event_type, route_name))
+            # A cron job loads its own skills. The rendered webhook prompt is only per-run context.
+            if skills and not route_config.get("cron_job"):
+                prompt = self._apply_skills(prompt, skills)
+            return payload, prompt, None
 
     async def _handle_webhook(self, request: web.Request) -> web.Response:
         """POST /webhooks/{route_name} — receive and process a webhook event."""
@@ -714,25 +749,10 @@ class WebhookAdapter(BasePlatformAdapter):
         if not self._route_processor.route_filters_match(route_config, payload, event_type, request.headers):
             logger.info("[webhook] filtered event=%s route=%s", event_type, route_name)
             return web.json_response({"status": "ignored", "reason": "filter", "route": route_name})
-        # Script, prompt render and skill lookup read the profile's home (skills/, config); the runner
-        # only enters the routed profile's scope later around handle_message, so enter it here.
-        # See #67277.
-        with self._profile_scope(profile):
-            script = route_config.get("script")
-            if script:
-                # Shells out (up to its timeout) — worker thread so the loop isn't blocked; to_thread
-                # copies contextvars so the profile scope follows.
-                keep, transformed_payload = await asyncio.to_thread(
-                    self._route_processor.run_route_script, script, payload)
-                if not keep:
-                    logger.info("[webhook] script ignored event=%s route=%s", event_type, route_name)
-                    return web.json_response({"status": "ignored", "reason": "script", "route": route_name})
-                payload = transformed_payload or payload
-            prompt = (render_mcp_event_prompt(self, route_config, payload, event_type, route_name)
-                      or self._render_prompt(route_config.get("prompt", ""), payload, event_type, route_name))
-            # cron_job routes: the job's own skills apply; the rendered prompt is only per-run context.
-            if (skills := route_config.get("skills", [])) and not route_config.get("cron_job"):
-                prompt = self._apply_skills(prompt, skills)
+        payload, prompt, ignored = await self._prepare_content(route_name, route_config, profile,
+                                                               payload, event_type, headers)
+        if ignored:
+            return web.json_response({"status": "ignored", "reason": ignored, "route": route_name})
         now = time.time()  # idempotency: skip duplicate deliveries (webhook retries)
         delivery_identity = _WebhookDeliveryIdentity.from_parts(profile, route_name, delivery_id)
         coalesce = route_config.get("coalesce")

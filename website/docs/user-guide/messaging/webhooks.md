@@ -85,6 +85,7 @@ Routes define how different webhook sources are handled. Each route is a named e
 | `prompt` | No | Template string with dot-notation payload access (e.g. `{pull_request.title}`). If omitted, the full JSON payload is dumped into the prompt. Payload fields are untrusted — see [Authenticated does not mean trusted](#authenticated-does-not-mean-trusted). |
 | `filters` | No | Declarative payload filters evaluated after auth/body/event filtering and before agent or direct delivery work. Non-matches return `{"status":"ignored","reason":"filter"}` with HTTP 200. |
 | `script` | No | Filter/transform script under `~/.hermes/scripts/`. The webhook payload is passed as JSON on stdin. JSON object stdout replaces the payload before templating; text stdout is exposed as `script_output`; empty stdout, `[SILENT]`, or a nonzero exit code ignores the webhook. |
+| `branches` | No | Ordered choices for a static agent route. Match on the transformed payload and choose a prompt, skills, or a skip. See [Conditional Branches](#conditional-branches). |
 | `skills` | No | List of skill names to load for the agent run. |
 | `toolsets` | No | List of toolset keys (e.g. `["terminal", "file", "web"]`) that **replaces** the platform-level webhook toolset for runs triggered by this route only. Manual config edit only — not settable via `hermes webhook subscribe`, so agent-created subscriptions cannot self-grant elevated tools. Names are validated the same way as `platform_toolsets` entries (unknown or platform-restricted names are dropped). See [Per-route toolsets](#per-route-toolsets). |
 | `deliver` | No | Where to send the response: `github_comment`, `telegram`, `discord`, `slack`, `signal`, `sms`, `whatsapp`, `matrix`, `mattermost`, `homeassistant` (plugin), `email`, `dingtalk`, `feishu`, `wecom`, `weixin`, `bluebubbles`, `qqbot`, or `log` (default). |
@@ -230,6 +231,48 @@ Script outcomes:
 - JSON object stdout replaces the payload used by `prompt` and `deliver_extra`.
 - Non-JSON text stdout is added to the payload as `script_output`.
 - Empty stdout, exact `[SILENT]`, `{"__hermes_ignore__": true}`, timeout, missing script, or nonzero exit code returns HTTP 200 with `{"status":"ignored","reason":"script"}`.
+
+### Conditional Branches
+
+On a static agent route, use `branches` to select work after the route's
+optional `script` has transformed the payload. The first matching branch wins.
+Conditions use the same expressions as [payload filters](#payload-filters).
+A branch can supply a fixed prompt template and an optional skill list or set
+`skip: true` to finish without starting an agent.
+
+For a route configured with a signing secret, the following branches can
+handle two kinds of support events after a local Python script normalizes them:
+
+```yaml
+platforms:
+  webhook:
+    extra:
+      routes:
+        support:
+          # Configure the route or global signing secret separately.
+          signature: generic
+          script: normalize_support.py
+          branches:
+            - when: {field: payload.kind, equals: duplicate}
+              skip: true
+            - when: {field: payload.kind, equals: incident}
+              prompt: "Summarize the reported incident: {title}"
+            - when: {field: payload.kind, equals: customer_question}
+              prompt: "Draft an answer to this customer question: {title}"
+```
+
+Omit `when` on the last branch for a fallback. A skipped or unmatched event
+returns HTTP 200 with `{"status":"ignored","reason":"branch"}` and uses no model.
+A branch inherits the route's `skills` unless it specifies its own list. The
+route's authenticated profile, allowed tools, delivery target, and provider
+delivery identity apply to every branch. Existing webhook delivery deduplication
+applies to any selected agent run.
+
+Set branches in `config.yaml` on a standard agent route. Use branch prompts in
+place of the route-level `prompt`. The branch mode is unavailable on dynamic
+subscriptions, direct delivery, cron-job forwarding, coalesced, or MCP event
+routes. The transform script runs before selection and can be evaluated again
+on a provider retry, so keep it deterministic.
 
 ### Prompt Templates
 

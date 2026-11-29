@@ -3114,9 +3114,12 @@ class ContextCompressor(
         protected_skills = _collect_protected_skill_names(result, prune_boundary)
         # Pass 2: summarize old tool results. Tool-call arguments are canonical execution
         # records and are never rewritten; summary input is bounded separately by
-        # _render_tool_call_for_summary().
+        # _render_tool_call_for_summary(). An unread round too big to spare can straddle the boundary: its
+        # rows before it keep the same head/tail excerpt the pressure pass gives the rest (#137105).
+        unread = _pending_tool_round(result)
         pruned += sum(
-            self._demote_tool_result_at(result, i, call_id_to_tool, min_prune_chars, protected_skills)
+            (self._demote_unread_at if i in unread else self._demote_tool_result_at)(
+                result, i, call_id_to_tool, min_prune_chars, protected_skills)
             for i in range(max(0, prune_boundary))
         )
         # Pass 3: retire image payloads inside the protected tail; re-sent embeds otherwise make

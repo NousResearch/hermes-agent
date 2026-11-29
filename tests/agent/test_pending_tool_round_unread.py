@@ -150,17 +150,31 @@ def test_an_unread_image_result_in_an_oversize_round_still_gives_way():
 
 
 def test_a_wide_unread_round_keeps_one_excerpt_per_result_and_never_grows_a_row():
-    """Two passes walk the tail: an excerpt from the first is not demoted again by the second, and a body
-    barely past the excerpt size takes the one-line stub instead of growing by the excerpt's framing."""
+    """Every pass that walks the round keeps an excerpt: twelve 60k results push the first ones before the
+    prune boundary, where the ordinary pass used to one-line them. An excerpt is not demoted again by a later
+    pass, and a body barely past the excerpt size takes the one-line stub instead of growing by the framing."""
     small = _result(0, body="s" * 1_300) | {"tool_call_id": "small"}
-    wide = [_result(k, body=f"HEAD_{k}\n" + "q" * 60_000 + f"\nTAIL_{k}") | {"tool_call_id": f"w{k}"} for k in range(5)]
+    wide = [_result(k, body=f"HEAD_{k}\n" + "q" * 60_000 + f"\nTAIL_{k}") | {"tool_call_id": f"w{k}"} for k in range(12)]
     pruned, _ = _compressor()._prune_old_tool_results(
         _wide_round(small, *wide), protect_tail_count=10, protect_tail_tokens=5_000)
     bodies = {m["tool_call_id"]: m["content"] for m in pruned if m.get("role") == "tool"}
-    for k in range(5):
+    for k in range(12):
         assert f"HEAD_{k}" in bodies[f"w{k}"] and f"TAIL_{k}" in bodies[f"w{k}"], bodies[f"w{k}"][:80]
         assert len(bodies[f"w{k}"]) < 5_000
     assert len(bodies["small"]) < len(small["content"]), f"demotion grew the row to {len(bodies['small']):,} chars"
+
+
+def test_an_unread_result_that_quotes_the_excerpt_framing_is_still_excerpted_once():
+    """Whether a row is already an excerpt is the compressor's own record, not the row's text: a tool may print
+    the framing lines itself (a log of an earlier session), and the next prune must not excerpt an excerpt."""
+    text = "HEAD\n--- begin excerpt ---\n" + "n" * 200_000 + "\nTAIL"
+    msgs = _transcript()[:-1] + [{"role": "tool", "tool_call_id": "c99", "content": text}]
+    comp = _compressor()
+    first, _ = comp._prune_old_tool_results(msgs, protect_tail_count=10, protect_tail_tokens=5_000)
+    second, _ = comp._prune_old_tool_results(first, protect_tail_count=10, protect_tail_tokens=5_000)
+    body, again = (next(m for m in p if m.get("tool_call_id") == "c99")["content"] for p in (first, second))
+    assert len(body) < 5_000 and "HEAD" in body and "TAIL" in body, f"kept {len(body):,} chars unshrunk"
+    assert again == body, "a second prune re-demoted the excerpt"
 
 
 def test_an_answered_newest_result_takes_the_plain_stub_in_the_last_resort():

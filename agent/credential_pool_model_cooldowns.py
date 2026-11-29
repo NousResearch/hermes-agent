@@ -13,6 +13,9 @@ the credential is benched as a whole (#149112).
 from __future__ import annotations
 
 import time
+from collections import Counter
+from dataclasses import replace
+from math import nextafter
 from typing import Any, Dict, Iterable, Optional, TYPE_CHECKING
 
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
@@ -211,6 +214,127 @@ def merge_model_cooldowns(*maps: Any) -> dict[str, float]:
 
 
 class CredentialPoolModelCooldownMixin:
+    provider: str
+    _persisted_token_pairs: dict[str, tuple[Any, Any]]
+
+    @staticmethod
+    def _is_legacy_zen_free_refusal(entry: PooledCredential) -> bool:
+        from agent.credential_pool import STATUS_EXHAUSTED
+
+        if entry.last_status != STATUS_EXHAUSTED or entry.last_error_code != 429:
+            return False
+        if str(entry.last_error_reason or "").strip().lower() not in ("", "billing"):
+            return False
+        text = str(entry.last_error_message or "").lower()
+        return "freeusagelimiterror" in text or "free usage limit reached" in text
+
+    def _project_zen_free_refusals(
+        self, entries: list[PooledCredential], now: float,
+    ) -> list[PooledCredential]:
+        """Share the free deadline by key, but clear only rows that prove the legacy error."""
+        from agent.credential_pool import STATUS_DEAD, _MARK_OK, _exhausted_until
+
+        scope = "allowance:zen_free_usage"
+        sole = sum(e.last_status != STATUS_DEAD for e in entries) <= 1
+        deadlines: dict[str, float] = {}
+        legacy = set()
+        for entry in entries:
+            key = entry.runtime_api_key
+            if not key:
+                continue
+            scoped = (entry.model_cooldowns or {}).get(scope)
+            if isinstance(scoped, (float, int)) and scoped > now:
+                deadlines[key] = max(scoped, deadlines.get(key, 0.0))
+            if self._is_legacy_zen_free_refusal(entry):
+                legacy.add(entry.id)
+                until = _exhausted_until(entry, sole_credential=sole) or 0.0
+                if until > now:
+                    deadlines[key] = max(until, deadlines.get(key, 0.0))
+
+        projected = []
+        for entry in entries:
+            updates = {}
+            if entry.id in legacy:
+                # Fence the converted observation, not newer failures peers have yet to write.
+                cleared = max(nextafter(entry.last_status_at or 0.0, float("inf")),
+                              _parse_absolute_timestamp(entry.status_cleared_at) or 0.0)
+                updates = {**_MARK_OK, "status_cleared_at": cleared}
+            if (until := deadlines.get(entry.runtime_api_key)) is not None and (
+                (entry.model_cooldowns or {}).get(scope) != until
+            ):
+                updates["model_cooldowns"] = {**(entry.model_cooldowns or {}), scope: until}
+            projected.append(replace(entry, **updates) if updates else entry)
+        return projected
+
+    def _migrate_zen_free_refusals(self, now: float) -> list[PooledCredential]:
+        """Update only owned rows, re-checking exact failure evidence under the writer lock."""
+        from agent.credential_pool import PooledCredential, _MARK_OK, _auth_store_lock
+        from hermes_cli.auth import _entry_ids, _load_auth_store, _save_auth_store, read_credential_pool
+
+        with _auth_store_lock():
+            store = _load_auth_store()
+            pool = store.get("credential_pool", {})
+            rows = pool.get(self.provider) if isinstance(pool, dict) else None
+            if not rows:
+                # Global fallback is read-only from this profile.
+                return [PooledCredential.from_dict(self.provider, row)
+                        for row in _entry_ids(read_credential_pool(self.provider)).values()]
+            by_id = _entry_ids(rows)
+            entries = [PooledCredential.from_dict(self.provider, row) for row in by_id.values()]
+            projected = self._project_zen_free_refusals(entries, now)
+            cleared_keys = {old.runtime_api_key for old, new in zip(entries, projected)
+                            if old.last_status != new.last_status}
+            if not cleared_keys:
+                return entries
+            for old, new in zip(entries, projected):
+                if old.runtime_api_key not in cleared_keys:
+                    continue
+                row = by_id[old.id]
+                if old.last_status != new.last_status:
+                    row.update(_MARK_OK, status_cleared_at=new.status_cleared_at)
+                    row.pop("failure_reason", None)
+                if new.model_cooldowns != old.model_cooldowns:
+                    row["model_cooldowns"] = new.model_cooldowns
+            _save_auth_store(store)
+            return [PooledCredential.from_dict(self.provider, row) for row in by_id.values()]
+
+    def _zen_selection_state(
+        self, now: float, *, commit: bool,
+    ) -> tuple[list[PooledCredential], set[str]]:
+        """Project from current store state, not a warm pool's superseded refusal."""
+        from agent.credential_pool import PooledCredential, STATUS_DEAD, _exhausted_until
+        from hermes_cli.auth import _POOL_STATUS_FIELDS, _entry_ids, read_credential_pool
+
+        rows = _entry_ids(read_credential_pool(self.provider))
+        stored = [PooledCredential.from_dict(self.provider, row) for row in rows.values()]
+        if commit and any(self._is_legacy_zen_free_refusal(e) for e in stored):
+            stored = self._migrate_zen_free_refusals(now)
+
+        # Only loaded identities can be selected; new disk siblings still contribute refusals.
+        # Keep local priority/count and hydrated auth material for matching identities.
+        by_id = {entry.id: entry for entry in stored}
+        loaded = {}
+        for entry in self._entries:
+            disk = by_id.get(entry.id)
+            if disk is None:
+                if entry.id not in self._persisted_token_pairs:
+                    loaded[entry.id] = entry
+            elif not disk.runtime_api_key or disk.runtime_api_key == entry.runtime_api_key:
+                updates = {f: getattr(disk, f) for f in _POOL_STATUS_FIELDS}
+                extra = {**entry.extra, "failure_reason": disk.failure_reason}
+                loaded[entry.id] = replace(entry, **updates, model_cooldowns=disk.model_cooldowns, extra=extra)
+        combined = list(loaded.values()) + [entry for entry in stored if entry.id not in loaded]
+        projected = self._project_zen_free_refusals(combined, now)
+        sole = sum(e.last_status != STATUS_DEAD for e in projected) <= 1
+        keys = Counter(e.runtime_api_key for e in projected)
+        blocked_keys = {e.runtime_api_key for e in projected if e.runtime_api_key and keys[e.runtime_api_key] > 1 and (
+            e.last_status == STATUS_DEAD or (_exhausted_until(e, sole_credential=sole) or 0.0) > now
+        )}
+        if commit:
+            # Adopt store-won statuses, but don't store the projection of borrowed rows.
+            self._entries = [loaded.get(entry.id, entry) for entry in self._entries]
+        return projected[:len(loaded)], blocked_keys
+
     def token_is_blocked(self, token: str, *, model: Optional[str] = None) -> bool:
         """Whether a pool cooldown blocks *token* for *model*: a cooldown on that model, or a
         credential-wide 429 bench (a spent plan window refuses every model).

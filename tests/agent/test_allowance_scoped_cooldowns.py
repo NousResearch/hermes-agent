@@ -533,3 +533,172 @@ def test_legacy_zen_free_usage_limit_credential_exhaustion_is_recovered(zen_pool
     assert zen_pool.select(model=ZEN_PAID) is not None
     assert zen_pool.select(model="deepseek-v3.2-free") is None
 
+
+_ZEN_FREE = "deepseek-v3.2-free"
+_ZEN_SCOPE = "allowance:zen_free_usage"
+_NOW = 1_800_000_000.0
+_RESET = _NOW + 3600
+_LEGACY_FREE = {
+    "last_status": "exhausted", "last_status_at": _NOW - 10,
+    "last_error_code": 429, "last_error_reason": "billing",
+    "last_error_message": "FreeUsageLimitError: Free usage limit reached",
+    "last_error_reset_at": _RESET,
+}
+
+
+@pytest.fixture
+def zen_legacy_store(zen_pool, monkeypatch):
+    from hermes_constants import get_hermes_home
+
+    monkeypatch.setattr(time, "time", lambda: _NOW)
+    path = get_hermes_home() / "auth.json"
+    row = json.loads(path.read_bytes())["credential_pool"]["opencode-zen"][0]
+    return path, {**row, **_LEGACY_FREE}
+
+
+def _store_zen_rows(path, *rows):
+    path.write_text(json.dumps({"credential_pool": {"opencode-zen": rows}}))
+
+
+def _stored_zen_rows(path):
+    return {row["id"]: row for row in json.loads(path.read_bytes())["credential_pool"]["opencode-zen"]}
+
+
+@pytest.mark.parametrize("first", [ZEN_PAID, _ZEN_FREE])
+@pytest.mark.parametrize("existing_free", [None, _RESET - 15, _RESET + 15])
+def test_zen_legacy_migration_merges_deadlines_and_preserves_failback(zen_legacy_store, monkeypatch, first, existing_free):
+    from agent.credential_pool import load_pool
+
+    path, legacy = zen_legacy_store
+    other = "other-paid-model"
+    legacy["model_cooldowns"] = {other: _RESET + 60}
+    if existing_free is not None:
+        legacy["model_cooldowns"][_ZEN_SCOPE] = existing_free
+    fallback = dict(id="fallback", priority=1, source="manual", access_token="synthetic-other-key")
+    _store_zen_rows(path, legacy, fallback)
+    pool = load_pool("opencode-zen")
+
+    selected = pool.select(model=first)
+    assert selected.id == (legacy["id"] if first == ZEN_PAID else "fallback")
+    assert pool.select(model=ZEN_PAID).id == legacy["id"]
+    assert pool.reclaim(legacy["id"], model=_ZEN_FREE) is None
+    assert pool.reclaim(legacy["id"], model=other) is None
+    until = max(_RESET, existing_free or 0)
+    stored = _stored_zen_rows(path)[legacy["id"]]
+    assert stored["last_status"] == "ok"
+    assert stored["last_error_code"] is None
+    assert stored["model_cooldowns"] == {other: _RESET + 60, _ZEN_SCOPE: until}
+
+    before = path.read_bytes()
+    reloaded = load_pool("opencode-zen")
+    assert reloaded.select(model=ZEN_PAID).id == legacy["id"]
+    assert reloaded.select(model=_ZEN_FREE).id == "fallback"
+    assert path.read_bytes() == before  # no remigration
+    monkeypatch.setattr(time, "time", lambda: until + 1)
+    assert reloaded.reclaim(legacy["id"], model=_ZEN_FREE) is not None
+    assert reloaded.reclaim(legacy["id"], model=other) is None
+
+
+@pytest.mark.parametrize(("status", "code", "reason"), [
+    ("exhausted", 401, "auth"), ("dead", 401, "auth"), ("exhausted", 402, "billing"),
+])
+def test_zen_legacy_migration_preserves_same_key_refusals(zen_legacy_store, status, code, reason):
+    from agent.credential_pool import load_pool
+
+    path, legacy = zen_legacy_store
+    sibling = {**legacy, "id": "sibling", "priority": 1, "last_status": status,
+               "last_error_code": code, "last_error_reason": reason,
+               "last_error_message": "independent refusal",
+               "last_status_at": _NOW - 2 * 86400 if status == "dead" else _NOW - 1}
+    healthy = {**sibling, "id": "healthy", "priority": 2, "last_status": "ok"}
+    _store_zen_rows(path, legacy, sibling, healthy)
+    pool = load_pool("opencode-zen")
+
+    assert pool.choose(model=ZEN_PAID) is None
+    assert pool.select(model=ZEN_PAID) is None
+    assert pool.select(model=_ZEN_FREE) is None
+    saved = _stored_zen_rows(path)
+    assert saved[legacy["id"]]["last_status"] == "ok"
+    assert saved["sibling"]["model_cooldowns"][_ZEN_SCOPE] == _RESET
+    assert saved["healthy"]["model_cooldowns"][_ZEN_SCOPE] == _RESET
+    assert {field: saved["sibling"][field] for field in _LEGACY_FREE} == {
+        field: sibling[field] for field in _LEGACY_FREE
+    }
+
+
+@pytest.mark.parametrize(("code", "reason"), [(401, "auth"), (429, "billing")])
+def test_zen_legacy_migration_respects_newer_disk_refusal(zen_legacy_store, monkeypatch, code, reason):
+    from contextlib import contextmanager
+    from agent import credential_pool
+    from hermes_cli.auth import write_credential_pool
+
+    path, legacy = zen_legacy_store
+    _store_zen_rows(path, legacy)
+    warm = credential_pool.load_pool("opencode-zen")
+    assert warm.choose(model=ZEN_PAID).id == legacy["id"]
+    newer = {**legacy, "last_status_at": _NOW - 1, "last_error_code": code,
+             "last_error_reason": reason, "last_error_message": "unrecognized refusal",
+             "model_cooldowns": {"concurrent-model": _RESET + 60}}
+    lock = credential_pool._auth_store_lock
+    peer_snapshots = []
+
+    @contextmanager
+    def peer_writes_before_lock(*args, **kwargs):
+        if not peer_snapshots:
+            write_credential_pool("opencode-zen", [newer])
+            peer_snapshots.append(path.read_bytes())
+        with lock(*args, **kwargs):
+            yield
+
+    monkeypatch.setattr(credential_pool, "_auth_store_lock", peer_writes_before_lock)
+    assert warm.commit(legacy["id"], model=ZEN_PAID) is None
+    assert warm.choose(model=ZEN_PAID) is None
+    assert warm.select(model=_ZEN_FREE) is None
+    assert peer_snapshots == [path.read_bytes()]
+
+
+def test_zen_legacy_choice_is_read_only_and_commit_merges_peer_scopes(zen_legacy_store):
+    from agent.credential_pool import load_pool
+
+    path, legacy = zen_legacy_store
+    _store_zen_rows(path, legacy)
+    warm = load_pool("opencode-zen")
+    before = path.read_bytes()
+    (entry,) = warm.entries()
+
+    chosen = warm.choose(model=ZEN_PAID)
+    assert chosen.id == legacy["id"]
+    assert warm.choose(model=_ZEN_FREE) is None
+    assert path.read_bytes() == before
+    assert warm.entries() == [entry]
+    assert warm.current() is None
+
+    _store_zen_rows(path, {**legacy, "model_cooldowns": {"concurrent-model": _RESET + 60, _ZEN_SCOPE: _RESET + 30}})
+    assert warm.commit(chosen.id, model=ZEN_PAID).request_count == 1
+    after = _stored_zen_rows(path)[chosen.id]
+    assert after["last_status"] == "ok"
+    assert after["model_cooldowns"] == {"concurrent-model": _RESET + 60, _ZEN_SCOPE: _RESET + 30}
+    assert warm.choose(model="concurrent-model") is None
+
+
+def test_zen_legacy_migration_does_not_hide_a_later_observation(zen_legacy_store):
+    from agent.credential_pool import load_pool
+    from hermes_cli.auth import write_credential_pool
+
+    path, legacy = zen_legacy_store
+    _store_zen_rows(path, legacy)
+    warm = load_pool("opencode-zen")
+    assert warm.select(model=ZEN_PAID) is not None
+
+    # A peer can finish persisting a failure it observed between the original
+    # free refusal and the migration. That is not a replay of the legacy row.
+    newer = {**legacy, "last_status_at": _NOW - 1, "last_error_code": 401,
+             "last_error_reason": "auth", "last_error_message": "independent refusal"}
+    write_credential_pool("opencode-zen", [newer])
+
+    saved = _stored_zen_rows(path)[legacy["id"]]
+    assert saved["last_error_code"] == 401
+    assert saved["model_cooldowns"][_ZEN_SCOPE] == _RESET
+    assert warm.choose(model=ZEN_PAID) is None
+    assert warm.select(model=ZEN_PAID) is None
+

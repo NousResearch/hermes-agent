@@ -3,11 +3,7 @@
 from __future__ import annotations
 
 from agent.credential_pool_admin import CredentialPoolAdminMixin
-from agent.credential_pool_model_cooldowns import (
-    CredentialPoolModelCooldownMixin,
-    merge_model_cooldowns,
-    model_cooldown_until,
-)
+from agent.credential_pool_model_cooldowns import CredentialPoolModelCooldownMixin, model_cooldown_until
 from agent.credential_pool_errors import _normalize_error_context, redact_error_text
 from agent.credential_pool_selection import CredentialPoolSelectionMixin
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
@@ -1970,57 +1966,6 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             return None
         return cleared if cleared and cleared > (entry.last_status_at or 0.0) else None
 
-    def _recover_mis_scoped_zen_free_exhaustion(
-        self, entry: PooledCredential, *, now: Optional[float] = None
-    ) -> Optional[PooledCredential]:
-        """Safely recover persisted Zen FreeUsageLimitError credential-wide cooldowns.
-
-        Older builds classified Zen FreeUsageLimitError as credential-wide billing and
-        exhausted the whole credential. That incorrectly suppresses independently eligible
-        Zen PAYG/wallet-backed routes. When the persisted error clearly identifies a Zen
-        free-usage limit, convert the stale credential-wide exhaustion into a scoped
-        ``allowance:zen_free_usage`` cooldown. Genuine wallet/auth/unknown billing states are
-        left untouched.
-        """
-        if self.provider != "opencode-zen" or entry.last_status != STATUS_EXHAUSTED:
-            return None
-        if entry.last_error_code != 429:
-            return None
-        reason = str(entry.last_error_reason or "").strip().lower()
-        if reason and reason != "billing":
-            return None
-        text = " ".join(
-            str(x or "") for x in (entry.last_error_message, entry.last_error_reason)
-        ).lower()
-        if "freeusagelimiterror" not in text and "free usage limit reached" not in text:
-            return None
-        # Preserve an existing scoped cooldown if already present.
-        if model_cooldown_until(entry, None) is not None:
-            return self._adopt(entry, persist=False, **_MARK_OK)
-
-        ts = time.time() if now is None else now
-        until = _exhausted_until(entry, sole_credential=self._is_sole_credential())
-        if until is None or until <= ts:
-            return self._adopt(entry, persist=False, **_MARK_OK)
-
-        scope_key = "allowance:zen_free_usage"
-        updates = {scope_key: float(until)}
-        failed_key = entry.runtime_api_key
-        recovered_entry = entry
-        for scoped in list(self._entries):
-            if scoped.id != entry.id and not (failed_key and scoped.runtime_api_key == failed_key):
-                continue
-            cooldowns = merge_model_cooldowns(scoped.model_cooldowns, updates)
-            adopted = self._adopt(scoped, persist=False, model_cooldowns=cooldowns, **_MARK_OK)
-            if scoped.id == entry.id:
-                recovered_entry = adopted
-        self._persist()
-        logger.info(
-            "credential pool: recovered mis-scoped Zen free-usage exhaustion for %s into %s",
-            entry.label or entry.id[:8], scope_key,
-        )
-        return recovered_entry
-
     def _resync_stale_entry(self, entry: PooledCredential) -> PooledCredential:
         """Re-read an exhausted/DEAD singleton-seeded entry from its token authority.
 
@@ -2061,22 +2006,28 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         available: list[PooledCredential] = []
         pending_refresh: list[PooledCredential] = []
         sole_credential = self._is_sole_credential()
-        for entry in self._entries:
+        is_zen = self.provider == "opencode-zen"
+        entries, blocked_keys = (
+            self._zen_selection_state(now, commit=clear_expired) if is_zen else (self._entries, set())
+        )
+        for entry in entries:
             # Borrowed credentials persist as metadata-only references and are
             # hydrated from their live source on load; never lease an
             # unhydrated duplicate as an empty key.
             if entry.auth_type == AUTH_TYPE_API_KEY and not entry.runtime_api_key:
                 continue
-            synced = self._resync_stale_entry(entry)
-            if synced is not entry:
-                entry = synced
-                cleared_any = True
+            if not is_zen:
+                synced = self._resync_stale_entry(entry)
+                if synced is not entry:
+                    entry = synced
+                    cleared_any = True
             if entry.last_status == STATUS_DEAD:
                 # Manual DEAD credentials are pruned after a 24h quiet window;
                 # singleton-seeded ones stay (audit trail, and the seeder would
                 # re-create them anyway). DEAD never re-enters via TTL — only a
                 # write-side re-auth sync clears it.
-                if _is_manual_source(entry.source):
+                # A Zen DEAD row can still be the only record that blocks a same-key alias.
+                if (not is_zen or (clear_expired and entry.runtime_api_key not in blocked_keys)) and _is_manual_source(entry.source):
                     dead_at = entry.last_status_at or 0
                     if dead_at and now - dead_at > DEAD_MANUAL_PRUNE_TTL_SECONDS:
                         logger.warning(
@@ -2090,32 +2041,24 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                         entries_to_prune.append(entry.id)  # can't mutate while iterating
                         cleared_any = True
                 continue
-            if model_cooldown_until(entry, model) is not None:
+            if (blocked_keys and entry.runtime_api_key in blocked_keys) or model_cooldown_until(entry, model) is not None:
                 continue
             if entry.last_status == STATUS_EXHAUSTED:
-                recovered = self._recover_mis_scoped_zen_free_exhaustion(entry, now=now)
-                if recovered is not None:
-                    entry = recovered
+                exhausted_until = _exhausted_until(entry, sole_credential=sole_credential)
+                # Codex quota windows can reopen EARLY; a throttled live probe
+                # lifts a stale cooldown (issue #43747).
+                if (
+                    exhausted_until is not None
+                    and now < exhausted_until
+                    and not (clear_expired and self._codex_quota_restored_upstream(entry))
+                ):
+                    continue
+                if clear_expired:
+                    # The probe may have rotated this row's single-use token pair: clear the
+                    # cooldown on the live row, not on this pre-probe copy.
+                    entry = self._find(lambda e, i=entry.id: e.id == i) or entry
+                    entry = self._adopt(entry, persist=False, **_MARK_OK)
                     cleared_any = True
-                    if model_cooldown_until(entry, model) is not None:
-                        continue
-                    # Recovered to a scoped cooldown that does not block this model.
-                else:
-                    exhausted_until = _exhausted_until(entry, sole_credential=sole_credential)
-                    # Codex quota windows can reopen EARLY; a throttled live probe
-                    # lifts a stale cooldown (issue #43747).
-                    if (
-                        exhausted_until is not None
-                        and now < exhausted_until
-                        and not (clear_expired and self._codex_quota_restored_upstream(entry))
-                    ):
-                        continue
-                    if clear_expired:
-                        # The probe may have rotated this row's single-use token pair: clear the
-                        # cooldown on the live row, not on this pre-probe copy.
-                        entry = self._find(lambda e, i=entry.id: e.id == i) or entry
-                        entry = self._adopt(entry, persist=False, **_MARK_OK)
-                        cleared_any = True
             if refresh and self._entry_needs_refresh(entry):
                 if self.provider in _TOKENS_SINGLETON_PROVIDERS:
                     pending_refresh.append(entry)

@@ -271,7 +271,6 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
   {
     name: '/resume',
     description: 'Resume a saved session',
-    aliases: ['/sessions', '/switch'],
     surface: picker('session'),
     // `mixed`, not `options`: the argument is a free-text search the picker
     // fuzzy-matches against titles and previews, so multi-word queries have to

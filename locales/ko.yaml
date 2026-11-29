@@ -980,7 +980,7 @@ gateway:
     complete: "내보내기가 완료됐어요."
     failed: "세션 내보내기 오류: {error}"
   sessions:
-    usage_search: "사용법: `/sessions search <검색어>`"
+    usage_search: "사용법: `/resume search <검색어>`"
     all_requires_admin: "_참고: `all`(모든 채팅 목록)은 설정된 관리자가 필요해요. 이 채팅의 세션만 표시해요._"
     title_matching: "“{query}”와(과) 일치하는 세션"
     title_all: "세션"
@@ -2907,7 +2907,7 @@ cli:
       resumed_other: "↻ 세션 {session_id}{title}을(를) 재개했어요 (사용자 메시지 {count}개, 전체 {total}개)"
       resumed_empty: "↻ 세션 {session_id}{title}을(를) 재개했어요 — 메시지가 없어 새로 시작해요."
       not_found: "세션을 찾을 수 없어요: {target}"
-      not_found_hint: "사용 가능한 세션을 보려면 /sessions 또는 `hermes sessions list`를 사용하세요."
+      not_found_hint: "사용 가능한 세션을 보려면 /resume 또는 `hermes sessions list`를 사용하세요."
       compressed_redirect: "세션 {session_id}은(는) {resolved_id}(으)로 압축됐어요; 대화 기록과 함께 후속 세션을 재개해요."
     sessions:
       none_yet: "(._.) 아직 이전 세션이 없어요."

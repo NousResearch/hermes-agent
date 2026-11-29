@@ -994,7 +994,7 @@ gateway:
     complete: "Export kész."
     failed: "Hiba a munkamenet exportálásakor: {error}"
   sessions:
-    usage_search: "Használat: `/sessions search <lekérdezés>`"
+    usage_search: "Használat: `/resume search <lekérdezés>`"
     all_requires_admin: "_Megjegyzés: az `all` (csevegéseken átívelő lista) beállított admint igényel; csak ennek a csevegésnek a munkamenetei látszanak._"
     title_matching: "Munkamenetek erre: „{query}”"
     title_all: "Munkamenetek"
@@ -2924,7 +2924,7 @@ cli:
       resumed_other: "↻ Munkamenet folytatva: {session_id}{title} ({count} felhasználói üzenet, összesen {total})"
       resumed_empty: "↻ Munkamenet folytatva: {session_id}{title} — nincs üzenet, tiszta lappal indulunk."
       not_found: "A munkamenet nem található: {target}"
-      not_found_hint: "Az elérhető munkameneteket a /sessions vagy a `hermes sessions list` paranccsal listázhatod."
+      not_found_hint: "Az elérhető munkameneteket a /resume vagy a `hermes sessions list` paranccsal listázhatod."
       compressed_redirect: "A(z) {session_id} munkamenet ebbe lett tömörítve: {resolved_id}; a leszármazottat folytatjuk az átiratoddal."
     sessions:
       none_yet: "(._.) Még nincs korábbi munkamenet."

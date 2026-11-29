@@ -980,7 +980,7 @@ gateway:
     complete: "Експорт завершено."
     failed: "Помилка експорту сеансу: {error}"
   sessions:
-    usage_search: "Використання: `/sessions search <query>`"
+    usage_search: "Використання: `/resume search <query>`"
     all_requires_admin: "_Примітка: `all` (список між чатами) потребує налаштованого адміністратора; показано лише сеанси цього чату._"
     title_matching: "Сеанси за запитом «{query}»"
     title_all: "Сеанси"
@@ -2907,7 +2907,7 @@ cli:
       resumed_other: "↻ Сеанс {session_id}{title} відновлено ({count} повідомлень користувача, усього {total})"
       resumed_empty: "↻ Сеанс {session_id}{title} відновлено — повідомлень немає, починаємо з чистого аркуша."
       not_found: "Сеанс не знайдено: {target}"
-      not_found_hint: "Використайте /sessions або `hermes sessions list`, щоб переглянути доступні сеанси."
+      not_found_hint: "Використайте /resume або `hermes sessions list`, щоб переглянути доступні сеанси."
       compressed_redirect: "Сеанс {session_id} було стиснуто в {resolved_id}; відновлюємо сеанс-нащадок із вашою стенограмою."
     sessions:
       none_yet: "(._.) Попередніх сеансів ще немає."

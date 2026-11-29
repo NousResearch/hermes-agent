@@ -236,9 +236,8 @@ export const sessionCommands: SlashCommand[] = [
   },
 
   {
-    aliases: ['switch', 'session', 'resume'],
     help: 'browse, switch, or resume sessions',
-    name: 'sessions',
+    name: 'resume',
     run: (arg, ctx) => {
       const trimmed = arg.trim()
 
@@ -249,7 +248,7 @@ export const sessionCommands: SlashCommand[] = [
         return ctx.session.newLiveSession()
       }
 
-      // `/resume <id|title>` (and `/sessions <id>`) load a cold session and
+      // `/resume <id|title>` loads a cold session and
       // CLOSE the current one, so guard it while a turn is in-flight to avoid
       // corrupting streaming/busy state. Bare opens the overlay to browse.
       if (trimmed) {

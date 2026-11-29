@@ -980,7 +980,7 @@ gateway:
     complete: "Dışa aktarma tamamlandı."
     failed: "Oturum dışa aktarılırken hata: {error}"
   sessions:
-    usage_search: "Kullanım: `/sessions search <query>`"
+    usage_search: "Kullanım: `/resume search <query>`"
     all_requires_admin: "_Not: `all` (sohbetler arası listeleme) yapılandırılmış bir yönetici gerektirir; yalnızca bu sohbetin oturumları gösteriliyor._"
     title_matching: "“{query}” ile eşleşen oturumlar"
     title_all: "Oturumlar"
@@ -2907,7 +2907,7 @@ cli:
       resumed_other: "↻ {session_id}{title} oturumu sürdürüldü ({count} kullanıcı mesajı, toplam {total})"
       resumed_empty: "↻ {session_id}{title} oturumu sürdürüldü — mesaj yok, sıfırdan başlanıyor."
       not_found: "Oturum bulunamadı: {target}"
-      not_found_hint: "Kullanılabilir oturumları görmek için /sessions veya `hermes sessions list` kullanın."
+      not_found_hint: "Kullanılabilir oturumları görmek için /resume veya `hermes sessions list` kullanın."
       compressed_redirect: "{session_id} oturumu {resolved_id} içine sıkıştırıldı; transkriptinizle birlikte türev oturum sürdürülüyor."
     sessions:
       none_yet: "(._.) Henüz önceki oturum yok."

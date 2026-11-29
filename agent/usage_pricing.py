@@ -37,24 +37,29 @@ _SUBCENT_THRESHOLD = Decimal("0.01")
 _INCLUDED_NOTE = "subscription-included; no provider invoice for usage"
 
 
-def format_cost_label(amount: Decimal) -> str:
-    """Cost display label: zero → "$0.00"; sub-cent → "~$0.0046" (4 dp, or
-    "~$<0.0001" when it rounds to 0.0000 so the label never reads as zero);
-    else "~$1.23". Shared by per-response labels and insights cost buckets.
+def _display_currency_symbol(code: str) -> str:
+    return {"CNY": "¥", "JPY": "¥", "EUR": "€", "GBP": "£"}.get(code.upper(), "$")
 
-    This fixes #79220 where sub-cent per-turn costs on cheap models (DeepSeek, etc.) rendered as "$0.00"
-    despite amount_usd carrying full Decimal precision.
+
+def format_cost_label(amount_usd: Decimal) -> str:
+    """Cost display label in the user's display currency (USD by default).
+
+    Zero → ``$0.00``; sub-cent → 4 dp (or ``~¥<0.0001`` when 4 dp would read as zero);
+    otherwise 2 dp. ``amount_usd`` is always canonical USD (#79220 honesty).
     """
+    from agent.pricing_local import display_currency_settings
+
+    currency, fx = display_currency_settings()
+    sym = _display_currency_symbol(currency)
+    amount = amount_usd if fx is None else amount_usd * fx
+    threshold = _SUBCENT_THRESHOLD if fx is None else _SUBCENT_THRESHOLD * fx
     if amount == _ZERO:
-        return "$0.00"
-    if amount < _SUBCENT_THRESHOLD:
-        label = f"~${amount:.4f}"
-        # Compare the rendered label: a naive `< 0.00005` threshold misses
-        # the exact boundary under ROUND_HALF_EVEN.
-        # A positive amount that rounds to 0.0000 at 4 dp would render "~$0.0000" — a zero-looking label,
-        # the exact #79220 dishonesty.
-        return label if label != "~$0.0000" else "~$<0.0001"
-    return f"~${amount:.2f}"
+        return f"{sym}0.00"
+    if amount < threshold:
+        label = f"~{sym}{amount:.4f}"
+        return label if label != f"~{sym}0.0000" else f"~{sym}<0.0001"
+    return f"~{sym}{amount:.2f}"
+
 
 CostStatus = Literal["actual", "estimated", "included", "unknown"]
 CostSource = Literal[
@@ -649,21 +654,30 @@ def get_pricing_entry(
     route = resolve_billing_route(model_name, provider=provider, base_url=base_url)
     if route.billing_mode == "subscription_included":
         return _INCLUDED_ENTRY
-    if route.provider == "openrouter":
-        return _openrouter_pricing_entry(route)
 
-    bundled_entry = _lookup_official_docs_pricing(route)
-    if bundled_entry:
-        return bundled_entry
-    if route.base_url:
-        entry = _pricing_entry_from_metadata(
-            fetch_endpoint_model_metadata(route.base_url, api_key=api_key or ""), route.model,
-            source_url=f"{route.base_url.rstrip('/')}/models",
-            pricing_version="openai-compatible-models-api",
-        )
-        if entry:
-            return entry
-    return _models_dev_pricing_entry(route)
+    entry: Optional[PricingEntry] = None
+    if route.provider == "openrouter":
+        entry = _openrouter_pricing_entry(route)
+    else:
+        entry = _lookup_official_docs_pricing(route)
+        if entry is None and route.base_url:
+            entry = _pricing_entry_from_metadata(
+                fetch_endpoint_model_metadata(route.base_url, api_key=api_key or ""), route.model,
+                source_url=f"{route.base_url.rstrip('/')}/models",
+                pricing_version="openai-compatible-models-api",
+            )
+        if entry is None:
+            entry = _models_dev_pricing_entry(route)
+    return _maybe_apply_local_override(route, entry)
+
+
+def _maybe_apply_local_override(route: BillingRoute, entry: Optional[PricingEntry]) -> Optional[PricingEntry]:
+    from agent.pricing_local import apply_local_override, resolve_local_override
+
+    cfg, override = resolve_local_override(route.provider, route.model)
+    if cfg is None or override is None:
+        return entry
+    return apply_local_override(entry, override, cfg.usd_to_local)
 
 
 # Usage-field candidate paths per API shape: (input/prompt total, output, cache

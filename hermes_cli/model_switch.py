@@ -1950,7 +1950,7 @@ def persist_model_selection(result: ModelSwitchResult, config_path: Any = None) 
             unset=tuple(f"model.{k}" for k in updates if k not in masked)))
         return
     with _CONFIG_LOCK:
-        from utils import _yaml_write_lock
+        from utils.files import _yaml_write_lock
         with _yaml_write_lock(path):
             config = read_user_config_raw(path)
             model_cfg = config.get("model")

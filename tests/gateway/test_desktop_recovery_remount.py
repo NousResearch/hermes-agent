@@ -29,7 +29,6 @@ def authority(tmp_path, monkeypatch):
 
     class _Store:
         def __init__(self):
-            import threading
             self._lock = threading.RLock()
             self._entries = {}
 

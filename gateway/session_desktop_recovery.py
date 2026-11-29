@@ -9,6 +9,16 @@ path that same floor: the row's own columns rebuild the API-family source (``cha
 session id, exactly what ``restore_api_session`` validates real API rows against), the mount is a
 plain store entry under the generated session key, and the same admission/conflict guards apply.
 Rows of any other source label are never touched here.
+
+``_hm_admit_event`` (run_inbound.py) skips the allowlist re-check and the bot-loop guard for an
+admission the authority is EXECUTING: it was already authorized where it was admitted — a native
+row passed that very gate before ``admit_message`` ordered it; an authority-door row
+(``session.submit``) carries the authority's own principal/capability decision, never the
+transport's. The allowlist is about INBOUND traffic; a cold Desktop row rebuilt here as an
+API-family source has no allowlistable messaging identity (its ``user_id`` is a backend stamp
+like 'basic:admin'), so re-running the verdict default-denied every claimed viewer turn into
+a silently completed no-op — the settle-without-turn GW-2 forbids (cf. the executing-admission
+exemptions in _hm_post_admission_consume/_hm_pre_gateway_dispatch_hook).
 """
 import logging
 

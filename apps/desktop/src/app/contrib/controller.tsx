@@ -7,6 +7,7 @@ import { SessionStatusDot } from '@/app/chat/session-status-dot'
 import { PALETTE_AREA, type PaletteContribution, paletteToggle } from '@/app/command-palette/contrib'
 import { type StatusbarItem } from '@/app/shell/statusbar-controls'
 import { InlinePreviewDirective } from '@/components/assistant-ui/inline-preview-directive'
+import { WidgetDirective } from '@/components/assistant-ui/widget-directive'
 import { IdleMount } from '@/components/idle-mount'
 import { $layoutEditMode, toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
 import { allPaneIds } from '@/components/pane-shell/tree/model'
@@ -350,6 +351,18 @@ registry.registerMany([
     data: {
       name: 'preview',
       render: ({ attrs, streaming }) => <InlinePreviewDirective attrs={attrs} streaming={streaming} />
+    } satisfies TranscriptDirectiveContribution
+  },
+  // The app-widgets plugin's `::widget{id="…" alt="…"}`. This app draws no
+  // widgets, but the transcript is shared: a reply written for the phone is
+  // read here too, and an unclaimed name would show the directive verbatim.
+  // Claiming it renders the card's own sentence instead — see the component.
+  {
+    id: 'transcript.widget',
+    area: TRANSCRIPT_DIRECTIVE_AREA,
+    data: {
+      name: 'widget',
+      render: ({ attrs, streaming }) => <WidgetDirective attrs={attrs} streaming={streaming} />
     } satisfies TranscriptDirectiveContribution
   },
   {

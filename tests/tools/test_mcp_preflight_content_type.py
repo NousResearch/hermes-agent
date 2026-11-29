@@ -25,6 +25,7 @@ import asyncio
 import http.server
 import socketserver
 import threading
+import time
 from contextlib import asynccontextmanager, contextmanager
 
 import pytest
@@ -169,6 +170,35 @@ def test_missing_content_type_passes():
 # ---------------------------------------------------------------------------
 # HEAD -> GET fallback
 # ---------------------------------------------------------------------------
+
+def test_get_fallback_reads_headers_only_from_an_open_event_stream():
+    """HEAD 405, then GET opens an SSE stream that stays open (a valid MCP server): the probe passes
+    on the headers at once instead of waiting out ``timeout`` for a body that never ends."""
+    release = threading.Event()
+
+    class _H(http.server.BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            self.send_response(405)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.flush()
+            release.wait(10)  # keep the stream open, as an MCP server does
+
+        def log_message(self, format, *args):
+            pass
+
+    with _serve(_H) as base:
+        try:
+            start = time.monotonic()
+            asyncio.run(_make_task()._preflight_content_type(f"{base}/mcp", timeout=5.0))
+            assert time.monotonic() - start < 2.0
+        finally:
+            release.set()
 
 
 # ---------------------------------------------------------------------------

@@ -658,3 +658,141 @@ def test_put_and_verify_feed_fails_on_readback_mismatch_in_production_mode(r2_se
             arch_evidence=_good_evidence(tag),
             authority=linux.ChannelAuthority("canary", tag, COMMIT, publish_canary_succeeded=True),
         )
+
+
+def test_record_evidence_and_publish_stable_record_round_trip(tmp_path, r2_server, monkeypatch, capsys):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    tag = "v0.23.6"
+    archive = "rc.2-v0.23.6"
+    _stage_both_arches_via_handoff(tmp_path, tag, archive=archive)
+    capsys.readouterr()
+    r2_server.requests.clear()
+
+    env = {
+        "RELEASE_TAG": tag,
+        "RELEASE_ARCHIVE_TAG": archive,
+        "RELEASE_COMMIT": COMMIT,
+        "LINUX_X64_STAGED": "true",
+        "LINUX_X64_SMOKE_PASSED": "true",
+        "LINUX_ARM64_STAGED": "true",
+        "LINUX_ARM64_SMOKE_PASSED": "true",
+    }
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+    # Candidate run records immutable cross-run evidence under releases/tag/<archive>/ only.
+    assert linux.main(["record-evidence"]) == 0
+    rec = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert rec == {
+        "key": f"releases/tag/{archive}/linux-evidence.json",
+        "recorded": True,
+        "reasons": [],
+        "skipped": False,
+    }
+    # Zero live Linux feeds touched during candidate / rehearsal phase.
+    assert not any(k.startswith("releases/linux/") for k in r2_server.store)
+
+    # Idempotent retry succeeds without an extra PUT.
+    r2_server.requests.clear()
+    again = linux.record_evidence_from_env(env)
+    assert again["recorded"] is True and again["skipped"] is True
+    assert [m for m, _, _ in r2_server.requests if m == "PUT"] == []
+
+    # Held rehearsal / burned / non-linux records produce zero R2 requests.
+    for blocked in (
+        {"state": "green", "lanes": frozenset({"linux", "windows"}), "tag": tag, "claim_tag": archive, "commit": COMMIT},
+        {"state": "burned", "lanes": frozenset({"linux", "windows"}), "tag": tag, "claim_tag": archive, "commit": COMMIT},
+        {"state": "published", "lanes": frozenset({"windows", "macos-arm64"}), "tag": tag, "claim_tag": archive, "commit": COMMIT},
+    ):
+        r2_server.requests.clear()
+        res = linux.publish_stable_record(blocked)
+        assert res["published"] is False and res["reasons"]
+        assert r2_server.requests == []
+
+    # Separate publication run promotes stable feeds once sequencer confirms state == 'published'.
+    r2_server.requests.clear()
+    promoted = linux.publish_stable_record({
+        "state": "published",
+        "lanes": frozenset({"windows", "macos-arm64", "linux"}),
+        "tag": tag,
+        "claim_tag": archive,
+        "commit": COMMIT,
+    })
+    assert promoted["published"] is True
+    assert promoted["written"] == [
+        "releases/linux/stable/stable-linux.yml",
+        "releases/linux/stable/stable-linux-arm64.yml",
+    ]
+    for arch, key in zip(linux.ARCHES, promoted["written"]):
+        parsed = linux.parse_linux_feed(r2_server.store[key][0].decode("utf-8"))
+        assert parsed["version"] == "0.23.6"
+        assert parsed["files"][0]["url"] == f"/releases/tag/{archive}/HermesBundled-0.23.6-linux-{linux.APPIMAGE_ARCH[arch]}.AppImage"
+
+    # Subsequent sequencer pass is an idempotent no-op with zero PUTs.
+    r2_server.requests.clear()
+    noop = linux.publish_stable_record({
+        "state": "published",
+        "lanes": frozenset({"windows", "macos-arm64", "linux"}),
+        "tag": tag,
+        "claim_tag": archive,
+        "commit": COMMIT,
+    })
+    assert noop["published"] is True and noop["written"] == []
+    assert noop["skipped"] == promoted["written"]
+    assert [m for m, _, _ in r2_server.requests if m == "PUT"] == []
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"LINUX_X64_SMOKE_PASSED": "false"},
+        {"LINUX_ARM64_SMOKE_PASSED": ""},
+        {"LINUX_X64_STAGED": "false"},
+    ],
+)
+def test_record_evidence_writes_zero_requests_when_either_arch_incomplete(r2_server, overrides):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    env = {
+        "RELEASE_TAG": "v0.23.6",
+        "RELEASE_ARCHIVE_TAG": "rc.2-v0.23.6",
+        "RELEASE_COMMIT": COMMIT,
+        "LINUX_X64_STAGED": "true",
+        "LINUX_X64_SMOKE_PASSED": "true",
+        "LINUX_ARM64_STAGED": "true",
+        "LINUX_ARM64_SMOKE_PASSED": "true",
+        **overrides,
+    }
+    res = linux.record_evidence_from_env(env)
+    assert res["recorded"] is False and res["key"] is None and res["reasons"]
+    assert r2_server.requests == []
+
+
+def test_publish_stable_record_rejects_missing_or_mismatched_evidence(tmp_path, r2_server):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    tag = "v0.23.6"
+    archive = "rc.2-v0.23.6"
+    _stage_both_arches_via_handoff(tmp_path, tag, archive=archive)
+    r2_server.requests.clear()
+
+    # No linux-evidence.json staged -> clean refusal with zero PUTs.
+    record = {
+        "state": "published",
+        "lanes": frozenset({"windows", "linux"}),
+        "tag": tag,
+        "claim_tag": archive,
+        "commit": COMMIT,
+    }
+    missing = linux.publish_stable_record(record)
+    assert missing["published"] is False
+    assert "missing staged Linux smoke evidence receipt" in missing["reasons"][0]
+    assert [m for m, _, _ in r2_server.requests if m == "PUT"] == []
+
+    # Evidence bound to a different commit -> fail closed with zero PUTs.
+    r2_server.store[linux.evidence_key(archive)] = (
+        json.dumps({
+            "schema": 1, "tag": tag, "archive": archive, "commit": OTHER_COMMIT,
+            "arches": {"x64": {"staged": True, "smokePassed": True}, "arm64": {"staged": True, "smokePassed": True}},
+        }).encode("utf-8"),
+        '"wrong-commit"',
+    )
+    r2_server.requests.clear()
+    with pytest.raises(ValueError, match="commit"):
+        linux.publish_stable_record(record)
+    assert [m for m, _, _ in r2_server.requests if m == "PUT"] == []

@@ -23,7 +23,7 @@ from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, rais
 from tools.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
 
 
-SCANNER_VERSION = "skills-guard-v16"
+SCANNER_VERSION = "skills-guard-v17"
 
 # NVIDIA-verified skills each ship a signed `skill.oms.sig` + governance `skill-card.md`.
 TRUSTED_REPOS = {
@@ -611,6 +611,31 @@ def _demote_inert_path_reference(pid: str, severity: str, description: str, line
     return severity, description
 
 
+# A logo catalog names ``monero.svg``. The mining pattern also matches the bare coin, so that
+# filename alone was a critical (unoverridable) block. An image stem is not a miner. A miner
+# binary, pool, algorithm, or mining verb on the same line keeps the original severity.
+_COIN_ASSET_EXT = re.compile(
+    r"\.(?:svg|png|jpe?g|webp|gif|ico|avif)(?![A-Za-z0-9.])", re.IGNORECASE)
+_MINING_MACHINERY = re.compile(
+    r"xmrig|stratum|coinhive|cryptonight|randomx|cpuminer|minerd|nicehash|hashrate|donate-level"
+    r"|\bmin(?:e[sd]?|ers?|ing)\b|--(?:coin|algo)\b", re.IGNORECASE)
+
+
+def _demote_coin_asset(pid: str, severity: str, description: str, line: str, pattern) -> tuple[str, str]:
+    """Lower a mining hit that is only the coin name used as an image filename."""
+    if pid != "crypto_mining" or _MINING_MACHINERY.search(line):
+        return severity, description
+    hits = list(pattern.finditer(line))
+    if not hits:
+        return severity, description
+    for hit in hits:
+        if line[hit.start():hit.end()].lower() != "monero":
+            return severity, description
+        if _COIN_ASSET_EXT.match(line[hit.end():]) is None:
+            return severity, description
+    return "medium", f"{description} (image filename; informational)"
+
+
 # Structural limits: file count; total KB (5MB, informational only — large skills don't block); single-file KB.
 MAX_FILE_COUNT, MAX_TOTAL_SIZE_KB, MAX_SINGLE_FILE_KB = 50, 5120, 256
 
@@ -810,8 +835,9 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
                              else views[0][i - 1] if views and pid == "hermes_env_dotenv" else line)
             if pattern.search(scan_line):
                 text = line.strip()
-                line_severity, line_description = _demote_inert_path_reference(
+                demoted = _demote_inert_path_reference(
                     pid, severity, description, line, lines[owners[i - 1]], suffix)
+                line_severity, line_description = _demote_coin_asset(pid, *demoted, line, pattern)
                 findings.append(Finding(pid, line_severity, category, rel_path, i,
                                         text if len(text) <= 120 else text[:117] + "...", line_description))
     if skill:

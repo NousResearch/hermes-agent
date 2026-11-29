@@ -5174,10 +5174,7 @@ def _resolve_registry_branch(req: _ResolveRequest) -> _ResolveResult:
     """PROVIDER_REGISTRY providers, dispatched on ``auth_type``; unknown providers log once."""
     provider = req.provider
     try:
-        from hermes_cli.auth import (
-            PROVIDER_REGISTRY, resolve_api_key_provider_credentials,
-            resolve_external_process_provider_credentials,
-        )
+        from hermes_cli.auth import PROVIDER_REGISTRY, resolve_api_key_provider_credentials
     except ImportError:
         logger.debug("hermes_cli.auth not available for provider %s", provider)
         return None, None
@@ -5190,7 +5187,9 @@ def _resolve_registry_branch(req: _ResolveRequest) -> _ResolveResult:
     if auth_type == "api_key":
         return _resolve_api_key_branch(req, pconfig, resolve_api_key_provider_credentials)
     if auth_type == "external_process":
-        return _resolve_external_process_branch(req, resolve_external_process_provider_credentials(provider))
+        from agent.credential_pool_plugin import external_process_client_credentials
+        creds = external_process_client_credentials(provider)  # None: unavailable; the caller walks its fallbacks
+        return _resolve_external_process_branch(req, creds) if creds is not None else (None, None)
     from agent.auxiliary_client_registry import REGISTRY_AUTHTYPE_ARMS
     arm = REGISTRY_AUTHTYPE_ARMS.get(auth_type)
     if arm is not None:

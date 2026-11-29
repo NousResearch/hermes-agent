@@ -494,10 +494,22 @@ class GatewayGoalsMixin:
         if msg and source is not None:
             await self._defer_goal_status_notice_after_delivery(source, msg, run_generation=run_generation)
 
-    async def _release_dropped_queued_tick(self, sid: str, turn_id: str) -> None:
+    async def _name_queued_turn(self, mgr: Any, source: Any) -> str:
+        """Before a tick queues behind a busy reply, record the turn it will run as: the reply running
+        now ends first and must not complete it. Returns the admission's ``request_id``."""
+        from gateway.session_automation import route_wake_identity
+        request_id = uuid.uuid4().hex
+        await self._run_in_executor_with_context(
+            mgr.mark_queued, route_wake_identity(self, source, "loop-tick", request_id))
+        return request_id
+
+    async def _release_dropped_queued_tick(self, sid: str, state: Any, now: float) -> None:
         """A tick queued behind a busy reply whose admission left the queue without running (cancelled
         with ``prompt.cancel``, refused) never reaches the post-turn hook: release its claim so the loop
         fires again. Only that claim: a loop set since then keeps its own."""
+        turn_id = getattr(state, "queued_turn", "")
+        if not turn_id or now - state.last_fired_at <= _QUEUED_TICK_GRACE_SECONDS:
+            return
         from gateway.session_authorities import active_authority
         from gateway.session_persistence import authority_persistence
         from hermes_cli.loops import LoopManager
@@ -527,8 +539,7 @@ class GatewayGoalsMixin:
         from hermes_cli.loops import LoopManager, goal_blocks_loop_tick
 
         if state.awaiting_response:
-            if getattr(state, "queued_turn", "") and now - state.last_fired_at > _QUEUED_TICK_GRACE_SECONDS:
-                await self._release_dropped_queued_tick(sid, state.queued_turn)
+            await self._release_dropped_queued_tick(sid, state, now)
             return
         if now < state.next_due_at:
             return
@@ -604,13 +615,7 @@ class GatewayGoalsMixin:
             from gateway.session_automation import admit_route_wake
             # Under a session authority the tick commits to the FIFO (never a classic turn beside an
             # admitted one); a slash-command loop is a command and keeps the command path.
-            request_id = None
-            if busy:
-                # Name the queued turn first: the reply running now ends before it and must not complete it.
-                from gateway.session_automation import route_wake_identity
-                request_id = uuid.uuid4().hex
-                turn_id = route_wake_identity(self, source, "loop-tick", request_id)
-                await self._run_in_executor_with_context(mgr.mark_queued, turn_id)
+            request_id = await self._name_queued_turn(mgr, source) if busy else None
             if wakeup.lstrip().startswith("/") or not await admit_route_wake(
                     self, adapter, source, wakeup, "loop-tick", request_id=request_id):
                 if busy:

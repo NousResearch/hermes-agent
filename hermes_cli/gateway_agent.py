@@ -228,7 +228,7 @@ class GatewayAgent:
 
     @tool_progress_mode.setter
     def tool_progress_mode(self, mode):
-        """``/verbose`` / ``/focus``: ``config.set verbose`` with the explicit mode (never ``cycle``, which
+        """``/verbose`` / ``/verbose focus``: ``config.set verbose`` with the explicit mode (never ``cycle``, which
         could drift from the CLI's own cycle)."""
         if mode == self._tool_progress_mode or mode not in {"off", "new", "all", "verbose"}:
             self._tool_progress_mode = mode

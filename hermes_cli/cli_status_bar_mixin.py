@@ -149,7 +149,7 @@ class CLIStatusBarMixin:
             return ""
 
     def _handle_battery_command(self, cmd_original: str) -> None:
-        """``/battery`` toggles, ``/battery on|off`` sets, ``/battery status`` reports the
+        """``/statusbar battery`` toggles, ``/statusbar battery on|off`` sets, ``/statusbar battery status`` reports the
         setting plus a live reading. Persisted to ``display.battery``."""
         from cli import save_config_value
         parts = (cmd_original or "").split()
@@ -279,7 +279,7 @@ class CLIStatusBarMixin:
             "active_background_subagents": 0,
             "battery_label": "",
             "battery_category": "dim",
-            "focus_label": "",  # /focus badge: the reduced-output mode is never invisible.
+            "focus_label": "",  # /verbose focus badge: the reduced-output mode is never invisible.
             "git_branch": "",
             "goal_active": False,
             "goal_turns_used": 0,

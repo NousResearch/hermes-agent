@@ -384,9 +384,9 @@ class GatewayStatusCommandsMixin:
     def _status_egress_lines(self, source) -> list[str]:
         """What /egress shows, under the owning profile (slash dispatch does not bind it on a
         multiplexed runner); empty when that profile never set the egress proxy up or the caller
-        may not run /egress."""
+        lacks the ``status-egress`` permission."""
         from hermes_cli.status_report import egress_status_lines
-        if self._check_slash_access(source, "egress"):
+        if self._check_slash_access(source, "status-egress"):
             return []
         try:
             with self._profile_scope_for_source(source):

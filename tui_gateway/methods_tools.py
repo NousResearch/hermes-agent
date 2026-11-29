@@ -719,7 +719,7 @@ def _cmd_focus(rid, params, session, name, arg):
     display = display if isinstance(display, dict) else {}
     action, target = fv.resolve_focus_arg(arg, cur := bool(display.get("focus_view", False)))
     if action == "usage":
-        return _err(rid, 4004, "usage: /focus [on|off|status]")
+        return _err(rid, 4004, "usage: /verbose focus [on|off|status]")
     if action == "status":
         saved = display.get("focus_saved_tool_progress") or _load_tool_progress_mode()
         return _exec_out(rid, fv.format_focus_status(cur, saved))

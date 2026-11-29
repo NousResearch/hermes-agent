@@ -1574,43 +1574,6 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
                 if _goal_blocks_loop_tick(mgr):
                     _cp(_dim_line(_t("loop.goal_defers_note")))
 
-    def _handle_subgoal_command(self, cmd: str) -> None:
-        """Dispatch /subgoal: bare → show, ``<text>`` → append, ``remove <n>`` (1-based), ``clear``.
-        Subgoals join the judge + continuation prompts at the next turn boundary (no kick)."""
-        parts = (cmd or "").strip().split(None, 2)
-        arg = " ".join(parts[1:]).strip() if len(parts) > 1 else ""
-        mgr = self._session_manager(self._get_goal_manager, _t("goal.label"))
-        if mgr is None:
-            return
-        if not mgr.has_goal():
-            return _cp(_dim_line(_t("subgoal.no_goal")))
-        if not arg:  # list current subgoals
-            _cp(f"  {mgr.status_line()}")
-            return _cp(f"  {mgr.render_subgoals()}")
-        tokens = arg.split(None, 1)
-        verb = tokens[0].lower()
-        rest = tokens[1].strip() if len(tokens) > 1 else ""
-        if verb == "remove":
-            if not rest:
-                return _cp(f"  {_t('subgoal.usage_remove')}")
-            try:
-                idx = int(rest.split()[0])
-            except ValueError:
-                return _cp(f"  {_t('subgoal.remove_needs_int')}")
-            removed = _attempt("/subgoal remove", (IndexError, RuntimeError), mgr.remove_subgoal, idx)
-            if removed is not _FAILED:
-                _cp(f"  {_t('subgoal.removed', index=idx, text=removed)}")
-        elif verb == "clear":
-            prev = _attempt("/subgoal clear", RuntimeError, mgr.clear_subgoals)
-            if prev is not _FAILED:
-                _cp("  " + _tn("subgoal.cleared", prev) if prev else _dim_line(_t("subgoal.none_to_clear")))
-        else:  # append the whole arg as a new subgoal
-            text = _attempt("/subgoal", (ValueError, RuntimeError), mgr.add_subgoal, arg)
-            if text is not _FAILED:
-                idx = len(mgr.state.subgoals) if mgr.state else 0
-                _cp(f"  {_t('subgoal.added', index=idx, text=text)}")
-
-    # ---- /skin, /prompt -------------------------------------------------------------------
     def _handle_skin_command(self, cmd: str):
         """Handle /skin [name] — show or change the display skin."""
         from cli import _ACCENT

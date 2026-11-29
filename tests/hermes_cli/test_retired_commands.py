@@ -22,8 +22,18 @@ def _make_cli():
 
 def test_underscore_and_hyphen_name_the_same_command():
     assert resolve_command("/memory_graph").name == "journey"
-    assert resolve_command("generate_pet").name == "hatch"
-    assert resolve_command("Codex_Runtime").name == "codex-runtime"
+    assert resolve_command("Memory_Graph").name == "journey"
+    assert retired_command_notice("Codex_Runtime") == retired_command_notice("/codex-runtime")
+
+
+@pytest.mark.parametrize("old, new", [
+    ("focus", "verbose focus"), ("battery", "statusbar battery"), ("indicator", "statusbar indicator"),
+    ("egress", "status"), ("codex-runtime", "model --runtime"), ("hatch", "pet hatch"),
+    ("generate-pet", "pet hatch"), ("subgoal", "goal add"), ("commands", "help"), ("topup", "billing topup"),
+    ("subscription", "billing upgrade"), ("upgrade", "billing upgrade")])
+def test_folded_command_names_are_retired_into_their_parent(old, new):
+    assert resolve_command(old) is None
+    assert retired_command_notice(f"/{old}") == f"`/{old}` is now `/{new}`."
 
 
 @pytest.mark.parametrize("typed", sorted(RETIRED_COMMANDS))

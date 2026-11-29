@@ -1,4 +1,4 @@
-"""Autonomy-loop gateway commands: /goal, /subgoal, /heartbeat, /loop, /refine, /review.
+"""Autonomy-loop gateway commands: /goal, /heartbeat, /loop, /refine, /review.
 Bound onto ``GatewayRunner`` through ``GatewaySlashCommandsMixin``."""
 
 from __future__ import annotations
@@ -28,15 +28,15 @@ def _mgr_call(prefix: str, fn, *args, errors=(RuntimeError, ValueError)):
 
 
 class GatewayGoalCommandsMixin:
-    """Autonomy-loop gateway commands: /goal, /subgoal, /heartbeat, /loop, /refine, /review."""
+    """Autonomy-loop gateway commands: /goal, /heartbeat, /loop, /refine, /review."""
 
     async def _handle_goal_command(self, event: MessageEvent) -> str:
         from hermes_cli.goal_command import dispatch_goal_command, is_subgoal_form
         from hermes_cli.goals import last_user_message_from_db
 
-        # The access gate admitted /goal; its /subgoal forms also need /subgoal's permission.
+        # The access gate admitted /goal; its criteria forms also need their own ``goal-add`` permission.
         if (event.source is not None and is_subgoal_form(event.get_command_args() or "")
-                and (denied := self._check_slash_access(event.source, "subgoal"))):
+                and (denied := self._check_slash_access(event.source, "goal-add"))):
             return denied
 
         mgr, _session_entry = await self._get_goal_manager_for_event(event)
@@ -272,45 +272,6 @@ class GatewayGoalCommandsMixin:
             return t("gateway.review.start_failed", error=exc)
         from agent.review_engine import format_dispatch_note
         return format_dispatch_note(result, args)
-
-    async def _handle_subgoal_command(self, event: MessageEvent) -> str:
-        """Handle /subgoal (mirror of the CLI handler): extra criteria appended to the active goal
-        mid-loop. They modify state read at the next turn boundary, so this is safe while the
-        agent is running."""
-        args = (event.get_command_args() or "").strip()
-        mgr, _session_entry = await self._get_goal_manager_for_event(event)
-        if mgr is None:
-            return t("gateway.goal.unavailable")
-        if not mgr.has_goal():
-            return t("gateway.subgoal.no_goal")
-        if not args:
-            return f"{mgr.status_line()}\n{mgr.render_subgoals()}"
-        tokens = args.split(None, 1)
-        verb = tokens[0].lower()
-        rest = tokens[1].strip() if len(tokens) > 1 else ""
-        if verb == "remove":
-            if not rest:
-                return t("gateway.subgoal.usage_remove")
-            try:
-                idx = int(rest.split()[0])
-            except ValueError:
-                return t("gateway.subgoal.remove_not_int")
-            removed, err = _mgr_call(
-                "/subgoal remove", mgr.remove_subgoal, idx, errors=(IndexError, RuntimeError)
-            )
-            return err or t("gateway.subgoal.removed", index=idx, text=removed)
-        if verb == "clear":
-            prev, err = _mgr_call("/subgoal clear", mgr.clear_subgoals, errors=(RuntimeError,))
-            if err:
-                return err
-            if not prev:
-                return t("gateway.subgoal.none_to_clear")
-            return t("gateway.subgoal.cleared_one" if prev == 1 else "gateway.subgoal.cleared_other", count=prev)
-        text, err = _mgr_call("/subgoal", mgr.add_subgoal, args)
-        if err:
-            return err
-        idx = len(mgr.state.subgoals) if mgr.state else 0
-        return t("gateway.subgoal.added", index=idx, text=text)
 
     async def _handle_loop_command(self, event: MessageEvent) -> str:
         """Handle /loop — recurring in-session wakeups, via ``dispatch_loop_command`` (CLI mirror)."""

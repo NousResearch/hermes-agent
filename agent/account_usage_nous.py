@@ -382,7 +382,7 @@ def _snapshot_from_credits_state(state) -> Optional[AccountUsageSnapshot]:
 
 @dataclass(frozen=True)
 class CreditsView:
-    """Surface-agnostic ``/topup`` balance view: one portal fetch, consumed identically by every money surface.
+    """Surface-agnostic ``/billing topup`` balance view: one portal fetch, consumed identically by every money surface.
     Fail-open: not logged in / portal unreachable → ``logged_in`` False, ``topup_url`` None; ``failure`` is set
     only when the account fetch failed (credential refused vs outage), never on a clean logout."""
 
@@ -395,8 +395,8 @@ class CreditsView:
 
 
 def build_credits_view(*, markdown: bool = False, timeout: float = 10.0) -> CreditsView:
-    """/topup view: balance block + identity line + top-up URL. Reuses the /usage fetch + snapshot so numbers
-    match; the balance block drops the trailing top-up/hint lines (/topup has its own affordance).
+    """/billing topup view: balance block + identity line + top-up URL. Reuses the /usage fetch + snapshot so numbers
+    match; the balance block drops the trailing top-up/hint lines (/billing topup has its own affordance).
     Fail-open → ``CreditsView(logged_in=False)``, with ``failure`` set when the portal fetch failed."""
     from agent.account_usage import render_account_usage_lines
     not_logged_in = CreditsView(logged_in=False)

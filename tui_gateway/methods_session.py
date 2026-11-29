@@ -1872,7 +1872,7 @@ def _(rid, params: dict, session: dict) -> dict:
         home=session.get("profile_home"),
     )
     project = _project_info_for_cwd(_display_session_cwd(session))
-    with _session_profile_runtime_scope(session):  # /egress's section reads the session's own profile
+    with _session_profile_runtime_scope(session):  # /status's egress section reads the session's own profile
         egress = egress_status_lines()
     lines = [
         "Hermes TUI Status", "", *status_lines(fields, "session_id", "path"),

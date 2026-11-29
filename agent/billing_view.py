@@ -327,7 +327,7 @@ def _dev_fixture_billing_state() -> Optional[BillingState]:
     if name == "logged-out":
         return BillingState(logged_in=False)
 
-    # Prod portal host (matches subscription_view._DEV_FIXTURE_PORTAL) + the /topup deep-link suffix.
+    # Prod portal host (matches subscription_view._DEV_FIXTURE_PORTAL) + the /billing topup deep-link suffix.
     common: dict[str, Any] = dict(
         logged_in=True, org_id="org_acme", org_slug="acme", org_name="Acme Inc", role="OWNER",
         balance_usd=Decimal("3.40"), cli_billing_enabled=True, min_usd=Decimal(5), max_usd=Decimal(500),

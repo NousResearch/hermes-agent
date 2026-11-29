@@ -638,7 +638,7 @@ describe('createSlashHandler', () => {
     const ctx = buildCtx()
 
     expect(getUiState().detailsMode).toBe('collapsed')
-    expect(createSlashHandler(ctx)('/details toggle')).toBe(true)
+    expect(createSlashHandler(ctx)('/verbose details toggle')).toBe(true)
     expect(getUiState().detailsMode).toBe('expanded')
     expect(getUiState().detailsModeCommandOverride).toBe(true)
     expect(getUiState().sections).toEqual({
@@ -656,7 +656,7 @@ describe('createSlashHandler', () => {
   it('sets a per-section override and persists it under details_mode.<section>', () => {
     const ctx = buildCtx()
 
-    expect(createSlashHandler(ctx)('/details activity hidden')).toBe(true)
+    expect(createSlashHandler(ctx)('/verbose details activity hidden')).toBe(true)
     expect(getUiState().sections.activity).toBe('hidden')
     expect(ctx.gateway.rpc).toHaveBeenCalledWith('config.set', {
       key: 'details_mode.activity',
@@ -664,12 +664,12 @@ describe('createSlashHandler', () => {
     })
   })
 
-  it('clears a per-section override on /details <section> reset', () => {
+  it('clears a per-section override on /verbose details <section> reset', () => {
     const ctx = buildCtx()
-    createSlashHandler(ctx)('/details tools expanded')
+    createSlashHandler(ctx)('/verbose details tools expanded')
     expect(getUiState().sections.tools).toBe('expanded')
 
-    createSlashHandler(ctx)('/details tools reset')
+    createSlashHandler(ctx)('/verbose details tools reset')
     expect(getUiState().sections.tools).toBeUndefined()
     expect(ctx.gateway.rpc).toHaveBeenLastCalledWith('config.set', {
       key: 'details_mode.tools',
@@ -679,7 +679,7 @@ describe('createSlashHandler', () => {
 
   it('rejects unknown section modes', () => {
     const ctx = buildCtx()
-    createSlashHandler(ctx)('/details tools blink')
+    createSlashHandler(ctx)('/verbose details tools blink')
     expect(getUiState().sections.tools).toBeUndefined()
   })
 
@@ -691,7 +691,7 @@ describe('createSlashHandler', () => {
     ['/stop', 'process.stop', {}],
     ['/fast status', 'config.get', { key: 'fast', session_id: null }],
     ['/busy status', 'config.get', { key: 'busy' }],
-    ['/indicator', 'config.get', { key: 'indicator' }]
+    ['/statusbar indicator', 'config.get', { key: 'indicator' }]
   ])('routes %s through native RPC (no slash worker)', (command, method, params) => {
     const rpc = vi.fn(() => Promise.resolve({}))
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
@@ -746,11 +746,11 @@ describe('createSlashHandler', () => {
     expect(gatewayWork(ctx)).toEqual([])
   })
 
-  it('hot-swaps the live indicator when /indicator <style> succeeds', async () => {
+  it('hot-swaps the live indicator when /statusbar indicator <style> succeeds', async () => {
     const rpc = vi.fn(() => Promise.resolve({ value: 'emoji' }))
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
-    expect(createSlashHandler(ctx)('/indicator emoji')).toBe(true)
+    expect(createSlashHandler(ctx)('/statusbar indicator emoji')).toBe(true)
     expect(rpc).toHaveBeenCalledWith('config.set', { key: 'indicator', value: 'emoji' })
     await vi.waitFor(() => expect(getUiState().indicatorStyle).toBe('emoji'))
   })
@@ -759,7 +759,7 @@ describe('createSlashHandler', () => {
     const rpc = vi.fn(() => Promise.resolve({}))
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
 
-    expect(createSlashHandler(ctx)('/indicator sparkle')).toBe(true)
+    expect(createSlashHandler(ctx)('/statusbar indicator sparkle')).toBe(true)
     expect(rpc).not.toHaveBeenCalled()
   })
 
@@ -890,6 +890,37 @@ describe('createSlashHandler', () => {
     expect(ctx.transcript.sys).toHaveBeenCalledWith(expect.stringMatching(/is now `\/(platforms|backup snapshot|sethome)`/))
     expect(gatewayWork(ctx)).toEqual([])
     expect(rpc).not.toHaveBeenCalled()
+  })
+
+  it('retired folded names answer their notice and run nothing; the umbrella forms still run', async () => {
+    const rpc = vi.fn(() => Promise.resolve({ value: 'on' }))
+    const retired = { '/battery': '`/battery` is now `/statusbar battery`.' }
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc }, local: { catalog: { canon: {}, retired } } as any })
+    const slash = createSlashHandler(ctx)
+
+    // Ink's own /details /density answer locally, with or without a backend catalog.
+    for (const [command, notice] of [
+      ['/details expanded', '`/details` is now `/verbose details`.'],
+      ['/detail tools hidden', '`/detail` is now `/verbose details`.'],
+      ['/density on', '`/density` is now `/verbose density`.'],
+      ['/battery on', retired['/battery']]
+    ]) {
+      vi.mocked(ctx.transcript.sys).mockClear()
+      expect(slash(command!)).toBe(true)
+      expect(ctx.transcript.sys).toHaveBeenCalledTimes(1)
+      expect(ctx.transcript.sys).toHaveBeenCalledWith(notice)
+    }
+
+    expect(createSlashHandler(buildCtx())('/density')).toBe(true)
+    expect(rpc).not.toHaveBeenCalled()
+    expect(gatewayWork(ctx)).toEqual([])
+    expect(getUiState()).toMatchObject({ battery: false, compact: false, detailsMode: 'collapsed', sections: {} })
+
+    slash('/statusbar battery on')
+    slash('/verbose details expanded')
+    await vi.waitFor(() => expect(getUiState()).toMatchObject({ battery: true, detailsMode: 'expanded' }))
+    expect(rpc).toHaveBeenCalledWith('config.set', { key: 'battery', value: 'on' })
+    expect(rpc).toHaveBeenCalledWith('config.set', { key: 'details_mode', value: 'expanded' })
   })
 
   it.each(['/platform', '/snapshot'])('answers the retired %s before a user widget of the same name', command => {

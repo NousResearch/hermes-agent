@@ -564,6 +564,67 @@ describe('retired command names', () => {
   )
 })
 
+describe('folded command names', () => {
+  // The current backend's catalog: the old spellings are retired, their new forms are live.
+  const FOLDED_CATALOG = {
+    canon: { '/billing': '/billing', '/pet': '/pet', '/help': '/help' },
+    commands: { '/billing': { argument_mode: 'mixed' as const, desktop: null } },
+    retired: {
+      '/topup': '`/topup` is now `/billing topup`.',
+      '/subscription': '`/subscription` is now `/billing upgrade`.',
+      '/hatch': '`/hatch` is now `/pet hatch`.',
+      '/generate-pet': '`/generate-pet` is now `/pet hatch`.',
+      '/commands': '`/commands` is now `/help`.'
+    }
+  }
+
+  afterEach(() => rememberDesktopCommandsCatalog(undefined))
+
+  it.each(['/topup', '/subscription', '/hatch a cyber fox', '/generate-pet', '/commands'])(
+    'answers a typed %s with the catalog notice and runs nothing',
+    async typed => {
+      const { $petGenerateOpen } = await import('@/store/pet-generate')
+      $petGenerateOpen.set(false)
+      rememberDesktopCommandsCatalog(FOLDED_CATALOG, RUNTIME_SESSION_ID)
+      const requestGateway = gateway(() => undefined)
+      const handle = await mount(requestGateway)
+
+      await handle.submitText(typed)
+
+      expect(renderedText(handle)).toMatch(/is now `\/(billing topup|billing upgrade|pet hatch|help)`\./)
+      expect($petGenerateOpen.get()).toBe(false)
+
+      for (const method of ['slash.exec', 'command.dispatch', 'prompt.submit']) {
+        expect(callsOf(requestGateway, method)).toEqual([])
+      }
+    }
+  )
+
+  it('runs /billing topup on the owner', async () => {
+    rememberDesktopCommandsCatalog(FOLDED_CATALOG, RUNTIME_SESSION_ID)
+    const requestGateway = gateway(() => undefined)
+    const handle = await mount(requestGateway)
+
+    await handle.submitText('/billing topup')
+
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([expect.objectContaining({ command: 'billing topup' })])
+  })
+
+  it('opens the pet generator for /pet hatch, seeding the typed description', async () => {
+    const { $petGenInput, $petGenerateOpen } = await import('@/store/pet-generate')
+    $petGenerateOpen.set(false)
+    rememberDesktopCommandsCatalog(FOLDED_CATALOG, RUNTIME_SESSION_ID)
+    const requestGateway = gateway(() => undefined)
+    const handle = await mount(requestGateway)
+
+    await handle.submitText('/pet hatch a cyber fox')
+
+    expect($petGenerateOpen.get()).toBe(true)
+    expect($petGenInput.get()).toBe('a cyber fox')
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
+  })
+})
+
 describe('/backup on the desktop', () => {
   // The registry's desktop slice of /backup; slash.exec refuses the family (cli_only).
   const offered = resolveDesktopCommand('/backup')?.desktopSubcommands ?? []

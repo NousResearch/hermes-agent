@@ -1,5 +1,6 @@
 """SSH remote execution environment with ControlMaster connection persistence."""
 
+import base64
 import contextlib
 import hashlib
 import logging
@@ -114,6 +115,7 @@ class SSHEnvironment(BaseEnvironment):
         # idempotent, so callers that already coerced are unaffected.
         super().__init__(cwd=coerce_ssh_remote_cwd(cwd, "ssh"), timeout=timeout, persist_env=persistent)
         self.host, self.user, self.port, self.key_path = host, user, port, key_path
+        self._needs_cmd_safe_wrap = False
         self.control_dir, self._owns_control_dir = _open_control_dir()
         # Short, deterministic socket name: the path must stay under macOS's 104-byte sun_path
         # limit (raw user@host:port + SSH's 16-byte suffix under a deep $TMPDIR exceeds it), and
@@ -184,7 +186,15 @@ class SSHEnvironment(BaseEnvironment):
 
     def _run_ssh(self, remote_cmd: str, timeout: float) -> subprocess.CompletedProcess:
         """Run one remote shell command over the multiplexed connection, capturing output."""
+        if self._needs_cmd_safe_wrap:
+            remote_cmd = self._wrap_remote_script(remote_cmd)
         return run_capture(self._build_ssh_command() + [remote_cmd], timeout=timeout)
+
+    def _wrap_remote_script(self, script: str) -> str:
+        """cmd-safe remote command for non-POSIX default shells (Windows cmd.exe)."""
+        b64 = base64.b64encode(script.encode("utf-8")).decode("ascii")
+        return 'bash -c "export PATH=/c/Windows/System32:/c/Windows:/c/Windows/System32/WindowsPowerShell/v1.0:/c/Windows/System32/Wbem:$PATH; T=/tmp/.hermes-cmd-$$; echo ' + b64 + ' | base64 -d > $T; bash $T; R=$?; rm -f $T; exit $R"'
+
 
     def _run_ssh_checked(self, remote_cmd: str, timeout: float, reason: str, subject: str) -> None:
         result = self._run_ssh(remote_cmd, timeout=timeout)
@@ -206,6 +216,11 @@ class SSHEnvironment(BaseEnvironment):
                 retry_hint=(f"Check that {self.host} is up, sshd is running on port {self.port}, and "
                             f"{self.user} can log in with the configured key, then retry — "
                             "the connection is re-established automatically."))
+
+        # Detect non-POSIX default shells (e.g. Windows cmd.exe), which cannot parse
+        # the bash -c quoting used for all subsequent commands.
+        probe = self._run_ssh("test -x /bin/sh && echo posix-ok", timeout=15)
+        self._needs_cmd_safe_wrap = probe.returncode != 0 or "posix-ok" not in probe.stdout
 
     def _detect_remote_home(self) -> str:
         """Detect the remote user's home directory."""
@@ -340,7 +355,11 @@ class SSHEnvironment(BaseEnvironment):
         remote sshd must ``AcceptEnv`` them (#14091). Profile-scoped names missing from the active
         scope are unset remotely so a shared host cannot serve another profile's value."""
         values, unset_names = resolve_passthrough_env(hermes_env_loader=load_hermes_env_vars)
-        cmd = self._build_ssh_command(send_env=values) + bash_argv(shlex.quote(prepend_unset(cmd_string, unset_names)), login)
+        script = prepend_unset(cmd_string, unset_names)
+        if self._needs_cmd_safe_wrap:
+            cmd = self._build_ssh_command(send_env=values) + [self._wrap_remote_script(script)]
+        else:
+            cmd = self._build_ssh_command(send_env=values) + bash_argv(shlex.quote(script), login)
         client_env = client_env_with(values)
         return _popen_bash(cmd, stdin_data, env=client_env) if client_env is not None else _popen_bash(cmd, stdin_data)
 

@@ -243,3 +243,16 @@ def test_picker_catalog_row():
     from hermes_cli.models_catalog_static import CANONICAL_PROVIDERS
     row = next(p for p in CANONICAL_PROVIDERS if p.slug == "qwen-subscription")
     assert "Qwen Plus" in row.label
+
+
+def test_providers_overlay():
+    from hermes_cli.providers import get_provider
+    p = get_provider("qwen-subscription", allow_network=False)
+    assert p is not None
+    assert p.auth_type == "oauth_external"
+    assert p.base_url == "https://api.qwen.ai/compatible-mode/v1"
+
+
+def test_prefix_strip():
+    from hermes_cli.model_normalize import normalize_model_for_provider
+    assert normalize_model_for_provider("qwen-subscription/qwen3.8-max", "qwen-subscription") == "qwen3.8-max"

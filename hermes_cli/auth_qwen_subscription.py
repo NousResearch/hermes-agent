@@ -87,6 +87,28 @@ def _read_qwen_subscription_credentials() -> dict[str, Any]:
         raise _qwen_sub_err(f"Invalid Qwen Plus subscription credentials in {auth_path}.", "qwen_subscription_auth_invalid")
     if not str(tokens.get("refresh_token", "") or "").strip():
         raise _qwen_sub_err(f"Invalid Qwen Plus subscription credentials in {auth_path}.", "qwen_subscription_auth_invalid")
+    # The CLI credentialSchema's tokens sub-schema: token_type literal "Bearer", scope string,
+    # expires_in positive().finite(), expiresAt finite().
+    expires_in = tokens.get("expires_in")
+    expires_at = tokens.get("expiresAt")
+    if (
+        tokens.get("token_type") != "Bearer"
+        or not isinstance(tokens.get("scope"), str)
+        or not isinstance(expires_in, (int, float)) or isinstance(expires_in, bool)
+        or not math.isfinite(expires_in) or expires_in <= 0
+        or not isinstance(expires_at, (int, float)) or isinstance(expires_at, bool)
+        or not math.isfinite(expires_at)
+    ):
+        raise _qwen_sub_err(f"Invalid Qwen Plus subscription credentials in {auth_path}.", "qwen_subscription_auth_invalid")
+    retry_after = data.get("retryAfter")
+    if retry_after is not None and (
+        not isinstance(retry_after, dict)
+        or any(not isinstance(v, (int, float)) or isinstance(v, bool) for v in retry_after.values())
+    ):
+        raise _qwen_sub_err(f"Invalid Qwen Plus subscription credentials in {auth_path}.", "qwen_subscription_auth_invalid")
+    sign_in_attempt = data.get("signInAttempt")
+    if sign_in_attempt is not None and (not isinstance(sign_in_attempt, str) or not sign_in_attempt.strip()):
+        raise _qwen_sub_err(f"Invalid Qwen Plus subscription credentials in {auth_path}.", "qwen_subscription_auth_invalid")
     return data
 
 
@@ -108,7 +130,11 @@ def _qwen_subscription_token_is_expiring(
 
 
 def _retry_after_seconds(header_value: Any) -> float:
-    """Server ``Retry-After`` as non-negative seconds: delta-seconds or HTTP-date, as the CLI parses both."""
+    """Server ``Retry-After`` as non-negative seconds: delta-seconds or HTTP-date, as the CLI parses both.
+
+    RFC 7231 delta-seconds are decimal; the CLI's Number() would also accept exotic forms
+    like hex, which no real server sends — float() deliberately parses the RFC form only.
+    """
     text = str(header_value or "").strip()
     if not text:
         return 0.0
@@ -136,7 +162,11 @@ def _is_http_url(value: Any) -> bool:
 
 
 def _subscription_token_fields(payload: Any, *, invalid_code: str) -> dict[str, Any]:
-    """Validate a token response against the CLI's ``tokenSchema`` and normalize it."""
+    """Validate a token response against the CLI's ``tokenSchema`` and normalize it.
+
+    Deliberately stricter than the CLI's .min(1): whitespace-only tokens are rejected
+    (fail loud at the boundary) — they are unusable credentials, not a login.
+    """
     if not isinstance(payload, dict):
         raise _qwen_sub_err("Qwen Plus token response is not a JSON object.", invalid_code)
     access_token = str(payload.get("access_token", "") or "").strip()
@@ -198,21 +228,28 @@ def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: fl
         except (ValueError, AttributeError, TypeError):
             error_code = ""
         if error_code == "invalid_grant":
-            # The grant is dead for every client sharing this file. Mirror the CLI's own
-            # refresh cleanup (it rm's the credential file) so later reads fail locally with
-            # the sign-in hint instead of re-posting the dead grant.
+            # The grant is dead for every client sharing this file. Mirror the CLI's refresh
+            # cleanup exactly: a completed login's file is removed so later reads fail locally
+            # with the sign-in hint; a file still marked with a signInAttempt keeps its marker
+            # (the CLI strips tokens/models/modelMetadata and writes) so sign-in can resume.
             from hermes_cli.auth import _qwen_subscription_auth_path
-            try:
-                _qwen_subscription_auth_path().unlink(missing_ok=True)
-            except OSError as exc:
-                logger.warning("Could not remove stale Qwen Plus credentials: %s", exc)
+            if creds.get("signInAttempt"):
+                for key in ("tokens", "models", "modelMetadata"):
+                    creds.pop(key, None)
+                _save_qwen_subscription_credentials(creds)
+            else:
+                try:
+                    _qwen_subscription_auth_path().unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.warning("Could not remove stale Qwen Plus credentials: %s", exc)
             raise _qwen_sub_err(
                 f"Qwen Plus refresh token was rejected (invalid_grant). {_SIGN_IN_HINT}",
                 "qwen_subscription_refresh_invalid_grant", relogin=True)
         if response.status_code == 429:
             retry_after = _retry_after_seconds(response.headers.get("Retry-After"))
             if retry_after > 0:
-                retry_after_map = dict(creds.get("retryAfter") or {})
+                prior_map = creds.get("retryAfter")
+                retry_after_map = dict(prior_map) if isinstance(prior_map, dict) else {}
                 retry_after_map["refresh"] = int(time.time() * 1000 + retry_after * 1000)
                 creds["retryAfter"] = retry_after_map
                 _save_qwen_subscription_credentials(creds)
@@ -325,6 +362,86 @@ def qwen_subscription_cached_models() -> list[str]:
     return [m for m in models if isinstance(m, str) and m.strip()]
 
 
+def _read_previous_subscription_for_signin() -> dict[str, Any] | None:
+    """Best-effort previous-file read for the signIn attempt merge (the CLI's read()+matches).
+
+    Tokens are optional here (an interrupted attempt file is a valid previous), and an
+    unreadable or foreign file falls back to a fresh config-shaped attempt instead of
+    aborting — the device flow is the recovery path for exactly those broken files.
+    """
+    from hermes_cli.auth import _qwen_subscription_auth_path
+    try:
+        data = json.loads(_qwen_subscription_auth_path().read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("baseUrl") != QWEN_SUBSCRIPTION_AUTH_BASE_URL or data.get("clientId") != QWEN_SUBSCRIPTION_CLIENT_ID:
+        return None
+    return data
+
+
+def _start_device_attempt(attempt: str) -> dict[str, Any]:
+    """The CLI signIn's attempt merge + device-stage cooldown gate + attempt-file write."""
+    from hermes_cli.auth import _save_qwen_subscription_credentials
+    previous = _read_previous_subscription_for_signin()
+    attempt_creds = {
+        **(previous if previous is not None else {
+            "baseUrl": QWEN_SUBSCRIPTION_AUTH_BASE_URL,
+            "clientId": QWEN_SUBSCRIPTION_CLIENT_ID,
+            "webOrigin": QWEN_SUBSCRIPTION_WEB_ORIGIN,
+            "revision": attempt,
+        }),
+        "signInAttempt": attempt,
+    }
+    prior_cooldown = attempt_creds.get("retryAfter")
+    cooldown_ms = prior_cooldown.get("device", 0) if isinstance(prior_cooldown, dict) else 0
+    try:
+        cooldown_ms = float(cooldown_ms)
+    except (TypeError, ValueError):
+        cooldown_ms = 0.0
+    cooldown_wait = (cooldown_ms - time.time() * 1000) / 1000
+    if cooldown_wait > 0:
+        raise AuthError(
+            f"Qwen Plus sign-in is rate-limited for another {int(cooldown_wait) + 1}s.",
+            provider="qwen-subscription", code="qwen_subscription_rate_limited",
+            retry_after=cooldown_wait, retryable=True)
+    _save_qwen_subscription_credentials(attempt_creds)
+    return attempt_creds
+
+
+def _request_device_authorization(attempt_creds: dict[str, Any], timeout_seconds: float) -> httpx.Response:
+    """POST device/code with the CLI's requestWithCooldown("device") semantics."""
+    from hermes_cli.auth import _save_qwen_subscription_credentials
+    try:
+        response = httpx.post(
+            QWEN_SUBSCRIPTION_DEVICE_CODE_URL, headers=_QWEN_SUBSCRIPTION_HEADERS,
+            data={"client_id": QWEN_SUBSCRIPTION_CLIENT_ID, "scope": QWEN_SUBSCRIPTION_SCOPE},
+            timeout=timeout_seconds,
+        )
+    except httpx.HTTPError as exc:
+        raise _qwen_sub_err(f"Qwen Plus device authorization failed: {exc}", "qwen_subscription_device_failed") from exc
+    if response.status_code == 429:
+        retry_after = _retry_after_seconds(response.headers.get("Retry-After"))
+        if retry_after > 0:
+            prior_map = attempt_creds.get("retryAfter")
+            attempt_creds["retryAfter"] = {
+                **(prior_map if isinstance(prior_map, dict) else {}),
+                "device": int(time.time() * 1000 + retry_after * 1000),
+            }
+            _save_qwen_subscription_credentials(attempt_creds)
+        raise AuthError(
+            "Qwen Plus device authorization was rate-limited (HTTP 429).",
+            provider="qwen-subscription", code="qwen_subscription_rate_limited",
+            retry_after=retry_after or None, retryable=True)
+    if response.status_code >= 400:
+        body = response.text.strip()
+        raise _qwen_sub_err(
+            f"Qwen Plus device authorization failed (HTTP {response.status_code})."
+            + (f" Response: {body}" if body else ""), "qwen_subscription_device_failed")
+    return response
+
+
 def _qwen_subscription_device_code_login(
     *, timeout_seconds: float = 30.0, open_browser: bool = True,
 ) -> dict[str, Any]:
@@ -336,31 +453,26 @@ def _qwen_subscription_device_code_login(
     """
     from hermes_cli.auth import (
         _can_open_graphical_browser, _is_remote_session, _print_device_code_instructions,
-        _qwen_subscription_auth_path, _save_qwen_subscription_credentials,
+        _save_qwen_subscription_credentials,
     )
-    try:
-        response = httpx.post(
-            QWEN_SUBSCRIPTION_DEVICE_CODE_URL, headers=_QWEN_SUBSCRIPTION_HEADERS,
-            data={"client_id": QWEN_SUBSCRIPTION_CLIENT_ID, "scope": QWEN_SUBSCRIPTION_SCOPE},
-            timeout=timeout_seconds,
-        )
-    except Exception as exc:
-        raise _qwen_sub_err(f"Qwen Plus device authorization failed: {exc}", "qwen_subscription_device_failed") from exc
-    if response.status_code >= 400:
-        body = response.text.strip()
-        raise _qwen_sub_err(
-            f"Qwen Plus device authorization failed (HTTP {response.status_code})."
-            + (f" Response: {body}" if body else ""), "qwen_subscription_device_failed")
+    # The CLI's signIn lifecycle: mark the file with a signInAttempt before device/code
+    # (preserving a matching previous login), honor a recorded device-stage cooldown, and
+    # verify at completion that this attempt still owns the file.
+    attempt = str(uuid.uuid4())
+    attempt_creds = _start_device_attempt(attempt)
+    response = _request_device_authorization(attempt_creds, timeout_seconds)
     try:
         device = response.json()
     except Exception as exc:
         raise _qwen_sub_err(
             f"Qwen Plus device authorization returned invalid JSON: {exc}", "qwen_subscription_device_invalid_response") from exc
     interval_value = device.get("interval") if isinstance(device, dict) else None
+    expires_value = device.get("expires_in") if isinstance(device, dict) else None
     if not isinstance(device, dict) or not all(
         isinstance(device.get(key), str) and device.get(key)
         for key in ("device_code", "user_code", "verification_uri", "verification_uri_complete")
-    ) or not isinstance(device.get("expires_in"), (int, float)) or device.get("expires_in", 0) <= 0 \
+    ) or not isinstance(expires_value, (int, float)) or isinstance(expires_value, bool) \
+            or not math.isfinite(expires_value) or expires_value <= 0 \
             or not isinstance(interval_value, (int, float)) or isinstance(interval_value, bool) \
             or not math.isfinite(interval_value) or interval_value <= 0 \
             or not _is_http_url(device.get("verification_uri")) \
@@ -423,19 +535,30 @@ def _qwen_subscription_device_code_login(
                 "qwen_subscription_login_failed")
         try:
             candidate = poll.json()
-        except ValueError:
-            delay = max(interval, delay * 2)
-            continue
+        except ValueError as exc:
+            # The CLI's pollForToken throws invalid_response here instead of retrying: with
+            # the explicit WAF-safe UA, a 200 non-JSON body is a protocol failure, not weather.
+            raise _qwen_sub_err(
+                f"Qwen Plus sign-in poll returned invalid JSON: {exc}",
+                "qwen_subscription_login_invalid_response") from exc
         payload = _subscription_token_fields(candidate, invalid_code="qwen_subscription_login_invalid_response")
 
+    # The CLI's session_changed guard: another sign-in completing meanwhile owns the file.
+    current = _read_previous_subscription_for_signin()
+    if current is None or current.get("signInAttempt") != attempt:
+        raise _qwen_sub_err(
+            "Qwen Plus sign-in was superseded by another sign-in before it completed. "
+            "Run `hermes auth add qwen-subscription` to retry.",
+            "qwen_subscription_session_changed", relogin=True)
     expires_at_ms = int(time.time() * 1000) + payload["expires_in"] * 1000
-    # Same shape the CLI's signIn writes: config + revision + tokens (models arrive with
-    # the CLI's next catalog fetch; Hermes discovers them live from /models).
+    # Same shape the CLI's signIn writes: config + revision (the attempt id) + tokens; the
+    # signInAttempt marker is dropped (models arrive with the CLI's next catalog fetch;
+    # Hermes discovers them live from /models).
     creds = {
         "baseUrl": QWEN_SUBSCRIPTION_AUTH_BASE_URL,
         "clientId": QWEN_SUBSCRIPTION_CLIENT_ID,
         "webOrigin": QWEN_SUBSCRIPTION_WEB_ORIGIN,
-        "revision": str(uuid.uuid4()),
+        "revision": attempt,
         "tokens": {**payload, "expiresAt": expires_at_ms},
     }
     _save_qwen_subscription_credentials(creds)

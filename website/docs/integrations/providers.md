@@ -517,7 +517,7 @@ model:
   default: "qwen4-max"
 ```
 
-The model list comes live from the subscription endpoint's `/models` catalog (falling back to the ids the CLI cached in the credentials file). Set `HERMES_QWEN_SUBSCRIPTION_BASE_URL` only if the inference endpoint relocates (default: `https://api.qwen.ai/compatible-mode/v1`).
+The model list comes live from the subscription endpoint's `/models` catalog, falling back to the ids the CLI cached in the credentials file, then to the provider default (`qwen3.8-max`). Set `HERMES_QWEN_SUBSCRIPTION_BASE_URL` only if the inference endpoint relocates (default: `https://api.qwen.ai/compatible-mode/v1`).
 
 :::note Shared login, separate from the free tier
 Hermes and the Qwen Code CLI share one subscription login file. Refreshing in Hermes updates the same file the CLI reads, and a rejected refresh token (`invalid_grant`) clears the stale login file exactly as the CLI does and asks you to sign in again rather than looping. The discontinued free-tier `qwen-oauth` provider above is unaffected.

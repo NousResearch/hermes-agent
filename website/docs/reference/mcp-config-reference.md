@@ -66,7 +66,8 @@ mcp_servers:
 | `idle_timeout_seconds` | number | stdio | Optional stdio server recycle after idle time (`0` disables). May also live under a `lifecycle:` mapping |
 | `max_lifetime_seconds` | number | stdio | Optional stdio server recycle after age (`0` disables). May also live under a `lifecycle:` mapping |
 | `tools` | mapping | both | Filtering and utility-tool policy |
-| `auth` | string | HTTP | Authentication method. Set to `oauth` to enable OAuth 2.1 with PKCE |
+| `auth` | string | HTTP | Authentication method. Set to `oauth` for OAuth 2.1 — interactive PKCE by default, or headless machine-to-machine via `oauth.grant` |
+| `oauth` | mapping | HTTP | OAuth settings. See [OAuth 2.1 authentication](#oauth-21-authentication) for the interactive flow, [Machine-to-machine](#machine-to-machine-client_credentials) for the headless grant |
 | `sampling` | mapping | both | Server-initiated LLM request policy (see MCP guide) |
 | `elicitation` | mapping | both | Server-initiated user-input requests. `enabled` (default `true`) and `timeout` in seconds (default `300`). Form-mode requests route through the approval surface; URL-mode is declined (see MCP guide) |
 | `events` | bool | both | Experimental MCP events client with webhook delivery (default: `false`). Registers `list_event_types`, `subscribe_event` and `unsubscribe_event` for this server. Needs `platforms.webhook.extra.public_url` (HTTPS) and a running gateway. Hermes refreshes subscriptions only while it is connected to the server, so with `lazy: true` or `idle_timeout_seconds` a subscription can lapse until the next connection resubscribes it. See [MCP Events](../user-guide/features/mcp.md#mcp-events-experimental) |
@@ -430,9 +431,65 @@ mcp_servers:
 
 `client_metadata_url` must be an HTTPS URL with a path (no bare origin, no fragment, no userinfo, no `.`/`..` segments) that returns `200` and `Content-Type: application/json` with **no redirect** — authorization servers are forbidden from following redirects when fetching it. Hermes still pins its callback to the same `27890`–`27894` range, so a self-hosted document must declare all ten loopback URIs (`http://127.0.0.1:<port>/callback` and `http://localhost:<port>/callback` for each port), and its `client_id` must be its own URL.
 
-`user_agent` replaces the default `User-Agent` on **token-endpoint requests only** (authorization-code exchange, refresh and the device-flow token poll). Without it Hermes sends `Hermes-Agent/<version>` — never a header-less request, which WAF-fronted authorization servers answer with `403`. It never applies to MCP traffic, and no other token-request headers are configurable. Empty or null values are ignored. A failed exchange reports the status plus a short, redacted excerpt of the error body (a WAF's "Request blocked" page vs the issuer's `invalid_grant`), so the cause is visible without packet captures. `hermes mcp login` clears the stale grant and client registration before re-authorizing but keeps the cached authorization-server metadata, so the announced authorize URL stays the discovered one even when the metadata document cannot be re-fetched.
+`user_agent` replaces the default `User-Agent` on **token-endpoint requests only** (authorization-code exchange, refresh, the device-flow token poll and the `client_credentials` exchange). Without it Hermes sends `Hermes-Agent/<version>` — never a header-less request, which WAF-fronted authorization servers answer with `403`. It never applies to MCP traffic, and no other token-request headers are configurable. Empty or null values are ignored. A failed exchange reports the status plus a short, redacted excerpt of the error body (a WAF's "Request blocked" page vs the issuer's `invalid_grant`), so the cause is visible without packet captures. `hermes mcp login` clears the stale grant and client registration before re-authorizing but keeps the cached authorization-server metadata, so the announced authorize URL stays the discovered one even when the metadata document cannot be re-fetched.
 
 OAuth discovery and dynamic-client-registration requests (the `/.well-known/...` metadata documents and the `registration_endpoint` POST) always carry `User-Agent: Hermes-Agent/<version>`. The MCP SDK builds those requests without any client default headers, and WAF-fronted authorization servers answer a header-less request with `403` — the metadata document then looks unreadable, registration falls back to a guessed `/register` on the MCP host, and the login fails with `Registration failed: 404`. When every metadata fetch does fail, the error now leads with those statuses (`Could not read authorization-server metadata (403 from https://…/.well-known/oauth-authorization-server; …)`) before the registration fallback's own error.
+
+### Machine-to-machine (`client_credentials`)
+
+The interactive flow above needs a human at first connect. For a **headless** deployment (a daemon or gateway with no browser), set `oauth.grant: client_credentials` to use the MCP SDK's client-credentials extension: the client authenticates with a client ID and a shared secret — no browser, no callback. Keep the secret in `~/.hermes/.env` and reference it with `${VAR}`; never inline it.
+
+The CLI wizard writes this block for you: `hermes mcp add gateway --url https://gateway.internal/mcp --auth client_credentials [--client-id ID] [--scope SCOPE] [--issuer URL]`.
+
+```yaml
+mcp_servers:
+  gateway:
+    url: "https://gateway.internal/mcp"
+    auth: oauth
+    oauth:
+      grant: client_credentials
+      client_id: "my-client"
+      client_secret: "${MCP_GATEWAY_CLIENT_SECRET}"   # from ~/.hermes/.env — never inline
+      scope: "profile"
+      issuer: "https://auth.internal/application/o/gateway/"
+      # token_endpoint_auth_method: client_secret_basic   # or client_secret_post
+```
+
+| Key | Required | Meaning |
+|-----|----------|---------|
+| `grant` | yes | `client_credentials`. `authorization_code` (or omitting the key) means the interactive flow; any other value is an error rather than a silent fallback |
+| `client_id` | yes | The client issued by the authorization server |
+| `client_secret` | yes | A `${VAR}` reference. An unresolved placeholder is rejected before anything is sent |
+| `token_endpoint_auth_method` | no | `client_secret_basic` (default) or `client_secret_post` |
+| `scope` | no | Sent exactly as written; never replaced by a scope the server advertises |
+| `issuer` | no, recommended | The issuer of the authorization server that owns the client. The credentials are then only sent to that server; if the MCP server's metadata leads anywhere else, the connection fails. Needs mcp 2.3 or later |
+| `token_endpoint` | no | Token endpoint to use instead of the discovered one, for the exchange and any refresh. `https://` only (plain `http://` on loopback), without `user:password@`. Cannot be combined with `issuer` |
+| `user_agent` | no | `User-Agent` of the token request, as for the interactive flow |
+
+Behavior:
+- Fully headless: no browser, no local callback server, no interactivity gate
+- The authorization server is discovered from the MCP server's protected-resource metadata (RFC 9728), then its own metadata (RFC 8414)
+- The access token is minted again on expiry or on a `401`; a `refresh_token`, if the authorization server returns one, is used first
+- Without `issuer`, the credentials go to whichever authorization server discovery yields. The MCP SDK warns about this, and the next major SDK release makes `issuer` mandatory
+- `oauth.flow` does not apply: `flow: device` together with this grant is an error, and so is `hermes mcp login --flow device`
+
+**When discovery leads to the wrong authorization server.** Some providers run two authorization servers: the one the MCP server advertises only offers the interactive grant, while another one, which the MCP server also accepts tokens from, issues `client_credentials` tokens. The token request then fails with `unsupported_grant_type`. Set `token_endpoint` to the second server's token endpoint. Linear is one example:
+
+```yaml
+mcp_servers:
+  linear:
+    url: "https://mcp.linear.app/mcp"
+    auth: oauth
+    oauth:
+      grant: client_credentials
+      token_endpoint: "https://api.linear.app/oauth/token"
+      client_id: "${LINEAR_CLIENT_ID}"
+      client_secret: "${LINEAR_CLIENT_SECRET}"
+      scope: "read,write"
+```
+
+Discovery still runs, and the `resource` parameter (RFC 8707) still names the MCP server; only where the credentials go changes. `issuer` cannot be set at the same time: it checks the discovered metadata, which this setting no longer uses. Set `scope` explicitly for such providers. Linear, for instance, replaces the app's existing client-credentials tokens in a workspace whenever a different scope set is requested there, and expects scopes separated by commas.
+- If a *freshly minted* token is rejected, the error points at the client credentials, scope and gateway policy — there is no interactive re-auth to run
 
 ## Add to Hermes link
 

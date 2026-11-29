@@ -202,6 +202,58 @@ class TestMcpAdd:
         assert config["mcp_servers"]["ink"]["url"] == "https://mcp.ml.ink/mcp"
 
 
+    def test_add_client_credentials(self, capsys, monkeypatch):
+        """--auth client_credentials writes the oauth block and puts the secret in .env."""
+        monkeypatch.setattr(
+            "hermes_cli.mcp_config._probe_single_server",
+            lambda name, config, **kw: [("list_items", "list items")],
+        )
+        questions = []
+
+        def fake_prompt(question, default=None, password=False):
+            questions.append(question)
+            return "s3cr3t" if "secret" in question.lower() else (default or "")
+
+        # client_id, scope and issuer come from flags; only the secret is prompted.
+        monkeypatch.setattr("hermes_cli.cli_output.prompt", fake_prompt)
+        monkeypatch.setattr("builtins.input", lambda _: "")  # accept all tools
+
+        from hermes_cli.mcp_config import cmd_mcp_add, get_env_value
+
+        cmd_mcp_add(_make_args(
+            name="gw", url="https://gw/mcp", auth="client_credentials",
+            client_id="mcp-gateway", scope="profile", issuer="https://as.example/",
+        ))
+
+        import hermes_yaml as yaml
+        from hermes_cli.config import get_config_path, load_config
+
+        srv = load_config()["mcp_servers"]["gw"]
+        assert srv["auth"] == "oauth"
+        assert srv["oauth"]["grant"] == "client_credentials"
+        assert srv["oauth"]["client_id"] == "mcp-gateway"
+        assert srv["oauth"]["scope"] == "profile"
+        assert srv["oauth"]["issuer"] == "https://as.example/"
+        assert len(questions) == 1 and "secret" in questions[0].lower()
+        # config.yaml holds a ${VAR} reference (resolved from .env at load time),
+        # never the literal secret.
+        raw = yaml.safe_load(get_config_path().read_text())
+        assert raw["mcp_servers"]["gw"]["oauth"]["client_secret"] == "${MCP_GW_CLIENT_SECRET}"
+        assert get_env_value("MCP_GW_CLIENT_SECRET") == "s3cr3t"
+
+    def test_add_client_credentials_without_a_secret_saves_nothing(self, capsys, monkeypatch):
+        monkeypatch.setattr("hermes_cli.mcp_config._probe_single_server",
+                            lambda *a, **kw: pytest.fail("must not probe without credentials"))
+        monkeypatch.setattr("hermes_cli.cli_output.prompt", lambda question, default=None, password=False: "")
+
+        from hermes_cli.config import load_config
+        from hermes_cli.mcp_config import cmd_mcp_add
+
+        cmd_mcp_add(_make_args(name="gw", url="https://gw/mcp", auth="client_credentials", client_id="cid"))
+
+        assert "requires a client_secret" in capsys.readouterr().out
+        assert "gw" not in (load_config().get("mcp_servers") or {})
+
     def test_add_stdio_server_with_env(self, tmp_path, capsys, monkeypatch):
         """Stdio servers can persist explicit environment variables."""
         fake_tools = [FakeTool("search", "Search repos")]
@@ -797,6 +849,56 @@ class TestMcpLogin:
         assert "no OAuth token was obtained" in out
         assert "Authenticated" not in out
         assert "client_id" in out
+
+    @staticmethod
+    def _seed_m2m(tmp_path):
+        _seed_config(tmp_path, {
+            "gateway": {
+                "url": "https://gateway.internal/mcp",
+                "auth": "oauth",
+                "oauth": {
+                    "grant": "client_credentials",
+                    "client_id": "cid",
+                    "client_secret": "${MCP_GATEWAY_CLIENT_SECRET}",
+                },
+            },
+        })
+
+    def test_login_failure_on_m2m_skips_registration_guidance(self, tmp_path, capsys, monkeypatch):
+        """A failed M2M login must not tell the operator to inline the secret.
+
+        The registration guidance is for servers that reject RFC 7591 and need a
+        hand-made OAuth client. A client_credentials server already has one, and
+        that advice would recommend pasting its secret into config.yaml, which is
+        precisely what this grant avoids.
+        """
+        self._seed_m2m(tmp_path)
+        monkeypatch.setattr(
+            "hermes_cli.mcp_config._probe_single_server",
+            lambda name, cfg, connect_timeout=30: [("list_items", "d")],
+        )
+        # No token file is created → _oauth_tokens_present() returns False.
+        from hermes_cli.mcp_config import cmd_mcp_login
+
+        cmd_mcp_login(_make_args(name="gateway"))
+        out = capsys.readouterr().out
+
+        assert "no OAuth token was obtained" in out
+        assert "machine-to-machine grant" in out
+        assert "<your-oauth-client-secret>" not in out
+        assert "do not support" not in out
+
+    def test_device_flow_on_m2m_is_refused_before_contacting_the_server(self, tmp_path, capsys, monkeypatch):
+        self._seed_m2m(tmp_path)
+        monkeypatch.setattr("hermes_cli.mcp_config._probe_single_server",
+                            lambda *a, **kw: pytest.fail("must not probe"))
+        import tools.mcp_oauth_device as device
+        monkeypatch.setattr(device, "login_device", lambda *a, **kw: pytest.fail("must not start a device login"))
+        from hermes_cli.mcp_config import cmd_mcp_login
+
+        cmd_mcp_login(_make_args(name="gateway", flow="device"))
+
+        assert "does not apply to grant 'client_credentials'" in capsys.readouterr().out
 
     def test_login_genuine_success_with_token(self, tmp_path, capsys, monkeypatch):
         """Probe lists tools AND a token exists → report real success."""

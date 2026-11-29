@@ -302,10 +302,11 @@ def _replace_mcp_servers(servers: dict[str, dict]) -> tuple[bool, list[str]]:
     return True, []
 
 
-def _env_key_for_server(name: str) -> str:
-    """Convert server name to an env-var key like ``MCP_MYSERVER_API_KEY``."""
-    suffix = re.sub(r"[^A-Za-z0-9_]", "_", name.upper()).strip("_")
-    return f"MCP_{suffix}_API_KEY"
+def _env_key_for_server(name: str, suffix: str = "API_KEY") -> str:
+    """Convert server name to an env-var key like ``MCP_MYSERVER_API_KEY``. ``suffix`` names the
+    credential: ``API_KEY`` for header auth, ``CLIENT_SECRET`` for ``client_credentials``."""
+    name_part = re.sub(r"[^A-Za-z0-9_]", "_", name.upper()).strip("_")
+    return f"MCP_{name_part}_{suffix}"
 
 
 def _strip_bearer_prefix(token: str) -> str:
@@ -549,7 +550,10 @@ def _unwrap_exception_group(exc: BaseException) -> Exception:
 def _configure_http_auth(
     name: str, url: str, auth_type: Optional[str], server_config: dict[str, Any]
 ) -> bool:
-    """OAuth or Bearer-token setup for an HTTP server. False when the user cancelled."""
+    """OAuth, client_credentials or Bearer-token setup for an HTTP server. False when the user cancelled
+    or a required value is missing."""
+    if auth_type == "client_credentials":
+        return _configure_client_credentials(name, server_config)
     print()
     if auth_type == "oauth":
         _info(f"Starting OAuth flow for '{name}'...")
@@ -584,6 +588,53 @@ def _configure_http_auth(
             if api_key:
                 server_config["headers"] = _save_bearer_auth_token(name, api_key)
                 _success(f"Saved to {display_hermes_home()}/.env as {env_key}")
+    return True
+
+
+_CLIENT_CREDENTIALS_FLAGS = ("client_id", "scope", "issuer")
+
+
+def _client_credentials_seed(auth_type: Optional[str], args) -> dict[str, Any]:
+    """The ``oauth`` block the ``--client-id``/``--scope``/``--issuer`` flags pre-fill for
+    ``--auth client_credentials`` (empty otherwise); flags left out are prompted for."""
+    if auth_type != "client_credentials":
+        return {}
+    flags = {key: getattr(args, key, None) for key in _CLIENT_CREDENTIALS_FLAGS}
+    return {"oauth": {key: value for key, value in flags.items() if value is not None}}
+
+
+def _configure_client_credentials(name: str, server_config: dict[str, Any]) -> bool:
+    """Headless ``client_credentials`` setup; False when a required value is missing. The secret goes
+    to ``.env`` and config.yaml references it as ``${VAR}``, so it never lands in the config file.
+    The authorization server is discovered from the MCP server unless ``--issuer`` pins it."""
+    from hermes_cli.cli_output import prompt
+    seed = server_config.pop("oauth", None) or {}
+    print()
+    _info(f"Configuring client_credentials (machine-to-machine) auth for '{name}'")
+    client_id = seed.get("client_id") or prompt("OAuth client_id", default="")
+    if not client_id:
+        _error("client_credentials requires a client_id.")
+        return False
+    secret_key = _env_key_for_server(name, "CLIENT_SECRET")
+    if get_env_value(secret_key):
+        _success(f"{secret_key}: already configured")
+    else:
+        client_secret = prompt("OAuth client_secret", default="", password=True)
+        if not client_secret:
+            _error("client_credentials requires a client_secret.")
+            return False
+        save_env_value(secret_key, client_secret)
+        _success(f"Saved to {display_hermes_home()}/.env as {secret_key}")
+    oauth_cfg: dict[str, Any] = {"grant": "client_credentials", "client_id": client_id,
+                                 "client_secret": f"${{{secret_key}}}"}
+    for key, question in (("scope", "Scope (optional, space-separated)"),
+                          ("issuer", "Authorization server issuer URL (optional, recommended)")):
+        value = seed[key] if key in seed else prompt(question, default="")
+        if value and value.strip():
+            oauth_cfg[key] = value.strip()
+    server_config["auth"] = "oauth"
+    server_config["oauth"] = oauth_cfg
+    _success("client_credentials configured (token minted on first connection)")
     return True
 
 
@@ -702,6 +753,7 @@ def cmd_mcp_add(args):
     if not _validate_or_warn(name, server_config):
         _record(False)
         return
+    server_config.update(_client_credentials_seed(auth_type, args))
     if url and not _configure_http_auth(name, url, auth_type, server_config):
         return
 
@@ -882,7 +934,8 @@ def cmd_mcp_test(args):
 
     headers = cfg.get("headers", {})
     if cfg.get("auth", "") == "oauth":
-        _info("Auth: OAuth 2.0")
+        grant = str((cfg.get("oauth") or {}).get("grant", "")).strip().lower()
+        _info("Auth: OAuth client_credentials (headless M2M)" if grant == "client_credentials" else "Auth: OAuth 2.0")
     elif headers:
         for k, v in headers.items():
             if isinstance(v, str) and ("key" in k.lower() or "auth" in k.lower()):
@@ -933,6 +986,15 @@ def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = N
     if selected_flow not in {"browser", "device"}:
         _error("oauth.flow must be browser or device")
         return False
+    from tools.mcp_oauth_client_credentials import is_m2m_grant
+    try:
+        m2m = is_m2m_grant(oauth_cfg)
+    except ValueError as exc:
+        _error(str(exc))
+        return False
+    if m2m and selected_flow == "device":
+        _error("The device flow does not apply to grant 'client_credentials': it has no interactive step.")
+        return False
     try:
         from tools.mcp_oauth_manager import get_manager
         if selected_flow == "browser":
@@ -972,6 +1034,15 @@ def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = N
         if not _oauth_tokens_present(name):
             _warning("Server responded, but no OAuth token was obtained — authentication did not complete.")
             print()
+            # The registration guidance below is for servers without RFC 7591. A machine-to-machine
+            # server already has a client, and the guidance would tell the operator to inline its
+            # secret in config.yaml, which is what this grant exists to avoid.
+            if m2m:
+                _info("This server uses a headless machine-to-machine grant, so there is no authorization step "
+                      "to complete. The token exchange itself was refused — check the client_id, the client "
+                      "secret in the Hermes .env file, the requested scope, and the authorization server's "
+                      "policy for this client.")
+                return False
             _info(
                 "Some providers (e.g. Google Drive, Atlassian) do not support "
                 "automatic client registration. For those you must create an "

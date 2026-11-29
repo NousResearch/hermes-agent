@@ -33,6 +33,13 @@ declaration.on_change = invalidate_check_fn_cache
 _NEEDS_REAUTH_MSG = (
     "MCP server '{s}' requires re-authentication.{detail} Run `hermes mcp login {s}` (or delete the tokens file under "
     "~/.hermes/mcp-tokens/ and restart). Do NOT retry this tool — ask the user to re-authenticate.")
+# client_credentials has no interactive step and the SDK already mints again on 401, so reaching
+# needs_reauth means a freshly minted token was refused: point at the credentials, not at a login.
+_NEEDS_M2M_CREDENTIALS_MSG = (
+    "MCP server '{s}' rejected a freshly minted token (machine-to-machine auth).{detail} This is a credential or "
+    "configuration issue, not a session expiry — check the OAuth client_id, client secret, scope, and the "
+    "server's audience/group policy. Re-authenticating will NOT help: this grant has no interactive step and "
+    "mints a new token on every attempt. Do NOT retry this tool.")
 _STDIO_NO_RESPAWN_MSG = (
     "MCP server '{s}' stdio subprocess had exited (this is not a timeout — the call never reached the server). A "
     "respawn was requested but no fresh session came back within {t:.0f}s. Wait a few seconds before retrying; if it "
@@ -435,8 +442,10 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
         result = _retry_once(server_name, retry_call, op_description, "auth recovery")
         if result is not None:
             return result
-    return _strike(server_name, _NEEDS_REAUTH_MSG.format(s=server_name, detail=_auth_error_detail(exc)),
-                   needs_reauth=True, server=server_name)
+    m2m = get_manager().is_m2m(server_name)
+    message = _NEEDS_M2M_CREDENTIALS_MSG if m2m else _NEEDS_REAUTH_MSG
+    return _strike(server_name, message.format(s=server_name, detail=_auth_error_detail(exc)),
+                   needs_reauth=True, server=server_name, **({"m2m": True} if m2m else {}))
 
 
 def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retry_call, op_description: str,

@@ -312,7 +312,7 @@ class CLISessionMixin:
 
     def _show_session_status(self):
         """Show gateway-style status for the current CLI session."""
-        from hermes_cli.status_report import build_status_fields, status_lines
+        from hermes_cli.status_report import build_status_fields, egress_status_lines, status_lines
         session_meta = {}
         if self._session_db:
             with contextlib.suppress(Exception):
@@ -370,6 +370,7 @@ class CLISessionMixin:
             if value:
                 lines.append(t("cli.shared.label_value", label=label, value=value))
         lines.extend(status_lines(fields, "created", "last_activity", "tokens", "agent_running"))
+        lines.extend(egress_status_lines())
         self._console_print("\n".join(lines), highlight=False, markup=False)
 
     def _list_recent_sessions(self, limit: int = 10) -> list[dict[str, Any]]:

@@ -82,6 +82,33 @@ def test_desktop_history_includes_both_sides_of_a_local_reset(timeline_store, so
     assert client.get(f"{path}/messages/around", params={**opt_out, "row_id": after}).status_code == 404
 
 
+def test_first_desktop_page_and_old_prompt_anchor_span_multiple_resets(timeline_store):
+    from tests.persistence_sqlite.authority.test_binding_local import SID, _child_entry, make_binding
+
+    db, client, _ = timeline_store
+    epoch = db.runtime.begin_epoch(instance_id="desktop-history")
+    db.bindings.reserve(epoch=epoch, binding=make_binding(source="gui"), owner=None)
+    old_ids = seed_messages(db, SID, *[
+        {"role": "user", "content": f"Earlier prompt {index}"} for index in range(121)
+    ])
+    middle, newest = SessionId("middle-transcript"), SessionId("newest-transcript")
+    db.bindings.reset_target(epoch=epoch, parent_session_id=SID, entry=_child_entry(middle))
+    middle_id, = seed_messages(db, middle, {"role": "user", "content": "Middle prompt"})
+    db.bindings.reset_target(epoch=epoch, parent_session_id=middle, entry=_child_entry(newest))
+    last_id, = seed_messages(db, newest, {"role": "user", "content": "Newest prompt"})
+    path = f"/api/sessions/{SID}"
+    params = {"include_compacted": True, "order": "latest", "limit": 120, "inline_images": False}
+
+    first = client.get(f"{path}/messages", params=params)
+    assert first.status_code == 200
+    assert [row["id"] for row in first.json()["messages"]] == [*old_ids[3:], middle_id, last_id]
+    older = client.get(f"{path}/messages", params={**params, "offset": 120})
+    assert [row["id"] for row in older.json()["messages"]] == list(old_ids[:3])
+    jump = client.get(f"{path}/messages/around", params={"row_id": old_ids[1]})
+    assert [row["id"] for row in jump.json()["messages"]] == list(old_ids[1:])
+    assert jump.json()["pagination"]["has_newer"] is True
+
+
 @pytest.mark.parametrize("field,drift", [("chat_id", "other-chat"), ("source", "telegram")])
 def test_desktop_history_refuses_a_drifted_child(timeline_store, field, drift):
     from tests.persistence_sqlite.authority.test_binding_local import SID, _child_entry, make_binding

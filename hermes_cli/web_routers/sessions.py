@@ -902,7 +902,7 @@ async def get_session_messages(
             "returned": len(projected_messages)}}
 
 
-def _timeline_session_id(store, session_id: str, owner: str, *, follow_binding: bool):
+def _timeline_session_id(store, session_id: str, owner: str, *, follow_binding: bool) -> tuple[str, tuple[str, ...]]:
     # Durable jump addresses are exact ids, never title/prefix guesses. A NULL
     # legacy owner belongs to this profile's store, just like /messages pages.
     def owned(sid):

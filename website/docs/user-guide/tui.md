@@ -126,7 +126,7 @@ All slash commands work unchanged. A few are TUI-owned — they produce richer o
 |---------|--------------|
 | `/help` | Overlay with categorized commands, arrow-key navigable |
 | `/rewind` | Transcript browsing (no prime step): **←/→** pick an earlier prompt, **Enter** puts it in the composer to edit and resend (everything from it on is removed when you send), **f** forks a new session from just before it, **Esc** goes back. Also `Esc`, `Esc` on an empty composer |
-| `/sessions` (alias `/switch`) | Live session switcher — list open TUI sessions, switch between them, close them, or start another one |
+| `/resume` | Session switcher — list open TUI sessions, switch between them, close them, or start another one |
 | `/model` | Modal model picker grouped by provider, with cost hints |
 | `/skin` | Live preview — theme change applies as you browse |
 | `/details` | Toggle verbose tool-call details (global or per-section) |
@@ -145,8 +145,8 @@ Use the live session switcher when you want one terminal to act as a dispatcher 
 Open it with any of these:
 
 - `Ctrl+X` from the TUI.
-- `/sessions` or `/switch`.
-- `/sessions new` to create a fresh live session immediately.
+- `/resume`.
+- `/resume new` to create a fresh live session immediately.
 - Click the `N live sessions` count in the status line.
 
 <img alt="Hermes TUI Session Orchestrator with one live session and a +new row" src="/docs/img/docs/tui-session-orchestrator/session-orchestrator.png" />
@@ -260,6 +260,9 @@ Runtime toggles:
 - `/details [hidden|collapsed|expanded|cycle]` — set the global mode
 - `/details <section> [hidden|collapsed|expanded|reset]` — override one section
   (sections: `thinking`, `tools`, `subagents`, `activity`)
+- `/verbose details [...]` takes the same arguments as `/details`, and `/verbose density [on|off|toggle]`
+  and `/verbose focus [on|off|status]` are `/density` and `/focus`: `/verbose` is the one
+  "how much detail do I see" command
 
 **Default visibility**
 

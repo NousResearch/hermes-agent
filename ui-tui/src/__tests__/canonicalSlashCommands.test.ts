@@ -317,10 +317,10 @@ it('/status reads through the gateway', async () => {
   expect(request.mock.calls.map(([method]) => method)).not.toContain('session.status')
 })
 
-it('/stop is session-scoped; /reload-mcp runs the owner\'s session-scoped reload.mcp (T10)', async () => {
+it('/stop is session-scoped; /reload mcp runs the owner\'s session-scoped reload.mcp (T10)', async () => {
   const { request, slash, sys } = harness()
 
-  for (const cmd of ['/stop', '/reload-mcp', '/reload-mcp now', '/reload-mcp always']) {
+  for (const cmd of ['/stop', '/reload mcp', '/reload mcp now', '/reload mcp always']) {
     slash(cmd)
     await flush()
   }

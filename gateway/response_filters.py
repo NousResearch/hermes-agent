@@ -211,7 +211,7 @@ def _strip_leading_code_span(text: str) -> str:
 
 # One bracketed token and nothing else: ``[`` + any non-space run + optional ``]``. Anything with
 # a second word fails this shape, so a damaged marker followed by prose is always delivered.
-_DAMAGED_MARKER_SHAPE = re.compile(r"\[\s*([^\s\[\]]*)\s*(\]?)")
+_DAMAGED_MARKER_SHAPE = re.compile(r"\[\s*+([^\s\[\]]*+)\s*+(\]?)")
 _SILENT_LETTERS = "silent"
 
 

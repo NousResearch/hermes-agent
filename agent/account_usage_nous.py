@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from typing import TypeGuard
 
     from agent.account_usage import AccountUsageSnapshot, AccountUsageWindow
+    from hermes_cli.nous_billing import BillingLookupFailure
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +75,7 @@ def _window_top_tier_line(reset_at: Optional[datetime], keep_going_on_credits: A
 
 
 _WINDOW_KEEP_GOING_OFF_STATUS = "Keep going on credits: off. Nous sessions wait for the reset."
-_WINDOW_KEEP_GOING_OFF_LINE = "Keep going on credits: off. Hermes waits for the reset (turn on in /topup)."
+_WINDOW_KEEP_GOING_OFF_LINE = "Keep going on credits: off. Hermes waits for the reset (turn on in /billing topup)."
 _WINDOW_KEEP_GOING_ON_LINE = "Keep going on credits: on. Uses your credits when included usage runs out."
 
 
@@ -139,7 +140,7 @@ def build_nous_credits_snapshot(account_info, *, cta: bool = True) -> Optional[A
             if sub is not None and (period_end := getattr(sub, "current_period_end", None)):
                 from agent.billing_usage import format_renews
                 details.append(f"Renews: {format_renews(period_end) or period_end}")
-            return _nous_snapshot(windows, details, ["Top up via /topup"] if cta else [], source="portal-account",
+            return _nous_snapshot(windows, details, ["Top up via /billing topup"] if cta else [], source="portal-account",
                                   plan=getattr(sub, "plan", None) if sub is not None else None, usage_window=True)
         # Gauge needs a positive cap AND a finite remaining <= cap (numeric fields, NOT a server *_usd); used =
         # cap - remaining clamped [0,100] so debt reads 100%. NaN/Inf (json.loads accepts bare NaN → "$nan") and
@@ -167,7 +168,7 @@ def build_nous_credits_snapshot(account_info, *, cta: bool = True) -> Optional[A
                 details.append(f"Renews: {period_end}")
         if getattr(account_info, "paid_service_access", None) is False:
             details.append(_DEPLETED_LINE)
-        tail = [f"Top up: {nous_portal_topup_url(account_info)}", "(or run /topup)"] if cta else []
+        tail = [f"Top up: {nous_portal_topup_url(account_info)}", "(or run /billing topup)"] if cta else []
         return _nous_snapshot(windows, details, tail,
                               source="portal-account", plan=getattr(sub, "plan", None) if sub is not None else None)
     except (AttributeError, TypeError):
@@ -382,30 +383,36 @@ def _snapshot_from_credits_state(state) -> Optional[AccountUsageSnapshot]:
 @dataclass(frozen=True)
 class CreditsView:
     """Surface-agnostic ``/topup`` balance view: one portal fetch, consumed identically by every money surface.
-    Fail-open: not logged in / portal unreachable → ``logged_in`` False, ``topup_url`` None."""
+    Fail-open: not logged in / portal unreachable → ``logged_in`` False, ``topup_url`` None; ``failure`` is set
+    only when the account fetch failed (credential refused vs outage), never on a clean logout."""
 
     logged_in: bool
     balance_lines: tuple[str, ...] = ()
     identity_line: Optional[str] = None
     topup_url: Optional[str] = None
     depleted: bool = False
+    failure: Optional[BillingLookupFailure] = None
 
 
 def build_credits_view(*, markdown: bool = False, timeout: float = 10.0) -> CreditsView:
     """/topup view: balance block + identity line + top-up URL. Reuses the /usage fetch + snapshot so numbers
     match; the balance block drops the trailing top-up/hint lines (/topup has its own affordance).
-    Fail-open → ``CreditsView(logged_in=False)``."""
+    Fail-open → ``CreditsView(logged_in=False)``, with ``failure`` set when the portal fetch failed."""
     from agent.account_usage import render_account_usage_lines
     not_logged_in = CreditsView(logged_in=False)
     if not _nous_logged_in():
         return not_logged_in
     try:
         account = _fetch_portal_account(timeout)
-    except Exception:
+    except Exception as exc:
         logger.debug("credits ▸ /topup portal fetch failed (fail-open)", exc_info=True)
-        return not_logged_in
+        from hermes_cli.nous_billing import classify_billing_lookup_failure
+        return CreditsView(logged_in=False, failure=classify_billing_lookup_failure(exc))
     if account is None or not getattr(account, "logged_in", False):
         return not_logged_in
+    # A failed lookup keeps logged_in (the token is held) but carries no balance: not a $0 view.
+    if account.source == "error":
+        return CreditsView(logged_in=False, failure=account.failure)
     from hermes_cli.nous_account import nous_portal_topup_url
     balance_lines = [
         line

@@ -13,11 +13,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 
 from scripts.releases import lanes as lane_set
-from scripts.releases.progress import error as log_error, group, log, logged_run, notice
+from scripts.releases.progress import error as log_error, group, log, logged_run, notice, warning
 from scripts.releases.versioning import (
     marker_ref, outstanding_attempts, parse_attempt_ref, parse_marker_ref,
     tag_record, version_from_tag,
@@ -460,6 +461,38 @@ def _reconcile_store(env: dict, records: list[dict], read_archive) -> None:
             return
 
 
+def _reconcile_linux(records: list[dict]) -> None:
+    """Promote diagnostic Linux AppImage stable feeds for the newest published opt-in release.
+
+    Strictly non-blocking and one-way: channels are already durable when this runs,
+    so a missing smoke receipt or any failure warns without failing or rolling back
+    the release. Held rehearsals and abandoned claims are never ``published`` and
+    produce zero R2 requests.
+    """
+    candidates = [
+        record for record in sorted(records, key=lambda row: _key(row["version"]), reverse=True)
+        if record["state"] == "published" and "linux" in record["lanes"]
+    ]
+    if not candidates:
+        return
+    from scripts.releases import linux
+
+    record = candidates[0]
+    log(f"Reconciling the Linux AppImage updater feeds for {record['tag']}")
+    try:
+        result = linux.publish_stable_record(record)
+    except Exception as error:  # health: allow BLE001 -- the release is already durable, so nothing in this advisory lane may fail publication; the traceback is logged
+        log(traceback.format_exc().rstrip())
+        result = {"published": False, "reasons": [f"{type(error).__name__}: {error}"]}
+    if result["published"]:
+        log(f"Linux AppImage stable feeds reconciled for {record['tag']}: "
+            f"written={result['written']} skipped={result['skipped']}")
+        return
+    # A refusal (no smoke receipt) leaves the feeds as stale as an R2 error does, so both warn.
+    warning("; ".join(result["reasons"]) + ". The release is published; Linux AppImage feeds remain diagnostic.",
+            title="Linux AppImage feeds")
+
+
 def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
               read_archive=None) -> list[dict]:
     """Converge GitHub publication and protected heads oldest-first."""
@@ -588,6 +621,7 @@ def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
             raise ValueError("Stable protected head did not reach the planned version")
     if production:
         _reconcile_store(env, list(final.values()), read_archive)
+        _reconcile_linux(list(final.values()))
     log("Stable sequencer finished: " + (", ".join(
         f"{kind} {version}" for step in steps for kind, version in step.items()) or "nothing to do"))
     return steps

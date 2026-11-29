@@ -22,19 +22,22 @@ from tui_gateway import owner_forward
 
 
 class _Socket:
-    def __init__(self):
-        self.frames = []
+    """Like WSTransport: a write from any thread (the fanout drains on its own) is sent in
+    write order, whether or not the handler is between requests."""
+
+    def __init__(self, ws, loop):
+        self._ws, self._loop, self._frames = ws, loop, asyncio.Queue()
 
     def write(self, frame):
-        self.frames.append(frame)
+        self._loop.call_soon_threadsafe(self._frames.put_nowait, frame)
         return True
 
     def close(self):
         return None
 
-    async def flush(self, ws):
-        while self.frames:
-            await ws.send(json.dumps(self.frames.pop(0)))
+    async def pump(self):
+        while True:
+            await self._ws.send(json.dumps(await self._frames.get()))
 
 
 @pytest.mark.asyncio
@@ -69,15 +72,16 @@ async def test_long_history_forward_admits_once_and_relays_completion(tmp_path, 
             loop.call_soon_threadsafe(completed.set)
 
     async def handler(ws):
-        transport = _Socket()
+        transport = _Socket(ws, loop)
         conn = AuthorityConnection(authority, transport, {"user_id": "desktop"})
+        pump = asyncio.create_task(transport.pump())
         try:
             async for raw in ws:
                 request = json.loads(raw)
                 reply = await conn.dispatch(request)
                 if request["method"] == "session.resume":
                     resumes.append(reply)
-                await ws.send(json.dumps(reply))
+                transport.write(reply)
                 if request["method"] == "prompt.submit" and "result" in reply:
                     row = admission_row(db.admissions.claim(epoch=epoch, session_id=key))
                     ref, live = SessionRef("owned", key), authority.sessions[key]
@@ -85,8 +89,9 @@ async def test_long_history_forward_admits_once_and_relays_completion(tmp_path, 
                     with live.event_stream.lock:
                         authority.executing.pop(key, None)
                     commit_and_publish(authority, live, ref, row, "THE ANSWER", "completed", None, {})
-                await transport.flush(ws)
         finally:
+            pump.cancel()
+            await asyncio.gather(pump, return_exceptions=True)
             await conn.close()
             disconnected.set()
 

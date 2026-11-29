@@ -578,7 +578,9 @@ class GatewayStatusCommandsMixin:
         or track payment (that happens in the browser; the next /topup shows the new balance)."""
         from agent.account_usage_nous import build_credits_view
         view = await _quiet(lambda: asyncio.to_thread(build_credits_view, markdown=True))
-        if view is None or not view.logged_in:
+        if view is None or view.error:
+            return t("gateway.topup.billing_unreachable")
+        if not view.logged_in:
             return t("gateway.credits.not_logged_in")
         # Drop the helper's 📈 header; we print our own.
         lines = [t("gateway.topup.header")] + [ln for ln in view.balance_lines if not ln.lstrip().startswith("📈")]
@@ -606,7 +608,7 @@ class GatewayStatusCommandsMixin:
             return t("gateway.credits.not_logged_in")
         if state.context == "team":  # team plans belong to the org; there is no personal plan to change
             org = state.org_name or t("cli.subscription.a_team_org")
-            return "\n".join((t("cli.subscription.team_header"), t("cli.subscription.team_connected", org=org),
+            return "\n".join((t("cli.subscription.team_header"), t("gateway.topup.team_account", org=org),
                               t("cli.subscription.personal_note")))
         url = subscription_manage_url(state)
         return t("gateway.topup.upgrade_link", url=url) if url else t("gateway.credits.not_logged_in")

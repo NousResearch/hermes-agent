@@ -996,6 +996,7 @@ gateway:
     billing_usage: "الاستخدام: /billing [topup|upgrade]"
     upgrade_link: "غيّر خطتك من البوابة: {url}"
     billing_unreachable: "تعذّر الوصول إلى خدمة الفوترة — تحقق من اتصالك ثم أعد المحاولة."
+    team_account: "هذا الحساب ضمن {org}. تتشارك الفرق رصيدًا واحدًا · استخدم /billing topup لإضافة أموال."
     header: "💳 **رصيد Nous**"
     portal_link: "أدِر الفوترة من البوابة: {url}"
     hint: "أعد تعبئة الرصيد وأدِر الفوترة في المتصفح — سيتحدّث رصيدك هنا بعد ذلك."

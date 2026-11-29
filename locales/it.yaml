@@ -996,6 +996,7 @@ gateway:
     billing_usage: "Uso: /billing [topup|upgrade]"
     upgrade_link: "Cambia piano sul portale: {url}"
     billing_unreachable: "Impossibile raggiungere il servizio di fatturazione — controlla la connessione, poi riprova."
+    team_account: "Questo account fa parte di {org}. I team condividono un unico saldo · usa /billing topup per aggiungere fondi."
     header: "💳 **Saldo Nous**"
     portal_link: "Gestisci la fatturazione sul portale: {url}"
     hint: "Ricarica e gestisci la fatturazione nel browser — il saldo qui si aggiornerà subito dopo."

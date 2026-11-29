@@ -996,6 +996,7 @@ gateway:
     billing_usage: "Gebruik: /billing [topup|upgrade]"
     upgrade_link: "Verander jou plan op die portaal: {url}"
     billing_unreachable: "Kon nie die faktureringsdiens bereik nie — kontroleer jou verbinding en probeer weer."
+    team_account: "Hierdie rekening is op {org}. Spanne deel een saldo · gebruik /billing topup om fondse by te voeg."
     header: "💳 **Nous-saldo**"
     portal_link: "Bestuur fakturering op die portaal: {url}"
     hint: "Laai op en bestuur fakturering in die blaaier — jou saldo word daarna hier opgedateer."

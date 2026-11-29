@@ -382,30 +382,35 @@ def _snapshot_from_credits_state(state) -> Optional[AccountUsageSnapshot]:
 @dataclass(frozen=True)
 class CreditsView:
     """Surface-agnostic ``/topup`` balance view: one portal fetch, consumed identically by every money surface.
-    Fail-open: not logged in / portal unreachable → ``logged_in`` False, ``topup_url`` None."""
+    Fail-open: not logged in / portal unreachable → ``logged_in`` False, ``topup_url`` None; ``error`` is set
+    only when the account fetch failed, so a surface can tell an outage from a logout."""
 
     logged_in: bool
     balance_lines: tuple[str, ...] = ()
     identity_line: Optional[str] = None
     topup_url: Optional[str] = None
     depleted: bool = False
+    error: Optional[str] = None
 
 
 def build_credits_view(*, markdown: bool = False, timeout: float = 10.0) -> CreditsView:
     """/topup view: balance block + identity line + top-up URL. Reuses the /usage fetch + snapshot so numbers
     match; the balance block drops the trailing top-up/hint lines (/topup has its own affordance).
-    Fail-open → ``CreditsView(logged_in=False)``."""
+    Fail-open → ``CreditsView(logged_in=False)``, with ``error`` set when the portal fetch failed."""
     from agent.account_usage import render_account_usage_lines
     not_logged_in = CreditsView(logged_in=False)
     if not _nous_logged_in():
         return not_logged_in
     try:
         account = _fetch_portal_account(timeout)
-    except Exception:
+    except Exception as exc:
         logger.debug("credits ▸ /topup portal fetch failed (fail-open)", exc_info=True)
-        return not_logged_in
+        return CreditsView(logged_in=False, error=str(exc) or type(exc).__name__)
     if account is None or not getattr(account, "logged_in", False):
         return not_logged_in
+    # A failed lookup keeps logged_in (the token is held) but carries no balance: not a $0 view.
+    if getattr(account, "source", None) == "error":
+        return CreditsView(logged_in=False, error=getattr(account, "error", None) or "account lookup failed")
     from hermes_cli.nous_account import nous_portal_topup_url
     balance_lines = [
         line

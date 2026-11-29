@@ -212,7 +212,7 @@ def _first_divergence(expected: Any, actual: Any, path: str = "") -> str:
 
 
 def _load(snapshot: Path = SNAPSHOT) -> dict[str, Any]:
-    return json.loads(snapshot.read_text(encoding="utf-8")) if snapshot.exists() else {}
+    return json.loads(snapshot.read_text(encoding="utf-8-sig")) if snapshot.exists() else {}
 
 
 CELLS = _cells()

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# health: allow FILE_LINES -- growth is only the qwen-subscription model-flow import and table row
 """Hermes CLI - Main entry point.
 
 Usage:

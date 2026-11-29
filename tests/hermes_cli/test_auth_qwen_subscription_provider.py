@@ -173,7 +173,7 @@ def test_refresh_posts_cli_form_and_preserves_file_fields(sub_env):
     assert refreshed["tokens"]["access_token"] == "refreshed-at"
     assert refreshed["tokens"]["expiresAt"] > int(time.time() * 1000)
     # The write-back keeps every field the CLI owns.
-    on_disk = json.loads((sub_env / ".qwen" / "subscription_credentials.json").read_text())
+    on_disk = json.loads((sub_env / ".qwen" / "subscription_credentials.json").read_text(encoding="utf-8-sig"))
     assert on_disk["revision"] == creds["revision"]
     assert on_disk["models"] == creds["models"]
     assert on_disk["modelMetadata"] == creds["modelMetadata"]
@@ -230,7 +230,7 @@ def test_refresh_429_records_cooldown_and_honors_it(sub_env):
         assert exc.value.retry_after == pytest.approx(120, abs=1)
         assert post.call_count == 1
         # The cooldown landed in the file, and the next attempt refuses without any network call.
-        on_disk = json.loads((sub_env / ".qwen" / "subscription_credentials.json").read_text())
+        on_disk = json.loads((sub_env / ".qwen" / "subscription_credentials.json").read_text(encoding="utf-8-sig"))
         assert on_disk["retryAfter"]["refresh"] > int(time.time() * 1000)
         with pytest.raises(AuthError) as exc2:
             _refresh_qwen_subscription_tokens(_read_qwen_subscription_credentials())
@@ -355,7 +355,7 @@ def test_device_login_writes_cli_compatible_file(device_env):
     poll = post.call_args_list[1]
     assert poll.kwargs["data"]["grant_type"] == "urn:ietf:params:oauth:grant-type:device_code"
     assert poll.kwargs["data"]["device_code"] == "dev-code-123"
-    on_disk = json.loads((device_env / ".qwen" / "subscription_credentials.json").read_text())
+    on_disk = json.loads((device_env / ".qwen" / "subscription_credentials.json").read_text(encoding="utf-8-sig"))
     assert on_disk["baseUrl"] == QWEN_SUBSCRIPTION_AUTH_BASE_URL
     assert on_disk["clientId"] == QWEN_SUBSCRIPTION_CLIENT_ID
     assert on_disk["webOrigin"] == "https://" + "chat.qwen.ai"
@@ -473,7 +473,7 @@ def test_refresh_429_http_date_retry_after(sub_env):
             _refresh_qwen_subscription_tokens(_read_qwen_subscription_credentials())
     assert exc.value.code == "qwen_subscription_rate_limited"
     assert exc.value.retry_after == pytest.approx(90, abs=3)
-    on_disk = json.loads((sub_env / ".qwen" / "subscription_credentials.json").read_text())
+    on_disk = json.loads((sub_env / ".qwen" / "subscription_credentials.json").read_text(encoding="utf-8-sig"))
     assert on_disk["retryAfter"]["refresh"] > int(time.time() * 1000)
 
 

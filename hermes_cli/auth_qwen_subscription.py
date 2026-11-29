@@ -102,7 +102,7 @@ def _qwen_subscription_token_is_expiring(
 ) -> bool:
     try:
         expiry_ms = int(expires_at_ms)
-    except Exception:
+    except (TypeError, ValueError, OverflowError):
         return True
     return (time.time() + max(0, int(skew_seconds))) * 1000 >= expiry_ms
 
@@ -113,13 +113,15 @@ def _retry_after_seconds(header_value: Any) -> float:
     if not text:
         return 0.0
     try:
-        return max(0.0, float(text))
-    except Exception:
-        pass
+        delta = float(text)
+    except (TypeError, ValueError):
+        delta = None
+    if delta is not None:
+        return max(0.0, delta)
     try:
         from email.utils import parsedate_to_datetime
         return max(0.0, parsedate_to_datetime(text).timestamp() - time.time())
-    except Exception:
+    except (TypeError, ValueError, IndexError, OverflowError):
         return 0.0
 
 
@@ -129,7 +131,7 @@ def _is_http_url(value: Any) -> bool:
         from urllib.parse import urlparse
         parsed = urlparse(str(value))
         return parsed.scheme in ("http", "https") and bool(parsed.netloc)
-    except Exception:
+    except (TypeError, ValueError, AttributeError):
         return False
 
 
@@ -169,7 +171,7 @@ def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: fl
     # The CLI's requestWithCooldown: a recorded 429 cooldown bars the request until it passes.
     try:
         cooldown_ms = int((creds.get("retryAfter") or {}).get("refresh", 0))
-    except Exception:
+    except (TypeError, ValueError, OverflowError, AttributeError):
         cooldown_ms = 0
     wait_seconds = (cooldown_ms - time.time() * 1000) / 1000
     if wait_seconds > 0:
@@ -193,8 +195,8 @@ def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: fl
         error_code = ""
         try:
             error_code = str(response.json().get("error", "") or "")
-        except Exception:
-            pass
+        except (ValueError, AttributeError, TypeError):
+            error_code = ""
         if error_code == "invalid_grant":
             # The grant is dead for every client sharing this file. Mirror the CLI's own
             # refresh cleanup (it rm's the credential file) so later reads fail locally with
@@ -234,6 +236,7 @@ def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: fl
 
 
 def _qwen_subscription_base_url() -> str:
+    # health: allow HX002 -- inference-endpoint override mirroring HERMES_QWEN_BASE_URL / HERMES_XAI_OAUTH_BASE_URL; an endpoint locator, not a behavioural setting.
     return os.getenv("HERMES_QWEN_SUBSCRIPTION_BASE_URL", "").strip().rstrip("/") or QWEN_SUBSCRIPTION_BASE_URL
 
 
@@ -268,6 +271,30 @@ def resolve_qwen_subscription_runtime_credentials(
         "api_key": access_token, "source": "qwen-cli-subscription",
         "expires_at_ms": creds["tokens"].get("expiresAt"),
         "auth_file": str(_qwen_subscription_auth_path()),
+    }
+
+
+def qwen_subscription_pool_seed() -> tuple[str, dict[str, Any]] | None:
+    """Credential-pool entry for the CLI subscription login, or None when unusable.
+
+    refresh_if_expiring=False keeps pool discovery offline. A corrupt CLI file is a
+    boundary failure: log the traceback and leave the pool without this source.
+    """
+    try:
+        from hermes_cli.auth import resolve_qwen_subscription_runtime_credentials
+        creds = resolve_qwen_subscription_runtime_credentials(refresh_if_expiring=False)
+    except Exception as exc:
+        logger.warning("Qwen Plus subscription token seed failed: %s", exc, exc_info=True)
+        return None
+    token = str(creds.get("api_key", "") or "")
+    if not token:
+        return None
+    source = str(creds.get("source", "qwen-cli-subscription"))
+    return source, {
+        "access_token": token,
+        "expires_at_ms": creds.get("expires_at_ms"),
+        "base_url": creds.get("base_url", ""),
+        "label": creds.get("auth_file", source),
     }
 
 
@@ -365,15 +392,15 @@ def _qwen_subscription_device_code_login(
                       "client_id": QWEN_SUBSCRIPTION_CLIENT_ID, "device_code": device["device_code"]},
                 timeout=timeout_seconds,
             )
-        except Exception:
+        except httpx.HTTPError:
             delay = max(interval, delay * 2)  # network error: back off and retry, as the CLI does
             continue
         if poll.status_code >= 400:
             error_code = ""
             try:
                 error_code = str(poll.json().get("error", "") or "")
-            except Exception:
-                pass
+            except (ValueError, AttributeError, TypeError):
+                error_code = ""
             if poll.status_code == 400 and error_code == "authorization_pending":
                 delay = interval
                 continue
@@ -396,7 +423,7 @@ def _qwen_subscription_device_code_login(
                 "qwen_subscription_login_failed")
         try:
             candidate = poll.json()
-        except Exception:
+        except ValueError:
             delay = max(interval, delay * 2)
             continue
         payload = _subscription_token_fields(candidate, invalid_code="qwen_subscription_login_invalid_response")

@@ -123,7 +123,7 @@ def _render_auth_providers(ctx):
         statuses["get_xai_oauth_auth_status"] = {}
     try:
         statuses["get_qwen_subscription_auth_status"] = auth.get_qwen_subscription_auth_status() or {}
-    except Exception:
+    except (AuthError, OSError, ValueError, KeyError, TypeError, AttributeError):
         statuses["get_qwen_subscription_auth_status"] = {}
 
     info = None

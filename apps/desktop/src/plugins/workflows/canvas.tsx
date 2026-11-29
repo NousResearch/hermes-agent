@@ -52,10 +52,13 @@ export function Canvas({ scenario, selection, choose, move }: CanvasProps) {
         if (!start || !end) return null
         const dx = end.x - start.x - WIDTH
         const dy = end.y - start.y
+        const angle = Math.atan2(dy, dx)
         const label = edge.sourceHandle === 'out' ? '' : edge.sourceHandle
         return <div key={edgeKey(edge)} className="workflows-wire" aria-hidden="true"
           style={{ left: start.x + WIDTH, top: start.y + HEIGHT / 2, width: Math.hypot(dx, dy),
-            transform: `rotate(${Math.atan2(dy, dx)}rad)` }}><span>{label}</span></div>
+            transform: `rotate(${angle}rad)` }}>
+          {label && <span style={{ transform: `translateX(-50%) rotate(${-angle}rad)` }}>{label}</span>}
+        </div>
       })}
       {scenario.steps.map(step => {
         const at = locations.get(step.id)!

@@ -122,7 +122,7 @@ def _exec_help(ctx: CommandContext) -> CommandReply:
     try:
         if skill_cmds:
             lines.append(t("gateway.help.skill_header", count=len(skill_cmds)))
-            sorted_cmds = sorted(skill_cmds)  # first 10, then point to /commands for the rest
+            sorted_cmds = sorted(skill_cmds)  # first 10, then point to the /help pages for the rest
             lines.extend(f"`{cmd}` — {skill_cmds[cmd]['description']}"
                          for cmd in sorted_cmds[:10])
             if len(sorted_cmds) > 10:
@@ -135,7 +135,8 @@ def _exec_help(ctx: CommandContext) -> CommandReply:
 def _exec_commands(ctx: CommandContext) -> CommandReply:
     """Core gateway /commands body — paginated command + skill listing.
 
-    ``ctx.options["page_size"]`` is a surface parameter (Telegram uses 15, everything else 20).
+    ``ctx.options["page_size"]`` is a surface parameter (Telegram uses 15, everything else 20);
+    ``ctx.options["command"]`` is the command word the page links name (``commands`` or ``help``).
     """
     from hermes_cli.commands import gateway_help_lines
     try:
@@ -173,8 +174,9 @@ def _exec_commands(ctx: CommandContext) -> CommandReply:
     lines = [t("gateway.commands.header", total=len(entries), page=page, total_pages=total_pages),
              "", *entries[start:start + page_size]]
     if total_pages > 1:
-        nav_parts = ([t("gateway.commands.nav_prev", page=page - 1)] if page > 1 else []) + (
-            [t("gateway.commands.nav_next", page=page + 1)] if page < total_pages else [])
+        command = str(ctx.options.get("command") or "commands")  # the word the page links repeat
+        nav_parts = ([t("gateway.commands.nav_prev", page=page - 1, command=command)] if page > 1 else []) + (
+            [t("gateway.commands.nav_next", page=page + 1, command=command)] if page < total_pages else [])
         lines.extend(["", " | ".join(nav_parts)])
     if page != requested_page:
         lines.append(t("gateway.commands.out_of_range", requested=requested_page, page=page))

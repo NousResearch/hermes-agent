@@ -837,3 +837,40 @@ def prompt_cache_is_cold(agent: Any, *, now: float | None = None) -> bool:
         return True
     return (in_flight is None and window is not None and window.confidence in (PROVEN, DECLARED)
             and cache_certainly_cold(window, now=now))
+
+
+# The next request writes the whole prefix afresh: nothing it sends was cached on its route.
+_REWRITTEN_REASONS = frozenset({"compacted", "route_changed", "session_rotated"})
+
+
+def prompt_cache_warm_until(agent: Any) -> Optional[float]:
+    """When the session's prompt cache goes cold (epoch seconds), for the live/cold indicator the status
+    bars and ``/usage`` show: the window's estimated end, where ``/context`` says expired, pushed on by a
+    keep-alive still awaiting its reply. ``0.0`` when the next request certainly rewrites the prefix
+    (compaction, route switch, new session); None when no cache was touched or its lifetime is unknown
+    (an unknown route, a local server with no expiry), so surfaces show nothing rather than guess."""
+    from agent.prompt_cache_lifecycle.warmer import cache_touch_snapshot
+
+    window, in_flight = cache_touch_snapshot(agent)
+    if window is None:
+        return None
+    if window.confidence == UNKNOWN:
+        return 0.0 if window.reason in _REWRITTEN_REASONS else None
+    if window.estimated_until is None:
+        return None
+    end = float(window.estimated_until)
+    if in_flight is not None:
+        end = max(end, in_flight + TTL_SECONDS.get(window.tier or "", 0))
+    return end
+
+
+def render_prompt_cache_state(warm_until: Any, *, now: Optional[float] = None) -> Optional[str]:
+    """``/usage``'s one line: the cache is live (and for how long) or cold; None when unknown."""
+    from agent.i18n import t
+
+    if not isinstance(warm_until, (int, float)) or isinstance(warm_until, bool):
+        return None
+    remaining = float(warm_until) - (time.time() if now is None else now)
+    if remaining <= 0:
+        return t("gateway.usage.cache_cold")
+    return t("gateway.usage.cache_live", remaining=_duration(remaining), until=_clock(warm_until))

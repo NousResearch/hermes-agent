@@ -1,7 +1,6 @@
 import { forceRedraw, type MouseTrackingMode } from '@hermes/ink'
 import type {
   ConfigFullResponse,
-  ConfigGetValueResponse,
   ConfigSetResponse,
   SessionExportResponse,
   SessionSaveResponse,
@@ -9,14 +8,12 @@ import type {
   SessionSteerResponse,
   SessionTitleResponse,
   SessionUndoResponse,
-  SlashExecResponse,
-  SystemBatteryResponse
+  SlashExecResponse
 } from '@hermes/shared/gateway-types'
 
 import { DASHBOARD_TUI_MODE, NO_CONFIRM_DESTRUCTIVE } from '../../../config/env.js'
 import { dailyFortune, randomFortune } from '../../../content/fortunes.js'
 import { hotkeys } from '../../../content/hotkeys.js'
-import { isSectionName, nextDetailsMode, parseDetailsMode, SECTION_NAMES } from '../../../domain/details.js'
 import { t } from '../../../i18n/runtime.js'
 import { writeClipboardText } from '../../../lib/clipboard.js'
 import { writeOsc52Clipboard } from '../../../lib/osc52.js'
@@ -32,7 +29,9 @@ import { patchOverlayState } from '../../overlayStore.js'
 import { getUiState, patchUiState, sessionCwd } from '../../uiStore.js'
 import { openRewindPicker } from '../canonicalRewindPicker.js'
 import { canonicalRewind, canonicalTitle } from '../canonicalSessionCommands.js'
-import type { SlashCommand, SlashRunCtx } from '../types.js'
+import type { SlashCommand } from '../types.js'
+
+import { batteryCommand, densityCommand, detailsCommand, flagFromArg, focusCommand, indicatorCommand, saveDisplayPref } from './display.js'
 
 // The JSON spellings `session.save` (the pre-export RPC) can honour.
 const LEGACY_SAVE_FORMATS = new Set(['json', 'snapshot'])
@@ -51,15 +50,6 @@ const parseSaveArgs = (arg: string) => {
   return { filename, format, redact }
 }
 
-// Client display preferences: written to the profile's config.yaml by either backend (the shared
-// owner's config.set serves them profile-wide, like the sidecar). `/focus` names the session on the
-// shared owner so its tool-progress mode follows at once (the sidecar's session read it from config).
-const saveDisplayPref = (ctx: SlashRunCtx, key: string, value: string) => {
-  const session = key === 'focus' && ctx.gateway.gw?.isCanonical && ctx.sid ? { session_id: ctx.sid } : {}
-
-  ctx.gateway.rpc<ConfigSetResponse>('config.set', { key, value, ...session }).catch(() => {})
-}
-
 /** `/config`: the projection as indented `key: value` lines (YAML-shaped, like the classic CLI). */
 const configLines = (value: Record<string, unknown>, indent: string): string[] =>
   Object.entries(value).flatMap(([key, v]) =>
@@ -67,28 +57,6 @@ const configLines = (value: Record<string, unknown>, indent: string): string[] =
       ? [`${indent}${key}:`, ...configLines(v as Record<string, unknown>, `${indent}  `)]
       : [`${indent}${key}: ${Array.isArray(v) ? JSON.stringify(v) : String(v)}`]
   )
-
-const flagFromArg = (arg: string, current: boolean): boolean | null => {
-  if (!arg) {
-    return !current
-  }
-
-  const mode = arg.trim().toLowerCase()
-
-  if (mode === 'on') {
-    return true
-  }
-
-  if (mode === 'off') {
-    return false
-  }
-
-  if (mode === 'toggle') {
-    return !current
-  }
-
-  return null
-}
 
 // `/mouse` toggles between full tracking and off when called bare so the
 // old binary muscle-memory still works. Explicit presets (wheel / buttons /
@@ -114,21 +82,22 @@ const mouseModeFromArg = (arg: string, current: MouseTrackingMode): MouseTrackin
   return MOUSE_MODE_ALIASES[arg.trim().toLowerCase()] ?? null
 }
 
-const RESET_WORDS = new Set(['reset', 'clear', 'default'])
-const CYCLE_WORDS = new Set(['cycle', 'toggle'])
-
 const PREVIEW_CHARS = 50
 
 /** Clip a queued/steered prompt for the confirmation line. */
 const previewOf = (text: string): string => `${text.slice(0, PREVIEW_CHARS)}${text.length > PREVIEW_CHARS ? '…' : ''}`
+
+// `/statusbar battery|indicator [args]` routes to the /battery and /indicator handlers.
+const STATUSBAR_SUBCOMMANDS: Record<string, SlashCommand> = { battery: batteryCommand, indicator: indicatorCommand }
 
 export const coreCommands: SlashCommand[] = [
   {
     help: 'list commands + hotkeys',
     name: 'help',
     run: (_arg, ctx) => {
+      // List only what this TUI runs: the classic CLI's /handoff is not offered here.
       const sections: PanelSection[] = (ctx.local.catalog?.categories ?? []).map(cat => ({
-        rows: cat.pairs,
+        rows: cat.pairs.filter(([command]) => ctx.offers(command)),
         title: cat.name
       }))
 
@@ -347,21 +316,7 @@ export const coreCommands: SlashCommand[] = [
     }
   },
 
-  {
-    help: 'toggle compact display',
-    name: 'density',
-    run: (arg, ctx) => {
-      const next = flagFromArg(arg, ctx.ui.compact)
-
-      if (next === null) {
-        return ctx.transcript.sys(t('slashCmd.core.density.usage'))
-      }
-
-      patchUiState({ compact: next })
-      queueMicrotask(() => ctx.transcript.sys(t('slashCmd.core.density.state', next ? 'on' : 'off')))
-      saveDisplayPref(ctx, 'density', next ? 'on' : 'off')
-    }
-  },
+  densityCommand,
 
   {
     aliases: ['ts'],
@@ -420,67 +375,7 @@ export const coreCommands: SlashCommand[] = [
     }
   },
 
-  {
-    aliases: ['detail'],
-    help: 'control agent detail visibility (global or per-section)',
-    name: 'details',
-    run: (arg, ctx) => {
-      const { gateway, transcript, ui } = ctx
-
-      if (!arg) {
-        gateway
-          .rpc<ConfigGetValueResponse>('config.get', { key: 'details_mode' })
-          .then(r => {
-            if (ctx.stale()) {
-              return
-            }
-
-            const mode = parseDetailsMode(r?.value) ?? ui.detailsMode
-            patchUiState({ detailsMode: mode, detailsModeCommandOverride: false })
-
-            const overrides = SECTION_NAMES.filter(s => ui.sections[s])
-              .map(s => `${s}=${ui.sections[s]}`)
-              .join(' ')
-
-            transcript.sys(t('slashCmd.core.details.current', mode, overrides ? `  (${overrides})` : ''))
-          })
-          .catch(() => !ctx.stale() && transcript.sys(t('slashCmd.core.details.current', ui.detailsMode, '')))
-
-        return
-      }
-
-      const [first, second] = arg.trim().toLowerCase().split(/\s+/)
-
-      if (second && isSectionName(first)) {
-        const reset = RESET_WORDS.has(second)
-        const mode = reset ? null : parseDetailsMode(second)
-
-        if (!reset && !mode) {
-          return transcript.sys(t('slashCmd.core.details.sectionUsage'))
-        }
-
-        const { [first]: _drop, ...rest } = ui.sections
-
-        patchUiState({ sections: mode ? { ...rest, [first]: mode } : rest })
-        transcript.sys(t('slashCmd.core.details.section', first, mode ?? t('slashCmd.core.details.reset')))
-        saveDisplayPref(ctx, `details_mode.${first}`, mode ?? '')
-
-        return
-      }
-
-      const next = CYCLE_WORDS.has(first ?? '') ? nextDetailsMode(ui.detailsMode) : parseDetailsMode(first)
-
-      if (!next) {
-        return transcript.sys(t('slashCmd.core.details.usage'))
-      }
-
-      const sections = Object.fromEntries(SECTION_NAMES.map(section => [section, next]))
-
-      patchUiState({ detailsMode: next, detailsModeCommandOverride: true, sections })
-      transcript.sys(t('slashCmd.core.details.current', next, ''))
-      saveDisplayPref(ctx, 'details_mode', next)
-    }
-  },
+  detailsCommand,
 
   {
     help: 'local fortune',
@@ -749,40 +644,22 @@ export const coreCommands: SlashCommand[] = [
     }
   },
 
-  {
-    help: 'toggle focus view — show only your prompt and the final response [on|off|status]',
-    name: 'focus',
-    run: (arg, ctx) => {
-      const mode = arg.trim().toLowerCase()
-      const current = ctx.ui.focusView
-
-      // `/focus status` reports without writing, matching the CLI surface.
-      if (mode === 'status' || mode === 'show' || mode === '?') {
-        return ctx.transcript.sys(current ? t('slashCmd.core.focus.statusOn') : t('slashCmd.core.focus.statusOff'))
-      }
-
-      const next = flagFromArg(mode, current)
-
-      if (next === null) {
-        return ctx.transcript.sys(t('slashCmd.core.focus.usage'))
-      }
-
-      // Display-only: Python owns the tool_progress stash/restore so /focus off
-      // returns to whatever /verbose mode the user had. Optimistically patch the
-      // badge so the status bar flips on the same frame.
-      patchUiState({ focusView: next })
-      queueMicrotask(() =>
-        ctx.transcript.sys(next ? t('slashCmd.core.focus.enabled') : t('slashCmd.core.focus.disabled'))
-      )
-      saveDisplayPref(ctx, 'focus', next ? 'on' : 'off')
-    }
-  },
+  focusCommand,
 
   {
     aliases: ['sb'],
     help: 'status bar position (on|off|top|bottom)',
     name: 'statusbar',
     run: (arg, ctx) => {
+      const [sub = '', ...rest] = arg.trim().split(/\s+/)
+      const owner = Object.hasOwn(STATUSBAR_SUBCOMMANDS, sub.toLowerCase()) ? STATUSBAR_SUBCOMMANDS[sub.toLowerCase()] : undefined
+
+      if (owner) {
+        const subArg = rest.join(' ')
+
+        return owner.run(subArg, ctx, `/${owner.name}${subArg ? ` ${subArg}` : ''}`)
+      }
+
       const mode = arg.trim().toLowerCase()
       const toggle: StatusBarMode = ctx.ui.statusBar === 'off' ? 'top' : 'off'
 
@@ -805,45 +682,7 @@ export const coreCommands: SlashCommand[] = [
     }
   },
 
-  {
-    help: 'toggle a color-coded battery indicator in the status bar [on|off|status]',
-    name: 'battery',
-    run: (arg, ctx) => {
-      const mode = arg.trim().toLowerCase()
-
-      // `/battery status` reports the current setting plus a live reading,
-      // matching the CLI surface. Fetch on demand so it works even while the
-      // indicator (and its poller) is off.
-      if (mode === 'status' || mode === 'show') {
-        const state = ctx.ui.battery ? 'on' : 'off'
-
-        ctx.gateway
-          .rpc<SystemBatteryResponse>('system.battery', {})
-          .then(r => {
-            if (r?.available && typeof r.percent === 'number') {
-              ctx.transcript.sys(
-                t('slashCmd.core.battery.statusLive', state, r.plugged ? '⚡' : '🔋', String(r.percent))
-              )
-            } else {
-              ctx.transcript.sys(t('slashCmd.core.battery.statusNoBattery', state))
-            }
-          })
-          .catch(() => ctx.transcript.sys(t('slashCmd.core.battery.state', state)))
-
-        return
-      }
-
-      const next = flagFromArg(arg, ctx.ui.battery)
-
-      if (next === null) {
-        return ctx.transcript.sys(t('slashCmd.core.battery.usage'))
-      }
-
-      patchUiState({ battery: next, ...(next ? {} : { batteryStatus: null }) })
-      queueMicrotask(() => ctx.transcript.sys(t('slashCmd.core.battery.state', next ? 'on' : 'off')))
-      saveDisplayPref(ctx, 'battery', next ? 'on' : 'off')
-    }
-  },
+  batteryCommand,
 
   {
     aliases: ['q'],

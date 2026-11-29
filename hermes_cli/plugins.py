@@ -1482,6 +1482,16 @@ def get_plugin_commands() -> dict[str, dict]:
     return _ensure_plugins_discovered()._plugin_commands
 
 
+def plugin_command_runs_mid_turn(name: str | None) -> bool:
+    """True when plugin command *name* (``/`` optional, Telegram's ``_`` read as ``-``) registered with
+    ``busy_policy="dispatch"``: the classic CLI and messaging run it while the turn runs."""
+    if not name:
+        return False
+    commands, key = get_plugin_commands(), name.strip().lstrip("/").lower()
+    entry = commands.get(key) or commands.get(key.replace("_", "-"))
+    return isinstance(entry, dict) and entry.get("busy_policy") == "dispatch"
+
+
 def get_plugin_auxiliary_tasks() -> list[dict[str, Any]]:
     """Plugin auxiliary-task registration dicts sorted by ``key`` (after idempotent discovery)."""
     manager = _ensure_plugins_discovered()

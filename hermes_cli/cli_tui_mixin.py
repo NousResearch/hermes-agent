@@ -1444,7 +1444,7 @@ class CLITuiMixin:
         buf.reset(append_to_history=True)
 
     def _tui_enter_inline_command(self, event, text: str, has_images: bool) -> bool:
-        """Run /model, /steer, /bg, /btw directly on the UI thread; True when handled.
+        """Run /model, /steer, /bg, /btw and mid-turn plugin commands at once; True when handled.
 
         /model needs the prompt_toolkit terminal-handoff helpers of the interactive pickers.
         /steer, /bg and /btw while the agent runs must not queue through _pending_input: the
@@ -1452,10 +1452,8 @@ class CLITuiMixin:
         turn — turning /steer into a next-turn message (defeating mid-run injection, #34569) and
         starting the /bg side task after the turn it should run alongside (#75221). The
         foreground turn is left alone: no interrupt, no steer. agent.steer() is thread-safe.
-
-        Every branch invalidates after reset: process_command() prints through patch_stdout
-        and never invalidates the app, so the just-cleared input area would keep showing the
-        submitted text (looking unsent, inviting a re-submit) until some unrelated redraw.
+        Every branch invalidates after reset: process_command() prints through patch_stdout and never
+        invalidates the app, so the cleared input area would keep showing the submitted text.
         """
         if self._should_handle_model_command_inline(text, has_images=has_images):
             if not self.process_command(text):
@@ -1466,6 +1464,8 @@ class CLITuiMixin:
               or self._should_handle_background_command_inline(text, has_images=has_images)
               or self._should_handle_stop_command_inline(text, has_images=has_images)):
             self.process_command(text)
+        elif self._should_handle_plugin_command_inline(text, has_images=has_images):
+            self._run_plugin_command_beside_turn(text)
         else:
             return False
         event.app.current_buffer.reset(append_to_history=True)

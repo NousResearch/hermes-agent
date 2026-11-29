@@ -4007,6 +4007,7 @@ export interface CommandsCatalogResult {
   warning?: string
   plugin_discovery_error?: string
   plugin_commands?: Record<string, string>
+  plugin_busy_commands?: string[]
   retired?: Record<string, string>
 }
 export interface CommandCatalogMeta {

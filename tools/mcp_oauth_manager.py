@@ -343,6 +343,11 @@ class MCPOAuthManager:
 
     def _build_provider(self, server_name: str, entry: _ProviderEntry) -> Optional[Any]:
         """Build a ``HermesMCPOAuthProvider``; None if the SDK's OAuth support is unavailable."""
+        from tools.mcp_oauth_client_credentials import build_client_credentials_provider, is_m2m_grant
+        # Headless grant first: no browser, no callback, no interactivity gate. It raises rather
+        # than returning None when the SDK lacks support, which would connect unauthenticated.
+        if is_m2m_grant(entry.oauth_config):
+            return build_client_credentials_provider(server_name, entry.server_url, entry.oauth_config)
         if _HERMES_PROVIDER_CLS is None:
             logger.warning("MCP OAuth '%s': SDK auth module unavailable", server_name)
             return None
@@ -359,6 +364,15 @@ class MCPOAuthManager:
         return _HERMES_PROVIDER_CLS(
             server_name=server_name, preregistered=bool(cfg.get("client_id")), server_url=entry.server_url,
             **build_provider_kwargs(cfg, storage, ssh_proxy_hint=False))
+
+    def is_m2m(self, server_name: str, *, hermes_home: str | Path | None = None) -> bool:
+        """True when the registered server uses the headless grant: it has no ``hermes mcp login``
+        step to complete, so an auth failure must not ask for one."""
+        entry = self._entries.get(self._key(server_name, hermes_home))
+        if entry is None:
+            return False
+        from tools.mcp_oauth_client_credentials import is_m2m_grant
+        return is_m2m_grant(entry.oauth_config)
 
     def remove(self, server_name: str, *, hermes_home: str | Path | None = None) -> _ProviderEntry | None:
         """Evict the provider from cache AND delete tokens from disk (``hermes mcp remove`` / forced re-auth)."""

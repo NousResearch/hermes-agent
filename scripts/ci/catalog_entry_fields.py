@@ -71,17 +71,34 @@ def _attested(data: object) -> tuple[list[str], str]:
     return paths, ""
 
 
+# The comparator clauses the structural validator accepts (``>=0.19``, ``<0.23.6``, comma = AND).
+_REQUIRES_HERMES_RE = re.compile(r"(?:>=|<=|==|!=|>|<)\s*\d+(?:\.\d+)*")
+
+
+def _requires_hermes(data: object) -> tuple[str, str]:
+    """The entry's ``requires_hermes`` spec and the rejection for a malformed one.
+
+    The gate compares it with the core it validates against and echoes it into the log, so only
+    the structural validator's comparator clauses pass.
+    """
+    spec = data.get("requires_hermes", "") if isinstance(data, dict) else ""
+    if spec is None:
+        spec = ""
+    if not isinstance(spec, str):
+        return "", "requires_hermes must be a string"
+    if spec.strip() and not all(_REQUIRES_HERMES_RE.fullmatch(clause.strip()) for clause in spec.split(",")):
+        return "", "requires_hermes must be comparator clauses like '>=0.19'"
+    return spec.strip(), ""
+
+
 _KNOWN_PLATFORMS = frozenset({"linux", "macos", "windows"})
 
 
-def _platforms(data: object) -> tuple[list[str], str]:
+def _platforms(data: object) -> list[str]:
     platforms = data.get("platforms") if isinstance(data, dict) else None
     if not isinstance(platforms, list):
-        return [], ""
-    for platform in platforms:
-        if not isinstance(platform, str) or platform not in _KNOWN_PLATFORMS:
-            return [], f"platforms entry {platform!r} is not linux, macos or windows"
-    return platforms, ""
+        return []
+    return [p for p in platforms if isinstance(p, str) and p in _KNOWN_PLATFORMS]
 
 
 def source_fields(data: object) -> dict[str, str]:
@@ -94,15 +111,18 @@ def source_fields(data: object) -> dict[str, str]:
         subdir_raw = ""  # `subdir:` with no value means the repo root
     subdir = subdir_raw if isinstance(subdir_raw, str) else ""
     attested, attested_bad = _attested(data)
-    platforms, platforms_bad = _platforms(data)
-    bad = _rejection(data, repo, sha, subdir_raw, subdir) or attested_bad or platforms_bad
+    requires_hermes, requires_bad = _requires_hermes(data)
+    bad = _rejection(data, repo, sha, subdir_raw, subdir) or attested_bad or requires_bad
     return {
         "REPO": repo,
         "SHA": str(sha),
         "SUBDIR": subdir,
         "ATTESTED": "\n".join(attested),
-        "DEFAULT": "true" if mapping.get("default") is True else "",
-        "PLATFORMS": "\n".join(platforms),
+        # A ``default: ">=X"`` spec is a default too (on Hermes X+), so it gets the same venv-rebuild lint.
+        "DEFAULT": "true" if mapping.get("default") is True or (
+            isinstance(mapping.get("default"), str) and mapping["default"].strip()) else "",
+        "PLATFORMS": "\n".join(_platforms(data)),
+        "REQUIRES_HERMES": requires_hermes,
         "BAD": bad,
     }
 

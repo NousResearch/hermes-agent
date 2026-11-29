@@ -39,7 +39,7 @@ import {
   setRememberedSessionId,
   setSessionOwnerHint
 } from '@/store/session'
-import { currentUserSessionOpen } from '@/store/session-open-intent'
+import { currentUserSessionOpen, LAUNCH_USER_SESSION_OPEN } from '@/store/session-open-intent'
 import { $botChatScopes, $botChatSessionIds, $sessionTiles, storedSessionIdForRuntimeId } from '@/store/session-states'
 import { onSessionsChanged } from '@/store/session-sync'
 import { requestSkillInstallFromDeepLink } from '@/store/skill-deeplink-install'
@@ -100,18 +100,24 @@ function restoreHiddenBotChat(
   activeProfile: string,
   route: null | string,
   last: null | string,
-  navigate: DesktopIntegrationsParams['navigate']
+  navigate: DesktopIntegrationsParams['navigate'],
+  isCurrentAttempt: () => boolean
 ): void {
   // Bot Chats are hidden from recents. Verify the remembered route on its own
   // backend before navigating, and let a newer explicit session open win.
+  if (currentUserSessionOpen() !== LAUNCH_USER_SESSION_OPEN) {
+    return
+  }
+
   const connectionId = getApiRequestConnection()
-  const openRevision = currentUserSessionOpen()
+
   void getSession(remembered, { profile: activeProfile, ...(connectionId && { connectionId }) })
     .then(row => {
       if (
+        !isCurrentAttempt() ||
         getApiRequestConnection() !== connectionId ||
         (getApiRequestProfile() || 'default') !== activeProfile ||
-        currentUserSessionOpen() !== openRevision ||
+        currentUserSessionOpen() !== LAUNCH_USER_SESSION_OPEN ||
         getRememberedRoute(activeProfile) !== route ||
         getRememberedSessionId(activeProfile) !== last
       ) {
@@ -180,6 +186,7 @@ export function useDesktopIntegrations({
   }, [])
 
   const restoredRef = useRef(false)
+  const startupBotChatRef = useRef<{ profile: string } | null>(null)
   const diskPluginsScanPending = useStore($diskPluginsScanPending)
 
   // Wait until boot has adopted the primary profile, then restore that profile's
@@ -195,6 +202,18 @@ export function useDesktopIntegrations({
     // restoration already skips peers for the same reason.
     if (!profileReady || isHudWindow() || isBrowserWindow() || isPeerInstanceWindow()) {
       return
+    }
+
+    // A list refresh on the startup draft must preserve the remembered route,
+    // even after a failed lookup. Leaving that route or profile ends the attempt.
+    const startupBotChat = startupBotChatRef.current
+
+    if (startupBotChat) {
+      if (startupBotChat.profile === activeProfile && locationPathname === NEW_CHAT_ROUTE) {
+        return
+      }
+
+      startupBotChatRef.current = null
     }
 
     if (!restoredRef.current) {
@@ -230,7 +249,10 @@ export function useDesktopIntegrations({
         restoredRef.current = true
 
         if (hiddenBotChat) {
-          restoreHiddenBotChat(hiddenBotChat, activeProfile, route, last, navigate)
+          const attempt = { profile: activeProfile }
+
+          startupBotChatRef.current = attempt
+          restoreHiddenBotChat(hiddenBotChat, activeProfile, route, last, navigate, () => startupBotChatRef.current === attempt)
 
           return
         }

@@ -17,7 +17,7 @@ import {
   getSessionOwnerHint,
   setSessionOwnerHint
 } from '@/store/session'
-import { noteUserSessionOpen } from '@/store/session-open-intent'
+import { _resetUserSessionOpenForTests, noteUserSessionOpen } from '@/store/session-open-intent'
 import { $botChatSessionIds, dropSessionState, publishSessionState } from '@/store/session-states'
 import type * as WindowsStore from '@/store/windows'
 import type { SessionInfo } from '@/types/hermes'
@@ -79,6 +79,7 @@ describe('useDesktopIntegrations', () => {
   beforeEach(() => {
     window.localStorage.clear()
     _resetLegacyDiscardForTests()
+    _resetUserSessionOpenForTests()
     vi.mocked(requestMcpInstallFromDeepLink).mockClear()
     vi.mocked(requestPluginCatalogInstallFromDeepLink).mockClear()
     vi.mocked(openPluginInstallRequest).mockClear()
@@ -244,6 +245,81 @@ describe('useDesktopIntegrations', () => {
         $botChatSessionIds.set(previousBotChats)
       }
     })
+
+    it.each(['refresh', 'empty first', 'refused', 'foreign profile', 'archived', 'user opens another chat'])(
+      'keeps startup navigation consistent after a list refresh (%s)',
+      async scenario => {
+        const previousBotChats = $botChatSessionIds.get()
+        const routeKey = 'hermes.desktop.lastRoute.profile.default'
+        const sessionKey = 'hermes.desktop.lastSessionId.profile.default'
+        const feishu = session({ id: 'older-feishu', profile: 'default', source: 'feishu' })
+        const api = vi.mocked(desktopWindow.hermesDesktop!.api!)
+        const { promise, resolve, reject } = Promise.withResolvers<SessionInfo>()
+        $botChatSessionIds.set(new Set(['canonical-chat']))
+        window.localStorage.setItem(routeKey, '/canonical-chat')
+        window.localStorage.setItem(sessionKey, 'older-feishu')
+        api.mockReturnValue(promise)
+
+        try {
+          const hook = render({ profileReady: true, sessions: scenario === 'empty first' ? [] : [feishu] })
+
+          const props = {
+            activeProfile: 'default',
+            locationPathname: '/',
+            profileReady: true,
+            resumeExhaustedSessionId: null,
+            resumeLastSession: true,
+            routedSessionId: null,
+            sessions: [feishu]
+          }
+
+          if (scenario === 'refused') {
+            await act(async () => reject(new Error('lookup refused')))
+          }
+
+          hook.rerender(props)
+          const rememberedAfterRefresh = window.localStorage.getItem(routeKey)
+
+          if (scenario === 'user opens another chat') {
+            noteUserSessionOpen()
+            hook.rerender({ ...props, locationPathname: '/older-feishu', routedSessionId: 'older-feishu' })
+          }
+
+          if (scenario !== 'refused') {
+            await act(async () =>
+              resolve(
+                session({
+                  id: 'canonical-chat',
+                  profile: scenario === 'foreign profile' ? 'other' : 'default',
+                  source: 'local',
+                  hidden: true,
+                  archived: scenario === 'archived'
+                })
+              )
+            )
+          }
+
+          if (scenario === 'refresh' || scenario === 'empty first') {
+            expect(navigate).toHaveBeenCalledExactlyOnceWith('/canonical-chat', { replace: true })
+          } else {
+            expect(navigate).not.toHaveBeenCalled()
+          }
+
+          expect(rememberedAfterRefresh).toBe('/canonical-chat')
+          expect(window.localStorage.getItem(routeKey)).toBe(
+            scenario === 'user opens another chat' ? '/older-feishu' : '/canonical-chat'
+          )
+          expect(window.localStorage.getItem(sessionKey)).toBe(
+            scenario === 'refresh' || scenario === 'empty first' ? 'canonical-chat' : 'older-feishu'
+          )
+          expect(api).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ path: '/api/sessions/canonical-chat?profile=default' })
+          )
+        } finally {
+          $botChatSessionIds.set(previousBotChats)
+        }
+      }
+    )
 
     it('does NOT restore before profileReady is true', () => {
       // Set remembered state, but profileReady=false.

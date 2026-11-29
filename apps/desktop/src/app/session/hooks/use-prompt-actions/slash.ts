@@ -11,7 +11,6 @@ import { translateNow } from '@/i18n/runtime'
 import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
 import { sessionTitle } from '@/lib/chat-runtime'
 import {
-  canonicalDesktopSlashCommand,
   type CommandsCatalogLike,
   type DesktopActionId,
   type DesktopCommandSurface,
@@ -20,9 +19,9 @@ import {
   desktopSlashUnavailableMessage,
   desktopSubcommandUnavailableMessage,
   isDesktopSlashCommand,
-  resolveDesktopCommand
+  resolveDesktopCommand,
+  submittedDesktopSlashName
 } from '@/lib/desktop-slash-commands'
-import { submittedSlashName } from '@/lib/desktop-slash-names'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { type GuardedModelSwitchResult, surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
 import { applyReasoningSlashResult, reasoningSlashParams } from '@/lib/reasoning-slash'
@@ -662,16 +661,6 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           withSlashOutput
         }),
         ...desktopReadCommandHandlers<SlashActionCtx>({ requestGateway, updateSessionState, withSlashOutput }),
-        // `/backup export|import` run the desktop's native profile-archive flows; the rest of the
-        // family (`snapshot …`) is the backend's.
-        backup: async ctx => {
-          const [sub = '', ...rest] = ctx.arg.trim().split(/\s+/)
-          const local = sub.toLowerCase()
-
-          return local === 'export' || local === 'import'
-            ? actionHandlers[local]({ ...ctx, arg: rest.join(' ') })
-            : runExec(ctx)
-        },
         new: async () => {
           prepareDefaultNewSession()
           startFreshSessionDraft()
@@ -1501,9 +1490,9 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           return
         }
 
-        // A plugin's `/my_tool` typed as `/my-tool` runs under the spelling it registered (`_` and `-`
-        // are one character); the argument text is kept verbatim.
-        const name = submittedSlashName(`/${typedName}`, canonicalDesktopSlashCommand(`/${typedName}`)).slice(1)
+        // A plugin's `/my_tool` typed as `/my-tool` runs under the spelling THIS session's catalog
+        // registered (`_` and `-` are one character); the argument text is kept verbatim.
+        const name = submittedDesktopSlashName(`/${typedName}`, sessionHint || initialRuntimeId).slice(1)
         const command = name === typedName ? typedCommand : `/${name}${typedCommand.replace(/^\/+\S+/, '')}`
         const ctx: SlashActionCtx = { arg, command, name, recordInput, sessionHint }
         // A retired name answers with the catalog's notice and runs nothing: no alias rewrite, no

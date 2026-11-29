@@ -2664,6 +2664,7 @@
     "profiles.unsavedChanges",
     "promptNotices.compactedTurnUnavailable",
     "promptNotices.desktopCommands.agentsEmpty",
+    "promptNotices.desktopCommands.backupUsage",
     "promptNotices.desktopCommands.checkpointsDisabled",
     "promptNotices.desktopCommands.checkpointsEmpty",
     "promptNotices.desktopCommands.checkpointsHeader",

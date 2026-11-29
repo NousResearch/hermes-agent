@@ -1,12 +1,13 @@
+import { hyphenatedSlashName, lookupSlashName } from '@hermes/shared/slash'
+
 import { translateNow } from '@/i18n/runtime'
 import { peekCachedSlashCompletion } from '@/lib/slash-completion-cache'
 
 import {
   canonicalSlashName,
-  hyphenatedSlashName,
   isSlashAliasName,
-  lookupSlashName,
-  normalizeSlashCommand as normalizeCommand
+  normalizeSlashCommand as normalizeCommand,
+  submittedSlashName
 } from './desktop-slash-names'
 import desktopSlashRegistry from './desktop-slash-registry.json'
 
@@ -369,10 +370,11 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
     argumentMode: 'text'
   },
   // `/backup export|import` keep the desktop's native profile-archive flows (file dialogs on this
-  // machine); `snapshot …` runs on the backend; the catalog's localized description is shown. Older
+  // machine); `snapshot …` is CLI-only, so any other form answers with the usage line; the catalog's
+  // localized description is shown. Older
   // backends (no catalog `retired`) still name the flows `/export` and `/import`; a current one
   // retires them, and the dispatcher answers its notice before reaching these rows.
-  { name: '/backup', surface: action('backup'), argumentMode: 'mixed' },
+  { name: '/backup', surface: action('backup'), argumentMode: 'mixed', desktopSubcommands: ['export', 'import'] },
   {
     name: '/export',
     description: 'Export a profile to a shareable archive',
@@ -488,10 +490,43 @@ const LOCAL_NAMES = { aliases: ALIAS_TO_CANONICAL, specs: SPEC_BY_NAME }
 
 let rememberedCatalog: CommandsCatalogLike | undefined
 
+// Each session's own catalog: profiles register different plugin/skill commands, so the spelling a
+// session submits must come from ITS catalog, never from whichever composer loaded one last.
+// Bounded: a long-running window visits many sessions and each catalog carries the skill map.
+const SESSION_CATALOG_LIMIT = 32
+const sessionCatalogs = new Map<string, CommandsCatalogLike>()
+
 /** Last catalog the composer saw — used so Space/Enter know argument mode
- *  without waiting for another `/` keystroke. */
-export function rememberDesktopCommandsCatalog(catalog: CommandsCatalogLike | undefined): void {
+ *  without waiting for another `/` keystroke. With *sessionId*, also that session's catalog. */
+export function rememberDesktopCommandsCatalog(
+  catalog: CommandsCatalogLike | undefined,
+  sessionId?: null | string
+): void {
   rememberedCatalog = catalog
+
+  if (!sessionId) {
+    return
+  }
+
+  sessionCatalogs.delete(sessionId)
+
+  if (catalog) {
+    sessionCatalogs.set(sessionId, catalog)
+
+    if (sessionCatalogs.size > SESSION_CATALOG_LIMIT) {
+      sessionCatalogs.delete(sessionCatalogs.keys().next().value!)
+    }
+  }
+}
+
+/** The spelling to submit for *typed* from *sessionId*: the registered name in that session's own
+ *  catalog (`/my-tool` -> its `/my_tool`). A session whose catalog never loaded submits as typed —
+ *  the backend matches it — rather than borrowing another profile's spelling. No session (a fresh
+ *  draft) uses the last catalog a composer loaded. */
+export function submittedDesktopSlashName(typed: string, sessionId?: null | string): string {
+  const catalog = sessionId ? sessionCatalogs.get(sessionId) : liveCatalog()
+
+  return submittedSlashName(typed, canonicalSlashName(normalizeCommand(typed), LOCAL_NAMES, catalog?.canon))
 }
 
 function liveCatalog(): CommandsCatalogLike | undefined {
@@ -946,8 +981,11 @@ export function rankSkillCommands<T extends { text: string }>(
   return kept.sort((a, b) => usageOf(b) - usageOf(a) || a.text.localeCompare(b.text))
 }
 
-export function filterDesktopCommandsCatalog(catalog: CommandsCatalogLike): CommandsCatalogLike {
-  rememberDesktopCommandsCatalog(catalog)
+export function filterDesktopCommandsCatalog(
+  catalog: CommandsCatalogLike,
+  sessionId?: null | string
+): CommandsCatalogLike {
+  rememberDesktopCommandsCatalog(catalog, sessionId)
 
   const categories = catalog.categories
     ?.map(section => ({

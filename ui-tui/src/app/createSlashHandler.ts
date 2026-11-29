@@ -1,5 +1,5 @@
 import type { SlashExecResponse } from '@hermes/shared/gateway-types'
-import { parseCommandDispatch, parseSlashCommand } from '@hermes/shared/slash'
+import { lookupSlashName, parseCommandDispatch, parseSlashCommand } from '@hermes/shared/slash'
 import { scoreSlashMenuItem } from '@hermes/shared/slash-score'
 
 import type { GatewayClient } from '../gatewayClient.js'
@@ -137,7 +137,9 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
 
     if (catalog?.canon) {
       const needle = `/${normalizeSlashName(parsed.name)}`
-      const exact = Object.entries(catalog.canon).find(([alias]) => normalizeSlashName(alias) === needle)?.[1]
+      // Exact registered spelling first: with plugins `/foo-bar` and `/foo_bar` both registered,
+      // each runs as typed; only an unregistered spelling falls to the `_`/`-` match.
+      const exact = lookupSlashName(catalog.canon, `/${parsed.name}`)
 
       if (exact) {
         // Rewrite to the catalog's own spelling (a plugin may register `foo_bar`); that pass then

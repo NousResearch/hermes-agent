@@ -186,7 +186,10 @@ run through the messaging gateway's own dispatch (`gateway/run_inbound_hooks.py`
 access policy, 30 s sanitized-env exec with redacted output, plugin session env).
 All other commands return `unsupported_command`, including bundles, runtime/config
 mutation, approval/secret slash shortcuts, and lifecycle commands. Use the existing generation-bound control RPCs where
-available. Catalog presence alone does not imply execution support. No legacy
+available. Catalog presence alone does not imply execution support: each registry command's catalog
+meta carries `slash_exec` (this owner's `command_verdict` for the bare command), and Ink offers a
+registry command in completion and `/help` only when it handles it itself or `slash_exec` is true
+(`ui-tui/src/app/slashOffer.ts`). No legacy
 fallback is installed on the canonical transport.
 
 ## Canonical native projections

@@ -13,12 +13,15 @@ import { sessionTitle } from '@/lib/chat-runtime'
 import {
   type CommandsCatalogLike,
   type DesktopActionId,
+  desktopCatalogAdvertises,
   type DesktopCommandSurface,
   type DesktopPickerId,
+  desktopRetiredSlashNotice,
   desktopSlashUnavailableMessage,
   desktopSubcommandUnavailableMessage,
   isDesktopSlashCommand,
-  resolveDesktopCommand
+  resolveDesktopCommand,
+  submittedDesktopSlashName
 } from '@/lib/desktop-slash-commands'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { type GuardedModelSwitchResult, surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
@@ -177,8 +180,23 @@ interface SlashCommandDeps {
   ) => ClientSessionState
 }
 
+/** Local rows kept only for backends that predate a retirement (`/hatch` is now `/pet hatch`). */
+const OLDER_BACKEND_ACTIONS: ReadonlySet<string> = new Set(['hatch'])
+
 /** The /slash command dispatcher, extracted from usePromptActions. */
 type CommandDispatch = NonNullable<ReturnType<typeof parseCommandDispatch>>
+
+/** `/pet hatch`: open the pet generator overlay, a typed description seeding its prompt. */
+function openPetGenerator(arg: string): void {
+  const concept = arg.trim()
+
+  // Open first: opening on a clean slate resets the generator, which would wipe a seeded prompt.
+  openPetGenerate()
+
+  if (concept) {
+    $petGenInput.set(concept)
+  }
+}
 
 function dispatchDisplayText(dispatch: CommandDispatch, message: string): string | undefined {
   const projected = 'display' in dispatch ? dispatch.display?.trim() : ''
@@ -1293,21 +1311,17 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         journey: async () => {
           openMemoryGraph()
         },
-        // /hatch opens the pet generator overlay (the desktop's rich, multi-step
-        // generate→pick→hatch→adopt flow). A typed description seeds the prompt
-        // so `/hatch a cyber fox` lands on the composer step prefilled.
-        hatch: async ({ arg }) => {
-          const concept = arg.trim()
-
-          if (concept) {
-            $petGenInput.set(concept)
-          }
-
-          openPetGenerate()
-        },
+        // An older backend's /hatch (a current one retires it before this table): `/pet hatch`.
+        hatch: async ({ arg }) => openPetGenerator(arg),
         pet: async ctx => {
           const [sub = '', rawValue = ''] = ctx.arg.trim().split(/\s+/)
           const lower = sub.toLowerCase()
+
+          // `/pet hatch <description>` opens the pet generator overlay (the desktop's multi-step
+          // generate→pick→hatch→adopt flow); `/pet hatch a cyber fox` lands on the composer step prefilled.
+          if (lower === 'hatch') {
+            return openPetGenerator(ctx.arg.trim().slice(sub.length))
+          }
 
           if (lower === 'list' || lower === 'gallery' || lower === 'browse' || lower === 'all') {
             openCommandPalettePage('pets')
@@ -1459,16 +1473,16 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       // The whole dispatcher: resolve the command's desktop surface, then act on
       // its kind. No per-command ladder — behavior lives in the registry.
       async function runSlash(commandText: string, sessionHint?: string, recordInput = true): Promise<void> {
-        const command = commandText.trim()
-        const { name, arg } = parseSlashCommand(command)
+        const typedCommand = commandText.trim()
+        const { name: typedName, arg } = parseSlashCommand(typedCommand)
 
-        if (!name) {
+        if (!typedName) {
           // The composer draft was already cleared on submit, and slash input
           // never lands in the Up-arrow history ring (it derives from sent user
           // messages) — so without this restore, any payload after a degenerate
           // slash (`/ text`, `/` + newline) is lost forever. Hand it back.
-          if (command.replace(/^\/+/, '').trim()) {
-            setComposerDraft(command)
+          if (typedCommand.replace(/^\/+/, '').trim()) {
+            setComposerDraft(typedCommand)
           }
 
           const sessionId = await ensureSessionId(sessionHint)
@@ -1476,6 +1490,23 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           if (sessionId) {
             appendSessionTextMessage(sessionId, 'system', copy.emptySlashCommand)
           }
+
+          return
+        }
+
+        // A plugin's `/my_tool` typed as `/my-tool` runs under the spelling THIS session's catalog
+        // registered (`_` and `-` are one character); the argument text is kept verbatim.
+        const submittingSession = sessionHint || initialRuntimeId
+        const name = submittedDesktopSlashName(`/${typedName}`, submittingSession).slice(1)
+        const command = name === typedName ? typedCommand : `/${name}${typedCommand.replace(/^\/+\S+/, '')}`
+        const ctx: SlashActionCtx = { arg, command, name, recordInput, sessionHint }
+        // A retired name answers with the catalog's notice and runs nothing: no alias rewrite, no
+        // skill routing. Without a catalog, slash.exec answers it the same way.
+        const retiredNotice = desktopRetiredSlashNotice(`/${name}`, submittingSession)
+
+        if (retiredNotice) {
+          const resolved = await withSlashOutput(ctx)
+          resolved?.render(retiredNotice)
 
           return
         }
@@ -1493,7 +1524,6 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           }).catch(() => undefined)
         }
 
-        const ctx: SlashActionCtx = { arg, command, name, recordInput, sessionHint }
         const surface = resolveDesktopCommand(`/${name}`)?.surface
 
         switch (surface?.kind) {
@@ -1508,6 +1538,12 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             return openPicker(surface.picker, ctx)
 
           case 'action':
+            // An older backend's fallback row runs only when that backend's loaded catalog lists the
+            // command; an unloaded catalog or a current backend gets the command, and answers it.
+            if (OLDER_BACKEND_ACTIONS.has(surface.action) && !desktopCatalogAdvertises(`/${name}`, submittingSession)) {
+              return runExec(ctx)
+            }
+
             return actionHandlers[surface.action](ctx)
 
           case 'rpc':

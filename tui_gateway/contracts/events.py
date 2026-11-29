@@ -15,6 +15,8 @@ closed, so a drifted emitter fails the suite (``registry.check_payload`` raises 
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field
 
 from .base import JsonValue, Payload, WireEnum
@@ -351,6 +353,7 @@ class SessionUsagePayload(Payload):
     provider: str | None = None
     fallback_model: str | None = None
     plan_gauge: PlanGauge | None = None
+    prompt_cache_warm_until: float | None = None
 
 
 event("session.usage", SessionUsagePayload, doc="Mid-turn usage tick; message.complete carries the authoritative final usage.")
@@ -382,6 +385,23 @@ class ReviewSummaryPayload(Payload):
 
 
 event("review.summary", ReviewSummaryPayload, doc="Background review of the last turn finished.")
+
+
+class PluginCardDirectivePayload(Payload):
+    name: str
+    attrs: dict[str, str] = Field(default_factory=dict)
+
+
+class PluginCardPayload(Payload):
+    """``gateway.session_completion_notes`` after a plugin card's note row committed."""
+
+    plugin_id: str
+    card_id: str
+    text: str
+    directive: PluginCardDirectivePayload | None = None
+
+
+event("plugin.card", PluginCardPayload, doc="A plugin posted a card into the session (a note, no model turn).")
 
 
 class AgentPrintPayload(Payload):
@@ -501,7 +521,13 @@ class NotificationShowPayload(Payload):
 
 
 class NotificationClearPayload(Payload):
+    """``scope`` names what ended. ``session``: the emitting session no longer needs the notice (it left the
+    Nous route, or its free model suppresses the line). ``account``: the account recovered, for every session
+    of this backend/profile. A client showing one notice per key for many sessions withdraws only those claims
+    and dismisses once no owner remains. Absent (older gateways): the notice is withdrawn outright."""
+
     key: str
+    scope: Literal["session", "account"] | None = None
 
 
 event("notification.show", NotificationShowPayload, doc="Show / replace a keyed out-of-band notice (toast or status bar).")

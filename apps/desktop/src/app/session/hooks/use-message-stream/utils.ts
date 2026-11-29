@@ -9,7 +9,9 @@ import { noteAuthoritativeModel, noteHeldConfirmedPolicy, shouldHoldBackSessionI
 export type SessionRuntimeStatePatch = Partial<
   Pick<
     ClientSessionState,
+    | 'agentWorktree'
     | 'branch'
+    | 'codingWorkspace'
     | 'cwd'
     | 'fast'
     | 'model'
@@ -94,6 +96,14 @@ export function fenceRuntimeSnapshotPatch(
 export function sessionInfoStatePatch(payload: GatewayEventPayload | undefined): SessionRuntimeStatePatch {
   const patch: SessionRuntimeStatePatch = {}
 
+  if (payload?.coding_workspace !== undefined) {
+    patch.codingWorkspace = payload.coding_workspace
+  }
+
+  if (payload?.agent_worktree !== undefined) {
+    patch.agentWorktree = payload.agent_worktree
+  }
+
   if (typeof payload?.model === 'string') {
     patch.model = payload.model || ''
   }
@@ -163,9 +173,18 @@ const SESSION_INFO_PATCH_KEYS = [
   'yolo'
 ] as const
 
+// Checkout bindings arrive as fresh objects on every frame: compare them by value.
+const SESSION_INFO_OBJECT_PATCH_KEYS = ['agentWorktree', 'codingWorkspace'] as const
+
 function sessionInfoFieldsUnchanged(state: ClientSessionState, patch: SessionRuntimeStatePatch): boolean {
   for (const key of SESSION_INFO_PATCH_KEYS) {
     if (patch[key] !== undefined && patch[key] !== state[key]) {
+      return false
+    }
+  }
+
+  for (const key of SESSION_INFO_OBJECT_PATCH_KEYS) {
+    if (patch[key] !== undefined && JSON.stringify(patch[key]) !== JSON.stringify(state[key])) {
       return false
     }
   }

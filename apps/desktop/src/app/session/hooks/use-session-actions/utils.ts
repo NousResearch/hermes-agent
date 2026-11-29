@@ -17,7 +17,7 @@ import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
 import { requestDesktopOnboardingForCredentialWarning } from '@/store/onboarding'
 import { pendingSnapshotFence, reconcilePendingSubmissions } from '@/store/pending-submissions'
-import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
+import { $activeGatewayProfile, $profiles, type NewChatBackendOwner, normalizeProfileKey } from '@/store/profile'
 import { $projectTree } from '@/store/projects'
 import {
   $cronSessions,
@@ -1640,12 +1640,12 @@ export function upsertOptimisticSession(
   preview: string | null = null,
   parentSessionId: string | null = null,
   lastActive?: number,
-  owner?: null | SessionProfileRoute
+  owner?: null | NewChatBackendOwner
 ) {
   const session = buildOptimisticSession(created, id, title, preview, parentSessionId, lastActive, owner)
 
-  if (owner) {
-    setSessionOwnerHint(id, owner)
+  if (owner?.connectionId) {
+    setSessionOwnerHint(id, { ...owner, connectionId: owner.connectionId })
   }
 
   // A real row supersedes any unlisted-draft stub for the same id (first send
@@ -1687,7 +1687,7 @@ function buildOptimisticSession(
   preview: string | null = null,
   parentSessionId: string | null = null,
   lastActive?: number,
-  owner?: null | SessionProfileRoute
+  owner?: null | NewChatBackendOwner | SessionProfileRoute
 ): SessionInfo {
   const now = lastActive ?? Date.now() / 1000
   // Stamp the profile the session was just created on so the scoped sidebar
@@ -1701,7 +1701,7 @@ function buildOptimisticSession(
   // inserted), so a row stamped `default` then misroutes every session-scoped
   // RPC that resolves its owner off the row ("session not found" on turn two).
   const profileKey = normalizeProfileKey(owner ? owner.targetProfile || owner.profile : $activeGatewayProfile.get())
-  const connectionId = owner?.connectionId.trim() || ''
+  const connectionId = owner?.connectionId?.trim() || ''
 
   const session: SessionInfo = {
     // Seed cwd so the grouped sidebar can place the new row in its repo/worktree
@@ -2102,7 +2102,9 @@ export async function resolveSessionOwner(storedSessionId: null | string): Promi
 type SessionRuntimeStatePatch = Partial<
   Pick<
     ClientSessionState,
+    | 'agentWorktree'
     | 'branch'
+    | 'codingWorkspace'
     | 'cwd'
     | 'fast'
     | 'model'

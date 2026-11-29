@@ -1,0 +1,87 @@
+"""The plugin surface a side-thread plugin (``/btw --explore`` as a plugin) is built on.
+
+A slash command leases the live session agent (``side_question_token`` handler keyword), the
+operator can grant one plugin's forks named core tools (``plugins.entries.<id>.fork_tools``), and
+``fork_session(on_tool=...)`` hears each allowed tool call as it starts. Plugins load through real
+discovery from a temp ``HERMES_HOME``; the fork is the scripted stand-in of the main fork tests.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import hermes_yaml as yaml
+
+from agent import side_question_lease
+from agent.side_question_lease import issue_side_question_token
+from hermes_cli.plugin_command_dispatch import invoke_plugin_command
+from tests.agent import test_plugin_session_fork as _base
+from tests.agent.test_plugin_session_fork import PLUGIN, _agent, _ctx, _settled, _tool
+
+forks = _base.forks
+consented = _base.consented
+
+_HISTORY = [{"role": "user", "content": "refactor the client"}, {"role": "assistant", "content": "on it"},
+            {"role": "user", "content": "and the retries"},
+            {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "type": "function",
+                                                                   "function": {"name": "terminal", "arguments": "{}"}}]}]
+
+
+def _grant_fork_tools(names):
+    cfg_path = Path(os.environ["HERMES_HOME"]) / "config.yaml"
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8-sig"))
+    cfg["plugins"]["entries"][PLUGIN]["fork_tools"] = names
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+
+def test_a_slash_command_that_names_the_token_forks_the_live_session_mid_turn(forks, consented):
+    """The handler's token leases the session agent as it stands now (a turn still running), and
+    the turn's own post_llm_call token survives it."""
+    parent = _agent(_session_messages=list(_HISTORY))
+    turn_token = issue_side_question_token(parent, [], "turn-1")
+    seen = {}
+
+    def handler(raw_args, *, side_question_token=None):
+        seen["handle"] = _ctx(consented).fork_session(side_question_token, raw_args)
+
+    invoke_plugin_command(handler, "where is the retry cap?", session_agent=parent, session_id="sess")
+    assert _settled(seen["handle"]).outcome == "ok"
+    assert forks.built[0]["fork"].seen["prompt"] == "where is the retry cap?"
+    assert side_question_lease.lease_parent(turn_token) is parent
+
+
+def test_only_a_handler_that_names_the_token_captures_the_conversation(forks, consented):
+    parent = _agent(_session_messages=list(_HISTORY))
+    calls = []
+    invoke_plugin_command(lambda raw_args, **kwargs: calls.append(kwargs), "x", session_agent=parent, session_id="s")
+    invoke_plugin_command(lambda raw_args, *, side_question_token: calls.append(side_question_token), "x",
+                          session_agent=None)
+    assert calls == [{"session_id": "s"}, None]
+    assert side_question_lease._leases == {}
+
+
+def test_the_operator_grants_core_tools_to_one_plugins_forks_by_name(forks, consented):
+    """``terminal`` is refused until ``fork_tools`` names it; a granted name the dispatcher serves
+    before the registry (``delegate_task``) stays refused."""
+    parent = _agent(tools=[_tool("cw_offer"), _tool("terminal"), _tool("delegate_task")])
+    token = issue_side_question_token(parent, [], "turn-1")
+    assert _ctx(consented).fork_session(token, "q", tools=["terminal"]) is None
+    _grant_fork_tools(["terminal", "delegate_task"])
+    assert _ctx(consented).fork_session(token, "q", tools=["delegate_task"]) is None
+    assert _settled(_ctx(consented).fork_session(token, "q", tools=["terminal"])).outcome == "ok"
+
+
+def test_on_tool_hears_each_allowed_call_as_it_starts(forks, consented):
+    def _script(fork):
+        fork.tool_start_callback("c1", "cw_offer", {"skill": "x"})
+        fork.tool_start_callback("c2", "terminal", {"command": "ls"})  # denied at dispatch
+        return {"final_response": "done", "messages": []}
+
+    forks.script = _script
+    heard = []
+    parent = _agent()  # leases hold their parent weakly
+    token = issue_side_question_token(parent, [], "turn-1")
+    handle = _ctx(consented).fork_session(token, "q", tools=["cw_offer"], on_tool=lambda n, a: heard.append((n, a)))
+    assert _settled(handle).outcome == "ok"
+    assert heard == [("cw_offer", {"skill": "x"})]

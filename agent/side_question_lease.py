@@ -75,10 +75,28 @@ def is_unattended_turn(agent: Any) -> bool:
             or getattr(agent, "_delegate_depth", 0) > 0)
 
 
-def issue_side_question_token(agent: Any, messages: list[dict[str, Any]], turn_id: str) -> Optional[str]:
+def issue_command_token(agent: Any) -> Optional[str]:
+    """Lease the live session ``agent``'s conversation as it stands now, for a plugin slash command
+    (its handler's ``side_question_token`` keyword); None before the session's first turn, for an
+    unattended agent, or when no consented plugin is loaded. Same lease rules as the turn's token
+    (one request, 60 s, void once the next turn starts), but it leaves that turn's own token alone.
+    A turn still running is trimmed to its last finished assistant reply when the lease is spent
+    (``trim_snapshot_for_fork``), so the fork never replays half a tool round. Call it on the
+    command's own context: the lease binds the profile and secret scope found there."""
+    turn_id = getattr(agent, "_current_turn_id", None)
+    if agent is None or not turn_id or not getattr(agent, "_cached_system_prompt", None):
+        return None
+    return issue_side_question_token(agent, list(getattr(agent, "_session_messages", None) or []), turn_id,
+                                     replace_older=False)
+
+
+def issue_side_question_token(
+    agent: Any, messages: list[dict[str, Any]], turn_id: str, *, replace_older: bool = True,
+) -> Optional[str]:
     """Capture the finished turn and lease it under a fresh token; None (nothing captured) for an
     unattended turn (fork, cron run, subagent) or when no consented plugin is loaded. Turn thread
-    only: the captured context and profile are the turn's."""
+    only: the captured context and profile are the turn's. ``replace_older`` drops ``agent``'s
+    earlier leases (a new turn); a command lease keeps them."""
     from hermes_constants import hermes_home_key
 
     if is_unattended_turn(agent) or not _consented_plugin_loaded():
@@ -98,8 +116,9 @@ def issue_side_question_token(agent: Any, messages: list[dict[str, Any]], turn_i
     now = time.monotonic()
     with _lock:
         # Drop this agent's older leases (a new turn) and every expired or orphaned one (each holds
-        # a transcript), so the table holds at most one lease per live session agent.
-        _purge_locked(now, agent)
+        # a transcript), so the table holds one turn lease per live session agent plus the
+        # command leases of the last 60 s.
+        _purge_locked(now, agent if replace_older else None)
         _leases[token] = _Lease(capture, now + LEASE_TTL_SECONDS, hermes_home_key())
     return token
 

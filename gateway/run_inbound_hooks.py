@@ -364,10 +364,15 @@ class GatewayInboundHooksMixin:
         from hermes_cli.plugin_command_dispatch import invoke_plugin_command
         from gateway.plugin_messages import bind_live_source
         from gateway.plugin_command_choice import chat_choices
+        from gateway.session_detached import running_key
+        session_key = _plugin_context.session_key or ""
         call = functools.partial(
             invoke_plugin_command, plugin_handler, user_args, source=source,
-            session_id=_plugin_context.session_id or "", session_key=_plugin_context.session_key or "",
-            platform=source.platform.value)
+            session_id=_plugin_context.session_id or "", session_key=session_key,
+            platform=source.platform.value,
+            # The chat's live agent, if any, backs a handler's side_question_token.
+            session_agent=self._resident_agent_for(
+                running_key(self, session_key, _plugin_context.session_id)) if session_key else None)
         # ctx.post_message from the handler reaches this chat even before its session is stored;
         # ctx.ask_choice asks it with the clarify prompt.
         with (self._session_env_scope(_plugin_context), bind_live_source(source),

@@ -492,9 +492,9 @@ export interface ConfigGetParams {
   cwd?: string | null
   session_id?: string | null
 }
-/** Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``, ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``, ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``. */
+/** Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``, ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``, ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``. ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``). */
 export interface ConfigGetResult {
-  value?: string | null
+  value?: string | boolean | null
   display?: string | null
   tool_progress?: string | null
   model?: string | null
@@ -607,6 +607,7 @@ export interface Usage {
   cost_usd?: number | null
   cost_status?: string | null
   plan_gauge?: PlanGauge | null
+  cache_warm_until?: number | null
   [key: string]: unknown
 }
 /** ``gateway/session_usage.py::plan_gauge``: a window plan's allowance for the status bar. */
@@ -3691,6 +3692,7 @@ export interface SessionUsageResult {
   cost_usd?: number | null
   cost_status?: string | null
   plan_gauge?: PlanGauge | null
+  cache_warm_until?: number | null
   credits_lines?: string[] | null
   credits_usage_window?: boolean | null
   nous_route?: boolean | null
@@ -4005,11 +4007,13 @@ export interface CommandsCatalogResult {
   warning?: string
   plugin_discovery_error?: string
   plugin_commands?: Record<string, string>
+  retired?: Record<string, string>
 }
 export interface CommandCatalogMeta {
   argument_mode?: ArgumentMode | null
   desktop?: string | null
   desktop_subcommands?: string[] | null
+  slash_exec?: boolean | null
 }
 export type ArgumentMode = 'options' | 'text' | 'mixed'
 export interface CommandCategory {
@@ -4596,6 +4600,7 @@ export interface PluginToolsetRow {
   key: string
   label: string
   description: string
+  default_platforms?: string[] | null
 }
 /** ``toggle``: ``key``/``name`` + ``enable``; ``install``: ``identifier``/``repo`` or ``catalog_name`` (+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no ``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``; ``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always with ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) — the desktop half onto the host that serves this client; ``remove_desktop``: ``name`` (+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin that widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only); ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only); ``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields; ``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it). */
 export interface PluginsManageParams {
@@ -5002,6 +5007,7 @@ export interface SessionStats {
   provider: string
   fallback_model?: string | null
   plan_gauge?: PlanGauge | null
+  prompt_cache_warm_until?: number | null
 }
 export interface SessionAccountUsageParams {
   session_id: string
@@ -5534,7 +5540,7 @@ export interface CanonicalReplaceQueuedParams {
   title_preview?: string | null
 }
 export interface CanonicalConfigGetResult {
-  value?: string | null
+  value?: string | boolean | null
   display?: string | null
   tool_progress?: string | null
   model?: string | null
@@ -6131,6 +6137,7 @@ export interface SessionUsagePayload {
   provider?: string | null
   fallback_model?: string | null
   plan_gauge?: PlanGauge | null
+  prompt_cache_warm_until?: number | null
 }
 /** ``prompt_turn._invoke_agent`` ``_on_session_title`` hook. */
 export interface SessionTitlePayload {
@@ -6221,8 +6228,10 @@ export interface NotificationShowPayload {
   id?: string | null
   detail?: string | null
 }
+/** ``scope`` names what ended. ``session``: the emitting session no longer needs the notice (it left the Nous route, or its free model suppresses the line). ``account``: the account recovered, for every session of this backend/profile. A client showing one notice per key for many sessions withdraws only those claims and dismisses once no owner remains. Absent (older gateways): the notice is withdrawn outright. */
 export interface NotificationClearPayload {
   key: string
+  scope?: 'session' | 'account' | null
 }
 /** ``tools/tip_tool.py``. */
 export interface TipShowPayload {
@@ -6869,7 +6878,7 @@ export interface RpcMethods {
   'shell.exec': { params: ShellExecParams; result: ShellExecResult }
   /** Skills hub backend: list the profile's skills or search / browse / inspect / install from the hub. */
   'skills.manage': { params: SkillsManageParams; result: SkillsManageResult }
-  /** Re-scan skill dirs; the pre-rendered ``output`` is what /reload-skills prints. */
+  /** Re-scan skill dirs; the pre-rendered ``output`` is what /reload skills prints. */
   'skills.reload': { params: SkillsReloadParams; result: SkillsReloadResult }
   /** Execute a slash command against the session's slash worker (or a live/plugin shortcut). */
   'slash.exec': { params: SlashExecParams; result: SlashExecResult }

@@ -4193,6 +4193,12 @@ export const en: Translations = {
       closeCommandCenter: 'Close Command Center',
       openCommandCenter: 'Open Command Center',
       showTerminal: 'Show terminal',
+      promptCacheLive: 'Cache live',
+      promptCacheCold: 'Cache cold',
+      promptCacheLiveTitle: until =>
+        `Prompt cache is live until ${until} — your next message reuses it, so it costs less and starts faster`,
+      promptCacheColdTitle: 'Prompt cache is cold — your next message re-processes the whole prompt at full price',
+      togglePromptCache: 'Prompt cache',
       hideTerminal: 'Hide terminal',
       gateway: 'Gateway',
       backend: 'Backend',

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Read the PR-controlled clone source of one catalog entry and print it as one JSON object.
 
-Prints ``{"REPO": ..., "SHA": ..., "SUBDIR": ..., "ATTESTED": ..., "BAD": ...}``, every value a
-string (``ATTESTED`` is newline-separated). These fields are
+Prints ``{"REPO": ..., "SHA": ..., "SUBDIR": ..., "ATTESTED": ..., "REQUIRES_HERMES": ..., "BAD": ...}``,
+every value a string (``ATTESTED`` is newline-separated). These fields are
 PR-controlled, so the entry is rejected here (non-empty ``BAD``) before anything uses them: the
 clone must be remote-only and the subdir a plain relative path, or the pinned sha ends up
 validating files outside the pinned commit. Run it with ``python3 -I``: cwd is the PR tree, and
@@ -102,7 +102,7 @@ def _platforms(data: object) -> list[str]:
 
 
 def source_fields(data: object) -> dict[str, str]:
-    """REPO, SHA, SUBDIR, ATTESTED, DEFAULT, PLATFORMS and the BAD verdict for a parsed entry."""
+    """REPO, SHA, SUBDIR, ATTESTED, DEFAULT, PLATFORMS, REQUIRES_HERMES and the BAD verdict for a parsed entry."""
     mapping = data if isinstance(data, dict) else {}
     repo = str(mapping.get("repo", ""))
     sha = mapping.get("sha", "")

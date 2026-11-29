@@ -563,6 +563,7 @@ def cache_control_for(key: str) -> str | None:
         key.endswith((".appinstaller", ".html"))
         or key.startswith("releases/stable/")
         or (key.startswith("releases/darwin/") and key.endswith(("-mac.yml", ".dmg")))
+        or (key.startswith("releases/linux/") and key.endswith(("-linux.yml", "-linux-arm64.yml")))
     ):
         return "no-store"
     if not key.startswith("releases/termux/"):
@@ -1250,6 +1251,17 @@ def prune(
             # objects the pruner is about to delete.
             raise RuntimeError(f"Cannot read Darwin feed {key}; refusing to prune")
         for reference in darwin_module.mac_feed_references(text):
+            protected.add(reference)
+
+    # Linux AppImage feeds protect their referenced AppImage objects too (embedded blockmap).
+    from . import linux as linux_module
+
+    for key in [k for k in keys if linux_module.is_linux_feed_key(k)]:
+        text = get_object(creds, base, bucket, key, now, fetcher=fetcher)
+        if text is None:
+            raise RuntimeError(f"Cannot read Linux feed {key}; refusing to prune")
+        protected.add(key)
+        for reference in linux_module.linux_feed_references(text):
             protected.add(reference)
 
     # The live canary's own objects (its archive, which its upgrade baseline points into, and its

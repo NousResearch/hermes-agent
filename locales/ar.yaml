@@ -140,8 +140,8 @@ gateway:
     default_desc: "أمر مهارة"
     none: "لا توجد أوامر متاحة."
     header: "📚 **الأوامر** ({total} إجمالًا، صفحة {page}/{total_pages})"
-    nav_prev: "`/commands {page}` ← السابق"
-    nav_next: "التالي → `/commands {page}`"
+    nav_prev: "`/{command} {page}` ← السابق"
+    nav_next: "التالي → `/{command} {page}`"
     out_of_range: "_(الصفحة المطلوبة {requested} خارج النطاق، يتم عرض الصفحة {page}.)_"
   compress:
     not_enough: "لا توجد محادثة كافية للضغط (يلزم 4 رسائل على الأقل)."
@@ -218,7 +218,7 @@ gateway:
   help:
     header: "📖 **أوامر Hermes**\n"
     skill_header: "\n⚡ **أوامر المهارات** ({count} نشطة):"
-    more_use_commands: "\n... و{count} آخر. استخدم `/commands` للقائمة الكاملة المُقسّمة إلى صفحات."
+    more_use_commands: "\n... و{count} آخر. استخدم `/help 1` للقائمة الكاملة المُقسّمة إلى صفحات."
   insights:
     invalid_days: "قيمة --days غير صالحة: {value}"
     error: "خطأ في توليد الرؤى: {error}"
@@ -308,9 +308,9 @@ gateway:
     more_lines: "\n_... ({count} أسطر إضافية)_"
     block: "💭 **الاستدلال:**\n```\n{reasoning}\n```\n\n{response}"
   reload_mcp:
-    cancelled: "🟡 أُلغي /reload-mcp. أدوات MCP دون تغيير."
-    always_followup: "ℹ️ ستُشغَّل استدعاءات `/reload-mcp` المستقبلية دون تأكيد. أعِد التفعيل عبر `approvals.mcp_reload_confirm: true` في config.yaml."
-    confirm_prompt: "⚠️ **تأكيد /reload-mcp**\n\nإعادة تحميل خوادم MCP تعيد بناء مجموعة الأدوات لهذه الجلسة و**تُبطل التخزين المؤقت لموجِّه المزوّد** — ستُعاد الرسالة التالية بكامل رموز الإدخال.  على النماذج ذات السياق الطويل أو التفكير العالي قد يكون ذلك مكلفًا.\n\nاختر:\n• **الموافقة مرة** — أعِد التحميل الآن\n• **الموافقة دائمًا** — أعِد التحميل الآن واكتم هذا التنبيه نهائيًا\n• **إلغاء** — اترك أدوات MCP دون تغيير\n\n_بديل نصي: رُدّ بـ `/approve` أو `/always` أو `/cancel`._"
+    cancelled: "🟡 أُلغي /reload mcp. أدوات MCP دون تغيير."
+    always_followup: "ℹ️ ستُشغَّل استدعاءات `/reload mcp` المستقبلية دون تأكيد. أعِد التفعيل عبر `approvals.mcp_reload_confirm: true` في config.yaml."
+    confirm_prompt: "⚠️ **تأكيد /reload mcp**\n\nإعادة تحميل خوادم MCP تعيد بناء مجموعة الأدوات لهذه الجلسة و**تُبطل التخزين المؤقت لموجِّه المزوّد** — ستُعاد الرسالة التالية بكامل رموز الإدخال.  على النماذج ذات السياق الطويل أو التفكير العالي قد يكون ذلك مكلفًا.\n\nاختر:\n• **الموافقة مرة** — أعِد التحميل الآن\n• **الموافقة دائمًا** — أعِد التحميل الآن واكتم هذا التنبيه نهائيًا\n• **إلغاء** — اترك أدوات MCP دون تغيير\n\n_بديل نصي: رُدّ بـ `/approve` أو `/always` أو `/cancel`._"
     header: "🔄 **أُعيد تحميل خوادم MCP**\n"
     reconnected: "♻️ أُعيد الاتصال: {names}"
     added: "➕ أُضيف: {names}"
@@ -386,6 +386,11 @@ gateway:
     more_untracked: "\n... و{count} أخرى"
     untracked_label: "**غير متتبَّعة:**"
     truncated_note: "\n... (مقتطع — {lines} سطرًا إجمالًا؛ استخدم /diff --stat لملخّص)"
+  mute:
+    unmuted: "🔊 أُلغي كتم المحادثة — أنا أستمع مجددًا."
+    usage: "الاستخدام: `/mute [duration]` — مثلًا `/mute`, `/mute 30m`, `/mute 2h`."
+    muted_timed: "🔇 مكتومة لمدة {remaining}. سأتجاهل الرسائل في هذه المحادثة حتى ذلك الحين — أوامر الشرطة المائلة ما زالت تعمل، و`/mute` يرفع الكتم مبكرًا."
+    muted_indefinite: "🔇 مكتومة. سأتجاهل الرسائل في هذه المحادثة حتى ترسل `/mute` — أوامر الشرطة المائلة ما زالت تعمل."
   set_home:
     save_failed: "فشل حفظ القناة الرئيسية: {error}"
     success: "✅ ضُبطت القناة الرئيسية إلى **{name}** (المعرّف: {chat_id}).\nستُسلَّم مهام cron والرسائل عبر المنصّات هنا."
@@ -479,6 +484,7 @@ gateway:
     stopped: "⚡ تم الإيقاف. يمكنك متابعة هذه الجلسة."
     no_active: "لا توجد مهمة نشطة لإيقافها."
     force_stopped_pending: "⚡ تم الإيقاف القسري. كان الوكيل لا يزال يبدأ — فُتح قفل الجلسة."
+    processes_stopped: "تم أيضًا إيقاف {count} من العمليات الخلفية التي بدأتها هذه المحادثة."
   title:
     db_unavailable: "قاعدة بيانات الجلسات غير متاحة."
     warn_prefix: "⚠️ {error}"
@@ -559,6 +565,9 @@ gateway:
     label_cost_included: "التكلفة: مشمولة"
     label_context: "السياق: {used} / {total} ({pct}%)"
     label_compressions: "عمليات الضغط: {count}"
+    label_prompt_cache: "ذاكرة الموجّه المؤقتة: {state}"
+    cache_live: "نشطة، متبقٍّ {remaining} (حتى {until})"
+    cache_cold: "باردة (الرسالة التالية ستعيد معالجة الموجّه كاملًا)"
     breakdown_header: "🧩 **تفصيل السياق** _(تقديري)_"
     breakdown_line: "• {label}: ~{count} ({pct}%)"
     breakdown_cat_system_prompt: "موجّه النظام"
@@ -587,6 +596,7 @@ gateway:
     mode_log: "⚙️ تقدّم الأدوات: **LOG** — صامت في المحادثة؛ تُكتب استدعاءات الأدوات إلى ~/.hermes/logs/tool_calls.log."
     saved_suffix: "_(حُفظ لـ **{platform}** — يسري على الرسالة التالية)_"
     save_failed: "_(تعذّر الحفظ في الإعدادات: {error})_"
+    usage: "الاستخدام: `/verbose` يبدّل عرض تقدّم الأدوات؛ `/verbose {modes}` يضبطه."
   voice:
     enabled_voice_only: "وضع الصوت مُفعّل.\nسأردّ بالصوت عندما ترسل رسائل صوتية.\nاستخدم /voice tts للحصول على ردود صوتية لكل الرسائل."
     disabled_text: "وضع الصوت مُعطّل. ردود نصّية فقط."
@@ -896,19 +906,19 @@ gateway:
     tier_admin: "المستوى: **مشرف**\nأوامر الشرطة المائلة: كلها متاحة"
     tier_user: "المستوى: مستخدم\nأوامر الشرطة المائلة التي يمكنك تشغيلها: {commands}"
   platform:
-    usage: "الاستخدام: /platform <list|pause|resume> [name]\n  /platform list — عرض حالة المنصات\n  /platform pause <name> — إيقاف إعادة محاولة الاتصال بمنصة متعطّلة\n  /platform resume <name> — إعادة إدراج منصة متوقّفة مؤقتًا في قائمة الانتظار"
+    usage: "الاستخدام: /platforms <list|pause|resume> [name]\n  /platforms list — عرض حالة المنصات\n  /platforms pause <name> — إيقاف إعادة محاولة الاتصال بمنصة متعطّلة\n  /platforms resume <name> — إعادة إدراج منصة متوقّفة مؤقتًا في قائمة الانتظار"
     header: "**منصات البوّابة**"
     connected: "المتصلة: {platforms}"
     reason_default: "متوقّفة مؤقتًا"
-    reason_manual: "أُوقفت مؤقتًا عبر /platform pause"
-    item_paused: "  · {name} — متوقّفة مؤقتًا ({reason}). استأنفها بـ `/platform resume {name}`."
+    reason_manual: "أُوقفت مؤقتًا عبر /platforms pause"
+    item_paused: "  · {name} — متوقّفة مؤقتًا ({reason}). استأنفها بـ `/platforms resume {name}`."
     item_retrying: "  · {name} — تجري إعادة المحاولة (المحاولة {attempts})"
     none_failed: "المتعطّلة/المتوقّفة مؤقتًا: (لا شيء)"
-    usage_action: "الاستخدام: /platform {action} <name>"
+    usage_action: "الاستخدام: /platforms {action} <name>"
     unknown: "منصة غير معروفة: {name}"
     not_queued_pause: "{name} ليست في قائمة إعادة المحاولة (إما أنها متصلة أو غير مفعّلة)."
     already_paused: "{name} متوقّفة مؤقتًا بالفعل."
-    paused: "✓ أُوقفت {name} مؤقتًا. استأنفها بـ `/platform resume {name}` أو شغّل `hermes gateway restart` لإعادة التعيين."
+    paused: "✓ أُوقفت {name} مؤقتًا. استأنفها بـ `/platforms resume {name}` أو شغّل `hermes gateway restart` لإعادة التعيين."
     not_queued_resume: "{name} ليست في قائمة إعادة المحاولة — لا شيء لاستئنافه."
     already_retrying: "{name} تجري إعادة المحاولة بالفعل — لا حاجة للاستئناف."
     resumed: "✓ استُؤنفت {name} — ستُعاد المحاولة عند دورة المراقب التالية."
@@ -970,7 +980,12 @@ gateway:
     complete: "اكتمل التصدير."
     failed: "خطأ أثناء تصدير الجلسة: {error}"
   sessions:
-    usage_search: "الاستخدام: `/sessions search <query>`"
+    usage_search: "الاستخدام: `/resume search <query>`"
+    listing_empty: "لم يتم العثور على جلسات.\nاستخدم `/title جلستي` لتسمية هذه المحادثة، أو `/resume full` لتضمين الجلسات غير المسماة."
+    listing_current: "(الحالية)"
+    listing_footer_pick: "للاستئناف: `{command} 1` (رقم من الأعلى)، أو `/resume <العنوان>` أو `/resume <معرّف الجلسة>`."
+    listing_footer_ids: "للاستئناف: `/resume <العنوان>` أو `/resume <معرّف الجلسة>`."
+    listing_footer_more: "المزيد: `/resume all`، `/resume full`، `/resume search <استعلام>`."
     all_requires_admin: "_ملاحظة: `all` (العرض عبر جميع المحادثات) يتطلب مشرفًا مُعدًّا؛ تُعرض جلسات هذه المحادثة فقط._"
     title_matching: "الجلسات المطابقة لـ “{query}”"
     title_all: "الجلسات"
@@ -978,6 +993,10 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ تعذّر تحميل الإعدادات: {error}"
   topup:
+    billing_usage: "الاستخدام: /billing [topup|upgrade]"
+    upgrade_link: "غيّر خطتك من البوابة: {url}"
+    billing_unreachable: "تعذّر الوصول إلى خدمة الفوترة — تحقق من اتصالك ثم أعد المحاولة."
+    team_account: "هذا الحساب ضمن {org}. تتشارك الفرق رصيدًا واحدًا · استخدم /billing topup لإضافة أموال."
     header: "💳 **رصيد Nous**"
     portal_link: "أدِر الفوترة من البوابة: {url}"
     hint: "أعد تعبئة الرصيد وأدِر الفوترة في المتصفح — سيتحدّث رصيدك هنا بعد ذلك."
@@ -1022,8 +1041,6 @@ platform:
       video_failed: "⚠️ تعذّر إيصال مرفق الفيديو."
       file_failed: "⚠️ تعذّر إيصال مرفق الملف ({name})."
       attachment_failed: "⚠️ تعذّر إيصال المرفق."
-  weixin:
-    voice_as_attachment: "[رسالة صوتية كمرفق]"
   signal:
     batch_pacing_notice: "(مزيد من الصور قادمة — توقّف مؤقت ~{wait} بسبب حد المعدّل في Signal، الدفعة {batch}/{total}.)"
     wait_seconds: "{count} ث"
@@ -1146,6 +1163,8 @@ platform:
         description: "عرض الأوامر المتاحة"
       insights:
         arg_days: "عدد الأيام المراد تحليلها (افتراضي: 7)"
+      reload:
+        arg_target: "ما الذي تريد إعادة تحميله"
       reload_skills:
         description: "إعادة فحص ~/.hermes/skills/ بحثًا عن مهارات جديدة أو محذوفة"
       voice:
@@ -1408,34 +1427,6 @@ platform:
     reaction:
       unauthorized: "لا يمكن استخدام عناصر التحكم هذه إلا لمستخدم Matrix مصرّح له."
       not_requester: "لا يمكن استخدام عناصر التحكم هذه إلا للمستخدم الذي طلب هذا الإجراء."
-  feishu:
-    clarify:
-      title: "Hermes يحتاج إلى ردّك"
-      other: "✏️ غير ذلك (اكتب الإجابة)"
-      awaiting_typed: "بانتظار رد مكتوب من {user}…"
-    picker:
-      apply_error: "خطأ في تطبيق الاختيار: {error}"
-    approval:
-      action_session: "الجلسة"
-      action_always: "دائمًا"
-      resolved_once: "تمت الموافقة مرة واحدة"
-      resolved_session: "تمت الموافقة للجلسة"
-      resolved_always: "تمت الموافقة بشكل دائم"
-      resolved_deny: "مرفوض"
-      resolved_fallback: "تم البتّ"
-      resolved_by_user: "{icon} **{label}** بواسطة {user}"
-    update_prompt:
-      title: "☤ التحديث يحتاج إلى ردّك"
-      default_hint: "\n\nالافتراضي: `{default}`"
-      answer_yes: "✓ نعم"
-      answer_no: "✗ لا"
-      word_yes: "نعم"
-      word_no: "لا"
-      answered_title: "{icon} تمت الإجابة على مطالبة التحديث: {answer}"
-      answered_by: "أجاب **{user}**"
-    media:
-      gif_downgraded: "[تم تحويل GIF إلى ملف]"
-      gif_downgraded_caption: "[تم تحويل GIF إلى ملف]\n{caption}"
   google_chat:
     clarify:
       other_button: "غير ذلك / اكتب إجابة"
@@ -1493,21 +1484,9 @@ platform:
       expired: "انتهت صلاحية هذا الطلب — أرسل رسالتك من جديد."
     standalone:
       attachments_not_deliverable: "[تم إنشاء {count} مرفق(ات)؛ لا يمكن تسليمها من مهمة مجدولة]"
-  wecom:
-    media:
-      kind_image: "صورة"
-      kind_video: "فيديو"
-      kind_voice: "رسالة صوتية"
-      file_too_large: "حجم الملف {size_mb} ميغابايت يتجاوز حد WeCom البالغ 20 ميغابايت ولا يمكن إرساله. جرّب ضغط الملف أو تقليل حجمه."
-      voice_format_downgraded: "صيغة الصوت {content_type} غير مدعومة (WeCom يقبل AMR فقط)؛ أُرسل كملف بدلًا من ذلك."
-      size_downgraded: "حجم {label} البالغ {size_mb} ميغابايت يتجاوز حد {cap}؛ أُرسل كملف بدلًا من ذلك."
   email:
     image_line: "صورة: {url}"
     standalone_subject: "Hermes Agent"
-  dingtalk:
-    emotion:
-      thinking: "🤔يفكّر"
-      done: "🥳تم"
   irc:
     quit_message: "جارٍ إيقاف تشغيل Hermes Agent"
     standalone_quit: "تم التسليم"
@@ -1584,14 +1563,8 @@ slash:
     description: "ضغط سياق المحادثة (أضف 'here [N]' للاحتفاظ بآخر N أدوار؛ --preview يعرض ما سيحدث)"
   rollback:
     description: "سرد نقاط حفظ نظام الملفات أو استعادتها (الاستعادة تحتفظ بتعديلاتك اليدوية؛ --all يتجاوز ذلك)"
-  snapshot:
-    description: "إنشاء أو استعادة لقطات لإعدادات Hermes وحالته"
-  export:
-    description: "تصدير ملف تعريفي (الإعدادات والمهارات والسمة) إلى أرشيف قابل للمشاركة"
-  import:
-    description: "استيراد أرشيف ملف تعريفي مشترك كملف تعريفي جديد"
   stop:
-    description: "إنهاء كل العمليات قيد التشغيل في الخلفية"
+    description: "قاطع الدور الجاري وأوقف الوكلاء الفرعيين والعمليات الخلفية لهذه الجلسة"
   discard:
     description: "تجاهل جولة فُقدت عند إعادة تشغيل Hermes لتستأنف قائمة انتظار هذه المحادثة"
   pause:
@@ -1705,11 +1678,7 @@ slash:
   kanban:
     description: "لوحة تعاون متعددة الملفات التعريفية (مهام، روابط، تعليقات)"
   reload:
-    description: "إعادة تحميل متغيرات .env في الجلسة الجارية"
-  reload-mcp:
-    description: "إعادة تحميل خوادم MCP من الإعدادات"
-  reload-skills:
-    description: "إعادة فحص ~/.hermes/skills/ بحثًا عن المهارات المثبّتة أو المحذوفة حديثًا"
+    description: "إعادة تحميل .env أو خوادم MCP (mcp) أو المهارات (skills)"
   browser:
     description: "ربط أدوات المتصفح بمتصفحك الحي من عائلة Chromium عبر CDP"
   plugins:
@@ -1730,10 +1699,12 @@ slash:
     description: "تسجيل الدخول بحساب Nous (مع الاحتفاظ بموصّلاتك)"
   topup:
     description: "عرض رصيد Nous الخاص بك وإدارة الفوترة على البوابة"
+  backup:
+    description: "لقطات الحالة وأرشيفات الملفات الشخصية القابلة للمشاركة (snapshot, export, import)"
+  billing:
+    description: "رصيدك وخطتك في Nous؛ `topup` يضيف رصيدًا، و`upgrade` يغيّر خطتك"
   platforms:
-    description: "عرض حالة البوّابة/منصات المراسلة"
-  platform:
-    description: "إيقاف منصة بوّابة متعطّلة مؤقتًا أو استئنافها أو سردها"
+    description: "عرض حالة منصات المراسلة؛ إيقاف أو استئناف إعادة اتصال منصة متعطّلة"
   copy:
     description: "نسخ آخر رد للمساعد إلى الحافظة"
   paste:
@@ -1777,6 +1748,7 @@ cli:
     placeholder_busy_interrupt: "اكتب لإعادة توجيه هذه الجولة · Tab يضيفها للطابور لما بعد"
     placeholder_busy_queue: "اكتب لإضافة رسالة إلى الطابور بعد هذه الجولة"
   billing:
+    subcommand_usage: "الاستخدام: /billing [topup|upgrade]"
     load_failed: "{label}: {error}"
     load_failed_label: "تعذّر تحميل الفوترة"
     not_logged_in: "لم تسجّل الدخول إلى Nous Portal."
@@ -1809,9 +1781,9 @@ cli:
     plan_free: "مجانية"
     renews_suffix: " · تتجدد في {date}"
     plan_line: "الخطة: {plan}{renews}"
-    free_models_only_hint: "> مجانية · النماذج المجانية فقط. شغّل /subscription للوصول إلى النماذج المدفوعة."
-    low_balance_usage: "! الرصيد منخفض · متبقٍ {amount}. شغّل /topup أو /subscription."
-    usage_cta: "شغّل /subscription لتغيير الخطة · /topup لإضافة رصيد"
+    free_models_only_hint: "> مجانية · النماذج المجانية فقط. شغّل /billing upgrade للوصول إلى النماذج المدفوعة."
+    low_balance_usage: "! الرصيد منخفض · متبقٍ {amount}. شغّل /billing topup أو /billing upgrade."
+    usage_cta: "شغّل /billing upgrade لتغيير الخطة · /billing topup لإضافة رصيد"
     choice_cancel: "إلغاء"
     choice_back: "رجوع"
     choice_go_back: "الرجوع"
@@ -1911,16 +1883,16 @@ cli:
     monthly_cap_reached: "🔴 تم الوصول إلى سقف الإنفاق الشهري."
     try_again_in_min: " (أعد المحاولة بعد نحو {minutes} دقيقة)"
     too_many_charges: "🟡 عمليات خصم كثيرة جدًا في الوقت الحالي{mins}. هذا ليس فشلًا في الدفع."
-    remote_spending_needs_approval: "🔴 يحتاج الإنفاق عن بُعد إلى موافقة — شغّل /topup للسماح به، ثم أعد المحاولة."
+    remote_spending_needs_approval: "🔴 يحتاج الإنفاق عن بُعد إلى موافقة — شغّل /billing topup للسماح به، ثم أعد المحاولة."
     your_topup: "إعادة تعبئة رصيدك"
     charge_stepup_explain: "للخصم من هذه الطرفية، اسمح بالإنفاق عن بُعد مرة واحدة. سيفتح المتصفح للتصريح، ثم تُستكمل {amount} من هنا مباشرة."
     charge_stepup_noninteractive: "شغّل `hermes portal` واسمح بالإنفاق عن بُعد، ثم أعد المحاولة."
-    charge_stepup_declined: "لم تُجرَ أي عملية خصم. شغّل /topup عندما تريد السماح بالإنفاق عن بُعد."
+    charge_stepup_declined: "لم تُجرَ أي عملية خصم. شغّل /billing topup عندما تريد السماح بالإنفاق عن بُعد."
     charge_stepup_not_granted: "تعذّر السماح بالإنفاق عن بُعد — يجب أن يوافق عليه مشرف أو مالك للمؤسسة. لم يُخصم من بطاقتك."
-    allowed_but_org_off: "الإنفاق عن بُعد مسموح لهذه الطرفية، لكنه ما زال معطّلًا لهذه المؤسسة. يمكن لمشرف الفوترة تفعيله من صفحة Hermes Agent في البوابة، ثم شغّل /topup مرة أخرى."
+    allowed_but_org_off: "الإنفاق عن بُعد مسموح لهذه الطرفية، لكنه ما زال معطّلًا لهذه المؤسسة. يمكن لمشرف الفوترة تفعيله من صفحة Hermes Agent في البوابة، ثم شغّل /billing topup مرة أخرى."
     allowed_no_card: "تم السماح بالإنفاق عن بُعد — لكن لا توجد بطاقة محفوظة بعد."
     topup_on_portal_to_continue: "أعد تعبئة الرصيد وأدِر الفوترة من البوابة للمتابعة."
-    allowed_run_topup: "تم السماح بالإنفاق عن بُعد. شغّل /topup للمتابعة."
+    allowed_run_topup: "تم السماح بالإنفاق عن بُعد. شغّل /billing topup للمتابعة."
     choice_resume_topup: "استئناف إعادة تعبئة {amount}"
     desc_resume_topup: "أكمل عملية الشراء المعلّقة"
     resume_topup_title: "استئناف إعادة تعبئة رصيدك"
@@ -1958,7 +1930,7 @@ cli:
     load_failed_label: "تعذّر تحميل الاشتراك"
     team_header: "اشتراك الفريق"
     a_team_org: "مؤسسة فريق"
-    team_connected: "هذه الطرفية متصلة بـ {org}. تعمل الفرق برصيد مشترك · استخدم /topup لإضافة أموال."
+    team_connected: "هذه الطرفية متصلة بـ {org}. تعمل الفرق برصيد مشترك · استخدم /billing topup لإضافة أموال."
     personal_note: "الاشتراكات الشخصية مرتبطة بحسابك الشخصي."
     your_plan: "خطتك"
     cancels: "يُلغى"
@@ -1979,7 +1951,7 @@ cli:
     low_balance: "! الرصيد منخفض · متبقٍ {amount}. أعد تعبئة الرصيد أو قم بالترقية قبل الانقطاع أثناء التشغيل."
     plan_changes_need_admin: "تغيير الخطة يتطلب مشرف المؤسسة أو مالكها."
     manage_url_line: "إدارة اشتراكك: {url}"
-    open_then_rerun: "افتحه في المتصفح، ثم أعد تشغيل /subscription."
+    open_then_rerun: "افتحه في المتصفح، ثم أعد تشغيل /billing upgrade."
     start_subscription: "بدء اشتراك"
     choose_plan: "اختر خطة"
     start_opens_portal: "بدء الاشتراك يفتح البوابة لإضافة بطاقتك."
@@ -1988,7 +1960,7 @@ cli:
     cancelled_no_plan_started: "🟡 أُلغي. لم تبدأ أي خطة."
     opening_portal_to_start: "جارٍ فتح البوابة لبدء {plan}…"
     open_url_to_start: "افتح هذا الرابط لبدء {plan}: {url}"
-    finish_in_browser: "أكمل في المتصفح، ثم أعد تشغيل /subscription."
+    finish_in_browser: "أكمل في المتصفح، ثم أعد تشغيل /billing upgrade."
     manage_your_subscription: "إدارة اشتراكك"
     desc_open_subscription_page: "فتح صفحة الاشتراك في المتصفح"
     choice_copy_link: "نسخ الرابط"
@@ -2044,14 +2016,14 @@ cli:
     pending_scheduled: "مجدول — خطتك لا تتغيّر اليوم. تحتفظ بها حتى نهاية فترة الفوترة، ثم يتم التبديل."
     pending_cancel_scheduled: "مجدول — تبقى خطتك نشطة حتى نهاية فترة الفوترة، ثم تُلغى. لا شيء يتغيّر اليوم."
     pending_resumed: "تم التراجع — تبقى على خطتك الحالية."
-    rerun_to_review: "أعد تشغيل /subscription في أي وقت لمراجعته."
+    rerun_to_review: "أعد تشغيل /billing upgrade في أي وقت لمراجعته."
     stepup_explain: "لتغيير خطتك من الطرفية، اسمح بـ Remote Spending مرة واحدة. سيُفتح المتصفح للتفويض، ثم يُستكمل التغيير هنا مباشرة."
-    stepup_noninteractive: "شغّل `hermes portal` واسمح بـ Remote Spending، ثم أعد تشغيل /subscription."
+    stepup_noninteractive: "شغّل `hermes portal` واسمح بـ Remote Spending، ثم أعد تشغيل /billing upgrade."
     stepup_declined: "لم يُجرَ أي تغيير. اسمح بـ Remote Spending عندما تكون مستعدًا."
     stepup_not_granted: "تعذّر السماح بـ Remote Spending — يجب أن يوافق عليه مشرف المؤسسة أو مالكها."
     remote_spending_not_allowed_yet: "🟡 Remote Spending غير مسموح به بعد. اسمح به، ثم أعد المحاولة."
     upgrade_ambiguous: "🟡 تعذّر تأكيد الترقية — قد تكون بطاقتك خُصمت أو لا."
-    rerun_to_check_plan: "أعد تشغيل /subscription للتحقق من خطتك قبل المحاولة مرة أخرى."
+    rerun_to_check_plan: "أعد تشغيل /billing upgrade للتحقق من خطتك قبل المحاولة مرة أخرى."
   model:
     switched: "✓ تم تبديل النموذج: {model}"
     acting_model: "النموذج الفعلي (تُحسب فوترة التشغيل عليه): {model}"
@@ -2570,7 +2542,7 @@ cli:
     delivering_leftover_steer: "⏩ جارٍ تسليم /steer المتبقي كدور تالٍ: '{preview}'"
     reasoning_label: "الاستدلال"
     reasoning_more_lines: "... ({count} أسطر إضافية — /reasoning full للعرض)"
-    billing_cta_nous: "شغّل [bold]/topup[/] لإضافة رصيد، أو [bold]/subscription[/] لتغيير الخطة."
+    billing_cta_nous: "شغّل [bold]/billing topup[/] لإضافة رصيد، أو [bold]/billing upgrade[/] لتغيير الخطة."
     billing_cta_provider: "أضف رصيدًا عبر {provider}"
     your_provider: "مزوّدك"
     billing_cta_switch: "أو بدّل المزوّد عبر [bold]/model <model> --provider <provider>[/]."
@@ -2682,6 +2654,8 @@ cli:
     ctx_fallback: " احتياطي"
     ctx_unknown: "السياق --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● نشطة"
+    cache_cold: "○ باردة"
     stash_header_one: "📌 المخبأ ({count} عنصر)"
     stash_header_other: "📌 المخبأ ({count} عناصر)"
     stash_footer: "↑↓ Enter=استعادة  D=حذف  Esc"
@@ -2827,9 +2801,9 @@ cli:
       chat_turn_undone: "تم التراجع عن دور المحادثة ليطابق حالة الملفات المستعادة."
     snapshot:
       unknown_subcommand: "أمر فرعي غير معروف: {subcommand}"
-      usage: "الاستخدام: /snapshot [list|create [label]|restore <id>|prune [N]]"
+      usage: "الاستخدام: /backup snapshot [list|create [label]|restore <id>|prune [N]]"
       none_yet: "لا توجد لقطات حالة بعد."
-      create_hint: "أنشئ واحدة: /snapshot create [label]"
+      create_hint: "أنشئ واحدة: /backup snapshot create [label]"
       list_header: "لقطات الحالة ({dir}/state-snapshots/):"
       col_num: "#"
       col_id: "المعرّف"
@@ -2838,21 +2812,21 @@ cli:
       col_label: "التسمية"
       created: "تم إنشاء اللقطة: {snapshot_id}"
       nothing_to_snapshot: "لم يُعثر على ملفات حالة لأخذ لقطة منها."
-      usage_restore: "الاستخدام: /snapshot restore <snapshot-id>"
+      usage_restore: "الاستخدام: /backup snapshot restore <snapshot-id>"
       most_recent: "الأحدث: {snapshot_id}"
       invalid_number: "رقم لقطة غير صالح. استخدم 1-{max}."
       restored: "تمت استعادة الحالة من: {snapshot_id}"
       restart_recommended: "يُنصح بإعادة تشغيل عمليات البوّابة/لوحة التحكم لاعتماد تغييرات state.db."
       not_found: "اللقطة غير موجودة: {snapshot_id}"
       restore_incomplete: "لم تتم استعادة اللقطة {snapshot_id} بالكامل؛ تم رفض بعض الملفات (راجع السجلات)"
-      usage_prune: "الاستخدام: /snapshot prune [keep-count]"
+      usage_prune: "الاستخدام: /backup snapshot prune [keep-count]"
       pruned: "تم حذف {deleted} لقطة قديمة (مع الاحتفاظ بـ {keep})."
     export:
-      usage: "الاستخدام: /export [profile] [-o output.tar.gz]"
+      usage: "الاستخدام: /backup export [profile] [-o output.tar.gz]"
       exported: "✓ تم تصدير '{name}' إلى {path}"
-      share_hint: "للمشاركة: يشغّل المستخدم الآخر /import أو `hermes profile import <archive>`."
+      share_hint: "للمشاركة: يشغّل المستخدم الآخر /backup import أو `hermes profile import <archive>`."
     import:
-      usage: "الاستخدام: /import <archive.tar.gz> [--name <name>]"
+      usage: "الاستخدام: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ تم استيراد الملف التعريفي '{name}' في {path}"
       wrapper_created: "تم إنشاء الغلاف: {path}"
       use_it: "لاستخدامه: hermes -p {name}"
@@ -2938,7 +2912,7 @@ cli:
       resumed_other: "↻ تم استئناف الجلسة {session_id}{title} ({count} رسائل مستخدم، {total} إجمالًا)"
       resumed_empty: "↻ تم استئناف الجلسة {session_id}{title} — لا رسائل، بداية جديدة."
       not_found: "الجلسة غير موجودة: {target}"
-      not_found_hint: "استخدم /sessions أو `hermes sessions list` لعرض الجلسات المتاحة."
+      not_found_hint: "استخدم /resume أو `hermes sessions list` لعرض الجلسات المتاحة."
       compressed_redirect: "ضُغطت الجلسة {session_id} في {resolved_id}؛ جارٍ استئناف الجلسة المتفرّعة مع نصّك."
     sessions:
       none_yet: "(._.) لا توجد جلسات سابقة بعد."
@@ -3218,6 +3192,7 @@ cli:
     type_help: "اكتب /help لعرض القائمة الكاملة."
     ambiguous: "أمر ملتبس: {command}"
     did_you_mean_many: "هل تقصد: {candidates}؟"
+    messaging_only: "يعمل {command} في محادثات المراسلة (Telegram وDiscord وSlack…)، وليس في واجهة سطر الأوامر — لم يُرسل شيء."
   config:
     title: "(^_^) الإعدادات"
     loaded: "(محمّل)"
@@ -3308,7 +3283,7 @@ cli:
   mcp_watch:
     changed_reload_skipped: "🔄 تغيّرت إعدادات خادم MCP — تم تخطّي إعادة التحميل (إعادة التحميل التلقائية معطّلة)."
     not_applied_run: "الإعدادات الجديدة لم تُطبَّق بعد. لتطبيقها الآن، شغّل:"
-    cache_note: "⚠️  ملاحظة: /reload-mcp يعيد بناء مجموعة الأدوات ويُبطل ذاكرة التخزين المؤقت لموجّه المزوّد (الرسالة التالية تعيد إرسال رموز الإدخال كاملة)."
+    cache_note: "⚠️  ملاحظة: /reload mcp يعيد بناء مجموعة الأدوات ويُبطل ذاكرة التخزين المؤقت لموجّه المزوّد (الرسالة التالية تعيد إرسال رموز الإدخال كاملة)."
     changed_reloading: "🔄 تغيّرت إعدادات خادم MCP — جارٍ إعادة تحميل الاتصالات..."
   plugin:
     command_error: "خطأ في أمر الإضافة: {error}"
@@ -3320,7 +3295,7 @@ cli:
     timed_out: "انتهت مهلة الأمر السريع (30 ثانية)"
     error: "خطأ في الأمر السريع: {error}"
   reload_mcp:
-    title: "⚠️  /reload-mcp — تحذير بشأن إبطال ذاكرة التخزين المؤقت للموجّه"
+    title: "⚠️  /reload mcp — تحذير بشأن إبطال ذاكرة التخزين المؤقت للموجّه"
     detail: "إعادة تحميل خوادم MCP تعيد بناء مجموعة الأدوات لهذه الجلسة\nوتُبطل ذاكرة التخزين المؤقت للموجّه لدى المزوّد. ستُرسل الرسالة التالية\nرموز الإدخال كاملةً من جديد (قد يكون ذلك مكلفًا مع النماذج ذات السياق الطويل\nأو الاستدلال العالي)."
     choice_once: "الموافقة مرة واحدة"
     choice_once_hint: "أعد التحميل الآن"
@@ -3329,7 +3304,7 @@ cli:
     choice_cancel: "إلغاء"
     choice_cancel_hint: "اترك أدوات MCP دون تغيير"
     unchanged: "أدوات MCP دون تغيير."
-    always_msg: "🔒 ستُنفَّذ استدعاءات /reload-mcp المستقبلية دون تأكيد."
+    always_msg: "🔒 ستُنفَّذ استدعاءات /reload mcp المستقبلية دون تأكيد."
     once_verb: "جارٍ إعادة التحميل"
     reloading: "🔄 جارٍ إعادة تحميل خوادم MCP..."
     reconnected: "♻️  أُعيد الاتصال: {names}"
@@ -3390,6 +3365,7 @@ cli:
     label_current_context: "السياق الحالي:"
     label_messages: "الرسائل:"
     label_compressions: "عمليات الضغط:"
+    label_prompt_cache: "ذاكرة الموجّه المؤقتة:"
   verbose:
     label_off: "تقدّم الأدوات: معطّل"
     detail_off: "الوضع الصامت، الرد النهائي فقط."
@@ -3399,6 +3375,7 @@ cli:
     detail_all: "عرض كل استدعاء أداة."
     label_verbose: "تقدّم الأدوات: مفصّل"
     detail_verbose: "الوسائط الكاملة والنتائج وكتل التفكير."
+    usage: "الاستخدام: /verbose [off|new|all|verbose] · /verbose focus [on|off|status]"
   whoami:
     you_label: "أنت:"
     you_value: "cli (طرفية محلية)"
@@ -3637,7 +3614,7 @@ tips:
   t022: "/browser connect يربط أدوات المتصفح بمتصفح Chromium العامل لديك عبر CDP."
   t023: "/plugins يعرض الإضافات المثبّتة وحالتها."
   t024: "/cron يدير المهام المجدولة — أنشئ مطالبات متكررة مع إرسال النتائج إلى أي منصة."
-  t025: "/reload-mcp يعيد تحميل إعدادات خوادم MCP فورًا دون إعادة التشغيل."
+  t025: "/reload mcp يعيد تحميل إعدادات خوادم MCP فورًا دون إعادة التشغيل."
   t026: "/usage يعرض استخدام الرموز وتفصيل التكلفة ومدة الجلسة."
   t027: "/insights يعرض تحليلات الاستخدام لآخر 30 يومًا."
   t028: "/paste يتحقق من وجود صورة في الحافظة ويرفقها برسالتك التالية."
@@ -3898,7 +3875,7 @@ tips:
   t283: "يحتفظ حجر المهارات في ~/.hermes/skills/.hub/quarantine/ بالمهارات المنتظرة للمراجعة الأمنية."
   t284: "يحقن /steer <prompt> ملاحظة بعد استدعاء الأداة التالي — لتوجيه المسار أثناء المهمة دون قطعها."
   t285: "يحدّد /goal <text> هدفًا دائمًا بأسلوب حلقة Ralph — يواصل Hermes تلقائيًا دورًا بعد دور حتى يقرّر حَكَم أن العمل تم."
-  t286: "/snapshot create [label] يحفظ لقطة كاملة لحالة إعدادات Hermes؛ ويُعيدها لاحقًا /snapshot restore <id>."
+  t286: "/backup snapshot create [label] يحفظ لقطة كاملة لحالة إعدادات Hermes؛ ويُعيدها لاحقًا /backup snapshot restore <id>."
   t287: "/copy [N] ينسخ آخر رد للمساعد إلى الحافظة، أو الرد رقم N من النهاية إذا حددت رقمًا."
   t288: "/redraw يُعيد رسم الواجهة بالكامل لإصلاح انحراف الطرفية بعد تغيير حجم tmux أو آثار التحديد بالفأرة."
   t289: "/agents (الاسم البديل /tasks) يعرض الوكلاء النشطين والمهام العاملة في الخلفية عبر الجلسة الحالية."
@@ -3956,7 +3933,7 @@ tips:
   t341: "/commands يعرض القائمة الكاملة لأوامر الشرطة المائلة والمهارات المثبّتة على صفحات — مفيد على المنصات التي لا تدعم الإكمال بـ Tab."
   t342: "/toolsets يسرد كل مجموعات الأدوات المتاحة لتعرف ما يقبله -t/--toolsets."
   t343: "/voice tts يبدّل وضع TTS فقط — يرد الوكيل بصوت مسموع بينما تظل تكتب مطالباتك."
-  t344: "/reload-skills يُعيد فحص ~/.hermes/skills/ لتظهر المهارات المضافة دون إعادة تشغيل الجلسة."
+  t344: "/reload skills يُعيد فحص ~/.hermes/skills/ لتظهر المهارات المضافة دون إعادة تشغيل الجلسة."
   t345: "/indicator kaomoji|emoji|unicode|ascii يختار نمط مؤشر الانشغال في TUI الذي يظهر أثناء عمل الوكيل."
   t346: "/debug upload يرفع ملخصًا (الإصدارات وأسماء مفاتيح الإعداد وأعداد الأخطاء؛ دون نص السجلات) ويعيد رابطًا قابلًا للمشاركة — يعمل في المحادثة أيضًا."
   t347: "hermes -z \"<prompt>\" هو أنقى تشغيل لمرة واحدة: الإجابة النهائية على stdout ولا شيء غيرها — مثالي للتمرير في السكربتات."
@@ -4028,3 +4005,8 @@ shared:
   undo_rollback:
     list: "↶ الملفات التي تغيّرت في الأدوار التي تم التراجع عنها: {files}. شغّل /rollback لعرض نقاط الحفظ واستعادة إحداها."
     more: "+{count} أخرى"
+commands:
+  retired: "أصبح `/{old}` الآن `/{new}`."
+  platforms_messaging_only: "يعمل `/platforms {action}` على محوّل بوابة قيد التشغيل: أرسله من محادثة مراسلة."
+  backup_usage: "الاستخدام: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — لقطات لحالة إعدادات Hermes\n/backup export [profile] [-o output.tar.gz] — تصدير ملف شخصي إلى أرشيف قابل للمشاركة\n/backup import <archive.tar.gz> [--name <name>] — استيراد أرشيف ملف شخصي مشترك كملف شخصي جديد"
+  reload_usage: "الاستخدام: /reload <mcp|skills>\n/reload mcp — إعادة تحميل خوادم MCP من الإعدادات\n/reload skills — إعادة فحص ~/.hermes/skills/ بحثًا عن المهارات المثبّتة أو المحذوفة حديثًا"

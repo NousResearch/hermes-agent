@@ -140,8 +140,8 @@ gateway:
     default_desc: "Ordú scile"
     none: "Níl aon ordú ar fáil."
     header: "📚 **Orduithe** ({total} san iomlán, leathanach {page}/{total_pages})"
-    nav_prev: "`/commands {page}` ← roimhe seo"
-    nav_next: "ar aghaidh → `/commands {page}`"
+    nav_prev: "`/{command} {page}` ← roimhe seo"
+    nav_next: "ar aghaidh → `/{command} {page}`"
     out_of_range: "_(Bhí leathanach {requested} a iarradh as raon, ag taispeáint leathanach {page}.)_"
   compress:
     not_enough: "Níl go leor comhrá le dlúthú (teastaíonn 4 theachtaireacht ar a laghad)."
@@ -218,7 +218,7 @@ gateway:
   help:
     header: "📖 **Orduithe Hermes**\n"
     skill_header: "\n⚡ **Orduithe Scileanna** ({count} gníomhach):"
-    more_use_commands: "\n... agus {count} eile. Úsáid `/commands` don liosta iomlán uimhrithe."
+    more_use_commands: "\n... agus {count} eile. Úsáid `/help 1` don liosta iomlán uimhrithe."
   insights:
     invalid_days: "Luach --days neamhbhailí: {value}"
     error: "Earráid agus léargais á gcruthú: {error}"
@@ -308,9 +308,9 @@ gateway:
     more_lines: "\n_... ({count} líne eile)_"
     block: "💭 **Réasúnaíocht:**\n```\n{reasoning}\n```\n\n{response}"
   reload_mcp:
-    cancelled: "🟡 /reload-mcp cealaithe. Tá uirlisí MCP gan athrú."
-    always_followup: "ℹ️ Rithfear glaonna `/reload-mcp` amach anseo gan dearbhú. Athchumasaigh trí `approvals.mcp_reload_confirm: true` a shocrú in config.yaml."
-    confirm_prompt: "⚠️ **Dearbhaigh /reload-mcp**\n\nAthlódáil freastalaithe MCP a athchruthaíonn an tacar uirlisí don seisiún seo agus **cuireann sé taisce leid an tsoláthraí ar neamhní** — seolfaidh an chéad teachtaireacht eile na comharthaí ionchuir iomlána arís. Ar shamhlacha le comhthéacs fada nó réasúnaíocht ard, is féidir leis seo a bheith costasach.\n\nRoghnaigh:\n• **Approve Once** — athlódáil anois\n• **Always Approve** — athlódáil anois agus an leid seo a chiúnú go buan\n• **Cancel** — fág uirlisí MCP gan athrú\n\n_Cúltaca téacs: freagair `/approve`, `/always`, nó `/cancel`._"
+    cancelled: "🟡 /reload mcp cealaithe. Tá uirlisí MCP gan athrú."
+    always_followup: "ℹ️ Rithfear glaonna `/reload mcp` amach anseo gan dearbhú. Athchumasaigh trí `approvals.mcp_reload_confirm: true` a shocrú in config.yaml."
+    confirm_prompt: "⚠️ **Dearbhaigh /reload mcp**\n\nAthlódáil freastalaithe MCP a athchruthaíonn an tacar uirlisí don seisiún seo agus **cuireann sé taisce leid an tsoláthraí ar neamhní** — seolfaidh an chéad teachtaireacht eile na comharthaí ionchuir iomlána arís. Ar shamhlacha le comhthéacs fada nó réasúnaíocht ard, is féidir leis seo a bheith costasach.\n\nRoghnaigh:\n• **Approve Once** — athlódáil anois\n• **Always Approve** — athlódáil anois agus an leid seo a chiúnú go buan\n• **Cancel** — fág uirlisí MCP gan athrú\n\n_Cúltaca téacs: freagair `/approve`, `/always`, nó `/cancel`._"
     header: "🔄 **Freastalaithe MCP Athlódáilte**\n"
     reconnected: "♻️ Athcheanglaithe: {names}"
     added: "➕ Curtha leis: {names}"
@@ -386,6 +386,11 @@ gateway:
     more_untracked: "\n... agus {count} eile"
     untracked_label: "**Gan rianú:**"
     truncated_note: "\n... (giorraithe — {lines} líne san iomlán; úsáid /diff --stat le haghaidh achoimre)"
+  mute:
+    unmuted: "🔊 Balbhú bainte den chomhrá — táim ag éisteacht arís."
+    usage: "Úsáid: `/mute [duration]` — m.sh. `/mute`, `/mute 30m`, `/mute 2h`."
+    muted_timed: "🔇 Balbhaithe ar feadh {remaining}. Déanfaidh mé neamhaird ar theachtaireachtaí sa chomhrá seo go dtí sin — oibríonn orduithe slaise fós, baineann `/mute` é go luath."
+    muted_indefinite: "🔇 Balbhaithe. Déanfaidh mé neamhaird ar theachtaireachtaí sa chomhrá seo go dtí go seolfaidh tú `/mute` — oibríonn orduithe slaise fós."
   set_home:
     save_failed: "Theip ar shábháil chainéil bhaile: {error}"
     success: "✅ Cainéal baile socraithe go **{name}** (ID: {chat_id}).\nSeachadfar tascanna cron agus teachtaireachtaí trasardáin anseo."
@@ -479,6 +484,7 @@ gateway:
     stopped: "⚡ Stoptha. Is féidir leat leanúint leis an seisiún seo."
     no_active: "Níl aon tasc gníomhach le stopadh."
     force_stopped_pending: "⚡ Stoptha le fórsa. Bhí an gníomhaire fós ag tosú — seisiún díghlasáilte."
+    processes_stopped: "Stopadh {count} próiseas cúlra a thosaigh an comhrá seo freisin."
   title:
     db_unavailable: "Níl bunachar sonraí na seisiún ar fáil."
     warn_prefix: "⚠️ {error}"
@@ -559,6 +565,9 @@ gateway:
     label_cost_included: "Costas: san áireamh"
     label_context: "Comhthéacs: {used} / {total} ({pct}%)"
     label_compressions: "Dlúthuithe: {count}"
+    label_prompt_cache: "Taisce an phrompa: {state}"
+    cache_live: "beo, {remaining} fágtha (go dtí {until})"
+    cache_cold: "fuar (athphróiseálfaidh an chéad teachtaireacht eile an prompa iomlán)"
     breakdown_header: "🧩 **Miondealú comhthéacs** _(measta)_"
     breakdown_line: "• {label}: ~{count} ({pct}%)"
     breakdown_cat_system_prompt: "Leid an chórais"
@@ -587,6 +596,7 @@ gateway:
     mode_log: "⚙️ Dul chun cinn uirlise: **LOG** — ciúin sa chomhrá; scríobhtar glaonna uirlise chuig ~/.hermes/logs/tool_calls.log."
     saved_suffix: "_(sábháilte do **{platform}** — éifeachtach ón gcéad teachtaireacht eile)_"
     save_failed: "_(níorbh fhéidir sábháil sa chumraíocht: {error})_"
+    usage: "Úsáid: `/verbose` timthriallann dul chun cinn na n-uirlisí; socraíonn `/verbose {modes}` é."
   voice:
     enabled_voice_only: "Mód gutha cumasaithe.\nFreagróidh mé le guth nuair a sheolann tú teachtaireachtaí gutha.\nÚsáid /voice tts chun freagraí gutha a fháil do gach teachtaireacht."
     disabled_text: "Mód gutha díchumasaithe. Freagraí téacs amháin."
@@ -896,19 +906,19 @@ gateway:
     tier_admin: "Sraith: **riarthóir**\nOrduithe slaise: gach ceann ar fáil"
     tier_user: "Sraith: úsáideoir\nOrduithe slaise is féidir leat a rith: {commands}"
   platform:
-    usage: "Úsáid: /platform <list|pause|resume> [name]\n  /platform list — taispeáin stádas na n-ardán\n  /platform pause <name> — stop ag atriail ardáin atá ag teip\n  /platform resume <name> — cuir ardán ar sos ar ais sa scuaine"
+    usage: "Úsáid: /platforms <list|pause|resume> [name]\n  /platforms list — taispeáin stádas na n-ardán\n  /platforms pause <name> — stop ag atriail ardáin atá ag teip\n  /platforms resume <name> — cuir ardán ar sos ar ais sa scuaine"
     header: "**Ardáin gateway**"
     connected: "Ceangailte: {platforms}"
     reason_default: "ar sos"
-    reason_manual: "ar sos trí /platform pause"
-    item_paused: "  · {name} — AR SOS ({reason}). Atosaigh le `/platform resume {name}`."
+    reason_manual: "ar sos trí /platforms pause"
+    item_paused: "  · {name} — AR SOS ({reason}). Atosaigh le `/platforms resume {name}`."
     item_retrying: "  · {name} — ag atriail (iarracht {attempts})"
     none_failed: "Ag teip/ar sos: (ceann ar bith)"
-    usage_action: "Úsáid: /platform {action} <name>"
+    usage_action: "Úsáid: /platforms {action} <name>"
     unknown: "Ardán anaithnid: {name}"
     not_queued_pause: "Níl {name} i scuaine na hatriala (tá sé ceangailte nó níl sé cumasaithe)."
     already_paused: "Tá {name} ar sos cheana féin."
-    paused: "✓ {name} curtha ar sos. Atosaigh le `/platform resume {name}` nó `hermes gateway restart` chun athshocrú."
+    paused: "✓ {name} curtha ar sos. Atosaigh le `/platforms resume {name}` nó `hermes gateway restart` chun athshocrú."
     not_queued_resume: "Níl {name} i scuaine na hatriala — níl aon rud le hatosú."
     already_retrying: "Tá {name} ag atriail cheana féin — ní gá atosú."
     resumed: "✓ {name} atosaithe — ag atriail ar an gcéad tic faireora eile."
@@ -970,7 +980,12 @@ gateway:
     complete: "Easpórtáil críochnaithe."
     failed: "Earráid agus an seisiún á easpórtáil: {error}"
   sessions:
-    usage_search: "Úsáid: `/sessions search <query>`"
+    usage_search: "Úsáid: `/resume search <query>`"
+    listing_empty: "Níor aimsíodh aon seisiún.\nÚsáid `/title Mo Sheisiún` chun an comhrá seo a ainmniú, nó `/resume full` chun seisiúin gan ainm a chur san áireamh."
+    listing_current: "(reatha)"
+    listing_footer_pick: "Atosaigh: `{command} 1` (uimhir thuas), `/resume <teideal>` nó `/resume <aitheantas seisiúin>`."
+    listing_footer_ids: "Atosaigh: `/resume <teideal>` nó `/resume <aitheantas seisiúin>`."
+    listing_footer_more: "Tuilleadh: `/resume all`, `/resume full`, `/resume search <ceist>`."
     all_requires_admin: "_Nóta: teastaíonn riarthóir cumraithe le `all` (liostú traschomhrá); ní thaispeántar ach seisiúin an chomhrá seo._"
     title_matching: "Seisiúin ag teacht le “{query}”"
     title_all: "Seisiúin"
@@ -978,6 +993,10 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ Níorbh fhéidir an chumraíocht a lódáil: {error}"
   topup:
+    billing_usage: "Úsáid: /billing [topup|upgrade]"
+    upgrade_link: "Athraigh do phlean ar an tairseach: {url}"
+    billing_unreachable: "Níorbh fhéidir an tseirbhís billeála a shroicheadh — seiceáil do cheangal, ansin bain triail eile as."
+    team_account: "Tá an cuntas seo ar {org}. Roinneann foirne iarmhéid amháin · úsáid /billing topup chun cistí a chur leis."
     header: "💳 **Iarmhéid Nous**"
     portal_link: "Bainistigh billeáil ar an bportal: {url}"
     hint: "Cuir breis leis agus bainistigh billeáil sa bhrabhsálaí — nuashonrófar d'iarmhéid anseo ina dhiaidh sin."
@@ -1022,8 +1041,6 @@ platform:
       video_failed: "⚠️ Níorbh fhéidir an ceangaltán físe a sheachadadh."
       file_failed: "⚠️ Níorbh fhéidir an ceangaltán comhaid a sheachadadh ({name})."
       attachment_failed: "⚠️ Níorbh fhéidir an ceangaltán a sheachadadh."
-  weixin:
-    voice_as_attachment: "[teachtaireacht ghutha mar cheangaltán]"
   signal:
     batch_pacing_notice: "(Tuilleadh íomhánna ag teacht — ag stad ~{wait} de bharr teorainn ráta Signal, baisc {batch}/{total}.)"
     wait_seconds: "{count}s"
@@ -1146,6 +1163,8 @@ platform:
         description: "Taispeáin na horduithe atá ar fáil"
       insights:
         arg_days: "Líon na laethanta le hanailísiú (réamhshocrú: 7)"
+      reload:
+        arg_target: "Cad atá le hathluchtú"
       reload_skills:
         description: "Athscan ~/.hermes/skills/ le haghaidh scileanna nua nó bainte"
       voice:
@@ -1408,34 +1427,6 @@ platform:
     reaction:
       unauthorized: "Ní féidir ach le húsáideoir Matrix údaraithe na rialtáin seo a úsáid."
       not_requester: "Ní féidir ach leis an úsáideoir a d'iarr an gníomh seo na rialtáin seo a úsáid."
-  feishu:
-    clarify:
-      title: "Tá d'ionchur de dhíth ar Hermes"
-      other: "✏️ Eile (clóscríobh freagra)"
-      awaiting_typed: "Ag fanacht le freagra clóscríofa ó {user}…"
-    picker:
-      apply_error: "Earráid agus an rogha á cur i bhfeidhm: {error}"
-    approval:
-      action_session: "Seisiún"
-      action_always: "I gcónaí"
-      resolved_once: "Ceadaithe uair amháin"
-      resolved_session: "Ceadaithe don seisiún"
-      resolved_always: "Ceadaithe go buan"
-      resolved_deny: "Diúltaithe"
-      resolved_fallback: "Réitithe"
-      resolved_by_user: "{icon} **{label}** ag {user}"
-    update_prompt:
-      title: "☤ Tá d'Ionchur de Dhíth ar an Nuashonrú"
-      default_hint: "\n\nRéamhshocrú: `{default}`"
-      answer_yes: "✓ Tá"
-      answer_no: "✗ Níl"
-      word_yes: "Tá"
-      word_no: "Níl"
-      answered_title: "{icon} Leid nuashonraithe freagraithe: {answer}"
-      answered_by: "Freagraithe ag **{user}**"
-    media:
-      gif_downgraded: "[GIF íosghrádaithe go comhad]"
-      gif_downgraded_caption: "[GIF íosghrádaithe go comhad]\n{caption}"
   google_chat:
     clarify:
       other_button: "Eile / clóscríobh freagra"
@@ -1493,21 +1484,9 @@ platform:
       expired: "Tá an t-iarratas sin imithe in éag — seol do theachtaireacht arís."
     standalone:
       attachments_not_deliverable: "[{count} ceangaltán ginte; ní féidir iad a sheachadadh ó cron]"
-  wecom:
-    media:
-      kind_image: "Íomhá"
-      kind_video: "Físeán"
-      kind_voice: "Teachtaireacht ghutha"
-      file_too_large: "Sáraíonn méid an chomhaid {size_mb}MB teorainn 20MB WeCom agus ní féidir é a sheoladh. Bain triail as an gcomhad a dhlúthú nó a mhéid a laghdú."
-      voice_format_downgraded: "Ní thacaítear leis an bhformáid ghutha {content_type} (ní ghlacann WeCom ach le AMR); seoladh mar chomhad ina ionad."
-      size_downgraded: "Sáraíonn méid {label} {size_mb}MB an teorainn {cap}; seoladh mar chomhad ina ionad."
   email:
     image_line: "Íomhá: {url}"
     standalone_subject: "Hermes Agent"
-  dingtalk:
-    emotion:
-      thinking: "🤔Ag smaoineamh"
-      done: "🥳Déanta"
   irc:
     quit_message: "Hermes Agent ag múchadh"
     standalone_quit: "seachadta"
@@ -1584,14 +1563,8 @@ slash:
     description: "Dlúthaigh comhthéacs an chomhrá (cuir 'here [N]' leis chun na N seal is déanaí a choinneáil; taispeánann --preview a dtarlódh)"
   rollback:
     description: "Liostáil nó aischuir seicphointí an chórais comhad (coinníonn aischur d'athruithe láimhe; sáraíonn --all iad)"
-  snapshot:
-    description: "Cruthaigh nó aischuir roghchóipeanna de chumraíocht/staid Hermes"
-  export:
-    description: "Easpórtáil próifíl (cumraíocht, scileanna, téama) go cartlann in-roinnte"
-  import:
-    description: "Iompórtáil cartlann próifíle roinnte mar phróifíl nua"
   stop:
-    description: "Maraigh gach próiseas cúlra atá ag rith"
+    description: "Cuir isteach ar an seal reatha agus stop fo-ghníomhairí agus próisis chúlra an tseisiúin seo"
   discard:
     description: "Caith amach seal a cailleadh nuair a atosaíodh Hermes ionas go ritheann scuaine an chomhrá seo arís"
   pause:
@@ -1705,11 +1678,7 @@ slash:
   kanban:
     description: "Clár comhoibrithe ilphróifíle (tascanna, naisc, tráchtanna)"
   reload:
-    description: "Athlódáil athróga .env isteach sa seisiún atá ag rith"
-  reload-mcp:
-    description: "Athlódáil freastalaithe MCP ón gcumraíocht"
-  reload-skills:
-    description: "Athscan ~/.hermes/skills/ do scileanna nuashuiteáilte nó bainte"
+    description: "Athluchtaigh .env, freastalaithe MCP (mcp) nó scileanna (skills)"
   browser:
     description: "Ceangail uirlisí brabhsálaí le do bhrabhsálaí beo den teaghlach Chromium trí CDP"
   plugins:
@@ -1730,10 +1699,12 @@ slash:
     description: "Sínigh isteach le cuntas Nous (coinníonn sé do nascóirí)"
   topup:
     description: "Taispeáin d'iarmhéid Nous agus bainistigh billeáil ar an bportal"
+  backup:
+    description: "Pictiúir staide agus cartlanna próifíle inroinnte (snapshot, export, import)"
+  billing:
+    description: "D'iarmhéid agus do phlean Nous; cuireann `topup` creidmheasanna leis, athraíonn `upgrade` do phlean"
   platforms:
-    description: "Taispeáin stádas gateway/ardán teachtaireachtaí"
-  platform:
-    description: "Cuir ar sos, atosaigh, nó liostáil ardán gateway atá ag teip"
+    description: "Taispeáin stádas na n-ardán teachtaireachtaí; cuir athnaisc ardáin atá ag teip ar sos nó atosaigh iad"
   copy:
     description: "Cóipeáil freagra deireanach an chúntóra chuig an ngearrthaisce"
   paste:
@@ -1777,6 +1748,7 @@ cli:
     placeholder_busy_interrupt: "clóscríobh chun an seal seo a atreorú · cuireann Tab sa scuaine é"
     placeholder_busy_queue: "clóscríobh chun teachtaireacht a chur sa scuaine don tréimhse ina dhiaidh"
   billing:
+    subcommand_usage: "Úsáid: /billing [topup|upgrade]"
     load_failed: "{label}: {error}"
     load_failed_label: "Níorbh fhéidir an bhilleáil a lódáil"
     not_logged_in: "Níl tú logáilte isteach i Nous Portal."
@@ -1809,9 +1781,9 @@ cli:
     plan_free: "Saor in aisce"
     renews_suffix: " · athnuaítear {date}"
     plan_line: "Plean: {plan}{renews}"
-    free_models_only_hint: "> Saor in aisce · samhlacha saor in aisce amháin. Rith /subscription chun samhlacha íoctha a fháil."
-    low_balance_usage: "! Iarmhéid íseal · {amount} fágtha. Rith /topup nó /subscription."
-    usage_cta: "Rith /subscription chun an plean a athrú · /topup chun cur le d'iarmhéid"
+    free_models_only_hint: "> Saor in aisce · samhlacha saor in aisce amháin. Rith /billing upgrade chun samhlacha íoctha a fháil."
+    low_balance_usage: "! Iarmhéid íseal · {amount} fágtha. Rith /billing topup nó /billing upgrade."
+    usage_cta: "Rith /billing upgrade chun an plean a athrú · /billing topup chun cur le d'iarmhéid"
     choice_cancel: "Cealaigh"
     choice_back: "Siar"
     choice_go_back: "Téigh siar"
@@ -1911,16 +1883,16 @@ cli:
     monthly_cap_reached: "🔴 Uasteorainn chaiteachais mhíosúil sroichte."
     try_again_in_min: " (bain triail eile as i gceann ~{minutes} nóim)"
     too_many_charges: "🟡 An iomarca muirear faoi láthair{mins}. Ní teip íocaíochta é seo."
-    remote_spending_needs_approval: "🔴 Teastaíonn cead do Chaiteachas Cianda — rith /topup chun é a cheadú, ansin bain triail eile as."
+    remote_spending_needs_approval: "🔴 Teastaíonn cead do Chaiteachas Cianda — rith /billing topup chun é a cheadú, ansin bain triail eile as."
     your_topup: "do bhreisiú"
     charge_stepup_explain: "Chun muirear a ghearradh ón teirminéal seo, ceadaigh Caiteachas Cianda uair amháin. Osclaítear do bhrabhsálaí chun údarú, ansin leanann {amount} ar aghaidh díreach anseo."
     charge_stepup_noninteractive: "Rith `hermes portal` agus ceadaigh Caiteachas Cianda, ansin bain triail eile as."
-    charge_stepup_declined: "Níor gearradh aon mhuirear. Rith /topup nuair is mian leat Caiteachas Cianda a cheadú."
+    charge_stepup_declined: "Níor gearradh aon mhuirear. Rith /billing topup nuair is mian leat Caiteachas Cianda a cheadú."
     charge_stepup_not_granted: "Níorbh fhéidir Caiteachas Cianda a cheadú — ní mór do riarthóir nó úinéir eagraíochta é a cheadú. Níor gearradh muirear ar do chárta."
-    allowed_but_org_off: "Tá Caiteachas Cianda ceadaithe don teirminéal seo, ach tá sé fós as don eagraíocht seo. Is féidir le riarthóir billeála é a chur ar siúl ó leathanach Hermes Agent na tairsí, ansin rith /topup arís."
+    allowed_but_org_off: "Tá Caiteachas Cianda ceadaithe don teirminéal seo, ach tá sé fós as don eagraíocht seo. Is féidir le riarthóir billeála é a chur ar siúl ó leathanach Hermes Agent na tairsí, ansin rith /billing topup arís."
     allowed_no_card: "Caiteachas Cianda ceadaithe — ach níl aon chárta ar comhad go fóill."
     topup_on_portal_to_continue: "Breisigh agus bainistigh billeáil ar an tairseach chun leanúint ar aghaidh."
-    allowed_run_topup: "Caiteachas Cianda ceadaithe. Rith /topup chun leanúint ar aghaidh."
+    allowed_run_topup: "Caiteachas Cianda ceadaithe. Rith /billing topup chun leanúint ar aghaidh."
     choice_resume_topup: "Atosaigh breisiú {amount}"
     desc_resume_topup: "críochnaigh an ceannach atá ar feitheamh"
     resume_topup_title: "Atosaigh do bhreisiú"
@@ -1958,7 +1930,7 @@ cli:
     load_failed_label: "Níorbh fhéidir an síntiús a lódáil"
     team_header: "Síntiús foirne"
     a_team_org: "eagraíocht foirne"
-    team_connected: "Tá an teirminéal seo ceangailte le {org}. Ritheann foirne ar iarmhéid roinnte · úsáid /topup chun cistí a chur leis."
+    team_connected: "Tá an teirminéal seo ceangailte le {org}. Ritheann foirne ar iarmhéid roinnte · úsáid /billing topup chun cistí a chur leis."
     personal_note: "Bíonn síntiúis phearsanta ar do chuntas pearsanta."
     your_plan: "do phlean"
     cancels: "cealaítear"
@@ -1979,7 +1951,7 @@ cli:
     low_balance: "! Iarmhéid íseal · {amount} fágtha. Breisigh nó uasghrádaigh roimh stopadh i lár rite."
     plan_changes_need_admin: "Teastaíonn riarthóir/úinéir eagraíochta le haghaidh athruithe plean."
     manage_url_line: "Bainistigh do shíntiús: {url}"
-    open_then_rerun: "Oscail é i do bhrabhsálaí, ansin rith /subscription arís."
+    open_then_rerun: "Oscail é i do bhrabhsálaí, ansin rith /billing upgrade arís."
     start_subscription: "Tosaigh síntiús"
     choose_plan: "Roghnaigh plean"
     start_opens_portal: "Nuair a thosaíonn tú síntiús, osclaítear an tairseach chun do chárta a chur leis."
@@ -1988,7 +1960,7 @@ cli:
     cancelled_no_plan_started: "🟡 Cealaithe. Níor tosaíodh aon phlean."
     opening_portal_to_start: "An tairseach á hoscailt chun {plan} a thosú…"
     open_url_to_start: "Oscail an URL seo chun {plan} a thosú: {url}"
-    finish_in_browser: "Críochnaigh i do bhrabhsálaí, ansin rith /subscription arís."
+    finish_in_browser: "Críochnaigh i do bhrabhsálaí, ansin rith /billing upgrade arís."
     manage_your_subscription: "Bainistigh do shíntiús"
     desc_open_subscription_page: "oscail leathanach an tsíntiúis i do bhrabhsálaí"
     choice_copy_link: "Cóipeáil an nasc"
@@ -2044,14 +2016,14 @@ cli:
     pending_scheduled: "Sceidealta — ní athraíonn do phlean inniu. Coinníonn tú é go dtí deireadh na tréimhse billeála, ansin athraítear é."
     pending_cancel_scheduled: "Sceidealta — fanann do phlean gníomhach go dtí deireadh na tréimhse billeála, ansin cealaítear é. Ní athraíonn aon rud inniu."
     pending_resumed: "Cealaithe — fanann tú ar do phlean reatha."
-    rerun_to_review: "Rith /subscription arís am ar bith chun é a athbhreithniú."
+    rerun_to_review: "Rith /billing upgrade arís am ar bith chun é a athbhreithniú."
     stepup_explain: "Chun do phlean a athrú ón teirminéal, ceadaigh Caiteachas Cianda uair amháin. Osclaítear do bhrabhsálaí chun údarú, ansin leanann d'athrú ar aghaidh díreach anseo."
-    stepup_noninteractive: "Rith `hermes portal` agus ceadaigh Caiteachas Cianda, ansin rith /subscription arís."
+    stepup_noninteractive: "Rith `hermes portal` agus ceadaigh Caiteachas Cianda, ansin rith /billing upgrade arís."
     stepup_declined: "Níor déanadh aon athrú. Ceadaigh Caiteachas Cianda nuair a bheidh tú réidh."
     stepup_not_granted: "Níorbh fhéidir Caiteachas Cianda a cheadú — ní mór do riarthóir nó úinéir eagraíochta é a cheadú don eagraíocht seo."
     remote_spending_not_allowed_yet: "🟡 Níl Caiteachas Cianda ceadaithe go fóill. Ceadaigh é, ansin bain triail eile as."
     upgrade_ambiguous: "🟡 Níorbh fhéidir an t-uasghrádú a dhearbhú — b'fhéidir gur gearradh muirear ar do chárta nó b'fhéidir nár gearradh."
-    rerun_to_check_plan: "Rith /subscription arís chun do phlean a sheiceáil roimh thriail eile."
+    rerun_to_check_plan: "Rith /billing upgrade arís chun do phlean a sheiceáil roimh thriail eile."
   model:
     switched: "✓ Samhail athraithe: {model}"
     acting_model: "Samhail ghníomhach (billeáilte don rith): {model}"
@@ -2570,7 +2542,7 @@ cli:
     delivering_leftover_steer: "⏩ Ag seachadadh /steer fuílligh mar an chéad seal eile: '{preview}'"
     reasoning_label: "Réasúnaíocht"
     reasoning_more_lines: "... ({count} líne eile — /reasoning full le taispeáint)"
-    billing_cta_nous: "Rith [bold]/topup[/] le creidmheasanna a chur leis, nó [bold]/subscription[/] leis an bplean a athrú."
+    billing_cta_nous: "Rith [bold]/billing topup[/] le creidmheasanna a chur leis, nó [bold]/billing upgrade[/] leis an bplean a athrú."
     billing_cta_provider: "Cuir creidmheasanna leis trí {provider}"
     your_provider: "do sholáthraí"
     billing_cta_switch: "Nó athraigh soláthraí le [bold]/model <model> --provider <provider>[/]."
@@ -2682,6 +2654,8 @@ cli:
     ctx_fallback: " cúltaca"
     ctx_unknown: "ctx --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● beo"
+    cache_cold: "○ fuar"
     stash_header_one: "📌 Taisce ({count} mhír)"
     stash_header_other: "📌 Taisce ({count} mír)"
     stash_footer: "↑↓ Enter=aischuir  D=scrios  Esc"
@@ -2827,9 +2801,9 @@ cli:
       chat_turn_undone: "Cealaíodh seal comhrá le go mbeadh sé ag teacht le staid aischurtha an chomhaid."
     snapshot:
       unknown_subcommand: "Fo-ordú anaithnid: {subcommand}"
-      usage: "Úsáid: /snapshot [list|create [label]|restore <id>|prune [N]]"
+      usage: "Úsáid: /backup snapshot [list|create [label]|restore <id>|prune [N]]"
       none_yet: "Níl aon roghchóip staide ann fós."
-      create_hint: "Cruthaigh ceann: /snapshot create [label]"
+      create_hint: "Cruthaigh ceann: /backup snapshot create [label]"
       list_header: "Roghchóipeanna staide ({dir}/state-snapshots/):"
       col_num: "#"
       col_id: "ID"
@@ -2838,21 +2812,21 @@ cli:
       col_label: "Lipéad"
       created: "Roghchóip cruthaithe: {snapshot_id}"
       nothing_to_snapshot: "Níor aimsíodh aon chomhad staide le cur i roghchóip."
-      usage_restore: "Úsáid: /snapshot restore <snapshot-id>"
+      usage_restore: "Úsáid: /backup snapshot restore <snapshot-id>"
       most_recent: "Is déanaí: {snapshot_id}"
       invalid_number: "Uimhir roghchóipe neamhbhailí. Úsáid 1-{max}."
       restored: "Staid aischurtha ó: {snapshot_id}"
       restart_recommended: "Moltar atosú do phróisis gateway/deais chun athruithe state.db a ghlacadh."
       not_found: "Níor aimsíodh an roghchóip: {snapshot_id}"
       restore_incomplete: "Níor athchóiríodh an roghchóip {snapshot_id} go hiomlán; diúltaíodh roinnt comhad (féach na logaí)"
-      usage_prune: "Úsáid: /snapshot prune [keep-count]"
+      usage_prune: "Úsáid: /backup snapshot prune [keep-count]"
       pruned: "Baineadh {deleted} seanroghchóip(eanna) (ag coinneáil {keep})."
     export:
-      usage: "Úsáid: /export [profile] [-o output.tar.gz]"
+      usage: "Úsáid: /backup export [profile] [-o output.tar.gz]"
       exported: "✓ Easpórtáladh '{name}' go {path}"
-      share_hint: "Roinn é: ritheann an t-úsáideoir eile /import nó `hermes profile import <archive>`."
+      share_hint: "Roinn é: ritheann an t-úsáideoir eile /backup import nó `hermes profile import <archive>`."
     import:
-      usage: "Úsáid: /import <archive.tar.gz> [--name <name>]"
+      usage: "Úsáid: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ Iompórtáladh an phróifíl '{name}' ag {path}"
       wrapper_created: "Cruthaíodh clúdach: {path}"
       use_it: "Úsáid é: hermes -p {name}"
@@ -2938,7 +2912,7 @@ cli:
       resumed_other: "↻ Seisiún {session_id}{title} atosaithe ({count} teachtaireacht úsáideora, {total} san iomlán)"
       resumed_empty: "↻ Seisiún {session_id}{title} atosaithe — gan teachtaireachtaí, ag tosú as an nua."
       not_found: "Seisiún gan a aimsiú: {target}"
-      not_found_hint: "Úsáid /sessions nó `hermes sessions list` chun na seisiúin atá ar fáil a fheiceáil."
+      not_found_hint: "Úsáid /resume nó `hermes sessions list` chun na seisiúin atá ar fáil a fheiceáil."
       compressed_redirect: "Dlúthaíodh seisiún {session_id} isteach i {resolved_id}; ag atosú an tsliochtaigh le do thraschríbhinn."
     sessions:
       none_yet: "(._.) Níl aon seisiún roimhe seo ann fós."
@@ -3218,6 +3192,7 @@ cli:
     type_help: "Clóscríobh /help don liosta iomlán."
     ambiguous: "Ordú débhríoch: {command}"
     did_you_mean_many: "An é seo a bhí i gceist agat: {candidates}?"
+    messaging_only: "Oibríonn {command} i gcomhráite teachtaireachtaí (Telegram, Discord, Slack, …), ní sa CLI — níor seoladh aon rud."
   config:
     title: "(^_^) Cumraíocht"
     loaded: "(lódáilte)"
@@ -3308,7 +3283,7 @@ cli:
   mcp_watch:
     changed_reload_skipped: "🔄 Athraíodh cumraíocht freastalaí MCP — athlódáil scipeáilte (uath-athlódáil díchumasaithe)."
     not_applied_run: "NÍL na socruithe nua curtha i bhfeidhm fós. Chun iad a chur i bhfeidhm anois, rith:"
-    cache_note: "⚠️  Nóta: athchruthaíonn /reload-mcp an tacar uirlisí agus cuireann sé taisce leid an tsoláthraí ar neamhní (seolfaidh an chéad teachtaireacht eile na comharthaí ionchuir iomlána arís)."
+    cache_note: "⚠️  Nóta: athchruthaíonn /reload mcp an tacar uirlisí agus cuireann sé taisce leid an tsoláthraí ar neamhní (seolfaidh an chéad teachtaireacht eile na comharthaí ionchuir iomlána arís)."
     changed_reloading: "🔄 Athraíodh cumraíocht freastalaí MCP — ag athlódáil ceangail..."
   plugin:
     command_error: "Earráid ordú breiseáin: {error}"
@@ -3320,7 +3295,7 @@ cli:
     timed_out: "Chuaigh an t-ordú gasta thar am (30s)"
     error: "Earráid ordú gasta: {error}"
   reload_mcp:
-    title: "⚠️  /reload-mcp — Rabhadh: taisce leid á cur ar neamhní"
+    title: "⚠️  /reload mcp — Rabhadh: taisce leid á cur ar neamhní"
     detail: "Athchruthaíonn athlódáil freastalaithe MCP an tacar uirlisí don seisiún seo agus\ncuireann sé taisce leid an tsoláthraí ar neamhní. Seolfaidh an chéad teachtaireacht eile\nna comharthaí ionchuir iomlána arís (féadann sé a bheith costasach ar shamhlacha le\ncomhthéacs fada nó réasúnaíocht ard)."
     choice_once: "Ceadaigh Uair Amháin"
     choice_once_hint: "athlódáil anois"
@@ -3329,7 +3304,7 @@ cli:
     choice_cancel: "Cealaigh"
     choice_cancel_hint: "fág uirlisí MCP gan athrú"
     unchanged: "Uirlisí MCP gan athrú."
-    always_msg: "🔒 Rithfear glaonna /reload-mcp amach anseo gan dearbhú."
+    always_msg: "🔒 Rithfear glaonna /reload mcp amach anseo gan dearbhú."
     once_verb: "ag athlódáil"
     reloading: "🔄 Ag athlódáil freastalaithe MCP..."
     reconnected: "♻️  Athcheanglaithe: {names}"
@@ -3390,6 +3365,7 @@ cli:
     label_current_context: "Comhthéacs reatha:"
     label_messages: "Teachtaireachtaí:"
     label_compressions: "Dlúthuithe:"
+    label_prompt_cache: "Taisce an phrompa:"
   verbose:
     label_off: "Dul chun cinn uirlise: AS"
     detail_off: "mód ciúin, an freagra deiridh amháin."
@@ -3399,6 +3375,7 @@ cli:
     detail_all: "taispeáin gach glao uirlise."
     label_verbose: "Dul chun cinn uirlise: BÉALSCAOILTE"
     detail_verbose: "argóintí iomlána, torthaí, agus bloic smaointeoireachta."
+    usage: "Úsáid: /verbose [off|new|all|verbose] · /verbose focus [on|off|status]"
   whoami:
     you_label: "Tusa:"
     you_value: "cli (teirminéal logánta)"
@@ -3637,7 +3614,7 @@ tips:
   t022: "Ceanglaíonn /browser connect uirlisí brabhsálaí le do bhrabhsálaí de chlann Chromium atá ag rith, trí CDP."
   t023: "Liostaíonn /plugins na breiseáin shuiteáilte agus a stádas."
   t024: "Bainistíonn /cron tascanna sceidealta — socraigh leideanna athfhillteacha le seachadadh chuig ardán ar bith."
-  t025: "Athlódálann /reload-mcp cumraíocht na bhfreastalaithe MCP go beo gan atosú."
+  t025: "Athlódálann /reload mcp cumraíocht na bhfreastalaithe MCP go beo gan atosú."
   t026: "Taispeánann /usage úsáid comharthaí, miondealú costais, agus fad an tseisiúin."
   t027: "Taispeánann /insights anailísíocht úsáide don 30 lá is déanaí."
   t028: "Seiceálann /paste do ghearrthaisce le haghaidh íomhá agus ceanglaíonn í le do chéad teachtaireacht eile."
@@ -3898,7 +3875,7 @@ tips:
   t283: "Coinníonn coraintín na scileanna ag ~/.hermes/skills/.hub/quarantine/ scileanna atá ag fanacht le hathbhreithniú slándála."
   t284: "Instealann /steer <leid> nóta tar éis an chéad ghlao uirlise eile — tabhair sá sa treo i lár taisc gan cur isteach."
   t285: "Socraíonn /goal <text> cuspóir seasta lúb Ralph — leanann Hermes ar aghaidh go huathoibríoch seal i ndiaidh seala go dtí go ndeir moltóir go bhfuil sé déanta."
-  t286: "Sábhálann /snapshot create [label] roghchóip iomlán de staid chumraíocht Hermes; filleann /snapshot restore <id> uirthi níos déanaí."
+  t286: "Sábhálann /backup snapshot create [label] roghchóip iomlán de staid chumraíocht Hermes; filleann /backup snapshot restore <id> uirthi níos déanaí."
   t287: "Cóipeálann /copy [N] freagra is déanaí an chúntóra chuig do ghearrthaisce, nó an Nú ceann ón deireadh le huimhir."
   t288: "Forchuireann /redraw athphéinteáil iomlán ar an UI, rud a réitíonn síobadh teirminéil tar éis athrú méide tmux nó iarsmaí roghnaithe luiche."
   t289: "Taispeánann /agents (ailias /tasks) gníomhairí gníomhacha agus tascanna cúlra atá ag rith ar fud an tseisiúin reatha."
@@ -3956,7 +3933,7 @@ tips:
   t341: "Leathanaíonn /commands an liosta iomlán d'orduithe slaise + scileanna suiteáilte — úsáideach ar ardáin gan comhlánú táib."
   t342: "Liostaíonn /toolsets gach tacar uirlisí atá ar fáil ionas go mbeidh a fhios agat cad a ghlacann -t/--toolsets leis."
   t343: "Scoránaíonn /voice tts mód TTS amháin — freagraíonn an gníomhaire os ard ach clóscríobhann tú do leideanna fós."
-  t344: "Athscanann /reload-skills ~/.hermes/skills/ ionas go dtagann scileanna drop-in chun cinn gan an seisiún a atosú."
+  t344: "Athscanann /reload skills ~/.hermes/skills/ ionas go dtagann scileanna drop-in chun cinn gan an seisiún a atosú."
   t345: "Roghnaíonn /indicator kaomoji|emoji|unicode|ascii stíl an táscaire gnóthach TUI a thaispeántar le linn rití gníomhaire."
   t346: "Uaslódálann /debug upload achoimre (leaganacha, eochracha cumraíochta, comhaireamh earráidí; gan téacs loga) agus filleann nasc inroinnte — oibríonn sé sa chomhrá freisin."
   t347: "Is é hermes -z \"<prompt>\" an aon-uaire is glaine: an freagra deiridh ar stdout, gan aon rud eile — foirfe le haghaidh píopála i scripteanna."
@@ -4028,3 +4005,8 @@ shared:
   undo_rollback:
     list: "↶ Comhaid a athraíodh sna seal a cealaíodh: {files}. Rith /rollback chun seicphointí a liostú agus ceann a athchóiriú."
     more: "+{count} eile"
+commands:
+  retired: "Is é `/{new}` atá in ionad `/{old}` anois."
+  platforms_messaging_only: "Oibríonn `/platforms {action}` ar oiriúnaitheoir geata atá ag rith: seol é ó chomhrá teachtaireachtaí."
+  backup_usage: "Úsáid: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — pictiúir staide de chumraíocht Hermes\n/backup export [profile] [-o output.tar.gz] — easpórtáil próifíl go cartlann inroinnte\n/backup import <archive.tar.gz> [--name <name>] — iompórtáil cartlann próifíle roinnte mar phróifíl nua"
+  reload_usage: "Úsáid: /reload <mcp|skills>\n/reload mcp — Athlódáil freastalaithe MCP ón gcumraíocht\n/reload skills — Athscan ~/.hermes/skills/ do scileanna nuashuiteáilte nó bainte"

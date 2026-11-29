@@ -55,7 +55,7 @@ def _approval_gate_on(key: str) -> bool:
 
 def _gated_confirm(self, command, key, *, title, detail, choices, unchanged, always_msg, once_verb=None,
                    persist_failed_msg=None):
-    """Shared once/always/cancel confirm behind ``approvals.<key>`` (destructive slash, /reload-mcp).
+    """Shared once/always/cancel confirm behind ``approvals.<key>`` (destructive slash, /reload mcp).
 
     Returns ``"once"`` without prompting when the gate is off; ``None`` on cancel / no input /
     unrecognized answer (already reported to the user). Picking "always" persists the opt-out.

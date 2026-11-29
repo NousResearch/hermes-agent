@@ -1248,7 +1248,7 @@ class GoalManager:
         """Public helper for the /subgoal slash command."""
         if self._state is None:
             return "(no active goal)"
-        return self._state.render_subgoals_block() or "(no subgoals — use /subgoal <text> to add criteria)"
+        return self._state.render_subgoals_block() or "(no subgoals — use /goal add <criterion> to add criteria)"
 
     # --- /goal gate quality gates ---------------------------------------
 

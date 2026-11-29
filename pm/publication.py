@@ -48,16 +48,33 @@ class SelectionChanged(ValueError):
     caller re-reads the selection and proposes again (nothing was published)."""
 
 
+# config.yaml bytes -> their projection: every publication snapshots every home's selection twice, so a pass of
+# one or two requests per home re-parsed each unchanged config.yaml O(homes) times.
+_PROJECTIONS: dict[bytes, bytes] = {}
+_PROJECTIONS_MAX = 4096
+
+
 def selection_projection(data: bytes | None) -> bytes | None:
     """The part of a config.yaml document the plugin selection and dependency build read: the whole
     ``plugins`` section and ``memory.provider``. Every other key (a dashboard prompt's answer, a
     model switch) leaves it unchanged, so such an edit never refuses a publication. A document that
     does not parse as a mapping projects to its bytes: any change to it counts."""
+    if data is None:
+        return None
+    projection = _PROJECTIONS.get(data)
+    if projection is None:
+        projection = _project(data)
+        if len(_PROJECTIONS) >= _PROJECTIONS_MAX:
+            _PROJECTIONS.clear()
+        _PROJECTIONS[data] = projection
+    return projection
+
+
+def _project(data: bytes) -> bytes:
+    """:func:`selection_projection` of *data*, parsed."""
     from hermes_yaml import safe_load
     from ruamel.yaml.error import YAMLError
 
-    if data is None:
-        return None
     try:
         config = safe_load(data.decode("utf-8-sig"))
     except (UnicodeError, YAMLError):

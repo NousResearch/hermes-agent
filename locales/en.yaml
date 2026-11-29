@@ -143,8 +143,8 @@ gateway:
     default_desc: "Skill command"
     none: "No commands available."
     header: "📚 **Commands** ({total} total, page {page}/{total_pages})"
-    nav_prev: "`/commands {page}` ← prev"
-    nav_next: "next → `/commands {page}`"
+    nav_prev: "`/{command} {page}` ← prev"
+    nav_next: "next → `/{command} {page}`"
     out_of_range: "_(Requested page {requested} was out of range, showing page {page}.)_"
   compress:
     not_enough: "Not enough conversation to compress (need at least 4 messages)."
@@ -221,7 +221,7 @@ gateway:
   help:
     header: "📖 **Hermes Commands**\n"
     skill_header: "\n⚡ **Skill Commands** ({count} active):"
-    more_use_commands: "\n... and {count} more. Use `/commands` for the full paginated list."
+    more_use_commands: "\n... and {count} more. Use `/help 1` for the full paginated list."
   insights:
     invalid_days: "Invalid --days value: {value}"
     error: "Error generating insights: {error}"
@@ -312,9 +312,9 @@ gateway:
     more_lines: "\n_... ({count} more lines)_"
     block: "💭 **Reasoning:**\n```\n{reasoning}\n```\n\n{response}"
   reload_mcp:
-    cancelled: "🟡 /reload-mcp cancelled. MCP tools unchanged."
-    always_followup: "ℹ️ Future `/reload-mcp` calls will run without confirmation. Re-enable via `approvals.mcp_reload_confirm: true` in config.yaml."
-    confirm_prompt: "⚠️ **Confirm /reload-mcp**\n\nReloading MCP servers rebuilds the tool set for this session and **invalidates the provider prompt cache** — the next message will re-send full input tokens.  On long-context or high-reasoning models this can be expensive.\n\nChoose:\n• **Approve Once** — reload now\n• **Always Approve** — reload now and silence this prompt permanently\n• **Cancel** — leave MCP tools unchanged\n\n_Text fallback: reply `/approve`, `/always`, or `/cancel`._"
+    cancelled: "🟡 /reload mcp cancelled. MCP tools unchanged."
+    always_followup: "ℹ️ Future `/reload mcp` calls will run without confirmation. Re-enable via `approvals.mcp_reload_confirm: true` in config.yaml."
+    confirm_prompt: "⚠️ **Confirm /reload mcp**\n\nReloading MCP servers rebuilds the tool set for this session and **invalidates the provider prompt cache** — the next message will re-send full input tokens.  On long-context or high-reasoning models this can be expensive.\n\nChoose:\n• **Approve Once** — reload now\n• **Always Approve** — reload now and silence this prompt permanently\n• **Cancel** — leave MCP tools unchanged\n\n_Text fallback: reply `/approve`, `/always`, or `/cancel`._"
     header: "🔄 **MCP Servers Reloaded**\n"
     reconnected: "♻️ Reconnected: {names}"
     added: "➕ Added: {names}"
@@ -390,6 +390,11 @@ gateway:
     more_untracked: "\n... and {count} more"
     untracked_label: "**Untracked:**"
     truncated_note: "\n... (truncated — {lines} lines total; use /diff --stat for a summary)"
+  mute:
+    unmuted: "🔊 Unmuted — I'm listening to this chat again."
+    usage: "Usage: `/mute [duration]` — e.g. `/mute`, `/mute 30m`, `/mute 2h`."
+    muted_timed: "🔇 Muted for {remaining}. I'll ignore messages in this chat until then — slash commands still work, and `/mute` again lifts it early."
+    muted_indefinite: "🔇 Muted. I'll ignore messages in this chat until you send `/mute` again — slash commands still work."
   set_home:
     save_failed: "Failed to save home channel: {error}"
     success: "✅ Home channel set to **{name}** (ID: {chat_id}).\nCron jobs and cross-platform messages will be delivered here."
@@ -483,6 +488,7 @@ gateway:
     stopped: "⚡ Stopped. You can continue this session."
     no_active: "No active task to stop."
     force_stopped_pending: "⚡ Force-stopped. The agent was still starting — session unlocked."
+    processes_stopped: "Also stopped {count} background process(es) this chat started."
   title:
     db_unavailable: "Session database not available."
     warn_prefix: "⚠️ {error}"
@@ -563,6 +569,9 @@ gateway:
     label_cost_included: "Cost: included"
     label_context: "Context: {used} / {total} ({pct}%)"
     label_compressions: "Compressions: {count}"
+    label_prompt_cache: "Prompt cache: {state}"
+    cache_live: "live, {remaining} left (until {until})"
+    cache_cold: "cold (the next message re-processes the full prompt)"
     breakdown_header: "🧩 **Context breakdown** _(estimated)_"
     breakdown_line: "• {label}: ~{count} ({pct}%)"
     breakdown_cat_system_prompt: "System prompt"
@@ -591,6 +600,7 @@ gateway:
     mode_log: "⚙️ Tool progress: **LOG** — silent in chat; tool calls written to ~/.hermes/logs/tool_calls.log."
     saved_suffix: "_(saved for **{platform}** — takes effect on next message)_"
     save_failed: "_(could not save to config: {error})_"
+    usage: "Usage: `/verbose` cycles tool progress; `/verbose {modes}` sets it."
   voice:
     enabled_voice_only: "Voice mode enabled.\nI'll reply with voice when you send voice messages.\nUse /voice tts to get voice replies for all messages."
     disabled_text: "Voice mode disabled. Text-only replies."
@@ -924,19 +934,19 @@ gateway:
     tier_user: "Tier: user\nSlash commands you can run: {commands}"
 
   platform:
-    usage: "Usage: /platform <list|pause|resume> [name]\n  /platform list — show platform status\n  /platform pause <name> — stop retrying a failing platform\n  /platform resume <name> — re-queue a paused platform"
+    usage: "Usage: /platforms <list|pause|resume> [name]\n  /platforms list — show platform status\n  /platforms pause <name> — stop retrying a failing platform\n  /platforms resume <name> — re-queue a paused platform"
     header: "**Gateway platforms**"
     connected: "Connected: {platforms}"
     reason_default: "paused"
-    reason_manual: "paused via /platform pause"
-    item_paused: "  · {name} — PAUSED ({reason}). Resume with `/platform resume {name}`."
+    reason_manual: "paused via /platforms pause"
+    item_paused: "  · {name} — PAUSED ({reason}). Resume with `/platforms resume {name}`."
     item_retrying: "  · {name} — retrying (attempt {attempts})"
     none_failed: "Failed/paused: (none)"
-    usage_action: "Usage: /platform {action} <name>"
+    usage_action: "Usage: /platforms {action} <name>"
     unknown: "Unknown platform: {name}"
     not_queued_pause: "{name} is not in the retry queue (it's either connected or not enabled)."
     already_paused: "{name} is already paused."
-    paused: "✓ {name} paused. Resume with `/platform resume {name}` or `hermes gateway restart` to reset."
+    paused: "✓ {name} paused. Resume with `/platforms resume {name}` or `hermes gateway restart` to reset."
     not_queued_resume: "{name} is not in the retry queue — nothing to resume."
     already_retrying: "{name} is already retrying — no resume needed."
     resumed: "✓ {name} resumed — retrying on next watcher tick."
@@ -1010,7 +1020,12 @@ gateway:
     failed: "Error exporting session: {error}"
 
   sessions:
-    usage_search: "Usage: `/sessions search <query>`"
+    usage_search: "Usage: `/resume search <query>`"
+    listing_empty: "No sessions found.\nUse `/title My Session` to name this chat, or `/resume full` to include unnamed sessions."
+    listing_current: "(current)"
+    listing_footer_pick: "Resume: `{command} 1` (a number above), `/resume <title>` or `/resume <session id>`."
+    listing_footer_ids: "Resume: `/resume <title>` or `/resume <session id>`."
+    listing_footer_more: "More: `/resume all`, `/resume full`, `/resume search <query>`."
     all_requires_admin: "_Note: `all` (cross-chat listing) requires a configured admin; showing this chat's sessions only._"
     title_matching: "Sessions matching “{query}”"
     title_all: "Sessions"
@@ -1020,6 +1035,10 @@ gateway:
     config_load_failed: "❌ Could not load config: {error}"
 
   topup:
+    billing_usage: "Usage: /billing [topup|upgrade]"
+    upgrade_link: "Change your plan on the portal: {url}"
+    billing_unreachable: "Could not reach the billing service — check your connection, then retry."
+    team_account: "This account is on {org}. Teams share one balance · use /billing topup to add funds."
     header: "💳 **Nous balance**"
     portal_link: "Manage billing on the portal: {url}"
     hint: "Top up and manage billing in the browser — your balance updates here after."
@@ -1068,8 +1087,6 @@ platform:
       file_failed: "⚠️ Couldn't deliver the file attachment ({name})."
       attachment_failed: "⚠️ Couldn't deliver the attachment."
 
-  weixin:
-    voice_as_attachment: "[voice message as attachment]"
   signal:
     batch_pacing_notice: "(More images coming — pausing ~{wait} for Signal rate limit, batch {batch}/{total}.)"
     wait_seconds: "{count}s"
@@ -1197,6 +1214,8 @@ platform:
         description: "Show available commands"
       insights:
         arg_days: "Number of days to analyze (default: 7)"
+      reload:
+        arg_target: "What to reload"
       reload_skills:
         description: "Re-scan ~/.hermes/skills/ for new or removed skills"
       voice:
@@ -1469,35 +1488,6 @@ platform:
       unauthorized: "Only an authorized Matrix user can use these controls."
       not_requester: "Only the user who requested this action can use these controls."
 
-  feishu:
-    clarify:
-      title: "Hermes needs your input"
-      other: "✏️ Other (type answer)"
-      awaiting_typed: "Awaiting typed response from {user}…"
-    picker:
-      apply_error: "Error applying selection: {error}"
-    approval:
-      # Feishu keeps shorter button words than the shared card (emoji prefixes are added in code).
-      action_session: "Session"
-      action_always: "Always"
-      resolved_once: "Approved once"
-      resolved_session: "Approved for session"
-      resolved_always: "Approved permanently"
-      resolved_deny: "Denied"
-      resolved_fallback: "Resolved"
-      resolved_by_user: "{icon} **{label}** by {user}"
-    update_prompt:
-      title: "☤ Update Needs Your Input"
-      default_hint: "\n\nDefault: `{default}`"
-      answer_yes: "✓ Yes"
-      answer_no: "✗ No"
-      word_yes: "Yes"
-      word_no: "No"
-      answered_title: "{icon} Update prompt answered: {answer}"
-      answered_by: "Answered by **{user}**"
-    media:
-      gif_downgraded: "[GIF downgraded to file]"
-      gif_downgraded_caption: "[GIF downgraded to file]\n{caption}"
 
   google_chat:
     clarify:
@@ -1560,24 +1550,9 @@ platform:
     standalone:
       attachments_not_deliverable: "[{count} attachment(s) generated; not deliverable from cron]"
 
-  wecom:
-    media:
-      # Shipped in Chinese before i18n; zh.yaml keeps that original text.
-      kind_image: "Image"
-      kind_video: "Video"
-      kind_voice: "Voice message"
-      file_too_large: "File size {size_mb}MB exceeds WeCom's 20MB limit and cannot be sent. Try compressing the file or reducing its size."
-      voice_format_downgraded: "Voice format {content_type} is not supported (WeCom only accepts AMR); sent as a file instead."
-      size_downgraded: "{label} size {size_mb}MB exceeds the {cap} limit; sent as a file instead."
-
   email:
     image_line: "Image: {url}"
     standalone_subject: "Hermes Agent"
-
-  dingtalk:
-    emotion:
-      thinking: "🤔Thinking"
-      done: "🥳Done"
 
   irc:
     quit_message: "Hermes Agent shutting down"
@@ -1656,14 +1631,8 @@ slash:
     description: "Compress conversation context (add 'here [N]' to keep recent N turns; --preview shows what would happen)"
   rollback:
     description: "List or restore filesystem checkpoints (restores keep your hand-edits; --all overrides)"
-  snapshot:
-    description: "Create or restore state snapshots of Hermes config/state"
-  export:
-    description: "Export a profile (config, skills, theme) to a shareable archive"
-  import:
-    description: "Import a shared profile archive as a new profile"
   stop:
-    description: "Kill all running background processes"
+    description: "Interrupt the running turn and stop this session's background subagents and processes"
   discard:
     description: "Drop a turn lost when Hermes restarted so this chat's queue runs again"
   pause:
@@ -1777,11 +1746,7 @@ slash:
   kanban:
     description: "Multi-profile collaboration board (tasks, links, comments)"
   reload:
-    description: "Reload .env variables into the running session"
-  reload-mcp:
-    description: "Reload MCP servers from config"
-  reload-skills:
-    description: "Re-scan ~/.hermes/skills/ for newly installed or removed skills"
+    description: "Reload .env, MCP servers (mcp) or skills (skills)"
   browser:
     description: "Connect browser tools to your live Chromium-family browser via CDP"
   plugins:
@@ -1802,10 +1767,12 @@ slash:
     description: "Sign in with a Nous account (keeps your connectors)"
   topup:
     description: "Show your Nous balance and manage billing on the portal"
+  backup:
+    description: "State snapshots and shareable profile archives (snapshot, export, import)"
+  billing:
+    description: "Your Nous balance and plan; `topup` adds credits, `upgrade` changes your plan"
   platforms:
-    description: "Show gateway/messaging platform status"
-  platform:
-    description: "Pause, resume, or list a failing gateway platform"
+    description: "Show messaging platform status; pause or resume a failing platform's reconnects"
   copy:
     description: "Copy the last assistant response to clipboard"
   paste:
@@ -1849,7 +1816,8 @@ cli:
     placeholder_busy_interrupt: "type to redirect this turn · Tab queues it for after"
     placeholder_busy_queue: "type to queue a message for after this turn"
   billing:
-    # shared helpers (/topup + /subscription)
+    subcommand_usage: "Usage: /billing [topup|upgrade]"
+    # shared helpers (/billing topup + /billing upgrade)
     load_failed: "{label}: {error}"
     load_failed_label: "Couldn't load billing"
     not_logged_in: "Not logged into Nous Portal."
@@ -1883,9 +1851,9 @@ cli:
     # /usage balance block
     renews_suffix: " · renews {date}"
     plan_line: "Plan: {plan}{renews}"
-    free_models_only_hint: "> Free · free models only. Run /subscription to reach paid models."
-    low_balance_usage: "! Low balance · {amount} left. Run /topup or /subscription."
-    usage_cta: "Run /subscription to change plan · /topup to add to your balance"
+    free_models_only_hint: "> Free · free models only. Run /billing upgrade to reach paid models."
+    low_balance_usage: "! Low balance · {amount} left. Run /billing topup or /billing upgrade."
+    usage_cta: "Run /billing upgrade to change plan · /billing topup to add to your balance"
     # shared modal rows
     choice_cancel: "Cancel"
     choice_back: "Back"
@@ -1895,7 +1863,7 @@ cli:
     desc_do_not_charge: "do not charge"
     choice_manage_on_portal: "Manage on portal"
     desc_open_billing_page: "open the billing page in your browser"
-    # /topup overview (screen 1)
+    # /billing topup overview (screen 1)
     topup_header: "Top up · balance {balance}"
     topup_title: "Top up your balance"
     auto_reload_on_line: "Auto-reload: on — below {threshold} → reload to {reload_to}"
@@ -1990,17 +1958,17 @@ cli:
     monthly_cap_reached: "🔴 Monthly spend cap reached."
     try_again_in_min: " (try again in ~{minutes} min)"
     too_many_charges: "🟡 Too many charges right now{mins}. This isn't a payment failure."
-    remote_spending_needs_approval: "🔴 Remote Spending needs approval — run /topup to allow it, then retry."
+    remote_spending_needs_approval: "🔴 Remote Spending needs approval — run /billing topup to allow it, then retry."
     # step-up (Remote Spending) during a charge
     your_topup: "your top-up"
     charge_stepup_explain: "To charge from this terminal, allow Remote Spending once. It opens your browser to authorize, then {amount} picks up right here."
     charge_stepup_noninteractive: "Run `hermes portal` and allow Remote Spending, then retry."
-    charge_stepup_declined: "No charge made. Run /topup when you want to allow Remote Spending."
+    charge_stepup_declined: "No charge made. Run /billing topup when you want to allow Remote Spending."
     charge_stepup_not_granted: "Couldn't allow Remote Spending — an org admin or owner has to approve it. Your card was not charged."
-    allowed_but_org_off: "Remote Spending is allowed for this terminal, but it's still off for this org. A billing admin can turn it on from the portal's Hermes Agent page, then run /topup again."
+    allowed_but_org_off: "Remote Spending is allowed for this terminal, but it's still off for this org. A billing admin can turn it on from the portal's Hermes Agent page, then run /billing topup again."
     allowed_no_card: "Remote Spending allowed — but there's no card on file yet."
     topup_on_portal_to_continue: "Top up and manage billing on the portal to continue."
-    allowed_run_topup: "Remote Spending allowed. Run /topup to continue."
+    allowed_run_topup: "Remote Spending allowed. Run /billing topup to continue."
     choice_resume_topup: "Resume {amount} top-up"
     desc_resume_topup: "finish the held purchase"
     resume_topup_title: "Resume your top-up"
@@ -2041,7 +2009,7 @@ cli:
     load_failed_label: "Could not load subscription"
     team_header: "Team subscription"
     a_team_org: "a team org"
-    team_connected: "This terminal is connected to {org}. Teams run on a shared balance · use /topup to add funds."
+    team_connected: "This terminal is connected to {org}. Teams run on a shared balance · use /billing topup to add funds."
     personal_note: "Personal subscriptions live on your personal account."
     # overview status line
     your_plan: "your plan"
@@ -2063,7 +2031,7 @@ cli:
     low_balance: "! Low balance · {amount} left. Top up or upgrade before a mid-run cutoff."
     plan_changes_need_admin: "Plan changes need an org admin/owner."
     manage_url_line: "Manage your subscription: {url}"
-    open_then_rerun: "Open it in your browser, then re-run /subscription."
+    open_then_rerun: "Open it in your browser, then re-run /billing upgrade."
     # free catalog
     start_subscription: "Start a subscription"
     choose_plan: "Choose a plan"
@@ -2073,7 +2041,7 @@ cli:
     cancelled_no_plan_started: "🟡 Cancelled. No plan started."
     opening_portal_to_start: "Opening the portal to start {plan}…"
     open_url_to_start: "Open this URL to start {plan}: {url}"
-    finish_in_browser: "Finish in your browser, then re-run /subscription."
+    finish_in_browser: "Finish in your browser, then re-run /billing upgrade."
     # portal hand-off
     manage_your_subscription: "Manage your subscription"
     desc_open_subscription_page: "open the subscription page in your browser"
@@ -2135,14 +2103,14 @@ cli:
     pending_scheduled: "Scheduled — your plan doesn't change today. You keep it until the end of the billing period, then it switches."
     pending_cancel_scheduled: "Scheduled — your plan stays active until the end of the billing period, then it cancels. Nothing changes today."
     pending_resumed: "Undone — you stay on your current plan."
-    rerun_to_review: "Re-run /subscription anytime to review it."
+    rerun_to_review: "Re-run /billing upgrade anytime to review it."
     stepup_explain: "To change your plan from the terminal, allow Remote Spending once. It opens your browser to authorize, then your change picks up right here."
-    stepup_noninteractive: "Run `hermes portal` and allow Remote Spending, then re-run /subscription."
+    stepup_noninteractive: "Run `hermes portal` and allow Remote Spending, then re-run /billing upgrade."
     stepup_declined: "No change made. Allow Remote Spending when you're ready."
     stepup_not_granted: "Couldn't allow Remote Spending — an org admin or owner has to approve it for this org."
     remote_spending_not_allowed_yet: "🟡 Remote Spending isn't allowed yet. Allow it, then retry."
     upgrade_ambiguous: "🟡 Couldn't confirm the upgrade — your card may or may not have been charged."
-    rerun_to_check_plan: "Re-run /subscription to check your plan before trying again."
+    rerun_to_check_plan: "Re-run /billing upgrade to check your plan before trying again."
 
   model:
     # /model switch summary (labels shared with the gateway live under gateway.model.*)
@@ -2671,7 +2639,7 @@ cli:
     delivering_leftover_steer: "⏩ Delivering leftover /steer as next turn: '{preview}'"
     reasoning_label: "Reasoning"
     reasoning_more_lines: "... ({count} more lines — /reasoning full to show)"
-    billing_cta_nous: "Run [bold]/topup[/] to add credits, or [bold]/subscription[/] to change plan."
+    billing_cta_nous: "Run [bold]/billing topup[/] to add credits, or [bold]/billing upgrade[/] to change plan."
     billing_cta_provider: "Add credits with {provider}"
     your_provider: "your provider"
     billing_cta_switch: "Or switch providers with [bold]/model <model> --provider <provider>[/]."
@@ -2783,6 +2751,8 @@ cli:
     ctx_fallback: " fallback"
     ctx_unknown: "ctx --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● live"
+    cache_cold: "○ cold"
     stash_header_one: "📌 Stash ({count} item)"
     stash_header_other: "📌 Stash ({count} items)"
     stash_footer: "↑↓ Enter=restore  D=delete  Esc"
@@ -2928,9 +2898,9 @@ cli:
       chat_turn_undone: "Chat turn undone to match restored file state."
     snapshot:
       unknown_subcommand: "Unknown subcommand: {subcommand}"
-      usage: "Usage: /snapshot [list|create [label]|restore <id>|prune [N]]"
+      usage: "Usage: /backup snapshot [list|create [label]|restore <id>|prune [N]]"
       none_yet: "No state snapshots yet."
-      create_hint: "Create one: /snapshot create [label]"
+      create_hint: "Create one: /backup snapshot create [label]"
       list_header: "State snapshots ({dir}/state-snapshots/):"
       col_num: "#"
       col_id: "ID"
@@ -2939,21 +2909,21 @@ cli:
       col_label: "Label"
       created: "Snapshot created: {snapshot_id}"
       nothing_to_snapshot: "No state files found to snapshot."
-      usage_restore: "Usage: /snapshot restore <snapshot-id>"
+      usage_restore: "Usage: /backup snapshot restore <snapshot-id>"
       most_recent: "Most recent: {snapshot_id}"
       invalid_number: "Invalid snapshot number. Use 1-{max}."
       restored: "Restored state from: {snapshot_id}"
       restart_recommended: "Restart recommended for gateway/dashboard processes to pick up state.db changes."
       not_found: "Snapshot not found: {snapshot_id}"
       restore_incomplete: "Snapshot {snapshot_id} was not fully restored; some files were refused (see logs)"
-      usage_prune: "Usage: /snapshot prune [keep-count]"
+      usage_prune: "Usage: /backup snapshot prune [keep-count]"
       pruned: "Pruned {deleted} old snapshot(s) (keeping {keep})."
     export:
-      usage: "Usage: /export [profile] [-o output.tar.gz]"
+      usage: "Usage: /backup export [profile] [-o output.tar.gz]"
       exported: "✓ Exported '{name}' to {path}"
-      share_hint: "Share it: the other user runs /import or `hermes profile import <archive>`."
+      share_hint: "Share it: the other user runs /backup import or `hermes profile import <archive>`."
     import:
-      usage: "Usage: /import <archive.tar.gz> [--name <name>]"
+      usage: "Usage: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ Imported profile '{name}' at {path}"
       wrapper_created: "Wrapper created: {path}"
       use_it: "Use it: hermes -p {name}"
@@ -3039,7 +3009,7 @@ cli:
       resumed_other: "↻ Resumed session {session_id}{title} ({count} user messages, {total} total)"
       resumed_empty: "↻ Resumed session {session_id}{title} — no messages, starting fresh."
       not_found: "Session not found: {target}"
-      not_found_hint: "Use /sessions or `hermes sessions list` to see available sessions."
+      not_found_hint: "Use /resume or `hermes sessions list` to see available sessions."
       compressed_redirect: "Session {session_id} was compressed into {resolved_id}; resuming the descendant with your transcript."
     sessions:
       none_yet: "(._.) No previous sessions yet."
@@ -3319,6 +3289,7 @@ cli:
     type_help: "Type /help for the full list."
     ambiguous: "Ambiguous command: {command}"
     did_you_mean_many: "Did you mean: {candidates}?"
+    messaging_only: "{command} runs in messaging chats (Telegram, Discord, Slack, …), not in the CLI — nothing was sent."
   config:
     title: "(^_^) Configuration"
     loaded: "(loaded)"
@@ -3410,7 +3381,7 @@ cli:
   mcp_watch:
     changed_reload_skipped: "🔄 MCP server config changed — reload skipped (auto-reload disabled)."
     not_applied_run: "New settings are NOT applied yet. To apply them now, run:"
-    cache_note: "⚠️  Note: /reload-mcp rebuilds the tool set and invalidates the provider prompt cache (next message re-sends full input tokens)."
+    cache_note: "⚠️  Note: /reload mcp rebuilds the tool set and invalidates the provider prompt cache (next message re-sends full input tokens)."
     changed_reloading: "🔄 MCP server config changed — reloading connections..."
   plugin:
     command_error: "Plugin command error: {error}"
@@ -3422,7 +3393,7 @@ cli:
     timed_out: "Quick command timed out (30s)"
     error: "Quick command error: {error}"
   reload_mcp:
-    title: "⚠️  /reload-mcp — Prompt cache invalidation warning"
+    title: "⚠️  /reload mcp — Prompt cache invalidation warning"
     detail: "Reloading MCP servers rebuilds the tool set for this session and\ninvalidates the provider prompt cache. The next message will\nre-send full input tokens (can be expensive on long-context or\nhigh-reasoning models)."
     choice_once: "Approve Once"
     choice_once_hint: "reload now"
@@ -3431,7 +3402,7 @@ cli:
     choice_cancel: "Cancel"
     choice_cancel_hint: "leave MCP tools unchanged"
     unchanged: "MCP tools unchanged."
-    always_msg: "🔒 Future /reload-mcp calls will run without confirmation."
+    always_msg: "🔒 Future /reload mcp calls will run without confirmation."
     once_verb: "reloading"
     reloading: "🔄 Reloading MCP servers..."
     reconnected: "♻️  Reconnected: {names}"
@@ -3492,6 +3463,7 @@ cli:
     label_current_context: "Current context:"
     label_messages: "Messages:"
     label_compressions: "Compressions:"
+    label_prompt_cache: "Prompt cache:"
   verbose:
     label_off: "Tool progress: OFF"
     detail_off: "silent mode, just the final response."
@@ -3501,6 +3473,7 @@ cli:
     detail_all: "show every tool call."
     label_verbose: "Tool progress: VERBOSE"
     detail_verbose: "full args, results, and think blocks."
+    usage: "Usage: /verbose [off|new|all|verbose] · /verbose focus [on|off|status]"
   whoami:
     you_label: "You:"
     you_value: "cli (local terminal)"
@@ -3752,7 +3725,7 @@ tips:
   t022: "/browser connect attaches browser tools to your running Chromium-family browser via CDP."
   t023: "/plugins lists installed plugins and their status."
   t024: "/cron manages scheduled tasks — set up recurring prompts with delivery to any platform."
-  t025: "/reload-mcp hot-reloads MCP server configuration without restarting."
+  t025: "/reload mcp hot-reloads MCP server configuration without restarting."
   t026: "/usage shows token usage, cost breakdown, and session duration."
   t027: "/insights shows usage analytics for the last 30 days."
   t028: "/paste checks your clipboard for an image and attaches it to your next message."
@@ -4013,7 +3986,7 @@ tips:
   t283: "The skills quarantine at ~/.hermes/skills/.hub/quarantine/ holds skills pending security review."
   t284: "/steer <prompt> injects a note after the next tool call — nudge direction mid-task without interrupting."
   t285: "/goal <text> sets a standing Ralph-loop objective — Hermes auto-continues turn after turn until a judge says done."
-  t286: "/snapshot create [label] saves a full state snapshot of Hermes config; /snapshot restore <id> reverts later."
+  t286: "/backup snapshot create [label] saves a full state snapshot of Hermes config; /backup snapshot restore <id> reverts later."
   t287: "/copy [N] copies the last assistant response to your clipboard, or the Nth-from-last with a number."
   t288: "/redraw forces a full UI repaint, fixing terminal drift after tmux resize or mouse selection artifacts."
   t289: "/agents (alias /tasks) shows active agents and running background tasks across the current session."
@@ -4071,7 +4044,7 @@ tips:
   t341: "/commands paginates the full slash-command + installed-skill list — useful on platforms without tab completion."
   t342: "/toolsets lists every available toolset so you know what -t/--toolsets accepts."
   t343: "/voice tts toggles TTS-only mode — agent replies out loud but you still type your prompts."
-  t344: "/reload-skills re-scans ~/.hermes/skills/ so drop-in skills appear without restarting the session."
+  t344: "/reload skills re-scans ~/.hermes/skills/ so drop-in skills appear without restarting the session."
   t345: "/indicator kaomoji|emoji|unicode|ascii picks the TUI busy-indicator style shown during agent runs."
   t346: "/debug upload uploads a summary (versions, config keys, error counts; no log text) and returns a shareable link — works in chat too."
   t347: "hermes -z \"<prompt>\" is the purest one-shot: final answer on stdout, nothing else — ideal for piping in scripts."
@@ -4144,3 +4117,8 @@ shared:
   undo_rollback:
     list: "↶ Files changed in the undone turns: {files}. Run /rollback to see checkpoints and restore them."
     more: "+{count} more"
+commands:
+  retired: "`/{old}` is now `/{new}`."
+  platforms_messaging_only: "`/platforms {action}` acts on a running gateway's adapter: send it from a messaging chat."
+  backup_usage: "Usage: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — state snapshots of Hermes config/state\n/backup export [profile] [-o output.tar.gz] — export a profile to a shareable archive\n/backup import <archive.tar.gz> [--name <name>] — import a shared profile archive as a new profile"
+  reload_usage: "Usage: /reload <mcp|skills>\n/reload mcp — Reload MCP servers from config\n/reload skills — Re-scan ~/.hermes/skills/ for newly installed or removed skills"

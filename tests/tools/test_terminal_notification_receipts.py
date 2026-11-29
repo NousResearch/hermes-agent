@@ -27,9 +27,12 @@ def test_child_receipt_preserves_watcher_intent_through_handoff(tmp_path, monkey
     session = ProcessSession(id="proc_receipt", command="echo receipt", task_id="sa-child", owner_task_id="sa-child")
     monkeypatch.setitem(process_registry._running, session.id, session)
     monkeypatch.setattr(process_registry, "spawn_local", lambda **kwargs: session)
-    args = {"command": "echo receipt", "background": not promoted, "notify": True}
+    armed = []
+    monkeypatch.setattr(process_registry, "arm_heartbeat", lambda sess, seconds: armed.append(sess.id) or seconds)
+    args = {"command": "echo receipt", "background": not promoted, "notify": True, "heartbeat": 120}
     if promoted:
         args.pop("notify")
+        args.pop("heartbeat")
         args["timeout"] = terminal.FOREGROUND_MAX_TIMEOUT + 1
     with delegated_child_context("child"):
         result = json.loads(registry.dispatch("terminal", args, task_id="sa-child"))
@@ -39,6 +42,12 @@ def test_child_receipt_preserves_watcher_intent_through_handoff(tmp_path, monkey
     assert should_surface_notification({"owner_task_id": session.owner_task_id}) is surface_child
     if promoted and not surface_child:
         assert "suppressed" in result["promoted_from_foreground"]
+    if not promoted:
+        # The heartbeat rides the completion delivery path: armed where the child's notices reach
+        # the agent, reported as ignored where the policy suppresses them.
+        assert armed == ([session.id] if surface_child else [])
+        assert result.get("heartbeat_seconds") == (120 if surface_child else None)
+        assert ("heartbeat_ignored" in result) is (not surface_child)
     moved = process_registry.transfer_ownership(
         session.id, from_owner="sa-child", to_owner="parent", to_task_id="parent", to_session_key="parent")
     assert moved is session and session.notify_on_complete

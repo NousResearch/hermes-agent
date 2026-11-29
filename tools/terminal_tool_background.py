@@ -226,11 +226,12 @@ def spawn_background_process(
             if proc_session.watcher_platform:
                 _register_completion_watcher(process_registry, proc_session, session_key)
             result_data.update(_completion_notification_receipt(proc_session))
-            from agent.delegation_context import is_delegated_child_context
-            if not is_delegated_child_context() and heartbeat_seconds:
+            if heartbeat_seconds and not result_data.get("notification_suppressed"):
                 # Heartbeats ride the same delivery path as the completion notice, so they are
                 # only armed where that notice can actually reach the agent.
                 result_data["heartbeat_seconds"] = process_registry.arm_heartbeat(proc_session, heartbeat_seconds)
+            elif heartbeat_seconds:
+                result_data["heartbeat_ignored"] = "heartbeat suppressed by the child-process notification policy"
         elif heartbeat_seconds:
             result_data["heartbeat_ignored"] = "heartbeat needs notify=true delivery, which this session cannot receive"
         if watch_patterns:

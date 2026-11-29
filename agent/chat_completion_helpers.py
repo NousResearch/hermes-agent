@@ -3814,7 +3814,7 @@ class _StreamingCall(StreamingWaitMonitor):
         if seen is not None and seen.get("yes") and active is not None:
             return float(active)
         fallback = getattr(self, "_stream_stale_timeout", 180.0)
-        return float(fallback)
+        return float(fallback or 180.0)
 
     def _kill_stale_stream(self, elapsed: float) -> None:
         """SSE pings but no chunks: cancel the attempt and abort the request-local
@@ -3894,20 +3894,16 @@ class _StreamingCall(StreamingWaitMonitor):
         base = _configured_stale_base(self.agent)
         if base == 180.0 and self.agent.base_url and is_local_endpoint(self.agent.base_url):
             self._stream_stale_timeout = _local_stream_stale_timeout_default()
-            self._stream_stall_timeout = min(
-                getattr(self, "_stream_stall_timeout", DEFAULT_STREAM_STALL_TIMEOUT),
-                self._stream_stale_timeout,
-            )
+            _stall = self._stream_stall_timeout if self._stream_stall_timeout is not None else DEFAULT_STREAM_STALL_TIMEOUT
+            self._stream_stall_timeout = min(_stall, self._stream_stale_timeout)
             logger.debug("Local provider detected (%s) — stale stream timeout set to %.0fs",
                 self.agent.base_url, self._stream_stale_timeout)
             return
         self._stream_stale_timeout = _cloud_stale_timeout_for(self.agent, self.api_kwargs)
         # After the first chunk the patience budget DROPS to the inter-chunk stall window;
         # the long pre-first-token budget above must not apply to a live stream that goes quiet.
-        self._stream_stall_timeout = min(
-            getattr(self, "_stream_stall_timeout", DEFAULT_STREAM_STALL_TIMEOUT),
-            self._stream_stale_timeout,
-        )
+        _stall = self._stream_stall_timeout if self._stream_stall_timeout is not None else DEFAULT_STREAM_STALL_TIMEOUT
+        self._stream_stall_timeout = min(_stall, self._stream_stale_timeout)
 
     def _partial_stream_stub(self, error):
         """Tokens already reached the platform: a finish_reason="length" stub fires the

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import httpx
+import pytest
 
 from agent.chat_completion_helpers import (
     DEFAULT_STREAM_STALL_TIMEOUT,
@@ -79,6 +80,48 @@ def test_stall_abort_bypasses_same_provider_stream_retry():
     assert retry is False
     assert call.result["error"] is stall_error
     call._retry_after_drop.assert_not_called()
+
+
+@pytest.mark.parametrize("base_url, stale_timeout", [
+    ("http://127.0.0.1:11434/v1", 900.0),
+    ("https://provider.example/v1", 180.0),
+])
+@pytest.mark.parametrize("stall_timeout", [None, 30.0, 1200.0])
+def test_resolver_handles_inherited_none_and_preserves_stall_cap(base_url, stale_timeout, stall_timeout):
+    call = object.__new__(_StreamingCall)
+    call.agent = SimpleNamespace(base_url=base_url)
+    call.api_kwargs = {"model": "test-model", "messages": []}
+    call._first_chunk_seen = {"yes": False}
+    assert StreamingWaitMonitor._stream_stall_timeout is None
+    assert "_stream_stall_timeout" not in call.__dict__
+    if stall_timeout is not None:
+        call._stream_stall_timeout = stall_timeout
+    else:
+        assert call._stream_stall_timeout is None
+
+    with (
+        patch("agent.chat_completion_helpers._configured_stale_base", return_value=180.0),
+        patch("agent.chat_completion_helpers._local_stream_stale_timeout_default", return_value=900.0),
+        patch("agent.chat_completion_helpers._cloud_stale_timeout_for", return_value=180.0),
+    ):
+        call._resolve_stale_timeout()
+
+    expected_stall = min(DEFAULT_STREAM_STALL_TIMEOUT if stall_timeout is None else stall_timeout, stale_timeout)
+    assert call._stream_stale_timeout == stale_timeout
+    assert call._stream_stall_timeout == expected_stall
+    assert call._active_stale_timeout() == stale_timeout
+    call._first_chunk_seen["yes"] = True
+    assert call._active_stale_timeout() == expected_stall
+    assert StreamingWaitMonitor._stream_stall_timeout is None
+
+
+@pytest.mark.parametrize("fallback, expected", [(None, 180.0), (0.0, 180.0), (240.0, 240.0)])
+def test_active_stale_timeout_defaults_before_resolution(fallback, expected):
+    call = object.__new__(_StreamingCall)
+    call._stream_stale_timeout = fallback
+    assert call._stream_stall_timeout is None
+    assert call._active_stale_timeout() == expected
+    assert StreamingWaitMonitor._stream_stall_timeout is None
 
 
 class _MonitorHarness(StreamingWaitMonitor):

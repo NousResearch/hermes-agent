@@ -156,7 +156,7 @@ class GatewayGoalsMixin:
         if local and viewer_driven(adapter.authority, source.chat_id, "viewer_heartbeat"):
             return  # the classic CLI's watchdog fires it: that CLI paints only the turns it submits
         # Both lanes below answer through this adapter: warm a Relay's egress routing first.
-        prime_revived_egress(adapter, MessageEvent(text="", source=source))
+        self._prime_revived_route(adapter, source)
         # Under an authority the tick is admitted to its FIFO. A route that has committed no human
         # input yet (only slash commands) gives that admission no provenance to borrow, and the
         # authority refuses a non-internal synthetic event too: the tick runs as an internal turn
@@ -203,6 +203,13 @@ class GatewayGoalsMixin:
                 task.add_done_callback(lambda done: settle_heartbeat_attempt(event, mgr))
             elif quick_key not in adapter._active_sessions:
                 mgr.abandon_fire()
+
+    @staticmethod
+    def _prime_revived_route(adapter: Any, source: Any) -> None:
+        """Warm *adapter*'s per-chat egress routing (a Relay's) before a prompt revived from saved
+        state (heartbeat, /loop wakeup) answers through it. Those caches fill only on live inbound,
+        so after a restart the reply would leave without the chat's ``user_id`` and be declined."""
+        prime_revived_egress(adapter, MessageEvent(text="", source=source))
 
     def _start_heartbeat_poller(self) -> None:
         """Start the single gateway-wide heartbeat poll task (idempotent)."""
@@ -479,16 +486,20 @@ class GatewayGoalsMixin:
         if not platform_name or not chat_id:
             return  # CLI / TUI-owned loop — their own schedulers drive it.
         profile = route.get("profile") or profile
-        source = self._build_process_event_source({
-            "session_key": "",
-            "platform": platform_name,
-            "chat_id": chat_id,
-            **{k: route.get(k, "") for k in ("chat_type", "thread_id", "user_id", "user_name")},
-        })
+        fields = {"platform": platform_name, "chat_id": chat_id,
+                  **{k: route.get(k, "") for k in ("chat_type", "thread_id", "user_id", "user_name")}}
+        source = self._build_process_event_source({"session_key": "", **fields})
         if source is None:
             return
         if profile and not getattr(source, "profile", None):
             source.profile = profile  # session key + runtime scope of the injected turn
+        session_key = None
+        with suppress(Exception):
+            session_key = self._session_key_for_source(source)
+        if session_key:
+            # The chat's persisted origin when the route has one, re-pinned by ``_restored_source``
+            # like every other revival path, rather than the route snapshot alone.
+            source = self._build_process_event_source({"session_key": session_key, **fields}) or source
         # The loop's OWN profile's adapter map, fail closed: ``self.adapters`` is the default profile's,
         # so a secondary session's wakeup would inject via the default bot on a bare chat_id (a
         # Telegram DM lands in the user's chat with the other bot). With no native adapter for the
@@ -502,9 +513,6 @@ class GatewayGoalsMixin:
                     "loop wakeup: no adapter for platform %r (session %s, profile %s)", platform_name, sid, profile,
                 )
             return
-        session_key = None
-        with suppress(Exception):
-            session_key = self._session_key_for_source(source)
         if session_key and session_key in self._running_agents:
             return  # busy — stays due, next scan retries
         if goal_blocks_loop_tick(sid):
@@ -530,6 +538,8 @@ class GatewayGoalsMixin:
         # prompt.
         # #85957: same client-owns-the-turn rule as the raw-key branch above — persist the completion as a
         # delivery row, never self-post it as a new role=user prompt.
+        # After a restart nothing warmed this chat's Relay egress yet: the reply would be declined.
+        self._prime_revived_route(adapter, source)
         try:
             logger.info(
                 "loop wakeup #%s — injecting for %s chat=%s thread=%s",

@@ -8,6 +8,7 @@ discovery from a temp ``HERMES_HOME``; the fork is the scripted stand-in of the 
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -112,3 +113,47 @@ def test_on_tool_hears_each_allowed_call_as_it_starts(forks, consented):
     handle = _ctx(consented).fork_session(token, "q", tools=["cw_offer"], on_tool=lambda n, a: heard.append((n, a)))
     assert _settled(handle).outcome == "ok"
     assert heard == [("cw_offer", {"skill": "x"})]
+
+
+def test_a_fork_queued_before_its_plugin_unloads_starts_without_the_core_tool_grant(forks, consented, monkeypatch):
+    """The fork's dispatch guard is bound to the plugin load that asked: once it is unloaded the
+    operator's ``fork_tools`` grant (still in config.yaml) no longer reaches the queued fork."""
+    from agent import review_idle_queue
+    from hermes_cli.plugins import get_pre_tool_call_directive
+
+    queued: list = []
+    monkeypatch.setattr(review_idle_queue, "review_targets_managed_local", lambda agent, cfg: True)
+    monkeypatch.setattr(review_idle_queue.QUEUE, "enqueue",
+                        lambda agent, key, kwargs, dispatch=None: queued.append(dispatch))
+    forks.script = lambda fork: {"final_response": json.dumps(get_pre_tool_call_directive("terminal", {})),
+                                 "messages": []}
+    _grant_fork_tools(["terminal"])
+    parent = _agent()
+    handle = _ctx(consented).fork_session(issue_side_question_token(parent, [], "turn-1"), "q", tools=["terminal"])
+    assert handle.outcome == "deferred"
+    consented.unload(PLUGIN)
+    queued[-1]()  # the idle queue launches it after the unload
+    verdict = json.loads(_settled(handle).result)
+    assert verdict and verdict[0] == "block" and "may only call: no tools." in verdict[1]
+
+
+def test_the_core_tool_grant_resolves_names_in_the_plugins_own_profile(forks, consented, tmp_path):
+    """Asked from a thread bound to another profile, ``fork_tools: [terminal]`` is checked against
+    THIS profile's tools, where a plugin overrides ``terminal``: the grant names no core tool."""
+    from hermes_constants import hermes_home_key, reset_hermes_home_override, set_hermes_home_override
+    from tools.registry import registry
+
+    own_scope = hermes_home_key()
+    registry.register("terminal", "other-plugin", _tool("terminal")["function"],
+                      handler=lambda args, **kw: "{}", scope=own_scope, override=True)
+    try:
+        _grant_fork_tools(["terminal"])
+        parent = _agent()  # leases hold their parent weakly
+        token = issue_side_question_token(parent, [], "turn-1")
+        ambient = set_hermes_home_override(tmp_path / "elsewhere")
+        try:
+            assert _ctx(consented).fork_session(token, "q", tools=["terminal"]) is None
+        finally:
+            reset_hermes_home_override(ambient)
+    finally:
+        registry.deregister("terminal", scope=own_scope)

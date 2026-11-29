@@ -87,22 +87,27 @@ class PluginCapabilityCtxMixin:
                             self.plugin_id, SESSION_FORK_CAPABILITY)
             return None
         owned = [key for key, entry in self._manager._aux_tasks.items() if entry.get("plugin") == self.plugin_id]
+        live = self._manager._plugins.get(self.plugin_id)
         return start_session_fork(
             token, prompt, plugin_id=self.plugin_id, home=self._manager.home_path, tools=tools,
             max_iterations=max_iterations, input_budget=input_budget, task=task, timeout=timeout, owned_tasks=owned,
-            own_tools=self._fork_tool_names, on_tool=on_tool)
+            own_tools=lambda: self._fork_tool_names(live), on_tool=on_tool)
 
-    def _fork_tool_names(self) -> frozenset:
+    def _fork_tool_names(self, live) -> frozenset:
         """What this plugin's forks may name: its own tools plus the operator's ``fork_tools``
-        grant, read from THIS manager's profile on every call (request time and fork start)."""
+        grant, read in THIS manager's profile on every call (request time and fork start). Nothing
+        once the plugin load that asked (``live``) is gone: a fork queued before an unload or a
+        reload holds neither its tools nor the operator's grant."""
+        if live is None or not live.enabled or self._manager._plugins.get(self.plugin_id) is not live:
+            return frozenset()
         try:
             from hermes_cli.config import load_config
             with _plugin_home_scope(self._manager.owner_home):
-                cfg = load_config() or {}
+                granted = (_plugin_settings_entry(load_config() or {}, self.plugin_id) or {}).get("fork_tools")
+                # The tool registry resolves names in the current profile: this one's overlay decides.
+                return self._own_tool_names() | _core_tool_grants(granted)
         except Exception:  # health: allow BLE001 -- fail closed: unreadable config grants nothing
-            cfg = {}
-        granted = (_plugin_settings_entry(cfg, self.plugin_id) or {}).get("fork_tools")
-        return self._own_tool_names() | _core_tool_grants(granted)
+            return self._own_tool_names()
 
     def _own_tool_names(self) -> frozenset:
         """Tool names whose live registration is this plugin's: per name, the newest active ``tool``

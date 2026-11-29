@@ -899,7 +899,9 @@ plugins:
 ```
 
 The grant is read from the plugin's own profile at request time and again
-when the fork starts, so removing a name takes effect on the next fork. Only
+when the fork starts, so removing a name takes effect on the next fork, and a
+fork queued while the plugin is disabled, uninstalled or reloaded starts with
+neither its tools nor the grant. Only
 tools Hermes ships count: naming an MCP server's tool or another plugin's tool
 grants nothing. A
 granted name must still be in the session and still dispatch to the tool
@@ -923,7 +925,9 @@ first turn and when no plugin holding `llm.side_question` or
 `llm.session_fork` is granted. It does not spend or replace the turn's own
 `post_llm_call` token.
 
-The command may run while the main turn is still working: the fork replays the
+The command may run while the main turn is still working (register it with
+`busy_policy="dispatch"`, or the classic CLI and messaging chats hold it until
+the turn ends): the fork replays the
 conversation up to the last finished assistant reply (a half-finished tool
 round is left out), on the warm prompt cache, and the main turn keeps going.
 The fork is cancelled when the session's *next* turn starts, and by an
@@ -938,18 +942,22 @@ conversation, report back, and bring the report in only when the user asks:
 import contextvars
 import threading
 
-THREADS = {}  # thread id -> handle; keep plain data, never the fork
+THREADS = {}  # session key -> handle; keep plain data, never the fork
 
 
 def register(ctx):
-    def explore(raw_args, *, side_question_token=None, session_id=""):
+    def explore(raw_args, *, side_question_token=None, session_key=""):
         task = raw_args.strip()
         if task.startswith("--promote"):
-            report = THREADS.get(session_id)
+            report = THREADS.get(session_key)
             if report is None or not report.done or not report.result:
                 return "No finished side thread to promote."
-            # A user turn is the cache-safe way in: history only grows by real turns.
-            ctx.inject_message(f"[side thread findings, verify before acting]\n{report.result}")
+            # A user turn is the cache-safe way in: history only grows by real turns. On a
+            # messaging chat the gateway needs the chat's session key to find the conversation.
+            delivered = ctx.inject_message(f"[side thread findings, verify before acting]\n{report.result}",
+                                           session_key=session_key or None)
+            if not delivered:
+                return "Promotion refused: set allow_gateway_injection, or the session is gone."
             return "Promoted the side thread's report as your next message."
         status = ctx.post_message(f"🔭 exploring: {task}")
         handle = ctx.fork_session(
@@ -959,7 +967,7 @@ def register(ctx):
             on_tool=lambda name, args: status.edit(f"🔭 {task}\n┊ {name}"))
         if handle is None:
             return "Side thread unavailable (no grant, no live session, or a tool is not granted)."
-        THREADS[session_id] = handle
+        THREADS[session_key] = handle
 
         def _report():
             handle.wait(900)
@@ -969,7 +977,9 @@ def register(ctx):
         threading.Thread(target=contextvars.copy_context().run, args=(_report,), daemon=True).start()
         return None
 
-    ctx.register_command("explore", explore, description="Explore in a side thread", args_hint="<task>")
+    # busy_policy="dispatch": /explore runs while the main turn is still working, as /btw does.
+    ctx.register_command("explore", explore, description="Explore in a side thread", args_hint="<task>",
+                         busy_policy="dispatch")
 ```
 
 With `capabilities: [llm.session_fork]` in `plugin.yaml`, the user's

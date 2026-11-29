@@ -112,18 +112,18 @@ async def test_on_processing_start_handles_missing_ids(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_on_processing_complete_cancelled_clears_reaction(monkeypatch):
-    """Cancelled processing should clear the in-progress reaction.
+@pytest.mark.parametrize("outcome", [ProcessingOutcome.CANCELLED, ProcessingOutcome.FILTERED])
+async def test_on_processing_complete_neutral_outcome_clears_reaction(monkeypatch, outcome):
+    """Cancelled or filtered processing should clear the in-progress reaction without a final badge.
 
     Without this clear, the 👀 reaction lingers on the user's message
-    indefinitely (until another agent run swaps it for 👍/👎). On a
-    ``/stop`` that ends a session, that reaction never gets cleaned up.
+    indefinitely (until another agent run swaps it for 👍/👎).
     """
     monkeypatch.setenv("TELEGRAM_REACTIONS", "true")
     adapter = _make_adapter()
     event = _make_event()
 
-    await adapter.on_processing_complete(event, ProcessingOutcome.CANCELLED)
+    await adapter.on_processing_complete(event, outcome)
 
     # set_message_reaction with reaction=None clears all reactions on the
     # message (Bot API documented semantics; equivalent to Bot API 10.0's

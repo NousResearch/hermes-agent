@@ -875,6 +875,13 @@ class GatewayAuthorizationMixin:
         platform = source.platform.value if source.platform else ""
         return (self._adapter_profile_for_source(source) or "", platform, str(source.chat_id or ""))
 
+    def _bot_loop_guard_chain_conversation(self, source: SessionSource) -> tuple:
+        """Chain state is root-scoped on Slack; the rate/cooldown budget remains channel-scoped."""
+        conversation = self._bot_loop_guard_conversation(source)
+        if source.platform == Platform.SLACK:
+            return (*conversation, str(source.thread_id or source.message_id or ""))
+        return conversation
+
     def _admit_bot_message(self, source: SessionSource) -> bool:
         """Count one authorized bot-authored inbound message. False when it trips the budget or the chat is cooling down.
         The inbound handler calls this once per message; ``_is_user_authorized`` only peeks because it is asked several times."""
@@ -902,7 +909,7 @@ class GatewayAuthorizationMixin:
                 not is_bot and not self._bot_loop_guard_instance().tracking_chains):
             return True
         allowed, state = self._under_authorization_profile(source, lambda: self._bot_loop_guard_instance().chain_admit(
-            self._bot_loop_guard_conversation(source), str(source.user_id or ""), str(event.text or ""), is_bot=is_bot))
+            self._bot_loop_guard_chain_conversation(source), str(source.user_id or ""), str(event.text or ""), is_bot=is_bot))
         if not allowed:
             logger.info("Bot loop guard ended a bot exchange in %s chat %s (%s from %s; gateway.bot_loop_guard).",
                         source.platform.value if source.platform else "", source.chat_id, state, source.user_id)
@@ -912,7 +919,7 @@ class GatewayAuthorizationMixin:
         """This turn's reply to a bot peer went out: its next message answers an answer."""
         if getattr(source, "is_bot", False):
             self._under_authorization_profile(source, lambda: self._bot_loop_guard_instance().note_reply(
-                self._bot_loop_guard_conversation(source), str(source.user_id or "")))
+                self._bot_loop_guard_chain_conversation(source), str(source.user_id or "")))
 
     def _hold_bot_chain_after_failure(self, source, agent_result) -> None:
         """This turn's result holds or releases its conversation's bot chain (``BotLoopGuard.settle_turn``):
@@ -921,7 +928,7 @@ class GatewayAuthorizationMixin:
         if not ((isinstance(agent_result, dict) and agent_result.get("failed")) or guard.tracking_chains):
             return
         self._under_authorization_profile(source, lambda: guard.settle_turn(
-            self._bot_loop_guard_conversation(source), agent_result))
+            self._bot_loop_guard_chain_conversation(source), agent_result))
 
     def _is_user_authorized(self, source: SessionSource, *, allow_adapter_delegation: bool = True) -> bool:
         """Whether a user may use the bot.

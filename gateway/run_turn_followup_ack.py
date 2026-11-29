@@ -65,3 +65,45 @@ async def _close_superseded_followup(adapter, event: MessageEvent | None, result
     stop-routed cancel it is and hand the finished turn's result back unchanged."""
     await _run_followup_processing_hook(adapter, event, "on_processing_complete", ProcessingOutcome.CANCELLED)
     return result
+
+
+def apply_queued_terminal_metadata(event: MessageEvent, agent_result: object) -> None:
+    """Propagate a queued chain's terminal turn identity onto the opening event before final send."""
+    if not isinstance(agent_result, dict):
+        return
+    terminal_inbound = agent_result.get("queued_terminal_inbound_id")
+    if terminal_inbound:
+        event.ledger_message_id = str(terminal_inbound)
+    if "queued_terminal_reply_private" in agent_result:
+        event._reply_private = agent_result["queued_terminal_reply_private"]
+    event._queued_terminal_source = agent_result.get("queued_terminal_source")
+    event._queued_terminal_event = agent_result.pop("_queued_terminal_event", None)
+    if "queued_terminal_notification_category" in agent_result:
+        event.metadata["notification_category"] = agent_result["queued_terminal_notification_category"]
+    if isinstance(agent_result.get("_notification_reply_muted"), bool):
+        event._notification_reply_muted = agent_result["_notification_reply_muted"]
+
+
+async def finalize_queued_followup_result(
+    merged: object, *, hook_adapter, turn_event: MessageEvent | None,
+    pending_event: MessageEvent | None, defer_completion: bool,
+    next_inbound_id, next_display_kind, next_reply_expected, next_source, private,
+):
+    """Settle non-terminal/non-deferred follow-up hooks and stamp terminal metadata on the innermost turn."""
+    is_terminal = isinstance(merged, dict) and "queued_terminal_inbound_id" not in merged
+    if not (defer_completion and is_terminal):
+        await _run_followup_processing_hook(
+            hook_adapter, turn_event, "on_processing_complete", ProcessingOutcome.SUCCESS)
+    if is_terminal:
+        return {
+            **merged,
+            "queued_terminal_inbound_id": next_inbound_id,
+            "queued_terminal_display_kind": next_display_kind,
+            "queued_terminal_reply_expected": next_reply_expected,
+            "queued_terminal_source": next_source, "queued_terminal_reply_private": private,
+            "_queued_terminal_event": turn_event if defer_completion else None,
+            "queued_terminal_notification_category": (
+                (pending_event.metadata or {}).get("notification_category", "result")
+                if pending_event is not None and pending_event.internal else "result"),
+        }
+    return merged

@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import functools
-import json
 import logging
 import time
 import uuid
@@ -26,6 +25,9 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
     from gateway.run_turn_runner import TurnRunner
 
 # Log-record parity with the origin module.
+# A queued tick's admission commits right after its claim is saved; never release a claim younger than this.
+_QUEUED_TICK_GRACE_SECONDS = 30.0
+
 logger = logging.getLogger("gateway.run")
 
 
@@ -482,7 +484,7 @@ class GatewayGoalsMixin:
         state = mgr.state if mgr is not None else None
         if state is None or not state.awaiting_response:
             return
-        if state.queued_turn and turn_id != state.queued_turn:
+        if getattr(state, "queued_turn", "") and turn_id != state.queued_turn:
             return  # the reply the tick queued behind finished: the tick's own turn completes it
         # The --until judge is a sync aux-LLM call — keep it off the event loop, but carry the
         # contextvars: a bare executor hop drops the profile HERMES_HOME override and secret scope,
@@ -491,6 +493,26 @@ class GatewayGoalsMixin:
         msg = decision.get("message") or ""
         if msg and source is not None:
             await self._defer_goal_status_notice_after_delivery(source, msg, run_generation=run_generation)
+
+    async def _release_dropped_queued_tick(self, sid: str, turn_id: str) -> None:
+        """A tick queued behind a busy reply whose admission left the queue without running (cancelled
+        with ``prompt.cancel``, refused) never reaches the post-turn hook: release its claim so the loop
+        fires again. Only that claim: a loop set since then keeps its own."""
+        from gateway.session_authorities import active_authority
+        from gateway.session_persistence import authority_persistence
+        from hermes_cli.loops import LoopManager
+        authority = active_authority(self)
+        if authority is None or (store := authority_persistence(authority)) is None:
+            return
+
+        def release():
+            if any(row.request_id == turn_id for row in store.admissions.list(session_id=authority.logical_owner(sid))):
+                return  # still queued or running
+            mgr = LoopManager(session_id=sid)
+            if mgr.state is not None and mgr.state.queued_turn == turn_id:
+                mgr.abandon_tick()
+
+        await self._run_in_executor_with_context(release)
 
     def _loop_queues_behind_busy(self, state: Any) -> bool:
         """An interval loop (not a slash-command loop) queues behind a busy reply under a session authority."""
@@ -504,7 +526,11 @@ class GatewayGoalsMixin:
         the store being scanned (None = default); a ``profile`` persisted in the route wins."""
         from hermes_cli.loops import LoopManager, goal_blocks_loop_tick
 
-        if state.awaiting_response or now < state.next_due_at:
+        if state.awaiting_response:
+            if getattr(state, "queued_turn", "") and now - state.last_fired_at > _QUEUED_TICK_GRACE_SECONDS:
+                await self._release_dropped_queued_tick(sid, state.queued_turn)
+            return
+        if now < state.next_due_at:
             return
         route = state.route or {}
         platform_name = route.get("platform", "")
@@ -581,9 +607,9 @@ class GatewayGoalsMixin:
             request_id = None
             if busy:
                 # Name the queued turn first: the reply running now ends before it and must not complete it.
+                from gateway.session_automation import route_wake_identity
                 request_id = uuid.uuid4().hex
-                turn_id = json.dumps(["loop-tick", self._session_key_for_source(source), request_id],
-                                     separators=(",", ":"))
+                turn_id = route_wake_identity(self, source, "loop-tick", request_id)
                 await self._run_in_executor_with_context(mgr.mark_queued, turn_id)
             if wakeup.lstrip().startswith("/") or not await admit_route_wake(
                     self, adapter, source, wakeup, "loop-tick", request_id=request_id):

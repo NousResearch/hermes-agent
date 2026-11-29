@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
+import json
 import logging
 import time
+import uuid
 from contextlib import nullcontext, suppress
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -417,7 +420,8 @@ class GatewayGoalsMixin:
         # folder is gone) is no evidence either (the TUI's hook skips it the same way): the tick is
         # released with no text, so a --until judge never grades it.
         failed = self._turn_failed()
-        hooks = [("loop completion", self._post_turn_loop_completion)]
+        hooks = [("loop completion", functools.partial(self._post_turn_loop_completion,
+                                                        turn_id=getattr(event, "message_id", None)))]
         if final_text.strip() and not failed:
             hooks.insert(0, ("goal continuation", self._post_turn_goal_continuation))
         for label, hook in hooks:
@@ -465,7 +469,7 @@ class GatewayGoalsMixin:
 
     async def _post_turn_loop_completion(
         self, *, session_entry: Any, source: Any, final_response: str,
-        run_generation: int | None = None,
+        run_generation: int | None = None, turn_id: str | None = None,
     ) -> None:
         """Complete a /loop wakeup tick after a gateway turn. No-op unless a tick is in flight
         (``awaiting_response``, set when the wakeup was injected); applies the LOOP_COMPLETE marker
@@ -478,6 +482,8 @@ class GatewayGoalsMixin:
         state = mgr.state if mgr is not None else None
         if state is None or not state.awaiting_response:
             return
+        if state.queued_turn and turn_id != state.queued_turn:
+            return  # the reply the tick queued behind finished: the tick's own turn completes it
         # The --until judge is a sync aux-LLM call — keep it off the event loop, but carry the
         # contextvars: a bare executor hop drops the profile HERMES_HOME override and secret scope,
         # so a served secondary's tick would be written into the DEFAULT profile's state.db.
@@ -572,7 +578,15 @@ class GatewayGoalsMixin:
             from gateway.session_automation import admit_route_wake
             # Under a session authority the tick commits to the FIFO (never a classic turn beside an
             # admitted one); a slash-command loop is a command and keeps the command path.
-            if wakeup.lstrip().startswith("/") or not await admit_route_wake(self, adapter, source, wakeup, "loop-tick"):
+            request_id = None
+            if busy:
+                # Name the queued turn first: the reply running now ends before it and must not complete it.
+                request_id = uuid.uuid4().hex
+                turn_id = json.dumps(["loop-tick", self._session_key_for_source(source), request_id],
+                                     separators=(",", ":"))
+                await self._run_in_executor_with_context(mgr.mark_queued, turn_id)
+            if wakeup.lstrip().startswith("/") or not await admit_route_wake(
+                    self, adapter, source, wakeup, "loop-tick", request_id=request_id):
                 if busy:
                     mgr.abandon_tick()  # no committed input to queue behind yet: wait for idle (heartbeat's rule)
                     return

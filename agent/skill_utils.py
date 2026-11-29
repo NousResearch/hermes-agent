@@ -220,28 +220,49 @@ def _config_cache_key(config_path: Path) -> Optional[tuple[Any, ...]]:
 
 
 def _load_raw_config() -> dict[str, Any]:
-    """Read config.yaml with a version-keyed cache (no hermes_cli.config import)."""
+    """Read config.yaml with a version-keyed cache, applying managed-scope overlay."""
+    import copy
     from agent.safe_worker_policy import worker_config_snapshot
-    from hermes_cli.config_backend import config_exists, read_config_doc
+    from hermes_cli import managed_scope
+    from hermes_cli.config_backend import config_exists, get_config_backend, read_config_doc
 
     snapshot = worker_config_snapshot()
     if snapshot is not None:
         return snapshot
     config_path = get_config_path()
-    if not config_exists(config_path):
+    profile_exists = config_exists(config_path)
+    managed_dir = (
+        managed_scope.get_managed_dir()
+        if get_config_backend().honors_managed_config()
+        else None
+    )
+    managed_path = (managed_dir / "config.yaml") if managed_dir is not None else None
+    managed_exists = managed_path is not None and managed_path.is_file()
+    if not profile_exists and not managed_exists:
         return {}
-    cache_key = _config_cache_key(config_path)
+    profile_key = _config_cache_key(config_path) if profile_exists else None
+    managed_key = _config_cache_key(managed_path) if managed_exists else None
+    cache_key = (
+        (profile_key, managed_key)
+        if (profile_key is not None or managed_key is not None)
+        else None
+    )
     with _RAW_CONFIG_CACHE_LOCK:
         cached = _RAW_CONFIG_CACHE.get(cache_key) if cache_key is not None else None
     if cached is not None:
         return cached
-    try:
-        parsed = read_config_doc(config_path)
-    except Exception as e:
-        logger.debug("Could not read skill config %s: %s", config_path, e)
-        return {}
-    if not isinstance(parsed, dict):
-        return {}
+    parsed: dict[str, Any] = {}
+    if profile_exists:
+        try:
+            loaded = read_config_doc(config_path)
+            if isinstance(loaded, dict):
+                parsed = loaded
+        except Exception as e:
+            logger.debug("Could not read skill config %s: %s", config_path, e)
+    if managed_exists:
+        parsed = managed_scope.apply_managed_overlay(copy.deepcopy(parsed))
+        if not isinstance(parsed, dict):
+            return {}
     if cache_key is not None:
         with _RAW_CONFIG_CACHE_LOCK:
             _RAW_CONFIG_CACHE[cache_key] = parsed

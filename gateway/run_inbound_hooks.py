@@ -15,6 +15,7 @@ import inspect
 import logging
 import os
 import signal
+import subprocess
 import sys
 from typing import Optional, Tuple
 
@@ -29,20 +30,56 @@ logger = logging.getLogger("gateway.run")
 _EXEC_QUICK_COMMAND_TIMEOUT = 30
 
 
-async def _stop_exec_tree(proc) -> None:
-    """Kill an exec quick command's shell and everything it started, then reap the shell (bounded).
+def _stop_exec_tree(proc: subprocess.Popen) -> None:
+    """Kill an exec quick command's shell and everything it started.
 
     Killing only the shell leaves ``sleep 120 & wait``'s sleep running. ``kill_process_tree`` reaches
     descendants (``taskkill /T`` on Windows); on POSIX the group the shell led also catches members
-    that already outlived it."""
-    if proc.returncode is None:
+    that already outlived it. Synchronous on purpose: a repeated cancel or a closing event loop
+    (``asyncio.run`` cancels every task) cannot interrupt it. The reading thread reaps the shell."""
+    if proc.poll() is None:
         from agent.deadline import kill_process_tree
-        await asyncio.to_thread(kill_process_tree, proc.pid)
+        kill_process_tree(proc.pid)
     if sys.platform != "win32":
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)  # windows-footgun: ok — POSIX-only branch; start_new_session made pid the pgid
-    with contextlib.suppress(TimeoutError):
-        await asyncio.wait_for(proc.wait(), timeout=5)
+
+
+def _spawn_exec_shell(exec_cmd: str, cwd: Optional[str]) -> subprocess.Popen:
+    """The command's shell, forked before this returns: sanitized env (the gateway process has every
+    API key in os.environ), in its own process group so cleanup reaches what the shell starts
+    (POSIX; Windows ignores it and _stop_exec_tree walks the tree with taskkill /T)."""
+    from tools.environments.local import build_subprocess_env
+    return subprocess.Popen(
+        exec_cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=build_subprocess_env(), cwd=cwd,
+        start_new_session=True,  # detached-spawn: ok — awaited; the timeout/cancel path kills its group
+    )
+
+
+def _communicate_off_loop(proc: subprocess.Popen) -> asyncio.Future:
+    """``proc.communicate()`` on a daemon thread, settled onto the running loop. Not the loop's
+    executor, and bounded: a pipe a stray descendant still holds must hold neither the loop's
+    shutdown nor the thread. The awaiting command times out first and kills the tree."""
+    from agent.memory_provider import spawn_context_thread
+    loop = asyncio.get_running_loop()
+    done = loop.create_future()
+
+    def _settle(result, error) -> None:
+        if not done.done():
+            done.set_exception(error) if error is not None else done.set_result(result)
+
+    def _run() -> None:
+        try:
+            result, error = proc.communicate(timeout=_EXEC_QUICK_COMMAND_TIMEOUT + 5), None
+        except Exception as exc:  # health: allow BLE001 -- handed to the awaiting command, never lost
+            result, error = None, exc
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=5)  # reap the shell the timeout path killed
+        with contextlib.suppress(RuntimeError):  # the loop closed first: nobody awaits the output
+            loop.call_soon_threadsafe(_settle, result, error)
+
+    spawn_context_thread(_run, name="exec-quick-command").start()
+    return done
 
 
 def _carry_replied_voice_answer(event, rewritten, new_text: str) -> None:
@@ -222,24 +259,21 @@ class GatewayInboundHooksMixin:
             return refused
         proc = None
         try:
-            from tools.environments.local import build_subprocess_env
-            proc = await asyncio.create_subprocess_shell(
-                exec_cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                env=build_subprocess_env(), cwd=cwd,
-                # Its own process group, so cleanup can reach what the shell started (POSIX;
-                # Windows ignores it and _stop_exec_tree walks the tree with taskkill /T).
-                start_new_session=True,  # detached-spawn: ok — awaited; the timeout/cancel path kills its group
-            )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=_EXEC_QUICK_COMMAND_TIMEOUT)
+            # Spawned synchronously, not through asyncio: its shell runs before asyncio's spawn
+            # returns, and a cancel there (or a loop shutdown, which cancels the spawn's own task)
+            # killed the shell alone. With no await between the fork and ``proc``, any cancel finds it.
+            proc = _spawn_exec_shell(exec_cmd, cwd)
+            stdout, stderr = await asyncio.wait_for(_communicate_off_loop(proc), timeout=_EXEC_QUICK_COMMAND_TIMEOUT)
             output = (stdout or stderr).decode().strip()
             if output:
                 from agent.redact import redact_sensitive_text
                 output = redact_sensitive_text(output)
             return output or t("gateway.quick_command.no_output")
         except (TimeoutError, asyncio.CancelledError) as stopped:
-            # One cleanup for both: a cancelled await must not leave the command running either.
+            # One cleanup for both, with no await: a cancelled await must not leave the command
+            # running either, however often it is cancelled and whether or not the loop lives on.
             if proc is not None:
-                await asyncio.shield(_stop_exec_tree(proc))
+                _stop_exec_tree(proc)
             if isinstance(stopped, asyncio.CancelledError):
                 raise
             return t("gateway.quick_command.timed_out")

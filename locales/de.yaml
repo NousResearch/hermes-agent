@@ -995,6 +995,7 @@ gateway:
   topup:
     billing_usage: "Verwendung: /billing [topup|upgrade]"
     upgrade_link: "Ändere deinen Tarif im Portal: {url}"
+    billing_unreachable: "Abrechnungsdienst nicht erreichbar — prüfen Sie Ihre Verbindung und versuchen Sie es erneut."
     header: "💳 **Nous-Guthaben**"
     portal_link: "Abrechnung im Portal verwalten: {url}"
     hint: "Laden Sie Guthaben auf und verwalten Sie die Abrechnung im Browser — Ihr Guthaben wird hier anschließend aktualisiert."

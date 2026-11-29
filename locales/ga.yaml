@@ -995,6 +995,7 @@ gateway:
   topup:
     billing_usage: "Úsáid: /billing [topup|upgrade]"
     upgrade_link: "Athraigh do phlean ar an tairseach: {url}"
+    billing_unreachable: "Níorbh fhéidir an tseirbhís billeála a shroicheadh — seiceáil do cheangal, ansin bain triail eile as."
     header: "💳 **Iarmhéid Nous**"
     portal_link: "Bainistigh billeáil ar an bportal: {url}"
     hint: "Cuir breis leis agus bainistigh billeáil sa bhrabhsálaí — nuashonrófar d'iarmhéid anseo ina dhiaidh sin."

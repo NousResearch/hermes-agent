@@ -995,6 +995,7 @@ gateway:
   topup:
     billing_usage: "Kullanım: /billing [topup|upgrade]"
     upgrade_link: "Planını portalda değiştir: {url}"
+    billing_unreachable: "Faturalandırma hizmetine ulaşılamadı — bağlantınızı kontrol edip yeniden deneyin."
     header: "💳 **Nous bakiyesi**"
     portal_link: "Faturalandırmayı portalda yönetin: {url}"
     hint: "Bakiye yükleme ve faturalandırma işlemlerini tarayıcıda yapın — bakiyeniz ardından burada güncellenir."

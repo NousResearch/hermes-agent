@@ -599,7 +599,16 @@ class GatewayStatusCommandsMixin:
     async def _billing_upgrade_reply(self, event: MessageEvent) -> str:
         from agent.subscription_view import build_subscription_state, subscription_manage_url
         state = await _quiet(lambda: asyncio.to_thread(build_subscription_state))
-        url = subscription_manage_url(state) if state is not None and state.logged_in else None
+        # A failed fetch also reports logged_in=False; only ``error`` tells an outage from a logout.
+        if state is None or state.error:
+            return t("gateway.topup.billing_unreachable")
+        if not state.logged_in:
+            return t("gateway.credits.not_logged_in")
+        if state.context == "team":  # team plans belong to the org; there is no personal plan to change
+            org = state.org_name or t("cli.subscription.a_team_org")
+            return "\n".join((t("cli.subscription.team_header"), t("cli.subscription.team_connected", org=org),
+                              t("cli.subscription.personal_note")))
+        url = subscription_manage_url(state)
         return t("gateway.topup.upgrade_link", url=url) if url else t("gateway.credits.not_logged_in")
 
     def _context_breakdown_block(self, agent, source, expanded: bool) -> list[str]:

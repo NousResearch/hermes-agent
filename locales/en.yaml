@@ -1037,6 +1037,7 @@ gateway:
   topup:
     billing_usage: "Usage: /billing [topup|upgrade]"
     upgrade_link: "Change your plan on the portal: {url}"
+    billing_unreachable: "Could not reach the billing service — check your connection, then retry."
     header: "💳 **Nous balance**"
     portal_link: "Manage billing on the portal: {url}"
     hint: "Top up and manage billing in the browser — your balance updates here after."

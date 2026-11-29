@@ -1,0 +1,25 @@
+name: hermes-a2a-ui
+repo: https://github.com/Joclto/hermes-a2a-ui
+sha: b823d48de384e98aebb2d96022a014478af9b141
+title: A2A Console
+description: >-
+  Console for Hermes's built-in A2A (agent-to-agent) platform: a Desktop page and a
+  web API to inspect configured peers and their Agent Cards, call peers from a
+  conversation panel with streaming progress and cancel (same redaction, audit and
+  persistence as the built-in a2a_call tool), list a peer's tasks, send whitelisted
+  raw JSON-RPC, and browse persisted conversations, the local Agent Card and the
+  audit log. Ships no agent tools, hooks or middleware; touches Hermes core only
+  through documented plugin APIs and reuses the bundled A2A platform plugin's
+  public helpers.
+maintainer: Joclto
+tier: community
+category: desktop
+requires_hermes: ">=0.23.2"
+version: "0.2.0"
+docs_url: https://github.com/Joclto/hermes-a2a-ui
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

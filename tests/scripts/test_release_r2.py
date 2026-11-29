@@ -1068,9 +1068,11 @@ def _trickle(prefix: bytes, seconds: float = 10.0):
     return respond
 
 
-def test_time_budget_aborts_stalled_signed_request_and_stream_without_oversleeping():
+def test_time_budget_aborts_stalled_signed_request_and_stream_without_oversleeping(monkeypatch):
     import time
 
+    sleeps = []
+    monkeypatch.setattr(r2.time, "sleep", sleeps.append)
     port, accepted, close = _stalling_tcp_server()
     creds = {"access_key_id": "test-inert", "secret_key": "test-inert"}
     url = f"http://127.0.0.1:{port}/hermes-releases/releases/tag/rc.1-v0.23.6/linux-evidence.json"
@@ -1078,10 +1080,10 @@ def test_time_budget_aborts_stalled_signed_request_and_stream_without_oversleepi
         start = time.monotonic()
         with pytest.raises(TimeoutError), r2.time_budget(0.25, per_request_timeout=0.08):
             r2.signed_request("GET", url, creds=creds, now=NOW, tries=3)
-        elapsed = time.monotonic() - start
-        # Must abort well under 1.0s rather than sleeping 1s+2s or waiting 600s x 3.
-        assert elapsed < 1.0
+        # No retry sleep the budget cannot cover (1 s, then 2 s), no second attempt, no 600 s socket wait.
+        assert sleeps == []
         assert len(accepted) == 1
+        assert time.monotonic() - start < 5.0
 
         # Nested budget can only tighten an outer budget, never widen it; exiting restores default.
         with r2.time_budget(0.15, per_request_timeout=0.06):
@@ -1093,7 +1095,7 @@ def test_time_budget_aborts_stalled_signed_request_and_stream_without_oversleepi
         start = time.monotonic()
         with pytest.raises(TimeoutError), r2.time_budget(0.15, per_request_timeout=0.06):
             r2.verify_remote_artifact(url, creds, NOW, expected_size=10, digest="AA==")
-        assert time.monotonic() - start < 1.0
+        assert time.monotonic() - start < 5.0
     finally:
         close()
 

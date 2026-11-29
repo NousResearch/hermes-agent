@@ -1555,7 +1555,7 @@ slash:
   rollback:
     description: "Lys of herstel lêerstelsel-kontrolepunte (herstel behou jou handwysigings; --all oorskryf)"
   stop:
-    description: "Onderbreek die lopende beurt en stop agtergrondwerk (boodskappe: prosesse van vroeëre beurte hou aan loop)"
+    description: "Onderbreek die lopende beurt en stop hierdie sessie se agtergrond-subagente en -prosesse"
   discard:
     description: "Gooi 'n beurt weg wat verlore is toe Hermes herbegin het sodat hierdie klets se tou weer loop"
   pause:

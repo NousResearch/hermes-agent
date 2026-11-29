@@ -1555,7 +1555,7 @@ slash:
   rollback:
     description: "Dosya sistemi kontrol noktalarını listele veya geri yükle (geri yükleme elle düzenlemelerinizi korur; --all bunu geçersiz kılar)"
   stop:
-    description: "Çalışan turu keser ve arka plan işini durdurur (mesajlaşma: önceki turların süreçleri çalışmaya devam eder)"
+    description: "Çalışan turu keser ve bu oturumun arka plan alt ajanlarını ve süreçlerini durdurur"
   discard:
     description: "Hermes yeniden başlarken kaybolan bir turu at, böylece bu sohbetin kuyruğu yeniden çalışsın"
   pause:

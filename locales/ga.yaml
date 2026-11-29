@@ -1555,7 +1555,7 @@ slash:
   rollback:
     description: "Liostáil nó aischuir seicphointí an chórais comhad (coinníonn aischur d'athruithe láimhe; sáraíonn --all iad)"
   stop:
-    description: "Cuir isteach ar an seal reatha agus stop obair chúlra (teachtaireachtaí: leanann próisis ó shealanna níos luaithe ar aghaidh)"
+    description: "Cuir isteach ar an seal reatha agus stop fo-ghníomhairí agus próisis chúlra an tseisiúin seo"
   discard:
     description: "Caith amach seal a cailleadh nuair a atosaíodh Hermes ionas go ritheann scuaine an chomhrá seo arís"
   pause:

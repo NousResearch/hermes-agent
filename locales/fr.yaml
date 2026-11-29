@@ -1799,7 +1799,7 @@ slash:
   rollback:
     description: "Lister ou restaurer les points de contrôle du système de fichiers (vos modifications manuelles sont conservées ; --all les écrase)"
   stop:
-    description: "Interrompt le tour en cours et arrête le travail en arrière-plan (messagerie : les processus des tours précédents continuent)"
+    description: "Interrompt le tour en cours et arrête les sous-agents et processus en arrière-plan de cette session"
   discard:
     description: "Ignorer un tour perdu au redémarrage de Hermes pour que la file de ce chat reprenne"
   pause:

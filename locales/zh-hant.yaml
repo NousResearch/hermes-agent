@@ -1555,7 +1555,7 @@ slash:
   rollback:
     description: "列出或還原檔案系統檢查點（還原會保留你的手動修改；--all 可覆寫）"
   stop:
-    description: "中斷執行中的回合並停止背景工作（訊息平台：先前回合的程序會繼續執行）"
+    description: "中斷執行中的回合，並停止此工作階段的背景子代理與程序"
   discard:
     description: "捨棄 Hermes 重新啟動時遺失的回合，讓此聊天的佇列繼續執行"
   pause:

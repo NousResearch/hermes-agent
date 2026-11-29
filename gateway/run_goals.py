@@ -515,12 +515,11 @@ class GatewayGoalsMixin:
             # The chat's persisted origin when the route has one, re-pinned by ``_restored_source``
             # like every other revival path, rather than the route snapshot alone.
             source = self._build_process_event_source({"session_key": session_key, **fields}) or source
-        # The loop's OWN profile's adapter map, fail closed: ``self.adapters`` is the default profile's,
-        # so a secondary session's wakeup would inject via the default bot on a bare chat_id (a
-        # Telegram DM lands in the user's chat with the other bot). With no native adapter for the
-        # platform, the Relay fronting it answers, as ``_delivery_adapter_for`` resolves heartbeats.
-        adapter = self._adapters_for_profile(profile).get(source.platform) or self._fronting_relay(
-            source.platform, profile)
+        # The restored source's receiving bot (a shared bot routing into a profile with its own keeps
+        # answering through the bot it arrived on), else the loop's own profile's adapter, fail closed,
+        # else the Relay fronting the platform: ``_delivery_adapter_for``, as heartbeats resolve it.
+        # ``self.adapters`` is the default profile's: a secondary's wakeup must never borrow it.
+        adapter = self._delivery_adapter_for(source)
         if adapter is None:
             if sid not in warned_no_route:
                 warned_no_route.add(sid)

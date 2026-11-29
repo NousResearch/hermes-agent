@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 
 import { fitCamera, zoomCamera } from '@hermes/shared/workflows/canvas-camera'
-import { formatScenario, graphBounds, NODE_WIDTH, nodeHeight } from '@hermes/shared/workflows/canvas-layout'
+import { formatScenario, graphBounds, MAX_NODE_WIDTH, nodeHeight } from '@hermes/shared/workflows/canvas-layout'
 import type { Edge, Step, Workflow } from '@hermes/shared/workflows/model'
 
 /** Create test steps with arbitrary saved positions so formatting must use topology. */
@@ -21,26 +21,27 @@ it('formats a chain with a branch and merge using meaningful left-to-right spaci
     edges: [edge('trigger', 'decision'), edge('decision', 'alternate', 'false'), edge('decision', 'main', 'true'),
       edge('alternate', 'merge'), edge('main', 'merge')]
   }
-  const result = formatScenario(scenario)
+  const widths = new Map([['decision', 240], ['alternate', MAX_NODE_WIDTH]])
+  const result = formatScenario(scenario, widths)
   const at = (id: string) => result.steps.find(item => item.id === id)!.position!
   expect(at('trigger').x).toBeLessThan(at('decision').x)
-  expect(at('main').x - at('decision').x).toBeGreaterThan(NODE_WIDTH + 40)
+  expect(at('main').x - at('decision').x).toBeGreaterThan(240 + 40)
   expect(at('main').x).toBe(at('alternate').x)
   expect(at('alternate').y - at('main').y).toBeGreaterThan(nodeHeight(step('main')))
-  expect(at('merge').x).toBeGreaterThan(at('main').x)
+  expect(at('merge').x - at('main').x).toBeGreaterThan(MAX_NODE_WIDTH + 40)
   expect(at('trigger').y).toBe(at('main').y)
   expect(at('main').y).toBe(at('merge').y)
   expect(result.edges).toBe(scenario.edges)
   expect(result.steps.map(item => item.id)).toEqual(scenario.steps.map(item => item.id))
   expect(scenario.steps[0].position?.y).toBe(-250)
-  expect(formatScenario(result)).toEqual(result)
+  expect(formatScenario(result, widths)).toEqual(result)
 })
 
 it('keeps long or cyclic drafts separated and within savable coordinates', () => {
   const steps = Array.from({ length: 80 }, (_, index) => step(`step-${index}`, index ? 'script' : 'trigger'))
   const edges = steps.slice(1).map((item, index) => edge(steps[index].id, item.id))
   for (const graphEdges of [edges, [...edges, edge('step-79', 'step-45')]]) {
-    const result = formatScenario({ version: 1, steps, edges: graphEdges })
+    const result = formatScenario({ version: 1, steps, edges: graphEdges }, new Map())
     const positions = result.steps.map(item => item.position!)
     expect(new Set(positions.map(at => `${at.x},${at.y}`)).size).toBe(steps.length)
     expect(positions.every(at => at.x <= 10000 && at.y <= 10000)).toBe(true)
@@ -48,7 +49,9 @@ it('keeps long or cyclic drafts separated and within savable coordinates', () =>
 })
 
 it('centers offset content on both axes and retains the point under the zoom anchor', () => {
-  const box = graphBounds([step('trigger', 'trigger'), { ...step('done'), position: { x: 2200, y: 420 } }])
+  const box = graphBounds([step('trigger', 'trigger'), { ...step('done'), position: { x: 2200, y: 420 } }],
+    new Map([['done', MAX_NODE_WIDTH]]))
+  expect(box.right).toBeGreaterThan(2200 + MAX_NODE_WIDTH)
   const view = fitCamera(box, { width: 920, height: 680 })
   expect(view.zoom).toBeLessThan(1)
   expect((box.left + box.right) / 2 * view.zoom + view.x).toBeCloseTo(460)

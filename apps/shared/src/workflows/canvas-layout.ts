@@ -1,13 +1,15 @@
 import { isTrigger, ports, position, type Step, type Workflow } from './model'
 
-export const NODE_WIDTH = 154
+export const MIN_NODE_WIDTH = 154
+export const MAX_NODE_WIDTH = 320
 export const MIN_NODE_HEIGHT = 62
-const COLUMN_PITCH = NODE_WIDTH + 96
+const COLUMN_GAP = 96
 const LANE_GAP = 52
 const ORIGIN = 36
 const POSITION_LIMIT = 9800
 
 type Scenario = Workflow['scenario']
+type NodeWidths = ReadonlyMap<string, number>
 export type GraphBounds = { left: number; top: number; right: number; bottom: number }
 
 /** Measure a node using the same outlet spacing as the canvas renderer. */
@@ -16,13 +18,13 @@ export function nodeHeight(step: Step): number {
 }
 
 /** Bound the cards and their port labels in graph coordinates. */
-export function graphBounds(steps: Step[]): GraphBounds {
-  if (!steps.length) return { left: 0, top: 0, right: NODE_WIDTH, bottom: MIN_NODE_HEIGHT }
+export function graphBounds(steps: Step[], widths: NodeWidths): GraphBounds {
+  if (!steps.length) return { left: 0, top: 0, right: MIN_NODE_WIDTH, bottom: MIN_NODE_HEIGHT }
   const points = steps.map((step, index) => step.position ?? position(index))
   return {
     left: Math.min(...points.map(at => at.x)) - 10,
     top: Math.min(...points.map(at => at.y)) - 6,
-    right: Math.max(...points.map(at => at.x + NODE_WIDTH + 28)),
+    right: Math.max(...points.map((at, index) => at.x + (widths.get(steps[index].id) ?? MIN_NODE_WIDTH) + 28)),
     bottom: Math.max(...points.map((at, index) => at.y + nodeHeight(steps[index]))) + 6
   }
 }
@@ -59,10 +61,11 @@ function rankedSteps({ steps, edges }: Scenario) {
 }
 
 /** Place siblings in different lanes, preferring the lane of a connected predecessor. */
-function placeLanes(steps: Step[], parents: Map<string, Set<string>>, ranks: Map<string, number>) {
+function placeLanes(steps: Step[], parents: Map<string, Set<string>>, ranks: Map<string, number>, widths: NodeWidths) {
   const lanes = new Map<string, number>()
   const occupied = new Map<number, Set<number>>()
   const heights: number[] = []
+  const columns: number[] = []
   for (const step of steps) {
     const rank = ranks.get(step.id)!
     const inColumn = occupied.get(rank) ?? new Set<number>()
@@ -73,6 +76,7 @@ function placeLanes(steps: Step[], parents: Map<string, Set<string>>, ranks: Map
     occupied.set(rank, inColumn)
     lanes.set(step.id, lane)
     heights[lane] = Math.max(heights[lane] ?? 0, nodeHeight(step))
+    columns[rank] = Math.max(columns[rank] ?? 0, widths.get(step.id) ?? MIN_NODE_WIDTH)
   }
 
   let next = ORIGIN
@@ -81,16 +85,22 @@ function placeLanes(steps: Step[], parents: Map<string, Set<string>>, ranks: Map
     next += height + LANE_GAP
     return center
   })
+  let left = ORIGIN
+  const offsets = columns.map(width => {
+    const offset = left
+    left += width + COLUMN_GAP
+    return offset
+  })
   return new Map(steps.map(step => [step.id, {
-    x: ORIGIN + ranks.get(step.id)! * COLUMN_PITCH,
+    x: offsets[ranks.get(step.id)!],
     y: Math.round(centers[lanes.get(step.id)!] - nodeHeight(step) / 2)
   }]))
 }
 
 /** Format a connected workflow left to right; wrap exceptional drafts inside the saved coordinate range. */
-export function formatScenario(scenario: Scenario): Scenario {
+export function formatScenario(scenario: Scenario, widths: NodeWidths): Scenario {
   const { order, parents, ranks } = rankedSteps(scenario)
-  const layout = placeLanes(order, parents, ranks)
+  const layout = placeLanes(order, parents, ranks, widths)
   const fits = order.length === scenario.steps.length
     && [...layout.values()].every(at => at.x <= POSITION_LIMIT && at.y <= POSITION_LIMIT)
   if (!fits) {
@@ -99,7 +109,7 @@ export function formatScenario(scenario: Scenario): Scenario {
     const count = 10
     const ordered = [...order, ...scenario.steps.filter(step => !known.has(step))]
     ordered.forEach((step, index) => layout.set(step.id, {
-      x: ORIGIN + index % count * COLUMN_PITCH,
+      x: ORIGIN + index % count * (MAX_NODE_WIDTH + COLUMN_GAP),
       y: ORIGIN + Math.floor(index / count) * rowPitch
     }))
   }

@@ -103,11 +103,12 @@
 .workflows-wires { position: absolute; inset: 0; overflow: visible; color: var(--dt-ring); pointer-events: none; }
 .workflows-wires > path { fill: none; stroke: currentColor; stroke-width: 1.7; }
 .workflows-wires > .workflows-wire-preview { stroke-dasharray: 5 3; }
-.workflows-node { position: absolute; }
+.workflows-node { position: absolute; inline-size: max-content; }
 .workflows-page button.workflows-node-card {
   display: grid;
   align-content: center;
-  width: 100%;
+  grid-template-columns: minmax(0, 1fr);
+  inline-size: max-content;
   height: 100%;
   text-align: start;
   cursor: grab;

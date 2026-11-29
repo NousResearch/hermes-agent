@@ -35,9 +35,9 @@ const KEY_PAN: Record<string, Position> = {
 }
 
 /** Hold graph coordinates stable while panning, zooming, and resizing a canvas. */
-export function useCanvasCamera(initial: GraphBounds, frameRevision: number) {
+export function useCanvasCamera(initial: GraphBounds, frameRevision: number, measured: boolean) {
   const viewport = useRef<HTMLDivElement>(null)
-  const lastRevision = useRef(frameRevision)
+  const lastRevision = useRef<number | undefined>(undefined)
   const gesture = useRef<{ id: number; start: Position; base: CanvasCamera } | null>(null)
   const [frame, setFrame] = useState(initial)
   const [size, setSize] = useState(EMPTY)
@@ -48,11 +48,11 @@ export function useCanvasCamera(initial: GraphBounds, frameRevision: number) {
   const center = { x: size.width / 2, y: size.height / 2 }
 
   useLayoutEffect(() => {
-    if (lastRevision.current === frameRevision) return
+    if (!measured || lastRevision.current === frameRevision) return
     lastRevision.current = frameRevision
     setFrame(initial)
     setOverride(undefined)
-  }, [initial, frameRevision])
+  }, [initial, frameRevision, measured])
 
   useLayoutEffect(() => {
     const element = viewport.current

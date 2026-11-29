@@ -142,9 +142,10 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
       const exact = lookupSlashName(catalog.canon, `/${parsed.name}`)
 
       if (exact) {
-        // Rewrite to the catalog's own spelling (a plugin may register `foo_bar`); that pass then
-        // matches itself exactly, so this recurses at most once.
-        if (exact.toLowerCase() !== `/${parsed.name}`.toLowerCase()) {
+        // Rewrite to the catalog's own spelling (a plugin may register `foo_bar`; `/Report_Now` is quick
+        // command `report_now`, never a sibling `report-now`); that pass then matches itself exactly,
+        // so this recurses at most once.
+        if (exact !== `/${cmd.replace(/^\/+/, '').split(/\s/, 1)[0]}`) {
           return handler(`${exact}${argTail}`, submission, typed)
         }
       } else if (!isRegistrySlashCommand(needle, catalog)) {

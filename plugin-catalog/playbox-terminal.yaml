@@ -1,30 +1,22 @@
 name: playbox-terminal
 repo: https://github.com/Epistetechnician/hermes-playbox-plugin
-sha: c74be8cb18b9930026d47dbee78a24c85a186f43
-description: 'Playbox governed microVM terminal backend (NVIDIA OpenShell / libkrun) and certified
-  RL trajectory exporter (`hermes config set terminal.backend playbox`; `hermes playbox-export`).
-  Runs every command in an isolated host-side microVM with signed expiring Biscuit grants, default
-  network=False, optional BOX-7 egress confinement, single-commit .git isolation, and stateful
-  read/delta/full sync. `hermes playbox-export` sanitizes tests/ hunks, blocks harness-hook and .git
-  tampering, and optionally verifies 5-gate hybrid PQ (Ed25519 + ML-DSA-65) bundles offline.
-  Disclosure — zero Python dependencies and no direct network calls: drives the local `playbox` CLI
-  (`playbox mcp` and optional `playbox gate verify`), reads `PLAYBOX_LINK_FILE`, optionally appends
-  metadata to `PLAYBOX_STATS`, keeps room feed telemetry opt-in (`PLAYBOX_FEED_TELEMETRY=0` by
-  default), and uses Hermes''s container sandbox approval semantics (`is_container=True`).'
+sha: 7602e9683af80847a82d8a2a3a6b36003a37308f
+subdir: ""
+description: Governed Playbox/OpenShell microVM terminal backend with certified RL trajectory export and optional experimental AtlasKV retrieval.
 maintainer: Epistetechnician
 tier: community
 category: tools
 requires_hermes: ">=0.21.6"
-version: "0.2.0"
-docs_url: https://github.com/Epistetechnician/playbox/releases/tag/v0.4.7
+docs_url: https://github.com/Epistetechnician/hermes-playbox-plugin
+version: "0.3.0"
 readme: true
-platforms:
-  - linux
-  - macos
+platforms: []
+known_issues:
+  - "Requires the external Playbox v0.4.8 CLI and a trusted room join link; commands and outputs are visible to that room host."
+  - "OpenShell policies do not natively enforce CPU, memory, or timeout limits; Playbox applies timeouts externally and reports isolation conservatively."
+  - "AtlasKV is experimental, disabled by default, and benchmarked separately from the core terminal backend."
 capabilities:
-  provides_tools: []
+  provides_tools: [atlas_query, atlas_parametric_qa]
   provides_hooks: []
   provides_middleware: []
-  requires_env:
-    - PLAYBOX_HOME
-    - PLAYBOX_LINK_FILE
+  requires_env: []

@@ -194,3 +194,110 @@ def test_real_ripgrep_does_not_descend_into_protected_folder(tmp_path, monkeypat
     paths = [match.path for match in result.matches]
     assert any("visible.txt" in path for path in paths)
     assert all("protected.txt" not in path for path in paths)
+
+
+def _home_with_protected_needle(tmp_path):
+    home = tmp_path / "Users" / "alice"
+    (home / "safe").mkdir(parents=True)
+    (home / "Library").mkdir()
+    (home / "safe" / "visible.txt").write_text("needle")
+    (home / "Library" / "protected.txt").write_text("needle")
+    elsewhere = tmp_path / "workspace"
+    elsewhere.mkdir()
+    return home, elsewhere
+
+
+@pytest.mark.platforms("macos")
+def test_real_ripgrep_prunes_protected_folder_when_cwd_is_not_the_root(tmp_path, monkeypatch):
+    """rg anchors --glob to its process cwd, not the search root: a worker whose
+    cwd is its own workspace must still never walk ~/Library (TCC prompt)."""
+    home, elsewhere = _home_with_protected_needle(tmp_path)
+    monkeypatch.setattr(file_operations, "_HOME", str(home))
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(elsewhere)))
+
+    for output_mode in ("content", "files_only"):
+        result = ops.search("needle", path=str(home), target="content", output_mode=output_mode)
+        paths = [match.path for match in result.matches] or list(result.files)
+        assert paths == [str(home / "safe" / "visible.txt")], (output_mode, paths)
+
+
+@pytest.mark.platforms("macos")
+def test_real_ripgrep_file_search_prunes_protected_folder_when_cwd_is_not_the_root(tmp_path, monkeypatch):
+    home, elsewhere = _home_with_protected_needle(tmp_path)
+    monkeypatch.setattr(file_operations, "_HOME", str(home))
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(elsewhere)))
+
+    result = ops.search("*.txt", path=str(home), target="files")
+
+    assert result.files == [str(home / "safe" / "visible.txt")]
+
+
+@pytest.mark.platforms("macos")
+def test_zero_match_probe_does_not_descend_into_protected_folder(tmp_path, monkeypatch):
+    """A 0-hit search at $HOME runs steering probes (-i, --hidden --no-ignore);
+    they must keep the same protected-folder pruning as the search itself."""
+    home, elsewhere = _home_with_protected_needle(tmp_path)
+    (home / "safe" / "visible.txt").write_text("nothing here")
+    monkeypatch.setattr(file_operations, "_HOME", str(home))
+
+    for cwd in (home, elsewhere):
+        ops = ShellFileOperations(LocalEnvironment(cwd=str(cwd)))
+        result = ops.search("NEEDLE", path=str(home), target="content")
+        assert result.total_count == 0
+        assert "protected.txt" not in (result.warning or ""), (cwd, result.warning)
+
+
+@pytest.mark.platforms("macos")
+def test_file_search_directory_supplement_does_not_descend_into_protected_folder(tmp_path, monkeypatch):
+    """rg --files is supplemented by a find for matching directories; that find
+    must prune the protected folders too."""
+    home, elsewhere = _home_with_protected_needle(tmp_path)
+    (home / "Library" / "matchdir").mkdir()
+    (home / "safe" / "matchdir").mkdir()
+    monkeypatch.setattr(file_operations, "_HOME", str(home))
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(home)))
+
+    result = ops.search("matchdir", path=str(home), target="files")
+
+    assert result.files == [str(home / "safe" / "matchdir")]
+
+
+@pytest.mark.platforms("macos")
+def test_shell_lane_runs_rg_from_the_root_when_pruning(monkeypatch):
+    """Non-native (shell) transport: the protected globs only bind when rg runs
+    from the root, so the command must cd there and pass the root absolute."""
+    env = RecordingEnvironment("/work/space")
+    ops = ShellFileOperations(env)
+    monkeypatch.setattr(file_operations, "_HOME", "/Users/alice")
+
+    def execute(command, cwd=None, **kwargs):
+        env.commands.append(command)
+        if command.startswith("test -e"):
+            return {"output": "exists\n", "returncode": 0}
+        if command.startswith("command -v"):
+            return {"output": "/usr/bin/rg\n", "returncode": 0}
+        return {"output": "", "returncode": 1}
+
+    env.execute = execute
+    ops.search("*.txt", path="/Users/alice", target="files")
+    ops.search("needle", path="/Users/alice", target="content")
+
+    rg_commands = [c for c in env.commands if "'!Library/**'" in c]
+    assert rg_commands, env.commands
+    for command in rg_commands:
+        assert "cd '/Users/alice' && " in command, command
+        assert "-- '/Users/alice'" in command, command
+
+
+@pytest.mark.platforms("macos")
+def test_hidden_match_counts_does_not_descend_into_protected_folder(tmp_path, monkeypatch):
+    """The completeness check walks hidden/ignored files with --no-ignore; it must
+    keep the protected-folder pruning whatever the worker's cwd is."""
+    home, elsewhere = _home_with_protected_needle(tmp_path)
+    monkeypatch.setattr(file_operations, "_HOME", str(home))
+
+    for cwd in (home, elsewhere):
+        ops = ShellFileOperations(LocalEnvironment(cwd=str(cwd)))
+        counts = ops.hidden_match_counts("needle", str(home), None)
+        assert counts is not None
+        assert list(counts) == [str(home / "safe" / "visible.txt")], (cwd, counts)

@@ -1,0 +1,42 @@
+name: librarian
+title: The Librarian
+repo: https://github.com/code-ministry-ltd/the-librarian
+sha: 8628a9fd2a8998e699c4aaf1ba490aad5161d6b0
+subdir: integrations/hermes/librarian
+version: "1.54.5"
+requires_hermes: ">=0.21.6"
+description: >-
+  Portable cross-session memory, conversation journaling, and cross-harness handoffs
+  backed by a self-hosted or remote Librarian HTTP MCP server. Provides the 8-verb
+  agent surface (recall, remember, flag_memory, store_handoff, list_handoffs,
+  claim_handoff, search_references, journal), session-start primer and journal
+  injection, automatic per-turn capture with forward-only private mode, and optional
+  /handoff, /takeover, and /toggle-private slash commands. Stdlib-only at runtime.
+  Disclosure — sends MCP tool calls (POST /mcp), per-turn conversation deltas
+  (POST /transcript), and journal fetches (GET /journal.md) with LIBRARIAN_AGENT_TOKEN
+  in the Authorization header, plus unauthenticated GET /primer.md and GET /healthz,
+  exclusively to the Librarian server URL you configure; HTTP redirects are refused.
+  Reads LIBRARIAN_AGENT_TOKEN via Hermes's profile-scoped agent.secret_scope.get_secret()
+  API and never writes the token to disk. Stores non-secret config in
+  $HERMES_HOME/librarian/config.json (mode 0600) and per-session capture state
+  in $HERMES_HOME/librarian-plugin/capture/ (auto-pruned after 7 days). Checks
+  ancestor directories of cwd for a .git entry to label journal entries; runs no shell
+  commands, starts no background daemons, has no self-updater, and collects no telemetry.
+maintainer: JimJafar
+tier: community
+category: memory
+docs_url: https://librarian-docs.codeministry.net/connect/hermes/
+readme: true
+platforms:
+  - linux
+  - macos
+  - windows
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - LIBRARIAN_AGENT_TOKEN
+known_issues:
+  - Requires a running Librarian server (local or remote). Run `hermes memory setup` after installation to select `librarian` and enter your `/mcp` endpoint URL, and set `LIBRARIAN_AGENT_TOKEN` in your Hermes profile environment.
+  - To enable the optional `/handoff`, `/takeover`, and `/toggle-private` slash commands in addition to the memory provider, also run `hermes plugins enable librarian`.

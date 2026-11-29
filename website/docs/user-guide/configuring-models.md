@@ -186,6 +186,12 @@ auxiliary:
 
 When `fallback_chain` is absent, `auto` uses the top-level `fallback_providers` chain. If that is also absent and the main provider cannot serve the call, the task is skipped with a warning — Hermes does not fall through to other logged-in providers.
 
+For a shared self-hosted endpoint, title generation normally waits for the main reply to
+finish. Set `providers.<name>.capabilities.concurrent_requests: true` only when the endpoint
+isolates each request's decoder and structured-output grammar. Missing or conflicting
+capabilities keep the protection; a different title endpoint remains concurrent. See
+[concurrent title generation](configuration.md#auxiliary-models) for the declaration and veto rules.
+
 ## Per-provider request options
 
 Provider entries (`providers.<name>` in the `providers:` dict, or items in the legacy `custom_providers` list) accept knobs that shape how Hermes talks to the endpoint:

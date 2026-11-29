@@ -1663,6 +1663,30 @@ provider or `base_url`. A single-slot local server that receives the `json_schem
 request while decoding the reply can otherwise answer the reply with `{"title": ...}`,
 which is then stored and replayed as the assistant's turn.
 
+An endpoint whose operator guarantees **independent per-request decoding state**, including
+structured-output grammars, can opt in to concurrent title generation:
+
+```yaml
+providers:
+  local-gateway:
+    base_url: http://127.0.0.1:8080/v1
+    capabilities:
+      concurrent_requests: true
+```
+
+This is an endpoint capability, not a force-bypass switch or a request-count limit. Multiple
+connections alone do not prove it safe. Only literal YAML `true` authorizes concurrency;
+missing values, quoted strings and configuration read failures retain the deferred title call.
+Any matching provider's `false`, or any model's `concurrent_requests: false` on that endpoint,
+vetoes the opt-in regardless of entry order. A model-level `true` alone does not authorize it.
+
+Matching uses the router's endpoint spelling: host case, default ports and a trailing path
+slash normalize, but path case and query parameters remain distinct. Local-provider root URLs
+follow the auxiliary router's `/v1` rule; arbitrary custom root URLs are not equated with `/v1`.
+Use the `providers:` format: legacy-list migration currently drops provider capabilities
+(tracked in #126468). Lookup itself is read-only and never resolves keys or runs `key_cmd`.
+Independent title endpoints retain their existing turn-start timing.
+
 In Hermes Desktop, a plain-text paste over 3,000 characters becomes a generated `.txt`
 attachment. The first ~1,000 characters of that paste are handed to the title stages as a
 title-only hint (the agent turn still sees only the attachment reference), so a "summarize

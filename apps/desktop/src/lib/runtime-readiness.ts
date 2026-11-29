@@ -64,6 +64,8 @@ export type RuntimeReadinessDisplay = 'checking' | 'needs_setup' | 'ready' | 'un
 export type RuntimeReadinessRequester = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>
 
 const DEFAULT_NOT_READY_REASON = 'Add a provider credential before sending your first message.'
+const CONFIGURED_RUNTIME_FAILURE = 'setup.status reports configured credentials, but runtime resolution still failed.'
+const XAI_MISSING_ACCESS_TOKEN = 'xAI OAuth state is missing access_token. Re-authenticate with `hermes model`.'
 
 function toErrorMessage(error: unknown): null | string {
   if (error instanceof Error) {
@@ -139,8 +141,22 @@ function reportedFailure(
 function failedRuntimeReason(reason: string, credentialsConfigured: boolean, route: { errorCode?: string }): string {
   // A coded failure names its own cause; the suffix exists to explain an uncoded disagreement.
   return credentialsConfigured && !route.errorCode
-    ? `${reason} setup.status reports configured credentials, but runtime resolution still failed.`
+    ? `${reason} ${CONFIGURED_RUNTIME_FAILURE}`
     : reason
+}
+
+export function formatProviderPickerReason(reason: string): string {
+  // The runtime check sends this auth failure as text, including on older backends.
+  const configured = reason === `${XAI_MISSING_ACCESS_TOKEN} ${CONFIGURED_RUNTIME_FAILURE}`
+  if (!configured && reason !== XAI_MISSING_ACCESS_TOKEN) {
+    return reason
+  }
+
+  const xaiReason =
+    "xAI OAuth state is missing access_token. Run 'hermes model' in your terminal or open Other providers if needed and scroll down to xAI Grok to reauthenticate in your browser."
+  return configured
+    ? `${xaiReason} Hermes detected configured credentials, but could not utilize the selected model.`
+    : xaiReason
 }
 
 export function interpretRuntimeReadiness(

@@ -105,7 +105,7 @@ class CLIStreamMixin:
         except Exception:
             pass
 
-    def _on_notice_clear(self, key: str) -> None:
+    def _on_notice_clear(self, key: str, scope: str | None = None) -> None:
         """No-op for the REPL (lines are printed, no persistent slot to wipe); kept so the
         agent's clear callback is bound symmetrically with the show callback."""
         return

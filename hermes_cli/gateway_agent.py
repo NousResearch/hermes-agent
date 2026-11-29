@@ -1094,7 +1094,10 @@ class GatewayAgent:
 
     def _on_notice_clear(self, payload, stream_callback, starts):
         if self.notice_clear_callback is not None:
-            self.notice_clear_callback(payload.get("key"))
+            if scope := payload.get("scope"):
+                self.notice_clear_callback(payload.get("key"), scope=scope)
+            else:
+                self.notice_clear_callback(payload.get("key"))
 
     def _on_reaction(self, payload, stream_callback, starts):
         if self.reaction_callback is not None:

@@ -162,3 +162,50 @@ describe('gateway `error` event → error card + toast', () => {
     expect($notifications.get()).toEqual([expect.objectContaining({ message: sentence })])
   })
 })
+
+// One credits toast per key stands for every chat that raised it; a chat leaving the Nous route
+// (`notification.clear` with `scope: 'session'`, agent/credits_tracker.py clear_off_route_notices)
+// withdraws only its own claim.
+describe('credits notice shared across sessions', () => {
+  const DEPLETED = { key: 'credits.depleted', kind: 'sticky', level: 'error', text: '✕ Credits used up' }
+
+  function frame(type: 'notification.clear' | 'notification.show', sessionId: string, payload: object) {
+    const ctx = errorContext('').ctx
+    const typed = payload as GatewayEventContext['payload']
+
+    return {
+      ...ctx,
+      event: { connectionId: 'local', payload: typed, session_id: sessionId, type },
+      explicitSid: sessionId,
+      payload: typed,
+      sessionId
+    } as GatewayEventContext
+  }
+
+  const depletedToasts = () => $notifications.get().filter(item => item.id === 'credits.depleted')
+
+  it("keeps the toast when one chat leaves Nous while another still raised it", () => {
+    handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED))
+    handleStatusEvent(frame('notification.show', 'sess-b', DEPLETED))
+    expect(depletedToasts()).toHaveLength(1)
+
+    handleStatusEvent(frame('notification.clear', 'sess-a', { key: 'credits.depleted', scope: 'session' }))
+    expect(depletedToasts()).toHaveLength(1)
+
+    handleStatusEvent(frame('notification.clear', 'sess-b', { key: 'credits.depleted', scope: 'session' }))
+    expect(depletedToasts()).toHaveLength(0)
+  })
+
+  it('an unscoped clear (credits restored) dismisses it for every chat', () => {
+    handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED))
+    handleStatusEvent(frame('notification.show', 'sess-b', DEPLETED))
+
+    handleStatusEvent(frame('notification.clear', 'sess-a', { key: 'credits.depleted' }))
+    expect(depletedToasts()).toHaveLength(0)
+
+    // The claims went with the toast: a later show by A alone is withdrawn by A alone.
+    handleStatusEvent(frame('notification.show', 'sess-a', DEPLETED))
+    handleStatusEvent(frame('notification.clear', 'sess-a', { key: 'credits.depleted', scope: 'session' }))
+    expect(depletedToasts()).toHaveLength(0)
+  })
+})

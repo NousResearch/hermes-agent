@@ -943,8 +943,9 @@ def clear_off_route_notices(agent, shown: Optional[set] = None) -> None:
     if getattr(agent, "_credits_off_route_cleared", False) or getattr(agent, "notice_clear_callback", None) is None:
         return  # no viewer bound yet (a session-open seed): the first turn's call clears
     agent._credits_off_route_cleared = True
+    # Session-scoped: another session of the same viewer may still be on Nous and still need the line.
     for key in sorted(forget_session_notices(getattr(agent, "session_id", None)) | (shown or set())):
-        agent._emit_notice_clear(key)
+        agent._emit_notice_clear(key, scope="session")
 
 
 def seed_credits_at_session_start(agent) -> bool:

@@ -1,5 +1,11 @@
 import type { NativeNotificationInput } from '@/store/native-notifications'
-import { dismissNotification, type NotificationInput, type NotificationKind, notify } from '@/store/notifications'
+import {
+  $notifications,
+  dismissNotification,
+  type NotificationInput,
+  type NotificationKind,
+  notify
+} from '@/store/notifications'
 
 /**
  * Wire shape of a `notification.show` payload — the driver-agnostic
@@ -26,6 +32,33 @@ export interface AgentNoticePayload {
   id?: string
   /** Full text behind a short `text` (the low-disk auto-prune question): the toast's expandable body. */
   detail?: string
+  /** On `notification.clear`: `session` = only the emitting session stopped needing it (left the Nous route). */
+  scope?: 'session'
+}
+
+/** Which session raised (or withdrew) a notice: `backend` is the (connection, profile) scope key. */
+export interface NoticeOwner {
+  backend: string
+  sessionId: null | string
+}
+
+// One toast per notice key is shown account-wide, so it can stand for several sessions at once. Per key, the
+// sessions whose `notification.show` raised it; a session-scoped clear withdraws only its own claim. A show
+// without a session claims as NO_SESSION, which only an unscoped clear removes. Entries live only while the
+// toast does (dropped on dismiss, reset when a show finds the toast gone), so the map holds a few keys.
+const NO_SESSION = '\u0000'
+const noticeOwners = new Map<string, Set<string>>()
+
+function ownerId(owner: NoticeOwner | undefined): string {
+  return owner?.sessionId ? `${owner.backend}\u0000${owner.sessionId}` : NO_SESSION
+}
+
+function claimNotice(id: string, owner: NoticeOwner | undefined): void {
+  const live = $notifications.get().some(item => item.id === id)
+  const owners = (live && noticeOwners.get(id)) || new Set<string>()
+
+  owners.add(ownerId(owner))
+  noticeOwners.set(id, owners)
 }
 
 /** `credits.window_limit` (agent/credits_tracker.py CREDITS_WINDOW_LIMIT_KEY). */
@@ -178,23 +211,41 @@ export function showLargeModelNotice(text: string): void {
   showAgentNotice({ key: LARGE_MODEL_NOTICE_KEY, kind: 'ttl', level: 'warn', text, ttl_ms: 8000 })
 }
 
-/** Render a `notification.show` notice as a toast (no-op when it has no text). */
-export function showAgentNotice(payload: AgentNoticePayload | undefined): void {
+/** Render a `notification.show` notice as a toast (no-op when it has no text); `owner` is the raising session. */
+export function showAgentNotice(payload: AgentNoticePayload | undefined, owner?: NoticeOwner): void {
   const toast = noticeToToast(payload)
 
   if (toast) {
+    if (toast.id) {
+      claimNotice(toast.id, owner)
+    }
+
     notify(toast)
   }
 }
 
 /**
- * Dismiss the toast a `notification.clear` targets. The clear only ever names a
- * `key`, which we used as the toast id, so this is a key-matched dismissal.
+ * Dismiss the toast a `notification.clear` targets (the notice `key` is the
+ * toast id). `sessionOwner` set = a session-scoped clear: drop only that
+ * session's claim, and dismiss once no session still raises the notice.
  */
-export function clearAgentNotice(key: string | undefined): void {
-  if (key) {
-    dismissNotification(key)
+export function clearAgentNotice(key: string | undefined, sessionOwner?: NoticeOwner): void {
+  if (!key) {
+    return
   }
+
+  const owners = noticeOwners.get(key)
+
+  if (sessionOwner?.sessionId && owners) {
+    owners.delete(ownerId(sessionOwner))
+
+    if (owners.size > 0) {
+      return
+    }
+  }
+
+  noticeOwners.delete(key)
+  dismissNotification(key)
 }
 
 // Only these credit notices are urgent enough to break through as a native OS

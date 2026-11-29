@@ -1015,11 +1015,22 @@ def _assert_full_inherited_sub(subs):
         "delivery_metadata dropped during inheritance (issue #73030)"
     )
 
-def test_link_tasks_inherits_all_routing_columns(kanban_home):
+def _set_inherit_parent_subs(home, mode):
+    if mode is not None:
+        (home / "config.yaml").write_text(f"kanban:\n  inherit_parent_subs: {mode}\n")
+
+def _chats(kbn, conn, task_id):
+    return sorted(sub["chat_id"] for sub in kbn.list_notify_subs(conn, task_id))
+
+# The child below has no subscription of its own, so it takes the parent's rows
+# under both settings: the ownerless fallback (owner_only) and today's copy (all).
+@pytest.mark.parametrize("mode", [None, "owner_only", "all"])
+def test_link_tasks_inherits_all_routing_columns(kanban_home, mode):
     import hermes_cli.kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
     from hermes_cli import kanban_db_notify as kbn
 
+    _set_inherit_parent_subs(kanban_home, mode)
     conn = kbc.connect()
     try:
         parent = kb.create_task(conn, title="root", assignee=None)
@@ -1033,11 +1044,13 @@ def test_link_tasks_inherits_all_routing_columns(kanban_home):
         conn.close()
     _assert_full_inherited_sub(subs)
 
-def test_create_with_parents_inherits_delivery_metadata(kanban_home):
+@pytest.mark.parametrize("mode", [None, "owner_only", "all"])
+def test_create_with_parents_inherits_delivery_metadata(kanban_home, mode):
     import hermes_cli.kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
     from hermes_cli import kanban_db_notify as kbn
 
+    _set_inherit_parent_subs(kanban_home, mode)
     conn = kbc.connect()
     try:
         parent = kb.create_task(conn, title="root", assignee=None)
@@ -1049,6 +1062,64 @@ def test_create_with_parents_inherits_delivery_metadata(kanban_home):
     finally:
         conn.close()
     _assert_full_inherited_sub(subs)
+
+# ---------------------------------------------------------------------------
+# kanban.inherit_parent_subs (#146837, #160908 §1): a card that has a route of
+# its own does not take its parents' routes; an unrouted card still does.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("mode,expected", [
+    (None, ["thread-2"]),
+    ("owner_only", ["thread-2"]),
+    ("all", ["thread-1", "thread-2"]),
+])
+def test_link_into_routed_child_adds_parent_route_only_when_all(kanban_home, mode, expected):
+    _set_inherit_parent_subs(kanban_home, mode)
+    with kbc.connect_closing() as conn:
+        parent = kb.create_task(conn, title="owned by thread 1")
+        kbn.add_notify_sub(conn, task_id=parent, platform="discord", chat_id="thread-1",
+                           delivery_mode="notify+wake")
+        child = kb.create_task(conn, title="owned by thread 2")
+        kbn.add_notify_sub(conn, task_id=child, platform="discord", chat_id="thread-2",
+                           delivery_mode="notify+wake")
+        kb.link_tasks(conn, parent, child)
+        assert _chats(kbn, conn, child) == expected
+        assert _chats(kbn, conn, parent) == ["thread-1"]
+
+def test_parented_card_from_cli_without_route_notifies_parent_thread(kanban_home, capsys):
+    """A `hermes kanban create --parent` card (CLI, cron, script) has no route of its own,
+    so it keeps the parent's route instead of going silent."""
+    import argparse
+    import json
+    from hermes_cli.kanban_parser import build_parser
+
+    with kbc.connect_closing() as conn:
+        parent = kb.create_task(conn, title="owned by thread 1")
+        kbn.add_notify_sub(conn, task_id=parent, platform="discord", chat_id="thread-1",
+                           delivery_mode="notify+wake")
+    parser = argparse.ArgumentParser()
+    build_parser(parser.add_subparsers())
+    assert kc.kanban_command(parser.parse_args(
+        ["kanban", "create", "cli child", "--parent", parent, "--json"])) == 0
+    child = json.loads(capsys.readouterr().out)["id"]
+    with kbc.connect_closing() as conn:
+        subs = kbn.list_notify_subs(conn, child)
+    assert [(s["chat_id"], s["delivery_mode"]) for s in subs] == [("thread-1", "notify+wake")]
+
+def test_decomposed_child_block_reaches_root_thread(kanban_home):
+    """The orchestrator keeps hearing a fan-out child block (creator edge, not a parent copy)."""
+    from hermes_cli.kanban_db_graph import decompose_triage_task
+
+    with kbc.connect_closing() as conn:
+        root = kb.create_task(conn, title="root", triage=True)
+        kbn.add_notify_sub(conn, task_id=root, platform="discord", chat_id="thread-1",
+                           delivery_mode="notify+wake")
+        child = decompose_triage_task(conn, root, root_assignee="default",
+                                      children=[{"title": "fan-out child", "assignee": "w1"}])[0]
+        assert kb.block_task(conn, child, reason="needs a decision")
+        _, events = kbn.unseen_events_for_sub(conn, task_id=child, platform="discord",
+                                              chat_id="thread-1")
+    assert "blocked" in [e.kind for e in events]
 
 # ---------------------------------------------------------------------------
 # Stale done-subscription GC (purge_stale_done_notify_subs)

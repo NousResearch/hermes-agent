@@ -1,9 +1,119 @@
 """Task graph initialization and atomic decomposition persistence."""
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
+
+INHERIT_PARENT_SUBS_MODES = ("owner_only", "all")
+
+
+def _inherit_notify_subs(
+    conn: sqlite3.Connection, child_id: str, parents: Iterable[str], *,
+    created_at: Optional[int] = None,
+) -> None:
+    """Copy parents' notify subscriptions to a child, cursor caught up to the
+    child's current event so a late ``link_tasks`` never replays history.
+
+    Single owner of inheritance (create_task, link_tasks, decompose). It must
+    copy EVERY routing/delivery column: dropping ``chat_type`` made DM-originated
+    completions wake a fresh group session instead of the originating DM.
+
+    Omitting columns here silently degrades routing: a DM-originated child completion falls back to
+    chat_type='group' and wakes a fresh group-scoped session instead of the originating DM (issue #73030).
+    """
+    parent_ids = tuple(dict.fromkeys(p for p in parents if p))
+    if not parent_ids:
+        return
+    row = conn.execute(
+        "SELECT COALESCE(MAX(id), 0) AS cursor FROM task_events WHERE task_id = ?", (child_id,),
+    ).fetchone()
+    cursor = int(row["cursor"] if row is not None else 0)
+    placeholders = ",".join("?" * len(parent_ids))
+    conn.execute(
+        f"""
+        INSERT OR IGNORE INTO kanban_notify_subs
+            (task_id, platform, chat_id, thread_id, user_id, user_id_alt,
+             chat_type, notifier_profile, delivery_mode, delivery_metadata,
+             created_at, last_event_id)
+        SELECT ?, platform, chat_id, thread_id, user_id, user_id_alt,
+               COALESCE(chat_type, 'dm'), notifier_profile,
+               COALESCE(delivery_mode, 'notify'), delivery_metadata, ?, ?
+          FROM kanban_notify_subs
+         WHERE task_id IN ({placeholders})
+        """,
+        (child_id, int(created_at if created_at is not None else time.time()), cursor, *parent_ids),
+    )
+
+
+def _inherit_parent_subs_mode() -> str:
+    """``kanban.inherit_parent_subs``; unset or unknown means ``owner_only``."""
+    from hermes_cli.config import cfg_get, load_config_readonly
+
+    mode = cfg_get(load_config_readonly(), "kanban", "inherit_parent_subs", default="owner_only")
+    return mode if mode in INHERIT_PARENT_SUBS_MODES else "owner_only"
+
+
+def inherit_parent_subs(
+    conn: sqlite3.Connection, child_id: str, parents: Iterable[str], *,
+    created_at: Optional[int] = None,
+) -> None:
+    """Dependency-edge inheritance (``create_task(parents=...)``, ``link_tasks``).
+
+    ``all`` copies every parent route, so routes funnel down a chain (#146837).
+    ``owner_only`` copies them only into a child with no route of its own, the
+    fallback that keeps a CLI/cron/script card from going silent; a card with its
+    own route reports to it alone (#160908 §1). The creator edge
+    (``inherit_creator_origin``) is the card's origin and is not governed here.
+    """
+    if _inherit_parent_subs_mode() == "owner_only" and conn.execute(
+        "SELECT 1 FROM kanban_notify_subs WHERE task_id = ? LIMIT 1", (child_id,),
+    ).fetchone():
+        return
+    _inherit_notify_subs(conn, child_id, parents, created_at=created_at)
+
+
+def release_parent_fallback_subs(
+    conn: sqlite3.Connection, task_id: str, *, platform: str, chat_id: str,
+    thread_id: Optional[str] = None,
+) -> None:
+    """Drop the parent routes ``create_task`` gave ``task_id`` as the ownerless
+    fallback, once the create-time auto-subscribe has given it its own route.
+
+    ``create_task`` runs before that route exists, so under ``owner_only`` a
+    parented card first takes its parents' routes and the auto-subscriber
+    (``kanban_create``, gateway ``/kanban create``) calls this after subscribing.
+    Only fallback rows go: stamped with the card's creation time, holding a route
+    one of its parents holds, not the creator card's (origin) and not this owner's
+    own route, whose inherited delivery policy is kept. No-op under ``all``.
+    """
+    if _inherit_parent_subs_mode() != "owner_only":
+        return
+    from hermes_cli.kanban_db import write_txn
+
+    row = conn.execute(
+        "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'created' "
+        "ORDER BY id LIMIT 1", (task_id,),
+    ).fetchone()
+    creator = (json.loads(row["payload"] or "{}") if row else {}).get("creator_task_id")
+    same_route = "o.platform = s.platform AND o.chat_id = s.chat_id AND o.thread_id = s.thread_id"
+    with write_txn(conn):
+        conn.execute(
+            f"""
+            DELETE FROM kanban_notify_subs AS s
+             WHERE s.task_id = ?
+               AND s.created_at = (SELECT created_at FROM tasks WHERE id = ?)
+               AND NOT (s.platform = ? AND s.chat_id = ? AND s.thread_id = ?)
+               AND EXISTS (SELECT 1 FROM task_links l
+                             JOIN kanban_notify_subs o ON o.task_id = l.parent_id
+                            WHERE l.child_id = s.task_id AND {same_route})
+               AND NOT EXISTS (SELECT 1 FROM kanban_notify_subs o
+                                WHERE o.task_id = ? AND {same_route})
+            """,
+            (task_id, task_id, platform, chat_id, thread_id or "", creator or ""),
+        )
+
 
 def inherit_creator_origin(
     conn: sqlite3.Connection, task_id: str, creator_task_id: Optional[str], *,
@@ -12,8 +122,6 @@ def inherit_creator_origin(
     """Copy durable origin inside creation's transaction, never adding dependencies."""
     if not creator_task_id:
         return
-    from hermes_cli.kanban_db import _inherit_notify_subs
-
     conn.execute(
         "UPDATE tasks SET session_id = COALESCE(session_id, "
         "(SELECT session_id FROM tasks WHERE id = ?)) WHERE id = ?",

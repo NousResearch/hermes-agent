@@ -996,6 +996,7 @@ gateway:
     billing_usage: "用法：/billing [topup|upgrade]"
     upgrade_link: "在门户更改套餐：{url}"
     billing_unreachable: "无法连接账单服务 — 请检查网络连接后重试。"
+    team_account: "此账户属于 {org}。团队共用同一份余额 · 使用 /billing topup 添加资金。"
     header: "💳 **Nous 余额**"
     portal_link: "在门户管理账单：{url}"
     hint: "在浏览器中充值并管理账单——之后余额会在此处更新。"

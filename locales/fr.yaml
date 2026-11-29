@@ -1182,6 +1182,7 @@ gateway:
     billing_usage: "Utilisation : /billing [topup|upgrade]"
     upgrade_link: "Change ton forfait sur le portail : {url}"
     billing_unreachable: "Impossible de joindre le service de facturation — vérifiez votre connexion, puis réessayez."
+    team_account: "Ce compte fait partie de {org}. Les équipes partagent un solde unique · utilisez /billing topup pour ajouter des fonds."
     header: "💳 **Solde Nous**"
     portal_link: "Gérez votre facturation sur le portail : {url}"
     hint: "Rechargez et gérez votre facturation dans le navigateur — votre solde sera mis à jour ici ensuite."

@@ -59,5 +59,6 @@ def test_billing_upgrade_gives_a_team_member_no_personal_plan_link():
     team = _upgrade_reply(SubscriptionState(logged_in=True, context="team", org_name="Acme Eng", org_id="org_eng",
                                             role="MEMBER", portal_url=_PORTAL))
     assert "Acme Eng" in team and "manage-subscription" not in team and "Change your plan" not in team
+    assert "terminal" not in team  # a chat is not a terminal
     personal = _upgrade_reply(SubscriptionState(logged_in=True, org_id="org_me", role="OWNER", portal_url=_PORTAL))
     assert "Change your plan" in personal and "manage-subscription?org_id=org_me" in personal

@@ -1010,6 +1010,7 @@ gateway:
     billing_usage: "Használat: /billing [topup|upgrade]"
     upgrade_link: "Csomagváltás a portálon: {url}"
     billing_unreachable: "A számlázási szolgáltatás nem érhető el — ellenőrizd a kapcsolatot, majd próbáld újra."
+    team_account: "Ez a fiók a következőhöz tartozik: {org}. A csapatok egy közös egyenleget használnak · a /billing topup paranccsal tölthetsz fel pénzt."
     header: "💳 **Nous-egyenleg**"
     portal_link: "Számlázás kezelése a portálon: {url}"
     hint: "Feltöltés és számlázás a böngészőben — az egyenleged utána itt is frissül."

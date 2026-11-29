@@ -996,6 +996,7 @@ gateway:
     billing_usage: "사용법: /billing [topup|upgrade]"
     upgrade_link: "포털에서 플랜 변경: {url}"
     billing_unreachable: "결제 서비스에 연결할 수 없어요 — 연결 상태를 확인한 뒤 다시 시도하세요."
+    team_account: "이 계정은 {org}에 속해 있어요. 팀은 하나의 잔액을 함께 써요 · /billing topup으로 충전할 수 있어요."
     header: "💳 **Nous 잔액**"
     portal_link: "포털에서 결제 관리: {url}"
     hint: "브라우저에서 충전과 결제 관리를 하면 잔액이 여기에도 곧 반영돼요."

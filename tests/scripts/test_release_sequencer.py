@@ -11,6 +11,8 @@ import subprocess
 import pytest
 from datetime import UTC
 
+from tests.scripts.test_release_r2 import r2_server
+
 
 def _claims(*rows):
     return [dict(version=version, state=state, autopublish=autopublish)
@@ -1063,3 +1065,125 @@ def test_main_prints_only_the_steps_on_stdout_and_annotates_a_failure(monkeypatc
     assert captured.out == ""
     assert ("::error title=Stable sequencer failed::ValueError: "
             "Stable protected head did not reach the planned version") in captured.err
+
+
+def test_reconcile_promotes_linux_stable_feeds_only_after_actual_publication(tmp_path, r2_server, monkeypatch, capsys):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    from scripts.releases import channel_releases, docker, lanes as lane_set, linux, sequencer, store
+    from tests.scripts.test_release_linux import _stage_both_arches_via_handoff
+
+    version = "0.23.6"
+    tag = f"v{version}"
+    archive = f"rc.1-{tag}"
+    commit = "a" * 40
+    manifest_bytes = json.dumps({"tag": tag, "packages": []}).encode()
+    manifest_digest = hashlib.sha256(manifest_bytes).hexdigest()
+
+    _tags, _releases, run = _sequencer_fixture(
+        version,
+        manifest_digest=manifest_digest,
+        final_tags=False,
+        lanes=lane_set.select(with_=["linux"]),
+    )
+    # Stage Linux handoffs and cross-run smoke evidence under rc.1-v0.23.6 (for commit 'a'*40).
+    monkeypatch.setattr("tests.scripts.test_release_linux.COMMIT", commit)
+    _stage_both_arches_via_handoff(tmp_path, tag, archive=archive)
+    rec = linux.record_evidence_from_env({
+        "RELEASE_TAG": tag, "RELEASE_ARCHIVE_TAG": archive, "RELEASE_COMMIT": commit,
+        "LINUX_X64_STAGED": "true", "LINUX_X64_SMOKE_PASSED": "true",
+        "LINUX_ARM64_STAGED": "true", "LINUX_ARM64_SMOKE_PASSED": "true",
+    })
+    assert rec["recorded"] is True
+
+    head = ["0.23.5"]
+    monkeypatch.setattr(channel_releases, "advance_stable", lambda _env, record, _dir: head.__setitem__(0, record["version"]))
+    monkeypatch.setattr(channel_releases, "stable_head_version", lambda _env: head[0])
+    monkeypatch.setattr(docker, "promote_stable", lambda *_args: None)
+    monkeypatch.setattr(docker, "stable_alias_digest", lambda: "sha256:" + "b" * 64)
+    monkeypatch.setattr(docker, "stable_desktop_alias_behind", lambda _tag: False)
+    monkeypatch.setattr(store, "release_from_env", lambda *_args: "noop")
+
+    # 1. Held green rehearsal (no-op sequencer pass): ZERO stable Linux feed writes.
+    r2_server.requests.clear()
+    env = {"GITHUB_REPOSITORY": "example/project"}
+    assert sequencer.reconcile(env, run=run, read_head=lambda: head[0], read_archive=lambda _k: manifest_bytes) == []
+    assert "releases/linux/stable/stable-linux.yml" not in r2_server.store
+    assert r2_server.requests == []
+
+    # 2. Explicit promotion of v0.23.6: publishes both releases/linux/stable/ feeds.
+    env_promote = {"GITHUB_REPOSITORY": "example/project", "REQUESTED_VERSION": version}
+    steps = sequencer.reconcile(env_promote, run=run, read_head=lambda: head[0], read_archive=lambda _k: manifest_bytes)
+    assert steps == [{"flip": version}, {"advance": version}]
+    assert "releases/linux/stable/stable-linux.yml" in r2_server.store
+    assert "releases/linux/stable/stable-linux-arm64.yml" in r2_server.store
+
+    # 3. Diagnostic failure in Linux reconciliation warns without failing or rolling back sequencer.
+    monkeypatch.setattr(linux, "publish_stable_record", lambda _rec: (_ for _ in ()).throw(ValueError("simulated R2 outage")))
+    capsys.readouterr()
+    assert sequencer.reconcile(env, run=run, read_head=lambda: head[0], read_archive=lambda _k: manifest_bytes) == []
+    assert "::warning title=Linux AppImage feeds::ValueError: simulated R2 outage" in capsys.readouterr().err
+
+
+def _linux_record(archive="rc.1-v0.23.6"):
+    return {"state": "published", "lanes": frozenset({"linux"}), "version": "0.23.6",
+            "tag": "v0.23.6", "claim_tag": archive, "commit": "a" * 40}
+
+
+def test_reconcile_linux_warns_when_a_truncated_r2_read_outlasts_the_retries(r2_server, monkeypatch, capsys):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    from scripts.releases import linux, r2, sequencer
+    from tests.scripts.test_release_r2 import _R2StubHandler
+
+    record = _linux_record()
+    key = linux.evidence_key(record["claim_tag"])
+    r2_server.store[key] = (b'{"schema":1}\n', '"receipt"')
+    send = _R2StubHandler._send
+
+    def truncated(handler, status, body, headers=None):
+        if handler._key() != key:
+            return send(handler, status, body, headers)
+        handler.send_response(status)
+        handler.send_header("Content-Length", str(len(body) + 64))
+        handler.end_headers()
+        handler.wfile.write(body)
+
+    monkeypatch.setattr(_R2StubHandler, "_send", truncated)
+    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+
+    sequencer._reconcile_linux([record])
+
+    assert [path for method, path, _ in r2_server.requests if method == "GET"] == [f"/hermes-releases/{key}"] * 3
+    assert "::warning title=Linux AppImage feeds::" in capsys.readouterr().err
+
+
+def test_reconcile_linux_warns_when_the_smoke_receipt_is_missing(r2_server, capsys):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    from scripts.releases import linux, sequencer
+
+    record = _linux_record()
+    sequencer._reconcile_linux([record])
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert (f"::warning title=Linux AppImage feeds::missing staged Linux smoke evidence receipt at "
+            f"{linux.evidence_key(record['claim_tag'])}") in captured.err
+    assert [method for method, _path, _ in r2_server.requests] == ["GET"]
+
+
+def test_reconcile_linux_warns_when_the_live_feed_is_not_yaml(tmp_path, r2_server, capsys):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    from scripts.releases import linux, sequencer
+    from tests.scripts.test_release_linux import COMMIT, _stage_both_arches_via_handoff
+
+    record = {**_linux_record(), "commit": COMMIT}
+    _stage_both_arches_via_handoff(tmp_path, record["tag"], archive=record["claim_tag"])
+    evidence = {arch: linux.ArchEvidence(arch=arch, claim_tag=record["claim_tag"], commit=COMMIT,
+                                         staged=True, smoke_passed=True) for arch in linux.ARCHES}
+    assert linux.record_evidence(tag=record["tag"], commit=COMMIT, arch_evidence=evidence,
+                                 archive=record["claim_tag"])["recorded"] is True
+    live = linux.linux_feed_spec("stable", "x64")["key"]
+    r2_server.store[live] = (b"version: [0.23.5\n", '"live"')
+    r2_server.requests.clear()
+    capsys.readouterr()
+
+    sequencer._reconcile_linux([record])
+
+    assert "::warning title=Linux AppImage feeds::" in capsys.readouterr().err
+    assert r2_server.store[live] == (b"version: [0.23.5\n", '"live"')
+    assert [path for method, path, _ in r2_server.requests if method == "PUT"] == []

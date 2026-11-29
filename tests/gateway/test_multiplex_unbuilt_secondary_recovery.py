@@ -33,7 +33,7 @@ def _install_plugin_platform_context(monkeypatch, runner, adapter):
     _install_secondary_reconnect_context(monkeypatch, runner, adapter)
     monkeypatch.setattr(
         "gateway.config.load_gateway_config",
-        lambda: GatewayConfig(
+        lambda **_: GatewayConfig(
             multiplex_profiles=True,
             platforms={
                 Platform("irc"): PlatformConfig(enabled=True, token="plugin-token")
@@ -66,7 +66,7 @@ def _install_none_buildable_context(monkeypatch, runner, platform):
     _install_secondary_reconnect_context(monkeypatch, runner, _SecondaryRecoveryAdapter())
     monkeypatch.setattr(
         "gateway.config.load_gateway_config",
-        lambda: GatewayConfig(
+        lambda **_: GatewayConfig(
             multiplex_profiles=True,
             platforms={
                 platform: PlatformConfig(enabled=True, token="probe-token")
@@ -368,7 +368,7 @@ class TestSecondaryAdapterUnavailableRecovery:
         runner._profile_bot_platforms = {"reviewer": {Platform("irc")}}  # an earlier tick's claim
         config = PlatformConfig(enabled=cause != "disabled", token="plugin-token")
         monkeypatch.setattr("gateway.config.load_gateway_config",
-                            lambda: GatewayConfig(multiplex_profiles=True, platforms={Platform("irc"): config}))
+                            lambda **_: GatewayConfig(multiplex_profiles=True, platforms={Platform("irc"): config}))
         monkeypatch.setattr(gateway_run, "_platform_has_bot_credential",
                             lambda platform, cfg: cause != "no credential")
         if cause == "duplicate":
@@ -660,6 +660,50 @@ class TestSecondaryAdapterUnavailableRecovery:
             assert await runner._start_one_profile_adapters("b", Path("/profiles/b"), {}) == 1
             assert [adapter.token for adapter in t.initial] == ["new-bot-token", "shared-bot-token"]
             assert runner._profile_adapters["a"][Platform("irc")] is t.initial[0]
+
+    @pytest.mark.asyncio
+    async def test_an_unserve_cancelled_mid_teardown_keeps_only_the_fatal_teardowns_hold(self, monkeypatch, tmp_path):
+        """Cancelled inside the teardown of an adapter it popped, unserve drops that adapter's hold (nothing else
+        would release it) and keeps only the still-running fatal teardown's, which that teardown releases."""
+        from gateway.runtime_ownership import process_ownership
+
+        runner, create = _shared_token_runner(monkeypatch)
+        torn_down, tearing = asyncio.Event(), asyncio.Event()
+
+        async def slow_disconnect(adapter, platform):
+            if adapter is failed:
+                await torn_down.wait()
+
+        async def stuck_teardown(adapter, platform, profile=None):
+            tearing.set()
+            await asyncio.Event().wait()  # the unserve is cancelled here
+
+        monkeypatch.setattr(runner, "_safe_adapter_disconnect", slow_disconnect)
+        monkeypatch.setattr(runner, "_bounded_adapter_teardown", stuck_teardown)
+        monkeypatch.setattr("persistence_assembly.close_stores_under", lambda directory: 0)
+        home = tmp_path / "a"
+        process_ownership.reserve([home])
+        runner._served_profile_homes, runner._served_profile_signatures = {"a": home}, {}
+        runner._agent_cache, runner._evict_cached_agent = {}, lambda key: None
+        runner.config._runtime_profile_homes = (("a", str(home)),)
+        runner._adapter_disconnect_timeout_secs = lambda: 5
+        failed, live = create(Platform("irc"), None), create(Platform("irc"), None)
+        runner._profile_adapters = {"a": {Platform("irc"): failed, Platform("slack"): live}}
+        teardown = asyncio.ensure_future(runner._handle_profile_adapter_fatal_error("a", Platform("irc"), failed))
+        try:
+            await async_wait_until(lambda: Platform("irc") not in runner._profile_adapters["a"])
+            unserve = asyncio.ensure_future(runner._unserve_profile("a", home))
+            await asyncio.wait_for(tearing.wait(), 5)
+            unserve.cancel()
+            await asyncio.gather(unserve, return_exceptions=True)
+            assert runner._held_claim_owners() == {runner._adapter_claims(Platform("irc"), failed)[0]: "a"}
+            torn_down.set()
+            await teardown
+            assert runner._held_claim_owners() == {}
+        finally:
+            torn_down.set()
+            await teardown
+            process_ownership.release(home)
 
     @pytest.mark.asyncio
     async def test_a_retiring_profile_is_queued_no_reconnect(self, monkeypatch):

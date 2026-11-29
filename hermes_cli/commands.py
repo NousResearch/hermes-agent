@@ -119,7 +119,7 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("backup", "State snapshots and shareable profile archives (snapshot, export, import)", "Session",
                cli_only=True,
                args_hint="[snapshot [list|create [label]|restore <id>|prune [N]] | export [profile] [-o out.tar.gz] | import <archive.tar.gz> [--name <name>]]",
-               subcommands=("snapshot", "export", "import"), argument_mode="mixed", desktop="terminal"),
+               subcommands=("snapshot", "export", "import"), argument_mode="mixed"),
     CommandDef("stop", "Interrupt the running turn and stop this session's background subagents and processes",
                "Session",
                busy_policy="interrupt_then_dispatch", busy_handler="stop"),

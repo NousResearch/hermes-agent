@@ -396,7 +396,6 @@ describe('desktop slash command curation', () => {
       '/tools',
       '/subscription',
       '/discard',
-      '/pause',
       '/mute',
       '/topic',
       '/start'
@@ -405,6 +404,8 @@ describe('desktop slash command curation', () => {
     const offered = refusedBefore.filter(command => isDesktopSlashSuggestion(command))
 
     expect(offered).toEqual([])
+    // /pause runs on the owner's slash.exec, so the desktop offers it.
+    expect(isDesktopSlashSuggestion('/pause')).toBe(true)
     expect(desktopSlashUnavailableMessage('/sethome')).toBe('/sethome is only used from messaging platforms.')
     expect(desktopSlashUnavailableMessage('/restart')).toBe('/restart is only used from messaging platforms.')
     expect(desktopSlashUnavailableMessage('/subscription')).toBe('/subscription is managed from the desktop sidebar.')
@@ -413,13 +414,12 @@ describe('desktop slash command curation', () => {
   })
 
   // Every registry command the popover offers takes a route that runs: a local action, picker or
-  // RPC, or slash.exec on a command the owner runs (scripts/dump_slash_exec_verdicts.py). /platform
-  // is left out: it merges into /platforms in its own change.
+  // RPC, or slash.exec on a command the owner runs (scripts/dump_slash_exec_verdicts.py).
   it('runs every registry command it offers', () => {
     rememberDesktopCommandsCatalog(undefined)
 
     const refused = Object.entries(SLASH_EXEC)
-      .filter(([command]) => command !== '/platform' && isDesktopSlashSuggestion(command))
+      .filter(([command]) => isDesktopSlashSuggestion(command))
       .filter(
         ([command, ownerRuns]) => (resolveDesktopCommand(command)?.surface.kind ?? 'exec') === 'exec' && !ownerRuns
       )

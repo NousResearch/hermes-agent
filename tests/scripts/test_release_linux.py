@@ -516,7 +516,7 @@ def test_publish_from_env_fetches_receipt_verified_feeds_and_publishes_both_arch
     put_headers = [{k.lower(): v for k, v in headers.items()} for method, _, headers in r2_server.requests if method == "PUT"]
     assert len(put_headers) == 2
     assert all(h.get("cache-control") == "no-store" for h in put_headers)
-    # Verify post-PUT GET readback happened on both published keys in production (fetcher=None) mode.
+    # Verify post-PUT GET readback happened on both published keys.
     for key in out["written"]:
         methods_for_key = [m for m, p, _ in r2_server.requests if p.endswith(key)]
         assert "PUT" in methods_for_key
@@ -589,8 +589,8 @@ def test_put_and_verify_feed_fails_on_readback_mismatch_in_production_mode(r2_se
     _seed_artifacts(r2_server, bytes_by_key)
     real_get = linux._get_live_feed
 
-    def corrupt_after_put(creds, base, bucket, key, now, *, fetcher=None):
-        text, etag = real_get(creds, base, bucket, key, now, fetcher=fetcher)
+    def corrupt_after_put(creds, base, bucket, key, now):
+        text, etag = real_get(creds, base, bucket, key, now)
         if text is not None and key == "releases/linux/canary/canary-linux.yml":
             return text + "# corrupted readback\n", etag
         return text, etag

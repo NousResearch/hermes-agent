@@ -29,9 +29,9 @@ import { usageTotalsSections } from '../usagePanel.js'
 import { coreCommands } from './core.js'
 
 // `/verbose <mode> [args]`: the other "how much detail do I see" controls, run by their own entries.
-const VERBOSE_DETAIL_MODES = new Map(
-  coreCommands.filter(cmd => ['density', 'details', 'focus'].includes(cmd.name)).map(cmd => [cmd.name, cmd])
-)
+// Looked up at run time: core.ts imports this module, so coreCommands is unset while it loads.
+const verboseDetailMode = (word: string) =>
+  ['density', 'details', 'focus'].includes(word) ? coreCommands.find(cmd => cmd.name === word) : undefined
 
 const TUI_SESSION_MODEL_RE = new RegExp(`(?:^|\\s)${TUI_SESSION_MODEL_FLAG}(?:\\s|$)`)
 const REASONING_SESSION_FLAGS = new Set(['--session'])
@@ -826,7 +826,7 @@ export const sessionCommands: SlashCommand[] = [
     name: 'verbose',
     run: (arg, ctx) => {
       const [word = '', ...rest] = arg.trim().split(/\s+/)
-      const detailMode = VERBOSE_DETAIL_MODES.get(word.toLowerCase())
+      const detailMode = verboseDetailMode(word.toLowerCase())
 
       if (detailMode) {
         const modeArg = rest.join(' ')

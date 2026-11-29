@@ -100,7 +100,28 @@ def usage_stats(agent) -> dict:
                  if getattr(agent, "_fallback_activated", False) is True else None)
     if (gauge := plan_gauge(agent)) is not None:  # absent off a window plan, as on the embedded path
         stats["plan_gauge"] = gauge
+    if (warm_until := safe_warm_until(agent)) is not None:
+        stats["prompt_cache_warm_until"] = warm_until
     return stats
+
+
+def safe_warm_until(agent) -> float | None:
+    """The live/cold indicator's end (``prompt_cache_warm_until``); None when unknown, never raises."""
+    with contextlib.suppress(Exception):
+        from agent.prompt_cache_clock import prompt_cache_warm_until
+        warm_until = prompt_cache_warm_until(agent) if agent is not None else None
+        return round(warm_until, 3) if warm_until is not None else None
+    return None
+
+
+def status_bar_extras(agent) -> dict:
+    """The embedded ``_get_usage`` view's ``plan_gauge`` and ``cache_warm_until``, each only when known."""
+    extras: dict = {}
+    if (gauge := plan_gauge(agent)) is not None:
+        extras["plan_gauge"] = gauge
+    if (warm_until := safe_warm_until(agent)) is not None:
+        extras["cache_warm_until"] = warm_until
+    return extras
 
 
 def carried_compression_count(live, agent=None) -> int:
@@ -156,6 +177,8 @@ def tui_usage(stats: dict) -> dict:
         usage["active_subagents"] = stats["active_subagents"]
     if isinstance(stats.get("plan_gauge"), dict):
         usage["plan_gauge"] = stats["plan_gauge"]
+    if isinstance(stats.get("prompt_cache_warm_until"), (int, float)):
+        usage["cache_warm_until"] = stats["prompt_cache_warm_until"]
     return usage
 
 
@@ -200,6 +223,29 @@ def publish_usage(turn, agent, *, record: bool = False) -> None:
             captured = execution_result.get()
             if captured is not None:
                 captured["session_usage"] = stats
+
+
+def idle_usage_publisher(owner, agent):
+    """The agent's ``prompt_cache_callback`` for a local viewer's session: one ``session.usage`` frame on the
+    session's own stream, which outlives the turn's execution, so a keep-alive between turns moves every
+    viewer's live/cold indicator (and the totals it billed) instead of leaving it to go cold at the old end.
+    An agent the session no longer runs (``/model``, ``/new`` evicted it mid-refresh) publishes nothing."""
+    if owner is None:
+        return None
+    authority, session_id, _generation = owner
+
+    def publish() -> None:
+        from gateway.session_contract import SessionRef
+        live = authority.sessions.get(session_id)
+        if live is not None and authority.agent(SessionRef(authority.profile_id, session_id)) is agent:
+            live.event_stream.publish(session_id, usage_frame(usage_stats(agent)), event_type="session.usage")
+    return publish
+
+
+def publish_cold_cache(live, session_id) -> None:
+    """Tell a session's viewers its prompt cache is cold now: a committed model switch, compaction or reset
+    rewrote the prefix, and the evicted agent that held the old window will publish nothing more."""
+    live.event_stream.publish(session_id, {"prompt_cache_warm_until": 0.0}, event_type="session.usage")
 
 
 _STORED_COUNTERS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")

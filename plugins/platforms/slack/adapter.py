@@ -2972,9 +2972,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 file_uploads, initial_comment_parts, refused = await collect_image_uploads(
                     chunk, _unquote, _is_safe_url, create_ssrf_safe_async_client, safe_url_for_log)
                 for image_url, alt_text in refused:  # already left the reply text: keep the link
-                    sent = await self.send(chat_id, f"{alt_text}\n{image_url}" if alt_text else image_url,
-                                           metadata=metadata)
-                    delivered = delivered or sent.success
+                    await self.send(chat_id, f"{alt_text}\n{image_url}" if alt_text else image_url,
+                                    metadata=metadata)
                     retry.remove((image_url, alt_text))
                 if not file_uploads:
                     continue
@@ -3441,10 +3440,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             logger.warning(
                 "[Slack] Failed to upload image from URL %s, falling back to text: %s",
                 safe_url_for_log(image_url), e, exc_info=True)
-            # Fall back to sending the URL as text
-            text = f"{caption}\n{image_url}" if caption else image_url
-            return await self.send(
-                chat_id=chat_id, content=text, reply_to=reply_to, metadata=metadata)
+            return await super().send_image(chat_id, image_url, caption, reply_to, metadata=metadata)
 
     async def send_voice(
         self, chat_id: str, audio_path: str, caption: Optional[str] = None,
@@ -6940,7 +6936,7 @@ _SETUP_HOME_CHANNEL_HELP = (
     "   cross-platform messages, and notifications.",
     "   To get a channel ID: open the channel in Slack, then right-click",
     "   the channel name → Copy link — the ID starts with C (e.g. C01ABC2DE3F).",
-    "   You can also set this later by typing /set-home in a Slack channel.",)
+    "   You can also set this later by typing /sethome in a Slack channel.",)
 
 
 def _write_slack_manifest_and_instruct() -> None:
@@ -7017,7 +7013,7 @@ def interactive_setup() -> None:
     print()
     for line in _SETUP_HOME_CHANNEL_HELP:
         print_info(line)
-    home_channel = prompt("Home channel ID (leave empty to set later with /set-home)").strip()
+    home_channel = prompt("Home channel ID (leave empty to set later with /sethome)").strip()
     if home_channel:
         save_env_value("SLACK_HOME_CHANNEL", home_channel)
     elif remove_env_value("SLACK_HOME_CHANNEL"):

@@ -260,6 +260,9 @@ Runtime toggles:
 - `/details [hidden|collapsed|expanded|cycle]` — set the global mode
 - `/details <section> [hidden|collapsed|expanded|reset]` — override one section
   (sections: `thinking`, `tools`, `subagents`, `activity`)
+- `/verbose details [...]` takes the same arguments as `/details`, and `/verbose density [on|off|toggle]`
+  and `/verbose focus [on|off|status]` are `/density` and `/focus`: `/verbose` is the one
+  "how much detail do I see" command
 
 **Default visibility**
 

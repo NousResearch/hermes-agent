@@ -310,11 +310,11 @@ describe('SubscriptionOverlay — overview', () => {
     expect(out).toContain('Plan: Pro → Free')
   })
 
-  it('team context: redirects to /topup, no tier picker', () => {
+  it('team context: redirects to /billing topup, no tier picker', () => {
     const out = render(overlay(state({ context: 'team', current: null })))
 
     expect(out).toContain('shared balance')
-    expect(out).toContain('/topup')
+    expect(out).toContain('/billing topup')
   })
 })
 

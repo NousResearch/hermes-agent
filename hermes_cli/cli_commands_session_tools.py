@@ -139,6 +139,12 @@ class CLICommandsSessionToolsMixin:
         from agent.memory_provider import spawn_context_thread
         spawn_context_thread(_stop_background_work, name="cli-stop").start()
 
+    def _handle_pause_command(self, cmd: str):
+        """Handle ``/pause [reason]`` / ``/pause off`` — the global emergency stop, with the messaging
+        reply (``agent.estop.pause_command``): the sentinel holds new turns on every surface."""
+        from agent.estop import pause_command
+        _cp(f"  {pause_command(_command_arg(cmd))}")
+
     def _handle_agents_command(self):
         """Handle /agents — show background processes and agent status. On the gateway both run there:
         the session's ``process.list`` and its usage's running-subagent count (no per-delegation rows)."""

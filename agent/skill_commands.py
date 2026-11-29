@@ -371,9 +371,10 @@ def skill_command_collision_note(name: str) -> Optional[str]:
     built-in handlers), and the ``/skills`` listing plus the command palette render the note so
     the skipped skill is explained where the user looks, not only in the log.
     """
-    from hermes_cli.commands import resolve_command
+    from hermes_cli.commands import resolve_command, retired_command
     cmd_name = slugify_skill_name(name)
-    if not cmd_name or resolve_command(cmd_name) is None:
+    # A retired name stays reserved: it answers its rename notice on every surface.
+    if not cmd_name or (resolve_command(cmd_name) is None and retired_command(cmd_name) is None):
         return None
     return f"slash command /{cmd_name} unavailable — name taken by built-in; use /skill {name}"
 

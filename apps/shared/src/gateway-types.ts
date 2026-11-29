@@ -98,7 +98,12 @@ export interface GatewayCompletionItem {
 export interface CommandsCatalogResponse {
   canon?: Record<string, string>
   categories?: SlashCategory[]
+  /** Registry commands (every name and alias): `slash_exec` false = the shared gateway's slash.exec refuses it. */
+  commands?: Record<string, { slash_exec?: boolean | null }>
   pairs?: [string, string][]
+  /** `/old` (lowercase, hyphen spelling) -> the localized notice naming its replacement. Retired
+   *  names are absent from `pairs`/`canon`; a client answers them with the notice and runs nothing. */
+  retired?: Record<string, string>
   skill_count?: number
   sub?: Record<string, string[]>
   warning?: string
@@ -141,6 +146,10 @@ export interface ConfigDisplayConfig {
   battery?: boolean
   bell_on_complete?: boolean
   bell_on_prompt?: boolean
+  /** OSC 7577 Program Resume reports (default on). */
+  program_resume?: boolean
+  /** OSC 7501 Program Status reports (default on). */
+  program_status?: boolean
   busy_input_mode?: string
   details_mode?: string
   /** Focus view (/focus) — display-only reduced-output mode. */
@@ -410,6 +419,8 @@ export interface PromptSubmitResponse {
   target_profile_home?: string
   outcome?: string | null
   ok?: boolean
+  /** Set when an isolated compute host runs the turn (it writes the session row itself, later). */
+  turn_isolation?: boolean
   /** Set when the submitted text was a bare voice stop phrase consumed
    *  server-side to end the voice chat instead of starting a turn. */
   voice_stopped?: boolean

@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import SLASH_EXEC from '../../../shared/src/slash-exec-verdicts.json'
+
 import {
+  canonicalDesktopSlashCommand,
   type CommandCatalogMeta,
   type CommandsCatalogLike,
+  desktopRetiredSlashNotice,
   desktopSkinSlashCompletions,
   type DesktopSlashArgumentMode,
   desktopSlashCommandArgumentMode,
@@ -199,7 +203,7 @@ describe('desktop slash command curation', () => {
     // print lands after the capture window closes, so the result never
     // reached the originating conversation).
     // /undo /retry /steer /queue are local actions now: the shared gateway refuses them as exec.
-    const execNames = ['/debug', '/goal', '/personality', '/tools', '/version']
+    const execNames = ['/debug', '/goal', '/personality', '/version']
 
     for (const name of execNames) {
       expect(resolveDesktopCommand(name)?.surface).toEqual({ kind: 'exec' })
@@ -214,6 +218,35 @@ describe('desktop slash command curation', () => {
     expect(desktopSlashCommandArgumentMode('/personality')).toBe('options')
     expect(desktopSlashCommandArgumentMode('/handoff')).toBe('options')
     expect(desktopSlashCommandArgumentMode('/version')).toBeNull()
+  })
+
+  it('treats _ and - as the same character in command names', () => {
+    expect(canonicalDesktopSlashCommand('/reload_mcp')).toBe('/reload-mcp')
+    expect(resolveDesktopCommand('/reload_mcp')).toEqual(resolveDesktopCommand('/reload-mcp'))
+
+    rememberDesktopCommandsCatalog({
+      ...REGISTRY_CATALOG,
+      canon: { ...REGISTRY_CATALOG.canon, '/my_tool': '/my_tool' },
+      commands: { ...REGISTRY_CATALOG.commands, '/my_tool': { argument_mode: 'text', desktop: null } }
+    })
+
+    expect(canonicalDesktopSlashCommand('/my-tool')).toBe('/my_tool')
+    expect(desktopSlashCommandArgumentMode('/my-tool')).toBe('text')
+  })
+
+  it('never offers a retired name, nor routes it as a skill', () => {
+    rememberDesktopCommandsCatalog({
+      ...REGISTRY_CATALOG,
+      retired: { '/platform': '`/platform` is now `/platforms`.', '/set-home': '`/set-home` is now `/sethome`.' }
+    })
+
+    expect(desktopRetiredSlashNotice('/set_home now')).toBe('`/set-home` is now `/sethome`.')
+    expect(desktopRetiredSlashNotice('/Platform')).toBe('`/platform` is now `/platforms`.')
+    expect(desktopRetiredSlashNotice('/platforms')).toBeNull()
+    expect(isDesktopSlashSuggestion('/platform')).toBe(false)
+    expect(isDesktopSlashSuggestionWithOptions('/platform', { exactAlias: '/platform' })).toBe(false)
+    expect(isDesktopSlashExtensionCommand('/platform')).toBe(false)
+    expect(slashCompletionGroup('/set-home')).toBe('Commands')
   })
 
   it('allows aliases to execute without cluttering the popover', () => {
@@ -348,6 +381,51 @@ describe('desktop slash command curation', () => {
     expect(desktopSlashUnavailableMessage('/clear')).toBeNull()
     // Skill / quick commands aren't in the registry.
     expect(resolveDesktopCommand('/gif-search')).toBeNull()
+  })
+
+  // The desktop has no surface for these: $EDITOR compose, status-bar toggles, the CLI's tool
+  // manager, the plan card (Settings shows it) and messaging-only chat commands. Offering them led
+  // to a slash.exec refusal; they stay out of the popover and say where they live instead.
+  it('offers no command it cannot run, and names messaging-only ones as such', () => {
+    rememberDesktopCommandsCatalog(undefined)
+
+    const refusedBefore = [
+      '/prompt',
+      '/battery',
+      '/focus',
+      '/tools',
+      '/subscription',
+      '/discard',
+      '/mute',
+      '/topic',
+      '/start'
+    ]
+
+    const offered = refusedBefore.filter(command => isDesktopSlashSuggestion(command))
+
+    expect(offered).toEqual([])
+    // /pause runs on the owner's slash.exec, so the desktop offers it.
+    expect(isDesktopSlashSuggestion('/pause')).toBe(true)
+    expect(desktopSlashUnavailableMessage('/sethome')).toBe('/sethome is only used from messaging platforms.')
+    expect(desktopSlashUnavailableMessage('/restart')).toBe('/restart is only used from messaging platforms.')
+    expect(desktopSlashUnavailableMessage('/subscription')).toBe('/subscription is managed from the desktop sidebar.')
+    // User-activated extensions are never hidden.
+    expect(isDesktopSlashSuggestion('/gif-search')).toBe(true)
+  })
+
+  // Every registry command the popover offers takes a route that runs: a local action, picker or
+  // RPC, or slash.exec on a command the owner runs (scripts/dump_slash_exec_verdicts.py).
+  it('runs every registry command it offers', () => {
+    rememberDesktopCommandsCatalog(undefined)
+
+    const refused = Object.entries(SLASH_EXEC)
+      .filter(([command]) => isDesktopSlashSuggestion(command))
+      .filter(
+        ([command, ownerRuns]) => (resolveDesktopCommand(command)?.surface.kind ?? 'exec') === 'exec' && !ownerRuns
+      )
+      .map(([command]) => command)
+
+    expect(refused).toEqual([])
   })
 })
 

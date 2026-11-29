@@ -70,6 +70,10 @@ _OAUTH_BLOCKS = (
         ("Auth file:", "auth_file", None, None),
         ("Access exp:", "expires_at_ms", _qwen_expiry, None),
         ("Error:", "error", None, False))),
+    ("Qwen Plus", "get_qwen_subscription_auth_status", "hermes auth add qwen-subscription", (
+        ("Auth file:", "auth_file", None, None),
+        ("Access exp:", "expires_at_ms", _qwen_expiry, None),
+        ("Error:", "error", None, False))),
     ("MiniMax OAuth", "get_minimax_oauth_auth_status", "hermes auth add minimax-oauth", (
         ("Region:", "region", None, True),
         ("Access exp:", "expires_at", None, None),
@@ -117,6 +121,10 @@ def _render_auth_providers(ctx):
         statuses["get_xai_oauth_auth_status"] = auth.get_xai_oauth_auth_status() or {}
     except Exception:
         statuses["get_xai_oauth_auth_status"] = {}
+    try:
+        statuses["get_qwen_subscription_auth_status"] = auth.get_qwen_subscription_auth_status() or {}
+    except Exception:
+        statuses["get_qwen_subscription_auth_status"] = {}
 
     info = None
     if any(nous_status.get(k) for k in ("logged_in", "access_token", "portal_base_url",

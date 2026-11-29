@@ -28,7 +28,7 @@ from hermes_cli.secret_prompt import masked_secret_prompt
 
 
 # Providers that support OAuth login in addition to API keys.
-_OAUTH_CAPABLE_PROVIDERS = {"anthropic", "nous", "openai-codex", "xai-oauth", "qwen-oauth", "minimax-oauth", "openrouter"}
+_OAUTH_CAPABLE_PROVIDERS = {"anthropic", "nous", "openai-codex", "xai-oauth", "qwen-oauth", "qwen-subscription", "minimax-oauth", "openrouter"}
 # ...and default to it when ``--type`` is omitted. OpenRouter stays API-key-first: the documented
 # ``hermes auth add openrouter --api-key sk-or-...`` must keep working with no ``--type``.
 _OAUTH_DEFAULT_PROVIDERS = _OAUTH_CAPABLE_PROVIDERS - {"openrouter"}
@@ -271,6 +271,22 @@ def _qwen_oauth_login(args) -> dict:
     return creds
 
 
+def _qwen_subscription_login(args) -> dict:
+    """Reuse the Qwen CLI subscription login; when none exists, run Hermes' own device flow."""
+    from hermes_cli.auth_qwen_subscription import (
+        NO_LOGIN_CODES, _mark_qwen_subscription_active, _qwen_subscription_device_code_login)
+    try:
+        creds = auth_mod.resolve_qwen_subscription_runtime_credentials(refresh_if_expiring=False)
+    except auth_mod.AuthError as exc:
+        if exc.code not in NO_LOGIN_CODES:
+            raise
+        creds = _qwen_subscription_device_code_login(
+            timeout_seconds=float(getattr(args, "timeout", None) or 20.0),
+            open_browser=not getattr(args, "no_browser", False))
+    _mark_qwen_subscription_active(creds)
+    return creds
+
+
 @dataclass(frozen=True)
 class _OAuthAddSpec:
     """Per-provider parameters for the generic ``hermes auth add <provider> --type oauth`` path."""
@@ -333,6 +349,12 @@ _OAUTH_ADD_SPECS: dict[str, _OAuthAddSpec] = {
         token=lambda creds: creds["api_key"],
         source=f"{SOURCE_MANUAL}:qwen_cli",
         fields=lambda creds, provider: {"base_url": creds.get("base_url")}),
+    "qwen-subscription": _OAuthAddSpec(
+        login=_qwen_subscription_login,
+        token=lambda creds: creds["api_key"],
+        source=lambda creds: f"{SOURCE_MANUAL}:{creds.get('source', 'qwen-cli-subscription')}",
+        fields=lambda creds, provider: {
+            "base_url": creds.get("base_url"), "expires_at_ms": creds.get("expires_at_ms")}),
     "minimax-oauth": _OAuthAddSpec(
         login=lambda args: auth_mod._minimax_oauth_login(
             open_browser=not getattr(args, "no_browser", False),

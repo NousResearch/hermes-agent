@@ -1,30 +1,21 @@
 name: cron-control
 repo: https://github.com/metamindedu/hermes-cron-control
-sha: b6f7b86bc4a102ea98f5cf20a6d8595da25613a6
-title: "Cron Control"
-description: "English-first Windows Desktop dashboard for every local Hermes profile's scheduled jobs, retained results, and completion notifications, with an in-plugin Korean UI toggle. It lists, creates, edits, pauses or resumes, runs, stops and deletes cron jobs across the local profiles; shows execution, delivery, overdue and missed-schedule attention signals; provides a retained-results inbox with Markdown preview and read state; and lets the operator pin a job's model, provider and reasoning effort and mute only that job's completion toast. A read-only AI diagnosis can summarize selected jobs after explicit confirmation, sending anonymized references, profile-group numbers, error categories, minute-level times and counts to the configured model; it does not send prompts, result text, raw errors, job names or job IDs. The dashboard backend requires a same-user native HTTP grant for the local default profile and has no remote-Gateway mode. Uses private Hermes core imports; a Hermes upgrade may break it. No telemetry, credential store or self-updater."
-maintainer: metamindedu
+sha: 29af321769dd84f10f8d7dfe7761ff06f65252bc
+subdir: ""
+description: "Windows Hermes Desktop dashboard for every local profile's cron jobs: results inbox, follow-up triage, run/job details, native notification preferences, and an English-first UI with a Korean toggle. Disclosure — reads the same-user profiles' cron jobs.json, executions.db, and Markdown run documents read-only through the local Gateway; can pause, resume, run, and delete jobs the operator selects; sends native OS notifications; opens a normal default-profile chat for a follow-up session and for approved repairs. When follow-up triage is on (default), a bounded excerpt of each new result is sent to the default profile's configured model route for classification, and job-level switches turn that model usage off; script-only results, failures, stopped runs, and unknown outcomes are classified by rules without a model. No telemetry, no credential or token access, no new port, and no startup program."
+maintainer: NewMetaW
 tier: community
 category: desktop
 requires_hermes: ">=0.23.1"
-version: "0.4.1"
 docs_url: https://github.com/metamindedu/hermes-cron-control#readme
+version: "0.5.0"
+title: "Cron Control"
+platforms: [windows]
 readme: true
-platforms:
-- windows
-screenshots:
-- https://raw.githubusercontent.com/metamindedu/hermes-cron-control/b6f7b86bc4a102ea98f5cf20a6d8595da25613a6/docs/cron-control.png
-known_issues:
-- "Windows-only; requires Hermes >=0.23.1 and a running local Gateway. Install in the default profile. The plugin refuses registration in other profiles and reads all local profiles from the default backend; there is no remote-Gateway integration."
-- "The UI is English by default with an in-plugin Korean toggle. Korean is not a bundled Hermes Desktop UI locale, so the plugin does not rely on display.language; other app locales still see English."
-- "Uses private Hermes core imports (cron, hermes_cli web, auth and plugin-isolation modules). A Hermes upgrade can break the dashboard, AI diagnosis or review tools; re-run hermes plugins validate and the focused tests after upgrading."
-- "AI diagnosis is an explicit network call to the operator's configured provider/model and may bill. It sends anonymized metadata only, not task prompts, result text, raw errors, job names or job IDs. Review sessions run in a normal default-profile chat and receive the selected job IDs and evidence."
-- "The dashboard reads all local profiles' cron jobs and results and can write selected job definitions and cron defaults. Install only on a trusted same-user Desktop. Completion notifications depend on Desktop and OS notification permissions and are not a delivery guarantee."
-- "The cron_control_review tool and pre_tool_call hook are registered only when the plugin is active in the default profile. A catalog validator that loads another profile may report declared-but-not-registered tools or hooks; this is expected for the local-default design."
 capabilities:
   provides_tools:
-  - cron_control_review
+    - cron_control_review
   provides_hooks:
-  - pre_tool_call
+    - pre_tool_call
   provides_middleware: []
   requires_env: []

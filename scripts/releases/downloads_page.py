@@ -19,7 +19,6 @@ _VALID_ASSETS = frozenset({
     ("win", "x64", "msix"),
     ("win", "arm64", "msix"),
     ("linux", "x86_64", "AppImage"),
-    ("linux", "x64", "AppImage"),
     ("linux", "arm64", "AppImage"),
 })
 

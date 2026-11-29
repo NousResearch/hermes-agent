@@ -193,6 +193,13 @@ def test_exact_version_and_flat_name_boundaries(version, name):
     assert rbt.parse_assets([name])['HermesBundled'][('win', 'x64')] == (name, 'msix')
 
 
+def test_linux_rows_list_only_the_appimage_names_the_build_produces():
+    produced = 'HermesBundled-1.2.3-linux-x86_64.AppImage'
+    unproduced = 'HermesBundled-1.2.3-linux-x64.AppImage'
+    assert rbt.parse_assets([produced, unproduced])['HermesBundled'][('linux', 'x64')] == (produced, 'AppImage')
+    assert rbt.filter_names_for_version([produced, unproduced], '1.2.3') == [produced]
+
+
 def test_attempt_archive_objects_are_listed_by_their_plain_version(monkeypatch):
     keys = ['releases/tag/rc.2-v1.2.3/HermesBundled-1.2.3-win-x64.msix',
             'releases/tag/rc.2-v1.2.3/HermesBundled-1.2.3-win-x64.msix.blockmap',

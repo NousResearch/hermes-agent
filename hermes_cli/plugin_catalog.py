@@ -16,10 +16,12 @@ cached copy regardless of age, then falls back to the in-tree copy when no valid
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import json
 import logging
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -77,6 +79,21 @@ def is_https_url(url: str) -> bool:
         return False
     return parts.scheme == "https" and bool((parts.hostname or "").strip())
 _NAME_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
+# One clause of a ``default: ">=X"`` spec: the validator's requires_hermes comparator, so a typo is no default.
+_DEFAULT_SPEC_CLAUSE_RE = re.compile(r"^\s*(>=|<=|==|!=|>|<)\s*\d+(\.\d+)*\s*$")
+
+
+def _default_here(raw: Any) -> bool:
+    """``default: true``, or ``default: ">=X"``: a default from Hermes X on, judged like ``requires_hermes`` (an
+    unknown version passes). Cores before the spec form read only ``true``, so they skip the entry: that is how a
+    plugin replacing a platform those cores still bundle becomes a default only on the release that drops it."""
+    if raw is True:
+        return True
+    if not isinstance(raw, str) or not raw.strip() or not all(
+            _DEFAULT_SPEC_CLAUSE_RE.match(clause) for clause in raw.split(",")):
+        return False
+    from hermes_cli.plugins_manifest import requires_hermes_error
+    return requires_hermes_error({"requires_hermes": raw}) is None
 
 
 @dataclass
@@ -114,7 +131,8 @@ class PluginCatalogEntry:
     platforms: list[str] = field(default_factory=list)  # empty = all OSes
     title: str = ""              # human name ("NVIDIA App"); empty = derived from ``name``
     onboarding: bool = False     # curated: offered on the desktop onboarding card
-    default: bool = False        # installed and enabled once in every home (official/verified only)
+    default: bool = False        # installed and enabled once in every home (official/verified only); a
+    #                              ``default: ">=X"`` spec is resolved against the running Hermes here
     capabilities: CatalogCapabilities = field(default_factory=CatalogCapabilities)
     known_issues: list[str] = field(default_factory=list)  # #124058: informational; drivers come from plugin-catalog/*.yaml
 
@@ -187,7 +205,7 @@ def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
     if docs_url and not is_https_url(docs_url):
         logger.warning("Plugin catalog: %s: ignoring docs_url %r (must be an https URL)", label, docs_url)
         docs_url = ""
-    default = data.get("default") is True
+    default = _default_here(data.get("default"))
     if default and tier not in DEFAULT_TIERS:
         logger.warning("Plugin catalog: %s: ignoring default: true (tier %s; only %s entries ship by default)",
                        label, tier, "/".join(sorted(DEFAULT_TIERS)))
@@ -212,12 +230,35 @@ def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
     )
 
 
+_YAML_CACHE: dict[Path, tuple[tuple, Any]] = {}
+_YAML_CACHE_MAX = 8192
+# Gateway start reads the whole catalog on several threads at once (the launch recovery beside the start,
+# the platform reconcile, each served profile's recovery). Without the lock each one missed the cache for
+# every file the others were still parsing, so a boot parsed the ~2,700 files once per thread.
+_YAML_CACHE_LOCK = threading.Lock()
+
+
 def _read_yaml(path: Path) -> Any:
-    try:
-        return yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}
-    except Exception as exc:
-        logger.warning("Plugin catalog: failed to read %s: %s", path, exc)
-        return None
+    """Parsed *path* (``{}`` when empty, ``None`` + warning when unreadable). An unchanged file (same
+    ``utils.file_cache_version``) is parsed once per process, however many threads read it at once: every
+    install of a default-plugins pass reads the whole in-tree catalog, thousands of files, again; the caller
+    gets its own copy."""
+    from utils import file_cache_version
+    with _YAML_CACHE_LOCK:
+        try:
+            signature = file_cache_version(path)
+            cached = _YAML_CACHE.get(path)
+            if cached is not None and cached[0] == signature:
+                data = cached[1]
+            else:
+                data = yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}
+                if len(_YAML_CACHE) >= _YAML_CACHE_MAX:
+                    _YAML_CACHE.clear()
+                _YAML_CACHE[path] = (signature, data)
+        except Exception as exc:
+            logger.warning("Plugin catalog: failed to read %s: %s", path, exc)
+            return None
+    return copy.deepcopy(data)
 
 
 def _removed_from_list(raw_list: Any) -> list[RemovedEntry]:
@@ -370,6 +411,11 @@ def invalidate_live_cache_for_home(home: Path) -> None:
 _live_fetch_failed_until = 0.0
 
 
+def live_fetch_recently_failed() -> bool:
+    """True when the most recent live catalog HTTP fetch failed within the failure-TTL window."""
+    return time.time() < _live_fetch_failed_until
+
+
 def _stale_live_cache(cache: Path) -> Optional[dict[str, Any]]:
     """A previously fetched copy still beats the in-tree one when the network is down — for
     :data:`LIVE_CATALOG_MAX_STALE_SECONDS`. Past that its pins may trail the checkout's own catalog
@@ -446,7 +492,9 @@ def fetch_live_catalog(*, force: bool = False) -> Optional[dict[str, Any]]:
     cache = _live_cache_path()
     try:
         if not force and cache.is_file() and time.time() - cache.stat().st_mtime < LIVE_CATALOG_TTL_SECONDS:
-            return json.loads(cache.read_text(encoding="utf-8-sig"))
+            data = json.loads(cache.read_text(encoding="utf-8-sig"))
+            _live_fetch_failed_until = 0.0
+            return data
     except Exception as exc:
         logger.debug("Plugin catalog: unreadable live cache %s: %s", cache, exc)
     if not force and time.time() < _live_fetch_failed_until:
@@ -463,6 +511,7 @@ def fetch_live_catalog(*, force: bool = False) -> Optional[dict[str, Any]]:
         # Atomic: a concurrent reader (gateway, TUI, a second CLI) must never see a half-written
         # document, which would read as a fetch failure and start its own 60 s failure window.
         atomic_write_text(cache, json.dumps(data), tmp_prefix=f"{cache.name}.tmp-")
+        _live_fetch_failed_until = 0.0
         return data
     except Exception as exc:
         logger.debug("Plugin catalog: live fetch failed: %s", exc)
@@ -548,24 +597,58 @@ def _prefer_in_tree_entry(tree: PluginCatalogEntry, live: PluginCatalogEntry, tr
     return False
 
 
+def entries_from_live_payload(data: Any) -> Optional[list[PluginCatalogEntry]]:
+    """Parse and merge a live-catalog JSON payload with the in-tree catalog (newer pin wins).
+    Returns ``None`` when *data* is not a valid non-empty catalog payload."""
+    if not isinstance(data, dict):
+        return None
+    raw_entries = data.get("entries")
+    if not isinstance(raw_entries, list) or not raw_entries:
+        return None
+    entries = [e for i, raw in enumerate(raw_entries)
+               if (e := entry_from_mapping(raw, f"{LIVE_CATALOG_URL}#{i}")) is not None]
+    if not entries:
+        return None
+    in_tree = {e.name: e for e in load_catalog()}
+    live_t, tree_t = _live_generated_time(data), in_tree_catalog_time()
+    tree_is_newer = (tree_t > live_t) if (live_t is not None and tree_t is not None) else None
+    raw_by_name = {str(raw.get("name")): raw for raw in raw_entries if isinstance(raw, dict)}
+    return [in_tree[e.name] if e.name in in_tree and _prefer_in_tree_entry(in_tree[e.name], e, tree_is_newer)
+            else _with_curated_fields(e, in_tree.get(e.name), raw_by_name.get(e.name) or {})
+            for e in entries]
+
+
+def live_cache_signature() -> Optional[str]:
+    """Fast freshness + file-stat signature of ``cache/plugin-catalog.json`` when present and within TTL."""
+    cache = _live_cache_path()
+    try:
+        st = cache.stat()
+    except OSError:
+        return None
+    if time.time() - st.st_mtime >= LIVE_CATALOG_TTL_SECONDS:
+        return None
+    return f"{st.st_mtime_ns}:{st.st_size}"
+
+
+def load_catalog_cached() -> Optional[list[PluginCatalogEntry]]:
+    """Merged catalog entries from the fresh on-disk live cache (within :data:`LIVE_CATALOG_TTL_SECONDS`),
+    with ZERO network I/O. Returns ``None`` when the cache is missing, expired, or unreadable."""
+    cache = _live_cache_path()
+    try:
+        if time.time() - cache.stat().st_mtime >= LIVE_CATALOG_TTL_SECONDS:
+            return None
+        data = json.loads(cache.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return entries_from_live_payload(data)
+
+
 def load_catalog_live() -> list[PluginCatalogEntry]:
     """Entries from the live (or cached) catalog, else the in-tree catalog. When both name an entry at
     different pins the NEWER source supplies it — right after ``hermes update`` bumps an in-tree pin,
     a cache fetched before the bump must not re-install the old one (see :func:`_prefer_in_tree_entry`)."""
-    data = fetch_live_catalog()
-    if data is None:
-        return load_catalog()
-    entries = [e for i, raw in enumerate(data["entries"])
-               if (e := entry_from_mapping(raw, f"{LIVE_CATALOG_URL}#{i}")) is not None]
-    if not entries:
-        return load_catalog()
-    in_tree = {e.name: e for e in load_catalog()}
-    live_t, tree_t = _live_generated_time(data), in_tree_catalog_time()
-    tree_is_newer = (tree_t > live_t) if (live_t is not None and tree_t is not None) else None
-    raw_by_name = {str(raw.get("name")): raw for raw in data["entries"] if isinstance(raw, dict)}
-    return [in_tree[e.name] if e.name in in_tree and _prefer_in_tree_entry(in_tree[e.name], e, tree_is_newer)
-            else _with_curated_fields(e, in_tree.get(e.name), raw_by_name.get(e.name) or {})
-            for e in entries]
+    merged = entries_from_live_payload(fetch_live_catalog())
+    return merged if merged is not None else load_catalog()
 
 
 # Curated display fields a published doc older than the field does not carry. ``generated_at`` is the
@@ -588,7 +671,18 @@ def live_removed_list() -> list[RemovedEntry]:
 
 
 def get_live_catalog_entry(name: str) -> Optional[PluginCatalogEntry]:
+    """Exact lookup: saved install records name their entry, and must never drift to another one."""
     return next((e for e in load_catalog_live() if e.name == name), None)
+
+
+def find_catalog_entry_for_user(name: str) -> Optional[PluginCatalogEntry]:
+    """What a user typed (``hermes plugins install|info <name>``): the exact entry, else the one a bundled
+    name that left core (``google_meet``) now names (``google-meet``)."""
+    from hermes_cli.left_core_migration import legacy_plugin_alias
+    alias = legacy_plugin_alias(name)
+    entries = load_catalog_live()
+    return next((e for e in entries if e.name == name), None) or (
+        next((e for e in entries if e.name == alias), None) if alias else None)
 
 
 # ── Human summaries ──────────────────────────────────────────────────────────

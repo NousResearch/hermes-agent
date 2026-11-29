@@ -43,12 +43,13 @@ test('the tracker names the commit under test, never the workflow_run head', () 
 
 test('non-gating diagnostic Linux failures never block closing or pollute the red list', () => {
   const diag = leg('Build diagnostic Linux bundle (linux-x64) / bundled linux-x64 (linux-x64)', 'failure', 'Audit bundle architecture')
+  const diagSmoke = leg('Build diagnostic Linux bundle (linux-arm64) / Smoke Linux arm64 AppImage / Linux install and chat', 'failure', 'Install and chat on Linux')
   const passed = leg('Full CI pipeline / Python tests / unit', 'success')
-  expect(planTracker(run('success'), [passed, diag], { number: 7 }).action).toBe('close')
-  expect(planTracker(run('success'), [passed, diag], null).action).toBe('none')
+  expect(planTracker(run('success'), [passed, diag, diagSmoke], { number: 7 }).action).toBe('close')
+  expect(planTracker(run('success'), [passed, diag, diagSmoke], null).action).toBe('none')
 
   const realFail = leg('Build signed release candidates (win32-bundle) / Assemble and stage', 'failure', 'Assemble')
-  const opened = planTracker(run('failure'), [diag, realFail], null)
+  const opened = planTracker(run('failure'), [diag, diagSmoke, realFail], null)
   expect(opened.action).toBe('open')
   expect(opened.title).toContain('(1 job)')
   expect(opened.body).toContain('win32-bundle')

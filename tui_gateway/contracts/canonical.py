@@ -256,6 +256,8 @@ class SessionStats(Result):
     provider: str
     fallback_model: str | None = None
     plan_gauge: PlanGauge | None = None
+    # ``agent/prompt_cache_clock.py::prompt_cache_warm_until``: epoch seconds; absent = unknown.
+    prompt_cache_warm_until: float | None = None
 
 
 canonical_method("session.stats", params=SessionStatsParams, result=SessionStats,

@@ -11,6 +11,7 @@ import {
   type AgentNoticePayload,
   clearAgentNotice,
   nativeNoticeInput,
+  type NoticeEnding,
   type NoticeOwner,
   showAgentNotice
 } from '@/store/agent-notices'
@@ -36,9 +37,11 @@ function noticeOwner({ event, explicitSid }: GatewayEventContext): NoticeOwner {
   }
 }
 
-/** A `scope: 'session'` clear withdraws only its own session's claim; any other clear is for everyone. */
-function sessionClearOwner(ctx: GatewayEventContext, cleared: AgentNoticePayload | undefined): NoticeOwner | undefined {
-  return cleared?.scope === 'session' ? noticeOwner(ctx) : undefined
+/** What a scoped clear ended, with the backend and session of the frame that said so; unscoped = undefined. */
+function noticeEnding(ctx: GatewayEventContext, cleared: AgentNoticePayload | undefined): NoticeEnding | undefined {
+  const scope = cleared?.scope
+
+  return scope === 'session' || scope === 'account' ? { owner: noticeOwner(ctx), scope } : undefined
 }
 
 /** Lifecycle text that announces the session left its selected model for a fallback. */
@@ -325,11 +328,11 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
 
   if (event.type === 'notification.clear') {
     // Key-matched dismissal (e.g. credits restored clears the depleted
-    // notice). A `scope: 'session'` clear (this chat left the Nous route)
-    // keeps the shared toast while another chat still raised it.
+    // notice). A scoped clear withdraws only the claims it ended, so the
+    // shared toast stays while another chat or backend still raised it.
     const cleared = event.payload as AgentNoticePayload | undefined
 
-    clearAgentNotice(cleared?.key, sessionClearOwner(ctx, cleared))
+    clearAgentNotice(cleared?.key, noticeEnding(ctx, cleared))
 
     return true
   }

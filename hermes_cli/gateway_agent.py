@@ -18,6 +18,7 @@ import time
 import uuid
 from contextlib import suppress
 
+from agent.notice_clear import deliver_notice_clear
 from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
 from hermes_cli.gateway_connection import DISCONNECTED, NOT_SENT, CallStopped, lost_before
 
@@ -1094,10 +1095,7 @@ class GatewayAgent:
 
     def _on_notice_clear(self, payload, stream_callback, starts):
         if self.notice_clear_callback is not None:
-            if scope := payload.get("scope"):
-                self.notice_clear_callback(payload.get("key"), scope=scope)
-            else:
-                self.notice_clear_callback(payload.get("key"))
+            deliver_notice_clear(self.notice_clear_callback, payload.get("key"), payload.get("scope"))
 
     def _on_reaction(self, payload, stream_callback, starts):
         if self.reaction_callback is not None:

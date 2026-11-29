@@ -270,3 +270,68 @@ class TestAuthFailureMessage:
         payload = self._needs_reauth(monkeypatch, "browser")
         assert "m2m" not in payload
         assert "hermes mcp login browser" in payload["error"]
+
+
+class TestTokenEndpoint:
+    """``oauth.token_endpoint`` receives the client secret, so where it may point is checked up
+    front, and it cannot be combined with ``issuer``, whose check applies to discovered metadata."""
+
+    @pytest.mark.parametrize("url", [
+        "https://api.example/oauth/token",
+        "http://localhost:8080/token",
+        "http://127.0.0.1:8080/token",
+        "http://[::1]:8080/token",
+    ])
+    def test_accepted(self, url):
+        p = _build(token_endpoint=url)
+        assert p._get_token_endpoint() == url
+
+    @pytest.mark.parametrize("url", [
+        "http://api.example/oauth/token",  # plain http off loopback would expose the secret
+        "https:///oauth/token",
+        "ftp://api.example/token",
+        "api.example/oauth/token",
+        "http://localhost.evil.example/token",
+    ])
+    def test_rejected(self, url):
+        with pytest.raises(ValueError, match="must be an https:// URL"):
+            _build(token_endpoint=url)
+
+    def test_unset_keeps_discovery(self):
+        from mcp.shared.auth import OAuthMetadata
+        p = _build()
+        p.context.oauth_metadata = OAuthMetadata.model_validate({
+            "issuer": "https://as.example", "authorization_endpoint": "https://as.example/authorize",
+            "token_endpoint": "https://as.example/token", "response_types_supported": ["code"]})
+        assert p._get_token_endpoint() == "https://as.example/token"
+
+    @pytest.mark.parametrize("url", ["https://user:hunter2@api.example/oauth/token",
+                                     "https://hunter2@api.example/oauth/token"])
+    def test_userinfo_is_rejected_without_echoing_it(self, url):
+        with pytest.raises(ValueError, match="must not carry userinfo") as excinfo:
+            _build(token_endpoint=url)
+        assert "hunter2" not in str(excinfo.value)
+
+    def test_issuer_and_token_endpoint_are_mutually_exclusive(self):
+        with pytest.raises(ValueError, match="not both"):
+            _build(issuer="https://as.example", token_endpoint="https://api.example/oauth/token")
+
+    @needs_issuer_support
+    def test_token_endpoint_silences_the_sdk_issuer_warning(self):
+        """The warning says the MCP server decides where the credentials go, which a configured
+        token endpoint makes untrue."""
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            _build(token_endpoint="https://api.example/oauth/token")
+        assert not any("Omitting `issuer`" in str(w.message) for w in caught)
+
+    def test_retarget_rewrites_host_and_keeps_the_body(self):
+        from tools.mcp_tool import sdk_httpx
+        httpx = sdk_httpx()
+        original = httpx.Request("POST", "https://discovered.example/token", data={"grant_type": "refresh_token"},
+                                 headers={"Authorization": "Basic abc"})
+        moved = cc._retarget(original, "https://api.example/oauth/token")
+        assert str(moved.url) == "https://api.example/oauth/token"
+        assert moved.headers["host"] == "api.example"
+        assert moved.headers["authorization"] == "Basic abc"
+        assert moved.content == original.content

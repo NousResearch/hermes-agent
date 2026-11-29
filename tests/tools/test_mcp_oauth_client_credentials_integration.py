@@ -73,6 +73,10 @@ class _ASState:
         self.revoked: set[str] = set()
         self.mint_count = 0
         self.reject_credentials = False
+        self.grants: list[str] = ["client_credentials"]  # advertised grant_types_supported
+        self.issue_refresh_token = False
+        self.expires_in = 3600
+        self.refresh_count = 0
 
     @property
     def base(self) -> str:
@@ -150,7 +154,7 @@ def _handler_cls(state: _ASState):
                     "issuer": state.base,
                     "authorization_endpoint": f"{state.base}/authorize",
                     "token_endpoint": f"{state.base}/token",
-                    "grant_types_supported": ["client_credentials"],
+                    "grant_types_supported": state.grants,
                     "response_types_supported": ["code"],
                 })
 
@@ -169,21 +173,29 @@ def _handler_cls(state: _ASState):
                 state.token_bodies.append(form)
                 state.token_auth_headers.append(auth_header)
 
-                # This grant issues no refresh_token, so the client must never
-                # try to redeem one.
-                if form.get("grant_type") != "client_credentials":
+                grant = form.get("grant_type")
+                # Only grants this server advertises are honoured, and a refresh_token
+                # grant only when this server issued one: a client redeeming anything
+                # else fails the run rather than passing silently.
+                refreshing = grant == "refresh_token" and state.issue_refresh_token
+                if grant not in state.grants and not refreshing:
                     return self._json(400, {"error": "unsupported_grant_type"})
                 if not state.credentials_ok(form, auth_header):
                     return self._json(401, {"error": "invalid_client"})
 
-                state.mint_count += 1
-                token = f"access-token-{state.mint_count}"
+                if refreshing:
+                    state.refresh_count += 1
+                else:
+                    state.mint_count += 1
+                token = f"access-token-{len(state.issued) + 1}"
                 state.issued.append(token)
-                return self._json(200, {
-                    "access_token": token,
-                    "token_type": "Bearer",
-                    "expires_in": 3600,
-                })
+                # ``expires_in`` applies to minted tokens only, so a test can force one refresh
+                # without the refreshed token expiring on arrival too.
+                expires_in = 3600 if refreshing else state.expires_in
+                payload = {"access_token": token, "token_type": "Bearer", "expires_in": expires_in}
+                if state.issue_refresh_token:
+                    payload["refresh_token"] = f"refresh-{len(state.issued)}"
+                return self._json(200, payload)
 
             # Dynamic client registration must never be reached: the grant
             # supplies client_id/client_secret up front.
@@ -237,6 +249,10 @@ def _provider(state: _ASState, monkeypatch, **overrides):
 
 def _paths(state: _ASState) -> list[str]:
     return [p for _, p in state.requests]
+
+
+def _posts(state: _ASState) -> list[str]:
+    return [p for m, p in state.requests if m == "POST"]
 
 
 def _assert_subsequence(actual: list[str], expected: list[str]) -> None:
@@ -493,3 +509,66 @@ async def test_foreign_issuer_never_receives_the_credentials(tmp_path, monkeypat
         assert "issuer" in str(excinfo.value).lower()
         assert "/token" not in _paths(state)
         assert state.token_bodies == []
+
+
+@contextmanager
+def _split_authorization_servers():
+    """The Linear shape: the MCP server's discovered authorization server does not offer
+    ``client_credentials``; a second one, on another host, issues tokens the MCP server accepts.
+    Both share one token registry, so a token from the second is valid at the first's /mcp."""
+    with _auth_server() as discovered, _auth_server() as token_issuer:
+        discovered.grants = ["authorization_code", "refresh_token"]
+        token_issuer.issued = discovered.issued  # same list object: one registry
+        yield discovered, token_issuer
+
+
+def _token_url(state: _ASState) -> str:
+    # localhost rather than 127.0.0.1: a different Host from the discovered server's, so a
+    # request rebuilt for the configured endpoint but still carrying the old Host shows up.
+    return f"http://localhost:{state.port}/token"
+
+
+@pytest.mark.asyncio
+async def test_configured_token_endpoint_receives_the_exchange(tmp_path, monkeypatch):
+    """``oauth.token_endpoint`` replaces the discovered endpoint, and the discovered
+    authorization server is never sent the credentials."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    with _split_authorization_servers() as (discovered, token_issuer):
+        auth = _provider(discovered, monkeypatch, token_endpoint=_token_url(token_issuer))
+
+        async with httpx.AsyncClient(auth=auth, timeout=10.0) as client:
+            response = await client.get(f"{discovered.base}/mcp")
+
+        assert response.status_code == 200
+        assert _posts(discovered) == []
+        assert discovered.token_bodies == []
+        assert token_issuer.mint_count == 1
+        body = token_issuer.token_bodies[0]
+        assert body["grant_type"] == "client_credentials"
+        # RFC 8707: the resource still names the MCP server, discovered from its metadata.
+        assert body["resource"] == f"{discovered.base}/"
+        assert discovered.resource_auth_headers[-1] == f"Bearer {discovered.issued[0]}"
+
+
+@pytest.mark.asyncio
+async def test_configured_token_endpoint_also_receives_the_refresh(tmp_path, monkeypatch):
+    """The SDK builds its refresh request from the discovered metadata, not from
+    ``_get_token_endpoint()``. Without the provider's own handling, a refresh token would be
+    redeemed at the discovered server, with the client credentials attached."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    with _split_authorization_servers() as (discovered, token_issuer):
+        token_issuer.issue_refresh_token = True
+        token_issuer.expires_in = 0  # expired on arrival: the next request must refresh
+        auth = _provider(discovered, monkeypatch, token_endpoint=_token_url(token_issuer))
+
+        async with httpx.AsyncClient(auth=auth, timeout=10.0) as client:
+            first = await client.get(f"{discovered.base}/mcp")
+            second = await client.get(f"{discovered.base}/mcp")
+
+        assert first.status_code == 200 and second.status_code == 200
+        assert _posts(discovered) == []
+        assert token_issuer.refresh_count == 1
+        assert [b["grant_type"] for b in token_issuer.token_bodies] == ["client_credentials", "refresh_token"]
+        assert discovered.resource_auth_headers[-1] == f"Bearer {discovered.issued[-1]}"

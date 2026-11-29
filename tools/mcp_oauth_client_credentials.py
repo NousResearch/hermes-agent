@@ -7,15 +7,18 @@ The provider mints on the first 401 and mints again on expiry inside the SDK's o
 
 ``oauth`` keys for this grant: ``client_id``, ``client_secret`` (a ``${VAR}`` reference),
 ``token_endpoint_auth_method`` (``client_secret_basic`` default, or ``client_secret_post``),
-``scope``, ``issuer``, ``user_agent``. ``issuer`` pins where the credentials go; see
-:func:`build_client_credentials_provider`.
+``scope``, ``issuer``, ``token_endpoint``, ``user_agent``. ``issuer`` and ``token_endpoint`` both
+decide where the credentials go and are mutually exclusive; see :func:`build_client_credentials_provider`.
 """
 
 from __future__ import annotations
 
 import inspect
+import ipaddress
 import re
+import warnings
 from typing import Any
+from urllib.parse import urlsplit
 
 from tools.mcp_oauth_provider import stamp_default_user_agent
 
@@ -32,6 +35,9 @@ _INTERACTIVE_GRANTS = frozenset({"authorization_code"})
 # Mirrors mcp_tool._ENV_VAR_PATTERN: an unset ${VAR} keeps its placeholder.
 _UNRESOLVED_ENV_REF = re.compile(r"\$\{[^}]+\}")
 _AUTH_METHODS = ("client_secret_basic", "client_secret_post")
+# The SDK's warning for a provider built without ``issuer`` (mcp>=2.3). Silenced only when
+# ``token_endpoint`` is configured, which pins the credentials' destination by other means.
+_ISSUER_OMITTED_WARNING = r"Omitting `issuer`"
 
 
 class OAuthGrantUnavailableError(RuntimeError):
@@ -83,10 +89,42 @@ def _sdk_kwargs(scope: str | None, issuer: str | None) -> dict[str, Any]:
     return kwargs
 
 
+def _is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _validated_token_endpoint(server_name: str, value: Any) -> str:
+    """``oauth.token_endpoint`` receives the client secret, so it must be https (plain http only
+    on loopback, for local test servers) and carry a host. Userinfo is refused: credentials in the
+    URL would sit in config.yaml, next to a secret kept out of it on purpose."""
+    url = str(value).strip()
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if parts.username is not None or parts.password is not None:  # never echo it: it may hold a password
+        raise ValueError(f"MCP OAuth 'oauth.token_endpoint' for '{server_name}' must not carry userinfo "
+                         "(user:password@); the client authenticates with client_id and client_secret.")
+    secure = parts.scheme == "https" or (parts.scheme == "http" and _is_loopback(host))
+    if not host or not secure:
+        raise ValueError(f"MCP OAuth 'oauth.token_endpoint' for '{server_name}' must be an https:// URL "
+                         f"(http:// only on loopback), got {url!r}.")
+    return url
+
+
+def _retarget(request, url: str):
+    """Rebuild *request* for *url*. Assigning ``request.url`` would keep the old ``Host`` header."""
+    headers = [(k, v) for k, v in request.headers.multi_items() if k.lower() not in ("host", "content-length")]
+    return type(request)(request.method, url, headers=headers, content=request.content)
+
+
 if _AVAILABLE:
 
     class HermesClientCredentialsProvider(ClientCredentialsOAuthProvider):
-        """SDK provider with two Hermes rules on the requests that carry the credentials.
+        """SDK provider with three Hermes rules on the requests that carry the credentials.
 
         - **Configured scope wins.** The SDK's flow runs a scope-selection strategy before every
           authorization (``WWW-Authenticate`` scope, else the protected-resource metadata's
@@ -94,14 +132,23 @@ if _AVAILABLE:
           ``client_metadata.scope``; it never consults the scope given at construction. For a
           machine client the operator's scope must not be silently widened, and the exchange is
           the only seam left downstream of that assignment.
+        - **Configured token endpoint wins**, for the exchange and for any refresh. The SDK
+          builds the exchange from ``_get_token_endpoint()`` but its ``_refresh_token`` reads the
+          discovered metadata directly, so overriding the former alone would still send a
+          refresh, with the client credentials, to the discovered server.
         - **User-Agent.** Token requests are built by hand and sent through ``client.send()``,
           which merges no default headers; WAF-fronted servers answer 403 to a POST with none
           (#115329). ``oauth.user_agent`` is used when set, else the shared Hermes default."""
 
         def __init__(self, *args: Any, scope: str | None = None, issuer: str | None = None,
-                     token_user_agent: str | None = None, **kwargs: Any) -> None:
-            super().__init__(*args, **_sdk_kwargs(scope, issuer), **kwargs)
+                     token_endpoint: str | None = None, token_user_agent: str | None = None,
+                     **kwargs: Any) -> None:
+            with warnings.catch_warnings():
+                if token_endpoint and issuer is None:
+                    warnings.filterwarnings("ignore", message=_ISSUER_OMITTED_WARNING)
+                super().__init__(*args, **_sdk_kwargs(scope, issuer), **kwargs)
             self._configured_scope = scope
+            self._configured_token_endpoint = token_endpoint
             self._token_user_agent = token_user_agent
 
         def _stamp(self, request):
@@ -109,13 +156,19 @@ if _AVAILABLE:
                 request.headers["User-Agent"] = self._token_user_agent
             return stamp_default_user_agent(request)
 
+        def _get_token_endpoint(self) -> str:
+            return self._configured_token_endpoint or super()._get_token_endpoint()
+
         async def _exchange_token_client_credentials(self):
             if self._configured_scope:
                 self.context.client_metadata.scope = self._configured_scope
             return self._stamp(await super()._exchange_token_client_credentials())
 
         async def _refresh_token(self):
-            return self._stamp(await super()._refresh_token())
+            request = await super()._refresh_token()
+            if self._configured_token_endpoint:
+                request = _retarget(request, self._configured_token_endpoint)
+            return self._stamp(request)
 
 
 def build_client_credentials_provider(server_name: str, server_url: str, oauth_config: dict | None):
@@ -127,6 +180,9 @@ def build_client_credentials_provider(server_name: str, server_url: str, oauth_c
       authorization server). The SDK warns about this from mcp 2.3 on.
     - ``issuer``: only to the authorization server with exactly this issuer, among those the MCP
       server advertises; the SDK stops the flow otherwise.
+    - ``token_endpoint``: only to this URL, whatever discovery returns. For servers whose
+      discovered authorization server does not offer the grant while another one, which the MCP
+      server accepts tokens from, does.
 
     Raises OAuthGrantUnavailableError when the SDK lacks the extension, ValueError for an invalid
     configuration."""
@@ -158,6 +214,12 @@ def build_client_credentials_provider(server_name: str, server_url: str, oauth_c
         raise ValueError(f"MCP OAuth 'oauth.flow: {flow}' selects an interactive login flow and does not apply "
                          "to grant 'client_credentials'. Remove one of them.")
     issuer = str(cfg["issuer"]).strip() if cfg.get("issuer") else None
+    token_endpoint = (_validated_token_endpoint(server_name, cfg["token_endpoint"])
+                      if cfg.get("token_endpoint") else None)
+    if issuer and token_endpoint:
+        raise ValueError(f"MCP OAuth for '{server_name}': set 'oauth.issuer' or 'oauth.token_endpoint', not "
+                         "both. The issuer check applies to discovered metadata, which a configured "
+                         "token endpoint bypasses.")
     return HermesClientCredentialsProvider(
         server_url=server_url,
         storage=mo.HermesTokenStorage(server_name),
@@ -166,4 +228,5 @@ def build_client_credentials_provider(server_name: str, server_url: str, oauth_c
         token_endpoint_auth_method=auth_method,
         scope=cfg.get("scope") or None,
         issuer=issuer,
+        token_endpoint=token_endpoint,
         token_user_agent=mo.token_request_user_agent(cfg))

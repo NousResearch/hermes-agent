@@ -463,6 +463,7 @@ mcp_servers:
 | `token_endpoint_auth_method` | no | `client_secret_basic` (default) or `client_secret_post` |
 | `scope` | no | Sent exactly as written; never replaced by a scope the server advertises |
 | `issuer` | no, recommended | The issuer of the authorization server that owns the client. The credentials are then only sent to that server; if the MCP server's metadata leads anywhere else, the connection fails. Needs mcp 2.3 or later |
+| `token_endpoint` | no | Token endpoint to use instead of the discovered one, for the exchange and any refresh. `https://` only (plain `http://` on loopback), without `user:password@`. Cannot be combined with `issuer` |
 | `user_agent` | no | `User-Agent` of the token request, as for the interactive flow |
 
 Behavior:
@@ -471,6 +472,23 @@ Behavior:
 - The access token is minted again on expiry or on a `401`; a `refresh_token`, if the authorization server returns one, is used first
 - Without `issuer`, the credentials go to whichever authorization server discovery yields. The MCP SDK warns about this, and the next major SDK release makes `issuer` mandatory
 - `oauth.flow` does not apply: `flow: device` together with this grant is an error, and so is `hermes mcp login --flow device`
+
+**When discovery leads to the wrong authorization server.** Some providers run two authorization servers: the one the MCP server advertises only offers the interactive grant, while another one, which the MCP server also accepts tokens from, issues `client_credentials` tokens. The token request then fails with `unsupported_grant_type`. Set `token_endpoint` to the second server's token endpoint. Linear is one example:
+
+```yaml
+mcp_servers:
+  linear:
+    url: "https://mcp.linear.app/mcp"
+    auth: oauth
+    oauth:
+      grant: client_credentials
+      token_endpoint: "https://api.linear.app/oauth/token"
+      client_id: "${LINEAR_CLIENT_ID}"
+      client_secret: "${LINEAR_CLIENT_SECRET}"
+      scope: "read,write"
+```
+
+Discovery still runs, and the `resource` parameter (RFC 8707) still names the MCP server; only where the credentials go changes. `issuer` cannot be set at the same time: it checks the discovered metadata, which this setting no longer uses. Set `scope` explicitly for such providers. Linear, for instance, replaces the app's existing client-credentials tokens in a workspace whenever a different scope set is requested there, and expects scopes separated by commas.
 - If a *freshly minted* token is rejected, the error points at the client credentials, scope and gateway policy — there is no interactive re-auth to run
 
 ## Add to Hermes link

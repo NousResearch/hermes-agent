@@ -1671,7 +1671,7 @@ _PROVIDER_MODEL_FLOWS = {
     "nous": lambda c, m, a: _model_flow_nous(c, m, args=a),
     "openai-codex": lambda c, m, a: _model_flow_openai_codex(c, m),
     "xai-oauth": lambda c, m, a: _model_flow_xai_oauth(c, m, args=a),
-    "qwen-oauth": lambda c, m, a: _model_flow_qwen_oauth(c, m),
+    "qwen-oauth": lambda c, m, a: _model_flow_qwen_oauth(c, m, args=a),
     "qwen-subscription": lambda c, m, a: _model_flow_qwen_subscription(c, m, args=a),
     "minimax-oauth": lambda c, m, a: _model_flow_minimax_oauth(c, m, args=a),
     "custom": lambda c, m, a: _model_flow_custom(c),

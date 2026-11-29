@@ -1,6 +1,8 @@
 """Stream and verify release objects through the signed R2 transport."""
 from __future__ import annotations
 
+import contextlib
+from contextvars import ContextVar
 import hashlib
 import json
 from pathlib import Path
@@ -12,7 +14,7 @@ import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone, UTC
-from typing import Callable, Iterable, cast
+from typing import Callable, Iterable, Iterator, cast
 from urllib.parse import quote, urlparse
 
 from scripts.releases.r2_scope import R2Scope
@@ -220,6 +222,71 @@ def _connection(url: str, timeout: float) -> http.client.HTTPConnection:
 _RETRYABLE_STATUSES = {500, 502, 503, 504}
 
 
+@dataclass(frozen=True)
+class _TimeBudget:
+    deadline: float
+    per_request_timeout: float
+
+
+_ACTIVE_BUDGET: ContextVar[_TimeBudget | None] = ContextVar("_r2_time_budget", default=None)
+
+
+@contextlib.contextmanager
+def time_budget(total_seconds: float, *, per_request_timeout: float | None = None) -> Iterator[None]:
+    """Bound per-socket timeout and total wall time across R2 calls and retries in this scope."""
+    if total_seconds <= 0:
+        raise ValueError(f"total_seconds must be positive, got {total_seconds!r}")
+    per_req = total_seconds if per_request_timeout is None else per_request_timeout
+    if per_req <= 0:
+        raise ValueError(f"per_request_timeout must be positive, got {per_req!r}")
+    deadline = time.monotonic() + total_seconds
+    existing = _ACTIVE_BUDGET.get()
+    if existing is not None:
+        deadline = min(existing.deadline, deadline)
+        per_req = min(existing.per_request_timeout, per_req)
+    token = _ACTIVE_BUDGET.set(_TimeBudget(deadline=deadline, per_request_timeout=per_req))
+    try:
+        yield
+    finally:
+        _ACTIVE_BUDGET.reset(token)
+
+
+def _effective_timeout(default: float) -> float:
+    budget = _ACTIVE_BUDGET.get()
+    if budget is None:
+        return default
+    remaining = budget.deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("R2 request time budget exhausted")
+    return min(default, budget.per_request_timeout, remaining)
+
+
+def _clamp_socket_timeout(conn: http.client.HTTPConnection, default: float) -> None:
+    """Tighten an open socket's timeout to the remaining active time budget before a chunk read."""
+    if _ACTIVE_BUDGET.get() is None:
+        return
+    remaining = _effective_timeout(default)
+    if conn.sock is not None:
+        conn.sock.settimeout(remaining)
+
+
+def _check_budget() -> None:
+    budget = _ACTIVE_BUDGET.get()
+    if budget is not None and time.monotonic() >= budget.deadline:
+        raise TimeoutError("R2 request time budget exhausted")
+
+
+def _retry_sleep(delay: float) -> bool:
+    """Sleep before a retry unless an active time budget would expire first."""
+    budget = _ACTIVE_BUDGET.get()
+    if budget is not None:
+        remaining = budget.deadline - time.monotonic()
+        if remaining <= delay:
+            return False
+    time.sleep(delay)
+    return True
+
+
 def signed_request(
     method: str,
     url: str,
@@ -241,13 +308,14 @@ def signed_request(
     query = parsed.query
     last: Response | None = None
     for attempt in range(1, tries + 1):
+        timeout = _effective_timeout(600.0)
         body_iter = body_iter_factory() if body_iter_factory is not None else None
         headers = r2_headers(
             method, parsed.netloc, parsed.path, query, body_hash, now, creds,
             content_type=content_type, content_length=content_length,
             extra_headers=extra_headers,
         )
-        conn = _connection(url, timeout=600.0)
+        conn = _connection(url, timeout=timeout)
         try:
             conn.request(
                 method,
@@ -258,9 +326,8 @@ def signed_request(
             res = conn.getresponse()
             data = res.read()
         except (OSError, http.client.HTTPException):
-            if attempt == tries:
+            if attempt == tries or not _retry_sleep(float(attempt)):
                 raise
-            time.sleep(float(attempt))
             continue
         finally:
             conn.close()
@@ -270,8 +337,7 @@ def signed_request(
         if 200 <= response.status < 300:
             return response
         last = response
-        if response.status in _RETRYABLE_STATUSES and attempt < tries:
-            time.sleep(1.0 * attempt)
+        if response.status in _RETRYABLE_STATUSES and attempt < tries and _retry_sleep(1.0 * attempt):
             continue
         raise R2RequestError(method, parsed.path, response.status, response.text())
     raise R2RequestError(method, parsed.path, last.status if last else 0)
@@ -349,7 +415,7 @@ def public_artifact_url(base: str, key: str) -> str:
 def read_public_receipt(base: str, key: str) -> dict:
     url = public_artifact_url(base, key)
     parsed = urlparse(url)
-    conn = _connection(url, timeout=60.0)
+    conn = _connection(url, timeout=_effective_timeout(60.0))
     try:
         conn.request('GET', parsed.path)
         response = conn.getresponse()
@@ -384,7 +450,7 @@ def _download_url(url: str, file: Path, request_headers: Callable[[int], dict[st
     file.parent.mkdir(parents=True, exist_ok=True)
     parsed = urlparse(url)
     for attempt in range(1, 4):
-        conn = _connection(url, timeout=600.0)
+        conn = _connection(url, timeout=_effective_timeout(600.0))
         temporary = None
         try:
             conn.request("GET", parsed.path, headers=request_headers(attempt))
@@ -394,7 +460,12 @@ def _download_url(url: str, file: Path, request_headers: Callable[[int], dict[st
             digest, size = hashlib.sha256(), 0
             with tempfile.NamedTemporaryFile(dir=file.parent, prefix=f".{file.name}.", delete=False) as output:
                 temporary = Path(output.name)
-                while chunk := response.read(1024 * 1024):
+                while True:
+                    _clamp_socket_timeout(conn, 600.0)
+                    chunk = response.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    _check_budget()
                     digest.update(chunk)
                     size += len(chunk)
                     if size > expected_size:
@@ -407,19 +478,18 @@ def _download_url(url: str, file: Path, request_headers: Callable[[int], dict[st
         except _TransferMismatch:
             # The receipt is the authority: a body that disagrees with it is a bad transfer, so
             # fetch again; a stored object that really differs fails the same way three times.
-            if attempt == 3:
+            if attempt == 3 or not _retry_sleep(float(attempt)):
                 raise
         except R2RequestError as error:
-            if error.status not in _RETRYABLE_STATUSES or attempt == 3:
+            if error.status not in _RETRYABLE_STATUSES or attempt == 3 or not _retry_sleep(float(attempt)):
                 raise
         except (OSError, http.client.HTTPException):
-            if attempt == 3:
+            if attempt == 3 or not _retry_sleep(float(attempt)):
                 raise
         finally:
             conn.close()
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
-        time.sleep(float(attempt))
 
 
 def _stream_and_hash(url: str, creds: dict[str, str], now: str, algorithm: str):
@@ -429,7 +499,7 @@ def _stream_and_hash(url: str, creds: dict[str, str], now: str, algorithm: str):
     headers = r2_headers(
         "GET", parsed.netloc, parsed.path, parsed.query, EMPTY_SHA, now, creds
     )
-    conn = _connection(url, timeout=600.0)
+    conn = _connection(url, timeout=_effective_timeout(600.0))
     hash_obj = hashlib.new(algorithm)
     size = 0
     try:
@@ -437,7 +507,12 @@ def _stream_and_hash(url: str, creds: dict[str, str], now: str, algorithm: str):
         res = conn.getresponse()
         if res.status >= 400:
             raise R2RequestError("GET", parsed.path, res.status)
-        while chunk := res.read(1024 * 1024):
+        while True:
+            _clamp_socket_timeout(conn, 600.0)
+            chunk = res.read(1024 * 1024)
+            if not chunk:
+                break
+            _check_budget()
             hash_obj.update(chunk)
             size += len(chunk)
     finally:

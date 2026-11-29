@@ -1009,3 +1009,69 @@ def test_copy_object_stays_inside_disposable_scope(r2_server, monkeypatch):
     assert r2_server.store[scope.key(dest_key)][0] == b"disposable dmg payload"
     put_headers = next(headers for method, _, headers in r2_server.requests if method == "PUT")
     assert put_headers["x-amz-copy-source"] == f"/{bucket}/{scope.key(src_key)}"
+
+
+def _stalling_tcp_server():
+    """Accept loopback connections and hold them silent until released (zero sleeps)."""
+    import socket
+    import threading
+
+    release = threading.Event()
+    accepted = []
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(8)
+    port = srv.getsockname()[1]
+
+    def loop():
+        while not release.is_set():
+            try:
+                srv.settimeout(0.05)
+                conn, _ = srv.accept()
+                accepted.append(conn)
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+
+    thread = threading.Thread(target=loop, daemon=True)
+    thread.start()
+
+    def close():
+        release.set()
+        srv.close()
+        for conn in accepted:
+            conn.close()
+        thread.join(timeout=2.0)
+
+    return port, accepted, close
+
+
+def test_time_budget_aborts_stalled_signed_request_and_stream_without_oversleeping():
+    import time
+
+    port, accepted, close = _stalling_tcp_server()
+    creds = {"access_key_id": "test-inert", "secret_key": "test-inert"}
+    url = f"http://127.0.0.1:{port}/hermes-releases/releases/tag/rc.1-v0.23.6/linux-evidence.json"
+    try:
+        start = time.monotonic()
+        with pytest.raises(TimeoutError), r2.time_budget(0.25, per_request_timeout=0.08):
+            r2.signed_request("GET", url, creds=creds, now=NOW, tries=3)
+        elapsed = time.monotonic() - start
+        # Must abort well under 1.0s rather than sleeping 1s+2s or waiting 600s x 3.
+        assert elapsed < 1.0
+        assert len(accepted) == 1
+
+        # Nested budget can only tighten an outer budget, never widen it; exiting restores default.
+        with r2.time_budget(0.15, per_request_timeout=0.06):
+            with r2.time_budget(600.0, per_request_timeout=600.0):
+                assert r2._effective_timeout(600.0) <= 0.06
+        assert r2._effective_timeout(600.0) == 600.0
+
+        # Streaming verify_remote_artifact also honors the active budget.
+        start = time.monotonic()
+        with pytest.raises(TimeoutError), r2.time_budget(0.15, per_request_timeout=0.06):
+            r2.verify_remote_artifact(url, creds, NOW, expected_size=10, digest="AA==")
+        assert time.monotonic() - start < 1.0
+    finally:
+        close()

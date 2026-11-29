@@ -140,7 +140,32 @@ def test_malformed_endpoint_opt_in_does_not_escape_the_guard(title_config, base)
     assert tg.title_upgrade_must_wait_for_turn({"provider": "custom:worker", "base_url": base})
 
 
-@pytest.mark.parametrize("title", [{"base_url": "http://elsewhere/v1"}, {"provider": "openrouter"}])
+@pytest.mark.parametrize("title_provider", [None, "auto"])
+@pytest.mark.parametrize("capability", [None, False])
+def test_unused_auto_url_cannot_bypass_the_main_endpoint_guard(title_config, title_provider, capability):
+    title_config({"worker": provider(value=capability)},
+                 {"provider": title_provider, "base_url": "http://elsewhere/v1"})
+    assert tg.title_upgrade_must_wait_for_turn({
+        "provider": "custom:worker", "base_url": "http://localhost:8080/v1"
+    })
+
+
+def test_failed_config_read_cannot_reuse_a_last_known_good_opt_in(title_config):
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.config_read_errors import FailedConfigRead
+
+    path = title_config({"worker": provider(value=True)})
+    runtime = {"provider": "custom:worker", "base_url": "http://localhost:8080/v1"}
+    assert not tg.title_upgrade_must_wait_for_turn(runtime)
+    path.write_text("providers: [broken YAML", encoding="utf-8")
+    fallback = load_config_readonly()
+    assert isinstance(fallback, FailedConfigRead)
+    assert fallback["providers"]["worker"]["capabilities"]["concurrent_requests"] is True
+    assert tg.title_upgrade_must_wait_for_turn(runtime)
+    assert path.read_text(encoding="utf-8") == "providers: [broken YAML"
+
+
+@pytest.mark.parametrize("title", [{"provider": "custom", "base_url": "http://elsewhere/v1"}, {"provider": "openrouter"}])
 def test_independent_title_routes_keep_existing_concurrency(title_config, title):
     title_config({"worker": provider(value=False)}, title)
     assert not tg.title_upgrade_must_wait_for_turn({"provider": "custom:worker", "base_url": "http://localhost:8080/v1"})

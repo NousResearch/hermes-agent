@@ -521,3 +521,18 @@ def test_a_dispatch_command_the_gateway_gained_after_the_catalog_read_runs_mid_t
     conn._plugins["side-look"] = "Look aside"
     conn.extra["plugin_busy_commands"] = ["/side-look"]
     assert gateway_plugin_commands.runs_mid_turn(c, "side-look") is True
+
+
+def test_every_spelling_idle_dispatch_resolves_runs_mid_turn(monkeypatch):
+    """The CLI's busy check resolves the typed name as idle dispatch does (``resolve``): each spelling
+    of a busy_policy="dispatch" command that idle runs, lowercased as the CLI types it, runs mid-turn."""
+    from hermes_cli import gateway_plugin_commands
+    conn = _Conn({"side-look": "Look aside", "side_snake": "Snake aside", "later": "Later"})
+    conn.extra["plugin_busy_commands"] = ["/side-look", "/side_snake"]
+    c = _cli(monkeypatch, conn)
+    for registered in ("side-look", "side_snake"):
+        swapped = registered.translate(str.maketrans("-_", "_-"))
+        for typed in {v.lower() for v in (registered, swapped, registered.upper(), swapped.title())}:
+            assert gateway_plugin_commands.resolve(c, typed) == registered, typed  # idle runs it
+            assert gateway_plugin_commands.runs_mid_turn(c, typed) is True, typed
+    assert gateway_plugin_commands.runs_mid_turn(c, "later") is False

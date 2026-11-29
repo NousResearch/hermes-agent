@@ -214,20 +214,23 @@ def names(cli):
 def runs_mid_turn(cli, name):
     """Whether plugin command ``/name`` registered with ``busy_policy="dispatch"``, so the classic CLI
     runs it while the turn runs instead of queueing it: the gateway's catalog on its session (an
-    unreadable catalog or an older gateway: False, main's queueing), this process's registry off it."""
+    unreadable catalog or an older gateway: False, main's queueing), this process's registry off it.
+    The typed *name* resolves to the registered one exactly as idle dispatch resolves it
+    (:func:`registered_command_key` over the same names), so every spelling that runs between turns
+    runs mid-turn."""
     from hermes_cli.gateway_side import connection_for
+    from hermes_cli.plugins import get_plugin_commands, plugin_command_runs_mid_turn
     connection = connection_for(cli)
     if connection is None:
-        from hermes_cli.plugins import plugin_command_runs_mid_turn
-        return plugin_command_runs_mid_turn(name)
-    found = names(cli)  # reads the catalog once per session and gateway life, which fills the busy set too
-    if found is not None and name not in found and resolve_command(name) is None:
-        try:  # a plugin enabled on the gateway since that read: read it again, as resolve() does
-            _read(cli, connection)
+        return plugin_command_runs_mid_turn(registered_command_key(get_plugin_commands(), name))
+    found = names(cli) or {}  # reads the catalog once per session and gateway life, which fills the busy set too
+    if name not in found and resolve_command(name) is None:
+        try:  # folded or missing: read it again, as resolve() does (a sibling or a plugin enabled since)
+            found = _read(cli, connection)
         except GatewayClientError:
             return False
     boundary, busy = getattr(cli, "_gateway_busy_plugin_commands", None) or (None, frozenset())
-    return boundary == _boundary(cli, connection) and name in busy
+    return boundary == _boundary(cli, connection) and registered_command_key(found, name) in busy
 
 
 def lookup(cli, name):

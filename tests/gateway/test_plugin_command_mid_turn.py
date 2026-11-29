@@ -21,8 +21,10 @@ from gateway.session import SessionSource
 _BODY = (
     "def register(ctx):\n"
     "    ctx.register_command('side-look', lambda raw: 'side: ' + raw, description='d', busy_policy='dispatch')\n"
+    "    ctx.register_command('side_snake', lambda raw: 'snake: ' + raw, description='d', busy_policy='dispatch')\n"
     "    ctx.register_command('later', lambda raw: 'later: ' + raw, description='d')\n"
 )
+_REPLIES = {"side-look": "side: x", "side_snake": "snake: x"}  # the busy_policy="dispatch" commands
 
 
 @pytest.fixture
@@ -93,3 +95,30 @@ async def test_the_busy_handler_reads_the_routed_profiles_plugins(monkeypatch):
     async with _async_profile_runtime_scope(routed):
         assert await runner._handle_active_session_busy_message(_event("/side-look x"), "k") is True
     assert runner.replies == ["side: x"]
+
+
+def _spellings(registered: str) -> set[str]:
+    """What a user may type for *registered*: as registered, case-changed, ``_``/``-`` respelt."""
+    swapped = registered.translate(str.maketrans("-_", "_-"))
+    return {v for base in (registered, swapped) for v in (base, base.upper(), base.title())}
+
+
+@pytest.mark.asyncio
+async def test_every_spelling_idle_dispatch_runs_also_runs_mid_turn_gated_on_the_same_name(sidecar):
+    """For each busy_policy="dispatch" command and each spelling the idle path runs, both busy paths run
+    it too, and the access gate is asked about the same registered name idle asks about."""
+    for registered, reply in _REPLIES.items():
+        for typed in _spellings(registered):
+            runner = _busy_runner()
+            gated: list = []
+            runner._check_slash_access = lambda source, name: gated.append(name)
+            idle = _event(f"/{typed} x")
+            handled, idle_reply, _cmd = await runner._hm_dispatch_plugin_command(idle, idle.source, idle.get_command())
+            if not handled:
+                continue  # a spelling idle dispatch refuses is not this property's
+            assert idle_reply == reply, typed
+            busy = _event(f"/{typed} x")
+            assert await runner._hm_busy_slash_or_photo(busy, busy.source, "k") == (True, reply), typed
+            assert await runner._handle_active_session_busy_message(_event(f"/{typed} x"), "k") is True, typed
+            assert runner.replies == [reply], typed
+            assert gated == [registered] * 3, (typed, gated)

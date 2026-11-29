@@ -220,13 +220,19 @@ def child_task_message(goal: str, context: Optional[str]) -> str:
     brief is registered: a parent often sends one brief in separate calls, which a per-call
     "shared" test cannot see. Scaffolds in use are refreshed on every request, so a wide fan-out
     evicts only idle ones (one re-write when that session resumes).
-    """
-    if not (context and context.strip()):
-        return goal
-    from agent.prompt_cache_boundary import register_stable_prefix
 
+    The context (or, without one, the goal) is also a cache seam: the child's compressor pins the
+    brief (``pin_task_turn``), so it stays byte-identical across every compaction, and a breakpoint
+    on it in every request lets the request after a compaction read it instead of writing it again.
+    """
+    from agent.prompt_cache_boundary import register_cache_seam, register_stable_prefix
+
+    if not (context and context.strip()):
+        register_cache_seam(goal)
+        return goal
     prefix = f"CONTEXT:\n{context}\n\nTASK:\n"
     register_stable_prefix(prefix)
+    register_cache_seam(prefix)
     return prefix + goal
 
 

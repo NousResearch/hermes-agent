@@ -1466,6 +1466,61 @@ def test_attach_url_happy_path_public_host(worker_env, default_url_guard, monkey
         conn.close()
 
 
+@pytest.mark.parametrize("case", ["same-dir", "other-dir", "other-dir-same-profile", "omitted"])
+def test_child_filed_by_another_profile_keeps_parent_project_only_in_its_workspace(
+        monkeypatch, tmp_path, case):
+    """The filing profile's projects.db never held the parent's project (the board is shared,
+    projects are per-profile). A ``dir`` child in the parent's own directory and an omitted
+    workspace keep the project; a child pointed at another directory never acquires it, even
+    when the filing profile could resolve the project itself."""
+    from pathlib import Path as _Path
+
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import projects_db as pdb
+    from tools import kanban_tools as kt
+
+    repo, other = tmp_path / "governed-repo", tmp_path / "unrelated-repo"
+    repo.mkdir()
+    other.mkdir()
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "kanban.db"))
+    monkeypatch.setattr(_Path, "home", lambda: tmp_path)
+    for name in ("home-owner", "home-filer"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home-owner"))
+    with pdb.connect_closing() as pconn:
+        project_id = pdb.create_project(pconn, name="Governed Repo", primary_path=str(repo))
+    parent_ws = {"workspace_kind": "worktree"} if case == "omitted" else {
+        "workspace_kind": "dir", "workspace_path": str(repo)}
+    with kbc.connect_closing() as conn:
+        parent_id = kb.create_task(conn, title="steward card", assignee="default",
+                                   project_id=project_id, **parent_ws)
+    if case != "other-dir-same-profile":  # there the filer's own store does hold the project
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home-filer"))
+    monkeypatch.setenv("HERMES_PROFILE", "builder")
+    monkeypatch.setenv("HERMES_KANBAN_TASK", parent_id)
+
+    child_ws = {"same-dir": {"workspace_kind": "dir", "workspace_path": str(repo)},
+                "omitted": {}}.get(case, {"workspace_kind": "dir", "workspace_path": str(other)})
+    payload = json.loads(kt._handle_create(
+        {"title": "builder child", "assignee": "default", "parents": [parent_id], **child_ws}))
+    assert payload.get("ok") is True, payload
+    with kbc.connect_closing() as conn:
+        child = kb.get_task(conn, payload["task_id"])
+
+    expected = {
+        "same-dir": (project_id, "dir", str(repo), None),
+        "other-dir": (None, "dir", str(other), None),
+        "other-dir-same-profile": (None, "dir", str(other), None),
+        "omitted": (project_id, "worktree", str(repo / ".worktrees" / child.id), child.branch_name),
+    }[case]
+    assert (child.project_id, child.workspace_kind, child.workspace_path, child.branch_name) == expected
+    if case == "omitted":
+        assert child.branch_name and child.id in child.branch_name
+    else:
+        assert not (repo / ".worktrees").exists()
+
+
 class TestDefaultTaskId:
     def test_numeric_task_id_is_coerced(self, monkeypatch):
         from tools import kanban_tools as kt

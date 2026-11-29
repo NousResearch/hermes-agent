@@ -358,6 +358,12 @@ export const zhHantChrome = {
       closeCommandCenter: '關閉命令中心',
       openCommandCenter: '開啟命令中心',
       showTerminal: '顯示終端機',
+      promptCacheLive: '快取有效',
+      promptCacheCold: '快取失效',
+      promptCacheLiveTitle: until =>
+        `提示快取有效至 ${until} — 下一則訊息會重用它，更便宜也更快開始`,
+      promptCacheColdTitle: '提示快取已失效 — 下一則訊息會以全價重新處理完整提示',
+      togglePromptCache: '提示快取',
       hideTerminal: '隱藏終端機',
       gateway: '閘道',
       backend: '後端',

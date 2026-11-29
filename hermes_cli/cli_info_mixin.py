@@ -510,9 +510,9 @@ class CLIInfoMixin:
 
     def _should_handle_background_command_inline(
         self, text: str, has_images: bool = False) -> bool:
-        """Return True when /bg or /btw should be dispatched while the agent runs (their
+        """Return True when /bg, /btw or /pause should be dispatched while the agent runs (their
         ``CommandDef`` entries declare ``busy_policy="dispatch"``; the classic CLI honours it here)."""
-        return self._busy_inline_command(text, has_images, ("bg", "btw"))
+        return self._busy_inline_command(text, has_images, ("bg", "btw", "pause"))
 
     def _should_handle_stop_command_inline(self, text: str, has_images: bool = False) -> bool:
         """Return True when /stop should be dispatched while the agent runs: its ``CommandDef`` declares
@@ -559,7 +559,18 @@ class CLIInfoMixin:
             writer=lambda line: self._console_print(_rich_text_from_ansi(line)))
         if exit_code:
             self._console_print(f"[dim]{t('cli.shell.exited', code=str(exit_code))}[/]")
+        sync_resume = getattr(self, "_sync_program_resume", None)
+        if callable(sync_resume):
+            sync_resume(force=True)
         return True
+
+    def _cmd_platforms(self, cmd: str) -> None:
+        """``/platforms [list]`` shows status; pause/resume act on a running gateway's adapter."""
+        from hermes_cli.cli_info_lines import platforms_verb_notice
+        if notice := platforms_verb_notice(" ".join(cmd.split()[1:])):
+            print(f"  {notice}")
+            return
+        self._show_gateway_status()
 
     def _show_gateway_status(self):
         """Show status of the gateway and connected messaging platforms."""
@@ -587,12 +598,30 @@ class CLIInfoMixin:
         ``self.verbose`` or the agent's ``verbose_logging`` / ``quiet_mode`` (those belong to
         ``-v`` and ``/verbose-logging``).
         """
-        from cli import _cprint, save_config_value
         try:
             idx = _TOOL_PROGRESS_CYCLE.index(self.tool_progress_mode)
         except ValueError:
             idx = 2  # default to "all"
-        self.tool_progress_mode = _TOOL_PROGRESS_CYCLE[(idx + 1) % len(_TOOL_PROGRESS_CYCLE)]
+        self._apply_tool_progress_mode(_TOOL_PROGRESS_CYCLE[(idx + 1) % len(_TOOL_PROGRESS_CYCLE)])
+
+    def _handle_verbose_command(self, cmd_original: str) -> None:
+        """``/verbose`` cycles; ``/verbose off|new|all|verbose`` sets the level; ``/verbose focus
+        [on|off|status]`` is ``/focus`` (one "how much detail do I see" command)."""
+        from cli import _cprint
+        _name, word, rest = (cmd_original.strip().split(maxsplit=2) + ["", ""])[:3]
+        word = word.lower()
+        if not word:
+            return self._toggle_verbose()
+        if word in _TOOL_PROGRESS_CYCLE:
+            return self._apply_tool_progress_mode(word)
+        if word == "focus":
+            return self._handle_focus_command(f"/focus {rest}".strip())
+        _cprint(f"  {t('cli.verbose.usage')}")
+
+    def _apply_tool_progress_mode(self, mode: str) -> None:
+        """Make *mode* the live tool-progress mode and print its label (the /verbose write path)."""
+        from cli import _cprint, save_config_value
+        self.tool_progress_mode = mode
 
         # /verbose is the explicit tool-progress control, so cycling it takes ownership of the
         # mode back from focus view (else a "focus" badge + hidden-line counts would show while
@@ -602,11 +631,8 @@ class CLIInfoMixin:
             self._focus_saved_tool_progress = None
             self._focus_hidden_lines = 0
             self._focus_last_counted_tool = None
-            try:
-                from hermes_cli.focus_view import FOCUS_CONFIG_KEY
-                save_config_value(FOCUS_CONFIG_KEY, False)
-            except Exception:
-                pass
+            from hermes_cli.focus_view import FOCUS_CONFIG_KEY
+            save_config_value(FOCUS_CONFIG_KEY, False)  # reports its own failure and returns False
 
         if self.agent:
             self.agent.reasoning_callback = self._current_reasoning_callback()
@@ -817,6 +843,9 @@ class CLIInfoMixin:
         print(f"  {t('cli.usage.label_current_context'):<17} {mark}{last_prompt:,} / {ctx_len:,} ({mark}{pct:.0f}%){pin_suffix}")
         print(f"  {t('cli.usage.label_messages'):<17} {len(self.conversation_history)}")
         print(f"  {t('cli.usage.label_compressions'):<17} {compressor.compression_count}")
+        from agent.prompt_cache_clock import render_prompt_cache_state
+        if cache_state := render_prompt_cache_state(getattr(agent, "prompt_cache_warm_until", None)):
+            print(f"  {t('cli.usage.label_prompt_cache'):<17} {cache_state}")
 
         self._print_usage_account_blocks()
 

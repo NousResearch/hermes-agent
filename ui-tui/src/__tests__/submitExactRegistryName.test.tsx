@@ -87,8 +87,32 @@ it('runs a fully typed registry command as typed instead of accepting the comple
   setSlashCatalog({
     canon: { '/platforms': '/platforms' },
     categories: [],
-    commands: { '/platform': { slash_exec: false }, '/platforms': {} },
+    commands: { '/pause': { slash_exec: false }, '/platforms': {} },
     pairs: [],
+    skillCount: 0,
+    sub: {}
+  })
+
+  const h = mount()
+
+  try {
+    await h.type('/pause')
+    await h.submit('/pause')
+
+    expect(h.ran).toEqual(['/pause'])
+  } finally {
+    h.close()
+  }
+})
+
+// The backend's catalog lists a retired name only under `retired`, never in `commands`.
+it('runs a retired name as typed so its rename notice answers, instead of the completion', async () => {
+  setSlashCatalog({
+    canon: { '/platforms': '/platforms' },
+    categories: [],
+    commands: { '/platforms': {} },
+    pairs: [],
+    retired: { '/platform': '`/platform` is now `/platforms`.' },
     skillCount: 0,
     sub: {}
   })

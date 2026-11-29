@@ -15,7 +15,10 @@ import os
 import uuid
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
+
+if TYPE_CHECKING:
+    from hermes_cli.nous_billing import BillingLookupFailure
 
 logger = logging.getLogger(__name__)
 
@@ -164,6 +167,7 @@ class BillingState(OrgRoleCapability):
     keep_going_on_credits: Optional[bool] = None
     portal_url: Optional[str] = None
     error: Optional[str] = None  # set when the fetch failed (vs cleanly not-logged-in)
+    failure: Optional[BillingLookupFailure] = None  # set on any failed fetch: credential refused vs outage
 
     @property
     def can_charge(self) -> bool:
@@ -261,8 +265,8 @@ def fetch_portal_state(
 ):
     """Shared fail-open fetch+parse for the billing/subscription overview builders.
 
-    ``failed(**kw)`` builds the ``logged_in=False`` struct: bare on auth failure, with ``error``
-    set on a portal/HTTP failure. Portal URL: server ``portalUrl`` (absolutized), else
+    ``failed(**kw)`` builds the ``logged_in=False`` struct: no ``error`` on auth failure, ``error``
+    set on a portal/HTTP failure; ``failure`` always carries the classified verdict. Portal URL: server ``portalUrl`` (absolutized), else
     ``portal_fallback(portal_base_url)``.
     """
     try:
@@ -271,14 +275,14 @@ def fetch_portal_state(
         return failed(error="billing client unavailable")
     try:
         payload = getattr(nb, endpoint)(timeout=timeout)
-    except nb.BillingAuthError:
-        return failed()
+    except nb.BillingAuthError as exc:  # still logged-out to existing callers; ``failure`` says why
+        return failed(failure=nb.classify_billing_lookup_failure(exc))
     except nb.BillingError as exc:
         log.debug("%s ▸ /state fetch failed (fail-open)", label, exc_info=True)
-        return failed(error=str(exc))
-    except Exception:
+        return failed(error=str(exc), failure=nb.classify_billing_lookup_failure(exc))
+    except Exception as exc:
         log.debug("%s ▸ /state unexpected error (fail-open)", label, exc_info=True)
-        return failed(error=f"could not load {label} state")
+        return failed(error=f"could not load {label} state", failure=nb.classify_billing_lookup_failure(exc))
     raw_portal = payload.get("portalUrl") if isinstance(payload, dict) else None
     portal_url = nb._absolutize_portal_url(raw_portal) if raw_portal else None
     if not portal_url:

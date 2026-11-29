@@ -60,6 +60,16 @@ def _transcript_estimate(history) -> tuple[int, int]:
     return estimate_messages_tokens_rough(msgs), len(msgs)
 
 
+def _lookup_failure_reply(result) -> str | None:
+    """The one /billing verdict for a billing lookup (credits view or subscription state): an outage →
+    retry, a refused/missing credential → sign in again, else None (render the result). ``None`` is a
+    crash inside the lookup, which is not a logout."""
+    from hermes_cli.nous_billing import BillingLookupFailure
+    if result is None or result.failure is BillingLookupFailure.RETRYABLE:
+        return t("gateway.topup.billing_unreachable")
+    return None if result.logged_in else t("gateway.credits.not_logged_in")
+
+
 async def _quiet(call, default=None):
     """Await ``call()`` fail-open: any exception (sync or in the awaitable) yields *default*."""
     try:
@@ -578,10 +588,8 @@ class GatewayStatusCommandsMixin:
         or track payment (that happens in the browser; the next /topup shows the new balance)."""
         from agent.account_usage_nous import build_credits_view
         view = await _quiet(lambda: asyncio.to_thread(build_credits_view, markdown=True))
-        if view is None or view.error:
-            return t("gateway.topup.billing_unreachable")
-        if not view.logged_in:
-            return t("gateway.credits.not_logged_in")
+        if (reply := _lookup_failure_reply(view)) is not None:
+            return reply
         # Drop the helper's 📈 header; we print our own.
         lines = [t("gateway.topup.header")] + [ln for ln in view.balance_lines if not ln.lstrip().startswith("📈")]
         if view.identity_line:
@@ -601,11 +609,8 @@ class GatewayStatusCommandsMixin:
     async def _billing_upgrade_reply(self, event: MessageEvent) -> str:
         from agent.subscription_view import build_subscription_state, subscription_manage_url
         state = await _quiet(lambda: asyncio.to_thread(build_subscription_state))
-        # A failed fetch also reports logged_in=False; only ``error`` tells an outage from a logout.
-        if state is None or state.error:
-            return t("gateway.topup.billing_unreachable")
-        if not state.logged_in:
-            return t("gateway.credits.not_logged_in")
+        if (reply := _lookup_failure_reply(state)) is not None:
+            return reply
         if state.context == "team":  # team plans belong to the org; there is no personal plan to change
             org = state.org_name or t("cli.subscription.a_team_org")
             return "\n".join((t("cli.subscription.team_header"), t("gateway.topup.team_account", org=org),

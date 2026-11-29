@@ -79,3 +79,31 @@ def test_interactive_setup_explicitly_syncs_matrix(tmp_path, monkeypatch):
     monkeypatch.setattr(pm_extras, "missing", lambda extra: ("asyncpg",))
     matrix_adapter.interactive_setup()
     assert calls == [(["matrix"], {"explicit": True})]
+
+
+def test_e2ee_off_deps_present_without_encryption_packages(fresh_dependency_boundary, monkeypatch):
+    """#139398: E2EE=off only needs plain mautrix + markdown, not mautrix[encryption]/asyncpg/aiosqlite."""
+    import pm
+
+    monkeypatch.setattr(pm, "available", lambda extra: False)
+    assert matrix_adapter.matrix_deps_present() is True
+
+
+def test_e2ee_required_checks_full_matrix_extra(fresh_dependency_boundary, monkeypatch):
+    """When E2EE is required/optional, matrix_deps_present still delegates to pm.available('matrix')."""
+    import pm
+
+    monkeypatch.setenv("MATRIX_E2EE_MODE", "required")
+    monkeypatch.setattr(pm, "available", lambda extra: False)
+    assert matrix_adapter.matrix_deps_present() is False
+
+
+def test_e2ee_off_ensure_matrix_deps_skips_encryption_install(fresh_dependency_boundary, monkeypatch):
+    """#139398: E2EE=off with plain mautrix present rebinds types without calling ensure_and_bind."""
+    monkeypatch.setattr(
+        pm_extras,
+        "ensure_and_bind",
+        lambda *a, **kw: pytest.fail("ensure_and_bind should not run when E2EE=off and mautrix is importable"),
+    )
+    assert matrix_adapter.ensure_matrix_deps() is True
+    assert matrix_adapter.EventType is fresh_dependency_boundary.EventType

@@ -579,14 +579,38 @@ def _redact_url_for_log(url: str) -> str:
         return "<url>"
 
 
+def _module_importable(name: str) -> bool:
+    """True when *name* is loaded in sys.modules (not None) or has a findable spec."""
+    import importlib.util
+    import sys
+
+    if name in sys.modules:
+        return sys.modules[name] is not None
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _plain_matrix_deps_present() -> bool:
+    """Minimum deps for non-E2EE Matrix (``mautrix`` + ``markdown``); no libolm/asyncpg/aiosqlite."""
+    return _module_importable("mautrix") and _module_importable("markdown")
+
+
 def matrix_deps_present() -> bool:
     """PASSIVE registry ``check_fn`` — must never install; ``ensure_matrix_deps`` is the installer.
 
     Registry ``check_fn`` — called from status displays and config loading, so it must never install
-    anything. The ACTIVE lazy-installer (``check_matrix_requirements``) is registered as ``ensure_deps_fn``
+    anything. The ACTIVE lazy-installer (``ensure_matrix_deps``) is registered as ``ensure_deps_fn``
     and runs from ``create_adapter()`` when this returns False (#79812).
+
+    When ``MATRIX_E2EE_MODE=off`` (the default), only plain ``mautrix`` and ``markdown`` are
+    required — ``mautrix[encryption]`` (libolm), ``asyncpg``, ``aiosqlite``, and ``aiohttp_socks``
+    are not needed (#139398).
     """
     try:
+        if _resolve_e2ee_mode() == "off":
+            return _plain_matrix_deps_present()
         from pm import available as is_available
         return is_available("matrix")
     except Exception:  # pragma: no cover — defensive
@@ -619,6 +643,9 @@ def ensure_matrix_deps() -> bool:
     ``import mautrix``, which left the other four packages uninstalled
     forever and broke E2EE connect with ``No module named 'asyncpg'``
     (#31116).  Rebinds module-level type globals on success.
+
+    When ``MATRIX_E2EE_MODE=off`` and plain ``mautrix`` + ``markdown`` are already importable,
+    rebinds the type globals directly without requiring ``mautrix[encryption]`` (#139398).
     """
     from pm import extras
 
@@ -635,6 +662,14 @@ def ensure_matrix_deps() -> bool:
             "TrustState": TrustState,
             "UserID": UserID,
         }
+
+    e2ee_mode = _resolve_e2ee_mode()
+    if e2ee_mode == "off" and _plain_matrix_deps_present():
+        try:
+            globals().update(_import())
+            return True
+        except ImportError:
+            pass
 
     # A complete install (module-level imports already bound the types) needs no sync; only a
     # partial one goes through ensure_and_bind, which rebinds after the install.

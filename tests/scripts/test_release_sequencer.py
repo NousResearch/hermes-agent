@@ -1121,3 +1121,34 @@ def test_reconcile_promotes_linux_stable_feeds_only_after_actual_publication(tmp
     capsys.readouterr()
     assert sequencer.reconcile(env, run=run, read_head=lambda: head[0], read_archive=lambda _k: manifest_bytes) == []
     assert "::warning title=Linux AppImage feeds::simulated R2 outage" in capsys.readouterr().out
+
+
+def _linux_record(archive="rc.1-v0.23.6"):
+    return {"state": "published", "lanes": frozenset({"linux"}), "version": "0.23.6",
+            "tag": "v0.23.6", "claim_tag": archive, "commit": "a" * 40}
+
+
+def test_reconcile_linux_warns_when_a_truncated_r2_read_outlasts_the_retries(r2_server, monkeypatch, capsys):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    from scripts.releases import linux, r2, sequencer
+    from tests.scripts.test_release_r2 import _R2StubHandler
+
+    record = _linux_record()
+    key = linux.evidence_key(record["claim_tag"])
+    r2_server.store[key] = (b'{"schema":1}\n', '"receipt"')
+    send = _R2StubHandler._send
+
+    def truncated(handler, status, body, headers=None):
+        if handler._key() != key:
+            return send(handler, status, body, headers)
+        handler.send_response(status)
+        handler.send_header("Content-Length", str(len(body) + 64))
+        handler.end_headers()
+        handler.wfile.write(body)
+
+    monkeypatch.setattr(_R2StubHandler, "_send", truncated)
+    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+
+    sequencer._reconcile_linux([record])
+
+    assert [path for method, path, _ in r2_server.requests if method == "GET"] == [f"/hermes-releases/{key}"] * 3
+    assert "::warning title=Linux AppImage feeds::" in capsys.readouterr().out

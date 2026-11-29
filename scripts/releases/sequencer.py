@@ -7,6 +7,7 @@ IDs before advancing each eligible head oldest-first.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import subprocess
@@ -478,9 +479,10 @@ def _reconcile_linux(records: list[dict]) -> None:
 
     record = candidates[0]
     log(f"Reconciling the Linux AppImage updater feeds for {record['tag']}")
+    # A transfer that stays truncated through r2's retries (IncompleteRead) is an HTTPException, not an OSError.
     try:
         result = linux.publish_stable_record(record)
-    except (ValueError, OSError, r2.R2RequestError) as error:
+    except (ValueError, OSError, http.client.HTTPException, r2.R2RequestError) as error:
         print(f"::warning title=Linux AppImage feeds::{error}. The release is published; "
               "Linux AppImage feeds remain diagnostic.")
         return

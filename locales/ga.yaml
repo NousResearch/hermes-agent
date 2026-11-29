@@ -980,7 +980,7 @@ gateway:
     complete: "Easpórtáil críochnaithe."
     failed: "Earráid agus an seisiún á easpórtáil: {error}"
   sessions:
-    usage_search: "Úsáid: `/sessions search <query>`"
+    usage_search: "Úsáid: `/resume search <query>`"
     all_requires_admin: "_Nóta: teastaíonn riarthóir cumraithe le `all` (liostú traschomhrá); ní thaispeántar ach seisiúin an chomhrá seo._"
     title_matching: "Seisiúin ag teacht le “{query}”"
     title_all: "Seisiúin"
@@ -2907,7 +2907,7 @@ cli:
       resumed_other: "↻ Seisiún {session_id}{title} atosaithe ({count} teachtaireacht úsáideora, {total} san iomlán)"
       resumed_empty: "↻ Seisiún {session_id}{title} atosaithe — gan teachtaireachtaí, ag tosú as an nua."
       not_found: "Seisiún gan a aimsiú: {target}"
-      not_found_hint: "Úsáid /sessions nó `hermes sessions list` chun na seisiúin atá ar fáil a fheiceáil."
+      not_found_hint: "Úsáid /resume nó `hermes sessions list` chun na seisiúin atá ar fáil a fheiceáil."
       compressed_redirect: "Dlúthaíodh seisiún {session_id} isteach i {resolved_id}; ag atosú an tsliochtaigh le do thraschríbhinn."
     sessions:
       none_yet: "(._.) Níl aon seisiún roimhe seo ann fós."

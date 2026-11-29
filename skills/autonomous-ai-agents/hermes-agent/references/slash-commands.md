@@ -27,7 +27,6 @@ it. New commands land often; `/help` in-session is always authoritative.
 /subgoal [text]          Add/manage criteria on the active goal
 /branch (/fork) [name]   Branch the session
 /resume [name]           Resume a named session
-/sessions                Browse and resume previous sessions
 /handoff <platform>      Hand live session off to a messaging platform (CLI)
 /status                  Session, model, token, and context info
 /redraw                  Force full UI repaint (CLI)

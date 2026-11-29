@@ -105,7 +105,7 @@ it first, or pass `--force`; see [Session storage recovery](session-storage-reco
 Compression reduces the active context; it is not a privacy delete.
 Pass a name to `/new` (e.g. `/new payments-refactor`) to set the new session's
 initial title up front — useful for finding it later with `/resume <name>` or
-in the `/sessions` picker.
+in the bare `/resume` list.
 :::
 
 ### Session Sources

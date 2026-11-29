@@ -180,9 +180,8 @@ COMMAND_REGISTRY: list[CommandDef] = [
                busy_policy="dispatch", execute="profile"),
     CommandDef("sethome", "Set this chat as the home channel", "Session",
                gateway_only=True, desktop="messaging"),
-    CommandDef("resume", "Resume a previously-named session", "Session",
-               args_hint="[name]", argument_mode="mixed"),
-    CommandDef("sessions", "Browse and resume previous sessions", "Session"),
+    CommandDef("resume", "Browse previous sessions or resume one", "Session",
+               args_hint="[name|id|number | all | full | search <query>]", argument_mode="mixed"),
 
     # Configuration
     CommandDef("config", "Show current configuration", "Configuration",
@@ -415,6 +414,9 @@ RETIRED_COMMANDS: dict[str, str] = {
     "snap": "backup snapshot",
     "export": "backup export",
     "import": "backup import",
+    "sessions": "resume",
+    "session": "resume",
+    "switch": "resume",
 }
 
 

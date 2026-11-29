@@ -980,7 +980,7 @@ gateway:
     complete: "导出完成。"
     failed: "导出会话出错：{error}"
   sessions:
-    usage_search: "用法：`/sessions search <查询词>`"
+    usage_search: "用法：`/resume search <查询词>`"
     all_requires_admin: "_注意：`all`（跨聊天列表）需要配置管理员；当前仅显示本聊天的会话。_"
     title_matching: "匹配“{query}”的会话"
     title_all: "会话"
@@ -2907,7 +2907,7 @@ cli:
       resumed_other: "↻ 已恢复会话 {session_id}{title}（{count} 条用户消息，共 {total} 条）"
       resumed_empty: "↻ 已恢复会话 {session_id}{title} — 没有消息，重新开始。"
       not_found: "未找到会话：{target}"
-      not_found_hint: "使用 /sessions 或 `hermes sessions list` 查看可用会话。"
+      not_found_hint: "使用 /resume 或 `hermes sessions list` 查看可用会话。"
       compressed_redirect: "会话 {session_id} 已被压缩为 {resolved_id}；正在带着你的转录恢复其后继会话。"
     sessions:
       none_yet: "(._.) 还没有历史会话。"

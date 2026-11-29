@@ -980,7 +980,7 @@ gateway:
     complete: "Exportação concluída."
     failed: "Erro ao exportar a sessão: {error}"
   sessions:
-    usage_search: "Uso: `/sessions search <query>`"
+    usage_search: "Uso: `/resume search <query>`"
     all_requires_admin: "_Observação: `all` (listagem entre chats) requer um administrador configurado; mostrando apenas as sessões deste chat._"
     title_matching: "Sessões correspondentes a “{query}”"
     title_all: "Sessões"
@@ -2907,7 +2907,7 @@ cli:
       resumed_other: "↻ Sessão {session_id}{title} retomada ({count} mensagens do usuário, {total} no total)"
       resumed_empty: "↻ Sessão {session_id}{title} retomada — sem mensagens, começando do zero."
       not_found: "Sessão não encontrada: {target}"
-      not_found_hint: "Use /sessions ou `hermes sessions list` para ver as sessões disponíveis."
+      not_found_hint: "Use /resume ou `hermes sessions list` para ver as sessões disponíveis."
       compressed_redirect: "A sessão {session_id} foi comprimida em {resolved_id}; retomando a descendente com sua transcrição."
     sessions:
       none_yet: "(._.) Ainda não há sessões anteriores."

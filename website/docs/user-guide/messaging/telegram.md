@@ -1009,7 +1009,7 @@ Hermes will:
 2. If both are true, enable multi-session topic mode for this DM
 3. Reply with a list of previous unlinked Telegram sessions the user can restore
 
-After activation, the **root DM is a lobby**: normal prompts are rejected with guidance pointing at **All Messages**. System commands (`/status`, `/sessions`, `/usage`, `/help`, etc.) still work in the root.
+After activation, the **root DM is a lobby**: normal prompts are rejected with guidance pointing at **All Messages**. System commands (`/status`, `/resume`, `/usage`, `/help`, etc.) still work in the root.
 
 ### Creating a new topic (end-user flow)
 

@@ -1020,7 +1020,7 @@ gateway:
     failed: "Error exporting session: {error}"
 
   sessions:
-    usage_search: "Usage: `/sessions search <query>`"
+    usage_search: "Usage: `/resume search <query>`"
     all_requires_admin: "_Note: `all` (cross-chat listing) requires a configured admin; showing this chat's sessions only._"
     title_matching: "Sessions matching “{query}”"
     title_all: "Sessions"
@@ -3004,7 +3004,7 @@ cli:
       resumed_other: "↻ Resumed session {session_id}{title} ({count} user messages, {total} total)"
       resumed_empty: "↻ Resumed session {session_id}{title} — no messages, starting fresh."
       not_found: "Session not found: {target}"
-      not_found_hint: "Use /sessions or `hermes sessions list` to see available sessions."
+      not_found_hint: "Use /resume or `hermes sessions list` to see available sessions."
       compressed_redirect: "Session {session_id} was compressed into {resolved_id}; resuming the descendant with your transcript."
     sessions:
       none_yet: "(._.) No previous sessions yet."

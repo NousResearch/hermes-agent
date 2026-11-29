@@ -980,7 +980,7 @@ gateway:
     complete: "Uitvoer voltooi."
     failed: "Fout met uitvoer van sessie: {error}"
   sessions:
-    usage_search: "Gebruik: `/sessions search <query>`"
+    usage_search: "Gebruik: `/resume search <query>`"
     all_requires_admin: "_Let wel: `all` (kruis-geselslys) vereis 'n opgestelde administrateur; slegs hierdie geselsie se sessies word gewys._"
     title_matching: "Sessies wat by “{query}” pas"
     title_all: "Sessies"
@@ -2907,7 +2907,7 @@ cli:
       resumed_other: "↻ Sessie {session_id}{title} hervat ({count} gebruikersboodskappe, {total} altesaam)"
       resumed_empty: "↻ Sessie {session_id}{title} hervat — geen boodskappe nie, begin van voor."
       not_found: "Sessie nie gevind nie: {target}"
-      not_found_hint: "Gebruik /sessions of `hermes sessions list` om beskikbare sessies te sien."
+      not_found_hint: "Gebruik /resume of `hermes sessions list` om beskikbare sessies te sien."
       compressed_redirect: "Sessie {session_id} is in {resolved_id} saamgepers; die afstammeling word met jou transkripsie hervat."
     sessions:
       none_yet: "(._.) Nog geen vorige sessies nie."

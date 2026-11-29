@@ -1166,7 +1166,7 @@ gateway:
     complete: "Export terminé."
     failed: "Erreur lors de l'export de la session : {error}"
   sessions:
-    usage_search: "Usage : `/sessions search <query>`"
+    usage_search: "Usage : `/resume search <query>`"
     all_requires_admin: "_Remarque : `all` (liste de toutes les discussions) nécessite un admin configuré ; seules les sessions de cette discussion sont affichées._"
     title_matching: "Sessions correspondant à « {query} »"
     title_all: "Sessions"
@@ -3184,7 +3184,7 @@ cli:
       resumed_other: "↻ Session {session_id}{title} reprise ({count} messages utilisateur, {total} au total)"
       resumed_empty: "↻ Session {session_id}{title} reprise — aucun message, nouveau départ."
       not_found: "Session introuvable : {target}"
-      not_found_hint: "Utilisez /sessions ou `hermes sessions list` pour voir les sessions disponibles."
+      not_found_hint: "Utilisez /resume ou `hermes sessions list` pour voir les sessions disponibles."
       compressed_redirect: "La session {session_id} a été compressée dans {resolved_id} ; reprise de la session descendante avec votre transcription."
     sessions:
       none_yet: "(._.) Aucune session précédente pour le moment."

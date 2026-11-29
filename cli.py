@@ -1178,7 +1178,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         # A bare `/resume` prompt is one-shot: any other command disarms it so a later
         # number isn't swallowed as a stale selection.
         # See #34584.
-        if canonical not in {"resume", "sessions"}:
+        if canonical != "resume":
             # Armed when a bare `/resume` prints the recent-sessions list so the very next bare numeric
             # input (e.g. `3`) resolves to that session. Holds the exact list used for index resolution;
             # one-shot (cleared on the next submitted input, whether it's the selection or anything else).

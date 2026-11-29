@@ -86,7 +86,7 @@ class TestCommandRegistry:
 
 class TestResolveCommandAliases:
     """One-letter aliases resolve to their command, never a longer canonical
-    (exact lookup treats the alias as a full name — /s is not a /sessions prefix)."""
+    (exact lookup treats the alias as a full name — /s is not a /status prefix)."""
 
     def test_q_resolves_to_queue(self):
         cmd = resolve_command("q")
@@ -97,8 +97,8 @@ class TestResolveCommandAliases:
         assert cmd is not None and cmd.name == "steer"
 
     def test_exact_names_still_win_over_the_alias(self):
-        cmd = resolve_command("sessions")
-        assert cmd is not None and cmd.name == "sessions"
+        cmd = resolve_command("status")
+        assert cmd is not None and cmd.name == "status"
         cmd = resolve_command("steer")
         assert cmd is not None and cmd.name == "steer"
 

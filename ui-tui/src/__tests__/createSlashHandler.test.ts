@@ -72,7 +72,7 @@ describe('createSlashHandler', () => {
     patchUiState({ busy: true, sid: 'sid-abc' })
     const ctx = buildCtx()
 
-    expect(createSlashHandler(ctx)('/sessions')).toBe(true)
+    expect(createSlashHandler(ctx)('/resume')).toBe(true)
     expect(getOverlayState().sessions).toBe(true)
     expect(ctx.session.guardBusySessionSwitch).not.toHaveBeenCalled()
     expect(gatewayWork(ctx)).toEqual([])
@@ -85,13 +85,6 @@ describe('createSlashHandler', () => {
     expect(createSlashHandler(ctx)('/resume sid-old')).toBe(true)
     expect(ctx.session.guardBusySessionSwitch).toHaveBeenCalled()
     expect(ctx.session.resumeById).not.toHaveBeenCalled()
-  })
-
-  it('treats /session (singular) as an alias of the sessions overlay', () => {
-    const ctx = buildCtx()
-
-    expect(createSlashHandler(ctx)('/session')).toBe(true)
-    expect(getOverlayState().sessions).toBe(true)
   })
 
   it('opens the grid-test overlay locally', () => {

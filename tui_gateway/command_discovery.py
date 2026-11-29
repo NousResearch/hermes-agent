@@ -15,7 +15,6 @@ _TUI_EXTRA: list[tuple[str, str, str]] = [
     ("/density", "Toggle compact display mode", "TUI"),
     ("/logs", "Show recent gateway log lines", "TUI"),
     ("/mouse", "Set mouse tracking preset [on|off|toggle|wheel|buttons|all]", "TUI"),
-    ("/sessions", "Switch between live TUI sessions", "TUI"),
 ]
 
 _SLASH_EXTRAS = [
@@ -167,7 +166,7 @@ def _catalog_registry(cat: _Catalog, module_loader) -> None:
         for a in cmd.aliases:
             cat.canon[f"/{a}".lower()] = f"/{cmd.name}"
     for name, desc, category in _TUI_EXTRA:
-        # Registry command/alias wins over a colliding TUI extra (e.g. /compact, /sessions).
+        # Registry command/alias wins over a colliding TUI extra (e.g. /compact).
         if name.lower() not in cat.canon:
             cat.add(name, desc, category)
 

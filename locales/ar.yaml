@@ -980,7 +980,7 @@ gateway:
     complete: "اكتمل التصدير."
     failed: "خطأ أثناء تصدير الجلسة: {error}"
   sessions:
-    usage_search: "الاستخدام: `/sessions search <query>`"
+    usage_search: "الاستخدام: `/resume search <query>`"
     all_requires_admin: "_ملاحظة: `all` (العرض عبر جميع المحادثات) يتطلب مشرفًا مُعدًّا؛ تُعرض جلسات هذه المحادثة فقط._"
     title_matching: "الجلسات المطابقة لـ “{query}”"
     title_all: "الجلسات"
@@ -2907,7 +2907,7 @@ cli:
       resumed_other: "↻ تم استئناف الجلسة {session_id}{title} ({count} رسائل مستخدم، {total} إجمالًا)"
       resumed_empty: "↻ تم استئناف الجلسة {session_id}{title} — لا رسائل، بداية جديدة."
       not_found: "الجلسة غير موجودة: {target}"
-      not_found_hint: "استخدم /sessions أو `hermes sessions list` لعرض الجلسات المتاحة."
+      not_found_hint: "استخدم /resume أو `hermes sessions list` لعرض الجلسات المتاحة."
       compressed_redirect: "ضُغطت الجلسة {session_id} في {resolved_id}؛ جارٍ استئناف الجلسة المتفرّعة مع نصّك."
     sessions:
       none_yet: "(._.) لا توجد جلسات سابقة بعد."

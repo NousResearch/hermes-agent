@@ -360,14 +360,10 @@ describe('desktop slash command curation', () => {
     expect(isModelPickerCommand('/skills')).toBe(false)
   })
 
-  it('gives /resume (and its aliases) a first-class session picker surface', () => {
+  it('gives /resume a first-class session picker surface', () => {
     expect(isPickerCommand('/resume', 'session')).toBe(true)
-    expect(isPickerCommand('/sessions', 'session')).toBe(true)
-    expect(isPickerCommand('/switch', 'session')).toBe(true)
-    // Unlike /model, /resume shows in the popover; its aliases stay hidden.
+    // Unlike /model, /resume shows in the popover.
     expect(isDesktopSlashSuggestion('/resume')).toBe(true)
-    expect(isDesktopSlashSuggestion('/sessions')).toBe(false)
-    expect(isDesktopSlashCommand('/switch')).toBe(true)
     // The session picker is distinct from the model picker.
     expect(isModelPickerCommand('/resume')).toBe(false)
   })
@@ -473,12 +469,12 @@ describe('rankSkillCommands', () => {
   })
 
   it('ranks an alias by the canonical command it resolves to', () => {
-    const ranked = rankSkillCommands([{ text: '/sessions' }, { text: '/research' }], {
+    const ranked = rankSkillCommands([{ text: '/reset' }, { text: '/research' }], {
       '/research': { usage: 5, origin: 'local' },
-      '/resume': { usage: 900, origin: 'local' }
+      '/new': { usage: 900, origin: 'local' }
     })
 
-    expect(ranked.map(row => row.text)).toEqual(['/sessions', '/research'])
+    expect(ranked.map(row => row.text)).toEqual(['/reset', '/research'])
   })
 })
 

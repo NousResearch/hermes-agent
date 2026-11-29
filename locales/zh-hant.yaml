@@ -980,7 +980,7 @@ gateway:
     complete: "匯出完成。"
     failed: "匯出工作階段時發生錯誤：{error}"
   sessions:
-    usage_search: "用法：`/sessions search <query>`"
+    usage_search: "用法：`/resume search <query>`"
     all_requires_admin: "_注意：`all`（跨聊天列表）需要已設定的管理員；目前僅顯示此聊天的工作階段。_"
     title_matching: "符合「{query}」的工作階段"
     title_all: "工作階段"
@@ -2907,7 +2907,7 @@ cli:
       resumed_other: "↻ 已恢復工作階段 {session_id}{title}（{count} 則使用者訊息，共 {total} 則）"
       resumed_empty: "↻ 已恢復工作階段 {session_id}{title} — 沒有訊息，重新開始。"
       not_found: "找不到工作階段：{target}"
-      not_found_hint: "使用 /sessions 或 `hermes sessions list` 查看可用的工作階段。"
+      not_found_hint: "使用 /resume 或 `hermes sessions list` 查看可用的工作階段。"
       compressed_redirect: "工作階段 {session_id} 已壓縮為 {resolved_id}；正以你的對話紀錄恢復其後續工作階段。"
     sessions:
       none_yet: "(._.) 尚無先前的工作階段。"

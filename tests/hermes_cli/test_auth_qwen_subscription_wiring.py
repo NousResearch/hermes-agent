@@ -1,0 +1,235 @@
+"""Wiring tests for qwen-subscription: auth add, model picker, status, dashboard, pool (#156945)."""
+
+import json
+import time
+
+import pytest
+
+from hermes_cli import auth as auth_mod
+from hermes_cli import auth_commands as ac
+from hermes_cli.auth_constants import (
+    QWEN_SUBSCRIPTION_AUTH_BASE_URL, QWEN_SUBSCRIPTION_BASE_URL, QWEN_SUBSCRIPTION_CLIENT_ID,
+)
+
+
+def _write_creds(tmp_path, access_token="wiring-at"):
+    qwen_dir = tmp_path / ".qwen"
+    qwen_dir.mkdir(parents=True, exist_ok=True)
+    path = qwen_dir / "subscription_credentials.json"
+    path.write_text(json.dumps({
+        "revision": "rev-1",
+        "baseUrl": QWEN_SUBSCRIPTION_AUTH_BASE_URL,
+        "clientId": QWEN_SUBSCRIPTION_CLIENT_ID,
+        "tokens": {"access_token": access_token, "refresh_token": "rt", "token_type": "Bearer",
+                   "scope": "model:invoke profile:read", "expires_in": 3600,
+                   "expiresAt": int((time.time() + 3600) * 1000)},
+        "models": ["qwen4-max"],
+    }), encoding="utf-8")
+    return path
+
+
+@pytest.fixture()
+def sub_path(tmp_path, monkeypatch):
+    path = tmp_path / ".qwen" / "subscription_credentials.json"
+    monkeypatch.setattr("hermes_cli.auth._qwen_subscription_auth_path", lambda: path)
+    return path
+
+
+# ---------------------------------------------------------------------------
+# hermes auth add qwen-subscription
+# ---------------------------------------------------------------------------
+
+def test_add_reuses_existing_cli_login(sub_path, tmp_path):
+    _write_creds(tmp_path)
+    creds = ac._qwen_subscription_login(argparse_namespace())
+    assert creds["api_key"] == "wiring-at"
+    assert creds["source"] == "qwen-cli-subscription"
+    assert auth_mod.get_active_provider() == "qwen-subscription"
+
+
+def test_add_without_login_runs_device_flow(sub_path, monkeypatch):
+    calls = []
+
+    def fake_device_login(**kwargs):
+        calls.append(kwargs)
+        return {"provider": "qwen-subscription", "base_url": QWEN_SUBSCRIPTION_BASE_URL,
+                "api_key": "device-at", "source": "device_code",
+                "expires_at_ms": int((time.time() + 3600) * 1000), "auth_file": str(sub_path)}
+
+    monkeypatch.setattr("hermes_cli.auth_qwen_subscription._qwen_subscription_device_code_login", fake_device_login)
+    creds = ac._qwen_subscription_login(argparse_namespace(no_browser=True, timeout=7))
+    assert calls == [{"timeout_seconds": 7.0, "open_browser": False}]
+    assert creds["api_key"] == "device-at"
+    assert auth_mod.get_active_provider() == "qwen-subscription"
+
+
+def test_add_does_not_mask_refresh_failures_with_a_new_login(sub_path, tmp_path, monkeypatch):
+    _write_creds(tmp_path)
+
+    def boom(**kwargs):
+        raise auth_mod.AuthError("refresh exploded", provider="qwen-subscription", code="qwen_subscription_refresh_failed")
+
+    monkeypatch.setattr("hermes_cli.auth.resolve_qwen_subscription_runtime_credentials", boom)
+    device_called = []
+    monkeypatch.setattr("hermes_cli.auth_qwen_subscription._qwen_subscription_device_code_login",
+                        lambda **kw: device_called.append(kw))
+    with pytest.raises(auth_mod.AuthError):
+        ac._qwen_subscription_login(argparse_namespace())
+    assert device_called == []
+
+
+def test_add_spec_source_and_fields():
+    spec = ac._OAUTH_ADD_SPECS["qwen-subscription"]
+    assert spec.login is ac._qwen_subscription_login
+    assert spec.source({"source": "device_code"}) == "manual:device_code"
+    assert spec.source({"source": "qwen-cli-subscription"}) == "manual:qwen-cli-subscription"
+    fields = spec.fields({"base_url": QWEN_SUBSCRIPTION_BASE_URL, "expires_at_ms": 123}, "qwen-subscription")
+    assert fields == {"base_url": QWEN_SUBSCRIPTION_BASE_URL, "expires_at_ms": 123}
+    assert "qwen-subscription" in ac._OAUTH_CAPABLE_PROVIDERS
+
+
+def argparse_namespace(**kwargs):
+    import argparse
+    return argparse.Namespace(**kwargs)
+
+
+# ---------------------------------------------------------------------------
+# hermes model picker flow
+# ---------------------------------------------------------------------------
+
+def test_model_flow_logged_in_uses_cached_models(sub_path, tmp_path, monkeypatch):
+    _write_creds(tmp_path)
+    from hermes_cli import model_setup_flows as flows
+
+    monkeypatch.setattr("hermes_cli.auth.get_qwen_subscription_auth_status", lambda: {"logged_in": True})
+    monkeypatch.setattr("hermes_cli.model_setup_flows_common._prompt_auth_credentials_choice", lambda _title: "use")
+    monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *a, **k: None)
+    picked = {}
+    monkeypatch.setattr("hermes_cli.auth._prompt_model_selection",
+                        lambda models, **kw: picked.update(models=models, **kw) or models[0])
+    activated = {}
+    monkeypatch.setattr(flows, "_activate_provider_model",
+                        lambda *a, **k: activated.update(args=a, kwargs=k))
+
+    flows._model_flow_qwen_subscription({}, current_model="")
+
+    assert picked["models"] == ["qwen4-max"]
+    assert picked["confirm_provider"] == "qwen-subscription"
+    assert activated["args"][0] == "qwen4-max"
+    assert activated["args"][1] == "qwen-subscription"
+    assert activated["args"][2] == QWEN_SUBSCRIPTION_BASE_URL
+
+
+def test_model_flow_logged_out_starts_login(sub_path, monkeypatch):
+    from hermes_cli import model_setup_flows as flows
+
+    monkeypatch.setattr("hermes_cli.auth.get_qwen_subscription_auth_status", lambda: {"logged_in": False})
+    logins = []
+    monkeypatch.setattr("hermes_cli.auth._login_qwen_subscription",
+                        lambda *a, **k: logins.append((a, k)))
+    monkeypatch.setattr("hermes_cli.auth.resolve_qwen_subscription_runtime_credentials",
+                        lambda **kw: {"api_key": "device-at", "base_url": QWEN_SUBSCRIPTION_BASE_URL})
+    monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *a, **k: ["qwen3.8-max"])
+    monkeypatch.setattr("hermes_cli.auth._prompt_model_selection", lambda models, **kw: models[0])
+    activated = {}
+    monkeypatch.setattr(flows, "_activate_provider_model",
+                        lambda *a, **k: activated.update(args=a))
+
+    flows._model_flow_qwen_subscription({}, current_model="")
+
+    assert len(logins) == 1
+    assert activated["args"][1] == "qwen-subscription"
+
+
+def test_model_flow_refresh_failure_stops(sub_path, tmp_path, monkeypatch, capsys):
+    _write_creds(tmp_path)
+    from hermes_cli import model_setup_flows as flows
+
+    monkeypatch.setattr("hermes_cli.auth.get_qwen_subscription_auth_status", lambda: {"logged_in": True})
+    monkeypatch.setattr("hermes_cli.model_setup_flows_common._prompt_auth_credentials_choice", lambda _title: "use")
+
+    def boom(**kwargs):
+        raise auth_mod.AuthError("Qwen Plus refresh rejected.", provider="qwen-subscription",
+                                 code="qwen_subscription_refresh_failed")
+
+    monkeypatch.setattr("hermes_cli.auth.resolve_qwen_subscription_runtime_credentials", boom)
+    prompted = []
+    monkeypatch.setattr("hermes_cli.auth._prompt_model_selection",
+                        lambda *a, **k: prompted.append(1))
+
+    flows._model_flow_qwen_subscription({}, current_model="")
+
+    out = capsys.readouterr().out
+    assert "Qwen Plus refresh rejected." in out
+    assert prompted == []
+
+
+# ---------------------------------------------------------------------------
+# Status / dashboard / pool / guidance
+# ---------------------------------------------------------------------------
+
+def test_generic_auth_status_dispatch(sub_path, tmp_path):
+    _write_creds(tmp_path)
+    status = auth_mod.get_auth_status("qwen-subscription")
+    assert status["logged_in"] is True
+    assert status["api_key"] == "wiring-at"
+
+
+def test_status_block_registered():
+    from hermes_cli import status_auth
+    names = [row[0] for row in status_auth._OAUTH_BLOCKS]
+    assert "Qwen Plus" in names
+    row = next(r for r in status_auth._OAUTH_BLOCKS if r[0] == "Qwen Plus")
+    assert row[1] == "get_qwen_subscription_auth_status"
+    assert row[2] == "hermes auth add qwen-subscription"
+
+
+def test_dashboard_status_card_shape(sub_path, tmp_path):
+    _write_creds(tmp_path)
+    from hermes_cli.web_routers.oauth import _PROVIDER_STATUS
+    getter, shape = _PROVIDER_STATUS["qwen-subscription"]
+    assert getter == "get_qwen_subscription_auth_status"
+    card = shape(getattr(auth_mod, getter)())
+    assert card["logged_in"] is True
+    assert card["source"] == "qwen_cli_subscription"
+    assert card["has_refresh_token"] is True
+    assert card["expires_at"]  # ISO string from epoch ms
+
+
+def test_dashboard_catalog_card():
+    from hermes_cli.web_server_oauth import _OAUTH_PROVIDER_CATALOG
+    card = next(c for c in _OAUTH_PROVIDER_CATALOG if c["id"] == "qwen-subscription")
+    assert card["cli_command"] == "hermes auth add qwen-subscription"
+    assert card["flow"] == "external"
+
+
+def test_pool_seeds_subscription_singleton(sub_path, tmp_path):
+    _write_creds(tmp_path)
+    from agent.credential_pool import _seed_from_singletons
+    changed, active_sources = _seed_from_singletons("qwen-subscription", [])
+    assert changed is True
+    assert "qwen-cli-subscription" in active_sources
+
+
+def test_pool_seed_row_content(sub_path, tmp_path):
+    _write_creds(tmp_path)
+    from agent import credential_pool as cp
+    pool = cp.load_pool("qwen-subscription")
+    rows = pool.entries()
+    assert len(rows) == 1
+    assert rows[0].access_token == "wiring-at"
+    assert rows[0].source == "qwen-cli-subscription"
+    assert rows[0].base_url == QWEN_SUBSCRIPTION_BASE_URL
+
+
+def test_discontinued_guidance_names_the_subscription_provider():
+    from hermes_cli.auth_qwen import QWEN_OAUTH_DISCONTINUED
+    assert "hermes auth add qwen-subscription" in QWEN_OAUTH_DISCONTINUED
+    # The legacy guidance keeps naming the API-key alternatives.
+    assert "Alibaba Cloud (Token Plan)" in QWEN_OAUTH_DISCONTINUED
+
+
+def test_picker_catalog_row():
+    from hermes_cli.models_catalog_static import CANONICAL_PROVIDERS
+    row = next(p for p in CANONICAL_PROVIDERS if p.slug == "qwen-subscription")
+    assert "Qwen Plus" in row.label

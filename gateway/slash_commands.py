@@ -333,7 +333,7 @@ class GatewaySlashCommandsMixin(
 
     async def _handle_whoami_command(self, event: MessageEvent) -> str:
         """Handle /whoami — platform, DM-vs-group scope, tier and runnable commands (always allowed)."""
-        from gateway.slash_access import policy_for_runner_source
+        from gateway.slash_access import display_command, policy_for_runner_source
         source = event.source
         policy = policy_for_runner_source(self, source)
         platform = source.platform.value if source and source.platform else "?"
@@ -348,7 +348,7 @@ class GatewaySlashCommandsMixin(
         # Non-admin: floor first (mirrors slash_access._ALWAYS_ALLOWED_FOR_USERS), then operator
         # additions, deduped in order.
         runnable = list(dict.fromkeys(["help", "whoami"] + sorted(policy.user_runnable_commands)))
-        runnable_str = ", ".join(f"/{c}" for c in runnable) if runnable else t("gateway.shared.none_marker")
+        runnable_str = ", ".join(map(display_command, runnable)) if runnable else t("gateway.shared.none_marker")
         return head + t("gateway.whoami.tier_user", commands=runnable_str)
 
     async def _handle_kanban_command(self, event: MessageEvent) -> str:

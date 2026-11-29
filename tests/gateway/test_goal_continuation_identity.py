@@ -15,7 +15,7 @@ delivers the reply but never drains the adapter's pending slot: a continuation p
 that turn would wait for an unrelated message (#145865).
 
 The judge runs for seconds: a /goal pause or clear sent meanwhile is not written back over, and a
-/subgoal added meanwhile is kept.
+subgoal added meanwhile (``/goal add``) is kept.
 """
 
 from __future__ import annotations
@@ -94,8 +94,7 @@ async def test_durable_continuation_never_starts_for_a_goal_that_is_gone(tmp_pat
     armed, judged = [], []
 
     async def command(text):
-        handler = runner._handle_subgoal_command if text.startswith("/subgoal") else runner._handle_goal_command
-        return await handler(MessageEvent(text=text, source=source, message_id=f"cmd-{text}"))
+        return await runner._handle_goal_command(MessageEvent(text=text, source=source, message_id=f"cmd-{text}"))
 
     async def judge_then_change(**kw):
         await real_judge(**kw)
@@ -111,7 +110,7 @@ async def test_durable_continuation_never_starts_for_a_goal_that_is_gone(tmp_pat
         for text in {"clear_then_set": ["/goal clear", "/goal ship release B"],
                      "replace": ["/goal ship release B"],
                      "same_text_again": ["/goal clear", "/goal ship release A"],
-                     "subgoal_added": ["/subgoal also tag the release"]}[change]:
+                     "subgoal_added": ["/goal add also tag the release"]}[change]:
             await command(text)
 
     monkeypatch.setattr(runner, "_post_turn_goal_continuation", judge_then_change)
@@ -846,11 +845,12 @@ async def test_goal_resume_whose_wake_is_refused_does_not_run_unidentified(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("command", ["/goal clear", "/goal pause", "/subgoal also tag the release", "pause_then_resume"])
+@pytest.mark.parametrize("command", ["/goal clear", "/goal pause", "/goal add also tag the release", "pause_then_resume"])
 async def test_a_goal_changed_while_its_judge_runs_stays_changed(tmp_path, monkeypatch, command):
     """The judge takes seconds. A /goal clear or pause sent through the adapter meanwhile is persisted
     before the judge returns ``continue``: the judge's result must not write the goal back as active,
-    and no continuation may start. A /subgoal added meanwhile is kept, and the continuation carries it."""
+    and no continuation may start. A subgoal added meanwhile (``/goal add``, the typed form since the
+    old /subgoal name was retired upstream) is kept, and the continuation carries it."""
     import threading
 
     from hermes_cli import goals

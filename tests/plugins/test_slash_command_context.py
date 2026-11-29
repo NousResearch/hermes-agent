@@ -143,6 +143,8 @@ async def test_gateway_dispatch_resolves_durable_owner_with_real_session_store(t
         install_plugin(target)
     runner = object.__new__(GatewayRunner)
     runner.config = GatewayConfig(multiplex_profiles=multiplex)
+    # Slash access follows each served profile's own config; an uncached one fails closed.
+    runner._profile_configs = {name: GatewayConfig() for name in names if name}
     runner.session_store = SessionStore(home / "sessions", runner.config)
     runner._draining = False
     sources = [SessionSource(platform=Platform.TELEGRAM, chat_id="chat-" + str(name),

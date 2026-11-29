@@ -1,6 +1,6 @@
 name: mediarag
 repo: https://github.com/dyiapanis/mediarag
-sha: a95ae9ff79d40ecaac7dd46fa45afd89eacee616
+sha: e0571be981c93d6f3022ff532fc3a263e49d5030
 description: 'Local, offline semantic search across your documents, notes, images, audio and subtitles: one index you query by meaning from Hermes or any MCP client, with snippets, timestamps and thumbnails from PDFs, Office files, photos and recordings.
 
 
@@ -22,8 +22,8 @@ maintainer: dyiapanis
 tier: community
 category: tools
 docs_url: https://github.com/dyiapanis/mediarag#readme
-version: 0.1.24
-image: https://raw.githubusercontent.com/dyiapanis/mediarag/a95ae9ff79d40ecaac7dd46fa45afd89eacee616/assets/banner.jpg
+version: 0.1.25
+image: https://raw.githubusercontent.com/dyiapanis/mediarag/e0571be981c93d6f3022ff532fc3a263e49d5030/assets/banner.jpg
 readme: true
 platforms:
 - linux

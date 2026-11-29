@@ -937,18 +937,6 @@ gateway:
     unknown_subcommand: "未知的 /memory 子指令。可用：pending、approve <id>、reject <id>、approval <on|off>。"
   approvals:
     admin_only: "只有閘道管理員可以變更持久的批准模式。"
-  heartbeat:
-    unavailable: "心跳無法使用（沒有工作階段）。"
-    paused: "⏸ 心跳已暫停：{prompt}"
-    none_set: "尚未設定心跳。"
-    no_resume: "沒有可恢復的心跳。"
-    resumed: "▶ 心跳已恢復（每 {interval}）：{prompt}"
-    cleared: "✓ 心跳已清除。"
-    usage: "用法：/heartbeat every <interval> <prompt>  （例如 /heartbeat every 10m Check CI）\n其他：/heartbeat status | pause | resume | clear"
-    interval_too_small: "間隔太短 — 最小為 {min_seconds} 秒。"
-    prompt_required: "用法：/heartbeat every <interval> <prompt> — 必須提供提示。"
-    invalid_prefix: "無效的心跳"
-    set: "♥ 心跳已設定（每 {interval}）：{prompt}\n只要此工作階段閒置且間隔已到，就會以一般回合觸發。僅在閘道執行期間有效 — 需要持久排程請使用 `hermes cron`。"
   refine:
     unavailable: "Refine 無法使用（沒有工作階段）。"
     nothing_yet: "還沒有可精煉的內容 — 請先傳送一則訊息。"
@@ -1588,8 +1576,6 @@ slash:
     description: "在下一次工具呼叫後插入訊息，不中斷執行"
   goal:
     description: "設定 Hermes 跨回合持續處理直到達成的長期目標"
-  heartbeat:
-    description: "設定閒置時重新進入此工作階段的週期性提示"
   refine:
     description: "立即檢視這段對話，並將心得儲存到記憶／技能"
   review:
@@ -3074,20 +3060,6 @@ cli:
       remote_gateway: "/browser connect 與 /browser disconnect 管理閘道主機上的 Chromium 系瀏覽器 — 僅在連線至本機閘道時可用。"
       checking: "正在檢查 {url} 的 Chromium 系瀏覽器遠端偵錯..."
       status_gateway_default: "🌐 瀏覽器：閘道的預設瀏覽器後端（無即時 CDP 連線）"
-    heartbeat:
-      label: "心跳"
-      paused: "⏸ 心跳已暫停：{prompt}"
-      none_set: "尚未設定心跳。"
-      none_to_resume: "沒有可恢復的心跳。"
-      resumed: "▶ 心跳已恢復（每 {interval}）：{prompt}"
-      cleared: "✓ 心跳已清除。"
-      usage: "用法：/heartbeat every <interval> <prompt>   （例如 /heartbeat every 10m Check CI）"
-      usage_also: "另有：/heartbeat status | pause | resume | clear"
-      interval_too_small: "間隔太短 — 最小為 {min_seconds}s。"
-      prompt_required: "用法：/heartbeat every <interval> <prompt> — 必須提供提示。"
-      invalid_label: "無效的心跳"
-      set: "♥ 心跳已設定（每 {interval}）：{prompt}"
-      set_note: "只要工作階段閒置且間隔已到，就會以一般回合觸發。可用 /heartbeat pause | resume | clear 管理；僅在此 Hermes 程序執行期間有效 — 需要持久排程請使用 `hermes cron`。"
     refine:
       nothing_yet: "還沒有可精煉的內容 — 請先傳送一則訊息。"
       empty: "還沒有可精煉的內容 — 對話是空的。"

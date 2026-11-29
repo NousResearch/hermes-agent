@@ -16,6 +16,8 @@ import time
 from dataclasses import dataclass, field, fields, asdict
 from typing import Any, Dict, List, Optional, Tuple
 
+from hermes_cli.heartbeat import interval_seconds as heartbeat_interval_seconds
+
 logger = logging.getLogger(__name__)
 
 
@@ -74,10 +76,14 @@ def parse_interval_token(token: str) -> Optional[int]:
     A bare number is NOT an interval (it collides with prompt text like ``/loop 3 things``).
     """
     m = _INTERVAL_TOKEN_RE.match(token.strip()) if token else None
-    if not m:
+    if m:
+        h, mnt, s = (int(g) if g else 0 for g in m.groups())
+        total = h * 3600 + mnt * 60 + s
+    elif token and not any(c.isspace() for c in token.strip()) and (
+            unit := heartbeat_interval_seconds(token.strip())) is not None:
+        total = unit  # /heartbeat's single-unit spellings: 1.5h, 90sec, 10min, 2hours, 1d
+    else:
         return None
-    h, mnt, s = (int(g) if g else 0 for g in m.groups())
-    total = h * 3600 + mnt * 60 + s
     return total if total > 0 else None
 
 
@@ -88,9 +94,15 @@ def parse_loop_args(text: str) -> dict[str, Any]:
     ``interval_seconds`` None means self-paced, ``error`` is set for unusable input.
     """
     raw = (text or "").strip()
-    result: dict[str, Any] = {"interval_seconds": None, "prompt": "", "times": 0, "until": "", "error": None}
+    result: dict[str, Any] = {"interval_seconds": None, "prompt": "", "times": 0, "until": "", "error": None,
+                              "forever": False, "later": False}
     if not raw:
         return {**result, "error": "empty"}
+
+    # --forever (no run cap) and --later (first run after one interval) are standalone words anywhere.
+    for flag in ("forever", "later"):
+        stripped = re.sub(rf"(?:^|\s)--{flag}(?=\s|$)", " ", raw).strip()
+        result[flag], raw = stripped != raw, stripped
 
     # Pull trailing flags first so an interval-looking token inside the --until clause can't
     # confuse the front parse. --until consumes to end-of-line (or to a following --times).
@@ -423,7 +435,7 @@ class LoopManager:
         elif s.max_ticks:
             caps = [f"{s.ticks_fired}/{s.max_ticks} budget"]
         else:
-            caps = [fired]
+            caps = ["no limit", fired] if s.ticks_fired else ["no limit"]
         if s.until:
             caps.append(f"until: {s.until}")
         meta = f"{s.cadence_label()}, {', '.join(caps)}"
@@ -445,8 +457,11 @@ class LoopManager:
         times: int = 0,
         until: str = "",
         route: Optional[dict[str, str]] = None,
+        forever: bool = False,
+        later: bool = False,
     ) -> LoopState:
-        """Start a new loop (replaces any existing one for the session)."""
+        """Start a new loop (replaces any existing one for the session). ``forever`` drops the
+        ``loops.max_ticks`` cap; ``later`` holds the first run one interval (or self-paced delay)."""
         prompt = (prompt or "").strip()
         if not prompt:
             raise ValueError("loop prompt is empty")
@@ -461,11 +476,13 @@ class LoopManager:
             current_delay=float(self_paced_floor_seconds()) if self_paced else interval,
             times=max(0, int(times or 0)),
             until=(until or "").strip(),
-            max_ticks=max_ticks_default(),
+            max_ticks=0 if forever else max_ticks_default(),
             created_at=now,
             next_due_at=now,
             route=dict(route or {}),
         )
+        if later:
+            state.next_due_at = now + state.current_delay
         self._state = state
         return self._save()
 
@@ -626,13 +643,15 @@ def goal_blocks_loop_tick(session_id: str) -> bool:
 
 
 LOOP_HELP = (
-    "Usage: /loop [interval] <prompt> [--times N] [--until <condition>]\n"
+    "Usage: /loop [interval] <prompt> [--times N] [--forever] [--later] [--until <condition>]\n"
     "  /loop 5m check the deploy status      — first run now, then every 5m\n"
     "  /loop every 10m /recap                — loop a slash command\n"
     "  /loop keep fixing tests until green   — self-paced (backs off while output is unchanged)\n"
-    "  /loop 2m poll CI --times 30           — stop after 30 runs\n"
+    "  /loop 2m poll CI --times 30           — stop after 30 runs (default cap: 100)\n"
+    "  /loop 10m check CI --later --forever  — first run in 10m, no run limit\n"
     "  /loop 5m watch the queue --until queue is empty\n"
-    "Controls: /loop status · /loop pause · /loop resume · /loop stop\n"
+    "  /loop every 1.5h summarize the inbox  — 1.5h / 90min / 1d spellings work too\n"
+    "Controls: /loop status · /loop pause · /loop resume · /loop stop (or off)\n"
     "The loop also stops itself when the agent replies with "
     f"{LOOP_COMPLETE_MARKER}."
 )
@@ -653,9 +672,47 @@ _CONTROL_COMMANDS = {
     **dict.fromkeys(("", "status"), lambda mgr: mgr.status_line()),
     "pause": _pause_output,
     "resume": _resume_output,
-    **dict.fromkeys(("stop", "clear", "cancel"), lambda mgr: "✓ Loop stopped." if mgr.clear() else "No active loop."),
+    **dict.fromkeys(("stop", "clear", "cancel", "off"),
+                    lambda mgr: "✓ Loop stopped." if mgr.clear() else "No active loop."),
     **dict.fromkeys(("help", "--help", "-h"), lambda mgr: LOOP_HELP),
 }
+
+# A heartbeat saved before /heartbeat retired into ``/loop … --later --forever`` keeps its own ``heartbeat:<sid>``
+# row and its drivers, which fire it uncapped as before; /loop's controls show it and act on it once the session
+# has no loop.
+_HEARTBEAT_CONTROLS = {
+    "pause": lambda hb: (f"⏸ Loop paused: {state.prompt}\nUse /loop resume to continue."
+                         if (state := hb.pause()) else "No loop set."),
+    "resume": lambda hb: (f"▶ Loop resumed (every {format_interval(state.interval_seconds)}): {state.prompt}"
+                          if (state := hb.resume()) else "No loop to resume."),
+    **dict.fromkeys(("stop", "clear", "cancel", "off"),
+                    lambda hb: "✓ Loop stopped." if hb.clear() else "No active loop."),
+}
+
+
+def _saved_heartbeat_line(hb: Any) -> str:
+    """A heartbeat saved by ``/heartbeat`` (now ``/loop … --later --forever``), rendered as the loop it is."""
+    every = f"every {format_interval(hb.interval_seconds)}, no limit"
+    fired = f", {_ticks_label(hb.fire_count)}" if hb.fire_count else ""
+    if hb.status == "active":
+        next_in = max(0, int((hb.last_fired_at or hb.created_at) + hb.interval_seconds - time.time()))
+        return f"↻ Loop (active, {every}{fired}, next in {format_interval(next_in)}): {hb.prompt}"
+    return f"⏸ Loop ({hb.status}, {every}{fired}): {hb.prompt}"
+
+
+def _heartbeat_control(mgr: LoopManager, heartbeat: Any, word: str) -> Optional[dict[str, Any]]:
+    """``/loop <word>`` applied to the session's heartbeat, or None when the loop row answers it."""
+    if heartbeat is None or not heartbeat.has_heartbeat():
+        return None
+    if word in {"", "status"}:
+        lines = [mgr.status_line()] if mgr.has_loop() else []
+        return {"output": "\n".join([*lines, _saved_heartbeat_line(heartbeat.state)]), "created": False}
+    handler = _HEARTBEAT_CONTROLS.get(word)
+    # A loop row answers resume while it can be revived (paused/done); a cleared row is no loop.
+    revivable = word == "resume" and mgr.state is not None and mgr.state.status != "cleared"
+    if handler is None or mgr.has_loop() or revivable:
+        return None
+    return {"output": handler(heartbeat), "created": False, "heartbeat": word}
 
 
 def dispatch_loop_command(
@@ -663,16 +720,19 @@ def dispatch_loop_command(
     args: str,
     *,
     route: Optional[dict[str, str]] = None,
+    heartbeat: Any = None,
 ) -> dict[str, Any]:
     """Surface-agnostic handler for ``/loop <args>`` → ``{"output": str, "created": bool}``.
 
     ``output`` is printed/sent verbatim by each surface. ``route`` is stored on new loops so the
-    gateway's idle watcher can inject wakeups into the right chat; CLI/TUI pass None.
+    gateway's idle watcher can inject wakeups into the right chat; CLI/TUI pass None. ``heartbeat`` is the
+    session's ``HeartbeatManager``: a control word that acted on it adds ``"heartbeat": <word>`` so the
+    surface can (re)start or drop its heartbeat driver.
     """
     arg = (args or "").strip()
     control = _CONTROL_COMMANDS.get(arg.lower())
     if control is not None:
-        return {"output": control(mgr), "created": False}
+        return _heartbeat_control(mgr, heartbeat, arg.lower()) or {"output": control(mgr), "created": False}
 
     parsed = parse_loop_args(arg)
     if parsed["error"]:
@@ -688,6 +748,8 @@ def dispatch_loop_command(
             times=parsed["times"],
             until=parsed["until"],
             route=route,
+            forever=parsed["forever"],
+            later=parsed["later"],
         )
     except ValueError as exc:
         return {"output": f"/loop: {exc}", "created": False}
@@ -711,7 +773,10 @@ def dispatch_loop_command(
         lines.append(f"Stops when: {state.until}")
     if not state.times and state.max_ticks:
         lines.append(f"Backstop budget: {state.max_ticks} ticks (loops.max_ticks; 0 = unlimited).")
-    first = "fires now, then on the cadence above" if state.status == "active" else state.remaining_label()
+    elif not state.times:
+        lines.append("No run limit: runs until /loop stop.")
+    first = ("fires now, then on the cadence above" if state.next_due_at <= state.created_at
+             else f"in {format_interval(state.next_due_at - state.created_at)}")
     lines.append(f"First wakeup {first}. Controls: /loop status · pause · resume · stop.")
     return {"output": "\n".join(lines), "created": True}
 

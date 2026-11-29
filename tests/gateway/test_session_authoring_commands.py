@@ -3,7 +3,7 @@
 ``slash.exec`` on a real daemon: /plan /learn /init /moa /blueprint answer with
 the turn the messaging gateway would have rewritten (a ``send`` directive the client submits with
 its own input id; nothing is admitted by the gateway), /goal sets the session's goal row and
-returns its kickoff the same way, /goal add /loop /heartbeat write the session's own row, /review
+returns its kickoff the same way, /goal add /loop write the session's own row, /review
 /refine answer from the session's cached agent, /curator /status print their report.
 """
 import asyncio
@@ -75,8 +75,8 @@ def test_local_session_authoring_commands_run_the_gateway_handler(tmp_path):
             out['refine focus on naming'] = await exec_(ws, 'refine focus on naming')
             for command in ('plan add a cache', 'learn', 'init', 'moa', 'moa compare',
                             'blueprint', 'status', 'curator', 'goal ship the cache', 'goal add add tests',
-                            'goal status', 'loop every 30m check the queue', 'loop', 'heartbeat every 10m ping',
-                            'heartbeat', 'goal clear', 'loop clear', 'heartbeat clear'):
+                            'goal status', 'loop every 30m check the queue', 'loop',
+                            'loop 10m ping --later --forever', 'loop status', 'goal clear', 'loop clear'):
                 out[command] = await exec_(ws, command)
             out['admitted after'] = admissions()
 
@@ -124,17 +124,17 @@ def test_local_session_authoring_commands_run_the_gateway_handler(tmp_path):
     # loop scheduler's own producer admission, not a command's.
     added = [r for r in out['admitted after'] if r not in out['admitted before'] and not r.startswith('["loop-tick"')]
     assert added == [], added
-    # /loop, /heartbeat: state on the session's row.
+    # /loop (and the /heartbeat form, `/loop … --later --forever`): state on the session's row.
     assert '30m' in out['loop every 30m check the queue']['output'], out['loop every 30m check the queue']
     assert 'check the queue' in out['loop']['output'], out['loop']
-    assert 'ping' in out['heartbeat every 10m ping']['output'], out['heartbeat every 10m ping']
-    assert 'ping' in out['heartbeat']['output'], out['heartbeat']
+    assert 'ping' in out['loop 10m ping --later --forever']['output'], out['loop 10m ping --later --forever']
+    assert 'ping' in out['loop status']['output'], out['loop status']
     # /review and /refine: the session's cached agent (none before the first turn).
     for command in ('review', 'refine'):
         assert out['cold ' + command]['type'] == 'exec', out['cold ' + command]
     assert out['refine focus on naming']['type'] == 'exec', out['refine focus on naming']
     assert 'naming' in out['refine focus on naming']['output'], out['refine focus on naming']
-    for command in ('goal clear', 'loop clear', 'heartbeat clear'):
+    for command in ('goal clear', 'loop clear'):
         assert out[command]['type'] == 'exec' and out[command]['output'], (command, out[command])
     assert (home / 'config.yaml').read_text() == config
 

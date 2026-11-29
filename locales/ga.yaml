@@ -937,18 +937,6 @@ gateway:
     unknown_subcommand: "Fo-ordú /memory anaithnid. Úsáid: pending, approve <id>, reject <id>, approval <on|off>."
   approvals:
     admin_only: "Ní féidir ach le riarthóirí gateway an mód ceadaithe buan a athrú."
-  heartbeat:
-    unavailable: "Níl buillí croí ar fáil (gan seisiún)."
-    paused: "⏸ Buille croí ar sos: {prompt}"
-    none_set: "Níl aon bhuille croí socraithe."
-    no_resume: "Níl aon bhuille croí le hatosú."
-    resumed: "▶ Buille croí atosaithe (gach {interval}): {prompt}"
-    cleared: "✓ Buille croí glanta."
-    usage: "Úsáid: /heartbeat every <interval> <leid>  (m.sh. /heartbeat every 10m Seiceáil CI)\nChomh maith: /heartbeat status | pause | resume | clear"
-    interval_too_small: "Eatramh róbheag — is é {min_seconds}s an t-íosmhéid."
-    prompt_required: "Úsáid: /heartbeat every <interval> <leid> — tá an leid riachtanach."
-    invalid_prefix: "Buille croí neamhbhailí"
-    set: "♥ Buille croí socraithe (gach {interval}): {prompt}\nLasann sé mar ghnáthsheal aon uair a bhíonn an seisiún seo díomhaoin agus an t-eatramh caite. Maireann sé fad a ritheann an gateway — úsáid `hermes cron` le haghaidh sceideal buan."
   refine:
     unavailable: "Níl mínchóiriú ar fáil (gan seisiún)."
     nothing_yet: "Níl aon rud le mínchóiriú fós — seol teachtaireacht ar dtús."
@@ -1588,8 +1576,6 @@ slash:
     description: "Instealladh teachtaireacht tar éis an chéad ghlao uirlise eile gan cur isteach"
   goal:
     description: "Socraigh sprioc sheasta a n-oibríonn Hermes uirthi thar shealanna go dtí go mbaintear amach í"
-  heartbeat:
-    description: "Socraigh leid athfhillteach a thagann isteach sa seisiún seo arís nuair atá sé díomhaoin"
   refine:
     description: "Athbhreithnigh an comhrá seo anois agus sábháil ceachtanna sa chuimhne/sna scileanna"
   review:
@@ -3074,20 +3060,6 @@ cli:
       remote_gateway: "Bainistíonn /browser connect agus /browser disconnect brabhsálaí Chromium ar óstach an gheata — ar fáil ach amháin le geata áitiúil."
       checking: "Ag seiceáil dífhabhtú cianda an bhrabhsálaí Chromium ag {url}..."
       status_gateway_default: "🌐 Brabhsálaí: inneall réamhshocraithe brabhsálaí an gheata (gan nasc beo CDP)"
-    heartbeat:
-      label: "Buillí croí"
-      paused: "⏸ Buille croí curtha ar sos: {prompt}"
-      none_set: "Níl aon bhuille croí socraithe."
-      none_to_resume: "Níl aon bhuille croí le hatosú."
-      resumed: "▶ Buille croí atosaithe (gach {interval}): {prompt}"
-      cleared: "✓ Buille croí glanta."
-      usage: "Úsáid: /heartbeat every <interval> <prompt>   (m.sh. /heartbeat every 10m Seiceáil CI)"
-      usage_also: "Chomh maith: /heartbeat status | pause | resume | clear"
-      interval_too_small: "Eatramh róbheag — is é {min_seconds}s an t-íosmhéid."
-      prompt_required: "Úsáid: /heartbeat every <interval> <prompt> — tá an leid riachtanach."
-      invalid_label: "Buille croí neamhbhailí"
-      set: "♥ Buille croí socraithe (gach {interval}): {prompt}"
-      set_note: "Lasann sé mar ghnáthsheal aon uair a bhíonn an seisiún díomhaoin agus an t-eatramh caite. /heartbeat pause | resume | clear le bainistiú; ní mhaireann sé ach fad a bhíonn an próiseas Hermes seo ag rith — úsáid `hermes cron` le haghaidh sceideal buan."
     refine:
       nothing_yet: "Níl aon rud le mionchoigeartú fós — seol teachtaireacht ar dtús."
       empty: "Níl aon rud le mionchoigeartú fós — tá an comhrá folamh."

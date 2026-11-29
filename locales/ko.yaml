@@ -937,18 +937,6 @@ gateway:
     unknown_subcommand: "알 수 없는 /memory 하위 명령이에요. 사용 가능: pending, approve <id>, reject <id>, approval <on|off>."
   approvals:
     admin_only: "영구 승인 모드는 게이트웨이 관리자만 변경할 수 있어요."
-  heartbeat:
-    unavailable: "하트비트를 사용할 수 없어요 (세션 없음)."
-    paused: "⏸ 하트비트 일시 중지됨: {prompt}"
-    none_set: "설정된 하트비트가 없어요."
-    no_resume: "재개할 하트비트가 없어요."
-    resumed: "▶ 하트비트 재개됨 ({interval}마다): {prompt}"
-    cleared: "✓ 하트비트를 지웠어요."
-    usage: "사용법: /heartbeat every <interval> <prompt>  (예: /heartbeat every 10m Check CI)\n기타: /heartbeat status | pause | resume | clear"
-    interval_too_small: "간격이 너무 짧아요 — 최소 {min_seconds}초예요."
-    prompt_required: "사용법: /heartbeat every <interval> <prompt> — 프롬프트는 필수예요."
-    invalid_prefix: "잘못된 하트비트"
-    set: "♥ 하트비트 설정됨 ({interval}마다): {prompt}\n이 세션이 유휴 상태이고 간격이 지나면 일반 턴으로 실행돼요. 게이트웨이가 실행되는 동안만 유지돼요 — 영구적인 예약은 `hermes cron`을 사용하세요."
   refine:
     unavailable: "다듬기를 사용할 수 없어요 (세션 없음)."
     nothing_yet: "아직 다듬을 내용이 없어요 — 먼저 메시지를 보내 주세요."
@@ -1588,8 +1576,6 @@ slash:
     description: "중단 없이 다음 도구 호출 뒤에 메시지 삽입"
   goal:
     description: "달성할 때까지 Hermes가 여러 턴에 걸쳐 수행할 상시 목표 설정"
-  heartbeat:
-    description: "유휴 상태일 때 이 세션에 다시 들어오는 반복 프롬프트 설정"
   refine:
     description: "지금 이 대화를 리뷰하고 교훈을 메모리/스킬에 저장"
   review:
@@ -3074,20 +3060,6 @@ cli:
       remote_gateway: "/browser connect 및 /browser disconnect는 게이트웨이 호스트의 Chromium 계열 브라우저를 관리합니다 — 로컬 게이트웨이에 연결된 경우에만 사용할 수 있습니다."
       checking: "{url}에서 Chromium 계열 브라우저 원격 디버깅을 확인하는 중..."
       status_gateway_default: "🌐 브라우저: 게이트웨이 기본 브라우저 백엔드 (실시간 CDP 연결 없음)"
-    heartbeat:
-      label: "하트비트"
-      paused: "⏸ 하트비트 일시 중지됨: {prompt}"
-      none_set: "설정된 하트비트가 없어요."
-      none_to_resume: "재개할 하트비트가 없어요."
-      resumed: "▶ 하트비트 재개됨 ({interval}마다): {prompt}"
-      cleared: "✓ 하트비트를 삭제했어요."
-      usage: "사용법: /heartbeat every <interval> <prompt>   (예: /heartbeat every 10m CI 확인해줘)"
-      usage_also: "그 외: /heartbeat status | pause | resume | clear"
-      interval_too_small: "간격이 너무 짧아요 — 최소 {min_seconds}초예요."
-      prompt_required: "사용법: /heartbeat every <interval> <prompt> — 프롬프트는 필수예요."
-      invalid_label: "잘못된 하트비트"
-      set: "♥ 하트비트 설정됨 ({interval}마다): {prompt}"
-      set_note: "세션이 유휴 상태이고 간격이 지날 때마다 일반 턴으로 실행돼요. /heartbeat pause | resume | clear로 관리할 수 있어요. 이 Hermes 프로세스가 실행되는 동안만 유지되니, 영구적인 예약은 `hermes cron`을 사용하세요."
     refine:
       nothing_yet: "아직 다듬을 내용이 없어요 — 먼저 메시지를 보내세요."
       empty: "아직 다듬을 내용이 없어요 — 대화가 비어 있어요."

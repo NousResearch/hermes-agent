@@ -527,8 +527,14 @@ class GatewayGoalsMixin:
                     "loop wakeup: no adapter for platform %r (session %s, profile %s)", platform_name, sid, profile,
                 )
             return
-        if session_key and session_key in self._running_agents:
-            return  # busy — stays due, next scan retries
+        # An interval loop that comes due during a reply waits its turn behind it, as a heartbeat did:
+        # under a session authority its tick is admitted into the durable FIFO now. A self-paced loop
+        # (and any loop without an authority) waits for the chat to go idle: stays due, next scan retries.
+        command = state.prompt.lstrip().startswith("/")
+        busy = bool(session_key and session_key in self._running_agents)
+        queue_behind = state.mode == "interval" and not command and getattr(self, "session_authority", None) is not None
+        if busy and not queue_behind:
+            return
         if goal_blocks_loop_tick(sid):
             return
 
@@ -564,6 +570,9 @@ class GatewayGoalsMixin:
             # Under a session authority the tick commits to the FIFO (never a classic turn beside an
             # admitted one); a slash-command loop is a command and keeps the command path.
             if wakeup.lstrip().startswith("/") or not await admit_route_wake(self, adapter, source, wakeup, "loop-tick"):
+                if busy:
+                    mgr.abandon_tick()  # no committed input to queue behind yet: wait for idle (heartbeat's rule)
+                    return
                 if not self._revived_sender_authorized(source, "loop", sid):
                     mgr.abandon_tick()  # nothing ran; re-checked when the next interval is due
                     return
@@ -579,7 +588,7 @@ class GatewayGoalsMixin:
         # Viewers swap the countdown for "running now" (or re-anchor it after a slash tick settled).
         await self._publish_local_control(source)
 
-    async def _loop_wakeup_watcher(self, interval: float = 15.0) -> None:
+    async def _loop_wakeup_watcher(self, interval: float = 5.0) -> None:
         """Fire due /loop wakeups for idle gateway sessions: a coarse ticker scans persisted loops
         (SessionDB ``loop:*`` rows) and injects each due prompt via the synthetic-message path.
         Deferrals: session running a turn (FIFO would race the live turn); active non-parked /goal

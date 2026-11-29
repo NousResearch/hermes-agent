@@ -937,18 +937,6 @@ gateway:
     unknown_subcommand: "不明な /memory サブコマンドです。使用可能: pending、approve <id>、reject <id>、approval <on|off>。"
   approvals:
     admin_only: "永続的な承認モードを変更できるのはゲートウェイ管理者のみです。"
-  heartbeat:
-    unavailable: "ハートビートは利用できません (セッションなし)。"
-    paused: "⏸ ハートビートを一時停止しました: {prompt}"
-    none_set: "ハートビートは設定されていません。"
-    no_resume: "再開するハートビートがありません。"
-    resumed: "▶ ハートビートを再開しました ({interval} ごと): {prompt}"
-    cleared: "✓ ハートビートをクリアしました。"
-    usage: "使い方: /heartbeat every <間隔> <プロンプト>  (例: /heartbeat every 10m CI を確認)\nその他: /heartbeat status | pause | resume | clear"
-    interval_too_small: "間隔が短すぎます — 最小は {min_seconds} 秒です。"
-    prompt_required: "使い方: /heartbeat every <間隔> <プロンプト> — プロンプトは必須です。"
-    invalid_prefix: "無効なハートビート"
-    set: "♥ ハートビートを設定しました ({interval} ごと): {prompt}\nこのセッションがアイドル状態で間隔が経過するたびに、通常のターンとして実行されます。ゲートウェイの稼働中のみ有効です — 永続的なスケジュールには `hermes cron` を使ってください。"
   refine:
     unavailable: "リファインは利用できません (セッションなし)。"
     nothing_yet: "まだリファインするものがありません — 先にメッセージを送信してください。"
@@ -1588,8 +1576,6 @@ slash:
     description: "中断せずに次のツール呼び出しの後にメッセージを挿入"
   goal:
     description: "達成までターンをまたいで Hermes が取り組む継続目標を設定"
-  heartbeat:
-    description: "アイドル時にこのセッションへ再投入される定期プロンプトを設定"
   refine:
     description: "この会話を今レビューし、学んだことをメモリ/スキルに保存"
   review:
@@ -3074,20 +3060,6 @@ cli:
       remote_gateway: "/browser connect と /browser disconnect はゲートウェイホスト上の Chromium 系ブラウザーを管理します — ローカルゲートウェイ接続時のみ利用できます。"
       checking: "{url} で Chromium 系ブラウザーのリモートデバッグを確認しています..."
       status_gateway_default: "🌐 ブラウザー: ゲートウェイの既定ブラウザーバックエンド（ライブ CDP 接続なし）"
-    heartbeat:
-      label: "ハートビート"
-      paused: "⏸ ハートビートを一時停止しました: {prompt}"
-      none_set: "ハートビートは設定されていません。"
-      none_to_resume: "再開するハートビートがありません。"
-      resumed: "▶ ハートビートを再開しました ({interval} ごと): {prompt}"
-      cleared: "✓ ハートビートを解除しました。"
-      usage: "使い方: /heartbeat every <interval> <prompt>   (例: /heartbeat every 10m Check CI)"
-      usage_also: "その他: /heartbeat status | pause | resume | clear"
-      interval_too_small: "間隔が短すぎます — 最小は {min_seconds} 秒です。"
-      prompt_required: "使い方: /heartbeat every <interval> <prompt> — プロンプトは必須です。"
-      invalid_label: "無効なハートビート"
-      set: "♥ ハートビートを設定しました ({interval} ごと): {prompt}"
-      set_note: "セッションがアイドル状態で、かつ間隔が経過するたびに通常のターンとして実行されます。管理は /heartbeat pause | resume | clear で行えます。この Hermes プロセスが動作している間だけ有効です — 永続的なスケジュールには `hermes cron` を使ってください。"
     refine:
       nothing_yet: "まだ改善する対象がありません — 先にメッセージを送ってください。"
       empty: "まだ改善する対象がありません — 会話が空です。"

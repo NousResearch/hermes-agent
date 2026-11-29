@@ -142,8 +142,8 @@ async def probe(root, base, mode):
                     if mode == 'terminal':
                         assert 'REAL_TERMINAL_COMPLETION' in json.dumps(model.requests), 'model did not request real terminal'
                     else:
-                        await send('timer-config', '/heartbeat every 1m TIMER_AUTOMATION')
-                        await wait_for(lambda: 'Heartbeat' in json.dumps(outgoing))
+                        await send('timer-config', '/loop 1m TIMER_AUTOMATION --later --forever')
+                        await wait_for(lambda: 'Loop set' in json.dumps(outgoing))
                     sid = rows()[0]['target_session_id']
                     async with websocket(home, desc) as observer:
                         assert 'result' in await rpc(observer, 'session.resume', session_id=sid)

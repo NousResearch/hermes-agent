@@ -78,7 +78,13 @@ import { $dismissedAutoProjectIds, $pinnedSessionIds, filterVisibleProjects } fr
 import { openPetGenerate } from '@/store/pet-generate'
 import { toggleBrowserTab } from '@/store/preview'
 import { $activeGatewayProfile, requestFreshSession } from '@/store/profile'
-import { $projectTree, goToProject, openFolderAsProject, projectRootCwd, requestStartWorkSession } from '@/store/projects'
+import {
+  $projectTree,
+  goToProject,
+  openFolderAsProject,
+  projectRootCwd,
+  requestStartWorkSession
+} from '@/store/projects'
 import { $cronSessions, $messagingSessions, $sessions } from '@/store/session'
 import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
@@ -429,6 +435,11 @@ const SESSION_ID_RE = /^\d{8}_\d{6}_[a-f0-9]{6}$/
 const FOLDER_PATH_RE = /^(\/|[A-Za-z]:[/\\]).+/
 
 type SessionRow = Awaited<ReturnType<typeof listAllProfileSessions>>['sessions'][number]
+
+// Archived-only queries also backfill active pins; group by the row's actual state.
+function toArchivedEntries(sessions: SessionRow[]): SessionEntry[] {
+  return sessions.filter(session => session.archived).map(toSessionEntry)
+}
 
 const toSessionEntry = (session: SessionRow): SessionEntry => ({
   git_branch: session.git_branch ?? null,
@@ -807,7 +818,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     return liveRows.filter(session => !pinned.has(session.id)).map(toSessionEntry)
   }, [liveRows, pinnedSessions])
 
-  const archivedSessions = useMemo(() => (archivedQuery.data?.sessions ?? []).map(toSessionEntry), [archivedQuery.data])
+  const archivedSessions = useMemo(() => toArchivedEntries(archivedQuery.data?.sessions ?? []), [archivedQuery.data])
 
   // Search/sub-page are local to a mount, and this component remounts per open
   // (keyed by open count), so each open starts clean without a reset effect.

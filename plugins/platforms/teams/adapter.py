@@ -467,12 +467,16 @@ class TeamsAdapter(BasePlatformAdapter):
             if not (self._client_id and self._client_secret and self._tenant_id):
                 raise ValueError("Missing TEAMS_CLIENT_ID/SECRET/TENANT_ID for attachment auth")
             token_url, token_form = _bf_token_request(self._tenant_id, self._client_id, self._client_secret)
+            # expires_in counts from the request, so a suspend mid-request spends the lifetime.
+            started = deadline_clock()
             async with httpx.AsyncClient(timeout=15.0) as client:
                 resp = await client.post(token_url, data=token_form)
                 resp.raise_for_status()
                 payload = resp.json()
-            expires_in = float(payload.get("expires_in", 3600) or 3600)
-            self._bf_token_cache = (payload["access_token"], deadline_clock() + expires_in)
+            expires_at = started + float(payload.get("expires_in", 3600) or 3600)
+            if deadline_clock() >= expires_at:
+                raise ValueError("Bot Framework token expired while it was being requested")
+            self._bf_token_cache = (payload["access_token"], expires_at)
             return self._bf_token_cache[0]
 
     async def _fetch_attachment_bytes(self, url: str, timeout: float = 30.0) -> bytes:

@@ -13,10 +13,11 @@ import base64
 import binascii
 from collections.abc import Mapping
 from dataclasses import dataclass
-import hashlib
 import json
 import os
+from pathlib import Path
 import re
+import tempfile
 from typing import Any, Literal
 
 import hermes_yaml as yaml
@@ -472,45 +473,20 @@ def load_feeds_from_dir(directory: str, tag: str) -> dict[str, str]:
     return feeds
 
 
-def _get_r2_bytes(
-    creds: dict[str, str],
-    base: str,
-    bucket: str,
-    key: str,
-    now: str,
-) -> bytes:
-    url = r2.R2Scope.configured().object_url(base, bucket, key)
-    return r2.signed_request("GET", url, creds=creds, now=now)._body
-
-
 def fetch_staged_feeds(
     tag: str,
     commit: str,
+    directory: str,
     *,
     archive: str | None = None,
 ) -> dict[str, str]:
-    """Fetch and receipt-verify both staged Linux feed YAML files from R2."""
-    archive_tag = archive or tag
+    """Download both staged Linux feeds through the receipt-bound handoff transport, then read them."""
     channel = "canary" if is_canary_tag(tag) else "stable"
-    creds, base, bucket = r2.credentials()
-    now = r2.amz_timestamp()
-    prefix = r2.staging_key_for(archive_tag, "")
-    feeds: dict[str, str] = {}
     for arch in ARCHES:
-        name = f"linux-{arch}"
-        receipt_key = prefix + handoff.receipt_name(name)
-        receipt = json.loads(_get_r2_bytes(creds, base, bucket, receipt_key, now).decode("utf-8"))
-        files = handoff.validate_receipt(receipt, archive_tag, commit, name)
-        spec = linux_feed_spec(channel, arch)
-        row = next((entry for entry in files if entry["path"] == spec["fileName"]), None)
-        if row is None:
-            raise ValueError(f"Linux {arch} handoff receipt {receipt_key} is missing {spec['fileName']}")
-        feed_key = prefix + row["path"]
-        raw = _get_r2_bytes(creds, base, bucket, feed_key, now)
-        if len(raw) != row["size"] or hashlib.sha256(raw).hexdigest() != row["sha256"]:
-            raise ValueError(f"Staged Linux {arch} feed {feed_key} does not match handoff receipt")
-        feeds[arch] = raw.decode("utf-8-sig")
-    return feeds
+        # One receipt per fetch, so each arch's feed can only come from that arch's own receipt.
+        include = linux_feed_spec(channel, arch)["fileName"]
+        handoff.fetch(archive or tag, commit, [f"linux-{arch}"], Path(directory), [include])
+    return load_feeds_from_dir(directory, tag)
 
 
 def _is_true(value: str | None) -> bool:
@@ -557,7 +533,8 @@ def publish_from_env(env: Mapping[str, str] | None = None) -> dict[str, Any]:
             "skipped": [],
             "reasons": list(admission.reasons),
         }
-    feeds = fetch_staged_feeds(tag, commit, archive=archive)
+    with tempfile.TemporaryDirectory() as directory:
+        feeds = fetch_staged_feeds(tag, commit, directory, archive=archive)
     return publish_admitted(
         tag=tag,
         commit=commit,

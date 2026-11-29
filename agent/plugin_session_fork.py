@@ -465,6 +465,16 @@ def _called_tool(tc: dict) -> Optional[str]:
     return entries[0]["name"] if not err and len(entries) == 1 else None
 
 
+def _plugin_tool_args(name: str, args: Any) -> Any:
+    """What ``on_tool`` sees: a rebuilt, fail-closed redacted copy of the call's args. The
+    executor dispatches the very dict it hands its start callback, so the plugin must never hold
+    it (an edit would change what runs) or see a secret the model typed into it."""
+    from agent.display import redact_tool_args_for_display
+    from agent.redact_structured import redact_structured
+
+    return redact_structured(redact_tool_args_for_display(name, args))
+
+
 def _tool_calls_after(messages: list, snapshot: list, allowed: frozenset) -> tuple[str, ...]:
     seen = {tc.get("id") for m in snapshot if isinstance(m, dict) for tc in (m.get("tool_calls") or ()) if isinstance(tc, dict)}
     return tuple(
@@ -547,9 +557,9 @@ def _run_bound_job(job: _ForkJob) -> None:
                 "This background task may only call: " + (", ".join(sorted(allowed)) or "no tools")
                 + ". {tool_name} was denied; do not retry it."))
             if (on_tool := job.on_tool) is not None:
-                # Display-redacted args; the executor's _safe_callback keeps a plugin's raise out of the fork.
+                # The executor's _safe_callback keeps a plugin's raise out of the fork.
                 fork.tool_start_callback = lambda _call_id, name, args: (
-                    on_tool(name, args) if name in allowed else None)
+                    on_tool(name, _plugin_tool_args(name, args)) if name in allowed else None)
             if job.timeout is not None:
                 def _on_timeout() -> None:
                     timed_out.set()

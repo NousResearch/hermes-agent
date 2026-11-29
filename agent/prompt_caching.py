@@ -7,11 +7,18 @@ breakpoint plus the last 3 messages). All markers share one TTL (5m or 1h).
 
 import copy
 import json
+import logging
 import math
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
 from agent.prompt_cache_boundary import find_stable_prefix
+
+logger = logging.getLogger(__name__)
+
+# ``providers.<name>`` opt-in for LiteLLM-style routes whose backend accepts part-level markers on
+# role:tool (per-model key, or the provider-level ``capabilities:`` block).
+TOOL_CACHE_MARKERS_CAPABILITY = "tool_cache_markers"
 
 
 @dataclass(frozen=True)
@@ -22,16 +29,54 @@ class PromptCachePlan:
     tools: list[dict[str, Any]]
 
 
-def envelope_tool_part_cache_markers_supported(provider: str | None, base_url: str | None) -> bool:
+def envelope_tool_part_cache_markers_supported(
+    provider: str | None, base_url: str | None, *, model: str | None = None,
+    custom_providers: list[dict[str, Any]] | None = None,
+) -> bool:
     """Whether the envelope-layout route honors part-level markers on role:tool.
 
     OpenRouter/Nous Portal relocate a part-level ``cache_control`` onto the ``tool_result``
     block; LiteLLM-style proxies copy parts verbatim, so it lands at ``tool_result.content[0]``
-    (non-retryable 400). There, role:tool carries no part markers and the budget reallocates.
+    (non-retryable 400 on backends that reject it). There, role:tool carries no part markers and
+    the budget reallocates, unless the route's ``providers`` entry declares ``tool_cache_markers``
+    (the backend accepts the nested marker; without it a tool loop caches nothing past the turn start).
     """
     from agent.agent_runtime_helpers import _is_litellm_route
 
-    return not _is_litellm_route((provider or "").strip().lower(), base_url or "")
+    if not _is_litellm_route((provider or "").strip().lower(), base_url or ""):
+        return True
+    return _tool_cache_markers_opted_in(model, base_url, custom_providers)
+
+
+def _tool_cache_markers_opted_in(
+    model: str | None, base_url: str | None, custom_providers: list[dict[str, Any]] | None,
+) -> bool:
+    """Explicit ``tool_cache_markers`` opt-in for the live route: the per-model key wins, else the
+    provider-level ``capabilities:`` block, where every flagged entry sharing the URL must agree.
+    ``custom_providers=None`` reads the config; an unreadable config is no opt-in."""
+    if not base_url:
+        return False
+    try:
+        from hermes_cli.config import (
+            _entries_for_route, get_compatible_custom_providers, get_custom_provider_model_capability,
+            load_config_readonly,
+        )
+        if custom_providers is None:
+            custom_providers = get_compatible_custom_providers(load_config_readonly())
+        declared = get_custom_provider_model_capability(
+            model=model or "", base_url=base_url, capability=TOOL_CACHE_MARKERS_CAPABILITY,
+            custom_providers=custom_providers,
+        )
+        if declared is not None:
+            return declared
+        flags = {
+            flag for entry in _entries_for_route(base_url, custom_providers, None)
+            if isinstance(flag := (entry.get("capabilities") or {}).get(TOOL_CACHE_MARKERS_CAPABILITY), bool)
+        }
+        return flags == {True}
+    except Exception:  # a config that cannot be read must not fail the turn; it is simply no opt-in
+        logger.debug("tool_cache_markers capability lookup failed", exc_info=True)
+        return False
 
 
 def is_one_shot_request(messages: list[dict[str, Any]] | None, tools: list[dict[str, Any]] | None) -> bool:

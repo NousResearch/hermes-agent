@@ -446,6 +446,88 @@ describe('list session-scroll restore', () => {
     }
   })
 
+  it.each([
+    { writer: 'the bottom-follow of a running turn', isRunning: true, switchTo: null },
+    // A switch re-creates the restore observer after the clip's, so the
+    // restore moves scrollTop after the clip has measured.
+    { writer: 'the load restore after a session switch', isRunning: false, switchTo: 'next' }
+  ])('moves the sticky-prompt clip with $writer in the same resize delivery', async ({ isRunning, switchTo }) => {
+    const previousObserver = globalThis.ResizeObserver
+    const observers = new Set<{ callback: ResizeObserverCallback; targets: Set<Element> }>()
+
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        targets = new Set<Element>()
+        constructor(public callback: ResizeObserverCallback) {
+          observers.add(this)
+        }
+        observe(target: Element) {
+          this.targets.add(target)
+        }
+        unobserve(target: Element) {
+          this.targets.delete(target)
+        }
+        disconnect() {
+          this.targets.clear()
+        }
+      }
+    )
+
+    // jsdom has no layout: mirror Tailwind's `sticky` and the styles.css prompt inset.
+    const css = window.document.createElement('style')
+    css.textContent = '.sticky { position: sticky } [data-slot="aui_user-message-root"] { top: 5px }'
+    window.document.head.append(css)
+    const box = (top: number, height: number) => ({ top, bottom: top + height, height }) as DOMRect
+
+    const boxes: Record<string, (scrollTop: number) => DOMRect> = {
+      [VIEWPORT_SLOT]: () => box(0, CLIENT_H),
+      'aui_message-group': scrollTop => box(-scrollTop, scrollHeightValue),
+      'aui_user-message-root': () => box(5, 60),
+      'aui_response-group': scrollTop => box(100 - scrollTop, scrollHeightValue - 100)
+    }
+
+    const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement
+    ) {
+      const scrollTop = this.closest<HTMLElement>(`[data-slot="${VIEWPORT_SLOT}"]`)?.scrollTop ?? 0
+
+      return boxes[this.dataset.slot ?? '']?.(scrollTop) ?? box(0, 0)
+    })
+
+    const { container, rerender, unmount } = render(
+      <ScrollHarness isRunning={isRunning} messages={sessionMessages('clip')} sessionKey="clip" />
+    )
+
+    try {
+      await settleScroll(10)
+
+      if (switchTo) {
+        rerender(<ScrollHarness isRunning={isRunning} messages={sessionMessages(switchTo)} sessionKey={switchTo} />)
+        await settleScroll(10)
+      }
+
+      const content = container.querySelector('[data-slot="aui_thread-content"]')!
+      const reply = container.querySelector<HTMLElement>('[data-slot="aui_response-group"]')!
+      scrollHeightValue += 240
+      act(() => {
+        for (const observer of observers) {
+          if (observer.targets.has(content)) {
+            const entry = { target: content, contentRect: { height: scrollHeightValue } }
+            observer.callback([entry] as unknown as ResizeObserverEntry[], observer as unknown as ResizeObserver)
+          }
+        }
+      })
+
+      expect(reply.style.getPropertyValue('--sticky-prompt-clip')).toBe('4605')
+    } finally {
+      unmount()
+      geometry.mockRestore()
+      css.remove()
+      vi.stubGlobal('ResizeObserver', previousObserver)
+    }
+  })
+
   it('does not follow a composer-only resize while a turn is running (#118482)', async () => {
     // Typing in the composer grows the clearance spacer, not the transcript.
     // The follow is keyed on transcript height, so it must not pull the reader.

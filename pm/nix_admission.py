@@ -161,7 +161,7 @@ def _member_requirements(declaration, extras: Iterable[str]) -> list[str]:
     """What PM's own build installs for a plugin member under *extras*.
 
     ``uv sync --extra`` gives every member declaring a requested extra that extra, closed over the
-    member's ``plugin[feature]`` self-references (pm.workspace._selected_member_extras); a
+    member's ``plugin[feature]`` self-references (pm.plugin_declarations.selected_member_extras); a
     self-reference names the plugin itself, which a Nix package never carries as a distribution.
     Dependency groups are a checkout's development environment, which PM never installs.
     """
@@ -170,8 +170,7 @@ def _member_requirements(declaration, extras: Iterable[str]) -> list[str]:
     from packaging.requirements import Requirement
     from packaging.utils import canonicalize_name
     from pm.install import _extra_key
-    from pm.plugin_declarations import applicable_requirements
-    from pm.workspace import _selected_member_extras
+    from pm.plugin_declarations import applicable_requirements, selected_member_extras
 
     if declaration.pyproject is None or declaration.external:
         return list(declaration.install_requirements)
@@ -181,7 +180,7 @@ def _member_requirements(declaration, extras: Iterable[str]) -> list[str]:
         return list(declaration.install_requirements)
     optional = {_extra_key(key): specs for key, specs in project.get("optional-dependencies", {}).items()}
     target = {key: str(value) for key, value in default_environment().items()}
-    selected, _named = _selected_member_extras(document, extras, target)
+    selected, _named = selected_member_extras(document, extras, target)
     own = canonicalize_name(str(project.get("name", "")))
     wanted = list(declaration.install_requirements)
     for key in sorted(selected):

@@ -519,15 +519,28 @@ class CLIInfoMixin:
         ``busy_policy="interrupt_then_dispatch"``, and queued it would only run after the turn it stops."""
         return self._busy_inline_command(text, has_images, ("stop",))
 
+    def _quick_command(self, name: str) -> tuple[str, dict] | None:
+        """The ``quick_commands`` entry ``/name`` runs → ``(key, entry)``; the typed spelling first
+        (report_now ≠ report-now). Idle dispatch tries it before any plugin command, so a quick command
+        owns its name mid-turn too, where it never dispatches beside the turn."""
+        from hermes_cli.commands import registered_command_key
+        quick = self.config.get("quick_commands", {}) or {}
+        key = registered_command_key(quick, name)
+        return None if key is None else (key, quick[key])
+
     def _should_handle_plugin_command_inline(self, text: str, has_images: bool = False) -> bool:
         """True for a plugin command registered with ``busy_policy="dispatch"`` typed while the agent
-        runs (a side thread beside the turn); any other plugin command still waits for the turn."""
+        runs (a side thread beside the turn); any other plugin command, or a quick command shadowing
+        one (:meth:`_quick_command`), still waits for the turn."""
         from cli import _looks_like_slash_command
         if not text or has_images or not getattr(self, "_agent_running", False) or not _looks_like_slash_command(text):
             return False
+        name = text.split(None, 1)[0].lstrip("/").lower()
+        if self._quick_command(name) is not None:
+            return False
         from hermes_cli import gateway_plugin_commands
         try:
-            return gateway_plugin_commands.runs_mid_turn(self, text.split(None, 1)[0].lstrip("/").lower())
+            return gateway_plugin_commands.runs_mid_turn(self, name)
         except Exception:  # health: allow BLE001 -- an unreadable registry keeps main's queueing
             return False
 

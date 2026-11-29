@@ -122,3 +122,15 @@ async def test_every_spelling_idle_dispatch_runs_also_runs_mid_turn_gated_on_the
             assert await runner._handle_active_session_busy_message(_event(f"/{typed} x"), "k") is True, typed
             assert runner.replies == [reply], typed
             assert gated == [registered] * 3, (typed, gated)
+
+
+@pytest.mark.asyncio
+async def test_a_quick_command_shadowing_a_dispatch_plugin_command_never_runs_mid_turn(sidecar):
+    """Idle dispatch runs the quick command named ``side-look``, not the plugin's: mid-turn the same
+    owner decides, and a quick command never dispatches beside the turn (queued as on main)."""
+    runner = _busy_runner()
+    runner.config = {"quick_commands": {"side-look": {"type": "exec", "command": "echo quick"}}}
+    busy = _event("/side-look x")
+    assert await runner._hm_busy_slash_or_photo(busy, busy.source, "k") == (False, None)
+    assert await runner._handle_active_session_busy_message(_event("/side-look x"), "k") is False
+    runner._hm_run_plugin_handler.assert_not_called()

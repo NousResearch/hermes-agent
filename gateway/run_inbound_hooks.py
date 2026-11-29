@@ -321,12 +321,15 @@ class GatewayInboundHooksMixin:
         self, event: MessageEvent, source: SessionSource, command: Optional[str]
     ) -> tuple[bool, Optional[str]]:
         """A plugin command registered with ``busy_policy="dispatch"`` while the chat's turn runs →
-        ``(handled, result)``: run now, never queued behind the turn or read as an interrupt. The name
-        is resolved once, as the idle path resolves it (:func:`registered_plugin_command`), and that
-        registered name decides the policy and, in :meth:`_hm_dispatch_plugin_command`, the access gate.
-        Any other input → ``(False, None)``."""
+        ``(handled, result)``: run now, never queued behind the turn or read as an interrupt. The owner
+        of the typed name is resolved once with idle dispatch's precedence: a quick command first (it
+        shadows a plugin command of the same name and never dispatches mid-turn), then
+        :func:`registered_plugin_command`, whose registered name decides the policy and, in
+        :meth:`_hm_dispatch_plugin_command`, the access gate. Any other input → ``(False, None)``."""
         from hermes_cli.plugins import plugin_command_runs_mid_turn, registered_plugin_command
-        registered = registered_plugin_command(command) if command else None
+        if not command or self._hm_quick_command(command)[1] is not None:
+            return False, None
+        registered = registered_plugin_command(command)
         if not plugin_command_runs_mid_turn(registered):
             return False, None
         handled, result, _command = await self._hm_dispatch_plugin_command(event, source, registered)

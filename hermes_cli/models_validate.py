@@ -497,7 +497,10 @@ def _validate_static_catalog(req: _Request) -> Optional[dict[str, Any]]:
 
 
 def _validate_minimax(req: _Request) -> Optional[dict[str, Any]]:
-    """MiniMax has no /models endpoint — static catalog, case-insensitive (ids like MiniMax-M2.7).
+    """MiniMax model ids are case-sensitive-ish (ids like MiniMax-M2.7), so match the catalog
+    case-insensitively. MiniMax DOES expose a models endpoint now (/v1/models), but this
+    validator reads the curated catalog: the live list still advertises retired ids that the
+    inference endpoint rejects, and the curated catalog holds only models that actually serve.
     Returns None when the catalog is empty."""
     catalog = _static_catalog(req.normalized)
     if not catalog:

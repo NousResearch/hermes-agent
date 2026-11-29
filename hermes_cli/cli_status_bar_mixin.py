@@ -81,26 +81,42 @@ class CLIStatusBarMixin:
         return segments
 
     def _prompt_cache_state(self, snapshot: dict) -> tuple[str, str] | None:
-        """``(style, "● live")`` before the gateway's prompt cache goes cold, ``"○ cold"`` after; None
-        while unknown. The idle bar repaints only on input, so a live state arms one repaint at its end."""
+        """``(style, "● live 4m")`` before the gateway's prompt cache goes cold, ``"○ cold"`` after; None
+        while unknown. The idle bar repaints only on input, so a live state arms the repaint its next
+        change needs (the minute ticking down, then the flip to cold)."""
+        from agent.prompt_cache_clock import prompt_cache_time_left
+
         warm_until = snapshot.get("prompt_cache_warm_until")
         if not isinstance(warm_until, (int, float)) or isinstance(warm_until, bool):
             return None
-        if time.time() < warm_until:
-            self._arm_cache_repaint(float(warm_until))
-            return "class:status-bar-good", t("cli.status_bar.cache_live")
+        now = time.time()
+        if now < warm_until:
+            remaining = warm_until - now
+            # The label changes as each whole minute left runs out, the last one at the deadline.
+            self._arm_cache_repaint(float(warm_until) - 60 * (int(remaining) // 60))
+            live = f"{t('cli.status_bar.cache_live')} {prompt_cache_time_left(warm_until, now=now)}"
+            return "class:status-bar-good", live
         return "class:status-bar-warn", t("cli.status_bar.cache_cold")
 
-    def _arm_cache_repaint(self, warm_until: float) -> None:
-        """One repaint just past ``warm_until``, so the bar turns cold on time; a keep-alive's later deadline is
-        read on that repaint and re-arms. A new deadline replaces the pending timer: one sleeping thread at most."""
+    def _status_bar_cache_warm_until(self, agent) -> float | None:
+        """The agent's prompt-cache end; before a resumed session's first turn builds one, the end its
+        attach snapshot carried, so reopening an old session says live or cold before you send."""
+        if agent is not None:
+            return getattr(agent, "prompt_cache_warm_until", None)
+        reader = getattr(getattr(self, "_session_db", None), "snapshot_cache_warm_until", None)
+        warm_until = reader(getattr(self, "session_id", None)) if callable(reader) else None
+        return float(warm_until) if isinstance(warm_until, (int, float)) and not isinstance(warm_until, bool) else None
+
+    def _arm_cache_repaint(self, repaint_at: float) -> None:
+        """One repaint just past ``repaint_at``; that repaint reads the deadline again (a keep-alive may have
+        moved it) and re-arms. A new time replaces the pending timer: one sleeping thread at most."""
         app = getattr(self, "_app", None)
-        if app is None or getattr(self, "_cache_repaint_at", None) == warm_until:
+        if app is None or getattr(self, "_cache_repaint_at", None) == repaint_at:
             return
-        self._cache_repaint_at = warm_until
+        self._cache_repaint_at = repaint_at
         if (pending := getattr(self, "_cache_repaint_timer", None)) is not None:
             pending.cancel()
-        timer = self._cache_repaint_timer = threading.Timer(max(0.0, warm_until - time.time()) + 0.5, app.invalidate)
+        timer = self._cache_repaint_timer = threading.Timer(max(0.0, repaint_at - time.time()) + 0.5, app.invalidate)
         timer.daemon = True
         timer.start()
 
@@ -252,7 +268,7 @@ class CLIStatusBarMixin:
                 prompt_start, getattr(self, "_prompt_duration", 0.0), live=turn_live),
             "idle_since": self._format_idle_since(
                 getattr(self, "_last_turn_finished_at", None), turn_live=turn_live),
-            "prompt_cache_warm_until": getattr(agent, "prompt_cache_warm_until", None),
+            "prompt_cache_warm_until": self._status_bar_cache_warm_until(agent),
             "context_tokens": 0,
             "context_length": None,
             "context_percent": None,

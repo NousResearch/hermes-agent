@@ -482,6 +482,11 @@ class GatewayAgent:
             self.provider = info["provider"]
         if info.get("context_length"):
             self.context_compressor.context_length = int(info["context_length"])
+        # The snapshot's cache deadline (``session_usage.snapshot_usage``), read from the saved clock when the
+        # gateway holds no agent yet: a resumed session shows live or cold before its first turn.
+        warm_until = (info.get("usage") or {}).get("cache_warm_until")
+        if isinstance(warm_until, (int, float)) and not isinstance(warm_until, bool):
+            self.prompt_cache_warm_until = float(warm_until)
 
     @property
     def tools(self):

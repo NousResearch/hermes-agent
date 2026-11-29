@@ -795,6 +795,10 @@ class CLIInfoMixin:
                 print(fallback)
 
         if not self.agent:
+            # A resumed session before its first turn: its saved cache window still says live or cold.
+            from agent.prompt_cache_clock import render_prompt_cache_state
+            if cache_state := render_prompt_cache_state(self._status_bar_cache_warm_until(None)):
+                print(f"  {t('cli.usage.label_prompt_cache'):<17} {cache_state}")
             _credits_or(t("cli.shared.no_active_agent"))
             return
         agent = self.agent

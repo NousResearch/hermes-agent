@@ -357,10 +357,13 @@ _PROBE_IMAGE_DATA_URL = (
     "AMQDkA4AOEAEA5AOADhAIQDEA4A4QCEAxAOQDgA4QCEAyAPfwN2EeYSJjWGtAAAAABJRU5ErkJggg=="
 )
 
-_VISION_CAPS_MEM: Dict[str, Any] = {}
-_VISION_CAPS_LOADED = False
+# One process may serve many profiles, so both the in-memory verdict cache and the
+# single-flight keys are scoped by the profile home the caps file belongs to
+# (hermes_home_key of _vision_caps_path); the on-disk file is already per-home.
+_VISION_CAPS_MEM: Dict[str, Dict[str, Any]] = {}  # home_key -> {provider|model: entry}
+_VISION_CAPS_LOADED: set = set()                  # home_keys already read from disk
 _VISION_PROBE_LOCK = threading.Lock()
-_VISION_PROBE_IN_FLIGHT: set = set()
+_VISION_PROBE_IN_FLIGHT: set = set()              # f"{home_key}|{provider}|{model}"
 
 
 def _vision_caps_path() -> Path:
@@ -368,20 +371,30 @@ def _vision_caps_path() -> Path:
     return Path(get_hermes_home()) / "vision_caps_cache.json"
 
 
+def _vision_home_key() -> str:
+    """Profile-scope key for the caps cache: the cache file itself is the boundary."""
+    from hermes_constants import hermes_home_key
+    return hermes_home_key(_vision_caps_path())
+
+
 def _vision_caps_key(provider: str, model: str) -> str:
     return f"{(provider or '').strip().lower()}|{(model or '').strip().lower()}"
 
 
+def _in_flight_key(provider: str, model: str) -> str:
+    return f"{_vision_home_key()}|{_vision_caps_key(provider, model)}"
+
+
 def _load_vision_caps() -> Dict[str, Any]:
-    global _VISION_CAPS_MEM, _VISION_CAPS_LOADED
-    if not _VISION_CAPS_LOADED:
-        _VISION_CAPS_LOADED = True
+    home_key = _vision_home_key()
+    if home_key not in _VISION_CAPS_LOADED:
+        _VISION_CAPS_LOADED.add(home_key)
         try:
             raw = json.loads(_vision_caps_path().read_text(encoding="utf-8"))
-            _VISION_CAPS_MEM = raw if isinstance(raw, dict) else {}
+            _VISION_CAPS_MEM[home_key] = raw if isinstance(raw, dict) else {}
         except Exception:
-            _VISION_CAPS_MEM = {}
-    return _VISION_CAPS_MEM
+            _VISION_CAPS_MEM[home_key] = {}
+    return _VISION_CAPS_MEM.setdefault(home_key, {})
 
 
 def record_vision_verdict(provider: str, model: str, verdict: bool, source: str = "probe") -> None:
@@ -457,6 +470,7 @@ def _send_fixture_probe(provider: str, model: str, cfg: Optional[Dict[str, Any]]
 
 def _run_vision_probe(provider: str, model: str, cfg: Optional[Dict[str, Any]]) -> None:
     key = _vision_caps_key(provider, model)
+    flight_key = _in_flight_key(provider, model)
     verdict: Optional[bool] = None
     try:
         verdict = _send_fixture_probe(provider, model, cfg)
@@ -477,7 +491,7 @@ def _run_vision_probe(provider: str, model: str, cfg: Optional[Dict[str, Any]]) 
             logger.debug("image_routing: vision probe transient failure for %s — %s", key, err_text[:400])
     finally:
         with _VISION_PROBE_LOCK:
-            _VISION_PROBE_IN_FLIGHT.discard(key)
+            _VISION_PROBE_IN_FLIGHT.discard(flight_key)
     if verdict is not None:
         record_vision_verdict(provider, model, verdict)
         logger.info("image_routing: live vision probe %s → %s", key, verdict)
@@ -485,10 +499,11 @@ def _run_vision_probe(provider: str, model: str, cfg: Optional[Dict[str, Any]]) 
 
 def _kick_vision_probe(provider: str, model: str, cfg: Optional[Dict[str, Any]]) -> None:
     key = _vision_caps_key(provider, model)
+    flight_key = _in_flight_key(provider, model)
     with _VISION_PROBE_LOCK:
-        if key in _VISION_PROBE_IN_FLIGHT:
+        if flight_key in _VISION_PROBE_IN_FLIGHT:
             return
-        _VISION_PROBE_IN_FLIGHT.add(key)
+        _VISION_PROBE_IN_FLIGHT.add(flight_key)
     from agent.memory_provider import spawn_context_thread  # bare threads drop the scope
     spawn_context_thread(
         _run_vision_probe, name="vision-probe-" + key, args=(provider, model, cfg),

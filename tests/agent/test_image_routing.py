@@ -684,7 +684,7 @@ class TestLiveVisionProbe:
         from agent import image_routing as _ir
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         monkeypatch.setattr(_ir, "_VISION_CAPS_MEM", {})
-        monkeypatch.setattr(_ir, "_VISION_CAPS_LOADED", False)
+        monkeypatch.setattr(_ir, "_VISION_CAPS_LOADED", set())
         monkeypatch.setattr(_ir, "_VISION_PROBE_IN_FLIGHT", set())
         return _ir
 
@@ -712,7 +712,7 @@ class TestLiveVisionProbe:
             ir._kick_vision_probe("opencode-go", "m3", {})
             ir._kick_vision_probe("opencode-go", "m3", {})
         assert spawn.call_count == 1
-        assert "opencode-go|m3" in ir._VISION_PROBE_IN_FLIGHT
+        assert ir._in_flight_key("opencode-go", "m3") in ir._VISION_PROBE_IN_FLIGHT
 
     def test_probe_true_written_to_cache(self, ir):
         with patch.object(ir, "_send_fixture_probe", return_value=True):
@@ -723,14 +723,14 @@ class TestLiveVisionProbe:
         class Fake400(Exception):
             status_code = 400
 
-        ir._VISION_PROBE_IN_FLIGHT.add("opencode-go|m5")
+        ir._VISION_PROBE_IN_FLIGHT.add(ir._in_flight_key("opencode-go", "m5"))
         with patch.object(
             ir, "_send_fixture_probe",
             side_effect=Fake400("Error code: 400 - This model does not support image input"),
         ):
             ir._run_vision_probe("opencode-go", "m5", {})
         assert ir._cached_vision_verdict("opencode-go", "m5") is False
-        assert "opencode-go|m5" not in ir._VISION_PROBE_IN_FLIGHT
+        assert ir._in_flight_key("opencode-go", "m5") not in ir._VISION_PROBE_IN_FLIGHT
 
     def test_http_400_request_shape_caches_nothing(self, ir):
         """Regression: a MissingSessionID 400 once poisoned the cache to
@@ -738,14 +738,14 @@ class TestLiveVisionProbe:
         class Fake400(Exception):
             status_code = 400
 
-        ir._VISION_PROBE_IN_FLIGHT.add("opencode-go|m5b")
+        ir._VISION_PROBE_IN_FLIGHT.add(ir._in_flight_key("opencode-go", "m5b"))
         with patch.object(
             ir, "_send_fixture_probe",
             side_effect=Fake400('{"type": "MissingSessionID", "message": "Request is missing x-opencode-session"}'),
         ):
             ir._run_vision_probe("opencode-go", "m5b", {})
         assert ir._cached_vision_verdict("opencode-go", "m5b") is None
-        assert "opencode-go|m5b" not in ir._VISION_PROBE_IN_FLIGHT
+        assert ir._in_flight_key("opencode-go", "m5b") not in ir._VISION_PROBE_IN_FLIGHT
 
     def test_fixture_probe_merges_session_affinity_headers(self, ir):
         """The probe goes through the same client builder vision_analyze uses; relays that
@@ -777,11 +777,11 @@ class TestLiveVisionProbe:
         class Fake429(Exception):
             status_code = 429
 
-        ir._VISION_PROBE_IN_FLIGHT.add("opencode-go|m6")
+        ir._VISION_PROBE_IN_FLIGHT.add(ir._in_flight_key("opencode-go", "m6"))
         with patch.object(ir, "_send_fixture_probe", side_effect=Fake429("slow down")):
             ir._run_vision_probe("opencode-go", "m6", {})
         assert ir._cached_vision_verdict("opencode-go", "m6") is None
-        assert "opencode-go|m6" not in ir._VISION_PROBE_IN_FLIGHT
+        assert ir._in_flight_key("opencode-go", "m6") not in ir._VISION_PROBE_IN_FLIGHT
 
     def test_live_probe_is_chain_tail(self, ir):
         assert [name for name, _ in ir._VISION_PROBES][-1] == "live vision probe"
@@ -792,3 +792,46 @@ class TestLiveVisionProbe:
         ir.record_vision_verdict("opencode-go", "m8", True)
         with patch("agent.models_dev.get_model_capabilities", return_value=None):
             assert decide_image_input_mode("opencode-go", "m8", {}) == "native"
+
+    def test_verdict_does_not_leak_across_profile_homes(self, ir, tmp_path, monkeypatch):
+        """One process serves many profiles: a verdict cached under profile A's home
+        (and its caps file) must not be read as profile B's answer for the same
+        provider/model — B has to probe its own endpoint."""
+        home_a = tmp_path / "profile-a"
+        home_b = tmp_path / "profile-b"
+        home_a.mkdir()
+        home_b.mkdir()
+        active = {"path": home_a / "vision_caps_cache.json"}
+        monkeypatch.setattr(ir, "_vision_caps_path", lambda: active["path"])
+
+        ir.record_vision_verdict("custom", "m", True)
+        assert active["path"].is_file()
+
+        active["path"] = home_b / "vision_caps_cache.json"
+        assert ir._cached_vision_verdict("custom", "m") is None
+        b_file = home_b / "vision_caps_cache.json"
+        assert not b_file.exists() or "custom|m" not in json.loads(b_file.read_text(encoding="utf-8"))
+
+        active["path"] = home_a / "vision_caps_cache.json"
+        assert ir._cached_vision_verdict("custom", "m") is True
+
+    def test_in_flight_is_per_profile_home(self, ir, tmp_path, monkeypatch):
+        """Profile A's in-flight probe must not silence profile B's probe for the same
+        provider/model id — the single-flight key is per home, not process-global."""
+        from types import SimpleNamespace
+
+        home_a = tmp_path / "profile-a"
+        home_b = tmp_path / "profile-b"
+        home_a.mkdir()
+        home_b.mkdir()
+        active = {"path": home_a / "vision_caps_cache.json"}
+        monkeypatch.setattr(ir, "_vision_caps_path", lambda: active["path"])
+
+        with patch(
+            "agent.memory_provider.spawn_context_thread",
+            return_value=SimpleNamespace(start=lambda: None),
+        ) as spawn:
+            ir._kick_vision_probe("custom", "m", None)  # A's probe stays in flight
+            active["path"] = home_b / "vision_caps_cache.json"
+            ir._kick_vision_probe("custom", "m", None)  # B must get its own probe
+        assert spawn.call_count == 2

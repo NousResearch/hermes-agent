@@ -899,7 +899,9 @@ plugins:
 ```
 
 The grant is read from the plugin's own profile at request time and again
-when the fork starts, so removing a name takes effect on the next fork. A
+when the fork starts, so removing a name takes effect on the next fork. Only
+tools Hermes ships count: naming an MCP server's tool or another plugin's tool
+grants nothing. A
 granted name must still be in the session and still dispatch to the tool
 registry: an agent-level tool (`delegate_task`, `memory`, ...), a legacy
 alias, the Tool Search bridge, a connector name and the session's memory and

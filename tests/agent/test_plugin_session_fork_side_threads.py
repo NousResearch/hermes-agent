@@ -72,6 +72,33 @@ def test_the_operator_grants_core_tools_to_one_plugins_forks_by_name(forks, cons
     assert _settled(_ctx(consented).fork_session(token, "q", tools=["terminal"])).outcome == "ok"
 
 
+def test_a_grant_naming_an_mcp_tool_grants_nothing(forks, consented):
+    """``fork_tools`` is for tools Hermes ships: an advertised MCP server tool named there stays
+    refused (its handler is not core code)."""
+    from tools.registry import registry
+
+    registry.register("demo_mcp_lookup", "mcp-demo", _tool("demo_mcp_lookup")["function"],
+                      handler=lambda args, **kw: "{}")
+    try:
+        parent = _agent(tools=[_tool("cw_offer"), _tool("demo_mcp_lookup")])
+        token = issue_side_question_token(parent, [], "turn-1")
+        _grant_fork_tools(["demo_mcp_lookup"])
+        assert _ctx(consented).fork_session(token, "q", tools=["demo_mcp_lookup"]) is None
+    finally:
+        registry.deregister("demo_mcp_lookup")
+
+
+def test_a_command_token_survives_the_same_turn_finishing(forks, consented):
+    """The turn's own lease, issued when its reply lands, does not void a command lease taken
+    earlier in that same turn."""
+    parent = _agent(_session_messages=list(_HISTORY))
+    tokens = []
+    invoke_plugin_command(lambda raw_args, *, side_question_token: tokens.append(side_question_token), "x",
+                          session_agent=parent, session_id="sess")
+    issue_side_question_token(parent, [], "turn-1")  # the reply of the turn the command ran in
+    assert _settled(_ctx(consented).fork_session(tokens[0], "q")).outcome == "ok"
+
+
 def test_on_tool_hears_each_allowed_call_as_it_starts(forks, consented):
     def _script(fork):
         fork.tool_start_callback("c1", "cw_offer", {"skill": "x"})

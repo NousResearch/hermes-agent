@@ -207,6 +207,24 @@ DELEGATION_DRAIN_SECONDS = 30
 REVIEW_DRAIN_SECONDS = 120
 
 
+def _review_for_workers() -> bool:
+    """``auxiliary.background_review.managed_workers`` - should a card's worker review its turn?
+
+    Default off: a managed worker is a finite turn, and the upstream rule is that finite turns do
+    not review. Turning it on makes the worker behave like an interactive session - the review
+    lands its skill/memory writes, and ``REVIEW_DRAIN_SECONDS`` keeps the process alive long
+    enough for them. Unreadable config degrades to off with a warning, never to an exception.
+    """
+    try:
+        from agent.background_review import managed_worker_review_requested
+        return managed_worker_review_requested()
+    except Exception:
+        logger.warning(
+            "managed worker: the background-review setting is unreadable; the review stays off",
+            exc_info=True)
+        return False
+
+
 def _drain_background_delegations(budget):
     """Wait (bounded) for in-flight background subagents to finish + persist so an owner-death SIGKILL does
     not amputate a near-done one mid-write. Best-effort and read-only; on timeout the caller's hard-exit
@@ -452,7 +470,7 @@ def execute(frame, channel):
                 platform=policy.platform if policy.source in ('tool', 'oneshot') else policy.source,
                 gateway_session_key=frame['route'], user_id=frame['user_id'], chat_id=frame['chat_id'],
                 skip_context_files=policy.ignore_rules, load_soul_identity=not policy.ignore_rules,
-                skip_memory=policy.ignore_rules, skip_background_review=True, quiet_mode=True,
+                skip_memory=policy.ignore_rules, skip_background_review=not _review_for_workers(), quiet_mode=True,
                 pass_session_id=policy.pass_session_id,
                 **checkpoint_agent_kwargs(policy.config()), **construct,
                 **routing_agent_kwargs(policy.config(), policy.model, policy.provider, policy.base_url),

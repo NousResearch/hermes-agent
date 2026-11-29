@@ -100,10 +100,21 @@ export function parseHyprlandClients(payload: string, selfPid: number): Enumerat
   const clients = raw as Array<HyprlandClient & { focusHistoryID?: number }>
   const ours = clients.find(c => c.pid === selfPid)
   const workspace = ours?.workspace?.id
-  const visible = workspace === undefined ? clients : clients.filter(c => c.workspace?.id === workspace)
+  const validSelfless = (c: HyprlandClient & { focusHistoryID?: number }): boolean =>
+    c.pid !== selfPid && (c.size?.[0] ?? 0) > 0 && (c.size?.[1] ?? 0) > 0
+  const onOurWorkspace =
+    workspace === undefined
+      ? clients.filter(validSelfless)
+      : clients.filter(c => c.workspace?.id === workspace).filter(validSelfless)
 
-  return visible
-    .filter(c => c.pid !== selfPid && (c.size?.[0] ?? 0) > 0 && (c.size?.[1] ?? 0) > 0)
+  // A workspace-per-app setup strands the answer on another workspace: when our
+  // workspace holds nothing but ourselves, look at every client instead of
+  // handing back an empty list. An empty list is indistinguishable from "the
+  // compositor answered with nothing," which sends the caller to the X11
+  // enumerator that cannot see the Wayland windows this one just answered with.
+  const candidates = onOurWorkspace.length > 0 ? onOurWorkspace : clients.filter(validSelfless)
+
+  return candidates
     .sort((a, b) => (a.focusHistoryID ?? Number.MAX_SAFE_INTEGER) - (b.focusHistoryID ?? Number.MAX_SAFE_INTEGER))
     .map(c => ({
       app: c.class ?? '',

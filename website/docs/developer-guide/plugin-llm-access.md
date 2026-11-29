@@ -837,7 +837,10 @@ when nothing was started.
   input tokens are bounded like the background review's
   (`auxiliary.background_review.max_input_tokens`, default 75% of the
   context window); `input_budget` can only lower that bound.
-* Dangerous-command approvals are auto-denied, and nothing the fork does
+* An approval the fork needs (a dangerous command, an `execute_code`
+  script, a plugin-flagged action) is denied before any prompt: no
+  approval card reaches the session's chat or terminal and the guardian
+  LLM is not asked, whatever `approvals.mode` says. Nothing the fork does
   is written to the transcript or the session database.
 * The fork is cancelled as soon as the session starts its next turn,
   whether it is running, starting or still deferred; a deferred fork
@@ -879,8 +882,8 @@ when nothing was started.
   the same session replaces the queued one (`"superseded"`).
 
 * `on_tool(name, args)` is called on the fork's thread as each allowed tool
-  call starts, with the arguments as the session's own tool progress shows
-  them (secrets redacted). Use it for live progress (`ctx.post_message` and
+  call starts, with a copy of the call's arguments, secrets redacted:
+  editing it never changes the call that runs. Use it for live progress (`ctx.post_message` and
   `handle.edit`, or `ctx.emit_to_session` for a Desktop pane); an exception it
   raises is logged and never reaches the fork. A denied call never reaches it.
 
@@ -907,10 +910,14 @@ grants nothing. A
 granted name must still be in the session and still dispatch to the tool
 registry: an agent-level tool (`delegate_task`, `memory`, ...), a legacy
 alias, the Tool Search bridge, a connector name and the session's memory and
-context-engine tools stay refused whatever the grant says. Dangerous-command
-approvals stay auto-denied and secret prompts are never shown. The fork runs
-its tools under its own task id, so its terminal and process table are not the
-session's. Grant only what the plugin's job needs: an MCP tool or a tool that
+context-engine tools stay refused whatever the grant says. Approvals are
+denied without a prompt and secret prompts are never shown. The fork has
+exactly the tools granted here; nothing makes them read-only. A granted
+`terminal` runs in the session's own terminal environment (the same machine,
+container or remote host the session's commands run in), and a granted
+`process_manage` can list, read, write to and kill the session's background
+processes: both resolve against the session the fork belongs to, not the
+fork's own task id. Grant only what the plugin's job needs: an MCP tool or a tool that
 starts background work can outlive the fork's dispatch guard.
 
 ### From a slash command
@@ -962,7 +969,7 @@ def register(ctx):
         status = ctx.post_message(f"🔭 exploring: {task}")
         handle = ctx.fork_session(
             side_question_token,
-            "SIDE THREAD. Investigate only this, read-only, then report with evidence: " + task,
+            "SIDE THREAD. Investigate only this, then report with evidence: " + task,
             tools=["read_file", "search_files", "web_search"], max_iterations=12,
             on_tool=lambda name, args: status.edit(f"🔭 {task}\n┊ {name}"))
         if handle is None:

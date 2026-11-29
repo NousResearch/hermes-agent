@@ -270,3 +270,45 @@ def test_side_tasks_run_on_the_login_the_main_agent_is_on(fake_cli):
                                                     error_context={"reset_at": time.time() + 600})
     client, _model = resolve_provider_client("acme-acp", model="acme", main_runtime=main)
     assert client[1]["api_key"] == "acme-login:/logins/home"
+
+
+def _two_logins(strategy=None, names=("work", "home")):
+    import hermes_yaml as yaml
+    from agent.credential_pool import AUTH_TYPE_OAUTH, PooledCredential, load_pool
+    from hermes_constants import get_hermes_home
+
+    if strategy:
+        (get_hermes_home() / "config.yaml").write_text(yaml.safe_dump({"credential_pool_strategies": {"acme-acp": strategy}}))
+    pool = load_pool("acme-acp")
+    for index, name in enumerate(names):
+        pool.add_entry(PooledCredential(
+            provider="acme-acp", id=f"{name}01", label=name, auth_type=AUTH_TYPE_OAUTH, priority=index,
+            source="manual:acme_login", access_token=f"acme-login:/logins/{name}", base_url="acp://acme"))
+
+
+def test_a_running_session_never_restores_or_picks_a_login_another_process_changed(fake_cli):
+    """A chat holds its pool for hours. A login removed meanwhile (`hermes auth remove`) must not be written back to
+    auth.json by that chat's next rotation, nor served; a login another session benched must not be the retry."""
+    import time
+
+    from agent.credential_pool import load_pool
+    from hermes_cli.auth import read_credential_pool
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    _two_logins()
+    chat = resolve_runtime_provider(requested="acme", target_model="acme")
+    assert chat["api_key"] == "acme-login:/logins/work"
+    load_pool("acme-acp").remove_index(2)  # `hermes auth remove acme-acp 2` from another terminal
+    retry = chat["credential_pool"].mark_exhausted_and_rotate(
+        status_code=429, api_key_hint=chat["api_key"], error_context={"reset_at": time.time() + 3000})
+    assert retry is None
+    assert [row["id"] for row in read_credential_pool("acme-acp")] == ["work01"]
+
+    _two_logins(names=("spare", "third"))  # work stays benched
+    chat = resolve_runtime_provider(requested="acme", target_model="acme")
+    assert chat["api_key"] == "acme-login:/logins/spare"
+    load_pool("acme-acp").mark_exhausted_and_rotate(  # another chat hit third's limit
+        status_code=429, credential_id="third01", error_context={"reset_at": time.time() + 3000})
+    retry = chat["credential_pool"].mark_exhausted_and_rotate(
+        status_code=429, api_key_hint=chat["api_key"], error_context={"reset_at": time.time() + 3000})
+    assert retry is None

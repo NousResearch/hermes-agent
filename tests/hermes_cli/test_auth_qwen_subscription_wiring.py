@@ -251,6 +251,7 @@ def test_providers_overlay():
     assert p is not None
     assert p.auth_type == "oauth_external"
     assert p.base_url == "https://api.qwen.ai/compatible-mode/v1"
+    assert p.base_url_env_var == "HERMES_QWEN_SUBSCRIPTION_BASE_URL"
 
 
 def test_prefix_strip():

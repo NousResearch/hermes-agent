@@ -7,12 +7,14 @@ on:
     branches: ["main"]
   workflow_dispatch:
 
+# No paths-ignore exclusions: Markdown and docs changes are scanned too.
+# Pull requests fail closed if event base/head SHAs cannot be resolved.
 permissions:
   contents: read
 
 concurrency:
   group: gitleaks-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   GITLEAKS_VERSION: 8.30.1
@@ -42,14 +44,24 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE" ] && [ -n "$PR_HEAD" ] && git cat-file -e "${PR_BASE}^{commit}" 2>/dev/null && git cat-file -e "${PR_HEAD}^{commit}" 2>/dev/null; then
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if [ -z "$PR_BASE" ] || [ -z "$PR_HEAD" ] || ! git cat-file -e "${PR_BASE}^{commit}" 2>/dev/null || ! git cat-file -e "${PR_HEAD}^{commit}" 2>/dev/null; then
+              echo "::error::Cannot resolve pull_request base/head commits for Gitleaks scan (base=${PR_BASE:-empty}, head=${PR_HEAD:-empty}); failing closed." >&2
+              exit 1
+            fi
             "$RUNNER_TEMP/gitleaks" git --no-banner --redact --log-opts="${PR_BASE}..${PR_HEAD}" .
-          elif [ "$EVENT_NAME" = "pull_request" ] && git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
-            "$RUNNER_TEMP/gitleaks" git --no-banner --redact --log-opts="HEAD^1..HEAD" .
-          elif [ "$EVENT_NAME" = "push" ] && [ -n "$EVENT_BEFORE" ] && [ "$EVENT_BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${EVENT_BEFORE}^{commit}" 2>/dev/null; then
-            "$RUNNER_TEMP/gitleaks" git --no-banner --redact --log-opts="${EVENT_BEFORE}..${GITHUB_SHA}" .
-          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
-            "$RUNNER_TEMP/gitleaks" git --no-banner --redact --log-opts="HEAD~1..HEAD" .
+          elif [ "$EVENT_NAME" = "push" ]; then
+            if [ -n "$EVENT_BEFORE" ] && [ "$EVENT_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+              if ! git cat-file -e "${EVENT_BEFORE}^{commit}" 2>/dev/null; then
+                echo "::error::Cannot resolve push before commit (${EVENT_BEFORE}); failing closed." >&2
+                exit 1
+              fi
+              "$RUNNER_TEMP/gitleaks" git --no-banner --redact --log-opts="${EVENT_BEFORE}..${GITHUB_SHA}" .
+            elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+              "$RUNNER_TEMP/gitleaks" git --no-banner --redact --log-opts="HEAD~1..HEAD" .
+            else
+              "$RUNNER_TEMP/gitleaks" git --no-banner --redact --log-opts="HEAD" .
+            fi
           else
             "$RUNNER_TEMP/gitleaks" git --no-banner --redact --log-opts="HEAD" .
           fi

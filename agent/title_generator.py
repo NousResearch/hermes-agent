@@ -49,7 +49,6 @@ RuntimeValidator = Callable[[], bool]
 # Text budget handed to the model (Claude Code / OpenClaw converged on 1000).
 MAX_TITLE_INPUT_CHARS = 1000
 _PASTE_PREVIEW_LABEL = "\n\nPasted content:\n"
-_ATTACHMENT_REF_RE = re.compile(r"@(?:file|folder):\S+")
 # Footers the @-reference expander appends below the typed text (agent/context_references.py).
 _CONTEXT_FOOTER_RE = re.compile(r"\n+--- (?:Context Warnings|Attached Context) ---\n.*", re.DOTALL)
 # Cap on the instant derived title; a raw fragment reads worse the longer it runs.
@@ -346,7 +345,7 @@ def build_title_input(user_message: str, title_preview: str | None = None) -> st
     message = _CONTEXT_FOOTER_RE.sub("", message).strip()
     # A paste-only opener is just the generated `@file:` ref: the preview IS the topic, so it
     # leads (derive_title takes the first line, and a file path is not a title).
-    if not _ATTACHMENT_REF_RE.sub("", message).strip():
+    if _attachment_only_opener(message):
         return preview[:MAX_TITLE_INPUT_CHARS]
     message_budget = min(len(message), MAX_TITLE_INPUT_CHARS // 2)
     preview_budget = MAX_TITLE_INPUT_CHARS - message_budget - len(_PASTE_PREVIEW_LABEL)
@@ -362,14 +361,15 @@ def is_titleable_user_message(user_message: str, title_preview: str | None = Non
             # An attachment-only opener (manual attach, no paste preview) is a
             # file drop, not a request: deriving its "title" from the message
             # names the session after the truncated file path (#92068).
-            and (bool(title_preview and title_preview.strip()) or not _attachment_only_opener(user_message)))
+            and (not _attachment_only_opener(user_message)
+                 or (isinstance(title_preview, str) and is_titleable_user_message(title_preview))))
 
 
 def derive_title(user_message: str, title_preview: str | None = None) -> Optional[str]:
     """Instant title: first meaningful line trimmed to a word boundary. No model, never fails."""
     # Attachment-only opener, no paste preview: a file drop has no topic —
     # refuse rather than name the session after the truncated path (#92068).
-    if not title_preview and _attachment_only_opener(user_message):
+    if _attachment_only_opener(user_message) and not is_titleable_user_message(user_message, title_preview):
         return None
     line = " ".join(_first_line(build_title_input(user_message, title_preview)).split())
     if len(line) > MAX_DERIVED_TITLE_CHARS:
@@ -627,6 +627,8 @@ def generate_title(
             return None
     except Exception:  # fail open: a broken validator must not disable titling
         logger.debug("Title runtime validator raised; proceeding", exc_info=True)
+    if _attachment_only_opener(user_message) and not is_titleable_user_message(user_message, title_preview):
+        return None
     user_snippet = build_title_input(user_message, title_preview)
     if not user_snippet.strip() or (
         # An attachment-only opener (manual attach, no paste preview) reaches

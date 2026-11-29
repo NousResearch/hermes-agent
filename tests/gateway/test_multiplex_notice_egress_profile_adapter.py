@@ -98,6 +98,7 @@ async def test_loop_wakeup_from_secondary_route_fires_through_its_own_bot(monkey
     monkeypatch.setattr(loops, "goal_blocks_loop_tick", lambda sid: False)
     r = _runner()
     r._running = True
+    r._is_user_authorized_for_source = lambda source: True  # the loop's sender is still allowed
     route = {"platform": "telegram", "chat_id": "42", "chat_type": "dm", "user_id": "42", "profile": "sec"}
     state = SimpleNamespace(awaiting_response=False, next_due_at=0, route=route)
 

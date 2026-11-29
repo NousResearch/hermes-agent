@@ -166,6 +166,8 @@ class GatewayGoalsMixin:
             from gateway.run_heartbeat_acceptance import admit_heartbeat
             if await admit_heartbeat(self, adapter, source, session_id, quick_key):
                 return
+            if not self._revived_sender_authorized(source, "heartbeat", session_id):
+                return  # an internal turn skips the inbound allowlist: re-check the saved sender
             internal = True
         if (
             self._is_session_running(quick_key)
@@ -203,6 +205,19 @@ class GatewayGoalsMixin:
                 task.add_done_callback(lambda done: settle_heartbeat_attempt(event, mgr))
             elif quick_key not in adapter._active_sessions:
                 mgr.abandon_fire()
+
+    def _revived_sender_authorized(self, source: Any, kind: str, session_id: str) -> bool:
+        """Whether the sender who saved this heartbeat or /loop may still start turns. Its internal
+        turn bypasses the inbound allowlist, so a sender the operator has since removed is re-checked
+        here with the same rule an ordinary message meets; a refusal is logged once per session."""
+        if self._is_user_authorized_for_source(source):
+            return True
+        warned = self.__dict__.setdefault("_revived_unauthorized_warned", set())
+        if (kind, session_id) not in warned:
+            warned.add((kind, session_id))
+            logger.warning("%s for session %s not fired: its sender is no longer authorized on %s",
+                           kind, session_id, getattr(getattr(source, "platform", None), "value", "?"))
+        return False
 
     @staticmethod
     def _prime_revived_route(adapter: Any, source: Any) -> None:
@@ -550,6 +565,9 @@ class GatewayGoalsMixin:
             # Under a session authority the tick commits to the FIFO (never a classic turn beside an
             # admitted one); a slash-command loop is a command and keeps the command path.
             if wakeup.lstrip().startswith("/") or not await admit_route_wake(self, adapter, source, wakeup, "loop-tick"):
+                if not self._revived_sender_authorized(source, "loop", sid):
+                    mgr.abandon_tick()  # nothing ran; re-checked when the next interval is due
+                    return
                 await adapter.handle_message(self._synthetic_prompt_event(source, wakeup, internal=True))
             # Slash-command loops dispatch through the command path and never hit the post-turn
             # completion hook — complete the tick immediately (caps + scheduling).

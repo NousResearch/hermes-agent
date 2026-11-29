@@ -1411,14 +1411,19 @@ def test_auth_add_qwen_oauth_redirects_to_subscription(tmp_path, monkeypatch, ca
     assert "Adding the Qwen CLI login (qwen-subscription) instead." in out
     assert args.provider == "qwen-subscription"
 
-    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))
+    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8-sig"))
     pool = payload["credential_pool"]
     assert "qwen-oauth" not in pool
-    entry = pool["qwen-subscription"][0]
-    assert entry["base_url"] == "https://api.qwen.ai/compatible-mode/v1"
-    assert entry["source"] == "qwen-cli-subscription"
-    assert entry["auth_type"] == "oauth"
-    # The CLI owns the grant: the pool borrows it, fingerprinting the secret on
-    # disk rather than duplicating the raw token (borrowed-credential convention).
-    assert "access_token" not in entry
-    assert entry.get("secret_fingerprint")
+    by_source = {r["source"]: r for r in pool["qwen-subscription"]}
+    # The singleton-seeded row borrows the CLI grant: fingerprinted on disk, no raw
+    # secret duplicated (borrowed-credential convention).
+    seeded = by_source["qwen-cli-subscription"]
+    assert seeded["base_url"] == "https://api.qwen.ai/compatible-mode/v1"
+    assert seeded["auth_type"] == "oauth"
+    assert "access_token" not in seeded
+    assert seeded.get("secret_fingerprint")
+    # The added row follows the established manual-source precedent (qwen-oauth's
+    # manual:qwen_cli): a self-contained manual entry carrying the token snapshot.
+    added = by_source["manual:qwen-cli-subscription"]
+    assert added["base_url"] == "https://api.qwen.ai/compatible-mode/v1"
+    assert "access_token" in added  # manual row carries the token field (value secret-redacted)

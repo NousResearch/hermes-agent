@@ -184,6 +184,43 @@ def test_status_block_registered():
     assert row[2] == "hermes auth add qwen-subscription"
 
 
+def test_status_getter_refresh_flag_passthrough(sub_path, tmp_path, monkeypatch):
+    # #68004: the picker gate refresh-validates (refresh=True default); the read-only
+    # status snapshot must not burn a refresh token (refresh=False).
+    _write_creds(tmp_path)
+    seen = {}
+
+    def rec_resolve(*, force_refresh=False, refresh_if_expiring=True, **kw):
+        seen["refresh_if_expiring"] = refresh_if_expiring
+        return {"api_key": "***", "source": "qwen-cli-subscription",
+                "expires_at_ms": 1, "base_url": "https://api.qwen.ai/compatible-mode/v1"}
+
+    monkeypatch.setattr(auth_mod, "resolve_qwen_subscription_runtime_credentials", rec_resolve)
+    assert auth_mod.get_qwen_subscription_auth_status()["logged_in"] is True
+    assert seen["refresh_if_expiring"] is True
+    assert auth_mod.get_qwen_subscription_auth_status(refresh=False)["logged_in"] is True
+    assert seen["refresh_if_expiring"] is False
+
+
+def test_status_render_calls_subscription_getter_refresh_free(monkeypatch):
+    # The `hermes status` display block must request the refresh-free snapshot.
+    from types import SimpleNamespace
+    from hermes_cli import status_auth
+    seen = {}
+    monkeypatch.setattr(status_auth, "_status", SimpleNamespace(
+        _section=lambda *a, **k: None, _row=lambda *a, **k: None))
+    import hermes_cli.auth as auth_mod
+    monkeypatch.setattr(auth_mod, "get_nous_auth_status_local", dict, raising=False)
+    monkeypatch.setattr(auth_mod, "get_xai_oauth_auth_status", dict, raising=False)
+    for _, getter, _, _ in status_auth._OAUTH_BLOCKS[:3]:
+        monkeypatch.setattr(auth_mod, getter, dict, raising=False)
+    monkeypatch.setattr(auth_mod, "get_qwen_subscription_auth_status",
+                        lambda **kw: seen.update(kw) or {}, raising=False)
+    ctx = SimpleNamespace()
+    status_auth._render_auth_providers(ctx)
+    assert seen.get("refresh") is False
+
+
 def test_dashboard_status_card_shape(sub_path, tmp_path):
     _write_creds(tmp_path)
     from hermes_cli.web_routers.oauth import _PROVIDER_STATUS

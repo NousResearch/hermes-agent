@@ -11,7 +11,6 @@ import asyncio
 import json
 import queue
 import threading
-import time
 import types
 from pathlib import Path
 
@@ -20,6 +19,7 @@ import pytest
 import hermes_cli.plugins as plugins_mod
 from hermes_cli.gateway_connection import GatewayConnection
 from hermes_cli.plugins import PluginManager
+from tests.waiting import wait_until
 
 _CHOICES = [{"value": "default", "label": "Default", "description": "delegation.model / parent model"},
             {"value": "model_map", "label": "Model routes"}, "profile_routes"]
@@ -204,12 +204,6 @@ def test_a_mid_turn_command_ask_and_the_turn_clarify_each_reach_their_own_asker(
     connection.reply = lambda request_id, result: replies.setdefault(request_id, result) or True
     monkeypatch.setattr("hermes_cli.gateway_side.connection_for", lambda _cli: connection)
 
-    def wait_for(predicate):
-        deadline = time.time() + 5
-        while not predicate() and time.time() < deadline:
-            time.sleep(0.01)
-        assert predicate()
-
     def shown():
         return (cli._clarify_state or {}).get("question")
 
@@ -219,7 +213,7 @@ def test_a_mid_turn_command_ask_and_the_turn_clarify_each_reach_their_own_asker(
 
     def slash_exec(method, wake, **params):  # the gateway runs /sidecheck: its handler's ask_choice
         connection.ingest(_ask("srq-side", "s1", "SIDE_Q", ["red", "blue"], params.get("ask_owner")))
-        wait_for(lambda: "srq-side" in replies and shown() == "MAIN_Q")  # live: it returned with MAIN_Q up
+        wait_until(lambda: "srq-side" in replies and shown() == "MAIN_Q")  # live: it returned with MAIN_Q up
         return {"type": "exec", "output": "ask_answer=" + replies["srq-side"]["answers"]["q0"]}
     connection.call_until = slash_exec
 
@@ -239,14 +233,14 @@ def test_a_mid_turn_command_ask_and_the_turn_clarify_each_reach_their_own_asker(
     pump.start()
     command = threading.Thread(target=gateway_plugin_commands.run, args=(cli, "sidecheck", "ask"), daemon=True)
     command.start()
-    wait_for(lambda: shown() == "SIDE_Q")
+    wait_until(lambda: shown() == "SIDE_Q")
     connection.ingest(_ask("srq-main", "s1", "MAIN_Q", ["x", "y"]))  # the turn's clarify tool, still waiting
-    wait_for(lambda: len(cli._clarify_line._line) == 2)
+    wait_until(lambda: len(cli._clarify_line._line) == 2)
     answer("blue")
     command.join(5)
-    wait_for(lambda: shown() == "MAIN_Q")
+    wait_until(lambda: shown() == "MAIN_Q")
     answer("y")
-    wait_for(lambda: "srq-main" in replies)
+    wait_until(lambda: "srq-main" in replies)
     turn_done.set()
     assert replies["srq-side"] == {"answers": {"q0": "blue"}, "outcome": "submitted"}
     assert replies["srq-main"] == {"answers": {"q0": "y"}, "outcome": "submitted"}

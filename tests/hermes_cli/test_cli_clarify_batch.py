@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, patch
 from cli import HermesCLI
 from hermes_cli.cli_modal_mixin import ClarifyLine
 from agent.i18n import t
+from tests.waiting import wait_until
 
 
 def _make_cli_stub():
@@ -428,13 +429,6 @@ def _ask_on_thread(cli, questions):
     return thread, result
 
 
-def _wait_for(predicate):
-    deadline = time.time() + 2
-    while not predicate() and time.time() < deadline:
-        time.sleep(0.01)
-    assert predicate()
-
-
 def _second_asked(cli):
     """The second asker reached the panel: queued behind the first, or (the bug) painted over it."""
     return len(cli._clarify_line._line) == 2 or cli._clarify_state["question"] != "Plugin pick?"
@@ -447,13 +441,13 @@ class TestConcurrentAskers:
     def test_two_askers_are_answered_in_order(self):
         cli = _make_cli_stub()
         first, first_result = _ask_on_thread(cli, [_q(0, "Plugin pick?", ["a", "b"])])
-        _wait_for(lambda: cli._clarify_state is not None)
+        wait_until(lambda: cli._clarify_state is not None)
         second, second_result = _ask_on_thread(cli, [_q(0, "Turn pick?", ["x", "y"])])
-        _wait_for(lambda: _second_asked(cli))
+        wait_until(lambda: _second_asked(cli))
         assert cli._clarify_state["question"] == "Plugin pick?"
         cli._clarify_batch_enter(cli._clarify_state)
         first.join(2)
-        _wait_for(lambda: cli._clarify_state is not None and cli._clarify_state["question"] == "Turn pick?")
+        wait_until(lambda: cli._clarify_state is not None and cli._clarify_state["question"] == "Turn pick?")
         cli._clarify_state["selected"] = 1
         cli._clarify_batch_enter(cli._clarify_state)
         second.join(2)
@@ -463,9 +457,9 @@ class TestConcurrentAskers:
     def test_withdrawing_the_waiting_question_leaves_the_shown_one_open(self):
         cli = _make_cli_stub()
         first, first_result = _ask_on_thread(cli, [_q(0, "Plugin pick?", ["a", "b"])])
-        _wait_for(lambda: cli._clarify_state is not None)
+        wait_until(lambda: cli._clarify_state is not None)
         second, second_result = _ask_on_thread(cli, [_q(0, "Turn pick?", ["x", "y"])])
-        _wait_for(lambda: _second_asked(cli))
+        wait_until(lambda: _second_asked(cli))
         cli._withdraw_gateway_modal("clarify", owner=second.ident)  # another viewer answered the turn's
         second.join(2)
         assert second_result == {"answers": {}, "outcome": "cancelled"}

@@ -296,8 +296,10 @@ def refuse_non_ascii_config_sets(
 ) -> None:
     """:func:`refuse_non_ascii_config_credentials` for a keyed write (``write_config_keys``):
     the dotted ``sets`` are checked as the nested document they write."""
-    if not any(isinstance(v, str) and not v.isascii() for v in sets.values()):
-        return  # nothing non-ASCII; skip the import and the old-file read
+    # Control characters are ASCII but just as unsendable as U+2026, so the fast path must
+    # ask the header check, not ``str.isascii()``.
+    if not any(isinstance(v, str) and _header_unsafe_char(v) is not None for v in sets.values()):
+        return  # header-safe values only; skip the import and the old-file read
     from hermes_cli.config import _split_key_path
 
     doc: dict[str, Any] = {}

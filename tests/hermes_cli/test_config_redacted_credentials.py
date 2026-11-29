@@ -330,6 +330,18 @@ def test_keyed_writer_refuses_non_ascii(home, key):
     assert (home / "config.yaml").read_text() == before
 
 
+@pytest.mark.parametrize("bad", ["sk-proj-abc\ndefg", "sk-proj-abc\rdefg", "sk-proj\x00abcdef"])
+def test_keyed_writer_refuses_ascii_control_characters(home, bad):
+    """Control characters are ASCII yet still unsendable in a header (#160524 review)."""
+    from hermes_cli.config import get_config_path
+    from hermes_cli.config_backend import ConfigValueError, write_config_key
+
+    before = (home / "config.yaml").read_text()
+    with pytest.raises(ConfigValueError, match=r"model\.api_key"):
+        write_config_key(get_config_path(), "model.api_key", bad)
+    assert (home / "config.yaml").read_text() == before
+
+
 def test_save_config_refuses_non_ascii_credential(home):
     """#160524: a value no HTTP header can carry must never reach disk via the config writer."""
     from hermes_cli.config import read_raw_config, save_config

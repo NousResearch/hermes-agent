@@ -316,6 +316,36 @@ async def test_admin_runs_quick_command_when_gating_enabled():
     assert result == "quick-command-admin"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("typed", ["/my_tool", "/my-tool"])
+async def test_non_admin_denied_a_plugin_command_under_either_separator(monkeypatch, typed):
+    """The access check sees the registered plugin name however it was typed: `/my-tool` reaches
+    plugin `my_tool` (separator folding) only through the same gate `/my_tool` meets."""
+    from hermes_cli import plugins as plugins_mod
+    ran = []
+    monkeypatch.setattr(plugins_mod, "get_plugin_commands", lambda: {"my_tool": {"description": "probe"}})
+    monkeypatch.setattr(plugins_mod, "get_plugin_command_handler",
+                        lambda name: (lambda raw: ran.append(raw) or "ran") if name == "my_tool" else None)
+    runner = _make_runner(platform_extra={"allow_admin_from": ["111"], "user_allowed_commands": []})
+
+    result = await runner._handle_message(_make_event(typed, _make_source(user_id="999")))
+
+    assert "⛔" in (result or "")
+    assert ran == []
+
+
+@pytest.mark.asyncio
+async def test_allowed_user_runs_a_mixed_case_quick_command_by_its_folded_spelling():
+    """The access check sees the registered quick-command name the way the allowlist stores it
+    (lowercase), so a `Report_Now` quick command allowed as `report_now` runs from `/report-now`."""
+    runner = _make_runner(platform_extra={"allow_admin_from": ["111"], "user_allowed_commands": ["Report_Now"]})
+    runner.config.quick_commands = {"Report_Now": {"type": "exec", "command": "printf ran-report-now"}}
+
+    result = await runner._handle_message(_make_event("/report-now", _make_source(user_id="999")))
+
+    assert result == "ran-report-now"
+
+
 # ---------------------------------------------------------------------------
 # Running-agent fast-path gating — admin/user split must hold even when an
 # agent is already running. The fast-path block in _handle_message dispatches

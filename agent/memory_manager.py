@@ -20,13 +20,14 @@ from typing import Any, Callable, Dict, List, Optional
 from agent.redact import redact_for_egress
 
 from agent.memory_caller_scope import bound_scope, caller_scope, claim_instance, in_owner_home, refused_tool_message
-# Moved to agent.memory_context / agent.memory_manager_tools; still importable here because agent.memory_manager is a public
+# Moved to agent.memory_context / agent.memory_manager_tools / session_rules.turns; still importable here because agent.memory_manager is a public
 # module for plugins (hermes_cli/data/plugin_api.json).
-from agent.memory_context import StreamingContextScrubber, build_memory_context_block, sanitize_context
+from agent.memory_context import StreamingContextScrubber, build_memory_context_block
+from session_rules.turns import sanitize_context
 from agent.memory_manager_tools import (inject_memory_provider_tools, memory_provider_tools_enabled,
                                         memory_provider_tools_exposed, normalize_tool_schema)
 from agent.memory_provider import MemoryProvider, PRE_COMPRESS_CHECKPOINT_API_VERSION, ctx_bound, spawn_context_thread
-from agent.skill_commands import extract_user_instruction_from_skill_message
+from session_rules.turns import extract_user_instruction_from_skill_message
 from hermes_constants import hermes_home_key
 from tools.hook_output_spill import get_spill_config, spill_if_oversized
 from tools.registry import tool_error
@@ -136,11 +137,36 @@ def _redact_for_provider(*values: Any, urls: bool = True) -> Any:
     return scrubbed[0] if len(scrubbed) == 1 else tuple(scrubbed)
 
 
-def _redact_messages_for_egress(messages: Optional[list[Any]]) -> Optional[list[Any]]:
-    """Scrubbed copies of whole transcript rows for a provider; a ``pre_llm_call`` veto's typed text
-    (display-only metadata) never leaves the host."""
+def _without_provider_invisible_display_data(messages: Any) -> Any:
+    """Copies of transcript rows without display-only text that must stay on the host."""
     from agent.message_metadata import without_withheld_prompts
-    return None if messages is None else list(_redact_for_provider(without_withheld_prompts(messages)))
+
+    rows = without_withheld_prompts(messages)
+    if not isinstance(rows, list):
+        return rows
+    return [
+        {
+            **row,
+            "display_metadata": {
+                key: value
+                for key, value in row["display_metadata"].items()
+                if key not in {"display_text", "plugin_card"}
+            },
+        }
+        if (
+            isinstance(row, dict)
+            and isinstance(row.get("display_metadata"), dict)
+        )
+        else row
+        for row in rows
+    ]
+
+
+def _redact_messages_for_egress(messages: Optional[list[Any]]) -> Optional[list[Any]]:
+    """Scrubbed copies of whole transcript rows safe to hand to a memory provider."""
+    if messages is None:
+        return None
+    return list(_redact_for_provider(_without_provider_invisible_display_data(messages)))
 
 
 class _StuckCallGate:
@@ -734,9 +760,10 @@ class MemoryManager:
             return ""
         parts = []
         checkpoint_succeeded = False
-        from agent.message_metadata import without_withheld_prompts
         messages, evidence_messages = _redact_for_provider(
-            without_withheld_prompts(messages or []), without_withheld_prompts(evidence_messages))
+            _without_provider_invisible_display_data(messages or []),
+            _without_provider_invisible_display_data(evidence_messages),
+        )
         for provider in self._providers:
             version = self._checkpoint_api_version(provider)
             if version is None:

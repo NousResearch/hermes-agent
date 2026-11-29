@@ -71,6 +71,39 @@ class CLIStatusBarMixin:
         """Higher is better (opposite of context %)."""
         return _threshold_style(cache_pct, ((70, "good"), (40, "warn")), "bad")
 
+    def _cache_segments(self, snapshot: dict, precision: int) -> list[tuple[str, str, str]]:
+        """``(field, style, text)`` for the cache hit rate and the prompt cache's live/cold state, each when known."""
+        segments = []
+        if cache := self._cache_hit_rate(snapshot, precision=precision):
+            segments.append(("cache_hit", self._cache_hit_rate_style(cache[0]), cache[1]))
+        if state := self._prompt_cache_state(snapshot):
+            segments.append(("cache_state", *state))
+        return segments
+
+    def _prompt_cache_state(self, snapshot: dict) -> tuple[str, str] | None:
+        """``(style, "● live")`` before the gateway's prompt cache goes cold, ``"○ cold"`` after; None
+        while unknown. The idle bar repaints only on input, so a live state arms one repaint at its end."""
+        warm_until = snapshot.get("prompt_cache_warm_until")
+        if not isinstance(warm_until, (int, float)) or isinstance(warm_until, bool):
+            return None
+        if time.time() < warm_until:
+            self._arm_cache_repaint(float(warm_until))
+            return "class:status-bar-good", t("cli.status_bar.cache_live")
+        return "class:status-bar-warn", t("cli.status_bar.cache_cold")
+
+    def _arm_cache_repaint(self, warm_until: float) -> None:
+        """One repaint just past ``warm_until``, so the bar turns cold on time; a keep-alive's later deadline is
+        read on that repaint and re-arms. A new deadline replaces the pending timer: one sleeping thread at most."""
+        app = getattr(self, "_app", None)
+        if app is None or getattr(self, "_cache_repaint_at", None) == warm_until:
+            return
+        self._cache_repaint_at = warm_until
+        if (pending := getattr(self, "_cache_repaint_timer", None)) is not None:
+            pending.cancel()
+        timer = self._cache_repaint_timer = threading.Timer(max(0.0, warm_until - time.time()) + 0.5, app.invalidate)
+        timer.daemon = True
+        timer.start()
+
     @staticmethod
     def _battery_status_style(category: str) -> str:
         return {
@@ -219,6 +252,7 @@ class CLIStatusBarMixin:
                 prompt_start, getattr(self, "_prompt_duration", 0.0), live=turn_live),
             "idle_since": self._format_idle_since(
                 getattr(self, "_last_turn_finished_at", None), turn_live=turn_live),
+            "prompt_cache_warm_until": getattr(agent, "prompt_cache_warm_until", None),
             "context_tokens": 0,
             "context_length": None,
             "context_percent": None,
@@ -996,7 +1030,7 @@ class CLIStatusBarMixin:
         """Visible status-bar fields from ``display.status_bar.fields`` (module-level
         ``CLI_CONFIG``; no per-render YAML parse). ``None`` = not customized, show everything.
 
-        Fields: model, context_detail, context_pct, cache_hit, latency, tps, compressions,
+        Fields: model, context_detail, context_pct, cache_hit, cache_state, latency, tps, compressions,
         bg_tasks, bg_processes, bg_subagents, goal, git_branch (opt-in only), duration,
         prompt_elapsed, idle_since, focus, yolo, stash, battery, title, total_tokens
         (opt-in only). Order is fixed; the config controls visibility only.
@@ -1072,9 +1106,8 @@ class CLIStatusBarMixin:
                     ])
                 else:
                     segs.append([(bar_style, percent_label)])
-            cache = self._cache_hit_rate(snapshot, precision=1 if wide else 0)
-            if cache:
-                add("cache_hit", self._cache_hit_rate_style(cache[0]), cache[1])
+            for name, style, text in self._cache_segments(snapshot, precision=1 if wide else 0):
+                add(name, style, text)
             if wide:
                 for name, key, glyph in (
                     ("latency", "avg_latency_label", "◷"), ("tps", "avg_velocity_label", "↑")):

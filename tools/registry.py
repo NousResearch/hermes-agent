@@ -241,6 +241,9 @@ class ToolEntry:
     # its own arguments and config. The executor floors its generic tool deadline by this so a
     # tool's own timeout is the one that fires — see get_deadline_floor.
     deadline_floor: Optional[Callable] = None
+    # Platforms a plugin tool's toolset defaults on for (empty: every platform). On the entry so the
+    # restore path brings it back with the handler it was registered with.
+    default_platforms: frozenset = frozenset()
 
 
 class _PluginOverridePolicy:
@@ -844,7 +847,7 @@ class ToolRegistry:
         dynamic_schema_overrides: Callable | None = None, override: bool = False,
         scope: Optional[str] = None, execution_timeout: float | None = None,
         compat_args: Iterable[str] = (), self_checked_args: Iterable[str] = (),
-        deadline_floor: Callable | None = None):
+        deadline_floor: Callable | None = None, default_platforms: Iterable[str] = ()):
         """Register a tool (called at import time by each tool file). ``override=True`` is an
         explicit opt-in for plugins replacing a built-in implementation (e.g. a headed-Chrome
         browser backend); without it, cross-toolset shadowing is rejected."""
@@ -911,7 +914,7 @@ class ToolRegistry:
                 max_result_size_chars=max_result_size_chars, execution_timeout=execution_timeout,
                 dynamic_schema_overrides=dynamic_schema_overrides, compat_args=frozenset(compat_args),
                 self_checked_args=frozenset(self_checked_args),
-                deadline_floor=deadline_floor)
+                deadline_floor=deadline_floor, default_platforms=frozenset(map(str, default_platforms)))
             self._generation += 1
 
     def deregister(self, name: str, *, scope: Optional[str] = None) -> None:
@@ -1027,21 +1030,31 @@ class ToolRegistry:
                 if not quiet:
                     logger.debug("Tool %s unavailable (check failed)", name)
                 continue
-            schema_with_name = {**entry.schema, "name": entry.name}
-            # Runtime-dynamic overrides (e.g. delegate_task limits); the caller's memo is
-            # keyed on config.yaml mtime+size, so config changes invalidate it automatically.
-            if entry.dynamic_schema_overrides is not None:
-                try:
-                    overrides = entry.dynamic_schema_overrides()
-                except Exception as exc:
-                    overrides = None
-                    logger.warning(
-                        "dynamic_schema_overrides for tool %s raised %s; using static schema",
-                        name, exc)
-                if isinstance(overrides, dict):
-                    schema_with_name.update(overrides)
-            result.append({"type": "function", "function": schema_with_name})
+            result.append(self._definition(entry))
         return result
+
+    def definition_for(self, name: str) -> Optional[dict]:
+        """``name``'s definition as ``get_definitions`` builds it (runtime overrides applied), without the
+        ``check_fn`` gate: for a tool a session already carries whose probe fails in this process."""
+        entry = self.get_entry(name)
+        return self._definition(entry) if entry else None
+
+    @staticmethod
+    def _definition(entry) -> dict:
+        schema_with_name = {**entry.schema, "name": entry.name}
+        # Runtime-dynamic overrides (e.g. delegate_task limits); the caller's memo is
+        # keyed on config.yaml mtime+size, so config changes invalidate it automatically.
+        if entry.dynamic_schema_overrides is not None:
+            try:
+                overrides = entry.dynamic_schema_overrides()
+            except Exception as exc:
+                overrides = None
+                logger.warning(
+                    "dynamic_schema_overrides for tool %s raised %s; using static schema",
+                    entry.name, exc, exc_info=True)
+            if isinstance(overrides, dict):
+                schema_with_name.update(overrides)
+        return {"type": "function", "function": schema_with_name}
 
     # ---- Dispatch ----------------------------------------------------
 
@@ -1092,7 +1105,8 @@ class ToolRegistry:
             # exc_info already renders the exception, so keep the message copy bounded.
             logger.exception("Tool %s dispatch error: %s", name, _bound_error_text(str(e)))
             # Sanitize so framing tokens/CDATA/fences in exception text aren't structural noise.
-            raw = f"Tool execution failed: {type(e).__name__}: {e}"
+            from storage_user_copy import error_type_name
+            raw = f"Tool execution failed: {error_type_name(e)}: {e}"
             try:
                 from model_tools import _sanitize_tool_error
                 sanitized = _sanitize_tool_error(raw)

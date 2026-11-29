@@ -1870,15 +1870,34 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             })
         await self._emit_platform_event("thread_renamed", _build)
 
-    async def _cancel_bot_task(self) -> None:
-        """Cancel and await the background client.start() task, if running."""
-        if self._bot_task and not self._bot_task.done():
-            self._bot_task.cancel()
-            try:
-                await self._bot_task
-            except (asyncio.CancelledError, Exception):
-                pass
+    async def _cancel_bot_task(self, timeout: float = 5.0) -> None:
+        """Cancel and bound-await the background client.start() task, if running (#142670)."""
+        task = self._bot_task
         self._bot_task = None
+        if not task or task.done():
+            return
+        task.cancel()
+        done, _pending = await asyncio.wait({task}, timeout=timeout)
+        if task in done:
+            if not task.cancelled():
+                try:
+                    task.exception()
+                except Exception:
+                    pass
+            return
+        logger.warning(
+            "[Discord] client.start() task did not exit within %.1fs during cancel; detaching",
+            timeout,
+        )
+
+        def _drain(t: asyncio.Task) -> None:
+            if not t.cancelled():
+                try:
+                    t.exception()
+                except Exception:
+                    pass
+
+        task.add_done_callback(_drain)
 
     def _start_liveness_probe(self) -> None:
         """Start the periodic Gateway WS health probe (REST success doesn't prove event delivery)."""

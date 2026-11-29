@@ -340,7 +340,7 @@ def adopt_untracked_compression(holder, *, epoch, session_id, expected):
     holder._execute_write(write)
 
 
-def reset_local_target(holder, *, epoch, parent_session_id, entry):
+def reset_local_target(holder, *, epoch, parent_session_id, entry, carryover=None):
     from ..conversation._store.compression import _publish_child_session_row
     from ..conversation._store.local import POLICY_PREFIX
     from ..conversation._store.local_lineage import advance_local_target, validate_local_lineage
@@ -365,6 +365,13 @@ def reset_local_target(holder, *, epoch, parent_session_id, entry):
             child_session_id=entry['session_id'], source=policy['source'], model=policy['model'],
             model_config={'_reset_from': parent_session_id}, system_prompt=None,
             cwd=policy['cwd'], profile_name=parent['profile_name'])
+        if carryover is not None:
+            from ..conversation.messages import _message_dict
+            from ..conversation._store.messages import _bump_session_counters, _insert_message_rows
+            target_id = entry['session_id']
+            message = _message_dict(carryover)
+            inserted, tool_calls = _insert_message_rows(holder, conn, target_id, [message])
+            _bump_session_counters(conn, target_id, inserted, tool_calls, unit=True)
         conn.execute("UPDATE sessions SET ended_at=?,end_reason='session_reset' WHERE id=?",
                      (time.time(), parent_session_id))
         _bump_conversation_generation(holder, conn, parent_session_id, 'session_reset')

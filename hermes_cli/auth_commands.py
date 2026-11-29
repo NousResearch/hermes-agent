@@ -491,6 +491,16 @@ def _add_api_key_credential(args, provider: str, pool) -> PooledCredential:
 
 def auth_add_command(args) -> None:
     provider = _typed_provider(getattr(args, "provider", ""))
+    if provider == "qwen-oauth":
+        # Qwen Portal OAuth was discontinued on 2026-04-15 and the portal no longer
+        # exists; the current Qwen CLI login is the Qwen Plus subscription. Adding
+        # "qwen-oauth" therefore adds the living subscription credential (same CLI
+        # auth, working inference endpoint) instead of the retired portal login.
+        from hermes_cli.auth_qwen import QWEN_OAUTH_DISCONTINUED
+        print(QWEN_OAUTH_DISCONTINUED)
+        print("Adding the Qwen CLI login (qwen-subscription) instead.")
+        provider = "qwen-subscription"
+        args.provider = "qwen-subscription"
     if dispatch_plugin_auth("add", args, provider):
         return
     configured_provider = _configured_provider_entry(provider)

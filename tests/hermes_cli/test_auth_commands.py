@@ -1443,3 +1443,52 @@ def test_auth_list_shows_a_signed_out_login_as_out_of_rotation(tmp_path, monkeyp
     lines = {line.split()[1]: line for line in capsys.readouterr().out.splitlines() if line.strip().startswith("#")}
     assert "signed out" in lines["work"] and "left rotation" in lines["work"]
     assert "signed out" not in lines["home"]
+
+
+def test_auth_add_qwen_oauth_redirects_to_subscription(tmp_path, monkeypatch, capsys):
+    """#156945: `hermes auth add qwen-oauth` can never succeed via the retired
+    portal. It now adds the living Qwen CLI (subscription) credential instead,
+    under the qwen-subscription pool key that runtime resolution actually uses."""
+    hermes_home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    _write_auth_store(tmp_path, {"version": 1, "providers": {}})
+
+    creds = {
+        "api_key": "***",
+        "base_url": "https://api.qwen.ai/compatible-mode/v1",
+        "expires_at_ms": 1795983055448,
+        "source": "qwen-cli-subscription",
+    }
+    monkeypatch.setattr(
+        "hermes_cli.auth.resolve_qwen_subscription_runtime_credentials",
+        lambda *a, **k: dict(creds),
+    )
+    monkeypatch.setattr(
+        "hermes_cli.auth_qwen_subscription._mark_qwen_subscription_active",
+        lambda *a, **k: None,
+    )
+
+    from hermes_cli.auth_commands import auth_add_command
+
+    args = type("Args", (), {
+        "provider": "qwen-oauth", "auth_type": "oauth", "label": None,
+        "priority": None, "timeout": None, "no_browser": True,
+    })()
+    auth_add_command(args)
+
+    out = capsys.readouterr().out
+    assert "discontinued on 2026-04-15" in out
+    assert "Adding the Qwen CLI login (qwen-subscription) instead." in out
+    assert args.provider == "qwen-subscription"
+
+    payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))
+    pool = payload["credential_pool"]
+    assert "qwen-oauth" not in pool
+    entry = pool["qwen-subscription"][0]
+    assert entry["base_url"] == "https://api.qwen.ai/compatible-mode/v1"
+    assert entry["source"] == "qwen-cli-subscription"
+    assert entry["auth_type"] == "oauth"
+    # The CLI owns the grant: the pool borrows it, fingerprinting the secret on
+    # disk rather than duplicating the raw token (borrowed-credential convention).
+    assert "access_token" not in entry
+    assert entry.get("secret_fingerprint")

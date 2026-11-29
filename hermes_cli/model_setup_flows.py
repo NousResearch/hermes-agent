@@ -423,33 +423,17 @@ def _model_flow_xai_oauth(_config, current_model="", *, args=None):
                              f"Default model set to: {selected} (via xAI Grok OAuth — SuperGrok / Premium+)")
 
 
-def _model_flow_qwen_oauth(_config, current_model=""):
-    """Qwen OAuth provider: reuse local Qwen CLI login, then pick model."""
-    from hermes_cli.main_provider_setup import _DEFAULT_QWEN_PORTAL_MODELS
-    from hermes_cli.auth import (
-        get_qwen_auth_status, resolve_qwen_runtime_credentials, _prompt_model_selection, DEFAULT_QWEN_BASE_URL)
+def _model_flow_qwen_oauth(_config, current_model="", *, args=None):
+    """Qwen OAuth menu entry → the living Qwen CLI (subscription) login.
+
+    Qwen Portal OAuth was discontinued on 2026-04-15 and the portal no longer
+    exists; the current Qwen CLI signs in via the subscription device flow.
+    This entry therefore routes straight to that login rather than consulting
+    the retired ``oauth_creds.json`` portal credentials.
+    """
     from hermes_cli.auth_qwen import QWEN_OAUTH_DISCONTINUED
-    from hermes_cli.models import fetch_api_models
-    status = get_qwen_auth_status()
-    if not status.get("logged_in"):
-        error = status.get("error") or ""
-        _say("Qwen OAuth credentials unavailable.",
-             *([f"Expected credentials file: {status.get('auth_file')}"] if status.get("auth_file") else []),
-             *([f"Error: {error}"] if error else []),
-             *([] if QWEN_OAUTH_DISCONTINUED in error else [QWEN_OAUTH_DISCONTINUED]))
-        return
-
-    # Try live model discovery, fall back to curated list.
-    models = None
-    with contextlib.suppress(Exception):
-        creds = resolve_qwen_runtime_credentials(refresh_if_expiring=True)
-        models = fetch_api_models(creds["api_key"], creds["base_url"])
-    if not models:
-        models = list(_DEFAULT_QWEN_PORTAL_MODELS)
-
-    default = current_model or (models[0] if models else "qwen3-coder-plus")
-    selected = _prompt_model_selection(models, current_model=default, confirm_provider="qwen-oauth", confirm_base_url=DEFAULT_QWEN_BASE_URL)
-    _activate_provider_model(selected, "qwen-oauth", DEFAULT_QWEN_BASE_URL, f"Default model set to: {selected} (via Qwen OAuth)")
+    _say(QWEN_OAUTH_DISCONTINUED, "Using the Qwen CLI login (Qwen Plus subscription).")
+    return _model_flow_qwen_subscription(_config, current_model, args=args)
 
 
 def _model_flow_qwen_subscription(_config, current_model="", *, args=None):

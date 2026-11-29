@@ -167,7 +167,10 @@ export const koOverrides = {
           blurb: '이 프로필에서 켤 수 있는 나머지 전부입니다.'
         }
       }
-    }
+    },
+    mostUsed: '가장 많이 사용',
+    updateAvailable: '업데이트',
+    updatesAvailable: count => `업데이트 · ${count}`
   },
 
   connectorsPage: {
@@ -820,7 +823,9 @@ export const koOverrides = {
       liveEndedClosed: '서비스가 실시간 음성 세션을 닫았습니다.',
       liveError: '실시간 음성',
       liveDelegationFailed: '요청을 Hermes에 넘기지 못했습니다',
-      liveUnavailable: reason => `GPT-Live 음성 대화를 사용할 수 없습니다: ${reason}. 대신 음성 인식을 사용합니다.`
+      liveUnavailable: reason => `GPT-Live 음성 대화를 사용할 수 없습니다: ${reason}. 대신 음성 인식을 사용합니다.`,
+      microphoneNeedsHttps:
+        '마이크는 보안 연결이 필요합니다. 사용하려면 웹앱을 HTTPS로 열거나 127.0.0.1로 연결되는 SSH 터널을 통해 여세요.'
     },
     native: {
       approvalTitle: '승인 필요',
@@ -835,7 +840,15 @@ export const koOverrides = {
       turnErrorTitle: '턴 실패',
       backgroundDoneTitle: '백그라운드 작업 완료',
       backgroundFailedTitle: '백그라운드 작업 실패',
-      creditsTitle: '크레딧'
+      creditsTitle: '크레딧',
+      accessReadBody: folder => `읽기 전용: ${folder}`,
+      accessReadWriteBody: folder => `읽기 및 쓰기: ${folder}`,
+      accessTitle: '폴더 접근 필요',
+      accessTitleNamed: session => `폴더 접근 필요 — ${session}`,
+      allowAction: '허용',
+      denyAction: '거부',
+      networkTitle: '웹사이트 접근 필요',
+      networkTitleNamed: session => `웹사이트 접근 필요 — ${session}`
     }
   },
 
@@ -929,8 +942,11 @@ export const koOverrides = {
         '/import는 게이트웨이 호스트에 프로필을 설치하며, 그 호스트는 이 컴퓨터가 아닙니다. 해당 호스트에서 `hermes profile import <archive>`를 실행하세요.',
       timestampsUsage: '사용법: /timestamps [on|off|status]',
       timestampsOn: '타임스탬프: 켜짐(이 창에만 적용. 유지하려면 config.yaml에서 display.timestamps를 설정하세요)',
-      timestampsOff: '타임스탬프: 꺼짐(이 창에만 적용. 유지하려면 config.yaml에서 display.timestamps를 설정하세요)'
-    }
+      timestampsOff: '타임스탬프: 꺼짐(이 창에만 적용. 유지하려면 config.yaml에서 display.timestamps를 설정하세요)',
+      backupUsage: '사용법: /backup export [profile] | /backup import — /backup snapshot은 터미널에서 실행됩니다'
+    },
+    restoredDraftAttachmentsDropped:
+      '보내지 않은 메시지의 첨부 파일은 복원되지 않았습니다. 보내기 전에 다시 첨부하세요.'
   },
   keepAwakeOffer: {
     title: 'Hermes가 작업하는 동안 컴퓨터가 절전 상태로 들어갔습니다',
@@ -1223,15 +1239,16 @@ export const koOverrides = {
       billing: '결제',
       notifications: '알림',
       vault: '비밀번호와 로그인',
-      plugins: '플러그인'
+      plugins: '플러그인',
+      backup: '백업 및 전송',
+      backupOnly: '백업'
     },
     plugins: {
       title: '데스크톱 플러그인',
       openFolder: '데스크톱 플러그인 폴더 열기',
       rescan: '재검색',
       reveal: '파일 관리자에서 보기',
-      enable: '활성화',
-      disable: '비활성화',
+
       failed: '실패',
       kinds: { bundled: '내장', disk: '디스크', runtime: '런타임' },
       installModal: {
@@ -1293,7 +1310,18 @@ export const koOverrides = {
           'Hermes가 설치 결과를 기다리지 않고 중단했지만, 플러그인은 아직 설치 중일 수 있습니다. 이 창을 닫고 플러그인에서 재검색을 실행한 뒤 다시 설치하세요.',
         desktopFailed: '데스크톱 플러그인 설치 실패',
         missingEnv: (name, vars) =>
-          `${name}이(가) 설치되었지만 동작하려면 키가 필요합니다: ${vars}. 지금 추가하지 않으면 이 플러그인의 도구가 실패합니다.`
+          `${name}이(가) 설치되었지만 동작하려면 키가 필요합니다: ${vars}. 지금 추가하지 않으면 이 플러그인의 도구가 실패합니다.`,
+        installAnyway: '그래도 설치',
+        legacyBackendConfirm:
+          '이 백엔드는 앱보다 오래된 버전이라, 검토한 버전이 그대로 설치된다고 보장할 수 없습니다. 그동안 저장소가 바뀌었다면 더 새로운 버전이 설치됩니다. 보장을 받으려면 백엔드를 업데이트하세요.',
+        partialInstall: sha =>
+          sha
+            ? `플러그인이 일부만 설치되었습니다: 에이전트 부분은 설치되었지만(커밋 ${sha}), 검토한 뒤 저장소가 바뀌어 데스크톱 부분은 따라가지 못했습니다. 고급에서 강제 재설치를 켜면 두 부분을 표시된 버전으로 교체하고, 취소하면 에이전트 부분만 유지합니다.`
+            : '플러그인이 일부만 설치되었습니다: 에이전트 부분은 설치되었지만, 검토한 뒤 저장소가 바뀌어 데스크톱 부분은 따라가지 못했습니다. 고급에서 강제 재설치를 켜면 두 부분을 표시된 버전으로 교체하고, 취소하면 에이전트 부분만 유지합니다.',
+        sourceMoved: sha =>
+          sha
+            ? `검토한 뒤 저장소가 바뀌었습니다. 설치하기 전에 새 버전(커밋 ${sha})을 검토하세요.`
+            : '검토한 뒤 저장소가 바뀌었습니다. 새 버전을 읽는 중…'
       }
     },
     vault: {
@@ -1418,7 +1446,31 @@ export const koOverrides = {
         '완료·호출어·사고 중에 자동으로 나는 신호음, 햅틱 피드백, OS 알림 소리를 끕니다. 소리 미리듣기와 음성 답변은 그대로 재생됩니다.',
       completionSoundTitle: '완료 소리',
       completionSoundDesc: '에이전트 턴이 끝날 때 재생됩니다. 프리셋을 고르고 여기서 미리 들어보세요.',
-      completionSoundPreview: '미리 듣기'
+      completionSoundPreview: '미리 듣기',
+      browserPermission: {
+        allow: '허용',
+        states: {
+          default: '탭이 백그라운드에 있을 때 이 브라우저에서 알림을 표시합니다. 허용하기 전에는 탭 제목만 깜박입니다.',
+          denied: '이 브라우저의 사이트 설정에서 차단되었습니다. 탭 제목은 계속 깜박입니다.',
+          granted: '허용됨. 이 탭이 백그라운드에 있을 때 알림이 표시되며 탭 제목도 깜박입니다.',
+          insecure: 'Tailscale serve 같은 HTTPS가 필요합니다. 일반 HTTP에서는 탭 제목만 계속 깜박입니다.',
+          unsupported: '이 브라우저는 알림을 표시할 수 없습니다. 탭 제목은 계속 깜박입니다.'
+        },
+        title: '브라우저 알림'
+      },
+      phonePresence: {
+        description:
+          '이 창이 사용자가 자리에 있는지에 대해 Hermes에 알려 주는 내용입니다. 휴대폰 알림 플러그인이 이를 어떻게 처리할지 결정합니다.',
+        disconnected: '연결되지 않음.',
+        title: '휴대폰 알림을 위한 이 컴퓨터',
+        unsupported: '이 백엔드의 활동은 휴대폰 알림에 영향을 주지 않습니다.',
+        watchingComputer: time =>
+          `이 창에서 대화가 열려 있는 동안 Hermes는 이 컴퓨터를 마지막으로 사용한 시점을 전달받습니다. 마지막 입력: ${time} 전.`,
+        watchingWindow: time =>
+          `이 창에서 대화가 열려 있는 동안 Hermes는 이 창을 마지막으로 사용한 시점을 전달받습니다. 마지막 입력: ${time} 전.`,
+        watchingWindowNoInput:
+          '이 창에서 대화가 열려 있는 동안 Hermes는 이 창을 마지막으로 사용한 시점을 전달받습니다. 아직 입력이 없습니다.'
+      }
     },
     sections: {
       model: '모델',
@@ -2041,7 +2093,10 @@ export const koOverrides = {
       voiceShortcutHintTitle: '음성 녹음 단축키 안내',
       voiceShortcutHintDesc:
         '음성 녹음 단축키는 설정 → 키보드 단축키("음성 대화 시작 / 중지")에서 지정합니다. voice.record_key 설정값은 CLI와 TUI에만 적용됩니다.',
-      showOptions: '옵션 보기'
+      showOptions: '옵션 보기',
+      desktopReadAloudDesc:
+        '완료된 답변을 데스크톱에서 소리 내어 읽습니다. 입력창의 버튼과 같은 스위치이며, 열려 있는 모든 창에 적용되고, 끄면 답변 읽기가 문장 도중에도 멈춥니다. 아래의 “응답 소리 내어 읽기”는 메시징과 CLI용입니다.',
+      desktopReadAloudTitle: '이 앱에서 답변 소리 내어 읽기'
     },
     hudModifier: {
       title: '탭하여 HUD 불러오기',
@@ -2228,7 +2283,15 @@ export const koOverrides = {
         noLan: '이 컴퓨터에는 다른 기기가 접속할 수 있는 네트워크 주소가 없습니다.',
         modePublic: '내 URL',
         modePublicDetail: port =>
-          `이미 운영 중인 HTTPS 주소(Tailscale Serve나 터널 등)로, http://127.0.0.1:${port}(으)로 전달합니다.`
+          `이미 운영 중인 HTTPS 주소(Tailscale Serve나 터널 등)로, http://127.0.0.1:${port}(으)로 전달합니다.`,
+        restartFailedBecause: reason => `게이트웨이를 다시 시작하지 못했습니다: ${reason}`,
+        startElapsed: time => `${time} 경과`,
+        startStages: {
+          building: '웹 앱을 빌드하는 중입니다. 몇 분 걸릴 수 있습니다.',
+          preparing: '웹 앱을 준비하는 중입니다. 빌드에 몇 분 걸릴 수 있습니다.',
+          registering: '이 주소에 대한 Nous 로그인을 설정하는 중입니다.',
+          restarting: '웹 앱을 제공하기 위해 게이트웨이를 다시 시작하는 중입니다.'
+        }
       },
       title: '게이트웨이 연결',
       envOverride: '환경 변수 재정의',
@@ -2376,7 +2439,15 @@ export const koOverrides = {
       sshErrUpdateRequired: '데스크톱 SSH로 연결하기 전에 원격 호스트의 Hermes를 업데이트하세요.',
       sshErrInteractiveAuth:
         'Tailscale SSH는 브라우저에서 대화형 확인이 필요합니다. 터미널에서 `ssh <host> true`를 실행해 확인을 마친 뒤 재시도하세요 — Hermes는 SSH를 비대화형으로 실행합니다.',
-      sshErrUnknown: 'SSH 연결에 실패했습니다.'
+      sshErrUnknown: 'SSH 연결에 실패했습니다.',
+      webappOauthPaste: {
+        description:
+          '로그인 탭이 열리지 않는 주소에서 끝났다면(이 브라우저가 게이트웨이 컴퓨터에 있지 않은 경우) 그 주소를 여기에 붙여넣으세요.',
+        failed: '로그인을 완료하지 못했습니다',
+        finish: '완료',
+        placeholder: 'http://127.0.0.1:…/webapp/gateway-connections/oauth/callback?…',
+        title: '로그인 마무리'
+      }
     },
     keys: {
       loading: 'API 키와 자격 증명을 불러오는 중...',
@@ -2495,7 +2566,6 @@ export const koOverrides = {
       tasks: {
         vision: { label: '비전', hint: '이미지 분석' },
         compression: { label: '압축', hint: '컨텍스트 압축' },
-        skills_hub: { label: '스킬 허브', hint: '스킬 검색' },
         approval: { label: '승인', hint: '스마트 자동 승인' },
         mcp: { label: 'MCP', hint: 'MCP 도구 라우팅' },
         title_generation: { label: '제목 생성', hint: '세션 제목' },
@@ -2623,7 +2693,14 @@ export const koOverrides = {
           inactiveProfilesNoDefault:
             '프로필 경로가 서브에이전트마다 프로필을 고릅니다. 프로필을 고르지 않은 서브에이전트는 메인 에이전트의 모델을 씁니다.',
           inactivePlugin: label => `${label}이(가) 서브에이전트마다 모델을 정하므로 이 설정은 적용되지 않습니다.`,
-          useDefault: '기본으로 전환'
+          useDefault: '기본으로 전환',
+          daybreakHint: '이 경로에서만 안전장치를 줄인 OpenAI 신뢰 액세스입니다.',
+          daybreakLabel: 'Daybreak',
+          daybreakNeedsPlugin:
+            'Advanced Delegation 플러그인이 아직 Daybreak 경로를 지원하지 않습니다. 플러그인을 업데이트하거나 이 옵션을 끄세요.',
+          daybreakOff: '끔',
+          daybreakOn: '켬',
+          daybreakUnlisted: '이 모델은 계정의 Daybreak 목록에 없습니다. 끄거나 다른 모델을 선택하세요.'
         }
       }
     },
@@ -2753,7 +2830,9 @@ export const koOverrides = {
       deleteAction: '모델 삭제',
       deleteConfirm: model => `${model}을(를) 디스크에서 삭제할까요?`,
       deleted: model => `${model}을(를) 삭제했습니다.`,
-      deleteFailed: '삭제 실패'
+      deleteFailed: '삭제 실패',
+      updateSameBuildDetail: tag =>
+        `이제 Hermes가 llama.cpp ${tag} 버전을 실행에 필요한 파일과 함께 패키징합니다. 업데이트하면 엔진을 다시 내려받으며, 내려받는 동안에도 모델은 계속 동작합니다.`
     },
     billing: {
       perMonth: amount => `월 ${amount}`,
@@ -3083,7 +3162,7 @@ export const koOverrides = {
       loading: '보관된 세션을 불러오는 중…',
       archivedTitle: '보관된 세션',
       archivedIntro:
-        '보관된 대화는 사이드바에서 숨겨지지만 메시지는 모두 남습니다. 사이드바에서 Ctrl/⌘를 누른 채 대화를 클릭하면 보관됩니다.',
+        '보관된 대화는 사이드바에서 숨겨지지만 메시지는 모두 남습니다. 사이드바에서 Alt/⌥+Shift를 누른 채 대화를 클릭하면 보관됩니다.',
       emptyArchivedTitle: '보관된 항목 없음',
       emptyArchivedDesc: '대화를 보관하면 여기에 숨겨집니다.',
       unarchive: '보관 해제',
@@ -3099,7 +3178,8 @@ export const koOverrides = {
       autoArchiveFailed: '자동 보관 설정을 변경하지 못했습니다',
       defaultDirTitle: '기본 프로젝트 디렉터리',
       defaultDirDesc: '다른 곳을 고르지 않으면 새 세션이 이 폴더에서 시작합니다. 비워 두면 홈 디렉터리를 씁니다.',
-      defaultDirUpdated: '기본 프로젝트 디렉터리를 바꿨습니다 — 적용하려면 새 대화(Ctrl/⌘+N)를 시작하세요',
+      defaultDirUpdated: shortcut =>
+        `기본 프로젝트 디렉터리를 바꿨습니다 — 적용하려면 새 대화${shortcut ? `(${shortcut})` : ''}를 시작하세요`,
       defaultsTo: label => `기본값: ${label}.`,
       change: '변경',
       choose: '선택',
@@ -3223,8 +3303,102 @@ export const koOverrides = {
           dontShowAgain: '다시 보지 않기',
           notNow: '나중에',
           enable: '내 프로필 사용'
-        }
+        },
+        reimportSignins: '로그인 다시 가져오기',
+        signinsFailed: '앱 내 브라우저로 로그인 정보를 가져오지 못했습니다',
+        signinsImported: count => `브라우저 프로필의 쿠키 ${count}개로 앱 내 브라우저에 로그인했습니다.`,
+        signinsImportedTitle: '앱 내 브라우저 로그인',
+        signinsRemote:
+          '이 백엔드는 다른 컴퓨터에서 실행되므로 해당 브라우저 프로필을 앱 내 브라우저로 가져오지 않습니다.'
       }
+    },
+    backup: {
+      acknowledge: agent => `이 작업이 ${agent}의 내용을 대체한다는 점을 이해했습니다`,
+      backup: '백업',
+      backupCommand: '이 에이전트 백업',
+      backupFailed: '백업이 완료되지 않았습니다',
+      backupHelp:
+        '모든 것을 담은 파일 하나: 모든 프로필, 설정, 메모리, 스킬, 일정, 대화 기록, 키. 비공개로 보관하세요.',
+      backupKept: path => `에이전트의 ${path}에 보관됨`,
+      backupRunning: '백업하는 중…',
+      backupSaved: '저장됨.',
+      backupTitle: '이 에이전트 백업',
+      botNote: agent =>
+        `메시징 봇(Telegram, Discord 등)은 ${agent}에서 꺼진 상태로 넘어오므로 이 컴퓨터가 계속 응답합니다. 준비되면 메시징 페이지에서 전환하세요.`,
+      botsOff: (bots, agent) =>
+        `${agent}에서 꺼진 상태로 넘어온 봇: ${bots}. 준비되면 메시징 페이지에서 전환하세요(여기서는 끄고, 그쪽에서는 켭니다).`,
+      cancel: '취소',
+      chooseAgent: '대체할 클라우드 에이전트 선택',
+      confirmTitle: agent => `${agent}의 내용을 이 에이전트로 교체할까요?`,
+      doneHelp: agent => `이제 ${agent}에는 이 에이전트의 내용이 들어 있습니다.`,
+      doneTitle: '전송 완료',
+      down: '오프라인',
+      errorTitle: '전송이 중단되었습니다',
+      gatewayDown: agent =>
+        `파일은 도착했지만 ${agent} 재시작에 실패해 봇과 예약 작업이 실행되지 않습니다. Hermes Cloud 포털에서 다시 시작하거나, 해당 에이전트에서 \`hermes gateway start\`를 실행하세요.`,
+      intro: '이 에이전트를 파일로 저장하거나 Hermes Cloud 에이전트로 옮깁니다.',
+      keeps: ['Nous Portal 로그인', '모델과 공급자', 'Hermes Cloud 도구', '스케줄러 설정'],
+      keepsTitle: '클라우드 에이전트에 유지되는 항목',
+      newAgentHelp: 'Nous Portal에서 하나 만든 뒤 여기로 돌아오세요.',
+      newAgentTitle: '새 클라우드 에이전트',
+      noAgentsHelp: 'Nous Portal에서 하나 만든 뒤 여기로 돌아오세요.',
+      noAgentsTitle: '아직 클라우드 에이전트가 없습니다',
+      openAgent: '에이전트 열기',
+      openPortal: '포털 열기',
+      openProviders: '공급자 열기',
+      partialHelp: agent => `${agent}의 내용이 일부만 교체되었을 수 있습니다. 실행 취소하면 전송 전 상태로 되돌립니다.`,
+      pickOrg: '팀 선택',
+      provisioning: '설정하는 중…',
+      replace: agent => `${agent} 교체`,
+      replaces: ['메모리', '페르소나', '스킬', '대화', '예약 작업', '설정', 'API 키와 로그인'],
+      replacesTitle: '클라우드 에이전트에서 교체되는 항목',
+      retry: '재시도',
+      signIn: '로그인',
+      signInHelp: '클라우드 에이전트가 속한 Nous 계정을 사용하세요.',
+      signInTitle: 'Hermes Cloud 로그인',
+      signInWebappHelp: '설정 ▸ 공급자에서 Nous Portal에 로그인한 뒤 여기로 돌아오세요.',
+      startAgain: '다시 시작',
+      stepBackup: '이 에이전트 백업 중',
+      stepRestore: agent => `${agent}에서 복원 중`,
+      stepUpload: '업로드 중',
+      transferCommand: 'Hermes Cloud로 전송',
+      transferHelp: 'Hermes Cloud 에이전트를 이 에이전트로 교체합니다. 이 컴퓨터는 아무것도 바뀌지 않습니다.',
+      transferTitle: 'Hermes Cloud로 전송',
+      undo: '실행 취소',
+      undoNote: agent => `먼저 ${agent}의 백업을 만들므로 실행 취소할 수 있습니다.`,
+      undoing: '실행 취소하는 중…',
+      undoneHelp: agent => `${agent}의 내용이 원래 상태로 돌아왔습니다.`,
+      undoneTitle: '실행 취소됨'
+    },
+    memoryLayers: {
+      activeProvider: '활성 메모리 공급자',
+      builtinDesc:
+        'MEMORY.md와 USER.md는 외부 공급자와 별개인 Hermes 자체 메모리입니다. 둘 다 기본적으로 세션에 불러오며, 설정 › 메모리와 컨텍스트의 메모리·사용자 프로필 토글로 각각 끌 수 있습니다. 공급자는 이 계층에 더해질 뿐 대체하지 않습니다.',
+      builtinLayer: '내장 계층',
+      builtinMemory: '내장 메모리만',
+      noProvider: '없음 — 내장 메모리만',
+      noProviderDesc:
+        'Hermes가 아래의 내장 계층만 사용합니다. 외부 공급자를 추가하려면 설정 › 메모리와 컨텍스트에서 선택하세요.',
+      off: '끔',
+      on: '켬',
+      onByDefault: '기본 켜짐',
+      onlyFile: file => `${file}만`,
+      providerDesc: name => `내장 계층에 더해 모든 세션에 ${name}의 자체 회상 기능이 추가됩니다.`,
+      providerNotReadyDesc: name =>
+        `저장된 공급자: ${name}. 준비되기 전에는 회상 기능이 추가되지 않으며, 내장 계층은 어느 쪽이든 동작합니다.`,
+      providerUnknownDesc: name => `저장된 공급자: ${name}. 준비 여부를 Hermes가 확인하지 못했습니다.`,
+      retry: '재시도',
+      selectedDesc: current =>
+        `아직 적용되지 않음: 이 선택을 저장할 때까지 세션은 계속 현재 공급자(${current})를 사용합니다.`,
+      selectedProvider: '선택한 메모리 공급자',
+      status: {
+        missing: '설치되지 않음',
+        needs_config: '설정 필요',
+        ready: '준비됨',
+        unavailable: '사용할 수 없음'
+      },
+      statusUnavailable: '메모리 상태를 확인할 수 없음',
+      statusUnavailableDesc: '어떤 메모리 공급자가 활성인지, 준비되었는지 확인하지 못했습니다.'
     }
   },
   skillDeepLink: {
@@ -3414,7 +3588,18 @@ export const koOverrides = {
         secretSet: '•••••••• (설정됨)',
         secretStoredAs: (env: string) =>
           `프로필의 .env에 ${env}(으)로 저장되며 config.yaml에는 절대 들어가지 않습니다. 현재 값을 유지하려면 비워 두세요.`
-      }
+      },
+      autoUpdate: '자동 업데이트',
+      autoUpdateFailed: '플러그인 자동 업데이트를 변경하지 못했습니다',
+      autoUpdateTip: hours =>
+        `게이트웨이가 확인할 때마다(${hours}시간마다) 플러그인 업데이트를 자동으로 적용합니다. 업데이트된 코드는 새 세션에서 불러옵니다.`,
+      updateAll: '모두 업데이트',
+      updateAllDone: (updated, review, failed) =>
+        `${updated}개 업데이트됨` + (review ? `, ${review}개 검토 필요` : '') + (failed ? `, ${failed}개 실패` : ''),
+      updateAllFailed: '플러그인을 업데이트하지 못했습니다',
+      updateAllNone: '모든 플러그인이 최신입니다',
+      updateAllTip: '설치된 모든 플러그인을 확인하고 검토가 필요 없는 업데이트를 적용합니다',
+      updatingAll: '업데이트하는 중…'
     },
     officialCatalog: '설치 가능',
     officialPill: '공식',
@@ -3466,15 +3651,16 @@ export const koOverrides = {
       openLog: '로그 열기',
       actionLog: '작업 로그',
       alreadyInstalled: (name: string) => `"${name}"은(는) 이미 설치되어 있습니다`,
-      pickerTitle: '스킬 허브',
-      pickerBrowse: '허브 전체 둘러보기',
-      pickerHide: '허브 브라우저 숨기기',
-      pickerHint: '원하는 스킬에서 "+ 이 에이전트에 추가"를 누르면 설치되어 위 목록에 나타납니다.',
+
       loadFailed: '스킬 허브를 불러오지 못했습니다',
       previewFailed: '스킬 미리보기 실패',
       scanFailed: '보안 검사 실패',
       searchFailed: '허브 검색 실패'
-    }
+    },
+    lock: '잠금',
+    lockHint: '잠겨 있는 동안 에이전트는 이 스킬을 변경할 수 없습니다. 직접 편집하는 것은 여전히 가능합니다.',
+    locked: '잠김',
+    unlockedHint: '잠그면 에이전트가 이 스킬을 변경하지 못합니다. 직접 편집하는 것은 여전히 가능합니다.'
   },
 
   starmap: {
@@ -3720,9 +3906,7 @@ export const koOverrides = {
       resume: '재개',
       runNow: '지금 실행',
       memoryData: '메모리 데이터',
-      memoryDataDesc: '모든 세션에 주입되는 기본 메모리 파일',
-      memoryProvider: name => `사용 중인 공급자: ${name}`,
-      builtinMemory: '내장',
+
       memoryFile: '에이전트 메모리(MEMORY.md)',
       userFile: '사용자 프로필(USER.md)',
       bytes: size => size,
@@ -3736,7 +3920,10 @@ export const koOverrides = {
       actionStarted: name => `${name} 시작 — 로그를 따라가는 중...`,
       actionFailed: name => `${name}을(를) 시작하지 못했습니다`,
       running: '실행 중...',
-      viewLog: '작업 로그'
+      viewLog: '작업 로그',
+      debugShareConfirm: '디버그 보고서를 공개 붙여넣기 서비스에 업로드할까요?',
+      debugShareConfirmDesc:
+        '요약을 공개 붙여넣기 서비스에 업로드합니다: Hermes·Python·OS 버전, 연결된 플랫폼과 도구 세트 이름, 설정 키 이름(값 제외), 경고·오류 개수. 로그 줄이나 메시지 내용은 포함되지 않습니다. 게시물은 6시간 뒤 자동 삭제되며, paste.rs에 연결할 수 없으면 대체 서비스인 dpaste.com에 1일간 공개로 유지되고 그 전에는 삭제할 수 없습니다.'
     }
   },
   messaging: {
@@ -3942,7 +4129,54 @@ export const koOverrides = {
         help: '권장합니다. 전화번호나 WhatsApp ID를 칸마다 하나씩 입력하세요.'
       }
     },
-    platformIntro: {}
+    platformIntro: {},
+    catalog: {
+      badges: {
+        official: '공식',
+        verified: '검증됨'
+      },
+      disclosure: '고지:',
+      install: '설치',
+      installFailed: name => `${name} 설치에 실패했습니다`,
+      installed: name => `${name} 설치됨`,
+      installedDetail: '자격 증명을 입력해 연결하세요.',
+      installing: '설치하는 중…',
+      intro: name =>
+        `Hermes 카탈로그의 플러그인: ${name}. 설치하면 켜지며, 이후 여기서 자격 증명을 입력할 수 있습니다.`,
+      lazyOff: '플러그인 자동 설치가 꺼져 있어(security.allow_lazy_installs) Hermes가 여기서 설치하지 않습니다.',
+      notInstalled: '설치되지 않음',
+      runCommand: '터미널에서 설치하세요:',
+      sectionTitle: '설치 가능'
+    },
+    relayLink: {
+      badge: '봇 토큰 불필요',
+      copied: '복사됨',
+      copy: '메시지 복사',
+      copyFailed: command => `복사하지 못했습니다. 직접 입력하세요: ${command}`,
+      expired: '코드가 사용되기 전에 만료되었습니다. 새 코드를 받아 다시 시도하세요.',
+      intro: platform =>
+        `${platform}에서는 공유 Hermes 봇을 통해 이 에이전트에 연결합니다. ${platform} 계정을 연결한 뒤 봇에게 메시지를 보내면 에이전트와 대화할 수 있습니다.`,
+      link: platform => `${platform} 연결`,
+      linkAnother: platform => `다른 ${platform} 계정 연결`,
+      linked: platform => `${platform} 계정이 연결되었습니다. 봇에게 메시지를 보내 에이전트와 대화하세요.`,
+      linkedAccounts: '연결된 계정',
+      managed: 'Team Gateway에서 관리',
+      managedIntro: '이 에이전트의 계정은 Nous Portal에서 연결됩니다.',
+      managedNote: platform =>
+        `이 배포에서는 Team Gateway가 메시징을 전달하므로, 게이트웨이는 시작할 때마다 ${platform} 직접 연결을 끕니다. 릴레이와 함께 실행하려면 게이트웨이 환경에 GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true를 설정하세요(직접 연결이 있으면 인스턴스가 0으로 축소되지 않고 메시지가 두 번 전달될 수 있습니다).`,
+      noNewAccount: platform =>
+        `코드가 더 이상 유효하지 않으며 새 계정이 나타나지 않았습니다. ${platform} 계정이 목록에 없으면 새 코드를 받아 다시 시도하세요.`,
+      open: platform => `${platform} 열기`,
+      openPortal: 'Nous Portal에서 계정 연결',
+      qrAlt: platform => `공유 ${platform} 봇 QR 코드`,
+      refused: platform => `${platform}에서 연결을 거부했습니다. 새 코드를 받아 다시 시도하세요.`,
+      stepOpen: platform => `1. 휴대폰으로 코드를 스캔하거나 ${platform}에서 봇을 여세요.`,
+      stepSend: '2. 연결할 계정에서 봇에게 다음 메시지를 보내세요:',
+      title: 'Team Gateway',
+      unlink: '연결 해제',
+      unlinkFailed: '해당 계정의 연결을 해제하지 못했습니다',
+      waiting: '봇이 메시지를 확인하길 기다리는 중입니다. 코드는 한 번만 사용할 수 있습니다.'
+    }
   },
 
   webhooks: {
@@ -4008,6 +4242,15 @@ export const koOverrides = {
       slack: 'Slack',
       email: '이메일',
       github_comment: 'GitHub 댓글'
+    },
+    fieldSignature: '서명',
+    fieldSignatureHint:
+      '이 경로가 허용하는 유일한 서명 방식입니다. GitHub, GitLab, Linear 전달에는 각각의 고정 설정이 필요합니다.',
+    signatureOptions: {
+      generic: '일반(타임스탬프 포함)',
+      github: 'GitHub',
+      gitlab: 'GitLab',
+      linear: 'Linear'
     }
   },
   profiles: {
@@ -4039,9 +4282,7 @@ export const koOverrides = {
       switchTo: (name, gateway) => `${gateway}의 ${name}(으)로 전환`,
       deleteOn: gateway => ` (${gateway})`,
       localDevice: '이 기기(로컬 백엔드 — Hermes가 없으면 설치하고, 있으면 새 세션을 엽니다)',
-      switchDeviceTitle: '이 기기로 전환할까요?',
-      switchDeviceDesc: '이 컴퓨터에서 새 세션을 엽니다. 지금 보고 있는 대화는 다른 게이트웨이에 그대로 남습니다.',
-      switchDeviceConfirm: '전환',
+
       installDeviceTitle: '이 기기로 전환할까요?',
       installDeviceDesc: 'Hermes를 이 컴퓨터에 설치한 뒤 새 세션을 엽니다. 확인하기 전에는 아무것도 설치하지 않습니다.',
       installDeviceConfirm: '로컬에 설치',
@@ -4082,7 +4323,9 @@ export const koOverrides = {
       authFailedTitle: '원격 호스트가 저장된 토큰을 거부했습니다',
       authFailedMessage: (profile: string, host: string) =>
         `${host}이(가) ${profile}에 저장된 토큰을 거부했습니다. 원격 쪽에서 토큰이 바뀌었을 수 있습니다.`,
-      updateToken: '새 토큰 입력…'
+      updateToken: '새 토큰 입력…',
+      runHere: '이 컴퓨터에서 실행…',
+      sandboxed: '샌드박스 적용'
     },
     actions: '동작',
     color: '색상…',
@@ -4159,7 +4402,10 @@ export const koOverrides = {
     failedLoadSoul: 'SOUL.md를 불러오지 못했습니다',
     failedSaveSoul: 'SOUL.md를 저장하지 못했습니다',
     failedCreate: '프로필을 생성하지 못했습니다',
-    failedRename: '프로필 이름을 바꾸지 못했습니다'
+    failedRename: '프로필 이름을 바꾸지 못했습니다',
+    exportNeedsHost: name =>
+      `브라우저에서는 프로필 아카이브를 저장할 수 없습니다. Hermes 호스트에서 다음을 실행하세요: hermes profile export ${name}`,
+    notServedHere: '여기서는 제공되지 않음'
   },
 
   modelAssignment: {
@@ -4308,6 +4554,22 @@ export const koOverrides = {
       failedLoad: '블루프린트를 불러오지 못했습니다',
       emptyTitle: '사용할 수 있는 블루프린트 없음',
       emptyDesc: '이 백엔드에는 사용할 수 있는 자동화 블루프린트가 없습니다.'
+    },
+    control: {
+      catchUpChoices: {
+        default: '기본값 사용',
+        run: '복귀 시 한 번 실행',
+        skip: '건너뛰기'
+      },
+      catchUpHint: 'Hermes가 실행 중이 아니어서 놓친 실행을 어떻게 처리할지 정합니다.',
+      catchUpLabel: '놓친 실행',
+      failedStop: '실행을 중지하지 못했습니다',
+      finishedFirst: '중지하기 전에 실행이 끝났습니다',
+      lastCancelled: reason => (reason ? `마지막 실행 취소됨: ${reason}` : '마지막 실행 취소됨'),
+      nothingToStop: '진행 중인 실행이 없습니다',
+      stop: '중지',
+      stopped: '실행 취소됨',
+      stopping: '중지하는 중…'
     }
   },
   artifacts: {
@@ -4564,7 +4826,7 @@ export const koOverrides = {
       backgroundRunning: '백그라운드 작업 실행 중',
       draftSession: '초안 — 아직 보내지 않음',
       handoffOrigin: platform => `${platform}에서 이어받음`,
-      continuationOrigin: '자동 이어받음 — 이 대화는 압축된 뒤 이어졌습니다',
+
       ownedByProfile: profile => `프로필: ${profile}`,
       renamed: '이름을 바꿨습니다',
       renameFailed: '이름 변경 실패',
@@ -4598,7 +4860,7 @@ export const koOverrides = {
   },
   composer: {
     message: '메시지',
-    wakingProfile: profile => `${profile}을(를) 깨우는 중…`,
+
     placeholderStarting: 'Hermes를 시작하는 중...',
     placeholderReconnecting: 'Hermes에 재연결 중…',
     placeholderFollowUp: '이어서 보내기',
@@ -4693,24 +4955,24 @@ export const koOverrides = {
       '/queue': '다음 턴에 쓸 프롬프트를 대기열에 넣거나, 대기 프롬프트를 목록·편집·삭제·이동·비우기',
       '/steer': '다음 도구 호출 뒤에 메시지를 끼워 넣되 중단하지 않기',
       '/goal': 'Hermes가 달성할 때까지 여러 턴에 걸쳐 붙드는 목표 설정',
-      '/heartbeat': '유휴 상태일 때 이 세션에 다시 들어오는 반복 프롬프트 설정',
+
       '/refine': '지금 이 대화를 검토해 메모리와 스킬에 교훈 저장',
       '/review': '방금 논의한 작업(PR, 코드, 문서)을 독립 서브에이전트로 검토',
       '/loop': '이 세션에서 프롬프트를 일정 주기로 다시 실행',
       '/plan': '아무것도 실행하지 않고 .hermes/plans/에 마크다운 구현 계획 작성',
       '/moa': '기본 Mixture of Agents 프리셋으로 프롬프트를 한 번 실행한 뒤 모델 복원',
-      '/subgoal': '진행 중인 목표에 기준 추가 또는 관리',
+
       '/status': '현재 세션 상태 보기',
-      '/egress': 'Docker 이그레스 프록시 상태 보기',
+
       '/context': '사용량 게이지, 분류별 구성, 압축 통계, 처리량을 담은 컨텍스트 창 상세 보기',
       '/whoami': '내 슬래시 명령 권한 보기(관리자 / 사용자)',
       '/profile': '활성 Hermes 프로필 전환',
-      '/codex-runtime': 'OpenAI/Codex 모델의 codex app-server 런타임 전환',
+
       '/personality': '미리 정의된 성향 설정',
-      '/battery': '상태 표시줄의 색상 배터리 표시 전환',
+
       '/timestamps': '메시지와 /history의 [HH:MM] 타임스탬프 전환',
       '/diff': '작업 디렉터리의 git 변경 사항 보기',
-      '/focus': '집중 보기 전환 — 내 프롬프트와 최종 응답만 표시',
+
       '/yolo': 'YOLO 전환 — 위험한 명령 자동 승인',
       '/approvals': '위험 명령 승인 방식 보기 또는 설정',
       '/reasoning': '추론 강도 또는 표시 [<level> [--global]|show|hide|full|clamp]',
@@ -4728,8 +4990,7 @@ export const koOverrides = {
       '/browser': '에이전트 브라우저 관리 [connect|disconnect|status]',
       '/palette': '퍼지 명령 팔레트 열기(Ctrl+P도 가능)',
       '/usage': '토큰 사용량과 사용 한도 보기. `reset`은 적립된 Codex 한도 초기화를 사용합니다',
-      '/subscription': 'Nous 요금제를 보고 브라우저에서 변경',
-      '/topup': 'Nous 잔액을 보고 포털에서 결제 관리',
+
       '/platform': '문제가 생긴 게이트웨이 플랫폼을 일시 중지, 재개, 목록 보기',
       '/version': 'Hermes Agent 버전 보기',
       '/debug': '디버그 보고서(시스템 정보 + 로그)를 올리고 공유 링크 받기',
@@ -4826,7 +5087,11 @@ export const koOverrides = {
         description: '선택한 코드가 어떻게 동작하는지 설명하고 핵심 파일을 짚어줍니다.',
         text: '이게 어떻게 동작하는지 설명하고 핵심 파일을 짚어 줘.'
       }
-    }
+    },
+    switchProfileFailed: profile => `${profile} 전환에 실패했습니다`,
+    switchingProfile: profile => `${profile} 전환 중…`,
+    switchingProfileSlow: '아직 연결 중입니다. 지금 보내는 메시지는 대기했다가 이 에이전트로 전달됩니다.',
+    willSendTo: profile => `${profile}에게 전송됩니다`
   },
   statusStack: {
     hideStack: '상태 스택 숨기기',
@@ -5137,7 +5402,9 @@ export const koOverrides = {
       noReturn: '백엔드가 다시 올라오지 않았습니다. 업데이트가 끝나지 않았을 수 있으니 백엔드 호스트를 확인하세요.',
       owed: steps =>
         `백엔드는 업데이트됐지만 아직 남은 작업이 있습니다: ${steps}. 마무리하려면 \`hermes update\`를 다시 실행하세요.`
-    }
+    },
+    versionDetailsBackend: '연결된 백엔드',
+    versionDetailsClient: '이 기기'
   },
   install: {
     stageStates: {
@@ -5502,7 +5769,9 @@ export const koOverrides = {
       ultra: 'ultra',
       sendsOnRoute: (level: string) => `이 경로에서는 ${level} 수준으로 전송됩니다`,
       updateFailed: '모델 옵션을 변경하지 못했습니다',
-      fastFailed: '빠름 모드를 변경하지 못했습니다'
+      fastFailed: '빠름 모드를 변경하지 못했습니다',
+      daybreak: 'Daybreak',
+      daybreakFailed: 'Daybreak 업데이트 실패'
     },
     gatewayMenu: {
       gateway: '게이트웨이',
@@ -5528,7 +5797,9 @@ export const koOverrides = {
       smart: '스마트',
       smartDescription: '동작을 자동으로 판단하고 필요할 때만 물어봅니다',
       off: '끔',
-      offDescription: '승인 요청 없이 실행합니다'
+      offDescription: '승인 요청 없이 실행합니다',
+      perProfile: '프로필별',
+      perProfileDescription: '승인 모드는 프로필별로 설정합니다. 모드를 바꾸려면 봇이나 프로필을 여세요.'
     },
     statusbar: {
       unknown: '알 수 없음',
@@ -5624,7 +5895,16 @@ export const koOverrides = {
         loading: '구성을 불러오는 중…',
         percentFull: percent => `${percent}% 사용`,
         title: '컨텍스트 사용량',
-        tokenSummary: (used, max) => `${used} / ${max} 토큰`
+        tokenSummary: (used, max) => `${used} / ${max} 토큰`,
+        compact: {
+          action: '대화 압축',
+          busyHint: '먼저 현재 답변을 끝내거나 중지하세요',
+          confirm: '압축',
+          hint: '이전 컨텍스트를 요약해 공간을 확보합니다. 같은 대화에서 계속 진행합니다.',
+          question: '이 대화를 요약으로 압축할까요?',
+          questionNamed: title => `“${title}” 대화를 요약으로 압축할까요?`,
+          working: '압축하는 중…'
+        }
       },
       focusedSince: '활성 시간',
       focusedSinceTitle: '이 대화가 활성화된 뒤 지난 시간 — 턴이 실행된 시간이 아닙니다',
@@ -5636,7 +5916,13 @@ export const koOverrides = {
       openModelPicker: '모델 선택기 열기',
       modelPinned: '직접 고정함. 새 대화는 설정 기본값 대신 이 모델을 씁니다',
       modelTitle: (provider, model) => `모델 · ${provider}: ${model}`,
-      providerModelTitle: (provider, model) => `${provider} · ${model}`
+      providerModelTitle: (provider, model) => `${provider} · ${model}`,
+      promptCacheCold: '캐시 만료',
+      promptCacheColdTitle: '프롬프트 캐시가 만료되었습니다 — 다음 메시지는 전체 프롬프트를 정가로 다시 처리합니다',
+      promptCacheLive: '캐시 유효',
+      promptCacheLiveTitle: until =>
+        `프롬프트 캐시가 ${until}까지 유효합니다 — 다음 메시지가 이를 재사용하므로 비용이 줄고 더 빨리 시작됩니다`,
+      togglePromptCache: '프롬프트 캐시'
     }
   },
 
@@ -5690,7 +5976,14 @@ export const koOverrides = {
     terminalDropTooLarge: (names, limit) => `파일당 최대 ${limit}까지 업로드할 수 있습니다. 업로드하지 않음: ${names}`,
     terminalDropControlTitle: '터미널에 입력하지 않음',
     terminalDropControl: paths => `이 이름들에는 셸이 키 입력으로 처리할 제어 문자가 들어 있습니다: ${paths}`,
-    addToChat: '대화에 추가'
+    addToChat: '대화에 추가',
+    terminalDisconnectedBody: '터미널 연결이 끊어졌습니다. Enter를 누르면 새 셸을 시작하며, 스크롤백은 유지됩니다.',
+    terminalDropUnquotable: (shell, paths) => `${shell}에서 이 이름들을 안전하게 입력할 방법이 없습니다: ${paths}`,
+    terminalGatewayNoShellBody:
+      '이 게이트웨이는 셸 접근을 지원하지 않아 이 터미널을 다시 열 수 없습니다. 이 탭을 닫으세요.',
+    terminalGatewayRemoved: '제거된 게이트웨이',
+    terminalGatewayRemovedBody: '이 터미널이 실행되던 게이트웨이가 제거되어 다시 열 수 없습니다. 이 탭을 닫으세요.',
+    terminalNewOn: '다음에서 새 터미널…'
   },
   preview: {
     tab: '미리보기',
@@ -5806,7 +6099,17 @@ export const koOverrides = {
       commentPlaceholder: '댓글을 입력하세요...',
       commentTitle: n => `댓글 ${n}`,
       saveComment: '저장',
-      cancelComment: '댓글 취소'
+      cancelComment: '댓글 취소',
+      vaultEmpty: '이 사이트에 저장된 로그인이 없습니다',
+      vaultFill: '저장된 로그인 채우기',
+      vaultFillFailed: '로그인을 채우지 못했습니다',
+      vaultFilled: label => `${label} 로그인을 채웠습니다. 양식을 확인한 뒤 로그인하세요.`,
+      vaultLoadFailed: '저장된 로그인을 불러오지 못했습니다',
+      vaultLoading: '저장된 로그인을 불러오는 중…',
+      vaultOpenSettings: '자격 증명 보관소 설정 열기',
+      vaultPageNotReady: '페이지를 아직 불러오는 중입니다. 완료된 뒤 다시 시도하세요.',
+      vaultTitle: site => `${site}의 저장된 로그인`,
+      vaultUnlock: name => `${name} 잠금 해제`
     }
   },
 
@@ -5873,7 +6176,8 @@ export const koOverrides = {
     saveApply: '저장하고 적용',
     notExpressible: '이 배치는 서로 맞물려 있어(바람개비 형태) 아직 중첩 분할로 표현할 수 없습니다',
     zoneCount: count => `영역 ${count}개`,
-    tabCount: count => `탭 ${count}개`
+    tabCount: count => `탭 ${count}개`,
+    tabActions: title => `${title} 작업`
   },
 
   contextMenu: {
@@ -5949,36 +6253,37 @@ export const koOverrides = {
       errorCodes: {
         auth: {
           title: provider => `${provider}이(가) 로그인을 거부했습니다`,
-          body: provider =>
-            `${provider}에 저장된 자격 증명이 받아들여지지 않았습니다. 설정에서 고치거나 공급자를 바꾼 뒤 메시지를 다시 보내세요.`
+          body: () =>
+            '저장된 자격 증명이 받아들여지지 않았습니다. 설정에서 고치거나 공급자를 바꾼 뒤 메시지를 다시 보내세요.'
         },
         auth_permanent: {
           title: provider => `${provider}이(가) 로그인을 거부했습니다`,
-          body: provider =>
-            `${provider}에 저장된 자격 증명이 유효하지 않거나 취소되었습니다. 갱신하거나 공급자를 바꾼 뒤 메시지를 다시 보내세요.`
+          body: () =>
+            '저장된 자격 증명이 유효하지 않거나 취소되었습니다. 갱신하거나 공급자를 바꾼 뒤 메시지를 다시 보내세요.'
         },
         billing: {
-          title: '크레딧 소진',
+          title: provider => `${provider}의 크레딧이 소진되었습니다`,
           body: provider => `${provider} 계정에 남은 크레딧이 없습니다. 충전하거나 공급자를 바꾼 뒤 다시 보내세요.`
         },
         rate_limit: {
-          title: 'AI 서비스가 바쁩니다',
+          title: provider => `${provider} 서비스가 지금 바쁩니다`,
           body: provider => `${provider}이(가) 지금 요청을 제한하고 있습니다. 1분 정도 기다린 뒤 재시도하세요.`
         },
         upstream_rate_limit: {
-          title: 'AI 서비스가 바쁩니다',
-          body: provider => `${provider}이(가) 지금 요청을 제한하고 있습니다. 1분 정도 기다린 뒤 재시도하세요.`
+          title: (_provider, model) => `${model || '이 모델'}에 지금 요청이 몰려 있습니다`,
+          body: (provider, model) =>
+            `${model || '이 모델'}의 요청이 ${provider} 앞단에서 제한되고 있으며, 계정 문제가 아닙니다. 잠시 후 재시도하세요.`
         },
         overloaded: {
-          title: 'AI 서비스에 부하가 걸렸습니다',
+          title: provider => `${provider} 서비스에 부하가 걸렸습니다`,
           body: provider => `${provider}에 지금 문제가 있습니다. 잠시 후 재시도하거나 공급자를 바꾸세요.`
         },
         server_error: {
-          title: 'AI 서비스에 문제가 있었습니다',
+          title: provider => `${provider} 서비스에 문제가 있습니다`,
           body: provider => `${provider}이(가) 서버 오류를 반환했습니다. 잠시 후 재시도하거나 공급자를 바꾸세요.`
         },
         timeout: {
-          title: 'AI 서비스에 닿지 못했습니다',
+          title: provider => `${provider}에 연결할 수 없습니다`,
           body: provider =>
             `${provider}에 닿지 못했거나 제때 응답이 오지 않았습니다. 인터넷 연결을 확인한 뒤 재시도하세요.`
         },
@@ -5991,45 +6296,48 @@ export const koOverrides = {
           body: 'Hermes가 답변 없이 이 턴을 끝냈습니다. 재시도해 다시 보내세요.'
         },
         upstream_blocked: {
-          title: '방화벽이 요청을 차단했습니다',
+          title: provider => `${provider}에서 이 요청을 차단했습니다`,
           body: provider =>
             `${provider} 앞단의 방화벽이나 CDN이 요청을 모델에 닿기 전에 차단했습니다 — 키 자체는 문제없을 가능성이 큽니다. 설정에서 공급자의 extra_headers로 User-Agent 헤더를 지정하거나 공급자를 바꾼 뒤 메시지를 다시 보내세요.`
         },
         ssl_cert_verification: {
-          title: '보안 연결에 실패했습니다',
+          title: provider => `${provider} 연결을 확인할 수 없습니다`,
           body: provider =>
             `Hermes가 ${provider} 보안 연결을 검증하지 못했습니다. 네트워크나 프록시 설정을 확인하거나 공급자를 바꾼 뒤 메시지를 다시 보내세요.`
         },
         context_overflow: {
           title: '이 대화가 너무 깁니다',
-          body: '대화가 모델 한도를 넘었습니다. 압축하거나 새 대화를 시작한 뒤 다시 보내세요.'
+          body: (_provider, model) =>
+            `대화가 ${model ? `${model}의` : '모델의'} 컨텍스트 창을 넘었습니다. 압축하면 계속 이어갈 수 있습니다.`
         },
         payload_too_large: {
           title: '이 메시지가 너무 큽니다',
-          body: '요청이 모델이 받을 수 있는 크기를 넘었습니다. 대화를 압축하거나 새 대화를 시작한 뒤 다시 보내세요.'
+          body: provider =>
+            `첨부 파일을 포함한 요청이 ${provider}의 크기 제한을 넘었습니다. 대화를 압축하거나 첨부 파일을 제거하세요.`
         },
         model_not_found: {
-          title: '이 모델을 사용할 수 없습니다',
-          body: provider =>
-            `${provider}은(는) 이 계정에 해당 모델을 제공하지 않습니다. 다른 모델을 고른 뒤 메시지를 다시 보내세요.`
+          title: (_provider, model) => (model ? `${model} 모델을 사용할 수 없습니다` : '이 모델을 사용할 수 없습니다'),
+          body: (provider, model) =>
+            `${provider}에서는 이 계정에 ${model ? `${model} 모델` : '이 모델'}을 제공하지 않습니다. 다른 모델을 고르세요.`
         },
         provider_policy_blocked: {
-          title: '계정 설정이 이 모델을 막고 있습니다',
+          title: (provider, model) => `${provider} 설정이 ${model ? `${model} 모델` : '이 모델'}을 막고 있습니다`,
           body: provider =>
-            `계정의 데이터 또는 개인정보 설정 때문에 ${provider}이(가) 이 요청을 전달하지 않았습니다. 다른 모델을 고르거나 공급자를 바꾸세요.`
+            `${provider}의 개인정보 설정이 이 모델의 모든 엔드포인트를 제외합니다. ${provider}에서 설정을 바꾸거나 다른 모델을 고르세요.`
         },
         content_policy_blocked: {
-          title: 'AI 서비스가 이 요청을 거절했습니다',
+          title: provider => `${provider}에서 이 메시지를 거절했습니다`,
           body: provider => `${provider}이(가) 이 메시지에 답하지 않았습니다. 내용을 수정한 뒤 다시 보내세요.`
         },
         format_error: {
-          title: 'AI 서비스가 요청을 거부했습니다',
+          title: provider => `${provider}에서 이 요청을 거부했습니다`,
           body: provider =>
             `${provider}이(가) 이 요청의 구성 방식을 받아들이지 않았습니다. 공급자를 바꾸거나, 확인할 수 있도록 진단 정보를 보내세요.`
         },
         truncated: {
           title: '답변이 도중에 잘렸습니다',
-          body: '모델이 끝내기 전에 멈췄습니다. 완전한 답변을 받으려면 재시도하세요.'
+          body: (_provider, model) =>
+            `${model || '모델'}의 답변이 끝나기 전에 멈췄습니다. 계속하면 멈춘 곳부터 이어갑니다.`
         },
         invalid_response: {
           title: 'AI 서비스가 읽을 수 없는 답변을 보냈습니다',
@@ -6101,13 +6409,28 @@ export const koOverrides = {
         },
         usage_window: {
           title: '포함 사용량 소진',
-          body: '요금제에 포함된 사용량을 초기화 전까지 모두 썼습니다. 계속하려면 /topup에서 크레딧을 추가하세요.'
+          body: '요금제에 포함된 사용량을 초기화 전까지 모두 썼습니다. 계속하려면 /billing topup에서 크레딧을 추가하세요.'
+        },
+        agent_init_failed: {
+          body: provider =>
+            `Hermes가 이 대화를 위해 ${provider}에 연결하지 못했습니다. 재시도하고, 계속 실패하면 설정에서 공급자를 확인하세요.`,
+          title: '이 대화를 시작하지 못했습니다'
+        },
+        local_runtime_unavailable: {
+          body: '로컬 모델 서버가 아직 응답하지 않습니다. 시작하는 중일 수 있습니다. 잠시 후 재시도하거나 다른 모델로 바꾸세요.',
+          bodyNoRetry:
+            '로컬 모델 서버가 꺼져 있습니다. Hermes 데스크톱 앱이나 터미널의 `hermes model`로 시작하거나, 다른 모델로 바꾸세요.',
+          title: '로컬 모델 서버에 연결할 수 없습니다'
+        },
+        session_read_only: {
+          body: 'Hermes가 보여 줄 수는 있지만 이어갈 수 없는 저장된 기록이라 메시지가 실행되지 않았습니다. 보내려면 새 대화를 시작하세요.',
+          title: '이 대화는 읽기 전용입니다'
         }
       },
       errorAuthKinds: {
         api_key: {
           title: provider => `${provider}이(가) API 키를 거부했습니다`,
-          body: provider => `${provider}에 저장된 키가 유효하지 않거나 취소되었습니다. 갱신한 뒤 재시도하세요.`
+          body: () => '저장된 키가 유효하지 않거나 취소되었습니다. 갱신한 뒤 재시도하세요.'
         },
         oauth: {
           title: provider => `${provider} 로그인이 만료되었습니다`
@@ -6117,8 +6440,7 @@ export const koOverrides = {
       errorGenericProvider: 'AI 서비스',
       errorToastTitle: 'Hermes가 답변을 마치지 못했습니다',
       errorRetry: '재시도',
-      errorLimitResets: time => `${time}에 한도가 초기화됩니다`,
-      errorRetryAtReset: time => `한도가 초기화되면 재시도(${time})`,
+
       errorRetryScheduled: (time, wait) => `${time}에 재시도 — ${wait} 뒤`,
       errorRetryScheduledCancel: '취소',
       errorStartNewSession: '새 세션 시작',
@@ -6142,7 +6464,7 @@ export const koOverrides = {
       errorOpenLogs: '로그 열기',
       errorOpenLogsFailed: '로그 폴더를 열지 못했습니다',
       errorOpenDesktopLogs: '데스크톱 로그 열기',
-      errorCopyDiagnostics: '오류 세부 정보 복사',
+
       errorSendDiagnostics: '진단 정보 전송',
       filesChanged: count => `파일 ${count}개 변경됨`,
       reviewChanges: '리뷰',
@@ -6165,7 +6487,21 @@ export const koOverrides = {
       restoreNext: '다음 체크포인트로 복원',
       goForward: '앞으로 가기',
       sendEdited: '수정한 메시지 보내기',
-      attachingFile: '첨부하는 중…'
+      attachingFile: '첨부하는 중…',
+      contentRefusedNotice: '모델의 안전 필터가 이 메시지를 거부했습니다. 다른 질문을 시도해 보세요.',
+      errorChooseModelLink: '다른 모델 선택',
+      errorContinue: '계속',
+      errorCopyRaw: '오류 복사',
+      errorDetailsCopy: '세부 정보 복사',
+      errorHideDetails: '오류 세부 정보 숨기기',
+      errorOpenModelSettings: '모델 설정 열기',
+      errorOpenProviderSettings: provider => `${provider} 설정 열기`,
+      errorOpenSetupGuide: '설정 가이드 열기',
+      errorRateLimitResetBody: (provider, time) => `${provider}의 요청 한도에 도달했습니다. ${time}에 초기화됩니다.`,
+      errorRetryAtResetShort: time => `${time}에 재시도`,
+      errorSetupGuideLink: '설정 가이드',
+      errorStartNewChatLink: '새 대화 시작',
+      responseContinuing: '이어가는 중…'
     },
     approval: {
       gatewayDisconnected:
@@ -6186,7 +6522,30 @@ export const koOverrides = {
       alwaysTitle: '이 명령을 항상 허용할까요?',
       alwaysDescription: pattern =>
         `“${pattern}” 패턴이 영구 허용 목록(~/.hermes/config.yaml)에 추가됩니다. 이 세션은 물론 앞으로도 이런 명령에 대해 다시 묻지 않습니다.`,
-      alwaysAllow: '항상 허용'
+      alwaysAllow: '항상 허용',
+      access: {
+        alwaysDescription:
+          '이 폴더가 이 프로필의 샌드박스에 추가됩니다. 이후 어떤 대화에서도 Hermes가 다시 묻지 않습니다.',
+        alwaysTitle: '이 폴더를 항상 허용할까요?',
+        readOnly: '읽기 전용',
+        readWrite: '읽기 및 쓰기',
+        timedOut: folder =>
+          `요청 시간이 초과되어 ${folder} 폴더 접근이 허용되지 않았습니다. Hermes에게 다시 시도하도록 요청하세요.`,
+        title: '폴더 접근'
+      },
+      allow: '허용',
+      allowHint: '샌드박스를 끌 때까지',
+      deny: '거부',
+      denyReason: '거부 사유',
+      denyReasonPlaceholder: 'Hermes에게 이유를 알려 주세요(선택 사항)',
+      network: {
+        alwaysDescription:
+          '이 사이트가 이 프로필의 허용 사이트에 추가됩니다. 이후 어떤 대화에서도 Hermes가 다시 묻지 않습니다.',
+        alwaysTitle: '이 사이트를 항상 허용할까요?',
+        timedOut: site =>
+          `요청 시간이 초과되어 ${site} 접근이 허용되지 않았습니다. Hermes에게 다시 시도하도록 요청하세요.`,
+        title: '웹사이트 접근'
+      }
     },
     clarify: {
       notReady: '확인 요청이 아직 준비되지 않았습니다',
@@ -6267,7 +6626,11 @@ export const koOverrides = {
       envRequired: '필수 자격 증명을 먼저 입력하세요',
       sendFailed: 'MCP 설정 응답을 전송하지 못했습니다',
       reloadFailed: '서버는 저장했지만 MCP 도구를 다시 불러오지 못했습니다 — 다음 세션에 반영됩니다',
-      gatewayDisconnected: 'Hermes가 지금 오프라인입니다. 재연결한 뒤 다시 보내세요.'
+      gatewayDisconnected: 'Hermes가 지금 오프라인입니다. 재연결한 뒤 다시 보내세요.',
+      launchCommand: target => `실행: ${target}`,
+      launchCwd: dir => `작업 디렉터리: ${dir}`,
+      launchEnv: keys => `환경 변수: ${keys}`,
+      launchRemote: target => `연결 대상: ${target}`
     },
     tool: {
       copyCode: '코드 복사',
@@ -6517,7 +6880,9 @@ export const koOverrides = {
       failed: error => `넘기기 실패: ${error}`,
       timedOut: 'Hermes가 메시징 연결에 도달하지 못했습니다. 설정 → 메시징에서 시작한 뒤 다시 넘겨보세요.',
       startMessaging: '메시징 시작'
-    }
+    },
+    attachFailed: '첨부 실패',
+    dropFilesMore: count => `외 ${count}개`
   },
 
   tips: {
@@ -6598,6 +6963,11 @@ export const koOverrides = {
       description: '모바일 사이드바를 표시합니다.',
       toggle: open => `사이드바 ${open ? '표시' : '숨김'}`
     }
+  },
+  sandbox: {
+    restarting: '샌드박스를 다시 시작하는 중…',
+    starting: '샌드박스를 시작하는 중…',
+    stopping: '샌드박스를 중지하는 중…'
   }
 } satisfies TranslationOverrides
 

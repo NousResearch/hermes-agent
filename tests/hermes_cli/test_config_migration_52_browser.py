@@ -10,6 +10,7 @@ import pytest
 
 from hermes_cli.config_defaults import DEFAULT_CONFIG
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from hermes_cli.left_core_migration import migrate as lcm_migrate
 
 _AB_ENV = ("AGENT_BROWSER_EXECUTABLE_PATH", "AGENT_BROWSER_PROFILE", "AGENT_BROWSER_ARGS",
            "AGENT_BROWSER_HEADED", "AGENT_BROWSER_ENGINE")
@@ -72,7 +73,7 @@ def _boot_agents(home, monkeypatch, starts: int) -> list[str]:
     from hermes_cli import post_update
 
     monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr(lcm, "_attempted", set())
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
     post_update.step_migrate_config()
     said = []
     for _ in range(starts):
@@ -85,7 +86,6 @@ def test_boot_migration_shows_the_off_notice_at_the_first_agent_start_once(tmp_p
     agent's startup warnings once, and neither a second agent nor the next boot repeats it."""
     import hermes_cli.left_core_migration as lcm
 
-    monkeypatch.setattr(lcm, "_undelivered", {})
     monkeypatch.delenv("CAMOFOX_URL", raising=False)
     home = _home(tmp_path / "a", {"_config_version": 51, "browser": {"backend": "off"}})
     said = _boot_agents(home, monkeypatch, starts=2)
@@ -194,7 +194,6 @@ def test_a_pinned_relative_profile_names_the_absolute_path_on_update_and_boot(tm
     in: `hermes update` and the first agent after a boot migration both name the absolute path pinned."""
     import hermes_cli.left_core_migration as lcm
 
-    monkeypatch.setattr(lcm, "_undelivered", {})
     monkeypatch.delenv("CAMOFOX_URL", raising=False)
     cwd = tmp_path / "work"
     cwd.mkdir()

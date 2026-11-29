@@ -12,7 +12,7 @@ import {
   PROMPT_SUBMIT_REQUEST_TIMEOUT_MS
 } from '@/hermes'
 import { translateNow } from '@/i18n/runtime'
-import { type ChatMessage, chatMessageText, toChatMessages } from '@/lib/chat-messages'
+import { type ChatMessage, chatMessageText, type GatewayEventPayload, toChatMessages } from '@/lib/chat-messages'
 import { markReasoningEffortPending } from '@/lib/chat-runtime'
 import { type GuardedModelSwitchResult, surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
 import { noteMessageSent } from '@/store/desktop-metrics'
@@ -36,9 +36,16 @@ import {
   sessionTileOwnerRoute,
   setSessionTileDelegate
 } from '@/store/session-states'
-import type { SessionResumeResult } from '@/types/hermes'
+import type { SessionResumeResult, SessionRuntimeInfo } from '@/types/hermes'
 
 import { refreshCronRunWriteGate } from '../../cron/open-cron-run'
+import { modelPickKey } from '../../session/hooks/model-pick-ledger'
+import {
+  fenceRuntimeSnapshotPatch,
+  sessionInfoStatePatch,
+  type SessionRuntimeStatePatch,
+  STALE_REVISION_PATCH_KEYS
+} from '../../session/hooks/use-message-stream/utils'
 import type { usePromptActions } from '../../session/hooks/use-prompt-actions'
 import { singleFlightSessionResume } from '../../session/hooks/use-prompt-actions/single-flight-resume'
 import { markSessionRecentlyInterrupted, withSessionNotFoundResume } from '../../session/hooks/use-prompt-actions/utils'
@@ -73,6 +80,34 @@ function tileRestScope(owner: SessionOwnerScope) {
   return owner && typeof owner === 'object'
     ? { connectionId: owner.connectionId, profile: owner.targetProfile || owner.profile }
     : owner
+}
+
+/** The model, policy and revision fields a tile resume writes, fenced like `applyRuntimeInfo`. The pick
+ *  ledger key follows the tile's owner the way the tile's own `useModelControls` does (session-tile.tsx). */
+function tileResumeRuntimeFields(
+  info: SessionRuntimeInfo | undefined,
+  state: ClientSessionState,
+  runtimeId: string,
+  owner: SessionOwnerScope
+): SessionRuntimeStatePatch {
+  if (!info) {
+    return {}
+  }
+
+  const patch = sessionInfoStatePatch(info as GatewayEventPayload)
+  const scope = tileRestScope(owner)
+
+  fenceRuntimeSnapshotPatch(
+    patch,
+    state,
+    scope && typeof scope === 'object'
+      ? modelPickKey(runtimeId, scope.connectionId, scope.profile)
+      : modelPickKey(runtimeId, null, scope)
+  )
+
+  return Object.fromEntries(
+    STALE_REVISION_PATCH_KEYS.filter(key => patch[key] !== undefined).map(key => [key, patch[key]])
+  ) as SessionRuntimeStatePatch
 }
 
 /** A cached binding still carrying this session's transcript (or mid-turn). */
@@ -306,10 +341,14 @@ export function useSessionTileDelegate({
       // binding recorded pre-reconnect points at a runtime id the respawned
       // backend no longer knows. Drop the map so resumeTile's warm path can't
       // re-bind a tile to a dead runtime; live bindings re-record from
-      // post-reconnect events and fresh resumes.
+      // post-reconnect events and fresh resumes. A binding whose runtime id IS
+      // the durable id (the canonical gateway's) cannot be re-minted or
+      // recycled into another chat, and the client re-attaches it on its next
+      // request; dropping it made the next send re-resume the open chat, which
+      // blanked its status stack and transcript until the resume answered.
       invalidateRuntimeBindings: preserveStoredSessionIds => {
-        for (const storedSessionId of runtimeIdByStoredSessionIdRef.current.keys()) {
-          if (!preserveStoredSessionIds?.has(storedSessionId)) {
+        for (const [storedSessionId, runtimeId] of runtimeIdByStoredSessionIdRef.current) {
+          if (runtimeId !== storedSessionId && !preserveStoredSessionIds?.has(storedSessionId)) {
             runtimeIdByStoredSessionIdRef.current.delete(storedSessionId)
           }
         }
@@ -563,15 +602,7 @@ export function useSessionTileDelegate({
             return {
               // The deferred build reports the session's own effort later (#79807).
               ...markReasoningEffortPending(state),
-              ...(typeof info?.fast === 'boolean' ? { fast: info.fast } : {}),
-              ...(typeof info?.model === 'string' ? { model: info.model } : {}),
-              ...(typeof info?.provider === 'string' ? { provider: info.provider } : {}),
-              ...(typeof info?.reasoning_effort === 'string'
-                ? { reasoningEffort: info.reasoning_effort, reasoningEffortPending: false }
-                : {}),
-              ...(typeof info?.reasoning_effort_wire === 'string'
-                ? { reasoningEffortWire: info.reasoning_effort_wire }
-                : {}),
+              ...tileResumeRuntimeFields(info, state, runtimeId, owner),
               awaitingResponse: running && !resumed.inflight?.assistant,
               busy: running,
               messages

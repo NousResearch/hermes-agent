@@ -16,14 +16,11 @@ import queue
 import threading
 import time
 
-from hermes_cli.gateway_client import DEFAULT_RPC_TIMEOUT, RESUME_KEY_MISMATCH, GatewayClientError, GatewayRPCError
+from hermes_cli.gateway_client import (DEFAULT_RPC_TIMEOUT, DISCONNECTED, NOT_SENT, RESUME_KEY_MISMATCH,
+                                       GatewayClientError, GatewayRPCError)
 
 logger = logging.getLogger(__name__)
 
-DISCONNECTED = ("Gateway disconnected; turn outcome is unknown. Resume the printed session ID to check "
-                "whether it completed or was interrupted; do not resend the work.")
-# A request refused before it reached any socket: nothing is in doubt, so never the copy above.
-NOT_SENT = "Gateway disconnected before the request was sent; nothing was sent."
 # ``session.resume`` refusals that mean "this viewer may not open that session": the caller keeps the
 # session it is on instead of adopting the target (startup resume, bare -c fallback).
 RESUME_REFUSALS = frozenset({"not_found", "permission_denied"})
@@ -60,6 +57,19 @@ def lost_before(frame, epoch) -> bool:
     return isinstance(frame, Exception) and lost is not None and epoch is not None and lost < epoch
 
 
+# Keys that make a usage dict speak for the prompt cache's end: a complete dict's counters, or the end itself.
+WARM_UNTIL_SOURCES = frozenset({"api_calls", "calls", "prompt_cache_warm_until", "cache_warm_until"})
+
+
+def usage_warm_until(usage):
+    """``(speaks, end)``: whether *usage* says anything about the prompt cache's end, and that end (None =
+    unknown now). A complete dict without one, or the cold frame (``0.0``), replaces an older end."""
+    if not isinstance(usage, dict) or not usage.keys() & WARM_UNTIL_SOURCES:
+        return False, None
+    end = usage.get("prompt_cache_warm_until", usage.get("cache_warm_until"))
+    return True, float(end) if isinstance(end, (int, float)) and not isinstance(end, bool) else None
+
+
 class SessionState:
     """What the gateway last told this viewer about one session (plain attributes, GIL-atomic
     reads from the prompt_toolkit render thread; never an RPC per paint)."""
@@ -74,6 +84,10 @@ class SessionState:
         self.execution_generation = None
         self.messages: list = []
         self.usage: dict = {}
+        # The prompt cache's end (epoch s): seeded by an attach snapshot's usage (the saved clock, before any
+        # agent exists), then moved by every ``session.usage`` frame that speaks for it (a keep-alive, the
+        # cold frame another viewer's ``/model`` or compaction publishes). None while unknown.
+        self.cache_warm_until: float | None = None
         # Called (loop thread) with each ``session.usage`` payload; GatewayAgent maps it onto main's
         # agent attributes, so a frame landing between turns is never dropped with the turn queue.
         self.usage_listeners: list = []
@@ -106,6 +120,9 @@ class SessionState:
 
     def adopt_snapshot(self, snapshot):
         self.info = dict(snapshot.get("info") or {})
+        speaks, end = usage_warm_until(self.info.get("usage"))
+        if speaks:
+            self.cache_warm_until = end
         self.revision = snapshot.get("revision", self.revision)
         self.subscription_id = snapshot.get("subscription_id", self.subscription_id)
         self.execution_generation = snapshot.get("execution_generation", self.execution_generation)
@@ -152,6 +169,9 @@ class SessionState:
         if not isinstance(usage, dict):
             return
         self.usage = dict(usage)
+        speaks, end = usage_warm_until(usage)
+        if speaks:
+            self.cache_warm_until = end
         for listener in list(self.usage_listeners):
             listener(self.usage)
 

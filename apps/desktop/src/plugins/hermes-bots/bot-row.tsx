@@ -344,6 +344,25 @@ export function BotRow({ bot, onDelete, onEdit, onGroup, onNewSection, showHandl
         >
           {b.screen.autoOpenMenu}
         </ContextMenuCheckboxItem>
+        <ContextMenuCheckboxItem
+          checked={Boolean(meta?.screenFollowSelection)}
+          onSelect={() => {
+            void ensureBotMetadata(bot)
+              .then(current => {
+                const next = !current.screenFollowSelection
+                void saveBotMeta(bot, { screenFollowSelection: next })
+                host.notify({
+                  kind: 'info',
+                  message: next
+                    ? b.screen.followSelectionOnToast(displayName(bot, current))
+                    : b.screen.followSelectionOffToast(displayName(bot, current))
+                })
+              })
+              .catch(error => host.notifyError?.(error, b.bot.metadataLoadFailed))
+          }}
+        >
+          {b.screen.followSelectionMenu}
+        </ContextMenuCheckboxItem>
         <ContextMenuSeparator />
         <ContextMenuItem
           onSelect={() => {

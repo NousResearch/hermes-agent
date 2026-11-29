@@ -359,6 +359,9 @@ export type BotsMessages = {
     autoOpenMenu: string
     autoOpenOnToast: (name: string) => string
     autoOpenOffToast: (name: string) => string
+    followSelectionMenu: string
+    followSelectionOnToast: (name: string) => string
+    followSelectionOffToast: (name: string) => string
     stoppedTitle: string
     stoppedBody: string
     placementSandbox: (backend: string) => string

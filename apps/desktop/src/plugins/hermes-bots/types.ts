@@ -89,6 +89,9 @@ export interface BotMeta {
   pinned?: boolean
   /** Raise this bot's Screen tab when it starts driving its desktop (`screen-autoraise.ts`). Opt-in per bot. */
   screenAutoOpen?: boolean
+  /** Show this bot's Screen beside its chat when the user selects the bot or one of its chats
+   *  (`screen-follow.ts`). Opt-in per bot, default off. */
+  screenFollowSelection?: boolean
   shape?: string
   title?: string
   /** Creation timestamp in ms. Deliberately not copied when duplicating a bot. */

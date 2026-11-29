@@ -53,7 +53,7 @@ def _turns(start: int, end: int) -> list[dict]:
 
 
 def _rewritten(segments: list[str], first_kept: str, kept: list[dict]) -> list[dict]:
-    """The shape ACE sends: system | [layer segments..., first kept user text] | kept turns."""
+    """A summarising engine's output: system | [layer segments..., first kept user text] | kept turns."""
     layer = [{"type": "text", "text": s} for s in segments]
     return [{"role": "system", "content": SYSTEM},
             {"role": "user", "content": [*layer, {"type": "text", "text": first_kept}]}, *kept]
@@ -268,3 +268,53 @@ def test_the_seam_entry_is_found_one_block_back_after_a_rewrite():
     read, _ = cache.send(after)
     sizes = [len(text) // 4 for text, _ in _Cache.blocks(after)]
     assert read == sum(sizes[:3])  # static prefix, system rest, segment a
+
+
+# ── Built-in seam: a delegated child's brief ────────────────────────────────
+
+
+def _child_request(brief: str, summary: str | None, kept: list[dict]) -> list[dict]:
+    """A subagent's request: system | brief (pinned through compaction) | [summary] | turns."""
+    head = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": brief}]
+    return [*head, *([{"role": "assistant", "content": summary}] if summary else []), *kept]
+
+
+@pytest.mark.parametrize("context", [None, "Repository layout and the failing test. " * 120])
+def test_the_child_brief_is_registered_as_a_seam_by_default(context):
+    from tools.delegate_tool_progress import child_task_message
+
+    goal = "Fix the failing test."
+    brief = child_task_message(goal, context)
+    assert is_cache_seam(brief[: len(brief) - len(goal)] if context else brief)
+    planned = apply_anthropic_cache_control(_child_request(brief, "summary", _turns(0, 3)),
+                                            static_system_prefix=STATIC)
+    content = planned[1]["content"]
+    # The breakpoint sits on the context (shared by siblings) or, without one, on the goal; it is
+    # there although the brief is outside the rolling window.
+    assert "cache_control" in content[0]
+    assert "".join(p["text"] for p in content) == brief
+    assert _count_cache_markers(planned, []) <= 4
+    restored = strip_anthropic_cache_control(copy.deepcopy(planned))
+    assert restored[1]["content"] == brief
+
+
+def _child_compaction_cost(register: bool) -> tuple[int, int]:
+    """Write tokens of the request right after a child's compaction, and the brief's size."""
+    from tools.delegate_tool_progress import child_task_message
+
+    brief = child_task_message("Fix the failing test.", "Repository layout and the failing test. " * 120)
+    if not register:
+        clear_cache_seams()
+    cache = _Cache()
+    for n in range(1, 8):  # the child works: one exchange per request
+        cache.send(apply_anthropic_cache_control(_child_request(brief, None, _turns(0, n)), static_system_prefix=STATIC))
+    after = _child_request(brief, "summary of turns 0-4 " * 20, _turns(5, 7))
+    _, written = cache.send(apply_anthropic_cache_control(after, static_system_prefix=STATIC))
+    return written, len(brief) // 4
+
+
+def test_a_child_compaction_reads_the_brief_instead_of_writing_it():
+    plain, brief_tokens = _child_compaction_cost(register=False)
+    seamed, _ = _child_compaction_cost(register=True)
+    # Everything but the short TASK line is read: within 1% of the whole brief.
+    assert brief_tokens * 0.99 <= plain - seamed <= brief_tokens

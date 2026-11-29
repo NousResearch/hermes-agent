@@ -485,6 +485,9 @@ def _seam_positions(messages: list[dict[str, Any]], *, native_anthropic: bool) -
         if isinstance(content, str):
             if is_cache_seam(content) and _can_carry_marker(msg, native_anthropic):
                 seams.append((i, None))
+            elif (parts := _scaffold_parts(msg)) and is_cache_seam(parts[0]["text"]):
+                # A registered scaffold that is also a seam: split as usual, the scaffold marked.
+                seams.append((i, 0))
         elif isinstance(content, list):
             for j, part in enumerate(content):
                 if isinstance(part, dict) and part.get("type", "text") == "text" and is_cache_seam(part.get("text")):
@@ -503,6 +506,8 @@ def _apply_seam_markers(messages: list[dict[str, Any]], seams: list[tuple[int, i
             _apply_cache_marker(msg, marker, native_anthropic=native_anthropic)
             last_marked.add(i)
         else:
+            if isinstance(msg.get("content"), str):
+                msg["content"] = _scaffold_parts(msg)
             msg["content"][j]["cache_control"] = dict(marker)
             if j == len(msg["content"]) - 1:
                 last_marked.add(i)

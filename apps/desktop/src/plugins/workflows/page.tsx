@@ -1,11 +1,14 @@
 import { useQuery, useQueryClient } from '@hermes/plugin-sdk'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
+
+import { notify } from '@/store/notifications'
 
 import { workflowRequest } from './api'
 import { Canvas } from './canvas'
 import type { AddableStep } from './canvas-dock'
 import { Inspector } from './inspector'
-import { addStep, canConnect, type Edge, newWorkflow, ports, type Position, type Run, type ScriptSource, stepTitle,
+import { type EditOptions, stepEditOptions, useDraftHistory } from './draft-history'
+import { addStep, canConnect, compatibleTestPins, type Edge, newWorkflow, type Position, type Run, type ScriptSource, stepTitle,
   type TestPin, type TestPins, type Workflow } from './model'
 import { Connections } from './connections'
 import { WorkflowScheduleControls, WorkflowTestControls } from './execution-controls'
@@ -25,20 +28,21 @@ export function WorkflowPage({ connection, profile }: PageProps) {
     queryKey: collectionKey,
     queryFn: () => request('')
   })
-  const [draft, setDraft] = useState<Workflow | null>(null)
+  const [busy, setBusy] = useState(false)
+  const { history, root, commands, dirty, openDraft, markSaved, edit } = useDraftHistory(busy)
+  const { draft } = history
   const [selection, setSelection] = useState('trigger')
   const [panel, setPanel] = useState<TrayPanel | null>(null)
   const [runId, setRunId] = useState('')
   const [payload, setPayload] = useState('{}')
-  const [pins, setPins] = useState<TestPins>({})
+  const [testPins, setPins] = useState<TestPins>({})
   const [schedule, setSchedule] = useState('')
   const [error, setError] = useState('')
   const [testError, setTestError] = useState<{ through?: string; message: string }>()
-  const [notice, setNotice] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [dirty, setDirty] = useState(false)
   const scenario = draft?.scenario
   const step = scenario?.steps.find(item => item.id === selection)
+  const visiblePanel = panel === 'step' && !step ? null : panel
+  const pins = useMemo(() => compatibleTestPins(scenario?.steps ?? [], testPins), [scenario?.steps, testPins])
   const saved = collection.data?.some(item => item.id === draft?.id)
   const runs = useWorkflowRuns(connection, profile, request, draft?.id, runId, step?.kind)
 
@@ -52,36 +56,29 @@ export function WorkflowPage({ connection, profile }: PageProps) {
   /** Switch drafts after confirming any unsaved edits and clear the previous run selection. */
   function open(workflow: Workflow | null) {
     if (dirty && !window.confirm('Discard unsaved workflow changes?')) return
-    setDraft(workflow)
+    openDraft(workflow)
     setSelection(workflow?.scenario.steps[0]?.id ?? 'trigger')
     setPanel(null)
     setRunId('')
     setPayload('{}')
     setPins({})
     setSchedule('')
-    setDirty(false)
     setError('')
     setTestError(undefined)
-    setNotice('')
-  }
-
-  /** Apply a draft edit and mark that version as unsaved. */
-  function edit(update: (workflow: Workflow) => Workflow) {
-    setDraft(value => value ? update(value) : value)
-    setDirty(true)
-    setNotice('')
   }
 
   /** Apply a canvas or inspector mutation to the draft scenario. */
-  function graph(update: (scenario: Workflow['scenario']) => Workflow['scenario']) {
-    edit(workflow => ({ ...workflow, scenario: update(workflow.scenario) }))
+  function graph(update: (scenario: Workflow['scenario']) => Workflow['scenario'], options?: EditOptions) {
+    edit(workflow => {
+      const next = update(workflow.scenario)
+      return next === workflow.scenario ? workflow : { ...workflow, scenario: next }
+    }, options)
   }
 
   /** Show the progress and outcome of a user-initiated request. */
   async function perform(action: () => Promise<void>, onError = report) {
     setBusy(true)
     setError('')
-    setNotice('')
     try { await action() } catch (failure) { onError(failure) } finally { setBusy(false) }
   }
 
@@ -93,8 +90,8 @@ export function WorkflowPage({ connection, profile }: PageProps) {
     queryClient.setQueryData<Workflow[]>(collectionKey, prior =>
       [...(prior ?? []).filter(item => item.id !== stored.id), stored]
     )
-    setDirty(false)
-    setNotice('Workflow saved')
+    markSaved(draft)
+    notify({ kind: 'success', message: 'Workflow saved' })
   }
 
   /** Execute the current editor snapshot, optionally stopping after the selected step. */
@@ -127,14 +124,10 @@ export function WorkflowPage({ connection, profile }: PageProps) {
 
   /** Load a previous run's payload and any pins that still match the current draft. */
   function loadTestData(run: Run) {
-    const compatible = Object.entries(run.test?.pins ?? {}).filter(([id, pin]) => {
-      const current = scenario?.steps.find(item => item.id === id && item.kind !== 'trigger')
-      return current && ports(current).includes(pin.port)
-    })
     setPayload(JSON.stringify(run.payload, null, 2))
-    setPins(Object.fromEntries(compatible))
+    setPins(compatibleTestPins(scenario?.steps ?? [], run.test?.pins ?? {}))
     setTestError(undefined)
-    setNotice('Run data loaded into the test editor')
+    notify({ kind: 'success', message: 'Run data loaded into the test editor' })
     setPanel('test')
   }
 
@@ -162,30 +155,30 @@ export function WorkflowPage({ connection, profile }: PageProps) {
     void perform(async () => {
       const job = await request<{ name: string }>(`/${draft!.id}/schedule`, 'POST', { schedule })
       setSchedule('')
-      setNotice(`Created scheduled job “${job.name}”`)
+      notify({ kind: 'success', message: `Created scheduled job “${job.name}”` })
     })
   }
 
-  return <main className="workflows-page">
+  return <main className="workflows-page" ref={root}>
     <WorkflowHeader options={collection.data ?? []} draft={draft} saved={Boolean(saved)} dirty={dirty}
-      busy={busy} panel={panel} open={open} create={() => open(newWorkflow())}
-      name={name => edit(item => ({ ...item, name }))} save={() => void perform(save)}
+      busy={busy} panel={visiblePanel} open={open} create={() => open(newWorkflow())}
+      name={name => edit(item => item.name === name ? item : { ...item, name }, { group: 'name' })} save={() => void perform(save)}
       remove={() => void perform(async () => {
         await request(`/${draft!.id}`, 'DELETE')
-        setDraft(null)
-        setDirty(false)
+        openDraft(null)
         await collection.refetch()
       })} toggle={item => setPanel(panel === item ? null : item)} />
     {collection.error && <p role="alert">{collection.error.message}</p>}
     {error && <p role="alert">{error}</p>}
-    {notice && <p role="status">{notice}</p>}
     {draft && scenario ? <section className="workflows-stage" aria-label="Workflow editor">
       <Canvas key={draft.id} scenario={scenario} selection={selection} choose={inspect} add={add} connect={connect}
-        run={runs.run} format={next => graph(() => next)}
+        run={runs.run} history={commands} frameRevision={history.frameRevision}
+        format={next => graph(() => next, { reframe: true })}
         move={(id, at) => graph(value => ({ ...value, steps: value.steps.map(item => item.id === id ? { ...item, position: at } : item) }))} />
-      <WorkflowTray panel={panel} close={() => setPanel(null)} stepTitle={panel === 'step' && step ? stepTitle(step) : undefined}>
+      <WorkflowTray panel={visiblePanel} close={() => setPanel(null)} stepTitle={panel === 'step' && step ? stepTitle(step) : undefined}>
         {panel === 'step' && step && <StepTrayTabs key={`${draft.id}:${step.id}`}
-          settings={<Inspector step={step} connection={connection} profile={profile} busy={busy}
+          settings={<Inspector step={step} connection={connection} profile={profile}
+            busy={busy} sourceRevision={history.sourceRevision}
             save={() => void perform(save)} edges={scenario.edges} exampleRun={runs.example} testPayload={payload} pins={pins}
             importScript={() => void perform(async () => {
               const code = await request<ScriptSource>(`/${draft.id}/scripts/${step.id}`)
@@ -197,8 +190,7 @@ export function WorkflowPage({ connection, profile }: PageProps) {
             })}
             change={config => graph(value => ({
               ...value, steps: value.steps.map(item => item.id === step.id ? { ...item, config } : item)
-            }))} remove={() => {
-              pinStep(step.id)
+            }), stepEditOptions(step, config))} remove={() => {
               graph(value => ({ ...value, steps: value.steps.filter(item => item.id !== step.id),
                 edges: value.edges.filter(edge => edge.source !== step.id && edge.target !== step.id) }))
               setSelection(scenario.steps.find(item => item.kind === 'trigger')!.id)

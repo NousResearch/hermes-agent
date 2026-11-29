@@ -3,6 +3,7 @@ import { type DragEvent, type PointerEvent, useId, useMemo, useRef, useState } f
 import { MAX_ZOOM, MIN_ZOOM, useCanvasCamera } from './canvas-camera'
 import { CanvasDock, CanvasNavigation, draggedStep, STEP_DRAG_TYPE, type AddableStep } from './canvas-dock'
 import { formatScenario, graphBounds, MIN_NODE_HEIGHT, NODE_WIDTH, nodeHeight } from './canvas-layout'
+import type { HistoryCommands } from './draft-history'
 import { edgeKey, KIND_LABEL, ports, type Edge, type Position, position, type Run,
   type Step, stepOutcome, stepTitle, type Workflow } from './model'
 
@@ -15,6 +16,8 @@ interface CanvasProps {
   add: (kind: AddableStep, to?: Position) => void
   connect: (edge: Edge) => void
   format: (scenario: Workflow['scenario']) => void
+  history: HistoryCommands
+  frameRevision: number
 }
 
 type Outlet = Pick<Edge, 'source' | 'sourceHandle'>
@@ -49,11 +52,11 @@ function wire(from: Position, to: Position): string {
 }
 
 /** Render the live graph and handle canvas drops plus pointer and keyboard connections. */
-export function Canvas({ scenario, selection, run, choose, move, add, connect, format }: CanvasProps) {
+export function Canvas({ scenario, selection, run, choose, move, add, connect, format, history, frameRevision }: CanvasProps) {
   const graph = useRef<HTMLDivElement>(null)
   const arrow = useId()
   const bounds = useMemo(() => graphBounds(scenario.steps), [scenario.steps])
-  const navigation = useCanvasCamera(bounds)
+  const navigation = useCanvasCamera(bounds, frameRevision)
   const { x, y, zoom } = navigation.camera
   const [preview, setPreview] = useState<{ id: string; at: Position }>()
   const [armed, setArmed] = useState<Outlet>()
@@ -159,7 +162,7 @@ export function Canvas({ scenario, selection, run, choose, move, add, connect, f
           cancel={() => { portStart.current = null; setPointer(undefined); setArmed(undefined) }} arm={setArmed} />)}
       </div>
     </div>
-    <CanvasDock add={add} full={scenario.steps.length >= 80} format={formatAndFit} />
+    <CanvasDock add={add} full={scenario.steps.length >= 80} format={formatAndFit} history={history} />
     <CanvasNavigation zoom={zoom} min={MIN_ZOOM} max={MAX_ZOOM} magnify={navigation.magnify}
       fit={() => navigation.fit(bounds)} />
   </>

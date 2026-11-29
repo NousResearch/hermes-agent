@@ -160,6 +160,17 @@ export function ports(step: Step): string[] {
   }
 }
 
+/** Keep editor fixtures only for nodes and handles available in the current draft. */
+export function compatibleTestPins(steps: Step[], pins: TestPins): TestPins {
+  const active = new Map<string, TestPin>()
+  for (const step of steps) {
+    if (step.kind === 'trigger' || !Object.hasOwn(pins, step.id)) continue
+    const pin = pins[step.id]
+    if (ports(step).includes(pin.port)) active.set(step.id, pin)
+  }
+  return Object.fromEntries(active)
+}
+
 /** Show the operator's title with a fallback to the step kind. */
 export const stepTitle = (step: Step): string => step.config.title || KIND_LABEL[step.kind]
 /** Identify an edge by both endpoints and the source handle, since branches can share a destination. */

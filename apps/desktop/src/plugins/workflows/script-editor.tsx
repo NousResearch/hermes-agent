@@ -8,12 +8,13 @@ interface ScriptEditorProps {
   importScript: () => void
   save: () => void
   busy: boolean
+  sourceRevision: number
 }
 
 const FILE_PATH: Record<ScriptLanguage, string> = { python: 'workflow.py', javascript: 'workflow.js' }
 
 /** Edit inline code or open a saved file reference as a copy in the editor. */
-export function ScriptEditor({ config, change, importScript, save, busy }: ScriptEditorProps) {
+export function ScriptEditor({ config, change, importScript, save, busy, sourceRevision }: ScriptEditorProps) {
   if (config.file) {
     return <div className="workflows-script-import">
       <div>Script file <code>{config.file}</code></div>
@@ -36,7 +37,8 @@ export function ScriptEditor({ config, change, importScript, save, busy }: Scrip
       </select>
     </label>
     <div className="workflows-code">
-      <CodeEditor key={language} ariaLabel="Script source" filePath={FILE_PATH[language]} initialValue={source}
+      <CodeEditor key={`${language}:${sourceRevision}`} ariaLabel="Script source" autoFocus={false}
+        filePath={FILE_PATH[language]} initialValue={source}
         disabled={busy} onChange={value => change({ ...config, language, source: value })} onSave={busy ? undefined : save} />
     </div>
     <small>Read JSON from stdin and print one JSON value to stdout.</small>

@@ -40,6 +40,8 @@ export interface CodeEditorApi {
 interface CodeEditorProps {
   apiRef?: RefObject<CodeEditorApi | null>
   ariaLabel?: string
+  /** Leave focus with the caller when the editor opens or restores a buffer. */
+  autoFocus?: boolean
   className?: string
   /** Read-only: block edits (e.g. while a save is in flight) without unmounting. */
   disabled?: boolean
@@ -178,6 +180,7 @@ const FRAMED_THEME = EditorView.theme({
 export function CodeEditor({
   apiRef,
   ariaLabel,
+  autoFocus = true,
   className,
   disabled = false,
   formatJson = false,
@@ -312,7 +315,7 @@ export function CodeEditor({
 
     // Focus on mount so entering edit mode (button or double-click) lands the
     // caret in the buffer ready to type, no extra click required.
-    view.focus()
+    if (autoFocus) view.focus()
 
     return () => {
       view.destroy()

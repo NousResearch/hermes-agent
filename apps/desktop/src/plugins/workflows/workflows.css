@@ -18,7 +18,7 @@
 }
 .workflows-header select { max-inline-size: 16rem; }
 .workflows-header input { inline-size: min(14rem, 52cqi); }
-.workflows-page > :is([role=alert], [role=status]) { padding-inline: 1rem; }
+.workflows-page > [role=alert] { padding-inline: 1rem; }
 .workflows-empty { margin: auto; padding: 1rem; color: var(--ui-text-secondary); }
 
 .workflows-page label { display: grid; align-content: start; gap: .375rem; font-size: .875rem; min-width: 0; }
@@ -89,8 +89,16 @@
   font-variant-numeric: tabular-nums;
   color: var(--ui-text-secondary);
 }
-.workflows-navigation button[aria-label^="Zoom"] { min-inline-size: 2.25rem; }
-.workflows-dock .workflows-format { margin-inline-start: .25rem; }
+.workflows-page button.workflows-icon-button {
+  display: grid;
+  place-items: center;
+  inline-size: 2.125rem;
+  min-inline-size: 2.125rem;
+  min-block-size: 2.125rem;
+  padding: 0;
+}
+.workflows-flip-icon { transform: scaleX(-1); }
+.workflows-dock-rule { width: 1px; align-self: stretch; margin-inline: .125rem; background: var(--dt-border); flex: none; }
 .workflows-dock button[draggable=true] { cursor: grab; }
 .workflows-wires { position: absolute; inset: 0; overflow: visible; color: var(--dt-ring); pointer-events: none; }
 .workflows-wires > path { fill: none; stroke: currentColor; stroke-width: 1.7; }

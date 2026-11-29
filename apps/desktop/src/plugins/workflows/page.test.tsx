@@ -115,3 +115,41 @@ it('offers captured upstream fields in If and Switch without selecting the run i
     query.clear()
   }
 })
+
+it('offers keyboard undo and redo while leaving focused text fields to native editing', async () => {
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const graph: Workflow = { id: 'layout', name: 'Layout workflow', scenario: { version: 1, steps: [
+    { id: 'trigger', kind: 'trigger', config: {}, position: { x: -120, y: 160 } },
+    { id: 'wait', kind: 'wait', config: { seconds: 1 }, position: { x: 440, y: 720 } }
+  ], edges: [{ source: 'trigger', target: 'wait', sourceHandle: 'out' }] } }
+  request.mockImplementation(async ({ path }) => path.split('?')[0] === '/api/workflows' ? [graph] : [])
+  const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
+  try {
+    await screen.findByRole('option', { name: 'Layout workflow' })
+    fireEvent.change(screen.getByLabelText('Saved workflows'), { target: { value: graph.id } })
+    const canvas = screen.getByLabelText('Workflow canvas')
+    const card = screen.getByRole('button', { name: /wait · wait/i })
+    const position = () => card.parentElement!.style.left
+    const initial = position()
+    fireEvent.click(screen.getByRole('button', { name: 'Format' }))
+    const formatted = position()
+    expect(formatted).not.toBe(initial)
+    expect((screen.getByRole('button', { name: 'Undo' }) as HTMLButtonElement).disabled).toBe(false)
+
+    const name = screen.getByRole('textbox', { name: 'Workflow name' })
+    expect(fireEvent.keyDown(name, { key: 'z', ctrlKey: true })).toBe(true)
+    expect(position()).toBe(formatted)
+    expect(fireEvent.keyDown(canvas, { key: 'z', ctrlKey: true })).toBe(false)
+    expect(position()).toBe(initial)
+    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.keyDown(canvas, { key: 'Z', metaKey: true, shiftKey: true })
+    expect(position()).toBe(formatted)
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(position()).toBe(initial)
+    fireEvent.keyDown(canvas, { key: 'y', ctrlKey: true })
+    expect(position()).toBe(formatted)
+  } finally {
+    view.unmount()
+    query.clear()
+  }
+})

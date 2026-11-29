@@ -817,6 +817,11 @@ to bring the full graph back into view. With the canvas focused, the arrow keys
 pan and **0** fits the graph. **Format** aligns connected steps left to right,
 spaces out branches, and fits the new layout. Save to keep the positions.
 
+Use the dock's **Undo** and **Redo** controls to step through your current edits.
+Ctrl/Cmd+Z undoes an edit. Ctrl/Cmd+Shift+Z or Ctrl+Y redoes it. While typing in
+a field or the script editor, those shortcuts apply to the text there. Saving
+keeps the current edit history available until you open another workflow.
+
 Drag steps from the canvas dock, or select a step type there to add it. Drag an
 output port to another step to connect them. You can also select an output and
 then its destination, or use the step tray's **Connections** tab. Click a step to

@@ -20,6 +20,7 @@ interface InspectorProps {
   importScript: () => void
   save: () => void
   busy: boolean
+  sourceRevision: number
 }
 
 type PathOptions = { paths: string[]; types: Map<string, string> }
@@ -85,7 +86,8 @@ function Cases({ cases, change, options }: { cases: SwitchCase[]; change: (value
 }
 
 /** Select the configuration controls for the current step kind. */
-export function Inspector({ step, connection, profile, edges, exampleRun, testPayload, pins, change, remove, importScript, save, busy }: InspectorProps) {
+export function Inspector({ step, connection, profile, edges, exampleRun, testPayload, pins, change, remove, importScript,
+  save, busy, sourceRevision }: InspectorProps) {
   const config = step.config
   const options = useMemo(() => {
     const types = step.kind === 'if' || step.kind === 'switch'
@@ -94,7 +96,8 @@ export function Inspector({ step, connection, profile, edges, exampleRun, testPa
   }, [step.kind, step.id, edges, testPayload, pins, exampleRun])
   const controls: Record<Step['kind'], () => ReactNode> = {
     trigger: () => <p>Receives the run payload from a manual, signed webhook, or scheduled trigger.</p>,
-    script: () => <ScriptEditor config={config} change={change} importScript={importScript} save={save} busy={busy} />,
+    script: () => <ScriptEditor config={config} change={change} importScript={importScript} save={save} busy={busy}
+      sourceRevision={sourceRevision} />,
     if: () => <Condition predicate={config} change={predicate => change({ ...config, ...predicate })} options={options} />,
     switch: () => <Cases cases={config.cases ?? []} change={cases => change({ ...config, cases })} options={options} />,
     agent: () => <AgentSettings config={config} change={change} connection={connection} owner={profile} />,

@@ -103,5 +103,9 @@ export function formatScenario(scenario: Scenario): Scenario {
       y: ORIGIN + Math.floor(index / count) * rowPitch
     }))
   }
-  return { ...scenario, steps: scenario.steps.map(step => ({ ...step, position: layout.get(step.id)! })) }
+  const steps = scenario.steps.map(step => {
+    const position = layout.get(step.id)!
+    return step.position?.x === position.x && step.position?.y === position.y ? step : { ...step, position }
+  })
+  return steps.some((step, index) => step !== scenario.steps[index]) ? { ...scenario, steps } : scenario
 }

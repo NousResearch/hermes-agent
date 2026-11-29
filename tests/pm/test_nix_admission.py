@@ -159,6 +159,31 @@ def test_extras_are_checked_through_the_worker(client, tmp_path, monkeypatch, is
         client.sync_venv(repair=True)
 
 
+def _project_plugin(home, name: str, body: str) -> Path:
+    directory = home / "plugins" / name
+    directory.mkdir(parents=True)
+    (directory / "plugin.yaml").write_text(f"name: {name}\n", encoding="utf-8")
+    (directory / "pyproject.toml").write_text(f'[project]\nname = "{name}"\nversion = "1"\n{body}', encoding="utf-8")
+    return directory
+
+
+def test_a_plugin_is_admitted_by_the_requirements_its_own_extras_bring(client, tmp_path, monkeypatch,
+                                                                       isolated_python):
+    """``plugin[feature]`` in a plugin's dependencies installs that feature, not a distribution."""
+    _nix_package(tmp_path, monkeypatch, isolated_python)
+    home = _home(tmp_path, {})
+    _project_plugin(home, "featured", 'dependencies = ["featured[feat]"]\n'
+                    '[project.optional-dependencies]\nfeat = ["packaging>=20"]\n')
+    _project_plugin(home, "needy", f'dependencies = ["needy[feat]"]\n[project.optional-dependencies]\nfeat = ["{ABSENT}"]\n')
+    _select(client, home, ["featured"])
+    assert _enabled(home) == ["featured"]
+    before = (home / "config.yaml").read_bytes()
+    with pytest.raises(InstallError) as caught:
+        _select(client, home, ["featured", "needy"])
+    assert f"{ABSENT} (plugin 'needy')" in caught.value.cause
+    assert (home / "config.yaml").read_bytes() == before
+
+
 def test_every_pm_child_receives_the_applications_import_path(monkeypatch):
     """`hermes pm install --extra X` runs PM's CLI, not the worker: both must be able to check."""
     import sys
@@ -237,6 +262,20 @@ def test_a_requested_extra_of_a_present_distribution_needs_its_own_requirements(
     # The plain distribution keeps being admitted whatever its extras would need.
     (plugin / "plugin.yaml").write_text('name: plugin\npython_dependencies: ["nix-transport>=1"]\n', encoding="utf-8")
     assert nix_admission.missing((), [plugin]) == []
+
+
+def test_a_requested_extra_is_checked_for_every_plugin_declaring_it(tmp_path, monkeypatch):
+    """``uv sync --extra web`` installs each member's own ``web`` extra too; groups it never installs."""
+    from pm import nix_admission
+
+    site = tmp_path / "site"
+    _distribution(site, "hermes-agent", "1.2.3", ["Provides-Extra: web", "Requires-Dist: present-dist>=1; extra == 'web'"])
+    _distribution(site, "present-dist", "1.5")
+    monkeypatch.setenv(nix_admission.APPLICATION_PATH_ENV, str(site))
+    plugin = _project_plugin(tmp_path, "webby", f'dependencies = []\n[project.optional-dependencies]\nweb = ["{ABSENT}"]\n'
+                             f'[dependency-groups]\ndev = ["{ABSENT}"]\n[tool.uv]\ndefault-groups = ["dev"]\n')
+    assert nix_admission.missing((), [plugin]) == []
+    assert nix_admission.missing(["web"], [plugin]) == [f"{ABSENT} (plugin 'webby')"]
 
 
 def test_a_member_that_excludes_the_running_python_is_reported(tmp_path, monkeypatch):

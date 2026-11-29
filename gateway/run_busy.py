@@ -124,6 +124,7 @@ class GatewayBusySessionMixin:
         else:
             pending_slot[session_key] = queued_event
         queued_event._gateway_accepted = True
+        queued_event._mute_exempt = True  # accepted: a later /mute never drops it on replay
 
     def _promote_queued_event(
         self, session_key: str, adapter: Any, pending_event: Optional[MessageEvent]
@@ -257,6 +258,16 @@ class GatewayBusySessionMixin:
                     session_key or "?", leftover_steer[:40],
                 )
         return pending_event, pending
+
+    def _follow_up_turn_scope(
+        self, session_key: Optional[str], source: SessionSource, pending_event: Optional[MessageEvent], pending: str,
+    ) -> Any:
+        """The binding a drained follow-up turn runs under (``_run_agent_queued_followup``): its own
+        event, or, with none (a late /steer, interrupt text), a carry-over event for its text
+        (``_carry_over_event``): the turn's actor, and no producer, since it is the person's input."""
+        from gateway.session_context import scoped_turn_actor
+        event = pending_event if pending_event is not None else self._carry_over_event(session_key, source, pending)
+        return scoped_turn_actor(event, self._session_state(session_key).turn)
 
     def _queue_depth(self, session_key: str, *, adapter: Any = None) -> int:
         """Total pending /queue items for a session — slot + overflow."""
@@ -468,12 +479,11 @@ class GatewayBusySessionMixin:
             return False
         except Exception:
             return _assume_active("session", session_key)
-        session_db = getattr(self, "_session_db", None)
-        if not session_id or session_db is None:
+        store = getattr(self, "persistence", None)
+        if not session_id or store is None:
             return False
-        raw_db = getattr(session_db, "_db", session_db)
         try:
-            holder = await asyncio.to_thread(raw_db.get_compression_lock_holder, str(session_id))
+            holder = await asyncio.to_thread(store.coordination.get_compression_lock_holder, session_id=str(session_id))
             # Production returns Optional[str]. Reject non-strings so a MagicMock auto-attr (or any
             # unexpected truthy) cannot look like a held lock and skip hygiene.
             # See #96953.
@@ -568,12 +578,17 @@ class GatewayBusySessionMixin:
         return (enriched_text or text).strip() if successful_transcripts else text
 
     def _steer_text_with_origin(self, text: str, event: MessageEvent) -> str:
-        """Keep event origin in this injection, never in the cached system prompt."""
+        """Keep event origin in this injection, never in the cached system prompt. In a shared
+        session the text carries the same ``[Name]`` sender label a turn-opening message gets."""
         if not text.strip():
             return text
         import json
+        from gateway.session import label_shared_sender
 
         source = event.source
+        text = label_shared_sender(
+            source, text, group_sessions_per_user=getattr(self.config, "group_sessions_per_user", True),
+            thread_sessions_per_user=getattr(self.config, "thread_sessions_per_user", False))
         origin = {
             "platform": source.platform.value,
             **{key: getattr(source, key) for key in (
@@ -582,6 +597,7 @@ class GatewayBusySessionMixin:
             )},
             "message_id": event.message_id,
             "source_message_id": source.message_id,
+            "from_bot": True if source.is_bot else None,  # a bot/integration post, not the person helped
         }
         origin = {key: value for key, value in origin.items() if value not in (None, "")}
         from gateway.run import _load_gateway_config
@@ -597,7 +613,7 @@ class GatewayBusySessionMixin:
                 "chat_id": _hash_chat_id, "chat_id_alt": _hash_chat_id,
                 "parent_chat_id": _hash_chat_id,
             }
-            origin = {key: (value if key in ("platform", "chat_type") else
+            origin = {key: (value if key in ("platform", "chat_type", "from_bot") else
                             hashers.get(key, _hash_id)(value)) for key, value in origin.items()}
         # JSON preserves identifiers exactly (including colons/whitespace) instead of
         # normalizing them into another destination. Escape marker delimiters too.
@@ -809,11 +825,16 @@ class GatewayBusySessionMixin:
         """The running turn now answers *event* too (steer, redirect): if *event* was addressed to
         the bot, a bare silence marker must not end the turn, and once another sender's input joins
         it the turn has no single actor (approvals raised after it fail closed). Returns the turn,
-        or None when a newer turn already owns the slot."""
+        or None when a newer turn already owns the slot. A plugin turn waiting for the session's
+        background work stops waiting, as for a person's queued input."""
+        from gateway.run_plugin_injection import person_input_joined_turn
+        person_input_joined_turn(self, session_key)
         turn = self._session_state(session_key).turn
         if turn.agent is not running_agent:
             return None
         running = turn.running_event()  # a drained queued follow-up's event, else the opener's
+        if running is not None:
+            running.clear_turn_origin()  # a person's input joined it: no longer only a Hermes wake's
         if running is not None and running is not event:
             running.absorb_turn_input(event)
         if turn.event is not None and turn.event is not event:
@@ -823,18 +844,10 @@ class GatewayBusySessionMixin:
         return turn
 
     async def _interrupt_running_agent_for_busy_event(self, event: MessageEvent, adapter, running_agent) -> None:
-        """Interrupt mode: abort in-flight tool calls; the agent loop exits at its next check point."""
-        from gateway.run import _build_media_placeholder
+        """Interrupt mode: abort in-flight tool calls; the agent loop exits at its next check point.
+        The event is already queued: a voice note is transcribed by its follow-up turn, not here."""
         try:
-            _interrupt_text = event.text
-            _media_urls = getattr(event, "media_urls", None) or []
-            if self._pending_event_audio_paths(event):
-                _interrupt_text, _ = await self._transcribe_and_echo_pending_voice(
-                    event, adapter, event.source, event.text or "", log_context="Voice-busy-interrupt",
-                )
-            elif not _interrupt_text and _media_urls:
-                _interrupt_text = _build_media_placeholder(event)
-            running_agent.interrupt(_interrupt_text)
+            running_agent.interrupt(self._busy_interrupt_text(event))
         except Exception:
             pass  # don't let interrupt failure block the ack
 
@@ -956,7 +969,7 @@ class GatewayBusySessionMixin:
         if not self._is_user_authorized_for_source(event.source):
             logger.warning(
                 "Dropping message from unauthorized user in active session: "
-                "user=%s (%s), platform=%s, session=%s", event.source.user_id, event.source.user_name,
+                "user=%s, platform=%s, session=%s", event.source.user_id,
                 event.source.platform.value if event.source.platform else "unknown", session_key,
             )
             return True  # handled (silently dropped); do not fall through
@@ -964,6 +977,9 @@ class GatewayBusySessionMixin:
         if not (self._admit_bot_message_for_source(event.source) and self._admit_bot_chain(event)):
             return True
         event._bot_loop_admitted = True
+        if self._mute_drops(event):  # never steers, interrupts or queues; a bare yes/no still answers
+            await self._route_plaintext_approval_while_busy(event, session_key)
+            return True
 
         effective_mode = self._effective_busy_input_mode(event.source)
         if self._draining:  # gateway restarting/stopping
@@ -1050,19 +1066,20 @@ class GatewayBusySessionMixin:
         await self._send_busy_ack_reply(event, adapter, message)
 
     # Slash name → handler method is ``_handle_<name>_command`` (``-`` → ``_``) except these.
-    _COMMAND_HANDLER_ALIASES = {"bg": "_handle_background_command", "sethome": "_handle_set_home_command"}
+    _COMMAND_HANDLER_ALIASES = {"bg": "_handle_background_command", "sethome": "_handle_set_home_command",
+                                "platforms": "_handle_platform_command"}
     # Ordinary slash handlers shared by idle and busy dispatch.
     _PLAIN_COMMANDS = (
         "status", "context", "restart", "approve", "deny", "pause", "discard", "agents", "bg", "btw",
-        "kanban", "subgoal", "heartbeat", "busy", "yolo", "verbose", "footer", "help",
+        "kanban", "subgoal", "heartbeat", "busy", "yolo", "verbose", "footer", "mute", "help",
         "commands", "profile", "login", "update", "version", "autoprune",
     )
     # Dispatched only on the idle path (busy dispatch has its own allowlist).
     _IDLE_COMMANDS = (
-        "topic", "whoami", "platform", "stop", "reasoning", "memory", "skills", "fast",
+        "topic", "whoami", "platforms", "stop", "reasoning", "memory", "skills", "fast",
         "approvals", "model", "codex-runtime", "personality", "suggestions", "save", "retry",
-        "sethome", "compress", "usage", "topup", "insights", "reload-mcp", "reload-skills",
-        "bundles", "debug", "title", "resume", "sessions", "branch", "rollback", "diff", "goal",
+        "sethome", "compress", "usage", "topup", "billing", "insights", "reload-mcp", "reload-skills",
+        "bundles", "debug", "title", "resume", "branch", "rollback", "diff", "goal",
         "loop", "refine", "review", "voice", "curator",
     )
 
@@ -1100,7 +1117,7 @@ class GatewayBusySessionMixin:
 
     # busy_handler key (hermes_cli/commands.py CommandDef) → mid-run variant ``_busy_<key>_command``.
     _BUSY_SPECIAL_HANDLERS: dict[str, str] = {
-        k: f"_busy_{k}_command" for k in ("start", "stop", "new", "queue", "steer", "egress", "goal", "loop")
+        k: f"_busy_{k}_command" for k in ("start", "stop", "new", "queue", "steer", "egress", "goal", "loop", "moa")
     }
 
     async def _dispatch_busy_slash_command(self, event: MessageEvent, cmd_def, quick_key: str, source):
@@ -1118,6 +1135,10 @@ class GatewayBusySessionMixin:
         enqueue, /model's custom reject text). 2. 3. See #5057, #6252, #10370.
         """
         kind, target = self._busy_slash_route(cmd_def)
+        if kind == "reject" and cmd_def.name == "model":
+            from hermes_cli.codex_runtime_switch import runtime_flag_args
+            if runtime_flag_args(event.get_command_args() or "") is not None:  # /model --runtime: its own reject text
+                target = self._BUSY_REJECT_TEXT["codex-runtime"]
         if kind == "special":
             return await getattr(self, target)(event, quick_key, source)
         if kind == "plain":
@@ -1153,19 +1174,8 @@ class GatewayBusySessionMixin:
     async def _handle_pause_command(self, event: MessageEvent):
         """`/pause [reason]` engages the global emergency stop; `/pause off` lifts it (the estop gate
         lets slash commands through while paused so messaging-only operators are never locked out)."""
-        from agent import estop
-        args = (event.get_command_args() or "").strip()
-        if args.lower() in {"off", "resume", "stop", "disengage"}:
-            if estop.disengage():
-                return t("gateway.pause.resumed")
-            return t("gateway.pause.not_paused")
-        state = estop.get_state()
-        if state is not None and not args:
-            suffix = t("gateway.pause.reason_suffix", reason=state.get("reason")) if state.get("reason") else ""
-            return t("gateway.pause.already_paused", suffix=suffix)
-        estop.engage(reason=args or None)
-        suffix = t("gateway.pause.reason_suffix", reason=args) if args else ""
-        return t("gateway.pause.paused", suffix=suffix)
+        from agent.estop import pause_command
+        return pause_command(event.get_command_args() or "")
 
     async def _busy_start_command(self, event: MessageEvent, quick_key: str, source):
         # Telegram's /start is a platform ping (bot launch/deep-link), not a user command.
@@ -1179,14 +1189,18 @@ class GatewayBusySessionMixin:
         return format_status_text()
 
     async def _busy_stop_command(self, event: MessageEvent, quick_key: str, source):
+        event.accept_interrupt()  # past admission and slash access: the adapter may cancel the turn
         # Hard-kill: a soft interrupt can't reach a truly hung executor thread.
         from gateway.run import _INTERRUPT_REASON_STOP
+        from gateway.stop_processes import chat_process_ids, stop_chat_processes, stopped_reply
+        processes = chat_process_ids(  # before the slot is released: the next turn's stay
+            {quick_key}, (getattr(self._running_agents.get(quick_key), "session_id", None),))
         await _busy_accepted()
         await self._interrupt_and_clear_session(
             quick_key, source, interrupt_reason=_INTERRUPT_REASON_STOP, invalidation_reason="stop_command",
         )
         logger.info("STOP for session %s — agent interrupted, session lock released", quick_key)
-        return EphemeralReply(t("gateway.stop.stopped"))
+        return stopped_reply("gateway.stop.stopped", await stop_chat_processes(processes))
 
     async def _busy_new_command(self, event: MessageEvent, quick_key: str, source):
         # /reset and /new bypass the running-agent guard (else they'd queue as user text and replay
@@ -1210,30 +1224,45 @@ class GatewayBusySessionMixin:
         await _busy_accepted()
         adapter = self._delivery_adapter_for(source)
         if adapter:
-            queued = MessageEvent(
-                text=queued_text, message_type=event.message_type if has_media else MessageType.TEXT,
-                source=event.source, raw_message=event.raw_message, message_id=event.message_id,
-                media_urls=list(getattr(event, "media_urls", []) or []),
-                media_types=list(getattr(event, "media_types", []) or []),
-                media_text_inlined=list(getattr(event, "media_text_inlined", []) or []),
-                media_filenames=list(getattr(event, "media_filenames", []) or []),
-                reply_to_message_id=event.reply_to_message_id, reply_to_text=event.reply_to_text,
-                reply_to_author_id=event.reply_to_author_id,
-                reply_to_author_name=event.reply_to_author_name,
-                reply_to_is_own_message=event.reply_to_is_own_message, auto_skill=event.auto_skill,
-                channel_prompt=event.channel_prompt, channel_context=event.channel_context,
-                internal=event.internal, timestamp=event.timestamp,
-                edit_revision=event.edit_revision,  # an edited /queue is its own input (admission id)
-            )
+            queued = self._queued_turn_event(event, queued_text, has_media)
             if await self._queue_command_turn(quick_key, event, queued, adapter, t("gateway.queue.queued")):
                 return None  # its commit sends the ack
         depth = self._queue_depth(quick_key, adapter=adapter)
         return t("gateway.queue.queued") + (t("gateway.queue.queued_depth", depth=depth) if depth > 1 else "")
 
+    @staticmethod
+    def _queued_turn_event(event: MessageEvent, text: str, has_media: bool) -> MessageEvent:
+        """*event*'s turn as its own FIFO input with *text* as the prompt (``/queue``, ``/moa``)."""
+        return MessageEvent(
+            text=text, message_type=event.message_type if has_media else MessageType.TEXT,
+            source=event.source, raw_message=event.raw_message, message_id=event.message_id,
+            media_urls=list(getattr(event, "media_urls", []) or []),
+            media_types=list(getattr(event, "media_types", []) or []),
+            media_text_inlined=list(getattr(event, "media_text_inlined", []) or []),
+            media_filenames=list(getattr(event, "media_filenames", []) or []),
+            reply_to_message_id=event.reply_to_message_id, reply_to_text=event.reply_to_text,
+            reply_to_author_id=event.reply_to_author_id,
+            reply_to_author_name=event.reply_to_author_name,
+            reply_to_is_own_message=event.reply_to_is_own_message, auto_skill=event.auto_skill,
+            channel_prompt=event.channel_prompt, channel_context=event.channel_context,
+            internal=event.internal, timestamp=event.timestamp,
+            edit_revision=event.edit_revision,  # an edited /queue is its own input (admission id)
+        )
+
+    async def _busy_moa_command(self, event: MessageEvent, quick_key: str, source):
+        from gateway.session_moa_turn import queue_busy_moa
+        return await queue_busy_moa(self, event, quick_key, source)
+
     async def _busy_steer_command(self, event: MessageEvent, quick_key: str, source):
         # /steer lands BETWEEN tool-call iterations of the same run (appended to the last tool
         # result) — no interrupt, no new user turn, no role-alternation violation.
         from gateway.run import _AGENT_PENDING_SENTINEL
+
+        # A steer carries text only; media cannot ride one. The plain-message busy gate already
+        # demotes non-text input to queue for exactly this reason (#70253) — a /steer caption must
+        # not be the one path that still drops the photo: queue the whole event instead (#132371).
+        if getattr(event, "media_urls", None) or getattr(event, "media_types", None):
+            return await self._busy_queue_command(event, quick_key, source)
         steer_text = event.get_command_args().strip()
         if not steer_text:
             return t("gateway.steer.usage")
@@ -1282,9 +1311,10 @@ class GatewayBusySessionMixin:
 
     def _command_turn_admitted(self, event: MessageEvent, session_key: str) -> bool:
         """Whether *event*, a turn a slash command produced, goes to the authority's FIFO. Text that is
-        still a command, an internal event, an executing admission and a turn carrying a one-turn
-        model (``/moa``, which would otherwise land on whichever admitted turn runs next) stay
-        in-process, as without an authority."""
+        still a command, an internal event, an executing admission and a turn while a session-level
+        one-turn model is armed (``/model --once``, which would otherwise land on whichever admitted
+        turn runs next) stay in-process, as without an authority. A messaging ``/moa`` commits its
+        preset on its own row instead (``session_moa_turn``)."""
         from gateway.session_authorities import active_authority
         from gateway.session_ingress import executing_admission
         if active_authority(self) is None or executing_admission.get() or event.internal or event.get_command():
@@ -1321,6 +1351,7 @@ class GatewayBusySessionMixin:
         text follow-up (``dispatch_shared_busy``), and ``ack`` is sent once the row commits, never
         on the transport's earlier release or a refusal. False: the in-process slot (no authority),
         and the caller answers with ``ack`` itself."""
+        event._mute_exempt = True  # a slash command's own turn: commands pierce /mute
         if not self._command_turn_admitted(event, session_key):
             self._enqueue_fifo(session_key, event, adapter)
             return False
@@ -1406,7 +1437,7 @@ class GatewayBusySessionMixin:
             "Slash command /%s denied for %s:%s (not admin, not in user_allowed_commands)",
             canonical_cmd, source.platform.value if source.platform else "?", source.user_id,
         )
-        allowed_preview = sorted(policy.user_allowed_commands)
+        allowed_preview = sorted(policy.user_runnable_commands)
         if allowed_preview:
             suffix = (
                 t("gateway.unauthorized.admin_only_can_run") + ", ".join(f"/{c}" for c in allowed_preview[:12])
@@ -1485,9 +1516,10 @@ class GatewayBusySessionMixin:
     def _is_stale_restart_redelivery(self, event: MessageEvent) -> bool:
         """True if this /restart is a Telegram re-delivery we already handled.
 
-        The previous gateway wrote ``.restart_last_processed.json`` (platform + update_id). A
-        /restart with update_id <= that value is a redelivery when this process booted from that
-        restart; otherwise the marker must be < 5 minutes old. Telegram only (numeric ordering).
+        The previous gateway wrote ``.restart_last_processed.json`` (platform + transport +
+        update_id). Within that bot's stream, update_id <= that value is a redelivery when this
+        process booted from that restart; otherwise the marker must be < 5 minutes old.
+        Telegram only (numeric ordering); legacy markers retain their unscoped behavior.
         """
         from gateway.run import _hermes_home
         if event is None or event.source is None or event.platform_update_id is None:
@@ -1517,6 +1549,14 @@ class GatewayBusySessionMixin:
                 return False
             data = json.loads(marker_path.read_text(encoding="utf-8-sig"))
         except Exception:
+            return False
+
+        from gateway.session_identity import transport_profile_of
+
+        # Telegram update IDs are ordered per bot, not across the multiplexed process.
+        # Runtime profiles may be shared by several bots, so use the receiving transport.
+        recorded_profile = data.get("transport_profile")
+        if recorded_profile is not None and recorded_profile != transport_profile_of(event.source):
             return False
 
         recorded_uid = data.get("update_id")
@@ -1643,8 +1683,8 @@ class GatewayBusySessionMixin:
         # object.__new__ test runners lack the counter; fall back to a local one.
         counter = getattr(self, "_slash_confirm_counter", None)
         if counter is None:
-            import itertools as _itertools
-            counter = self._slash_confirm_counter = _itertools.count(1)
+            from gateway.platforms.helpers import prompt_id_counter
+            counter = self._slash_confirm_counter = prompt_id_counter()
         confirm_id = f"{next(counter)}"
 
         # Register FIRST so a fast button click cannot race the send_slash_confirm return. The

@@ -5,6 +5,9 @@ import { rankSlashItems } from '@hermes/shared/slash-score'
 import { useEffect, useRef, useState } from 'react'
 
 import type { CompletionItem } from '../app/interfaces.js'
+import { findSlashCommand } from '../app/slash/registry.js'
+import { $slashCatalog } from '../app/slashCatalog.js'
+import { tuiOffersSlashCommand } from '../app/slashOffer.js'
 import { getUiState, sessionCwd } from '../app/uiStore.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import { t } from '../i18n/runtime.js'
@@ -27,6 +30,21 @@ export function mergeWidgetAppItems(input: string, items: CompletionItem[]): Com
     .map(app => ({ display: `/${app.id}`, meta: app.help, text: `/${app.id}` }))
 
   return [...items, ...local]
+}
+
+/** Command-name completions the shared gateway's TUI cannot run (`tuiOffersSlashCommand`) are dropped:
+ *  the backend completer is the classic CLI's, so it also offers `/handoff`, `/worktree`, `/export`. */
+export function offeredSlashCompletions(input: string, items: CompletionItem[], canonical: boolean): CompletionItem[] {
+  if (!canonical || input.includes(' ')) {
+    return items
+  }
+
+  const catalog = $slashCatalog.get()
+
+  return items.filter(
+    item =>
+      item.kind !== 'command' || tuiOffersSlashCommand(item.text, catalog, findSlashCommand)
+  )
 }
 
 const TAB_PATH_RE = /((?:["']?(?:[A-Za-z]:[\\/]|\.{1,2}\/|~\/|\/|@|[^"'`\s]+\/))[^\s]*)$/
@@ -138,7 +156,9 @@ export function useCompletion(input: string, blocked: boolean, gw: GatewayClient
           const r = asRpcResult<CompletionResponse>(raw)
 
           const fetched =
-            request.method === 'complete.slash' ? mergeWidgetAppItems(input, r?.items ?? []) : (r?.items ?? [])
+            request.method === 'complete.slash'
+              ? mergeWidgetAppItems(input, offeredSlashCompletions(input, r?.items ?? [], Boolean(gw.isCanonical)))
+              : (r?.items ?? [])
 
           // Mid-message offers SKILLS only. A built-in like `/model` or `/new`
           // acts on the app, so it's meaningless as a reference inside prose —

@@ -16,7 +16,6 @@ import pytest
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS
 from hermes_cli.profiles import export_profile
-from plugins.teams_pipeline.store import DEFAULT_TEAMS_PIPELINE_STORE_FILENAME
 
 # Long enough to match agent.redact prefix patterns (sk- + 10+ chars).
 _LEAKED_KEY = "sk-or-v1-reallyLongSecretKeyValue12345678"
@@ -34,13 +33,16 @@ _EXTRA_STORES = {
     ".op.env", "npmrc", "honcho.json", "google_chat_user_token.json", "google_chat_user_oauth_pending",
     "workspace/meetings/node_token.json", "weixin/accounts", ".copilot_jwt.json", "proxy", "chrome-debug",
     "home/.git-credentials", "home/.config/gh/hosts.yml", "backups", "state-snapshots",
-    DEFAULT_TEAMS_PIPELINE_STORE_FILENAME, "mem0.json",
+    "teams_pipeline_store.json", "mem0.json",
     "browser-profiles/live/Default/Cookies", "browser_profiles/default/Default/Login Data",
     "mcp-tokens/srv.json", "vault/vault.key", "platforms/pairing/approved.json", "slack_tokens.json",
     "webhook_subscriptions.json", ".ssh/id_rsa", ".aws/credentials", ".gnupg/x", ".kube/config", ".envrc",
     "webapp/session-token",  # the Webapp browser's credential (gateway.webapp_listener.TOKEN_PATH)
     "webapp/native-sign-in-tokens.json",  # its listener's grants to native apps (webapp_sign_in.RECORD_PATH)
     "webapp/sign-in-registration.json",  # the Portal callback its Web Access registered (webapp_access)
+    # A backend migration's .env copy, the old launcher's raw argv/environment, and the record naming them
+    "backend_migration/env.bak", "backend_migration/launcher-env.json", "backend_migration/launcher-argv.json",
+    "backend_migration.json",
 }
 # Single-file stores whose name has no dot; every other dotless store is a token directory.
 _DOTLESS_FILES = {"npmrc", "webapp/session-token"}

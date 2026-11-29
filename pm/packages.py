@@ -11,9 +11,9 @@ import sys
 import tempfile
 import uuid
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
-from pm.filesystem import long_root, native
+from pm.filesystem import long_root, native, remove_tree, retry_held
 from pm.package import (
     DebPackage,
     InstallError,
@@ -96,7 +96,7 @@ class BinaryPackage(Package):
         binary = self.binary(entry, target)
         if binary is None:
             return "no binary_rel for this target"
-        reason = self._binary_reason(binary, entry, target)
+        reason = self._binary_reason(binary, entry, target) or self.native_abi_reason(target)
         if reason:
             return reason
         if not self.probe_version or target != current_target():
@@ -265,7 +265,7 @@ class Python(_BionicDebArm, BinaryPackage, DebPackage):
         # recorded over the shipped bytes, so a post-publish deletion (as the
         # old bundle-time drop did) makes doctor's re-hash mismatch.
         if target == "win32-arm64":
-            (staged / "vcruntime140_1.dll").unlink(missing_ok=True)
+            retry_held(lambda: (staged / "vcruntime140_1.dll").unlink(missing_ok=True))
         # python-build-standalone's Windows build ships python.exe only, so `python3` (npm and
         # vitest helpers, POSIX-minded scripts) resolves past the activated PATH to the Microsoft
         # Store's App Execution Alias stub, which installs nothing and fails. python.exe is a
@@ -387,21 +387,36 @@ def _copy_seed_link(src: str | os.PathLike, dst: str | os.PathLike) -> None:
         staging.unlink(missing_ok=True)
 
 
-def _seed_tree(src: Path, dst: Path) -> None:
-    """Merge one payload bucket, preserving uv's link entries.
+def _seed_entry(src: Path, dst: Path, root: Path) -> None:
+    """Merge one payload cache entry, preserving uv's link entries.
 
     ``is_symlink()`` must be tested before ``is_dir()``: ``is_dir()`` follows
-    links, and following them is exactly the bug this walker replaced.
+    links, and following them is exactly the bug this walker replaced. A link
+    out of the cache is an unpacked-wheel file the bundle ships once, in its
+    venv; recreated verbatim it would dangle, so its bytes are copied.
     """
+    if src.is_symlink() and Path(os.path.realpath(src)).is_relative_to(root):
+        _copy_seed_link(src, dst)
+    elif src.is_symlink() or not src.is_dir():
+        _copy_seed_file(src, dst)
+    else:
+        _seed_tree(src, dst, root)
+
+
+def _seed_tree(src: Path, dst: Path, root: Path) -> None:
+    """Merge one payload directory of the cache rooted at ``root``."""
     dst.mkdir(parents=True, exist_ok=True)
     for child in src.iterdir():
-        target = dst / child.name
-        if child.is_symlink():
-            _copy_seed_link(child, target)
-        elif child.is_dir():
-            _seed_tree(child, target)
-        else:
-            _copy_seed_file(child, target)
+        _seed_entry(child, dst / child.name, root)
+
+
+UvCacheScope = Literal["full", "sdists"]
+_SEED_MARKER_FULL = ".seeded"
+_SEED_MARKER_SDISTS = ".seeded-sdists"
+_SEED_MARKERS = frozenset({_SEED_MARKER_FULL, _SEED_MARKER_SDISTS})
+_SDIST_NON_POINTER_SUFFIXES = frozenset({
+    ".whl", ".lock", ".http", ".msgpack", ".rev", ".json", ".toml", ".txt", ".gitignore", ".git",
+})
 
 
 def uv_cache_path() -> Path:
@@ -411,39 +426,247 @@ def uv_cache_path() -> Path:
     return get_default_hermes_root() / "cache" / "uv"
 
 
-def uv_cache_dir() -> Path:
+def _write_seed_marker(marker: Path, value: str) -> None:
+    """Atomically publish a cache seed marker so concurrent profiles never read a partial token."""
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    fd, staging = tempfile.mkstemp(prefix=".seed-marker-", dir=marker.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(value)
+        os.replace(staging, marker)
+    finally:
+        Path(staging).unlink(missing_ok=True)
+
+
+def _read_seed_marker(marker: Path) -> str:
+    try:
+        return marker.read_text(encoding="utf-8-sig").strip()
+    except OSError:
+        return ""
+
+
+class _UnresolvedPointerError(Exception):
+    """A pointer-shaped sdist entry whose ``archive-v0`` target the payload cache does not hold."""
+
+
+def _parse_archive_pointer(path: Path, payload_cache: Path, root: Path) -> str | None:
+    """The validated ``archive-v0`` bucket name *path* references, or ``None`` if it is not a pointer.
+
+    Raises ``_UnresolvedPointerError`` when a pointer-shaped entry cannot resolve inside
+    *payload_cache*: seeding it would publish a pointer to nothing.
+    """
+    archive_root = root / "archive-v0"
+    if path.is_symlink():
+        target = Path(os.path.realpath(path))
+        if target.parent == archive_root and target.is_dir():
+            return target.name
+        if "archive-v0" in Path(os.readlink(path)).parts:
+            raise _UnresolvedPointerError(path)
+        return None
+    if not path.is_file() or path.suffix.lower() in _SDIST_NON_POINTER_SUFFIXES:
+        return None
+    try:
+        size = path.stat().st_size
+        if size <= 0 or size > 256:
+            return None
+        text = path.read_text(encoding="utf-8-sig").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not text.startswith("archive-v0/"):
+        return None
+    bucket = text[len("archive-v0/"):]
+    if not bucket or "/" in bucket or "\\" in bucket or bucket in (".", ".."):
+        raise _UnresolvedPointerError(path)
+    if not (payload_cache / "archive-v0" / bucket).is_dir():
+        raise _UnresolvedPointerError(path)
+    return bucket
+
+
+def _collect_sdist_dir_buckets(sdist_dir: Path, payload_cache: Path, root: Path) -> set[str] | None:
+    """Collect ``archive-v0`` buckets referenced by non-editable builds under one ``sdists-v*`` dir.
+
+    Returns ``None`` if the cache layout is unrecognized or a pointer cannot be resolved, so the
+    caller falls back to a full merge instead of risking a compiler-free source build.
+    """
+    buckets: set[str] = set()
+    saw_non_editable_files = False
+    saw_whl_revision = False
+    for child in sdist_dir.iterdir():
+        if child.name == "editable" or not child.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(child):
+            current = Path(dirpath)
+            link_dirs = [name for name in dirnames if (current / name).is_symlink()]
+            candidates = [*filenames, *link_dirs]
+            if not candidates:
+                continue
+            saw_non_editable_files = True
+            whl_count = sum(1 for name in filenames if name.endswith(".whl"))
+            rev_buckets: set[str] = set()
+            for name in candidates:
+                try:
+                    bucket = _parse_archive_pointer(current / name, payload_cache, root)
+                except _UnresolvedPointerError:
+                    return None
+                if bucket is not None:
+                    rev_buckets.add(bucket)
+            if whl_count:
+                saw_whl_revision = True
+                if len(rev_buckets) != whl_count:
+                    return None
+            buckets.update(rev_buckets)
+    if saw_non_editable_files and not saw_whl_revision:
+        return None
+    return buckets
+
+
+def _plan_sdist_seed(payload_cache: Path) -> tuple[list[str], list[Path]] | None:
+    """Plan a selective seed covering bundled sdist builds, git checkouts, interpreter metadata,
+    and root files.
+
+    Returns ``(archive_buckets, relative_entries)`` where ``archive_buckets`` must be published
+    under ``archive-v0/`` before ``relative_entries``, or ``None`` if the layout is unrecognized
+    and the caller should fall back to a full merge.
+    """
+    root = Path(os.path.realpath(payload_cache))
+    buckets: set[str] = set()
+    entries: list[Path] = []
+    for entry in sorted(payload_cache.iterdir(), key=lambda item: item.name):
+        name = entry.name
+        if name in _SEED_MARKERS:
+            continue
+        if name.startswith("sdists-v") and entry.is_dir() and not entry.is_symlink():
+            found = _collect_sdist_dir_buckets(entry, payload_cache, root)
+            if found is None:
+                return None
+            buckets.update(found)
+            for child in sorted(entry.iterdir(), key=lambda item: item.name):
+                if child.name == "editable":
+                    continue
+                entries.append(Path(name) / child.name)
+        elif (
+            (name.startswith(("git-v", "interpreter-v")) and entry.is_dir() and not entry.is_symlink())
+            or entry.is_symlink()
+            or not entry.is_dir()
+        ):
+            entries.append(Path(name))
+    return sorted(buckets), entries
+
+
+def _uv_cache_seed(scope: UvCacheScope = "full") -> tuple[Path, str, Path]:
+    """The marker, the seed token still to merge ("" once merged), and the payload cache."""
+    from pm.paths import repo_root, store_root
+
+    machine_cache = uv_cache_path()
+    full_marker = machine_cache / _SEED_MARKER_FULL
+    # The marker names the lock whose payload was merged. An update ships a new payload cache for
+    # a new lock; a bare "done" marker skipped it forever, so plugin rebuilds fetched the new pins
+    # from the network (and built sdists where the index has no wheel for the target).
+    lock = repo_root() / "uv.lock"
+    lock_digest = _uv_lock_digest(lock).hex() if lock.is_file() else "1"
+    # The marker also records whether a payload cache was present. An image without one still
+    # writes the marker for its lock, and a later image with the same lock must still merge its
+    # seed. Do not drop the suffix: the lock alone cannot tell those two images apart.
+    payload_cache = long_root(store_root().parent / "uv-cache")
+    has_payload = payload_cache.is_dir()
+    full_seed = lock_digest
+    if has_payload:
+        # The suffix names the seed's copy semantics, not just "a payload exists": it moved to
+        # ``payload2`` when the seed stopped following links, so an existing volume re-runs the
+        # merge once and the directory-shaped entries the old copy left are healed in place.
+        full_seed += "+payload2"
+    full_current = _read_seed_marker(full_marker) == full_seed
+    if scope == "full":
+        return full_marker, ("" if full_current else full_seed), payload_cache
+    if full_current or not has_payload:
+        return full_marker, "", payload_cache
+    sdist_marker = machine_cache / _SEED_MARKER_SDISTS
+    sdist_seed = lock_digest + "+sdists1"
+    sdist_current = _read_seed_marker(sdist_marker) == sdist_seed
+    return sdist_marker, ("" if sdist_current else sdist_seed), payload_cache
+
+
+def uv_cache_full_seed_pending() -> bool:
+    """True when a shipped payload cache has not yet completed a full merge for the current lock."""
+    _, pending, payload_cache = _uv_cache_seed("full")
+    return bool(pending and payload_cache.is_dir())
+
+
+def uv_cache_seed_bytes() -> int:
+    """Disk the next ``uv_cache_dir()`` merge would take, read without writing; 0 once merged.
+
+    Counts what ``_copy_seed_file`` would copy (a destination of the same size is done), each
+    file rounded up to a 4 KiB block: uv's unpacked archives are mostly small files.
+    """
+    _, pending, payload_cache = _uv_cache_seed("full")
+    if not pending or not payload_cache.is_dir():
+        return 0
+    seeded = long_root(uv_cache_path())
+    root = Path(os.path.realpath(payload_cache))
+    total = 0
+    # As in _seed_entry: a link within the cache is recreated, not copied, but a link out of it
+    # (a file the bundle ships once, in its venv) is copied, so its target's bytes count. A
+    # linked directory is never followed.
+    for dirpath, _, filenames in os.walk(payload_cache):
+        relative = os.path.relpath(dirpath, payload_cache)
+        for name in filenames:
+            source = Path(dirpath) / name
+            if (relative == "." and name in _SEED_MARKERS) or (
+                source.is_symlink() and Path(os.path.realpath(source)).is_relative_to(root)
+            ):
+                continue
+            try:
+                size = source.stat().st_size
+            except OSError:
+                continue  # a dangling link out of the cache: nothing to size
+            try:
+                if os.stat(os.path.join(seeded, relative, name)).st_size == size:
+                    continue
+            except OSError:
+                pass
+            total += -(-size // 4096) * 4096
+    return total
+
+
+def _merge_full_payload_cache(payload_cache: Path, seeded: Path, root: Path) -> None:
+    """Merge the full payload cache, publishing ``archive-v0/`` before wheel links/pointers."""
+    for entry in sorted(payload_cache.iterdir(), key=lambda entry: entry.name != "archive-v0"):
+        if entry.name in _SEED_MARKERS:
+            continue
+        # Merge into whatever an earlier failed or killed seed left: skipping
+        # an existing directory would record that partial copy as complete.
+        _seed_entry(entry, seeded / entry.name, root)
+
+
+def _merge_sdist_payload_cache(payload_cache: Path, seeded: Path, root: Path,
+                               buckets: list[str], entries: list[Path]) -> None:
+    """Merge planned sdist entries, publishing referenced ``archive-v0/`` buckets first."""
+    if buckets:
+        (seeded / "archive-v0").mkdir(parents=True, exist_ok=True)
+        for bucket in buckets:
+            _seed_entry(payload_cache / "archive-v0" / bucket, seeded / "archive-v0" / bucket, root)
+    for rel in entries:
+        target = seeded / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _seed_entry(payload_cache / rel, target, root)
+
+
+def uv_cache_dir(*, scope: UvCacheScope = "full") -> Path:
     """The hermes-owned uv cache: machine-scoped and shared (keyed by
     content — two profiles reuse one cache), anchored to the DEFAULT
     hermes root like partials_root(). A bundle ships a seeded copy at
     the payload root (uv-cache/); the first call under each uv.lock
     merges it into the writable machine cache (the read-only payload
-    can't serve uv's working cache), and a warm `uv sync --offline`
-    from it is near-free (probed: 0.4s vs 1.2s cold) — the blow-away-
-    on-update contract depends on it. uv's default cache location is
-    per-user/platform-opinionated and never used by pm."""
-    from pm.paths import repo_root, store_root
-
+    can't serve uv's working cache). ``scope="sdists"`` merges only
+    source-built sdist entries and their referenced archive buckets
+    (falling back to a full merge if the layout is unrecognized) so
+    online Windows syncs avoid copying ~35k unpacked wheel files under
+    real-time AV while keeping prebuilt native sdists available. uv's
+    default cache location is per-user/platform-opinionated and never
+    used by pm."""
     machine_cache = uv_cache_path()
-    marker = machine_cache / ".seeded"
-    # The marker names the lock whose payload was merged. An update ships a new payload cache for
-    # a new lock; a bare "done" marker skipped it forever, so plugin rebuilds fetched the new pins
-    # from the network (and built sdists where the index has no wheel for the target).
-    lock = repo_root() / "uv.lock"
-    seed = _uv_lock_digest(lock).hex() if lock.is_file() else "1"
-    # The marker also records whether a payload cache was present. An image without one still
-    # writes the marker for its lock, and a later image with the same lock must still merge its
-    # seed. Do not drop the suffix: the lock alone cannot tell those two images apart.
-    payload_cache = long_root(store_root().parent / "uv-cache")
-    if payload_cache.is_dir():
-        # The suffix names the seed's copy semantics, not just "a payload exists": it moved to
-        # ``payload2`` when the seed stopped following links, so an existing volume re-runs the
-        # merge once and the directory-shaped entries the old copy left are healed in place.
-        seed += "+payload2"
-    try:
-        current = marker.read_text(encoding="utf-8-sig").strip() == seed
-    except OSError:
-        current = False
-    if not current:
+    marker, seed, payload_cache = _uv_cache_seed(scope)
+    if seed:
         # Seed from a shipped bundle cache when present (payload root =
         # store_root().parent on a sealed install). Record completion ONLY after a clean copy: a
         # partial seed that marked itself done would never be retried, and every later offline
@@ -454,28 +677,26 @@ def uv_cache_dir() -> Path:
             if payload_cache.is_dir():
                 seeded = long_root(machine_cache)
                 seeded.mkdir(parents=True, exist_ok=True)
-                # archive-v0 first: a wheel link published before its bucket points at nothing,
-                # for another profile's uv and, if the seed dies there, until the retry.
-                for entry in sorted(payload_cache.iterdir(), key=lambda entry: entry.name != "archive-v0"):
-                    if entry.name == ".seeded":
-                        continue
-                    dest = seeded / entry.name
-                    # Merge into whatever an earlier failed or killed seed left: skipping
-                    # an existing directory would record that partial copy as complete.
-                    if entry.is_symlink():
-                        _copy_seed_link(entry, dest)
-                    elif entry.is_dir():
-                        _seed_tree(entry, dest)
+                root = Path(os.path.realpath(payload_cache))
+                if scope == "sdists":
+                    plan = _plan_sdist_seed(payload_cache)
+                    if plan is None:
+                        LOG.warning("uv cache sdist layout unrecognized; falling back to full payload seed")
+                        marker, seed, _ = _uv_cache_seed("full")
+                        if seed:
+                            _merge_full_payload_cache(payload_cache, seeded, root)
                     else:
-                        _copy_seed_file(entry, dest)
+                        _merge_sdist_payload_cache(payload_cache, seeded, root, *plan)
+                else:
+                    _merge_full_payload_cache(payload_cache, seeded, root)
         except OSError as exc:
             LOG.warning("uv cache seed incomplete, retrying on the next install: %s", exc)
         else:
-            try:
-                marker.parent.mkdir(parents=True, exist_ok=True)
-                marker.write_text(seed, encoding="utf-8")
-            except OSError:
-                pass
+            if seed:
+                try:
+                    _write_seed_marker(marker, seed)
+                except OSError:
+                    pass
     return machine_cache
 
 
@@ -532,10 +753,10 @@ class Venv(StatePackage):
         """
         import uuid
         from pm.environments import install_state_dir, runtime_facts_path
-        from pm.environment import managed_environment
+        from pm.environment import managed_environment  # noqa: TID251
         from pm.lock import Facts
         from pm.native_build import source_build_environment
-        from pm.workspace import build_member_dirs, lock_and_sync
+        from pm.workspace import CORE_LOCK_RECORD, build_member_dirs, core_lock_upgrades, lock_and_sync
 
         project = self.project_root()
         generation = install_state_dir(project) / "environments" / uuid.uuid4().hex
@@ -568,10 +789,15 @@ class Venv(StatePackage):
                 replay = recorded.parent
             seed = (Path(prior["resolved_lock"]) if members and prior.get("resolved_lock")
                     else project / "uv.lock")
+            upgrade = (core_lock_upgrades(project / "uv.lock", seed, python=environment.python)
+                       if seed != project / "uv.lock" else [])
             lock_and_sync(members, extras, root=generation / "workspace",
                           seed_lock=seed, frozen=repair or not members, replay=replay,
-                          source=project, environment=environment)
+                          source=project, environment=environment, upgrade=upgrade)
             resolved_lock = generation / "workspace" / "uv.lock"
+            if replay is None:
+                # What core's lock held for this build: the next one moves only the pins core moves.
+                shutil.copyfile(project / "uv.lock", resolved_lock.with_name(CORE_LOCK_RECORD))
             environment.check(resolved_lock)
             if repair:
                 from pm.environments import venv_command
@@ -579,7 +805,7 @@ class Venv(StatePackage):
                 validate_environment(venv_command(project, candidate, ("-I",)),
                                      env=dict(environment.env), cwd=resolved_lock.parent)
         except BaseException:
-            shutil.rmtree(generation, ignore_errors=True)
+            shutil.rmtree(long_root(generation), ignore_errors=True)
             raise
         (generation / ".lease-managed").touch()
         return {"environment": candidate, "resolved_lock": resolved_lock}
@@ -803,6 +1029,7 @@ class Pnpm(BinaryPackage):
     flatten = False
     # pnpm names its Termux build after the OS, not the libc: a bionic-linked executable.
     exe_platforms = {"linux-arm64-bionic": "android-arm64"}
+    on_demand = {"linux-arm64-bionic": "the Termux .deb ships a prebuilt TUI; `hermes dashboard` fetches pnpm to build the web UI"}
 
     def fetch_urls(self, version: str, target: str) -> list[str]:
         exe = self.exe_platforms.get(target, target)
@@ -818,11 +1045,11 @@ class Pnpm(BinaryPackage):
         package = staged / "package"
         dist = package / "dist"
         if dist.is_dir():
-            dist.rename(staged / "dist")
+            retry_held(lambda: dist.rename(staged / "dist"))
         else:
             for item in package.iterdir():
-                item.rename(staged / item.name)
-        shutil.rmtree(package)
+                retry_held(lambda: item.rename(staged / item.name))
+        retry_held(lambda: remove_tree(package))
 
     def latest_versions(self, target: str, locked=None) -> list[str]:
         latest = npm_dist_tags("pnpm").get("latest")
@@ -859,9 +1086,13 @@ class Git(BinaryPackage):
     def fetch_url(self, version: str, target: str) -> str:
         tag, build = version.split("+")
         arch = "arm64" if target.endswith("arm64") else "64-bit"
+        # Git for Windows drops the revision from the artifact name on the
+        # first build of a tag (PortableGit-2.56.0, not 2.56.0.1); the
+        # release directory keeps it (v2.56.0.windows.1).
+        file_rev = "" if build == "1" else f".{build}"
         return (
             f"https://github.com/git-for-windows/git/releases/download/"
-            f"v{tag}.windows.{build}/PortableGit-{tag}.{build}-{arch}.7z.exe"
+            f"v{tag}.windows.{build}/PortableGit-{tag}{file_rev}-{arch}.7z.exe"
         )
 
     def latest_versions(self, target: str, locked=None) -> list[str]:
@@ -1013,6 +1244,29 @@ class Ffmpeg(_BionicDebArm, BinaryPackage, DebPackage):
         return martin_riedl_versions(target)
 
 
+def stage_python_vcruntime(package_name: str, store: Store, staged: Path, target: str) -> None:
+    """Copy target's vcruntime140.dll from the pinned Python entry into ``staged``."""
+    from pm.install import _installed_location, _lockfile
+    from pm.registry import get_package
+
+    python = get_package("python")
+    lockfile = _lockfile()
+    # The staging store's own python first: a bundle build verified it there, whatever the runtime store holds.
+    location = (_installed_location(python, lockfile, target, roots=(store.root,))
+                or _installed_location(python, lockfile, target))
+    fact = location[0].get("python") if location is not None else None
+    if fact is None:
+        raise InstallError(
+            package_name,
+            f"{target} {package_name} needs vcruntime140.dll from python, which is not installed",
+        )
+    runtime = location[1].entry(fact["entry"]) / "vcruntime140.dll"
+    if not runtime.is_file():
+        raise InstallError(package_name, f"python's entry has no {runtime.name}")
+    # App-local copy: the Windows loader searches the exe's folder first, and the entry digest covers it.
+    shutil.copy2(runtime, staged / runtime.name)
+
+
 @register
 class Ripgrep(BinaryPackage):
     name = "ripgrep"
@@ -1024,26 +1278,15 @@ class Ripgrep(BinaryPackage):
 
     def stage(self, store: Store, staged: Path, version: str, target: str) -> None:
         super().stage(store, staged, version, target)
-        if target != "win32-arm64":
-            return
-        from pm.install import _installed_location, _lockfile
-        from pm.registry import get_package
-
-        python = get_package("python")
-        location = _installed_location(python, _lockfile(), target)
-        fact = location[0].get("python") if location is not None else None
-        if fact is None:
-            raise InstallError(self.name, "ARM64 rg.exe needs vcruntime140.dll from python, which is not installed")
-        runtime = location[1].entry(fact["entry"]) / "vcruntime140.dll"
-        if not runtime.is_file():
-            raise InstallError(self.name, f"python's entry has no {runtime.name}")
-        # App-local copy: the loader searches the exe's own folder first, and
-        # the entry digest is recorded over it.
-        shutil.copy2(runtime, staged / runtime.name)
+        if target == "win32-arm64":
+            stage_python_vcruntime(self.name, store, staged, target)
 
     def verify(self, entry: Path, target: str) -> str:
         if target == "linux-arm64-bionic":
             return Package.verify(self, entry, target)
+        # Ahead of the probe: without the DLL, rg.exe --version can sit on the loader's missing-DLL dialog.
+        if target == "win32-arm64" and not (entry / "vcruntime140.dll").is_file():
+            return "vcruntime140.dll is missing beside rg.exe"
         return super().verify(entry, target)
 
     def fetch_url(self, version: str, target: str) -> str:
@@ -1122,7 +1365,14 @@ class CuaDriver(BinaryPackage):
         )
 
     def latest_versions(self, target: str, locked=None) -> list[str]:
-        return github_release_tags("trycua/cua", strip_prefix="cua-driver-rs-v")
+        # trycua flags EVERY cua-driver-rs-v* release as a GitHub prerelease,
+        # including its stable channel (verified 2026-09-28: all 19
+        # stable-shaped tags carry prerelease=true, and the repo's
+        # /releases/latest points at sandbox releases instead), so the
+        # default filter would return [] and freeze the pin forever. The
+        # nightly-*/sandbox tags still never survive the version-shape
+        # filter in github_release_tags.
+        return github_release_tags("trycua/cua", strip_prefix="cua-driver-rs-v", include_prereleases=True)
 
     def stage(self, store: Store, staged: Path, version: str, target: str) -> None:
         flatten_single_dir(staged)
@@ -1147,11 +1397,12 @@ class Chromium(Package):
     PLAYWRIGHT_BROWSERS_PATH at the store root itself. The entry carries
     the INSTALLATION_COMPLETE marker playwright checks.
 
-    The version is `<playwright revision>+<chrome version>` — most targets
-    download from the Chrome-for-Testing CDN by chrome version, and the
-    targets CfT doesn't build (linux-arm64) come from playwright's own
-    mirror by revision. The store entry is named by revision only, which
-    is all playwright's resolver reads."""
+    The version is `<playwright revision>+<chrome version>`. Every shipped
+    target downloads that Chrome build from the Chrome-for-Testing CDN.
+    The revision only names the store directory (`chromium-<revision>`),
+    which is all Playwright's resolver reads. It has to be the revision
+    of the Playwright release Hermes pins, even when the Chrome build is
+    a later patch of that same milestone."""
 
     name = "chromium"
     optional = True
@@ -1168,38 +1419,31 @@ class Chromium(Package):
     emulated_arch_targets = frozenset({"win32-arm64"})
     _CDN = "https://cdn.playwright.dev"
 
-    # Chrome-for-Testing platform names; targets absent here fall back to
-    # playwright's dbazure mirror with its own platform names.
+    # Chrome-for-Testing platform names.
     # win32-arm64 uses the win64 (x64) build: CfT publishes no native
     # win-arm64 chromium, and Windows ARM64 runs x64 binaries via built-in
     # emulation.
     _CFT = {
         "linux-x64": "linux64",
+        "linux-arm64": "linux-arm64",
         "darwin-x64": "mac-x64",
         "darwin-arm64": "mac-arm64",
         "win32-x64": "win64",
         "win32-arm64": "win64",
     }
-    _MIRROR = {"linux-arm64": "linux-arm64"}
 
     def store_entry(self, version: str, target: str) -> str:
         revision = version.partition("+")[0]
         return f"{self.name.replace('-', '_')}-{revision}"
 
     def fetch_url(self, version: str, target: str) -> str:
-        revision, _, chrome = version.partition("+")
-        plat = self._CFT.get(target)
-        if plat and chrome:
-            return f"{self._CDN}/builds/cft/{chrome}/{plat}/chrome-{plat}.zip"
-        mirror_plat = self._MIRROR[target]
-        return (
-            f"{self._CDN}/dbazure/download/playwright/builds/chromium/"
-            f"{revision}/chromium-{mirror_plat}.zip"
-        )
+        chrome = version.partition("+")[2]
+        plat = self._CFT[target]
+        return f"{self._CDN}/builds/cft/{chrome}/{plat}/chrome-{plat}.zip"
 
     def binary(self, entry: Path, target: str) -> Optional[Path]:
-        # CfT and Playwright's ARM Linux archive use different enclosing
-        # directories. Resolve the executable within the selected entry.
+        # CfT nests the executable differently per platform. Resolve it
+        # within the selected entry.
         names = {"chrome.exe"} if target.startswith("win32") else {"chrome", "chromium", "Google Chrome for Testing", "Chromium"}
         return next((p for p in sorted(entry.rglob("*")) if p.name in names and p.is_file()), None)
 
@@ -1226,12 +1470,49 @@ class Chromium(Package):
         return {"PLAYWRIGHT_BROWSERS_PATH": str(entry.parent)}
 
 
+# A fresh Windows has no MSVCP140.dll; it must be at least the newest MSVC toolset of the binaries it serves.
+_VC_RUNTIME = {
+    "win32-x64": "https://download.visualstudio.microsoft.com/download/pr/3984a6ef-2ffc-4c07-962e-bf9e9b862819/"
+                 "24a1c8dba0376d9b008ac2ba430d13c06664fc6f163511fd7866485030e289af/"
+                 "Microsoft.VC.14.51.CRT.Redist.X64.base.vsix",
+    "win32-arm64": "https://download.visualstudio.microsoft.com/download/pr/3984a6ef-2ffc-4c07-962e-bf9e9b862819/"
+                   "4090d939c83e50ba36a3023bd46c7ea622082fadd88a42bd0a9bba445ff710c8/"
+                   "Microsoft.VC.14.51.CRT.Redist.ARM64.base.vsix",
+}
+
+
+def _unpack_vc_runtime(name: str, archive: Path, staged: Path, target: str) -> None:
+    """The target's redistributable CRT DLLs, flat. The payload also carries debug builds that
+    may not be redistributed, and its ARM64 CRT folder an x64 vcruntime140_1.dll."""
+    import re
+    import zipfile
+
+    from pm.package import machine_matches_binary
+
+    shutil.rmtree(staged, ignore_errors=True)
+    staged.mkdir(parents=True, exist_ok=True)
+    arch = re.escape(target.split("-")[1])
+    member = re.compile(rf"Contents/VC/Redist/MSVC/[^/]+/{arch}/Microsoft\.VC\d+\.CRT/([^/\\]+\.dll)", re.IGNORECASE)
+    with zipfile.ZipFile(archive) as zf:
+        for info in zf.infolist():
+            match = member.fullmatch(info.filename)
+            if match is None:
+                continue
+            dll = staged / match[1].lower()
+            dll.write_bytes(zf.read(info))
+            if machine_matches_binary(dll, target) is False:
+                retry_held(dll.unlink)
+    if not (staged / "msvcp140.dll").is_file():
+        raise InstallError(name, f"{archive.name} carries no {target} msvcp140.dll")
+
+
 class LlamaCpp(BinaryPackage):
     """One llama.cpp backend build. Backends are dlopen'd plugins, so a
     usable engine is one archive per (target, backend) — plus, for CUDA, the
-    cudart archive (end users have no CUDA toolkit), and on Linux the libgomp
-    .deb. Every library lands beside llama-server: Windows resolves DLLs from
-    the executable's directory, and the Linux builds' RUNPATH is $ORIGIN.
+    cudart archive (end users have no CUDA toolkit), on Linux the libgomp
+    .deb, and on Windows Microsoft's VC++ runtime. Every library lands beside
+    llama-server: Windows resolves DLLs from the executable's directory, and
+    the Linux builds' RUNPATH is $ORIGIN.
 
     Backend is a HARDWARE choice, not a target, so each backend is its own
     optional package and the runtime asks for the one this machine can
@@ -1276,10 +1557,11 @@ class LlamaCpp(BinaryPackage):
         return [f"llama-b{version}-bin-{self.assets[target]}.{ext}"]
 
     def fetch_urls(self, version: str, target: str) -> list[str]:
+        runtime = [libs[target] for libs in (self._LIBGOMP, _VC_RUNTIME) if target in libs]
         return [
             f"https://github.com/ggml-org/llama.cpp/releases/download/b{version}/{asset}"
             for asset in self._asset_names(version, target)
-        ] + ([self._LIBGOMP[target]] if target in self._LIBGOMP else [])
+        ] + runtime
 
     def fetch_url(self, version: str, target: str) -> str:
         return self.fetch_urls(version, target)[0]
@@ -1307,6 +1589,8 @@ class LlamaCpp(BinaryPackage):
     def unpack(self, archive: Path, staged: Path, target: str) -> None:
         if archive.name.endswith(".deb"):
             unpack_deb(self.name, archive, staged)
+        elif archive.name.endswith(".vsix"):
+            _unpack_vc_runtime(self.name, archive, staged, target)
         else:
             super().unpack(archive, staged, target)
 
@@ -1354,33 +1638,41 @@ _release_digest_cache: dict[tuple, dict] = {}
 
 @register
 class LlamaCppCuda(LlamaCpp):
-    """CUDA 13.4 everywhere upstream builds it: 13.x drivers run any 13.x
-    runtime (minor-version compatibility), and 13.4 is the only line upstream
-    ships for win-arm64. Linux archives first appeared after b10964, and
-    upstream dropped win-cuda-13.3 at the same time.
+    """One CUDA 13 line everywhere upstream builds it, the only line upstream ships for
+    win-arm64: 13.4 through b12167, and 13.5 from b12170, after upstream's release workflow
+    moved (ggml-org/llama.cpp 3ed7284f2). A 13.x driver loads either runtime, but a GPU the
+    build carries no native code for (Turing, A100, Hopper, GB200/GB300) compiles the kernels
+    at load and needs a driver at least as new as the toolkit. Linux archives first appeared
+    after b10964, and upstream dropped win-cuda-13.3 at the same time.
 
     The engine archive carries no CUDA libraries (end users have no toolkit),
     so each target pins a second cudart archive too."""
 
     name = "llamacpp-cuda"
     backend = "cuda"
+    minimum_glibc = {"linux-x64": (2, 38)}
     assets = {
-        "win32-x64": "win-cuda-13.4-x64",
-        "win32-arm64": "win-cuda-13.4-arm64",
-        "linux-x64": "ubuntu-cuda-13.4-x64",
-        "linux-arm64": "ubuntu-cuda-13.4-arm64",
+        "win32-x64": "win-cuda-{toolkit}-x64",
+        "win32-arm64": "win-cuda-{toolkit}-arm64",
+        "linux-x64": "ubuntu-cuda-{toolkit}-x64",
+        "linux-arm64": "ubuntu-cuda-{toolkit}-arm64",
     }
+    # b12167's release notes name 13.5 files; the archives attached to it are 13.4 builds.
+    _FIRST_CUDA_13_5 = 12170
 
     def _asset_names(self, version: str, target: str) -> list[str]:
-        # Upstream names the Windows cudart zip without the build tag and the
-        # Linux one with it.
-        infix = self.assets[target]
+        # An engine installed before the package manager is adopted by the archive names of its
+        # own tag, so an older version keeps the toolkit upstream built it with. Upstream names
+        # the Windows cudart zip without the build tag and the Linux one with it.
+        toolkit = "13.5" if int(version) >= self._FIRST_CUDA_13_5 else "13.4"
+        infix = self.assets[target].format(toolkit=toolkit)
+        ext = "zip" if target.startswith("win32") else "tar.gz"
         cudart = (
             f"cudart-llama-bin-{infix}.zip"
             if target.startswith("win32")
             else f"cudart-llama-b{version}-bin-{infix}.tar.gz"
         )
-        return super()._asset_names(version, target) + [cudart]
+        return [f"llama-b{version}-bin-{infix}.{ext}", cudart]
 
     def stage(self, store: Store, staged: Path, version: str, target: str) -> None:
         """The Linux cudart tarball unpacks into its own top-level dir, but the
@@ -1408,6 +1700,7 @@ class LlamaCppVulkan(LlamaCpp):
 class LlamaCppHip(LlamaCpp):
     name = "llamacpp-hip"
     backend = "hip"
+    minimum_glibc = {"linux-x64": (2, 38)}
     # Upstream renamed the ROCm archives to 10.0 at b10767 (cff184438e).
     assets = {
         "win32-x64": "win-rocm-10.0-x64",
@@ -1449,3 +1742,14 @@ class WhisperCppCpu(BinaryPackage):
     binary_rel = {"win32-arm64": "whisper-cli.exe"}
     probe_args = ["--help"]
     url = "https://github.com/ggml-org/whisper.cpp/releases/download/{version}/whisper-bin-win-cpu-arm64.zip"
+
+    def fetch_urls(self, version: str, target: str) -> list[str]:
+        return [self.fetch_url(version, target), _VC_RUNTIME[target]]
+
+    def unpack(self, archive: Path, staged: Path, target: str) -> None:
+        if archive.name.endswith(".vsix"):
+            _unpack_vc_runtime(self.name, archive, staged, target)
+            return
+        super().unpack(archive, staged, target)
+        # Before the runtime merges in beside Release/, which would leave stage() nothing to hoist.
+        flatten_single_dir(staged)

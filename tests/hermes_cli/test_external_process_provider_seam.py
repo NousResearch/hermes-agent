@@ -351,3 +351,34 @@ def test_two_chats_in_one_process_get_side_tasks_on_their_own_logins(fake_cli):
         client, _model = _get_cached_client("acme-acp", model="acme", main_runtime=main, task="title_generation")
         served.append((runtime["api_key"], client[1]["api_key"]))
     assert served == [("acme-login:/logins/work",) * 2, ("acme-login:/logins/home",) * 2]
+
+
+def test_least_used_spreads_fresh_runtimes_and_overlapping_picks_both_count(fake_cli, monkeypatch):
+    """Each one-shot run or new chat is a fresh runtime. ``least_used`` must see the uses earlier runtimes recorded,
+    and two resolutions that load the pool at the same moment must not both take the same login and record one use."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from agent import credential_pool
+    from hermes_cli.auth import read_credential_pool
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    _two_logins("least_used")
+    picks = [resolve_runtime_provider(requested="acme", target_model="acme")["api_key"][-4:] for _ in range(6)]
+    assert picks == ["work", "home"] * 3
+
+    _two_logins("round_robin", names=("aa", "bb"))
+    real_load, both_loaded = credential_pool.load_pool, threading.Barrier(2)
+
+    def load_together(provider):
+        pool = real_load(provider)
+        both_loaded.wait(timeout=10)
+        return pool
+
+    monkeypatch.setattr(credential_pool, "load_pool", load_together)
+    before = {row["id"]: row.get("request_count", 0) for row in read_credential_pool("acme-acp")}
+    with ThreadPoolExecutor(2) as pool:
+        keys = list(pool.map(lambda _: resolve_runtime_provider(requested="acme", target_model="acme")["api_key"], range(2)))
+    after = {row["id"]: row.get("request_count", 0) for row in read_credential_pool("acme-acp")}
+    assert len(set(keys)) == 2
+    assert sum(after.values()) - sum(before.values()) == 2

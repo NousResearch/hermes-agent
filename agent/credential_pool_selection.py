@@ -96,7 +96,13 @@ class CredentialPoolSelectionMixin:
         self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None,
     ) -> tuple[Optional[PooledCredential], list[PooledCredential]]:
         with self._lock:
-            return self._select_unlocked(model=model, endpoint_url=endpoint_url)
+            if self._store_ids is None:
+                return self._select_unlocked(model=model, endpoint_url=endpoint_url)
+            # Refresh due tokens first (network, outside the store lock), then pick and record the pick
+            # in one store transaction, so runtimes resolving at once each see the others' uses.
+            pending = self._available_entries(clear_expired=True, refresh=True, model=model)[1]
+            with self._store_synced(counters=True):
+                return self._select_unlocked(refresh=False, model=model, endpoint_url=endpoint_url)[0], pending
 
     def _select_unlocked(
         self, *, refresh: bool = True, count: bool = True, model: Optional[str] = None,
@@ -129,15 +135,17 @@ class CredentialPoolSelectionMixin:
 
     def _record_pick(self, entry: PooledCredential, available: list[PooledCredential], *, count: bool = True) -> PooledCredential:
         from agent.credential_pool import STRATEGY_ROUND_ROBIN
-        # Count the selection under every strategy. The counter is ``least_used``'s
-        # baseline and reaches auth.json on the next persist (exhaustion, rotation,
-        # refresh); it used to move only while ``least_used`` was active.
+        # Count the selection under every strategy: the counter is ``least_used``'s baseline. A pool
+        # that owns its rows saves it now, so the next runtime (a new chat, a one-shot run) starts from
+        # it; a borrowed pool keeps it in memory rather than copying the root's rows into the profile.
         if count:
             entry = self._adopt(entry, persist=False, request_count=entry.request_count + 1)
-        if self._strategy == STRATEGY_ROUND_ROBIN and len(available) > 1:
+        rotate = self._strategy == STRATEGY_ROUND_ROBIN and len(available) > 1
+        if rotate:
             rotated = [candidate for candidate in self._entries if candidate.id != entry.id]
             rotated.append(replace(entry, priority=len(self._entries) - 1))
             self._entries = [replace(candidate, priority=idx) for idx, candidate in enumerate(rotated)]
+        if rotate or (count and self._store_ids is not None):
             self._persist()
             entry = self._find(lambda candidate: candidate.id == entry.id) or entry
         self._current_id = entry.id
@@ -156,7 +164,7 @@ class CredentialPoolSelectionMixin:
                as_called: AsCalled = None) -> Optional[PooledCredential]:
         """Record a ``choose`` result as used: its request count and the round-robin order move the way
         ``select`` moves them. None when the entry is no longer available."""
-        with self._lock:
+        with self._lock, self._store_synced(counters=True):
             available = _serving(self._available_entries(clear_expired=True, model=model)[0], endpoint_url, as_called)
             entry = next((e for e in available if e.id == credential_id), None)
             if entry is None:

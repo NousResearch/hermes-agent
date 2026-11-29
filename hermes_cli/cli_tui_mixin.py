@@ -42,6 +42,7 @@ from typing import Optional
 from hermes_cli import cli_enter_burst as _enter_burst
 from hermes_cli.cli_enter_burst import RAPID_INPUT_ENTER_WINDOW_S as _RAPID_INPUT_ENTER_WINDOW_S
 from hermes_cli.cli_footer_split import FooterSplit
+from hermes_cli.cli_modal_mixin import ClarifyLine
 from hermes_cli.cli_panel import _Panel
 from hermes_cli.cli_tui_wrap import _prefix_wrapped_rows, _wrap_rows
 
@@ -1843,6 +1844,7 @@ class CLITuiMixin:
         self._approval_state = None
         self._approval_deadline = 0
         self._approval_lock = threading.Lock()  # serialize concurrent approval prompts (delegation race)
+        self._clarify_line = ClarifyLine()  # a turn and a mid-turn plugin command take turns on the panel
         # Destructive slash-command confirmations (/new, /clear, /undo) are answered through the
         # composer, not raw input(), so the labels stay visible and Enter can't EOF the app.
         self._slash_confirm_state = None

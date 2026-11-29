@@ -138,7 +138,7 @@ class GatewayAgent:
         # Closes the CLI's open modal for one server-request method when the gateway withdraws it
         # (``request.cancel``: another viewer answered, the turn ended); called off the agent thread.
         self.modal_withdraw_callback = modal_withdraw_callback
-        self._open_request = None  # (request id, method) of the server request a modal is answering
+        self._open_request = None  # (request id, method, asking thread) of the server request a modal is answering
         # Set by the CLI after construction: a ``session.control.update`` mid-turn (a tool moved the goal
         # or loop) marks its mirrored managers stale; the dock re-reads them off this thread.
         self.control_update_callback = None
@@ -1180,7 +1180,7 @@ class GatewayAgent:
         answers it on this (agent) thread, through the callback HermesCLI registered for the turn; the
         answer travels only in the JSON-RPC response frame."""
         method = frame["method"]
-        self._open_request = (frame["id"], method)
+        self._open_request = (frame["id"], method, threading.get_ident())
         try:
             answer = _SERVER_REQUESTS[method](self, frame.get("params") or {})
         except Exception:  # health: allow BLE001 -- a broken modal is a skip, never a hung tool
@@ -1202,7 +1202,7 @@ class GatewayAgent:
         if current is None or payload.get("id") != current[0] or self.modal_withdraw_callback is None:
             return
         try:
-            self.modal_withdraw_callback(current[1])
+            self.modal_withdraw_callback(current[1], owner=current[2])
         except Exception:  # health: allow BLE001 -- a broken teardown must not stop the connection pump
             logger.debug("modal withdraw for %s failed", current[1], exc_info=True)
 

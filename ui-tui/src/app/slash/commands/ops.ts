@@ -101,7 +101,6 @@ export const opsCommands: SlashCommand[] = [
   },
 
   {
-    aliases: ['reload_mcp'],
     help: 'reload MCP servers in the live session (warns about prompt cache invalidation)',
     name: 'reload-mcp',
     run: (arg, ctx) => {
@@ -531,7 +530,6 @@ export const opsCommands: SlashCommand[] = [
   },
 
   {
-    aliases: ['reload_skills'],
     help: 're-scan installed skills in the live TUI gateway',
     name: 'reload-skills',
     run: (_arg, ctx) => {
@@ -558,7 +556,9 @@ export const opsCommands: SlashCommand[] = [
                   ctx.local.setCatalog({
                     canon: (catalog.canon ?? {}) as Record<string, string>,
                     categories: catalog.categories ?? [],
+                    commands: catalog.commands ?? {},
                     pairs: catalog.pairs as [string, string][],
+                    retired: catalog.retired ?? {},
                     skillCount: (catalog.skill_count ?? 0) as number,
                     sub: (catalog.sub ?? {}) as Record<string, string[]>
                   })

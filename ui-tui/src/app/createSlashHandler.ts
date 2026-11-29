@@ -1,5 +1,5 @@
 import type { SlashExecResponse } from '@hermes/shared/gateway-types'
-import { parseCommandDispatch, parseSlashCommand } from '@hermes/shared/slash'
+import { lookupSlashName, parseCommandDispatch, parseSlashCommand } from '@hermes/shared/slash'
 import { scoreSlashMenuItem } from '@hermes/shared/slash-score'
 
 import type { GatewayClient } from '../gatewayClient.js'
@@ -8,8 +8,9 @@ import { launchWidget } from '../sdk/host.js'
 import { getWidgetApp } from '../sdk/registry.js'
 
 import type { SlashHandler, SlashHandlerContext, SlashSubmission } from './interfaces.js'
-import { findSlashCommand } from './slash/registry.js'
+import { findSlashCommand, normalizeSlashName } from './slash/registry.js'
 import type { SlashRunCtx } from './slash/types.js'
+import { isRegistrySlashCommand, tuiOffersSlashCommand } from './slashOffer.js'
 import { captureDestination, isCurrentDestination } from './submissionDestination.js'
 import { getUiState } from './uiStore.js'
 import {
@@ -72,6 +73,17 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
     const parsed = parseSlashCommand(cmd)
     const argTail = parsed.arg ? ` ${parsed.arg}` : ''
 
+    // A retired name answers with its notice and runs nothing. Checked before the local table, a
+    // same-named user widget and alias/fuzzy expansion (which would widen `/platform` into
+    // `/platforms`). Without a catalog the backend's slash.exec answers it instead.
+    const retiredNotice = catalog?.retired?.[`/${normalizeSlashName(parsed.name)}`]
+
+    if (retiredNotice) {
+      sys(retiredNotice)
+
+      return true
+    }
+
     const countTyped = () => {
       if (typed) {
         reportSlashCommand(gw, parsed.name, sid)
@@ -94,7 +106,10 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
       }
     }
 
-    const runCtx: SlashRunCtx = { ...ctx, flight, guarded, guardedErr, sid, stale, ui }
+    const offers = (command: string) =>
+      !gw?.isCanonical || tuiOffersSlashCommand(command, catalog, findSlashCommand)
+
+    const runCtx: SlashRunCtx = { ...ctx, flight, guarded, guardedErr, offers, sid, stale, ui }
 
     const found = findSlashCommand(parsed.name)
 
@@ -121,14 +136,20 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
     }
 
     if (catalog?.canon) {
-      const needle = `/${parsed.name}`.toLowerCase()
-      const exact = Object.entries(catalog.canon).find(([alias]) => alias.toLowerCase() === needle)?.[1]
+      const needle = `/${normalizeSlashName(parsed.name)}`
+      // Exact registered spelling first: with plugins `/foo-bar` and `/foo_bar` both registered,
+      // each runs as typed; only an unregistered spelling falls to the `_`/`-` match.
+      const exact = lookupSlashName(catalog.canon, `/${parsed.name}`)
 
       if (exact) {
-        if (exact.toLowerCase() !== needle) {
+        // Rewrite to the catalog's own spelling (a plugin may register `foo_bar`); that pass then
+        // matches itself exactly, so this recurses at most once.
+        if (exact.toLowerCase() !== `/${parsed.name}`.toLowerCase()) {
           return handler(`${exact}${argTail}`, submission, typed)
         }
-      } else {
+      } else if (!isRegistrySlashCommand(needle, catalog)) {
+        // A registry name the palette leaves out (`/platform`, `/approve`) goes to the owner as typed,
+        // which runs it or says where it runs; prefix-expanding it ran `/platforms` or `/approvals`.
         // Tiered name scoring (ported from grok-cli's slash menu): prefix
         // matches rank above substring matches, so `/hea` still resolves to
         // /heartbeat while `/beat` now finds it too instead of dead-ending.

@@ -4,23 +4,92 @@ import type { ErrorSurface } from '@/lib/error-surface'
 import { isTodoToolName } from '@/lib/todos'
 
 import type { ClientSessionState } from '../../../types'
+import { noteAuthoritativeModel, noteHeldConfirmedPolicy, shouldHoldBackSessionInfoModel } from '../model-pick-ledger'
 
-type SessionRuntimeStatePatch = Partial<
+export type SessionRuntimeStatePatch = Partial<
   Pick<
     ClientSessionState,
     | 'branch'
     | 'cwd'
     | 'fast'
     | 'model'
+    | 'modelRevision'
     | 'personality'
     | 'provider'
     | 'reasoningEffort'
     | 'reasoningEffortPending'
     | 'reasoningEffortWire'
+    | 'revision'
     | 'serviceTier'
     | 'yolo'
   >
 >
+
+export function monotonicRevision(current: number | undefined, next: number | undefined): number | undefined {
+  if (typeof next !== 'number') {
+    return current
+  }
+
+  return current === undefined || next > current ? next : current
+}
+
+/** Model, policy and revision fields a frame older than the cached revision must not write. */
+export const STALE_REVISION_PATCH_KEYS: readonly (keyof SessionRuntimeStatePatch)[] = [
+  'model',
+  'provider',
+  'modelRevision',
+  'revision',
+  'reasoningEffort',
+  'reasoningEffortPending',
+  'reasoningEffortWire',
+  'fast',
+  'serviceTier'
+]
+
+/** Model and policy fields held back while an in-flight pick owns the slice; the revision still advances. */
+export const HELD_MODEL_PATCH_KEYS: readonly (keyof SessionRuntimeStatePatch)[] = STALE_REVISION_PATCH_KEYS.filter(
+  key => key !== 'revision'
+)
+
+export function stripPatchKeys(
+  patch: SessionRuntimeStatePatch,
+  keys: readonly (keyof SessionRuntimeStatePatch)[]
+): void {
+  for (const key of keys) {
+    delete patch[key]
+  }
+}
+
+/** Fence a runtime snapshot (`session.activate` / `session.resume` info) the way `session.info` is fenced:
+ *  one older than the cached revision keeps out of the model, policy and revision fields, so a late
+ *  snapshot can neither restore an older route nor lower the fence; one an in-flight pick holds back
+ *  leaves that pick's paint alone but keeps its policy for the pick's rollback; an accepted route is
+ *  recorded so a failed pick cannot roll back over it. */
+export function fenceRuntimeSnapshotPatch(
+  patch: SessionRuntimeStatePatch,
+  known: Pick<ClientSessionState, 'model' | 'provider' | 'revision'> | undefined,
+  pickKey: string
+): void {
+  const { model, provider, revision } = patch
+
+  if (revision !== undefined && known?.revision !== undefined && revision < known.revision) {
+    stripPatchKeys(patch, STALE_REVISION_PATCH_KEYS)
+  } else if (shouldHoldBackSessionInfoModel(pickKey, { model, provider, revision })) {
+    if (revision !== undefined) {
+      const { fast, reasoningEffort, reasoningEffortWire, serviceTier } = patch
+      noteHeldConfirmedPolicy(pickKey, revision, { fast, reasoningEffort, reasoningEffortWire, serviceTier }, patch)
+    }
+
+    stripPatchKeys(patch, HELD_MODEL_PATCH_KEYS)
+  } else if (revision !== undefined && (model !== undefined || provider !== undefined)) {
+    noteAuthoritativeModel(pickKey, {
+      model: model ?? known?.model ?? '',
+      provider: provider ?? known?.provider ?? '',
+      reasoningEffortWire: patch.reasoningEffortWire,
+      revision
+    })
+  }
+}
 
 export function sessionInfoStatePatch(payload: GatewayEventPayload | undefined): SessionRuntimeStatePatch {
   const patch: SessionRuntimeStatePatch = {}
@@ -31,6 +100,14 @@ export function sessionInfoStatePatch(payload: GatewayEventPayload | undefined):
 
   if (typeof payload?.provider === 'string') {
     patch.provider = payload.provider || ''
+  }
+
+  if (typeof payload?.revision === 'number') {
+    patch.revision = payload.revision
+
+    if (typeof payload?.model === 'string' || typeof payload?.provider === 'string') {
+      patch.modelRevision = payload.revision
+    }
   }
 
   if (typeof payload?.cwd === 'string') {
@@ -73,6 +150,31 @@ export function hasSessionInfoStatePatch(patch: SessionRuntimeStatePatch): boole
   return Object.keys(patch).length > 0
 }
 
+const SESSION_INFO_PATCH_KEYS = [
+  'branch',
+  'cwd',
+  'fast',
+  'model',
+  'personality',
+  'provider',
+  'reasoningEffort',
+  'reasoningEffortWire',
+  'serviceTier',
+  'yolo'
+] as const
+
+function sessionInfoFieldsUnchanged(state: ClientSessionState, patch: SessionRuntimeStatePatch): boolean {
+  for (const key of SESSION_INFO_PATCH_KEYS) {
+    if (patch[key] !== undefined && patch[key] !== state[key]) {
+      return false
+    }
+  }
+
+  return (
+    patch.reasoningEffortPending === undefined || patch.reasoningEffortPending === Boolean(state.reasoningEffortPending)
+  )
+}
+
 /** Keep the runtime-state object when a heartbeat only restates cached fields.
  *  `$sessionStates` feeds every mounted session surface, so an equivalent spread
  *  re-renders them all at the heartbeat cadence. */
@@ -80,26 +182,23 @@ export function applySessionInfoStatePatch(
   state: ClientSessionState,
   patch: SessionRuntimeStatePatch
 ): ClientSessionState {
+  const revision = monotonicRevision(state.revision, patch.revision)
+  const modelRevision = monotonicRevision(state.modelRevision, patch.modelRevision)
+
   if (
-    (patch.branch === undefined || patch.branch === state.branch) &&
-    (patch.cwd === undefined || patch.cwd === state.cwd) &&
-    (patch.fast === undefined || patch.fast === state.fast) &&
-    (patch.model === undefined || patch.model === state.model) &&
-    (patch.personality === undefined || patch.personality === state.personality) &&
-    (patch.provider === undefined || patch.provider === state.provider) &&
-    (patch.reasoningEffort === undefined || patch.reasoningEffort === state.reasoningEffort) &&
-    // The wire level can change alone: an optimistic paint already holds the new
-    // model/effort, so skipping here kept the previous route's clamp ("Medium→Max") forever.
-    (patch.reasoningEffortWire === undefined || patch.reasoningEffortWire === state.reasoningEffortWire) &&
-    (patch.reasoningEffortPending === undefined ||
-      patch.reasoningEffortPending === Boolean(state.reasoningEffortPending)) &&
-    (patch.serviceTier === undefined || patch.serviceTier === state.serviceTier) &&
-    (patch.yolo === undefined || patch.yolo === state.yolo)
+    revision === state.revision &&
+    modelRevision === state.modelRevision &&
+    sessionInfoFieldsUnchanged(state, patch)
   ) {
     return state
   }
 
-  return { ...state, ...patch }
+  return {
+    ...state,
+    ...patch,
+    ...(revision !== undefined ? { revision } : {}),
+    ...(modelRevision !== undefined ? { modelRevision } : {})
+  }
 }
 
 // Minimum gap between two assistant-text flushes during a stream. Was 16ms

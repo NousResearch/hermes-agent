@@ -37,10 +37,6 @@ _HERMES_CORE_TOOLS = [
 
 # Webhook payloads are untrusted third-party content: no file/system execution.
 _HERMES_WEBHOOK_SAFE_TOOLS = ["web_search", "web_extract", "vision_analyze", "clarify"]
-_FEISHU_TOOLS = [
-    "feishu_doc_read", "feishu_drive_list_comments", "feishu_drive_list_comment_replies",
-    "feishu_drive_reply_comment", "feishu_drive_add_comment",
-]
 
 
 def _ts(description, tools=(), includes=(), **extra):
@@ -162,8 +158,6 @@ TOOLSETS = {
     ),
     "discord": _ts("Discord read and participate tools (fetch messages, search members, create threads)", ["discord"]),
     "discord_admin": _ts("Discord server management (list channels/roles, pin messages, assign roles)", ["discord_admin"]),
-    "feishu_doc": _ts("Read Feishu/Lark document content", ["feishu_doc_read"]),
-    "feishu_drive": _ts("Feishu/Lark document comment operations (list, reply, add)", _FEISHU_TOOLS[1:]),
 
     # Scenario-specific toolsets
     "debugging": _ts("Debugging and troubleshooting toolkit", ["terminal", "process_manage"], includes=["web", "file"]),
@@ -211,12 +205,6 @@ TOOLSETS = {
     "hermes-email": _bundle("Email bot toolset - interact with Hermes via email (IMAP/SMTP)"),
     "hermes-mattermost": _bundle("Mattermost bot toolset - self-hosted team messaging (full access)"),
     "hermes-matrix": _bundle("Matrix bot toolset - decentralized encrypted messaging (full access)"),
-    "hermes-dingtalk": _bundle("DingTalk bot toolset - enterprise messaging platform (full access)"),
-    "hermes-feishu": _bundle("Feishu/Lark bot toolset - enterprise messaging via Feishu/Lark (full access)", _FEISHU_TOOLS),
-    "hermes-weixin": _bundle("Weixin bot toolset - personal WeChat messaging via iLink (full access)"),
-    "hermes-qqbot": _bundle("QQBot toolset - QQ messaging via Official Bot API v2 (full access)"),
-    "hermes-wecom": _bundle("WeCom bot toolset - enterprise WeChat messaging (full access)"),
-    "hermes-wecom-callback": _bundle("WeCom callback toolset - enterprise self-built app messaging (full access)"),
     "hermes-sms": _bundle("SMS bot toolset - interact with Hermes via SMS (Twilio)"),
     "hermes-webhook": _ts("Webhook toolset - receive and process external webhook events", _HERMES_WEBHOOK_SAFE_TOOLS),
     "hermes-gateway": _ts(
@@ -225,12 +213,18 @@ TOOLSETS = {
         includes=[
             "hermes-telegram", "hermes-discord", "hermes-whatsapp", "hermes-slack",
             "hermes-signal", "hermes-bluebubbles", "hermes-email",
-            "hermes-sms", "hermes-mattermost", "hermes-matrix", "hermes-dingtalk",
-            "hermes-feishu", "hermes-wecom", "hermes-wecom-callback", "hermes-weixin",
-            "hermes-qqbot", "hermes-webhook",
+            "hermes-sms", "hermes-mattermost", "hermes-matrix",
+            "hermes-webhook",
         ],
     ),
 }
+
+# Core-tools-only ``hermes-<platform>`` bundles of platforms that left core (their plugin registers no toolset).
+# A saved selection naming one (a cron job's ``enabled_toolsets``, a ``platform_toolsets`` row, delegation) still
+# resolves to the core tools it carried; they stay out of TOOLSETS, ``hermes-gateway`` and every listing so no
+# surface advertises an adapter core no longer ships.
+RETIRED_CORE_BUNDLES = {"hermes-weixin": _bundle("Weixin toolset (retired; Weixin is the weixin plugin)"),
+                        "hermes-qqbot": _bundle("QQ Bot toolset (retired; QQ Bot is the qqbot plugin)")}
 
 # Toolset -> the session platforms it exists for, from the specs that carry ``platforms``.
 TOOLSET_SESSION_PLATFORMS = {name: spec["platforms"] for name, spec in TOOLSETS.items() if "platforms" in spec}
@@ -263,6 +257,18 @@ def _registry_generation() -> tuple[int, int]:
     return (id(reg), getattr(reg, "_generation", 0)) if reg is not None else (0, 0)
 
 
+def _left_core_bundle(name: str, registry: Any) -> Optional[dict[str, Any]]:
+    """Core's ``hermes-<platform>`` bundle for a platform that left core with tools (``hermes-feishu``: the core
+    tools plus feishu_doc + feishu_drive), so a saved explicit selection keeps resolving. Only in a profile where
+    the plugin registered every one of those toolsets; elsewhere the name stays unknown, as no bundled code is
+    left to back it."""
+    from hermes_cli.left_core_migration import legacy_bundle_toolsets
+    includes = legacy_bundle_toolsets(name)
+    if not includes or not all(registry.get_tool_names_for_toolset(part) for part in includes):
+        return None
+    return _ts(f"Platform bundle from before {name[len('hermes-'):]} left core", _HERMES_CORE_TOOLS, includes)
+
+
 def get_toolset(name: str, *, include_registry: bool = True) -> Optional[dict[str, Any]]:
     """Toolset definition, or None if unknown.
 
@@ -276,7 +282,7 @@ def get_toolset(name: str, *, include_registry: bool = True) -> Optional[dict[st
     ``_get_platform_tools`` uses False so that a tool registered into a toolset but absent from a platform's
     static composite does not drop the whole toolset from inference. See issue #49622.
     """
-    toolset = TOOLSETS.get(name)
+    toolset = TOOLSETS.get(name) or RETIRED_CORE_BUNDLES.get(name)
     if not include_registry:
         return {**toolset, "tools": list(toolset.get("tools", [])), "includes": list(toolset.get("includes", []))} if toolset else None
 
@@ -302,7 +308,7 @@ def get_toolset(name: str, *, include_registry: bool = True) -> Optional[dict[st
     else:
         registry_toolset = registry.get_toolset_alias_target(name)
         if not registry_toolset:
-            return None
+            return _left_core_bundle(name, registry)
         description = f"MCP server '{name}' tools"
     return {"description": description, "tools": registry.get_tool_names_for_toolset(registry_toolset), "includes": []}
 
@@ -341,7 +347,11 @@ def _plugin_platform_bundle(name: str) -> list[str]:
     try:
         from gateway.platform_registry import platform_registry
         if not platform_registry.is_registered(platform_name):
-            return []
+            # ``hermes-wecom-callback`` names platform ``wecom_callback``: toolset names use dashes
+            # where platform names use underscores (the name core's built-in bundle had).
+            platform_name = platform_name.replace("-", "_")
+            if not platform_registry.is_registered(platform_name):
+                return []
     except Exception:
         return []
     tools = set(_HERMES_CORE_TOOLS)
@@ -484,8 +494,9 @@ def agent_tool_surface(agent: Any, tools: list[dict[str, Any]]) -> list[dict[str
 
 
 def validate_toolset(name: str) -> bool:
-    return (name in {"all", "*"} or name in TOOLSETS
-            or name in _get_plugin_toolset_names() or name in _get_registry_toolset_aliases())
+    return (name in {"all", "*"} or name in TOOLSETS or name in RETIRED_CORE_BUNDLES
+            or name in _get_plugin_toolset_names() or name in _get_registry_toolset_aliases()
+            or (name.startswith("hermes-") and get_toolset(name) is not None))
 
 
 def create_custom_toolset(name: str, description: str, tools: list[str] | None = None, includes: list[str] | None = None) -> None:

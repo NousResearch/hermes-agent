@@ -264,6 +264,10 @@ def _usage_agent_stats_lines(agent) -> list[str]:
                        total=_fmt(ctx.context_length), pct=f"{mark}{pct:.0f}") + agent_context_suffix(agent))
     if ctx.compression_count:
         lines.append(t("gateway.usage.label_compressions", count=ctx.compression_count))
+    from agent.prompt_cache_clock import render_prompt_cache_state
+    from gateway.session_usage import safe_warm_until
+    if state := render_prompt_cache_state(safe_warm_until(agent)):
+        lines.append(t("gateway.usage.label_prompt_cache", state=state))
     return lines
 
 
@@ -364,7 +368,22 @@ class GatewayStatusCommandsMixin:
                   session_key=self._redact_matrix_session_key(session_key)),
             ]
         lines += ["", t("gateway.status.platforms", platforms=', '.join(p.value for p in self.adapters))]
+        lines += await asyncio.to_thread(self._status_egress_lines, source)
         return "\n".join(lines)
+
+    def _status_egress_lines(self, source) -> list[str]:
+        """What /egress shows, under the owning profile (slash dispatch does not bind it on a
+        multiplexed runner); empty when that profile never set the egress proxy up or the caller
+        may not run /egress."""
+        from hermes_cli.status_report import egress_status_lines
+        if self._check_slash_access(source, "egress"):
+            return []
+        try:
+            with self._profile_scope_for_source(source):
+                return egress_status_lines()
+        except Exception:
+            logger.debug("/status egress section failed", exc_info=True)
+            return []
 
     def _status_next_turn_route(self, source, session_key) -> tuple[str, str]:
         """``(model, provider)`` the next turn resolves for this session, from the turn's own resolver
@@ -568,6 +587,20 @@ class GatewayStatusCommandsMixin:
         if view.topup_url:
             lines += ["", t("gateway.topup.portal_link", url=view.topup_url), t("gateway.topup.hint")]
         return "\n".join(lines)
+
+    async def _handle_billing_command(self, event: MessageEvent) -> str:
+        """Handle /billing: bare and ``topup`` are /topup; ``upgrade`` links the plan page (a chat has no plan screen)."""
+        sub = (event.get_command_args() or "").strip().lower()
+        routes = {"": self._handle_topup_command, "topup": self._handle_topup_command,
+                  "upgrade": self._billing_upgrade_reply}
+        route = routes.get(sub)
+        return t("gateway.topup.billing_usage") if route is None else await route(event)
+
+    async def _billing_upgrade_reply(self, event: MessageEvent) -> str:
+        from agent.subscription_view import build_subscription_state, subscription_manage_url
+        state = await _quiet(lambda: asyncio.to_thread(build_subscription_state))
+        url = subscription_manage_url(state) if state is not None and state.logged_in else None
+        return t("gateway.topup.upgrade_link", url=url) if url else t("gateway.credits.not_logged_in")
 
     def _context_breakdown_block(self, agent, source, expanded: bool) -> list[str]:
         """/context per-category block (plain text, chars/4 estimate, same engine as /usage).

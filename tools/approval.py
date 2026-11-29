@@ -1015,10 +1015,24 @@ def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: st
     }, True
 
 
-def _human_decision(spec: _GateSpec, *, command: str, description: str,
-                    pattern_key: str, pattern_keys: list[str],
-                    session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
-                    is_ask: bool, smart: bool = False, pending_body=None) -> dict:
+def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **ask) -> dict:
+    """The shared decision point every gate reaches once a human would be asked: a detached fork
+    (background review, side question, plugin fork) keeps the calling session's CLI/gateway
+    context, but nobody watches it, so its request is denied here, before any transport, notifier,
+    guardian LLM or panel could reach the user's chat on its behalf. Everyone else: :func:`_ask_human`."""
+    from agent.turn_facade import detached_fork_origin
+
+    if fork := detached_fork_origin():
+        logger.warning("approval: %s denied in detached fork %s (pattern: %s)", spec.noun, fork, pattern_key)
+        return _denied(_FORK_DENIED.format(description=description), pattern_key=pattern_key,
+                       description=description, outcome="blocked", noun=spec.noun)
+    return _ask_human(spec, description=description, pattern_key=pattern_key, **ask)
+
+
+def _ask_human(spec: _GateSpec, *, command: str, description: str,
+               pattern_key: str, pattern_keys: list[str],
+               session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
+               is_ask: bool, smart: bool = False, pending_body=None) -> dict:
     """Ask a human (after the optional guardian-LLM step) and turn the answer into the gate result.
 
     ``pattern_keys`` are what :func:`_persist_choice` stores on session/always; a smart-DENY
@@ -1030,15 +1044,7 @@ def _human_decision(spec: _GateSpec, *, command: str, description: str,
     (#141346). The human answer then covers this one command; session/always are not offered.
     """
     from agent.redact import redact_approval_display
-    from agent.turn_facade import detached_fork_origin
 
-    if fork := detached_fork_origin():
-        # A detached fork (background review, side question, plugin fork) keeps the calling
-        # session's CLI/gateway context, but nobody watches it: deny before any transport,
-        # notifier, smart-approval or panel could reach the user's chat on its behalf.
-        logger.warning("approval: %s denied in detached fork %s (pattern: %s)", spec.noun, fork, pattern_key)
-        return _denied(_FORK_DENIED.format(description=description), pattern_key=pattern_key,
-                       description=description, outcome="blocked", noun=spec.noun)
     smart_denied = False
     manual_only = not SMART_MANUAL_ONLY_DESCRIPTIONS.isdisjoint(pattern_keys)
     if smart and not manual_only:

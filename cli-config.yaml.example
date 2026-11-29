@@ -1832,7 +1832,11 @@ stt:
 
 # Desktop full-duplex voice, with Hermes as the delegation backend.
 # Sign in with `hermes auth` -> OpenAI Codex on this host before choosing subscription.
-# API remains the default. Subscription never falls back to API or chained STT/TTS.
+# API remains the default. Before enabling subscription on a shared gateway, upgrade
+# every Desktop client using this profile to a version that supports subscription voice.
+# If GPT-Live status is missing or unavailable, older Desktop clients may choose chained
+# STT/TTS locally. Those providers may bill separately; the gateway's GPT-Live session
+# guard cannot prevent a fallback chosen by the client.
 # voice:
 #   voice_chat_mode: gpt-live   # chained (default) | gpt-live
 #   gpt_live:

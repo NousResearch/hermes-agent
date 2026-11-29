@@ -21,7 +21,7 @@ def home(tmp_path, monkeypatch):
 
 class TestRouting:
 
-    @pytest.mark.parametrize("document", ["", "# comment only\n", "---\n"])
+    @pytest.mark.parametrize("document", ["", "# comment only\n", "---\n", "--- # empty\n...\n"])
     def test_empty_file_needs_only_declared_yaml_parser(self, home, monkeypatch, document):
         monkeypatch.setitem(sys.modules, "yaml", None)
         path = home / "config.yaml"
@@ -113,6 +113,14 @@ class TestRemoteBackendShape:
 
 
 class TestFileBackend:
+
+    @pytest.mark.parametrize("reader", [cb.FileBackend.read_path, cb.FileBackend.read_path_readonly])
+    @pytest.mark.parametrize("document", ["null", "~", "!!null", "!!null ''", "--- !<tag:yaml.org,2002:null> # tagged\n...\n"])
+    def test_explicit_null_root_is_not_an_empty_document(self, home, reader, document):
+        path = home / "config.yaml"
+        path.write_text(document, encoding="utf-8")
+        with pytest.raises(TypeError, match="got explicit null"):
+            reader(path)
 
     def test_missing(self, home):
         path = home / "config.yaml"

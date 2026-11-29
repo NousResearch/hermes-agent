@@ -215,7 +215,9 @@ class FileBackend:
             # An empty document is defaults; an explicit null is an invalid root.
             from ruamel.yaml import YAML
             node = YAML(typ="safe").compose(text)
-            if node is not None and node.value:
+            # An omitted root has no source span, even if the parser creates
+            # an empty scalar for it. An explicit tag such as !!null has one.
+            if node is not None and node.start_mark.index != node.end_mark.index:
                 raise TypeError("top-level YAML value must be a mapping, got explicit null")
         return data
 

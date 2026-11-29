@@ -103,7 +103,7 @@ def voice_live_turn_note(context: str = "") -> str:
 def _voice_section() -> dict[str, Any]:
     try:
         from hermes_cli.config import FailedConfigRead, load_config
-        config = load_config()
+        config = load_config(strict_managed=True)
         if isinstance(config, FailedConfigRead):
             raise ValueError
         voice = config.get("voice", {})

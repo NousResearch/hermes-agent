@@ -42,6 +42,13 @@ def _under_pytest() -> bool:
     return "PYTEST_CURRENT_TEST" in os.environ
 
 
+def _managed_dir_candidate() -> Optional[Path]:
+    override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
+    if override:
+        return Path(override)
+    return None if _under_pytest() else _DEFAULT_MANAGED_DIR
+
+
 def get_managed_dir() -> Optional[Path]:
     """Resolve the managed-scope directory, or None when no scope is present.
 
@@ -49,14 +56,8 @@ def get_managed_dir() -> Optional[Path]:
     honored only when non-empty AND the directory exists), then ``/etc/hermes`` when it exists.
     A missing directory resolves to None — the common case, so it must be cheap + side-effect-free.
     """
-    override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
-    if override:
-        p = Path(override)
-    elif _under_pytest():
-        return None
-    else:
-        p = _DEFAULT_MANAGED_DIR
-    return p if p.is_dir() else None
+    p = _managed_dir_candidate()
+    return p if p is not None and p.is_dir() else None
 
 
 def invalidate_managed_cache() -> None:
@@ -121,6 +122,26 @@ def load_managed_config(*, strict: bool = False) -> dict:
         return {}
     return _load_managed_file("config.yaml", _CONFIG_CACHE, lambda p: fast_safe_load(p.read_text(encoding="utf-8-sig")) or {},
                               strict=strict)
+
+
+def load_managed_policy() -> dict:
+    """Fresh mapping for billing decisions; never reuse a tolerant parse or cache hit."""
+    from hermes_cli.config_backend import get_config_backend
+
+    directory = _managed_dir_candidate()
+    if directory is None or not get_config_backend().honors_managed_config():
+        return {}
+    path = directory / "config.yaml"
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        if path.is_symlink() or (directory.is_symlink() and not directory.exists()):
+            raise
+        return {}
+    parsed = fast_safe_load(text)
+    if not isinstance(parsed, dict):
+        raise ValueError("managed config.yaml root is not a mapping")
+    return parsed
 
 
 def load_managed_env() -> dict[str, str]:

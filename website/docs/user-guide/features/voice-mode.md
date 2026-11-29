@@ -242,6 +242,10 @@ voice:
 
 Requirements: an OpenAI API key (`OPENAI_API_KEY`, `VOICE_TOOLS_OPENAI_KEY`, or `voice.gpt_live.api_key`). The voice layer is billed by OpenAI at **$0.05 per minute of session time** (idle time counts); the Hermes turn is billed on its own provider as always. The mode is also in Settings → Voice → *Voice Chat Mode*.
 
+:::warning Shared gateways: upgrade Desktop first
+Before enabling `auth: subscription`, upgrade every Desktop client that uses the profile to a version that supports subscription voice. If GPT-Live status is missing or shows voice is unavailable, an older Desktop may start the separate chained STT/TTS conversation instead. Its configured speech providers may charge for that usage. Desktop makes this choice before requesting a GPT-Live session, so the gateway’s GPT-Live billing guard cannot prevent it.
+:::
+
 To use an existing **ChatGPT/Codex subscription**, first sign in to OpenAI Codex with `hermes auth` on the Hermes host. Then explicitly select subscription mode in that profile's `config.yaml`:
 
 ```yaml
@@ -252,13 +256,13 @@ voice:
     subscription_model: gpt-live-1-codex
 ```
 
-The subscription route uses Hermes's existing Codex OAuth credentials and their account identity, both kept on the host. It uses the Codex voice service, so access depends on the signed-in account's voice entitlement and quota. The readiness indicator checks credentials; the service verifies access when you start the call. An authentication, quota, or connection failure stops startup: **it never switches to API billing or chained STT/TTS**. API `model`, `voice`, `api_key`, and `base_url` settings are separate from `subscription_model`. Set `auth: api` explicitly to return to API billing. The Hermes agent turn still uses your selected model/provider independently of voice billing.
+The subscription route uses Hermes's existing Codex OAuth credentials and their account identity, both kept on the host. It uses the Codex voice service, so access depends on the signed-in account's voice entitlement and quota. The readiness indicator checks credentials; the service verifies access when you start the call. When a subscription-aware Desktop starts a subscription call, an authentication, quota, or connection failure stops startup without switching to API billing or chained STT/TTS. API `model`, `voice`, `api_key`, and `base_url` settings are separate from `subscription_model`. Set `auth: api` explicitly to return to API billing. The Hermes agent turn still uses your selected model/provider independently of voice billing.
 
 Subscription mode uses the provider-selected voice. The voice picker in Settings → Voice → Conversation applies to API mode only.
 
-Older clients that omit `expected_auth` speak the API protocol. On a subscription profile their calls are rejected before provider contact by default. Upgrade the client, or explicitly set `voice.gpt_live.legacy_client_auth: api` to permit **API-key billing for unpinned clients** with the API model and voice. Restore `reject` to revoke that permission. Clients that pin subscription never switch to the paid API. API profiles retain their existing behavior.
+Older clients that omit `expected_auth` speak the API protocol. On a subscription profile their GPT-Live session requests are rejected before provider contact by default. Upgrade the client, or explicitly set `voice.gpt_live.legacy_client_auth: api` to permit **API-key billing for unpinned clients** with the API model and voice. Restore `reject` to revoke that permission. Clients that pin subscription never switch to the paid API. API profiles retain their existing behavior.
 
-How it works: pressing the voice button opens a WebRTC session from the desktop to GPT-Live; the desktop only ever receives a session id and an SDP answer — the key stays on the gateway host, which performs the session creation (`POST /api/audio/voice-live/session`). Each client delegation becomes a normal turn on the open chat (the bubble shows what you said; the recent spoken exchange rides the model input as a per-turn note, never the system prompt, so the reply is speakable prose). Tool activity is fed to the voice as quiet context ("Hermes is working: terminal") so it can tell you what is happening if you ask; the final answer is streamed back sentence by sentence. Saying the stop phrase ends the conversation. In API mode, if no key resolves, the button retains its existing chained-mode fallback with a notice. Subscription mode has no fallback.
+How it works: pressing the voice button opens a WebRTC session from the desktop to GPT-Live; the desktop only ever receives a session id and an SDP answer — the key stays on the gateway host, which performs the session creation (`POST /api/audio/voice-live/session`). Each client delegation becomes a normal turn on the open chat (the bubble shows what you said; the recent spoken exchange rides the model input as a per-turn note, never the system prompt, so the reply is speakable prose). Tool activity is fed to the voice as quiet context ("Hermes is working: terminal") so it can tell you what is happening if you ask; the final answer is streamed back sentence by sentence. Saying the stop phrase ends the conversation. In API mode, if no key resolves, the button retains its existing chained-mode fallback with a notice.
 
 Not supported in this mode: the Nous-managed audio proxy, the CLI/TUI (`/voice` keeps the chained loop), and the `tts` tool (it keeps using `tts.provider`).
 

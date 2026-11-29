@@ -260,6 +260,37 @@ def plan_linux_feeds(
     return plans
 
 
+def _arch_evidence_reasons(
+    tag: str,
+    commit: str,
+    arch_evidence: Mapping[str, ArchEvidence],
+    archive: str,
+) -> list[str]:
+    """Identity and smoke refusals shared by record_evidence and admit_publication."""
+    reasons: list[str] = []
+    if not _SHA256_OR_COMMIT_RE.match(commit):
+        reasons.append(f"invalid commit SHA: {commit!r}")
+    version = release_version(tag)
+    if not version or not is_valid_version(version):
+        reasons.append(f"invalid release tag: {tag!r}")
+    for arch in ARCHES:
+        ev = arch_evidence.get(arch)
+        if ev is None:
+            reasons.append(f"missing smoke evidence for linux-{arch}")
+            continue
+        if ev.arch != arch:
+            reasons.append(f"evidence arch mismatch for linux-{arch}: got {ev.arch!r}")
+        if ev.claim_tag != archive:
+            reasons.append(f"linux-{arch} claim {ev.claim_tag!r} != {archive!r}")
+        if ev.commit != commit:
+            reasons.append(f"linux-{arch} commit {ev.commit!r} != {commit!r}")
+        if not ev.staged:
+            reasons.append(f"linux-{arch} candidate was not staged")
+        if not ev.smoke_passed:
+            reasons.append(f"linux-{arch} diagnostic smoke did not pass")
+    return reasons
+
+
 def admit_publication(
     tag: str,
     commit: str,
@@ -269,14 +300,9 @@ def admit_publication(
     archive: str | None = None,
 ) -> AdmissionResult:
     """All-or-nothing publication admission gate for Linux updater feeds."""
-    reasons: list[str] = []
-    if not _SHA256_OR_COMMIT_RE.match(commit):
-        reasons.append(f"invalid commit SHA: {commit!r}")
-    version = release_version(tag)
-    if not version or not is_valid_version(version):
-        reasons.append(f"invalid release tag: {tag!r}")
     expected_channel: Literal["canary", "stable"] = "canary" if is_canary_tag(tag) else "stable"
     expected_claim = archive or tag
+    reasons = _arch_evidence_reasons(tag, commit, arch_evidence, expected_claim)
 
     if authority.abandoned:
         reasons.append("candidate claim is abandoned")
@@ -290,22 +316,6 @@ def admit_publication(
         reasons.append("publish-canary has not succeeded for this claim")
     if expected_channel == "stable" and not authority.sequencer_promoted:
         reasons.append("sequencer has not promoted this stable claim")
-
-    for arch in ARCHES:
-        ev = arch_evidence.get(arch)
-        if ev is None:
-            reasons.append(f"missing smoke evidence for linux-{arch}")
-            continue
-        if ev.arch != arch:
-            reasons.append(f"evidence arch mismatch for linux-{arch}: got {ev.arch!r}")
-        if ev.claim_tag != expected_claim:
-            reasons.append(f"linux-{arch} claim {ev.claim_tag!r} != {expected_claim!r}")
-        if ev.commit != commit:
-            reasons.append(f"linux-{arch} commit {ev.commit!r} != {commit!r}")
-        if not ev.staged:
-            reasons.append(f"linux-{arch} candidate was not staged")
-        if not ev.smoke_passed:
-            reasons.append(f"linux-{arch} diagnostic smoke did not pass")
 
     return AdmissionResult(admitted=not reasons, reasons=tuple(reasons))
 
@@ -502,36 +512,6 @@ def evidence_key(archive: str) -> str:
     if not archive or "/" in archive or ".." in archive:
         raise ValueError(f"Invalid archive tag: {archive!r}")
     return r2.staging_key_for(archive, EVIDENCE_FILENAME)
-
-
-def _arch_evidence_reasons(
-    tag: str,
-    commit: str,
-    arch_evidence: Mapping[str, ArchEvidence],
-    archive: str,
-) -> list[str]:
-    reasons: list[str] = []
-    if not _SHA256_OR_COMMIT_RE.match(commit):
-        reasons.append(f"invalid commit SHA: {commit!r}")
-    version = release_version(tag)
-    if not version or not is_valid_version(version):
-        reasons.append(f"invalid release tag: {tag!r}")
-    for arch in ARCHES:
-        ev = arch_evidence.get(arch)
-        if ev is None:
-            reasons.append(f"missing smoke evidence for linux-{arch}")
-            continue
-        if ev.arch != arch:
-            reasons.append(f"evidence arch mismatch for linux-{arch}: got {ev.arch!r}")
-        if ev.claim_tag != archive:
-            reasons.append(f"linux-{arch} claim {ev.claim_tag!r} != {archive!r}")
-        if ev.commit != commit:
-            reasons.append(f"linux-{arch} commit {ev.commit!r} != {commit!r}")
-        if not ev.staged:
-            reasons.append(f"linux-{arch} candidate was not staged")
-        if not ev.smoke_passed:
-            reasons.append(f"linux-{arch} diagnostic smoke did not pass")
-    return reasons
 
 
 def parse_evidence(

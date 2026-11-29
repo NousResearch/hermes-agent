@@ -13,7 +13,8 @@ from tests.hermes_cli.test_workflows import document, edge, step
 pytestmark = [pytest.mark.platforms("linux"), pytest.mark.spawns_gateway_lookalike]
 
 
-def test_profile_opt_in_routes_a_real_workflow_turn(tmp_path, monkeypatch):
+@pytest.mark.parametrize("override", [False, True], ids=["profile-default", "step-model"])
+def test_profile_opt_in_routes_a_real_workflow_turn(tmp_path, monkeypatch, override):
     import time
     from tests.waiting import wait_until
 
@@ -36,8 +37,9 @@ def test_profile_opt_in_routes_a_real_workflow_turn(tmp_path, monkeypatch):
         for key in ("HOME", "HERMES_HOME", "HERMES_GATEWAY_LOCK_DIR"):
             monkeypatch.setenv(key, env[key])
         store = Store(profile_root)
+        route = {"model": "step-fixture", "provider": "custom"} if override else {}
         store.save(document(
-            [step("work", "agent", profile="research", prompt="Summarize the fixture payload.")],
+            [step("work", "agent", profile="research", prompt="Summarize the fixture payload.", **route)],
             [edge("trigger", "work")],
         ))
         rejected, _ = store.admit("workflow", "fixture", "manual")
@@ -66,7 +68,8 @@ def test_profile_opt_in_routes_a_real_workflow_turn(tmp_path, monkeypatch):
             assert run["nodes"]["work"]["session_id"]
             assert run["nodes"]["work"]["output"]["response"] == "workflow route fixture"
             main = [request for request in model.requests if request["kind"] == "main"]
-            assert [request["body"]["model"] for request in main] == ["research-fixture"]
+            expected_model = "step-fixture" if override else "research-fixture"
+            assert [request["body"]["model"] for request in main] == [expected_model]
         finally:
             if proc.poll() is None:
                 proc.terminate()

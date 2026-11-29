@@ -29,6 +29,8 @@ export type StepConfig = Partial<Predicate & ScriptSource> & {
   title?: string
   file?: string
   profile?: string
+  model?: string
+  provider?: string
   prompt?: string
   message?: string
   seconds?: number
@@ -162,3 +164,17 @@ export function ports(step: Step): string[] {
 export const stepTitle = (step: Step): string => step.config.title || KIND_LABEL[step.kind]
 /** Identify an edge by both endpoints and the source handle, since branches can share a destination. */
 export const edgeKey = (edge: Edge): string => JSON.stringify([edge.source, edge.target, edge.sourceHandle])
+
+/** Accept a new edge only if it is distinct and leaves the draft acyclic. */
+export function canConnect(edges: Edge[], proposed: Edge): boolean {
+  if (edges.some(edge => edgeKey(edge) === edgeKey(proposed))) return false
+  const visited = new Set<string>()
+  const queue = [proposed.target]
+  for (const id of queue) {
+    if (id === proposed.source) return false
+    if (visited.has(id)) continue
+    visited.add(id)
+    for (const edge of edges) if (edge.source === id) queue.push(edge.target)
+  }
+  return true
+}

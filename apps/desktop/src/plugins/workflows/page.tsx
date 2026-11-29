@@ -3,13 +3,16 @@ import { useState } from 'react'
 
 import { workflowRequest } from './api'
 import { Canvas } from './canvas'
+import { CanvasDock, type AddableStep } from './canvas-dock'
 import { Inspector } from './inspector'
-import { addStep, KIND_LABEL, newWorkflow, ports, position, type Run, type ScriptSource,
-  type StepKind, type TestPin, type TestPins, type Workflow } from './model'
+import { addStep, canConnect, type Edge, newWorkflow, ports, type Position, position, type Run, type ScriptSource,
+  type TestPin, type TestPins, type Workflow } from './model'
 import { Connections } from './connections'
-import { ExecutionControls } from './execution-controls'
+import { WorkflowScheduleControls, WorkflowTestControls } from './execution-controls'
 import { RunPanel, useWorkflowRuns } from './run-panel'
 import { StepTest } from './step-test'
+import { type TrayPanel, WorkflowTray } from './tray'
+import { WorkflowHeader } from './workflow-header'
 
 interface PageProps { connection: string; profile: string }
 
@@ -24,7 +27,7 @@ export function WorkflowPage({ connection, profile }: PageProps) {
   })
   const [draft, setDraft] = useState<Workflow | null>(null)
   const [selection, setSelection] = useState('trigger')
-  const [kind, setKind] = useState<StepKind>('script')
+  const [panel, setPanel] = useState<TrayPanel | null>(null)
   const [runId, setRunId] = useState('')
   const [payload, setPayload] = useState('{}')
   const [pins, setPins] = useState<TestPins>({})
@@ -34,26 +37,29 @@ export function WorkflowPage({ connection, profile }: PageProps) {
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [dirty, setDirty] = useState(false)
-  const [deleting, setDeleting] = useState(false)
   const scenario = draft?.scenario
   const step = scenario?.steps.find(item => item.id === selection)
   const saved = collection.data?.some(item => item.id === draft?.id)
   const runs = useWorkflowRuns(connection, profile, request, draft?.id, runId, step?.kind)
 
   const report = (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure))
-  const choose = setSelection
+  /** Select a node and reveal its settings over the canvas. */
+  function inspect(id: string) {
+    setSelection(id)
+    setPanel('step')
+  }
 
   /** Switch drafts after confirming any unsaved edits and clear the previous run selection. */
   function open(workflow: Workflow | null) {
     if (dirty && !window.confirm('Discard unsaved workflow changes?')) return
     setDraft(workflow)
-    choose(workflow?.scenario.steps[0]?.id ?? 'trigger')
+    setSelection(workflow?.scenario.steps[0]?.id ?? 'trigger')
+    setPanel(null)
     setRunId('')
     setPayload('{}')
     setPins({})
     setSchedule('')
     setDirty(false)
-    setDeleting(false)
     setError('')
     setTestError(undefined)
     setNotice('')
@@ -129,68 +135,61 @@ export function WorkflowPage({ connection, profile }: PageProps) {
     setPins(Object.fromEntries(compatible))
     setTestError(undefined)
     setNotice('Run data loaded into the test editor')
+    setPanel('test')
+  }
+
+  /** Create a step at a drop point or the next layout position. */
+  function add(kind: AddableStep, at?: Position) {
+    if (!scenario || scenario.steps.length >= 80) return
+    const step = addStep(kind, profile, scenario.steps.length)
+    graph(value => ({ ...value, steps: [...value.steps, { ...step, position: at ?? step.position }] }))
+    if (at) setSelection(step.id)
+    else inspect(step.id)
+  }
+
+  /** Add a connection only when its endpoints and direction make a valid DAG edge. */
+  function connect(edge: Edge) {
+    if (!scenario || !canConnect(scenario.edges, edge)) {
+      setError('This connection already exists or would create a cycle.')
+      return
+    }
+    setError('')
+    graph(value => ({ ...value, edges: [...value.edges, edge] }))
+  }
+
+  /** Register a scheduled job through the normal cron integration. */
+  function createSchedule() {
+    void perform(async () => {
+      const job = await request<{ name: string }>(`/${draft!.id}/schedule`, 'POST', { schedule })
+      setSchedule('')
+      setNotice(`Created scheduled job “${job.name}”`)
+    })
   }
 
   return <main className="workflows-page">
-    <header className="workflows-actions workflows-header">
-      <div className="workflows-actions">
-        <h1>Workflows</h1><small>{profile}</small>
-      </div>
-      <button className="workflows-primary" type="button" disabled={busy} onClick={() => open(newWorkflow())}>New workflow</button>
-    </header>
+    <WorkflowHeader options={collection.data ?? []} draft={draft} saved={Boolean(saved)} dirty={dirty}
+      busy={busy} panel={panel} open={open} create={() => open(newWorkflow())}
+      name={name => edit(item => ({ ...item, name }))} save={() => void perform(save)}
+      remove={() => void perform(async () => {
+        await request(`/${draft!.id}`, 'DELETE')
+        setDraft(null)
+        setDirty(false)
+        await collection.refetch()
+      })} toggle={item => setPanel(panel === item ? null : item)} />
     {collection.error && <p role="alert">{collection.error.message}</p>}
     {error && <p role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
-    <div className="workflows-grid">
-      <nav aria-label="Saved workflows">
-        {collection.data?.map(item => <button key={item.id} type="button" aria-pressed={item.id === draft?.id}
-          disabled={busy} onClick={() => open(item)}>{item.name}</button>)}
-      </nav>
-      {draft && scenario && <section className="workflows-editor" aria-label="Workflow editor">
-        <div className="workflows-definition">
-          <div className="workflows-actions workflows-field-row">
-            <label className="workflows-name">Workflow name
-              <input value={draft.name} onChange={event => {
-                const name = event.target.value
-                edit(item => ({ ...item, name }))
-              }} />
-            </label>
-            <div className="workflows-actions">
-              <button className="workflows-primary" type="button" disabled={busy || (!dirty && saved)}
-                onClick={() => void perform(save)}>Save</button>
-              {saved && <button type="button" disabled={busy}
-                onClick={() => setDeleting(!deleting)}>Delete workflow</button>}
-              {deleting && <button className="workflows-danger" type="button" disabled={busy} onClick={() => void perform(async () => {
-                await request(`/${draft.id}`, 'DELETE')
-                setDraft(null)
-                setDirty(false)
-                setDeleting(false)
-                await collection.refetch()
-              })}>Confirm deletion</button>}
-            </div>
-          </div>
-          <small>Workflow ID <code>{draft.id}</code></small>
-        </div>
-        <div className="workflows-actions workflows-steps">
-          <select aria-label="Step type" value={kind} onChange={event => setKind(event.target.value as StepKind)}>
-            {Object.entries(KIND_LABEL).filter(([type]) => type !== 'trigger').map(([type, label]) =>
-              <option key={type} value={type}>{label}</option>)}
-          </select>
-          <button type="button" disabled={scenario.steps.length >= 80} onClick={() => {
-            const next = addStep(kind, profile, scenario.steps.length)
-            graph(value => ({ ...value, steps: [...value.steps, next] }))
-            choose(next.id)
-          }}>Add step</button>
-          <button type="button" onClick={() => graph(value => ({
-            ...value, steps: value.steps.map((item, index) => ({ ...item, position: position(index) }))
-          }))}>Arrange steps</button>
-        </div>
-        <div className={step?.kind === 'script' ? 'workflows-graph workflows-script-layout' : 'workflows-graph'}>
-          <Canvas scenario={scenario} selection={selection} choose={choose}
-            run={runs.run}
-            move={(id, at) => graph(value => ({ ...value, steps: value.steps.map(item => item.id === id ? { ...item, position: at } : item) }))} />
-          {step && <Inspector key={`${draft.id}:${step.id}`} step={step} busy={busy} save={() => void perform(save)}
-            edges={scenario.edges} exampleRun={runs.example} testPayload={payload} pins={pins}
+    {draft && scenario ? <section className="workflows-stage" aria-label="Workflow editor">
+      <Canvas key={draft.id} scenario={scenario} selection={selection} choose={inspect} add={add} connect={connect}
+        run={runs.run}
+        move={(id, at) => graph(value => ({ ...value, steps: value.steps.map(item => item.id === id ? { ...item, position: at } : item) }))} />
+      <CanvasDock add={add} full={scenario.steps.length >= 80} arrange={() => graph(value => ({
+        ...value, steps: value.steps.map((item, index) => ({ ...item, position: position(index) }))
+      }))} />
+      <WorkflowTray panel={panel} close={() => setPanel(null)}>
+        {panel === 'step' && step && <>
+          <Inspector key={`${draft.id}:${step.id}`} step={step} connection={connection} profile={profile} busy={busy}
+            save={() => void perform(save)} edges={scenario.edges} exampleRun={runs.example} testPayload={payload} pins={pins}
             importScript={() => void perform(async () => {
               const code = await request<ScriptSource>(`/${draft.id}/scripts/${step.id}`)
               graph(value => ({
@@ -202,31 +201,28 @@ export function WorkflowPage({ connection, profile }: PageProps) {
             change={config => graph(value => ({
               ...value, steps: value.steps.map(item => item.id === step.id ? { ...item, config } : item)
             }))} remove={() => {
-            pinStep(step.id)
-            graph(value => ({ ...value, steps: value.steps.filter(item => item.id !== step.id),
-              edges: value.edges.filter(edge => edge.source !== step.id && edge.target !== step.id) }))
-            choose(scenario.steps.find(item => item.kind === 'trigger')!.id)
-          }} />}
-        </div>
-        {step && <StepTest key={`${draft.id}:${step.id}`} step={step} run={runs.run}
-          pin={Object.hasOwn(pins, step.id) ? pins[step.id] : undefined} disabled={busy}
-          error={testError?.through === step.id ? testError.message : undefined}
-          test={() => test(step.id)} changePin={pin => pinStep(step.id, pin)} />}
-        {step && <Connections key={step.id} step={step} scenario={scenario} change={edges =>
-          graph(value => ({ ...value, edges }))
-        } />}
-        <ExecutionControls payload={payload} setPayload={setPayload} pinCount={Object.keys(pins).length}
-          testError={testError?.through === undefined ? testError?.message : undefined} test={() => test()} busy={busy}
-          schedule={saved ? { expression: schedule, change: setSchedule, dirty, create: () => void perform(async () => {
-              const job = await request<{ name: string }>(`/${draft.id}/schedule`, 'POST', { schedule })
-              setSchedule('')
-              setNotice(`Created scheduled job “${job.name}”`)
-          }) } : undefined} />
-        <RunPanel connection={connection} history={runs.history} request={request}
+              pinStep(step.id)
+              graph(value => ({ ...value, steps: value.steps.filter(item => item.id !== step.id),
+                edges: value.edges.filter(edge => edge.source !== step.id && edge.target !== step.id) }))
+              setSelection(scenario.steps.find(item => item.kind === 'trigger')!.id)
+              setPanel(null)
+            }} />
+          <StepTest key={`${draft.id}:${step.id}`} step={step} run={runs.run}
+            pin={Object.hasOwn(pins, step.id) ? pins[step.id] : undefined} disabled={busy}
+            error={testError?.through === step.id ? testError.message : undefined}
+            test={() => test(step.id)} changePin={pin => pinStep(step.id, pin)} />
+          <Connections key={step.id} step={step} scenario={scenario} change={edges =>
+            graph(value => ({ ...value, edges }))
+          } />
+        </>}
+        {panel === 'test' && <WorkflowTestControls payload={payload} setPayload={setPayload} pinCount={Object.keys(pins).length}
+          testError={testError?.through === undefined ? testError?.message : undefined} test={() => test()} busy={busy} />}
+        {panel === 'schedule' && <WorkflowScheduleControls expression={schedule} change={setSchedule}
+          create={createSchedule} unavailable={busy || dirty || !saved} />}
+        {panel === 'history' && <RunPanel connection={connection} history={runs.history} request={request}
           runId={runId} run={runs.run} runError={runs.runError} refresh={runs.refresh} select={setRunId}
-          loadTestData={loadTestData} report={report} />
-      </section>}
-    </div>
-    {!draft && !collection.isPending && <p>Select a saved workflow or create one.</p>}
+          loadTestData={loadTestData} report={report} />}
+      </WorkflowTray>
+    </section> : <p className="workflows-empty">Select a saved workflow or create one.</p>}
   </main>
 }

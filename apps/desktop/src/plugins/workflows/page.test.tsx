@@ -38,16 +38,17 @@ it('tests an unsaved graph through the selected approval, then saves it', async 
   try {
     fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
     fireEvent.change(screen.getByLabelText('Workflow name'), { target: { value: 'Daily intake' } })
-    fireEvent.change(screen.getByLabelText('Step type'), { target: { value: 'approval' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Add step' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add Approval step' }))
     fireEvent.change(screen.getByLabelText('Approval question'), { target: { value: 'Continue intake?' } })
     fireEvent.click(screen.getByRole('button', { name: /trigger · trigger/i }))
     const select = screen.getByLabelText('Target step') as HTMLSelectElement
     fireEvent.change(select, { target: { value: select.options[1].value } })
     fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
-    fireEvent.click(screen.getByRole('button', { name: /approval · approval-/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Test workflow' }))
     fireEvent.change(screen.getByLabelText('Test payload (JSON)'), { target: { value: '{"kind":"job"}' } })
+    fireEvent.click(screen.getByRole('button', { name: /approval · approval-/i }))
     fireEvent.click(screen.getByRole('button', { name: 'Test through step' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Run history' }))
     await screen.findByText('Continue intake?')
     const draft = state!.definition
     const approval = draft.scenario.steps[1].id
@@ -59,7 +60,7 @@ it('tests an unsaved graph through the selected approval, then saves it', async 
     await waitFor(() => expect(screen.getByText('completed', { exact: true, selector: 'strong' })).toBeTruthy())
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await screen.findByRole('button', { name: 'Daily intake' })
+    await screen.findByRole('option', { name: 'Daily intake' })
     expect(saved?.scenario.edges).toEqual([{ source: 'trigger', target: approval, sourceHandle: 'out' }])
   } finally {
     view.unmount()
@@ -89,13 +90,15 @@ it('offers captured upstream fields in If and Switch without selecting the run i
   })
   const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
   try {
-    fireEvent.click(await screen.findByRole('button', { name: 'Example workflow' }))
+    await screen.findByRole('option', { name: 'Example workflow' })
+    fireEvent.change(screen.getByLabelText('Saved workflows'), { target: { value: graph.id } })
     fireEvent.click(screen.getByRole('button', { name: /Filter\s*If/i }))
     const field = screen.getByRole('combobox', { name: 'Data path' })
     fireEvent.focus(field)
     expect(await screen.findByRole('option', { name: /inputs\.enrich\.isApplication/ })).toBeTruthy()
     fireEvent.click(screen.getByRole('option', { name: /inputs\.enrich\.isApplication/ }))
     expect((field as HTMLInputElement).value).toBe('inputs.enrich.isApplication')
+    fireEvent.click(screen.getByRole('button', { name: 'Run history' }))
     expect((screen.getByLabelText('Run to inspect') as HTMLSelectElement).value).toBe('')
 
     fireEvent.click(screen.getByRole('button', { name: /Route\s*Switch/i }))

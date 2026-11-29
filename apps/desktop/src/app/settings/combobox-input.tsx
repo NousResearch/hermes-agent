@@ -121,6 +121,7 @@ export function ComboboxInput({
               }
 
               if (e.key === 'Escape' || e.key === 'Tab' || isSubmitEnter(e)) {
+                if (e.key === 'Escape' && expanded) e.preventDefault()
                 openList(false)
               }
             }}

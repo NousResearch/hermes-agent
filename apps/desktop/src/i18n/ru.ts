@@ -2507,6 +2507,7 @@ export const ruOverrides = {
     review: 'Проверка',
     logs: 'Журналы',
     cronJobs: 'Cron-задачи',
+    workflows: 'Рабочие процессы',
     groupAriaGrouped: 'Показать сеансы одним списком',
     groupAriaUngrouped: 'Сгруппировать сеансы по рабочим пространствам',
     showProjects: 'Показать проекты',

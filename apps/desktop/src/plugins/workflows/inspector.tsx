@@ -3,11 +3,14 @@ import { type ReactNode, useEffect, useId, useMemo, useState } from 'react'
 import { ComboboxInput } from '@/app/settings/combobox-input'
 
 import { conditionPaths } from './condition-paths'
+import { AgentSettings } from './agent-settings'
 import { type Edge, type Operator, type Predicate, type Run, type Step, type StepConfig, type SwitchCase, type TestPins } from './model'
 import { ScriptEditor } from './script-editor'
 
 interface InspectorProps {
   step: Step
+  connection: string
+  profile: string
   edges: Edge[]
   exampleRun?: Run
   testPayload: string
@@ -82,25 +85,21 @@ function Cases({ cases, change, options }: { cases: SwitchCase[]; change: (value
 }
 
 /** Select the configuration controls for the current step kind. */
-export function Inspector({ step, edges, exampleRun, testPayload, pins, change, remove, importScript, save, busy }: InspectorProps) {
+export function Inspector({ step, connection, profile, edges, exampleRun, testPayload, pins, change, remove, importScript, save, busy }: InspectorProps) {
   const config = step.config
   const options = useMemo(() => {
     const types = step.kind === 'if' || step.kind === 'switch'
       ? conditionPaths(edges, step.id, testPayload, pins, exampleRun) : new Map<string, string>()
     return { types, paths: [...types.keys()] }
   }, [step.kind, step.id, edges, testPayload, pins, exampleRun])
-  const text = (field: 'profile' | 'prompt' | 'message', label: string, multiline = false) => {
-    const props = { value: config[field] ?? '', onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
-      change({ ...config, [field]: event.target.value }) }
-    return <label>{label}{multiline ? <textarea {...props} rows={5} /> : <input {...props} />}</label>
-  }
   const controls: Record<Step['kind'], () => ReactNode> = {
     trigger: () => <p>Receives the run payload from a manual, signed webhook, or scheduled trigger.</p>,
     script: () => <ScriptEditor config={config} change={change} importScript={importScript} save={save} busy={busy} />,
     if: () => <Condition predicate={config} change={predicate => change({ ...config, ...predicate })} options={options} />,
     switch: () => <Cases cases={config.cases ?? []} change={cases => change({ ...config, cases })} options={options} />,
-    agent: () => <>{text('profile', 'Hermes profile')}{text('prompt', 'Prompt', true)}</>,
-    approval: () => text('message', 'Approval question', true),
+    agent: () => <AgentSettings config={config} change={change} connection={connection} owner={profile} />,
+    approval: () => <label>Approval question<textarea rows={5} value={config.message ?? ''}
+      onChange={event => change({ ...config, message: event.target.value })} /></label>,
     wait: () => <label>Seconds<input type="number" min={1} max={604800} value={config.seconds ?? 60}
       onChange={event => change({ ...config, seconds: Number(event.target.value) })} /></label>
   }

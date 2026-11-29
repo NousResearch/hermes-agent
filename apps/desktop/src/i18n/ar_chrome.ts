@@ -210,6 +210,7 @@ export const arChrome = {
     review: 'المراجعة',
     logs: 'السجلات',
     cronJobs: 'المهام المجدولة',
+    workflows: 'سير العمل',
     groupAriaGrouped: 'الجلسات مجمعة حسب مساحة العمل',
     groupAriaUngrouped: 'الجلسات غير مجمعة',
     showProjects: 'عرض المشاريع',

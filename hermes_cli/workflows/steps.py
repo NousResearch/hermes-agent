@@ -176,7 +176,8 @@ async def _agent(owner, config, data, identity, cancelled, checkpoint):
             async with connect_gateway(discovery.endpoint) as client:
                 if cancelled():
                     raise RuntimeError("Agent step cancelled")
-                session = await client.rpc("session.create", source="gui", request_id=identity,
+                route = {key: config[key] for key in ("model", "provider") if key in config}
+                session = await client.rpc("session.create", source="gui", request_id=identity, **route,
                                            title=f"Workflow · {config.get('title') or identity[-12:]}",
                                            run_budget=1800)
                 session_id = session["session_id"]

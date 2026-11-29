@@ -61,7 +61,6 @@ export function RunPanel({ connection, request, history, runId, run, runError, r
 
   return <section className="workflows-panel workflows-run" aria-label="Run history">
     <div className="workflows-actions workflows-history-header">
-      <h2>Run history</h2>
       <select aria-label="Run to inspect" value={runId} onChange={event => select(event.target.value)}>
         <option value="">Select a run</option>
         {runId && !history.data?.some(item => item.id === runId) && <option value={runId}>Latest run</option>}

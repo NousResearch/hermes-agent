@@ -811,8 +811,11 @@ Configure your gateway to run continuously for unattended runs.
 
 ### Edit and review workflow runs
 
-Add steps on the canvas, select a step to edit it, and connect each output to its
-destination. Save the graph for webhook and scheduled runs. **Create scheduled job**
+Drag steps from the canvas dock, or select a step type there to add it. Drag an
+output port to another step to connect them. You can also select an output and
+then its destination, or use **Connections** in the step's settings tray.
+Click a step to edit it in the tray. Save the graph for webhook and scheduled runs.
+**Create scheduled job**
 registers a script-only job in Scheduled Jobs. The job supplies a null payload,
 records a workflow run ID, and lets the gateway pick it up on its next maintenance tick.
 
@@ -830,11 +833,14 @@ records a workflow run ID, and lets the gateway pick it up on its next maintenan
   to browse fields from the test payload, pinned outputs, and the selected or
   latest run. Type to filter the suggestions or enter a path directly.
   Comparisons accept JSON values. No model runs until an Agent step is reached.
-- **Agent** uses the prompt and target profile saved on the node. To route into a
+- **Agent** uses the prompt, target Hermes profile, and optional model saved on
+  the step. **Use profile default** follows the target profile's model.
+  An explicit pick applies to the step's chat. To route into a
   different profile, add the owner’s profile name to the target’s `config.yaml`
   under `workflows.allow_from`. For the default owner, use
   `workflows: {allow_from: [default]}`. The target must be served by a running
-  gateway. Use **Open session** in a run to view the agent transcript.
+  gateway. Open its chat from the sidebar's **Workflows** section or **Open session**
+  in the run history.
 - **Approval** waits for a decision in the run history, then routes to
   `approved` or `rejected`. **Wait** continues after its recorded deadline
   on the gateway’s maintenance tick. Completed steps and decisions survive a

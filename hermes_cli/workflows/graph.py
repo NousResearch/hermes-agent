@@ -136,6 +136,13 @@ def _ports(kind: str, config: dict) -> set[str]:
         "wait": ({"seconds"}, lambda: type(config.get("seconds")) is int and 1 <= config["seconds"] <= 604800),
     }
     fields, valid = validators[kind]
+    if kind == "agent":
+        fields.update({"model", "provider"})
+        if ("model" in config) != ("provider" in config) or any(
+            key in config and (not isinstance(config[key], str) or not 0 < len(config[key].strip()) <= 256)
+            for key in ("model", "provider")
+        ):
+            raise ValueError("An agent model override requires a model and provider")
     _fields(config, fields)
     if not valid():
         raise ValueError(f"Invalid {kind} step configuration")

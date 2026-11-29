@@ -55,6 +55,7 @@ describe('technicalTrace', () => {
 
     expect(technicalTrace(undefined, lossy)).toBe(`Result:\n${lossy}`)
     expect(technicalTrace(undefined, '{"x":1e999}')).toBe('Result:\n{"x":1e999}')
+    expect(technicalTrace(undefined, '{"p":1e-400}')).toBe('Result:\n{"p":1e-400}')
     // Digits inside strings and safe numbers still pretty-print.
     expect(technicalTrace(undefined, '{"id":"1234567890123457553","n":9007199254740991}')).toBe(
       'Result:\n{\n  "id": "1234567890123457553",\n  "n": 9007199254740991\n}'

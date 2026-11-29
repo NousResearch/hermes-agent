@@ -277,9 +277,10 @@ def _is_external_process_provider(provider: str) -> bool:
 
 def _resolve_external_process_runtime(provider: str, requested_provider: str) -> dict[str, Any]:
     rp = _rp()
-    creds = rp.resolve_external_process_provider_credentials(provider)
-    # A pooled login rides as api_key; the pool rides along so a usage-limit error rotates to the next login.
-    pooled = {"credential_pool": rp.load_pool(provider)} if creds.get("source") == "pool" else {}
+    # The pool's selection picks the login (credential_pool_strategies apply) and it rides as api_key; the pool, on that
+    # row, rides along so a usage-limit error benches it and rotates to the next login.
+    creds = rp.resolve_external_process_provider_credentials(provider, login="select")
+    pooled = {"credential_pool": creds["credential_pool"]} if creds["credential_pool"] is not None else {}
     return rp._runtime(provider, "chat_completions", creds.get("base_url", "").rstrip("/"), creds.get("api_key", ""),
                        command=creds.get("command", ""), args=list(creds.get("args") or []),
                        source=creds.get("source", "process"), requested_provider=requested_provider, **pooled)

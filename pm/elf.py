@@ -1,11 +1,13 @@
 """Read and rewrite an ELF's DT_RUNPATH in place, without executing or relinking the file."""
 from __future__ import annotations
 
+import stat
 import struct
 from pathlib import Path
 
 _PT_LOAD, _PT_DYNAMIC = 1, 2
 _DT_NULL, _DT_STRTAB, _DT_RUNPATH = 0, 5, 29
+_MIN_PHDR_SIZE = 40
 
 
 class ElfError(ValueError):
@@ -28,6 +30,8 @@ def _parse_runpath_span(data: bytes | bytearray) -> tuple[int, int]:
         raise ElfError("not a little-endian ELF64")
     table = struct.unpack_from("<Q", data, 0x20)[0]
     size, count = struct.unpack_from("<HH", data, 0x36)
+    if size < _MIN_PHDR_SIZE:
+        raise ElfError(f"program header entry too small: {size}")
     # p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz
     segments = [struct.unpack_from("<IIQQQQ", data, table + i * size) for i in range(count)]
     dynamic = next(((offset, length) for kind, _, offset, _, _, length in segments if kind == _PT_DYNAMIC), None)
@@ -45,7 +49,10 @@ def _parse_runpath_span(data: bytes | bytearray) -> tuple[int, int]:
     for kind, _, offset, address, _, length in segments:
         if kind == _PT_LOAD and address <= strings < address + length:
             start = offset + strings - address + entries[_DT_RUNPATH]
-            return start, data.index(b"\0", start) - start
+            end = offset + length
+            if start >= end:
+                raise ElfError("DT_RUNPATH outside loaded segment")
+            return start, data.index(b"\0", start, end) - start
     raise ElfError("string table outside every loaded segment")
 
 
@@ -72,4 +79,12 @@ def set_runpath(binary: Path, value: str) -> None:
     if len(encoded) > length:
         raise ElfError(f"RUNPATH of {len(encoded)} bytes does not fit the existing {length}")
     data[start:start + length] = encoded.ljust(length, b"\0")
-    binary.write_bytes(data)
+    mode = stat.S_IMODE(binary.stat().st_mode)
+    if mode & stat.S_IWUSR:
+        binary.write_bytes(data)
+        return
+    binary.chmod(mode | stat.S_IWUSR)
+    try:
+        binary.write_bytes(data)
+    finally:
+        binary.chmod(mode)

@@ -91,7 +91,15 @@ export function LiveDuration({ since }: { since: number | null | undefined }) {
  *  unknown. Re-renders when the time left next changes and at the deadline, so the bar counts down and flips
  *  to cold on time; a keep-alive's `session.usage` frame moves the deadline. */
 export function usePromptCacheState(warmUntil: number | undefined): { live?: boolean; timeLeft?: string } {
-  const [now, setNow] = useState(() => Date.now())
+  const [clock, setClock] = useState(() => ({ now: Date.now(), warmUntil }))
+
+  // A new deadline is judged against the time now, never a clock that stood still while the cache was unknown
+  // (React re-renders before committing, so the render that saw the old clock never paints).
+  if (clock.warmUntil !== warmUntil) {
+    setClock({ now: Date.now(), warmUntil })
+  }
+
+  const now = clock.now
   const live = promptCacheLive(warmUntil, now)
 
   useEffect(() => {
@@ -100,7 +108,7 @@ export function usePromptCacheState(warmUntil: number | undefined): { live?: boo
     }
 
     const id = setTimeout(
-      () => setNow(Date.now()),
+      () => setClock({ now: Date.now(), warmUntil }),
       Math.max(0, promptCacheNextChangeMs(warmUntil, Date.now()) - Date.now()) + 50
     )
 

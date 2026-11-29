@@ -41,7 +41,7 @@ def test_busy_enter_dispatches_only_the_opted_in_plugin_command_beside_the_turn(
     from cli import HermesCLI
 
     cli = HermesCLI.__new__(HermesCLI)
-    cli._agent_running = True
+    cli._agent_running, cli.config = True, {}
     ran: list = []
     done = threading.Event()
     cli.process_command = lambda text: (ran.append((text, threading.current_thread().name)), done.set())
@@ -52,6 +52,20 @@ def test_busy_enter_dispatches_only_the_opted_in_plugin_command_beside_the_turn(
     assert done.wait(5)
     assert ran == [("/side-look where is the cap", "hermes-plugin-command")]  # never the UI thread
     assert cli._tui_enter_inline_command(event, "/later x", has_images=False) is False  # queued as on main
+
+
+def test_a_quick_command_shadowing_a_dispatch_plugin_command_waits_for_the_turn(sidecar):
+    """Idle dispatch runs the quick command named ``side-look`` (quick_commands precede plugins), so
+    mid-turn the quick command owns the name too and is queued, never dispatched beside the turn."""
+    from cli import HermesCLI
+
+    cli = HermesCLI.__new__(HermesCLI)
+    cli._agent_running = True
+    cli.config = {"quick_commands": {"Side-Look": {"type": "exec", "command": "echo quick"}}}
+    cli.process_command = lambda text: pytest.fail(f"dispatched mid-turn: {text}")
+    event = SimpleNamespace(app=SimpleNamespace(current_buffer=SimpleNamespace(reset=lambda **kw: None),
+                                                invalidate=lambda: None))
+    assert cli._tui_enter_inline_command(event, "/side-look x", has_images=False) is False
 
 
 class _CommandConn:

@@ -90,6 +90,21 @@ def _(rid, params: dict) -> dict:
         return _err(rid, _DISPLAY_ERR, str(e))
 
 
+@method("display.openUrl")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    from tools.bot_desktop import browser as _bd_browser, lease as _bd_lease
+    url = params.get("url")
+    if not isinstance(url, str) or not url:
+        return _err(rid, 4002, "url is required")
+    try:
+        return _ok(rid, _bd_browser.open_url(url))
+    except _bd_lease.HumanHasControl as e:
+        return _err(rid, _DISPLAY_ERR, str(e), data={"code": "human_has_control"})
+    except Exception as e:
+        return _err(rid, _DISPLAY_ERR, str(e))
+
+
 @method("display.stop")
 @_profile_scoped
 def _(rid, params: dict) -> dict:

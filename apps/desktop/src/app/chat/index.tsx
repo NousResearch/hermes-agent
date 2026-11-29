@@ -23,6 +23,7 @@ import { useI18n } from '@/i18n'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
+import { type LinkOwner, LinkOwnerProvider } from '@/lib/link-owner'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { migrateSessionDraft } from '@/store/composer'
@@ -291,6 +292,64 @@ export function ChatRuntimeBoundary({
     [ownerConnection, ownerProfile, parentScope]
   )
 
+  // Who owns a link clicked in this chat: a remote bot's link opens in that
+  // bot's own Screen browser (`openLink`). Captured from the chat that rendered
+  // it, so a link in an unfocused pane still goes to its own bot.
+  // `getSessionOwnerHint` returns a fresh copy per render; key the memo on its
+  // fields so a streaming re-render does not re-render every link in the chat.
+  const ownerMode = ownerRoute?.mode
+  const ownerRouteProfile = ownerRoute?.profile
+  const ownerTargetProfile = ownerRoute?.targetProfile
+
+  const linkOwner = useMemo<LinkOwner | undefined>(() => {
+    const scopedConnection = composerScope.connectionId
+    const scopedProfile = composerScope.profile
+
+    const hinted =
+      ownerConnection && ownerRouteProfile
+        ? {
+            connectionId: ownerConnection,
+            profile: ownerRouteProfile,
+            ...(ownerMode ? { mode: ownerMode } : {}),
+            ...(ownerTargetProfile ? { targetProfile: ownerTargetProfile } : {})
+          }
+        : undefined
+
+    const owner =
+      scopedConnection && scopedProfile
+        ? hinted?.connectionId === scopedConnection && (hinted.targetProfile || hinted.profile) === scopedProfile
+          ? hinted
+          : { connectionId: scopedConnection, profile: scopedProfile }
+        : (hinted ??
+          (connectionId && activeProfile
+            ? { connectionId, profile: activeProfile, ...(connection?.mode ? { mode: connection.mode } : {}) }
+            : undefined))
+
+    if (!owner) {
+      return undefined
+    }
+
+    const renderedConnection = connection?.connectionId
+
+    return {
+      owner,
+      isCurrent: () => view.$storedId.get() === storedId && $connection.get()?.connectionId === renderedConnection
+    }
+  }, [
+    activeProfile,
+    composerScope.connectionId,
+    composerScope.profile,
+    connection?.connectionId,
+    connection?.mode,
+    connectionId,
+    ownerConnection,
+    ownerMode,
+    ownerRouteProfile,
+    ownerTargetProfile,
+    storedId,
+    view
+  ])
+
   const history = useHistoryWindow({
     scopeKey: JSON.stringify([runtimeId, storedId, tailProfile, connectionId, activeProfile, suppressMessages]),
     storedId,
@@ -465,9 +524,11 @@ export function ChatRuntimeBoundary({
 
   return (
     <ComposerScopeProvider value={composerScope}>
-      <TranscriptWindowProvider value={transcriptWindow}>
-        <AssistantRuntimeProvider runtime={runtime}>{children}</AssistantRuntimeProvider>
-      </TranscriptWindowProvider>
+      <LinkOwnerProvider value={linkOwner}>
+        <TranscriptWindowProvider value={transcriptWindow}>
+          <AssistantRuntimeProvider runtime={runtime}>{children}</AssistantRuntimeProvider>
+        </TranscriptWindowProvider>
+      </LinkOwnerProvider>
     </ComposerScopeProvider>
   )
 }

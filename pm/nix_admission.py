@@ -157,6 +157,38 @@ def _extra_requirements(extra: str, installed: dict, seen: set[str]) -> list[str
     return wanted
 
 
+def _member_requirements(declaration, extras: Iterable[str]) -> list[str]:
+    """What PM's own build installs for a plugin member under *extras*.
+
+    ``uv sync --extra`` gives every member declaring a requested extra that extra, closed over the
+    member's ``plugin[feature]`` self-references (pm.workspace._selected_member_extras); a
+    self-reference names the plugin itself, which a Nix package never carries as a distribution.
+    Dependency groups are a checkout's development environment, which PM never installs.
+    """
+    import tomllib
+    from packaging.markers import default_environment
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+    from pm.install import _extra_key
+    from pm.plugin_declarations import applicable_requirements
+    from pm.workspace import _selected_member_extras
+
+    if declaration.pyproject is None or declaration.external:
+        return list(declaration.install_requirements)
+    document = tomllib.loads(declaration.pyproject.read_text(encoding="utf-8-sig"))
+    project = document.get("project")
+    if not isinstance(project, Mapping):
+        return list(declaration.install_requirements)
+    optional = {_extra_key(key): specs for key, specs in project.get("optional-dependencies", {}).items()}
+    target = {key: str(value) for key, value in default_environment().items()}
+    selected, _named = _selected_member_extras(document, extras, target)
+    own = canonicalize_name(str(project.get("name", "")))
+    wanted = list(declaration.install_requirements)
+    for key in sorted(selected):
+        wanted.extend(applicable_requirements(optional[key]))
+    return [spec for spec in wanted if canonicalize_name(Requirement(spec).name) != own]
+
+
 def missing(extras: Iterable[str] = (), members: Iterable[Path] | Mapping | None = None) -> list[str]:
     """What the package's environment lacks for *extras* and plugin *members*, as readable entries.
 
@@ -167,18 +199,19 @@ def missing(extras: Iterable[str] = (), members: Iterable[Path] | Mapping | None
     from pm.plugin_declarations import read_python_declaration
 
     # A staged update maps the installed plugin (the name the user knows) to its staged source.
+    extras = list(extras or ())
     sources = list(members.items() if isinstance(members, Mapping) else ((d, d) for d in members or ()))
     declarations = [(Path(identity).name, read_python_declaration(Path(directory))) for identity, directory in sources]
     path = application_path()
     if path is None:
         # Reached only when PM was started by something other than Hermes; nothing can be proven
         # either way, and admitting unchecked would report an install that did not happen.
-        asked = [f"extra '{extra}'" for extra in extras or ()]
-        asked += [f"plugin '{name}'" for name, declaration in declarations if declaration.install_requirements]
+        asked = [f"extra '{extra}'" for extra in extras]
+        asked += [f"plugin '{name}'" for name, declaration in declarations if _member_requirements(declaration, extras)]
         return [f"{entry} (cannot be checked: the application's import path is unknown)" for entry in asked]
     installed = _installed(path)
     report: list[str] = []
-    for extra in extras or ():
+    for extra in extras:
         wanted = _extra_requirements(extra, installed, set())
         if wanted is None:
             report.append(f"extra '{extra}' (not built into this package)")
@@ -187,5 +220,6 @@ def missing(extras: Iterable[str] = (), members: Iterable[Path] | Mapping | None
     for name, declaration in declarations:
         if reason := declaration.python_error(platform.python_version()):
             report.append(f"plugin '{name}' {reason}")
-        report.extend(f"{spec} (plugin '{name}')" for spec in _unmet(declaration.install_requirements, installed))
+        wanted = _member_requirements(declaration, extras)
+        report.extend(f"{spec} (plugin '{name}')" for spec in _unmet(wanted, installed))
     return report

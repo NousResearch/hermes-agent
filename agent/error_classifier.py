@@ -286,6 +286,8 @@ _MULTIMODAL_TOOL_CONTENT_PATTERNS = (
     # Console Go / pydantic-v2 relays behind opencode-go (422, param ``messages.N.tool.content.str``, #104731).
     "tool_call.content must be string", "tool.content.str", "input should be a valid string",
     "chatcompletionrequesttoolmessagecontent",
+    # Gemini OpenAI-compat (/v1beta/openai) rejects image_url parts inside role=tool messages (#161392).
+    "invalid content part type",
 )
 
 # Local-inference memory/resource-ceiling rejections (oMLX/MLX memory guard,

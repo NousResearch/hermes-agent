@@ -33,3 +33,20 @@ def test_two_part_key_still_masked():
 
 def test_short_lookalike_kept():
     assert redact_sensitive_text("SG.short", force=True) == "SG.short"
+
+
+@pytest.mark.parametrize("line", [
+    "        rebound = SG.rebound_binding_fields(",
+    "x = SG.selector_unchanged(a)",
+    "value = SG.REBOUND_BINDING_FIELDS",
+    "SG.reboundBindingFieldsX(a)",
+])
+def test_code_using_an_sg_alias_kept(line):
+    for out in _outputs(line):
+        assert out == line, out
+
+
+def test_three_part_key_with_identifier_shaped_id_still_masked():
+    key_id = "rebound_binding_fields"
+    for out in _outputs(f"key: SG.{key_id}.{KEY_SECRET}"):
+        assert KEY_SECRET not in out, out

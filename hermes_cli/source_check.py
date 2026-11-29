@@ -57,8 +57,36 @@ def source_git_env() -> dict[str, str]:
 
 _GIT_TEXT_KW = {"text": True, "encoding": "utf-8", "errors": "replace"}
 
+# One deadline for the downgrade guard's git probes, not one timeout each (#148759, #155862).
+# The probes outlived the callers that run this check (`hermes --version` 15 s, Desktop's
+# hermes:api 30 s). What they cannot answer inside the budget stays unknown — the guard's documented
+# "a target it cannot read is never a reason to refuse" — and the caller falls through to the GitHub
+# verdict it already consults.
+_GUARD_BUDGET_SECONDS = 5.0
+_MIN_PROBE_SECONDS = 0.25  # below this a spawn is a guaranteed kill: answer "unknown" instead
+# Indirection so tests can drive the guard's clock without freezing `time.monotonic` process-wide.
+_monotonic = time.monotonic
 
-def _git_run(args: list[str], *, cwd: Optional[Path] = None, timeout: int = 5, text: bool = True,
+
+def _guard_probe_run(argv, *, timeout: float, cwd=None, env=None):
+    """Run one guard probe and return its exit code, or ``None`` for "unknown".
+
+    Thin normalisation over `bounded_probe_run`, whose contract is what makes the budget mean
+    something: it returns a ``CompletedProcess`` when the child finished inside *timeout* (any exit
+    code) and ``None`` on timeout, spawn failure or an unusable git — never raising. The guard reads
+    ``None`` as unknown, which is the guard's own documented "a target it cannot read is never a
+    reason to refuse". A killed probe must never look like a definite "not an ancestor".
+    """
+    from hermes_cli._subprocess_compat import bounded_probe_run
+
+    try:
+        result = bounded_probe_run(argv, timeout=timeout, cwd=cwd, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None if result is None else result.returncode
+
+
+def _git_run(args: list[str], *, cwd: Optional[Path] = None, timeout: float = 5, text: bool = True,
              git: str = "git"):
     """Read Git state without prompts, optional index writes, or inherited targeting."""
     from hermes_cli._subprocess_compat import _git_argv0_unusable, windows_hide_flags
@@ -432,9 +460,25 @@ def _update_refuses(co: _Checkout, target: str, home: Path) -> bool:
         return False
     from hermes_cli.update_downgrade_guard import would_refuse
 
+    # The budget covers git only: it starts on the first probe, not before would_refuse's ledger
+    # scan, which opens session stores and can take seconds on a large home.
+    deadline: Optional[float] = None
+
     def git(*args: str) -> int:
-        result = _git_run(list(args), cwd=co.root, git=co.git, text=False, timeout=20)
-        return -1 if result is None else result.returncode
+        nonlocal deadline
+        now = _monotonic()
+        if deadline is None:
+            deadline = now + _GUARD_BUDGET_SECONDS
+        remaining = deadline - now
+        if remaining < _MIN_PROBE_SECONDS:
+            return -1  # unknown: spawning git would only be killed
+        # bounded_probe_run, not subprocess.run: on Windows `run()`'s post-timeout cleanup calls an
+        # unbounded communicate(), and a descendant git.exe holding the captured handles keeps the
+        # pipes open — measured 10.1 s of wall time for a 2 s timeout. The guard's budget only means
+        # something if the kill is bounded too.
+        code = _guard_probe_run([co.git, *args], timeout=remaining, cwd=co.root,
+                                env=source_git_env())
+        return -1 if code is None else code
 
     def remote(sha: str) -> Optional[bool]:
         return _github_predates_runtime(co.repository or OFFICIAL_REPOSITORY, sha,

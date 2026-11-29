@@ -765,6 +765,24 @@ def test_record_evidence_writes_zero_requests_when_either_arch_incomplete(r2_ser
     assert r2_server.requests == []
 
 
+@pytest.mark.parametrize(
+    ("tag", "commit", "x64_arch", "reason"),
+    [
+        ("v0.23", COMMIT, "x64", "invalid release tag: 'v0.23'"),
+        ("v0.23.6", "not-a-commit", "x64", "invalid commit SHA: 'not-a-commit'"),
+        ("v0.23.6", COMMIT, "arm64", "evidence arch mismatch for linux-x64: got 'arm64'"),
+    ],
+)
+def test_record_evidence_refuses_one_bad_identity_with_zero_requests(r2_server, tag, commit, x64_arch, reason):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    archive = "rc.2-v0.23.6"
+    evidence = {arch: linux.ArchEvidence(arch=arch, claim_tag=archive, commit=commit, staged=True, smoke_passed=True)
+                for arch in linux.ARCHES}
+    evidence["x64"] = linux.ArchEvidence(arch=x64_arch, claim_tag=archive, commit=commit, staged=True, smoke_passed=True)
+    res = linux.record_evidence(tag=tag, commit=commit, arch_evidence=evidence, archive=archive)
+    assert res == {"recorded": False, "key": None, "reasons": [reason]}
+    assert r2_server.requests == []
+
+
 def test_publish_stable_record_rejects_missing_or_mismatched_evidence(tmp_path, r2_server):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
     tag = "v0.23.6"
     archive = "rc.2-v0.23.6"

@@ -2004,8 +2004,9 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 # Manual DEAD credentials are pruned after a 24h quiet window;
                 # singleton-seeded ones stay (audit trail, and the seeder would
                 # re-create them anyway). DEAD never re-enters via TTL — only a
-                # write-side re-auth sync clears it.
-                if _is_manual_source(entry.source):
+                # write-side re-auth sync clears it. Agent-CLI logins stay: an emptied pool reads as
+                # "none configured" and the CLI would quietly run on its default login.
+                if _is_manual_source(entry.source) and not auth_mod.pool_is_per_profile(self.provider):
                     dead_at = entry.last_status_at or 0
                     if dead_at and now - dead_at > DEAD_MANUAL_PRUNE_TTL_SECONDS:
                         logger.warning(

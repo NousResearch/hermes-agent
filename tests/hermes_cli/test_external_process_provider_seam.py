@@ -312,3 +312,25 @@ def test_a_running_session_never_restores_or_picks_a_login_another_process_chang
     retry = chat["credential_pool"].mark_exhausted_and_rotate(
         status_code=429, api_key_hint=chat["api_key"], error_context={"reset_at": time.time() + 3000})
     assert retry is None
+
+
+@pytest.mark.parametrize("dead_for_hours", [1, 25])
+def test_a_signed_out_pool_keeps_refusing_after_the_dead_row_ages(fake_cli, dead_for_hours):
+    """A pool whose only login is signed out refuses (the CLI's default login is another account or none). Manual dead
+    rows of API-key pools are pruned after a day; pruning an agent-CLI login there would leave an empty pool, and an
+    empty pool means "no pool": the CLI would quietly run on its default login."""
+    import time
+
+    from agent.credential_pool import STATUS_DEAD, load_pool
+    from hermes_cli.auth import read_credential_pool, resolve_external_process_provider_credentials
+    from hermes_cli.auth_constants import AuthError
+
+    _two_logins(names=("work",))
+    pool = load_pool("acme-acp")
+    pool._adopt(pool.entries()[0], last_status=STATUS_DEAD, last_status_at=time.time() - dead_for_hours * 3600,
+                last_error_reason="invalid_token")
+    for _ in range(2):
+        with pytest.raises(AuthError) as refused:
+            resolve_external_process_provider_credentials("acme-acp", login="select")
+        assert refused.value.relogin_required
+    assert [row["id"] for row in read_credential_pool("acme-acp")] == ["work01"]

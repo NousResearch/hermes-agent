@@ -436,8 +436,13 @@ def stale_channel_records(config: Optional[dict]) -> list[tuple[str, dict, str]]
       to a DIFFERENT sha16 (the tree moved / was recreated elsewhere and a
       new record claimed it; this one is a leftover).
     * ``"missing"``  — nothing at the recorded path: offer GC (keep-on-doubt).
-    * ``"unclaimed"`` — the sha16 matches no live install record
-      (``installs/<sha16>/install.json``): offer GC.
+    * ``"unclaimed"`` — no usable path fact and the sha16 matches no live
+      install record (``installs/<sha16>/install.json``): offer GC.
+
+    An existing path that keys to the same sha16 is itself a live-install
+    claim. Git checkouts keep ``facts.json``/``environments`` rather than
+    ``install.json`` in their state directory, so that cross-check applies
+    only when the record supplies no usable path fact.
     """
     stale: list[tuple[str, dict, str]] = []
     for sha16, record in _install_records(config).items():
@@ -456,6 +461,7 @@ def stale_channel_records(config: Optional[dict]) -> list[tuple[str, dict, str]]
             if install_key(path) != sha16:
                 stale.append((sha16, record, "replaced"))
                 continue
+            continue
 
         # Cross-check against the live install-state records: a channel
         # record whose sha16 has no installs/<sha16>/install.json was

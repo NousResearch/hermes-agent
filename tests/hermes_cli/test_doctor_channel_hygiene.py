@@ -10,6 +10,7 @@ into a warning, silence on a clean config.
 from unittest.mock import patch
 
 from hermes_cli.doctor_config import _check_channel_record_hygiene
+from hermes_cli.update_channel import install_id
 
 
 def test_clean_config_prints_nothing(capsys):
@@ -17,6 +18,22 @@ def test_clean_config_prints_nothing(capsys):
         patch("hermes_cli.config.load_config", return_value={}),
     ):
         _check_channel_record_hygiene()
+    assert capsys.readouterr().out == ""
+
+
+def test_matching_git_install_path_is_claimed_without_install_json(tmp_path, capsys, monkeypatch):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    root = tmp_path / "git-install"
+    root.mkdir()
+    sha16 = install_id(root)
+    config = {"update": {"installs": {sha16: {"path": str(root), "channel": "main"}}}}
+
+    with patch("hermes_cli.config.load_config", return_value=config):
+        _check_channel_record_hygiene()
+
+    assert not (home / "installs" / sha16 / "install.json").exists()
     assert capsys.readouterr().out == ""
 
 

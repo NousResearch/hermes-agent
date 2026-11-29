@@ -52,11 +52,27 @@ def host_gateway_note() -> str:
     return f" ({topology.describe()})" if topology is not None else ""
 
 
-def _render_state_db_stats(stats: dict, holders=None, host_note: str = "") -> list:
+def _doctor_auto_prune_enabled(hermes_home: Path | None = None) -> bool:
+    """Return the effective sessions.auto_prune setting used by doctor diagnostics."""
+    from hermes_cli.config_backend import config_exists
+    from hermes_cli.doctor import HERMES_HOME
+    try:
+        from hermes_cli.config_effective import load_user_config_effective
+        config_path = (hermes_home if hermes_home is not None else HERMES_HOME) / "config.yaml"
+        if not config_exists(config_path):
+            return False
+        section = load_user_config_effective(config_path).get("sessions")
+        return isinstance(section, dict) and bool(section.get("auto_prune"))
+    except Exception:
+        return False
+
+
+def _render_state_db_stats(stats: dict, holders=None, host_note: str = "", auto_prune_enabled: bool = False) -> list:
     """Turn a collect_state_db_stats() dict into ``(kind, text, detail)`` rows, kind 'info' / 'warn'.
 
     Pure formatting — no I/O — so it is unit-testable without the doctor CLI. Tolerates None in every field.
     ``host_note`` names the shared host gateway among the holders (see :func:`host_gateway_note`).
+    ``auto_prune_enabled`` selects growth advice appropriate to the effective retention configuration.
     """
     lines: list = []
     stats = stats or {}
@@ -94,11 +110,13 @@ def _render_state_db_stats(stats: dict, holders=None, host_note: str = "") -> li
                           f"by PID(s) {pids}",
                           "(stop the listed processes; the host gateway's own retry then rebuilds, or run "
                           "'hermes sessions optimize-storage' with every holder stopped)"))
-    # Oversized DB: suggest auto_prune, plus the offline optimize-storage pass when the FTS rebuild is
-    # pending, an earlier run stopped before tearing down the old index, or the stored FTS layout is an
-    # older release's (not just a lagging marker).
+    # Oversized DB: suggest auto_prune only when disabled, plus the offline optimize-storage pass when the
+    # FTS rebuild is pending, an earlier run stopped before tearing down the old index, or the stored FTS
+    # layout is an older release's (not just a lagging marker).
     if logical is not None and logical > STATE_DB_SIZE_WARN_BYTES:
-        detail = "consider enabling sessions.auto_prune in config.yaml to bound growth"
+        detail = ("long-lived messaging sessions are exempt from retention pruning; 'hermes sessions optimize-storage' "
+                  "(with holders stopped) reclaims free pages via VACUUM" if auto_prune_enabled else
+                  "consider enabling sessions.auto_prune in config.yaml to bound growth")
         structural_fts_upgrade = bool(stats.get("fts_storage_upgrade_needed"))
         if stats.get("fts_rebuild_pending") or stats.get("fts_teardown_pending") or structural_fts_upgrade:
             detail += "; run 'hermes sessions optimize-storage' offline (with the host gateway stopped) to compact FTS storage"
@@ -394,7 +412,8 @@ def _state_db_stats(issues: list, state_db_path: Path) -> None:
     the gateway; any failure degrades to one info line rather than failing doctor."""
     with warn_on_error("state.db stats unavailable ({e})", "", report=lambda t, _d: check_info(t)):
         admin = open_store_admin(state_db_path)
-        rows = _render_state_db_stats(admin.stats(), holders=admin.holder_count(), host_note=host_gateway_note())
+        rows = _render_state_db_stats(admin.stats(), holders=admin.holder_count(), host_note=host_gateway_note(),
+                                      auto_prune_enabled=_doctor_auto_prune_enabled(state_db_path.parent))
         for _kind, _text, _detail in rows:
             if _kind != "warn":
                 check_info(_text + (f" {_detail}" if _detail else ""))

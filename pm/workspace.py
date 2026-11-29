@@ -313,20 +313,30 @@ print(json.dumps({
 """
 
 
+# Interpreter (resolved path, stat identity) -> its marker environment. A worker serving a pass of
+# requests (pm.client.one_worker) asks the same interpreter once instead of once per request.
+_TARGET_ENVIRONMENTS: dict[tuple, dict[str, str]] = {}
+
+
 def _target_environment(python: Path) -> dict[str, str]:
     """The PEP 508 marker environment of the interpreter that installs the generation.
 
     Asked of *python* rather than taken from this process, because PM can run under a
     bootstrap Python (an older Termux interpreter reports ``linux``) while uv evaluates
-    markers against *python*.
+    markers against *python*. A replaced interpreter (new inode, size or mtime) is asked again.
     """
     import subprocess
 
     from pm.filesystem import native
 
-    probe = subprocess.run([native(python), "-I", "-c", _MARKER_ENVIRONMENT_PROBE],
-                           capture_output=True, text=True, encoding="utf-8", check=True, timeout=60)
-    return json.loads(probe.stdout)
+    resolved = Path(native(python)).resolve()
+    stat = resolved.stat()
+    key = (str(resolved), stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    if key not in _TARGET_ENVIRONMENTS:
+        probe = subprocess.run([native(python), "-I", "-c", _MARKER_ENVIRONMENT_PROBE],
+                               capture_output=True, text=True, encoding="utf-8", check=True, timeout=60)
+        _TARGET_ENVIRONMENTS[key] = json.loads(probe.stdout)
+    return dict(_TARGET_ENVIRONMENTS[key])
 
 
 def _solve_only_for(uv_policy: dict, target: Mapping[str, str]) -> None:

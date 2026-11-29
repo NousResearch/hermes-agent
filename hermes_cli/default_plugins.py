@@ -34,6 +34,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -214,14 +215,14 @@ def _settled(home: Path, entry) -> bool:
     if target is None:
         # The tree an automatic attempt left (either installer's refused enable) is gone: the user removed it.
         return _placed(home, entry).exists() or _left_core_placed(home, entry.name).exists()
-    if not _failure_stamp(home, _attempt(entry)).exists() and not left_core_unfinished(home, entry.name):
+    if not _failure_stamp(home, _attempt(entry.name)).exists() and not left_core_unfinished(home, entry.name):
         return True  # neither installer left it unfinished: the user's tree
     return enabled
 
 
-def _attempt(entry) -> str:
-    """Failure-stamp name of this home's automatic install of *entry*."""
-    return f"default-{entry.name}"
+def _attempt(name: str) -> str:
+    """Failure-stamp name of this home's automatic install of the default *name*."""
+    return f"default-{name}"
 
 
 def _placed(home: Path, entry) -> Path:
@@ -356,7 +357,7 @@ def install_defaults(home: Path, *, say: Callable[[str], None] = logger.info,
             outcome = {"ok": False, "error": str(exc)}
         say(f"  · timing {entry.name}: {timing()} ({'ok' if outcome.get('ok') else 'failed'})")
         if outcome.get("ok"):
-            _note_success(home, _attempt(entry))
+            _note_success(home, _attempt(entry.name))
             _placed(home, entry).unlink(missing_ok=True)
             _left_core_placed(home, entry.name).unlink(missing_ok=True)  # the migrator's unfinished tree is done
             _installing(home, entry).unlink(missing_ok=True)
@@ -369,7 +370,7 @@ def install_defaults(home: Path, *, say: Callable[[str], None] = logger.info,
         result["owed"].append(entry.name)
         if outcome.get("raced"):
             result.setdefault("raced", []).append(entry.name)
-        _note_failure(home, _attempt(entry))  # marks a tree it left as ours to retry, not the user's
+        _note_failure(home, _attempt(entry.name))  # marks a tree it left as ours to retry, not the user's
         if _installed_dir(home, entry) is not None:
             _placed(home, entry).parent.mkdir(parents=True, exist_ok=True)
             _placed(home, entry).touch()
@@ -423,7 +424,8 @@ def _install_defaults_for_homes(
     # (kill list, scan, record, publish, enable) from its own copy, as its own PM requests.
     first = [entry for entry in resolved_entries if start_waits_for(entry)]
     later = [entry for entry in resolved_entries if not start_waits_for(entry)]
-    with acquire_lock(), (shared_clones() if len(homes) > 1 else nullcontext()), one_worker():
+    with acquire_lock(), (shared_clones() if len(homes) > 1 else nullcontext()), one_worker(), \
+            _pass_record(homes, resolved_entries):
         locked = time.monotonic()
         _install_phase(homes, first, summary, say)
         if on_start_ready is not None:
@@ -468,6 +470,45 @@ def installer_lock(wait: float):
     from pm.environments import dependency_home_root
     return _file_lock(_state(Path(dependency_home_root()), "lock"), threading.local(), wait,
                       "another default plugin install is running")
+
+
+@contextmanager
+def _pass_record(homes: list[Path], entries: list):
+    """While a pass holds :func:`installer_lock`: which defaults it owes in which home, so a start that timed
+    out on the lock can tell this pass (whose platforms the running gateway serves as they land) from an
+    installer that will not install them (:func:`installing_in_background`)."""
+    from hermes_constants import hermes_home_key
+    from pm.environments import dependency_home_root
+    from utils import atomic_write_text
+    path = _state(Path(dependency_home_root()), "pass")
+    owed = {hermes_home_key(home): _pending_names([home], entries) for home in homes}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(path, json.dumps({"pid": os.getpid(), "started": time.time(), "owed": owed}),
+                      tmp_prefix=f"{path.name}.tmp-")
+    try:
+        yield
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def installing_in_background(home: Path, name: str) -> bool:
+    """A default-plugins pass running now (its process alive) owes *name* in *home* and has not failed it yet:
+    the plugin lands without this caller, and a running gateway starts its platform then (no restart)."""
+    from hermes_cli._subprocess_compat import pid_exists_stdlib
+    from hermes_cli.memory_provider_migration import _failure_stamp
+    from hermes_constants import hermes_home_key
+    from pm.environments import dependency_home_root
+    try:
+        record = json.loads(_state(Path(dependency_home_root()), "pass").read_text(encoding="utf-8-sig"))
+        pid, started, owed = int(record["pid"]), float(record["started"]), record["owed"][hermes_home_key(home)]
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+    if name not in owed or pid <= 0 or not pid_exists_stdlib(pid):
+        return False
+    try:  # a failure this pass stamped: nothing lands, the start's own retry wording holds
+        return _failure_stamp(home, _attempt(name)).stat().st_mtime < started
+    except OSError:
+        return True
 
 
 # ── settled marker (identity + default-set hash) ─────────────────────────────
@@ -714,7 +755,7 @@ __all__ = [
     "DEFAULT_ENSURE_TIMEOUT", "ENSURE_EXIT_OK", "ENSURE_EXIT_OWED", "ENSURE_EXIT_SKIPPED",
     "ENSURE_EXIT_TIMEOUT", "PROFILE_CREATE_ENSURE_TIMEOUT", "default_entries", "ensure_defaults",
     "fetch_allowed", "fetch_policy", "install_and_record", "install_defaults",
-    "install_defaults_all_homes", "installer_lock", "main", "spawn_install", "start_waits_for",
+    "install_defaults_all_homes", "installer_lock", "installing_in_background", "main", "spawn_install", "start_waits_for",
     "step_install_default_plugins",
 ]
 

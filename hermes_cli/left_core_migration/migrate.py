@@ -432,6 +432,12 @@ def _install_one(home: Path, feature: LeftCoreFeature, *, install: Callable[[str
                 return False
             return _install_locked(home, feature, install=install, say=say, process_env=process_env)
     except TimeoutError:  # never stamped a failure: nothing was tried
+        from hermes_cli.default_plugins import installing_in_background
+        if installing_in_background(home, feature.plugin):
+            say(_noticed(f"  ℹ {feature.label}: the '{feature.plugin}' plugin is being installed in the background "
+                         "now; the running gateway connects it once it is ready (no restart needed).",
+                         home, feature, process_env))
+            return False
         say(_noticed(f"  ⚠ {feature.label}: another Hermes process is still installing plugins, so the "
                      f"'{feature.plugin}' plugin was not installed now. Hermes retries at the next start; "
                      f"`{_install_command(feature.plugin, home)}` installs it now.", home, feature, process_env))

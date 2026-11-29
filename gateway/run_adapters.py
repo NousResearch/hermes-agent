@@ -726,7 +726,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
 
     async def _platform_reconnect_watcher(self) -> None:
         """Periodically retry failed platforms: backoff 30s → 300s cap, retryable failures retry
-        forever (self-heal), non-retryable drop out. Pausing is manual only (``/platform pause``)."""
+        forever (self-heal), non-retryable drop out. Pausing is manual only (``/platforms pause``)."""
         async def _idle(seconds: int, until_queued: bool = False) -> bool:
             """Sleep in 1s steps; False once the runner stops (or, if asked, once work is queued). The
             empty-queue wait measures each step: a fatal queued during it just before the host sleeps
@@ -776,7 +776,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         logger.warning(
             "%s has been failing/reconnecting continuously for %.1f hours (%d attempts) — flagging "
             "NEEDS_ATTENTION. Retries continue, but this usually means a permanent problem (revoked "
-            "credentials, missing intents, broken sidecar). Check `hermes status` / `/platform list`.",
+            "credentials, missing intents, broken sidecar). Check `hermes status` / `/platforms list`.",
             status_key or platform.value, queued_for / 3600.0, info.get("attempts", 0),
         )
         self._update_platform_runtime_status(
@@ -828,7 +828,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         """One watcher pass for a queued platform: gate, attempt, and record the outcome."""
         from gateway.run import _dispose_unused_adapter, _platform_has_bot_credential
         info = self._failed_platforms.get(platform)
-        # None: removed concurrently since the caller's snapshot. Paused needs /platform resume.
+        # None: removed concurrently since the caller's snapshot. Paused needs /platforms resume.
         if info is None or info.get("paused"):
             return
         self._flag_reconnect_needs_attention(platform, info, now)

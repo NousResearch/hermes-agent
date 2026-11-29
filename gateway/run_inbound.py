@@ -22,7 +22,6 @@ from pathlib import Path
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.inbound_reply_context import reply_pointer
-from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
 from gateway.run_busy import approval_input_words
 from gateway.run_inbound_media import rehome_inbound_media
@@ -349,9 +348,9 @@ class GatewayInboundMixin(
         else:
             if cmd:
                 with suppress(Exception):
-                    from hermes_cli.commands import resolve_command as _resolve_update_cmd
+                    from hermes_cli.commands import resolve_command as _resolve_update_cmd, retired_command
                     _cmd_def = _resolve_update_cmd(cmd)
-                    _recognized_cmd = _cmd_def.name if _cmd_def else None
+                    _recognized_cmd = _cmd_def.name if _cmd_def else retired_command(cmd)  # retired: not an answer
             response_text = "" if _recognized_cmd else (event.text or "").strip()
         if response_text:
             err = self._hm_write_update_response(response_text)
@@ -662,9 +661,11 @@ class GatewayInboundMixin(
     ) -> tuple[bool, Optional[str]]:
         """Slash-command / photo-burst handling on the busy fast-path → ``(handled, result)``. Each
         command's mid-run behavior is declared on its CommandDef (busy_policy / busy_handler)."""
-        from hermes_cli.commands import resolve_command as _resolve_cmd_inner
+        from hermes_cli.commands import resolve_command as _resolve_cmd_inner, retired_command_notice
         _evt_cmd = event.get_command()
         _cmd_def_inner = _resolve_cmd_inner(_evt_cmd) if _evt_cmd else None
+        if _cmd_def_inner is None and (retired := retired_command_notice(_evt_cmd)):
+            return True, retired  # renamed: answered mid-run, never queued as the next turn
 
         if _cmd_def_inner:
             # /status and /context are intentionally pre-gate so users always see session state.
@@ -674,7 +675,7 @@ class GatewayInboundMixin(
                 return True, await self._handle_context_command(event)
             # Slash access control mirrors the cold-path gate so non-admins can't bypass gating
             # just because an agent is busy. /help and /whoami are the always-allowed floor.
-            _denied = self._check_slash_access(source, _cmd_def_inner.name)
+            _denied = await self._slash_access_reply(source, _cmd_def_inner.name, event.get_command_args() or "")
             if _denied is not None:
                 return True, _denied
             if _cmd_def_inner.name in ("stop", "new"):
@@ -877,7 +878,9 @@ class GatewayInboundMixin(
                 cancel_preagent_setup(self, _quick_key)  # and end the setup still holding its claim
                 self._release_running_agent_state(_quick_key)
                 logger.info("HARD STOP (pending) for session %s — sentinel cleared", _quick_key)
-                return EphemeralReply(t("gateway.stop.force_stopped_pending"))
+                from gateway.stop_processes import chat_process_ids, stop_chat_processes, stopped_reply
+                processes = chat_process_ids({_quick_key})  # no yield since the release: no later turn's
+                return stopped_reply("gateway.stop.force_stopped_pending", await stop_chat_processes(processes))
             self._hm_merge_pending_for_source(source, _quick_key, event, merge_text=True)  # picked up after start
             return pending_setup_busy_notice(self, _quick_key, source)
         if self._draining:
@@ -917,7 +920,7 @@ class GatewayInboundMixin(
         """Resolve the slash command (aliases, access gate, hooks) → ``(handled, result, command,
         canonical)``; when ``handled`` the caller returns ``result`` as-is (may be None)."""
         from hermes_cli.commands import (is_gateway_known_command, is_interrupt_then_dispatch,
-                                         resolve_command as _resolve_cmd)
+                                         resolve_command as _resolve_cmd, retired_command_notice)
 
         def _canon(cmd):
             # Aliases resolve to the canonical name so dispatch and hook names don't depend on them.
@@ -926,25 +929,28 @@ class GatewayInboundMixin(
 
         command = event.get_command()
         _cmd_def, canonical = _canon(command)
+        retired = retired_command_notice(command) if command and _cmd_def is None else None  # before any quick alias
 
         # Expand alias quick commands before built-in dispatch so targets like /model openai/gpt-5.5
         # --provider openrouter reach the /model handler. Built-ins keep precedence: aliases only
         # need early handling when the typed command is not already known.
-        if command and _cmd_def is None:
-            qcmd = self._hm_quick_commands().get(command)
+        if command and _cmd_def is None and not retired:
+            qcmd = self._hm_quick_command(command)[1]
             if qcmd is not None and qcmd.get("type") == "alias":
                 new_command = self._hm_expand_alias_quick_command(event, qcmd)
                 if new_command is not None:
                     command = new_command
                     _cmd_def, canonical = _canon(command)
-
+                    retired = None if _cmd_def else retired_command_notice(command)  # retired alias target
+        if retired:
+            return True, retired, command, canonical
         if not (command and canonical and is_gateway_known_command(canonical)):
             return False, None, command, canonical
 
         # Per-platform slash access control: only active when the operator set ``allow_admin_from``
         # for the source's scope; then non-admins get ``user_allowed_commands`` plus the
         # /help, /whoami floor. Plain chat is never gated.
-        _denied = self._check_slash_access(source, canonical)
+        _denied = await self._slash_access_reply(source, canonical, event.get_command_args() or "")
         if _denied is not None:
             return True, _denied, command, canonical
 
@@ -982,10 +988,6 @@ class GatewayInboundMixin(
     async def _hm_cmd_start(self, event, source, _quick_key):
         logger.info("Ignoring /start platform ping for session %s", _quick_key)
         return True, ""
-
-    async def _hm_cmd_egress(self, event, source, _quick_key):
-        from hermes_cli.proxy_cli import format_status_text
-        return True, format_status_text()
 
     async def _hm_rewrite_turn_to_prompt(self, event, source, name: str, ack: str, build) -> tuple[bool, Optional[str]]:
         """Ack, then rewrite the turn to ``build()`` and fall through to the agent (keeps role
@@ -1085,7 +1087,7 @@ class GatewayInboundMixin(
     # Idle-path built-ins with bespoke flow (confirmations, prompt rewrites, one-shot MoA), each
     # handled by ``_hm_cmd_<name>`` → ``(handled, result)``; ``(False, None)`` falls through to the agent.
     _HM_CANONICAL_COMMANDS = frozenset({
-        "new", "start", "egress", "learn", "plan", "init", "blueprint", "undo", "queue", "steer", "moa",
+        "new", "start", "learn", "plan", "init", "blueprint", "undo", "queue", "steer", "moa",
     })
 
     async def _hm_dispatch_canonical_command(
@@ -1140,16 +1142,14 @@ class GatewayInboundMixin(
         """Reply for a /command that is not built-in/plugin/skill; None when it is known."""
         from gateway.run import _check_unavailable_skill
         from hermes_cli.commands import GATEWAY_KNOWN_COMMANDS
-        # Known commands never need an unavailable-skill hint (which can require a cold scan).
+        # Known: no unavailable-skill hint (a cold scan). Re-normalized: an alias target can leave the def stale.
         if command.replace("_", "-") in GATEWAY_KNOWN_COMMANDS:
             return None
         # Known-but-disabled or uninstalled skill → actionable guidance.
         _unavail_msg = _check_unavailable_skill(command)
         if _unavail_msg:
             return _unavail_msg
-        # Genuinely unrecognized: warn instead of forwarding to the LLM as free text (it invents
-        # tool calls). Normalize to hyphenated form first: the quick-command block may have set an
-        # alias target, so the resolved def can be stale.
+        # Genuinely unrecognized: warn instead of forwarding to the LLM as free text (it invents tool calls).
         logger.warning(
             "Unrecognized slash command /%s from %s — replying with unknown-command notice",
             command, source.platform.value if source.platform else "?",

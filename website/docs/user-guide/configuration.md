@@ -1587,7 +1587,7 @@ The cache rules follow the API spec of the request, not the vendor. A request wi
 
 The clock is saved with the session (`sessions.prompt_cache_clock`), so a resumed session (and `/context` on a session with no running agent) shows the same window. A compaction committed since the clock was saved makes it unknown, even across a restart.
 
-The status bars answer the one question you usually have before sending: is the cache still warm? The CLI and TUI show `● live` until the window above ends and `○ cold` after it (the TUI from 76 columns; field `cache_state`), the Desktop status bar shows **Cache live** / **Cache cold** (hover for the time it goes cold), and `/usage` adds `Prompt cache: live, 3m 12s left (until 14:32)` or `Prompt cache: cold`. A keep-alive between messages moves the deadline on, so the indicator stays live across a pause the keep-alives cover. After a compaction, `/model` switch or `/new` it reads cold, since the next message writes the prompt afresh. It is hidden while the window is unknown (no cached request yet, a route with no known lifetime, a local server that never expires).
+The status bars answer the one question you usually have before sending: is the cache still warm, and for how long? The CLI and TUI show `● live 4m` (the time left, in whole minutes, `<1m` in the last one) until the window above ends and `○ cold` after it (the TUI from 76 columns; field `cache_state`), the Desktop status bar shows **Cache live · 4m** / **Cache cold** (hover for the time it goes cold), and `/usage` adds `Prompt cache: live, 3m 12s left (until 14:32)` or `Prompt cache: cold`. A keep-alive between messages moves the deadline on, so the indicator stays live across a pause the keep-alives cover. Reopening a chat (`--resume`, the session list, after a gateway restart) shows its state before you send anything, from the window saved with the chat. After a compaction, `/model` switch or `/new` it reads cold, since the next message writes the prompt afresh. It is hidden while the window is unknown (no cached request yet, a route with no known lifetime, a local server that never expires).
 
 ### Keeping the prompt cache warm
 
@@ -2412,7 +2412,7 @@ This controls both the `text_to_speech` tool and spoken replies in voice mode (`
 display:
   tool_progress: all      # off | new | all | verbose
   tool_progress_command: false  # Enable /verbose slash command in messaging gateway
-  focus_view: false       # CLI focus view (/focus) — reduced output, display-only
+  focus_view: false       # CLI focus view (/verbose focus) — reduced output, display-only
   platforms: {}           # Per-platform display overrides (see below)
   interim_assistant_messages: true  # Gateway: send natural mid-turn assistant updates as separate messages
   suppress_warning_notifications: false  # Opt-in: hide automatic warning/diagnostic notices, incl. the silence-marker notice (see messaging guide)
@@ -2538,13 +2538,13 @@ Tool progress requires a gateway adapter that can display progress updates safel
 
 `off` hides tool-call *chrome* only. Application state that has its own surface in the Desktop app and TUI — the task list (`todo_list`), subagent progress, clarify questions, and MCP consent cards — keeps flowing regardless of this setting.
 
-### Focus view (`/focus`, CLI + TUI)
+### Focus view (`/verbose focus`, CLI + TUI)
 
 `display.focus_view: true` enables **focus view** — a reduced-output display mode for when you want the answer, not the play-by-play. It is a thin layer over the same `tool_progress` machinery rather than a second suppression path:
 
 - turning it on pins `tool_progress` to `off` and stashes your previous mode in `display.focus_saved_tool_progress`;
-- `/focus off` restores that mode exactly, so a `/verbose verbose` setup survives a round trip;
-- each completed turn ends with a dim recovery line — `⋯ 7 tool lines hidden · /focus off to show` — counted against your *pre-focus* mode, so it never claims to have hidden lines you had already turned off;
+- `/verbose focus off` restores that mode exactly, so a `/verbose verbose` setup survives a round trip;
+- each completed turn ends with a dim recovery line — `⋯ 7 tool lines hidden · /verbose focus off to show` — counted against your *pre-focus* mode, so it never claims to have hidden lines you had already turned off;
 - a persistent `◉ focus` badge sits in the status bar (both the prompt_toolkit CLI and the Ink TUI) so the reduced mode is never invisible;
 - cycling `/verbose` while focus is on hands the mode back to `/verbose` and clears the badge.
 
@@ -2568,7 +2568,7 @@ Notes:
 - The config controls **visibility, not order**; fields render in their built-in positions.
 - Narrow terminals still drop wide-mode-only fields (`context_detail`, `cache_hit`, `latency`, `tps`, `prompt_elapsed`, `idle_since`) regardless of config (`cache_hit` also shows in the medium ≥52-col tier).
 - `latency`/`tps` stay hidden until API calls have been recorded (e.g. the Codex app-server backend reports no latency).
-- `battery` and `title` visibility here compose with their own toggles (`/battery`, `/title`) — both must be on for the segment to show.
+- `battery` and `title` visibility here compose with their own toggles (`/statusbar battery`, `/title`) — both must be on for the segment to show.
 - The same key also filters the **Ink TUI** status rule (`hermes tui`), where `cache_hit`, `latency`, and `tps` render as width-budgeted tail segments (◎ / ◷ / ↑) on terminals ≥96/104/110 columns respectively, and `cache_state` from 76 columns. The Desktop status bar shows the same live/cold state as **Cache live** / **Cache cold**, and `/usage` prints it as a `Prompt cache:` line on every surface.
 - Display-only: no effect on prompt caching or request payloads. Changes take effect on the next session start.
 

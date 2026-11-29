@@ -743,7 +743,7 @@ function confirmBillingWall(
       detail: copy.detail,
       onConfirm: () => {
         if (block.is_nous) {
-          submitRef.current('/topup')
+          submitRef.current('/billing topup')
         } else if (block.billing_url) {
           openExternalUrl(block.billing_url)
         } else {
@@ -770,7 +770,7 @@ function confirmUsageLimit(usageLimit: UsageLimit, ctx: GatewayEventHandlerConte
       detail: dialog.detail,
       onConfirm: () => {
         if (!dialog.switchValue) {
-          submitRef.current('/topup')
+          submitRef.current('/billing topup')
 
           return
         }

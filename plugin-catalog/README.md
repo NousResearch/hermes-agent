@@ -131,7 +131,10 @@ meaningful:
    `requires_hermes` is its only floor: set one when the package needs a recent
    Hermes (a server declaration key an older release ignores). `version` matches the
    pinned code, and Python dependencies resolve under Hermes's core constraints
-   (`hermes plugins validate --install-deps` is what CI runs).
+   (`hermes plugins validate --install-deps` is what CI runs, on the PR's own Hermes;
+   for an entry whose `requires_hermes` excludes that Hermes, such as a cap below it,
+   only the capability probe that imports the plugin may fail there, and every other
+   check still has to pass).
 15. **No skins or forks of bundled plugins.** A change to a bundled plugin is a
    PR against `hermes-agent`, not a competing listing, and vendor-lookalike skins
    are not listed under Nous branding.
@@ -245,7 +248,14 @@ enables it automatically:
   starting the local backend/gateway so default plugins and their Python
   dependencies are live for the very first session. If the deadline is reached,
   startup continues while the detached installer child finishes in the
-  background.
+  background. The preflight holds only for the kinds a process reads once at
+  start (model and memory providers, tools, hooks, skills, commands):
+  `category: platform` defaults install after those in the same child while the
+  gateway starts, and the running gateway serves each platform as it lands (the
+  install's `reload-plugins` nudge loads the plugin, its dependencies are
+  adopted in place, and the platform reconcile starts the adapter), so a
+  container or Desktop start no longer waits on them. `ensure --json` names
+  them in `background`; their outcome is in `logs/default-plugins.log`.
 - **Updates and CLI rechecks:** Source installs and `hermes update` install
   defaults in the foreground across all profile homes. On CLI starts (including
   Nix, Termux, and already-maintained revisions), boot bootstrap rechecks the
@@ -270,9 +280,14 @@ enables it automatically:
   platform the running core still bundles (`plugins/platforms/<name>`) is not
   installed by default on that core, since such a plugin stands down there. It
   becomes a default on the first core that drops the platform. Cores released
-  before this rule install it anyway, so until they age out, hold such an entry
-  at `default: false` (or give it a `requires_hermes` floor) until the removal
-  ships.
+  before this rule install it anyway, so give such an entry a version spec
+  instead of `true`: `default: ">=0.23.6"` (the first release without the
+  platform) is a default only on Hermes 0.23.6 or newer, judged like
+  `requires_hermes` (a build with an unknown version passes). Cores older than
+  the spec form read only `default: true`, so they skip it. Keep the entry's
+  `requires_hermes` at the plugin's real floor: that one gates every install,
+  including the move of an existing user's setup off a core that dropped the
+  platform before the release that `default` names.
 
 `version`, `image`, `screenshots` and `readme` are cosmetic: none is parsed or
 used to pick what installs. The sha stays the release; bump `version` in the

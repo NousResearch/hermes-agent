@@ -45,10 +45,10 @@ Modules:
 
 from __future__ import annotations
 
-from hermes_cli.left_core_migration.homes import platform_configured_on, plugin_present
+from hermes_cli.left_core_migration.homes import left_core_unfinished, platform_configured_on, plugin_present
 from hermes_cli.left_core_migration.platform_use import (
-    CredField, dingtalk_in_use, homeassistant_in_use, platform_in_use, wecom_callback_in_use, wecom_in_use,
-    weixin_in_use, yuanbao_in_use,
+    CredField, FEISHU_PRIVATE_ENV, dingtalk_in_use, feishu_in_use, homeassistant_in_use, platform_in_use,
+    qqbot_in_use, wecom_callback_in_use, wecom_in_use, weixin_in_use, yuanbao_in_use,
 )
 from hermes_cli.left_core_migration.feature_use import (
     agent_imports_in_use, camofox_in_use, google_meet_in_use, langfuse_in_use, singularity_in_use, spotify_in_use,
@@ -57,11 +57,13 @@ from hermes_cli.left_core_migration.feature_use import (
 from hermes_cli.left_core_migration.provider_use import (
     copilot_in_use, copilot_relogin_notice, google_in_use, providers_selected, routes_at_hosts,
 )
-from hermes_cli.left_core_migration.rows import LEFT_CORE, LEFT_CORE_TERMINAL_KEYS, LeftCoreFeature, feature_in_use
+from hermes_cli.left_core_migration.rows import (
+    LEFT_CORE, LEFT_CORE_TERMINAL_KEYS, LeftCoreFeature, feature_in_use, legacy_bundle_toolsets,
+)
 from hermes_cli.left_core_migration.hints import (
     host_install_hint, launch_env_names, legacy_plugin_alias, legacy_plugin_keys, moved_command_hint,
-    moved_plugin_hint, platform_install_hint, profile_env_names, provider_install_hint, provider_left_core,
-    retired_platform_keys, terminal_backend_install_hint,
+    moved_plugin_hint, platform_home_env_var, platform_install_command, platform_install_hint, profile_env_names,
+    provider_install_hint, provider_left_core, retired_platform_keys, terminal_backend_install_hint,
 )
 from hermes_cli.left_core_migration.locks import gateway_start_lock_budget, installs_held, startup_lock_wait
 from hermes_cli.left_core_migration.notices import claim_kept_notices, defer_startup_notice
@@ -71,6 +73,7 @@ from hermes_cli.left_core_migration.migrate import (
 )
 
 __all__ = [
+    "FEISHU_PRIVATE_ENV",
     "LEFT_CORE",
     "LEFT_CORE_TERMINAL_KEYS",
     "CredField",
@@ -83,6 +86,7 @@ __all__ = [
     "defer_startup_notice",
     "dingtalk_in_use",
     "feature_in_use",
+    "feishu_in_use",
     "gateway_start_lock_budget",
     "google_in_use",
     "google_meet_in_use",
@@ -91,6 +95,8 @@ __all__ = [
     "installs_held",
     "langfuse_in_use",
     "launch_env_names",
+    "left_core_unfinished",
+    "legacy_bundle_toolsets",
     "legacy_plugin_alias",
     "legacy_plugin_keys",
     "migrate_all_homes",
@@ -98,13 +104,16 @@ __all__ = [
     "moved_command_hint",
     "moved_plugin_hint",
     "platform_configured_on",
+    "platform_home_env_var",
     "platform_in_use",
+    "platform_install_command",
     "platform_install_hint",
     "plugin_present",
     "profile_env_names",
     "provider_install_hint",
     "provider_left_core",
     "providers_selected",
+    "qqbot_in_use",
     "record_core_use",
     "recover_at_startup",
     "recover_for_command",

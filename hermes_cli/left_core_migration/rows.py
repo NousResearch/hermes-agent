@@ -12,8 +12,9 @@ from typing import Callable
 
 from hermes_cli.left_core_migration.homes import _isolation_notice
 from hermes_cli.left_core_migration.platform_use import (
-    _core_platforms_except, _dingtalk_notice, _wecom_notice, _weixin_notice, _yuanbao_notice, dingtalk_in_use,
-    homeassistant_in_use, wecom_callback_in_use, wecom_in_use, weixin_in_use, yuanbao_in_use,
+    FEISHU_PRIVATE_ENV, _core_platforms_except, _dingtalk_notice, _feishu_notice, _feishu_override_notice,
+    _qqbot_notice, _wecom_notice, _weixin_notice, _yuanbao_notice, dingtalk_in_use, feishu_in_use,
+    homeassistant_in_use, qqbot_in_use, wecom_callback_in_use, wecom_in_use, weixin_in_use, yuanbao_in_use,
 )
 from hermes_cli.left_core_migration.feature_use import (
     agent_imports_in_use, camofox_in_use, google_meet_in_use, langfuse_in_use, singularity_in_use, spotify_in_use,
@@ -69,6 +70,9 @@ class LeftCoreFeature:
     # naming one disabled those tools; neither name reaches them now, so the one-time scope conversion disables
     # the plugin's toolsets there too. Unlike *replaces_toolsets*, nothing else is turned off.
     legacy_toolsets: tuple[str, ...] = ()
+    # The toolsets were not in core's CONFIGURABLE_TOOLSETS, so ``_recover_platform_native_toolsets`` re-added
+    # them to *platform*'s own saved list whatever it named: they stay on there.
+    native_on_own_platform: bool = False
     # Gateway platform the plugin ships: a running gateway serves it only after a restart.
     platform: str = ""
     # Channel ownership core declared for that platform, kept while the plugin is absent (migration
@@ -129,6 +133,9 @@ class LeftCoreFeature:
     # (home, *, process_env=False) -> str: one more sentence for every migration outcome in *home* (a
     # credential source core read that the plugin does not, and the command that replaces it), "" = none.
     notice: Callable[..., str] = _no_notice
+    # Same shape: said once per home, when the row's one-time toolset-scope conversion runs, whatever the install
+    # outcome (a plugin the default installer placed earlier gets no outcome line to carry *notice*).
+    converted_notice: Callable[..., str] = _no_notice
 
 
 LEFT_CORE: tuple[LeftCoreFeature, ...] = (
@@ -270,6 +277,31 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
                      "WEIXIN_HOME_CHANNEL", "WEIXIN_HOME_CHANNEL_NAME", "WEIXIN_SPLIT_MULTILINE_MESSAGES"),
         platform="weixin", enable_env=("WEIXIN_ACCOUNT_ID", "WEIXIN_TOKEN"), notice=_weixin_notice,
     ),
+    LeftCoreFeature(
+        # QQ_STT_API_KEY stays on local_env_policy's own short list, as core had it. QQ_* channel ownership
+        # stays profile_channels' ``qqbot`` alias prefix: no tool shares it.
+        plugin="qqbot", label="QQ Bot", in_use=qqbot_in_use, plugin_key="platforms/qqbot",
+        plugin_names=("qqbot-platform",),
+        unchanged="QQ_*/QQBOT_* settings, platforms.qqbot and QQBOT_HOME_CHANNEL are unchanged",
+        secret_env=("QQ_CLIENT_SECRET",),
+        private_env=("QQ_APP_ID", "QQ_ALLOWED_USERS", "QQ_GROUP_ALLOWED_USERS", "QQ_ALLOW_ALL_USERS",
+                     "QQBOT_HOME_CHANNEL", "QQBOT_HOME_CHANNEL_NAME", "QQBOT_HOME_CHANNEL_THREAD_ID",
+                     "QQ_MARKDOWN_SUPPORT", "QQ_SANDBOX", "QQ_PORTAL_HOST", "QQ_STT_BASE_URL", "QQ_STT_MODEL"),
+        platform="qqbot", enable_env=("QQ_APP_ID", "QQ_CLIENT_SECRET"), notice=_qqbot_notice,
+    ),
+    LeftCoreFeature(
+        # FEISHU_ENCRYPT_KEY / FEISHU_VERIFICATION_TOKEN stay on local_env_policy's own short list, as core had them.
+        plugin="feishu", label="Feishu / Lark", in_use=feishu_in_use, plugin_key="platforms/feishu",
+        plugin_names=("feishu-platform",),
+        unchanged=("FEISHU_* settings, platforms.feishu, FEISHU_HOME_CHANNEL and the feishu_doc_read / "
+                   "feishu_drive_* tool names are unchanged"),
+        secret_env=("FEISHU_APP_SECRET", "FEISHU_ENCRYPT_KEY", "FEISHU_VERIFICATION_TOKEN"),
+        private_env=FEISHU_PRIVATE_ENV,
+        toolsets=("feishu_doc", "feishu_drive"), own_platform_only=True,
+        legacy_toolsets=("hermes-feishu", "hermes-gateway"), native_on_own_platform=True,
+        platform="feishu", enable_env=("FEISHU_APP_ID", "FEISHU_APP_SECRET"), notice=_feishu_notice,
+        converted_notice=_feishu_override_notice,
+    ),
 )
 
 
@@ -283,6 +315,13 @@ def _derive_off_platforms(rows: tuple[LeftCoreFeature, ...]) -> tuple[LeftCoreFe
 
 
 LEFT_CORE = _derive_off_platforms(LEFT_CORE)
+
+
+def legacy_bundle_toolsets(name: str) -> tuple[str, ...]:
+    """The plugin toolsets core's ``hermes-<platform>`` bundle *name* carried for a platform that left core
+    with tools (``hermes-feishu`` -> feishu_doc, feishu_drive); () for any other name."""
+    return next((f.toolsets for f in LEFT_CORE
+                 if f.platform and f.toolsets and f"hermes-{f.platform}" == name and name in f.legacy_toolsets), ())
 
 
 def feature_in_use(feature: LeftCoreFeature, home: Path, *, process_env: bool = False) -> bool:

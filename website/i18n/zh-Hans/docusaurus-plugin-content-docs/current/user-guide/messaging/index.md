@@ -26,12 +26,12 @@ description: "通过 Telegram、Discord、Slack、WhatsApp、Signal、SMS、Emai
 | Mattermost | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
 | Matrix | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | DingTalk（Labs 插件） | — | ✅ | ✅ | — | ✅ | — | ✅ |
-| Feishu/Lark | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Feishu/Lark（插件） | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | WeCom（官方插件） | ✅ | ✅ | ✅ | — | — | — | — |
 | WeCom Callback（官方插件） | — | — | — | — | — | — | — |
 | Weixin（插件） | ✅ | ✅ | ✅ | — | — | ✅ | ✅ |
 | BlueBubbles | — | ✅ | ✅ | — | ✅ | ✅ | — |
-| QQ | ✅ | ✅ | ✅ | — | — | ✅ | — |
+| QQ（插件） | ✅ | ✅ | ✅ | — | — | ✅ | — |
 | Yuanbao（Labs 插件） | ✅ | ✅ | ✅ | — | — | ✅ | ✅ |
 | Microsoft Teams | — | ✅ | — | ✅ | — | ✅ | — |
 | LINE | — | ✅ | ✅ | — | — | ✅ | — |
@@ -57,12 +57,12 @@ flowchart TB
             mm[Mattermost]
             mx[Matrix]
             dt["DingTalk (plugin)"]
-    fs[Feishu/Lark]
+    fs["Feishu/Lark（插件）"]
     wc[WeCom]
     wcb[WeCom Callback]
     wx["Weixin (plugin)"]
     bb[BlueBubbles]
-    qq[QQ]
+    qq["QQ (plugin)"]
     yb["Yuanbao (plugin)"]
     ms[Microsoft Teams]
     api["API Server<br/>(OpenAI-compatible)"]
@@ -166,7 +166,7 @@ hermes gateway status --system         # 仅 Linux：显式检查系统服务
 | `/rollback [number]` | 列出或恢复文件系统检查点 |
 | `/bg <prompt>` | 在独立后台会话中运行 prompt（提示词） |
 | `/btw <question>` | 在不打断当前对话的情况下，就当前对话提出顺带问题 |
-| `/reload-mcp` | 从配置重新加载 MCP 服务器 |
+| `/reload mcp` | 从配置重新加载 MCP 服务器 |
 | `/update` | 将 Hermes Agent 更新至最新版本 |
 | `/help` | 显示可用命令 |
 | `/<skill-name>` | 调用任意已安装的技能 |
@@ -438,12 +438,12 @@ launchd plist 是静态的——如果你在配置网关后安装了新工具（
 | Mattermost | `hermes-mattermost` | 完整工具，包括终端 |
 | Matrix | `hermes-matrix` | 完整工具，包括终端 |
 | DingTalk（Labs 插件） | `hermes-dingtalk` | 完整工具，包括终端，由 `dingtalk` Hermes Labs 插件提供 |
-| Feishu/Lark | `hermes-feishu` | 完整工具，包括终端 |
+| Feishu/Lark（插件） | `hermes-feishu` | 完整工具 + 官方 `feishu` 插件提供的 `feishu_doc` / `feishu_drive` 文档评论工具 |
 | WeCom（官方插件） | `hermes-wecom` | 完整工具，包括终端，由 `wecom` 插件提供 |
 | WeCom Callback（官方插件） | `hermes-wecom-callback` | 完整工具，包括终端，由 `wecom` 插件提供 |
 | Weixin（插件） | `hermes-weixin` | 完整工具，包括终端，由官方 `weixin` 插件提供（默认安装） |
 | BlueBubbles | `hermes-bluebubbles` | 完整工具，包括终端 |
-| QQBot | `hermes-qqbot` | 完整工具，包括终端 |
+| QQBot（插件） | `hermes-qqbot` | 完整工具，包括终端，由默认安装的官方 `qqbot` 插件提供 |
 | Yuanbao（Labs 插件） | `hermes-yuanbao` | 完整工具，外加 `yuanbao` Hermes Labs 插件提供的 `yb_*` 群组/私聊/贴纸工具 |
 | Microsoft Teams | `hermes-teams` | 完整工具，包括终端 |
 | API Server | `hermes-api-server` | 完整工具（去除 `clarify`、`send_message`、`text_to_speech`——程序化访问没有交互用户） |
@@ -562,12 +562,12 @@ display:
 - [Mattermost 配置](mattermost.md)
 - [Matrix 配置](matrix.md)
 - [DingTalk](dingtalk.md)（Hermes Labs 插件）
-- [Feishu/Lark 配置](feishu.md)
+- [Feishu/Lark](feishu.md)（官方插件）
 - [WeCom](wecom.md)（官方插件）
 - [WeCom Callback](wecom-callback.md)（官方插件）
 - [Weixin（微信）](weixin.md)（官方插件，默认安装）
 - [BlueBubbles 配置（iMessage）](bluebubbles.md)
-- [QQBot 配置](qqbot.md)
+- [QQ Bot](qqbot.md)（官方插件，默认安装）
 - [Yuanbao](yuanbao.md)（Hermes Labs 插件）
 - [Microsoft Teams 配置](teams.md)
 - [Teams 会议流水线](teams-meetings.md)

@@ -45,7 +45,7 @@ def _tool_progress_label(mode: str) -> str:
 
 
 def _reload_mcp_choices() -> list[tuple[str, str, str]]:
-    """(id, label, hint) rows for the /reload-mcp confirm modal, in the active language."""
+    """(id, label, hint) rows for the /reload mcp confirm modal, in the active language."""
     return [
         ("once", t("cli.reload_mcp.choice_once"), t("cli.reload_mcp.choice_once_hint")),
         ("always", t("cli.reload_mcp.choice_always"), t("cli.reload_mcp.choice_always_hint")),
@@ -510,9 +510,9 @@ class CLIInfoMixin:
 
     def _should_handle_background_command_inline(
         self, text: str, has_images: bool = False) -> bool:
-        """Return True when /bg or /btw should be dispatched while the agent runs (their
+        """Return True when /bg, /btw or /pause should be dispatched while the agent runs (their
         ``CommandDef`` entries declare ``busy_policy="dispatch"``; the classic CLI honours it here)."""
-        return self._busy_inline_command(text, has_images, ("bg", "btw"))
+        return self._busy_inline_command(text, has_images, ("bg", "btw", "pause"))
 
     def _should_handle_stop_command_inline(self, text: str, has_images: bool = False) -> bool:
         """Return True when /stop should be dispatched while the agent runs: its ``CommandDef`` declares
@@ -564,6 +564,14 @@ class CLIInfoMixin:
             sync_resume(force=True)
         return True
 
+    def _cmd_platforms(self, cmd: str) -> None:
+        """``/platforms [list]`` shows status; pause/resume act on a running gateway's adapter."""
+        from hermes_cli.cli_info_lines import platforms_verb_notice
+        if notice := platforms_verb_notice(" ".join(cmd.split()[1:])):
+            print(f"  {notice}")
+            return
+        self._show_gateway_status()
+
     def _show_gateway_status(self):
         """Show status of the gateway and connected messaging platforms."""
         from hermes_cli.cli_info_lines import platforms_lines
@@ -590,12 +598,30 @@ class CLIInfoMixin:
         ``self.verbose`` or the agent's ``verbose_logging`` / ``quiet_mode`` (those belong to
         ``-v`` and ``/verbose-logging``).
         """
-        from cli import _cprint, save_config_value
         try:
             idx = _TOOL_PROGRESS_CYCLE.index(self.tool_progress_mode)
         except ValueError:
             idx = 2  # default to "all"
-        self.tool_progress_mode = _TOOL_PROGRESS_CYCLE[(idx + 1) % len(_TOOL_PROGRESS_CYCLE)]
+        self._apply_tool_progress_mode(_TOOL_PROGRESS_CYCLE[(idx + 1) % len(_TOOL_PROGRESS_CYCLE)])
+
+    def _handle_verbose_command(self, cmd_original: str) -> None:
+        """``/verbose`` cycles; ``/verbose off|new|all|verbose`` sets the level; ``/verbose focus
+        [on|off|status]`` toggles focus view (one "how much detail do I see" command)."""
+        from cli import _cprint
+        _name, word, rest = (cmd_original.strip().split(maxsplit=2) + ["", ""])[:3]
+        word = word.lower()
+        if not word:
+            return self._toggle_verbose()
+        if word in _TOOL_PROGRESS_CYCLE:
+            return self._apply_tool_progress_mode(word)
+        if word == "focus":
+            return self._handle_focus_command(f"/focus {rest}".strip())
+        _cprint(f"  {t('cli.verbose.usage')}")
+
+    def _apply_tool_progress_mode(self, mode: str) -> None:
+        """Make *mode* the live tool-progress mode and print its label (the /verbose write path)."""
+        from cli import _cprint, save_config_value
+        self.tool_progress_mode = mode
 
         # /verbose is the explicit tool-progress control, so cycling it takes ownership of the
         # mode back from focus view (else a "focus" badge + hidden-line counts would show while
@@ -605,11 +631,8 @@ class CLIInfoMixin:
             self._focus_saved_tool_progress = None
             self._focus_hidden_lines = 0
             self._focus_last_counted_tool = None
-            try:
-                from hermes_cli.focus_view import FOCUS_CONFIG_KEY
-                save_config_value(FOCUS_CONFIG_KEY, False)
-            except Exception:
-                pass
+            from hermes_cli.focus_view import FOCUS_CONFIG_KEY
+            save_config_value(FOCUS_CONFIG_KEY, False)  # reports its own failure and returns False
 
         if self.agent:
             self.agent.reasoning_callback = self._current_reasoning_callback()
@@ -656,7 +679,7 @@ class CLIInfoMixin:
 
     def _print_usage_account_blocks(self) -> bool:
         """`/usage`'s account blocks: the active provider's limits, then the Nous section whenever Nous is
-        signed in (its own heading off a Nous route), then the `/topup` CTA on a Nous route only. True if
+        signed in (its own heading off a Nous route), then the `/billing topup` CTA on a Nous route only. True if
         anything printed."""
         lines, nous_lines, nous_route, usage = self._account_usage_view()
         shown = self._print_account_limits(lines)
@@ -772,6 +795,10 @@ class CLIInfoMixin:
                 print(fallback)
 
         if not self.agent:
+            # A resumed session before its first turn: its saved cache window still says live or cold.
+            from agent.prompt_cache_clock import render_prompt_cache_state
+            if cache_state := render_prompt_cache_state(self._status_bar_cache_warm_until(None)):
+                print(f"  {t('cli.usage.label_prompt_cache'):<17} {cache_state}")
             _credits_or(t("cli.shared.no_active_agent"))
             return
         agent = self.agent
@@ -895,12 +922,12 @@ class CLIInfoMixin:
         CONFIG_WATCH_INTERVAL seconds) and react.
 
         Default (``mcp.auto_reload_on_config_change: true``) auto-triggers ``_reload_mcp()``.
-        When opted out it only notifies and points at ``/reload-mcp`` — every reload rebuilds the
+        When opted out it only notifies and points at ``/reload mcp`` — every reload rebuilds the
         tool surface and INVALIDATES the provider prompt cache (next message re-sends the full
         prefix), so silent reloads are wrong when external tooling rewrites config.yaml often.
 
-        Instead it notifies the user that the config changed and that they can apply it with ``/reload-mcp``
-        — while warning that ``/reload-mcp`` rebuilds the tool surface and **invalidates the provider prompt
+        Instead it notifies the user that the config changed and that they can apply it with ``/reload mcp``
+        — while warning that ``/reload mcp`` rebuilds the tool surface and **invalidates the provider prompt
         cache** (the next message re-sends the full input prefix, expensive on long-context / high-reasoning
         models). See #1474.
         """
@@ -943,7 +970,7 @@ class CLIInfoMixin:
             print()
             print(t("cli.mcp_watch.changed_reload_skipped"))
             print(f"   {t('cli.mcp_watch.not_applied_run')}")
-            print("     /reload-mcp")
+            print("     /reload mcp")
             print(f"   {t('cli.mcp_watch.cache_note')}")
             return
 
@@ -953,12 +980,12 @@ class CLIInfoMixin:
         threading.Thread(target=self._reload_mcp, daemon=True).start()
 
     def _confirm_and_reload_mcp(self, cmd_original: str = "") -> None:
-        """Interactive /reload-mcp — confirm (Approve Once / Always Approve / Cancel, gated by
+        """Interactive /reload mcp — confirm (Approve Once / Always Approve / Cancel, gated by
         ``approvals.mcp_reload_confirm``, default on), then reload. The config watcher's
         auto-reload calls ``_reload_mcp`` directly. Reloading invalidates the provider prompt cache
         (tool schemas are baked into the system prompt), hence the warning."""
         choice = _gated_confirm(
-            self, "reload-mcp", "mcp_reload_confirm",
+            self, "reload mcp", "mcp_reload_confirm",
             title=t("cli.reload_mcp.title"),
             detail=t("cli.reload_mcp.detail"),
             choices=_reload_mcp_choices(),
@@ -971,7 +998,7 @@ class CLIInfoMixin:
             self._reload_mcp()
 
     def _reload_gateway_mcp(self, connection):
-        """``/reload-mcp`` on the shared gateway: the gateway owns the MCP servers and the session's
+        """``/reload mcp`` on the shared gateway: the gateway owns the MCP servers and the session's
         agent, so it reconciles them with config and refreshes its agents (``reload.mcp``); main's
         "Agent updated" line then counts the tools the gateway session now loads."""
         from hermes_cli.gateway_client import GatewayClientError

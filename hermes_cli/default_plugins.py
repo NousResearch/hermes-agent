@@ -13,7 +13,8 @@ When it runs:
 - As a bounded foreground preflight (:func:`ensure_defaults` / ``python -m hermes_cli.default_plugins
   ensure``) before the first backend/gateway start in Docker, Desktop, and ``hermes profile create``
   (the install runs in a detached child that survives a timeout so a deadline never cuts an install
-  short).
+  short). The preflight holds only for the defaults a start needs (:func:`start_waits_for`); gateway
+  platform defaults install after them in the same child while the start goes on.
 - On CLI starts (including Nix/Termux and already-maintained revisions), the boot-bootstrap step
   (:func:`step_install_default_plugins`) checks local state only (zero network) and spawns the detached
   child (:func:`spawn_install`) whenever the revision, live catalog cache, or default set needs a pass.
@@ -33,6 +34,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -80,6 +82,15 @@ def _core_still_ships(entry) -> bool:
     from hermes_cli.plugins import get_bundled_plugins_dir
     return entry.category == "platform" and (
         get_bundled_plugins_dir() / "platforms" / entry.name / "__init__.py").is_file()
+
+
+def start_waits_for(entry) -> bool:
+    """Whether a start (Docker, Desktop, ``profile create``) holds for *entry*: every kind but a gateway
+    platform. A platform plugin that lands after the gateway booted is served by that gateway at once: the
+    install's ``reload-plugins`` nudge re-discovers plugins and the platform reconcile starts the adapter it
+    registers (its dependencies are adopted in place, ``pm.environments_adopt``). A model or memory provider,
+    tools, hooks, skills and commands are read when a process or a session starts, so they are installed first."""
+    return entry.category != "platform"
 
 
 def _filter_defaults(entries: list) -> list:
@@ -187,7 +198,9 @@ def _settled(home: Path, entry) -> bool:
     attempt, or the left-core migrator's refused enable) that someone has since enabled or disabled.
     Explicit ``plugins.disabled`` is checked before any stale ``installing`` marker so a crashed
     automatic attempt never deletes or re-enables a plugin the user disabled."""
-    from hermes_cli.left_core_migration.homes import _placed as _left_core_placed, _plugins_listed
+    from hermes_cli.left_core_migration.homes import _placed as _left_core_placed
+    from hermes_cli.left_core_migration import left_core_unfinished
+    from hermes_cli.left_core_migration.homes import _plugins_listed
     from hermes_cli.memory_provider_migration import _failure_stamp
     from hermes_cli.plugin_identity import plugin_identity, tree_identity
     target = _installed_dir(home, entry)
@@ -202,14 +215,14 @@ def _settled(home: Path, entry) -> bool:
     if target is None:
         # The tree an automatic attempt left (either installer's refused enable) is gone: the user removed it.
         return _placed(home, entry).exists() or _left_core_placed(home, entry.name).exists()
-    if not _failure_stamp(home, _attempt(entry)).exists() and not _left_core_placed(home, entry.name).exists():
+    if not _failure_stamp(home, _attempt(entry.name)).exists() and not left_core_unfinished(home, entry.name):
         return True  # neither installer left it unfinished: the user's tree
     return enabled
 
 
-def _attempt(entry) -> str:
-    """Failure-stamp name of this home's automatic install of *entry*."""
-    return f"default-{entry.name}"
+def _attempt(name: str) -> str:
+    """Failure-stamp name of this home's automatic install of the default *name*."""
+    return f"default-{name}"
 
 
 def _placed(home: Path, entry) -> Path:
@@ -344,7 +357,7 @@ def install_defaults(home: Path, *, say: Callable[[str], None] = logger.info,
             outcome = {"ok": False, "error": str(exc)}
         say(f"  · timing {entry.name}: {timing()} ({'ok' if outcome.get('ok') else 'failed'})")
         if outcome.get("ok"):
-            _note_success(home, _attempt(entry))
+            _note_success(home, _attempt(entry.name))
             _placed(home, entry).unlink(missing_ok=True)
             _left_core_placed(home, entry.name).unlink(missing_ok=True)  # the migrator's unfinished tree is done
             _installing(home, entry).unlink(missing_ok=True)
@@ -357,7 +370,7 @@ def install_defaults(home: Path, *, say: Callable[[str], None] = logger.info,
         result["owed"].append(entry.name)
         if outcome.get("raced"):
             result.setdefault("raced", []).append(entry.name)
-        _note_failure(home, _attempt(entry))  # marks a tree it left as ours to retry, not the user's
+        _note_failure(home, _attempt(entry.name))  # marks a tree it left as ours to retry, not the user's
         if _installed_dir(home, entry) is not None:
             _placed(home, entry).parent.mkdir(parents=True, exist_ok=True)
             _placed(home, entry).touch()
@@ -377,10 +390,14 @@ def _install_defaults_for_homes(
     wait: float = 900.0,
     lock: Optional[Callable] = None,
     entries: Optional[list] = None,
+    on_start_ready: Optional[Callable[[dict, list[str]], None]] = None,
     _entries_out: Optional[list] = None,
     _allowed_out: Optional[list] = None,
 ) -> dict:
-    """Install defaults for *target_homes*. Catalog is read once; one home's failure never stops the next."""
+    """Install defaults for *target_homes*. Catalog is read once; one home's failure never stops the next.
+
+    The defaults a start waits for (:func:`start_waits_for`) go first in every home; *on_start_ready* is then
+    called with the outcome so far and the platform defaults still pending, before those install."""
     summary: dict = {"installed": [], "owed": []}
     policies = {home: fetch_policy(home) for home in target_homes}
     summary["owed"] += [str(home) for home, policy in policies.items() if policy == "unreadable"]
@@ -398,27 +415,42 @@ def _install_defaults_for_homes(
         return summary
     from contextlib import nullcontext
     from hermes_cli.plugins_cmd_install import shared_clones
+    from pm.client import one_worker
     acquire_lock = lock if lock is not None else (lambda: installer_lock(wait))
     asked = time.monotonic()
     # The lock: never two installers in one home (an update tail beside a detached child). Every home
-    # installs each entry at the same catalog pin, so one clone serves them all; each home's install
-    # still runs whole (kill list, scan, record, publish, enable) from its own copy of it.
-    with acquire_lock(), (shared_clones() if len(homes) > 1 else nullcontext()):
+    # installs each entry at the same catalog pin, so one clone serves them all, and one PM worker
+    # serves every home's publish and enable requests in turn; each home's install still runs whole
+    # (kill list, scan, record, publish, enable) from its own copy, as its own PM requests.
+    first = [entry for entry in resolved_entries if start_waits_for(entry)]
+    later = [entry for entry in resolved_entries if not start_waits_for(entry)]
+    with acquire_lock(), (shared_clones() if len(homes) > 1 else nullcontext()), one_worker(), \
+            _pass_record(homes, resolved_entries):
         locked = time.monotonic()
-        for home in homes:
-            try:
-                outcome = install_defaults(home, say=say, entries=resolved_entries)
-            except Exception:  # health: allow BLE001 -- one home (unreadable config.yaml) never stops the rest; retried next run
-                logger.warning("default plugins skipped for %s", home, exc_info=True)
-                outcome = {"installed": [], "owed": [str(home)]}
-            summary["installed"] += outcome["installed"]
-            summary["owed"] += outcome["owed"]
-            if outcome.get("raced"):
-                summary.setdefault("raced", []).extend(outcome["raced"])
+        _install_phase(homes, first, summary, say)
+        if on_start_ready is not None:
+            on_start_ready({key: list(value) for key, value in summary.items()}, _pending_names(homes, later))
+        _install_phase(homes, later, summary, say)
     if summary["installed"] or summary["owed"]:  # a pass that installed nothing stays quiet (update tail)
         say(f"default plugins pass: lock wait {locked - asked:.1f}s, installs {time.monotonic() - locked:.1f}s, "
             f"{len(homes)} home(s), installed {summary['installed'] or 'none'}, owed {summary['owed'] or 'none'}")
     return summary
+
+
+def _install_phase(homes: list[Path], entries: list, summary: dict, say: Callable[[str], None]) -> None:
+    """Install *entries* in every one of *homes*, adding each home's outcome to *summary*."""
+    if not entries:
+        return
+    for home in homes:
+        try:
+            outcome = install_defaults(home, say=say, entries=entries)
+        except Exception:  # health: allow BLE001 -- one home (unreadable config.yaml) never stops the rest; retried next run
+            logger.warning("default plugins skipped for %s", home, exc_info=True)
+            outcome = {"installed": [], "owed": [str(home)]}
+        summary["installed"] += outcome["installed"]
+        summary["owed"] += outcome["owed"]
+        if outcome.get("raced"):
+            summary.setdefault("raced", []).extend(outcome["raced"])
 
 
 def install_defaults_all_homes(*, say: Callable[[str], None] = print, wait: float = 900.0) -> dict:
@@ -438,6 +470,45 @@ def installer_lock(wait: float):
     from pm.environments import dependency_home_root
     return _file_lock(_state(Path(dependency_home_root()), "lock"), threading.local(), wait,
                       "another default plugin install is running")
+
+
+@contextmanager
+def _pass_record(homes: list[Path], entries: list):
+    """While a pass holds :func:`installer_lock`: which defaults it owes in which home, so a start that timed
+    out on the lock can tell this pass (whose platforms the running gateway serves as they land) from an
+    installer that will not install them (:func:`installing_in_background`)."""
+    from hermes_constants import hermes_home_key
+    from pm.environments import dependency_home_root
+    from utils import atomic_write_text
+    path = _state(Path(dependency_home_root()), "pass")
+    owed = {hermes_home_key(home): _pending_names([home], entries) for home in homes}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(path, json.dumps({"pid": os.getpid(), "started": time.time(), "owed": owed}),
+                      tmp_prefix=f"{path.name}.tmp-")
+    try:
+        yield
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def installing_in_background(home: Path, name: str) -> bool:
+    """A default-plugins pass running now (its process alive) owes *name* in *home* and has not failed it yet:
+    the plugin lands without this caller, and a running gateway starts its platform then (no restart)."""
+    from hermes_cli._subprocess_compat import pid_exists_stdlib
+    from hermes_cli.memory_provider_migration import _failure_stamp
+    from hermes_constants import hermes_home_key
+    from pm.environments import dependency_home_root
+    try:
+        record = json.loads(_state(Path(dependency_home_root()), "pass").read_text(encoding="utf-8-sig"))
+        pid, started, owed = int(record["pid"]), float(record["started"]), record["owed"][hermes_home_key(home)]
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+    if name not in owed or pid <= 0 or not pid_exists_stdlib(pid):
+        return False
+    try:  # a failure this pass stamped: nothing lands, the start's own retry wording holds
+        return _failure_stamp(home, _attempt(name)).stat().st_mtime < started
+    except OSError:
+        return True
 
 
 # ── settled marker (identity + default-set hash) ─────────────────────────────
@@ -591,12 +662,14 @@ def spawn_install(home: Optional[Path] = None) -> bool:
     return True
 
 
-def install_and_record(*, say: Callable[[str], None] = print, wait: float = 900.0) -> dict:
+def install_and_record(*, say: Callable[[str], None] = print, wait: float = 900.0,
+                       on_start_ready: Optional[Callable[[dict, list[str]], None]] = None) -> dict:
     """The one coordinator (update tail, foreground ensure, and detached child): installs defaults across
     every home again until no rescan was requested meanwhile (a profile created during the pass), then
     records the outcome: a failure begins the backoff, a clean pass marks this revision + default set
     settled. Both are written before the installer lock is released, so no boot in between starts another
-    attempt; a failed pass is never repeated here (the backoff decides when the next one runs)."""
+    attempt; a failed pass is never repeated here (the backoff decides when the next one runs).
+    *on_start_ready*: see :func:`_install_defaults_for_homes` (first pass only)."""
     from contextlib import nullcontext
     from hermes_cli.memory_provider_migration import _note_failure, _note_success
     from pm.environments import dependency_home_root
@@ -613,9 +686,11 @@ def install_and_record(*, say: Callable[[str], None] = print, wait: float = 900.
                 list(dependency_homes()),
                 say=say,
                 lock=nullcontext,
+                on_start_ready=on_start_ready,
                 _entries_out=used_entries,
                 _allowed_out=allowed_homes,
             )
+            on_start_ready = None
             # A rescan pass (requested while this one ran) usually finds nothing left: keep what the earlier
             # passes installed, so the reported outcome is this run's, not only its last pass's.
             installed += [name for name in outcome.get("installed", []) if name not in installed]
@@ -680,7 +755,8 @@ __all__ = [
     "DEFAULT_ENSURE_TIMEOUT", "ENSURE_EXIT_OK", "ENSURE_EXIT_OWED", "ENSURE_EXIT_SKIPPED",
     "ENSURE_EXIT_TIMEOUT", "PROFILE_CREATE_ENSURE_TIMEOUT", "default_entries", "ensure_defaults",
     "fetch_allowed", "fetch_policy", "install_and_record", "install_defaults",
-    "install_defaults_all_homes", "installer_lock", "main", "spawn_install", "step_install_default_plugins",
+    "install_defaults_all_homes", "installer_lock", "installing_in_background", "main", "spawn_install", "start_waits_for",
+    "step_install_default_plugins",
 ]
 
 

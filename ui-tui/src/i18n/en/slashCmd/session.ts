@@ -35,7 +35,7 @@ export const slashCmdSessionEn = {
     indicator: {
       current: (style: string) => `indicator: ${style}`,
       switched: (style: string) => `indicator → ${style}`,
-      usage: (styles: string) => `usage: /indicator [${styles}]`
+      usage: (styles: string) => `usage: /statusbar indicator [${styles}]`
     },
     model: {
       cancel: 'Cancel',
@@ -86,11 +86,11 @@ export const slashCmdSessionEn = {
       cacheLive: (remaining: string) => `Prompt cache: live, ${remaining} left`,
       // {0}=used tokens (with ~ mark when estimated), {1}=max tokens, {2}=percent (with ~ mark)
       context: (used: string, max: string, percent: string) => `Context: ${used} / ${max} (${percent}%)`,
-      cta: 'Run /subscription to change plan · /topup to add to your balance',
-      freeNote: '> Free · free models only. Run /subscription to reach paid models.',
+      cta: 'Run /billing upgrade to change plan · /billing topup to add to your balance',
+      freeNote: '> Free · free models only. Run /billing upgrade to reach paid models.',
       freePlan: 'Free',
       lowBalanceFallback: 'under $5',
-      lowNote: (left: string) => `! Low balance · ${left} left. Run /topup or /subscription.`,
+      lowNote: (left: string) => `! Low balance · ${left} left. Run /billing topup or /billing upgrade.`,
       noCalls: 'no API calls yet',
       nousBalanceTitle: 'Nous balance',
       plan: (plan: string) => `Plan: ${plan}`,
@@ -131,12 +131,12 @@ export const slashCmdSessionEn = {
   subscription: {
     billingUnreachable: 'Could not reach the billing service — check your connection, then retry.',
     manageUrlFailed: 'Could not build manage URL — is your portal configured?',
-    notLoggedIn: 'Not logged into Nous Portal — run /portal to log in, then /subscription.',
+    notLoggedIn: 'Not logged into Nous Portal — run /portal to log in, then /billing upgrade.',
     openBrowserFailedManage: (url: string) =>
       `Could not open browser — visit your subscription page manually at ${url}`,
     openBrowserFailedPortal: (url: string) => `Could not open browser — visit ${url} to finish.`,
-    openingManage: 'Opening your subscription page in the browser — finish there, then re-run /subscription.',
-    openingPortal: 'Opening the portal in your browser — finish there, then re-run /subscription.'
+    openingManage: 'Opening your subscription page in the browser — finish there, then re-run /billing upgrade.',
+    openingPortal: 'Opening the portal in your browser — finish there, then re-run /billing upgrade.'
   },
   topup: {
     charge: {
@@ -152,12 +152,12 @@ export const slashCmdSessionEn = {
       settled: (amount: string) => `✅ ${amount} added.`,
       submitted: '💳 Charge submitted — confirming settlement…',
       timedOut:
-        '🟡 Still processing after 5 minutes — this is a timeout, not a failure. Check /topup or the portal shortly.',
+        '🟡 Still processing after 5 minutes — this is a timeout, not a failure. Check /billing topup or the portal shortly.',
       unconfirmed: '🟡 Your last charge’s outcome is unconfirmed — check your balance/history before retrying.'
     },
     error: {
       autoTopUpDisabledFailures:
-        'Auto-reload was turned off after repeated charge failures. Fix the card issue, then re-enable it from /topup → Auto-reload.',
+        'Auto-reload was turned off after repeated charge failures. Fix the card issue, then re-enable it from /billing topup → Auto-reload.',
       consentRequired:
         'This action needs a one-time card confirmation and consent step on the portal before it can proceed.',
       generic: (message: string) => `🔴 ${message}`,
@@ -191,7 +191,8 @@ export const slashCmdSessionEn = {
       upgradeCapExceeded:
         '🔴 Daily plan-change limit reached (5 per org) — try again tomorrow, or manage this on the portal.'
     },
-    notLoggedIn: '💳 Not logged into Nous Portal — run /portal to log in, then /topup.',
+    notLoggedIn: '💳 Not logged into Nous Portal — run /portal to log in, then /billing topup.',
+    billingUsage: 'usage: /billing [topup|upgrade]',
     openingPortal: (url: string) => `Opening portal: ${url}`,
     validate: {
       invalid: 'Enter a dollar amount, e.g. 100 (max 2 decimal places).',

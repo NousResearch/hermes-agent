@@ -16,10 +16,12 @@ cached copy regardless of age, then falls back to the in-tree copy when no valid
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import json
 import logging
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -77,6 +79,21 @@ def is_https_url(url: str) -> bool:
         return False
     return parts.scheme == "https" and bool((parts.hostname or "").strip())
 _NAME_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
+# One clause of a ``default: ">=X"`` spec: the validator's requires_hermes comparator, so a typo is no default.
+_DEFAULT_SPEC_CLAUSE_RE = re.compile(r"^\s*(>=|<=|==|!=|>|<)\s*\d+(\.\d+)*\s*$")
+
+
+def _default_here(raw: Any) -> bool:
+    """``default: true``, or ``default: ">=X"``: a default from Hermes X on, judged like ``requires_hermes`` (an
+    unknown version passes). Cores before the spec form read only ``true``, so they skip the entry: that is how a
+    plugin replacing a platform those cores still bundle becomes a default only on the release that drops it."""
+    if raw is True:
+        return True
+    if not isinstance(raw, str) or not raw.strip() or not all(
+            _DEFAULT_SPEC_CLAUSE_RE.match(clause) for clause in raw.split(",")):
+        return False
+    from hermes_cli.plugins_manifest import requires_hermes_error
+    return requires_hermes_error({"requires_hermes": raw}) is None
 
 
 @dataclass
@@ -114,7 +131,8 @@ class PluginCatalogEntry:
     platforms: list[str] = field(default_factory=list)  # empty = all OSes
     title: str = ""              # human name ("NVIDIA App"); empty = derived from ``name``
     onboarding: bool = False     # curated: offered on the desktop onboarding card
-    default: bool = False        # installed and enabled once in every home (official/verified only)
+    default: bool = False        # installed and enabled once in every home (official/verified only); a
+    #                              ``default: ">=X"`` spec is resolved against the running Hermes here
     capabilities: CatalogCapabilities = field(default_factory=CatalogCapabilities)
     known_issues: list[str] = field(default_factory=list)  # #124058: informational; drivers come from plugin-catalog/*.yaml
 
@@ -187,7 +205,7 @@ def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
     if docs_url and not is_https_url(docs_url):
         logger.warning("Plugin catalog: %s: ignoring docs_url %r (must be an https URL)", label, docs_url)
         docs_url = ""
-    default = data.get("default") is True
+    default = _default_here(data.get("default"))
     if default and tier not in DEFAULT_TIERS:
         logger.warning("Plugin catalog: %s: ignoring default: true (tier %s; only %s entries ship by default)",
                        label, tier, "/".join(sorted(DEFAULT_TIERS)))
@@ -212,12 +230,35 @@ def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
     )
 
 
+_YAML_CACHE: dict[Path, tuple[tuple, Any]] = {}
+_YAML_CACHE_MAX = 8192
+# Gateway start reads the whole catalog on several threads at once (the launch recovery beside the start,
+# the platform reconcile, each served profile's recovery). Without the lock each one missed the cache for
+# every file the others were still parsing, so a boot parsed the ~2,700 files once per thread.
+_YAML_CACHE_LOCK = threading.Lock()
+
+
 def _read_yaml(path: Path) -> Any:
-    try:
-        return yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}
-    except Exception as exc:
-        logger.warning("Plugin catalog: failed to read %s: %s", path, exc)
-        return None
+    """Parsed *path* (``{}`` when empty, ``None`` + warning when unreadable). An unchanged file (same
+    ``utils.file_cache_version``) is parsed once per process, however many threads read it at once: every
+    install of a default-plugins pass reads the whole in-tree catalog, thousands of files, again; the caller
+    gets its own copy."""
+    from utils import file_cache_version
+    with _YAML_CACHE_LOCK:
+        try:
+            signature = file_cache_version(path)
+            cached = _YAML_CACHE.get(path)
+            if cached is not None and cached[0] == signature:
+                data = cached[1]
+            else:
+                data = yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}
+                if len(_YAML_CACHE) >= _YAML_CACHE_MAX:
+                    _YAML_CACHE.clear()
+                _YAML_CACHE[path] = (signature, data)
+        except Exception as exc:
+            logger.warning("Plugin catalog: failed to read %s: %s", path, exc)
+            return None
+    return copy.deepcopy(data)
 
 
 def _removed_from_list(raw_list: Any) -> list[RemovedEntry]:

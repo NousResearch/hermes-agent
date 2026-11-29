@@ -18,9 +18,11 @@ Import-light on purpose: PM's isolated runtime reads selections through here wit
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import stat
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
@@ -66,19 +68,46 @@ def plugin_listed(identity: frozenset[str], entries: Any) -> bool:
         isinstance(entry, str) and entry in identity for entry in entries)
 
 
+# Manifest file -> (utils.file_cache_version, name) of each native manifest this process parsed. Every selection
+# read walks every home's plugins dir, and each flat tree there makes _winners walk the whole bundled set:
+# re-parsing the same unchanged YAML once per home made each PM request O(homes x bundled manifests), and a
+# default-plugins pass (two requests per install, one install per home) quadratic in the profile count. A changed
+# file has a new version, so it is read again.
+_MANIFEST_NAMES: dict[Path, tuple[tuple, Optional[str]]] = {}
+_MANIFEST_NAMES_MAX = 4096
+
+
+def _native_manifest_name(manifest_file: Path, child: Path) -> Optional[str]:
+    """``name:`` of the native manifest *manifest_file* (default: *child*'s dir name), ``None`` when malformed."""
+    from pm.plugin_declarations import read_native_manifest
+    from utils import file_cache_version
+    try:
+        signature = file_cache_version(manifest_file)
+    except OSError as exc:
+        raise ValueError(f"could not read plugin manifest: {manifest_file}") from exc
+    cached = _MANIFEST_NAMES.get(manifest_file)
+    if cached is not None and cached[0] == signature:
+        return cached[1]
+    try:
+        name: Optional[str] = str(read_native_manifest(manifest_file).get("name", child.name))
+    except ValueError as exc:
+        if isinstance(exc.__cause__, OSError):
+            raise
+        name = None  # malformed: discovery warns and skips it
+    if len(_MANIFEST_NAMES) >= _MANIFEST_NAMES_MAX:
+        _MANIFEST_NAMES.clear()
+    _MANIFEST_NAMES[manifest_file] = (signature, name)
+    return name
+
+
 def _manifest_name(child: Path) -> Optional[str]:
     """The ``name:`` discovery gives the tree at *child* (``plugin.yaml``, else portable ``plugin.json``), ``""``
     when it has neither manifest, ``None`` when its manifest is not a plugin discovery loads. Raises
     ``ValueError`` on an unreadable tree."""
-    from pm.plugin_declarations import native_manifest_file, read_native_manifest
+    from pm.plugin_declarations import native_manifest_file
     manifest_file = native_manifest_file(child)
     if manifest_file is not None:
-        try:
-            return str(read_native_manifest(manifest_file).get("name", child.name))
-        except ValueError as exc:
-            if isinstance(exc.__cause__, OSError):
-                raise
-            return None  # malformed: discovery warns and skips it
+        return _native_manifest_name(manifest_file, child)
     portable = child / "plugin.json"
     try:
         if not (portable.exists() or portable.is_symlink()):
@@ -141,13 +170,36 @@ def bundled_plugins_dir() -> Path:
     return Path(os.getenv("HERMES_BUNDLED_PLUGINS") or Path(project_root_str()) / "plugins")
 
 
+# Set inside :func:`one_bundled_walk`: the walk that block's reads share, once one of them took it.
+_BUNDLED_WALK: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar("bundled_walk", default=None)
+
+
+@contextmanager
+def one_bundled_walk() -> Iterator[None]:
+    """Inside this block the bundled plugins dir is walked at most once. A read of every home's selection
+    (``pm.plugins_state.enabled_selection``) judges each home's flat trees against the bundled set; walking it
+    again per home made every PM request O(homes x bundled dirs)."""
+    token = _BUNDLED_WALK.set({}) if _BUNDLED_WALK.get() is None else None
+    try:
+        yield
+    finally:
+        if token is not None:
+            _BUNDLED_WALK.reset(token)
+
+
 def _bundled_dirs() -> dict[str, str]:
     """Registry key -> directory name of every bundled plugin the general sweep reads."""
+    shared = _BUNDLED_WALK.get()
+    if shared is not None and "dirs" in shared:
+        return shared["dirs"]
     try:
         found = _walk(bundled_plugins_dir(), skip_names=BUNDLED_OWN_DISCOVERY)
-        return {key: tree.name for tree, key, _name in found}
+        dirs = {key: tree.name for tree, key, _name in found}
     except ValueError:
-        return {}  # discovery reads no bundled plugin from an unlistable dir either
+        dirs = {}  # discovery reads no bundled plugin from an unlistable dir either
+    if shared is not None:
+        shared["dirs"] = dirs
+    return dirs
 
 
 def _winners(plugins_dir: Path, unreadable: Optional[list] = None) -> dict[str, tuple[Path, str]]:

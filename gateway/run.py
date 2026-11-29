@@ -3853,7 +3853,7 @@ class GatewayRunner(
     _UPDATE_ALLOWED_PLATFORMS = frozenset({
         Platform.TELEGRAM, Platform.SLACK, Platform.WHATSAPP, Platform.SIGNAL, Platform.MATRIX,
         Platform.EMAIL, Platform.SMS,
-        Platform.FEISHU, Platform.BLUEBUBBLES, Platform.QQBOT, Platform.LOCAL,
+        Platform.BLUEBUBBLES, Platform.LOCAL,
     })
 
     def _set_session_env(self, context: SessionContext) -> list:

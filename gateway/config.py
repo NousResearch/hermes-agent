@@ -261,9 +261,7 @@ class Platform(Enum):
     API_SERVER = "api_server"
     WEBHOOK = "webhook"
     MSGRAPH_WEBHOOK = "msgraph_webhook"
-    FEISHU = "feishu"
     BLUEBUBBLES = "bluebubbles"
-    QQBOT = "qqbot"
     RELAY = "relay"  # generic relay adapter fronted by the connector (EXPERIMENTAL)
 
     @classmethod
@@ -355,11 +353,9 @@ _BUILTIN_PLATFORM_VALUES = frozenset(m.value for m in Platform.__members__.value
 # profile's port-binder is built in shared-listener mode and served at /p/<profile>/<path> on the
 # default's listener (gateway/platforms/shared_ingress.py); api_server/webhook are mirrored there.
 PORT_BINDING_PLATFORM_VALUES = frozenset({
-    "webhook", "api_server", "msgraph_webhook", "feishu",
+    "webhook", "api_server", "msgraph_webhook",
     "bluebubbles", "sms", "whatsapp_cloud", "line", "teams",
 })
-# Platforms that only bind in one connection mode (Feishu's default websocket mode is outbound).
-PORT_BINDING_CONDITIONAL_MODES: dict[str, str] = {"feishu": "webhook"}
 # Port-binders whose /p/<profile>/ surface is a MIRROR served by the default's own adapter; a secondary
 # never gets an instance of these (api_server: /p/<profile>/v1/..., webhook: profile-bound routes).
 SHARED_LISTENER_MIRROR_PLATFORMS = frozenset({"api_server", "webhook"})
@@ -370,41 +366,57 @@ SERVED_PROFILE_MIRROR_PLATFORMS = SHARED_LISTENER_MIRROR_PLATFORMS | frozenset({
 SHARED_LISTENER_MIRROR_PATHS: dict[str, str] = {"api_server": "/v1", "webhook": "/webhooks/<route>"}
 
 
-def plugin_listen_port(platform_value: str, home: Optional[Path] = None, *, discover: bool = False) -> tuple:
-    """``PlatformEntry.listen_port`` (``(extra key, default port)``) of a registered plugin platform,
-    else ``()``. Plugins register per profile home, so a caller outside the owning profile's scope
-    (a multiplexed secondary, another profile's dashboard row) passes *home*: the lookup then runs
-    in that home's registry scope. *discover* also runs that home's plugin discovery first (a
-    migration preflight that may never have loaded it); never for a parked profile, whose plugins must not
-    run in this process. A lookup by name imports a deferred adapter, as every registry read does."""
+def _plugin_platform_trait(platform_value: str, home: Optional[Path], discover: bool, read: Callable) -> Any:
+    """*read(entry)* of the registered plugin ``PlatformEntry`` for *platform_value*, else ``read(None)``.
+    Plugins register per profile home, so a caller outside the owning profile's scope (a multiplexed
+    secondary, another profile's dashboard row) passes *home*: the lookup then runs in that home's registry
+    scope, and only there. *discover* also runs that home's plugin discovery first (a migration preflight that may never
+    have loaded it); never for a parked profile, whose plugins must not run in this process. A lookup by
+    name imports a deferred adapter, as every registry read does."""
     from agent.runtime_scope import bind_profile_scope
 
-    def lookup() -> tuple:
+    def lookup() -> Any:
         from hermes_cli.plugins import discover_plugins
         from gateway.platform_registry import platform_registry
         if discover:
             discover_plugins()  # idempotent per profile scope
-        port = tuple(getattr(platform_registry.get(platform_value), "listen_port", ()) or ())
-        return port if len(port) == 2 else ()
+        entry = platform_registry.get(platform_value)
+        if entry is None and home is None:
+            # No owner named: the trait describes the adapter, so an entry another profile loaded answers
+            # (a plugin only a secondary installed, read while wiring that secondary from the launch scope).
+            entry = platform_registry.loaded_entry_any_scope(platform_value)
+        return read(entry)
     try:
         if home is None:
             return lookup()
         with bind_profile_scope(home, hydrate_secrets=False):
             return lookup()
     except Exception:
-        logger.debug("listen_port lookup failed for %s", platform_value, exc_info=True)
-        return ()
+        logger.debug("platform entry lookup failed for %s", platform_value, exc_info=True)
+        return read(None)
 
 
 def platform_binds_port(platform_value: str, extra: Optional[dict] = None, *, home: Optional[Path] = None,
                         discover: bool = False) -> bool:
-    """True when *platform_value* actually binds a port for *extra* config: a row above, or a plugin
-    platform that declares ``PlatformEntry.listen_port`` in *home*'s plugin scope (the ambient one
-    when None; *discover* as for :func:`plugin_listen_port`)."""
-    if platform_value not in PORT_BINDING_PLATFORM_VALUES:
-        return bool(plugin_listen_port(platform_value, home, discover=discover))
-    expected_mode = PORT_BINDING_CONDITIONAL_MODES.get(platform_value)
-    return expected_mode is None or str((extra or {}).get("connection_mode", "websocket")).strip().lower() == expected_mode
+    """True when *platform_value* actually binds a port for *extra* config: a core port-binder above, or a
+    plugin platform in *home*'s plugin scope (the ambient one when None; *discover* as for
+    :func:`_plugin_platform_trait`) whose ``PlatformEntry.binds_port_fn`` says so for *extra* (e.g. only in its
+    webhook connection mode), else that declares a ``listen_port``."""
+    if platform_value in PORT_BINDING_PLATFORM_VALUES:
+        return True
+
+    def read(entry) -> bool:
+        binds = getattr(entry, "binds_port_fn", None)
+        if binds is None:
+            port = tuple(getattr(entry, "listen_port", ()) or ())
+            return len(port) == 2
+        try:
+            return bool(binds(extra or {}))
+        except Exception:  # plugin code: a broken check must not stop the other adapters' startup
+            logger.warning("binds_port_fn for %s raised; treating it as not binding a port", platform_value,
+                           exc_info=True)
+            return False
+    return bool(_plugin_platform_trait(platform_value, home, discover, read))
 
 _DISCORD_CHANNEL_LINK_RE = re.compile(
     r"https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/channels/(?:[0-9]+|@me)/([0-9]+)/?")

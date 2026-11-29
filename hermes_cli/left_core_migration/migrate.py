@@ -16,7 +16,8 @@ from hermes_cli.memory_provider_migration import (
 )
 from hermes_cli.left_core_migration import rows as table
 from hermes_cli.left_core_migration.homes import (
-    _auth_store, _installed_for_good, _placed, _placed_copy_removed, _plugin_lists, _read_config, plugin_present,
+    _auth_store, _installed_for_good, _installing, _placed, _placed_copy_removed, _plugin_lists, _read_config,
+    _tree_lists, plugin_present,
 )
 from hermes_cli.left_core_migration.rows import LeftCoreFeature, feature_in_use
 from hermes_cli.left_core_migration.hints import _platform_feature, _provider_feature
@@ -73,16 +74,22 @@ _attempted: set[str] = set()
 _attempted_with: dict[str, str] = {}
 
 
-def _core_carried(feature: LeftCoreFeature, selection: list) -> bool:
-    """Whether core resolved *feature*'s toolsets on for a platform selecting *selection*: named
-    directly, or through a ``hermes`` / ``hermes-<platform>`` composite that included them."""
-    def carries(name: str) -> bool:
-        if name in feature.toolsets or name in feature.replaces_toolsets:
-            return True
+def _core_carried(feature: LeftCoreFeature, selection: list) -> set[str]:
+    """Which of *feature*'s toolsets core resolved on for a platform selecting *selection*: one named
+    directly (a ``replaces_toolsets`` name stood for all of them), or all of them through a ``hermes`` /
+    ``hermes-<platform>`` composite that included them."""
+    every = set(feature.toolsets)
+
+    def carries(name: str) -> set[str]:
+        if name in feature.toolsets:
+            return {name}
+        if name in feature.replaces_toolsets:
+            return every
         if name == "hermes":  # the legacy composite: tools_config resolves it as hermes-cli + hermes-api-server
-            return carries("hermes-cli") or carries("hermes-api-server")
-        return name.startswith("hermes-") and name[len("hermes-"):].replace("-", "_") not in feature.off_platforms
-    return any(carries(str(name)) for name in selection)
+            return carries("hermes-cli") | carries("hermes-api-server")
+        on = name.startswith("hermes-") and name[len("hermes-"):].replace("-", "_") not in feature.off_platforms
+        return every if on else set()
+    return set().union(*(carries(str(name)) for name in selection))
 
 
 _SCOPED_KEY = "_left_core_scoped"  # config.yaml: rows whose toolset scope this home already converted
@@ -209,10 +216,11 @@ def _record_migration(home: Path, feature: LeftCoreFeature) -> None:
         for platform, selection in selections.items():
             if selection is None and platform not in feature.off_platforms:
                 continue  # no (valid) saved list: core's default composite carried the toolsets
-            if selection is not None and _core_carried(feature, selection):
+            if feature.native_on_own_platform and platform == feature.platform:
                 continue
+            carried = _core_carried(feature, selection) if selection is not None else set()
             current = known.get(platform) if isinstance(known.get(platform), list) else []
-            if missing := [ts for ts in feature.toolsets if ts not in current]:
+            if missing := [ts for ts in feature.toolsets if ts not in current and ts not in carried]:
                 known[platform] = sorted({*map(str, current), *missing})
         if known:
             config["known_plugin_toolsets"] = known
@@ -236,13 +244,15 @@ def _stamp_created(home: Path, config: dict) -> None:
 
 
 def _pending(home: Path, *, say: Callable[[str], None], process_env: bool = False,
-             backoff: bool = False, rows: tuple[LeftCoreFeature, ...] = ()) -> list[LeftCoreFeature]:
+             backoff: bool = False, rows: tuple[LeftCoreFeature, ...] = (),
+             seen: Optional[set[str]] = None) -> list[LeftCoreFeature]:
     """Rows *home* uses whose plugin it never had and that the catalog ships (a catalog miss is
     reported through *say*). Converts the toolset scope of every row *home* uses once
     (:func:`_record_migration`), installed or not; a row whose scope cannot be recorded is
     reported and skipped, never installed unscoped. A row marked installed is done for good.
     *backoff* (startup) skips a row whose last attempt failed recently, before any network. *rows* limits
-    the pass to those rows (default every row)."""
+    the pass to those rows (default every row). *seen*: the plugins an earlier pass of this start already
+    handled (extended here), so a re-pass neither reports nor installs one again."""
     from hermes_cli.memory_provider_migration import catalog_source
     out = []
     told: set[str] = set()
@@ -252,24 +262,50 @@ def _pending(home: Path, *, say: Callable[[str], None], process_env: bool = Fals
             continue  # one install per plugin: two rows may name the same one
         if not feature_in_use(feature, home, process_env=process_env):
             continue
+        if seen is not None:
+            if feature.plugin in seen:
+                continue
+            seen.add(feature.plugin)
         # One automatic install per plugin and home, by either installer: a default plugin
         # (``default_plugins``) the user removed after it installed stays removed. Its core-era
-        # toolset scope is still kept below, so only the install and the "not installed" notice are skipped.
+        # toolset scope is still kept below, so only the install is skipped. A home that ran the feature in
+        # core removed an idle copy, not the feature: without the plugin it is told the feature is off.
         placed_by_default = _marked(config, _DEFAULT_INSTALLED_KEY, feature)
-        if not _predates_split(home, feature):
+        predates = _predates_split(home, feature)
+        if placed_by_default and predates:
+            _say_post_split(home, feature, say=say, backoff=backoff, process_env=process_env)
+        if not predates:
             if not placed_by_default and feature.plugin not in told:  # one line per plugin, not per row
                 told.add(feature.plugin)
                 _say_post_split(home, feature, say=say, backoff=backoff, process_env=process_env)
             continue
         present = _installed_for_good(home, feature.plugin)
+        # Core ran the feature despite that entry; the plugin the home has honours it, so the upgrade turns
+        # it off. The disable stays.
+        kept_off = present and _tree_lists(home, feature.plugin)[1]
+        converting = not _scope_kept(config, feature)
         try:
             _record_migration(home, feature)
         except Exception as exc:
-            say(f"  ⚠ {feature.label} moved out of core into the '{feature.plugin}' plugin: its per-platform "
-                f"toolset selection could not be kept ({exc}). Check `hermes tools`"
-                + ("." if present else f" and run `{_install_command(feature.plugin, home)}`."))
+            state = "kept-off" if kept_off else "present" if present else "absent"  # a new state is said anew
+            _say_once(home, feature, f"unscoped-{state}", say, f"  ⚠ {feature.label} moved out of core into the "
+                      f"'{feature.plugin}' plugin: its per-platform toolset selection could not be kept ({exc}). "
+                      "Check `hermes tools`" + (f"; {kept_off_sentence(feature.plugin, home)}" if kept_off else
+                                                "." if present else
+                                                f" and run `{_install_command(feature.plugin, home)}`."))
             continue
+        if converting and (once := feature.converted_notice(home, process_env=process_env)):
+            say(f"  ⚠ {once}")
+        if kept_off:  # the row is marked installed now, so the home is told once
+            say(_noticed(
+                f"  ⚠ {feature.label} moved out of core into the '{feature.plugin}' plugin, which this profile has, "
+                f"but {kept_off_sentence(feature.plugin, home)}", home, feature, process_env))
         if present or placed_by_default or _placed_copy_removed(home, feature.plugin):
+            # Whoever placed the plugin, what changed for this profile (host isolation, a re-login) is said on
+            # this, the pass that marks the row installed; one the disabled line above carried is not repeated.
+            if present and not kept_off and (extra := feature.notice(home, process_env=process_env)):
+                say(f"  ⚠ {feature.label} moved out of core into the '{feature.plugin}' plugin, which this "
+                    f"profile has. {extra}")
             continue
         if backoff and _failed_recently(home, feature.plugin):
             logger.info("%s plugin install failed recently for %s; retrying later or on `hermes update`",
@@ -285,11 +321,33 @@ def _pending(home: Path, *, say: Callable[[str], None], process_env: bool = Fals
     return out
 
 
+def _said(home: Path, plugin: str) -> Path:
+    """The last one-time outcome :func:`_pending` reported for *plugin*: the row's config mark says it once
+    when the config write lands, this says it once when that write is what fails."""
+    return home / "cache" / f"left-core.said-{plugin}"
+
+
+def _say_once(home: Path, feature: LeftCoreFeature, outcome: str, say: Callable[[str], None], message: str) -> None:
+    marker = _said(home, feature.plugin)
+    try:
+        if marker.read_text(encoding="utf-8-sig") == outcome:
+            return
+    except OSError:
+        pass  # never said
+    say(message)
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(outcome, encoding="utf-8")
+    except OSError as exc:
+        logger.debug("left-core notice marker not written for %s: %s", home, exc)
+
+
 def _say_post_split(home: Path, feature: LeftCoreFeature, *, say: Callable[[str], None], backoff: bool,
                     process_env: bool = False) -> None:
     """*home* uses *feature* while its stamp says it never ran it in core (a newer home, or a Nix-managed
-    config.yaml stamped at activation): nothing is converted or installed, but a home without the plugin is
-    told where the feature went. Starts repeat it on the install backoff (``_note_failure``)."""
+    config.yaml stamped at activation), or ran it in core and removed the idle copy the default installer
+    placed: nothing is installed, but a home without the plugin is told where the feature went. Starts
+    repeat it on the install backoff (``_note_failure``)."""
     if plugin_present(feature.plugin, home) or (backoff and _failed_recently(home, feature.plugin)):
         return
     _note_failure(home, feature.plugin)
@@ -374,6 +432,13 @@ def _install_one(home: Path, feature: LeftCoreFeature, *, install: Callable[[str
                 return False
             return _install_locked(home, feature, install=install, say=say, process_env=process_env)
     except TimeoutError:  # never stamped a failure: nothing was tried
+        from hermes_cli.default_plugins import installing_in_background
+        if installing_in_background(home, feature.plugin):
+            then = ("a running gateway connects it once it is ready (no restart needed)" if feature.platform
+                    else "new sessions pick it up once it lands")
+            say(_noticed(f"  ℹ {feature.label}: the '{feature.plugin}' plugin is being installed in the background "
+                         f"now; {then}.", home, feature, process_env))
+            return False
         say(_noticed(f"  ⚠ {feature.label}: another Hermes process is still installing plugins, so the "
                      f"'{feature.plugin}' plugin was not installed now. Hermes retries at the next start; "
                      f"`{_install_command(feature.plugin, home)}` installs it now.", home, feature, process_env))
@@ -382,10 +447,17 @@ def _install_one(home: Path, feature: LeftCoreFeature, *, install: Callable[[str
 
 def _install_locked(home: Path, feature: LeftCoreFeature, *, install: Callable[[str], dict],
                     say: Callable[[str], None], process_env: bool) -> bool:
+    marker = _installing(home, feature.plugin)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.touch()
     try:
         result = install(feature.plugin)
     except Exception as exc:  # health: allow BLE001 -- network, uv, kill list: reported to the user, never raised
         result = {"ok": False, "error": str(exc)}
+    if not result.get("ok") and plugin_present(feature.plugin, home):  # owed, not installed: the next attempt
+        _placed(home, feature.plugin).parent.mkdir(parents=True, exist_ok=True)  # enables this tree
+        _placed(home, feature.plugin).touch()
+    marker.unlink(missing_ok=True)  # the install returned: a refused tree's placed marker now governs
     default = _ships_by_default(feature)
     if result.get("ok"):
         from hermes_cli.default_plugins import forget_unfinished
@@ -402,9 +474,6 @@ def _install_locked(home: Path, feature: LeftCoreFeature, *, install: Callable[[
                      f"  ✓ {feature.label} moved out of core — installed the '{feature.plugin}' plugin from the "
                      f"catalog ({feature.unchanged}).", home, feature, process_env))
         return True
-    if plugin_present(feature.plugin, home):  # owed, not installed: the next attempt enables this tree
-        _placed(home, feature.plugin).parent.mkdir(parents=True, exist_ok=True)
-        _placed(home, feature.plugin).touch()
     if not result.get("raced"):  # an enable that only lost to other selection writers waits out no backoff
         _note_failure(home, feature.plugin)
     error = _first_cause(str(result.get("error") or ""))
@@ -588,9 +657,7 @@ def _attempt(home: Path, *, deliver: Callable[[str], None], gateway_start: bool,
         deliver(message)
 
     try:
-        features = [f for f in _pending(home, say=report, process_env=True, backoff=not gateway_start)
-                    if f.plugin not in tried]
-        tried.update(f.plugin for f in features)
+        features = _pending(home, say=report, process_env=True, backoff=not gateway_start, seen=tried)
         if not features:
             return []
         from pm.install import lazy_installs_allowed

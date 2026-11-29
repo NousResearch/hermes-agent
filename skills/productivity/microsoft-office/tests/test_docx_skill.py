@@ -355,6 +355,41 @@ class TestRevisions:
         doc = Document(str(out))
         assert doc.paragraphs[0].text == "Base REMOVED"  # ins 1 unresolved
 
+    @pytest.fixture()
+    def mixed_revisions(self, tracked: Path) -> Path:
+        from lxml import etree
+
+        doc = Document(tracked)
+        row_pr = doc.tables[0].rows[0]._tr.get_or_add_trPr()
+        mark_pr = etree.SubElement(doc.paragraphs[0]._p.get_or_add_pPr(), q("rPr"))
+        for parent, tag, rev_id in [(row_pr, "ins", "5"), (mark_pr, "del", "6")]:
+            marker = etree.SubElement(parent, q(tag))
+            marker.set(q("id"), rev_id)
+            marker.set(q("author"), "Editor")
+        doc.save(tracked)
+        return tracked
+
+    @pytest.mark.parametrize(("command", "text"), [
+        ("accept-all", "Base ADDED"), ("reject-all", "Base REMOVED"),
+    ])
+    def test_bulk_keeps_property_revisions(self, mixed_revisions, tmp_path, command, text):
+        out = tmp_path / "reviewed.docx"
+        res = run("docx_revisions.py", command, mixed_revisions, "-o", out)
+        assert res["resolved"] == 4
+        assert res["skipped_property_revisions"] == 2
+        doc = Document(out)
+        para = doc.paragraphs[0]
+        assert para.text == text
+        assert para._p.xpath("./w:pPr/w:rPr/w:del/@w:id") == ["6"]
+        assert doc.tables[0].rows[0]._tr.xpath("./w:trPr/w:ins/@w:id") == ["5"]
+
+    def test_reject_property_revision_leaves_input_unchanged(self, mixed_revisions: Path):
+        original = mixed_revisions.read_bytes()
+        proc = run_raw("docx_revisions.py", "reject", mixed_revisions, "--id", "5")
+        assert proc.returncode == 1
+        assert "unsupported" in json.loads(proc.stdout)["error"]
+        assert mixed_revisions.read_bytes() == original
+
     def test_unknown_id_fails(self, tracked: Path, tmp_path: Path):
         proc = run_raw("docx_revisions.py", "accept", tracked, "--id",
                        "999", "-o", tmp_path / "x.docx")

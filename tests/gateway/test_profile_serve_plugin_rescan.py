@@ -13,6 +13,7 @@ import types
 import pytest
 
 import hermes_yaml as yaml
+import gateway.config as gateway_config
 from gateway.config import Platform
 from gateway.run import GatewayRunner
 from hermes_cli.plugins import _reset_plugin_managers_for_tests, get_plugin_manager
@@ -46,6 +47,11 @@ def _profile_with_one_platform(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "0")
     monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
+    # ``Platform._missing_`` scans the bundled dir once per process and caches the answer, so a single
+    # lookup here would pin every later ``Platform("irc")`` in the same pytest process to this empty dir.
+    # Hand the scan back unscanned on teardown (monkeypatch restores the pre-test cache value).
+    monkeypatch.setattr(gateway_config, "_Platform__bundled_plugin_names", None)
+    monkeypatch.setattr(gateway_config, "_Platform__bundled_plugin_aliases", None)
     _reset_plugin_managers_for_tests()
     _write_platform_plugin(bundled)
     return profile_home

@@ -2006,22 +2006,28 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         available: list[PooledCredential] = []
         pending_refresh: list[PooledCredential] = []
         sole_credential = self._is_sole_credential()
-        for entry in self._entries:
+        is_zen = self.provider == "opencode-zen"
+        entries, blocked_keys = (
+            self._zen_selection_state(now, commit=clear_expired) if is_zen else (self._entries, set())
+        )
+        for entry in entries:
             # Borrowed credentials persist as metadata-only references and are
             # hydrated from their live source on load; never lease an
             # unhydrated duplicate as an empty key.
             if entry.auth_type == AUTH_TYPE_API_KEY and not entry.runtime_api_key:
                 continue
-            synced = self._resync_stale_entry(entry)
-            if synced is not entry:
-                entry = synced
-                cleared_any = True
+            if not is_zen:
+                synced = self._resync_stale_entry(entry)
+                if synced is not entry:
+                    entry = synced
+                    cleared_any = True
             if entry.last_status == STATUS_DEAD:
                 # Manual DEAD credentials are pruned after a 24h quiet window;
                 # singleton-seeded ones stay (audit trail, and the seeder would
                 # re-create them anyway). DEAD never re-enters via TTL — only a
                 # write-side re-auth sync clears it.
-                if _is_manual_source(entry.source):
+                # A Zen DEAD row can still be the only record that blocks a same-key alias.
+                if (not is_zen or (clear_expired and entry.runtime_api_key not in blocked_keys)) and _is_manual_source(entry.source):
                     dead_at = entry.last_status_at or 0
                     if dead_at and now - dead_at > DEAD_MANUAL_PRUNE_TTL_SECONDS:
                         logger.warning(
@@ -2035,7 +2041,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                         entries_to_prune.append(entry.id)  # can't mutate while iterating
                         cleared_any = True
                 continue
-            if model_cooldown_until(entry, model) is not None:
+            if (blocked_keys and entry.runtime_api_key in blocked_keys) or model_cooldown_until(entry, model) is not None:
                 continue
             if entry.last_status == STATUS_EXHAUSTED:
                 exhausted_until = _exhausted_until(entry, sole_credential=sole_credential)

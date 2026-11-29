@@ -38,8 +38,8 @@ def render_recent_sessions(sessions, *, reason):
         _cli_visible_print(_clip(line, width))
 
 
-def show_session_choices(cli, *, reason):
-    """One entry point for bare /sessions and /resume, with nonblocking pipe output."""
+def show_session_choices(cli, *, reason="resume"):
+    """Bare /resume's entry point (the one session picker), with nonblocking pipe output."""
     from hermes_cli.cli_commands_mixin import _cp, _db_unavailable_line, _t
     from hermes_cli.sessions_cmd_browse import _clip
 
@@ -55,8 +55,7 @@ def show_session_choices(cli, *, reason):
         if shown and reason == "resume":
             cli._pending_resume_sessions = cli._list_recent_sessions(limit=10)
     if not shown:
-        key = "resume.tip_find_sessions" if reason == "resume" else "sessions.none_yet"
-        _cp(f"  {_t(key)}")
+        _cp(f"  {_t('resume.tip_find_sessions')}")
 
 
 def _pick_or_list(sessions):

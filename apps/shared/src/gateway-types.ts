@@ -98,7 +98,12 @@ export interface GatewayCompletionItem {
 export interface CommandsCatalogResponse {
   canon?: Record<string, string>
   categories?: SlashCategory[]
+  /** Registry commands (every name and alias): `slash_exec` false = the shared gateway's slash.exec refuses it. */
+  commands?: Record<string, { slash_exec?: boolean | null }>
   pairs?: [string, string][]
+  /** `/old` (lowercase, hyphen spelling) -> the localized notice naming its replacement. Retired
+   *  names are absent from `pairs`/`canon`; a client answers them with the notice and runs nothing. */
+  retired?: Record<string, string>
   skill_count?: number
   sub?: Record<string, string[]>
   warning?: string

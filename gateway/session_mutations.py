@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 _METADATA = frozenset({'rename', 'archive', 'sidebar'})
 # Prepared off the commit like model, then published as a new frozen policy.
 _POLICY = frozenset({'model', 'reasoning', 'workspace', 'editor_mcp', 'edit_policy'})
+# Commits whose next request re-sends the whole prompt (a route switch, a compaction, a new session).
+_CACHE_REWRITES = frozenset({'model', 'reset', 'compress'})
 # Controls that leave the transcript alone authorize on the lineage owner (see ``_owner_ref``).
 _OWNER_AUTHORIZED = _METADATA | {'delete'}
 _FIELDS = frozenset({'session_id', 'request_id', 'expected_revision', 'operation', 'payload'})
@@ -398,6 +400,9 @@ def _project_committed(authority, ref, operation, result):
         # Repeat local retirement on an exact retry too: publication may have
         # failed after the transaction committed. Never repeat the event.
         retire_live_sessions(authority, result['deleted_ids'], require_fence=True)
+    if operation in _CACHE_REWRITES and (live := authority.sessions.get(ref.session_id)) is not None:
+        from gateway.session_usage import publish_cold_cache
+        publish_cold_cache(live, ref.session_id)
 
 
 def retire_live_sessions(authority, session_ids, *, require_fence=False):

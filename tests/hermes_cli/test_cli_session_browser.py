@@ -81,7 +81,7 @@ def test_browser_listing_has_no_recency_cap_and_keeps_cli_policy(browser_cli, st
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize("command", ["/sessions", "/resume", "/sessions list", "/resume list", "/resume ls", "/resume browse"])
+@pytest.mark.parametrize("command", ["/resume", "/resume list", "/resume ls", "/resume browse"])
 def test_slash_browser_resumes_exact_selected_id_after_listing_changes(browser_cli, store, monkeypatch, command):
     import curses
 
@@ -152,9 +152,9 @@ async def test_worker_browser_suspends_real_prompt_toolkit_and_restores_on_cance
         try:
             with patch_stdout():
                 if caller == "worker":
-                    await asyncio.wait_for(asyncio.to_thread(browser_cli.process_command, "/sessions"), timeout=5)
+                    await asyncio.wait_for(asyncio.to_thread(browser_cli.process_command, "/resume"), timeout=5)
                 else:
-                    browser_cli.process_command("/sessions")
+                    browser_cli.process_command("/resume")
                     await asyncio.wait_for(picked.wait(), timeout=5)
             assert observed == [(True, True)]
             assert app._running_in_terminal is False
@@ -165,7 +165,7 @@ async def test_worker_browser_suspends_real_prompt_toolkit_and_restores_on_cance
             await asyncio.wait_for(task, timeout=5)
 
 
-@pytest.mark.parametrize("command", ["/sessions", "/resume"])
+@pytest.mark.parametrize("command", ["/resume", "/resume list"])
 def test_noninteractive_listing_is_nonblocking_and_cell_width_bounded(browser_cli, store, monkeypatch, capsys, command):
     import shutil
     from wcwidth import wcswidth
@@ -185,7 +185,7 @@ def test_noninteractive_listing_is_nonblocking_and_cell_width_bounded(browser_cl
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize("command", ["/sessions", "/resume"])
+@pytest.mark.parametrize("command", ["/resume", "/resume list"])
 @pytest.mark.parametrize("failure", ["missing_curses", "bad_terminal"])
 def test_unavailable_picker_renders_static_choices_without_reading_input(
     browser_cli, store, monkeypatch, capsys, command, failure
@@ -219,7 +219,7 @@ def test_picker_cancel_is_not_an_unavailable_terminal(browser_cli, store, monkey
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.setattr(curses, "wrapper", lambda _run: None)  # initialized picker, no selection
-    browser_cli.process_command("/sessions")
+    browser_cli.process_command("/resume")
     assert "cancel_target" not in capsys.readouterr().out
     assert browser_cli.session_id == "current"
 
@@ -240,7 +240,7 @@ def test_resume_alias_keeps_existing_title_resolution(browser_cli, store, monkey
     assert browser_cli.session_id == "named_session"
 
 
-@pytest.mark.parametrize("command", ["/sessions", "/resume"])
+@pytest.mark.parametrize("command", ["/resume", "/resume list"])
 def test_numeric_resume_uses_the_last_displayed_snapshot_beyond_ten(browser_cli, store, monkeypatch, command):
     from hermes_cli import cli_session_browser, sessions_cmd_browse
 
@@ -268,6 +268,6 @@ def test_numeric_resume_uses_the_last_displayed_snapshot_beyond_ten(browser_cli,
     # A new static listing replaces the numbering rather than retaining the old snapshot.
     monkeypatch.setattr(cli_session_browser, "can_browse_sessions", lambda: False)
     expected_first = browser_cli._list_recent_sessions(limit=10)[0]["id"]
-    browser_cli.process_command("/sessions")
+    browser_cli.process_command("/resume")
     browser_cli.process_command("/resume 1")
     assert browser_cli.session_id == expected_first

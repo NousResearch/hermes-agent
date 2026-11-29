@@ -420,7 +420,8 @@ strict build. Native DMG creation, detach diagnostics, signing and notarization
 must be exercised after tool-provider changes. Windows x64/ARM64 and
 macOS x64/ARM64 cold/warm and signed-artifact acceptance remain separate from
 Linux helper tests. Linux desktop AppImages build on canary tags as diagnostic
-artifacts, with no smoke and no feed.
+artifacts with a non-gating install-and-chat smoke; their canary feed publishes only
+when both arches pass it.
 
 Focused helper tests cannot establish all of these requirements:
 

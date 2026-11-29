@@ -143,7 +143,8 @@ def _mock_agent(task: Task, ws: Path, seed: int, repeat: int, traj: TrajectoryWr
 
 
 def _live_agent(task: Task, bundle: Bundle, ws: Path, model: str, provider: Optional[str],
-                timeout: float, max_steps: int, traj: TrajectoryWriter) -> Dict[str, int]:
+                timeout: float, max_steps: int, traj: TrajectoryWriter,
+                temperature: Optional[float] = None) -> Dict[str, int]:
     from run_agent import AIAgent  # lazy: mock mode and tests never import Hermes
 
     # Isolated HERMES_HOME per task: never reads or writes the user's ~/.hermes.
@@ -160,6 +161,8 @@ def _live_agent(task: Task, bundle: Bundle, ws: Path, model: str, provider: Opti
         )
         if provider:
             kwargs["provider"] = provider
+        if temperature is not None:
+            kwargs["request_overrides"] = {"temperature": temperature}
         agent = AIAgent(**kwargs)
         result = agent.run_conversation(task.prompt)
         for m in result.get("messages", []):
@@ -180,7 +183,8 @@ def _live_agent(task: Task, bundle: Bundle, ws: Path, model: str, provider: Opti
 
 def run_task(task: Task, bundle: Bundle, *, run_id: str, out_dir: Path, repeat: Optional[int],
              seed: int, timeout: float, max_steps: int, model: Optional[str],
-             provider: Optional[str], mock: bool) -> Dict[str, Any]:
+             provider: Optional[str], mock: bool,
+             temperature: Optional[float] = None) -> Dict[str, Any]:
     name = task.task_id if repeat is None else f"{task.task_id}__r{repeat}"
     traj_path = out_dir / "trajectories" / f"{name}.jsonl"
     outcome, reason, usage = "failed", None, {"tokens": 0, "steps": 0}
@@ -190,14 +194,14 @@ def run_task(task: Task, bundle: Bundle, *, run_id: str, out_dir: Path, repeat: 
         ws = prepare_workspace(task, Path(td) / "ws")
         traj.event("task_start", task_id=task.task_id, split=task.split, candidate_id=bundle.candidate_id,
                    policy_sha256=bundle.policy_sha256, model=model, provider=provider, mock=mock,
-                   seed=seed, timeout=timeout, max_steps=max_steps)
+                   seed=seed, timeout=timeout, max_steps=max_steps, temperature_requested=temperature)
         stage = "harness"
         try:
             stage = "mock" if mock else "hermes"
             if mock:
                 usage = _mock_agent(task, ws, seed, repeat or 1, traj)
             else:
-                usage = _live_agent(task, bundle, ws, model, provider, timeout, max_steps, traj)
+                usage = _live_agent(task, bundle, ws, model, provider, timeout, max_steps, traj, temperature)
             stage = "harness"
             res = validate_task(task, ws)
             traj.event("validation", passed=res.passed, reason=res.reason)
@@ -224,7 +228,8 @@ def run_task(task: Task, bundle: Bundle, *, run_id: str, out_dir: Path, repeat: 
 def run_split(candidate_path: Path | str, split: str, *, repeat: int, seed: int,
               out: Optional[Path | str], timeout: float, max_steps: int,
               model: Optional[str], provider: Optional[str], mock: bool,
-              task_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+              task_ids: Optional[List[str]] = None,
+              temperature: Optional[float] = None) -> Dict[str, Any]:
     """Run every task of `split` (or only `task_ids`) `repeat` times.
 
     Raises PermissionError for sealed heldout, UnknownTaskError for ids not in the split.
@@ -248,7 +253,8 @@ def run_split(candidate_path: Path | str, split: str, *, repeat: int, seed: int,
         rep = None if repeat == 1 else r
         per_repeat.append([
             run_task(t, bundle, run_id=run_id, out_dir=out_dir, repeat=rep, seed=seed + r - 1,
-                     timeout=timeout, max_steps=max_steps, model=model, provider=provider, mock=mock)
+                     timeout=timeout, max_steps=max_steps, model=model, provider=provider, mock=mock,
+                     temperature=temperature)
             for t in tasks])
     error_or_timeout = sum(1 for rs in per_repeat for r in rs if r["outcome"] in ("error", "timeout"))
     summary = {
@@ -256,6 +262,7 @@ def run_split(candidate_path: Path | str, split: str, *, repeat: int, seed: int,
         "policy_sha256": bundle.policy_sha256, "candidate_hash": candidate_hash,
         "split": split, "repeat": repeat, "seed": seed,
         "timeout_seconds": timeout, "max_steps": max_steps, "model": model, "provider": provider,
+        "temperature_requested": temperature,
         "mock": mock, "started_at": started, "finished_at": _utc_now(),
         "python": sys.version.split()[0], "platform": platform.platform(),
         "pinned_commit": load_baseline_config().get("pinned_commit"),

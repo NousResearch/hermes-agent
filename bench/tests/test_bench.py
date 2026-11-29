@@ -261,3 +261,49 @@ def test_error_attribution_agent_vs_harness(tmp_path, monkeypatch):
         m.setattr(ex, "validate_task", boom)
         r = run_once("harness")
     assert r["outcome"] == "error" and r["failure_reason"].startswith("[harness] RuntimeError")
+
+
+def test_temperature_out_of_range_exit_2(tmp_path):
+    p = _cli("run", "--candidate", str(_bundle(tmp_path / "c")), "--split", "train", "--mock",
+             "--temperature", "5", "--out", str(tmp_path / "o"))
+    assert p.returncode == 2 and "--temperature" in p.stderr
+    assert not (tmp_path / "o").exists()
+
+
+def test_temperature_recorded_in_summary(tmp_path):
+    for name, extra, want in (("a", ["--temperature", "0"], 0.0), ("b", [], None)):
+        out = tmp_path / name
+        p = _cli("run", "--candidate", str(_bundle(tmp_path / ("c" + name))), "--split", "train", "--repeat", "1",
+                 "--mock", "--task-id", "train-008-semver-sorter", "--out", str(out), *extra)
+        assert p.returncode == 0, p.stderr
+        s = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+        assert s["temperature_requested"] == want
+
+
+def test_live_agent_passes_temperature_via_request_overrides(monkeypatch, tmp_path):
+    from bench.runner.executor import Bundle, _live_agent
+    from bench.tasks.catalog import get_task
+    from bench.trajectories.capture import TrajectoryWriter
+
+    seen = []
+
+    class FakeAgent:
+        def __init__(self, **kw):
+            seen.append(kw)
+            self.session_total_tokens = 1
+
+        def run_conversation(self, prompt):
+            return {"messages": [], "completed": True, "api_calls": 1, "final_response": "ok"}
+
+    monkeypatch.setattr("run_agent.AIAgent", FakeAgent, raising=False)
+    task = get_task("train-001-fix-off-by-one")
+    bundle = Bundle("candidate-t", None, "# p\n", "deadbeef", tmp_path)
+    for temp in (0.0, None):
+        traj = TrajectoryWriter(tmp_path / f"t{temp}.jsonl")
+        try:
+            _live_agent(task, bundle, tmp_path, model="m", provider=None, timeout=5.0, max_steps=2,
+                        traj=traj, temperature=temp)
+        finally:
+            traj.close()
+    assert seen[0]["request_overrides"] == {"temperature": 0.0}
+    assert "request_overrides" not in seen[1]

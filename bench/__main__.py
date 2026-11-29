@@ -24,6 +24,8 @@ def main(argv=None) -> int:
     r.add_argument("--max-steps", type=int, default=cfg["default_max_steps"])
     r.add_argument("--model", default=None)
     r.add_argument("--provider", default=None)
+    r.add_argument("--temperature", type=float, default=None,
+                   help="requested via AIAgent request_overrides (default: provider default); range 0-2")
     r.add_argument("--task-id", action="append", default=None, metavar="ID",
                    help="run only this task (repeatable); must belong to --split")
     r.add_argument("--mock", action="store_true", help="offline deterministic run, no model")
@@ -31,6 +33,9 @@ def main(argv=None) -> int:
 
     if a.repeat < 1:
         print("error: --repeat must be >= 1", file=sys.stderr)
+        return 2
+    if a.temperature is not None and not (0.0 <= a.temperature <= 2.0):
+        print("error: --temperature must be between 0 and 2", file=sys.stderr)
         return 2
     if a.split == "heldout" and os.environ.get(HELDOUT_ENV) != "1":
         print(f"error: held-out split is sealed; set {HELDOUT_ENV}=1 (final evaluation only)", file=sys.stderr)
@@ -41,7 +46,7 @@ def main(argv=None) -> int:
     try:
         s = run_split(a.candidate, a.split, repeat=a.repeat, seed=a.seed, out=a.out, timeout=a.timeout,
                       max_steps=a.max_steps, model=a.model, provider=a.provider, mock=a.mock,
-                      task_ids=a.task_id)
+                      task_ids=a.task_id, temperature=a.temperature)
     except PermissionError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

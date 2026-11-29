@@ -16,6 +16,7 @@ import math
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
+from agent import billing_models
 from agent.prompt_cache_boundary import find_stable_prefix, is_cache_seam
 
 
@@ -126,19 +127,25 @@ def _build_marker(ttl: str) -> dict[str, str]:
     return {"type": "ephemeral", "ttl": "1h"} if ttl == "1h" else {"type": "ephemeral"}
 
 
+def _cache_plan():
+    """The bound cache plan (no dict lookup in the hot path)."""
+    return billing_models.ACTIVE_MODEL.cache
+
+
 # Alibaba-family providers (Qwen routes): five-minute context cache, 1h tier rejected. Shared
 # with agent_runtime_helpers.anthropic_prompt_cache_policy so the opt-in and the TTL clamp
 # never desync. Do NOT narrow this set to extend a TTL — narrowing DISABLES caching.
-ALIBABA_FAMILY_PROVIDERS = frozenset({"opencode", "opencode-go", "opencode-zen", "alibaba"})
+# These names are read by the plan below; the values live in the dictionary, not here.
+ALIBABA_FAMILY_PROVIDERS = _cache_plan().qwen_alibaba_providers
 
 # 1h-tier ALLOW-list: only routes wire-measured to retain a 1h marker. Other opencode routes
 # are UNMEASURED, not known-bad (opencode-go's `ephemeral_5m_input_tokens` label is not
 # evidence of the retention window).
-MEASURED_1H_PROVIDERS = frozenset({"opencode-go"})
+MEASURED_1H_PROVIDERS = _cache_plan().measured_1h_providers
 
 # Models measured to ignore the 1h tier on a MEASURED_1H_PROVIDERS route; consulted only
 # there (the same model on its own endpoint is a separate route).
-NO_1H_TIER_MODELS = frozenset({"minimax-m2.5"})
+NO_1H_TIER_MODELS = _cache_plan().no_1h_tier_models
 
 
 def _flat_model(model: str) -> str:
@@ -161,15 +168,15 @@ def is_qwen_model(model: str) -> bool:
 # (hermes_cli/config_defaults.py). ``api_server`` is the API server's platform label and
 # ``curator`` the background skill curator (tens of back-to-back calls); both are machine-paced.
 AUTO_CACHE_TTL = "auto"
-MACHINE_PACED_SOURCES = frozenset({
-    "subagent", "cron", "oneshot", "webhook", "kanban", "api", "api_server", "tool", "batch", "curator",
-    "a2a", "msgraph_webhook", "gateway_hygiene"})
+# The source table is provider info: it lives in the billing-model dictionary.
+MACHINE_PACED_SOURCES = _cache_plan().machine_paced_sources
 
 
 def auto_cache_ttl_for_source(source: str | None) -> str:
     """The tier ``auto`` resolves to for a session source: ``5m`` for machine-paced sources,
     ``1h`` for everything a human types into (cli, tui, desktop, messaging platforms)."""
-    return "5m" if (source or "").strip().lower() in MACHINE_PACED_SOURCES else "1h"
+    plan = _cache_plan()
+    return plan.auto_machine_ttl if (source or "").strip().lower() in plan.machine_paced_sources else plan.auto_human_ttl
 
 
 def auto_cache_ttl_for_agent(agent: Any) -> str:
@@ -221,15 +228,16 @@ def effective_cache_ttl(ttl: str | None, *, model: str = "", provider: str = "",
     """
     if ttl != "1h":
         return ttl or "5m"
+    plan = _cache_plan()
     provider_lower = (provider or "").lower()
     if auto and provider_lower == "bedrock":
         return "5m"
-    if provider_lower in MEASURED_1H_PROVIDERS:
-        clamped = "5m" if _flat_model(model) in NO_1H_TIER_MODELS else "1h"
+    if provider_lower in plan.measured_1h_providers:
+        clamped = "5m" if _flat_model(model) in plan.no_1h_tier_models else "1h"
     elif _catalog_route(provider, base_url):
         clamped = "1h"  # the catalog route's own ceiling decides, not the model family
     else:
-        clamped = "5m" if is_qwen_model(model) or provider_lower in ALIBABA_FAMILY_PROVIDERS else "1h"
+        clamped = "5m" if is_qwen_model(model) or provider_lower in plan.qwen_alibaba_providers else "1h"
     return "5m" if clamped == "5m" or route_ttl_ceiling(provider, base_url) == "5m" else "1h"
 
 

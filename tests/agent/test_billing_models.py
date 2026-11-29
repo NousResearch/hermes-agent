@@ -10,9 +10,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent import billing_models
 from agent.billing_models import (
-    ANTHROPIC, BILLING_MODELS, BillingModel, CachePlan, TokenRates,
-    price_request, resolve_ttl, tier_for,
+    ANTHROPIC, BILLING_MODELS, BillingModel, CachePlan, Tier, TokenRates,
+    price_request, replace_billing_model, resolve_ttl, tier_for,
 )
 from agent.prompt_caching import apply_anthropic_cache_control
 
@@ -22,9 +23,14 @@ D = Decimal
 @pytest.fixture(autouse=True)
 def _isolated_dict():
     saved = dict(BILLING_MODELS)
+    saved_active = billing_models.ACTIVE_MODEL
+    saved_exceptions = dict(billing_models.COST_MODEL_EXCEPTIONS)
     yield
     BILLING_MODELS.clear()
     BILLING_MODELS.update(saved)
+    billing_models.COST_MODEL_EXCEPTIONS.clear()
+    billing_models.COST_MODEL_EXCEPTIONS.update(saved_exceptions)
+    billing_models.replace_billing_model("anthropic", saved_active)
 
 
 def _usage(**kw):
@@ -47,6 +53,49 @@ def test_anthropic_is_the_first_dictionary_entry():
 def test_unknown_model_has_no_silent_price_fallback():
     with pytest.raises(KeyError):
         tier_for(ANTHROPIC, "not-a-claude-model", 1)
+
+
+def test_providers_do_not_share_one_rate_shape():
+    assert BILLING_MODELS["anthropic"].kind == "token_rates"
+    assert BILLING_MODELS["codex"].kind == "credits"
+    assert BILLING_MODELS["nous"].kind == "prompt_completion"
+    assert BILLING_MODELS["openrouter"].kind == "pass_through"
+    with pytest.raises(TypeError):
+        tier_for(BILLING_MODELS["codex"], "gpt-6-2-sol", 1)
+
+
+def test_codex_bills_credits_without_a_cache_write_line():
+    codex = BILLING_MODELS["codex"]
+    cost = price_request(codex, "gpt-6-2-astra", input_tokens=1_000_000, cache_read_tokens=1_000_000)
+    assert cost == D("210")  # 200 input + 10 cached credits; no write charge
+
+
+def test_nous_bills_prompt_and_completion_without_cache_lines():
+    nous = BILLING_MODELS["nous"]
+    cost = price_request(nous, "hermes-4-70b", input_tokens=1_000_000, output_tokens=1_000_000)
+    assert cost == D("0.25")
+
+
+def test_openrouter_has_no_local_rate_card():
+    with pytest.raises(TypeError):
+        price_request(BILLING_MODELS["openrouter"], "anything", input_tokens=1)
+
+
+def test_the_haiku_exception_is_a_named_replaceable_dictionary_entry():
+    from agent.billing_models import COST_MODEL_EXCEPTIONS
+
+    assert ANTHROPIC.models["claude-haiku-5-5"] is COST_MODEL_EXCEPTIONS["haiku-100k-5x"]
+    replacement = (Tier(100_000, TokenRates(D("1"), D("2"), D("0.1"), D("0.125"))),
+                   Tier(None, TokenRates(D("2"), D("4"), D("0.2"), D("0.25"))))
+    COST_MODEL_EXCEPTIONS["haiku-100k-5x"] = replacement
+    # The bound object is stable: replacing the key does not mutate a caller's capture.
+    assert tier_for(ANTHROPIC, "claude-haiku-5-5", 100_001).input == D("0.50")
+    rebound = BillingModel(
+        source_url=ANTHROPIC.source_url, observed_at=ANTHROPIC.observed_at, rule=ANTHROPIC.rule,
+        models={**ANTHROPIC.models, "claude-haiku-5-5": COST_MODEL_EXCEPTIONS["haiku-100k-5x"]},
+        features=ANTHROPIC.features,
+    )
+    assert tier_for(rebound, "claude-haiku-5-5", 100_001).input == D("2")
 
 
 # ── Breakpoints and layout ──────────────────────────────────────────────────
@@ -177,3 +226,23 @@ def test_cache_plan_is_replaceable_too():
     model = BillingModel(source_url="x", observed_at="x", rule="x", models={}, features={}, cache=custom)
     assert model.cache.max_breakpoints == 2
     assert resolve_ttl(model.cache, "auto", source="cli") == "5m"
+
+
+def test_host_ttl_resolution_reads_the_dictionary_at_call_time():
+    """The provider tables are gone from prompt_caching: replacing the key changes the host."""
+    from agent.prompt_caching import auto_cache_ttl_for_source, effective_cache_ttl
+
+    assert auto_cache_ttl_for_source("cron") == "5m"
+    assert effective_cache_ttl("1h", provider="alibaba", model="claude-x") == "5m"
+
+    custom = CachePlan(
+        machine_paced_sources=frozenset(),
+        qwen_alibaba_providers=frozenset(),
+        measured_1h_providers=frozenset(),
+        no_1h_tier_models=frozenset(),
+    )
+    replace_billing_model("anthropic", BillingModel(
+        source_url="x", observed_at="x", rule="x", models={}, features={}, cache=custom,
+    ))
+    assert auto_cache_ttl_for_source("cron") == "1h"
+    assert effective_cache_ttl("1h", provider="alibaba", model="claude-x") == "1h"

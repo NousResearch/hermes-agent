@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Optional, Union
+from typing import Any, Optional
 
 D = Decimal
 
@@ -38,6 +38,31 @@ class Tier:
 
 
 @dataclass(frozen=True)
+class CreditRates:
+    """Codex: input / cached-input / output credits per 1M. No cache-write charge."""
+
+    input: Decimal
+    cached: Decimal
+    output: Decimal
+
+
+@dataclass(frozen=True)
+class PromptCompletionRates:
+    """Nous hosted models: prompt and completion USD per 1M. No cache line."""
+
+    prompt: Decimal
+    completion: Decimal
+
+
+@dataclass(frozen=True)
+class PassThrough:
+    """OpenRouter: no per-token rates; the provider's list price is billed unchanged."""
+
+    def __repr__(self) -> str:
+        return "PassThrough()"
+
+
+@dataclass(frozen=True)
 class CachePlan:
     """How the host places, leases and prices cache breakpoints.
 
@@ -55,13 +80,19 @@ class CachePlan:
     auto_human_ttl: str = "1h"
     auto_machine_ttl: str = "5m"
     machine_paced_sources: frozenset[str] = frozenset({
-        "subagent", "cron", "oneshot", "webhook", "kanban", "api", "tool", "batch",
+        "subagent", "cron", "oneshot", "webhook", "kanban", "api", "api_server", "tool", "batch",
+        "curator", "a2a", "msgraph_webhook", "gateway_hygiene",
     })
     write_multiplier_5m: Decimal = D("1.25")
     write_multiplier_1h: Decimal = D("2")
     read_multiplier: Decimal = D("0.1")
     ttl_1h_clamp: str = "Qwen/Alibaba routes drop 1h except measured allow-list routes"
     disabled_values: frozenset[str] = frozenset({"off", "disabled", "no", "none", "false"})
+    qwen_alibaba_providers: frozenset[str] = frozenset({
+        "opencode", "opencode-go", "opencode-zen", "alibaba",
+    })
+    measured_1h_providers: frozenset[str] = frozenset({"opencode-go"})
+    no_1h_tier_models: frozenset[str] = frozenset({"minimax-m2.5"})
 
 
 @dataclass(frozen=True)
@@ -71,9 +102,13 @@ class BillingModel:
     source_url: str
     observed_at: str
     rule: str
-    models: dict[str, Union[TokenRates, tuple[Tier, ...]]]
-    features: dict[str, Union[str, int, float]]
+    models: dict[str, Any]
+    features: dict[str, Any]
     cache: CachePlan = CachePlan()
+    # Providers do not share one rate shape: Anthropic/Sonnet have token rates with
+    # a whole-request tier exception, Codex bills credits, Nous bills prompt and
+    # completion, and OpenRouter passes the provider's list price through.
+    kind: str = "token_rates"
 
 
 _ANTHROPIC_URL = "https://docs.anthropic.com/en/docs/about-claude/pricing"
@@ -84,6 +119,15 @@ _ANTHROPIC_RULE = (
     "cache reads and writes count toward it, and up_to is inclusive."
 )
 
+# Anthropic's one cost-model exception: Haiku 5.5 steps 5x above 100,000 prompt
+# tokens. Named and replaceable so a caller can bind the tier tuple once.
+COST_MODEL_EXCEPTIONS: dict[str, tuple[Tier, ...]] = {
+    "haiku-100k-5x": (
+        Tier(100_000, TokenRates(D("0.10"), D("0.50"), D("0.01"), D("0.125"), D("0.20"))),
+        Tier(None, TokenRates(D("0.50"), D("2.50"), D("0.05"), D("0.625"), D("1.00"))),
+    ),
+}
+
 # Ordered as published: the digital twin of Anthropic's API billing model is first.
 ANTHROPIC = BillingModel(
     source_url=_ANTHROPIC_URL,
@@ -93,12 +137,7 @@ ANTHROPIC = BillingModel(
         "claude-fable-5-2": TokenRates(D("8.00"), D("40.00"), D("0.20"), D("10.00"), D("16.00")),
         "claude-opus-5-5": TokenRates(D("4.00"), D("20.00"), D("0.20"), D("5.00"), D("8.00")),
         "claude-sonnet-5-5": TokenRates(D("2.00"), D("10.00"), D("0.10"), D("2.50"), D("4.00")),
-        # The 5x up-sell: crossing 100,000 prompt tokens re-prices EVERY component of the
-        # request, not just the tokens over the boundary. Cache reads count toward it.
-        "claude-haiku-5-5": (
-            Tier(100_000, TokenRates(D("0.10"), D("0.50"), D("0.01"), D("0.125"), D("0.20"))),
-            Tier(None, TokenRates(D("0.50"), D("2.50"), D("0.05"), D("0.625"), D("1.00"))),
-        ),
+        "claude-haiku-5-5": COST_MODEL_EXCEPTIONS["haiku-100k-5x"],
         "claude-fable-5-1": TokenRates(D("10.00"), D("50.00"), D("0.25"), D("12.50")),
         "claude-haiku-4-5": TokenRates(D("1.00"), D("5.00"), D("0.10"), D("1.25")),
         "claude-sonnet-5": TokenRates(D("2.00"), D("10.00"), D("0.20"), D("2.50")),
@@ -131,12 +170,15 @@ CODEX = BillingModel(
         "ChatGPT Work and Codex share credits. API-key sessions bill at OpenAI API pricing. "
         "Codex credit billing has no separate cache-write charge."
     ),
+    kind="credits",
     models={
-        "gpt-6-2-astra": TokenRates(D("8.00"), D("40.00"), D("0.40"), D("0.00")),
-        "gpt-6-2-sol": TokenRates(D("2.00"), D("10.00"), D("0.10"), D("0.00")),
+        "gpt-6-2-astra": CreditRates(D("200"), D("10"), D("1000")),
+        "gpt-6-2-sol": CreditRates(D("50"), D("2.5"), D("250")),
+        "gpt-6-1-terra": CreditRates(D("25"), D("1.25"), D("125")),
+        "gpt-6-luna": CreditRates(D("2.5"), D("0.25"), D("12.5")),
     },
     features={
-        "credit_rates_per_1m": "input/cached/output, e.g. GPT-6.2 Astra 200/10/1000 credits",
+        "no_cache_write_charge": True,
         "speed_multipliers": "Fast 2x-2.5x, Ultrafast 6x-8x relative to Standard",
         "voice": "$0.05 per minute (1.25 credits/minute on credit billing)",
     },
@@ -149,9 +191,10 @@ NOUS = BillingModel(
         "Subscription gateway over 325 OpenRouter-backed models; subscribers get 10% off "
         "token-billed providers. Hermes 4 is a chat/reasoning model, not recommended for the agent loop."
     ),
+    kind="prompt_completion",
     models={
-        "hermes-4-70b": TokenRates(D("0.05"), D("0.20"), D("0.00"), D("0.00")),
-        "hermes-4-405b": TokenRates(D("0.09"), D("0.37"), D("0.00"), D("0.00")),
+        "hermes-4-70b": PromptCompletionRates(D("0.05"), D("0.20")),
+        "hermes-4-405b": PromptCompletionRates(D("0.09"), D("0.37")),
     },
     features={"context": 128_000, "portal_discount": "10% off token-billed providers", "browser_session_minute": 0.0011},
 )
@@ -163,6 +206,7 @@ OPENROUTER = BillingModel(
         "No inference markup: the provider's list price on every plan. The fee is charged when "
         "buying credits, not per request; failed and fallback attempts are not billed."
     ),
+    kind="pass_through",
     models={},  # 600+ models: their per-model rates come from the provider's list price.
     features={
         "platform_fee_standard": 0.055,
@@ -180,6 +224,20 @@ BILLING_MODELS: dict[str, BillingModel] = {
     "openrouter": OPENROUTER,
 }
 
+# The hot path binds the active model once instead of looking up the dict on every
+# request. ``replace_billing_model`` is the only writer that refreshes the binding,
+# so a nested lambda/closure captures one object and stays inline-able.
+_ACTIVE_PROVIDER = "anthropic"
+ACTIVE_MODEL = BILLING_MODELS[_ACTIVE_PROVIDER]
+
+
+def replace_billing_model(provider: str, model: BillingModel) -> None:
+    """Replace a dictionary key and refresh the bound hot-path object."""
+    BILLING_MODELS[provider] = model
+    if provider == _ACTIVE_PROVIDER:
+        global ACTIVE_MODEL
+        ACTIVE_MODEL = model
+
 
 def tier_for(model: BillingModel, model_id: str, prompt_tokens: int) -> TokenRates:
     """Rates for ``model_id`` at ``prompt_tokens``; the first tier whose ``up_to`` holds.
@@ -188,6 +246,8 @@ def tier_for(model: BillingModel, model_id: str, prompt_tokens: int) -> TokenRat
     boundary. Raises ``KeyError`` for an unknown model, as pricing a model we do not
     know must never silently fall back to another model's rates.
     """
+    if model.kind != "token_rates":
+        raise TypeError(f"{model.kind} billing has no context tier; use its own price function")
     entry = model.models[model_id]
     if not isinstance(entry, tuple):
         return entry
@@ -235,6 +295,21 @@ def price_request(
     ``cache_write_tokens`` are billed at the 5-minute write multiplier of the
     selected tier's input rate (the host's default lease); a 1h lease doubles it.
     """
+    if model.kind == "credits":
+        rates = model.models[model_id]
+        return (
+            Decimal(input_tokens) * rates.input
+            + Decimal(cache_read_tokens) * rates.cached
+            + Decimal(output_tokens) * rates.output
+        ) / Decimal(1_000_000)
+    if model.kind == "prompt_completion":
+        rates = model.models[model_id]
+        return (
+            Decimal(input_tokens + cache_read_tokens + cache_write_tokens) * rates.prompt
+            + Decimal(output_tokens) * rates.completion
+        ) / Decimal(1_000_000)
+    if model.kind == "pass_through":
+        raise TypeError("OpenRouter passes the provider's list price through; no local rate card")
     prompt = input_tokens + cache_read_tokens + cache_write_tokens
     rates = tier_for(model, model_id, prompt)
     return (

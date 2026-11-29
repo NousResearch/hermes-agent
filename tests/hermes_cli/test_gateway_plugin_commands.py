@@ -4,6 +4,9 @@ The plugin's hooks, tools and MCP servers live in the gateway, so its slash comm
 (``slash.exec``) and ``ctx.call_mcp`` reaches the connected servers. The CLI learns the command names
 from the gateway's ``commands.catalog``: no plugin code is imported or executed in the CLI process.
 """
+import queue
+from unittest.mock import ANY
+
 import pytest
 
 import cli as cli_mod
@@ -30,6 +33,12 @@ class _Conn:
 
     def call_until(self, method, _wake, **params):  # slash.exec: no answer deadline
         return self.call_tagged(method, **params)[0]
+
+    def owned_requests(self, owner):  # the command's own asks (none here)
+        return queue.Queue()
+
+    def drop_owned_requests(self, owner):
+        pass
 
     def call_tagged(self, method, **params):
         self.calls.append((method, params))
@@ -81,7 +90,7 @@ def test_plugin_command_runs_in_the_gateway(monkeypatch, capsys, local_plugin_re
     conn = _Conn({"mcp-status": "Ask the MCP server"})
     c = _cli(monkeypatch, conn)
     assert c._process_unregistered_slash("/mcp-status Deep Check", "/mcp-status deep check") is True
-    assert ("slash.exec", {"session_id": "local-s", "command": "mcp-status Deep Check"}) in conn.calls
+    assert ("slash.exec", {"session_id": "local-s", "command": "mcp-status Deep Check", "ask_owner": ANY}) in conn.calls
     assert "mcp says hi" in capsys.readouterr().out
     assert local_plugin_reads == []
 

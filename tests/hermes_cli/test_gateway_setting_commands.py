@@ -1,6 +1,8 @@
 """Per-session settings typed in the classic CLI run the gateway's handler (slash.exec) when the
 session is on the gateway; client-enforced state (/busy) is mirrored after the owner accepts."""
+import queue
 from types import SimpleNamespace
+from unittest.mock import ANY
 
 from hermes_cli import gateway_setting_commands
 
@@ -14,6 +16,12 @@ class _Conn:
     def call(self, method, **params):
         self.calls.append((method, params))
         return {"type": "exec", "output": "Busy input mode: queue"}
+
+    def owned_requests(self, owner):  # the command's own asks (none here)
+        return queue.Queue()
+
+    def drop_owned_requests(self, owner):
+        pass
 
 
 def test_busy_runs_on_the_gateway_and_mirrors_the_mode(monkeypatch, capsys):
@@ -60,7 +68,7 @@ def test_cron_writes_run_on_the_gateway_not_in_the_cli(monkeypatch, capsys):
     monkeypatch.setattr("tools.cronjob_tools.cronjob", local_write)
     cli = SimpleNamespace(session_id="local-s", _gateway_command_wait=None)
     assert gateway_setting_commands.run(cli, "cron", "/cron pause probe") is True
-    assert calls == [("slash.exec", {"session_id": "local-s", "command": "cron pause probe"}, False)]
+    assert calls == [("slash.exec", {"session_id": "local-s", "command": "cron pause probe", "ask_owner": ANY}, False)]
     assert "Paused job: probe" in capsys.readouterr().out and cli._gateway_command_wait is None
 
 

@@ -802,3 +802,42 @@ def test_device_display_uses_cli_authorize_url(device_env):
     assert seen["url"] == (
         "https://chat.qwen.ai/authorize?user_code=" + _DEVICE_PAYLOAD["user_code"]
         + "&client=cli&entry=qwen_code&paywallScene=cli")
+
+
+# ---------------------------------------------------------------------------
+# Round-3 B/C pins: models sub-schema, retryAfter finiteness, origin patchability
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("models", [[], [123], ["x" * 300], ["a,b"], "garbage", [""], ["   "], ["a\nb"], ["a\u2028b"]],
+                         ids=["empty", "non_str", "too_long", "comma", "not_list", "empty_id", "whitespace_id", "control_char", "line_sep"])
+def test_read_gate_models_subschema(sub_env, models):
+    _write_subscription_creds(sub_env, _make_subscription_creds(models=models))
+    with pytest.raises(AuthError) as exc:
+        _read_qwen_subscription_credentials()
+    assert exc.value.code == "qwen_subscription_auth_invalid"
+
+
+def test_read_gate_models_valid(sub_env):
+    _write_subscription_creds(sub_env, _make_subscription_creds(models=["qwen4-max", "qwen3.8-max"]))
+    assert _read_qwen_subscription_credentials()["models"] == ["qwen4-max", "qwen3.8-max"]
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")], ids=["nan", "inf"])
+def test_read_gate_retryAfter_non_finite(sub_env, value):
+    _write_subscription_creds(sub_env, _make_subscription_creds(retryAfter={"refresh": value}))
+    with pytest.raises(AuthError) as exc:
+        _read_qwen_subscription_credentials()
+    assert exc.value.code == "qwen_subscription_auth_invalid"
+
+
+def test_read_gate_retryAfter_unknown_keys_stripped(sub_env):
+    # zod's default object strips unknown keys — the CLI ignores them, so does the gate.
+    _write_subscription_creds(sub_env, _make_subscription_creds(retryAfter={"unknown": "garbage"}))
+    assert _read_qwen_subscription_credentials()["retryAfter"] == {"unknown": "garbage"}
+
+
+def test_device_auth_file_follows_origin_patch(device_env):
+    responses = [_Response(payload=_DEVICE_PAYLOAD), _Response(payload=_token_payload())]
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=responses):
+        creds = _qwen_subscription_device_code_login(open_browser=False)
+    assert creds["auth_file"] == str(device_env / ".qwen" / "subscription_credentials.json")

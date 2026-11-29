@@ -252,6 +252,21 @@ def test_providers_overlay():
     assert p.auth_type == "oauth_external"
     assert p.base_url == "https://api.qwen.ai/compatible-mode/v1"
     assert p.base_url_env_var == "HERMES_QWEN_SUBSCRIPTION_BASE_URL"
+    assert p.source == "hermes"
+
+
+def test_providers_overlay_wins_over_catalog(monkeypatch):
+    # With the models.dev catalog loaded, the overlay must still win: without it the
+    # provider silently reroutes to DashScope as api_key (verifier M6 mechanism probe).
+    from types import SimpleNamespace
+    import hermes_cli.providers as prov
+    monkeypatch.setattr(prov, "_models_dev_info", lambda canonical, allow_network=True: SimpleNamespace(
+        env=["DASHSCOPE_API_KEY"], name="Alibaba", api="https://dashscope.aliyuncs.com/compatible-mode/v1", doc=""))
+    p = prov.get_provider("qwen-subscription")
+    assert p is not None
+    assert p.auth_type == "oauth_external"
+    assert p.base_url == "https://api.qwen.ai/compatible-mode/v1"
+    assert p.base_url_env_var == "HERMES_QWEN_SUBSCRIPTION_BASE_URL"
 
 
 def test_prefix_strip():

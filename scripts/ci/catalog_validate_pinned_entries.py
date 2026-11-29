@@ -279,7 +279,8 @@ _LOAD_CHECKS = frozenset({"capability probe"})
 
 
 def _report_line(text: object) -> str:
-    return "  " + str(text).replace("\r", " ").replace("\n", " ")
+    # One line, and no "::" anywhere in it, so no part of it can be read as a workflow command.
+    return "  " + str(text).replace("\r", " ").replace("\n", " ").replace("::", ": :")
 
 
 def _validate_without_load(plugin_dir: str) -> None:
@@ -295,8 +296,7 @@ def _validate_without_load(plugin_dir: str) -> None:
     except (ValueError, KeyError, TypeError, AttributeError):
         raise EntryRejected("hermes plugins validate gave no readable report") from None
     # The report the plain run prints, for the reviewer: caution scan findings pass admission and
-    # are read here. Details are plugin-controlled, so each stays on one indented line and can
-    # never start a workflow command.
+    # are read here. Details are plugin-controlled (_report_line neutralises them).
     for check in checks:
         print(_report_line(f"{'✓' if check['ok'] else '✗'} {check['name']} — {check.get('detail') or ''}"))
     for warning in warnings:

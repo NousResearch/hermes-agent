@@ -364,8 +364,9 @@ export async function openRosterBot(
       return true
     }
 
-    // A roster row without a canonical hint still targets Bot Chat. A failed
-    // resolution must not send it through the side-chat/new-draft path.
+    // A current click always lands on Bot Chat: openBotCanonicalChat finds it
+    // or creates it as the canonical row. Never fall through to a generic new
+    // chat — that opened an unrelated draft beside the real one (#130980).
     throw new Error(`Could not confirm ${bot.name}'s Bot Chat registry — not opening another chat`)
   } catch (error) {
     if (generation === getBotOpenGeneration()) {

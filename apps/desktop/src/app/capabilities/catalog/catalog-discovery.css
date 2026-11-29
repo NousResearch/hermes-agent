@@ -50,6 +50,7 @@
 [data-catalog-variant=hero] .catalog-card-copy { flex: none; max-width: 58%; }
 [data-catalog-variant=hero] .catalog-card-copy button > span { font-size: 2rem; }
 [data-catalog-variant=hero] .catalog-card-dates { margin-top: 0; }
+.catalog-featured-slider { isolation: isolate; }
 .catalog-featured-track { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; overscroll-behavior-x: contain; scrollbar-width: none; border-radius: var(--radius-lg); }
 .catalog-featured-track::-webkit-scrollbar { display: none; }
 .catalog-featured-slide { flex: 0 0 100%; min-width: 0; scroll-snap-align: start; display: flex; }

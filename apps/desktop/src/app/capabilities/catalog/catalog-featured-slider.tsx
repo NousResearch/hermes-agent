@@ -47,7 +47,7 @@ export function CatalogFeaturedSlider({ slides }: { slides: ReactNode[] }) {
     }, SLIDE_MS)
 
     return () => window.clearInterval(timer)
-  })
+  }, [count, held, index])
 
   if (count < 2) {return <>{slides[0]}</>}
 

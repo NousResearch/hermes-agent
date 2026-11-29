@@ -238,7 +238,13 @@ _ACTIVE_BUDGET: ContextVar[_TimeBudget | None] = ContextVar("_r2_time_budget", d
 
 @contextlib.contextmanager
 def time_budget(total_seconds: float, *, per_request_timeout: float | None = None) -> Iterator[None]:
-    """Bound per-socket timeout and total wall time across R2 calls and retries in this scope."""
+    """Bound wall time across R2 calls and retries in this scope.
+
+    Every socket wait while reading a response ends by the deadline, and the retries in
+    ``signed_request``, the downloads and ``put_object`` skip a sleep the time left cannot cover
+    (``copy_object``'s do not). Connecting (per address tried), the TLS handshake and each send
+    keep the timeout the connection opened with, at most ``per_request_timeout`` and the time left
+    then, so each of those steps can still run up to that long past the deadline."""
     if total_seconds <= 0:
         raise ValueError(f"total_seconds must be positive, got {total_seconds!r}")
     per_req = total_seconds if per_request_timeout is None else per_request_timeout

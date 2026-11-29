@@ -163,10 +163,11 @@ def _strip_ref_siblings(node: Any) -> Any:
 _TOP_LEVEL_FORBIDDEN_KEYS = ("allOf", "anyOf", "oneOf", "enum", "not")
 
 
-def _union_fields(branches: list) -> tuple[dict, set]:
+def _union_fields(branches: list, root: dict) -> tuple[dict, set]:
     alternatives: dict[str, list] = {}
     requirements = []
     for branch in branches:
+        branch = resolve_local_schema_ref(branch, root)
         branch = branch if isinstance(branch, dict) else {}
         props = branch.get("properties", {})
         props = props if isinstance(props, dict) else {}
@@ -188,7 +189,8 @@ def preserve_root_union_properties(params: dict) -> dict:
     """Project inline branch fields before root combinator removal; server validation stays authoritative.
 
     Existing root fields constrain every branch and retain ownership. Branch-specific requirements
-    are only model hints when every alternative requires them. References and allOf are not hoisted.
+    are only model hints when every alternative requires them. Local `$ref` branches are resolved
+    first; allOf is not hoisted.
     """
     out = dict(params)
     root_props = params.get("properties")
@@ -199,7 +201,7 @@ def preserve_root_union_properties(params: dict) -> dict:
         branches = params.get(key)
         if not isinstance(branches, list):
             continue
-        alternatives, common = _union_fields(branches)
+        alternatives, common = _union_fields(branches, params)
         for name, choices in alternatives.items():
             if name not in props:
                 props[name] = _project_choices(choices)

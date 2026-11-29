@@ -51,14 +51,15 @@ def _catalog(name):
 
 def test_root_union_fields_reach_the_original_server_validator(register_server_tool):
     for union in ("anyOf", "oneOf"):
-        raw = {"type": "object", "required": ["tag"], "$defs": {"Count": {"type": "integer"}}, union: [
+        text_arm = {"properties": {"tag": {"type": "string"}, "kind": {"const": "text"}, "count": {"$ref": "#/$defs/Count"},
+                                   "message": {"type": "string"}}, "required": ["kind", "count", "message"]}
+        raw = {"type": "object", "required": ["tag"], "$defs": {"Count": {"type": "integer"}, "TextArm": text_arm}, union: [
             {"properties": {"tag": {"type": "string"}, "kind": {"const": "rows"}, "count": {"$ref": "#/$defs/Count"},
                             "rows/list": {"type": "array", "items": {
                                 "type": "object", "properties": {"a/b": {"type": "string"}, "a_b": {"type": "string"}},
                                 "required": ["a/b", "a_b"]}}},
              "required": ["kind", "count", "rows/list"]},
-            {"properties": {"tag": {"type": "string"}, "kind": {"const": "text"}, "count": {"$ref": "#/$defs/Count"},
-                            "message": {"type": "string"}}, "required": ["kind", "count", "message"]}]}
+            {"$ref": "#/$defs/TextArm"}]}
         original = copy.deepcopy(raw)
         name = register_server_tool(raw)
         exposed = _catalog(name)

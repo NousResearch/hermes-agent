@@ -94,7 +94,8 @@ On Linux, AppImage builds check their channel feed (`releases/linux/<channel>/<c
 through `electron-updater` (`AppImageUpdater`). Apply first checks that the
 AppImage's folder is writable; if it is not, Apply stops and asks you to download
 the new AppImage and replace the file yourself. Otherwise it downloads the update
-(using the embedded blockmap for differential downloads), stops app-owned
+(a differential download against the AppImage's embedded blockmap when the feed
+entry lists its `blockMapSize`, else, or if that fails, the full image), stops app-owned
 backends, moves the new AppImage into the same folder, and relaunches into the
 new version (which, when it runs from its FUSE mount, unpacks its `agent-payload`
 into a new `$XDG_DATA_HOME/hermes/bundles/<version>-<commit>-<build time>/`
@@ -125,9 +126,10 @@ time. The sizes below are approximate and change between releases:
   so incremental downloads are typically smaller than a fresh install, followed
   by local package deployment.
 - **Linux (AppImage):** full AppImages are ~1.88 GiB (`x86_64`) and ~1.72 GiB
-  (`arm64`). In-app updates use the AppImage's embedded blockmap for HTTP
-  range differential downloads (typically a small fraction of the full image),
-  followed by the new build's payload copy under `$XDG_DATA_HOME/hermes/bundles/`
+  (`arm64`). In-app updates download only the changed blocks, using HTTP range
+  requests against the AppImage's embedded blockmap, when the feed entry lists
+  its `blockMapSize`; otherwise, or if that download fails, they fetch the full
+  image. Either is followed by the new build's payload copy under `$XDG_DATA_HOME/hermes/bundles/`
   on its first FUSE-mounted launch.
 
 Stable and canary desktop bundles are separate applications. Installing canary

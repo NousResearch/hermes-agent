@@ -1670,14 +1670,17 @@ class _CompressionActivityHeartbeat:
         # Latched once host cancel/timeout wins or a terminal stamp is observed,
         # so a later UNKNOWN rewrite cannot re-arm a detached zombie heartbeat.
         self._suppressed = False
+        # Keep below Desktop's 45s LIVE_TURN_EVENT_SILENCE_MS so long compactions keep
+        # emitting status.update(kind="compacting") before the client silence probe fires (#132329).
+        default_interval = 25.0
         if interval_seconds is None:
-            interval_seconds = getattr(agent, "_compression_activity_heartbeat_interval", 60.0)
+            interval_seconds = getattr(agent, "_compression_activity_heartbeat_interval", default_interval)
         try:
-            interval_seconds = float(interval_seconds or 60.0)
+            interval_seconds = float(interval_seconds or default_interval)
             if not math.isfinite(interval_seconds):
-                interval_seconds = 60.0
+                interval_seconds = default_interval
         except (TypeError, ValueError):
-            interval_seconds = 60.0
+            interval_seconds = default_interval
         self._interval_seconds = max(0.1, interval_seconds)
         # Only a compression that opened a VISIBLE compaction phase (the
         # routine start status was emitted) keeps it alive with heartbeats;

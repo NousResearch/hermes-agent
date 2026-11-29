@@ -122,3 +122,11 @@ def test_manual_compressing_kind_is_preserved(server, monkeypatch):
     server._status_update("sid", "compressing", "⠋ compressing 40 messages…")
 
     assert events[0]["kind"] == "compressing"
+
+
+def test_compression_heartbeat_interval_under_desktop_silence_window():
+    """#132329: default heartbeat interval must stay below Desktop's 45s LIVE_TURN_EVENT_SILENCE_MS."""
+    from agent.conversation_compression import _CompressionActivityHeartbeat
+
+    hb = _CompressionActivityHeartbeat(agent=object(), emit_client_status=True)
+    assert hb._interval_seconds < 45.0

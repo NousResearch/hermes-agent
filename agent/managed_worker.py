@@ -242,8 +242,9 @@ def _die_with_owner():
 
 
 class WorkerControls:
-    def __init__(self, channel, route):
+    def __init__(self, channel, route, control_stream=None):
         self.channel, self.route = channel, route
+        self.control_stream = control_stream
         self.agent = None
         self.stopped = threading.Event()
         self.finish = threading.Event()
@@ -265,8 +266,9 @@ class WorkerControls:
     def read(self):
         from tools.approval import resolve_gateway_approval
         try:
+            stream = self.control_stream if self.control_stream is not None else sys.stdin.buffer
             while True:
-                frame = read_frame(sys.stdin.buffer)
+                frame = read_frame(stream)
                 if frame == {'type': 'stop'}:
                     self.stop()
                     continue
@@ -398,7 +400,7 @@ def tool_frame(call_id, name, args, *result):
     return json.loads(json.dumps(frame, default=str))
 
 
-def execute(frame, channel):
+def execute(frame, channel, control_stream=None):
     # The owner RPC below imports gateway/config modules (hermes_cli.config, providers,
     # hermes_cli.plugins) transitively; the policy must already be frozen when they load.
     bind_worker_policy(frame)
@@ -432,7 +434,7 @@ def execute(frame, channel):
     os.environ['HERMES_GATEWAY_SESSION'] = '1'
     from gateway.session_worker_construct import checkpoint_agent_kwargs, construct_kwargs, routing_agent_kwargs
     construct = {'ephemeral_system_prompt': policy.skills_prompt, **construct_kwargs(frame)}
-    controls = WorkerControls(channel, frame['route'])
+    controls = WorkerControls(channel, frame['route'], control_stream=control_stream)
     register_gateway_notify(frame['route'], controls.approval)
     agent = None
     turn_done = threading.Event()  # ends forward_activity
@@ -533,9 +535,24 @@ def hello():
     return {'pid': me.pid, 'birth': worker_birth(me), 'ancestors': [p.pid for p in me.parents()[:3]]}
 
 
+def _detach_control_stdin():
+    """Move the owner's control pipe off fd 0 and point fd 0 at devnull so child processes
+    spawned without an explicit stdin= never inherit the pipe (#152551)."""
+    control_fd = os.dup(sys.stdin.fileno())
+    os.set_inheritable(control_fd, False)
+    control_stream = os.fdopen(control_fd, 'rb', buffering=0)  # windows-footgun: ok — binary frames
+    devnull_fd = os.open(os.devnull, os.O_RDONLY)
+    try:
+        os.dup2(devnull_fd, sys.stdin.fileno())
+    finally:
+        os.close(devnull_fd)
+    return control_stream
+
+
 def main():
     channel = WorkerChannel(os.fdopen(os.dup(sys.stdout.fileno()), 'wb', buffering=0))  # windows-footgun: ok — binary frames
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    control_stream = _detach_control_stdin()
     # This process's own stderr only, never the channel. The owner drains it into the profile's
     # private managed-worker.log, redacting each line (patterns plus this worker's launch key and
     # assignment secret) before it reaches disk; this process never opens a profile log itself.
@@ -544,14 +561,15 @@ def main():
     logger.propagate = False
     try:
         channel.send('hello', **hello())
-        frame = validate_bootstrap(read_frame(sys.stdin.buffer))
-        execute(frame, channel)
+        frame = validate_bootstrap(read_frame(control_stream))
+        execute(frame, channel, control_stream=control_stream)
     except Exception:
         # Runtime exceptions can contain credentials; the owner gets no raw traceback.
         logger.exception('managed worker failed')
         channel.send('error', reason='managed_worker_failed')
         return 1
     finally:
+        control_stream.close()
         channel.stream.close()
     return 0
 

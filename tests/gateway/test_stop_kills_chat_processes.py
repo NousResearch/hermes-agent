@@ -45,3 +45,32 @@ async def test_stop_kills_only_this_chats_background_processes(monkeypatch, sess
     finally:
         for proc in (mine, other):
             process_registry.kill_process(proc.id)
+
+
+@pytest.mark.asyncio
+async def test_stop_kills_a_process_a_subagent_handed_back_to_this_chat(monkeypatch):
+    """``handoff_process`` re-keys a subagent's process to the parent agent's ``session_id`` (the
+    conversation id), not the route key: an idle ``/stop`` still ends it, and never another chat's."""
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "u1")
+    adapter = _Adapter()
+    runner = GatewayRunner(config=GatewayConfig(platforms={Platform.TELEGRAM: PlatformConfig(enabled=True, token="x")}))
+    runner.adapters = {Platform.TELEGRAM: adapter}
+
+    def chat(chat_id: str) -> MessageEvent:
+        source = SessionSource(platform=Platform.TELEGRAM, chat_id=chat_id, chat_type="dm", user_id="u1",
+                               user_name="tester")
+        return MessageEvent(text="/stop", message_type=MessageType.TEXT, source=source)
+
+    event, other_event = chat("handoff-mine"), chat("handoff-other")
+    mine_sid = (await runner.async_session_store.get_or_create_session(event.source)).session_id
+    other_sid = (await runner.async_session_store.get_or_create_session(other_event.source)).session_id
+    mine = process_registry.spawn_local("sleep 300", session_key=mine_sid)
+    other = process_registry.spawn_local("sleep 300", session_key=other_sid)
+    try:
+        reply = await runner._handle_stop_command(event)
+        assert "background process" in str(reply), reply
+        assert _status(mine_sid) == ["exited"]
+        assert _status(other_sid) == ["running"]
+    finally:
+        for proc in (mine, other):
+            process_registry.kill_process(proc.id)

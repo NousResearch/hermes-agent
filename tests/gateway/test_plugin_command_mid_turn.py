@@ -45,13 +45,51 @@ def _event(text: str) -> MessageEvent:
 @pytest.mark.asyncio
 async def test_an_opted_in_plugin_command_runs_on_the_busy_fast_path(sidecar):
     """Telegram's underscored spelling included; the default command falls through untouched."""
-    from hermes_cli.commands import should_bypass_active_session
-
     runner = object.__new__(gateway_run.GatewayRunner)
     runner.config = None
     runner._hm_run_plugin_handler = AsyncMock(side_effect=lambda handler, event, source: handler("x"))
     opted, default = _event("/side_look x"), _event("/later x")
     assert await runner._hm_busy_slash_or_photo(opted, opted.source, "k") == (True, "side: x")
     assert await runner._hm_busy_slash_or_photo(default, default.source, "k") == (False, None)
-    # The adapter's own busy guard (non-shared-runtime adapters) lets the same command through.
-    assert should_bypass_active_session("side_look") and not should_bypass_active_session("later")
+
+
+def _busy_runner():
+    """A runner whose busy handler passes its admission gates and queues plain follow-ups."""
+    runner = object.__new__(gateway_run.GatewayRunner)
+    runner.config = None
+    runner._draining = False
+    runner._is_user_authorized_for_source = lambda source: True
+    runner._admit_bot_message_for_source = lambda source: True
+    runner._admit_bot_chain = lambda event: True
+    runner._mute_drops = lambda event: False
+    runner._effective_busy_input_mode = lambda source: "interrupt"
+    runner._effective_busy_text_mode = lambda source: "queue"
+    runner._route_plaintext_approval_while_busy = AsyncMock(return_value=False)
+    runner._delivery_adapter_for = lambda source: object()
+    runner._busy_skill_turn = AsyncMock(return_value=(False, None))
+    runner._hm_run_plugin_handler = AsyncMock(side_effect=lambda handler, event, source: handler("x"))
+    runner.replies = []
+    runner._send_busy_reply = AsyncMock(side_effect=lambda event, adapter, text: runner.replies.append(text))
+    return runner
+
+
+@pytest.mark.asyncio
+async def test_the_busy_handler_reads_the_routed_profiles_plugins(monkeypatch):
+    """A shared bot routes the chat to profile ``routed``; only that profile has the opted-in command.
+    The adapter's busy guard runs before routing (ambient profile: no such plugin), so the lookup
+    belongs to the busy handler, which runs in the routed profile's scope."""
+    from gateway.run import _async_profile_runtime_scope
+    routed = Path(os.environ["HERMES_HOME"]) / "profiles" / "routed"
+    plugin_dir = routed / "plugins" / "sidecar"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "plugin.yaml").write_text(yaml.safe_dump({"name": "sidecar"}), encoding="utf-8")
+    (plugin_dir / "__init__.py").write_text(_BODY, encoding="utf-8")
+    (routed / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": ["sidecar"]}}), encoding="utf-8")
+    monkeypatch.setattr(plugins_mod, "_plugin_manager", None)
+    monkeypatch.setattr(plugins_mod, "_plugin_managers_by_home", {})
+
+    runner = _busy_runner()
+    assert await runner._handle_active_session_busy_message(_event("/side-look x"), "k") is False  # ambient: queued
+    async with _async_profile_runtime_scope(routed):
+        assert await runner._handle_active_session_busy_message(_event("/side-look x"), "k") is True
+    assert runner.replies == ["side: x"]

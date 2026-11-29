@@ -566,10 +566,7 @@ def should_bypass_active_session(command_name: str | None) -> bool:
     """
     if not command_name:
         return False
-    if resolve_command(command_name) is not None or retired_command(command_name) is not None:
-        return True
-    from hermes_cli.plugins import plugin_command_runs_mid_turn  # lazy: importing this never discovers plugins
-    return plugin_command_runs_mid_turn(command_name)  # a plugin's opt-in (register_command busy_policy)
+    return resolve_command(command_name) is not None or retired_command(command_name) is not None
 
 
 def _resolve_config_gates() -> set[str]:

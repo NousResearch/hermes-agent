@@ -22,10 +22,10 @@ def test_stalled_guard_probes_share_one_budget_and_defer_to_github(tmp_path, mon
     for args in (["init", "-q"], ["-c", "user.name=F", "-c", "user.email=f@example.invalid",
                                    "commit", "-q", "--allow-empty", "-m", "release"]):
         subprocess.run(["git", *args], cwd=root, check=True)
-    release = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    release = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True, encoding="utf-8").strip()
     stalling_git = tmp_path / "git"
-    stalling_git.write_text('#!/bin/sh\ncase " $* " in *" --missing=print "*) ;; *) sleep 60;; esac\n'
-                            'exec git "$@"\n', encoding="utf-8")
+    script = '#!/bin/sh\ncase " $* " in *" --missing=print "*) ;; *) sleep 60;; esac\nexec git "$@"\n'
+    stalling_git.write_text(script, encoding="utf-8")
     stalling_git.chmod(0o755)
     asked = []
     monkeypatch.setattr(sc, "_github_predates_runtime", lambda repository, sha, cache: asked.append(sha) or True)

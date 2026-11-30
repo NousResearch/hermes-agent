@@ -74,7 +74,7 @@ def test_inflight_downgrade_probes_die_with_their_caller(tmp_path):
         for root in roots:
             ready = root / "ready"
             wait_until(ready.is_file, timeout=8, what=f"probe and helper to start: {root.name}")
-            processes.extend(psutil.Process(int(pid)) for pid in ready.read_text(encoding="utf-8").split())
+            processes.extend(psutil.Process(int(pid)) for pid in ready.read_text(encoding="utf-8-sig").split())
         # Wait for communicate() entry, which follows group registration on the fixed path.
         for root in roots:
             wait_until((root / "waiting").is_file, timeout=4, what=f"caller to wait on probe: {root.name}")

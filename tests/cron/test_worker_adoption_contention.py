@@ -2,7 +2,6 @@
 
 import json
 import sqlite3
-import time
 from unittest.mock import Mock
 
 import pytest
@@ -29,7 +28,6 @@ def test_worker_retries_real_busy_before_ack_and_runs_once(tmp_path, monkeypatch
     payload.write_text(json.dumps({
         "job": {"id": "busy-job", "execution_id": record["id"]},
         "profile_home": str(tmp_path / "profile"),
-        "adoption_deadline": time.monotonic() + 120,
     }), encoding="utf-8")
     real_adopt = executions.adopt_claimed_execution
     busy_errors = []
@@ -61,16 +59,22 @@ def test_worker_retries_real_busy_before_ack_and_runs_once(tmp_path, monkeypatch
     assert real_adopt(record["id"]) is None
 
 
-@pytest.mark.parametrize("outcome", [None, {"status": "running"}, "busy", "locked", "io", "expired"])
+@pytest.mark.parametrize("outcome", [None, {"status": "running"}, "busy", "locked", "io", "late"])
 def test_retry_preserves_cas_errors_and_budget(outcome, monkeypatch):
+    """Only contention is retried, a CAS refusal never is, and the budget is one full handoff
+    grace from the worker's first attempt, however late the worker started."""
     from cron import executions, scheduler_adoption
 
     clock = [10.0]
-    sleeps = []
 
     def sleep(seconds):
-        sleeps.append(seconds)
         clock[0] += seconds
+
+    def blocked(error):
+        def attempt(_execution_id):
+            clock[0] += 5.0  # each attempt waits out the ledger's busy timeout
+            raise error
+        return attempt
 
     monkeypatch.setattr(scheduler_adoption.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(scheduler_adoption.time, "sleep", sleep)
@@ -80,19 +84,39 @@ def test_retry_preserves_cas_errors_and_budget(outcome, monkeypatch):
     locked.sqlite_errorcode = sqlite3.SQLITE_LOCKED | (1 << 8)
     io = sqlite3.OperationalError("disk I/O error")
     io.sqlite_errorcode = sqlite3.SQLITE_IOERR
-    if outcome in ("busy", "locked", "io", "expired"):
-        error = {"busy": busy, "locked": locked, "io": io, "expired": busy}[outcome]
-        adopt = Mock(side_effect=error)
+    grace = executions.HANDOFF_ADOPTION_GRACE_SECONDS
+    if outcome in ("busy", "locked", "io"):
+        error = {"busy": busy, "locked": locked, "io": io}[outcome]
+        adopt = Mock(side_effect=blocked(error))
+    elif outcome == "late":
+        # Contention outlasting what is left of the gateway's acknowledgement window still
+        # adopts: three busy-timeout waits (~15s+) after a cold start that already used most of it.
+        contended = blocked(busy)
+        calls = []
+
+        def late(execution_id):
+            calls.append(execution_id)
+            if len(calls) <= 3:
+                contended(execution_id)
+            return {"status": "running"}
+
+        adopt = Mock(side_effect=late)
     else:
         adopt = Mock(side_effect=[busy, outcome])
     monkeypatch.setattr(executions, "adopt_claimed_execution", adopt)
-    deadline = 10.0 if outcome == "expired" else 15.75
-    if outcome in ("busy", "locked", "io", "expired"):
+    if outcome in ("busy", "locked", "io"):
         with pytest.raises(sqlite3.OperationalError) as caught:
-            scheduler_adoption.adopt_with_retry("exec", deadline)
+            scheduler_adoption.adopt_with_retry("exec")
         assert caught.value is error
-        assert adopt.call_count == (3 if outcome in ("busy", "locked") else 1)
+        if outcome == "io":
+            assert adopt.call_count == 1
+        else:
+            assert adopt.call_count > 1
+            # The last attempt starts inside the budget; it may then wait one busy timeout.
+            assert clock[0] <= 10.0 + grace + 5.0
+    elif outcome == "late":
+        assert scheduler_adoption.adopt_with_retry("exec") == {"status": "running"}
+        assert adopt.call_count == 4
     else:
-        assert scheduler_adoption.adopt_with_retry("exec", deadline) == outcome
+        assert scheduler_adoption.adopt_with_retry("exec") == outcome
         assert adopt.call_count == 2
-    assert clock[0] <= deadline

@@ -178,12 +178,31 @@ def stays_local(provider: SecretStoreProvider, name: str) -> bool:
     return _is_global_env(name) or name in _SPAWN_CREDENTIAL_KEYS
 
 
-def _routed_env_home(env_path: Path) -> tuple[Optional[SecretStoreProvider], Optional[Path]]:
+def store_serves_home(home: Path) -> bool:
+    """Whether the store's view stands in for *home*'s ``.env`` layer on this host: False while a
+    plugin runs the profile elsewhere (``hermes_cli.profiles_run_elsewhere``). Main reads that
+    layer as empty there and loads nothing from it, so no store is booted, read or published for
+    it either. THE one decision every store read, boot and publication of a home asks; writes
+    still go to the store, as Hermes's own ``.env`` writers still write a marked home's file."""
+    from hermes_cli.profiles_run_elsewhere import home_runs_elsewhere
+    return not home_runs_elsewhere(Path(home))
+
+
+def routed_provider_for(home: Path) -> Optional[SecretStoreProvider]:
+    """:func:`routed_provider` when the store serves *home* (:func:`store_serves_home`), else None:
+    every reader then runs main's file code for it."""
+    provider = routed_provider()
+    return provider if provider is not None and store_serves_home(home) else None
+
+
+def _routed_env_home(env_path: Path, *, write: bool = False) -> tuple[Optional[SecretStoreProvider], Optional[Path]]:
     provider = routed_provider()
     if provider is None:
         return None, None
     home = _profile_home_of(env_path, ENV_FILENAME)
-    return (provider, home) if home is not None else (None, None)
+    if home is None or (not write and not store_serves_home(home)):
+        return None, None
+    return provider, home
 
 _BOOTSTRAP_GENERATIONS = {}
 _PROFILE_SNAPSHOT = ContextVar("raw_profile_snapshot", default=None)
@@ -263,7 +282,7 @@ _PUBLISH_LOCK = threading.RLock()
 
 def boot_secret_store(home: Path) -> None:
     """Boot without publishing: the ordinary dotenv loader owns publication."""
-    provider = routed_provider()
+    provider = routed_provider_for(Path(home))
     pinned = _PROFILE_SNAPSHOT.get()
     if provider is not None and (pinned is None or pinned[0] != Path(home)):
         provider.boot(Path(home))
@@ -288,7 +307,7 @@ def load_profile_dotenv(loader, **kwargs):
         kwargs["home_elsewhere"] = _home_runs_elsewhere(home)
     bootstrap_deployment(home, kwargs.get("project_env"), home_elsewhere=kwargs["home_elsewhere"])
     provider = routed_provider()
-    if provider is None:
+    if provider is None or kwargs["home_elsewhere"]:  # a home run elsewhere: no store boot or publication
         return loader(**kwargs)
     if _PROFILE_SNAPSHOT.get() is not None:
         return loader(**kwargs)
@@ -327,7 +346,7 @@ def route_env_write(env_path: Path, key: str, value: Optional[str]) -> Optional[
     profile ``.env`` at *env_path*: None when the write is the file's (the local store, or a
     bootstrap name); otherwise the store's write — True when it set the name, or, for a removal,
     whether the view had it."""
-    provider, home = _routed_env_home(env_path)
+    provider, home = _routed_env_home(env_path, write=True)
     if provider is None or home is None or stays_local(provider, key):
         return None
     if value is not None:

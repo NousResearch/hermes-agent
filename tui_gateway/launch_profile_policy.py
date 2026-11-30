@@ -253,8 +253,8 @@ def launch_secret_scope(launch_home: str | Path, *, template_env: Optional[dict[
     process remembered for its own path, where a renamed link no longer leads).
     """
     from agent.secret_scope import LiveSecretScope
-    from hermes_secret_routing import routed_provider
-    provider = routed_provider()
+    from hermes_secret_routing import routed_provider_for
+    provider = routed_provider_for(Path(launch_home))
     if provider is not None:
         return LiveSecretScope.for_profile(Path(launch_home), provider, lambda home: _build_launch_secret_scope(
             home, process_home=process_home, template_env=template_env))

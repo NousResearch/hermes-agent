@@ -447,8 +447,8 @@ def build_profile_secret_scope(hermes_home: Path, *, process_home: Optional[bool
     own profile's ``.env`` templates resolve against in place of the live process env, its dotenv output
     already peeled back (``env_loader.dotenv_lookup_from``); a process-global key keeps the live env's value,
     as ``get_secret`` reads that key from ``os.environ``, and a line naming one sees that value."""
-    from hermes_secret_routing import routed_provider
-    provider = routed_provider()
+    from hermes_secret_routing import routed_provider_for
+    provider = routed_provider_for(Path(hermes_home))
     if provider is not None:
         return LiveSecretScope.for_profile(hermes_home, provider, lambda home: _build_profile_secret_scope(
             home, process_home=process_home, template_env=template_env))

@@ -7,7 +7,8 @@ the installed task with ``service_identity_unverified`` and Desktop cannot start
 
 The task-manager side is a peer script (no Scheduled Task is registered on the runner); ``whoami``
 is the REAL process, spawned by the real discovery code with a REAL GNU ``whoami.exe`` reachable
-first by bare-name lookup: from the current directory, and from the front of PATH.
+first by bare-name lookup from the current directory (the reported error, verbatim). The front-of-PATH case
+is a control: ``CreateProcess`` searches the system directory before PATH, so it passes either way.
 """
 import csv
 import os
@@ -40,7 +41,7 @@ def test_task_discovery_verifies_the_owner_when_git_whoami_shadows_system32(shad
     gnu = _GIT_USR_BIN / "whoami.exe"
     assert gnu.is_file(), f"runner has no Git for Windows GNU whoami at {gnu}"
     gnu_run = subprocess.run([str(gnu), "/USER"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                             timeout=10, check=False)
+                             encoding="utf-8", errors="replace", timeout=10, check=False)
     assert gnu_run.returncode != 0 and "/USER" in gnu_run.stderr  # the copy the reports hit
 
     home = tmp_path / "profile"

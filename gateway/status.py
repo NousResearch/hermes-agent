@@ -818,10 +818,11 @@ def _pid_record_belongs_to_current_profile(record: Optional[dict[str, Any]]) -> 
 
 
 def _build_runtime_status_record() -> dict[str, Any]:
+    now_iso = _utc_now_iso()
     return {
         **_build_pid_record(), "gateway_state": "starting", "exit_reason": None,
-        "restart_requested": False, "active_agents": 0, "platforms": {},
-        "session_store": {"status": "unknown"}, "updated_at": _utc_now_iso(),
+        "restart_requested": False, "active_agents": 0, "active_agents_changed_at": now_iso,
+        "platforms": {}, "session_store": {"status": "unknown"}, "updated_at": now_iso,
         **_get_code_identity_fields(),
     }
 
@@ -1113,20 +1114,20 @@ def _prepare_runtime_status_update(
                 if not isinstance(k, str) or ":" not in k
                 or (drop_prefix is not None and not k.startswith(drop_prefix)) or k in keep_platforms
             }
-        payload.update({key: current_record[key] for key in ("kind", "pid", "argv", "start_time")})
-        payload["updated_at"] = _utc_now_iso()
+        now_iso = _utc_now_iso()
+        payload.update({key: current_record[key] for key in ("kind", "pid", "argv", "start_time")}, updated_at=now_iso)
         payload.update(_get_code_identity_fields())
         _apply_set_fields(payload, (
             ("gateway_state", gateway_state, None), ("exit_reason", exit_reason, None),
-            ("restart_requested", restart_requested, bool),
-            ("active_agents", active_agents, parse_active_agents),
+            ("restart_requested", restart_requested, bool), ("active_agents", active_agents, parse_active_agents),
             ("active_work", active_work, lambda v: list(v) if v else None),
             ("served_profiles", served_profiles, lambda v: list(v or [])),
-            # Profiles the multiplexer could not serve, name -> reason; clients fail fast on them.
             ("parked_profiles", parked_profiles, lambda v: {str(k): str(r) for k, r in dict(v or {}).items()}),
             ("multiplex_standalone_reason", multiplex_standalone_reason, lambda v: str(v) if v else None),
             ("session_store", session_store, _coerce_session_store),
         ))
+        if payload.get("active_agents") != previous_payload.get("active_agents") or not payload.get("active_agents_changed_at"):
+            payload["active_agents_changed_at"] = now_iso
         if platform is not _UNSET:
             platform_payload = copy.deepcopy(payload["platforms"].get(platform, {}))
             if not isinstance(platform_payload, dict):
@@ -1136,12 +1137,9 @@ def _prepare_runtime_status_update(
                 retrying_since = None if retrying_since is _UNSET else retrying_since
             _apply_set_fields(platform_payload, (
                 ("state", platform_state, None), ("error_code", error_code, None),
-                ("error_message", error_message, None),
-                ("needs_attention", needs_attention, bool),
-                ("retrying_since", retrying_since, None),
-                ("metrics", platform_metrics, None),
-                ("ingress_url", ingress_url, None),
-                ("listener_base", listener_base, None),
+                ("error_message", error_message, None), ("needs_attention", needs_attention, bool),
+                ("retrying_since", retrying_since, None), ("metrics", platform_metrics, None),
+                ("ingress_url", ingress_url, None), ("listener_base", listener_base, None),
             ))
             platform_payload.update(
                 updated_at=_utc_now_iso(), writer_pid=current_record["pid"],

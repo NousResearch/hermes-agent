@@ -112,6 +112,7 @@ from gateway.config import Platform, PlatformConfig
 from gateway.display_config import resolve_display_setting
 from gateway.platforms import api_server_room_dispatch as _room_dispatch
 from gateway.platforms import api_server_room_grants as _room_grants
+from gateway.active_work_sync import notify_api_work_changed
 from gateway.platforms import api_server_runs as _api_runs
 from gateway.platforms.api_server_openai_routes import OpenAICompatRoutesMixin
 from gateway.platforms.api_server_memory_sessions import ApiServerMemorySessions
@@ -773,7 +774,7 @@ def _admit_api_agent_request(handler):
             return draining
         reservation = {"active": True}
         token = _api_agent_request_reservation.set(reservation)
-        self._pending_agent_requests += 1
+        self._pending_agent_requests += 1; notify_api_work_changed(self)
         try:
             return await handler(self, request, *args, **kwargs)
         finally:
@@ -787,6 +788,7 @@ def _release_pending_api_work(adapter, reservation: dict[str, bool]) -> None:
     if reservation["active"]:
         reservation["active"] = False
         adapter._pending_agent_requests = max(0, adapter._pending_agent_requests - 1)
+        notify_api_work_changed(adapter)
 
 
 def _require_auth(handler):
@@ -794,18 +796,15 @@ def _require_auth(handler):
     @wraps(handler)
     async def _wrapped(self, request, *args, **kwargs):
         auth_err = self._check_auth(request)
-        if auth_err:
-            return auth_err
-        return await handler(self, request, *args, **kwargs)
+        return auth_err if auth_err else await handler(self, request, *args, **kwargs)
     return _wrapped
 
 
 @contextmanager
 def _reserve_pending_api_work(adapter):
-    """Keep externally-triggered background work visible across awaits; a handler may detach
-    the reservation to a task whose done callback then owns release."""
+    """Keep externally-triggered background work visible across awaits."""
     reservation = {"active": True, "detached": False}
-    adapter._pending_agent_requests += 1
+    adapter._pending_agent_requests += 1; notify_api_work_changed(adapter)
     try:
         yield reservation
     finally:
@@ -3781,16 +3780,14 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                                 getattr(agent, "session_id", None) or session_id, gateway_session_key)
                     clear_session_vars(tokens)
         self._activate_admitted_request()
-        self._inflight_agent_runs += 1
-        started_at = time.perf_counter()
-        usage: Optional[dict[str, Any]] = None
+        self._inflight_agent_runs += 1; notify_api_work_changed(self)
+        started_at, usage = time.perf_counter(), None
         try:
-# Worker-scoped count rides along so the shutdown close gate still sees the thread
-            # after this handler task is cancelled (#116535); released in the worker's finally.
+            # Worker-scoped count rides along for shutdown close gate (#116535).
             result, usage = await _api_runs._submit_api_worker(loop, _run)
             return result, usage
         finally:
-            self._inflight_agent_runs -= 1
+            self._inflight_agent_runs -= 1; notify_api_work_changed(self)
             if usage is not None:
                 self._record_api_metrics(usage, time.perf_counter() - started_at)
 

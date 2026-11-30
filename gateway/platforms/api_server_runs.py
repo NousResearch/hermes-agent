@@ -894,10 +894,13 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
             _execute_run_via_live_owner(self, launch, *admitted, _api_server=_api_server))
     else:
         task = self._active_run_tasks[run_id] = asyncio.create_task(_execute_run(self, launch, _api_server=_api_server))
+    from gateway.active_work_sync import notify_api_work_changed
     with suppress(TypeError):
         self._background_tasks.add(task)  # tracked for shutdown drain
+    notify_api_work_changed(self)
     if hasattr(task, "add_done_callback"):
         task.add_done_callback(self._background_tasks.discard)
+        task.add_done_callback(lambda _t: notify_api_work_changed(self))
     return _accepted_response(run_id, "started", gateway_session_key, replayed=False)
 
 

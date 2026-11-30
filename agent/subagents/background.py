@@ -102,6 +102,12 @@ _monitor_lock = threading.Lock()
 _monitor_thread: Optional[threading.Thread] = None
 _monitor_stop = threading.Event()
 
+from agent.work_notifier import WorkChangeNotifier
+
+_live_work_notifier = WorkChangeNotifier("async-delegation work")
+add_live_work_listener = _live_work_notifier.add
+remove_live_work_listener = _live_work_notifier.remove
+
 _LIVE_STATES = {"running", "stalling", "finalizing"}
 _ACTIVE_STATES = ("running", "stalling")
 # Routing origin persisted at dispatch so a restart-recovered completion can
@@ -849,6 +855,7 @@ def _dispatch_admitted(
             return {"status": "rejected", "error": capacity_error}
         _records[delegation_id] = record
         live_units = sum(1 for r in _records.values() if r.get("status") in _LIVE_STATES)
+    _live_work_notifier.notify()
     _persist_dispatch(record)
     # Units of one call share a slot, so live units can exceed slots: size the pool by units or a
     # unit queues behind a full pool and the stale monitor kills it before its child ever starts.
@@ -1007,6 +1014,7 @@ def _finalize(delegation_id: str, result: Any, status: str) -> None:
         lease.release()
     final = result(snapshot) if callable(result) else result
     _push_completion_event(snapshot, _keep_finished_children(snapshot, final, status), status)
+    changed = False
     with _records_lock:
         if delegation_id in _records:
             _records[delegation_id]["status"] = status
@@ -1014,7 +1022,10 @@ def _finalize(delegation_id: str, result: Any, status: str) -> None:
             # retained completed one would otherwise pin that turn's agent and history.
             _records[delegation_id].pop("_context", None)
             _records[delegation_id].pop("_finished_children", None)
+            changed = True
         _prune_completed_locked()
+    if changed:
+        _live_work_notifier.notify()
 
 
 def completion_event(record: dict[str, Any], result: dict[str, Any], status: str) -> tuple[dict, dict, bool]:

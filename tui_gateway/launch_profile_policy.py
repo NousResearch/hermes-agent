@@ -322,14 +322,14 @@ def launch_profile_runtime_scope(launch_home: str | Path, *, prepared: Optional[
     (``gateway/run.py::_profile_runtime_scope``); the launch profile is a tenant like any other.
 
     *prepared* is ``(secrets, terminal policy)`` from :func:`_prepare_launch_profile_runtime_scope`,
-    built in a worker so the loop only sets context variables; without it both are read here."""
+    built in a worker so this bind reads no profile file; without it both are read here."""
     from agent.runtime_scope import bind_state, scope_for_profile
 
     home = Path(launch_home)
     secrets, policy = prepared if prepared is not None else (launch_secret_scope(home), None)
     # Own home: secrets unstamped (no foreign-home stamp), terminal policy over the frozen overlay.
     tokens = bind_state(scope_for_profile(home), secrets=secrets, stamp_home=False,
-                        env_overlay=launch_terminal_env(), terminal_policy=policy)
+                        env_overlay=None if policy is not None else launch_terminal_env(), terminal_policy=policy)
     try:
         yield
     finally:
@@ -401,9 +401,9 @@ def _prepare_launch_profile_runtime_scope(launch_home: Path) -> tuple:
 @contextlib.asynccontextmanager
 async def async_launch_profile_scope_if_multiplexed():
     """``async with`` twin of :func:`launch_profile_scope_if_multiplexed`. Building the launch scope
-    reads the launch home's ``.env`` and ``config.yaml``; that runs in a worker thread and only the
-    context variables are set on the loop, so a stalled read cannot starve the loop past the
-    liveness watchdog (#144883). Single-profile hosts bind nothing, as before."""
+    reads the launch home's ``.env`` and ``config.yaml``; that runs in a worker thread and the loop
+    binds the prepared values, so a stalled profile file read cannot hold the loop past the liveness
+    watchdog (#144883). Single-profile hosts bind nothing, as before."""
     from agent.secret_scope import is_multiplex_active
     if not is_multiplex_active():
         yield

@@ -1039,17 +1039,22 @@ class AuthorityConnection:
         # Deletion may already have evicted a subscribed session; its membership died
         # with it, and one retired ID must not leave the others (or the transport) attached.
         # A sibling's teardown runs under the primary socket's scope: detach as this owner, as dispatch does.
-        from gateway.session_authorities import async_owner_scope
-        async with async_owner_scope(self.authority):
-            for session_id, subscription in list(self.subscriptions.items()):
-                live = self.authority.sessions.get(session_id)
-                if live is not None and subscription in live.subscribers:
-                    await self.authority.detach(self.actor, subscription, orphaned=True)
-            # Kept in the background by this client: losing it orphans them too, unless another viewer holds one.
-            from gateway.session_viewer_close import arm_detached_orphan_close
-            for session_id in self.handed_back:
-                await arm_detached_orphan_close(self.authority, session_id)
-        from gateway.session_local_migration import unbind_native_transport
-        unbind_native_transport(self.authority, self.actor)
-        self.subscriptions.clear()
-        self.authority.events.pop(self.actor.transport_id, None)
+        # The owner scope is prepared in a worker (an await): a second cancel or a refused executor
+        # there must not leave the transport bound, so the unconditional cleanup runs in finally.
+        try:
+            if self.subscriptions or self.handed_back:
+                from gateway.session_authorities import async_owner_scope
+                async with async_owner_scope(self.authority):
+                    for session_id, subscription in list(self.subscriptions.items()):
+                        live = self.authority.sessions.get(session_id)
+                        if live is not None and subscription in live.subscribers:
+                            await self.authority.detach(self.actor, subscription, orphaned=True)
+                    # Kept in the background by this client: losing it orphans them too, unless another viewer holds one.
+                    from gateway.session_viewer_close import arm_detached_orphan_close
+                    for session_id in self.handed_back:
+                        await arm_detached_orphan_close(self.authority, session_id)
+        finally:
+            from gateway.session_local_migration import unbind_native_transport
+            unbind_native_transport(self.authority, self.actor)
+            self.subscriptions.clear()
+            self.authority.events.pop(self.actor.transport_id, None)

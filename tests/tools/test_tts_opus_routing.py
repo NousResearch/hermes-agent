@@ -44,6 +44,54 @@ def test_edge_cli_preserves_native_mp3(tmp_path, monkeypatch):
     convert.assert_not_called()
 
 
+def test_voice_note_ending_is_added_once_to_the_final_voice_file(tmp_path, monkeypatch):
+    """Voice-bubble deliveries get the clean ending on the final file; chunk conversions skip it."""
+    out = tmp_path / "speech.mp3"
+    opus = tmp_path / "speech.ogg"
+
+    def fake_convert(path: str) -> str:
+        opus.write_bytes(b"ogg")
+        return str(opus)
+
+    finish = Mock(side_effect=lambda path: path)
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "telegram")
+    monkeypatch.setattr(tts_tool, "_load_tts_config", lambda: {"provider": "edge"})
+    monkeypatch.setattr(tts_tool, "_import_edge_tts", lambda: object())
+    monkeypatch.setattr(tts_tool, "_generate_edge_tts", _write_edge_output)
+    monkeypatch.setattr(tts_tool, "_convert_to_opus", Mock(side_effect=fake_convert))
+    monkeypatch.setattr(tts_tool, "_finish_voice_note", finish)
+
+    result = json.loads(tts_tool.text_to_speech_tool("hello", output_path=str(out)))
+
+    assert result["voice_compatible"] is True
+    finish.assert_called_once_with(str(opus))
+
+
+def test_document_audio_gets_no_voice_note_ending(tmp_path, monkeypatch):
+    finish = Mock(side_effect=lambda path: path)
+    monkeypatch.setattr(tts_tool, "_load_tts_config", lambda: {"provider": "edge"})
+    monkeypatch.setattr(tts_tool, "_import_edge_tts", lambda: object())
+    monkeypatch.setattr(tts_tool, "_generate_edge_tts", _write_edge_output)
+    monkeypatch.setattr(tts_tool, "_finish_voice_note", finish)
+
+    result = json.loads(tts_tool.text_to_speech_tool("hello", output_path=str(tmp_path / "speech.mp3")))
+
+    assert result["voice_compatible"] is False
+    finish.assert_not_called()
+
+
+def test_chunk_opus_conversion_skips_the_ending(tmp_path, monkeypatch):
+    from speech.synthesis import delivery
+    from gateway.platforms import base
+
+    calls = []
+    monkeypatch.setattr(base, "transcode_to_ogg_opus", lambda path, **kw: calls.append(kw) or "x.ogg")
+
+    delivery._convert_to_opus(str(tmp_path / "chunk.mp3"))
+
+    assert calls and calls[0]["pad_tail"] is False
+
+
 def test_edge_telegram_converts_to_opus_voice(tmp_path, monkeypatch):
     out = tmp_path / "speech.mp3"
     opus = tmp_path / "speech.ogg"

@@ -18,7 +18,7 @@ def profile_install(tmp_path, monkeypatch):
     project_root = tmp_path / "checkout"
     (project_root / ".git").mkdir(parents=True)
     (hermes_home / "sessions").mkdir(parents=True)
-    (hermes_home / "config.yaml").write_text("default: true\n", encoding="utf-8")
+    (hermes_home / "config.yaml").write_text("model: {}\n", encoding="utf-8")
     (hermes_home / "sessions" / "default.json").write_text("default", encoding="utf-8")
 
     profiles = []

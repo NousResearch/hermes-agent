@@ -686,8 +686,11 @@ These modes are destructive; make a backup first.
 
 Every mode checks `HERMES_HOME` before it removes anything, and exits non-zero
 with the reason (nothing removed) when the directory is a filesystem root, your
-home folder or a folder above it, inside the installation directory, or has none
-of `config.yaml`, `state.db` or `auth.json`. `--data` leaves a small
+home folder or a folder above it, inside the installation directory, not a
+directory at all, or holds no Hermes state: a `config.yaml` Hermes wrote (or one
+with only keys Hermes reads; a project's own `config.yaml` does not count), a
+`state.db` database, an `auth.json` credential store, or the installer's
+`hermes-agent` checkout. `--data` leaves a small
 `.hermes-data-removed` file behind so a later `--full` or default uninstall still
 recognises the home it cleaned. `--full` also refuses a `HERMES_HOME`
 that is itself a symlink; point `HERMES_HOME` at the real directory instead. A

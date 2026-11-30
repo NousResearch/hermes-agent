@@ -20,6 +20,13 @@ def user_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # that alone must not make a directory a Hermes home.
     (user_home / "Pictures" / "SOUL.md").write_text("seeded", encoding="utf-8")
     (user_home / "Pictures" / "sessions").mkdir()
+    # A project with its own config.yaml and auth.json: the names alone are not Hermes's.
+    project_dir = user_home / "code" / "app"
+    (project_dir / "src").mkdir(parents=True)
+    (project_dir / "src" / "main.py").write_text("keep", encoding="utf-8")
+    (project_dir / "config.yaml").write_text("name: app\nversion: 2\n", encoding="utf-8")
+    (project_dir / "auth.json").write_text('{"token": "keep"}', encoding="utf-8")
+    (user_home / "notes.txt").write_text("keep", encoding="utf-8")
     hermes_home = user_home / ".hermes"
     hermes_home.mkdir()
     (hermes_home / "config.yaml").write_text("model: {}\n", encoding="utf-8")
@@ -44,6 +51,8 @@ _UNSAFE_HOMES = {
     "ancestor-of-home": lambda root, user, hermes: user.parent,
     "link-to-user-home": lambda root, user, hermes: _link(root / "hermes-link", user),
     "dir-without-hermes-marker": lambda root, user, hermes: user / "Pictures",
+    "project-with-its-own-config": lambda root, user, hermes: user / "code" / "app",
+    "regular-file": lambda root, user, hermes: user / "notes.txt",
     "linked-hermes-home": lambda root, user, hermes: _link(root / "linked-hermes", hermes),
 }
 
@@ -56,6 +65,9 @@ def test_uninstall_refuses_a_home_it_cannot_prove_is_hermes(user_tree, monkeypat
         pytest.skip("only the whole-tree wipe refuses a linked home; the other modes follow it")
     home = _UNSAFE_HOMES[case](root, user_home, hermes_home)
     monkeypatch.setenv("HERMES_HOME", str(home))
+    # Past the guard the real steps would reach this host's services: fail there instead.
+    for target in ("hermes_cli.uninstall._perform_uninstall", "hermes_cli.data_cleanup_holders.quiescent_home"):
+        monkeypatch.setattr(target, lambda *a, **k: pytest.fail("the guard let the uninstall start"))
     before = sorted(p.relative_to(root) for p in root.rglob("*"))
 
     with pytest.raises(SystemExit) as refused:

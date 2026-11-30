@@ -18,11 +18,65 @@ class DataRemovalPlan:
 
 # State Hermes writes on purpose. Launching any ``hermes`` command seeds SOUL.md and the
 # skeleton dirs into whatever HERMES_HOME names, and ``.env`` is common in project dirs,
-# so neither proves a directory is a Hermes home.
-_HOME_MARKERS = ("config.yaml", "state.db", "auth.json")
+# so neither proves a directory is a Hermes home. The marker names are common too (a project
+# keeps its own ``config.yaml``), so a marker must also carry Hermes's content.
 # Left by ``remove_data`` in the (already vetted) home it emptied: the markers are gone then,
 # and the follow-up code uninstall must still recognise the directory Hermes itself cleaned.
 _DATA_REMOVED_RECORD = ".hermes-data-removed"
+_SQLITE_MAGIC = b"SQLite format 3\x00"
+
+
+def _is_hermes_config(path: Path) -> bool:
+    """A config.yaml Hermes wrote (it always stamps ``_config_version``) or one holding only
+    keys Hermes reads: a project's own config.yaml carries keys of its own."""
+    import hermes_yaml as yaml
+
+    from hermes_cli.config_backend import read_config_doc
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+
+    try:
+        doc = read_config_doc(path)
+    except (OSError, ValueError, yaml.YAMLError):
+        return False  # an unreadable file proves nothing
+    doc = {} if doc is None else doc  # an empty file is Hermes's first-run state
+    return isinstance(doc, dict) and ("_config_version" in doc or set(doc) <= set(DEFAULT_CONFIG))
+
+
+def _is_hermes_auth_store(path: Path) -> bool:
+    import json
+
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(doc, dict) and isinstance(doc.get("providers"), dict)
+
+
+def _is_sqlite_file(path: Path) -> bool:
+    try:
+        with path.open("rb") as handle:
+            return handle.read(len(_SQLITE_MAGIC)) == _SQLITE_MAGIC
+    except OSError:
+        return False
+
+
+_MARKER_CHECKS = {
+    "config.yaml": _is_hermes_config,
+    "auth.json": _is_hermes_auth_store,
+    "state.db": _is_sqlite_file,
+    # The installer's checkout lives in the home it created (``plan_data_removal`` keeps it).
+    "hermes-agent/hermes_cli/__init__.py": lambda path: True,
+    _DATA_REMOVED_RECORD: lambda path: True,
+}
+
+
+def _hermes_marker(home: Path) -> str | None:
+    """The first marker file in ``home`` that carries Hermes's own content, else None."""
+    for name, carries_hermes_content in _MARKER_CHECKS.items():
+        path = home / name
+        if path.is_file() and carries_hermes_content(path):
+            return name
+    return None
 
 
 def _refuse_foreign_location(home: Path, project: Path) -> Path:
@@ -41,15 +95,17 @@ def guard_data_removal_home(home: Path, project: Path) -> Path:
     """Return the canonical home, or refuse a home whose removal reaches data Hermes does not own.
 
     Every uninstall entry point runs this before its first step: on top of
-    :func:`_refuse_foreign_location` it refuses an existing directory carrying no Hermes marker
-    file. :func:`plan_data_removal` applies only the location rule, so a caller that already
-    vetted the home can plan any directory under it.
+    :func:`_refuse_foreign_location` it refuses a path that is not a directory, and a
+    directory holding no marker file with Hermes's own content. :func:`plan_data_removal`
+    applies only the location rule, so a caller that already vetted the home can plan any
+    directory under it.
     """
     resolved_home = _refuse_foreign_location(home, project)
-    if resolved_home.is_dir() and not any(
-            (resolved_home / name).exists() for name in (*_HOME_MARKERS, _DATA_REMOVED_RECORD)):
+    if resolved_home.exists() and not resolved_home.is_dir():
+        raise ValueError(f"refusing to remove {resolved_home}: it is a file, not a Hermes home directory")
+    if resolved_home.is_dir() and _hermes_marker(resolved_home) is None:
         raise ValueError(
-            f"refusing to remove {resolved_home}: it has no {', '.join(_HOME_MARKERS)}, "
+            f"refusing to remove {resolved_home}: it has no Hermes config.yaml, state.db or auth.json, "
             "so it is not a Hermes home"
         )
     return resolved_home

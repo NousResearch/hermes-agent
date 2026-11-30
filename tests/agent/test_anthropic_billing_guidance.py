@@ -37,6 +37,18 @@ def test_anthropic_subscription_exhausted_guidance():
     assert "claude-opus-4-7" in msg
 
 
+def test_anthropic_api_key_billing_points_at_the_console_not_the_subscription():
+    """An API key has no subscription: its walls (credit balance, the monthly tier spend cap 429)
+    must not send the user to claude.ai's extra-usage page."""
+    msg = _billing_or_entitlement_message(
+        capability="model access", provider="anthropic", base_url="https://api.anthropic.com",
+        model="claude-opus-5-5", oauth=False,
+    )
+    assert "claude.ai/settings/usage" not in msg
+    assert "subscription" not in msg.lower()
+    assert "console.anthropic.com/settings/billing" in msg
+
+
 def test_non_anthropic_billing_guidance_unaffected():
     """A non-Anthropic provider keeps the generic billing guidance and does
     NOT get the Anthropic-specific claude.ai settings link."""

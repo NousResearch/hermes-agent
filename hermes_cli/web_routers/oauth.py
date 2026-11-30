@@ -384,7 +384,12 @@ def _provider_status(provider_id: str, status_fn) -> dict[str, Any]:
         entry = _PROVIDER_STATUS.get(provider_id)
         if entry is not None:
             getter, shape = entry
-            return shape(getattr(hauth, getter)())
+            getter_fn = getattr(hauth, getter)
+            if provider_id == "qwen-subscription":
+                # Read-only dashboard card, mirroring the CLI status (#68004): a GET the
+                # desktop polls must not redeem the rotating grant or write the shared file.
+                return shape(getter_fn(refresh=False))
+            return shape(getter_fn())
         # Catalog-derived providers (status_fn=None, no hand-written card) still
         # reflect real login state via the canonical slug-driven dispatcher, so
         # a new OAuth/account provider plugin never renders permanently logged-out.

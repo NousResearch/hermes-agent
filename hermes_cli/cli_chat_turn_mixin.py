@@ -51,8 +51,6 @@ class CLIChatTurnMixin:
     _last_turn_result = None
     # (turn, thread, owning agent, session_id) of an interrupted turn that outlived the post-interrupt wait.
     _abandoned_turn = None
-    # How long chat() polls an interrupted agent thread before it stops watching it.
-    _POST_INTERRUPT_WAIT_S = 10.0
 
     def _report_program_status(self, state: str, *, kind: str = "", message: str = "") -> None:
         """OSC 7501 Program Status report (idle/working/blocked/done/error) on an interactive terminal only."""
@@ -633,8 +631,7 @@ class CLIChatTurnMixin:
             # subprocess, persist). Poll instead of a blocking join so another
             # interrupt (Ctrl+C sets _should_exit) or a stuck agent can't freeze
             # us; the thread is daemon and dies on process exit regardless.
-            deadline = time.monotonic() + self._POST_INTERRUPT_WAIT_S
-            while time.monotonic() < deadline:
+            for _ in range(50):  # 50 * 0.2s = 10s max
                 agent_thread.join(timeout=0.2)
                 if not agent_thread.is_alive() or self._should_exit:
                     break
@@ -736,12 +733,16 @@ class CLIChatTurnMixin:
         make two turns on one ``AIAgent`` safe. The record and the old agent's interrupt flag stay
         as they are, so a later call waits again.
         """
-        from cli import logger
+        from cli import _DIM, _RST, _cprint, logger
         from agent.turn_facade_lease import LEASE_WAIT_SECONDS
 
         turn, agent_thread, owner, session_id = self._abandoned_turn
         if agent_thread.is_alive():
             logger.info("Waiting for interrupted agent thread %s to stop before the next turn", agent_thread.ident)
+            # Input stays live meanwhile: Ctrl+C hard-stops the old turn (that also cancels a shielded
+            # compression), a second Ctrl+C exits.
+            _cprint(f"  {_DIM}⏳ Waiting for the interrupted turn to stop before sending your message "
+                    f"(Ctrl+C stops it now)...{_RST}")
             deadline = time.monotonic() + LEASE_WAIT_SECONDS
             while agent_thread.is_alive() and not self._should_exit and time.monotonic() < deadline:
                 agent_thread.join(timeout=0.2)
@@ -749,6 +750,7 @@ class CLIChatTurnMixin:
                 if self.agent is owner:
                     logger.warning("Interrupted agent thread %s is still running; the next message waits for it",
                                    agent_thread.ident)
+                    _cprint(f"  {_DIM}The interrupted turn is still running; your message stays queued.{_RST}")
                     return False
                 # The CLI already dropped that agent (a model or route change rebuilds it), so the
                 # next turn runs on a different AIAgent and the old worker no longer blocks it.

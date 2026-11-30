@@ -163,3 +163,16 @@ def test_pack_refuses_a_broken_pyc_before_removing_the_loose_package(tmp_path: P
     assert (site / "lark_oapi-1.7.5.dist-info" / "METADATA").is_file()
     assert not (site / "lark_oapi.hpkg").exists()
     assert not (site / hpkg_packages.HPKG_PTH_NAME).exists()
+
+
+def test_pack_probe_ignores_the_builders_pythonpath(tmp_path: Path, monkeypatch):
+    """stage_native() hands prepare the builder's PYTHONPATH; the staged import probe judges
+    the staged site alone, so a loose lark_oapi on that path can't stand in for the archive."""
+    from scripts.bundles import hpkg_packages
+
+    shadow = tmp_path / "builder-path" / "lark_oapi"
+    shadow.mkdir(parents=True)
+    (shadow / "__init__.py").write_text("", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(shadow.parent))
+    site = _make_baked_lark_site(tmp_path / "staged")
+    assert hpkg_packages.pack_site_package_hpkg(site, "lark_oapi", Path(sys.executable)) is not None

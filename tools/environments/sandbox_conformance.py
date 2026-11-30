@@ -496,7 +496,7 @@ def check_oversized_results_stay_in_sandbox(provider: RecordingSandboxProvider, 
     """An oversized tool result of A is written straight into A's sandbox (never this host's
     spillover directory, never another agent's sandbox), under a name carrying A's identity; with no
     sandbox of its own it is truncated inline instead."""
-    from tools.tool_result_storage import get_spillover_dir, maybe_persist_tool_result
+    from tools.results import get_spillover_dir, maybe_persist_tool_result
     secret = f"RESULT-{_marker(a)}"
     spill = get_spillover_dir()
     before = set(spill.iterdir()) if spill.is_dir() else set()

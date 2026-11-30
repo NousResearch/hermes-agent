@@ -27,6 +27,9 @@ MOVES: dict[str, str] = {
     "tools.interrupt": "tools.context",
     "tools.hosted_tool_policy": "tools.context",
     "tools.thread_context": "tools.context",
+    # tools/results.py holds five old modules; releases reach these two. The largest comes first.
+    "tools.tool_result_storage": "tools.results",
+    "tools.tool_output_limits": "tools.results",
     # Pinned catalog plugins import these (plugin guide § Moved modules kept for pinned catalog plugins).
     "tools.browser_session_cdp": "browser.session_cdp",
     "tools.browser_session_lifecycle": "browser.session_lifecycle",

@@ -87,3 +87,21 @@ def test_recording_uses_the_live_transcript_and_falls_back_to_the_file(tmp_path,
     voice_mode._park_live_session(failed_wav, _Session({"success": False, "transcript": "", "error": "socket"}))
     assert voice_mode.transcribe_recording(failed_wav)["transcript"] == "from file"
     assert uploads == [failed_wav]
+
+
+def test_streaming_available_loads_plugins_before_looking_up_a_plugin_provider(monkeypatch):
+    # A process that has not loaded plugins yet (e.g. the dashboard answering
+    # /api/audio/voice-config) must still find a streaming-capable plugin STT provider.
+    registered = {}
+
+    class _Provider:
+        streaming_capable = True
+
+    def discover(force=False):
+        registered["local-stt"] = _Provider()
+
+    monkeypatch.setattr("hermes_cli.plugins._ensure_plugins_discovered", discover)
+    monkeypatch.setattr("agent.transcription_registry.get_provider", registered.get)
+    monkeypatch.setattr("tools.transcription_tools._get_provider", lambda cfg: "local-stt")
+
+    assert ts.streaming_available({"provider": "local-stt", "streaming": True}) is True

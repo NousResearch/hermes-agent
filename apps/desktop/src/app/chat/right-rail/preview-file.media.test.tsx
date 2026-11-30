@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { setSessionOwnerResolver } from '@/api/client'
@@ -75,5 +75,31 @@ describe('MediaFilePreview playback', () => {
       expect.objectContaining({ path: '/workspace/out/take.wav', profile: 'coder', sessionId: 'sess-docker' })
     )
     setSessionOwnerResolver(null)
+  })
+
+  it('mints a fresh stream ticket when one expires after the clip loaded', async () => {
+    // Webapp/remote tickets expire: a later seek errors on the old URL. The transcript player
+    // re-resolves and resumes; the rail used to drop to the failure screen instead.
+    let ticket = 0
+    const getGatewayFileStreamUrl = vi.fn(async () => `hermes-media://ticket/t${++ticket}`)
+    window.hermesDesktop = { getGatewayFileStreamUrl } as never
+
+    const { container } = render(
+      <MediaFilePreview kind="video" reloadKey={0} sessionId="sess-remote" target={mediaTarget('/srv/out/clip.mp4', 'video')} />
+    )
+
+    const video = await waitFor(() => {
+      const element = container.querySelector('video')
+
+      expect(element?.getAttribute('src')).toBe('hermes-media://ticket/t1')
+
+      return element!
+    })
+
+    fireEvent.loadedMetadata(video)
+    fireEvent.error(video)
+
+    await waitFor(() => expect(container.querySelector('video')?.getAttribute('src')).toBe('hermes-media://ticket/t2'))
+    expect(screen.queryByText(/couldn't load/i)).toBeNull()
   })
 })

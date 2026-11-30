@@ -22,6 +22,7 @@ import { chunkTextLines, useFixedRowWindow } from '@/components/chat/fixed-row-w
 import { LazyShiki as ShikiHighlighter } from '@/components/chat/shiki-highlighter'
 import { PageLoader } from '@/components/page-loader'
 import { Tip } from '@/components/ui/tooltip'
+import { useMediaPlaybackSrc, useOpenMediaFile } from '@/hooks/use-media-playback-src'
 import { translateNow, useI18n } from '@/i18n'
 import {
   desktopFileDiff,
@@ -33,14 +34,13 @@ import {
   readDesktopFileText,
   writeDesktopFileText
 } from '@/lib/desktop-fs'
-import { ExternalLink, openExternalLink } from '@/lib/external-link'
+import { ExternalLink } from '@/lib/external-link'
 import { Check, Pencil, X } from '@/lib/icons'
 import { createMemoizedMathPlugin } from '@/lib/katex-memo'
 import { isComposerChord } from '@/lib/keybinds/chords'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { shikiLanguageForFilename } from '@/lib/markdown-code'
 import { normalizeFilePreviewMath } from '@/lib/markdown-preprocess'
-import { mediaExternalUrl, resolveMediaPlaybackSrc } from '@/lib/media'
 import {
   decodeHashFragment,
   noteDirectory,
@@ -744,15 +744,14 @@ export type PreviewViewMode = 'diff' | 'rendered' | 'source'
 /**
  * Plays an audio or video file in the preview rail.
  *
- * The source goes through `resolveMediaPlaybackSrc`, NOT a data URL: it yields
- * the `hermes-media://stream/…` protocol, which serves the file with Range
- * support so the scrubber can seek and playback does not load the whole file
- * into memory. Against a remote gateway the same helper proxies the bytes
- * through the connection's own auth.
+ * The source comes from `useMediaPlaybackSrc`, the transcript player's hook, given the tab's own
+ * session: a Range-capable `hermes-media://stream/…` source locally (seekable, never the whole file in
+ * memory), a proxied stream through the connection's auth remotely, and a fresh ticket with the
+ * position restored when an expired one errors on a later seek. The fallback button is the
+ * transcript's too (`useOpenMediaFile`).
  *
- * `reloadKey` is the preview watch's change counter: when the file is rewritten
- * in place the source is re-resolved and the <audio> element remounted, since an
- * unchanged `src` string would never make Chromium re-request the bytes.
+ * `reloadKey` is the preview watch's change counter: when the file is rewritten in place the element
+ * is remounted, since an unchanged `src` string would never make Chromium re-request the bytes.
  */
 function MediaPreviewPlayer({
   filePath,
@@ -768,96 +767,55 @@ function MediaPreviewPlayer({
   sessionId?: string
 }) {
   const { t } = useI18n()
+  const { failed, onError, onLoadedMetadata, src } = useMediaPlaybackSrc(filePath, sessionId)
+  const { open, openFailed } = useOpenMediaFile(filePath, sessionId)
 
-  const [player, setPlayer] = useState<{ src: string; status: 'failed' | 'loading' | 'ready' }>({
-    src: '',
-    status: 'loading'
-  })
-
-  useEffect(() => {
-    let active = true
-    let objectUrl = ''
-
-    setPlayer({ src: '', status: 'loading' })
-
-    // The tab's session goes with the stream: a Docker agent's /workspace clip lives in that
-    // session's sandbox, as the text reads below already route it.
-    void resolveMediaPlaybackSrc(filePath, undefined, sessionId)
-      .then(src => {
-        if (src.startsWith('blob:')) {
-          objectUrl = src
-        }
-
-        if (active) {
-          setPlayer(src ? { src, status: 'ready' } : { src: '', status: 'failed' })
-        } else if (objectUrl) {
-          URL.revokeObjectURL(objectUrl)
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setPlayer({ src: '', status: 'failed' })
-        }
-      })
-
-    return () => {
-      active = false
-
-      if (objectUrl) {
-        URL.revokeObjectURL(objectUrl)
-      }
-    }
-  }, [filePath, reloadKey, sessionId])
-
-  // Resolving the source is async, so the first commit is always `loading`;
-  // only a rejected resolve or an <audio> error counts as a failure.
-  if (player.status === 'loading') {
-    return <PageLoader label={t.preview.loading} />
-  }
-
-  // The bridge can be absent (older Electron main, or a non-desktop host);
-  // resolveMediaPlaybackSrc then returns a plain file:// path, which the app
-  // origin cannot load. Fail visibly with a way out rather than an inert player.
-  if (player.status === 'failed') {
+  // The bridge can be absent (older Electron main, or a non-desktop host), or the stream can fail
+  // for good. Fail visibly with a way out rather than an inert player.
+  if (failed) {
     return (
       <div className="grid max-w-sm justify-items-center gap-3 text-center">
         <div className="truncate text-sm font-medium text-foreground">{label}</div>
-        <div className="text-xs leading-relaxed text-muted-foreground">{kind === 'video' ? t.preview.videoUnavailable : t.preview.audioUnavailable}</div>
+        <div className="text-xs leading-relaxed text-muted-foreground">
+          {kind === 'video' ? t.preview.videoUnavailable : t.preview.audioUnavailable}
+        </div>
         <button
           className="rounded-full border border-border bg-background px-3.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
-          onClick={() => openExternalLink(mediaExternalUrl(filePath))}
+          onClick={open}
           type="button"
         >
           {t.preview.openInExternal}
         </button>
+        {openFailed && <div className="text-xs text-muted-foreground">{t.fileMenu.downloadFailed}</div>}
       </div>
     )
   }
 
-  if (kind === 'video') {
-    return (
-      <video
-        className="block max-h-full max-w-full rounded-lg bg-black"
-        controls
-        key={reloadKey}
-        onError={() => setPlayer({ src: '', status: 'failed' })}
-        preload="metadata"
-        src={player.src}
-      />
-    )
+  // Resolving the source is async: until it lands, a loader rather than an empty player.
+  if (!src) {
+    return <PageLoader label={t.preview.loading} />
   }
 
-  return (
+  const Player = kind === 'video' ? 'video' : 'audio'
+
+  const player = (
+    <Player
+      className={kind === 'video' ? 'block max-h-full max-w-full rounded-lg bg-black' : 'block w-full'}
+      controls
+      key={reloadKey}
+      onError={onError}
+      onLoadedMetadata={onLoadedMetadata}
+      preload="metadata"
+      src={src}
+    />
+  )
+
+  return kind === 'video' ? (
+    player
+  ) : (
     <div className="w-full max-w-md rounded-xl border border-(--ui-stroke-tertiary) bg-muted/35 p-3">
       <div className="mb-2 truncate text-xs font-medium text-muted-foreground">{label}</div>
-      <audio
-        className="block w-full"
-        controls
-        key={reloadKey}
-        onError={() => setPlayer({ src: '', status: 'failed' })}
-        preload="metadata"
-        src={player.src}
-      />
+      {player}
     </div>
   )
 }

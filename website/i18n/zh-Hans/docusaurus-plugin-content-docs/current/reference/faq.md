@@ -569,7 +569,7 @@ mcp_servers:
 - 确保服务器响应 `tools/list` RPC 方法
 - 检查该服务器下的 `tools.include`、`tools.exclude`、`tools.resources`、`tools.prompts` 或 `enabled` 设置
 - 请注意，资源/prompt 工具仅在会话实际支持相应能力时才会注册
-- 更改配置后使用 `/reload-mcp`
+- 更改配置后使用 `/reload mcp`
 
 ```bash
 # 验证 MCP 服务器已配置

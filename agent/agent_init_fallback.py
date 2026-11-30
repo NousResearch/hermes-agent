@@ -90,6 +90,17 @@ def walk_init_fallback_chain(agent, fallback_model) -> InitFallbackPick:
     return InitFallbackPick(refused=tuple(refused))
 
 
+def bind_init_fallback_runtime(agent) -> None:
+    """Route state an init-time fallback owes its rung once the client is built, as the per-turn
+    switch (``route_binding.bind_route_entry``) does: the credential pool follows the rung, so
+    401/429 recovery never rotates the unreachable primary's accounts, and prompt caching is
+    decided for the rung, not the primary ``_init_prompt_cache_config`` saw (a Claude rung behind
+    a Codex primary otherwise runs uncached). ``_cache_disabled`` still wins."""
+    from agent.chat_completion_helpers import _rebind_fallback_credential_pool
+    _rebind_fallback_credential_pool(agent, agent.provider, agent.model)
+    agent._use_prompt_caching, agent._use_native_cache_layout = agent._anthropic_prompt_cache_policy()
+
+
 def recompute_init_fallback_api_mode(agent, fb_client) -> None:
     """Give an init-time fallback its own api_mode instead of the unreachable primary's.
 

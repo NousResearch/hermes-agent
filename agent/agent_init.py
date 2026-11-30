@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse, urlunparse
 
 from agent.context_compressor import ContextCompressor
-from agent.agent_init_fallback import _init_fallback_chain, walk_init_fallback_chain
+from agent.agent_init_fallback import bind_init_fallback_runtime, _init_fallback_chain, walk_init_fallback_chain
 from agent.agent_init_params import _CALLBACK_PARAMS, _GATEWAY_IDENTITY_PARAMS, _PASSTHROUGH_PARAMS
 from agent.agent_runtime_helpers import _ra
 from agent.iteration_budget import IterationBudget, normalize_budget_warning_ratio
@@ -918,6 +918,8 @@ def _build_client(agent, api_key, base_url, fallback_model):
         _init_bedrock_client(agent, base_url)
     else:
         _init_openai_client(agent, api_key, base_url, fallback_model, _provider_timeout)
+    if getattr(agent, "_fallback_activated", False):  # set only by the init-time chain walk
+        bind_init_fallback_runtime(agent)
 
 
 def _lazy_headers(module: str, name: str, pass_key: bool = False, pass_base: bool = False):

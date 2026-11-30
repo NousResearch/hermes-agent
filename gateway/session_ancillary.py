@@ -238,8 +238,14 @@ async def read(connection, ref, params, *, kind):
     # event lock, which every streamed token takes too, reads state.db (compression lineage, local
     # receipt, control meta) and the process registry under its lock. Clients poll these every 1-5 s per
     # open session, so on the loop they were a large share of loop time with many sessions running.
-    return await asyncio.to_thread(locked_projection, authority, authority.sessions[ref.session_id], ref,
-                                   partial(_project, authority, ref, params, kind))
+    live = authority.sessions[ref.session_id]
+
+    def project():
+        # The lineage walk reads state.db, so it runs BEFORE the event lock: ``approval.pending`` takes that
+        # lock on the loop, and a slow read under it would stall every chat.
+        lineage = _process_lineage(authority, ref, live) if kind == 'processes' else frozenset()
+        return locked_projection(authority, live, ref, partial(_project, authority, ref, params, kind, lineage))
+    return await asyncio.to_thread(project)
 
 
 def locked_projection(authority, live, ref, project):
@@ -257,7 +263,7 @@ def locked_projection(authority, live, ref, project):
             raise
 
 
-def _project(authority, ref, params, kind):
+def _project(authority, ref, params, kind, lineage=frozenset()):
     if kind == 'control':
         # Persisted per session id, never the route's live objects: readable after a messaging
         # route moved on to another conversation.
@@ -268,29 +274,34 @@ def _project(authority, ref, params, kind):
         return {'subagents': [subagent_row(record) for record in records], 'delegations': []}
     if kind == 'tail':
         return subagent_tail(records, params['subagent_id'])
-    return {'processes': process_snapshot(authority, ref, agent, records)}
+    return {'processes': process_snapshot(authority, ref, agent, records, lineage)}
 
 
 async def _owned_targets(connection, ref, params, *, select):
     """``(registry, ids)``: the session's own processes (what ``process.list`` shows) that
     ``select(process)`` keeps; ``(None, [])`` when no process was ever registered here. Off the loop
-    like ``read``: the ownership walk reads state.db under the session's event lock."""
+    like ``read``, with the state.db lineage walk outside the session's event lock."""
     authority = connection.authority
     if ref.session_id not in authority.sessions:
         raise AuthorityRefusal('not_found')
     authorize(connection, ref, params, 'session:control')
 
-    def targets():
+    live = authority.sessions[ref.session_id]
+
+    def targets(lineage):
         _require_current_route(authority, ref)
         agent, records = _owner_objects(authority, ref)
         module = sys.modules.get('tools.process_registry')
         if module is None:
             return None, []
         registry = module.process_registry
-        keys, owners = _ownership(authority, ref, agent, records)
+        keys, owners = _ownership(authority, ref, agent, records, lineage)
         with registry._lock:
             return registry, [p.id for p in _owned_locked(registry, keys, owners) if select(p)]
-    return await asyncio.to_thread(locked_projection, authority, authority.sessions[ref.session_id], ref, targets)
+
+    def lookup():
+        return locked_projection(authority, live, ref, partial(targets, _process_lineage(authority, ref, live)))
+    return await asyncio.to_thread(lookup)
 
 
 async def kill_process(connection, ref, params):
@@ -638,14 +649,23 @@ def subagent_tail(records, subagent_id):
     return {**result, 'available': True, 'text': text, 'truncated': size > _TAIL_BYTES}
 
 
-def _ownership(authority, ref, agent, records):
-    """``(routing keys, owners)`` a registry process must match to belong to this session: its
-    routing key AND an owner among the session, its agent and its subagents. The session is its
-    compression lineage, as ``subagent.list`` reads it: a process names the stored id it was spawned
-    under, so a rotating compression would otherwise hide every process started before it."""
+def _process_lineage(authority, ref, live):
+    """The session's compression lineage (``_compression_lineage``, as ``subagent.list`` reads it): a
+    process names the stored id it was spawned under, so a rotating compression would otherwise hide every
+    process started before it. Read without the event lock; a session popped meanwhile is not_found."""
     from gateway.session_persistence import authority_persistence
-    target = physical_target(authority, ref)
-    lineage = _compression_lineage(authority_persistence(authority), target)
+    try:
+        target = physical_target(authority, ref)
+    except KeyError:
+        if authority.sessions.get(ref.session_id) is not live:
+            raise AuthorityRefusal('not_found') from None
+        raise
+    return _compression_lineage(authority_persistence(authority), target)
+
+
+def _ownership(authority, ref, agent, records, lineage):
+    """``(routing keys, owners)`` a registry process must match to belong to this session: its
+    routing key AND an owner among the session's compression *lineage*, its agent and its subagents."""
     keys, owners = {authority.sessions[ref.session_id].route, *lineage}, set(lineage)
     if agent is not None:
         owners.add(getattr(agent, 'session_id', None))
@@ -662,12 +682,12 @@ def _owned_locked(registry, keys, owners):
             if p.session_key in keys and (p.owner_task_id or p.task_id) in owners]
 
 
-def process_snapshot(authority, ref, agent, records):
+def process_snapshot(authority, ref, agent, records, lineage):
     module = sys.modules.get('tools.process_registry')
     if module is None:
         return []
     registry = module.process_registry
-    keys, owners = _ownership(authority, ref, agent, records)
+    keys, owners = _ownership(authority, ref, agent, records, lineage)
     # Keep ownership and output together.
     with registry._lock:
         return [{'session_id': p.id, 'command': p.command[:200],

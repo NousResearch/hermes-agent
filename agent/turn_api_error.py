@@ -310,10 +310,18 @@ def settle_unrecovered_error(
         classified.reason == FailoverReason.reasoning_mandatory
         and getattr(_retry, "reasoning_mandatory_retry_visit", None) == route_visit(agent)
     )
+    # Same shape for multimodal/dict tool-content 400/422: if the one-shot strip ran (or found
+    # no image parts to strip), re-sending the identical payload ``max_retries`` times changes
+    # nothing — treat it as a client error and try fallback immediately (#160702).
+    multimodal_tool_content_spent = (
+        classified.reason == FailoverReason.multimodal_tool_content_unsupported
+        and bool(getattr(_retry, "multimodal_tool_content_retry_attempted", False))
+    )
     is_client_error = (
         is_local_validation_error
         or shrink_spent
         or reasoning_spent
+        or multimodal_tool_content_spent
         or (
             not classified.retryable
             and not classified.should_compress
@@ -349,7 +357,7 @@ def settle_unrecovered_error(
         # the cascade. An UNCLASSIFIED local ValueError/TypeError keeps its historical fallback;
         # a recognised verdict that opts out wins even when the exception is a ValueError subclass.
         _unclassified_local = is_local_validation_error and classified.reason == FailoverReason.unknown
-        if classified.should_fallback or _unclassified_local or shrink_spent or reasoning_spent:
+        if classified.should_fallback or _unclassified_local or shrink_spent or reasoning_spent or multimodal_tool_content_spent:
             # Announce the fallback only when a chain exists, else "trying fallback..." lies
             # before a silent abort.
             if agent._has_pending_fallback():

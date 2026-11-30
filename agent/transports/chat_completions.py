@@ -385,6 +385,24 @@ def _mistral_tool_id(key: str) -> str:
     return "".join(chars)
 
 
+def _serialize_tool_content(content: Any) -> Any:
+    """Coerce non-list, non-str ``role == "tool"`` content into a wire-safe JSON string.
+
+    ``list`` content is preserved for OpenAI multimodal image parts and prompt-cache
+    ``cache_control`` text parts; ``None`` maps to ``""``; ``_multimodal`` envelopes
+    unwrap to their part list (or ``text_summary``); everything else serializes to a
+    compact, key-sorted JSON string for prefix-cache stability.
+    """
+    if isinstance(content, dict) and content.get("_multimodal") is True and isinstance(content.get("content"), list):
+        return content["content"] or str(content.get("text_summary") or "")
+    if content is None:
+        return ""
+    try:
+        return json.dumps(content, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+    except (TypeError, ValueError):
+        return str(content)
+
+
 def _sanitize_message(
     msg: Any, strip_extra_content: bool, strip_reasoning: frozenset = frozenset(),
     native_reasoning_details_type: str | None = None, *, mistral_tool_ids: bool = False,
@@ -424,6 +442,10 @@ def _sanitize_message(
     if msg.get("role") == "tool" and "name" in msg:
         strip_keys.append("name")
     out_msg = {k: v for k, v in msg.items() if k not in strip_keys}
+    content_normalized = False
+    if msg.get("role") == "tool" and not isinstance(msg.get("content"), (str, list)):
+        out_msg["content"] = _serialize_tool_content(msg.get("content"))
+        content_normalized = True
     remapped = False
     if mistral_tool_ids and msg.get("role") == "tool":
         result_key = coalesce_tool_call_id({"id": msg.get("tool_call_id")})
@@ -456,7 +478,7 @@ def _sanitize_message(
                     copied_tool_calls[tc_idx]["id"] = mapped
         if copied_tool_calls is not None:
             out_msg["tool_calls"] = copied_tool_calls
-    return out_msg if strip_keys or remapped or copied_tool_calls is not None else None
+    return out_msg if strip_keys or remapped or copied_tool_calls is not None or content_normalized else None
 
 
 class ChatCompletionsTransport(ProviderTransport):

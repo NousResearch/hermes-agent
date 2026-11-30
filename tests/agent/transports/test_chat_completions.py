@@ -991,3 +991,77 @@ class TestPromptCacheKeyCapability:
             request_overrides={"prompt_cache_key": "   "},
         )
         assert "prompt_cache_key" not in kwargs
+
+
+class TestToolContentNormalization:
+    """Regression tests for #160702: dict/non-string tool content on Chat Completions wire."""
+
+    def test_convert_messages_serializes_dict_tool_content_without_mutating_history(self, transport):
+        """Minimal tool message with dict content (and no stripped keys) must serialize to compact
+        sorted JSON on the wire copy while leaving stored history untouched."""
+        raw_dict = {"output": "service healthy", "success": True}
+        msgs = [
+            {"role": "user", "content": "check"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "status", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "call_1", "content": raw_dict},
+        ]
+
+        wire = transport.convert_messages(msgs)
+
+        assert wire[2]["content"] == '{"output":"service healthy","success":true}'
+        assert isinstance(msgs[2]["content"], dict)
+        assert msgs[2]["content"] == {"output": "service healthy", "success": True}
+
+    def test_convert_messages_preserves_list_and_normalizes_none_scalars_and_unserializable(self, transport):
+        """Legitimate content-part lists (multimodal / cache_control) stay lists; None, missing content,
+        empty dict, falsy scalars, and non-JSON values become valid strings."""
+        from pathlib import Path
+
+        list_parts = [
+            {"type": "text", "text": "see screenshot", "cache_control": {"type": "ephemeral"}},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+        ]
+        msgs = [
+            {"role": "tool", "tool_call_id": "c_list", "content": list_parts},
+            {"role": "tool", "tool_call_id": "c_none", "content": None},
+            {"role": "tool", "tool_call_id": "c_missing"},
+            {"role": "tool", "tool_call_id": "c_empty", "content": {}},
+            {"role": "tool", "tool_call_id": "c_zero", "content": 0},
+            {"role": "tool", "tool_call_id": "c_false", "content": False},
+            {"role": "tool", "tool_call_id": "c_int", "content": 42},
+            {"role": "tool", "tool_call_id": "c_path", "content": {"path": Path("foo/bar"), "ok": True}},
+        ]
+
+        wire = transport.convert_messages(msgs)
+
+        assert wire[0]["content"] is list_parts
+        assert wire[1]["content"] == ""
+        assert wire[2]["content"] == ""
+        assert wire[3]["content"] == "{}"
+        assert wire[4]["content"] == "0"
+        assert wire[5]["content"] == "false"
+        assert wire[6]["content"] == "42"
+        assert json.loads(wire[7]["content"]) == {"ok": True, "path": str(Path("foo/bar"))}
+
+    def test_convert_messages_returns_input_identity_when_tool_content_already_str(self, transport):
+        msgs = [
+            {"role": "user", "content": "hi"},
+            {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+        ]
+        assert transport.convert_messages(msgs) is msgs
+
+    def test_build_kwargs_with_qwen_profile_wraps_serialized_dict_tool_content(self, transport):
+        profile = get_provider_profile("qwen-oauth")
+        msgs = [
+            {"role": "user", "content": "check"},
+            {"role": "tool", "tool_call_id": "call_1", "content": {"success": True, "output": "ok"}},
+        ]
+
+        kwargs = transport.build_kwargs(
+            model="qwen3-coder",
+            messages=msgs,
+            provider_profile=profile,
+            provider_name="qwen-oauth",
+        )
+
+        assert kwargs["messages"][1]["content"] == [{"type": "text", "text": '{"output":"ok","success":true}'}]

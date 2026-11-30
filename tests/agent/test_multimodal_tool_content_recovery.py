@@ -245,3 +245,103 @@ class TestOpenCodeGoProactiveToolResultDowngrade:
         assert isinstance(out, str)
         assert "data:image" not in out
         assert "image_url" not in out
+
+
+class TestSpentMultimodalToolContentFallsBack:
+    """When ``multimodal_tool_content_unsupported`` (including 422 ``messages.N.tool.content.str``)
+    already spent its one-shot recovery attempt without fixing the payload, ``settle_unrecovered_error``
+    must trigger fallback immediately instead of retrying the identical request ``max_retries`` times.
+    """
+
+    class _Agent:
+        log_prefix = ""
+        verbose = False
+        provider = "custom"
+        _fallback_chain = [object()]
+        _fallback_index = 0
+        _credential_pool = None
+
+        def __init__(self):
+            self.activated = []
+
+        def _has_pending_fallback(self):
+            return True
+
+        def _try_activate_fallback(self, **kwargs):
+            self.activated.append(True)
+            return True
+
+        def _summarize_api_error(self, error):
+            return str(error)
+
+        def __getattr__(self, name):
+            return lambda *args, **kwargs: None
+
+    def _settle(self, *, retry_attempted: bool):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        import agent.conversation_loop
+        from agent.turn_api_error import settle_unrecovered_error
+
+        agent = self._Agent()
+        err = _FakeApiError(
+            status_code=422,
+            message="Upstream request failed: [invalid_request_error] Input should be a valid string",
+            body={
+                "error": {
+                    "param": "messages.3.tool.content.str",
+                    "type": "invalid_request_error",
+                    "message": "Upstream request failed: [invalid_request_error] Input should be a valid string",
+                }
+            },
+        )
+        retry = SimpleNamespace(
+            multimodal_tool_content_retry_attempted=retry_attempted,
+            image_shrink_retry_attempted=False,
+            provider_stale_refresh_attempted=False,
+            primary_recovery_attempted=False,
+            restart_with_redirected_messages=False,
+        )
+        classified = classify_api_error(err, provider="custom", model="strict-model")
+        assert classified.reason == FailoverReason.multimodal_tool_content_unsupported
+        with patch("agent.conversation_loop._credential_refresh_profile", lambda a: None), patch(
+            "agent.conversation_loop._arm_fallback_restart", lambda agent, msgs, prompt, retry: prompt
+        ), patch("agent.turn_api_error.compute_error_backoff", lambda *a, **k: 0), patch(
+            "agent.turn_api_error.interruptible_backoff_sleep", lambda *a, **k: None
+        ):
+            verdict = settle_unrecovered_error(
+                agent,
+                api_error=err,
+                classified=classified,
+                _retry=retry,
+                status_code=422,
+                error_msg=str(err),
+                is_context_length_error=False,
+                is_rate_limited=False,
+                _is_zai_coding_overload=False,
+                _provider="custom",
+                _base="https://example.invalid/v1",
+                _model="strict-model",
+                messages=[],
+                api_messages=[],
+                api_kwargs={},
+                active_system_prompt="",
+                conversation_history=None,
+                approx_tokens=10,
+                retry_count=0,
+                max_retries=3,
+                compression_attempts=0,
+                api_call_count=1,
+            )
+        return agent, verdict
+
+    def test_spent_multimodal_tool_content_falls_back_instead_of_retrying(self):
+        agent, verdict = self._settle(retry_attempted=True)
+        assert verdict.action == "break"
+        assert agent.activated == [True]
+
+    def test_unspent_multimodal_tool_content_stays_retryable_for_first_recovery(self):
+        agent, verdict = self._settle(retry_attempted=False)
+        assert verdict.action == "fallthrough"
+        assert agent.activated == []

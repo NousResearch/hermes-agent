@@ -85,3 +85,39 @@ class TestResolvePathUsesProfileHome:
 
         assert str(profile_home) in str(resolved)
         assert str(process_home) not in str(resolved)
+
+
+class TestContainerTildeUsesBackendHome:
+    """A non-hosted container expands ``~`` inside the container, not on this host."""
+
+    def test_live_backend_home_is_not_joined_under_the_container_cwd(self, monkeypatch):
+        from types import SimpleNamespace
+
+        host_home = r"C:\Users\Admin"
+        env = SimpleNamespace(_remote_home="/home/sandbox")
+        monkeypatch.setattr(ft, "_uses_container_paths", lambda task_id="default": True)
+        monkeypatch.setattr(ft, "_authoritative_workspace_root", lambda task_id="default": "/workspace")
+        monkeypatch.setattr("tools.environments.sandbox_scope.hosted_scope", lambda: None)
+        monkeypatch.setattr("tools.terminal_tool_lifecycle.get_active_env", lambda task_id: env)
+        monkeypatch.setattr("hermes_constants.get_subprocess_home", lambda: host_home)
+
+        resolved = str(ft._resolve_path_for_task("~/notes.txt", task_id="task"))
+
+        assert resolved == "/home/sandbox/notes.txt"
+        assert "C:" not in resolved
+        assert not resolved.startswith("/workspace/")
+
+    def test_docker_without_a_live_env_uses_the_image_home(self, monkeypatch):
+        host_home = r"C:\Users\Admin"
+        monkeypatch.setattr(ft, "_uses_container_paths", lambda task_id="default": True)
+        monkeypatch.setattr(ft, "_terminal_env_type_for_task", lambda task_id="default": "docker")
+        monkeypatch.setattr(ft, "_authoritative_workspace_root", lambda task_id="default": "/workspace")
+        monkeypatch.setattr("tools.environments.sandbox_scope.hosted_scope", lambda: None)
+        monkeypatch.setattr("tools.terminal_tool_lifecycle.get_active_env", lambda task_id: None)
+        monkeypatch.setattr("hermes_constants.get_subprocess_home", lambda: host_home)
+
+        resolved = str(ft._resolve_path_for_task("~/notes.txt", task_id="task"))
+
+        assert resolved == "/root/notes.txt"
+        assert "C:" not in resolved
+        assert not resolved.startswith("/workspace/")

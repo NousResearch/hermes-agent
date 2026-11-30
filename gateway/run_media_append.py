@@ -84,11 +84,10 @@ def _collect_auto_append_media_tags(
         if tool_name not in _AUTO_APPEND_MEDIA_TOOL_NAMES:
             continue
         content = str(msg.get("content") or "")
-        # JSON-payload producers emit a path field, not a MEDIA: tag; the field wins even when other
-        # result text (the echoed prompt) contains "MEDIA:", so a prompt can neither hide nor forge one.
-        json_paths = _json_payload_media_paths(tool_name, content)
-        if json_paths:
-            path = next((path for path in json_paths
+        # JSON-payload producers deliver only a successful result's path field. Their text also echoes the
+        # prompt, so a "MEDIA:" there (even on a failed call) can neither hide nor forge an attachment.
+        if tool_name in _JSON_MEDIA_TOOL_PATH_FIELDS:
+            path = next((path for path in _json_payload_media_paths(tool_name, content)
                          if _JSON_MEDIA_PATH_RE.fullmatch(path) and path not in history_media_paths), "")
             if path:
                 media_tags.append(f"MEDIA:{path}")
@@ -129,8 +128,11 @@ def _collect_history_media_paths(agent_history: list[dict[str, Any]]) -> set:
             continue
         content = str(msg.get("content", "") or "")
         if role != "assistant":
-            cid = str(msg.get("tool_call_id") or msg.get("call_id") or "")
-            paths.update(_json_payload_media_paths(tool_name_by_call_id.get(cid), content)[:1])
+            tool_name = tool_name_by_call_id.get(str(msg.get("tool_call_id") or msg.get("call_id") or ""))
+            if tool_name in _JSON_MEDIA_TOOL_PATH_FIELDS:
+                # Same structured-only rule as delivery: an echoed prompt path was never sent.
+                paths.update(_json_payload_media_paths(tool_name, content)[:1])
+                continue
         if "MEDIA:" in content:
             _add_text_media_paths(content)
     return paths

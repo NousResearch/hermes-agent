@@ -56,3 +56,19 @@ def test_earlier_video_is_not_resent_when_compression_forces_a_full_rescan():
     reply = _append(compressed, history)
     assert f"MEDIA:{NEW}" in reply
     assert OLD not in reply
+
+
+def test_echoed_prompt_path_is_neither_delivered_nor_counted_as_delivered():
+    """Only a successful result's path field counts: a prompt naming a file proves no delivery."""
+    later = "/home/u/.hermes/cache/generated/videos/later.mp4"
+    prompt = f"a sequel to MEDIA:{later}"
+    failed = {"role": "tool", "tool_call_id": "f", "content": json.dumps(
+        {"success": False, "error": "quota", "prompt": prompt, "provider": "openrouter"})}
+    failed_turn = [{"role": "assistant", "content": "", "tool_calls": [
+        {"id": "f", "type": "function", "function": {"name": "video_generate", "arguments": "{}"}}]}, failed]
+    assert later not in _append(failed_turn, [])
+
+    history = _video_turn("c1", OLD, prompt=prompt)
+    assert later not in _collect_history_media_paths(history)
+    reply = _append(history + _video_turn("c2", later), history)
+    assert reply.splitlines()[-1] == f"MEDIA:{later}"

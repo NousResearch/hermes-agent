@@ -77,9 +77,10 @@ def test_root_written_install_state_repaired_on_boot(
         "import shutil, sys; from pathlib import Path; "
         "from hermes_cli.runtime_state import install_lock_paths, runtime_lock; "
         "from pm.environments import install_state_dir; root = Path('/opt/hermes')\n"
-        "if sys.argv[1:] == ['fresh']: shutil.rmtree(install_state_dir(root), ignore_errors=True)\n"
+        "state = install_state_dir(root)\n"
+        "if sys.argv[1:] == ['fresh']: shutil.rmtree(state, ignore_errors=True); assert not state.exists()\n"
         "with runtime_lock(root, timeout=10) as held: assert held\n"
-        "print(install_lock_paths(install_state_dir(root))[1])"
+        "print(install_lock_paths(state)[1])"
     )
     # As a root `docker exec`/`docker run --entrypoint` Hermes command finds a fresh install state.
     r = docker_exec(container_name, "/opt/hermes/.venv/bin/python", "-c", take_lock, "fresh",

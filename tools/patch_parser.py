@@ -241,16 +241,12 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
                 real_change_count += any(l.prefix in '-+' for l in hunk.lines)
                 continue
             real_change_count += 1
-            if not search_lines:  # addition-only: the context hint must be unique
-                if hunk.context_hint:
-                    occurrences, ambiguous = _hint_ambiguity(simulated, hunk.context_hint)
-                    if occurrences == 0:
-                        errors.append(f"{op.file_path}: addition-only hunk context hint "
-                                      f"'{hunk.context_hint}' not found")
-                    elif ambiguous:
-                        errors.append(f"{op.file_path}: addition-only hunk {ambiguous}")
-                continue
             search_pattern, replacement = '\n'.join(search_lines), '\n'.join(replace_lines)
+            if not search_lines:
+                simulated, error = _insert_addition_only(simulated or "", hunk, replacement, validating=True)
+                if error:
+                    errors.append(f"{op.file_path}: {error}")
+                continue
             new_simulated, count, _strategy, match_error = fuzzy_find_and_replace(
                 simulated, search_pattern, replacement, replace_all=False)
             if count:
@@ -454,19 +450,21 @@ def _apply_move(op: PatchOperation, file_ops: Any) -> ApplyResult:
         True, f"# Moved: {op.file_path} -> {op.new_path}")
 
 
-def _insert_addition_only(new_content: str, hunk: Hunk, insert_text: str) -> tuple[Optional[str], Optional[str]]:
+def _insert_addition_only(new_content: str, hunk: Hunk, insert_text: str, *,
+                          validating: bool = False) -> tuple[str, Optional[str]]:
     """Place an addition-only hunk after its context hint (or at EOF). Returns (content, error)."""
     if hunk.context_hint:
-        occurrences, ambiguous = _hint_ambiguity(
-            new_content, hunk.context_hint, " — provide a more unique hint")
+        prefix = "addition-only hunk" if validating else "Addition-only hunk:"
+        tail = "" if validating else " — provide a more unique hint"
+        occurrences, ambiguous = _hint_ambiguity(new_content, hunk.context_hint, tail)
+        if occurrences == 0:
+            return new_content, f"{prefix} context hint '{hunk.context_hint}' not found"
         if ambiguous:
-            return None, f"Addition-only hunk: {ambiguous}"
-        if occurrences == 1:
-            eol = new_content.find('\n', new_content.find(hunk.context_hint))
-            if eol == -1:
-                return new_content + '\n' + insert_text, None
-            return new_content[:eol + 1] + insert_text + '\n' + new_content[eol + 1:], None
-    # No hint / hint not found — append at end as a safe fallback.
+            return new_content, f"{prefix} {ambiguous}"
+        eol = new_content.find('\n', new_content.find(hunk.context_hint))
+        if eol == -1:
+            return new_content + '\n' + insert_text, None
+        return new_content[:eol + 1] + insert_text + '\n' + new_content[eol + 1:], None
     return new_content.rstrip('\n') + '\n' + insert_text + '\n', None
 
 

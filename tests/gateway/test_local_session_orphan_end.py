@@ -178,6 +178,29 @@ async def test_boot_restores_only_open_sessions_and_an_ended_one_on_first_touch(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('queued', [False, True])
+async def test_boot_drops_a_stored_close_whose_session_already_ended(tmp_path, monkeypatch, queued):
+    """A close stored for a row something else ended first has nothing left to do. Boot used to
+    restore every such session before anything settled; 27k of them (the state.db sweep ending a
+    backlog of cron rows under their pending closes) tripped the watchdog on every start."""
+    from gateway.session_viewer_close import _PendingClose, _persist_close
+
+    first, _ = await _owner(tmp_path, monkeypatch)
+    sid = _create(first).session_id
+    _persist_close(first, sid, _PendingClose('startup_orphan_reap').record)
+    assert first.persistence.bindings.end_idle(epoch=first.epoch, session_id=sid, target_id=sid,
+                                               reason='startup_orphan_reap')
+    if queued:  # input still waiting on it: its own drain and settle decide
+        first.persistence.admissions.admit(epoch=first.epoch, principal_id=first.sessions[sid].source.user_id,
+                                           session_id=sid, request_id='r1', payload={'text': 'queued'})
+
+    authority, _ = await _owner(tmp_path, monkeypatch)
+    assert (sid in authority.sessions) is queued
+    assert (_stored_close(authority.persistence, sid) is not None) is queued
+    assert session_row(authority.persistence, sid)['end_reason'] == 'startup_orphan_reap'
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('producer', ['delegation', 'process'])
 async def test_work_finishing_after_close_and_restart_is_noted_on_the_ended_session(tmp_path, monkeypatch, producer):
     """Boot leaves ended sessions unrestored, but not one whose background work has not reported yet."""

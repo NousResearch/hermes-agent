@@ -23,7 +23,7 @@ import pytest
 
 pytestmark = pytest.mark.platforms("linux")
 
-from tools import bot_mode_dm, bot_relay
+from tools import bot_mode_dm_delivery, bot_relay
 from tools.bot_relay import TurnBusyError, acquire_turn_lock, turn_lock_path
 
 
@@ -140,7 +140,7 @@ def test_turn_wait_seconds_reads_config(monkeypatch):
     assert bot_relay.turn_wait_seconds() == 7.0
 
 
-# ── wiring: peer transport (tools/bot_mode_dm.py) never contends locally ──────
+# ── wiring: peer transport (tools/bot_mode_dm_delivery.py) never contends locally ──
 # Retired: the local query-file CLI turn under the profile lock. Local Bot Chat
 # delivery is admitted by the profile authority, which owns its own FIFO.
 
@@ -168,8 +168,8 @@ def test_peer_stdin_delivery_skips_local_lock(root, tmp_path, monkeypatch):
 
             return _P()
 
-        monkeypatch.setattr(bot_mode_dm.subprocess, "run", _fake_run)
-        rc = bot_mode_dm._run_delivery(
+        monkeypatch.setattr(bot_mode_dm_delivery.subprocess, "run", _fake_run)
+        rc = bot_mode_dm_delivery._run_delivery(
             ["hermes", "peer", "dm", "spark/ops"], str(dm), stdin_file=True
         )
         assert rc == 0  # did not contend with the held 'ops' lock

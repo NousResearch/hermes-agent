@@ -59,7 +59,7 @@ def probe(base):
             await wait(lambda: rows()[0]['status'] == 'terminal')
             await rpc(ws, 'prompt.submit', session_id=sid, input_id='hold', text='HOLD_AUTOMATION')
             assert await asyncio.to_thread(model.blocked.wait, 20)
-            from tools.bot_mode_dm import _admit_live_dm
+            from tools.bot_mode_dm_delivery import _admit_live_dm
             from tools.bot_live_delivery import _locked, _write, _read
             legacy_owner = dict(profile_home=str(home), session_id=sid, lease_id='departed', live_session_id='old-ui')
             with _locked(home) as mailbox:

@@ -101,7 +101,7 @@ class TestCompletionQueue:
         assert completion["output_cut"] == 3000
 
     def test_completion_output_is_sized_per_process(self, registry):
-        """A spawner whose output IS the payload (a bot DM's reply, tools/bot_mode_dm.py) asks for a
+        """A spawner whose output IS the payload (a bot DM's reply, tools/bot_mode_dm_delivery.py) asks for a
         larger completion; the tail cap stays the default for everything else, and a completion
         that carries the whole output declares no cut."""
         s = _make_session(notify_on_complete=True, output="x" * 5000)

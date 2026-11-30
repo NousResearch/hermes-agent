@@ -186,13 +186,14 @@ def test_waiter_is_a_runner_entrypoint_the_approval_gate_lets_through(root):
     import shlex
 
     from tools.approval import detect_dangerous_command
+    from tools.bot_mode_dm_delivery import runner_script
 
     env = {"id": "b" * 32, "target_handle": "researcher", "target_connection": "ssh-vps"}
     cmd = bot_relay.waiter_command(root, env)
     parts = shlex.split(cmd)
 
     assert detect_dangerous_command(cmd)[0] is False, cmd
-    assert parts[1].endswith("bot_mode_dm.py") and parts[2] == "--wait-reply"
+    assert parts[1].endswith(Path(runner_script()).name) and parts[2] == "--wait-reply"
     assert parts[3] == str(bot_relay.relay_root(root) / bot_relay.REPLIES_DIR / f"{'b' * 32}.json")
     assert parts[4:] == ["@researcher on ssh-vps", str(bot_relay.REPLY_WAIT_SECONDS)]
 
@@ -228,7 +229,7 @@ def test_waiter_outlives_the_desktop_deliver_deadline():
 def test_waiter_prints_the_completion_notification_the_sender_wakes_on(root, capsys, reply_file, expected_code, expected_tokens):
     """The waiter's stdout IS the sender's completion notification: the reply, a typed failure the
     sender can branch on without parsing prose (#93091), or an honest give-up that names the budget."""
-    from tools import bot_mode_dm
+    from tools import bot_mode_dm_delivery
 
     env = {"id": "d" * 32, "target_handle": "researcher", "target_connection": "ssh-vps"}
     reply_path = bot_relay.relay_root(root) / bot_relay.REPLIES_DIR / f"{env['id']}.json"
@@ -236,12 +237,12 @@ def test_waiter_prints_the_completion_notification_the_sender_wakes_on(root, cap
     if reply_file is not None:
         reply_path.write_text(json.dumps(reply_file), encoding="utf-8")
 
-    code = bot_mode_dm._delivery_main(["--wait-reply", str(reply_path), "@researcher on ssh-vps", "0.3"])
+    code = bot_mode_dm_delivery._delivery_main(["--wait-reply", str(reply_path), "@researcher on ssh-vps", "0.3"])
 
     out = capsys.readouterr().out
     assert code == expected_code
     assert all(token in out for token in expected_tokens), out
-    assert bot_mode_dm._delivery_main(["--wait-reply", str(reply_path)]) == 2
+    assert bot_mode_dm_delivery._delivery_main(["--wait-reply", str(reply_path)]) == 2
 
 
 
@@ -373,7 +374,7 @@ def test_relay_route_queues_envelope_and_spawns_waiter(tmp_path, monkeypatch):
         spawned["label"] = label
         return json.dumps({"status": "queued", "to": label})
 
-    monkeypatch.setattr("tools.bot_mode_dm._spawn_delivery", _fake_spawn)
+    monkeypatch.setattr("tools.bot_mode_dm_delivery._spawn_delivery", _fake_spawn)
     agent = _FakeAgent(home)
     out = json.loads(message_agent_tool(target="hermes", message="ping", agent=agent))
     assert out.get("status") == "queued"
@@ -395,7 +396,7 @@ def test_relay_route_ambiguous_target_errors_with_forms(tmp_path, monkeypatch):
         {"profile": "scout", "handle": "scout", "connection_id": "ssh-vps"},
     ])
     monkeypatch.setattr(
-        "tools.bot_mode_dm._spawn_delivery",
+        "tools.bot_mode_dm_delivery._spawn_delivery",
         lambda *a, **k: json.dumps({"status": "queued"}),
     )
     agent = _FakeAgent(home)
@@ -418,7 +419,7 @@ def test_remote_default_is_addressable_by_its_title_slug(tmp_path, monkeypatch):
         {"profile": "default", "handle": "hermes", "connection_id": "cloud-1", "title": "Ops Bot"},
         {"profile": "cos-bot", "handle": "cos-bot", "connection_id": "cloud-1", "title": "Other"},
     ]
-    monkeypatch.setattr("tools.bot_mode_dm._spawn_delivery", lambda *a, **k: json.dumps({"status": "queued"}))
+    monkeypatch.setattr("tools.bot_mode_dm_delivery._spawn_delivery", lambda *a, **k: json.dumps({"status": "queued"}))
     agent = _FakeAgent(home)
     for order in (rows, rows[::-1]):
         bot_relay.write_remote_roster(home, order)
@@ -711,7 +712,7 @@ def test_message_agent_surfaces_runtime_offline_refusal(tmp_path, monkeypatch):
          "connection_label": "Hermes Cloud", "online": False},
     ])
     monkeypatch.setattr(
-        "tools.bot_mode_dm._spawn_delivery",
+        "tools.bot_mode_dm_delivery._spawn_delivery",
         lambda *a, **k: json.dumps({"status": "queued"}),
     )
     agent = _FakeAgent(home)

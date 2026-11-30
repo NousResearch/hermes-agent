@@ -104,7 +104,7 @@ def test_live_dm_bom_readers_preserve_pinned_intent(tmp_path, monkeypatch, inten
     import hermes_cli.gateway_runtime as runtime
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_seed import seed_session
-    from tools import bot_mode_dm
+    from tools import bot_mode_dm_delivery
 
     db = open_persistence(profile_scope(home=tmp_path))
     seed_session(db, "chat", "cli", title="Bot Chat")
@@ -131,7 +131,7 @@ def test_live_dm_bom_readers_preserve_pinned_intent(tmp_path, monkeypatch, inten
                 return real_open(path, flags, *args, **kwargs)
 
             monkeypatch.setattr(os, "open", competing_intent)
-        record = bot_mode_dm._admit_live_dm(tmp_path, str(payload), author)
+        record = bot_mode_dm_delivery._admit_live_dm(tmp_path, str(payload), author)
         assert record is not None and record["status"] == "queued"
         admitted = authority.records[record["delivery_id"]]
         assert admitted["message"] == ("héllo 世界" if intent_state == "new" else "pinned 世界")
@@ -140,10 +140,10 @@ def test_live_dm_bom_readers_preserve_pinned_intent(tmp_path, monkeypatch, inten
             assert not intent_path.read_bytes().startswith(b"\xef\xbb\xbf")
             intent_path.write_bytes(b"\xef\xbb\xbf" + intent_path.read_bytes())
         payload.write_text("must not replace pinned payload", encoding="utf-8")
-        assert bot_mode_dm._admit_live_dm(None, str(payload)) == record
+        assert bot_mode_dm_delivery._admit_live_dm(None, str(payload)) == record
         assert len(authority.records) == 1
         intent_path.write_bytes(b"\xef\xbb\xbf{broken")
-        assert bot_mode_dm._run_delivery([], str(payload), stdin_file=False, profile_home=tmp_path) == 1
+        assert bot_mode_dm_delivery._run_delivery([], str(payload), stdin_file=False, profile_home=tmp_path) == 1
         assert payload.exists()  # Ambiguous admission must retain its evidence, not retry a transport.
     finally:
         db.close()
@@ -313,16 +313,16 @@ def test_authority_delivery_dials_from_a_thread_with_a_running_loop(tmp_path, mo
     assert probed == [tmp_path.resolve()]
 
 
-def _spy_dm_files(bot_mode_dm, monkeypatch):
+def _spy_dm_files(bot_mode_dm_delivery, monkeypatch):
     dm_files = []
-    real_write = bot_mode_dm._write_dm_file
+    real_write = bot_mode_dm_delivery._write_dm_file
 
     def spy_write(content):
         path = real_write(content)
         dm_files.append(path)
         return path
 
-    monkeypatch.setattr(bot_mode_dm, "_write_dm_file", spy_write)
+    monkeypatch.setattr(bot_mode_dm_delivery, "_write_dm_file", spy_write)
     return dm_files
 
 
@@ -331,16 +331,16 @@ def test_pre_dial_failure_is_a_definite_no_send_not_ambiguous(tmp_path, monkeypa
     nothing — the pinned intent is dropped and the sender hears 'safe to resend',
     instead of the old 'ambiguous / do not resend' that stranded the DM."""
     from tools import bot_live_delivery as live
-    from tools import bot_mode_dm
+    from tools import bot_mode_dm_delivery
 
     def refused(home, params):
         raise live.PreDialError("dial refused before the RPC went out")
 
     monkeypatch.setattr(live, "find_canonical_live_owner", lambda home: _owner(tmp_path))
     monkeypatch.setattr(live, "authority_delivery", refused)
-    dm_files = _spy_dm_files(bot_mode_dm, monkeypatch)
+    dm_files = _spy_dm_files(bot_mode_dm_delivery, monkeypatch)
 
-    payload = json.loads(bot_mode_dm._start_delivery(
+    payload = json.loads(bot_mode_dm_delivery._start_delivery(
         ["hermes", "-p", "researcher"], "hello", "@researcher",
         stdin_file=False, task_id=None, agent=None, profile_home=tmp_path))
 
@@ -356,17 +356,17 @@ def test_pre_dial_failure_on_a_retried_intent_stays_ambiguous(tmp_path, monkeypa
     """An intent pinned by an earlier attempt may already be admitted: a later pre-dial death
     proves nothing about that attempt, so the outcome stays unknown and the evidence is kept."""
     from tools import bot_live_delivery as live
-    from tools import bot_mode_dm
+    from tools import bot_mode_dm_delivery
 
     def refused(home, params):
         raise live.PreDialError("dial refused before the RPC went out")
 
-    dm_file = bot_mode_dm._write_dm_file("hello")
-    intent = Path(bot_mode_dm._live_intent_file(dm_file))
+    dm_file = bot_mode_dm_delivery._write_dm_file("hello")
+    intent = Path(bot_mode_dm_delivery._live_intent_file(dm_file))
     intent.write_text(json.dumps(dict(owner=_owner(tmp_path), message="hello",
-                                      delivery_id=bot_mode_dm._dm_delivery_id(dm_file))), encoding="utf-8")
+                                      delivery_id=bot_mode_dm_delivery._dm_delivery_id(dm_file))), encoding="utf-8")
     monkeypatch.setattr(live, "authority_delivery", refused)
 
     with pytest.raises(live.PreDialError):
-        bot_mode_dm._admit_live_dm(None, dm_file)
+        bot_mode_dm_delivery._admit_live_dm(None, dm_file)
     assert intent.exists() and Path(dm_file).exists()

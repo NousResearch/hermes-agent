@@ -26,7 +26,7 @@ async def held(tmp_path, monkeypatch):
     from hermes_cli import gateway_runtime
     from hermes_cli.active_sessions import release_active_session, try_acquire_active_session
     from hermes_cli.gateway_client import rpc_error
-    from tools import bot_live_delivery, bot_mode_dm
+    from tools import bot_live_delivery, bot_mode_dm_delivery
 
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
     monkeypatch.setattr(run, '_load_gateway_config', lambda: {'platform_toolsets': {'cli': []}})
@@ -76,8 +76,8 @@ async def held(tmp_path, monkeypatch):
         state='ready', endpoint=SimpleNamespace(instance_id='fixture')))
     dm_dir = tmp_path / 'dm'
     dm_dir.mkdir(mode=0o700)
-    monkeypatch.setattr(bot_mode_dm, '_dm_dir', lambda: dm_dir)
-    monkeypatch.setattr(bot_mode_dm, '_spawn_delivery', lambda command, label, **kwargs: '{}')
+    monkeypatch.setattr(bot_mode_dm_delivery, '_dm_dir', lambda: dm_dir)
+    monkeypatch.setattr(bot_mode_dm_delivery, '_spawn_delivery', lambda command, label, **kwargs: '{}')
     # tui_gateway/session_lifecycle._claim_active_session_slot: the only 'desktop' lease writer.
     lease, refusal = try_acquire_active_session(session_id=CHAT, surface='desktop', config={},
         registry_home=tmp_path, metadata={'live_session_id': 'desk'}, track_liveness=True)
@@ -98,8 +98,8 @@ async def held(tmp_path, monkeypatch):
 
 async def _send(held, text):
     """``message_agent``'s local send: pin the intent, then call the owner's door."""
-    from tools import bot_mode_dm
-    raw = await asyncio.to_thread(bot_mode_dm._start_delivery, ['hermes', '-p', 'default'], text, '@default',
+    from tools import bot_mode_dm_delivery
+    raw = await asyncio.to_thread(bot_mode_dm_delivery._start_delivery, ['hermes', '-p', 'default'], text, '@default',
                                   stdin_file=False, task_id=None, agent=None, profile_home=held.home)
     return json.loads(raw)
 
@@ -157,8 +157,8 @@ def _resubmit(held, delivery_id, text):
 
 
 def _runner(held, dm_file):
-    from tools import bot_mode_dm
-    return bot_mode_dm._run_delivery(['hermes', '-p', 'default'], dm_file, stdin_file=False, profile_home=held.home)
+    from tools import bot_mode_dm_delivery
+    return bot_mode_dm_delivery._run_delivery(['hermes', '-p', 'default'], dm_file, stdin_file=False, profile_home=held.home)
 
 
 @pytest.mark.asyncio
@@ -197,8 +197,8 @@ async def test_a_not_sent_answer_is_the_delivery_ids_durable_disposition(held):
 async def test_the_runner_settles_a_held_refusal_with_its_payload(held, capsys):
     """The background runner's definite no-send removes the payload too: rerunning the same
     runner command after the writer closes can neither rebuild the intent nor admit the id."""
-    from tools import bot_mode_dm
-    dm_file = bot_mode_dm._write_dm_file('ping')
+    from tools import bot_mode_dm_delivery
+    dm_file = bot_mode_dm_delivery._write_dm_file('ping')
     assert await asyncio.to_thread(_runner, held, dm_file) == 1
     refused = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert 'NOT sent' in refused['error'], refused

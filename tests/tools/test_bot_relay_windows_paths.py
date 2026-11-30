@@ -5,7 +5,7 @@ Two failures on a Windows desktop install talking to a remote gateway:
 1. ``waiter_command`` used to embed the reply path into generated ``python -c``
    source, where the Windows execution layer's backslash folding turned
    ``C:\\Users`` into a unicode escape and SyntaxErrored the script. The waiter
-   is now a runner entrypoint (``bot_mode_dm.py --wait-reply``) that takes the
+   is now a runner entrypoint (``bot_mode_dm_delivery.py --wait-reply``) that takes the
    path as argv, rewritten to forward slashes the way the delivery runner's
    argv is — the tracked local backend runs commands through Git Bash there.
 

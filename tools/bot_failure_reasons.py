@@ -137,7 +137,7 @@ def delivery_failure_reason(error: BaseException) -> str:
     carries ``target_busy``, but ``reason`` is also a stdlib attribute on ``ssl.SSLError`` and
     ``urllib.error.URLError``, and forwarding one of those would put free text where consumers
     expect a closed set. Anything else is classified like every other failure. Shared by the
-    relay lane (``bot_relay.deliver``) and the local runner (``bot_mode_dm --run-delivery``).
+    relay lane (``bot_relay.deliver``) and the local runner (``bot_mode_dm_delivery --run-delivery``).
     """
     # 'target_busy' extends the structured refusal enum and predates ALL_REASONS.
     supplied = str(getattr(error, "reason", "") or "").strip()

@@ -1,5 +1,5 @@
 """``message_agent`` coordination: fan-out with one combined reply, notify-only, cancel, live
-teammate state, and the single reply path (tools/bot_mode_dm.py + tools/bot_mode_dm_coordination.py)."""
+teammate state, and the single reply path (tools/bot_mode_dm_delivery.py + tools/bot_mode_dm_coordination.py)."""
 
 import json
 import os
@@ -7,7 +7,7 @@ import shlex
 import sys
 
 from tools import bot_live_delivery as live
-from tools import bot_mode_dm, bot_mode_dm_coordination as coordination
+from tools import bot_mode_dm, bot_mode_dm_delivery, bot_mode_dm_coordination as coordination
 
 # _fresh_probe_cache is the autouse probe-cache reset; importing it applies it here too.
 from tests.tools.test_bot_mode_dm import (
@@ -60,14 +60,14 @@ def test_notify_only_never_starts_a_waiter_and_marks_the_message(tmp_path, monke
     home = _managed_home(tmp_path)
     authority = _canonical_target(monkeypatch, home / "profiles" / "researcher")
     calls = _capture_spawn(monkeypatch)
-    before = set(os.listdir(bot_mode_dm._dm_dir()))
+    before = set(os.listdir(bot_mode_dm_delivery._dm_dir()))
 
     ack = json.loads(bot_mode_dm.message_agent_tool("researcher", "FYI: build is green", agent=_FakeAgent(home),
                                                     expects_reply=False))
 
     assert calls == [] and ack["expects_reply"] is False and ack["delivery_id"]
     assert authority.calls[0][1]["message"].endswith("): [no reply needed] FYI: build is green")
-    assert set(os.listdir(bot_mode_dm._dm_dir())) == before  # no payload or intent left for a runner that never runs
+    assert set(os.listdir(bot_mode_dm_delivery._dm_dir())) == before  # no payload or intent left for a runner that never runs
 
 
 def test_a_reply_to_the_turns_sender_goes_in_the_final_response(tmp_path, monkeypatch):
@@ -161,14 +161,14 @@ def test_one_targets_setup_failure_keeps_the_others_combined_reply(tmp_path, mon
     home = _managed_home(tmp_path, teammates=("researcher", "scribe"))
     _canonical_target(monkeypatch, home / "profiles" / "researcher", home / "profiles" / "scribe")
     calls = _capture_spawn(monkeypatch)
-    dispatch = bot_mode_dm._dispatch
+    dispatch = bot_mode_dm_delivery._dispatch
 
     def flaky(target, *args, **kwargs):
         if target == "scribe":
             raise OSError("disk full")
         return dispatch(target, *args, **kwargs)
 
-    monkeypatch.setattr(bot_mode_dm, "_dispatch", flaky)
+    monkeypatch.setattr(bot_mode_dm_delivery, "_dispatch", flaky)
     ack = json.loads(bot_mode_dm.message_agent_tool("researcher, scribe", "status?", agent=_FakeAgent(home)))
 
     assert [entry["label"] for entry in _spec(calls)] == ["@researcher"]

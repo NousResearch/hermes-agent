@@ -7,7 +7,7 @@ when no profile is managed or on any error. Older desktop builds appended a froz
 the section to SOUL.md; ``strip_legacy_protocol`` drops it at load time so the live roster
 here is the only copy any session sees. Cached per (process, home) so compression rebuilds
 produce identical bytes. Toggle: ``agent.bot_mode_protocol``. Also hosts path/roster
-helpers shared by ``bot_mode_dm`` and ``bot_relay``.
+helpers shared by ``bot_mode_dm``, ``bot_mode_dm_delivery`` and ``bot_relay``.
 """
 
 from __future__ import annotations

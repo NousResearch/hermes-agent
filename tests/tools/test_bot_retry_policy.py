@@ -90,13 +90,13 @@ def test_relay_deliver_refuses_with_typed_reason_and_never_spawns(home, monkeypa
 
 
 def test_run_delivery_never_retries_a_local_turn(monkeypatch, tmp_path, capsys):
-    from tools import bot_mode_dm
+    from tools import bot_mode_dm_delivery
 
     dm = tmp_path / "dm.txt"
     dm.write_text("hello")
-    monkeypatch.setattr(bot_mode_dm.subprocess, "run",
+    monkeypatch.setattr(bot_mode_dm_delivery.subprocess, "run",
                         lambda argv, **k: pytest.fail("local runner must not execute inference"))
-    rc = bot_mode_dm._run_delivery(["hermes", "-p", "ops", "chat"], str(dm), stdin_file=False)
+    rc = bot_mode_dm_delivery._run_delivery(["hermes", "-p", "ops", "chat"], str(dm), stdin_file=False)
     assert rc == 1
     assert json.loads(capsys.readouterr().out)["reason"] == "runtime_unavailable"
     assert dm.read_text() == "hello", "payload is retained for the sender's evidence"
@@ -130,7 +130,7 @@ def test_delivery_main_reports_every_failure_as_typed_json(tmp_path, monkeypatch
     """The local lane's runner stdout IS the sender's completion notification. A failure other
     than target_busy used to reach the sender as stderr prose with no reason, so it could not
     tell an auth failure from a transient one; it now rides the same vocabulary as the relay."""
-    from tools import bot_mode_dm
+    from tools import bot_mode_dm_delivery
 
     dm = tmp_path / "dm.txt"
     dm.write_text("hi", encoding="utf-8")
@@ -138,9 +138,9 @@ def test_delivery_main_reports_every_failure_as_typed_json(tmp_path, monkeypatch
     def _raise(*args, **kwargs):
         raise failure
 
-    monkeypatch.setattr(bot_mode_dm, "_run_delivery", _raise)
+    monkeypatch.setattr(bot_mode_dm_delivery, "_run_delivery", _raise)
 
-    rc = bot_mode_dm._delivery_main(["--run-delivery", "query-file", str(dm), "hermes", "-p", "ops", "chat"])
+    rc = bot_mode_dm_delivery._delivery_main(["--run-delivery", "query-file", str(dm), "hermes", "-p", "ops", "chat"])
 
     assert rc == 1
     payload = json.loads(capsys.readouterr().out.strip())

@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools import bot_mode_dm, bot_mode_probe, bot_relay
+from tools import bot_mode_dm, bot_mode_dm_delivery, bot_mode_probe, bot_relay
 
 
 @pytest.fixture(autouse=True)
@@ -212,7 +212,7 @@ def test_empty_and_oversized_message_rejected(tmp_path):
     assert "error" in json.loads(
         bot_mode_dm.message_agent_tool(target="researcher", message="  ", agent=agent)
     )
-    big = "x" * (bot_mode_dm.MESSAGE_MAX_CHARS + 1)
+    big = "x" * (bot_mode_dm_delivery.MESSAGE_MAX_CHARS + 1)
     assert "error" in json.loads(
         bot_mode_dm.message_agent_tool(target="researcher", message=big, agent=agent)
     )
@@ -328,7 +328,7 @@ def test_local_delivery_admits_canonically_and_acks(tmp_path, monkeypatch):
     home = _managed_home(tmp_path, teammates=("researcher",))
     target = home / "profiles" / "researcher"
     authority = _canonical_target(monkeypatch, target)
-    monkeypatch.setattr(bot_mode_dm, "_dm_dir", lambda: tmp_path)
+    monkeypatch.setattr(bot_mode_dm_delivery, "_dm_dir", lambda: tmp_path)
     agent = _FakeAgent(home, title="Bot Chat")
 
     result = json.loads(
@@ -357,7 +357,7 @@ def test_local_delivery_admits_canonically_and_acks(tmp_path, monkeypatch):
     assert call["notify_on_complete"] is True
     assert call["_host_local"] is True
     # The completion notification IS the reply: sized like a message, not a build log's 2000-char tail.
-    assert call["_completion_output_chars"] > bot_mode_dm.MESSAGE_MAX_CHARS
+    assert call["_completion_output_chars"] > bot_mode_dm_delivery.MESSAGE_MAX_CHARS
     assert Path(call["workdir"]) == Path(bot_mode_dm.__file__).resolve().parent.parent
     command = call["command"]
     mode, dm_file, transport_argv, profile_home = _runner_parts(command)
@@ -750,7 +750,7 @@ def test_named_profile_sender_prefix(tmp_path, monkeypatch):
     calls = _capture_spawn(monkeypatch)
     home = _managed_home(tmp_path, teammates=("researcher", "coder"))
     authority = _canonical_target(monkeypatch, home / "profiles" / "researcher")
-    monkeypatch.setattr(bot_mode_dm, "_dm_dir", lambda: tmp_path)
+    monkeypatch.setattr(bot_mode_dm_delivery, "_dm_dir", lambda: tmp_path)
     agent = _FakeAgent(home / "profiles" / "coder", title="Bot Chat")
 
     result = json.loads(
@@ -775,7 +775,7 @@ def test_unavailable_authority_is_reported_never_worked_around(tmp_path, monkeyp
             raise ValueError("profile authority is not ready")
 
     monkeypatch.setattr(live, "find_canonical_live_owner", unavailable)
-    monkeypatch.setattr(bot_mode_dm, "_dm_dir", lambda: tmp_path)
+    monkeypatch.setattr(bot_mode_dm_delivery, "_dm_dir", lambda: tmp_path)
     import tools.terminal_tool as terminal_tool_module
 
     monkeypatch.setattr(terminal_tool_module, "terminal_tool",
@@ -795,7 +795,7 @@ def test_notification_spawn_failure_is_reported_after_admission(tmp_path, monkey
     home = _managed_home(tmp_path)
     target = home / "profiles" / "researcher"
     authority = _canonical_target(monkeypatch, target)
-    monkeypatch.setattr(bot_mode_dm, "_dm_dir", lambda: tmp_path)
+    monkeypatch.setattr(bot_mode_dm_delivery, "_dm_dir", lambda: tmp_path)
     import tools.terminal_tool as terminal_tool_module
 
     def boom(command, **kwargs):
@@ -816,7 +816,7 @@ def test_live_dm_admitted_before_waiter_failure(tmp_path, monkeypatch):
     home = _managed_home(tmp_path)
     target = home / "profiles" / "researcher"
     authority = _canonical_target(monkeypatch, target)
-    monkeypatch.setattr(bot_mode_dm, "_dm_dir", lambda: tmp_path)
+    monkeypatch.setattr(bot_mode_dm_delivery, "_dm_dir", lambda: tmp_path)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "wrong-home"))
     import tools.terminal_tool as terminal
     monkeypatch.setattr(terminal, "terminal_tool", lambda *a, **k: json.dumps({"error": "spawn failed"}))
@@ -838,13 +838,13 @@ def test_live_dm_runner_retry_never_reexecutes_failed_admission(tmp_path, monkey
     monkeypatch.setenv("HERMES_HOME", str(home))
     authority = _canonical_target(monkeypatch, target)
     # The authority still holds the admission, so the runner waits to its absolute deadline.
-    monkeypatch.setattr(bot_mode_dm, "_LIVE_WAIT_SECONDS", 0.01)
-    monkeypatch.setattr(bot_mode_dm, "_LIVE_WAIT_MAX_SECONDS", 0.05)
+    monkeypatch.setattr(bot_mode_dm_delivery, "_LIVE_WAIT_SECONDS", 0.01)
+    monkeypatch.setattr(bot_mode_dm_delivery, "_LIVE_WAIT_MAX_SECONDS", 0.05)
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("must not launch a model turn"))
     dm_file = tmp_path / "message.txt"
     dm_file.write_text("hello", encoding="utf-8")
     argv = ["hermes", "-p", "researcher"]
-    assert bot_mode_dm._run_delivery(argv, str(dm_file), stdin_file=False) == 0
+    assert bot_mode_dm_delivery._run_delivery(argv, str(dm_file), stdin_file=False) == 0
     queued = json.loads(capsys.readouterr().out)
     assert queued["status"] == "queued"
     # The authority settles the admission as failed; a retry of the same runner
@@ -852,7 +852,7 @@ def test_live_dm_runner_retry_never_reexecutes_failed_admission(tmp_path, monkey
     authority.settle(queued["delivery_id"], status="failed")
     from tools import bot_live_delivery as live
     monkeypatch.setattr(live, "find_canonical_live_owner", lambda h: pytest.fail("intent is pinned"))
-    assert bot_mode_dm._run_delivery(argv, str(dm_file), stdin_file=False) == 1
+    assert bot_mode_dm_delivery._run_delivery(argv, str(dm_file), stdin_file=False) == 1
     failed = json.loads(capsys.readouterr().out)
     assert failed["status"] == "failed"
     assert failed["delivery_id"] == queued["delivery_id"]
@@ -867,7 +867,7 @@ def _admitted_live_dm(tmp_path, monkeypatch, delivery_id):
     authority = _canonical_target(monkeypatch, tmp_path)
     owner = live.find_canonical_live_owner(tmp_path)
     record = live.deliver_to_live_owner(tmp_path, owner, "ping", delivery_id=delivery_id)
-    monkeypatch.setattr(bot_mode_dm, "_LIVE_WAIT_SECONDS", 0.01)
+    monkeypatch.setattr(bot_mode_dm_delivery, "_LIVE_WAIT_SECONDS", 0.01)
     monkeypatch.setattr(live, "_POLL_SECONDS", 0.01)
     return live, authority, record
 
@@ -878,7 +878,7 @@ def test_live_dm_wait_reports_reply_after_initial_wait_budget(tmp_path, monkeypa
     settling = threading.Timer(0.05, lambda: authority.settle(record["delivery_id"], status="settled", reply="PONG"))
     settling.start()
     try:
-        exit_code = bot_mode_dm._wait_live_dm(str(tmp_path), record["delivery_id"])
+        exit_code = bot_mode_dm_delivery._wait_live_dm(str(tmp_path), record["delivery_id"])
     finally:
         settling.join(timeout=2)
     notice = json.loads(capsys.readouterr().out)
@@ -891,13 +891,13 @@ def test_live_dm_wait_is_bounded_and_never_cancels_an_admission(tmp_path, monkey
     """An authority that cannot be confirmed, or one that never settles, releases the runner with a
     do-not-resend pending notice; the admitted receipt is never cancelled (main a6509d6b8fd)."""
     live, _authority, record = _admitted_live_dm(tmp_path, monkeypatch, "2" * 32)
-    monkeypatch.setattr(bot_mode_dm, "_LIVE_WAIT_MAX_SECONDS", 0.1)
+    monkeypatch.setattr(bot_mode_dm_delivery, "_LIVE_WAIT_MAX_SECONDS", 0.1)
     if lookup == "raises":
         def lookup_fails(_home):
             raise ValueError("profile authority is not ready")
 
         monkeypatch.setattr(live, "find_canonical_live_owner", lookup_fails)
-    assert bot_mode_dm._wait_live_dm(str(tmp_path), record["delivery_id"]) == 0
+    assert bot_mode_dm_delivery._wait_live_dm(str(tmp_path), record["delivery_id"]) == 0
     notice = json.loads(capsys.readouterr().out)
     assert notice["status"] == "queued"
     assert "Do not resend" in notice["detail"]
@@ -933,7 +933,7 @@ def test_peer_delivery_runner_keeps_file_for_child_then_unlinks(tmp_path, encodi
     )
     source_arg = "-" if stdin_file else str(dm_file)
 
-    returncode = bot_mode_dm._run_delivery(
+    returncode = bot_mode_dm_delivery._run_delivery(
         [sys.executable, str(child), source_arg, str(observed)],
         str(dm_file),
         stdin_file=stdin_file,
@@ -957,7 +957,7 @@ def test_peer_delivery_runner_preserves_child_failure_and_unlinks(tmp_path):
         encoding="utf-8",
     )
 
-    returncode = bot_mode_dm._run_delivery([sys.executable, str(child)], str(dm_file), stdin_file=True)
+    returncode = bot_mode_dm_delivery._run_delivery([sys.executable, str(child)], str(dm_file), stdin_file=True)
 
     assert returncode == 7
     assert not dm_file.exists()
@@ -970,7 +970,7 @@ def test_local_delivery_runner_surfaces_refusal_and_retains_payload(tmp_path, mo
     dm_file.write_text("hi", encoding="utf-8")
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("no local inference fallback"))
 
-    returncode = bot_mode_dm._run_delivery(["hermes", "-p", "ops"], str(dm_file), stdin_file=False)
+    returncode = bot_mode_dm_delivery._run_delivery(["hermes", "-p", "ops"], str(dm_file), stdin_file=False)
 
     assert returncode == 1
     payload = json.loads(capsys.readouterr().out)
@@ -1001,7 +1001,7 @@ def test_delivery_main_child_env_carries_only_the_argv_author(tmp_path, monkeypa
     monkeypatch.setenv(TURN_AUTHOR_ENV, json.dumps({"id": "bot:previous", "name": "previous", "is_bot": True}))
     author_args = ["--author", json.dumps(author)] if author else []
 
-    returncode = bot_mode_dm._delivery_main(
+    returncode = bot_mode_dm_delivery._delivery_main(
         ["--run-delivery", *author_args, mode, str(dm_file), "hermes", "-p", "researcher"])
 
     assert returncode == 0
@@ -1024,12 +1024,12 @@ def test_local_runner_sends_only_argv_author_to_authority(tmp_path, monkeypatch,
     monkeypatch.setenv(TURN_AUTHOR_ENV, json.dumps({"id": "bot:previous", "name": "previous", "is_bot": True}))
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("no local inference child"))
     waited = []
-    monkeypatch.setattr(bot_mode_dm, "_wait_live_dm", lambda home, key, **_kw: waited.append((home, key)) or 0)
-    command = bot_mode_dm._delivery_command(
+    monkeypatch.setattr(bot_mode_dm_delivery, "_wait_live_dm", lambda home, key, **_kw: waited.append((home, key)) or 0)
+    command = bot_mode_dm_delivery._delivery_command(
         ["hermes", "-p", "researcher"], str(dm_file), stdin_file=False,
         profile_home=target, author=author,
     )
-    assert bot_mode_dm._delivery_main(shlex.split(command)[2:]) == 0
+    assert bot_mode_dm_delivery._delivery_main(shlex.split(command)[2:]) == 0
     [(home, params)] = authority.calls
     assert home == target.resolve()
     assert params.get("author") == author
@@ -1050,7 +1050,7 @@ def test_real_delivery_command_round_trip_carries_author(tmp_path):
         encoding="utf-8",
     )
     author = {"id": "bot:default", "name": "hermes", "is_bot": True}
-    command = bot_mode_dm._delivery_command(
+    command = bot_mode_dm_delivery._delivery_command(
         [sys.executable, str(child), str(observed)], str(dm_file), stdin_file=True, author=author
     )
 
@@ -1072,7 +1072,7 @@ def test_delivery_main_maps_launch_exception_to_one_and_unlinks(tmp_path, monkey
 
     monkeypatch.setattr(subprocess, "run", boom)
     assert (
-        bot_mode_dm._delivery_main(
+        bot_mode_dm_delivery._delivery_main(
             ["--run-delivery", "stdin", str(dm_file), "missing-transport"]
         )
         == 1
@@ -1084,7 +1084,7 @@ def test_delivery_main_local_refusal_retains_payload(tmp_path, monkeypatch, caps
     dm_file = tmp_path / "message.txt"
     dm_file.write_text("secret", encoding="utf-8")
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("no local inference fallback"))
-    assert bot_mode_dm._delivery_main(["--run-delivery", "query-file", str(dm_file), "hermes", "-p", "ghost"]) == 1
+    assert bot_mode_dm_delivery._delivery_main(["--run-delivery", "query-file", str(dm_file), "hermes", "-p", "ghost"]) == 1
     assert json.loads(capsys.readouterr().out)["reason"] == "runtime_unavailable"
     assert dm_file.read_text(encoding="utf-8") == "secret"
 
@@ -1099,7 +1099,7 @@ def test_real_peer_delivery_command_round_trip(tmp_path):
         "pathlib.Path(sys.argv[1]).write_text(sys.stdin.read(), encoding='utf-8')\n",
         encoding="utf-8",
     )
-    command = bot_mode_dm._delivery_command(
+    command = bot_mode_dm_delivery._delivery_command(
         [sys.executable, str(child), str(observed)], str(dm_file), stdin_file=True
     )
 
@@ -1128,7 +1128,7 @@ def test_delivery_command_round_trip_through_windows_local_shell(tmp_path):
         "pathlib.Path(sys.argv[1]).write_text(sys.stdin.read(), encoding='utf-8')\n",
         encoding="utf-8",
     )
-    command = bot_mode_dm._delivery_command(
+    command = bot_mode_dm_delivery._delivery_command(
         [sys.executable, str(child), str(observed)],
         str(dm_file),
         stdin_file=True,
@@ -1170,7 +1170,7 @@ def test_spawn_failure_unlinks_untransferred_file(
 
     monkeypatch.setattr(terminal_tool_module, "terminal_tool", fail_spawn)
     result = json.loads(
-        bot_mode_dm._spawn_delivery(
+        bot_mode_dm_delivery._spawn_delivery(
             "unused", "@researcher", dm_file=str(dm_file), task_id=None, agent=None
         )
     )
@@ -1191,7 +1191,7 @@ def test_successful_spawn_transfers_cleanup_to_runner(tmp_path, monkeypatch):
 
     monkeypatch.setattr(terminal_tool_module, "terminal_tool", launched)
     result = json.loads(
-        bot_mode_dm._spawn_delivery(
+        bot_mode_dm_delivery._spawn_delivery(
             "unused", "@researcher", dm_file=str(dm_file), task_id=None, agent=None
         )
     )
@@ -1202,7 +1202,7 @@ def test_successful_spawn_transfers_cleanup_to_runner(tmp_path, monkeypatch):
 
 def test_write_dm_file_unlinks_partial_file_on_write_exception(tmp_path, monkeypatch):
     tmp_path / "partial.txt"
-    real_mkstemp = bot_mode_dm.tempfile.mkstemp
+    real_mkstemp = bot_mode_dm_delivery.tempfile.mkstemp
 
     def fixed_mkstemp(**kwargs):
         kwargs["dir"] = tmp_path
@@ -1218,11 +1218,11 @@ def test_write_dm_file_unlinks_partial_file_on_write_exception(tmp_path, monkeyp
         def write(self, content):
             raise OSError("disk full")
 
-    monkeypatch.setattr(bot_mode_dm.tempfile, "mkstemp", fixed_mkstemp)
-    monkeypatch.setattr(bot_mode_dm.os, "fdopen", lambda *args, **kwargs: BrokenWriter())
+    monkeypatch.setattr(bot_mode_dm_delivery.tempfile, "mkstemp", fixed_mkstemp)
+    monkeypatch.setattr(bot_mode_dm_delivery.os, "fdopen", lambda *args, **kwargs: BrokenWriter())
 
     with pytest.raises(OSError, match="disk full"):
-        bot_mode_dm._write_dm_file("secret")
+        bot_mode_dm_delivery._write_dm_file("secret")
     assert list(tmp_path.glob("dm-*.txt")) == []
 
 
@@ -1230,27 +1230,27 @@ def test_write_dm_file_unlinks_partial_file_on_write_exception(tmp_path, monkeyp
 
 @pytest.mark.platforms("linux")
 def test_dm_dir_is_private_and_uid_scoped_on_posix(tmp_path, monkeypatch):
-    monkeypatch.setattr(bot_mode_dm.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(bot_mode_dm_delivery.tempfile, "gettempdir", lambda: str(tmp_path))
 
-    dm_dir = bot_mode_dm._dm_dir()
+    dm_dir = bot_mode_dm_delivery._dm_dir()
 
     if hasattr(os, "getuid"):
-        assert dm_dir.name == f"{bot_mode_dm._DM_DIR_NAME}-{os.getuid()}"
+        assert dm_dir.name == f"{bot_mode_dm_delivery._DM_DIR_NAME}-{os.getuid()}"
     else:
-        assert dm_dir.name == bot_mode_dm._DM_DIR_NAME
+        assert dm_dir.name == bot_mode_dm_delivery._DM_DIR_NAME
     assert dm_dir.stat().st_mode & 0o777 == 0o700
 
 
 @pytest.mark.platforms("linux")
 def test_dm_dir_repairs_restrictive_owner_mode(tmp_path, monkeypatch):
-    monkeypatch.setattr(bot_mode_dm.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(bot_mode_dm_delivery.tempfile, "gettempdir", lambda: str(tmp_path))
     uid = os.getuid() if hasattr(os, "getuid") else None
-    dirname = f"{bot_mode_dm._DM_DIR_NAME}-{uid}" if uid is not None else bot_mode_dm._DM_DIR_NAME
+    dirname = f"{bot_mode_dm_delivery._DM_DIR_NAME}-{uid}" if uid is not None else bot_mode_dm_delivery._DM_DIR_NAME
     dm_dir = tmp_path / dirname
     dm_dir.mkdir(mode=0o500)
     dm_dir.chmod(0o500)
 
-    assert bot_mode_dm._dm_dir() == dm_dir
+    assert bot_mode_dm_delivery._dm_dir() == dm_dir
     assert dm_dir.stat().st_mode & 0o777 == 0o700
 
 
@@ -1258,12 +1258,12 @@ def test_dm_dir_repairs_restrictive_owner_mode(tmp_path, monkeypatch):
 def test_dm_dir_rejects_precreated_symlink(tmp_path, monkeypatch):
     target = tmp_path / "attacker-controlled"
     target.mkdir()
-    expected = tmp_path / f"{bot_mode_dm._DM_DIR_NAME}-{os.getuid()}"
+    expected = tmp_path / f"{bot_mode_dm_delivery._DM_DIR_NAME}-{os.getuid()}"
     expected.symlink_to(target, target_is_directory=True)
-    monkeypatch.setattr(bot_mode_dm.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(bot_mode_dm_delivery.tempfile, "gettempdir", lambda: str(tmp_path))
 
     with pytest.raises(PermissionError, match="not a directory"):
-        bot_mode_dm._dm_dir()
+        bot_mode_dm_delivery._dm_dir()
 
 
 def test_cleanup_sweeps_stale_live_intents_and_keeps_fresh_ones(tmp_path, monkeypatch):
@@ -1271,14 +1271,14 @@ def test_cleanup_sweeps_stale_live_intents_and_keeps_fresh_ones(tmp_path, monkey
     housekeeping sweep must reap the orphans like it reaps the dm files themselves."""
     import os
 
-    monkeypatch.setattr(bot_mode_dm, "_dm_dir", lambda: tmp_path)
+    monkeypatch.setattr(bot_mode_dm_delivery, "_dm_dir", lambda: tmp_path)
     stale = tmp_path / "dm-old.txt.live.json"
     stale.write_text("{}", encoding="utf-8")
     os.utime(stale, (1, 1))
     fresh = tmp_path / "dm-new.txt.live.json"
     fresh.write_text("{}", encoding="utf-8")
 
-    assert bot_mode_dm.cleanup_bot_dm_cache() >= 1
+    assert bot_mode_dm_delivery.cleanup_bot_dm_cache() >= 1
     assert not stale.exists()
     assert fresh.exists()
 
@@ -1291,7 +1291,7 @@ def test_settled_live_wait_unlinks_the_intent_but_a_pending_one_keeps_it(tmp_pat
     _live, authority, record = _admitted_live_dm(tmp_path, monkeypatch, "b" * 32)
 
     outcomes = []
-    waiting = threading.Thread(target=lambda: outcomes.append(bot_mode_dm._wait_live_dm(
+    waiting = threading.Thread(target=lambda: outcomes.append(bot_mode_dm_delivery._wait_live_dm(
         str(tmp_path), record["delivery_id"], dm_file=dm_file)), daemon=True)
     waiting.start()
     time.sleep(0.05)
@@ -1317,7 +1317,7 @@ def test_pending_approval_spawn_names_the_approval_and_reclaims_the_dm_file(tmp_
                                                command="python3 runner", description="command flagged")
     monkeypatch.setattr(terminal_tool_module, "terminal_tool", lambda command, **kwargs: pending)
 
-    result = json.loads(bot_mode_dm._spawn_delivery("unused", "@researcher", dm_file=str(dm_file),
+    result = json.loads(bot_mode_dm_delivery._spawn_delivery("unused", "@researcher", dm_file=str(dm_file),
                                                     task_id=None, agent=None))
 
     assert "approval" in result["error"]
@@ -1340,7 +1340,7 @@ def test_relay_waiter_that_cannot_start_reports_queued_not_failed(tmp_path, monk
                                                command="python3 waiter", description="command flagged")
     monkeypatch.setattr(terminal_tool_module, "terminal_tool", lambda command, **kwargs: pending)
 
-    result = json.loads(bot_mode_dm._try_relay_delivery(root, "researcher", "hello", "default",
+    result = json.loads(bot_mode_dm_delivery._try_relay_delivery(root, "researcher", "hello", "default",
                                                         task_id=None, agent=None))
 
     assert result["status"] == "queued"
@@ -1377,7 +1377,7 @@ def test_live_owner_ack_carries_the_poll_return_path_when_session_cannot_receive
     home = _managed_home(tmp_path)
     target = home / "profiles" / "researcher"
     _canonical_target(monkeypatch, target)
-    monkeypatch.setattr(bot_mode_dm, "_dm_dir", lambda: tmp_path)
+    monkeypatch.setattr(bot_mode_dm_delivery, "_dm_dir", lambda: tmp_path)
     monkeypatch.setattr(terminal_tool_module, "terminal_tool", lambda command, **kw: json.dumps({
         "output": "Background process started", "session_id": "proc_np2", "notify_on_complete": False}))
 

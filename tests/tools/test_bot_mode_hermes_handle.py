@@ -9,7 +9,7 @@ import json
 import pytest
 
 from tests.tools.test_bot_mode_dm import _canonical_target, _capture_spawn, _FakeAgent, _managed_home
-from tools import bot_mode_dm, bot_mode_probe, bot_relay
+from tools import bot_mode_dm, bot_mode_dm_delivery, bot_mode_probe, bot_relay
 
 
 @pytest.fixture(autouse=True)
@@ -23,7 +23,7 @@ def _fresh_probe_cache():
 def test_local_hermes_dm_lands_once_in_the_profile_that_owns_the_handle(tmp_path, monkeypatch, real_hermes):
     _capture_spawn(monkeypatch)
     monkeypatch.setattr(bot_relay, "_hermes_cli", lambda: "hermes")
-    monkeypatch.setattr(bot_mode_dm, "_dm_dir", lambda: tmp_path)
+    monkeypatch.setattr(bot_mode_dm_delivery, "_dm_dir", lambda: tmp_path)
     root = _managed_home(tmp_path, teammates=("researcher", "hermes") if real_hermes else ("researcher",))
     owner = root / "profiles" / "hermes" if real_hermes else root
     authority = _canonical_target(monkeypatch, root, root / "profiles" / "hermes")
@@ -54,7 +54,7 @@ def test_remote_default_is_never_offered_as_a_bare_form_a_local_profile_answers_
     sender's own profile home."""
     _capture_spawn(monkeypatch)
     monkeypatch.setattr(bot_relay, "_hermes_cli", lambda: "hermes")
-    monkeypatch.setattr(bot_mode_dm, "_dm_dir", lambda: tmp_path)
+    monkeypatch.setattr(bot_mode_dm_delivery, "_dm_dir", lambda: tmp_path)
     root = _managed_home(tmp_path, teammates=("researcher",))
     sender = root / "profiles" / "researcher"
     authority = _canonical_target(monkeypatch, root)

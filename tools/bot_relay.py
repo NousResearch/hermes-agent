@@ -79,7 +79,7 @@ class EnvelopeRefusedError(RuntimeError):
 
 
 # Profile names, handles and connection ids share one shape (also the local
-# ``message_agent`` target grammar in ``tools/bot_mode_dm.py``).
+# ``message_agent`` target grammar in ``tools/bot_mode_dm_delivery.py``).
 _HANDLE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 
 
@@ -462,16 +462,19 @@ def waiter_command(root: Path | str, envelope: dict) -> str:
     via ``terminal_tool(background=True, notify_on_complete=True)`` so its stdout arrives
     as the same completion notification local DMs use.
 
-    A ``tools/bot_mode_dm.py --wait-reply`` entrypoint, like the local delivery runner — not
+    A ``tools/bot_mode_dm_delivery.py --wait-reply`` entrypoint, like the local delivery runner — not
     ``python -c``. The approval gate flags inline interpreter code ("script execution via -e/-c
     flag"), and ``approvals.single_query_mode`` defaults to ``deny`` for the one-shot ``-Q`` turn a
     bot replies from, so the reply waiter was refused exactly when a bot answered a teammate: the
     message was delivered, the reply never woke the sender. Roster fields ride as argv (``shlex``
     quoted), never as source text, so a hostile handle or connection id stays data.
     """
+    # health: allow PLC0415 -- the delivery lane loads with the first DM, never with the relay mailbox
+    from tools.bot_mode_dm_delivery import runner_script
+
     reply_path = str(relay_root(root) / REPLIES_DIR / f"{envelope['id']}.json")
     label = f"@{envelope.get('target_handle', '')} on {envelope.get('target_connection', '')}"
-    runner = str(Path(__file__).resolve().with_name("bot_mode_dm.py"))
+    runner = runner_script()
     argv = [sys.executable or "python3", runner, "--wait-reply", reply_path, label, str(REPLY_WAIT_SECONDS)]
     if sys.platform == "win32":
         # Same rewrite as the delivery runner: the tracked local backend uses Git Bash on native

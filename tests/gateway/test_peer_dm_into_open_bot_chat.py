@@ -45,7 +45,7 @@ async def test_a_peer_turn_into_a_bot_chat_without_an_authority_runs_here(tmp_pa
     lease is not an owner, so the turn runs here and no mailbox delivery is admitted."""
     home = tmp_path.resolve()
     monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr("tools.bot_mode_dm._LIVE_WAIT_SECONDS", 1.0)
+    monkeypatch.setattr("tools.bot_mode_dm_delivery._LIVE_WAIT_SECONDS", 1.0)
     db = open_persistence(profile_scope(home=home))
     seed_session(db, "bot-chat", "desktop", title="Bot Chat")
     seed_session(db, "scratch", "api_server")

@@ -2,7 +2,7 @@
 import json
 from types import SimpleNamespace
 
-from tools import bot_mode_dm, bot_mode_probe, bot_relay
+from tools import bot_mode_dm, bot_mode_dm_delivery, bot_mode_probe, bot_relay
 
 
 def test_named_sender_uses_own_remote_roster_and_outbox(tmp_path, monkeypatch):
@@ -17,7 +17,7 @@ def test_named_sender_uses_own_remote_roster_and_outbox(tmp_path, monkeypatch):
     agent = SimpleNamespace(persistence=SimpleNamespace(scope=SimpleNamespace(profile_dir=sender)),
                             _session_title_hint='Bot Chat')
     commands = []
-    monkeypatch.setattr(bot_mode_dm, '_spawn_delivery', lambda command, *a, **kw:
+    monkeypatch.setattr(bot_mode_dm_delivery, '_spawn_delivery', lambda command, *a, **kw:
                         commands.append(command) or json.dumps({'status': 'sent'}))
     result = json.loads(bot_mode_dm.message_agent_tool('remote', 'hello', agent=agent))
     assert result['status'] == 'sent'

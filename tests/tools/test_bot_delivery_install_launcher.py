@@ -8,7 +8,7 @@ from tools import bot_relay
 
 
 def _delivery_argv(profile, query_file):
-    # Bot-chat delivery runs over the gateway here; the DM path (tools/bot_mode_dm.py) still spawns
+    # Bot-chat delivery runs over the gateway here; the DM path (tools/bot_mode_dm_delivery.py) still spawns
     # ``_hermes_cli() -p <profile> ...``, so the launcher it picks is the invariant under test.
     return [bot_relay._hermes_cli(), "-p", profile, "--query-file", query_file]
 
@@ -134,14 +134,14 @@ def test_real_delivery_launcher_imports_new_generation(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("name", ["hermes", "hermes.exe"])
 def test_launcher_shape_preserves_profile(tmp_path, monkeypatch, name):
-    from tools import bot_mode_dm, bot_mode_probe
+    from tools import bot_mode_dm_delivery, bot_mode_probe
 
     home = tmp_path / "home"
     target = home / "profiles" / "researcher"
-    monkeypatch.setattr(bot_mode_dm, "_default_home", lambda: str(home))
+    monkeypatch.setattr(bot_mode_dm_delivery, "_default_home", lambda: str(home))
     monkeypatch.setattr(bot_mode_probe, "_hermes_root", lambda path: home)
     monkeypatch.setattr(bot_mode_probe, "_roster", lambda root: [("researcher", target)])
     argv = [str(tmp_path / name), "-p", "researcher", "chat"]
-    assert bot_mode_dm._local_delivery_home(argv) == target
-    assert bot_mode_dm._local_delivery_home([f"C:\\venv\\Scripts\\{name}", "-p", "researcher", "chat"]) == target
-    assert bot_mode_dm._local_delivery_home(["python", "-m", "whatever"]) is None
+    assert bot_mode_dm_delivery._local_delivery_home(argv) == target
+    assert bot_mode_dm_delivery._local_delivery_home([f"C:\\venv\\Scripts\\{name}", "-p", "researcher", "chat"]) == target
+    assert bot_mode_dm_delivery._local_delivery_home(["python", "-m", "whatever"]) is None

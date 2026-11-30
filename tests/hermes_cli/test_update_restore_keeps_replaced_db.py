@@ -173,6 +173,29 @@ def test_no_raw_copy_under_a_live_connection_in_this_process(tmp_path, capsys):
     assert "state.db was not restored" in capsys.readouterr().out
 
 
+def test_repair_landing_before_the_reservation_is_never_rolled_back(tmp_path, monkeypatch, capsys):
+    """A repair that finishes between the guard's first check and its maintenance reservation
+    must survive: the guard re-verifies under the reservation and leaves a readable db alone."""
+    import gateway.runtime_ownership as ownership
+
+    home, _ = _damaged_home_with_old_snapshot(tmp_path)
+    repaired = tmp_path / "repaired.db"
+    _make_db(repaired, 50)
+    reserve = ownership.exclusive_maintenance
+
+    def repair_then_reserve(homes, **kwargs):
+        if repaired.exists():
+            repaired.replace(home / "state.db")
+        return reserve(homes, **kwargs)
+
+    monkeypatch.setattr(ownership, "exclusive_maintenance", repair_then_reserve)
+
+    update_cmd_maint._verify_and_restore_one_state_db(home, label="default home", snapshot_id=_SNAPSHOT_ID)
+
+    assert _row_count(home / "state.db") == 50
+    assert "left unchanged" in capsys.readouterr().out
+
+
 def test_empty_main_beside_a_stale_wal_is_restored(tmp_path):
     """A zero-byte main file beside a WAL too short to hold a frame opens as an empty database;
     SQLite sees no page there, so the guard must still restore this update's snapshot."""

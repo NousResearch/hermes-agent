@@ -242,6 +242,25 @@ class TestDispatchOnceReconciles:
         assert not any(e.kind == "reconciled_to_review" for e in events)
         assert any(e.kind == "reconciled" for e in events)
 
+    def test_orphan_after_changes_requested_reconciles_to_ready(self, conn):
+        """A later reviewer transition wins over an older review handoff."""
+        tid = kb.create_task(conn, title="changes-requested-orphan", assignee="w")
+        conn.executemany(
+            "INSERT INTO task_runs (task_id, profile, status, outcome, started_at, ended_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                (tid, "w", "review", "review_requested", 1000, 1010),
+                (tid, "reviewer", "ready", "changes_requested", 1020, 1030),
+            ],
+        )
+        _orphan_running(conn, tid)
+
+        assert kbd.reconcile_orphaned_running(conn) == [tid]
+        assert conn.execute(
+            "SELECT status FROM tasks WHERE id=?", (tid,),
+        ).fetchone()["status"] == "ready"
+        assert not any(e.kind == "reconciled_to_review" for e in kb.list_events(conn, tid))
+
     def test_dispatch_once_reconciles_orphaned_review_handoff_without_spawn(self, conn):
         """dispatch_once loop reconciles orphaned review handoff and does not spawn it as ready worker."""
         tid = kb.create_task(conn, title="review-handoff-loop", assignee="w")

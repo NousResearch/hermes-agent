@@ -826,9 +826,10 @@ def reconcile_orphaned_running(conn: sqlite3.Connection) -> list[str]:
     A task ``running`` with NULL ``claim_lock``/``claim_expires`` (crash
     mid-claim, manual SQL, DB restore) is a zombie forever: ``release_stale_claims``
     needs ``claim_expires``, ``detect_crashed_workers`` needs a host-local lock +
-    pid, ``detect_stale_running`` is off by default. An orphan with an earlier
-    ``review_requested`` run is restored to ``review``; other orphans retain the
-    legacy ``ready`` fallback. A row with a live host-local PID is deferred so no
+    pid, ``detect_stale_running`` is off by default. An orphan whose latest
+    review-lifecycle run is ``review_requested`` is restored to ``review``;
+    a later ``changes_requested`` routes it back to the legacy ``ready`` fallback.
+    A row with a live host-local PID is deferred so no
     duplicate spawns beside it.
     """
     now = int(time.time())
@@ -855,11 +856,12 @@ def reconcile_orphaned_running(conn: sqlite3.Connection) -> list[str]:
             if owner_reclaim_blocked(conn, tid):
                 continue
             evidence_run = conn.execute(
-                "SELECT id FROM task_runs WHERE task_id = ? AND outcome = 'review_requested' "
+                "SELECT id, outcome FROM task_runs WHERE task_id = ? "
+                "AND outcome IN ('review_requested', 'changes_requested') "
                 "ORDER BY id DESC LIMIT 1",
                 (tid,),
             ).fetchone()
-            target_status = "review" if evidence_run is not None else "ready"
+            target_status = "review" if evidence_run and evidence_run["outcome"] == "review_requested" else "ready"
             cur = conn.execute(
                 "UPDATE tasks SET status = ?, claim_lock = NULL, "
                 "claim_expires = NULL, worker_pid = NULL, worker_started_at = NULL, "
@@ -870,10 +872,11 @@ def reconcile_orphaned_running(conn: sqlite3.Connection) -> list[str]:
             )
             if cur.rowcount != 1:
                 continue
+            restored_review = target_status == "review"
             payload = {
                 "reason": (
                     "orphaned_running_with_prior_review_requested"
-                    if evidence_run is not None else "orphaned_running"
+                    if restored_review else "orphaned_running"
                 ),
                 "claim_lock": row["claim_lock"],
                 "claim_expires": _kb._to_epoch(row["claim_expires"]),
@@ -883,7 +886,7 @@ def reconcile_orphaned_running(conn: sqlite3.Connection) -> list[str]:
             if evidence_run is not None:
                 payload.update({
                     "evidence_run_id": int(evidence_run["id"]),
-                    "evidence_outcome": "review_requested",
+                    "evidence_outcome": evidence_run["outcome"],
                 })
             run_id = _kb._end_run(
                 conn, tid,
@@ -891,7 +894,7 @@ def reconcile_orphaned_running(conn: sqlite3.Connection) -> list[str]:
                 error="orphaned running card (broken claim bookkeeping)",
                 metadata=payload,
             )
-            if evidence_run is not None:
+            if restored_review:
                 _kb._insert_comment(
                     conn, tid, "dispatcher",
                     "reconciliation: card was 'running' with no valid claim "

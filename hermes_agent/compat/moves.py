@@ -20,6 +20,7 @@ MOVES: dict[str, str] = {
     "tools.mcp_oauth": "tools.mcp.oauth",
     "tools.mcp_tool_discovery": "tools.mcp.discovery",
     "tools.plugin_guard": "hermes_cli.plugins_install_scan",
+    "tools.tts_streaming": "speech.synthesis.streaming",
     # Pinned catalog plugins import these (plugin guide § Moved modules kept for pinned catalog plugins).
     "tools.browser_session_cdp": "browser.session_cdp",
     "tools.browser_session_lifecycle": "browser.session_lifecycle",
@@ -32,6 +33,13 @@ MOVES: dict[str, str] = {
     "tools.mcp_tool_scope": "tools.mcp.scope",
     "tools.send_message_targets": "gateway.outbound.targets",
     "tools.send_message_tool": "gateway.outbound.send",
+    "tools.transcription_cloud": "speech.transcription.cloud",
+    "tools.transcription_tools": "speech.transcription.transcriber",
+    "tools.tts_text_normalize": "speech.synthesis.text_normalize",
+    "tools.tts_tool_providers": "speech.synthesis.providers",
+    "tools.voice_live": "speech.voice.live",
+    "tools.voice_mode": "speech.voice.mode",
+    "tools.voice_mode_transcript": "speech.voice_mode_transcript",
     # Folded into session_rules.turns by the storage interface (#149567); the OpenViking and hermes-council pins import it.
     "agent.message_content": "session_rules.turns",
     # Folded into sqlite_support by the storage interface (#151855); the holographic 0.29.x pin imports it.

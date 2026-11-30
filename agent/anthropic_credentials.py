@@ -222,6 +222,13 @@ def is_rotation_consumed_uncommitted(secret: Any, *, source_path: Optional[Path]
     return fingerprint in _read_spent_rotation_sidecar(source_path)
 
 
+def entry_rotation_is_spent(entry: Any) -> bool:
+    """True when *entry*'s access or refresh token belongs to a rotation that was spent but not committed."""
+    source_path = spent_rotation_source_path(getattr(entry, "source", None))
+    return any(is_rotation_consumed_uncommitted(secret, source_path=source_path)
+               for secret in (getattr(entry, "refresh_token", None), getattr(entry, "access_token", None)))
+
+
 # ── Claude Code credentials (Keychain / ~/.claude/.credentials.json) ──
 # Only singleton-backed pool sources have a cross-process authority boundary.
 _SINGLETON_SOURCE_PATHS = {

@@ -723,12 +723,33 @@ External UIs can manage Hermes sessions over REST without standing up the dashbo
 | `GET` | `/api/sessions/{id}` | Read session metadata |
 | `PATCH` | `/api/sessions/{id}` | Update title or `end_reason` |
 | `DELETE` | `/api/sessions/{id}` | Delete a session |
-| `GET` | `/api/sessions/{id}/messages` | Message history for a session. `include_compacted=true` also returns the turns a context compaction archived (default: live transcript only). `inline_images=false` renders image attachments as `[image]` placeholders instead of inline data URIs — the transcript travels in kilobytes, for clients reading over a network |
+| `GET` | `/api/sessions/{id}/messages` | Message history for a session, one page at a time (see [Message pagination](#message-pagination) — a bare `limit` reads the OLDEST rows). `include_compacted=true` also returns the turns a context compaction archived (default: live transcript only). `inline_images=false` renders image attachments as `[image]` placeholders instead of inline data URIs — the transcript travels in kilobytes, for clients reading over a network |
 | `POST` | `/api/sessions/{id}/fork` | Branch the session via the session store's lineage (matches CLI `/branch` semantics) |
 | `POST` | `/api/sessions/{id}/chat` | Run one synchronous agent turn |
 | `POST` | `/api/sessions/{id}/chat/stream` | SSE wrapper over a single turn — emits `assistant.delta`, `assistant.commentary` (mid-turn commentary: `message_id`, `text`, `already_streamed`; never folded into `assistant.completed`), `tool.started`, `tool.completed`, `tool.failed` (a tool that finished with an error), then a terminal `run.completed` / `run.failed` / `run.cancelled` event that matches how the turn ended (see [Terminal run status](../../developer-guide/programmatic-integration.md#terminal-run-status)) |
 
 `/v1/capabilities` advertises the full surface via `session_*` feature flags and `endpoints.session_*` entries so external UIs can detect support and fall back safely. Inline images are supported in `chat` and `chat/stream` payloads (multimodal-aware path).
+
+### Message pagination
+
+`GET /api/sessions/{id}/messages` always returns one page, never a whole transcript. Which page you get depends on `limit` and `order` together, and one combination surprises people:
+
+| Request | You get |
+|---------|---------|
+| *(no `limit`, no `order`)* | The **newest** 500 rows — `pagination.order: "latest"` |
+| `?order=latest&limit=N` | The **newest** N rows |
+| `?order=oldest&limit=N` | The **oldest** N rows |
+| `?limit=N` *(no `order`)* | The **oldest** N rows — **not** the newest |
+
+**Adding `limit` to a working request flips which end of the transcript you read.** Naming a limit opts out of the default-to-newest rule, so a client that was happily showing the tail of a conversation and then adds `?limit=50` to make the response smaller starts receiving the first 50 messages of the session instead. To page the tail, say `order=latest` explicitly.
+
+- **`offset` counts from the end `order` names.** With `order=latest`, `offset=1` skips the newest row and returns the N before it; with `oldest` it skips from the start. Page backwards through history by holding `order=latest` and increasing `offset`.
+- **Pages are always chronological inside themselves**, oldest message first, whichever end they were taken from. `order` chooses which rows, not how they are sorted.
+- **`limit` is capped at 500.** A larger value is silently clamped; `pagination.limit` reports what was actually applied. An omitted `limit` is the same 500 — the endpoint never streams an unbounded transcript, which is why reading a long session without `order=latest` can return a multi-hundred-kilobyte body.
+- **Past the end is an empty page**, not an error and not a wrap-around: HTTP 200 with `data: []` and `pagination.returned: 0`. Stop paging when `returned` is less than `limit`.
+- **`pagination.order` echoes the order actually applied** (`"latest"` or `"oldest"`), so a client can check which end it got rather than re-deriving the rule above.
+- `limit` and `offset` must be non-negative integers and `order` must be `oldest` or `latest`; anything else is HTTP 400 `invalid_pagination`.
+
 
 ```bash
 # fork a session and run one turn

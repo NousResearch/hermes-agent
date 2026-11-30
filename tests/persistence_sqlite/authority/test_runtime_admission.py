@@ -193,3 +193,24 @@ def test_a_stored_surrogate_payload_is_read_and_rewritten_by_every_later_step(st
     assert store.runtime.replace_deferred_pick('s', stored=asked.stored, pick=rest) == store.runtime.deferred_pick('s').stored
     assert store.runtime.deferred_pick('s').pick['request_id'] == 'pick \udcc3'
 
+
+def test_a_stored_surrogate_document_path_does_not_abort_the_prune_sweep(store):
+    from persistence.sqlite.authority._admission_media import retired_candidates
+    from persistence.sqlite.conversation._store.retirement import retire_prunable
+    holder = _holder(store)
+    store.sessions.create(NewSession(session_id='s2', source='test'))
+    epoch = begin_runtime_epoch(holder, instance_id='boot')
+    root = '/media/native-inputs'
+    path = f"{root}/{'c' * 64}/report \udcc3.pdf"
+    for session_id, request_id, text in (('s', 'hosted:room:1', f"see\n[Shared attachment] file: {path}\n"),
+                                         ('s2', 'plain', 'fine')):
+        row, _ = admit_session_input(holder, epoch=epoch, principal_id='human', session_id=session_id,
+                                     request_id=request_id, payload={'text': text})
+        claimed = claim_session_input(holder, epoch=epoch, session_id=session_id)
+        settle_session_input(holder, epoch=epoch, admission_id=row['admission_id'],
+                             generation=claimed['generation'], outcome='completed')
+
+    swept = holder._execute_write(lambda conn: retire_prunable(conn, ['s', 's2'], media_root=root))
+    assert swept == ['s', 's2']
+    assert holder._conn.execute('SELECT COUNT(*) FROM session_admissions').fetchone()[0] == 0
+    assert [reference['path'] for _key, reference in retired_candidates(holder, 'media')] == [path]

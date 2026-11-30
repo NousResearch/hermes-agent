@@ -35,6 +35,7 @@ def test_acp_permission_tool_call_uses_edit_kind_and_diff_content():
 
     assert tool_call.kind == "edit"
     assert tool_call.status == "pending"
+    assert [location.path for location in tool_call.locations or []] == ["demo.txt"]
     assert tool_call.rawInput == {"tool": "write_file", "arguments": proposal.arguments}
     assert len(tool_call.content) == 1
     diff = tool_call.content[0]
@@ -47,6 +48,25 @@ def test_acp_permission_tool_call_uses_edit_kind_and_diff_content():
 
 
 
+
+
+def test_acp_permission_tool_call_lists_each_patch_target(tmp_path):
+    first = tmp_path.resolve() / "first.txt"
+    second = tmp_path.resolve() / "second.txt"
+    proposal = build_edit_proposal("patch", {
+        "mode": "patch",
+        "patch": (
+            f"*** Begin Patch\n*** Add File: {first}\n+first\n"
+            f"*** Add File: {second}\n+second\n*** End Patch\n"
+        ),
+    })
+    assert proposal is not None
+
+    tool_call = build_acp_edit_tool_call(proposal)
+
+    assert [location.path for location in tool_call.locations or []] == [
+        str(first), str(second),
+    ]
 
 
 def test_requester_exception_denies_and_does_not_mutate(tmp_path):

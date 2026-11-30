@@ -23,7 +23,39 @@ export const LAUNCH_INVOKE_BACKSTOP_MS = 35_000
 
 export const LAUNCH_TIMED_OUT_MESSAGE = 'The desktop launch request timed out. Please try Launch again.'
 
+/**
+ * How long Setup may stay open after the backend reported a successful launch.
+ * The backend exits the installer ~150ms after spawning the desktop
+ * (`launch_hermes_desktop` -> `app.exit(0)`), so reaching this deadline means
+ * the exit did not happen and the window would otherwise sit on a disabled
+ * "Launching" button forever.
+ */
+export const LAUNCH_EXIT_GRACE_MS = 10_000
+
+/** A launch the backend reported as spawned, but Setup never closed. */
+export class LaunchStillOpenError extends Error {
+  constructor() {
+    super(
+      "Hermes was started, but Setup didn't close by itself. If the desktop app hasn't opened, " +
+        'run `hermes desktop` from a terminal.'
+    )
+    this.name = 'LaunchStillOpenError'
+  }
+}
+
+/**
+ * Run the launch invoke so the caller ALWAYS settles: the backend's error, the
+ * backstop's timeout, or (when the invoke succeeds but the process outlives
+ * `LAUNCH_EXIT_GRACE_MS`) a `LaunchStillOpenError`. On a real success the
+ * process exits during the grace wait and this never returns.
+ */
 export async function settleLaunch(request: () => Promise<unknown>): Promise<void> {
+  await raceBackstop(request)
+  await new Promise(resolve => setTimeout(resolve, LAUNCH_EXIT_GRACE_MS))
+  throw new LaunchStillOpenError()
+}
+
+async function raceBackstop(request: () => Promise<unknown>): Promise<void> {
   let backstop: ReturnType<typeof setTimeout> | undefined
 
   // Promise.race subscribes to both arms, so an invoke that rejects after the

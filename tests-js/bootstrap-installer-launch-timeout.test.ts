@@ -2,7 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // lib/launch takes the invoke as an argument: no Tauri API or nanostores to
 // resolve, so this runs in lanes that install only some workspaces (Termux).
-import { LAUNCH_INVOKE_BACKSTOP_MS, settleLaunch } from '../apps/bootstrap-installer/src/lib/launch'
+import {
+  LAUNCH_EXIT_GRACE_MS,
+  LAUNCH_INVOKE_BACKSTOP_MS,
+  LaunchStillOpenError,
+  settleLaunch
+} from '../apps/bootstrap-installer/src/lib/launch'
 
 describe('settleLaunch', () => {
   beforeEach(() => {
@@ -28,7 +33,22 @@ describe('settleLaunch', () => {
     await assertion
   })
 
-  it('resolves when the backend launch completes before the timeout', async () => {
-    await expect(settleLaunch(() => Promise.resolve())).resolves.toBeUndefined()
+  it('a launch that succeeded but left Setup open re-enables Launch after the exit grace', async () => {
+    // The backend exits the installer right after spawning the desktop. When
+    // that exit never happens the invoke has already resolved, so without
+    // this the button stayed disabled on "Launching" forever.
+    let settled = false
+
+    const launch = settleLaunch(() => Promise.resolve()).finally(() => {
+      settled = true
+    })
+
+    const assertion = expect(launch).rejects.toBeInstanceOf(LaunchStillOpenError)
+
+    await vi.advanceTimersByTimeAsync(LAUNCH_EXIT_GRACE_MS - 1)
+    expect(settled).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+
+    await assertion
   })
 })

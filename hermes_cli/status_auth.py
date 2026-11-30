@@ -85,9 +85,10 @@ _OAUTH_BLOCKS = (
         ("Error:", "error", None, False))),
     ("xAI OAuth", "get_xai_oauth_auth_status", "hermes auth add xai-oauth", _FILE_REFRESH_ROWS))
 
-# Getters the status snapshot calls refresh-free with no args. Qwen Plus defaults to refresh=True
-# (fetched explicitly with refresh=False below) and xAI is guarded separately, so neither is here.
-# Name-based, not positional: inserting a block must not drop another from the snapshot.
+# No-arg getters the status snapshot calls. Qwen Plus defaults to refresh=True (fetched
+# explicitly with refresh=False below) and xAI is guarded separately, so neither is here.
+# The legacy Qwen getter refresh-validates (pre-existing behavior); Codex and MiniMax are
+# read-only. Name-based, not positional: inserting a block must not drop another from the snapshot.
 _STATUS_NOARG_GETTERS = tuple(
     getter for _, getter, _, _ in _OAUTH_BLOCKS
     if getter not in ("get_qwen_subscription_auth_status", "get_xai_oauth_auth_status"))

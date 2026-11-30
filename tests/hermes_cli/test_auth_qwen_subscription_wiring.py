@@ -203,9 +203,9 @@ def test_status_getter_refresh_flag_passthrough(sub_path, tmp_path, monkeypatch)
 
 
 def test_status_render_refresh_free_and_fetches_all_oauth(monkeypatch):
-    # #68004: the status snapshot calls the Qwen Plus getter ONLY refresh-free, and still fetches
-    # every other OAuth block (MiniMax included). A positional [:3] slice once dropped MiniMax and
-    # called the Qwen Plus getter no-arg (refresh=True), burning a refresh token during status.
+    # #68004: the status snapshot must call the Qwen Plus getter ONLY refresh-free (refresh=False)
+    # and must fetch every other OAuth block (MiniMax included) regardless of block order — a
+    # positional slice would drop blocks, and a no-arg call would burn a refresh token during status.
     import types
     from hermes_cli import auth
     from hermes_cli import status_auth
@@ -236,6 +236,17 @@ def test_status_expiry_huge_finite_does_not_crash():
     # formatter must report the raw value, not raise ValueError outside the guarded fetch.
     from hermes_cli.status_auth import _qwen_expiry
     assert _qwen_expiry(10 ** 18) == str(10 ** 18)
+
+
+def test_dashboard_card_huge_finite_expiry_stays_logged_in():
+    # The dashboard card shares the CLI status formatter's guard: a finite-but-huge expiresAt
+    # that passes the credential gate must not degrade a valid login to a logged-out error card.
+    from hermes_cli.web_routers.oauth import _epoch_ms_to_iso, _PROVIDER_STATUS
+    assert _epoch_ms_to_iso(10 ** 18) == str(10 ** 18)
+    _, shape = _PROVIDER_STATUS["qwen-subscription"]
+    card = shape({"logged_in": True, "api_key": "***", "expires_at_ms": 10 ** 18, "has_refresh_token": True})
+    assert card["logged_in"] is True
+    assert card["expires_at"] == str(10 ** 18)
 
 
 def test_status_render_calls_subscription_getter_refresh_free(monkeypatch):

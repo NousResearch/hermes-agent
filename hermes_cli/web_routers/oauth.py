@@ -318,8 +318,17 @@ def _status_card(
 
 
 def _epoch_ms_to_iso(value: Any) -> Optional[str]:
-    """Epoch ms (Qwen CLI ``expiry_date``) -> the aware ISO string the other cards send."""
-    return datetime.fromtimestamp(value / 1000, tz=UTC).isoformat() if value else None
+    """Epoch ms (Qwen CLI ``expiry_date``) -> the aware ISO string the other cards send.
+
+    A finite-but-huge value passes the credential gate (year > 9999); report the raw value
+    instead of raising, mirroring status_auth._qwen_expiry so the card and CLI status agree.
+    """
+    if not value:
+        return None
+    try:
+        return datetime.fromtimestamp(value / 1000, tz=UTC).isoformat()
+    except (ValueError, OverflowError, OSError, TypeError):
+        return str(value)
 
 
 # Hand-written status cards per provider id: (hauth getter name, raw -> card).

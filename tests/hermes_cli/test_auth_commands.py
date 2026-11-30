@@ -1429,9 +1429,10 @@ def test_auth_add_qwen_oauth_redirects_to_subscription(tmp_path, monkeypatch, ca
     assert "access_token" in added  # manual row carries the token field (value secret-redacted)
 
 
-def test_auth_add_qwen_oauth_api_key_redirect_notice(tmp_path, monkeypatch, capsys):
-    # The retired qwen-oauth redirect tailors its notice to the api-key path: --type api-key
-    # adds a qwen-subscription API-key credential, not the CLI login.
+@pytest.mark.parametrize("auth_type", ["api-key", "api_key"], ids=["hyphen", "underscore"])
+def test_auth_add_qwen_oauth_api_key_redirect_notice(tmp_path, monkeypatch, capsys, auth_type):
+    # The retired qwen-oauth redirect tailors its notice to the api-key path (both spellings
+    # the parser accepts): --type api-key/api_key adds a qwen-subscription API-key credential.
     hermes_home = tmp_path / "hermes"
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     _write_auth_store(tmp_path, {"version": 1, "providers": {}})
@@ -1439,7 +1440,7 @@ def test_auth_add_qwen_oauth_api_key_redirect_notice(tmp_path, monkeypatch, caps
     from hermes_cli.auth_commands import auth_add_command
 
     args = type("Args", (), {
-        "provider": "qwen-oauth", "auth_type": "api-key", "api_key": "***",
+        "provider": "qwen-oauth", "auth_type": auth_type, "api_key": "***",
         "label": None, "priority": None, "timeout": None, "no_browser": True,
     })()
     auth_add_command(args)

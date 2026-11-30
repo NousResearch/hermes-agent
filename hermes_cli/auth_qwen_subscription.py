@@ -243,13 +243,19 @@ def _is_http_url(value: Any) -> bool:
 def _subscription_token_fields(payload: Any, *, invalid_code: str) -> dict[str, Any]:
     """Validate a token response against the CLI's ``tokenSchema`` and normalize it.
 
-    Deliberately stricter than the CLI's .min(1): whitespace-only tokens are rejected
-    (fail loud at the boundary) — they are unusable credentials, not a login.
+    The CLI tokenSchema is string().min(1) for access_token/refresh_token; reject non-string
+    values (int/bool/list/dict) rather than coercing them via str(), matching the file-read
+    gate. Deliberately stricter than .min(1): whitespace-only tokens are rejected too (fail
+    loud at the boundary) — they are unusable credentials, not a login.
     """
     if not isinstance(payload, dict):
         raise _qwen_sub_err("Qwen Plus token response is not a JSON object.", invalid_code)
-    access_token = str(payload.get("access_token", "") or "").strip()
-    refresh_token = str(payload.get("refresh_token", "") or "").strip()
+    access_raw = payload.get("access_token")
+    refresh_raw = payload.get("refresh_token")
+    if not isinstance(access_raw, str) or not isinstance(refresh_raw, str):
+        raise _qwen_sub_err("Qwen Plus token response missing required fields.", invalid_code)
+    access_token = access_raw.strip()
+    refresh_token = refresh_raw.strip()
     expires_in = payload.get("expires_in")
     if (
         not access_token or not refresh_token
@@ -269,7 +275,7 @@ def _subscription_token_fields(payload: Any, *, invalid_code: str) -> dict[str, 
 
 
 def _qwen_subscription_shared_unchanged(
-    current: dict[str, Any] | None, start_revision: Any, start_tokens: dict[str, Any],
+    current: dict[str, Any] | None, start_revision: Any, start_tokens: Any,
 ) -> bool:
     """True when the shared file still holds the state this refresh started from.
 
@@ -278,14 +284,24 @@ def _qwen_subscription_shared_unchanged(
     revision; a concurrent refresh keeps revision but advances expiresAt — so compare both, or
     a same-revision rotation would be clobbered on success or destroyed by invalid_grant cleanup.
     expiresAt is compared as an integer difference: a refresh always recomputes it from the
-    current clock, so any concurrent rotation moves it.
+    current clock, so any concurrent rotation moves it. The guard is total: a non-dict tokens
+    block or an unparseable expiresAt is treated as changed (fail closed — skip the write-back
+    and preserve the file), never raised as a raw TypeError/ValueError outside the AuthError
+    contract.
     """
     if current is None:
         return True
     if current.get("revision") != start_revision:
         return False
-    cur_tokens = current.get("tokens") or {}
-    return int(cur_tokens.get("expiresAt", 0)) - int(start_tokens.get("expiresAt", 0)) == 0
+    cur_tokens = current.get("tokens")
+    if cur_tokens is None:
+        cur_tokens = {}
+    if not isinstance(cur_tokens, dict) or not isinstance(start_tokens, dict):
+        return False
+    try:
+        return int(cur_tokens.get("expiresAt", 0)) - int(start_tokens.get("expiresAt", 0)) == 0
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: float = 30.0) -> dict[str, Any]:
@@ -530,6 +546,16 @@ def _start_device_attempt(attempt: str) -> dict[str, Any]:
     """The CLI signIn's attempt merge + device-stage cooldown gate + attempt-file write."""
     from hermes_cli.auth import _save_qwen_subscription_credentials
     previous = _read_previous_subscription_for_signin()
+    # Re-check the shared state immediately before the attempt write: a concurrent CLI
+    # rotation landing between the previous-read and this write owns the newer state, so
+    # merge from it rather than clobber it (the CLI performs this merge under proper-lockfile;
+    # Hermes narrows the window with the same state guard used on the refresh write-backs).
+    current = _read_shared_subscription_file()
+    prev_revision = previous.get("revision") if isinstance(previous, dict) else None
+    prev_tokens_raw = previous.get("tokens") if isinstance(previous, dict) else None
+    prev_tokens = dict(prev_tokens_raw) if isinstance(prev_tokens_raw, dict) else {}
+    if current is not None and not _qwen_subscription_shared_unchanged(current, prev_revision, prev_tokens):
+        previous = current
     attempt_creds = {
         **(previous if previous is not None else {
             "baseUrl": QWEN_SUBSCRIPTION_AUTH_BASE_URL,
@@ -563,7 +589,8 @@ def _request_device_authorization(attempt_creds: dict[str, Any], timeout_seconds
     """POST device/code with the CLI's requestWithCooldown("device") semantics."""
     from hermes_cli.auth import _save_qwen_subscription_credentials
     start_revision = attempt_creds.get("revision")
-    start_tokens = dict(attempt_creds.get("tokens") or {})
+    start_tokens_raw = attempt_creds.get("tokens")
+    start_tokens = dict(start_tokens_raw) if isinstance(start_tokens_raw, dict) else {}
     try:
         response = httpx.post(
             QWEN_SUBSCRIPTION_DEVICE_CODE_URL, headers=_QWEN_SUBSCRIPTION_HEADERS,

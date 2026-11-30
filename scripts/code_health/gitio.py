@@ -160,8 +160,11 @@ def changed_files(repo: Path, base: str, head: str | None, *diff_args: str) -> l
     if moves:
         changes = _pair_moves(changes, PathMoves(moves).original,
                               set(tracked_files(repo, base)) - generated_files(repo, base))
-    generated = generated_files(repo, head)
-    return [c for c in changes if c.new not in generated]
+    generated, was_generated = generated_files(repo, head), generated_files(repo, base)
+    # A generated file is not judged. Where it replaced a real file, that file's code left the path:
+    # it reads as deleted, so the units that moved out of it keep their caps and violations.
+    return [Change("D", c.old, None) if c.new in generated else c for c in changes
+            if c.new not in generated or (c.status == "M" and c.old not in was_generated)]
 
 
 def read_file(repo: Path, tree: str | None, path: str) -> str | None:

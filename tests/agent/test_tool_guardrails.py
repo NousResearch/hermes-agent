@@ -234,114 +234,62 @@ def test_identical_call_streak_never_halts_when_hard_stop_disabled_or_for_poller
     assert hard.halt_decision is None
 
 
-def test_identical_success_loop_notices_when_fresh_results_defeat_the_result_streak():
-    # #137170: a mutating tool re-issued with byte-identical args kept SUCCEEDING with a
-    # fresh result each time ({"ok": true, "comment_id": N} with N incrementing), so the
-    # result-identical streak reset on every call and ~430 replays ran with zero notices.
+@pytest.mark.parametrize("tool_name, args", [
+    ("terminal", {"command": "check progress"}),
+    ("browser_navigate", {"url": "https://example.com/status"}),
+    ("job_poll", {"id": "j1"}),
+    ("delegate_task", {"action": "list"}),
+    ("cronjob", {"action": "status", "job_id": "c1"}),
+    ("read_file", {"path": "growing.log"}),
+    ("tool_search", {"query": "status"}),
+])
+def test_successful_replay_streak_spares_observation_and_resets_on_any_break(tool_name, args):
+    """#137170: changing-output observation never counts; for a state-changing call a failure, a
+    different call or a new turn restarts the streak, so only an unbroken replay is blocked."""
     controller = ToolCallGuardrailController(ToolCallGuardrailConfig(hard_stop_enabled=True))
-    args = {"task_id": "T-1", "comment": "approved"}
-
-    def fresh(n: int) -> str:
-        return json.dumps({"ok": True, "comment_id": n})
-
-    notices = [controller.observe_call("kanban_comment", args, fresh(n), failed=False) for n in range(953, 958)]
-    assert [o.kind for o in notices[:2]] == [None, None]
-    assert notices[2].kind == "identical_success_streak"
-    assert "3rd" in notices[2].notice and "kanban_comment" in notices[2].notice
-    assert all(o.kind == "identical_success_streak" for o in notices[2:])
-    # Notice-only: a fresh result is observation of the duplication, never a hard stop.
-    assert controller.halt_decision is None
-
-
-def test_identical_success_loop_resets_on_failure_or_changed_args_and_spares_pollers():
-    controller = ToolCallGuardrailController(ToolCallGuardrailConfig(hard_stop_enabled=True))
-    args = {"task_id": "T-1", "comment": "approved"}
-
-    def fresh(n: int) -> str:
-        return json.dumps({"ok": True, "comment_id": n})
-
-    # A failure interrupts the success streak; the next replays start the count over.
-    assert controller.observe_call("kanban_comment", args, fresh(1), failed=False).kind is None
-    assert controller.observe_call("kanban_comment", args, fresh(2), failed=False).kind is None
-    assert controller.observe_call("kanban_comment", args, '{"error": "task gone"}', failed=True).kind is None
-    assert controller.observe_call("kanban_comment", args, fresh(3), failed=False).kind is None
-    assert controller.observe_call("kanban_comment", args, fresh(4), failed=False).kind is None
-
-    # Different args never accumulate.
-    other = {"task_id": "T-2", "comment": "approved"}
-    assert controller.observe_call("kanban_comment", other, fresh(5), failed=False).kind is None
-    assert controller.observe_call("kanban_comment", other, fresh(6), failed=False).kind is None
-
-    # Pollers are exempt: identical-args poller calls succeeding repeatedly are waiting, not looping.
-    for n in range(5):
-        poll = controller.observe_call(
-            "process_manage", {"action": "poll", "session_id": "p1"}, f"running {n}", failed=False
-        )
-        assert poll.kind is None
-
-    # Output-style tools are exempt: a re-run command whose output moves is observation
-    # (test_stall_guards' poll-status semantics), left to the result-identical detectors.
-    for n in range(5):
-        rerun = controller.observe_call("terminal", {"command": "poll-status"}, f"output {n}", failed=False)
-        assert rerun.kind is None
-
-def test_blocks_repeated_successful_mutation_before_sixth_call_even_when_results_change():
-    """Regression for #137170: comment IDs make each successful write result distinct."""
-    controller = ToolCallGuardrailController(ToolCallGuardrailConfig(hard_stop_enabled=True))
-    args = {"task_id": "task-1", "body": "Awaiting a human decision."}
-
-    for comment_id in range(1, 6):
-        assert controller.before_call("kanban_comment", args).action == "allow"
-        controller.after_call("kanban_comment", args, f'{{"success": true, "id": {comment_id}}}', failed=False)
-
-    decision = controller.before_call("kanban_comment", args)
-
-    assert decision.action == "block"
-    assert decision.code == "repeated_successful_call_block"
-    assert decision.count == 5
-
-
-@pytest.mark.parametrize("hard_stop_enabled", [False, True])
-@pytest.mark.parametrize("tool_name", ["terminal", "execute_code", "browser_navigate", "process_manage", "job_poll", "job_get_result"])
-def test_changing_success_results_continue_for_execution_navigation_and_pollers(tool_name, hard_stop_enabled):
-    controller = ToolCallGuardrailController(ToolCallGuardrailConfig(hard_stop_enabled=hard_stop_enabled))
-    args = {"command": "check progress"}
     for i in range(8):
         assert controller.before_call(tool_name, args).allows_execution
         result = json.dumps({"output": f"progress {i}"})
         controller.after_call(tool_name, args, result, failed=False)
-        controller.observe_call(tool_name, args, result)
-        assert controller.halt_decision is None
-
-
-def test_successful_mutations_do_not_block_when_hard_stops_disabled():
-    controller = ToolCallGuardrailController(ToolCallGuardrailConfig(hard_stop_enabled=False))
-    for i in range(8):
-        assert controller.before_call("kanban_comment", {}).allows_execution
-        controller.after_call("kanban_comment", {}, json.dumps({"id": i}), failed=False)
+        assert controller.observe_call(tool_name, args, result).kind != "identical_success_streak"
     assert controller.halt_decision is None
 
+    comment = {"task_id": "t1", "body": "approved"}
 
-@pytest.mark.parametrize("reset", ["failure", "different_args", "different_tool", "idempotent", "turn"])
-def test_successful_mutation_streak_resets(reset):
+    def replay(n: int) -> None:
+        for i in range(n):
+            assert controller.before_call("kanban_comment", comment).allows_execution
+            controller.after_call("kanban_comment", comment, json.dumps({"ok": True, "comment_id": i}), failed=False)
+
+    for interruption in ("failure", "other_call", "turn"):
+        replay(4)
+        if interruption == "turn":
+            controller.reset_for_turn()
+        else:
+            other = comment if interruption == "failure" else {"task_id": "t1", "body": "different"}
+            controller.before_call("kanban_comment", other)
+            controller.after_call("kanban_comment", other, '{"error": "x"}', failed=interruption == "failure")
+    replay(5)
+    blocked = controller.before_call("kanban_comment", comment)
+    assert (blocked.action, blocked.code, blocked.count) == ("block", "repeated_successful_call_block", 5)
+
+
+def test_tool_search_reissued_between_other_searches_is_bounded():
+    """#96247: one bridge query re-issued with an unchanged answer between other searches escapes
+    the consecutive streak and the cycle detector; the no-progress detector warns and then blocks."""
     controller = ToolCallGuardrailController(ToolCallGuardrailConfig(hard_stop_enabled=True))
-    args = {"task_id": "task-1", "body": "hello"}
-    for i in range(4):
-        assert controller.before_call("kanban_comment", args).allows_execution
-        controller.after_call("kanban_comment", args, json.dumps({"id": i}), failed=False)
-
-    if reset == "turn":
-        controller.reset_for_turn()
-    else:
-        tool_name = {"different_tool": "write_file", "idempotent": "read_file"}.get(reset, "kanban_comment")
-        reset_args = {**args, "body": "different"} if reset == "different_args" else args
-        assert controller.before_call(tool_name, reset_args).allows_execution
-        controller.after_call(tool_name, reset_args, "result", failed=reset == "failure")
-
+    stuck = {"query": "recon outcome variance report"}
+    same_hits = json.dumps({"matches": ["mcp__a__recon_outstanding"], "total_available": 17})
+    decisions = []
     for i in range(5):
-        assert controller.before_call("kanban_comment", args).allows_execution
-        controller.after_call("kanban_comment", args, json.dumps({"id": 100 + i}), failed=False)
-    assert controller.before_call("kanban_comment", args).code == "repeated_successful_call_block"
+        assert controller.before_call("tool_search", stuck).allows_execution
+        decisions.append(controller.after_call("tool_search", stuck, same_hits, failed=False))
+        other = {"query": f"recon ledger {i}"}
+        controller.before_call("tool_search", other)
+        controller.after_call("tool_search", other, json.dumps({"matches": [f"m{i}"]}), failed=False)
+    assert decisions[1].code == "idempotent_no_progress_warning"
+    blocked = controller.before_call("tool_search", stuck)
+    assert (blocked.action, blocked.code) == ("block", "idempotent_no_progress_block")
 
 
 

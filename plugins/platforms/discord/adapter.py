@@ -1170,7 +1170,8 @@ def _env_bool(name: str, default: bool = False) -> bool:
 
 
 from plugins.platforms.discord.adapter_media import DiscordMediaMixin
-from plugins.platforms.discord.standalone_rest import api_url as _rest_url, post_paced as _post_paced
+from plugins.platforms.discord.standalone_rest import (
+    api_url as _rest_url, multipart as _multipart, post_paced as _post_paced)
 from plugins.platforms.discord.adapter_opus import load_opus_codec
 from plugins.platforms.discord.adapter_authorization import DiscordAuthorizationMixin, is_automated_message
 from plugins.platforms.discord.adapter_slash_auth import DiscordSlashAuthMixin
@@ -6840,30 +6841,22 @@ async def _standalone_send(
                             for idx, path in enumerate(valid_media)
                         ]
                         starter_message = {"content": (caption or message), "attachments": attachments_meta}
-                        payload_json = json.dumps({"name": thread_name, "message": starter_message})
-                        form = aiohttp.FormData()
-                        form.add_field("payload_json", payload_json, content_type="application/json")
                         try:
-                            for idx, media_path in enumerate(valid_media):
-                                form.add_field(
-                                    f"files[{idx}]", await asyncio.to_thread(_Path(media_path).read_bytes),
-                                    filename=os.path.basename(media_path),
-                                )
-                            async with session.post(thread_url, headers=auth_headers, data=form, **_req_kw) as resp:
-                                data, err = await _standalone_response_json_or_error(resp, "Discord forum thread creation error")
-                                if err:
-                                    return err
+                            files = [(f"files[{idx}]", await asyncio.to_thread(_Path(path).read_bytes),
+                                      os.path.basename(path)) for idx, path in enumerate(valid_media)]
+                            data, err = await _post_paced(
+                                session, thread_url, _standalone_response_json_or_error,
+                                "Discord forum thread creation error", headers=auth_headers, **_req_kw,
+                                form=_multipart(aiohttp, {"name": thread_name, "message": starter_message}, files))
                         except Exception as e:
                             return send_error(f"Discord forum thread upload failed: {describe_proxy_error(e, _proxy) or e}")
                     else:
                         # No media: JSON POST creates the thread with the text starter.
-                        async with session.post(
-                            thread_url, headers=json_headers,
-                            json={"name": thread_name, "message": {"content": message}}, **_req_kw,
-                        ) as resp:
-                            data, err = await _standalone_response_json_or_error(resp, "Discord forum thread creation error")
-                            if err:
-                                return err
+                        data, err = await _post_paced(
+                            session, thread_url, _standalone_response_json_or_error, "Discord forum thread creation error",
+                            headers=json_headers, json={"name": thread_name, "message": {"content": message}}, **_req_kw)
+                    if err:  # paced: a 429 waits retry_after and retries instead of dropping the post
+                        return err
                 thread_id_created = data.get("id")
                 starter_msg_id = (data.get("message") or {}).get("id", thread_id_created)
                 result = {
@@ -6888,36 +6881,27 @@ async def _standalone_send(
                     warnings.append(_standalone_warn_missing_media(media_path))
                     if caption_pending:
                         try:
-                            async with session.post(
-                                url, headers=json_headers, json={"content": caption}, **_req_kw,
-                            ) as resp:
-                                if resp.status in {200, 201}:
-                                    last_data = await _standalone_read_json_limited(
-                                        resp, _DISCORD_STANDALONE_JSON_BODY_LIMIT_BYTES,
-                                    )
-                                    caption_pending = False
+                            data, err = await _post_paced(session, url, _standalone_response_json_or_error,
+                                                          "Discord API error", headers=json_headers,
+                                                          json={"content": caption}, **_req_kw)
+                            if not err:
+                                last_data, caption_pending = data, False
                         except Exception:
                             logger.warning("Discord caption-fallback send failed for missing media")
                     continue
                 try:
-                    form = aiohttp.FormData()
-                    filename = os.path.basename(media_path)
-                    if caption_pending:
-                        form.add_field(
-                            "payload_json", json.dumps({"content": caption}),
-                            content_type="application/json",
-                        )
-                        caption_pending = False
-                    with open(media_path, "rb") as f:  # noqa: ASYNC230 -- file handle is streamed to the upload; a local open() is non-blocking in practice
-                        form.add_field("files[0]", f, filename=filename)
-                        async with session.post(url, headers=auth_headers, data=form, **_req_kw) as resp:
-                            data, err = await _standalone_response_json_or_error(resp, "Discord API error")
-                            if err:
-                                warning = send_error(f"Failed to send media {media_path}: {err['error']}")["error"]
-                                logger.error(warning)
-                                warnings.append(warning)
-                                continue
-                            last_data = data
+                    payload = {"content": caption} if caption_pending else None
+                    caption_pending = False
+                    files = [("files[0]", await asyncio.to_thread(_Path(media_path).read_bytes),
+                              os.path.basename(media_path))]
+                    data, err = await _post_paced(session, url, _standalone_response_json_or_error, "Discord API error",
+                                                  headers=auth_headers, form=_multipart(aiohttp, payload, files), **_req_kw)
+                    if err:
+                        warning = send_error(f"Failed to send media {media_path}: {err['error']}")["error"]
+                        logger.error(warning)
+                        warnings.append(warning)
+                        continue
+                    last_data = data
                 except Exception as e:
                     warning = send_error(f"Failed to send media {media_path}: {describe_proxy_error(e, _proxy) or e}")["error"]
                     logger.error(warning)

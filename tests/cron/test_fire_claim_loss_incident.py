@@ -102,12 +102,16 @@ def test_gateway_restart_cannot_reclaim_live_worker_claim(
     assert seen["adopted_by"]
 
 
+@pytest.mark.parametrize("worker_runs_during_poll", [False, True])
 def test_gateway_run_settles_quietly_when_its_worker_finds_the_claim_retaken(
-    temp_home, monkeypatch
+    temp_home, monkeypatch, worker_runs_during_poll
 ):
     """A claim re-taken by the replacement gateway before adoption cannot be stolen back: the
     worker refuses to run instead of double-firing, and the dispatching gateway's ``run_one_job``
-    sees a settled row instead of reporting a dispatch failure (no failure notice, no incident)."""
+    sees a settled row instead of reporting a dispatch failure (no failure notice, no incident).
+
+    ``worker_runs_during_poll``: the worker acks, refuses and exits between the parent's ack
+    check and its exit poll; an exit seen after a published ack is still an acknowledged handoff."""
     from cron import scheduler
     from cron.executions import create_execution, get_execution
     from cron.incidents import list_incidents
@@ -132,13 +136,20 @@ def test_gateway_run_settles_quietly_when_its_worker_finds_the_claim_retaken(
         pid = os.getpid()
 
         def __init__(self, command):
-            arg = command.index
+            self.command, self.returncode = command, None
+            if not worker_runs_during_poll:
+                self._run()
+
+        def _run(self):
+            arg = self.command.index
             ok = scheduler._run_external_worker_payload(
-                Path(command[arg("--external-worker-file") + 1]),
-                Path(command[arg("--ack-file") + 1]))
+                Path(self.command[arg("--external-worker-file") + 1]),
+                Path(self.command[arg("--ack-file") + 1]))
             self.returncode = 0 if ok else 1
 
         def poll(self):
+            if self.returncode is None:
+                self._run()
             return self.returncode
 
         def wait(self, timeout=None):

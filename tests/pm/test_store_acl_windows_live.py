@@ -68,9 +68,11 @@ def test_installed_entry_stays_usable_by_a_standard_user_token(pm_env):
 
 
 @pytest.mark.platforms("windows")
-def test_a_store_root_granting_this_folder_only_still_yields_usable_entries(pm_env):
-    """A hand-secured store root whose entries do not inherit leaves nothing to inherit: the
-    staging folder must still end up with the root's access, not an empty deny-all DACL."""
+@pytest.mark.parametrize("inherited_below", [(), ("S-1-3-4",)], ids=["nothing-inherits", "owner-rights-inherits"])
+def test_a_store_root_granting_this_folder_only_still_yields_usable_entries(pm_env, inherited_below):
+    """A hand-secured store root that grants the user only the folder itself must not leave the
+    staging folder deny-all (nothing inherits) or owner-only (OWNER RIGHTS inherits, and the
+    elevated owner is Administrators): the user's entries stay usable by the user."""
     import subprocess
 
     import win32api
@@ -84,17 +86,25 @@ def test_a_store_root_granting_this_folder_only_still_yields_usable_entries(pm_e
     _, runtime, *_ = pm_env
     runtime.mkdir(parents=True)
     token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32security.TOKEN_QUERY)
-    user = win32security.ConvertSidToStringSid(win32security.GetTokenInformation(token, win32security.TokenUser)[0])
-    # (F) with no (OI)/(CI): each grant covers the root folder itself and nothing created below it.
-    subprocess.run(["icacls", str(runtime), "/inheritance:r", "/grant:r",
-                    f"*{user}:(F)", "*S-1-5-18:(F)", "*S-1-5-32-544:(F)"], check=True, capture_output=True)
+    user = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+    dacl = win32security.ACL()
+    # Flags 0: each grant covers the root folder itself and nothing created below it.
+    for sid in (user, *map(win32security.ConvertStringSidToSid, ("S-1-5-18", "S-1-5-32-544"))):
+        dacl.AddAccessAllowedAceEx(win32security.ACL_REVISION, 0, 0x001F01FF, sid)  # FILE_ALL_ACCESS
+    for sid in inherited_below:
+        dacl.AddAccessAllowedAceEx(win32security.ACL_REVISION, win32security.OBJECT_INHERIT_ACE
+                                   | win32security.CONTAINER_INHERIT_ACE, 0x001F01FF,
+                                   win32security.ConvertStringSidToSid(sid))
+    win32security.SetNamedSecurityInfo(str(runtime), win32security.SE_FILE_OBJECT,
+                                       win32security.DACL_SECURITY_INFORMATION
+                                       | win32security.PROTECTED_DACL_SECURITY_INFORMATION, None, None, dacl, None)
     assert standard_user_access([runtime]) == {runtime: ""}
 
     with _created_objects_owned_by_administrators():
         ensure("faketool", base_env={})
 
     entry = runtime / Facts(runtime / "facts.json").get("faketool")["entry"]
-    paths = [entry, entry / "bin", entry / "bin" / "faketool"]
-    acls = {p: subprocess.run(["icacls", str(p)], capture_output=True, text=True, check=False).stdout
-            for p in paths}
+    paths = [runtime, entry, entry / "bin", entry / "bin" / "faketool"]
+    acls = {p: subprocess.run(["icacls", str(p)], capture_output=True, text=True, encoding="oem",
+                          errors="replace", check=False).stdout for p in paths}
     assert standard_user_access(paths) == dict.fromkeys(paths, ""), acls

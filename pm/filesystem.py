@@ -255,11 +255,11 @@ def inherit_parent_acl(path: Path) -> bool:
     DACL makes the root inherit from its parent, and Windows propagates that down the tree in place
     of the entries the children inherited from the staging folder. Explicit entries are kept.
 
-    A parent that grants only "this folder only" (no allow entry inherits into subfolders past
-    its children) passes the root nothing, and an empty DACL inheriting nothing denies everyone,
-    the installing process included. Only then the root also gets one explicit inheritable
-    full-control entry for the token's user, the account that just wrote the tree; no other
-    account's access is widened.
+    A parent that grants the token's user "this folder only" (an explicit entry that no subfolder
+    past its children inherits), or that passes nothing down at all (an empty DACL inheriting
+    nothing denies everyone, the installer included), would leave that user locked out of the tree
+    it just wrote. Only then the root also gets one explicit inheritable full-control entry for the
+    token's user; no other account's access is widened.
 
     Best effort, never raises: a volume without ACLs (FAT, some shares) keeps what it had. Returns
     whether the DACL was applied; always False off Windows.
@@ -288,29 +288,37 @@ def inherit_parent_acl(path: Path) -> bool:
         if not parent_dacl.value:  # a NULL DACL grants everyone and passes nothing down
             return False
         size = int.from_bytes(ctypes.string_at(parent_dacl.value + 2, 2), "little")
-        inherits = _passes_access_below(ctypes.string_at(parent_dacl.value, size))
+        parent = ctypes.string_at(parent_dacl.value, size)
     finally:
         kernel32.LocalFree(descriptor)
-    user = None if inherits else _token_user_sid(advapi, kernel32)
-    acl = ctypes.create_string_buffer(_acl_bytes([] if user is None else [_full_control_ace(user)]))
+    user = _token_user_sid(advapi, kernel32)
+    owed = user is not None and _user_entry_owed(parent, user)
+    acl = ctypes.create_string_buffer(_acl_bytes([_full_control_ace(user)] if owed else []))
     return advapi.SetNamedSecurityInfoW(os.fspath(path), se_file_object, dacl | unprotected_dacl,
                                         None, None, acl, None) == 0
 
 
 _ACCESS_ALLOWED = 0
-_OBJECT_INHERIT, _CONTAINER_INHERIT, _NO_PROPAGATE = 0x01, 0x02, 0x04
+_OBJECT_INHERIT, _CONTAINER_INHERIT, _NO_PROPAGATE, _INHERIT_ONLY = 0x01, 0x02, 0x04, 0x08
 _FILE_ALL_ACCESS = 0x001F01FF
 
 
-def _passes_access_below(acl: bytes) -> bool:
-    """Whether a raw ACL holds an allow entry that subfolders below its children still inherit."""
+def _user_entry_owed(acl: bytes, user: bytes) -> bool:
+    """Whether a raw parent ACL passes no allow entry down at all, or grants *user* the folder
+    itself without passing *user* any entry its subfolders below the children inherit."""
+    passes_down = user_passed = user_folder_only = False
     offset = 8  # sizeof(ACL)
     for _ in range(int.from_bytes(acl[4:6], "little")):
         kind, flags, size = acl[offset], acl[offset + 1], int.from_bytes(acl[offset + 2:offset + 4], "little")
-        if kind == _ACCESS_ALLOWED and flags & _CONTAINER_INHERIT and not flags & _NO_PROPAGATE:
-            return True
-        offset += size
-    return False
+        ace, offset = acl[offset:offset + size], offset + size
+        if kind != _ACCESS_ALLOWED:
+            continue
+        is_user = ace[8:] == user  # ACCESS_ALLOWED_ACE: header, mask, SID
+        if flags & _CONTAINER_INHERIT and not flags & _NO_PROPAGATE:
+            passes_down, user_passed = True, user_passed or is_user
+        elif not flags & _INHERIT_ONLY:
+            user_folder_only = user_folder_only or is_user
+    return not passes_down or (user_folder_only and not user_passed)
 
 
 def _token_user_sid(advapi, kernel32) -> bytes | None:

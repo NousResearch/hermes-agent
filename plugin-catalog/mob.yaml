@@ -1,0 +1,15 @@
+name: mob
+repo: https://github.com/mobcomputing/Mob
+sha: a67fad70b3b87999ce9087ff6e011f6c0c083a04
+subdir: hermes
+description: "Mob merge gate for Hermes swarms: sub-agents push straight to main, and a push lands only if every recorded output stays byte-identical. Adds the Mob skill, a mob_status tool, /mob status, and a guard that keeps agents away from the gate's files."
+maintainer: mobcomputing
+category: tools
+version: "0.1.0"
+docs_url: https://github.com/mobcomputing/Mob/tree/main/hermes
+platforms: [linux, macos]
+capabilities:
+  provides_tools: [mob_status]
+  provides_hooks: [pre_tool_call]
+  provides_middleware: []
+  requires_env: []

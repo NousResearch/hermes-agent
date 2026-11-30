@@ -3481,8 +3481,7 @@ def systemd_install(
     if unit_path.exists() and not (force or force_unit_path):
         if not systemd_unit_is_current(system=system):
             print(f"↻ Repairing outdated {scope_label} systemd service at: {unit_path}")
-            if not refresh_systemd_unit_if_needed(system=system):
-                sys.exit(1)  # the rewrite was refused, and the refusal said why
+            refresh_systemd_unit_if_needed(system=system)
             if enable_on_startup:
                 _run_systemctl(["enable", get_service_name()], system=system, check=True, timeout=30)
             print(f"✓ {scope_label.capitalize()} service definition updated")

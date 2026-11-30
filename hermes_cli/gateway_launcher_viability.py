@@ -13,6 +13,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+#: What ``installation_command`` names when a definition runs the store launcher (POSIX writers only).
+STORE_LAUNCHER_SUFFIX = "/.hermes/bin/hermes"
+
 
 def service_launcher_scope(*, system: bool = False, run_as_user: str | None = None):
     """``(code root, HERMES_HOME, owner)`` the service's launcher is published for.
@@ -53,10 +56,13 @@ def launcher_activation_failure(root: Path) -> str | None:
     return "no dependency environment is committed for this install"
 
 
-def refuse_unbootable_launcher_write(kind: str, *, system: bool = False, run_as_user: str | None = None) -> bool:
-    """Refuse (with guidance) to write a service definition whose launcher cannot start."""
+def refuse_unbootable_launcher_write(definition: str, kind: str, *, system: bool = False,
+                                     run_as_user: str | None = None) -> bool:
+    """Refuse (with guidance) to write *definition* when the store launcher it runs cannot start."""
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
+    if STORE_LAUNCHER_SUFFIX not in definition:
+        return False  # an interpreter command or an app's own launcher: nothing PM must commit for it
     root, home, _owner = service_launcher_scope(system=system, run_as_user=run_as_user)
     # health: allow HX016 -- the read-only PM lookup binds only the home, exactly as _prepare_service_launcher does
     token = set_hermes_home_override(home)

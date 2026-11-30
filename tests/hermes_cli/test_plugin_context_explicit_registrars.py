@@ -13,8 +13,10 @@ from hermes_constants import get_hermes_home
 def _provider_for(base_ref: str, name: str):
     module, attr = base_ref.split(":")
     base = getattr(importlib.import_module(module), attr)
-    cls = type(f"Probe{attr}", (base,), {"name": name, "prefix": f"{name}:",
-                                                  "label": "Probe", "implementation_revision": "1"})
+    attrs = {"name": name, "prefix": f"{name}:", "label": "Probe", "implementation_revision": "1"}
+    if hasattr(base, "assignees"):  # a Kanban worker lane must name an assignee or a board
+        attrs["assignees"] = (name,)
+    cls = type(f"Probe{attr}", (base,), attrs)
     cls.__abstractmethods__ = frozenset()
     return cls()
 

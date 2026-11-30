@@ -555,6 +555,10 @@ async def snapshot_automation(authority, adapter, event, identity):
     # The envelope read decodes the route's whole admission history, for each reset ancestor it walks:
     # off the loop, as ``completion_admission`` (``committed_completion``) and ``_process_completed`` are.
     envelope = await asyncio.to_thread(wake_route_envelope, authority, entry, event.metadata.get('requester_user_id'))
+    # The read yielded: a /new that rotated the route meanwhile already moved its queued wakes
+    # (``move_route_wakes``) and this one was not among them. Refuse it (``admission_conflict``, which
+    # producers retry) rather than commit it to the conversation the chat left.
+    _owner(runner, event, authority)
     if envelope is None:
         raise AuthorityRefusal('not_found')
     # Persisted origins deliberately omit relay trust. Borrow only an exact

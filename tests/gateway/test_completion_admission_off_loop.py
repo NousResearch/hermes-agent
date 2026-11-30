@@ -8,8 +8,10 @@ its queue waiting behind it. The tick's own lookup (``_process_completed``) alre
 A first delivery on a messaging route reads the same history again, for the committed envelope the
 wake borrows (``wake_route_envelope``).
 
-Pinned here: first delivery and a redelivered completion (which settles on the committed row without a
-second admission) read no admission history on the loop thread.
+Pinned here: completions (first delivery, and a redelivery that settles on the committed row without a
+second admission), a /loop route wake and a due heartbeat tick read no admission history on the loop
+thread; and a /new landing while a wake's envelope is read off the loop refuses the wake instead of
+committing it to the conversation the chat left.
 """
 import threading
 import traceback
@@ -140,5 +142,36 @@ async def test_a_due_heartbeat_reads_admission_history_off_the_loop(tmp_path, mo
         assert len(complete.history()) == before + 1
         assert not on_loop, on_loop[0]
         assert off_loop >= 1
+    finally:
+        authority.persistence.close()
+
+
+@pytest.mark.asyncio
+async def test_a_new_during_the_envelope_read_refuses_the_wake(tmp_path, monkeypatch):
+    """``move_route_wakes`` carries the queued wakes across /new; one still being snapshotted is not
+    queued yet, so it must not land on the old conversation as an acknowledged, never-run row."""
+    from gateway import session_automation
+    from gateway.config import Platform
+    from persistence.core.errors import AuthorityRefusal
+    authority, _human, complete, _queued = await _discord_session(tmp_path, monkeypatch)
+    try:
+        runner = authority.runner
+        adapter = runner.adapters[Platform.DISCORD]
+        source = adapter.build_source(chat_id='42', chat_type='dm', user_id='42')
+        route = runner.session_store._generate_session_key(source)
+        old = runner.session_store.peek_session_id(route)
+        real = session_automation.wake_route_envelope
+
+        def rotate_while_reading(*args, **kwargs):
+            envelope = real(*args, **kwargs)
+            runner.session_store.reset_session(route)  # the chat's /new lands mid-read
+            return envelope
+        monkeypatch.setattr(session_automation, 'wake_route_envelope', rotate_while_reading)
+
+        with pytest.raises(AuthorityRefusal) as refused:
+            await session_automation.admit_route_wake(runner, adapter, source, 'tick-1', 'loop-tick')
+        assert refused.value.reason == 'admission_conflict'
+        assert runner.session_store.peek_session_id(route) != old
+        assert not [row for row in complete.history() if 'tick-1' in str(row.payload.get('text'))]
     finally:
         authority.persistence.close()

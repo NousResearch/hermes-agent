@@ -340,21 +340,28 @@ _DEFERRED_WORKER_CLEANUP = "workspace_cleanup_deferred_worker"
 _FINISHED_WORKER_CLEANUP = "workspace_cleanup_finished"
 
 
-def _event_recorded(conn: sqlite3.Connection, task_id: str, kind: str) -> bool:
-    return conn.execute(
-        "SELECT 1 FROM task_events WHERE task_id = ? AND kind = ? LIMIT 1",
-        (task_id, kind),
-    ).fetchone() is not None
+def _latest_workspace_event_kind(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
+    row = conn.execute(
+        "SELECT kind FROM task_events WHERE task_id = ? AND kind IN (?, ?) "
+        "ORDER BY id DESC LIMIT 1",
+        (task_id, _DEFERRED_WORKER_CLEANUP, _FINISHED_WORKER_CLEANUP),
+    ).fetchone()
+    return row["kind"] if row is not None else None
+
+
+def _has_pending_deferred_cleanup(conn: sqlite3.Connection, task_id: str) -> bool:
+    return _latest_workspace_event_kind(conn, task_id) == _DEFERRED_WORKER_CLEANUP
 
 
 def _record_workspace_event(
     conn: sqlite3.Connection, task_id: str, kind: str, payload: Optional[dict] = None,
 ) -> None:
-    """One row per kind. A repeat sweep must not append the same deferral again."""
-    if _event_recorded(conn, task_id, kind):
+    """Append *kind* unless it is already the latest cleanup event for *task_id*."""
+    if _latest_workspace_event_kind(conn, task_id) == kind:
         return
     try:
-        _kb._append_event(conn, task_id, kind, payload)
+        with _kb.write_txn(conn, allow_nested=True):
+            _kb._append_event(conn, task_id, kind, payload)
     except sqlite3.Error:
         pass
 
@@ -383,7 +390,7 @@ def _discard_scratch_dir(
     """Remove a managed scratch directory, or leave it while its worker is alive."""
     wp = Path(path)
     if not wp.is_dir():
-        if _event_recorded(conn, task_id, _DEFERRED_WORKER_CLEANUP):
+        if _has_pending_deferred_cleanup(conn, task_id):
             _record_workspace_event(conn, task_id, _FINISHED_WORKER_CLEANUP)
         return
     if not _is_managed_scratch_path(wp):
@@ -409,7 +416,7 @@ def _discard_scratch_dir(
     shutil.rmtree(wp, ignore_errors=True)
     if wp.exists():
         return
-    if _event_recorded(conn, task_id, _DEFERRED_WORKER_CLEANUP):
+    if _has_pending_deferred_cleanup(conn, task_id):
         _record_workspace_event(conn, task_id, _FINISHED_WORKER_CLEANUP)
     _kb._log.debug("Removed scratch workspace: %s", wp)
 
@@ -419,22 +426,27 @@ def reap_deferred_scratch_workspaces(conn: sqlite3.Connection) -> None:
 
     The dispatcher tick calls this after it reaps terminal workers. A worker
     that has since exited loses the directory on this pass; one that is still
-    alive keeps it.
+    alive keeps it; reopened non-terminal tasks keep their workspace.
     """
     rows = conn.execute(
-        """
-        SELECT DISTINCT e.task_id
+        f"""
+        SELECT e.task_id
           FROM task_events e
+          JOIN tasks t ON t.id = e.task_id
          WHERE e.kind = ?
-           AND NOT EXISTS (
-               SELECT 1 FROM task_events f
-                WHERE f.task_id = e.task_id AND f.kind = ?
+           AND t.status IN {_TERMINAL_STATUSES_SQL}
+           AND e.id = (
+               SELECT MAX(k.id)
+                 FROM task_events k
+                WHERE k.task_id = e.task_id
+                  AND k.kind IN (?, ?)
            )
         """,
-        (_DEFERRED_WORKER_CLEANUP, _FINISHED_WORKER_CLEANUP),
+        (_DEFERRED_WORKER_CLEANUP, _DEFERRED_WORKER_CLEANUP, _FINISHED_WORKER_CLEANUP),
     ).fetchall()
     for row in rows:
-        _cleanup_workspace(conn, row["task_id"])
+        if _is_terminal_task(conn, row["task_id"]):
+            _cleanup_workspace(conn, row["task_id"])
 
 
 def _is_managed_scratch_path(p: Path) -> bool:

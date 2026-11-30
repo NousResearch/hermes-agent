@@ -117,3 +117,51 @@ def test_failed_removal_is_retried_on_the_next_tick(conn, monkeypatch):
     kbd.reap_terminal_workers(conn)
     assert not ws.exists()
     assert "workspace_cleanup_finished" in _kinds(conn, tid)
+
+
+def test_reopened_deferred_task_keeps_workspace_until_recompleted(conn):
+    tid = kb.create_task(conn, title="reopen pending", assignee="coder")
+    assert kb.claim_task(conn, tid, claimer=kb._claimer_id()) is not None
+    run_id = kb._current_run_id(conn, tid)
+    kbd._set_worker_pid(conn, tid, os.getpid())
+    ws = _scratch(conn, tid)
+    assert kb.complete_task(conn, tid, result="done", expected_run_id=run_id) is True
+    assert "workspace_cleanup_deferred_worker" in _kinds(conn, tid)
+
+    with kb.write_txn(conn):
+        conn.execute("UPDATE tasks SET status='todo', completed_at=NULL WHERE id=?", (tid,))
+    conn.execute("UPDATE task_runs SET worker_pid=? WHERE id=?", (2**22 + 12, run_id))
+    kbd.reap_terminal_workers(conn)
+    assert ws.is_dir()
+
+
+def test_reopened_task_can_defer_and_reap_again_on_second_completion(conn):
+    tid = kb.create_task(conn, title="reopen cycle", assignee="coder")
+    assert kb.claim_task(conn, tid, claimer=kb._claimer_id()) is not None
+    run1 = kb._current_run_id(conn, tid)
+    kbd._set_worker_pid(conn, tid, os.getpid())
+    ws = _scratch(conn, tid)
+    assert kb.complete_task(conn, tid, result="first", expected_run_id=run1) is True
+    conn.execute("UPDATE task_runs SET worker_pid=? WHERE id=?", (2**22 + 13, run1))
+    kbd.reap_terminal_workers(conn)
+    assert not ws.exists()
+
+    with kb.write_txn(conn):
+        conn.execute("UPDATE tasks SET status='ready', completed_at=NULL WHERE id=?", (tid,))
+    assert kb.claim_task(conn, tid, claimer=kb._claimer_id()) is not None
+    run2 = kb._current_run_id(conn, tid)
+    kbd._set_worker_pid(conn, tid, os.getpid())
+    ws2 = _scratch(conn, tid)
+    assert kb.complete_task(conn, tid, result="second", expected_run_id=run2) is True
+    assert ws2.is_dir()
+
+    conn.execute("UPDATE task_runs SET worker_pid=? WHERE id=?", (2**22 + 14, run2))
+    kbd.reap_terminal_workers(conn)
+    assert not ws2.exists()
+    cleanup_events = [k for k in _kinds(conn, tid) if k.startswith("workspace_cleanup_")]
+    assert cleanup_events == [
+        "workspace_cleanup_deferred_worker",
+        "workspace_cleanup_finished",
+        "workspace_cleanup_deferred_worker",
+        "workspace_cleanup_finished",
+    ]

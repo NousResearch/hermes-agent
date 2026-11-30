@@ -67,6 +67,33 @@ def test_root_owned_state_files_repaired_on_boot(
         )
 
 
+def test_root_written_install_state_repaired_on_boot(
+    built_image: str, container_name: str,
+) -> None:
+    """A Hermes command run as root takes the dependency install lock root-owned; the supervised
+    services (uid hermes) must still be able to take it after the next boot (#159960)."""
+    start_container(built_image, container_name)
+    take_lock = (
+        "import shutil, sys; from pathlib import Path; "
+        "from hermes_cli.runtime_state import install_lock_paths, runtime_lock; "
+        "from pm.environments import install_state_dir; root = Path('/opt/hermes')\n"
+        "if sys.argv[1:] == ['fresh']: shutil.rmtree(install_state_dir(root), ignore_errors=True)\n"
+        "with runtime_lock(root, timeout=10) as held: assert held\n"
+        "print(install_lock_paths(install_state_dir(root))[1])"
+    )
+    # As a root `docker exec`/`docker run --entrypoint` Hermes command finds a fresh install state.
+    r = docker_exec(container_name, "/opt/hermes/.venv/bin/python", "-c", take_lock, "fresh",
+                    user="root", timeout=60)
+    assert r.returncode == 0, r.stderr
+    lock = r.stdout.strip().splitlines()[-1]
+    assert docker_exec_sh(container_name, f"stat -c %U {lock}", timeout=5).stdout.strip() == "root"
+
+    restart_container(container_name)
+
+    r = docker_exec(container_name, "/opt/hermes/.venv/bin/python", "-c", take_lock, timeout=60)
+    assert r.returncode == 0, f"hermes cannot take the install lock after a reboot: {r.stderr}"
+
+
 def test_non_allowlisted_host_file_not_touched(
     built_image: str, container_name: str,
 ) -> None:

@@ -381,3 +381,24 @@ def test_init_fallback_rung_keeps_its_explicit_key_and_own_timeout(tmp_path, mon
         assert agent._credential_pool is None
         assert restore_primary_runtime(agent) is True
     assert (agent.provider, agent.api_key) == (rung, explicit)
+
+
+@pytest.mark.parametrize("key, kept", [
+    ("sk-pooled-" + "2" * 24, True),
+    ("sk-explicit-" + "3" * 24, False),
+    (lambda: "sk-minted-" + "4" * 24, False),
+])
+def test_bind_init_fallback_runtime_keeps_only_a_pool_that_holds_the_key(key, kept):
+    """A pool that supplied the rung's key keeps rotating; one that did not (an explicit key, a
+    per-request token callable) is left unbound so restore cannot swap the credential."""
+    from types import SimpleNamespace
+    from agent.agent_init_fallback import bind_init_fallback_runtime
+    from agent.credential_pool import CredentialPool, PooledCredential
+    pool = CredentialPool("anthropic", [PooledCredential(
+        provider="anthropic", id="row-1", label="row-1", auth_type="api_key", priority=0,
+        source="manual", access_token="sk-pooled-" + "2" * 24)])
+    agent = SimpleNamespace(provider="anthropic", model="claude-sonnet-4-5", base_url="https://api.anthropic.com",
+                            api_key=key, _credential_pool=pool, _credential_pool_entry_id=None,
+                            _anthropic_prompt_cache_policy=lambda: (True, True))
+    bind_init_fallback_runtime(agent)
+    assert (agent._credential_pool is pool) is kept

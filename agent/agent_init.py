@@ -883,7 +883,7 @@ def _init_openai_client(agent, api_key, base_url, fallback_model, _provider_time
             agent._transport_cache.clear()
     try:
         from agent.bedrock_adapter import configure_bedrock_openai_client_kwargs
-        configure_bedrock_openai_client_kwargs(client_kwargs, timeout=_provider_timeout)
+        configure_bedrock_openai_client_kwargs(client_kwargs, timeout=client_kwargs.get("timeout"))
     except Exception:
         if agent.provider == "bedrock" and "bedrock-mantle." in str(client_kwargs.get("base_url", "")):
             raise

@@ -44,7 +44,7 @@ def test_respawn_guard_ignores_stale_stamp_after_later_run(kanban_home):
     park the card once a later run ended without that diagnosis.
 
     The stamp is written only on failures and cleared only on success, an
-    unblock, ``assign_task`` to another profile or a board transfer, so a run that ends
+    unblock, a manual reclaim, ``assign_task`` to another profile or a board transfer, so a run that ends
     ``blocked`` (observation timeout) or ``review_requested`` leaves the stale
     quota string behind.
     Judging the stamp instead of the latest run's own ``error`` parked ready

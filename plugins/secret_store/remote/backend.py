@@ -30,7 +30,9 @@ memory only:
   process instead of merging into a view it did not boot with.
 
 A home a plugin runs elsewhere (``hermes_secret_routing.store_serves_home`` false) is never booted:
-no import, no cached view, no poll; its ``.env`` writes are one PATCH of the named entries.
+no import, no cached view, no poll. Once the plane holds its profile, its ``.env`` writes are one
+PATCH of the named entries; until then its files are the profile's only copy and its writes stay
+main's file writes (:meth:`RemoteSecretStoreProvider.takes_unserved_write`).
 
 The bootstrap set (:meth:`RemoteSecretStoreProvider.bootstrap_env_names`, the ``nous`` auth record
 the plane credential comes from) never leaves the local files. No value appears in any log line or
@@ -325,6 +327,20 @@ class RemoteSecretStoreProvider(SecretStoreProvider):
                 view = self._get(home, profile, token=token)
             return _HomeState(home=home, profile=profile, view=view, fetched_at=time.time(), served=False)
         return self._retrying(profile, attempt)
+
+    def takes_unserved_write(self, home: Any) -> bool:
+        """Whether a ``.env`` write for *home*, which this host does not serve, is the plane's:
+        True once the plane holds the profile (profile version above 0: an import, an editor), when
+        an import on unmark would set the local entries aside anyway. False while it holds none: a
+        PATCH would create the profile from that one entry, and the import on unmark would then
+        take the profile as already there and set aside every other local credential. The home's
+        files are the profile's only copy until then, so the write is main's file write and the
+        import takes it with the rest. Asks the plane once (no import, nothing cached)."""
+        try:
+            st = self._state(Path(home))
+        except SystemExit:   # SecretStoreUnavailable: the plane cannot say; neither is written
+            raise SecretWriteFailed(f"the credential write failed: GET {client.ROUTE} (store_unavailable)") from None
+        return st is None or st.served or st.view.profile_version > 0
 
     def _boot_fetch(self, home: Path, key: str) -> _HomeState:
         from hermes_secret_routing import SecretStoreUnavailable

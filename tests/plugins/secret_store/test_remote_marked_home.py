@@ -1,11 +1,13 @@
 """The remote store and a home a plugin runs elsewhere (``hermes_cli.profiles_run_elsewhere``).
 
 This host does not serve such a home (``hermes_secret_routing.store_serves_home``): main reads its
-``auth.json`` file and no ``.env`` layer for it, and its ``.env`` writes still reach the store. So
-an auth read, auth lock or auth view version asks the plane nothing and changes no file, and a
-``.env`` write or removal changes exactly the named entry on the plane: no one-time import of the
-backend-owned files, no rewrite of them, no refusal over unrelated kept-local lines, no cached
-view for the poller to restart on.
+``auth.json`` file and no ``.env`` layer for it. So an auth read, auth lock or auth view version
+asks the plane nothing and changes no file. Its ``.env`` writes reach the store once the plane holds
+the profile: a write or removal then changes exactly the named entry on the plane (no one-time
+import of the backend-owned files, no rewrite of them, no refusal over unrelated kept-local lines,
+no cached view for the poller to restart on). While the plane has no profile for it, the home's
+files are still the profile's only copy, so its ``.env`` writes are main's file writes and the
+import on unmark takes them with every other local credential.
 """
 from __future__ import annotations
 
@@ -30,6 +32,7 @@ def _no_ref(monkeypatch):
     monkeypatch.delenv("RV_X", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("WRITTEN_KEY", raising=False)
+    monkeypatch.delenv("REMOVED_KEY", raising=False)
 
 
 def _sibling(plane, name, env_text, *, marked):
@@ -65,6 +68,11 @@ def _calls(plane, name):
 def _untouched(plane, home, before, name):
     assert _calls(plane, name) == []
     assert _files(home) == before
+
+
+def _imported(plane, name):
+    """The plane holds profile *name* (an earlier import or an editor wrote it): version 1."""
+    plane.set_level(plane.profile(name), env={"OTHER_KEY": "keep"})
 
 
 def _boot_launch(plane):
@@ -135,14 +143,14 @@ def test_a_marked_home_auth_view_version_asks_the_plane_nothing(plane):
 @pytest.mark.parametrize("env_text", [BACKEND_ENV, NONLIT_ENV], ids=["literal", "non_literal_kept_line"])
 def test_a_marked_home_write_sends_only_the_named_value(plane, env_text):
     home = _sibling(plane, "ops", env_text, marked=True)
+    _imported(plane, "ops")
     _boot_launch(plane)
     before = _files(home)
     from hermes_cli.config import save_env_value
     with _As(home):
         save_env_value("WRITTEN_KEY", "w-7f3")
     bodies = [r["body"] for r in plane.patches() if r["profile"] == "ops"]
-    assert [sorted(b.get("set", {})) for b in bodies] == [["WRITTEN_KEY"]]
-    assert all("auth" not in b and "unset" not in b for b in bodies)
+    assert bodies == [{"expectedProfileVersion": 1, "set": {"WRITTEN_KEY": "w-7f3"}}]
     assert plane.view("ops")["env"]["WRITTEN_KEY"]["value"] == "w-7f3"
     assert _files(home) == before            # no import, strip or backup of the backend's files
 
@@ -165,10 +173,12 @@ def test_a_marked_home_removal_unsets_only_the_named_value(plane, env_text):
 def test_a_marked_home_is_never_cached_polled_or_restarted_for(plane):
     """Nothing of a marked home is held here, so a change made elsewhere restarts nothing."""
     home = _sibling(plane, "ops", BACKEND_ENV, marked=True)
+    _imported(plane, "ops")
     _boot_launch(plane)
     from hermes_cli.config import save_env_value
     with _As(home):
         save_env_value("WRITTEN_KEY", "w-7f3")
+    assert [r["profile"] for r in plane.patches()] == ["ops"]
     plane.set_level(plane.profile("ops"), env={"ELSEWHERE": "x"})
     store = _store()
     assert [st.profile for st in store._roster()] == ["default"]
@@ -178,6 +188,7 @@ def test_a_marked_home_is_never_cached_polled_or_restarted_for(plane):
 
 def test_a_marked_home_write_conflict_fails_without_a_restart(plane):
     home = _sibling(plane, "ops", BACKEND_ENV, marked=True)
+    _imported(plane, "ops")
     _boot_launch(plane)
     plane.conflict_next_patch = 1
     from hermes_cli.config import save_env_value
@@ -186,10 +197,11 @@ def test_a_marked_home_write_conflict_fails_without_a_restart(plane):
     assert plane.restarts == []
 
 
-def test_a_marked_home_write_is_served_once_the_home_is_unmarked(plane, monkeypatch):
-    """The write is hidden, not lost: unmarked, the home boots with it (the plane already has the
-    profile, so the local entries are set aside, never sent)."""
+def test_a_marked_home_write_is_served_once_the_home_is_unmarked(plane):
+    """Once the plane holds the profile the write is hidden, not lost: unmarked, the home boots
+    with it (the plane already has the profile, so the local entries are set aside, never sent)."""
     home = _sibling(plane, "ops", BACKEND_ENV, marked=True)
+    _imported(plane, "ops")
     _boot_launch(plane)
     from hermes_cli.config import save_env_value
     with _As(home):
@@ -199,3 +211,91 @@ def test_a_marked_home_write_is_served_once_the_home_is_unmarked(plane, monkeypa
     assert routing.read_profile_env(home / ".env")["WRITTEN_KEY"] == "w-7f3"
     sent = [r["body"] for r in plane.patches() if r["profile"] == "ops"]
     assert not any("OPENAI_API_KEY" in b.get("set", {}) for b in sent)
+
+
+# --- a profile the plane has never held: the home's files are main's ---------------------------
+
+def test_a_never_imported_marked_home_write_is_its_file_and_sends_nothing(plane):
+    """The plane has no profile for the home, so its files are the profile's only copy: the write
+    lands there as main writes it, and nothing is sent (a PATCH would create the profile)."""
+    home = _sibling(plane, "ops", BACKEND_ENV, marked=True)
+    _boot_launch(plane)
+    before = _files(home)
+    from hermes_cli.config import save_env_value
+    with _As(home):
+        save_env_value("WRITTEN_KEY", "w-7f3")
+    assert [r for r in plane.patches() if r["profile"] == "ops"] == []
+    assert plane.view("ops")["profileVersion"] == 0
+    after = _files(home)
+    assert after.pop(".env") == before.pop(".env") + b"WRITTEN_KEY=w-7f3\n"
+    assert after == before                   # auth.json untouched; no import backup or set-aside file
+
+
+def test_a_never_imported_marked_home_removal_is_its_file_and_sends_nothing(plane):
+    home = _sibling(plane, "ops", BACKEND_ENV + "REMOVED_KEY=gone\n", marked=True)
+    _boot_launch(plane)
+    before = _files(home)
+    from hermes_cli.config import remove_env_value
+    with _As(home):
+        assert remove_env_value("REMOVED_KEY") is True
+    assert [r for r in plane.patches() if r["profile"] == "ops"] == []
+    assert plane.view("ops")["profileVersion"] == 0
+    after = _files(home)
+    assert after.pop(".env") == BACKEND_ENV.encode()
+    before.pop(".env")
+    assert after == before
+
+
+def test_a_marked_home_write_the_plane_cannot_answer_for_fails_and_changes_nothing(plane):
+    home = _sibling(plane, "ops", BACKEND_ENV, marked=True)
+    _boot_launch(plane)
+    before = _files(home)
+    plane.fail_status = 503
+    from hermes_cli.config import remove_env_value, save_env_value
+    with _As(home):
+        with pytest.raises(SecretWriteFailed, match="store_unavailable"):
+            save_env_value("WRITTEN_KEY", "w-7f3")
+        with pytest.raises(SecretWriteFailed, match="store_unavailable"):
+            remove_env_value("OPENAI_API_KEY")
+    assert _files(home) == before
+    assert [r for r in plane.patches() if r["profile"] == "ops"] == []
+
+
+def _save_auth(home):
+    from hermes_cli import auth
+    with auth._auth_store_lock(target_path=home / "auth.json"):
+        store = auth._load_auth_store(home / "auth.json")
+        store.setdefault("providers", {})["written-provider"] = {"tokens": {"access_token": "w-auth-7f3"}}
+        auth._save_auth_store(store, target_path=home / "auth.json")
+
+
+@pytest.mark.parametrize("write", ["none", "env_save", "env_removal", "auth_save"])
+def test_unmark_preserves_existing_local_credentials(plane, write):
+    """A marked home's writes never decide what its import later takes: unmarked, every local env
+    and auth credential it had still applies, with the write's own effect, as on main (where a
+    marked home's writers write its files and unmarking loads them)."""
+    home = _sibling(plane, "ops", BACKEND_ENV + "REMOVED_KEY=gone\n", marked=True)
+    _boot_launch(plane)
+    with _As(home):
+        if write == "env_save":
+            from hermes_cli.config import save_env_value
+            save_env_value("WRITTEN_KEY", "w-7f3")
+        elif write == "env_removal":
+            from hermes_cli.config import remove_env_value
+            remove_env_value("REMOVED_KEY")
+        elif write == "auth_save":
+            _save_auth(home)
+    _unmark(plane, "ops")
+    env = routing.read_profile_env(home / ".env")
+    from hermes_cli import auth
+    providers = auth._load_auth_store(home / "auth.json").get("providers", {})
+    assert env.get("OPENAI_API_KEY") == VALUE
+    assert providers.get("openai-codex") == AUTH["providers"]["openai-codex"]
+    assert env.get("WRITTEN_KEY") == ("w-7f3" if write == "env_save" else None)
+    assert ("REMOVED_KEY" in env) is (write != "env_removal")
+    if write == "auth_save":
+        assert providers["written-provider"] == {"tokens": {"access_token": "w-auth-7f3"}}
+    assert not (home / ".env.unimported").exists() and not (home / "auth.unimported.json").exists()
+    assert _store().doctor_warnings(home) == ()
+    sent = [r["body"] for r in plane.patches() if r["profile"] == "ops"]
+    assert len(sent) == 1 and sent[0]["expectedProfileVersion"] == 0   # only the unmarked home's import

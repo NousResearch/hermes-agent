@@ -187,8 +187,10 @@ def store_serves_home(home: Path) -> bool:
     plugin runs the profile elsewhere (``hermes_cli.profiles_run_elsewhere``). Main reads that
     layer as empty there and loads nothing from it, so no store is booted, read or published for
     it either. THE one decision every store read, boot and publication of a home asks; ``.env``
-    writes still go to the store, as Hermes's own ``.env`` writers still write a marked home's file
-    (its ``auth.json`` stays the file: main reads it, :func:`_routed_auth_home`)."""
+    writes still go to the store once it holds the profile
+    (:meth:`~hermes_secret_port.SecretStoreProvider.takes_unserved_write`; until then they are the
+    file's), as Hermes's own ``.env`` writers still write a marked home's file (its ``auth.json``
+    stays the file: main reads it, :func:`_routed_auth_home`)."""
     from hermes_cli.profiles_run_elsewhere import home_runs_elsewhere
     return not home_runs_elsewhere(Path(home))
 
@@ -402,6 +404,8 @@ def route_env_write(env_path: Path, key: str, value: Optional[str]) -> Optional[
     provider, home = _routed_env_home(env_path, write=True)
     if provider is None or home is None or stays_local(provider, key):
         return None
+    if not store_serves_home(home) and not provider.takes_unserved_write(home):
+        return None   # the store holds no profile for it yet: the file is still the profile's
     if value is not None:
         provider.write_view(home, env_set={key: value})
         return True

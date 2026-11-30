@@ -387,6 +387,14 @@ class SecretStoreProvider(ABC):
         never one that carries a value."""
         raise NotImplementedError(f"secret store {self.name!r} does not serve process-wide writes")
 
+    def takes_unserved_write(self, home: Any) -> bool:
+        """Whether a ``.env`` write or removal for *home*, a home this host does not serve
+        (``hermes_secret_routing.store_serves_home`` false), is this store's. False: the store holds
+        no profile for it yet, so the home's ``.env`` is still the profile's only copy (the store
+        takes it whole once it serves the home) and the write is main's file write. Raises
+        :class:`SecretWriteFailed` when the store cannot tell."""
+        return True
+
     def current_snapshot(self, home: Any) -> SecretSnapshot:
         """The backend's installed immutable view (no credential resolution on a warm read)."""
         raise NotImplementedError(f"secret store {self.name!r} does not expose its installed snapshot")

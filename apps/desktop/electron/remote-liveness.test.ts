@@ -361,77 +361,45 @@ describe('ensureHealthyPooledRemoteBackendForDispatch', () => {
     expect(reconnect).not.toHaveBeenCalled()
   })
 
-  it('retries once and keeps a descriptor that answers on the second probe', async () => {
+  it('keeps a descriptor whose missed probe is answered by a fresh-socket confirmation', async () => {
     const healthy = { baseUrl: 'http://127.0.0.1:49525', mode: 'remote' }
     const connectionPromise = Promise.resolve(healthy)
     const retire = vi.fn()
     const reconnect = vi.fn()
+    const log = vi.fn()
 
-    // First probe times out (cold-start / ssh-lifecycle still bootstrapping);
-    // the second answers. The descriptor must be kept, not retired.
-    let calls = 0
-    const probe = vi.fn(async () => {
-      calls += 1
-      if (calls === 1) {
-        throw new Error('Timed out connecting to Hermes backend after 10000ms')
+    // The pooled probe rides a stalled keep-alive socket (#131765); only a
+    // fresh socket reaches the healthy forward.
+    const probe = vi.fn(async (_connection: unknown, _path: string, options: { freshSocket?: boolean }) => {
+      if (!options.freshSocket) {
+        throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })
       }
+
       return { ok: true }
     })
 
     await expect(
       ensureHealthyPooledRemoteBackendForDispatch({
+        confirmDelay: async () => {},
         connectionPromise,
         currentConnectionPromise: () => connectionPromise,
+        log,
         probe,
         reconnect,
         retire
       })
     ).resolves.toBe(healthy)
 
-    expect(probe).toHaveBeenCalledTimes(2)
-    expect(retire).not.toHaveBeenCalled()
-    expect(reconnect).not.toHaveBeenCalled()
-  })
-
-  it('retries on a fresh socket so a stale pooled socket cannot force a retire', async () => {
-    const healthy = { baseUrl: 'http://127.0.0.1:49525', mode: 'remote' }
-    const connectionPromise = Promise.resolve(healthy)
-    const retire = vi.fn()
-    const reconnect = vi.fn()
-
-    // First probe fails on a keep-alive pooled socket left over from a wedged
-    // SSH mux forward ('socket hang up' while the backend is healthy). The
-    // retry must bypass the pool: a fresh socket makes the TCP handshake the
-    // liveness test, so the healthy descriptor is kept (#131765).
-    let calls = 0
-    const probe = vi.fn(async (_c: unknown, _p: string, options: { timeoutMs: number; freshSocket?: boolean }) => {
-      calls += 1
-      if (calls === 1) {
-        throw new Error('socket hang up')
-      }
-      return { ok: true, freshSocket: options.freshSocket }
+    expect(probe).toHaveBeenLastCalledWith(healthy, '/api/health', {
+      timeoutMs: POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS,
+      freshSocket: true
     })
-
-    await expect(
-      ensureHealthyPooledRemoteBackendForDispatch({
-        connectionPromise,
-        currentConnectionPromise: () => connectionPromise,
-        probe,
-        reconnect,
-        retire
-      })
-    ).resolves.toBe(healthy)
-
-    expect(probe).toHaveBeenCalledTimes(2)
-    // First attempt uses the shared keep-alive pool...
-    expect(probe.mock.calls[0][2].freshSocket).toBeUndefined()
-    // ...the retry bypasses it with a fresh socket.
-    expect(probe.mock.calls[1][2].freshSocket).toBe(true)
     expect(retire).not.toHaveBeenCalled()
     expect(reconnect).not.toHaveBeenCalled()
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('socket hang up; errno ECONNRESET'))
   })
 
-  it('retires only after the retry also fails', async () => {
+  it('retires only after the fresh-socket confirmation also fails, naming both failures', async () => {
     const stale = { baseUrl: 'http://127.0.0.1:49525', mode: 'remote' }
     const replacement = { baseUrl: 'http://127.0.0.1:53968', mode: 'remote' }
     const stalePromise = Promise.resolve(stale)
@@ -447,13 +415,13 @@ describe('ensureHealthyPooledRemoteBackendForDispatch', () => {
       return replacement
     })
 
-    // Both attempts fail: the descriptor is genuinely dead.
     const probe = vi.fn(async () => {
-      throw new Error('connect ECONNREFUSED 127.0.0.1:49525')
+      throw new Error('Timed out connecting to Hermes backend after 10000ms')
     })
 
     await expect(
       ensureHealthyPooledRemoteBackendForDispatch({
+        confirmDelay: async () => {},
         connectionPromise: stalePromise,
         currentConnectionPromise: () => currentPromise,
         probe,
@@ -464,6 +432,9 @@ describe('ensureHealthyPooledRemoteBackendForDispatch', () => {
 
     expect(probe).toHaveBeenCalledTimes(2)
     expect(retire).toHaveBeenCalledOnce()
+    expect(retire).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining('confirmation on a fresh socket') })
+    )
     expect(reconnect).toHaveBeenCalledOnce()
   })
 })

@@ -163,7 +163,8 @@ def test_a_plugin_update_follows_the_same_rule(client, tmp_path, monkeypatch, is
     from pm.store import tree_digest
 
     repo = _nix_package(tmp_path, monkeypatch, isolated_python)
-    home = _home(tmp_path, {"example": []}, enabled=["example"] if active else [])
+    # An enabled neighbour the package cannot satisfy is not this update's doing.
+    home = _home(tmp_path, {"example": [], "broken": [ABSENT]}, enabled=["example", "broken"] if active else ["broken"])
     target = home / "plugins" / "example"
     (target / "code.py").write_text("old code", encoding="utf-8")
     staged = tmp_path / "staged"
@@ -264,8 +265,9 @@ def test_missing_reports_extras_against_the_installed_core(tmp_path, monkeypatch
     assert nix_admission.missing(["unknown"]) == ["extra 'unknown' (not built into this package)"]
     plugin = tmp_path / "plugin"
     plugin.mkdir()
-    (plugin / "plugin.yaml").write_text('name: plugin\npython_dependencies: ["odd-dist>=1", "present-dist>=2"]\n', encoding="utf-8")
-    # A version no specifier can be compared with is present, not provably wrong.
+    (plugin / "plugin.yaml").write_text('name: plugin\npython_dependencies: ["odd-dist>=1", "present-dist>=2", '
+                                        '"other-os-dist; sys_platform == \'no-such-os\'"]\n', encoding="utf-8")
+    # A version no specifier can be compared with is present, not provably wrong; another OS's requirement is not asked.
     assert nix_admission.missing((), [plugin]) == ["present-dist>=2 (found 1.5) (plugin 'plugin')"]
 
 

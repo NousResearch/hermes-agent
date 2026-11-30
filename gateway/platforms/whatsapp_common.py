@@ -158,6 +158,13 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
 
     # ------------------------------------------------------------------ gating
     @staticmethod
+    def _register_lid_mapping_dir(profile_home, session_dir) -> None:
+        """LID aliases (authorization, session keys) resolve against this bridge's session dir,
+        custom ``session_path`` included, never a union with other profiles' stores."""
+        from gateway.whatsapp_identity import register_bridge_session_dir
+        register_bridge_session_dir(profile_home, session_dir)
+
+    @staticmethod
     def _matches_whatsapp_allowlist(candidate: str, allow_from) -> bool:
         """Match a WhatsApp identifier against an allowlist across phone/LID forms. Inbound senders
         arrive as ``<id>@lid`` while allowlists hold phone numbers (or vice versa), so resolve both

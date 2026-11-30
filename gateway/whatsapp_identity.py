@@ -10,30 +10,40 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from pathlib import Path
 
-from hermes_constants import get_hermes_dir, get_routing_process_hermes_home
+from hermes_constants import get_hermes_dir, get_hermes_home, get_routing_process_hermes_home
 
 logger = logging.getLogger(__name__)
 
 
-def _lid_mapping_session_dirs() -> tuple[Path, ...]:
-    """Session dirs to read ``lid-mapping-*`` from, scoped dir first.
+# Profile home -> session dir its connected bridge writes ``lid-mapping-*`` to. Keyed by home, not
+# a single slot: a multiplexed gateway can run one bridge per profile.
+_BRIDGE_SESSION_DIRS: dict[str, Path] = {}
 
-    The bridge writes its mapping files under the gateway's launch home, but this resolver also
-    runs inside a routed profile's scope (``_profile_runtime_scope`` rebinds ``get_hermes_dir``
-    to the profile home), where the profile's own dir holds no mapping files — a LID then stays
-    unresolved and an allowlisted phone reads as a stranger (#135139). Also probe the launch
-    home's dir so a multiplexed profile still sees the bridge's files. On a single-profile
-    install both candidates are the same dir and behaviour is unchanged."""
-    scoped = get_hermes_dir("platforms/whatsapp/session", "whatsapp/session")
-    launch = get_hermes_dir(
-        "platforms/whatsapp/session",
-        "whatsapp/session",
-        home=get_routing_process_hermes_home(),
-    )
-    return (scoped,) if scoped == launch else (scoped, launch)
+
+def _home_key(home: Path) -> str:
+    return os.path.abspath(home)
+
+
+def register_bridge_session_dir(profile_home: Path, session_dir: Path) -> None:
+    """Record where *profile_home*'s WhatsApp bridge keeps its mapping files (custom ``session_path`` included)."""
+    _BRIDGE_SESSION_DIRS[_home_key(profile_home)] = Path(session_dir)
+
+
+def _lid_mapping_session_dir() -> Path:
+    """The ONE session dir aliases resolve against: the bridge of the active profile, else the launch
+    home's bridge, which serves a routed profile that has no bridge of its own (#135139), else the launch
+    home's default dir. Never a union of stores: two stores that disagree about a LID would make both
+    numbers aliases of it, and a stale profile-local file could then authorize the wrong number."""
+    launch_home = get_routing_process_hermes_home()
+    for home in (get_hermes_home(), launch_home):
+        registered = _BRIDGE_SESSION_DIRS.get(_home_key(home))
+        if registered is not None:
+            return registered
+    return get_hermes_dir("platforms/whatsapp/session", "whatsapp/session", home=launch_home)
 
 
 # WhatsApp JIDs are numeric (or plus-prefixed) with ``@``/``.``/``:`` separators.
@@ -91,7 +101,7 @@ def expand_whatsapp_aliases(identifier: str) -> set[str]:
     normalized = normalize_whatsapp_identifier(identifier)
     if not normalized:
         return set()
-    session_dirs = _lid_mapping_session_dirs()
+    session_dir = _lid_mapping_session_dir()
     resolved: set[str] = set()
     queue = [normalized]
     while queue:
@@ -102,22 +112,19 @@ def expand_whatsapp_aliases(identifier: str) -> set[str]:
             continue
         resolved.add(current)
         for suffix in ("", "_reverse"):
-            for session_dir in session_dirs:
-                mapping_path = session_dir / f"lid-mapping-{current}{suffix}.json"
-                if not mapping_path.exists():
-                    continue
-                try:
-                    # utf-8-sig: our fix for BOM'd lid-mapping files written on Windows.
-                    mapped = normalize_whatsapp_identifier(
-                        json.loads(mapping_path.read_text(encoding="utf-8-sig"))
-                    )
-                except (OSError, json.JSONDecodeError) as exc:
-                    logger.debug(
-                        "whatsapp_identity: failed to read %s: %s", mapping_path, exc
-                    )
-                    continue
-                if mapped and mapped not in resolved:
-                    queue.append(mapped)
+            mapping_path = session_dir / f"lid-mapping-{current}{suffix}.json"
+            if not mapping_path.exists():
+                continue
+            try:
+                # utf-8-sig: our fix for BOM'd lid-mapping files written on Windows.
+                mapped = normalize_whatsapp_identifier(
+                    json.loads(mapping_path.read_text(encoding="utf-8-sig"))
+                )
+            except (OSError, json.JSONDecodeError) as exc:
+                logger.debug("whatsapp_identity: failed to read %s: %s", mapping_path, exc)
+                continue
+            if mapped and mapped not in resolved:
+                queue.append(mapped)
     return resolved
 
 

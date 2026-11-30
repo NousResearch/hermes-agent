@@ -4,6 +4,7 @@ classify as a summary row instead of being published as an ordinary assistant re
 import pytest
 
 from acp_adapter.server import _history_summary_meta
+from agent.compaction_display import project_compaction_message_for_display
 from agent.context_compressor import (
     _HANDOFF_MARKER_PREFIX,
     _MERGED_SUMMARY_DELIMITER,
@@ -34,6 +35,15 @@ def _completed_merged_reply_drives(message):
     )
 
 
+def _hidden_from_display(message):
+    # The transcript projection every surface (CLI, TUI, gateway, desktop) renders history through.
+    return project_compaction_message_for_display(message) is None
+
+
+def _tool_calling_reply_is_summary(message):
+    return is_compaction_summary_message({**message, "tool_calls": [{"id": "c1", "type": "function"}]})
+
+
 @pytest.mark.parametrize(
     ("is_summary", "role", "content", "expected"),
     [
@@ -51,9 +61,12 @@ def _completed_merged_reply_drives(message):
         # A tool result quoting the marker is real output: classifying it drops it and orphans its call.
         (is_compaction_summary_message, "tool", PARAPHRASED_HANDOFF, False),
         (_completed_merged_reply_drives, "assistant", "live tail " + _MERGED_SUMMARY_DELIMITER + "\n" + PARAPHRASED_HANDOFF, True),
+        (_hidden_from_display, "assistant", PARAPHRASED_HANDOFF, True),
+        # An assistant row that issued tool calls is live work; dropping it would orphan its tool results.
+        (_tool_calling_reply_is_summary, "assistant", PARAPHRASED_HANDOFF, False),
     ],
     ids=["paraphrased", "merged", "quoted-no-vocab", "quoted-generic-vocab", "explains-marker", "user-paste", "acp-user-paste", "tool-quote",
-         "merged-drive"],
+         "merged-drive", "display-hidden", "tool-calling-reply"],
 )
 def test_paraphrased_handoff_classification(is_summary, role, content, expected):
     assert is_summary({"role": role, "content": content}) is expected

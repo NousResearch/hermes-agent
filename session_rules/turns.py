@@ -471,8 +471,17 @@ def _is_context_summary_message(message: Any) -> bool:
         return False
     # Paraphrased echoes are model output; a user pasting the marker stays a user turn.
     return _has_compressed_summary_metadata(message) or _is_context_summary_content(
-        message.get("content"), paraphrased=message.get("role") == "assistant"
+        message.get("content"), paraphrased=_may_carry_paraphrased_handoff(message)
     )
+
+
+def _may_carry_paraphrased_handoff(message: Mapping[str, Any]) -> bool:
+    """Only a finished assistant text reply can be a paraphrased handoff echo (#132934).
+
+    A user may paste the marker, and a tool result may quote it. An assistant row that
+    issued tool calls is live work: classifying it as a handoff drops the row and orphans
+    its tool results."""
+    return message.get("role") == "assistant" and not message.get("tool_calls")
 
 
 def _is_blank_user_turn(message: Any) -> bool:

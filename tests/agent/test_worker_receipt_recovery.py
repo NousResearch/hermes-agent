@@ -70,29 +70,43 @@ def test_a_stalled_save_is_resent_and_the_turn_keeps_saving(stalling_owner, tmp_
         rpc.close()
 
 
-@pytest.mark.parametrize('owner, sends', [
-    ('silent', 9),  # silent for the whole window: 20 s per attempt, the ninth reaches it and the failure stands
-    ('answers', 2),  # an owner answer (here the same text discovery uses) ends the resends at once
+def _owner_unavailable():
+    return session_store.WorkerOwnerUnavailable('owner_unavailable')
+
+
+@pytest.mark.parametrize('after_timeout, cost, sends', [
+    # Silent for the whole window: 20 s per attempt, the ninth reaches it and the failure stands.
+    (lambda: session_store.WorkerReceiptTimeout('worker_receipt_timeout'), 20.0, 9),
+    # Redials refused or failing once the owner went silent are the same stall: each pauses 1 s, the same
+    # entry is resent, and no attempt starts once the pauses have used up the 160 s left.
+    (ConnectionRefusedError, 0.0, 161),
+    (_owner_unavailable, 0.0, 161),
+    # An owner answer (here the same text discovery uses) ends the resends at once.
+    (lambda: WorkerPersistenceError('owner_unavailable'), 0.0, 2),
 ])
-def test_resends_stop_at_the_window_or_the_owners_answer(tmp_path, monkeypatch, owner, sends):
-    timeout = session_store.WorkerReceiptTimeout('worker_receipt_timeout')
-    after_timeout = timeout if owner == 'silent' else WorkerPersistenceError('owner_unavailable')
+def test_resends_stop_at_the_window_or_the_owners_answer(tmp_path, monkeypatch, after_timeout, cost, sends):
     clock = SimpleNamespace(now=1000.0)
-    monkeypatch.setattr(session_store, 'time', SimpleNamespace(monotonic=lambda: clock.now, sleep=lambda s: None))
+
+    def sleep(seconds):
+        clock.now += seconds
+    monkeypatch.setattr(session_store, 'time', SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep))
     calls = []
 
     def rpc(method, **params):
         calls.append(params['sequence'])
-        clock.now += 20.0
-        raise timeout if len(calls) == 1 else after_timeout
+        if len(calls) == 1:
+            clock.now += 20.0
+            raise session_store.WorkerReceiptTimeout('worker_receipt_timeout')
+        clock.now += cost
+        raise after_timeout()
 
     store = RuntimeSessionStore(rpc, SCOPE, tmp_path / 'private')
     try:
-        with pytest.raises(type(after_timeout)):
+        with pytest.raises(type(after_timeout())):
             store.append_messages_batch('s', [{'role': 'user', 'content': 'hi'}])
         assert calls == [1] * sends
         assert clock.now - 1000.0 <= session_store.RECEIPT_RECOVERY_S
-        assert store.failure == str(after_timeout)
+        assert store.failure == str(after_timeout())
         assert len(store.journal['pending']) == 1  # kept for the next explicit retry or adoption
         with pytest.raises(WorkerPersistenceError):
             store.append_messages_batch('s', [{'role': 'user', 'content': 'later'}])  # still sticky

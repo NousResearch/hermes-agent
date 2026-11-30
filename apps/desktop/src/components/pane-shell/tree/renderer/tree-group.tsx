@@ -44,7 +44,6 @@ import { useI18n } from '@/i18n'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
-import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { closeAllOpenSessionTiles, setZoneParkedTiles } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -610,7 +609,6 @@ export function TreeGroup({
     paneFor,
     shown
   })
-  const advanced = useStore($showsAdvancedChrome)
 
   // A group collapses ALONG its parent split's axis. In a row that means the
   // WIDTH collapses — a full-width horizontal header would strand a tall
@@ -627,7 +625,7 @@ export function TreeGroup({
   const headerVisible =
     !isEmpty && !verticalCollapse && (Boolean(node.minimized) || conversationBar || stripVisible || Boolean(pageHeader))
   const topHeaderHeight = computeTopHeaderHeight({ headerVisible, portal, tabStripHeight, tabsBelowControls, titlebarHeight })
-  const showNewTab = Boolean(newTab) && !(portal && !advanced)
+  const showNewTab = Boolean(newTab)
 
   // Keep the activated tab — and, on the last one, the trailing "+" — inside
   // the strip's scroll window. Opening a tab past the right edge otherwise

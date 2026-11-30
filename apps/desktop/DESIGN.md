@@ -1005,7 +1005,6 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-composer-dock-fade` | `1rem` | ″ |  |
 | `--portal-stage-header-height` | `0px` | ″ | Zero: the chat bar (Engineer mode) is an in-flow row at the top of the chat column, so the transcript reserves no header band. The conversation therefore starts at the column's own top edge, and nothing fades beneath a label row that no longer exists. |
 | `--portal-chat-bar-height` | `3rem` | ″ | The Engineer-mode chat bar at the top of the chat column (48px): chat tabs, the status pill, the side-panel toggle and the View menu share one row. |
-| `--portal-chat-toggle-size` | `2rem` | ″ | Default mode's one control over the chat: the floating 32px side-panel toggle. |
 | `--portal-composer-row` | `1.125rem` | ″ |  |
 | `--portal-composer-gap` | `1rem` | ″ |  |
 | `--portal-conversation-turn-gap` | `1.875rem` | ″ |  |

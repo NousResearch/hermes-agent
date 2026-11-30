@@ -69,7 +69,7 @@ it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, "
   }
 })
 
-it('Default mode: no chat bar and no pinned label row — only the floating chat chrome', () => {
+it('Simple mode: keeps the 48px chat bar with tabs, "+" button, and top-right controls', () => {
   const dispose = panes()
   $shellChoice.set(true)
   setInterfaceMode('simple')
@@ -77,18 +77,19 @@ it('Default mode: no chat bar and no pinned label row — only the floating chat
   try {
     const { container } = renderZone()
 
-    // No chat bar and no empty header strip: the conversation starts flush at the frame's top edge.
-    expect(header(container)).toBeNull()
-    expect(screen.queryByRole('tab', { name: /My chat/ })).toBeNull()
-    expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).toBeNull()
-    expect(container.querySelector('[data-slot="portal-conversation-header"]')).not.toBeNull()
-    expect(container.querySelector('.portal-chat-status-pill')).toBeNull()
+    expect(header(container)?.style.height).toBe(`${PORTAL_CHAT_BAR_HEIGHT}px`)
+    expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /New (session )?tab/ })).toBeTruthy()
+    expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
+    expect(screen.getByRole('button', { name: 'Agent settings' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'View' })).toBeTruthy()
+    expect(container.querySelector('[data-slot="portal-side-panel-toggle"]')).toBeNull()
   } finally {
     dispose()
   }
 })
 
-it('a second side-panel tab opens its own tab row in Default mode, without a "+"', () => {
+it('a second side-panel tab opens its own tab row in Simple mode', () => {
   const dispose = panes()
   $shellChoice.set(true)
   setInterfaceMode('simple')
@@ -99,22 +100,23 @@ it('a second side-panel tab opens its own tab row in Default mode, without a "+"
 
     expect(header(container)?.style.height).toBe(`${PORTAL_CHAT_BAR_HEIGHT}px`)
     expect(screen.getByRole('tab', { name: /Tool/ })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: /New (session )?tab/ })).toBeNull()
   } finally {
     dispose()
   }
 })
 
-it('switches the conversation chrome between modes without remounting the zone', () => {
+it('switches between Simple and Engineer bar controls without remounting the zone', () => {
   const dispose = panes()
   $shellChoice.set(true)
 
   try {
     renderZone()
     act(() => setInterfaceMode('simple'))
-    expect(document.querySelector('[data-slot="portal-conversation-header"]')).not.toBeNull()
+    expect(document.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
+    expect(document.querySelector('[data-slot="portal-side-panel-toggle"]')).toBeNull()
     act(() => setInterfaceMode('advanced'))
     expect(document.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
+    expect(document.querySelector('[data-slot="portal-side-panel-toggle"]')).not.toBeNull()
   } finally {
     dispose()
   }

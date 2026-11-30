@@ -77,15 +77,9 @@
   letter-spacing: var(--portal-tracking-ui);
 }
 
-/* The chat's top chrome.
- *
- * Engineer mode: the zone's own header row is the 48px chat bar (tree-group), carrying the tab
- * strip on the left and this trailing cluster on the right. It is in flow, at the top of the chat
- * column, never above the window.
- *
- * Default mode: no bar at all. Only a 32px floating side-panel toggle sits at the stage's top-end
- * corner, so the conversation starts right under the frame's top edge — no pinned label row and no
- * fade beneath one. */
+/* The chat's top chrome: the zone's own header row is the 48px chat bar (tree-group), carrying the
+   tab strip + "+" on the left and this trailing cluster on the right in both Simple and Engineer
+   modes. It is in flow, at the top of the chat column, never above the window. */
 :root[data-shell='portal'] [data-slot='portal-chat-bar-tools'] {
   position: relative;
   z-index: 1;
@@ -106,10 +100,9 @@
   block-size: 1.75rem;
 }
 
-:root[data-shell='portal'] [data-slot='portal-chat-bar-tools'] .portal-chat-view {
+:root[data-shell='portal'] [data-slot='portal-chat-bar-tools'] :is(.portal-chat-view, [data-slot='button']) {
   block-size: 1.75rem;
 }
-
 /* The status pill (the conversation's machine // agent): quiet mono ink, no band of its own. */
 :root[data-shell='portal'] .portal-chat-status-pill {
   max-inline-size: 14rem;
@@ -136,41 +129,6 @@
 
 :root[data-shell='portal'] .portal-chat-view:is(:hover, [data-state='open']) {
   background-color: var(--portal-surface-chrome-hover);
-  color: var(--ui-text-primary);
-}
-
-/* Default mode's one control: a 32px floating tile at the chat column's top-end corner. */
-:root[data-shell='portal'] [data-slot='portal-conversation-header'] {
-  position: absolute;
-  z-index: var(--portal-layer-stage-overlay);
-  inset-block-start: var(--portal-space-tight);
-  inset-inline-end: var(--portal-space-tight);
-  pointer-events: none;
-}
-
-:root[data-shell='portal'] [data-slot='portal-conversation-header'] > * {
-  pointer-events: auto;
-}
-
-:root[data-shell='portal'] .portal-chat-toggle > [data-slot='button'] {
-  inline-size: var(--portal-chat-toggle-size);
-  block-size: var(--portal-chat-toggle-size);
-  padding: 0;
-  border: 1px solid var(--portal-stroke-floating);
-  border-radius: var(--portal-radius-control);
-  background-color: var(--portal-surface-elevated);
-  box-shadow: var(--portal-shadow-floating);
-  color: var(--ui-text-secondary);
-  font-size: 0;
-}
-
-:root[data-shell='portal'] .portal-chat-toggle > [data-slot='button'] > svg {
-  inline-size: var(--portal-icon-size);
-  block-size: var(--portal-icon-size);
-}
-
-:root[data-shell='portal'] .portal-chat-toggle > [data-slot='button']:hover {
-  background-color: var(--portal-surface-elevated);
   color: var(--ui-text-primary);
 }
 

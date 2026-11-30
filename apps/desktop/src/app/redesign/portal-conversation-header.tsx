@@ -36,32 +36,25 @@ export function usePortalConversation(paneId: string) {
 }
 
 /** Every zone keeps the shared strip resolver (so the Tab Strip setting and the stranded-tab rule
- *  hold in the redesign too). A chat column in Engineer mode also keeps its strip for the lone main
- *  chat: that strip now *is* the chat bar at the top of the column, so it needs no band pill. In
- *  Default mode a chat column shows no strip at all. Installed into every zone by the contrib
- *  controller (provideZoneHeader). */
+ *  hold in the redesign too). Every chat column in Portal keeps its strip for the lone main chat:
+ *  that strip now *is* the 48px chat bar at the top of the column, carrying tabs, "+", and trailing
+ *  controls in both Simple and Engineer modes. Installed into every zone by the contrib controller
+ *  (provideZoneHeader). */
 export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
-  const advanced = useStore($showsAdvancedChrome)
   const conversation = usePortalConversation(options.active)
   const strip = tabStripVisibleForZone({ ...options, mode: node.tabStrip })
-  const bar = conversation && advanced && !node.minimized
+  const bar = conversation && !node.minimized
 
   return {
     conversationBar: bar,
-    conversationHeader: conversation && !node.minimized ? <PortalConversationHeader paneId={options.active} /> : null,
-    // Engineer mode's chat bar carries the tab strip itself; Default mode has no chat chrome.
-    stripVisible: bar ? true : conversation ? false : strip
+    conversationHeader: bar ? <PortalConversationHeader paneId={options.active} /> : null,
+    stripVisible: bar ? true : strip
   }
 }
 
 /** Chrome stays outside the chat host, so mode/theme changes cannot discard its draft.
- *
- *  Engineer mode: the chat bar's trailing controls (status pill, side-panel toggle, Agent settings,
- *  View menu). The bar itself — the tab strip — is drawn by the zone, in flow at the top of the chat
- *  column; no label row and no floating chrome.
- *
- *  Default mode: only the floating 32px side-panel toggle over the stage's top-end corner, so the
- *  conversation starts right under the frame's top edge. */
+ *  Renders the 48px chat bar's trailing controls (status pill, side-panel or chat-items toggle,
+ *  Agent settings, View menu) in both Simple and Engineer modes. */
 export function PortalConversationHeader({ paneId }: { paneId: string }) {
   const { pathname } = useLocation()
   const advanced = useStore($showsAdvancedChrome)
@@ -72,29 +65,15 @@ export function PortalConversationHeader({ paneId }: { paneId: string }) {
   if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {
     return null
   }
-  if (advanced) {
-    return (
-      <div className="portal-chat-bar-tools" data-slot="portal-chat-bar-tools">
-        <PortalSidebarToggle />
-        {label && <span className="portal-chat-status-pill">{label}</span>}
-        <PortalSidePanelToggle />
-        <PortalAgentSettingsButton paneId={paneId} />
-        <PortalViewMenu />
-      </div>
-    )
-  }
 
   return (
-    <>
-      <div className="pointer-events-auto absolute start-[var(--portal-space-tight)] top-[var(--portal-space-tight)] z-[var(--portal-layer-stage-overlay)] sm:hidden">
-        <PortalSidebarToggle />
-      </div>
-      <div className="portal-chat-floating" data-slot="portal-conversation-header">
-        <div className="portal-chat-toggle">
-          <ChatItemsButton chat={chat} sessionId={sessionId} />
-        </div>
-      </div>
-    </>
+    <div className="portal-chat-bar-tools" data-slot="portal-chat-bar-tools">
+      <PortalSidebarToggle />
+      {label && <span className="portal-chat-status-pill">{label}</span>}
+      {advanced ? <PortalSidePanelToggle /> : <ChatItemsButton chat={chat} sessionId={sessionId} />}
+      <PortalAgentSettingsButton paneId={paneId} />
+      <PortalViewMenu />
+    </div>
   )
 }
 

@@ -198,8 +198,6 @@
   /* The Engineer-mode chat bar at the top of the chat column (48px): chat tabs, the status pill,
      the side-panel toggle and the View menu share one row. */
   --portal-chat-bar-height: 3rem;
-  /* Default mode's one control over the chat: the floating 32px side-panel toggle. */
-  --portal-chat-toggle-size: 2rem;
   --portal-composer-row: 1.125rem;
   --portal-composer-gap: 1rem;
   --portal-conversation-turn-gap: 1.875rem;

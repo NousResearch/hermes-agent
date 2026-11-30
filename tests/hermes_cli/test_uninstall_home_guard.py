@@ -1,6 +1,8 @@
 """Uninstall only ever deletes a directory that is provably a Hermes home."""
 from __future__ import annotations
 
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -27,6 +29,9 @@ def user_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     (project_dir / "config.yaml").write_text("name: app\nversion: 2\n", encoding="utf-8")
     (project_dir / "auth.json").write_text('{"token": "keep"}', encoding="utf-8")
     (user_home / "notes.txt").write_text("keep", encoding="utf-8")
+    # Any app may keep its own SQLite file named state.db.
+    with closing(sqlite3.connect(user_home / "code" / "app" / "state.db")) as db:
+        db.execute("CREATE TABLE kv (key TEXT, value TEXT)")
     hermes_home = user_home / ".hermes"
     hermes_home.mkdir()
     (hermes_home / "config.yaml").write_text("model: {}\n", encoding="utf-8")
@@ -112,6 +117,22 @@ def test_code_uninstall_still_accepts_a_home_whose_data_was_removed(user_tree, m
     uninstall.run_uninstall(SimpleNamespace(dry_run=True, yes=False, full=False))
 
     assert "Nothing was removed" not in capsys.readouterr().out
+
+
+def test_ownership_check_reads_the_local_config_under_the_remote_backend(user_tree, monkeypatch, capsys):
+    """Ownership is about the directory on disk: an unreachable remote config backend must not
+    stop the uninstall from recognising a local Hermes home."""
+    from types import SimpleNamespace
+
+    _root, _user_home, hermes_home, _project = user_tree
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("HERMES_CONFIG_BACKEND", "remote")
+    monkeypatch.setattr(uninstall, "_discover_named_profiles", list)
+
+    uninstall.run_uninstall(SimpleNamespace(dry_run=True, yes=False, full=True))
+
+    out = capsys.readouterr().out
+    assert "Dry run" in out and "Nothing was removed" not in out
 
 
 def test_guard_refuses_the_filesystem_root(user_tree):

@@ -2,11 +2,12 @@
 
 A stalled gateway event loop can leave one ``worker.persist`` unanswered for longer than the worker's
 receipt wait. The owner's receipts are exact-retry per (execution, sequence, digest), so the store
-redials and resends that entry until the owner has been silent for ``RECEIPT_RECOVERY_S``; before,
+redials and resends that entry while ``RECEIPT_RECOVERY_S`` has room for another attempt; before,
 the first timeout stuck as the store's failure and every later save, lease refresh and close failed
 with it (#147839).
 """
 import json
+import ssl
 import threading
 from types import SimpleNamespace
 
@@ -74,17 +75,30 @@ def _owner_unavailable():
     return session_store.WorkerOwnerUnavailable('owner_unavailable')
 
 
-@pytest.mark.parametrize('after_timeout, cost, sends', [
-    # Silent for the whole window: 20 s per attempt, the ninth reaches it and the failure stands.
-    (lambda: session_store.WorkerReceiptTimeout('worker_receipt_timeout'), 20.0, 9),
-    # Redials refused or failing once the owner went silent are the same stall: each pauses 1 s, the same
-    # entry is resent, and no attempt starts once the pauses have used up the 160 s left.
-    (ConnectionRefusedError, 0.0, 161),
-    (_owner_unavailable, 0.0, 161),
-    # An owner answer (here the same text discovery uses) ends the resends at once.
-    (lambda: WorkerPersistenceError('owner_unavailable'), 0.0, 2),
+def _receipt_timeout():
+    return session_store.WorkerReceiptTimeout('worker_receipt_timeout')
+
+
+# ``wait`` is what one unanswered attempt costs on the fake clock: 20 s and the 75 s the owner's write
+# patience gives (``_worker_rpc_patience_s``) on main. No attempt starts unless the window still has
+# room for one that slow, so recovery never runs a whole attempt past ``RECEIPT_RECOVERY_S``.
+@pytest.mark.parametrize('after_timeout, wait, cost, sends, elapsed', [
+    # Silent for the whole window: the ninth 20 s attempt reaches it; with 75 s attempts a third would
+    # end at 225 s, so the failure stands after the second, at 150 s.
+    (_receipt_timeout, 20.0, 20.0, 9, 180.0),
+    (_receipt_timeout, 75.0, 75.0, 2, 150.0),
+    # Redials refused or failing once the owner went silent are the same stall: each pauses 1 s and the
+    # same entry is resent until the window has less room left than the slowest attempt took.
+    (ConnectionRefusedError, 20.0, 0.0, 142, 161.0),
+    (_owner_unavailable, 20.0, 0.0, 142, 161.0),
+    (ConnectionRefusedError, 75.0, 0.0, 32, 106.0),
+    # An owner answer (here the same text discovery uses) and a local failure end the resends at once.
+    (lambda: WorkerPersistenceError('owner_unavailable'), 20.0, 0.0, 2, 20.0),
+    (PermissionError, 20.0, 0.0, 2, 20.0),
+    (lambda: ssl.SSLError('tls'), 20.0, 0.0, 2, 20.0),
 ])
-def test_resends_stop_at_the_window_or_the_owners_answer(tmp_path, monkeypatch, after_timeout, cost, sends):
+def test_resends_stop_at_the_window_or_the_owners_answer(tmp_path, monkeypatch, after_timeout, wait, cost,
+                                                         sends, elapsed):
     clock = SimpleNamespace(now=1000.0)
 
     def sleep(seconds):
@@ -95,8 +109,8 @@ def test_resends_stop_at_the_window_or_the_owners_answer(tmp_path, monkeypatch, 
     def rpc(method, **params):
         calls.append(params['sequence'])
         if len(calls) == 1:
-            clock.now += 20.0
-            raise session_store.WorkerReceiptTimeout('worker_receipt_timeout')
+            clock.now += wait
+            raise _receipt_timeout()
         clock.now += cost
         raise after_timeout()
 
@@ -104,8 +118,7 @@ def test_resends_stop_at_the_window_or_the_owners_answer(tmp_path, monkeypatch, 
     try:
         with pytest.raises(type(after_timeout())):
             store.append_messages_batch('s', [{'role': 'user', 'content': 'hi'}])
-        assert calls == [1] * sends
-        assert clock.now - 1000.0 <= session_store.RECEIPT_RECOVERY_S
+        assert (calls, clock.now - 1000.0) == ([1] * sends, elapsed)
         assert store.failure == str(after_timeout())
         assert len(store.journal['pending']) == 1  # kept for the next explicit retry or adoption
         with pytest.raises(WorkerPersistenceError):

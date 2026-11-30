@@ -27,7 +27,7 @@ from typing import Callable
 import psutil
 
 from hermes_constants import get_hermes_home
-from tools.environments.base import _file_mtime_key, profile_home_scope
+from tools.environments.base import _file_mtime_key, profile_home_scope, teardown_in_progress
 from utils import mtime_is_racy
 
 logger = logging.getLogger(__name__)
@@ -322,7 +322,9 @@ class FileSyncManager:
         """Pull remote changes back to the host: download the remote ``.hermes/`` as a tar and
         apply only files whose SHA-256 differs from what was pushed. SIGINT is deferred until
         complete; concurrent gateway sandboxes are serialized via a file lock."""
-        with self._transaction_lock, self._owner_scope():
+        # teardown_in_progress: a GC pass inside this sync-back hands another env's cleanup off
+        # instead of re-taking the .sync.lock flock this thread holds (#158591).
+        with self._transaction_lock, self._owner_scope(), teardown_in_progress():
             self._sync_back_transaction(hermes_home=hermes_home or self._hermes_home)
 
     def _sync_back_transaction(self, hermes_home: Path | None = None) -> None:

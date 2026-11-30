@@ -2101,11 +2101,15 @@ def _finalize_cron_session(session_db, agent, job_id: str, job_name: str, cron_s
             _set_cron_session_title(_sessions, _final_cron_session_id, f"cron {job_id}")
     except (Exception, KeyboardInterrupt) as e:
         logger.debug("Job '%s': failed to set cron session title: %s", job_id, e)
-        # Never leave the session untitled.
-        # Try the next free title in the lineage, then a bare id-stamped title. See #50535.
-        for _fallback in (
-            getattr(_sessions, "next_title_in_lineage", lambda b: b)(f"cron {job_id}"),
-            f"cron {job_id} {_final_cron_session_id[-6:]}"):
+        # Never leave the session untitled: next free lineage title, then a bare id-stamped one
+        # (#50535). The lineage lookup shares the bounded proxy's disabled latch, so it runs under
+        # its own guard; in the loop's iterable it escaped and skipped end()/close() (#138160).
+        _fallback_titles = [f"cron {job_id} {_final_cron_session_id[-6:]}"]
+        try:
+            _fallback_titles.insert(0, getattr(_sessions, "next_title_in_lineage", lambda b: b)(f"cron {job_id}"))
+        except (Exception, KeyboardInterrupt) as lineage_error:
+            logger.debug("Job '%s': no lineage fallback title: %s", job_id, lineage_error, exc_info=True)
+        for _fallback in _fallback_titles:
             try:
                 if _set_cron_session_title(_sessions, _final_cron_session_id, _fallback):
                     break
@@ -2113,16 +2117,7 @@ def _finalize_cron_session(session_db, agent, job_id: str, job_name: str, cron_s
                 continue
     # Book cron_complete only when the last row is a real assistant reply ([SILENT] counts). Only a
     # POSITIVELY recognized bad status downgrades (keep tuple in sync with
-    # lifecycle_statuses); unknown values / probe failures fail OPEN.
-    # Verified completion booking (#93820): the run may only be recorded as cron_complete when the session's
-    # LAST message row is a real assistant reply — a plain answer or the [SILENT] sentinel (both are
-    # assistant-text rows, so both classify as 'complete'). A turn that died after a tool call,
-    # mid-API-wait, or without any assistant text leaves the last row as a tool result / pending call / user
-    # prompt and must not surface as a healthy run. lifecycle_statuses is the existing cost-bounded
-    # classifier for exactly this shape. Only a POSITIVELY recognized pathological status (see
-    # SessionLifecycleStatus — keep the tuple below in sync when it grows) downgrades the booking: an unknown value (newer classifier shape, test doubles) keeps the
-    # historical reason, and so does a failed probe — the booking itself is FAIL-OPEN on probe errors,
-    # because classification is best-effort metadata and must not mislabel a healthy run.
+    # lifecycle_statuses); unknown values / probe failures fail OPEN (#93820).
     _end_reason = "cron_complete"
     try:
         _status = _sessions.lifecycle_statuses([_final_cron_session_id]).get(_final_cron_session_id)

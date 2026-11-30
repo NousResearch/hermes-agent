@@ -135,11 +135,13 @@ export function describeProbeFailure(error: unknown): string {
 }
 
 // Nothing listens on the forward's local port any more: the tunnel is gone,
-// so there is no live stream to protect and no point confirming.
+// so there is no live stream to protect and no point confirming. Only the
+// transport can say so (the socket error's errno, or a wrapper's cause): an
+// HTTP response came through a live forward, whatever its body quotes.
 function isConnectionRefused(error: unknown): boolean {
-  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown }
+  const { cause, code } = (error ?? {}) as { cause?: { code?: unknown }; code?: unknown }
 
-  return code === 'ECONNREFUSED' || String(message ?? '').includes('ECONNREFUSED')
+  return code === 'ECONNREFUSED' || cause?.code === 'ECONNREFUSED'
 }
 
 async function probeDescriptorHealth<TConnection extends RemoteConnectionDescriptor>(

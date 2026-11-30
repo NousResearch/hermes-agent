@@ -95,17 +95,20 @@ def bind_init_fallback_runtime(agent) -> None:
     switch (``route_binding.bind_route_entry``) does: the credential pool follows the rung, so
     401/429 recovery never rotates the unreachable primary's accounts, and prompt caching is
     decided for the rung, not the primary ``_init_prompt_cache_config`` saw (a Claude rung behind
-    a Codex primary otherwise runs uncached). ``_cache_disabled`` still wins. A pool that does not
-    hold the rung's key (an explicit ``api_key`` / ``key_env``) is not bound: the next turn's
-    restore would reselect from it and silently swap the configured key for another account's.
+    a Codex primary otherwise runs uncached). ``_cache_disabled`` still wins. The pool stays bound
+    only when it holds the rung's key, so it rotates among its own entries; otherwise (an explicit
+    ``api_key`` / ``key_env`` outside it, a per-request token callable) the next turn's restore
+    would reselect from it and swap the rung's credential for an unrelated static one.
     """
     from agent.chat_completion_helpers import _rebind_fallback_credential_pool
     from agent.credential_auth_recovery import _entry_for
     _rebind_fallback_credential_pool(agent, agent.provider, agent.model)
     pool, key = getattr(agent, "_credential_pool", None), getattr(agent, "api_key", None)
-    if pool is not None and isinstance(key, str) and key and _entry_for(pool, None, key) is None:
-        logger.info("Init-time fallback %s: its key is not in the %s pool; leaving the pool unbound",
-                    agent.provider, getattr(pool, "provider", "?"))
+    if pool is not None and not (isinstance(key, str) and key and _entry_for(pool, None, key) is not None):
+        logger.warning(
+            "Fallback %s/%s: its credential is not in the %s credential pool, so the pool is not used "
+            "for rotation; add the key to the pool (hermes auth add) or drop the entry's own api_key / key_env.",
+            agent.provider, agent.model, getattr(pool, "provider", "?"))
         agent._credential_pool = agent._credential_pool_entry_id = None
     agent._use_prompt_caching, agent._use_native_cache_layout = agent._anthropic_prompt_cache_policy()
 

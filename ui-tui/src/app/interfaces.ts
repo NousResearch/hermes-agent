@@ -146,7 +146,7 @@ export interface BillingOverlayCtx {
   /**
    * Re-fetch billing state (`billing.state`) — used by the add-card path's
    * "I've added it — check again" so a card saved on the portal appears without
-   * re-running /topup. Resolves null on failure (caller keeps the old state).
+   * re-running /billing topup. Resolves null on failure (caller keeps the old state).
    */
   refreshState: () => Promise<BillingStateResponse | null>
   /** Emit a transcript system line. */
@@ -358,7 +358,7 @@ export interface UiState {
   destructiveSlashConfirm: boolean
   detailsMode: DetailsMode
   detailsModeCommandOverride: boolean
-  // Focus view (/focus) — display-only reduced-output mode. Drives the
+  // Focus view (/verbose focus) — display-only reduced-output mode. Drives the
   // persistent `◉ focus` status-bar badge; never affects request payloads.
   focusView: boolean
   info: null | SessionInfo

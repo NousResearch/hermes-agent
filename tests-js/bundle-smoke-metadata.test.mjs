@@ -3,18 +3,19 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { bundleIdentity, verifyBundleStamp, verifyMacMetadata } from '../tests/install/e2e-assets/bundle-smoke-metadata.mjs'
+import { bundleIdentity, shouldVerifyMacDmg, verifyBundleStamp, verifyLinuxHeader, verifyLinuxMetadata, verifyMacDmg, verifyMacMetadata } from '../tests/install/e2e-assets/bundle-smoke-metadata.mjs'
+import { payloadCopyKey } from '../apps/desktop/electron/appimage-payload-shared.mjs'
 import { stampAssertions } from '../tests/install/e2e-assets/mac-bundled-manifest.cjs'
 import { randomBytes } from 'node:crypto'
 import { buildStampPayload } from '../apps/desktop/scripts/write-build-stamp.mjs'
-import { releaseVersion } from '../scripts/msix-shared.mjs'
+import { channelBuildRequest, releaseVersion } from '../scripts/msix-shared.mjs'
 
 const commit = 'a'.repeat(40)
 
 test('fresh-install provenance admits tagless commit stamps without relaxing update acceptance', () => {
   const stamp = { commit, tag: null, source: 'commit-build', branch: null, dirty: false,
     distribution: 'desktop-app', payload: 'bundled', updateMechanism: 'external', displayVersion: '1.2.3' }
-  for (const platform of ['darwin', 'win32']) {
+  for (const platform of ['darwin', 'win32', 'linux']) {
     expect(verifyBundleStamp(stamp, { commit, platform })).toBe('1.2.3')
     for (const [key, value] of [['commit', 'b'.repeat(40)], ['tag', 'v1.2.3'], ['payload', 'light'],
       ['source', 'git'], ['branch', 'main'], ['dirty', true], ['updateMechanism', 'electron-updater']]) {
@@ -22,7 +23,7 @@ test('fresh-install provenance admits tagless commit stamps without relaxing upd
     }
     const tag = 'canary.20260913T000000Z-v1.2.3'
     const tagged = { ...stamp, tag, source: 'git', branch: 'main', displayVersion: releaseVersion(tag),
-      updateMechanism: platform === 'darwin' ? 'electron-updater' : 'app-installer' }
+      updateMechanism: platform === 'win32' ? 'app-installer' : 'electron-updater' }
     expect(verifyBundleStamp(tagged, { commit, tag, platform })).toBe(releaseVersion(tag))
     expect(() => verifyBundleStamp({ ...tagged, updateMechanism: 'external' }, { commit, tag, platform })).toThrow('updateMechanism')
   }
@@ -112,6 +113,35 @@ test('channel smoke binds the complete admitted request, not a commit-build iden
   } finally { fs.rmSync(temp, { recursive: true, force: true }) }
 }, 15_000)
 
+test.skipIf(process.platform === 'win32')('channel admission validates each distinct request once and re-checks every rejection', () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'channel-admit-'))
+  try {
+    const log = path.join(temp, 'calls'), python = path.join(temp, 'python')
+    const quote = value => `'${value.replaceAll("'", "'\\''")}'`
+    fs.writeFileSync(python, `#!/bin/sh\necho x >> ${quote(log)}\nexec ${quote(process.env.HERMES_PYTHON || 'python')} "$@"\n`,
+      { mode: 0o755 })
+    const calls = () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).length : 0
+    const token = randomBytes(8).toString('hex')
+    const request = { schema: 1, buildId: randomBytes(16).toString('hex'), channel: `smoke-${token}`,
+      repository: 'NousResearch/hermes-agent', publicBase: 'https://releases.example.test', commit,
+      sourceVersion: '1.2.3', sequence: 1, version: '0.0.1', windowsVersion: '0.0.1.0', bundleEnv: {},
+      identity: { token, displayName: 'Smoke Channel', appId: `com.example.preview-${token}`,
+        appNamePascal: `Smoke${token}`, artifactNamePascal: `Artifact${token}`,
+        msixAppIdWithOrg: `Example.Smoke${token}`, cliName: `smoke-${token}`, windowsExecutableName: `smoke-${token}` } }
+    const admit = value => channelBuildRequest({ HERMES_PYTHON: python, HERMES_DESKTOP_VARIANT: 'bundled',
+      PATH: process.env.PATH, _HERMES_CHANNEL_REQUEST_JSON: JSON.stringify(value) })
+    expect(admit(request)).toEqual(request)
+    expect(admit(request)).toEqual(request)
+    expect(calls()).toBe(1)
+    const insecure = { ...request, publicBase: 'http://releases.example.test' }
+    expect(() => admit(insecure)).toThrow()
+    expect(() => admit(insecure)).toThrow()
+    expect(calls()).toBe(3)
+    expect(admit({ ...request, buildId: randomBytes(16).toString('hex') }).channel).toBe(request.channel)
+    expect(calls()).toBe(4)
+  } finally { fs.rmSync(temp, { recursive: true, force: true }) }
+})
+
 test('workspace admission rejects reuse and symlink escapes before creating anything outside runner temp', () => {
   const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-paths-')))
   const cli = path.resolve(import.meta.dirname, '../tests/install/e2e-assets/bundle-smoke-metadata.mjs')
@@ -133,6 +163,109 @@ test('workspace admission rejects reuse and symlink escapes before creating anyt
     fs.symlinkSync(temp, alias, process.platform === 'win32' ? 'junction' : 'dir')
     expect(run(path.join(alias, 'fresh'), out).status).toBe(0)
   } finally { fs.rmSync(temp, { recursive: true, force: true }) }
+})
+
+test('shouldVerifyMacDmg enforces outer DMG checks on all releases/channels and signedDmg commit claims while allowing older commit claims', () => {
+  expect(shouldVerifyMacDmg({ tag: 'v1.2.3', stamp: {} })).toBe(true)
+  expect(shouldVerifyMacDmg({ tag: 'canary.20261125T000000Z-v1.2.3', stamp: {} })).toBe(true)
+  expect(shouldVerifyMacDmg({ channelRequest: { channel: 'preview' }, stamp: {} })).toBe(true)
+  expect(shouldVerifyMacDmg({ tag: 'commit.20261125T000000Z-v1.2.3', stamp: { signedDmg: true } })).toBe(true)
+  expect(shouldVerifyMacDmg({ tag: '', stamp: { signedDmg: true } })).toBe(true)
+  expect(shouldVerifyMacDmg({ tag: 'commit.20261125T000000Z-v1.2.3', stamp: {} })).toBe(false)
+  expect(shouldVerifyMacDmg({ tag: '', stamp: {} })).toBe(false)
+
+  const commit = 'b'.repeat(40)
+  const runtime = { commands: { hermes: 'bin/hermes' } }
+  expect(buildStampPayload({ commit, dirty: false }, { HERMES_DESKTOP_VARIANT: 'bundled' }, 'darwin', { runtime }).signedDmg).toBe(true)
+  expect(buildStampPayload({ commit, dirty: false }, { HERMES_DESKTOP_VARIANT: 'bundled' }, 'win32', { runtime }).signedDmg).toBeUndefined()
+  expect(buildStampPayload({ commit, dirty: false }, { HERMES_DESKTOP_VARIANT: 'light' }, 'darwin', { runtime }).signedDmg).toBeUndefined()
+})
+
+test('verifyMacDmg enforces codesign, team ID, stapler ticket, and spctl primary-signature open policy', () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'dmg-smoke-'))
+  try {
+    const dmg = path.join(temp, 'HermesBundled-1.2.3-mac-arm64.dmg')
+    fs.writeFileSync(dmg, 'dmg-fixture')
+    const calls = []
+    const exec = (cmd, args) => { calls.push([cmd, ...args]) }
+    const spawn = (cmd, args) => {
+      calls.push([cmd, ...args])
+      return { status: 0, stderr: 'Authority=Developer ID Application: Nous Research (TEAM123456)\nTeamIdentifier=TEAM123456\n' }
+    }
+    expect(verifyMacDmg(dmg, { exec, spawn })).toEqual({ dmg, teamIdentifier: 'TEAM123456' })
+    expect(calls).toEqual([
+      ['/usr/bin/codesign', '--verify', '--verbose=2', dmg],
+      ['/usr/bin/codesign', '-dv', '--verbose=4', dmg],
+      ['/usr/bin/xcrun', 'stapler', 'validate', dmg],
+      ['/usr/sbin/spctl', '-a', '-vv', '-t', 'open', '--context', 'context:primary-signature', dmg],
+    ])
+
+    expect(() => verifyMacDmg(path.join(temp, 'missing.dmg'), { exec, spawn })).toThrow(/existing \.dmg/)
+    expect(() => verifyMacDmg(path.join(temp, 'app.zip'), { exec, spawn })).toThrow(/existing \.dmg/)
+    expect(() => verifyMacDmg(dmg, {
+      exec,
+      spawn: () => ({ status: 0, stderr: 'TeamIdentifier=not set\n' }),
+    })).toThrow(/signing team/)
+    expect(() => verifyMacDmg(dmg, {
+      exec,
+      spawn: () => ({ status: 1, stderr: 'code object is not signed at all' }),
+    })).toThrow(/codesign display failed/)
+    expect(() => verifyMacDmg(dmg, {
+      exec: (cmd) => { if (cmd === '/usr/sbin/spctl') throw new Error('rejected') },
+      spawn,
+    })).toThrow(/rejected/)
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('verifyLinuxHeader and verifyLinuxMetadata enforce type-2 ELF arch, desktop entry, stamp, and payload key parity', () => {
+  const makeHeader = (machine, magic = 'AI\x02') => {
+    const buf = Buffer.alloc(64)
+    Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01]).copy(buf, 0)
+    Buffer.from(magic, 'latin1').copy(buf, 8)
+    buf.writeUInt16LE(machine, 18)
+    return buf
+  }
+  expect(() => verifyLinuxHeader(makeHeader(0x3e), 'x64')).not.toThrow()
+  expect(() => verifyLinuxHeader(makeHeader(0xb7), 'arm64')).not.toThrow()
+  expect(() => verifyLinuxHeader(makeHeader(0x3e), 'arm64')).toThrow('native arm64')
+  expect(() => verifyLinuxHeader(makeHeader(0xb7), 'x64')).toThrow('native x64')
+  expect(() => verifyLinuxHeader(makeHeader(0x3e, 'AI\x01'), 'x64')).toThrow('type 2')
+  expect(() => verifyLinuxHeader(Buffer.alloc(16), 'x64')).toThrow('truncated')
+
+  const tag = 'canary.20261128T064458Z-v0.23.5'
+  const version = releaseVersion(tag)
+  const expected = bundleIdentity(commit, tag)
+  const stamp = {
+    commit, tag, source: 'git', branch: tag, dirty: false,
+    builtAt: '2026-11-28T06:52:50.575Z',
+    distribution: 'desktop-app', payload: 'bundled', updateMechanism: 'electron-updater',
+    displayVersion: version,
+    runtime: { commands: { hermes: 'bin/hermes-canary' } },
+  }
+  const desktop = [
+    '[Desktop Entry]',
+    'Name=Hermes Agent Canary',
+    'Exec=AppRun --no-sandbox %U',
+    `StartupWMClass=${expected.appId}`,
+    `X-AppImage-Version=${version}`,
+  ].join('\n')
+
+  const verified = verifyLinuxMetadata(desktop, stamp, { commit, tag })
+  expect(verified).toEqual({
+    version,
+    bundleIdentifier: expected.appId,
+    cliName: 'hermes-canary',
+    payloadKey: payloadCopyKey(stamp),
+  })
+  expect(payloadCopyKey({ ...stamp, source: 'fallback' })).toBeNull()
+  expect(payloadCopyKey({ ...stamp, commit: '0'.repeat(40) })).toBeNull()
+
+  expect(() => verifyLinuxMetadata(desktop.replace(expected.appId, 'com.wrong.app'), stamp, { commit, tag })).toThrow('StartupWMClass')
+  expect(() => verifyLinuxMetadata(desktop.replace(version, '9.9.9'), stamp, { commit, tag })).toThrow('X-AppImage-Version')
+  expect(() => verifyLinuxMetadata(desktop.replace('Exec=AppRun', 'Exec=/usr/bin/other'), stamp, { commit, tag })).toThrow('AppRun')
+  expect(() => verifyLinuxMetadata(desktop, { ...stamp, runtime: { commands: { hermes: '../escape' } } }, { commit, tag })).toThrow('commands.hermes')
 })
 
 test.runIf(process.platform === 'win32')('PowerShell admits only the pinned package and native slice', () => {

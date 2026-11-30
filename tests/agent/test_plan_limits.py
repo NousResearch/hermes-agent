@@ -206,22 +206,22 @@ class TestNextSteps:
 
     def test_terminal_copy_names_the_model_and_topup(self):
         assert pl.limit_next_steps_from_payload(self._payload()) == (
-            "Switch to Model Free (free) with /model, or add credits with /topup.")
+            "Switch to Model Free (free) with /model, or add credits with /billing topup.")
 
     def test_use_credits_names_the_setting(self):
         text = pl.limit_next_steps_from_payload(self._payload(credits={"action": "use_credits"}))
-        assert text.endswith("or turn on Keep going in /topup to use credits.")
+        assert text.endswith("or turn on Keep going in /billing topup to use credits.")
 
     def test_keep_going_off_with_no_balance_names_both_steps(self):
         both = self._payload(credits={"action": "add_credits_and_keep_going"})
-        assert pl.limit_next_steps_from_payload(both).endswith("or add credits and turn on Keep going in /topup.")
+        assert pl.limit_next_steps_from_payload(both).endswith("or add credits and turn on Keep going in /billing topup.")
         assert pl.limit_next_steps_from_payload(both, topup_command=None, portal=True).endswith(
             "or add credits and turn on Keep going in the Portal.")
 
     def test_messaging_points_at_the_portal_and_uses_the_platform_prefix(self):
         text = pl.limit_next_steps_from_payload(self._payload(), model_command="!model", topup_command=None, portal=True)
         assert text == "Switch to Model Free (free) with !model, or add credits in the Portal."
-        assert "/topup" not in text
+        assert "/billing topup" not in text
 
     def test_a_chat_refusal_points_at_the_portal_and_reads_the_reset_as_a_duration(self):
         """A gateway's clock is not the reader's time zone: the reset reads "resets in 3h" in a chat."""
@@ -229,9 +229,9 @@ class TestNextSteps:
 
         from agent.credits_tracker import format_window_reset
         resets_at = time.time() + 3 * 3600 + 30
-        text = f"You've hit your daily limit · resets {format_window_reset(int(resets_at * 1000))} · /topup to add credits"
+        text = f"You've hit your daily limit · resets {format_window_reset(int(resets_at * 1000))} · /billing topup to add credits"
         assert pl.chat_refusal_wording(text, resets_at) == "You've hit your daily limit · resets in 3h · add credits in the Portal"
-        assert pl.chat_refusal_wording("Limit · /topup to add credits") == "Limit · add credits in the Portal"
+        assert pl.chat_refusal_wording("Limit · /billing topup to add credits") == "Limit · add credits in the Portal"
 
     def test_no_suggestion_still_says_how_to_change_model(self):
         text = pl.limit_next_steps_from_payload(self._payload(suggestions=[], credits=None))
@@ -239,7 +239,7 @@ class TestNextSteps:
 
     def test_markup_bolds_the_commands(self):
         text = pl.limit_next_steps_from_payload(self._payload(), markup=True)
-        assert "[bold]/model[/]" in text and "[bold]/topup[/]" in text
+        assert "[bold]/model[/]" in text and "[bold]/billing topup[/]" in text
 
     def test_a_malformed_payload_degrades_to_the_generic_line(self):
         text = pl.limit_next_steps_from_payload({"suggestions": [{"label": "no model"}, "junk"], "credits": "junk"})

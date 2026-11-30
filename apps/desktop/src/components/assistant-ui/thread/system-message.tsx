@@ -1,11 +1,12 @@
 import { MessagePrimitive, useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { type FC, useState } from 'react'
+import { type FC, useMemo, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { openSubagentSession } from '@/app/open-subagent'
 import { MarkdownTextContent } from '@/components/assistant-ui/markdown-text'
 import { messageContentText } from '@/components/assistant-ui/thread/content'
+import { PluginCardRow, useClaimedPluginCard } from '@/components/assistant-ui/thread/plugin-card'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
 import { UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
 import { parseMaybeObject } from '@/components/assistant-ui/tool/fallback-model'
@@ -62,6 +63,13 @@ function useDelegationSubagentIds(delegationId: unknown): string {
 
     return ''
   })
+}
+
+/** The subagent ids of the async delegation this system row reports, if any. */
+function useAsyncDelegationSubagents(): readonly string[] | undefined {
+  const joined = useDelegationSubagentIds(useAuiState(s => s.message.metadata.custom?.asyncDelegationId))
+
+  return useMemo(() => (joined ? joined.split(',') : undefined), [joined])
 }
 
 const OpenSubagentButtons: FC<{ subagentIds: readonly string[] }> = ({ subagentIds }) => {
@@ -160,7 +168,8 @@ export const SystemMessage: FC = () => {
   const text = useAuiState(s => messageContentText(s.message.content))
   const asyncResult = useAuiState(s => s.message.metadata.custom?.asyncResult)
   const processResult = useAuiState(s => s.message.metadata.custom?.asyncResultKind === 'process')
-  const delegationSubagents = useDelegationSubagentIds(useAuiState(s => s.message.metadata.custom?.asyncDelegationId))
+  const delegationSubagents = useAsyncDelegationSubagents()
+  const pluginCard = useClaimedPluginCard()
 
   const contentRefused = useAuiState(
     s => s.message.metadata.custom?.contentRefused as undefined | { notice?: string }
@@ -176,6 +185,12 @@ export const SystemMessage: FC = () => {
     return null
   }
 
+  // A plugin's card whose Desktop half claims the directive renders as that
+  // plugin's component; unclaimed, it falls through to the plain text row.
+  if (pluginCard) {
+    return <PluginCardRow card={pluginCard} />
+  }
+
   if (processResult || (typeof asyncResult === 'string' && asyncResult)) {
     return (
       <MessagePrimitive.Root
@@ -186,7 +201,7 @@ export const SystemMessage: FC = () => {
         <BackgroundResult
           process={processResult}
           report={typeof asyncResult === 'string' ? asyncResult : ''}
-          subagentIds={delegationSubagents ? delegationSubagents.split(',') : undefined}
+          subagentIds={delegationSubagents}
           text={text}
         />
       </MessagePrimitive.Root>

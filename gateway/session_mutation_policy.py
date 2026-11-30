@@ -51,7 +51,7 @@ async def prepare_workspace(authority, live, payload, prepared):
     cwd, branch, root = await asyncio.to_thread(probe)
     terminal = json.loads(old.terminal_json)
     terminal['TERMINAL_CWD'] = cwd
-    policy = replace(old, cwd=cwd, terminal_json=json.dumps(terminal))
+    policy = replace(old, cwd=cwd, remote_cwd=None, terminal_json=json.dumps(terminal))
     return _rebind(authority, prepared, old, policy, git={'branch': branch, 'root': root})
 
 

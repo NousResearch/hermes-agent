@@ -8,6 +8,7 @@ Compression and reset may later advance the physical target, never FIFO identity
 from dataclasses import asdict, replace
 from datetime import datetime
 import json
+import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -115,6 +116,51 @@ def legacy_launch_params(row):
         else:
             params['service_tier'] = tier
     return params, route.get('api_mode')
+
+
+# Creation sources of rows the classic dashboard (``tui_gateway``) wrote, whose cwd it resolved on an ssh profile's
+# remote. ACP persisted its editor's host workspace and the CLI its host launch folder: those keep host rules.
+CLASSIC_DASHBOARD_SOURCES = frozenset({'gui', 'tui'})
+
+
+def legacy_remote_workspace(params, terminal):
+    """``(params, remote_cwd, classified)``: a classic dashboard row's saved cwd classified for an ssh profile, as the classic
+    resume did (``tui_gateway.session_workdir._resumable_stored_cwd`` for an ssh profile). *terminal* is the
+    profile's terminal scope, the same snapshot ``build_policy`` then binds.
+
+    The dashboard ran an ssh profile's session in the folder its row names ON THE REMOTE, never probing this
+    host for it. Adoption keeps that folder as the ssh terminal's cwd (``remote_cwd``) and drops it from the
+    host-side ``cwd``, which falls back to the daemon's own directory: a remote path never becomes a host
+    workspace, even where this host happens to have a folder of the same name. A row holding a path in Hermes's
+    own host tree was a launch directory, never a workspace: classic resume dropped it, and so does this. Any
+    other source or backend, or a path no ssh shell takes, is left as it was (``classified`` False). Whenever the
+    cwd is dropped (``classified``), the caller binds this same *terminal* and names the host anchor itself.
+    """
+    cwd = params.get('cwd')
+    if not isinstance(cwd, str) or not cwd or params.get('source') not in CLASSIC_DASHBOARD_SOURCES:
+        return params, None, False
+    from gateway.session_policy import remote_workspace_shape, terminal_runs_remote
+    from hermes_constants import get_hermes_home
+    if not terminal_runs_remote(terminal) or not remote_workspace_shape(cwd):
+        return params, None, False
+    rest = {key: value for key, value in params.items() if key != 'cwd'}
+    return rest, None if _hermes_owned_host_path(cwd, get_hermes_home()) else cwd, True
+
+
+def _hermes_owned_host_path(cwd, home):
+    """Whether *cwd* lies in Hermes's own host tree (its root, a profile home, the install tree): an ssh row's
+    launch directory, never a remote workspace. The classic rule (``tui_gateway.session_workdir.
+    _is_hermes_owned_cwd``), which lives on the dashboard server's globals. A ``~`` path is the remote's."""
+    from agent.runtime_cwd import _is_install_tree
+    from hermes_constants import get_default_hermes_root
+    if not cwd.startswith('/'):
+        return False
+    try:
+        path, home = Path(cwd).resolve(), Path(home).expanduser()
+        roots = {home.resolve(), get_default_hermes_root(home=home).resolve()}
+    except (OSError, RuntimeError):
+        return False
+    return any(path == root or root in path.parents for root in roots) or _is_install_tree(path)
 
 
 def bot_chat_row(row):
@@ -279,6 +325,10 @@ def adopt_legacy_session(authority, actor, row):
     private = {}
     config = _load_gateway_config()
     params, api_mode = legacy_bot_chat_launch(row, params, api_mode, config)
+    from hermes_constants import get_hermes_home
+    from tools.terminal_scope import build_profile_terminal_scope
+    terminal = build_profile_terminal_scope(get_hermes_home())  # one snapshot: classified and bound alike
+    params, remote_cwd, classified = legacy_remote_workspace(params, terminal)
     model_cfg = config.get('model')
     healed = None
     if 'provider' not in params and params.get('model') and params['model'] != _profile_default(model_cfg):
@@ -317,7 +367,8 @@ def adopt_legacy_session(authority, actor, row):
             config['model'] = {k: v for k, v in model_cfg.items() if k not in dropped}
             if saved['base_url']:
                 params['provider'] = _endpoint_owner(saved, config)
-    policy = build_policy(params, config, private_secrets=private)
+    policy = build_policy(params, config, private_secrets=private, remote_cwd=remote_cwd,
+                          **({'terminal_scope': terminal, 'host_anchor': os.getcwd()} if classified else {}))
     if api_mode:
         config = json.loads(policy.config_json)
         config.setdefault('model', {})['api_mode'] = api_mode

@@ -36,16 +36,19 @@ def refreshed_policy(policy, live, terminal, *, picked=(), mcp_only=False):
     live, secrets, replaced = present_sections(live), {}, set()
     if mcp_only:
         toolsets, terminal = policy.toolsets, json.loads(policy.terminal_json)
+        remote_cwd = policy.remote_cwd
     else:
         toolsets = _settings(policy, config, live, picked)
-        terminal = _terminal(policy, terminal, picked)
+        terminal, remote_cwd = _terminal(policy, terminal, picked)
         _extract_config_secrets(terminal, secrets, (None,))
         replaced.add(None)
     toolsets = _mcp_servers(policy, config, live, toolsets, secrets, replaced)
     if (config == old and toolsets == policy.toolsets and terminal == json.loads(policy.terminal_json)
+            and remote_cwd == policy.remote_cwd
             and not secrets_moved(policy.config_secret_ref, secrets, replaced)):
         return policy, {}, set()
-    policy = replace(policy, toolsets=toolsets, config_json=json.dumps(config), terminal_json=json.dumps(terminal))
+    policy = replace(policy, toolsets=toolsets, config_json=json.dumps(config), terminal_json=json.dumps(terminal),
+                     remote_cwd=remote_cwd)
     return policy, secrets, replaced
 
 
@@ -79,13 +82,20 @@ def _settings(policy, config, live, picked):
 
 
 def _terminal(policy, terminal, picked):
-    from gateway.session_policy import terminal_uses_host_cwd
+    """``(terminal, remote_cwd)``: the refreshed terminal scope and the adopted remote folder still pinned."""
+    from gateway.session_policy import same_ssh_target, terminal_uses_host_cwd
     terminal, request = dict(terminal), json.loads(policy.request_json)
     # The session's own folder, where it now is, under build_policy's rule; a committed Move to project is
     # the user's pick on every backend (it rewrote the policy, never the launch request).
     if request.get('cwd_explicit') is True or 'workspace' in picked or terminal_uses_host_cwd(terminal):
         terminal['TERMINAL_CWD'] = policy.cwd
-    return terminal
+    elif policy.remote_cwd is not None and same_ssh_target(json.loads(policy.terminal_json), terminal):
+        # An adopted classic ssh workspace is the session's own folder on the remote, not the profile's default.
+        terminal['TERMINAL_CWD'] = policy.remote_cwd
+        return terminal, policy.remote_cwd
+    # Any other backend, another ssh target or a picked folder ends the pin for good: it names a folder on
+    # one machine only, so it is cleared rather than kept to reappear on a later switch.
+    return terminal, None
 
 
 def _mcp_servers(policy, config, live, toolsets, secrets, replaced):

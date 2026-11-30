@@ -241,14 +241,17 @@ _OAUTH_ONLY_BETAS = ["claude-code-20250219", "oauth-2025-04-20"]
 # Claude Code identity — OAuth requests without it intermittently 500. Anthropic rejects OAuth
 # requests whose user-agent version is too far behind the actual release: each new model family
 # raises the minimum (Fable 5.x needed >= 2.1.251; Claude Opus 5.5 400s with
-# ``claude_code_version_too_old`` below 2.1.280), so the installed version is detected, clamped
-# to the floor below, and this fallback kept current with the npm ``@anthropic-ai/claude-code``
-# latest dist-tag.
-_CLAUDE_CODE_VERSION_FALLBACK = "2.1.280"
+# ``claude_code_version_too_old`` below 2.1.280), so the installed version is detected and clamped
+# to the floor below. Source of truth for bumping the fallback: the ``latest`` dist-tag of
+# ``@anthropic-ai/claude-code`` on npm (``npm view @anthropic-ai/claude-code version``).
+_CLAUDE_CODE_VERSION_FALLBACK = "2.1.332"
 # Oldest identity Anthropic accepts for the newest model families; a stale installed CLI would
 # otherwise undercut the fallback and re-break OAuth on exactly the machines that have Claude
 # Code installed.
 _CLAUDE_CODE_VERSION_FLOOR = (2, 1, 280)
+# ASCII-only and matched with ``fullmatch``: the value lands in an HTTP header, so a trailing
+# newline (``$`` would allow one) or non-ASCII digits (``\d`` would) must never pass.
+_CLAUDE_CODE_VERSION_RE = re.compile(r"([0-9]+(?:\.[0-9]+){1,3})(?:[-+][0-9A-Za-z.]+)?")
 _claude_code_version_cache: Optional[str] = None
 
 # Install prefixes probed in addition to PATH. GUI launches (the Electron desktop app, macOS
@@ -299,16 +302,23 @@ def find_claude_code_cli(command: str) -> Optional[str]:
     return found[0] if found else None
 
 
-def _version_tuple(version: str) -> Optional[tuple]:
-    """``"2.1.74"`` -> ``(2, 1, 74)``; None when any component is non-numeric."""
-    with suppress(ValueError):
-        return tuple(int(part) for part in version.split("."))
-    return None
+def _claude_code_identity_version(stdout: str) -> Optional[str]:
+    """The version ``claude --version`` printed (``"2.1.74 (Claude Code)"`` or ``"2.1.74"``) when it is
+    a header-safe release at or above the identity floor; None otherwise. A prerelease suffix is
+    ignored for the floor comparison, so ``2.1.80-beta.1`` cannot slip under it."""
+    token = stdout.strip().split()[0] if stdout.strip() else ""
+    match = _CLAUDE_CODE_VERSION_RE.fullmatch(token)
+    if match is None:
+        return None
+    if tuple(int(part) for part in match.group(1).split(".")) < _CLAUDE_CODE_VERSION_FLOOR:
+        return None
+    return token
 
 
 def _detect_claude_code_version() -> str:
-    """Installed Claude Code version (``claude --version``), clamped to the identity floor,
-    else the static fallback."""
+    """Installed Claude Code version (``claude --version``) at or above the identity floor, else the
+    static fallback. A stale or unparsable candidate does not end the search: a newer CLI later in
+    the candidate list (a prefix ``claude-code``) still wins over the fallback."""
     for cmd in _claude_code_candidates():
         with suppress(Exception):
             result = subprocess.run(
@@ -316,13 +326,11 @@ def _detect_claude_code_version() -> str:
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=5,
                 check=False,
             )
-            if result.returncode == 0 and result.stdout.strip():
-                version = result.stdout.strip().split()[0]  # "2.1.74 (Claude Code)" or "2.1.74"
-                if version and version[0].isdigit():
-                    parsed = _version_tuple(version)
-                    if parsed is not None and parsed < _CLAUDE_CODE_VERSION_FLOOR:
-                        return _CLAUDE_CODE_VERSION_FALLBACK
-                    return version
+            version = _claude_code_identity_version(result.stdout) if result.returncode == 0 else None
+            if version:
+                return version
+    logger.info("Claude Code identity: no installed CLI at or above %s; sending fallback %s",
+                ".".join(map(str, _CLAUDE_CODE_VERSION_FLOOR)), _CLAUDE_CODE_VERSION_FALLBACK)
     return _CLAUDE_CODE_VERSION_FALLBACK
 
 

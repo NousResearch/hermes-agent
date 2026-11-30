@@ -1310,6 +1310,11 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
             (echo "FAIL: Node v$NODE_MAJOR < 26, Hermes requires Node 26"; exit 1)
           echo "PASS: Node v$NODE_MAJOR >= 26"
 
+          RESOLVED_NODE=$(HERMES_NODE="$HERMES_NODE" ${hermesVenv}/bin/python3 -c \
+            'from hermes_constants import find_node_executable; print(find_node_executable("node"))')
+          test "$RESOLVED_NODE" = "$HERMES_NODE" || \
+            (echo "FAIL: Hermes resolved $RESOLVED_NODE instead of the wrapper Node $HERMES_NODE"; exit 1)
+
           echo "=== All HERMES_NODE checks passed ==="
           mkdir -p $out
           echo "ok" > $out/result

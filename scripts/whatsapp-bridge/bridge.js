@@ -796,7 +796,7 @@ async function startSocket() {
           aggregation,
         });
         enqueuePollUpdateEvent({
-          key: { ...pollKey, remoteJid: pollKey.remoteJid || chatId, participant: pollKey.participant || senderId },
+          key: { id: pollKey.id, remoteJid: chatId, participant: resolvedSenderId },
           update: { pollUpdates },
           selectedOptions,
           aggregation,

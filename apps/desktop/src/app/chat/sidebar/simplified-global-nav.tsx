@@ -24,6 +24,7 @@ import { openRouteTile } from '@/store/route-tiles'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
 import { applySidebarNavPrefs, SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 
+import { useConnectionsCopy } from '../../capabilities/connectors/redesign/connections-copy'
 import { $pageHasSidebar, togglePageSidebar } from '../../overlays/page-sidebar'
 import { preloadRailPage } from '../../page-views'
 import { $widthClass } from '../../redesign/breakpoints'
@@ -31,6 +32,7 @@ import {
   appViewForPath,
   ARTIFACTS_ROUTE,
   CAPABILITIES_ROUTE,
+  CONNECTIONS_ROUTE,
   CRON_ROUTE,
   NEW_CHAT_ROUTE,
   PROFILES_ROUTE,
@@ -113,11 +115,13 @@ interface RailButtonProps {
   metric: IaAction
   onNavigate: () => void
   panel: null | PanelToggle
+  /** Where the splash points; unset falls back to `area`, null keeps this button off the map. */
+  spot?: null | string
 }
 
-/** One rail destination: a 30px chrome button whose tooltip names it, or, while it is open with a
+/** One rail destination: a chrome button whose tooltip names it, or, while it is open with a
  *  panel, names what a click does to that panel. The open destination keeps its selection either way. */
-function RailButton({ active, alert, area, children, label, metric, onNavigate, panel }: RailButtonProps) {
+function RailButton({ active, alert, area, children, label, metric, onNavigate, panel, spot }: RailButtonProps) {
   return (
     <Tip
       label={panel ? <TipKeybindLabel actionId="view.toggleSidebar" text={panel.label} /> : alert ? `${label} · ${alert}` : label}
@@ -130,7 +134,7 @@ function RailButton({ active, alert, area, children, label, metric, onNavigate, 
         aria-label={label}
         className="portal-chrome-button"
         // Where a splash row points at this destination (app/discovery/nav-spotlight.tsx).
-        data-nav-spot={area}
+        data-nav-spot={spot === null ? undefined : (spot ?? area)}
         onClick={() => {
           recordIaAction(metric)
           if (panel) {
@@ -209,6 +213,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
   const sessionId = useStore($focusedStoredSessionId)
   const focusedSessionIsTile = useStore($focusedSessionIsTile)
   const panelFor = usePanelToggle()
+  const connCopy = useConnectionsCopy()
 
   const routeView =
     pathname === SETTINGS_ROUTE && new URLSearchParams(search).get('agentProfile')
@@ -231,7 +236,9 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       icon: 'comment-discussion',
       area: 'chat',
       route: sessionId ? sessionRoute(sessionId) : NEW_CHAT_ROUTE,
-      active: view === 'chat'
+      active: view === 'chat',
+      metric: 'ia.rail.chat',
+      spot: undefined
     },
     {
       id: 'profiles',
@@ -239,18 +246,35 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       icon: 'robot',
       area: 'profiles',
       route: PROFILES_ROUTE,
-      active: view === 'profiles'
+      active: view === 'profiles',
+      metric: 'ia.rail.profiles',
+      spot: undefined
     }
   ] as const
 
   const movable = [
+    {
+      // The redesign's Connections keeps the splash's capability spotlight: its "connections" row
+      // points at the apps surface this rail button opens.
+      id: 'connections',
+      label: connCopy.page.title,
+      icon: 'plug',
+      area: 'connections',
+      route: CONNECTIONS_ROUTE,
+      active: view === 'connections',
+      metric: 'ia.rail.capabilities',
+      spot: 'capabilities'
+    },
     {
       id: 'capabilities',
       label: t.sidebar.nav.capabilities,
       icon: 'symbol-misc',
       area: 'capabilities',
       route: CAPABILITIES_ROUTE,
-      active: view === 'capabilities'
+      active: view === 'capabilities',
+      // One counter covers both halves of the split, so the telemetry schema stays put.
+      metric: 'ia.rail.capabilities',
+      spot: null
     },
     {
       id: 'artifacts',
@@ -258,10 +282,21 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       icon: 'files',
       area: 'artifacts',
       route: ARTIFACTS_ROUTE,
-      active: view === 'artifacts'
+      active: view === 'artifacts',
+      metric: 'ia.rail.artifacts',
+      spot: undefined
     },
     // Figma's Routines glyph is a clock (16292:15264).
-    { id: 'cron', label: t.cron.title, icon: 'clock', area: 'cron', route: CRON_ROUTE, active: view === 'cron' }
+    {
+      id: 'cron',
+      label: t.cron.title,
+      icon: 'clock',
+      area: 'cron',
+      route: CRON_ROUTE,
+      active: view === 'cron',
+      metric: 'ia.rail.cron',
+      spot: undefined
+    }
   ] as const
 
   const coreItem = ({ icon, ...item }: (typeof anchored)[number] | (typeof movable)[number]) => ({
@@ -288,6 +323,8 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
         ...pluginPages.map(page => ({
           ...page,
           area: 'plugin' as const,
+          metric: 'ia.rail.plugin' as const,
+          spot: undefined,
           // A plugin page owns its route's subtree (`/board/settings` is still the board).
           active: !focusedSessionIsTile && (pathname === page.route || pathname.startsWith(`${page.route}/`))
         }))
@@ -314,9 +351,10 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
               area={item.area}
               key={item.id}
               label={item.label}
-              metric={`ia.rail.${item.area}`}
+              metric={item.metric}
               onNavigate={() => onNavigate(item)}
               panel={panelFor(item.area, item.active)}
+              spot={item.spot}
             >
               <item.icon />
             </RailButton>

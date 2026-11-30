@@ -17,7 +17,7 @@ import { $shellChoice } from '@/store/shell-variant'
 import type { AppView } from '../../routes'
 
 import { SimplifiedNewSession } from './simplified-new-session'
-import { useIaNavigationMetrics } from './use-ia-navigation-metrics'
+import { iaArea, useIaNavigationMetrics } from './use-ia-navigation-metrics'
 import { useIaSearchMetrics } from './use-ia-search-metrics'
 
 // Aggregate writes land after a short coordination phase: settle (on either clock) before reading.
@@ -52,6 +52,11 @@ afterEach(() => {
   vi.restoreAllMocks()
   $shellChoice.set(false)
   resetDesktopMetricsForTests()
+})
+
+it('measures the split Connections destination under the one capabilities area', () => {
+  expect(iaArea('connections')).toBe('capabilities')
+  expect(iaArea('capabilities')).toBe('capabilities')
 })
 
 it('records visible transitions and fast backtracks, excluding hidden time and pre-consent visits', async () => {

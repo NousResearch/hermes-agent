@@ -3,6 +3,11 @@
 .portal-sidebar {
   /* The list scrolls inside overflow:hidden panels, so focus rings sit inside each control. */
   --portal-focus-ring-offset: var(--portal-focus-ring-inset);
+  /* LB-08: no text under 12px, and readable metadata in Mona Sans (the mono face is for raw data
+     only). The sidebar's own caption roles keep their tracking but take the shared 12px meta step. */
+  --portal-sidebar-caption: var(--portal-type-meta-size);
+  --portal-sidebar-meta-font: var(--portal-font-body);
+  --portal-sidebar-label-font: var(--portal-font-body);
 
   position: relative;
   height: calc(100% - var(--titlebar-height));
@@ -1709,8 +1714,9 @@ button.portal-section-title:hover {
 .portal-project-count {
   flex-shrink: 0;
   color: var(--portal-sidebar-meta);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-body);
   font-size: var(--portal-type-caption-size);
+  font-variant-numeric: tabular-nums;
   letter-spacing: var(--portal-tracking-caption);
 }
 
@@ -1798,7 +1804,7 @@ button.portal-section-title:hover {
 :root[data-shell='portal'] .portal-project-submenu-heading {
   padding: 0.375rem 0.625rem 0.25rem;
   color: var(--portal-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-body);
   font-size: var(--portal-type-meta-size);
 }
 
@@ -1830,8 +1836,9 @@ button.portal-section-title:hover {
 
 :root[data-shell='portal'] .portal-create-project-counter {
   color: var(--portal-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-body);
   font-size: var(--portal-type-meta-size);
+  font-variant-numeric: tabular-nums;
 }
 
 :root[data-shell='portal'] .portal-create-project-counter.is-error,

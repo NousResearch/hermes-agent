@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import type { ComponentProps } from 'react'
+import type { ComponentProps, ComponentType } from 'react'
 import { MemoryRouter } from 'react-router'
 import type * as ReactRouterDom from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -92,10 +92,16 @@ vi.mock('react-router', async importOriginal => ({
 // Import at module scope (after the hoisted vi.mock calls) so the heavy
 // component-tree transform is paid during collection, not billed against the
 // first test's testTimeout — same flake class as messaging/index.test.tsx.
-const { CapabilitiesView } = await import('./index')
+const { CapabilitiesView, ConnectionsView } = await import('./index')
 const { $shellChoice } = await import('@/store/shell-variant')
 const { $gatewayState } = await import('@/store/session')
 const { SettingsOwnerContext } = await import('../settings/profile-scope')
+
+/** The routed Capabilities page picks its half of the split; the component's default stays the
+ *  classic all-tabs view that embedded agent editors and plugins use. */
+const CapabilitiesPage = (props: Parameters<typeof CapabilitiesView>[0]) => (
+  <CapabilitiesView {...props} surface="capabilities" />
+)
 
 function toolset(overrides: Record<string, unknown> = {}) {
   return {
@@ -110,14 +116,19 @@ function toolset(overrides: Record<string, unknown> = {}) {
   }
 }
 
-async function renderSkills(fixedProfile?: string, fixedConnection?: string) {
+async function renderSkills(
+  fixedProfile?: string,
+  fixedConnection?: string,
+  path = '/capabilities?tab=toolsets',
+  View: typeof CapabilitiesView | typeof ConnectionsView = CapabilitiesView
+) {
   let result: ReturnType<typeof render>
   await act(async () => {
     result = render(
       // CapabilitiesView reads skills/toolsets via useQuery, so it needs a provider.
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={['/capabilities?tab=toolsets']}>
-          <CapabilitiesView fixedConnection={fixedConnection} fixedProfile={fixedProfile} />
+        <MemoryRouter initialEntries={[path]}>
+          <View fixedConnection={fixedConnection} fixedProfile={fixedProfile} />
         </MemoryRouter>
       </QueryClientProvider>
     )
@@ -163,12 +174,12 @@ afterEach(() => {
 // all 11 tests (2× in a row on PR #93612, plus a main run the same hour).
 // Give this file headroom; the tests are not slow individually.
 describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
-  async function tabsAt(path: string) {
+  async function tabsAt(path: string, View: ComponentType = CapabilitiesPage) {
     await act(async () => {
       render(
         <QueryClientProvider client={queryClient}>
           <MemoryRouter initialEntries={[path]}>
-            <CapabilitiesView />
+            <View />
           </MemoryRouter>
         </QueryClientProvider>
       )
@@ -182,11 +193,22 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
     }
   }
 
-  it('leads with Connections in the redesign, and opens there', async () => {
+  it('gives the redesign two destinations: Capabilities keeps Skills · Plugins', async () => {
     expect(await tabsAt('/capabilities')).toEqual({
-      order: ['Connections', 'Plugins', 'Skills', 'Messaging'],
+      order: ['Skills', 'Plugins'],
+      selected: 'Skills'
+    })
+    expect(screen.getByRole('heading', { name: 'Capabilities' })).toBeTruthy()
+  })
+
+  it('gives Connections · Messaging to Connections, in that order', async () => {
+    expect(await tabsAt('/connections', ConnectionsView)).toEqual({
+      order: ['Connections', 'Messaging'],
       selected: 'Connections'
     })
+    expect(screen.getByRole('heading', { name: 'Connections' })).toBeTruthy()
+    cleanup()
+    expect((await tabsAt('/connections?tab=messaging', ConnectionsView)).selected).toBe('Messaging')
   })
 
   it('still lands on the tab a link names', async () => {
@@ -195,8 +217,8 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
 
   it('has no Tools tab in the redesign, and an old link to it lands on the first tab', async () => {
     expect(await tabsAt('/capabilities?tab=toolsets')).toEqual({
-      order: ['Connections', 'Plugins', 'Skills', 'Messaging'],
-      selected: 'Connections'
+      order: ['Skills', 'Plugins'],
+      selected: 'Skills'
     })
   })
 
@@ -206,8 +228,8 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
     await act(async () => {
       render(
         <QueryClientProvider client={queryClient}>
-          <MemoryRouter initialEntries={['/capabilities?tab=connectors&agentProfile=ops']}>
-            <CapabilitiesView />
+          <MemoryRouter initialEntries={['/connections?tab=connectors&agentProfile=ops']}>
+            <ConnectionsView />
           </MemoryRouter>
         </QueryClientProvider>
       )
@@ -225,8 +247,8 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
     await act(async () => {
       render(
         <QueryClientProvider client={queryClient}>
-          <MemoryRouter initialEntries={['/capabilities?tab=connectors&agentProfile=ops']}>
-            <CapabilitiesView />
+          <MemoryRouter initialEntries={['/connections?tab=connectors&agentProfile=ops']}>
+            <ConnectionsView />
           </MemoryRouter>
         </QueryClientProvider>
       )
@@ -312,8 +334,8 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
       await act(async () => {
         render(
           <QueryClientProvider client={queryClient}>
-            <MemoryRouter initialEntries={['/capabilities?tab=connectors&agentProfile=inbox-bot&connection=homelab']}>
-              <CapabilitiesView />
+            <MemoryRouter initialEntries={['/connections?tab=connectors&agentProfile=inbox-bot&connection=homelab']}>
+              <ConnectionsView />
             </MemoryRouter>
           </QueryClientProvider>
         )
@@ -347,8 +369,8 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
       await act(async () => {
         render(
           <QueryClientProvider client={queryClient}>
-            <MemoryRouter initialEntries={['/capabilities?tab=connectors&agentProfile=inbox-bot&connection=homelab']}>
-              <CapabilitiesView />
+            <MemoryRouter initialEntries={['/connections?tab=connectors&agentProfile=inbox-bot&connection=homelab']}>
+              <ConnectionsView />
             </MemoryRouter>
           </QueryClientProvider>
         )
@@ -379,8 +401,8 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
       await act(async () => {
         render(
           <QueryClientProvider client={queryClient}>
-            <MemoryRouter initialEntries={['/capabilities?tab=connectors&agentProfile=inbox-bot&connection=local']}>
-              <CapabilitiesView />
+            <MemoryRouter initialEntries={['/connections?tab=connectors&agentProfile=inbox-bot&connection=local']}>
+              <ConnectionsView />
             </MemoryRouter>
           </QueryClientProvider>
         )
@@ -450,7 +472,7 @@ describe('CapabilitiesView toolset management', { timeout: 60_000 }, () => {
   it.each([undefined, 'researcher'])(
     'restores classic catalog switches and configuration without changing ownership (%s)',
     async profile => {
-      await renderSkills(profile)
+      await renderSkills(profile, undefined, '/capabilities?tab=toolsets', CapabilitiesPage)
       act(() => $shellChoice.set(false))
       const toggle = await screen.findByRole('switch', { name: 'Turn Web Search toolset off' })
       fireEvent.click(toggle)
@@ -776,7 +798,7 @@ describe('CapabilitiesView toolset management', { timeout: 60_000 }, () => {
     ;(window as { hermesDesktop?: unknown }).hermesDesktop = { connections, getAgentRoster }
 
     try {
-      await renderSkills()
+      await renderSkills(undefined, undefined, '/connections?tab=connectors', ConnectionsView)
 
       await waitFor(() => expect(getAgentRoster).toHaveBeenCalled())
       Element.prototype.scrollIntoView = vi.fn()

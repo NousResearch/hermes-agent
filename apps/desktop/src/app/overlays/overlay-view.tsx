@@ -1,17 +1,18 @@
+import { useStore } from '@nanostores/react'
 import { createContext, type CSSProperties, type ReactNode, useContext, useEffect, useLayoutEffect, useRef } from 'react'
 
+import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
 import { TITLEBAR_HEIGHT } from '@/app/shell/titlebar'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { useTitlebarHeight } from '@/app/shell/use-touch-titlebar'
 import { Button } from '@/components/ui/button'
-import { translateNow } from '@/i18n'
+import { translateNow, useI18n } from '@/i18n'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
 import { triggerHaptic } from '@/lib/haptics'
 import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
 
-import { PageToolbar } from './page-toolbar'
-
+import { $pageHasSidebar } from './page-sidebar'
 /** True when an OverlayView-backed page (Routines, Agents, Settings) is mounted inside a split
  *  route tile rather than covering the full viewport. */
 export const RouteTileContext = createContext(false)
@@ -87,6 +88,93 @@ interface OverlayViewProps {
   titlebarActions?: ReactNode
 }
 
+function ClassicOverlayTitlebar({
+  closeLabel,
+  headerContent,
+  onClose,
+  titlebarActions
+}: {
+  closeLabel: string
+  headerContent?: ReactNode
+  onClose: () => void
+  titlebarActions?: ReactNode
+}) {
+  return (
+    <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[calc(var(--titlebar-height)+0.1875rem)] [-webkit-app-region:drag]">
+      {headerContent && (
+        <div className="pointer-events-auto absolute left-1/2 top-[calc(0.5rem+var(--titlebar-height)/2)] -translate-x-1/2 -translate-y-1/2 [-webkit-app-region:no-drag]">
+          {headerContent}
+        </div>
+      )}
+      <div className="pointer-events-auto absolute right-[var(--titlebar-tools-right,0.75rem)] top-[calc(0.1875rem+var(--titlebar-height)/2)] flex -translate-y-1/2 items-center gap-1.5 [-webkit-app-region:no-drag]">
+        {titlebarActions}
+        <Button
+          aria-label={closeLabel}
+          className="text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground"
+          onClick={onClose}
+          size="icon-titlebar"
+          variant="ghost"
+        >
+          <TitlebarIcon name="close" />
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function PortalOverlayChrome({
+  closeLabel,
+  edgeBadge,
+  onClose,
+  titlebarActions
+}: {
+  closeLabel: string
+  edgeBadge?: ReactNode
+  onClose: () => void
+  titlebarActions?: ReactNode
+}) {
+  const { t } = useI18n()
+  const hasSidebar = useStore($pageHasSidebar)
+  const openSheet = useStore($openSheet)
+  const targetSheet = hasSidebar ? 'page' : 'nav'
+  const sheetOpen = openSheet === targetSheet
+
+  return (
+    <>
+      <div className="pointer-events-auto absolute start-[var(--portal-space-tight)] top-[var(--portal-space-tight)] z-20 flex items-center sm:hidden [-webkit-app-region:no-drag]">
+        <Button
+          aria-expanded={sheetOpen}
+          aria-label={sheetOpen ? t.titlebar.hideSidebar : t.titlebar.showSidebar}
+          className="portal-chrome-button"
+          data-slot="overlay-nav-toggle"
+          onClick={() => toggleShellSheet(targetSheet)}
+          size="icon-titlebar"
+          type="button"
+          variant="ghost"
+        >
+          <TitlebarIcon name={sheetOpen ? 'layout-sidebar-left' : 'layout-sidebar-left-off'} />
+        </Button>
+      </div>
+      <div className="pointer-events-auto absolute end-[var(--portal-space-tight)] top-[var(--portal-space-tight)] z-20 flex items-center gap-1.5 [-webkit-app-region:no-drag]">
+        {titlebarActions}
+        <Button
+          aria-label={closeLabel}
+          className="portal-chrome-button"
+          onClick={onClose}
+          size="icon-titlebar"
+          type="button"
+          variant="ghost"
+        >
+          <TitlebarIcon name="close" />
+        </Button>
+      </div>
+      {edgeBadge && (
+        <div className="absolute left-1/2 top-[var(--portal-space-tight)] z-20 -translate-x-1/2">{edgeBadge}</div>
+      )}
+    </>
+  )
+}
+
 export function OverlayView({
   children,
   onClose,
@@ -141,12 +229,11 @@ export function OverlayView({
           ? 'relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-background outline-none'
           : [
               'fixed z-50',
-              // Equidistant inset on every side. The top value is driven by the
-              // titlebar height so the card clears the OS traffic-lights vertically;
-              // since the card top already sits below them, the left needs no extra
-              // inset — keeping all sides equal so the card is ~full-width at any size.
+              // The redesign's page card sits in the workspace frame: flush at the rail's edge and
+              // 6px from the window's top, end and floor (portal-shell.css insets the surface). The
+              // classic overlay keeps its floating card under the compact band.
               page
-                ? 'bottom-0 start-(--global-nav-width) end-0 top-(--titlebar-height) bg-background outline-none'
+                ? 'bottom-0 start-(--global-nav-width) end-0 top-0 bg-background outline-none'
                 : 'inset-0 bg-black/22 p-[calc(var(--titlebar-height)+0.625rem)] backdrop-blur-[0.125rem] sm:p-[calc(var(--titlebar-height)+0.875rem)]'
             ]
       )}
@@ -177,14 +264,6 @@ export function OverlayView({
       // the page; it is not a control, so it stays out of the tab order and draws no focus ring.
       tabIndex={page && !inTile ? -1 : undefined}
     >
-      {page && !inTile && (
-        <div className="absolute inset-x-0 bottom-full h-(--titlebar-height) bg-background [-webkit-app-region:drag]" data-slot="page-toolbar">
-          <PageToolbar actions={titlebarActions} onBack={closeOverlay}>
-            {headerContent}
-            {edgeBadge}
-          </PageToolbar>
-        </div>
-      )}
       <div className="relative h-full min-h-0">
         <div
           className={cn(
@@ -198,27 +277,12 @@ export function OverlayView({
           data-glass-raised=""
         >
           {!page && !inTile && (
-            <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[calc(var(--titlebar-height)+0.1875rem)] [-webkit-app-region:drag]">
-              {headerContent && (
-                <div className="pointer-events-auto absolute left-1/2 top-[calc(0.5rem+var(--titlebar-height)/2)] -translate-x-1/2 -translate-y-1/2 [-webkit-app-region:no-drag]">
-                  {headerContent}
-                </div>
-              )}
-
-              <div className="pointer-events-auto absolute right-[var(--titlebar-tools-right,0.75rem)] top-[calc(0.1875rem+var(--titlebar-height)/2)] flex -translate-y-1/2 items-center gap-1.5 [-webkit-app-region:no-drag]">
-                {titlebarActions}
-
-                <Button
-                  aria-label={closeLabel}
-                  className="text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground"
-                  onClick={closeOverlay}
-                  size="icon-titlebar"
-                  variant="ghost"
-                >
-                  <TitlebarIcon name="close" />
-                </Button>
-              </div>
-            </div>
+            <ClassicOverlayTitlebar
+              closeLabel={closeLabel}
+              headerContent={headerContent}
+              onClose={closeOverlay}
+              titlebarActions={titlebarActions}
+            />
           )}
 
           {/* No top padding here: the split-layout columns own their own
@@ -232,6 +296,17 @@ export function OverlayView({
             border — half above, half below. */}
         {!page && !inTile && edgeBadge && (
           <div className="absolute left-1/2 top-0 z-20 -translate-x-1/2 -translate-y-1/2">{edgeBadge}</div>
+        )}
+
+        {/* The redesign page has no band: its own header scrolls with the content. A quiet close
+            control floats at the card's top-end corner, clear of the scrolling page. */}
+        {page && !inTile && (
+          <PortalOverlayChrome
+            closeLabel={closeLabel}
+            edgeBadge={edgeBadge}
+            onClose={closeOverlay}
+            titlebarActions={titlebarActions}
+          />
         )}
       </div>
     </div>

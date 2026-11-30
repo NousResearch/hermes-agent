@@ -1,12 +1,121 @@
 /* Keep list/detail controls usable when window chrome and the page header take most of the height. */
 @media (max-height: 600px) {
-  [data-page-surface]:has(.master-detail) {
+  [data-page-surface]:not(.page-single-scroll):has(.master-detail) {
     overflow-y: auto;
   }
 
-  [data-page-surface] > .page-search-body:has(.master-detail) {
+  [data-page-surface] .page-search-body:has(.master-detail) {
     min-height: 24rem;
     flex-shrink: 0;
+  }
+}
+
+/* ── The redesigned page's ONE scroller ──
+   H1, description, artwork and page actions scroll with the body; the slim sticky bar
+   (PageStickyBar) holds the tabs, search and filters at the top. A page's own scroller inside this
+   one gives up its wheel and gutter: the outer scroll is the only one. */
+.page-redesigned .page-scroll {
+  display: block;
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable both-edges;
+}
+
+/* The title block ends in the page's gap to the bar, so the bar does not float in a doubled rhythm. */
+.page-redesigned .page-scroll > .page-header {
+  margin-bottom: var(--portal-page-header-gap);
+}
+
+.page-redesigned .page-scroll :is(.conn-page, .conn-tools-page, .capabilities-scroll) {
+  overflow: visible;
+  scrollbar-gutter: auto;
+}
+
+/* The bar's row is the page column (the header's), so its controls line up with the H1 above. */
+.page-redesigned .portal-page-sticky-row {
+  width: 100%;
+  max-width: var(--page-content-max-width);
+  margin-inline: auto;
+  padding-inline: var(--page-content-inset);
+}
+
+/* A page's own controls portal in here; without a box of their own they join the bar's flex row. */
+.page-redesigned .page-sticky-slot {
+  display: contents;
+}
+
+.page-redesigned .portal-page-sticky-controls :is(.catalog-search-header, .catalog-filter-bar) {
+  padding: 0;
+}
+
+.page-redesigned .portal-page-sticky-controls .catalog-search-header {
+  min-width: 0;
+  flex: 0 1 18rem;
+}
+
+.page-redesigned .portal-page-sticky-controls .catalog-filter-bar {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.page-redesigned .portal-page-sticky-controls :is(.catalog-filter-row, .capability-search-v2) {
+  flex-wrap: nowrap;
+}
+
+.page-redesigned .portal-page-sticky-controls .capability-search-v2 > :first-child {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.page-redesigned .portal-page-sticky-controls .conn-toolbar-wrap {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+/* Connections' own stylesheet sets `flex-wrap: wrap` at `:root[data-shell='portal']` specificity;
+   match that specificity so the slim sticky bar holds one line even when the scrolled title shows. */
+:root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls .conn-toolbar {
+  flex-wrap: nowrap;
+  gap: 0.625rem;
+}
+
+:root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls .conn-search {
+  min-width: 8rem;
+  max-width: 18rem;
+  flex: 1 1 10rem;
+  height: 2rem;
+}
+
+:root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls .conn-toolbar-extra {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* The bar is one row: category/source pickers and chip rails live inside the Filters popover so
+   they never wrap, clip mid-word, or crush the agent scope selector at the end of the bar. */
+.page-redesigned .portal-page-sticky-controls :is(.conn-chips-row, .catalog-filter-mode, .catalog-filter-chips) {
+  display: none;
+}
+.page-redesigned .portal-page-sticky-controls .page-header-search {
+  min-width: 10rem;
+  flex: 0 1 20rem;
+}
+
+@media (max-width: 639.98px) {
+  /* A phone has no room for one row of everything: the controls take the bar's second line. */
+  .page-redesigned .portal-page-sticky-controls {
+    flex-wrap: wrap;
+  }
+
+  .page-redesigned .portal-page-sticky-controls .page-header-search {
+    flex-basis: 100%;
+  }
+
+  .page-redesigned .portal-page-sticky-controls :is(.catalog-filter-row, .conn-toolbar) {
+    flex-wrap: wrap;
   }
 }
 
@@ -21,7 +130,7 @@
 }
 
 /* A master-detail page (Messaging) keeps its list and detail in the same column as its heading. */
-.page-redesigned > .page-search-body:has(.master-detail) {
+.page-redesigned .page-search-body:has(.master-detail) {
   width: 100%;
   max-width: var(--page-content-max-width);
   margin-inline: auto;

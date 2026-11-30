@@ -15,7 +15,8 @@ import { I18nProvider } from '@/i18n/context'
 import { $routeTiles, closeRouteTile, openRouteTile } from '@/store/route-tiles'
 import { $shellChoice } from '@/store/shell-variant'
 
-import { ARTIFACTS_ROUTE } from '../routes'
+import { connectionsCopy } from '../capabilities/connectors/redesign/connections-copy'
+import { ARTIFACTS_ROUTE, CONNECTIONS_ROUTE } from '../routes'
 
 import { watchRouteTiles } from './route-tile'
 
@@ -78,4 +79,15 @@ it('names a built-in page as classic always has, and as the redesign nav does in
 
   act(() => setRuntimeI18nLocale('fr'))
   expect(chrome(ARTIFACTS_ROUTE).tabTitleText?.()).toBe(resolveTranslations('fr', 'redesign').sidebar.nav.artifacts)
+})
+
+it('names the Connections tile from the surface’s own localized title', () => {
+  openRouteTile(CONNECTIONS_ROUTE)
+  expect(paneTitle(CONNECTIONS_ROUTE)).toBe('Connections')
+
+  act(() => $shellChoice.set(true))
+  expect(chrome(CONNECTIONS_ROUTE).tabTitleText?.()).toBe(connectionsCopy('en').page.title)
+
+  act(() => setRuntimeI18nLocale('de'))
+  expect(chrome(CONNECTIONS_ROUTE).tabTitleText?.()).toBe(connectionsCopy('de').page.title)
 })

@@ -132,6 +132,8 @@ const ROUTE_AREAS: Record<string, DesktopFeatureArea> = {
   artifacts: 'artifacts',
   capabilities: 'capabilities',
   'command-center': 'command_center',
+  // The rail split the old page in two; both keep the one closed area id.
+  connections: 'capabilities',
   cron: 'cron',
   kanban: 'kanban',
   messaging: 'messaging',

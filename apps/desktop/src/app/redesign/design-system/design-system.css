@@ -448,6 +448,118 @@
   color: var(--portal-text-tertiary);
 }
 
+/* ── Content system (LB-08): section head, rows, banner and usage on one text edge ── */
+
+.ds-content {
+  display: grid;
+  gap: var(--portal-settings-row-pad);
+}
+
+.ds-content-heading {
+  margin: 0;
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-semibold);
+  line-height: 1.4;
+}
+
+/* The fill bleeds out by the card pad exactly as a settings card does; its rows pad back in by
+   the same value, so every label, description and value sits on the page's text edge. */
+.ds-content-card,
+.ds-content-banner {
+  margin-inline: calc(-1 * var(--portal-settings-card-pad));
+}
+
+.ds-content-card {
+  overflow: hidden;
+  border-radius: var(--portal-radius-settings-card);
+  background: var(--portal-settings-card);
+}
+
+.ds-content-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--portal-settings-row-pad) var(--portal-settings-card-pad);
+  padding: var(--portal-settings-row-pad) var(--portal-settings-card-pad);
+}
+
+.ds-content-row + .ds-content-row {
+  border-top: 1px solid var(--portal-stroke-divider);
+}
+
+/* The usage row keeps the billing page's label | gauge | value columns. */
+.ds-content-row[data-usage] {
+  grid-template-columns: minmax(0, 10rem) minmax(0, 1fr) auto;
+}
+
+.ds-content-main {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.ds-content-label {
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.4;
+}
+
+/* Descriptions are the 12px secondary line, at the ink floor or darker, in Mona Sans. */
+.ds-content-description {
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.4;
+}
+
+.ds-content-value {
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.4;
+}
+
+.ds-content-meter {
+  height: 0.375rem;
+  overflow: hidden;
+  border-radius: var(--portal-radius-round);
+  background: var(--portal-surface-control);
+}
+
+.ds-content-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--portal-text-brand);
+}
+
+/* The notice banner: the fill bleeds, the text stays on the edge. */
+.ds-content-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  padding: var(--portal-settings-row-pad) var(--portal-settings-card-pad);
+  border-radius: var(--portal-radius-settings-card);
+  background: var(--portal-surface-row-hover);
+  box-shadow: inset 0 0 0 1px var(--portal-stroke-hairline);
+}
+
+@media (max-width: 639.98px) {
+  .ds-content-row[data-usage] {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .ds-content-row[data-usage] .ds-content-meter {
+    grid-column: 1 / -1;
+  }
+}
+
 /* ── Not shown, and Still to unify ── */
 
 .ds-not-shown {

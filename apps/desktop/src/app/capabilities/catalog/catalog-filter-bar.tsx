@@ -48,11 +48,9 @@ export function CatalogFilterBar(props: CatalogFilterBarProps) {
   const [expanded, setExpanded] = useState(false)
   const [more, setMore] = useState(false)
 
-  const rows =
-    mode === 'categories'
-      ? props.categories.map(([value, meta]) => ({ value, label: catalogLabel(meta.label) }))
-      : props.sources.map(value => ({ value, label: tierLabel(value) ?? catalogLabel(value) }))
-
+  const categoryRows = props.categories.map(([value, meta]) => ({ value, label: catalogLabel(meta.label) }))
+  const sourceRows = props.sources.map(value => ({ value, label: tierLabel(value) ?? catalogLabel(value) }))
+  const rows = mode === 'categories' ? categoryRows : sourceRows
   const selected = props.facets[mode]
   const select = mode === 'categories' ? props.onCategory : props.onSource
 
@@ -78,15 +76,17 @@ export function CatalogFilterBar(props: CatalogFilterBarProps) {
   return (
     <div className="catalog-filter-bar" data-catalog-filters>
       <div className="catalog-filter-row">
-        <SegmentedControl
-          onChange={setMode}
-          options={[
-            { id: 'categories', label: c.category, icon: IconCategory },
-            { id: 'sources', label: tiers ? c.tier : c.source, icon: tiers ? IconRosetteDiscountCheck : IconDatabase }
-          ]}
-          sizing="content"
-          value={mode}
-        />
+        <div className="catalog-filter-mode">
+          <SegmentedControl
+            onChange={setMode}
+            options={[
+              { id: 'categories', label: c.category, icon: IconCategory },
+              { id: 'sources', label: tiers ? c.tier : c.source, icon: tiers ? IconRosetteDiscountCheck : IconDatabase }
+            ]}
+            sizing="content"
+            value={mode}
+          />
+        </div>
         <div className="catalog-filter-chips">
           <Button
             aria-pressed={!selected.length}
@@ -145,7 +145,7 @@ export function CatalogFilterBar(props: CatalogFilterBarProps) {
         )}
         <div className="catalog-filter-trigger">
           <span
-            className="text-[0.625rem] font-medium uppercase tracking-wider text-(--ui-text-tertiary)"
+            className="text-xs font-medium uppercase tracking-wider text-(--ui-text-tertiary)"
             id={`${panelId}-label`}
           >
             {c.filters}
@@ -189,6 +189,42 @@ export function CatalogFilterBar(props: CatalogFilterBarProps) {
                   </Button>
                   <span className="text-xs text-(--ui-text-tertiary)">{c.results(props.resultCount)}</span>
                 </div>
+                {categoryRows.length > 0 && (
+                  <div className="flex flex-col gap-2">
+                    <span className="text-xs text-(--ui-text-tertiary)">{c.category}</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {categoryRows.map(row => (
+                        <Button
+                          aria-pressed={props.facets.categories.includes(row.value)}
+                          key={row.value}
+                          onClick={() => props.onCategory(row.value)}
+                          size="xs"
+                          variant={props.facets.categories.includes(row.value) ? 'default' : 'outline'}
+                        >
+                          {row.label}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {sourceRows.length > 0 && (
+                  <div className="flex flex-col gap-2">
+                    <span className="text-xs text-(--ui-text-tertiary)">{tiers ? c.tier : c.source}</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {sourceRows.map(row => (
+                        <Button
+                          aria-pressed={props.facets.sources.includes(row.value)}
+                          key={row.value}
+                          onClick={() => props.onSource(row.value)}
+                          size="xs"
+                          variant={props.facets.sources.includes(row.value) ? 'default' : 'outline'}
+                        >
+                          {row.label}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 {props.tags.length > 0 && (
                   <div className="flex flex-col gap-2">
                     <span className="text-xs text-(--ui-text-tertiary)">{c.tags}</span>

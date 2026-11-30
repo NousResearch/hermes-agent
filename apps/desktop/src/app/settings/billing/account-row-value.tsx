@@ -14,7 +14,7 @@ export function RowValue({ onAction, row }: { onAction?: () => void; row: Billin
   return (
     <>
       {row.value && (
-        <span className="min-w-0 truncate text-[length:var(--conversation-text-font-size)] font-medium text-foreground">
+        <span className="min-w-0 truncate text-[length:var(--conversation-text-font-size)] font-normal text-foreground">
           {row.value}
         </span>
       )}

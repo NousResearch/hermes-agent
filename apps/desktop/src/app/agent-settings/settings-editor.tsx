@@ -43,9 +43,6 @@ interface AgentSettingsEditorProps extends SettingsPageProps {
   onProfileRenamed: (name: string) => Promise<void>
   /** Counts from data the agent page already holds; absent ones stay blank. */
   counts?: AgentCapabilityCounts
-  /** The sections menu lives in the page's sidebar panel (1036:7189); when that panel is folded
-   *  away or the window is too narrow for it, the editor draws the menu above its page instead. */
-  inlineNavigation?: boolean
 }
 
 export type AgentSettingsLabels = Record<
@@ -108,7 +105,6 @@ export function useOpenAgentSettingsSection() {
 function AgentSettingsEditorContent({
   owner,
   counts,
-  inlineNavigation = false,
   onClose,
   onConfigSaved,
   onMainModelChanged,
@@ -132,16 +128,22 @@ function AgentSettingsEditorContent({
   // disclosure is one page and keeps its place.
   const shownPage = section === 'tools-advanced' ? 'tools' : section
 
-  useLayoutEffect(() => {
+  const resetScroll = () => {
+    const scroller = bodyRef.current?.closest<HTMLElement>('[data-slot="page-scroll"]')
+
+    if (scroller) {
+      scroller.scrollTop = 0
+    }
+
     if (bodyRef.current) {
       bodyRef.current.scrollTop = 0
     }
-  }, [shownPage])
+  }
+
+  useLayoutEffect(resetScroll, [shownPage])
 
   function openPage(key: string, value: string) {
-    if (bodyRef.current) {
-      bodyRef.current.scrollTop = 0
-    }
+    resetScroll()
 
     const next = new URLSearchParams(location.search)
     next.set(key, value)
@@ -151,20 +153,16 @@ function AgentSettingsEditorContent({
   const { capability, config: configSection } = section ? AGENT_SETTINGS_PAGES[section] : {}
 
   return (
-    <div className="agent-settings-editor" data-inline-navigation={inlineNavigation || undefined}>
-      {inlineNavigation && (
-        <>
-          <AgentSettingsNavigation
-            ariaLabel={t.commandCenter.settings}
-            counts={counts?.nav}
-            labels={labels}
-            onOpen={open}
-            section={section}
-          />
-          <AgentSettingsSectionPicker counts={counts?.nav} labels={labels} onOpen={open} section={section} />
-        </>
-      )}
-      <section aria-label={t.commandCenter.settings} className="agent-settings-body scroll-fade-y" ref={bodyRef}>
+    <div className="agent-settings-editor">
+      <AgentSettingsNavigation
+        ariaLabel={t.commandCenter.settings}
+        counts={counts?.nav}
+        labels={labels}
+        onOpen={open}
+        section={section}
+      />
+      <AgentSettingsSectionPicker counts={counts?.nav} labels={labels} onOpen={open} section={section} />
+      <section aria-label={t.commandCenter.settings} className="agent-settings-body" ref={bodyRef}>
         <AgentSettingsHeading counts={counts} labels={labels} section={section} />
         {section === 'general' && <AgentGeneralSettings onProfileRenamed={onProfileRenamed} owner={owner} />}
         {section === 'instructions' && <AgentInstructionsSettings owner={owner} />}

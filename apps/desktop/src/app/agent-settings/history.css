@@ -396,14 +396,18 @@
   display: none;
 }
 .agent-history-chips small {
+  display: inline-flex;
+  height: 1.25rem;
   flex-shrink: 0;
-  padding: 0 4px;
+  align-items: center;
+  padding-inline: 0.375rem;
   border-radius: var(--portal-radius-chip);
-  background: var(--portal-raw-ink-8);
-  color: var(--ui-text-secondary);
-  font-size: var(--portal-type-chip-size);
+  background: var(--portal-badge-neutral-fill);
+  color: var(--portal-badge-neutral-ink);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-semibold);
   letter-spacing: var(--portal-tracking-chip);
-  line-height: 1.4;
+  line-height: 1;
   text-transform: uppercase;
 }
 /* RUNNING wears the status green (18563:12897), the sign-in steps' "ok" badge. */
@@ -777,17 +781,21 @@
 .agent-history-delete-list li[data-skipped] > span > span {
   color: var(--ui-text-tertiary);
 }
-/* "Running · skipped" (878:9969): the pending orange at 14% under its own ink. */
+/* "Running · skipped" (878:9969): the shared warn label. */
 .agent-history-delete-list em {
+  display: inline-flex;
+  height: 1.25rem;
   flex-shrink: 0;
-  padding: 0 4px;
+  align-items: center;
+  padding-inline: 0.375rem;
   border-radius: var(--portal-radius-chip);
-  background: color-mix(in srgb, var(--portal-status-pending) 14%, transparent);
-  color: var(--portal-status-pending);
-  font-size: var(--portal-type-chip-size);
+  background: var(--portal-badge-warn-fill);
+  color: var(--portal-badge-warn-ink);
+  font-size: var(--portal-type-meta-size);
   font-style: normal;
+  font-weight: var(--portal-weight-semibold);
   letter-spacing: var(--portal-tracking-chip);
-  line-height: 1.4;
+  line-height: 1;
   text-transform: uppercase;
 }
 /* Skipped callout (878:8032): pending orange 8% fill, 40% stroke, r4, warn glyph then 13 Medium. */

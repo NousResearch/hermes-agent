@@ -189,6 +189,26 @@
   color: var(--ui-text-tertiary);
 }
 
+/* A message's hover timestamp is the same 12px meta step as its timeline stamp (LB-08). */
+:root[data-shell='portal'] [data-slot='aui_thread-content'] time[datetime] {
+  font-size: var(--portal-type-meta-size);
+}
+
+/* Notice lines in the transcript (a stopped turn, a steer note, slash output, the failed-turn
+   "Your request was not processed." line): the 12px meta step at the tertiary floor. The
+   components' own 45–55% veils would stack a second alpha over the token and drop below the 60%
+   floor (LB-08). */
+:root[data-shell='portal'] [data-slot='aui_system-message-root'] {
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+}
+
+:root[data-shell='portal']
+  [data-slot='aui_system-message-root']
+  :is(span, a)[class*='text-muted-foreground/'] {
+  color: var(--ui-text-tertiary);
+}
+
 /* ── Reply prose (491:40664) ───────────────────────────────────────────── */
 
 :root[data-shell='portal'] [data-slot='aui_assistant-message-content'] {

@@ -6,8 +6,13 @@ import { tabStripVisibleForZone } from './strip-visibility'
 
 export type ZoneStripInput = Omit<Parameters<typeof tabStripVisibleForZone>[0], 'mode'>
 
-/** What a zone draws above its panes: whether its tab strip shows, and a shell header beside it. */
+/** What a zone draws above its panes: whether its tab strip shows, shell chrome beside it, and
+ *  whether that chrome is a full bar at the top of the column (the Engineer-mode chat bar) rather
+ *  than a floating control over the stage. */
 export interface ZoneHeaderChrome {
+  /** True when the zone's header is the redesign's chat bar: the strip and this chrome share one
+   *  48px row at the top of the column. */
+  conversationBar: boolean
   conversationHeader: ReactNode
   stripVisible: boolean
 }
@@ -15,6 +20,7 @@ export interface ZoneHeaderChrome {
 export type ZoneHeaderHook = (node: GroupNode, zone: ZoneStripInput) => ZoneHeaderChrome
 
 const useSharedStrip: ZoneHeaderHook = (node, zone) => ({
+  conversationBar: false,
   conversationHeader: null,
   stripVisible: tabStripVisibleForZone({ ...zone, mode: node.tabStrip })
 })

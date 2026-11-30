@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Sheet, SheetContent } from '@/components/ui/sheet'
 import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { useRootAttribute } from '@/lib/root-attribute'
 import { notify, readableError } from '@/store/notifications'
 
 import type { McpServersController } from '../../mcp/use-mcp-servers'
@@ -105,6 +106,11 @@ export function ConnectionSheet({
 }: ConnectionSheetProps) {
   const copy = useConnectionsCopy()
   const { t } = useI18n()
+  // The drawer owns the window while it is open: its scrim covers the whole window and the band's
+  // fixed chrome stands down, exactly as it does under a shell sheet (portal-shell.css,
+  // data-portal-sheet). The drawer's own header keeps the top-right corner — close, and its menu
+  // when connected — so no app-level tool (the Layout editor) reads as the drawer's own actions.
+  useRootAttribute('data-connection-sheet', true)
   const sheet = useRef<HTMLDivElement | null>(null)
   const operations = useStore($accountOperations)
   const hostedWay = card.ways.hosted

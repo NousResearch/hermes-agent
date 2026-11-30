@@ -29,17 +29,33 @@ import { ChatSidebar } from '../chat/sidebar'
 import { PortalSidebar } from '../chat/sidebar/portal/portal-sidebar'
 import { SplashCoveredRoutes } from '../discovery/splash-layer'
 import { type PageFrameKind, WorkspacePageFallback } from '../overlays/page-header-skeleton'
-import { ArtifactsView, CapabilitiesView, DesignSystemView, InboxView, MessagingView } from '../page-views'
+import {
+  ArtifactsView,
+  CapabilitiesView,
+  ConnectionsView,
+  DesignSystemView,
+  InboxView,
+  MessagingView
+} from '../page-views'
 import { PortalGatewayMenuPanel } from '../redesign/portal-gateway-menu-panel'
 import { PortalStatusBarItems, PortalSystemStatus } from '../redesign/portal-status-bar'
 import { TerminalPaneChrome } from '../right-sidebar/terminal/chrome'
-import { contributedRoutes, isOverlayView, NEW_CHAT_ROUTE, ROUTES_AREA, sessionRoute } from '../routes'
+import {
+  CAPABILITIES_ROUTE,
+  CONNECTIONS_ROUTE,
+  contributedRoutes,
+  isOverlayView,
+  MESSAGING_ROUTE,
+  NEW_CHAT_ROUTE,
+  ROUTES_AREA,
+  sessionRoute
+} from '../routes'
 import { backupSettingsHrefForLegacy } from '../settings/backup-palette'
 import { useStatusSnapshot } from '../shell/hooks/use-status-snapshot'
 import { useStatusbarItems } from '../shell/hooks/use-statusbar-items'
 import { ModelMenuPanel } from '../shell/model-menu-panel'
 import { ReasoningMenuPanel } from '../shell/reasoning-menu-panel'
-import { StatusbarControls } from '../shell/statusbar-controls'
+import { type SetStatusbarItemGroup, StatusbarControls } from '../shell/statusbar-controls'
 
 import { latestChatActions, latestSidebarActions } from './latest-actions'
 import { setStatusbarItemGroup, useStatusbarContributions } from './panes'
@@ -58,6 +74,50 @@ function MoveToCloudRedirect() {
   return <Navigate replace to={backupSettingsHrefForLegacy(useLocation().search)} />
 }
 
+/** The rail split Capabilities into Connections and Capabilities. In the redesign, a deep link or
+ *  bookmark to the connector or messaging tab of the old page belongs on Connections; classic keeps
+ *  its single four-tab page exactly as it was. */
+function CapabilitiesWorkspacePage({
+  setStatusbarItemGroup,
+  surface
+}: {
+  setStatusbarItemGroup?: SetStatusbarItemGroup
+  surface?: 'all' | 'capabilities' | 'connections'
+}) {
+  const portal = usePortalShell()
+  const { hash, search } = useLocation()
+  const tab = new URLSearchParams(search).get('tab')
+
+  if (portal && (tab === 'connectors' || tab === 'messaging')) {
+    return <Navigate replace to={`${CONNECTIONS_ROUTE}${search}${hash}`} />
+  }
+  return <CapabilitiesView setStatusbarItemGroup={setStatusbarItemGroup} surface={surface} />
+}
+
+/** Classic shell keeps its single four-tab Capabilities page and separate Messaging route; if a
+ *  user flips out of the redesign while on `/connections`, land them back on the classic equivalent. */
+function ConnectionsWorkspacePage({ setStatusbarItemGroup }: { setStatusbarItemGroup?: SetStatusbarItemGroup }) {
+  const portal = usePortalShell()
+  const { hash, search } = useLocation()
+
+  if (!portal) {
+    const params = new URLSearchParams(search)
+    const tab = params.get('tab')
+
+    if (tab === 'messaging') {
+      params.delete('tab')
+      const qs = params.toString()
+
+      return <Navigate replace to={`${MESSAGING_ROUTE}${qs ? `?${qs}` : ''}${hash}`} />
+    }
+
+    params.set('tab', 'connectors')
+
+    return <Navigate replace to={`${CAPABILITIES_ROUTE}?${params}${hash}`} />
+  }
+
+  return <ConnectionsView setStatusbarItemGroup={setStatusbarItemGroup} />
+}
 export const SidebarSurface = memo(function SidebarSurface({
   actions,
   currentView
@@ -270,7 +330,14 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({
   const pageRoutes = (
     <>
       <Route
-        element={page(<CapabilitiesView setStatusbarItemGroup={setStatusbarItemGroup} />, 'capabilities')}
+        element={page(<ConnectionsWorkspacePage setStatusbarItemGroup={setStatusbarItemGroup} />, 'capabilities')}
+        path="connections"
+      />
+      <Route
+        element={page(
+          <CapabilitiesWorkspacePage setStatusbarItemGroup={setStatusbarItemGroup} surface="capabilities" />,
+          'capabilities'
+        )}
         path="capabilities"
       />
       <Route

@@ -13,6 +13,7 @@ import { closeOpenSheet } from '../../shell/shell-sheet'
 import { PageHeader } from '../page-header'
 
 import { componentGroupId, ComponentsSection, NOT_SHOWN_ID } from './components-section'
+import { ContentSystemSection } from './content-system'
 import { type DesignSystemCopy, useDesignSystemCopy } from './design-system-copy'
 import { PreviewControls } from './preview-controls'
 import { GALLERY_GROUPS } from './registry'
@@ -23,6 +24,7 @@ import { UnifySection } from './unify-section'
 const FAMILIES = tokenFamilies(TOKEN_SOURCES)
 
 const UNIFY_ID = 'ds-still-to-unify'
+const CONTENT_ID = 'ds-content-system'
 
 interface NavGroup {
   /** Absent for a group whose one row already names it. */
@@ -43,6 +45,7 @@ function navGroups(copy: DesignSystemCopy): NavGroup[] {
         { id: NOT_SHOWN_ID, label: copy.notShown }
       ]
     },
+    { rows: [{ id: CONTENT_ID, label: copy.contentSystem }] },
     { rows: [{ id: UNIFY_ID, label: copy.stillToUnify }] }
   ]
 }
@@ -156,6 +159,14 @@ function DesignSystemPage() {
           <h2 className="ds-part-title">{copy.components}</h2>
           <p className="ds-about">{copy.componentsIntro}</p>
           <ComponentsSection copy={copy} />
+
+          <section aria-labelledby={`${CONTENT_ID}-title`} className="ds-family" id={CONTENT_ID}>
+            <h2 className="ds-part-title" id={`${CONTENT_ID}-title`}>
+              {copy.contentSystem}
+            </h2>
+            <p className="ds-about">{copy.contentSystemIntro}</p>
+            <ContentSystemSection />
+          </section>
 
           <section aria-labelledby={`${UNIFY_ID}-title`} className="ds-family" id={UNIFY_ID}>
             <h2 className="ds-part-title" id={`${UNIFY_ID}-title`}>

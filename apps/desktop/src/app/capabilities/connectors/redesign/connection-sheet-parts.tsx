@@ -23,6 +23,7 @@ import { formatDate } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { readableError } from '@/store/notifications'
 
+import { StatusLabel } from '../../../redesign/status-label'
 import { okProbe, type Probe } from '../../mcp/mcp-status'
 import type { McpServersController } from '../../mcp/use-mcp-servers'
 import { type AccountOperation, syncAccountOperation } from '../data/account-operations'
@@ -226,11 +227,7 @@ export function SheetHeader({ card, connected, menu, onClose }: SheetHeaderProps
                 {card.name}
               </h2>
             </SheetTitle>
-            {connected ? (
-              <span className="conn-pill-connected rounded-full border border-[color-mix(in_srgb,var(--portal-status-online)_45%,transparent)] bg-[color-mix(in_srgb,var(--portal-status-online)_12%,transparent)] px-2 py-0.5 text-[length:var(--portal-type-caption-size)] font-semibold tracking-[var(--portal-tracking-chip)] text-(--portal-status-online) uppercase">
-                {copy.sheet.connected}
-              </span>
-            ) : null}
+            {connected ? <StatusLabel tone="ok">{copy.sheet.connected}</StatusLabel> : null}
           </div>
           {card.description ? <p className="conn-sheet-subtitle">{card.description}</p> : null}
         </div>

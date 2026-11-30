@@ -2,25 +2,32 @@
    named geometry every page and the shell share. Root-scoped so route overlays and body-portalled
    dialogs, menus and popovers see the shell's geometry. */
 :root[data-shell='portal'] {
-  /* The global rail and the developer rail: 54px, 12px either side of a 30px button, the inset the
+  /* The global rail and the developer rail: 74px, 15px either side of a 44px button, the inset the
      band's trailing cluster keeps from the window. Figma draws 60 (1036:7202); the owner asked for
-     less canvas around the rails. app/shell/titlebar.ts mirrors the number for the band's lead. */
-  --portal-rail-width: 3.375rem;
+     less canvas around the rails, then for a larger hit target around the rail's glyphs. app/shell/titlebar.ts
+     mirrors the number for the band's lead. */
+  --portal-rail-width: 4.625rem;
   /* What the rail takes from the layout: its width, none on compact, where it rides the sheet. */
   --portal-rail-reserve: var(--portal-rail-width);
   /* The global rail ("Prod - Desktop" rail 16292:15233): no brand badge (its layer is hidden in every
      row), the destinations from 77px down and 15px apart, the developer rail's own start and rhythm
      (Figma draws 90 and 20; two rails of the same buttons then never share a row), clear of the
-     macOS traffic lights, which sit in the 60px band above; 30px buttons (the chrome row, the touch
-     target on a coarse pointer), the foot's 40px off the window floor. Every glyph is 20px: Figma draws the destinations at 16 and the foot at 20,
-     and the designer's review of the build (rev 11/16, 1260:39312) asks for 20 throughout. */
+     macOS traffic lights, which sit in the 60px band above; 44px buttons (a generous target around
+     the rail's 24px glyphs), the foot's 40px off the window floor. The band and the developer rail
+     keep the 20px chrome glyph; only the global rail's destinations grew (DESIGN.md › Rail). */
+  /* The global rail's destinations start clear of the macOS traffic lights, which the native window
+     seats at the top of the rail's own column. The workspace frame is no longer held down by a band,
+     so this inset alone keeps the lights out of the rail's buttons. */
   --portal-rail-top: 4.8125rem;
-  --portal-rail-button: var(--portal-row-chrome);
-  --portal-rail-glyph: 1.25rem;
+  --portal-rail-button: 2.75rem;
+  --portal-rail-glyph: 1.5rem;
   --portal-rail-gap: 0.9375rem;
   --portal-rail-bottom: 2.5rem;
+  /* The band's and developer rail's chrome glyphs: 20px, the size the global rail's destinations
+     carried before their buttons grew. */
+  --portal-chrome-glyph: 1.25rem;
   /* A rail menu or popover opens one tight gap past the rail's edge, whatever the rail button's size
-     (30px, 44px on touch): the distance from the button's end to the rail's, plus that gap. */
+     (44px, the touch target too): the distance from the button's end to the rail's, plus that gap. */
   --portal-rail-popover-offset: calc(
     (var(--portal-rail-width) - var(--portal-rail-button)) / 2 + var(--portal-space-tight)
   );
@@ -69,12 +76,13 @@
      page's sidebar panel, where it has one), as the chat column does, and never closer to the
      stage's edges than this inset. Figma left-anchors the column; the owner centres it. */
   --portal-frame-inset: 1.25rem;
-  /* The workspace frame's gaps, where the artwork shows (Content 16292:14463): 15px to the window's
-     end (the "inset" column 18521:22266 and the frame's 5px edge) and to its floor (the "Spacer"
-     18521:17513). Beside a rail there is none: the frame starts at the rail's own edge, not Figma's
-     5px past it, so a rail's buttons stand as far from the frame as from the window's edge. */
-  --portal-workspace-inset-end: 0.9375rem;
-  --portal-workspace-inset-bottom: 0.9375rem;
+  /* The workspace frame's gaps: the content container sits 6px from the window's top, end and floor
+     and flush against the global rail's edge on the leading side. Only that outer container rounds
+     (15px, --portal-radius-frame); the columns inside it keep square corners and are divided by
+     1px hairlines. The same gaps apply on every section, chat or not. */
+  --portal-workspace-inset-top: 0.375rem;
+  --portal-workspace-inset-end: 0.375rem;
+  --portal-workspace-inset-bottom: 0.375rem;
   /* The status bar ("status bar", rev 11/16: Frame 403 1262:39850) stands in the floor under the
      frame: 20px chips 9px apart, 12px off the window's floor and 8px under the frame, whose floor
      gap grows to 40px while the bar is open. Collapsed (1264:40699), its toggle floats 7px inside
@@ -183,7 +191,15 @@
   --portal-icon-size: 1rem;
   --portal-composer-dock-floor: 1.875rem;
   --portal-composer-dock-fade: 1rem;
-  --portal-stage-header-height: 3rem;
+  /* Zero: the chat bar (Engineer mode) is an in-flow row at the top of the chat column, so the
+     transcript reserves no header band. The conversation therefore starts at the column's own top
+     edge, and nothing fades beneath a label row that no longer exists. */
+  --portal-stage-header-height: 0px;
+  /* The Engineer-mode chat bar at the top of the chat column (48px): chat tabs, the status pill,
+     the side-panel toggle and the View menu share one row. */
+  --portal-chat-bar-height: 3rem;
+  /* Default mode's one control over the chat: the floating 32px side-panel toggle. */
+  --portal-chat-toggle-size: 2rem;
   --portal-composer-row: 1.125rem;
   --portal-composer-gap: 1rem;
   --portal-conversation-turn-gap: 1.875rem;

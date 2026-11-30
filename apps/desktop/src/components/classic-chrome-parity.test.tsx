@@ -58,7 +58,7 @@ it('a classic zone carries only main’s frame attributes and style', () => {
   expect(zoneFrameAttrs({ ...input, portal: false })).toEqual({ 'data-window-top': true, 'data-zone-header': true })
   expect(zoneFrameStyle({ ...style, portal: false })).toBeUndefined()
   expect(zoneFrameAttrs({ ...input, portal: true })).toMatchObject({ 'data-window-start': true, 'data-zone-pane': 'workspace' })
-  expect(zoneFrameStyle({ ...style, portal: true })).toEqual({ '--zone-band-height': '40px' })
+  expect(zoneFrameStyle({ ...style, portal: true })).toEqual({ '--zone-band-height': '0px' })
 })
 
 it('a classic narrow overlay keeps main’s width style', () => {

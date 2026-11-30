@@ -1,12 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { $shellChoice } from '@/store/shell-variant'
 import { stubMenuDomApis } from '@/test/jsdom'
 
-import { PageSearchShell } from './page-search-shell'
+import { PageSearchShell, PageStickyControls } from './page-search-shell'
 
 // A tapped tab scrolls itself into view; jsdom has no scrollIntoView.
 stubMenuDomApis()
@@ -14,6 +14,7 @@ stubMenuDomApis()
 afterEach(() => {
   cleanup()
   $shellChoice.set(null)
+  vi.unstubAllGlobals()
 })
 
 function Page() {
@@ -90,4 +91,93 @@ it('returns focus to a V2 page action after closing its task dialog', async () =
   expect(document.activeElement).toBe(screen.getByRole('textbox'))
   fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
   await waitFor(() => expect(document.activeElement).toBe(opener))
+})
+
+it('scrolls the H1 with the page and pins the tabs and search in one slim bar', () => {
+  $shellChoice.set(true)
+  const { container } = render(<Page />)
+  const scroll = container.querySelector('[data-slot="page-scroll"]')!
+  const header = container.querySelector('.page-header')!
+  const body = container.querySelector('.page-search-body')!
+  const bar = container.querySelector('[data-slot="page-sticky-bar"]')!
+
+  // One scroller holds the title block and the page body; nothing locks the heading above it.
+  expect(scroll.contains(header)).toBe(true)
+  expect(scroll.contains(body)).toBe(true)
+  expect(header.querySelector('[role="tablist"]')).toBeNull()
+
+  // The tabs and search sit together in the pinned bar, not in the header.
+  expect(bar.contains(screen.getByRole('tablist'))).toBe(true)
+  expect(bar.contains(screen.getByPlaceholderText('Search capabilities'))).toBe(true)
+  expect(bar.querySelector('[data-slot="page-header-sentinel"]')).toBeNull()
+  expect(screen.getByRole('status').closest('.page-search-body')).toBe(body)
+})
+
+it('names the page in the bar once the sentinel leaves the scroller top', () => {
+  let observer: { emit: (isIntersecting: boolean) => void } | null = null
+
+  class Observer {
+    private readonly callback: IntersectionObserverCallback
+
+    constructor(callback: IntersectionObserverCallback) {
+      this.callback = callback
+      observer = this
+    }
+
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+    takeRecords() {
+      return []
+    }
+    emit(isIntersecting: boolean) {
+      this.callback([{ isIntersecting } as IntersectionObserverEntry], this as unknown as IntersectionObserver)
+    }
+  }
+
+  vi.stubGlobal('IntersectionObserver', Observer)
+  $shellChoice.set(true)
+  render(<Page />)
+  const bar = () => document.querySelector<HTMLElement>('[data-slot="page-sticky-bar"]')!
+
+  expect(bar().getAttribute('data-title-visible')).toBeNull()
+  act(() => observer!.emit(false))
+  expect(bar().getAttribute('data-title-visible')).toBe('')
+  expect(bar().querySelector('[data-slot="page-sticky-name"]')?.textContent).toBe('Capabilities')
+  act(() => observer!.emit(true))
+  expect(bar().getAttribute('data-title-visible')).toBeNull()
+})
+
+it('keeps the classic shell’s header and body stacked, with no pinned bar', () => {
+  $shellChoice.set(false)
+  const { container } = render(<Page />)
+
+  expect(container.querySelector('[data-slot="page-scroll"]')).toBeNull()
+  expect(container.querySelector('[data-slot="page-sticky-bar"]')).toBeNull()
+  expect(container.querySelector('.page-search-body')?.contains(screen.getByRole('status'))).toBe(true)
+  expect(screen.getByPlaceholderText('Search capabilities')).toBeTruthy()
+  expect(container.querySelector('[data-tour="page-tabs"]')).toBeTruthy()
+})
+
+it('moves a page’s own search and filters into the slim bar, and leaves them in the body in classic', () => {
+  function Directory() {
+    return (
+      <PageSearchShell pageTitle="Connections" searchHidden tabs={[{ id: 'all', label: 'All' }]}>
+        <PageStickyControls>
+          <div data-testid="toolbar">toolbar</div>
+        </PageStickyControls>
+        <output>body</output>
+      </PageSearchShell>
+    )
+  }
+
+  $shellChoice.set(true)
+  const { container, rerender } = render(<Directory />)
+  expect(container.querySelector('[data-slot="page-sticky-bar"] [data-testid="toolbar"]')).toBeTruthy()
+  expect(container.querySelector('.page-search-body [data-testid="toolbar"]')).toBeNull()
+
+  act(() => $shellChoice.set(false))
+  rerender(<Directory />)
+  expect(container.querySelector('[data-slot="page-sticky-bar"]')).toBeNull()
+  expect(container.querySelector('.page-search-body [data-testid="toolbar"]')).toBeTruthy()
 })

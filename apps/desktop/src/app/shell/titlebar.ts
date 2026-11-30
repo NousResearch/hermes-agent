@@ -4,36 +4,28 @@ export const TITLEBAR_HEIGHT = 34
 /** Browser touch chrome: the band (and the controls flush in it) are 44px
  *  touch targets, not Electron's compact band. */
 export const TOUCH_TITLEBAR_HEIGHT = 44
-/** The redesign's band: Figma's 60px header (906:19463). Electron seats its
- *  native controls in the same band (electron/window-chrome.ts). */
-export const PORTAL_TITLEBAR_HEIGHT = 60
-/** The redesign's compact band in the browser (a compact window: menu, title, new session; a short
- *  one, where height is the transcript's). A coarse pointer takes the touch band instead. */
-export const PORTAL_COMPACT_TITLEBAR_HEIGHT = 48
+/** The redesign has no band across the window: the workspace frame starts this far under the window
+ *  top (tokens/space.css `--portal-workspace-inset-top`) and nothing sits above it. Electron still
+ *  seats native window controls in its own 60px band (electron/window-chrome.ts); the global rail's
+ *  `--portal-rail-top` keeps its buttons clear of the macOS lights. */
+export const PORTAL_WORKSPACE_INSET_TOP = 6
+/** The Engineer-mode chat bar at the top of the chat column: 48px, in flow, inside the frame. */
+export const PORTAL_CHAT_BAR_HEIGHT = 48
 
 export interface TitlebarBandInput {
   portal: boolean
   /** A coarse pointer on the browser host (`$touchPointer`): native Desktop never reports one. */
   touch: boolean
-  /** The window is in the compact width class, or short (app/redesign/breakpoints.ts). */
-  compact?: boolean
-  /** The browser-hosted Desktop. Native windows keep the 60px band at every width, because Electron
-   *  seats the traffic lights and caption buttons in it from the shell choice alone. */
-  browserHost?: boolean
 }
 
-/** The window's titlebar band height: classic 34 (touch 44); the redesign 60, and on a compact browser
- *  window 48 (touch 44) so the band does not eat a phone's height. */
-export function titlebarBandHeight({ portal, touch, compact = false, browserHost = false }: TitlebarBandInput): number {
+/** The window's titlebar band height: classic 34 (touch 44); the redesign has no band, only the
+ *  workspace frame's inset, so its body-portalled readers pin to that inset. */
+export function titlebarBandHeight({ portal, touch }: TitlebarBandInput): number {
   if (!portal) {
     return touch ? TOUCH_TITLEBAR_HEIGHT : TITLEBAR_HEIGHT
   }
 
-  if (compact && browserHost) {
-    return touch ? TOUCH_TITLEBAR_HEIGHT : PORTAL_COMPACT_TITLEBAR_HEIGHT
-  }
-
-  return PORTAL_TITLEBAR_HEIGHT
+  return PORTAL_WORKSPACE_INSET_TOP
 }
 
 /** Permanent native drag target beside a top-edge tab strip. */
@@ -161,7 +153,7 @@ export function titlebarControlsPosition(
 export const TITLEBAR_CHROME_CHANGED_EVENT = 'hermes:titlebar-chrome-changed'
 
 /** Width of the redesign's left rail column: `--portal-rail-width` (tokens/space.css) in px. */
-export const PORTAL_RAIL_WIDTH = 54
+export const PORTAL_RAIL_WIDTH = 74
 /** Band controls clear macOS traffic lights, which Electron seats from x 23 whatever the rail's
  *  width: Figma's breadcrumb starts its Back/Forward group at x = 150 (navigation 16292:15284). */
 export const PORTAL_BAND_LEAD_MAC = 150

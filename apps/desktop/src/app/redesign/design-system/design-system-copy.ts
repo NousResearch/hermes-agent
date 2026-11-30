@@ -24,6 +24,8 @@ export interface DesignSystemCopy {
   copyName: (name: string) => string
   components: string
   componentsIntro: string
+  contentSystem: string
+  contentSystemIntro: string
   groups: Record<GalleryGroup, string>
   notShown: string
   notShownIntro: string
@@ -73,6 +75,9 @@ const en: DesignSystemCopy = {
   },
   notShown: 'Not shown',
   notShownIntro: 'Files in src/components/ui this page does not render, and why.',
+  contentSystem: 'Content system',
+  contentSystemIntro:
+    'How a section, its rows, a notice and a usage row share one text edge, one family and two sizes.',
   stillToUnify: 'Still to unify',
   stillToUnifyIntro: 'Where the implementation still differs from the language, from DESIGN.md, which owns the list.'
 }
@@ -119,6 +124,9 @@ const fr: DesignSystemCopy = {
   },
   notShown: 'Non affichés',
   notShownIntro: 'Les fichiers de src/components/ui que cette page n’affiche pas, et pourquoi.',
+  contentSystem: 'Système de contenu',
+  contentSystemIntro:
+    'Comment une section, ses lignes, un avis et une ligne d’usage partagent un seul bord de texte, une seule famille et deux tailles.',
   stillToUnify: 'Reste à unifier',
   stillToUnifyIntro: 'Là où l’implémentation diffère encore du langage, d’après DESIGN.md, qui tient la liste.'
 }
@@ -165,6 +173,9 @@ const de: DesignSystemCopy = {
   },
   notShown: 'Nicht gezeigt',
   notShownIntro: 'Dateien in src/components/ui, die diese Seite nicht zeigt, und warum.',
+  contentSystem: 'Inhaltssystem',
+  contentSystemIntro:
+    'Wie ein Abschnitt, seine Zeilen, ein Hinweis und eine Nutzungszeile eine Textkante, eine Schriftfamilie und zwei Größen teilen.',
   stillToUnify: 'Noch zu vereinheitlichen',
   stillToUnifyIntro: 'Wo die Umsetzung noch von der Sprache abweicht, laut DESIGN.md, das die Liste führt.'
 }
@@ -211,6 +222,9 @@ const es: DesignSystemCopy = {
   },
   notShown: 'No mostrados',
   notShownIntro: 'Archivos de src/components/ui que esta página no muestra, y por qué.',
+  contentSystem: 'Sistema de contenido',
+  contentSystemIntro:
+    'Cómo una sección, sus filas, un aviso y una fila de uso comparten un borde de texto, una familia y dos tamaños.',
   stillToUnify: 'Pendiente de unificar',
   stillToUnifyIntro: 'Donde la implementación aún difiere del lenguaje, según DESIGN.md, que mantiene la lista.'
 }
@@ -256,6 +270,9 @@ const ja: DesignSystemCopy = {
   },
   notShown: '表示していないもの',
   notShownIntro: 'このページで描画していない src/components/ui のファイルとその理由。',
+  contentSystem: 'コンテンツシステム',
+  contentSystemIntro:
+    'セクション、行、通知、使用量の行が同じテキストの端、1つの書体、2つのサイズを共有する仕組み。',
   stillToUnify: '統一が残っている箇所',
   stillToUnifyIntro: '実装がまだ言語と異なる箇所です。一覧は DESIGN.md が管理しています。'
 }
@@ -300,6 +317,8 @@ const zh: DesignSystemCopy = {
   },
   notShown: '未展示',
   notShownIntro: '本页未渲染的 src/components/ui 文件及原因。',
+  contentSystem: '内容系统',
+  contentSystemIntro: '分区、行、通知与用量行如何共享同一条文本边缘、一种字体和两种字号。',
   stillToUnify: '待统一',
   stillToUnifyIntro: '实现与设计语言仍有差异之处，清单由 DESIGN.md 维护。'
 }
@@ -344,6 +363,8 @@ const zhHant: DesignSystemCopy = {
   },
   notShown: '未展示',
   notShownIntro: '本頁未呈現的 src/components/ui 檔案及原因。',
+  contentSystem: '內容系統',
+  contentSystemIntro: '分區、列、通知與用量列如何共用同一條文字邊緣、一種字型與兩種字級。',
   stillToUnify: '待統一',
   stillToUnifyIntro: '實作與設計語言仍有差異之處，清單由 DESIGN.md 維護。'
 }
@@ -389,6 +410,9 @@ const ru: DesignSystemCopy = {
   },
   notShown: 'Не показаны',
   notShownIntro: 'Файлы из src/components/ui, которых нет на этой странице, и причины.',
+  contentSystem: 'Система контента',
+  contentSystemIntro:
+    'Как раздел, его строки, уведомление и строка использования делят один край текста, одно семейство и два размера.',
   stillToUnify: 'Ещё не унифицировано',
   stillToUnifyIntro: 'Где реализация пока расходится с языком; список ведёт DESIGN.md.'
 }
@@ -433,6 +457,9 @@ const ar: DesignSystemCopy = {
   },
   notShown: 'غير معروضة',
   notShownIntro: 'ملفات src/components/ui التي لا تعرضها هذه الصفحة، وسبب ذلك.',
+  contentSystem: 'نظام المحتوى',
+  contentSystemIntro:
+    'كيف يتشارك القسم وصفوفه وإشعاره وصف الاستخدام حافة نص واحدة وعائلة خط واحدة وحجمين.',
   stillToUnify: 'ما زال بحاجة إلى توحيد',
   stillToUnifyIntro: 'حيث ما زال التنفيذ يختلف عن اللغة، وفق DESIGN.md الذي يحتفظ بالقائمة.'
 }

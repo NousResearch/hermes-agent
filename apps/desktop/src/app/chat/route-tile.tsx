@@ -1,7 +1,7 @@
 /**
  * ROUTE (PAGE) TILES — a full-page view rendered as a layout-tree pane BESIDE
  * the main thread, the page analog of session tiles. Built-in pages
- * (Capabilities / Messaging / Artifacts) render their view; plugin pages render
+ * (Connections / Capabilities / Messaging / Artifacts) render their view; plugin pages render
  * their `ROUTES_AREA` contribution. Lifecycle mirrors session tiles:
  * `openRouteTile(path)` -> `watchRouteTiles` registers a pane docked beside
  * main -> tree adoption lands it on the chosen edge; closing removes it.
@@ -12,15 +12,27 @@ import { type ReactNode, Suspense } from 'react'
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { runtimeTranslations, type Translations, useI18n } from '@/i18n'
+import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { $routeTiles, closeRouteTile, type RouteTile } from '@/store/route-tiles'
 import { $portalShell, usePortalShell } from '@/store/shell-variant'
 
+import { connectionsCopy } from '../capabilities/connectors/redesign/connections-copy'
 import { RouteTileContext } from '../overlays/overlay-view'
-import { ArtifactsView, CapabilitiesView, CronView, InboxView, MessagingView, ProfilesView, SettingsView } from '../page-views'
+import {
+  ArtifactsView,
+  CapabilitiesView,
+  ConnectionsView,
+  CronView,
+  InboxView,
+  MessagingView,
+  ProfilesView,
+  SettingsView
+} from '../page-views'
 import {
   $routesVersion,
   ARTIFACTS_ROUTE,
   CAPABILITIES_ROUTE,
+  CONNECTIONS_ROUTE,
   contributedRoutes,
   CRON_ROUTE,
   INBOX_ROUTE,
@@ -44,8 +56,14 @@ interface BuiltinPage {
 const BUILTIN_PAGES: Record<string, BuiltinPage> = {
   [ARTIFACTS_ROUTE]: { render: () => <ArtifactsView />, title: 'Artifacts', label: t => t.sidebar.nav.artifacts },
   [MESSAGING_ROUTE]: { render: () => <MessagingView />, title: 'Messaging', label: t => t.sidebar.nav.messaging },
+  [CONNECTIONS_ROUTE]: {
+    render: () => <ConnectionsView />,
+    title: 'Connections',
+    // The redesigned surface's own localized title (it is "Connections" in every language).
+    label: () => connectionsCopy(getRuntimeI18nLocale()).page.title
+  },
   [CAPABILITIES_ROUTE]: {
-    render: () => <CapabilitiesView />,
+    render: () => <CapabilitiesView surface="capabilities" />,
     title: 'Capabilities',
     label: t => t.sidebar.nav.capabilities
   },

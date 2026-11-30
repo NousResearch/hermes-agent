@@ -1,15 +1,9 @@
 import { computed } from 'nanostores'
 
-import {
-  $shortViewport,
-  $widthClass,
-  COMPACT_QUERY as COMPACT_BAND_QUERY,
-  SHORT_QUERY
-} from '@/app/redesign/breakpoints'
+import { $widthClass } from '@/app/redesign/breakpoints'
 import { portalBandLeadingInset, titlebarBandHeight } from '@/app/shell/titlebar'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { hostHas } from '@/lib/host-capabilities'
-import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $touchPointer, TOUCH_POINTER_QUERY } from '@/lib/touch-interaction'
 import { $connection } from '@/store/session'
 import { $portalShell, usePortalShell } from '@/store/shell-variant'
@@ -21,30 +15,22 @@ export function useTouchTitlebar(): boolean {
   return hostHas('touchSizedControls') && touch
 }
 
-/** This window's titlebar band (see titlebarBandHeight): touch sizing, and on a compact browser
- *  window the redesign's shorter band. */
+/** This window's titlebar band (see titlebarBandHeight): touch sizing in classic, and the workspace
+ *  frame's inset in the redesign, which has no band of its own. */
 export function useTitlebarHeight(): number {
   const portal = usePortalShell()
   const touch = useTouchTitlebar()
-  const narrow = useMediaQuery(COMPACT_BAND_QUERY)
-  const short = useMediaQuery(SHORT_QUERY)
 
-  return titlebarBandHeight({ portal, touch, compact: narrow || short, browserHost: isBrowserHostedDesktop() })
+  return titlebarBandHeight({ portal, touch })
 }
 
 /** The band body-portalled and event-time readers place against. Classic's readers (find bar, toast
  *  stack, floating HUDs, pets, floating panes) have always used its compact band, touch or not, as on
  *  main; only the redesign's band follows touch sizing (`$touchPointer` is already browser-host only,
- *  the same host `touchSizedControls` names) and the compact class. */
-export const $titlebarBandHeight = computed(
-  [$portalShell, $touchPointer, $widthClass, $shortViewport],
-  (portal, touch, width, short) =>
-    titlebarBandHeight({
-      portal,
-      touch: portal && touch,
-      compact: width === 'compact' || short,
-      browserHost: isBrowserHostedDesktop()
-    })
+ *  the same host `touchSizedControls` names). The redesign's answer is the workspace frame's inset,
+ *  which every body-portalled surface sits on. */
+export const $titlebarBandHeight = computed([$portalShell, $touchPointer], (portal, touch) =>
+  titlebarBandHeight({ portal, touch: portal && touch })
 )
 
 /** The band outside React (geometry read at event time). */

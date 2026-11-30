@@ -105,6 +105,31 @@ it('opens agent creation from the narrow list without navigating', () => {
   expect(screen.getByLabelText('route').textContent).toBe('/')
 })
 
+it.each(['panel=settings&tab=agent:instructions&page=main', 'panel=history'])(
+  'keeps the current tab (%s) when the sidebar opens another agent',
+  current => {
+    narrow = false
+    roster.agents = [
+      { id: 'a', label: 'Research', profile: 'research', connectionId: 'alpha', gateway: 'Laptop' },
+      { id: 'b', label: 'Ops', profile: 'ops', connectionId: 'beta', gateway: 'Studio' }
+    ]
+    render(
+      <MemoryRouter initialEntries={[`/settings?agentProfile=research&connection=alpha&${current}`]}>
+        <AgentNavigation connectionId="alpha" profile="research" />
+        <Route />
+      </MemoryRouter>,
+      { wrapper: withQueries }
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ops · Studio' }))
+    // The sidebar moves between agents; the tab (and its section) is the page's own business.
+    const expected = new URLSearchParams(`agentProfile=research&connection=alpha&${current}`)
+    expected.set('agentProfile', 'ops')
+    expected.set('connection', 'beta')
+    expect(screen.getByLabelText('route').textContent).toBe(`/settings?${expected}`)
+  }
+)
+
 it.each([true, false])('keeps default identity attached to its machine (is_default=%s)', isDefault => {
   $profiles.set([
     {

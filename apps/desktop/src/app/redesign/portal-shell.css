@@ -40,6 +40,13 @@
   overflow: clip;
 }
 
+/* A zone's header is either the chat bar, a tab row or a bare 6px drag strip. The panel behind it
+   is the zone's own painter, so the header paints no surface of its own; the strip (and the chat
+   bar's trailing cluster) carry their fill. */
+:root[data-shell='portal'] [data-tree-group] > [data-panel-header] {
+  background-color: transparent;
+}
+
 /* The sessions pane paints its own translucent panel so the artwork reads through it. */
 :root[data-shell='portal'] [data-tree-group][data-zone-pane='sessions'] > [data-panel-header]::before {
   background-color: transparent;
@@ -58,44 +65,20 @@
   border-block-start-width: 0;
 }
 
-/* Only the row's outer corners round: the panels inside the workspace frame meet square
-   (Content 16292:14463). */
-:root[data-shell='portal'] [data-tree-group][data-window-top][data-window-start] > [data-panel-header]::before {
-  border-start-start-radius: var(--portal-radius-frame);
-}
-
-:root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > [data-panel-header]::before {
-  border-start-end-radius: var(--portal-radius-frame);
-}
-
-/* The body clips its pane layers (overflow: hidden), so they take the panel's corners. The
-   conversation header between them overlays the stage out of flow (app/chat/stage.css). */
-:root[data-shell='portal']
-  [data-tree-group][data-window-top][data-window-start]
-  > [data-panel-header]
-  ~ [data-zone-body]
-  > * {
-  border-start-start-radius: var(--portal-radius-frame);
-}
-
-:root[data-shell='portal']
-  [data-tree-group][data-window-top][data-window-end]
-  > [data-panel-header]
-  ~ [data-zone-body]
-  > * {
-  border-start-end-radius: var(--portal-radius-frame);
-}
+/* The columns inside the frame meet square. The tree clips them to the frame's own outer radius
+   (below), so no inner panel carries a corner of its own. */
 
 /* ── Workspace frame ── the chat sidebar and the stage (or a page's nav and body), and in developer
    mode the side tool panes, sit in one card on the canvas, the artwork around it (Content
    16292:14463: 15px corners, a soft shadow, a 1px highlight along its top). The rails are canvas
-   chrome on either side of it: the card starts at the global rail's edge and ends at the developer
-   rail's when it shows, 15px from the window's end and floor otherwise.
+   chrome on either side of it: the card starts at the global rail's edge, 6px from the window's
+   top, end and floor; beside the developer rail it ends at that rail's edge.
    A phone (compact, breakpoints.ts: min-width 640px) keeps every pixel. */
 @media (min-width: 640px) {
   :root[data-shell='portal'] [data-slot='layout-cover'] {
     position: relative;
     isolation: isolate;
+    margin-block-start: var(--portal-workspace-inset-top);
     margin-inline-end: var(--portal-workspace-inset-end);
     margin-block-end: var(--portal-workspace-inset-bottom);
   }
@@ -104,13 +87,33 @@
     margin-inline-end: 0;
   }
 
-  /* The shadow lies under the frame, which starts under the band; the highlight lies over it. */
+  /* The 6px of canvas above the frame is the window's drag strip (the frame itself starts below
+     it), so the whole top edge still moves the window without a band. */
+  :root[data-shell='portal'] [data-contrib-shell]::before {
+    content: '';
+    position: fixed;
+    z-index: 1;
+    inset: 0 0 auto;
+    block-size: var(--portal-workspace-inset-top);
+    -webkit-app-region: drag;
+  }
+
+  /* The rail's top, where the traffic lights sit, drags too: its buttons start below it. */
+  :root[data-shell='portal'] [data-slot='global-nav']::before {
+    content: '';
+    position: absolute;
+    inset: 0 0 auto;
+    block-size: var(--portal-rail-top);
+    -webkit-app-region: drag;
+  }
+
+  /* The shadow lies under the frame; the highlight lies over it. */
   :root[data-shell='portal'] [data-slot='layout-cover']::before,
   :root[data-shell='portal'] [data-slot='layout-cover']::after {
     content: '';
     position: absolute;
     z-index: -1;
-    inset: var(--titlebar-band-height) 0 0;
+    inset: 0;
     border-radius: var(--portal-radius-frame);
     box-shadow: var(--portal-shadow-workspace);
     pointer-events: none;
@@ -127,10 +130,10 @@
     box-shadow: var(--portal-shadow-workspace-highlight);
   }
 
+  /* Only the frame rounds: its tree clips every column to the outer 15px corners. */
   :root[data-shell='portal'] [data-slot='layout-tree'] {
     overflow: clip;
-    border-end-start-radius: var(--portal-radius-frame);
-    border-end-end-radius: var(--portal-radius-frame);
+    border-radius: var(--portal-radius-frame);
   }
 
   /* Inside the frame the panels meet without hairlines: their fills tell them apart (Panel and
@@ -140,8 +143,8 @@
   }
 
   :root[data-shell='portal'] [data-overlay-surface][data-page-surface] {
+    padding-block: var(--portal-workspace-inset-top) var(--portal-workspace-inset-bottom);
     padding-inline-end: var(--portal-workspace-inset-end);
-    padding-block-end: var(--portal-workspace-inset-bottom);
   }
 
   :root[data-shell='portal'] [data-overlay-surface][data-page-surface] [data-glass-raised] {
@@ -170,8 +173,9 @@
 
 /* ── Chrome buttons ───────────────────────────────────────────────────────────────────────── */
 
-/* 30×30 r3, the band's chrome tile and a 20px glyph matching the global rail (--portal-rail-glyph)
-   so left rail, top-right band, and right developer rail read as one uniform icon family. */
+/* 30×30 r3, the band's chrome tile and a 20px glyph (--portal-chrome-glyph) shared by the band and
+   the right developer rail. The global rail's own destinations override both the tile and the glyph
+   below, so that rail alone reads larger while the chrome family stays uniform. */
 :root[data-shell='portal'] .portal-chrome-button {
   inline-size: var(--portal-row-chrome);
   block-size: var(--portal-row-chrome);
@@ -180,7 +184,7 @@
   background-color: var(--portal-surface-chrome);
   box-shadow: none;
   color: var(--portal-text-chrome);
-  font-size: var(--portal-rail-glyph);
+  font-size: var(--portal-chrome-glyph);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -193,12 +197,12 @@
 }
 
 :root[data-shell='portal'] .portal-chrome-button .codicon[class*='codicon-'] {
-  font-size: var(--portal-rail-glyph);
+  font-size: var(--portal-chrome-glyph);
 }
 
 :root[data-shell='portal'] .portal-chrome-button > svg:not(.codicon) {
-  width: var(--portal-rail-glyph);
-  height: var(--portal-rail-glyph);
+  width: var(--portal-chrome-glyph);
+  height: var(--portal-chrome-glyph);
 }
 :root[data-shell='portal'] .portal-chrome-button:is(:hover, [data-state='open']):not(:disabled) {
   background-color: var(--portal-surface-chrome-hover);
@@ -241,7 +245,7 @@
 
 /* Columns on the canvas, --portal-rail-width wide (906:19409 / 906:19875). The developer rail starts under the band, its
    top group 17px below the panel edge and the bottom group 20px off the window floor, 30px buttons
-   15px apart. */
+   15px apart. The global rail overrides the tile size to 44px below. */
 :root[data-shell='portal'] .portal-rail {
   display: flex;
   min-block-size: 0;
@@ -258,6 +262,7 @@
    reads the same on every destination and in every sidebar state: nothing in it moves. It sits on the
    canvas with no edge of its own: the workspace frame beside it carries the separation. */
 :root[data-shell='portal'] [data-slot='global-nav'].portal-rail {
+  position: relative;
   justify-content: flex-start;
   gap: var(--portal-rail-gap);
   padding-block: var(--portal-rail-top) var(--portal-rail-bottom);
@@ -266,9 +271,26 @@
 :root[data-shell='portal'] [data-slot='global-nav'] .portal-chrome-button {
   inline-size: var(--portal-rail-button);
   block-size: var(--portal-rail-button);
-  border-radius: var(--portal-radius-control);
+  border-radius: var(--portal-radius-floating);
   background-color: var(--portal-rail-fill);
   color: var(--portal-rail-ink);
+  font-size: var(--portal-rail-glyph);
+}
+
+/* The rail's destinations carry the larger glyph; the band and developer rail keep the chrome's. */
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-chrome-button .codicon[class*='codicon-'] {
+  font-size: var(--portal-rail-glyph);
+}
+
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-chrome-button > svg:not(.codicon) {
+  width: var(--portal-rail-glyph);
+  height: var(--portal-rail-glyph);
+}
+
+/* Every destination reads as a button on the keyboard too: the rail group reserves the ring's room. */
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-chrome-button:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
 }
 
 :root[data-shell='portal']
@@ -638,16 +660,10 @@
   }
 }
 
-/* Kept-alive pane hosts (terminal, browser) float over their zone's body: the outer corners too. */
-:root[data-shell='portal'] [data-pane-host][data-window-start] {
-  border-start-start-radius: var(--portal-radius-frame);
-}
+/* Kept-alive pane hosts (terminal, browser) float over their zone's body. The frame's tree clips
+   the column's outer corners; the host itself stays square like every column inside it. */
 
-:root[data-shell='portal'] [data-pane-host][data-window-end] {
-  border-start-end-radius: var(--portal-radius-frame);
-}
-
-/* ── Titlebar band ────────────────────────────────────────────────────────────────────────── */
+/* ── Chat bar and floating chat chrome ─────────────────────────────────────────────────────── */
 
 /* The session tab rides the stage's leading edge, --portal-session-tab-inset past it (16292:15297).
    It is anchored to the
@@ -728,18 +744,11 @@
   }
 }
 
-/* A seam between window-top panels already has the panel hairline (below the band); the sash's
-   own resting hairline would also cross the band. It keeps its hover band. The sash names that its
-   trailing side reaches the window top (tree-split.tsx): a :has() looking into that side re-searched
-   the whole transcript on every DOM change in it, and restyled and relaid the seam each time. */
-:root[data-shell='portal'] [data-sash-overlap][data-trailing-window-top] > span:first-child {
-  opacity: 0;
-}
-
-/* Panels start below the titlebar band, so does the seam between them: its grab band and hover line
-   never cross the band (and never sit over the band's own buttons). */
-:root[data-shell='portal'] [data-sash-overlap][data-trailing-window-top] {
-  top: var(--titlebar-band-height);
+/* The columns inside the frame meet on one 1px hairline. The sash's first span IS that divider
+   (tree-split.tsx places it on the seam); the grab band and the hover line still ride it. */
+:root[data-shell='portal'] [data-sash-overlap='trailing'] > span:first-child {
+  background-color: var(--portal-stroke-divider);
+  opacity: 1;
 }
 
 /* ── Toasts ── one place for every kind (components/notifications.tsx): the stage's end corner,
@@ -806,16 +815,11 @@
   box-shadow: var(--portal-shadow-floating);
 }
 
-/* The stage's own top row (the machine // agent line and a tile's Agent settings) owns the 48px
-   under the band, and the transcript fades out beneath it (app/chat/stage.css), so the bar's classic
-   anchor at the band's foot (find-bar.tsx) parked it inside that faded strip and over the row's
-   trailing controls. It clears the row as classic clears the titlebar: from the stage's own header
-   height, where the transcript is whole again. Nothing paints over it there — the row and the fade
-   are the stage's, at --portal-layer-stage-overlay (20), and a mask never reaches an element outside
-   its own subtree — so the offset, not a layer of its own, is what it needed. A covered chat (a
-   workspace page or an overlay in front) and the HUD, which has no header row, keep the band anchor. */
+/* The chat bar is an in-flow 48px row at the top of the chat column (tree-group), so the find bar
+   rests under it rather than under a window band. A covered chat and the HUD keep the frame's own
+   inset. */
 :root[data-shell='portal']:not([data-route-covered], [data-hud-window]) [data-slot='find-bar'] {
-  top: calc(var(--titlebar-band-height) + var(--portal-stage-header-height));
+  top: calc(var(--titlebar-band-height) + var(--portal-chat-bar-height));
 }
 
 :root[data-shell='portal'] [data-slot='find-bar'] button {

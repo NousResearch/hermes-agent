@@ -47,6 +47,7 @@ import {
   Palette,
   PawPrint,
   Pin,
+  Plug,
   Plus,
   RefreshCw,
   Settings,
@@ -95,6 +96,7 @@ import {
   ARTIFACTS_ROUTE,
   CAPABILITIES_ROUTE,
   COMMAND_CENTER_ROUTE,
+  CONNECTIONS_ROUTE,
   CRON_ROUTE,
   MESSAGING_ROUTE,
   navigateToWorkspacePage,
@@ -450,18 +452,20 @@ interface ConnectionsSearchTermsOptions {
 }
 
 /**
- * The two rows that talk about connections in the root palette. The redesign's Capabilities page
- * calls itself Connections and owns the word, so Settings ▸ Gateways (the merged Machines page) stops
- * competing for it there; classic keeps that page findable by "connections" as it always was.
- * "connectors" stays an alias on the Capabilities row in both shells, since that is what classic
- * calls the page.
+ * The rows that talk about connections in the root palette. The redesign has two destinations:
+ * Connections owns the word (apps, MCP, messaging) and Capabilities owns skills and plugins; classic
+ * keeps its single Capabilities row, whose Connectors tab is what "connections" has always found.
+ * `title` names the destination's own row, `label` the deep-link row under the Capabilities heading.
  */
 export function connectionsSearchTerms({
   capLabel,
   classicTitle,
   portal,
   redesignTitle
-}: ConnectionsSearchTermsOptions): { connectors: { keywords: string[]; label: string }; gateways: string[] } {
+}: ConnectionsSearchTermsOptions): {
+  connectors: { keywords: string[]; label: string; title: string }
+  gateways: string[]
+} {
   return {
     connectors: {
       keywords: [
@@ -472,9 +476,11 @@ export function connectionsSearchTerms({
         'servers',
         'tools',
         'capabilities',
+        'messaging',
         'model context protocol'
       ],
-      label: `${capLabel}: ${portal ? redesignTitle : classicTitle}`
+      label: `${capLabel}: ${portal ? redesignTitle : classicTitle}`,
+      title: portal ? redesignTitle : classicTitle
     },
     gateways: [
       ...(portal ? [] : ['connection', 'connections']),
@@ -888,14 +894,35 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             label: cc.nav.settings.title,
             run: go(SETTINGS_ROUTE)
           },
-          {
-            action: 'nav.capabilities',
-            icon: Wrench,
-            id: 'nav-skills',
-            keywords: ['skills', 'tools', 'toolsets', 'mcp', 'capabilities'],
-            label: cc.nav.capabilities.title,
-            run: go(CAPABILITIES_ROUTE)
-          },
+          ...(portal
+            ? [
+                {
+                  action: 'nav.connections' as const,
+                  icon: Plug,
+                  id: 'nav-connections',
+                  keywords: connections.connectors.keywords,
+                  label: connections.connectors.title,
+                  run: go(CONNECTIONS_ROUTE)
+                },
+                {
+                  action: 'nav.capabilities' as const,
+                  icon: Wrench,
+                  id: 'nav-capabilities',
+                  keywords: ['skills', 'plugins', 'tools', 'capabilities'],
+                  label: cc.nav.capabilities.title,
+                  run: go(CAPABILITIES_ROUTE)
+                }
+              ]
+            : [
+                {
+                  action: 'nav.capabilities' as const,
+                  icon: Wrench,
+                  id: 'nav-skills',
+                  keywords: ['skills', 'tools', 'toolsets', 'mcp', 'capabilities', 'connectors', 'connections'],
+                  label: cc.nav.capabilities.title,
+                  run: go(CAPABILITIES_ROUTE)
+                }
+              ]),
           {
             action: 'nav.messaging',
             icon: MessageCircle,
@@ -1187,7 +1214,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
           id: 'cap-connectors',
           keywords: connections.connectors.keywords,
           label: connections.connectors.label,
-          run: go(`${CAPABILITIES_ROUTE}?tab=connectors`)
+          run: go(`${portal ? CONNECTIONS_ROUTE : CAPABILITIES_ROUTE}?tab=connectors`)
         },
         {
           icon: Package,

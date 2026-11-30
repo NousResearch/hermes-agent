@@ -13,6 +13,7 @@ export const NEW_CHAT_ROUTE = '/'
 export const SETTINGS_ROUTE = '/settings'
 export const COMMAND_CENTER_ROUTE = '/command-center'
 export const SESSION_IMPORT_ROUTE = '/session-import'
+export const CONNECTIONS_ROUTE = '/connections'
 export const CAPABILITIES_ROUTE = '/capabilities'
 export const MESSAGING_ROUTE = '/messaging'
 export const WEBHOOKS_ROUTE = '/webhooks'
@@ -31,6 +32,7 @@ export type AppView =
   | 'capabilities'
   | 'chat'
   | 'command-center'
+  | 'connections'
   | 'cron'
   | 'design-system'
   // A contributed (plugin) full page at its own route — NOT chat. Without this
@@ -51,6 +53,7 @@ export type AppRouteId =
   | 'artifacts'
   | 'capabilities'
   | 'command-center'
+  | 'connections'
   | 'cron'
   | 'design-system'
   | 'inbox'
@@ -72,6 +75,7 @@ export const APP_ROUTES = [
   { id: 'new', path: NEW_CHAT_ROUTE, view: 'chat' },
   { id: 'settings', path: SETTINGS_ROUTE, view: 'settings' },
   { id: 'command-center', path: COMMAND_CENTER_ROUTE, view: 'command-center' },
+  { id: 'connections', path: CONNECTIONS_ROUTE, view: 'connections' },
   { id: 'capabilities', path: CAPABILITIES_ROUTE, view: 'capabilities' },
   { id: 'messaging', path: MESSAGING_ROUTE, view: 'messaging' },
   { id: 'webhooks', path: WEBHOOKS_ROUTE, view: 'webhooks' },

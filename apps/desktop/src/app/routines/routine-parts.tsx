@@ -5,8 +5,10 @@ import type { CronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { $profiles, profileLabel } from '@/store/profile'
 
+import { StatusLabel, type StatusLabelTone } from '../redesign/status-label'
+
 import { plainRunError, routineErrorText } from './routine-error'
-import { type RoutineIssue, routineIssue, routinePaused, type RoutineStatus, STATUS_TONE } from './routine-model'
+import { type RoutineIssue, routineIssue, routinePaused, type RoutineStatus, type STATUS_TONE } from './routine-model'
 import { capitalized, formatMoment, runDay } from './routine-schedule'
 import { type RoutinesCopy, useRoutinesCopy } from './routines-copy'
 
@@ -21,16 +23,32 @@ export function useAgentLabel(): (profile: string) => string {
   }
 }
 
-/** The status chip (9px uppercase, Figma 1098:8495): problems in the danger family, a live run in the
- *  brand selection, everything else neutral with its status ink. */
+/** Each routine status in the label's four tones: a failure is an error, anything healthy (on, or a
+ *  live run) is ok, paused and attention are warn, finished is neutral. */
+const STATUS_LABEL_TONE: Record<RoutineStatus, StatusLabelTone> = {
+  delivery: 'warn',
+  failed: 'error',
+  finished: 'neutral',
+  on: 'ok',
+  overdue: 'warn',
+  paused: 'warn',
+  running: 'ok'
+}
+
+/** The chip-tone union a run shares with a routine status. */
+export const RUN_LABEL_TONE: Record<(typeof STATUS_TONE)[RoutineStatus], StatusLabelTone> = {
+  bad: 'error',
+  good: 'ok',
+  muted: 'neutral',
+  running: 'ok',
+  warn: 'warn'
+}
+
+/** A routine's status, in the redesign's one status label. */
 export function StatusChip({ status }: { status: RoutineStatus }) {
   const copy = useRoutinesCopy()
 
-  return (
-    <span className="routines-chip" data-tone={STATUS_TONE[status]}>
-      {copy.status[status]}
-    </span>
-  )
+  return <StatusLabel tone={STATUS_LABEL_TONE[status]}>{copy.status[status]}</StatusLabel>
 }
 
 /** The agent a routine belongs to (proposal: rows never said which agent). */

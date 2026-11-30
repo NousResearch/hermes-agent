@@ -9,10 +9,11 @@ import { useI18n } from '@/i18n'
 import { $changeEventsAvailable, $cronChangeTick } from '@/store/live-sync'
 
 import { isCronRunRow, openCronRun, reconcileCronRunVerdicts } from '../cron/open-cron-run'
+import { StatusLabel } from '../redesign/status-label'
 
 import { plainRunError } from './routine-error'
 import { outputRunStatus, RUN_TONE, runChip, runDurationSeconds } from './routine-model'
-import { useAgentLabel } from './routine-parts'
+import { RUN_LABEL_TONE, useAgentLabel } from './routine-parts'
 import { capitalized, formatDuration, formatMoment } from './routine-schedule'
 import type { RoutineSource } from './routine-source'
 import { useRoutinesCopy } from './routines-copy'
@@ -155,9 +156,7 @@ function StartingRow() {
       <td>{copy.startingRun}</td>
       <td />
       <td>
-        <span className="routines-chip" data-tone={RUN_TONE.running}>
-          {copy.runChips.running}
-        </span>
+        <StatusLabel tone={RUN_LABEL_TONE[RUN_TONE.running]}>{copy.runChips.running}</StatusLabel>
       </td>
       <td />
     </tr>
@@ -200,9 +199,7 @@ function RunRow({ job, onOpenSession, run }: RunRowProps) {
         <td className="routines-runs-muted">{seconds === null ? '—' : formatDuration(seconds, locale)}</td>
         <td>
           {chip ? (
-            <span className="routines-chip" data-tone={RUN_TONE[chip]}>
-              {copy.runChips[chip]}
-            </span>
+            <StatusLabel tone={RUN_LABEL_TONE[RUN_TONE[chip]]}>{copy.runChips[chip]}</StatusLabel>
           ) : (
             <span className="routines-runs-muted">—</span>
           )}

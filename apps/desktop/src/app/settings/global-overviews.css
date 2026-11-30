@@ -390,18 +390,21 @@
   padding: 1rem;
 }
 
-/* A saved connection's status (18563:12578): Nous/Uppercase Medium on its fill, 4px padding, r3; the
-   sign-in screens' badge fills (green CONNECTED, grey OFFLINE and CONNECTING) under their ink. */
+/* A saved connection's status (18563:12578): the shared status-label pairs, at the label's 12px
+   semibold (green CONNECTED, amber CONNECTING, neutral OFFLINE). */
 .gateway-status-badge {
+  display: inline-flex;
+  height: 1.25rem;
   flex: none;
-  padding: 0.25rem;
-  border-radius: var(--portal-radius-control);
-  background-color: var(--portal-badge-waiting-fill);
-  color: var(--portal-badge-waiting-ink);
-  font-family: var(--portal-font-mono);
-  font-size: var(--portal-type-caption-size);
-  font-weight: var(--portal-weight-medium);
-  letter-spacing: var(--portal-tracking-caption);
+  align-items: center;
+  padding-inline: 0.375rem;
+  border-radius: var(--portal-radius-chip);
+  background-color: var(--portal-badge-warn-fill);
+  color: var(--portal-badge-warn-ink);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-semibold);
+  letter-spacing: var(--portal-tracking-chip);
   line-height: 1;
   text-transform: uppercase;
 }
@@ -409,6 +412,11 @@
 .gateway-status-badge[data-status='online'] {
   background-color: var(--portal-badge-ok-fill);
   color: var(--portal-badge-ok-ink);
+}
+
+.gateway-status-badge[data-status='offline'] {
+  background-color: var(--portal-badge-neutral-fill);
+  color: var(--portal-badge-neutral-ink);
 }
 
 /* The list's closing actions (18563:12594): a 36px plus tile and the label on its own 36px fill, 12px
@@ -590,7 +598,7 @@
   color: var(--ui-text-primary);
   font-size: var(--portal-type-body-size);
   font-variant-numeric: tabular-nums;
-  font-weight: var(--portal-weight-medium);
+  font-weight: var(--portal-weight-regular);
 }
 
 .billing-summary-value.is-primary {
@@ -603,7 +611,7 @@
 
 .billing-footnote {
   color: var(--ui-text-tertiary);
-  font-size: var(--portal-type-ui-size);
+  font-size: var(--portal-type-meta-size);
   line-height: 1.4;
 }
 
@@ -851,4 +859,66 @@
 
 :root[data-shell='portal'] [data-page-surface] .settings-agent-link-text > span + span {
   font-family: var(--portal-settings-meta-font);
+}
+
+/* ── LB-08: one text edge per page ──
+   Every top-level settings surface bleeds out by --portal-settings-inset (above), so its text pads
+   back in by the same inset. Cards of grouped rows already do it through [data-slot='settings-row'];
+   the row shapes that draw their own grid — usage, fallback models, key lists, link/add/empty rows
+   and the gateway editor — take the same inset here. Only the card, banner and hover/selected fills
+   extend past the edge; every line of text starts and ends on it. */
+:root[data-shell='portal']
+  [data-page-surface]
+  [data-slot='overlay-main']
+  :is(
+    .billing-usage-card > div > div,
+    .fallback-models-card > div:not(.global-settings-add-row),
+    :is(.provider-keys-card, .credential-keys-card) > div:not(.global-settings-add-row) > div,
+    .provider-keys-card > button:first-child,
+    .gateway-connection-editor
+  ):not(:is(.global-settings-disclosure-body *)) {
+  padding-inline: var(--portal-settings-inset);
+}
+
+:root[data-shell='portal']
+  [data-page-surface]
+  [data-slot='overlay-main']
+  :is(.global-settings-card, .global-settings-disclosure):not(:is(.global-settings-disclosure-body *))
+  > :is(
+    .global-settings-link-row,
+    .global-settings-add-row,
+    .global-settings-empty-row,
+    .global-settings-skeleton-row
+  ) {
+  padding-inline: var(--portal-settings-inset);
+}
+
+/* Descriptions are the 12px secondary line, never the 14px row label. */
+:root[data-shell='portal']
+  [data-page-surface]
+  [data-slot='overlay-main']
+  :is(
+    .global-settings-section-description,
+    .global-settings-link-row-description,
+    .global-settings-link-row-meta,
+    .global-settings-disclosure-description
+  ) {
+  font-size: var(--portal-type-meta-size);
+}
+
+/* A disclosure body sits on the same text edge as its summary and the page: its card is pulled to
+   the card's edges and its rows pad back in by the inset (LB-08). */
+:root[data-shell='portal']
+  [data-page-surface]
+  [data-slot='overlay-main']
+  .global-settings-disclosure-body {
+  padding-inline: var(--portal-settings-inset);
+}
+
+:root[data-shell='portal']
+  [data-page-surface]
+  [data-slot='overlay-main']
+  .global-settings-disclosure-body
+  > .global-settings-card {
+  margin-inline: calc(-1 * var(--portal-settings-inset));
 }

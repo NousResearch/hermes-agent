@@ -135,6 +135,13 @@
    The H1 is the route frame's PageHeader; a settings page renders its own description line under it,
    so the header gives up its rhythm to the description's 6px and the line carries the rhythm on. */
 
+/* Every page title is the display face at its ExtraLight weight and display tracking (LB-08): 40px
+   Oswald 200, -3px. */
+:root[data-shell='portal'] [data-page-surface] :is(.portal-page-header-title, .portal-page-header-name) > h1 {
+  font-weight: var(--portal-weight-extralight);
+  letter-spacing: var(--portal-tracking-title);
+}
+
 :root[data-shell='portal']
   [data-page-surface]
   [data-slot='page-heading']:has(+ [data-slot='settings-content'] [data-slot='page-description']) {
@@ -145,7 +152,16 @@
   margin-top: 0;
   margin-bottom: var(--portal-page-rhythm);
   color: var(--ui-text-tertiary);
-  font-size: var(--portal-type-ui-size);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.4;
+}
+
+/* The header's own description is the same 12px secondary line (LB-08); the header owns its margins. */
+:root[data-shell='portal'] [data-page-surface] .portal-page-header-description {
+  color: var(--ui-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
   line-height: 1.4;
 }
 
@@ -183,11 +199,11 @@
   align-items: flex-start;
 }
 
-/* "// 799 ITEMS · UPDATED 2:24 PM": the caption voice, mono. */
+/* "// 799 ITEMS · UPDATED 2:24 PM": the caption voice in Mona Sans (metadata is read as words). */
 :where(:root[data-shell='portal']) .page-sidebar-summary {
   margin: 0;
   color: var(--portal-text-quaternary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-body);
   font-size: var(--portal-type-caption-size);
   line-height: 1.6;
   letter-spacing: var(--portal-tracking-caption);
@@ -277,7 +293,7 @@
   text-overflow: ellipsis;
 }
 
-/* New chat's keycaps (16292:15520): rimless light/5, the mono font at 11px, 60% ink. */
+/* New chat's keycaps (16292:15520): rimless light/5, the mono font at the 12px micro step, 60% ink. */
 :where(:root[data-shell='portal']) .new-agent-row .portal-kbd [data-slot='kbd'] {
   min-width: 1.25rem;
   height: 1.25rem;

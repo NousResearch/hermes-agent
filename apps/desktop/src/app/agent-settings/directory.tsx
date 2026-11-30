@@ -3,7 +3,7 @@ import './agent-settings.css'
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -28,6 +28,7 @@ import {
   PageSidebarRow
 } from '../overlays/page-sidebar'
 import { Panel, PanelEmpty, PanelHeader } from '../overlays/panel'
+import { SETTINGS_ROUTE } from '../routes'
 
 import { $lastViewedAgent, agentMachine, agentPageHref, pickLandingAgent } from './landing'
 import { NewAgentButton } from './new-agent-button'
@@ -93,10 +94,26 @@ interface AgentRowsProps {
   selected?: (agent: SimplifiedAgent) => boolean
 }
 
+/** The chosen agent's page on whatever tab this window is already on: moving between agents in
+ *  the sidebar keeps the tab (and its section) and changes only whose page it is. */
+function agentTabHref(agent: SimplifiedAgent, search: string) {
+  const params = new URLSearchParams(search)
+  params.set('agentProfile', agent.profile)
+
+  if (agent.connectionId) {
+    params.set('connection', agent.connectionId)
+  } else {
+    params.delete('connection')
+  }
+
+  return `${SETTINGS_ROUTE}?${params}`
+}
+
 /** "N AGENTS" and one row per agent: tinted tile, name, DEFAULT chip (895:9473). */
 function AgentRows({ agents, isDefault, selected }: AgentRowsProps) {
   const { t } = useI18n()
   const navigate = useNavigate()
+  const { search } = useLocation()
   const colors = useStore($profileColors)
 
   return (
@@ -107,7 +124,7 @@ function AgentRows({ agents, isDefault, selected }: AgentRowsProps) {
           aria-label={`${agent.label} · ${agent.gateway}`}
           current={selected?.(agent)}
           key={agent.id}
-          onClick={() => navigate(agentPageHref(agent))}
+          onClick={() => navigate(agentTabHref(agent, search))}
         >
           <FigmaAgentIcon color={resolveProfileColor(agent.profile, colors)} variant="subtle" />
           <span className="min-w-0 flex-1 truncate">{agent.label}</span>
@@ -123,7 +140,8 @@ interface AgentNavigationProps {
   connectionId: string
 }
 
-/** Keep the selected agent's neighbours reachable while inspecting its settings. */
+/** The agents list on every agent tab: the selected agent's neighbours stay one click away, and
+ *  switching agents keeps whichever tab (and settings section) the page is on. */
 export function AgentNavigation({ profile, connectionId }: AgentNavigationProps) {
   const { t } = useI18n()
   const { agents, isDefault, failed, retry } = useAgentRoster()

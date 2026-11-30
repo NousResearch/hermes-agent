@@ -15,6 +15,12 @@ export function iaArea(view: AppView): Area {
     return 'plugin'
   }
 
+  // Connections and Capabilities are two rail destinations but one measured area: the split must
+  // not widen the schema, and both halves answer the same "capability setup" question.
+  if (view === 'connections') {
+    return 'capabilities'
+  }
+
   return IA_AREAS.includes(view as Area) ? (view as Area) : 'other'
 }
 

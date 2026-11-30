@@ -7,41 +7,49 @@
   font-family: var(--portal-font-body);
 }
 
-/* This page's content scrolls in the children below, not in the stage, so the stage hands the
-   column's paddings down (portal-pages.css) and lays none itself: the scrollers — and the header
-   that stays put — take the column, and the wheel then scrolls over the blank gutters beside it.
-   Only while such a scroller is up: a state with none (waiting for another agent to be activated)
-   keeps the stage's own padding and its card's column. */
+/* This page's content scrolls as ONE page: the header (avatar, name, badge, eyebrow, actions) and
+   the hero leave with the content while the slim Overview / History / Settings bar holds the top
+   (index.tsx). The stage hands the column's paddings to that scroller (portal-pages.css) and lays
+   none itself, so the wheel turns over the blank gutters beside the column. A state with no page
+   body (waiting for another agent to be activated) keeps the stage's own padding and card column. */
 :root[data-shell='portal']
   [data-page-surface]
-  .management-panel.agent-management.page-stage:has(> :is(.agent-management-scroll, .agent-management-editor, .agent-history)) {
-  padding-inline: 0;
-}
-
-:root[data-shell='portal']
-  [data-page-surface]
-  .management-panel.agent-management.page-stage:has(> :is(.agent-management-scroll, .agent-management-editor, .agent-history))
-  > :is(.portal-page-header, .agent-management-scroll, .agent-history) {
-  padding-inline: var(--page-stage-pad-start) var(--page-stage-pad-end);
-}
-
-/* The Settings tab scrolls the body inside that editor, the editor itself does not scroll: the body
-   takes the column, so it too spans the stage. With the sections menu inline in the editor (a folded
-   panel or a narrow window) the editor's own box is the column, and menu and body scroll in it. */
-:root[data-shell='portal']
-  [data-page-surface]
-  .management-panel.agent-management.page-stage
-  > .agent-management-editor:has(> .agent-settings-editor[data-inline-navigation]) {
-  padding-inline: var(--page-stage-pad-start) var(--page-stage-pad-end);
+  .management-panel.agent-management.page-stage:has(> .agent-page-scroll) {
+  padding: 0;
 }
 
 :root[data-shell='portal']
   [data-page-surface]
   .management-panel.agent-management.page-stage
-  > .agent-management-editor
-  > .agent-settings-editor:not([data-inline-navigation])
-  > .agent-settings-body {
+  > .agent-page-scroll {
+  padding-block-start: var(--portal-page-eyebrow-top);
   padding-inline: var(--page-stage-pad-start) var(--page-stage-pad-end);
+}
+
+.agent-page-scroll {
+  /* The page hero's containing block (page-hero.css): it is the first thing in this scroller, so it
+     scrolls away with the title rather than staying behind it. */
+  position: relative;
+  display: block;
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable both-edges;
+}
+
+/* The tab bodies no longer scroll on their own: their content is the page's content. */
+.agent-page-scroll > :is(.agent-management-scroll, .agent-management-editor, .agent-history) {
+  min-height: 0;
+  flex: none;
+  overflow: visible;
+  scrollbar-gutter: auto;
+}
+
+/* The title block ends in the page's gap to the sticky bar. */
+.agent-page-scroll > .portal-page-header {
+  margin-bottom: var(--portal-page-header-gap);
 }
 
 .agent-management-avatar {
@@ -181,15 +189,8 @@
   font-size: var(--portal-type-body-size);
 }
 
-.agent-management-scroll,
-.agent-management-editor {
-  min-height: 0;
-  flex: 1;
-  overflow: auto;
-}
-
-/* Every agent page scroller ends like a Settings page: the last row clears the stage edge by the
-   page's end space and the content fades out under it while more is below. */
+/* Every agent page body ends like a Settings page: the last row clears the stage edge by the
+   page's end space. */
 .agent-management-scroll,
 .agent-history {
   padding-bottom: var(--portal-page-end-space);

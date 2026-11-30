@@ -1,5 +1,21 @@
 /* ── App drawer (640px, Figma 1524:26133) ──────────────────────────────────────────────────── */
 
+/* The drawer owns the window while it is open. `ConnectionSheet` publishes itself on <html>
+   (connection-sheet.tsx, data-connection-sheet) and the band's fixed clusters stand down, exactly
+   as they do under a shell sheet (portal-shell.css, data-portal-sheet): the drawer's top-right
+   corner holds its own close and menu, never the app's Layout editor. */
+:root[data-shell='portal'][data-connection-sheet] :is([data-titlebar-cluster], .portal-session-tab-cluster) {
+  visibility: hidden;
+}
+
+/* The generic sheet scrim runs at z-50, under the band's z-70 clusters, so that chrome stayed lit
+   over the dimmed page even as the drawer covered the window. The scrim takes the modal-backdrop
+   rung instead: it covers the whole window (band included) and a press anywhere dismisses the
+   drawer. The panel itself stays one rung above it (`--z-modal`). */
+:root[data-shell='portal'][data-connection-sheet] [data-slot='sheet-overlay'] {
+  z-index: var(--z-modal-backdrop);
+}
+
 :root[data-shell='portal'] .conn-sheet {
   position: fixed;
   z-index: var(--z-modal);
@@ -70,27 +86,6 @@
   font-size: var(--portal-type-body-size);
   letter-spacing: var(--portal-tracking-ui);
   line-height: 1.45;
-}
-
-:root[data-shell='portal'] .conn-pill-connected,
-:root[data-shell='portal'] .conn-status-pill {
-  display: inline-flex;
-  align-items: center;
-  align-self: flex-start;
-  gap: 0.25rem;
-  height: 1.25rem;
-  padding-inline: 0.375rem;
-  border: 0;
-  border-radius: var(--portal-radius-chip);
-  background: color-mix(in srgb, var(--portal-status-online) 82%, var(--portal-raw-black));
-  color: var(--portal-raw-black);
-  font-family: var(--portal-font-mono);
-  font-size: var(--portal-type-micro-size);
-  font-weight: var(--portal-weight-medium);
-  letter-spacing: var(--portal-tracking-caption);
-  line-height: 1;
-  text-transform: uppercase;
-  white-space: nowrap;
 }
 
 :root[data-shell='portal'] .conn-sheet-close,

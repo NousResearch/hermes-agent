@@ -8,6 +8,7 @@ import { ConnectorLogo } from '@/components/ui/connector-logo'
 import { connectorIconUrl } from '@/lib/connector-tools'
 import { cn } from '@/lib/utils'
 
+import { PageStickyControls } from '../../../page-search-shell'
 import { cardKey } from '../derive'
 import type { ConnectorCardModel } from '../types'
 
@@ -228,14 +229,16 @@ export function ConnectionsDirectoryRedesign({
         </div>
       ) : null}
 
-      <ConnectionsToolbar
-        cards={cards}
-        extraAction={addAction}
-        filter={filter}
-        mode={mode}
-        onFilterChange={onFilterChange}
-        searchPlaceholder={copy.search.placeholder}
-      />
+      <PageStickyControls>
+        <ConnectionsToolbar
+          cards={cards}
+          extraAction={addAction}
+          filter={filter}
+          mode={mode}
+          onFilterChange={onFilterChange}
+          searchPlaceholder={copy.search.placeholder}
+        />
+      </PageStickyControls>
 
       {showSkeleton ? (
         <DirectorySkeleton />

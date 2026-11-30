@@ -23,7 +23,7 @@ export function CurrentPlanCard({ onViewPlans, plan }: { onViewPlans: () => void
           <TierArt name={plan.tierName} />
           <div className="min-w-0">
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-              <span className="truncate text-[length:var(--conversation-text-font-size)] font-medium text-foreground">
+              <span className="truncate text-[length:var(--conversation-text-font-size)] font-normal text-foreground">
                 {plan.tierName}
               </span>
               {plan.price && (

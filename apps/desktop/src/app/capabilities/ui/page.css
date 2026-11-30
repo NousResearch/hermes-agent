@@ -340,6 +340,7 @@
 .capability-header-scope {
   display: flex;
   min-width: 0;
+  flex-shrink: 0;
   align-items: center;
   gap: 16px;
 }

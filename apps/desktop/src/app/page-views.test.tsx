@@ -7,6 +7,7 @@ import { $shellChoice } from '@/store/shell-variant'
 import {
   ArtifactsView,
   CapabilitiesView,
+  ConnectionsView,
   CronView,
   preloadRailPagesInRedesign,
   preloadRailPagesWhenIdle,
@@ -24,7 +25,10 @@ const nested = vi.hoisted(() => ({
 
 const page = (name: string) => () => <h1>{name}</h1>
 
-vi.mock('./capabilities', () => ({ CapabilitiesView: page('Capabilities') }))
+vi.mock('./capabilities', () => ({
+  CapabilitiesView: page('Capabilities'),
+  ConnectionsView: page('Connections')
+}))
 vi.mock('./artifacts', () => ({ ArtifactsView: page('Library') }))
 vi.mock('./cron', () => ({ CronView: page('Schedules') }))
 vi.mock('./profiles', () => ({ ProfilesView: page('Agents'), preloadAgentDirectory: nested.directory }))
@@ -68,6 +72,7 @@ describe('rail page preloading', () => {
 
     for (const [View, title] of [
       [ProfilesView, 'Agents'],
+      [ConnectionsView, 'Connections'],
       [CapabilitiesView, 'Capabilities'],
       [ArtifactsView, 'Library'],
       [CronView, 'Schedules'],

@@ -77,29 +77,63 @@
   letter-spacing: var(--portal-tracking-ui);
 }
 
-/* The stage header (the machine // agent line, and an extra tile's Agent settings) is a transparent row
-   over the stage's top edge, out of flow: the photo and the transcript start
-   at the panel's top under its rounded corner. Only its controls take the
-   pointer; the transcript reserves the row and fades beneath it. */
+/* The chat's top chrome.
+ *
+ * Engineer mode: the zone's own header row is the 48px chat bar (tree-group), carrying the tab
+ * strip on the left and this trailing cluster on the right. It is in flow, at the top of the chat
+ * column, never above the window.
+ *
+ * Default mode: no bar at all. Only a 32px floating side-panel toggle sits at the stage's top-end
+ * corner, so the conversation starts right under the frame's top edge — no pinned label row and no
+ * fade beneath one. */
+:root[data-shell='portal'] [data-slot='portal-chat-bar-tools'] {
+  display: flex;
+  min-width: 0;
+  flex-shrink: 0;
+  align-items: center;
+  align-self: stretch;
+  gap: var(--portal-space-tight);
+  margin-inline-start: auto;
+  padding-inline: var(--portal-space-tight);
+  background-color: var(--ui-sidebar-surface-background);
+  -webkit-app-region: no-drag;
+}
+
+/* The status pill (the conversation's machine // agent): quiet mono ink, no band of its own. */
+:root[data-shell='portal'] .portal-chat-status-pill {
+  max-inline-size: 14rem;
+  overflow: hidden;
+  padding: 0.1875rem 0.4375rem;
+  border-radius: var(--portal-radius-control);
+  color: var(--ui-text-tertiary);
+  font-family: var(--portal-font-mono);
+  font-size: var(--portal-type-caption-size);
+  letter-spacing: var(--portal-tracking-caption);
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] .portal-chat-view {
+  gap: 0.25rem;
+  block-size: var(--portal-row-chrome);
+  padding-inline: var(--portal-space-tight);
+  border-radius: var(--portal-radius-control);
+  color: var(--portal-text-chrome);
+  font-size: var(--portal-type-ui-size);
+}
+
+:root[data-shell='portal'] .portal-chat-view:is(:hover, [data-state='open']) {
+  background-color: var(--portal-surface-chrome-hover);
+  color: var(--ui-text-primary);
+}
+
+/* Default mode's one control: a 32px floating tile at the chat column's top-end corner. */
 :root[data-shell='portal'] [data-slot='portal-conversation-header'] {
   position: absolute;
   z-index: var(--portal-layer-stage-overlay);
-  inset-inline: 0;
-  top: var(--zone-band-height, 0px);
-  display: flex;
-  height: var(--portal-stage-header-height);
-  align-items: center;
-  justify-content: flex-end;
-  gap: 0.75rem;
-  /* The row ends where a prompt does: the column's edge on the stage (centred, capped, never nearer
-     than the gutter), then the turns' inset. Whatever is last in the row stands there: the label
-     alone, or a button with the label before it. The row is the stage's, outside the chat surface,
-     so it cannot read that surface's own column. */
-  padding-inline: 1.25rem
-    calc(
-      (100% - min(var(--portal-column-conversation), 100% - 2 * var(--portal-column-conversation-gutter))) / 2 +
-        var(--portal-composer-inset)
-    );
+  inset-block-start: var(--portal-space-tight);
+  inset-inline-end: var(--portal-space-tight);
   pointer-events: none;
 }
 
@@ -107,29 +141,26 @@
   pointer-events: auto;
 }
 
-/* The machine // agent line: kept where Figma has none, in the signal font of the sidebar's tags. */
-:root[data-shell='portal'] .portal-conversation-agent {
-  padding: 0.1875rem 0.4375rem;
+:root[data-shell='portal'] .portal-chat-toggle > [data-slot='button'] {
+  inline-size: var(--portal-chat-toggle-size);
+  block-size: var(--portal-chat-toggle-size);
+  padding: 0;
+  border: 1px solid var(--portal-stroke-floating);
   border-radius: var(--portal-radius-control);
-  color: var(--ui-text-tertiary);
-  font-family: var(--portal-font-mono);
-  font-size: var(--portal-type-caption-size);
-  letter-spacing: var(--portal-tracking-caption);
-  text-transform: uppercase;
+  background-color: var(--portal-surface-elevated);
+  box-shadow: var(--portal-shadow-floating);
+  color: var(--ui-text-secondary);
+  font-size: 0;
 }
 
-:root[data-shell='portal'] button.portal-conversation-agent {
-  cursor: pointer;
+:root[data-shell='portal'] .portal-chat-toggle > [data-slot='button'] > svg {
+  inline-size: var(--portal-icon-size);
+  block-size: var(--portal-icon-size);
 }
 
-:root[data-shell='portal'] button.portal-conversation-agent:hover {
-  background: var(--portal-surface-row-hover);
+:root[data-shell='portal'] .portal-chat-toggle > [data-slot='button']:hover {
+  background-color: var(--portal-surface-elevated);
   color: var(--ui-text-primary);
-}
-
-:root[data-shell='portal'] button.portal-conversation-agent:focus-visible {
-  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
-  outline-offset: var(--portal-focus-ring-offset);
 }
 
 /* Compact and short windows (breakpoints.ts: max-width 639.98px; max-height 30rem) dock the composer

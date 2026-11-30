@@ -14,6 +14,8 @@ import { CountSkeleton, Skeleton } from '@/components/ui/skeleton'
 import { StatusPulse } from '@/components/ui/status-pulse'
 import { AlertTriangle } from '@/lib/icons'
 
+import { StatusLabel, type StatusLabelTone } from '../../status-label'
+
 import { everyOf, type GalleryEntry } from './types'
 
 type BadgeVariant = NonNullable<VariantProps<typeof badgeVariants>['variant']>
@@ -25,6 +27,13 @@ const BADGE_SIZES = everyOf<BadgeSize>()('default', 'xs', 'overlay')
 const ALERT_VARIANTS = everyOf<AlertVariant>()('default', 'warning', 'success', 'destructive')
 const PROGRESS_SIZES = everyOf<NonNullable<ComponentProps<typeof Progress>['size']>>()('sm', 'default', 'lg')
 const ACTION_STATES = everyOf<ComponentProps<typeof ActionStatus>['state']>()('idle', 'saving', 'done')
+const STATUS_TONES = everyOf<StatusLabelTone>()('ok', 'error', 'warn', 'neutral')
+const STATUS_WORDS: Record<StatusLabelTone, string> = {
+  ok: 'Connected',
+  error: 'Failed',
+  warn: 'Waiting',
+  neutral: 'Off'
+}
 
 export const FEEDBACK: readonly GalleryEntry[] = [
   {
@@ -41,6 +50,30 @@ export const FEEDBACK: readonly GalleryEntry[] = [
             {size === 'overlay' ? '3' : 'New'}
           </Badge>
         )
+      }))
+    ]
+  },
+  {
+    title: 'StatusLabel',
+    source: 'app/redesign/status-label.tsx',
+    use: 'The one uppercase status pill; its tone carries the meaning and every pair is AA in both modes.',
+    group: 'feedback',
+    examples: [
+      {
+        label: 'all four',
+        render: () => (
+          <div className="flex flex-wrap items-center gap-2">
+            {STATUS_TONES.map(tone => (
+              <StatusLabel key={tone} tone={tone}>
+                {STATUS_WORDS[tone]}
+              </StatusLabel>
+            ))}
+          </div>
+        )
+      },
+      ...STATUS_TONES.map(tone => ({
+        label: tone,
+        render: () => <StatusLabel tone={tone}>{STATUS_WORDS[tone]}</StatusLabel>
       }))
     ]
   },

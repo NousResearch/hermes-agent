@@ -66,7 +66,6 @@ import {
   useTrackHistoryPosition
 } from './history-position'
 import { PanelRevealButton } from './panel-reveal'
-import { PortalSessionTab } from './portal-session-tab'
 import { $openSheet, toggleShellSheet } from './shell-sheet'
 import { ShellSheetScrim } from './shell-sheet-view'
 import {
@@ -174,7 +173,7 @@ function useModifierHeld(): boolean {
   return held
 }
 
-interface SidebarEdge {
+export interface SidebarEdge {
   /** Whether the side reads as open, which picks the button's Show or Hide label. */
   open: boolean
   /** The button's aria-expanded; only the browser-hosted Desktop reports it. */
@@ -193,7 +192,7 @@ interface SidebarEdge {
  * tree, and a chrome-hidden one, which the event skips outright — Files' DEFAULT closed state is
  * the latter (`$fileBrowserOpen === false`), so without the heal the labelled Show opened no sheet
  * on a medium/narrow redesign window. */
-function useSidebarEdges(): { left: SidebarEdge; right: SidebarEdge } {
+export function useSidebarEdges(): { left: SidebarEdge; right: SidebarEdge } {
   const fileBrowserOpen = useStore($fileBrowserOpen)
   const leftSideOpen = useStore($leftSideOpen)
   const narrow = useStore($narrowViewport)
@@ -482,7 +481,12 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   // Schedules and Settings are primary destinations, so the clusters are
   // parked instead (hidden, same tree): `titleBar.*` slots are permanent mount
   // points, and a plugin's setup/cleanup must not run on every visit.
-  const parked = posture === 'parked'
+  //
+  // The redesign has no band across the window at all (the frame starts 6px
+  // under the window top), so its fixed clusters have nowhere to stand: they
+  // are parked on every route, and the chat bar carries the conversation's
+  // controls. Classic keeps its band exactly as it was.
+  const parked = portal || posture === 'parked'
   const parkedProps = parked ? PARKED_CLUSTER : {}
 
   if (posture === 'gone') {
@@ -499,8 +503,9 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   // like kanban's board switcher. A page that mounts no titlebar chrome keeps
   // the app's controls; an empty claim would leave a bare strip on every plugin
   // route. Contributed `titleBar.tools` items keep rendering here too, so a
-  // chrome-owning page never silently drops a registered item.
-  if (posture === 'page') {
+  // chrome-owning page never silently drops a registered item. The redesign
+  // has no band for a page's chrome, so it stays parked there too.
+  if (posture === 'page' && !portal) {
     const pageTools = [...leftTools, ...tools].filter(visibleTool)
 
     // Both markers are required even when a page contributes to only one side.
@@ -549,12 +554,13 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
         <Slot area="titleBar.center" />
       </div>
 
-      {!parked && (
+      {(!parked || portal) && (
         <BandOverlays
           clusterStyle={clusterStyle}
           navigate={navigate}
           paneTools={visiblePaneTools}
           portal={portal}
+          showFloatingReveal={posture !== 'parked'}
         />
       )}
 
@@ -600,27 +606,11 @@ function useBandPosture(portal: boolean) {
   return { pageOwnsTitlebar, posture: bandPosture(appViewForPath(location.pathname), portal, pageOwnsTitlebar) }
 }
 
-/** The redesign's session tab. It sits mid-band, over the chat pane's window-drag handle, and
- *  Electron folds app-region rects in document order with no regard for stacking: a drag rect
- *  that comes later re-covers an earlier no-drag one, and macOS then drags the window instead of
- *  delivering the click. So this mounts AFTER the pane tree, where its "+" is carved out last. */
+/** The redesign's session tab used to ride the window band. The band is gone in Wave 2: the chat
+ *  column's own tab strip is the chat bar, inside the workspace frame, so nothing mounts here. Kept
+ *  as the shell's mount point (wiring.tsx) — classic never used it. */
 export function TitlebarSessionTab() {
-  const portal = usePortalShell()
-  const { posture } = useBandPosture(portal)
-  const { clusterStyle } = usePortalClusterStyles(portal)
-
-  if (!portal || posture !== 'full') {
-    return null
-  }
-
-  return (
-    <div
-      className={cn(titlebarToolClusterClass, 'portal-session-tab-cluster top-(--titlebar-controls-top)')}
-      style={clusterStyle}
-    >
-      <PortalSessionTab />
-    </div>
-  )
+  return null
 }
 
 /** A parked cluster: out of sight and out of the tab order, still mounted. */
@@ -631,19 +621,20 @@ interface BandOverlaysProps {
   navigate: ReturnType<typeof useNavigate>
   paneTools: TitlebarTool[]
   portal: boolean
+  showFloatingReveal: boolean
 }
 
 /** The band's chrome besides its two clusters: the redesign's sheet scrim, the floating sidebar
  *  reveal, and the pane tools. None of it holds a plugin mount, so a parked band
  *  drops it outright. */
-function BandOverlays({ clusterStyle, navigate, paneTools, portal }: BandOverlaysProps) {
+function BandOverlays({ clusterStyle, navigate, paneTools, portal, showFloatingReveal }: BandOverlaysProps) {
   const { t } = useI18n()
 
   return (
     <>
       {portal && <ShellSheetScrim />}
-      <FloatingSidebarReveal />
-      {paneTools.length > 0 && (
+      {showFloatingReveal && <FloatingSidebarReveal />}
+      {!portal && paneTools.length > 0 && (
         <div
           aria-label={t.shell.appControls}
           className={cn(

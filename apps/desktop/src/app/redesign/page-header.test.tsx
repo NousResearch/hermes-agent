@@ -4,7 +4,7 @@ import { afterEach, expect, it } from 'vitest'
 
 import { stubMenuDomApis } from '@/test/jsdom'
 
-import { PageHeader, type PageTab, PageTabs } from './page-header'
+import { PageHeader, PageStickyBar, type PageTab, PageTabs } from './page-header'
 
 // A tapped tab scrolls itself into view; jsdom has no scrollIntoView.
 stubMenuDomApis()
@@ -110,4 +110,18 @@ it('keeps the tab roles and keys on the segmented tab bar', () => {
   expect(tab(/Tools/).ownerDocument.activeElement).toBe(tab(/Tools/))
   expect(tab(/Tools/).tabIndex).toBe(0)
   expect(tab(/Skills/).tabIndex).toBe(-1)
+})
+
+it('carries the compact page name and the tabs in one sticky bar', () => {
+  const tabs = <PageTabs label="Capabilities" onChange={() => {}} tabs={TABS} value="skills" />
+  const { container, rerender } = render(<PageStickyBar tabs={tabs} title="Capabilities" />)
+  const bar = () => container.querySelector<HTMLElement>('[data-slot="page-sticky-bar"]')!
+
+  expect(bar().getAttribute('data-title-visible')).toBeNull()
+  expect(bar().querySelector('[role="tablist"]')).toBeTruthy()
+  expect(bar().querySelector('[data-slot="page-sticky-name"]')?.textContent).toBe('Capabilities')
+  expect(bar().querySelector('[data-slot="page-sticky-name"]')?.getAttribute('aria-hidden')).toBe('true')
+
+  rerender(<PageStickyBar showTitle tabs={tabs} title="Capabilities" />)
+  expect(bar().getAttribute('data-title-visible')).toBe('')
 })

@@ -23,7 +23,7 @@ import {
 } from 'react'
 
 import { ShellMenuItems } from '@/app/context-menu/shell-menu-items'
-import { TITLEBAR_DRAG_HANDLE_WIDTH } from '@/app/shell/titlebar'
+import { PORTAL_CHAT_BAR_HEIGHT, TITLEBAR_DRAG_HANDLE_WIDTH } from '@/app/shell/titlebar'
 import { ActionsContextMenu, type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { Codicon } from '@/components/ui/codicon'
 import { DecodeText } from '@/components/ui/decode-text'
@@ -44,6 +44,7 @@ import { useI18n } from '@/i18n'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
+import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { closeAllOpenSessionTiles, setZoneParkedTiles } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -392,6 +393,48 @@ function CollapsedZoneRail({ activeId, children, menu, railSide }: CollapsedZone
   )
 }
 
+function computeTopHeaderHeight(opts: {
+  headerVisible: boolean
+  portal: boolean
+  tabStripHeight: number
+  tabsBelowControls: boolean
+  titlebarHeight: number
+}): number {
+  if (opts.portal) {
+    return opts.headerVisible ? PORTAL_CHAT_BAR_HEIGHT : opts.titlebarHeight
+  }
+
+  return opts.titlebarHeight + (opts.tabsBelowControls && opts.headerVisible ? opts.tabStripHeight : 0)
+}
+
+function ClassicTitlebarTrailing({
+  headerVisible,
+  tabsInTitlebar,
+  titlebarHeight
+}: {
+  headerVisible: boolean
+  tabsInTitlebar: boolean
+  titlebarHeight: number
+}) {
+  return (
+    <>
+      <div
+        aria-hidden="true"
+        className={cn(
+          'self-start [-webkit-app-region:drag]',
+          headerVisible && tabsInTitlebar ? 'shrink-0' : 'min-w-0 flex-1'
+        )}
+        data-window-drag-handle=""
+        style={{
+          height: titlebarHeight,
+          width: headerVisible && tabsInTitlebar ? TITLEBAR_DRAG_HANDLE_WIDTH : undefined
+        }}
+      />
+      <div aria-hidden="true" className="shrink-0" style={{ width: 'var(--panel-titlebar-right, 0px)' }} />
+    </>
+  )
+}
+
 export function TreeGroup({
   node,
   parentAxis,
@@ -552,12 +595,13 @@ export function TreeGroup({
 
   // Portal replaces chat-only tabs with conversation chrome. Other zones
   // retain the shared strip resolver and their persisted visibility choices.
-  const { stripVisible, conversationHeader } = useZoneHeader(node, {
+  const { conversationBar, stripVisible, conversationHeader } = useZoneHeader(node, {
     active: activeId,
     isCollapsePane,
     paneFor,
     shown
   })
+  const advanced = useStore($showsAdvancedChrome)
 
   // A group collapses ALONG its parent split's axis. In a row that means the
   // WIDTH collapses — a full-width horizontal header would strand a tall
@@ -569,11 +613,12 @@ export function TreeGroup({
   // multi-tab strip cannot fit in the collapsed 28px track.
   const verticalCollapse = Boolean(node.minimized) && parentAxis === 'row' && !isEmpty
 
-  // A minimized group IS its header, so it shows one regardless.
+  // A minimized group IS its header, so it shows one regardless. A conversation bar (Engineer mode's
+  // chat bar) is the top of the chat column and exists even when the user hides the tab strip.
   const headerVisible =
-    !isEmpty && !verticalCollapse && (Boolean(node.minimized) || stripVisible || Boolean(pageHeader))
-
-  const topHeaderHeight = titlebarHeight + (tabsBelowControls && headerVisible ? tabStripHeight : 0)
+    !isEmpty && !verticalCollapse && (Boolean(node.minimized) || conversationBar || stripVisible || Boolean(pageHeader))
+  const topHeaderHeight = computeTopHeaderHeight({ headerVisible, portal, tabStripHeight, tabsBelowControls, titlebarHeight })
+  const showNewTab = Boolean(newTab) && !(portal && (!advanced || conversationBar))
 
   // Keep the activated tab — and, on the last one, the trailing "+" — inside
   // the strip's scroll window. Opening a tab past the right edge otherwise
@@ -719,11 +764,14 @@ export function TreeGroup({
           bounds, strip refs, focus ownership and split geometry as the body. */}
       {(headerVisible || (topEdge && !verticalCollapse)) && (
         <div
-          className="relative flex min-w-0 shrink-0 bg-(--ui-sidebar-surface-background)"
+          className={cn(
+            'relative flex min-w-0 shrink-0 bg-(--ui-sidebar-surface-background)',
+            portal && '[-webkit-app-region:drag]'
+          )}
           data-panel-header=""
           style={topEdge ? { height: topHeaderHeight } : undefined}
         >
-          {topEdge && (
+          {topEdge && !portal && (
             <div aria-hidden="true" className="shrink-0" style={{ width: 'var(--panel-titlebar-left, 100%)' }} />
           )}
           {pageHeader && headerVisible ? (
@@ -741,7 +789,7 @@ export function TreeGroup({
               activeId={activeId}
               belowControls={tabsBelowControls}
               closeable={closeableTab(activeId)}
-              newTab={newTab}
+              newTab={showNewTab ? newTab : null}
               node={node}
               tabActions={paneId => paneChrome(paneFor(paneId)).tabActions?.()}
               tabs={shown.map(id => ({ id, label: tabLabel(id), title: tabText(id) }))}
@@ -901,7 +949,7 @@ export function TreeGroup({
                 app-registered action). The pointerdown focuses this zone
                 first, so the tab lands in THIS strip. Hidden when the active
                 pane is one of a kind and the zone holds no session tabs. */}
-                {newTab && !node.minimized && (
+                {showNewTab && newTab && !node.minimized && (
                   <span
                     className="flex shrink-0 items-center [-webkit-app-region:no-drag]"
                     // The action docks into the FOCUSED chat zone; clicking a
@@ -921,32 +969,26 @@ export function TreeGroup({
               </PaneTabStrip>
             </ZoneMenu>
           ) : null}
+          {/* Engineer mode: the conversation's controls close the bar, always at its far end. */}
+          {conversationBar && conversationHeader}
           {/* Tabs sharing the titlebar band are all `no-drag` and the strip's
               list scrolls, so a crowded strip can cover every draggable pixel
               (#112964). Keep one fixed handle OUTSIDE the list. When the tabs
               drop below the controls the band above them is free — the handle
-              stays flexible and the whole row moves the window. */}
-          {topEdge && (
-            <div
-              aria-hidden="true"
-              className={cn(
-                'self-start [-webkit-app-region:drag]',
-                headerVisible && tabsInTitlebar ? 'shrink-0' : 'min-w-0 flex-1'
-              )}
-              data-window-drag-handle=""
-              style={{
-                height: titlebarHeight,
-                width: headerVisible && tabsInTitlebar ? TITLEBAR_DRAG_HANDLE_WIDTH : undefined
-              }}
+              stays flexible and the whole row moves the window. The redesign
+              has no window controls in this row: the bar itself is the handle. */}
+          {topEdge && !portal && (
+            <ClassicTitlebarTrailing
+              headerVisible={headerVisible}
+              tabsInTitlebar={tabsInTitlebar}
+              titlebarHeight={titlebarHeight}
             />
-          )}
-          {topEdge && (
-            <div aria-hidden="true" className="shrink-0" style={{ width: 'var(--panel-titlebar-right, 0px)' }} />
           )}
         </div>
       )}
 
-      {conversationHeader}
+      {/* Default mode: one floating control over the stage's top-end corner, no bar. */}
+      {!conversationBar && conversationHeader}
 
       {/* Body: the zone's pane content — the active pane and bounded hot-hidden
           cache stay mounted in absolute layers; parked panes are unmounted.

@@ -1,4 +1,8 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -345,6 +349,10 @@ describe('ConnectionsView directory', () => {
   })
 })
 
+// The drawer's shipped stylesheet text (vitest hands CSS imports over empty). jsdom applies no
+// cascade, so the stacking contract the drawer depends on is asserted against the source itself.
+const SHEET_CSS = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'connections-sheet.css'), 'utf8')
+
 function baseSheetProps(overrides: Partial<ConnectionSheetProps> = {}): ConnectionSheetProps {
   return {
     agentControls: true,
@@ -399,6 +407,76 @@ describe('ConnectionSheet', () => {
 
     fireEvent.click(screen.getByRole('switch', { name: 'Available to agents' }))
     expect(onToggleForMe).toHaveBeenCalledWith(false)
+  })
+
+  it('portals out of the covered layout, holding only its own header actions', () => {
+    const { container, unmount } = render(
+      <I18nProvider>
+        <div data-slot="layout-cover">
+          <ConnectionSheet {...baseSheetProps()} />
+        </div>
+      </I18nProvider>
+    )
+
+    const drawer = screen.getByRole('dialog', { name: 'Gmail' })
+    const cover = document.querySelector('[data-slot="layout-cover"]') as HTMLElement
+
+    // A body portal: the layout tree's `isolation: isolate` cannot trap the drawer under the
+    // root-level, fixed z-70 band, and the band is stood down for the drawer's lifetime
+    // (connections-sheet.css reads this marker) so its top-right corner is the drawer's own.
+    expect(cover.contains(drawer)).toBe(false)
+    expect(container.contains(drawer)).toBe(false)
+    expect(drawer.closest('[data-slot="layout-cover"]')).toBeNull()
+    expect(document.body.contains(drawer)).toBe(true)
+    expect(document.documentElement.hasAttribute('data-connection-sheet')).toBe(true)
+
+    const header = drawer.querySelector('.conn-sheet-header') as HTMLElement
+
+    expect(within(header).getByRole('button', { name: 'Close' })).toBeTruthy()
+    expect(within(header).getByRole('button', { name: 'More options' })).toBeTruthy()
+    expect(within(header).queryByLabelText('Layout editor')).toBeNull()
+    expect(within(drawer).queryByLabelText('Layout editor')).toBeNull()
+
+    unmount()
+    expect(document.documentElement.hasAttribute('data-connection-sheet')).toBe(false)
+  })
+
+  it('keeps its modal behaviour portalled: Escape and a backdrop press close it', async () => {
+    // Radix DismissableLayer registers its document pointerdown listener in a setTimeout(0), and
+    // the deferred outside-press path resolves through another.
+    const flushTimers = async () => {
+      const tick = Promise.withResolvers<void>()
+      setTimeout(tick.resolve, 10)
+      await tick.promise
+    }
+    const onClose = vi.fn()
+    renderSheet({ onClose })
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+
+    onClose.mockClear()
+    await flushTimers()
+    const overlay = document.querySelector('[data-slot="sheet-overlay"]') as HTMLElement
+    expect(overlay).toBeTruthy()
+    fireEvent.pointerDown(overlay, { button: 0 })
+    fireEvent.pointerUp(overlay, { button: 0 })
+    fireEvent.click(overlay, { button: 0 })
+    await flushTimers()
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the drawer and its scrim above the z-70 band, with the band stood down', () => {
+    // Above the band's clusters (z-70)…
+    expect(SHEET_CSS).toMatch(/\.conn-sheet \{[^}]*z-index: var\(--z-modal\);/)
+    // …with the generic sheet scrim lifted from z-50 to the modal backdrop…
+    expect(SHEET_CSS).toMatch(
+      /\[data-connection-sheet\][^{]*\[data-slot='sheet-overlay'\][^{]*\{[^}]*z-index: var\(--z-modal-backdrop\);/
+    )
+    // …and the band's clusters hidden while the drawer is open, so no tool can sit over it.
+    expect(SHEET_CSS).toMatch(
+      /\[data-connection-sheet\][^{]*\[data-titlebar-cluster\][^{]*\{[^}]*visibility: hidden;/
+    )
   })
 
   it('removes an account inline and reports success in a banner', async () => {

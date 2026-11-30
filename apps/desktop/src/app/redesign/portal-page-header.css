@@ -298,3 +298,113 @@
     width: max-content;
   }
 }
+
+/* ── The scrolling page's one slim pinned bar ──
+   Every redesigned page scrolls as one: its H1, description, artwork and actions leave the view with
+   the content, while this bar (tabs plus search/filters, and the compact page name once the title is
+   gone) holds the top. It is opaque — no backdrop-filter — so content entering underneath ends at
+   the hairline instead of bleeding through or being mask-faded. It needs no vertical padding: the
+   tab row's own height is the bar's. */
+
+:where(:root[data-shell='portal']) .portal-page-sticky-bar {
+  position: sticky;
+  top: 0;
+  /* token-exempt: the launch spec pins the bar above the scrolling content at 10 */
+  z-index: 10;
+  display: block;
+  min-height: var(--portal-page-tab-height);
+  border-bottom: 1px solid var(--portal-stroke-divider);
+  background: var(--portal-surface-stage);
+}
+
+/* The page hero's "content paints above the artwork" rule (page-hero.css) gives every following
+   sibling `position: relative` at the same specificity as the bar's own. The bar must stay sticky. */
+:where(:root[data-shell='portal']) .portal-page-hero ~ .portal-page-sticky-bar {
+  position: sticky;
+}
+
+:where(:root[data-shell='portal']) .portal-page-sticky-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 1rem;
+}
+
+/* The compact name appears only once the big title is gone: it takes no space (and leaves the tabs
+   on the column's edge) until then. */
+:where(:root[data-shell='portal']) .portal-page-sticky-name {
+  display: none;
+  min-width: 0;
+  max-width: 12rem;
+  flex: 0 1 auto;
+  overflow: hidden;
+  color: var(--ui-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-semibold);
+  letter-spacing: var(--portal-tracking-ui);
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:where(:root[data-shell='portal']) [data-title-visible] .portal-page-sticky-name {
+  display: block;
+}
+
+/* The tabs take the bar's whole height so their selected underline meets its hairline. */
+:where(:root[data-shell='portal']) .portal-page-sticky-bar .portal-page-tabs:not([data-variant='segmented']) {
+  flex: none;
+  align-self: stretch;
+  border-bottom: 0;
+}
+
+:where(:root[data-shell='portal'])
+  .portal-page-sticky-bar
+  .portal-page-tabs:not([data-variant='segmented'])
+  .portal-page-tabs-list {
+  height: 100%;
+}
+
+:where(:root[data-shell='portal'])
+  .portal-page-sticky-bar
+  .portal-page-tabs:not([data-variant='segmented'])
+  .portal-page-tabs-list
+  > [role='tab'] {
+  height: 100%;
+}
+
+:where(:root[data-shell='portal']) .portal-page-sticky-bar .portal-page-tabs[data-variant='segmented'] {
+  flex: none;
+  border-bottom: 0;
+}
+
+/* Search and filters at the bar's end: one row, no wrapping on a desktop; on a phone the controls
+   take their own line while the bar stays a single block. */
+:where(:root[data-shell='portal']) .portal-page-sticky-controls {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 1rem;
+}
+
+/* A zero-height marker where the title block ends (usePageStickyTitle): it must not add rhythm. */
+:where(:root[data-shell='portal']) .portal-page-header-sentinel {
+  display: block;
+  height: 1px;
+  margin-top: -1px;
+  pointer-events: none;
+}
+
+@media (max-width: 639.98px) {
+  :where(:root[data-shell='portal']) .portal-page-sticky-row {
+    flex-wrap: wrap;
+  }
+
+  :where(:root[data-shell='portal']) .portal-page-sticky-controls {
+    flex-basis: 100%;
+    justify-content: flex-start;
+  }
+}

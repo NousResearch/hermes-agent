@@ -56,11 +56,18 @@ import { CapabilitySearch } from './ui/capability-search'
 // links fall back to 'skills' via useRouteEnumParam.
 const CAPABILITY_MODES = ['skills', 'plugins', 'connectors', 'toolsets'] as const
 
-const PORTAL_CAPABILITY_MODES = ['connectors', 'plugins', 'skills', 'messaging'] as const
+// The redesign splits today's Capabilities page in two: Connections owns apps and messaging,
+// Capabilities owns skills and plugins. Both keep classic's tab ids, so old deep links resolve.
+const CONNECTIONS_MODES = ['connectors', 'messaging'] as const
+const CAPABILITIES_MODES = ['skills', 'plugins'] as const
 
-type CapabilityMode = (typeof CAPABILITY_MODES)[number] | (typeof PORTAL_CAPABILITY_MODES)[number]
+type CapabilityMode = (typeof CAPABILITY_MODES)[number] | (typeof CONNECTIONS_MODES)[number]
+type CapabilitySurface = 'all' | 'capabilities' | 'connections'
 interface CapabilitiesViewProps extends React.ComponentProps<'section'> {
   setStatusbarItemGroup?: SetStatusbarItemGroup
+  /** Which half of the inventory this page shows in the redesign. Unset keeps classic's single
+   *  every-tab surface (embedded editors and plugins); the routed pages pass their own half. */
+  surface?: CapabilitySurface
   /** Embedded mode (plugin dialogs — e.g. Bot Mode's Advanced section): tab
    *  state lives in local React state instead of the route's `?tab=` param,
    *  so an embedding dialog never fights the page router. */
@@ -94,13 +101,15 @@ export function CapabilitiesView({
   fixedProfile,
   fixedMode,
   setStatusbarItemGroup: _setStatusbarItemGroup,
+  surface: requestedSurface,
   ...props
 }: CapabilitiesViewProps) {
   const { t } = useI18n()
   const redesign = usePortalShell()
   const presentation = capabilitiesPresentation(redesign, embedded, Boolean(fixedProfile), installedPluginsOnly)
   const agentControls = !useStore($capabilitiesManagedPerAgent) || Boolean(fixedProfile)
-  const modes = capabilityModes(redesign, Boolean(fixedProfile))
+  const surface = requestedSurface ?? 'all'
+  const modes = capabilityModes(redesign, Boolean(fixedProfile), surface)
   const [selectedMode, setMode] = useSelectedMode(modes, embedded)
   const mode = fixedMode ?? selectedMode
   const pageDescription = useCapabilitiesPageDescription(mode === 'connectors')
@@ -246,6 +255,7 @@ export function CapabilitiesView({
   // category See-All or an app's Tools page owns the header entirely while open.
   const { drilldown: connectorsDrilldown, frame: connectorsFrame } = connectorsShellState(
     redesignedInventory,
+    surface === 'connections',
     mode,
     connectorsSubview
   )
@@ -466,19 +476,43 @@ function useReloadsOwnerChat(): boolean {
 }
 
 /** The modes the page addresses. An agent's own settings pin this view to that agent and address
- *  every mode, Tools included. */
-const capabilityModes = (redesign: boolean, pinned: boolean): readonly CapabilityMode[] =>
-  redesign && !pinned ? PORTAL_CAPABILITY_MODES : CAPABILITY_MODES
+ *  every mode, Tools included; classic keeps its single page. The redesign's two pages each own
+ *  one half. */
+const capabilityModes = (
+  redesign: boolean,
+  pinned: boolean,
+  surface: CapabilitySurface
+): readonly CapabilityMode[] => {
+  if (pinned) {
+    return CAPABILITY_MODES
+  }
+
+  if (!redesign || surface === 'all') {
+    return CAPABILITY_MODES
+  }
+
+  if (surface === 'connections') {
+    return CONNECTIONS_MODES
+  }
+
+  return CAPABILITIES_MODES
+}
+
+/** The redesigned Connections destination: today's connector surface, with Messaging beside it. */
+export function ConnectionsView(props: CapabilitiesViewProps) {
+  return <CapabilitiesView {...props} surface="connections" />
+}
 
 /** The Connectors tab's drill-down owns the page header; both the frame and its state derive here. */
 function connectorsShellState(
   inventoryFrame: boolean,
+  connectionsPage: boolean,
   mode: CapabilityMode,
   subview: boolean
 ): { drilldown: boolean; frame: boolean } {
-  const frame = inventoryFrame && mode === 'connectors'
+  const frame = inventoryFrame && (connectionsPage || mode === 'connectors')
 
-  return { drilldown: frame && subview, frame }
+  return { drilldown: frame && mode === 'connectors' && subview, frame }
 }
 
 interface CapabilitiesShellMeta {

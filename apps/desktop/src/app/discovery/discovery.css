@@ -419,7 +419,7 @@
 }
 
 /* A step still to come steps back, as Figma's Opening Hermes row does. */
-:root[data-shell='portal'] .discovery-status-row[data-tone='waiting'] > :not(.discovery-status-badge) {
+:root[data-shell='portal'] .discovery-status-row[data-tone='waiting'] > :not(.status-label) {
   opacity: var(--portal-text-quiet-opacity);
 }
 
@@ -427,34 +427,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* UNVERIFIED / SAVED / WAITING: Nous/Uppercase Medium on its fill, 4px padding, 3 corners. */
-:root[data-shell='portal'] .discovery-status-badge {
-  flex: none;
-  padding: 0.25rem;
-  border-radius: var(--portal-radius-control);
-  color: var(--portal-badge-ink);
-  font-family: var(--portal-font-mono);
-  font-size: var(--portal-type-caption-size);
-  font-weight: var(--portal-weight-medium);
-  letter-spacing: var(--portal-tracking-caption);
-  line-height: 1;
-  text-transform: uppercase;
-}
-
-:root[data-shell='portal'] .discovery-status-badge[data-tone='alert'] {
-  background-color: var(--portal-badge-alert-fill);
-}
-
-:root[data-shell='portal'] .discovery-status-badge[data-tone='ok'] {
-  background-color: var(--portal-badge-ok-fill);
-  color: var(--portal-badge-ok-ink);
-}
-
-:root[data-shell='portal'] .discovery-status-badge[data-tone='waiting'] {
-  background-color: var(--portal-badge-waiting-fill);
-  color: var(--portal-badge-waiting-ink);
 }
 
 /* "Email link expired? / Request a new one.": Nous/Metadata, the second line underlined. */

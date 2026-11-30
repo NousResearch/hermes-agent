@@ -19,10 +19,8 @@ it('keeps full-page destinations open on background clicks and closes explicitly
 
   fireEvent.click(surface)
   expect(close).not.toHaveBeenCalled()
-  expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
-  expect(close).toHaveBeenCalledOnce()
-  close.mockClear()
+  // No window band and no page toolbar: the card starts at the frame's top edge.
+  expect(container.querySelector('[data-slot="page-toolbar"]')).toBeNull()
   fireEvent.keyDown(window, { key: 'Escape' })
   expect(close).toHaveBeenCalledOnce()
 })

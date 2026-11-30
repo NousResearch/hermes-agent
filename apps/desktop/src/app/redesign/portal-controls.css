@@ -339,6 +339,17 @@
   outline-offset: var(--portal-focus-ring-offset);
 }
 
+/* A disabled segmented control (the credit presets with no saved card) keeps readable ink: the
+   component's own 50% veil would drop its labels under the 60% floor. The disabled cursor and the
+   aria flag carry the state instead of a fade (LB-08). */
+:root[data-shell='portal'] [data-page-surface] [data-slot='segmented-control']:has(> button:disabled) {
+  opacity: 1;
+}
+
+:root[data-shell='portal'] [data-page-surface] [data-slot='segmented-control'] > button:disabled {
+  cursor: not-allowed;
+}
+
 /* ── Profile scope chips ("Applies to"): the segmented control's selection on separate keys, since a
    roster of profiles wraps where one segmented strip cannot. ───────────────── */
 

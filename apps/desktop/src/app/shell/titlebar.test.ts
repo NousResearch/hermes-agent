@@ -9,9 +9,8 @@ import { $shellChoice } from '@/store/shell-variant'
 import {
   bandEndsAtWindow,
   MACOS_TAHOE_DARWIN_MAJOR,
-  PORTAL_COMPACT_TITLEBAR_HEIGHT,
   PORTAL_RAIL_WIDTH,
-  PORTAL_TITLEBAR_HEIGHT,
+  PORTAL_WORKSPACE_INSET_TOP,
   portalBandLeadingInset,
   TITLEBAR_CONTROL_OFFSET_X,
   TITLEBAR_EDGE_INSET,
@@ -92,48 +91,33 @@ describe('bandEndsAtWindow', () => {
 })
 
 describe('titlebarBandHeight', () => {
-  it('gives the redesign its 60px header and keeps classic compact (touch: 44px)', () => {
-    expect(titlebarBandHeight({ portal: true, touch: false })).toBe(PORTAL_TITLEBAR_HEIGHT)
-    expect(titlebarBandHeight({ portal: true, touch: true })).toBe(PORTAL_TITLEBAR_HEIGHT)
+  it('gives the redesign no band (its frame inset) and keeps classic compact (touch: 44px)', () => {
+    expect(titlebarBandHeight({ portal: true, touch: false })).toBe(PORTAL_WORKSPACE_INSET_TOP)
+    expect(titlebarBandHeight({ portal: true, touch: true })).toBe(PORTAL_WORKSPACE_INSET_TOP)
     expect(titlebarBandHeight({ portal: false, touch: false })).toBe(TITLEBAR_HEIGHT)
     expect(titlebarBandHeight({ portal: false, touch: true })).toBe(TOUCH_TITLEBAR_HEIGHT)
-  })
-
-  it('shrinks the redesign band only on a compact browser window (48, touch 44); native keeps 60', () => {
-    const band = (portal: boolean, touch: boolean, compact: boolean, browserHost: boolean) =>
-      titlebarBandHeight({ portal, touch, compact, browserHost })
-
-    expect(band(true, false, true, true)).toBe(PORTAL_COMPACT_TITLEBAR_HEIGHT)
-    expect(band(true, true, true, true)).toBe(TOUCH_TITLEBAR_HEIGHT)
-    // Electron seats the traffic lights and caption buttons in the 60px band from the shell alone.
-    expect(band(true, false, true, false)).toBe(PORTAL_TITLEBAR_HEIGHT)
-    // Medium and wide windows keep Figma's header; touch only grows its buttons.
-    expect(band(true, true, false, true)).toBe(PORTAL_TITLEBAR_HEIGHT)
-    // Classic is untouched by width.
-    expect(band(false, false, true, true)).toBe(TITLEBAR_HEIGHT)
-    expect(band(false, true, true, true)).toBe(TOUCH_TITLEBAR_HEIGHT)
   })
 
   it('follows a live shell flip in the window band', () => {
     const { result } = renderHook(() => useTitlebarHeight())
 
-    expect(result.current).toBe(PORTAL_TITLEBAR_HEIGHT)
+    expect(result.current).toBe(PORTAL_WORKSPACE_INSET_TOP)
     act(() => $shellChoice.set(false))
     expect(result.current).toBe(TITLEBAR_HEIGHT)
     act(() => $shellChoice.set(null))
-    expect(result.current).toBe(PORTAL_TITLEBAR_HEIGHT)
+    expect(result.current).toBe(PORTAL_WORKSPACE_INSET_TOP)
   })
 
-  it('publishes the band on the root for body-portalled surfaces, in both shells', () => {
+  it('publishes the frame inset on the root for body-portalled surfaces, in both shells', () => {
     const root = document.createElement('html')
     const band = () => root.style.getPropertyValue('--titlebar-band-height')
     const stop = installTitlebarBandProperty(root)
 
-    expect(band()).toBe(`${PORTAL_TITLEBAR_HEIGHT}px`)
+    expect(band()).toBe(`${PORTAL_WORKSPACE_INSET_TOP}px`)
     $shellChoice.set(false)
     expect(band()).toBe(`${TITLEBAR_HEIGHT}px`)
     $shellChoice.set(null)
-    expect(band()).toBe(`${PORTAL_TITLEBAR_HEIGHT}px`)
+    expect(band()).toBe(`${PORTAL_WORKSPACE_INSET_TOP}px`)
     stop()
   })
 
@@ -149,7 +133,7 @@ describe('titlebarBandHeight', () => {
     expect(titlebarHeightNow()).toBe(TITLEBAR_HEIGHT)
 
     $shellChoice.set(null)
-    expect(titlebarHeightNow()).toBe(PORTAL_TITLEBAR_HEIGHT)
+    expect(titlebarHeightNow()).toBe(PORTAL_WORKSPACE_INSET_TOP)
     stop()
     $touchPointer.set(false)
   })

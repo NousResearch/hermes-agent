@@ -196,6 +196,7 @@ describe('feature use', () => {
     expect(settingsArea('connections')).toBe('settings_gateway')
     expect(settingsArea('some-plugin:page')).toBe('settings_other')
     expect(routeArea('/capabilities')).toBe('capabilities')
+    expect(routeArea('/connections')).toBe('capabilities')
     expect(routeArea('/42f1c0de')).toBeNull()
     expect(routeArea('/settings')).toBeNull()
     expect(routeArea('/my-plugin', ['/my-plugin'])).toBe('extension_page')

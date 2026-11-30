@@ -68,7 +68,8 @@ interface ZoneFrameStyleInput {
   wcOverlap: null | Rect
 }
 
-/** Clear the native window controls a zone sits under; a top zone's band height is exposed to its chrome. */
+/** Clear the native window controls a zone sits under. The redesign has no band across the window:
+ *  its panels start at the workspace frame's top edge, so a top zone exposes a zero band. */
 export function zoneFrameStyle({
   portal,
   titlebarHeight,
@@ -88,5 +89,5 @@ export function zoneFrameStyle({
     return { paddingTop: titlebarHeight }
   }
 
-  return portal ? ({ '--zone-band-height': `${titlebarHeight}px` } as CSSProperties) : undefined
+  return portal ? ({ '--zone-band-height': '0px' } as CSSProperties) : undefined
 }

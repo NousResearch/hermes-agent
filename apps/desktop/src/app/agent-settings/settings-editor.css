@@ -1,8 +1,8 @@
 .agent-settings-editor {
   display: grid;
-  /* One column: the sections menu lives in the page sidebar panel (1036:7189) and the page takes
-     the stage's full width (x 360→1200 in the frame). */
-  grid-template-columns: minmax(0, 1fr);
+  /* The Settings tab's own two columns, inside the tab: its section list, then the page. The
+     agents list stays the page's sidebar on every tab. */
+  grid-template-columns: 184px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   gap: 32px;
   width: 100%;
@@ -258,26 +258,22 @@
   }
 }
 
-/* The panel is folded away (⌘B): the menu returns to the stage, beside the page. */
-.agent-settings-editor[data-inline-navigation] {
-  grid-template-columns: 184px minmax(0, 1fr);
-}
 /* The section menu above the page on a narrow editor (see AgentSettingsSectionPicker). */
 .agent-settings-section-picker {
   display: none;
 }
 @container agent-editor (max-width: 620px) {
-  .agent-settings-editor[data-inline-navigation] {
+  .agent-settings-editor {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
     gap: 16px;
   }
   /* A capped grid hid its last groups (Runtime) below a fold with no scroll cue: like app
      Settings at this width, one "Section ⌄" menu lists every section instead. */
-  .agent-settings-editor[data-inline-navigation] > .agent-settings-navigation {
+  .agent-settings-editor > .agent-settings-navigation {
     display: none;
   }
-  .agent-settings-editor[data-inline-navigation] > .agent-settings-section-picker {
+  .agent-settings-editor > .agent-settings-section-picker {
     display: flex;
     min-width: 0;
   }
@@ -346,60 +342,6 @@
   padding: 0;
   border: 0;
   background: none;
-}
-
-/* ── The Settings tab's sidebar panel (1036:7189) ──
-   "← Back to agents" where the panel title sits on the other tabs, the agent's own row, then the
-   settings menu: 10px group labels, 32px rows, 18px between groups. */
-.page-sidebar-panel.agent-settings-panel {
-  gap: 0;
-  padding-top: 1rem;
-}
-
-/* A text row, not the panel's 40px start row. */
-.page-sidebar-panel > .agent-settings-panel-back {
-  min-height: 0;
-  padding: 0;
-}
-
-.agent-settings-panel-back {
-  display: flex;
-  align-items: center;
-  align-self: flex-start;
-  gap: 0.25rem;
-  color: var(--ui-text-primary);
-  font-size: var(--portal-type-ui-size);
-  letter-spacing: var(--portal-tracking-display);
-  line-height: 1.4;
-}
-
-.agent-settings-panel-back:hover {
-  color: var(--ui-text-secondary);
-}
-
-.agent-settings-panel-back:focus-visible {
-  border-radius: var(--portal-radius-chip);
-  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
-  outline-offset: var(--portal-focus-ring-offset);
-}
-
-.agent-settings-panel-agent {
-  display: flex;
-  min-height: 2.5rem;
-  align-items: center;
-  gap: 0.625rem;
-  margin: 0.9375rem 0 1.25rem;
-  padding-inline: 0.625rem;
-  color: var(--ui-text-primary);
-  font-size: var(--portal-type-ui-size);
-  font-weight: var(--portal-weight-medium);
-  letter-spacing: var(--portal-tracking-ui);
-}
-
-.agent-settings-panel .agent-settings-navigation {
-  gap: 18px;
-  padding-bottom: 0;
-  overflow: visible;
 }
 
 /* Name (1036:7189): the name in a 220×36 field, r3, field fill and stroke; it opens Rename. */

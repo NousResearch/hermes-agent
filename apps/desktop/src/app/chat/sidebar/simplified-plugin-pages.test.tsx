@@ -191,7 +191,9 @@ it('applies nav preferences to the rail’s core destinations as classic does to
       en.profiles.title,
       'Board',
       en.simplifiedAgents.library,
-      // Capabilities hosts the Plugins tab, the way back to a plugin's off switch: never hidden.
+      // Connections and Capabilities both host setup surfaces; Capabilities (the Plugins off switch)
+      // is never hidden.
+      'Connections',
       en.sidebar.nav.capabilities,
       en.commandCenter.settings
     ])
@@ -199,6 +201,7 @@ it('applies nav preferences to the rail’s core destinations as classic does to
     expect(railLabels()).toEqual([
       en.simplifiedAgents.chats,
       en.profiles.title,
+      'Connections',
       en.sidebar.nav.capabilities,
       en.simplifiedAgents.library,
       en.cron.title,

@@ -1,8 +1,9 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { connectionsCopy } from '@/app/capabilities/connectors/redesign/connections-copy'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
@@ -14,6 +15,8 @@ import { $widthClass } from '../../redesign/breakpoints'
 import { $shellSheet } from '../../shell/shell-sheet'
 
 import { SimplifiedGlobalNav } from './simplified-global-nav'
+
+const CONNECTIONS = connectionsCopy('en').page.title
 
 afterEach(() => {
   cleanup()
@@ -44,6 +47,7 @@ function mount(route = '/', page?: ReactNode) {
 
 it.each([
   [en.profiles.title, '/profiles'],
+  [CONNECTIONS, '/connections'],
   [en.sidebar.nav.capabilities, '/capabilities'],
   [en.simplifiedAgents.library, '/artifacts'],
   [en.cron.title, '/cron']
@@ -53,11 +57,27 @@ it.each([
   expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route }))
 })
 
-it.each(['skills', 'plugins', 'connectors', 'toolsets'])(
+it('keeps the six redesign destinations in the LB rail order, each with its own glyph', () => {
+  mount('/')
+
+  const buttons = within(screen.getByRole('navigation')).getAllByRole('button')
+  expect(buttons.map(button => button.getAttribute('aria-label')).slice(0, 6)).toEqual([
+    en.simplifiedAgents.chats,
+    en.profiles.title,
+    CONNECTIONS,
+    en.sidebar.nav.capabilities,
+    en.simplifiedAgents.library,
+    en.cron.title
+  ])
+  expect(screen.getByRole('button', { name: CONNECTIONS }).querySelector('.codicon-plug')).toBeTruthy()
+  expect(screen.getByRole('button', { name: en.sidebar.nav.capabilities }).querySelector('.codicon-symbol-misc')).toBeTruthy()
+})
+
+it.each(['skills', 'plugins'])(
   'keeps Capabilities active for its %s tab without a dropdown',
   tab => {
     const navigate = mount(`/capabilities?tab=${tab}`)
-    const button = screen.getByRole('button', { name: 'Capabilities' })
+    const button = screen.getByRole('button', { name: en.sidebar.nav.capabilities })
     expect(button.getAttribute('aria-current')).toBe('page')
     expect(screen.queryByRole('button', { name: 'Skills' })).toBeNull()
     fireEvent.click(button)
@@ -65,6 +85,15 @@ it.each(['skills', 'plugins', 'connectors', 'toolsets'])(
     expect(screen.queryByRole('menu')).toBeNull()
   }
 )
+
+it.each(['connectors', 'messaging'])('keeps Connections active for its %s tab', tab => {
+  const navigate = mount(`/connections?tab=${tab}`)
+  const button = screen.getByRole('button', { name: CONNECTIONS })
+  expect(button.getAttribute('aria-current')).toBe('page')
+  expect(screen.getByRole('button', { name: en.sidebar.nav.capabilities }).hasAttribute('aria-current')).toBe(false)
+  fireEvent.click(button)
+  expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/connections' }))
+})
 
 it.each([
   ['/settings?agentProfile=research&panel=settings&tab=config:model', en.profiles.title],

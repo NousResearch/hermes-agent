@@ -18,6 +18,7 @@ import { Tip } from '@/components/ui/tooltip'
 import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 
+import { StatusLabel } from '../../../redesign/status-label'
 import type { McpServersController } from '../../mcp/use-mcp-servers'
 import { connectorToolRows, memberDisabledTools, memberRevision } from '../data/join'
 import { type ConnectorToolsSaver, useConnectorToolsSave } from '../data/mutations'
@@ -153,11 +154,7 @@ export function ConnectionToolsPage({
       <header className="conn-tools-header">
         <div className="conn-tools-title-row">
           <h1 className="conn-tools-title">{copy.tools.pageTitle(card.name)}</h1>
-          {connected ? (
-            <span className="conn-status-pill" data-conn-state="connected">
-              {copy.card.connected}
-            </span>
-          ) : null}
+          {connected ? <StatusLabel tone="ok">{copy.card.connected}</StatusLabel> : null}
           {connected ? (
             <ToolsMenu
               copy={copy}

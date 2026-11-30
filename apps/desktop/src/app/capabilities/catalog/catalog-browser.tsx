@@ -19,6 +19,7 @@ import { usePortalShell } from '@/store/shell-variant'
 
 import { DetailColumn, ListColumn, MasterDetail } from '../../master-detail'
 import { PanelEmpty } from '../../overlays/panel'
+import { PageStickyControls } from '../../page-search-shell'
 import {
   AgentCapabilityBanner,
   AgentCapabilityMore,
@@ -891,36 +892,39 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     <div className="@container/catalog flex h-full min-h-0 min-w-0" data-catalog={kind} ref={root}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-catalog-results>
-          {/* Search owns the header; kind-specific setup actions and the view toggle share the end slot. */}
-          <CatalogSearchHeader
-            actions={headerActions}
-            cardView={cardView}
-            hints={searchHints}
-            kind={kind}
-            onQueryChange={onQueryChange}
-            onToggleView={() => {
-              setDetailOpen(false)
-              $catalogCardView.set(!cardView)
-            }}
-            query={query}
-          />
-          <CatalogFilterBar
-            actions={actions}
-            categories={catalogCategories(visible)}
-            facets={facets}
-            kind={kind}
-            onCategory={filters.toggleCategory}
-            onClear={clearFilters}
-            onInstalled={filters.toggleInstalled}
-            onSource={filters.toggleSource}
-            onTag={filters.toggleTag}
-            onUpdates={filters.toggleUpdates}
-            resultCount={filtered.length}
-            sortControl={sortControl}
-            sources={catalogSources(visible, kind)}
-            tags={catalogTags(visible, facets.tags, TAG_LIMIT)}
-            updateCount={updateCount}
-          />
+          {/* Search owns the header; kind-specific setup actions and the view toggle share the end slot.
+              In the redesigned single-scroller these two rows live in the slim sticky bar. */}
+          <PageStickyControls>
+            <CatalogSearchHeader
+              actions={headerActions}
+              cardView={cardView}
+              hints={searchHints}
+              kind={kind}
+              onQueryChange={onQueryChange}
+              onToggleView={() => {
+                setDetailOpen(false)
+                $catalogCardView.set(!cardView)
+              }}
+              query={query}
+            />
+            <CatalogFilterBar
+              actions={actions}
+              categories={catalogCategories(visible)}
+              facets={facets}
+              kind={kind}
+              onCategory={filters.toggleCategory}
+              onClear={clearFilters}
+              onInstalled={filters.toggleInstalled}
+              onSource={filters.toggleSource}
+              onTag={filters.toggleTag}
+              onUpdates={filters.toggleUpdates}
+              resultCount={filtered.length}
+              sortControl={sortControl}
+              sources={catalogSources(visible, kind)}
+              tags={catalogTags(visible, facets.tags, TAG_LIMIT)}
+              updateCount={updateCount}
+            />
+          </PageStickyControls>
           {notice}
           {error && entries.length > 0 && (
             <CatalogAlert onRetry={() => void refetch()} retryLabel={c.retry} title={c.loadFailed}>

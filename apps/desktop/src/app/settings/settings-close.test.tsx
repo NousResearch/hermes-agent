@@ -1,19 +1,16 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { $shellChoice } from '@/store/shell-variant'
 
-import { $widthClass } from '../redesign/breakpoints'
-
 import { SettingsView } from './index'
 
 afterEach(() => {
   cleanup()
   $shellChoice.set(null)
-  $widthClass.set('wide')
   delete document.documentElement.dataset.hermesDesktopHost
 })
 
@@ -42,16 +39,13 @@ it('closes the redesigned Settings from its band in a browser tab, which has no 
   expect(close).toHaveBeenCalledOnce()
 })
 
-it('leaves closing to the band’s Back in the app, until the window is too narrow for one', () => {
+it('closes the redesigned Settings from its floating frame control, in the app too', () => {
   $shellChoice.set(true)
   const close = vi.fn()
   renderSettings(close)
 
-  expect(screen.getByRole('button', { name: 'Back' })).toBeTruthy()
-  expect(closeButton()).toBeNull()
-
-  act(() => $widthClass.set('compact'))
   expect(screen.queryByRole('button', { name: 'Back' })).toBeNull()
+  expect(closeButton()).toBeTruthy()
   fireEvent.click(closeButton()!)
   expect(close).toHaveBeenCalledOnce()
 })

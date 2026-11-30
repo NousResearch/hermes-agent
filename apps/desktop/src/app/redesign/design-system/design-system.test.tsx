@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -79,5 +79,25 @@ describe('the design system page', () => {
         locale
       ).toEqual([])
     }
+  })
+
+  it('shows the content system on one text edge', async () => {
+    const { DesignSystemView } = await import('./index')
+
+    const { container } = render(
+      <MemoryRouter>
+        <DesignSystemView />
+      </MemoryRouter>
+    )
+
+    const section = container.querySelector<HTMLElement>('#ds-content-system')
+
+    if (!section) {
+      throw new Error('the content system section is missing')
+    }
+
+    expect(within(section).getByText('Plan & credits')).toBeTruthy()
+    expect(within(section).getByText('Subscription credits')).toBeTruthy()
+    expect(within(section).getByRole('note')).toBeTruthy()
   })
 })

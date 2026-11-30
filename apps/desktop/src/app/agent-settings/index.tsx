@@ -44,7 +44,7 @@ import { useSimplifiedAgents } from '../chat/sidebar/use-simplified-agents'
 import { useHermesConfigRecord } from '../hooks/use-config-record'
 import { openSession } from '../open-session'
 import { Panel } from '../overlays/panel'
-import { PageHeader, PageTabs } from '../redesign/page-header'
+import { PageHeader, PageHeaderSentinel, PageStickyBar, PageTabs, usePageStickyTitle } from '../redesign/page-header'
 import { PageHero } from '../redesign/page-hero'
 import { CRON_ROUTE, SETTINGS_ROUTE } from '../routes'
 import { useRoutinesPageLinks, useScheduleWords } from '../routines/agent-routines'
@@ -63,8 +63,7 @@ import { agentOverviewQueries } from './overview-queries'
 import { useAgentSettingsEditorCopy } from './settings-copy'
 import { agentCapabilityCounts } from './settings-counts'
 import { AgentSettingsEditor } from './settings-editor'
-import { AgentSettingsPanel, useInlineAgentSettingsMenu } from './settings-panel'
-import { agentConnectorsHref, isAgentConnectorsLink, resolveAgentSettingsSection } from './settings-routes'
+import { agentConnectorsHref, isAgentConnectorsLink } from './settings-routes'
 
 interface AgentSettingsViewProps extends SettingsPageProps {
   /** Resolved once, on entry (entry.tsx): every read, write and cache key below uses this identity. */
@@ -328,10 +327,9 @@ interface AgentManagementHeaderProps {
   onOpenChat: () => void
   owner: AgentRouteOwner
   profile?: ProfileInfo
-  tabs: ReactNode
 }
 
-function AgentManagementHeader({ gateway, onOpenChat, owner, profile, tabs }: AgentManagementHeaderProps) {
+function AgentManagementHeader({ gateway, onOpenChat, owner, profile }: AgentManagementHeaderProps) {
   const c = useAgentSettingsCopy()
   const { generalPage } = useAgentSettingsEditorCopy()
   const colors = useStore($profileColors)
@@ -364,7 +362,6 @@ function AgentManagementHeader({ gateway, onOpenChat, owner, profile, tabs }: Ag
           color={profileColorSoft(resolveProfileColor(owner.profile, colors) ?? 'var(--portal-surface-brand)', 30)}
         />
       }
-      tabs={tabs}
       title={profile ? settingsScopeLabel(profile) : owner.profile}
     />
   )
@@ -499,7 +496,6 @@ function AgentSettingsContent({
   }, [recent.data])
 
   const selectedTab = history ? 'history' : panel ? 'settings' : 'overview'
-  const inlineMenu = useInlineAgentSettingsMenu()
 
   const counts = agentCapabilityCounts({
     connectors: connectors.value,
@@ -541,6 +537,13 @@ function AgentSettingsContent({
 
   const emptySessions = <RecentPlaceholder recent={recent} />
 
+  // The whole agent stage scrolls as one page: the header leaves, the tab bar stays. The sentinel
+  // after the header tells the bar when to carry the compact agent name.
+  const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null)
+  const [sentinelNode, setSentinelNode] = useState<HTMLDivElement | null>(null)
+  const titleCollapsed = usePageStickyTitle(scrollNode, sentinelNode)
+  const agentName = settingsScopeLabel(profile ?? { name: owner.profile })
+
   // An old link to the Connectors page this agent's settings had.
   if (isAgentConnectorsLink(params)) {
     return <Navigate replace to={agentConnectorsHref(owner)} />
@@ -548,46 +551,40 @@ function AgentSettingsContent({
 
   return (
     <Panel contentClassName="agent-management page-stage" onClose={props.onClose}>
-      {selectedTab === 'settings' ? (
-        <AgentSettingsPanel
-          counts={counts.nav}
-          isDefault={Boolean(profile?.is_default)}
-          label={profile ? settingsScopeLabel(profile) : owner.profile}
-          onBack={back}
-          profile={owner.profile}
-          section={resolveAgentSettingsSection(params)}
+      {/* The agents list is the page's sidebar on every tab: it is how one moves between agents,
+          while the tabs move within one. Settings adds its section list inside the tab itself. */}
+      <AgentNavigation connectionId={connectionId} profile={owner.profile} />
+      <div className="agent-page-scroll" data-slot="page-scroll" ref={node => setScrollNode(node)}>
+        {/* The tide artwork starts the single scroller, so it leaves with the title instead of
+            staying pinned behind a header that does. */}
+        <PageHero art="tide" />
+        <AgentManagementHeader gateway={machine} onOpenChat={openChat} owner={owner} profile={profile} />
+        <PageHeaderSentinel ref={node => setSentinelNode(node)} />
+        <PageStickyBar
+          showTitle={titleCollapsed}
+          tabs={
+            <PageTabs
+              label={t.simplifiedAgents.settings}
+              onChange={id => openPanel(id === 'overview' ? null : id)}
+              tabs={[
+                { id: 'overview', label: c.overview },
+                { id: 'history', label: c.history },
+                { id: 'settings', label: t.commandCenter.settings }
+              ]}
+              value={selectedTab}
+              variant="segmented"
+            />
+          }
+          title={agentName}
         />
-      ) : (
-        <AgentNavigation connectionId={connectionId} profile={owner.profile} />
-      )}
-      <PageHero art="tide" />
-      <AgentManagementHeader
-        gateway={machine}
-        onOpenChat={openChat}
-        owner={owner}
-        profile={profile}
-        tabs={
-          <PageTabs
-            label={t.simplifiedAgents.settings}
-            onChange={id => openPanel(id === 'overview' ? null : id)}
-            tabs={[
-              { id: 'overview', label: c.overview },
-              { id: 'history', label: c.history },
-              { id: 'settings', label: t.commandCenter.settings }
-            ]}
-            value={selectedTab}
-            variant="segmented"
-          />
-        }
-      />
-      {history ? (
-        <AgentHistory key={JSON.stringify(owner)} onClose={props.onClose} owner={owner} />
-      ) : panel === 'settings' || panel === 'capabilities' || panel === 'messaging' ? (
-        <div className="agent-management-editor">
-          <AgentSettingsEditor {...props} counts={counts} inlineNavigation={inlineMenu} onClose={back} owner={owner} />
-        </div>
-      ) : (
-        <div className="agent-management-scroll scroll-fade-y">
+        {history ? (
+          <AgentHistory key={JSON.stringify(owner)} onClose={props.onClose} owner={owner} />
+        ) : panel === 'settings' || panel === 'capabilities' || panel === 'messaging' ? (
+          <div className="agent-management-editor">
+            <AgentSettingsEditor {...props} counts={counts} onClose={back} owner={owner} />
+          </div>
+        ) : (
+          <div className="agent-management-scroll">
           {failed && (
             <div className="agent-management-error" role="alert">
               <span>{c.unavailable}</span>
@@ -682,6 +679,7 @@ function AgentSettingsContent({
           </div>
         </div>
       )}
+      </div>
     </Panel>
   )
 }

@@ -19,6 +19,7 @@ describe('the ⌘K Connections row', () => {
     })
 
     expect(terms.connectors.label).toBe('Capabilities: Connections')
+    expect(terms.connectors.title).toBe('Connections')
     expect(terms.connectors.keywords).toEqual(expect.arrayContaining(['connections', 'connectors']))
     expect(finds(terms.connectors.label, terms.connectors.keywords, 'connections')).toBe(true)
     expect(finds('Gateways', terms.gateways, 'connections')).toBe(false)
@@ -34,6 +35,7 @@ describe('the ⌘K Connections row', () => {
     })
 
     expect(terms.connectors.label).toBe('Capabilities: Connectors')
+    expect(terms.connectors.title).toBe('Connectors')
     expect(terms.connectors.keywords).toContain('connectors')
     expect(terms.connectors.keywords).not.toContain('connections')
     expect(finds('Gateways', terms.gateways, 'connections')).toBe(true)

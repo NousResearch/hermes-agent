@@ -13,7 +13,8 @@ import { agentOverviewQueries } from '../agent-settings/overview-queries'
 import { CRON_ROUTE } from '../routes'
 import { SettingsCard, SettingsCardSkeleton, SettingsEmptyRow, SettingsLinkRow } from '../settings/settings-card'
 
-import { compareRoutines, routineStatus, routineTitle, STATUS_TONE } from './routine-model'
+import { compareRoutines, routineStatus, routineTitle } from './routine-model'
+import { StatusChip } from './routine-parts'
 import { describeSchedule } from './routine-schedule'
 import { useRoutinesCopy } from './routines-copy'
 import { openRoutineSheet, refOf, selectRoutine } from './routines-store'
@@ -80,11 +81,7 @@ export function AgentRoutines({ owner }: { owner: AgentSettingsOwner }) {
             <SettingsLinkRow
               description={schedule(job)}
               key={job.id}
-              meta={
-                <span className="routines-chip" data-tone={STATUS_TONE[routineStatus(job, false)]}>
-                  {copy.status[routineStatus(job, false)]}
-                </span>
-              }
+              meta={<StatusChip status={routineStatus(job, false)} />}
               onClick={() => links.open(job)}
               title={routineTitle(job)}
             />

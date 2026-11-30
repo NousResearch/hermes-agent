@@ -7,11 +7,14 @@ import { $heldPrompt } from '@/store/held-prompt'
 import { dismissSignInRecovery, startSignUp } from '@/store/visitor-access'
 
 import { requestComposerFocus } from '../chat/composer/focus'
+import { StatusLabel } from '../redesign/status-label'
 
 import { useFirstTimeCopy } from './first-time-copy'
 import { useSplashFrame } from './splash-surface'
 
 type StatusTone = 'alert' | 'ok' | 'waiting'
+
+const LABEL_TONE: Record<StatusTone, 'error' | 'ok' | 'warn'> = { alert: 'error', ok: 'ok', waiting: 'warn' }
 
 interface StatusRowProps {
   glyph: string
@@ -31,9 +34,7 @@ function StatusRow({ badge, glyph, line, title, tone }: StatusRowProps) {
         <span className="discovery-welcome-place-name">{title}</span>
         <span className="discovery-welcome-place-line">{line}</span>
       </span>
-      <span className="discovery-status-badge" data-tone={tone}>
-        {badge}
-      </span>
+      <StatusLabel tone={LABEL_TONE[tone]}>{badge}</StatusLabel>
     </li>
   )
 }

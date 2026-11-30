@@ -384,36 +384,89 @@ it('retains an in-flight instructions save across leaving and clears only its su
   ])
 })
 
-it('keeps one settings menu, in the page panel, and Back to agents returns the panel to the agents', async () => {
-  let search = ''
+it.each([
+  ['Overview', ''],
+  ['History', '&panel=history'],
+  ['Settings', '&panel=settings&tab=agent:general']
+])('keeps the agents list in the page sidebar on the %s tab, with no way back to agents', async (_tab, search) => {
+  profilesBackend([profileRow('default'), profileRow('research')])
+  $profiles.set([profileRow('default'), profileRow('research')])
+  mount(`/settings?agentProfile=default&connection=beta${search}`)
 
-  function LocationProbe() {
-    search = useLocation().search
+  // The sidebar is the agents list on every tab, Settings included.
+  const sidebar = await screen.findByRole('complementary', { name: en.simplifiedAgents.agents })
+  expect(await within(sidebar).findByRole('button', { name: 'research · beta' })).toBeTruthy()
+  expect(within(sidebar).getByRole('button', { name: 'default · beta' }).getAttribute('aria-current')).toBe('page')
+  // One way back: the tabs. Nothing in the sidebar names another level.
+  expect(screen.queryByText(/Back to agents/)).toBeNull()
+})
 
-    return null
+it('keeps the agents list in place when the Settings tab is chosen from the Overview', async () => {
+  profilesBackend([profileRow('default'), profileRow('research')])
+  $profiles.set([profileRow('default'), profileRow('research')])
+  mount('/settings?agentProfile=default&connection=beta')
+
+  const sidebar = await screen.findByRole('complementary', { name: en.simplifiedAgents.agents })
+  const other = await within(sidebar).findByRole('button', { name: 'research · beta' })
+
+  const tabs = screen.getByRole('tablist', { name: en.simplifiedAgents.settings })
+  fireEvent.click(within(tabs).getByRole('tab', { name: en.commandCenter.settings }))
+  await waitFor(() => expect(screen.getByTestId('location').textContent).toContain('panel=settings'))
+
+  // The same sidebar element, not a replacement: choosing a tab never trades the agents away.
+  const after = await screen.findByRole('complementary', { name: en.simplifiedAgents.agents })
+  expect(after).toBe(sidebar)
+  expect(within(after).getByRole('button', { name: 'research · beta' })).toBe(other)
+  expect(screen.queryByText(/Back to agents/)).toBeNull()
+})
+
+it('switches agents from the sidebar while on Settings and stays on the tab and its section', async () => {
+  profilesBackend([profileRow('default'), profileRow('research')])
+  $profiles.set([profileRow('default'), profileRow('research')])
+  const route = mountWithRoute('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
+  await screen.findByRole('textbox', { name: 'Instructions editor' })
+
+  const sidebar = await screen.findByRole('complementary', { name: en.simplifiedAgents.agents })
+  fireEvent.click(await within(sidebar).findByRole('button', { name: 'research · beta' }))
+
+  await waitFor(() => {
+    const params = new URLSearchParams(route().split('?')[1])
+    expect(params.get('agentProfile')).toBe('research')
+    expect(params.get('panel')).toBe('settings')
+    expect(params.get('tab')).toBe('agent:instructions')
+  })
+
+  // Still on Settings, still in the same section, now editing the newly chosen agent.
+  expect(await screen.findByRole('textbox', { name: 'Instructions editor' })).toBeTruthy()
+  const tabs = screen.getByRole('tablist', { name: en.simplifiedAgents.settings })
+  expect(within(tabs).getByRole('tab', { name: en.commandCenter.settings }).getAttribute('aria-selected')).toBe('true')
+  const moved = await screen.findByRole('complementary', { name: en.simplifiedAgents.agents })
+  expect(within(moved).getByRole('button', { name: 'research · beta' }).getAttribute('aria-current')).toBe('page')
+})
+
+it('draws the settings section list inside the Settings tab, below the tabs', async () => {
+  profilesBackend([profileRow('default')])
+  $profiles.set([profileRow('default')])
+  mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:general')
+
+  const tabs = await screen.findByRole('tablist', { name: en.simplifiedAgents.settings })
+  expect(within(tabs).getByRole('tab', { name: en.commandCenter.settings }).getAttribute('aria-selected')).toBe('true')
+
+  const sidebar = await screen.findByRole('complementary', { name: en.simplifiedAgents.agents })
+  const navigation = screen.getByRole('navigation', { name: en.commandCenter.settings })
+  // The sections are the tab's own menu: not the page sidebar, and after the tab bar.
+  expect(sidebar.contains(navigation)).toBe(false)
+  expect(Boolean(tabs.compareDocumentPosition(navigation) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+  for (const group of ['Profile', 'Behavior', 'Capabilities', 'Access', 'Runtime']) {
+    expect(within(navigation).getByRole('heading', { name: group })).toBeTruthy()
   }
 
-  render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter
-        initialEntries={['/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:general']}
-      >
-        <SettingsView onClose={() => {}} />
-        <LocationProbe />
-      </MemoryRouter>
-    </QueryClientProvider>
+  // Every section is reachable in place, and the chosen one becomes the page.
+  fireEvent.click(within(navigation).getByRole('button', { name: 'Model' }))
+  await waitFor(() => expect(screen.getByTestId('location').textContent).toContain('tab=config%3Amodel'))
+  await waitFor(() =>
+    expect(within(navigation).getByRole('button', { name: 'Model' }).getAttribute('aria-current')).toBe('page')
   )
-
-  const panel = await screen.findByRole('complementary', { name: en.commandCenter.settings })
-  // 1036:7189: the stage draws no second menu beside the page.
-  expect(screen.getAllByRole('navigation', { name: en.commandCenter.settings })).toHaveLength(1)
-  fireEvent.click(within(panel).getByRole('button', { name: 'Model' }))
-  await waitFor(() => expect(new URLSearchParams(search).get('tab')).toBe('config:model'))
-
-  fireEvent.click(within(panel).getByRole('button', { name: /Back to agents/ }))
-  await waitFor(() => expect(new URLSearchParams(search).get('panel')).toBeNull())
-  expect(screen.queryByRole('complementary', { name: en.commandCenter.settings })).toBeNull()
-  expect(screen.queryByRole('navigation', { name: en.commandCenter.settings })).toBeNull()
 })
 
 function profileRow(name: string, extra: Record<string, unknown> = {}) {

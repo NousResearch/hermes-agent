@@ -18,7 +18,6 @@ import {
 } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { I18nProvider } from '@/i18n'
-import { $chromiumAppWindow } from '@/lib/keybinds/app-window'
 import { CHAT_ITEMS_PANE_ID } from '@/store/chat-items'
 import { $interfaceMode, setInterfaceMode } from '@/store/interface-mode'
 import {
@@ -30,13 +29,12 @@ import {
   setSidebarOpen
 } from '@/store/layout'
 import { REVIEW_PANE_ID } from '@/store/review'
-import { $shellChoice } from '@/store/shell-variant'
+import { $shellChoice, usePortalShell } from '@/store/shell-variant'
 import { setTitlebarAppActionsSide } from '@/store/titlebar-app-actions'
 
-import { $widthClass } from '../redesign/breakpoints'
-import { $workspaceIsPage, ROUTES_AREA } from '../routes'
+import { PortalSidebarToggle, PortalSidePanelToggle } from '../redesign/portal-conversation-header'
+import { ROUTES_AREA } from '../routes'
 
-import { $shellSheet } from './shell-sheet'
 import { TITLEBAR_CHROME_CHANGED_EVENT } from './titlebar'
 import { TitlebarControls, type TitlebarTool } from './titlebar-controls'
 
@@ -50,12 +48,37 @@ function NavigateProbe() {
   return null
 }
 
+/** In the redesign the band's fixed clusters are parked; these are the chat bar's visible toggles.
+ *  Classic keeps its band untouched, so nothing extra is mounted there. */
+function ChatToolsProbe() {
+  return usePortalShell() ? (
+    <>
+      <PortalSidebarToggle />
+      <PortalSidePanelToggle />
+    </>
+  ) : null
+}
+
 function renderControls(pathname: string, props?: { leftTools?: TitlebarTool[]; tools?: TitlebarTool[] }) {
   return render(
     <MemoryRouter initialEntries={[pathname]}>
       <I18nProvider configClient={null} initialLocale="en">
         <NavigateProbe />
         <TitlebarControls leftTools={props?.leftTools} onOpenSettings={() => {}} tools={props?.tools} />
+        <ChatToolsProbe />
+      </I18nProvider>
+    </MemoryRouter>
+  )
+}
+
+/** The redesign's chat bar carries the sidebar and side-panel toggles now (its fixed clusters are
+ *  parked — there is no window band). */
+function renderChatTools() {
+  return render(
+    <MemoryRouter>
+      <I18nProvider configClient={null} initialLocale="en">
+        <PortalSidebarToggle />
+        <PortalSidePanelToggle />
       </I18nProvider>
     </MemoryRouter>
   )
@@ -142,7 +165,8 @@ describe('TitlebarControls fixed clusters', () => {
       }
 
       act(() => navigateTo('/'))
-      expect(windowControls()?.hidden).toBe(false)
+      // The redesign has no band on any route: the clusters stay parked (mounted, out of reach).
+      expect(windowControls()?.hidden).toBe(true)
       expect(life).toEqual({ cleanups: 0, mounts: 1 })
     } finally {
       act(disposeRight)
@@ -214,12 +238,13 @@ describe('TitlebarControls fixed clusters', () => {
       act(() => disposeChrome())
     })
 
-    it('keeps plugin titlebar contributions on a contributed full-page route', () => {
+    it('parks plugin titlebar contributions on a contributed full-page route too (no window band)', () => {
       renderControls('/kanban')
 
       expect(pluginChrome()).not.toBeNull()
-      expect(windowControls()).toBeNull()
-      expect(appControls()).toBeNull()
+      expect(pluginChrome()?.closest('[data-titlebar-cluster]')?.hasAttribute('hidden')).toBe(true)
+      expect(windowControls()?.hidden).toBe(true)
+      expect(appControls()?.hidden).toBe(true)
     })
 
     it('keeps contributed titlebar tools on a chrome-owning page', () => {
@@ -474,12 +499,11 @@ describe('titlebar app-action cluster', () => {
     window.document.documentElement.dataset.hermesDesktopHost = 'browser'
     $narrowViewport.set(true)
     renderControls('/')
-    const left = screen.getByLabelText('Window controls')
-    expect(within(left).getByRole('button', { name: 'Show sidebar' }).getAttribute('aria-expanded')).toBe('false')
+    expect(screen.getByRole('button', { name: 'Show sidebar' }).getAttribute('aria-expanded')).toBe('false')
     act(() => $narrowOverlayPaneIds.set(new Set([CHAT_SIDEBAR_PANE_ID])))
-    expect(within(left).getByRole('button', { name: 'Hide sidebar' }).getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByRole('button', { name: 'Hide sidebar' }).getAttribute('aria-expanded')).toBe('true')
     act(() => $narrowOverlayPaneIds.set(new Set()))
-    expect(within(left).getByRole('button', { name: 'Show sidebar' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Show sidebar' })).toBeTruthy()
   })
 
   it('explicitly closes a visible overlay rather than pinning a hover reveal', () => {
@@ -590,13 +614,12 @@ it('brings a hidden sidebar back in Simple mode from one floating button at the 
   expect($sidebarOpen.get()).toBe(true)
   expect(screen.queryByRole('button', { name: 'Show chats' })).toBeNull()
 
-  // Below wide the band's button is the sheet's menu in every mode, and no floating button shows.
+  // Below wide the floating button stands down; the chat bar carries the sheet toggle, not this band.
   act(() => {
     setSidebarOpen(false)
     $narrowViewport.set(true)
   })
   expect(screen.queryByRole('button', { name: 'Show chats' })).toBeNull()
-  expect(screen.getByRole('button', { name: 'Show sidebar' })).toBeTruthy()
 
   act(() => $narrowViewport.set(false))
   cleanup()
@@ -604,86 +627,8 @@ it('brings a hidden sidebar back in Simple mode from one floating button at the 
   setInterfaceMode(previousMode)
 })
 
-describe('the redesigned band on a compact window', () => {
-  beforeEach(() => {
-    act(() => {
-      $widthClass.set('compact')
-      $narrowViewport.set(true)
-    })
-  })
-
-  afterEach(() => {
-    cleanup()
-    act(() => {
-      $widthClass.set('wide')
-      $narrowViewport.set(false)
-      $shellSheet.set(null)
-      $workspaceIsPage.set(false)
-    })
-  })
-
-  it('is menu, title and new session: no Back or Forward (the browser has them)', () => {
-    renderControls('/')
-    const left = screen.getByLabelText('Window controls')
-    expect(within(left).queryByRole('button', { name: 'Back' })).toBeNull()
-    expect(within(left).queryByRole('button', { name: 'Forward' })).toBeNull()
-    expect(within(left).getByRole('button', { name: /^(Show|Hide) sidebar/ })).toBeTruthy()
-  })
-
-  it('opens the rail as a sheet from a workspace page, which has no chat sidebar', () => {
-    act(() => $workspaceIsPage.set(true))
-    renderControls('/capabilities')
-    fireEvent.click(
-      within(screen.getByLabelText('Window controls')).getByRole('button', { name: /^(Show|Hide) sidebar/ })
-    )
-    expect($shellSheet.get()).toBe('nav')
-  })
-
-  it('keeps the rail, and so no menu, on a medium workspace page', () => {
-    act(() => {
-      $widthClass.set('medium')
-      $workspaceIsPage.set(true)
-    })
-    renderControls('/capabilities')
-    expect(
-      within(screen.getByLabelText('Window controls')).queryByRole('button', { name: /^(Show|Hide) sidebar/ })
-    ).toBeNull()
-  })
-})
-
-describe('Back and Forward in the redesigned band', () => {
-  afterEach(() => {
-    cleanup()
-    delete document.documentElement.dataset.hermesDesktopHost
-  })
-
-  it('leads the native app’s band at desktop width', () => {
-    renderControls('/')
-    const left = screen.getByLabelText('Window controls')
-
-    expect(within(left).getByRole('button', { name: 'Back' })).toBeTruthy()
-    expect(within(left).getByRole('button', { name: 'Forward' })).toBeTruthy()
-  })
-
-  it('is left to the browser when the app is hosted in one, at any width', () => {
-    document.documentElement.dataset.hermesDesktopHost = 'browser'
-    renderControls('/')
-    const left = screen.getByLabelText('Window controls')
-
-    expect(within(left).queryByRole('button', { name: 'Back' })).toBeNull()
-    expect(within(left).queryByRole('button', { name: 'Forward' })).toBeNull()
-  })
-  it('stays in an installed Chromium app window, which has no browser toolbar', () => {
-    document.documentElement.dataset.hermesDesktopHost = 'browser'
-    renderControls('/')
-    act(() => $chromiumAppWindow.set(true))
-    const left = screen.getByLabelText('Window controls')
-
-    expect(within(left).getByRole('button', { name: 'Back' })).toBeTruthy()
-    expect(within(left).getByRole('button', { name: 'Forward' })).toBeTruthy()
-    act(() => $chromiumAppWindow.set(false))
-  })
-})
+// The redesign has no compact band: its fixed clusters are parked at every width and the chat bar
+// carries the chat's controls. Compact windows are covered by the chat bar's own tests.
 
 // Classic's right button is positional. The redesign's reads and flips its one tool panel.
 describe('the redesign’s right sidebar button', () => {

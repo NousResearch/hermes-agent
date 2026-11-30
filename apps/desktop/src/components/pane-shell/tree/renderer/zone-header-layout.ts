@@ -44,10 +44,11 @@ export function useZoneHeaderLayout({
   // The compact picker needs a full touch row: the titlebar's fit threshold
   // also has to accommodate the drag handle and the separate new-tab target.
   // Classic's 34px band belongs to the side columns' own chrome, so their tabs drop under it. The
-  // redesign's 60px band carries every top zone's tabs (Figma's header pills), so a side group's
-  // strip rides it too, giving way only where the measured clusters leave no room.
+  // redesign has no titlebar band to share: every top zone's tabs sit in its own bar at the top of
+  // the column (the chat bar in Engineer mode, the side panel's tab row), so they never drop below a
+  // row of window controls that does not exist.
   const portal = usePortalShell()
-  const tabsBelowControls = topEdge && (compactTabs || (sidebarGroup && !portal) || measuredBelowControls)
+  const tabsBelowControls = topEdge && !portal && (compactTabs || sidebarGroup || measuredBelowControls)
 
   return {
     compactTabs,

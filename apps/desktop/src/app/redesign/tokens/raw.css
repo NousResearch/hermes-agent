@@ -39,16 +39,33 @@
   --portal-raw-white: #f2f2f2;
   --portal-raw-pure-white: #fff;
   --portal-raw-black: #000;
+  /* The floating fill (menus, popovers, dialogs, drawers, toasts): solid in both modes, never
+     see-through (LB-08; Figma 878:6044 #0D0D1E on dark, white on light). */
+  --portal-raw-elevated-dark: #0d0d1e;
+  --portal-raw-elevated-light: #ffffff;
   /* Figma secondary/green (live dots and gradients); at .6 it is the connected / online ink on dark
      (1089:8305). */
   --portal-raw-green: #00f279;
   --portal-raw-green-60: color-mix(in srgb, var(--portal-raw-green) 60%, transparent);
   /* Connected / online ink on light: the green darkened to AA. */
   --portal-raw-mint-deep: #0f6d4a;
+  /* Status labels (redesign/status-label.css): each semantic pair is chosen for ≥ 4.5:1 between its
+     ink and fill in both modes, computed in status-label.test.tsx. Dark wears the solid pill with
+     white (or amber-on-brown) ink; light wears the pale tint with the deepened ink. */
+  --portal-raw-badge-green: #007a3d;
+  --portal-raw-badge-green-tint: #e6f4ec;
+  --portal-raw-badge-red: #b42318;
+  --portal-raw-badge-red-tint: #fdecec;
+  --portal-raw-badge-amber-deep: #5c3b00;
+  --portal-raw-badge-amber-ink: #ffe0a3;
+  --portal-raw-badge-amber: #8a4b00;
+  --portal-raw-badge-amber-tint: #fff4e0;
+  --portal-raw-badge-neutral-strong: #2b2b3d;
+  --portal-raw-badge-neutral-ink: #e8e8f0;
+  --portal-raw-badge-neutral-ink-strong: #3f3f46;
+  --portal-raw-badge-neutral-tint: #ececef;
   /* Figma secondary/orange: pending and warning. */
   --portal-raw-orange: #f27900;
-  /* Figma secondary/red: a status badge's fill under black ink (UNVERIFIED, 18732:33155). */
-  --portal-raw-red-signal: #f20000;
   /* Danger fill and stroke (877:4212, 878:7066, 1038:7836) and its soft status text (877:4312). */
   --portal-raw-danger: #a22a20;
   --portal-raw-danger-soft: #cc8a84;
@@ -72,13 +89,15 @@
   --portal-raw-highlight-5: rgb(255 255 255 / 0.05);
   /* Light's workspace frame shadow ink (16292:23801): a navy at .1. */
   --portal-raw-shadow-navy-10: rgb(18 20 38 / 0.1);
-  /* The ink ladder (LANGUAGE §1.1): Figma's light/2, 5, 10, 40 plus the page steps 3, 4, 8, 14, 22, 28.
+  /* The ink ladder (LANGUAGE §1.1): Figma's light/2, 5, 10, 40 plus the page steps 3, 4, 8, 14, 22, 28
+     and the rail's 7 (hover) and 60 (rest ink).
      No other neutral alpha belongs to the language; the off-ladder steps still in use are listed in
      color.css and the "Still to unify" table. */
   --portal-raw-ink-2: color-mix(in srgb, var(--ui-base) 2%, transparent);
   --portal-raw-ink-3: color-mix(in srgb, var(--ui-base) 3%, transparent);
   --portal-raw-ink-4: color-mix(in srgb, var(--ui-base) 4%, transparent);
   --portal-raw-ink-5: color-mix(in srgb, var(--ui-base) 5%, transparent);
+  --portal-raw-ink-7: color-mix(in srgb, var(--ui-base) 7%, transparent);
   --portal-raw-ink-8: color-mix(in srgb, var(--ui-base) 8%, transparent);
   --portal-raw-ink-10: color-mix(in srgb, var(--ui-base) 10%, transparent);
   --portal-raw-ink-14: color-mix(in srgb, var(--ui-base) 14%, transparent);
@@ -86,6 +105,7 @@
   --portal-raw-ink-22: color-mix(in srgb, var(--ui-base) 22%, transparent);
   --portal-raw-ink-28: color-mix(in srgb, var(--ui-base) 28%, transparent);
   --portal-raw-ink-40: color-mix(in srgb, var(--ui-base) 40%, transparent);
+  --portal-raw-ink-60: color-mix(in srgb, var(--ui-base) 60%, transparent);
   /* Brand tints, in the accent: row selection 8, info banner 10, light brand selection 12, dark brand
      selection 25, info banner stroke 60. */
   --portal-raw-brand-8: color-mix(in srgb, var(--portal-raw-accent) 8%, transparent);

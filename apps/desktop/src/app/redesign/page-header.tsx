@@ -1,10 +1,21 @@
 import './portal-page-header.css'
 
-import { type ComponentProps, type KeyboardEvent, type ReactNode, useRef } from 'react'
+import { useStore } from '@nanostores/react'
+import {
+  type ComponentProps,
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState
+} from 'react'
 
+import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
+import { TitlebarIcon } from '@/app/shell/titlebar-icon'
+import { Button } from '@/components/ui/button'
 import { tabMetaContent } from '@/components/ui/tab-dropdown'
+import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
-
 // The redesign's one page header (DESIGN.md › Page header): every routed page with a title and/or
 // tabs renders it, so the H1, its description, the actions and the tab bar sit at the same place on
 // every page. Geometry is token-driven (tokens/space.css `--portal-page-*`); the page's own column
@@ -63,6 +74,107 @@ export function PageHeader({
       {tabs}
     </header>
   )
+}
+
+interface PageStickyBarProps extends Omit<ComponentProps<'div'>, 'title'> {
+  /** The compact page name: the bar shows it once the big title has scrolled out of view. */
+  title?: ReactNode
+  /** The compact name is visible (the page's H1 has left the top of its scroller). */
+  showTitle?: boolean
+  /** A `PageTabs` row (or another one-row control) at the bar's start. */
+  tabs?: ReactNode
+  /** Search, filters and the like, kept reachable while the page scrolls. */
+  children?: ReactNode
+}
+
+/**
+ * The one slim bar a scrolling page keeps at its top (DESIGN.md › Page header): the compact page
+ * name once the H1 has gone, the tabs, and the search/filter controls. It is opaque and sits above
+ * the scrolling content, so everything enters under its hairline instead of being clipped by a
+ * pinned header block. `position: sticky` (portal-page-header.css) needs the page's single scroller
+ * and no `backdrop-filter`: the fill is the page surface.
+ */
+export function PageStickyBar({
+  children,
+  className,
+  showTitle = false,
+  tabs,
+  title,
+  ...props
+}: PageStickyBarProps) {
+  const { t } = useI18n()
+  const navOpen = useStore($openSheet) === 'nav'
+
+  return (
+    <div
+      className={cn('portal-page-sticky-bar', className)}
+      data-slot="page-sticky-bar"
+      data-title-visible={showTitle ? '' : undefined}
+      {...props}
+    >
+      <div className="portal-page-sticky-row">
+        <Button
+          aria-expanded={navOpen}
+          aria-label={navOpen ? t.titlebar.hideSidebar : t.titlebar.showSidebar}
+          className="portal-chrome-button shrink-0 sm:hidden"
+          data-slot="page-nav-toggle"
+          onClick={() => toggleShellSheet('nav')}
+          size="icon-titlebar"
+          type="button"
+          variant="ghost"
+        >
+          <TitlebarIcon name={navOpen ? 'layout-sidebar-left' : 'layout-sidebar-left-off'} />
+        </Button>
+        {title !== undefined && (
+          <span aria-hidden className="portal-page-sticky-name" data-slot="page-sticky-name">
+            {title}
+          </span>
+        )}
+        {tabs}
+        {children ? <div className="portal-page-sticky-controls">{children}</div> : null}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * A zero-height marker the caller places where the page's title block ends. `usePageStickyTitle`
+ * watches it inside the page's scroller and reports when it has left the top: from then on the
+ * sticky bar carries the compact page name.
+ */
+export function PageHeaderSentinel({ className, ...props }: ComponentProps<'div'>) {
+  return (
+    <div
+      aria-hidden
+      className={cn('portal-page-header-sentinel', className)}
+      data-slot="page-header-sentinel"
+      {...props}
+    />
+  )
+}
+
+/** Whether the page header sentinel has scrolled out of its scroller's top edge. A browser without
+ *  IntersectionObserver keeps the bar name hidden (the H1 is still the page's name). Both nodes are
+ *  callback-ref state, so the observer is installed as soon as the scroller and sentinel exist. */
+export function usePageStickyTitle(root: HTMLElement | null, sentinel: HTMLElement | null): boolean {
+  const [collapsed, setCollapsed] = useState(false)
+
+  useEffect(() => {
+    if (!root || !sentinel || typeof IntersectionObserver === 'undefined') {
+      return
+    }
+
+    const observer = new IntersectionObserver(
+      entries => setCollapsed(entries.some(entry => !entry.isIntersecting)),
+      { root }
+    )
+
+    observer.observe(sentinel)
+
+    return () => observer.disconnect()
+  }, [root, sentinel])
+
+  return collapsed
 }
 
 export interface PageTab {

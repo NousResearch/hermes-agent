@@ -128,6 +128,53 @@ def test_present_reference_link_not_flagged(tmp_path):
     assert "dangling-reference" not in _rules(findings)
 
 
+def test_dangling_reference_ignores_urls_absolute_paths_and_suffix_segments(tmp_path):
+    """Regression for #161939: external paths, URLs, and compound segment names are not skill refs."""
+    skill_dir = tmp_path / "my-skill"
+    skill_dir.mkdir()
+    content = (
+        CLEAN
+        + "\n- macOS config: `/Library/Preferences/com.apple.TimeMachine.plist`\n"
+        + "- System template: `/usr/local/share/templates/service.conf`\n"
+        + "- Flag path: `--config=/etc/templates/app.yaml`\n"
+        + "- Home paths: `~/.hermes/skills/other/references/routing.md` and `~alice/assets/logo.png`\n"
+        + "- Windows paths: `C:/Users/me/templates/foo.yaml`, `C:\\Users\\me\\references/foo.md`, `\\\\server\\share\\assets/logo.png`\n"
+        + "- URLs: https://developers.cloudflare.com/workers/static-assets/migration-guides/v2\n"
+        + "  https://example.com/references/doc.md\n"
+        + "  https://example.com/search?ref=assets/img.png\n"
+        + "  <https://example.com/templates/form.html>\n"
+        + "  file:///var/data/assets/logo.png\n"
+        + "  //cdn.example.com/assets/logo.png\n"
+        + "- Compound relative segments: `Preferences/foo.plist`, `static-assets/logo.png`, `my_templates/a.yaml`, `app.templates/x.yaml`\n"
+    )
+    findings = lint_content(content, skill_dir=skill_dir)
+    assert [f for f in findings if f.rule == "dangling-reference"] == []
+
+
+def test_dangling_reference_still_flags_skill_relative_prefixes(tmp_path):
+    """Skill-relative paths with ./, placeholder, or flag prefixes still warn when missing."""
+    skill_dir = tmp_path / "my-skill"
+    skill_dir.mkdir()
+    refs = (
+        ("references/bare.md", "See `references/bare.md`."),
+        ("references/dot.md", "See `./references/dot.md`."),
+        ("references/sub.md", "See `qa/references/sub.md`."),
+        ("assets/music/cue.mp3", "Play `<skill-dir>/assets/music/cue.mp3`."),
+        ("templates/flag.yaml", "Run `--template=templates/flag.yaml`."),
+    )
+    content = CLEAN + "\n" + "\n".join(line for _, line in refs) + "\n"
+    findings = [f for f in lint_content(content, skill_dir=skill_dir) if f.rule == "dangling-reference"]
+    messages = "\n".join(f.message for f in findings)
+    for rel, _ in refs:
+        assert rel in messages
+
+    for rel, _ in refs:
+        target = skill_dir / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("ok")
+    assert [f for f in lint_content(content, skill_dir=skill_dir) if f.rule == "dangling-reference"] == []
+
+
 def test_posix_primitive_without_platforms_warns(tmp_path):
     skill_dir = tmp_path / "my-skill"
     (skill_dir / "scripts").mkdir(parents=True)

@@ -65,6 +65,11 @@ _MAX_REFERENCE_FILES = 60
 # this budget is ~3x that (bundled skills average ~20k chars). The hard cap in skill_manager_tool
 # (100k) is a safety stop, not a target — agent-authored skills grew to sit right under it.
 _BODY_SOFT_BUDGET_CHARS = 24_000
+# Token delimiters that bound the prefix before a (references|templates|assets)/ match.
+# `>` is excluded so placeholder prefixes like `<skill-dir>/assets/...` stay intact.
+_REF_TOKEN_DELIMS = frozenset(" \t\n\r`\"'()[]|<")
+_HOME_PREFIX_RE = re.compile(r"^~[\w.-]*[/\\]")
+_WINDOWS_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:[/\\]")
 
 ERROR = "error"
 WARNING = "warning"
@@ -89,6 +94,29 @@ def _warn(rule: str, message: str) -> LintFinding:
 def _strip_code_blocks(body: str) -> str:
     """Remove fenced code blocks so prose-only checks don't fire on examples."""
     return re.sub(r"```.*?```", "", body, flags=re.DOTALL)
+
+
+def _is_skill_relative_ref(body: str, start: int) -> bool:
+    """Return True when a ``(references|templates|assets)/...`` match at *start* can be skill-relative.
+
+    Rejects mid-segment suffix matches (``Preferences/``, ``static-assets/``), URLs
+    (``https://...``, ``file:///...``), and absolute or home paths (``/...``, ``~/...``, ``C:/...``).
+    """
+    if start > 0 and (body[start - 1].isalnum() or body[start - 1] in "_-."):
+        return False
+    begin = start
+    while begin > 0 and body[begin - 1] not in _REF_TOKEN_DELIMS:
+        begin -= 1
+    prefix = body[begin:start]
+    if not prefix:
+        return True
+    if "://" in prefix:
+        return False
+    if "=" in prefix:
+        prefix = prefix.rsplit("=", 1)[1]
+    if prefix.startswith(("/", "\\")):
+        return False
+    return not (_HOME_PREFIX_RE.match(prefix) or _WINDOWS_DRIVE_PREFIX_RE.match(prefix))
 
 
 def _check_frontmatter(frontmatter: dict[str, Any], skill_dir: Optional[Path]) -> Iterator[LintFinding]:
@@ -164,6 +192,8 @@ def _check_body(body: str, skill_dir: Optional[Path]) -> Iterator[LintFinding]:
     # `scripts/` is excluded because dev skills legitimately cite repo-root scripts.
     seen: set[str] = set()
     for match in re.finditer(r"(references|templates|assets)/[\w./-]+", body):
+        if not _is_skill_relative_ref(body, match.start()):
+            continue
         rel = match.group(0)
         if rel in seen or "*" in rel or rel.endswith("/"):  # dupes, placeholders, globs
             continue

@@ -1,5 +1,7 @@
+import { syntaxTree } from '@codemirror/language'
+import { EditorView } from '@codemirror/view'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 
 import type { Run, Workflow } from '@hermes/shared/workflows/model'
@@ -295,6 +297,49 @@ it('expands the same script editor and restores the inspector on Escape', async 
     expect(panel.show).toHaveBeenCalledOnce()
     expect(screen.getByLabelText('Script source')).toBe(editor)
     expect(screen.getByRole('button', { name: 'Full-screen script editor' })).toBe(document.activeElement)
+  } finally {
+    view.unmount()
+    query.clear()
+  }
+})
+
+it('highlights a Markdown prompt and preserves edits across full screen and workflow undo', async () => {
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  request.mockClear()
+  request.mockImplementation(async ({ method, body }) => method === 'PUT' ? body : [])
+  const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
+  try {
+    fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add Agent step' }))
+    const panel = screen.getByRole<HTMLDialogElement>('dialog', { name: 'Prompt editor' })
+    panel.close = vi.fn(() => { panel.open = false })
+    panel.showModal = vi.fn(() => { panel.open = true })
+    panel.show = vi.fn(() => { panel.open = true })
+
+    const prompt = '# Review jobs\n\nUse `score` and [the tracker](https://example.com).'
+    const input = await screen.findByRole('textbox', { name: 'Prompt' })
+    const editor = EditorView.findFromDOM(input.closest<HTMLElement>('.cm-editor')!)!
+    fireEvent.click(screen.getByRole('button', { name: 'Full-screen prompt editor' }))
+    expect(panel.showModal).toHaveBeenCalledOnce()
+    act(() => { editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: prompt } }) })
+    await waitFor(() => expect(syntaxTree(editor.state).toString()).toContain('ATXHeading1'))
+    expect(within(input).getByText('Review jobs', { exact: false, selector: 'span' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Exit full-screen prompt editor' }))
+    expect(screen.getByRole('textbox', { name: 'Prompt' })).toBe(input)
+    expect(editor.state.doc.toString()).toBe(prompt)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(screen.getByRole('textbox', { name: 'Prompt' }).textContent).not.toContain('Review jobs')
+    fireEvent.click(screen.getByRole('button', { name: 'Redo' }))
+    expect(screen.getByRole('textbox', { name: 'Prompt' }).textContent).toContain('Review jobs')
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      method: 'PUT',
+      body: expect.objectContaining({ scenario: expect.objectContaining({
+        steps: expect.arrayContaining([expect.objectContaining({ kind: 'agent',
+          config: expect.objectContaining({ prompt }) })]),
+      }) }),
+    })))
   } finally {
     view.unmount()
     query.clear()

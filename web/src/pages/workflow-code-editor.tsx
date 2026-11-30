@@ -1,7 +1,8 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { javascript } from "@codemirror/lang-javascript";
-import { python } from "@codemirror/lang-python";
-import { bracketMatching, indentOnInput } from "@codemirror/language";
+import { javascript, javascriptLanguage } from "@codemirror/lang-javascript";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { python, pythonLanguage } from "@codemirror/lang-python";
+import { bracketMatching, indentOnInput, type Language } from "@codemirror/language";
 import { Compartment, EditorState, Prec } from "@codemirror/state";
 import { drawSelection, EditorView, keymap, lineNumbers } from "@codemirror/view";
 import { readableOn } from "@hermes/shared/color";
@@ -13,6 +14,10 @@ import { useTheme } from "@/themes";
 
 const darkInk = "#24292f";
 const lightInk = "#e6edf3";
+const fencedLanguages = new Map<string, Language>([
+  ["python", pythonLanguage], ["py", pythonLanguage],
+  ["javascript", javascriptLanguage], ["js", javascriptLanguage],
+]);
 const layout = EditorView.theme({
   "&": { height: "100%", minWidth: "0", fontSize: ".875rem" },
   ".cm-scroller": {
@@ -29,9 +34,20 @@ const layout = EditorView.theme({
   },
 });
 
+/** Use a Markdown grammar for prose and reuse the script grammars for fenced examples. */
+function languageFor(filePath: string) {
+  if (/\.(md|markdown)$/i.test(filePath)) {
+    return markdown({
+      base: markdownLanguage,
+      codeLanguages: info => fencedLanguages.get(info.toLowerCase()) ?? null,
+    });
+  }
+  return filePath.endsWith(".js") ? javascript() : python();
+}
+
 /** Mount a code buffer that the workflow draft can reset by changing its React key. */
 export const WorkflowCodeEditor: WorkflowHost["CodeEditor"] = ({
-  ariaLabel, autoFocus, disabled = false, filePath, initialValue, onChange, onSave,
+  ariaLabel, autoFocus, disabled = false, filePath, framed = false, initialValue, onChange, onSave,
 }) => {
   const { theme } = useTheme();
   const dark = readableOn(theme.palette.background.hex, [lightInk, darkInk]) === lightInk;
@@ -39,7 +55,7 @@ export const WorkflowCodeEditor: WorkflowHost["CodeEditor"] = ({
   const editor = useRef<EditorView | null>(null);
   const callbacks = useRef({ onChange, onSave, disabled });
   const [initial] = useState(() => ({
-    ariaLabel, autoFocus, filePath, initialValue, dark, disabled,
+    ariaLabel, autoFocus, filePath, framed, initialValue, dark, disabled,
     palette: new Compartment(), readOnly: new Compartment(),
   }));
 
@@ -53,12 +69,13 @@ export const WorkflowCodeEditor: WorkflowHost["CodeEditor"] = ({
       parent: host.current,
       doc: initial.initialValue,
       extensions: [
-        initial.filePath.endsWith(".js") ? javascript() : python(),
+        languageFor(initial.filePath),
         initial.palette.of(githubEditorTheme(initial.dark)),
         initial.readOnly.of(EditorState.readOnly.of(initial.disabled)),
         EditorView.contentAttributes.of({ "aria-label": initial.ariaLabel, spellcheck: "false" }),
         EditorState.tabSize.of(4),
-        lineNumbers(), history(), drawSelection(), bracketMatching(), indentOnInput(), layout,
+        initial.framed ? EditorView.lineWrapping : lineNumbers(),
+        history(), drawSelection(), bracketMatching(), indentOnInput(), layout,
         keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
         Prec.highest(keymap.of([{
           key: "Mod-s",

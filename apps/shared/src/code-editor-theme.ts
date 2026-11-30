@@ -70,6 +70,8 @@ function makeHighlightStyle(p: GithubPalette): HighlightStyle {
     { color: p.comment, tag: [t.meta, t.processingInstruction] },
     { color: p.constant, tag: [t.link, t.url], textDecoration: 'underline' },
     { color: p.constant, fontWeight: 'bold', tag: [t.heading] },
+    { color: p.string, tag: [t.monospace] },
+    { color: p.comment, fontStyle: 'italic', tag: [t.quote] },
     { fontWeight: 'bold', tag: [t.strong] },
     { fontStyle: 'italic', tag: [t.emphasis] },
     { color: p.keyword, tag: [t.deleted, t.invalid] }

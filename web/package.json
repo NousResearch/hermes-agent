@@ -20,6 +20,7 @@
   "dependencies": {
     "@codemirror/commands": "6.11.1",
     "@codemirror/lang-javascript": "6.2.5",
+    "@codemirror/lang-markdown": "6.5.2",
     "@codemirror/lang-python": "6.2.1",
     "@codemirror/language": "6.13.1",
     "@codemirror/state": "6.7.6",

@@ -750,6 +750,9 @@ importers:
       '@codemirror/lang-javascript':
         specifier: 6.2.5
         version: 6.2.5
+      '@codemirror/lang-markdown':
+        specifier: 6.5.2
+        version: 6.5.2
       '@codemirror/lang-python':
         specifier: 6.2.1
         version: 6.2.1

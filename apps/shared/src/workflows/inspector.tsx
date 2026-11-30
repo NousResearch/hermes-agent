@@ -111,7 +111,8 @@ export function Inspector({ step, triggerSettings, connection, profile, edges, e
       sourceRevision={sourceRevision} />,
     if: () => <Condition predicate={config} change={predicate => change({ ...config, ...predicate })} options={options} />,
     switch: () => <Cases cases={config.cases ?? []} change={cases => change({ ...config, cases })} options={options} />,
-    agent: () => <AgentSettings config={config} change={change} connection={connection} owner={profile} />,
+    agent: () => <AgentSettings config={config} change={change} connection={connection} owner={profile}
+      busy={busy} save={save} sourceRevision={sourceRevision} />,
     loop: () => <>
       <DataPath label="Array path" value={config.path ?? ''} change={path => change({ ...config, path })} options={options} />
       <label>Maximum items<Input type="number" min={1} max={100} value={config.max_items ?? 100}

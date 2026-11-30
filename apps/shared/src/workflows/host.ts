@@ -33,7 +33,7 @@ export interface WorkflowHost {
   Tip: ComponentType<{ label: string; children: ReactNode }>
   Combobox: ComponentType<{ id: string; value: string; placeholder: string; onChange: (value: string) => void
     browseOnFocus: boolean; options: readonly string[]; renderOption: (value: string) => ReactNode }>
-  CodeEditor: ComponentType<{ ariaLabel: string; autoFocus: boolean; filePath: string; initialValue: string
+  CodeEditor: ComponentType<{ ariaLabel: string; autoFocus: boolean; filePath: string; initialValue: string; framed?: boolean
     disabled: boolean; onChange: (value: string) => void; onSave?: () => void }>
 }
 

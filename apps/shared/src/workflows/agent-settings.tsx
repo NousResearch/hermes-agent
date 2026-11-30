@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import type { ModelOptionsResult } from '@hermes/shared'
 
+import { ExpandableEditor } from './expandable-editor'
 import { useWorkflowHost } from './host'
 
 import type { StepConfig } from './model'
@@ -10,11 +11,14 @@ interface AgentSettingsProps {
   change: (config: StepConfig) => void
   connection: string
   owner: string
+  busy: boolean
+  save: () => void
+  sourceRevision: number
 }
 
 /** Fetch the model catalog for the target profile and apply a session-only selection. */
-export function AgentSettings({ config, change, connection, owner }: AgentSettingsProps) {
-  const { api, Textarea, Select } = useWorkflowHost()
+export function AgentSettings({ config, change, connection, owner, busy, save, sourceRevision }: AgentSettingsProps) {
+  const { api, CodeEditor, Select } = useWorkflowHost()
   const target = config.profile || owner
   const profiles = useQuery<{ profiles: { name: string }[] }>({
     queryKey: ['workflows', connection, owner, 'agent-profiles'],
@@ -52,9 +56,10 @@ export function AgentSettings({ config, change, connection, owner }: AgentSettin
     </div>
     {catalog.isPending && <small role="status">Loading models…</small>}
     {catalog.error && <p role="alert">{catalog.error.message}</p>}
-    <label>Prompt
-      <Textarea className="workflows-agent-prompt" rows={12} value={config.prompt ?? ''}
-        onChange={event => change({ ...config, prompt: event.target.value })} />
-    </label>
+    <ExpandableEditor label="Prompt editor" title={config.title || 'Prompt editor'} controls={<span>Prompt</span>}>
+      <CodeEditor key={sourceRevision} ariaLabel="Prompt" autoFocus={false} framed filePath="prompt.md"
+        initialValue={config.prompt ?? ''} disabled={busy}
+        onChange={prompt => change({ ...config, prompt })} onSave={busy ? undefined : save} />
+    </ExpandableEditor>
   </>
 }

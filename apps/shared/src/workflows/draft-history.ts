@@ -52,11 +52,11 @@ function record(state: DraftHistory, action: Extract<HistoryAction, { type: 'edi
   return { ...state, draft, past, future: [], typing }
 }
 
-/** Identify restores that must refresh the embedded code editor's own buffer. */
-function scriptChanged(previous: Workflow, restored: Workflow): boolean {
-  const scripts = new Map(previous.scenario.steps.filter(step => step.kind === 'script')
-    .map(step => [step.id, step.config.source]))
-  return restored.scenario.steps.some(step => step.kind === 'script' && scripts.get(step.id) !== step.config.source)
+/** Identify restores that must refresh an embedded editor's own text buffer. */
+function editorSourceChanged(previous: Workflow, restored: Workflow): boolean {
+  const source = (step: Step) => step.kind === 'script' ? step.config.source : step.kind === 'agent' ? step.config.prompt : undefined
+  const texts = new Map(previous.scenario.steps.map(step => [step.id, source(step)]))
+  return restored.scenario.steps.some(step => texts.get(step.id) !== source(step))
 }
 
 /** Move between drafts while keeping the saved checkpoint independent from history. */
@@ -70,7 +70,7 @@ function restore(state: DraftHistory, undo: boolean): DraftHistory {
     past: undo ? from.slice(0, -1) : [...state.past, previous],
     future: undo ? [...state.future, previous] : from.slice(0, -1),
     frameRevision: state.frameRevision + Number(Boolean(next.reframe)),
-    sourceRevision: state.sourceRevision + Number(scriptChanged(previous.draft, next.draft))
+    sourceRevision: state.sourceRevision + Number(editorSourceChanged(previous.draft, next.draft))
   }
 }
 

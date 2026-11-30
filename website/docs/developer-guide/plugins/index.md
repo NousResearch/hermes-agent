@@ -470,7 +470,7 @@ This tells Hermes: "I'm a plugin called calculator, I provide tools and hooks." 
 
 List every tool your `register()` registers in `provides_tools`. The field does **not** decide whether a user-installed plugin's tools load: once the plugin is enabled, everything `register()` registers is available, declared or not. What it does drive:
 
-- **`hermes plugins validate`**: the "declared tools" check fails when the registered tools don't match the list, which blocks catalog admission.
+- **`hermes plugins validate`**: the "declared tools" check fails when the registered tools don't match the list, which blocks catalog admission. The "built-in tool collisions" check fails a declared or registered name core already ships, with one exception: a `kind: platform` plugin named after a platform core still bundles may declare that platform's own tools (the extras in its `hermes-<platform>` toolset, never the shared core tools) as long as it does not register them on that core. That lets one manifest serve a core that ships the platform (the plugin stands down) and the core that drops it.
 - **Catalog listing**: the "N tools" chips and tool-name search in the catalog and the dashboard/Desktop Plugins page.
 - **Dashboard auth hint**: only declared tools' availability checks are used to show "needs auth" and the `hermes auth <name>` command.
 - **Bundled `kind: platform` plugins only**: the field is the switch that loads `tools.py` in CLI/TUI sessions while the adapter stays deferred. See [Outbound client tools](../adding-platform-adapters.md#outbound-client-tools-provides_tools).
@@ -738,7 +738,7 @@ this Hermes understands still loads with a warning.
 | `python_dependencies` | list of str | Declared Python requirements (e.g. `"requests>=2.0,<3"`). Installation requests consent; enabling admits the candidate through PM with the existing core, extras, and enabled-plugin union. Successful preparation publishes the environment and configuration transactionally; failure preserves the previous selection and enabled set. Declining leaves the installed plugin disabled. Pin upper bounds. |
 | `python_runtime` | str | `external` — the plugin manages its own interpreter/venv (sidecar pattern); Hermes installs nothing and leaves any `pyproject.toml` alone. |
 | `config_schema` | mapping | JSON-schema-ish description of keys under `plugins.entries.<id>.settings`: `api_url: {type: str, default: "", description: "...", required: false}`. Validated at load; mismatches log actionable warnings naming the key and expected type — never load failures. Types: `str`, `int`, `float`, `bool`, `list`, `dict` (plus JSON-schema aliases) and `secret`. Also drives the settings form in the Desktop Plugins tab — see [Settings form in the Desktop](#settings-form-in-the-desktop). |
-| `config_keys` | list | Dotted paths in Hermes' own config sections that your code reads (e.g. `memory.retaindb`). Each path covers itself and everything below it, so `hermes config get/set` recognizes those keys instead of warning "not a recognized config key", but only while the plugin is active (enabled, or the selected `memory.provider`). A path must be at least two segments deep, and paths Hermes already defines are ignored, so a declaration never hides a typo elsewhere in the section. Settings for your plugin alone belong in `config_schema`; use this only for a core section your plugin reads. Portable `plugin.json` packages put it under `extensions."com.nousresearch.hermes".config_keys`. |
+| `config_keys` | list | Dotted paths in Hermes' own config sections that your code reads (e.g. `memory.mem0`). Each path covers itself and everything below it, so `hermes config get/set` recognizes those keys instead of warning "not a recognized config key", but only while the plugin is active (enabled, or the selected `memory.provider`). A path must be at least two segments deep, and paths Hermes already defines are ignored, so a declaration never hides a typo elsewhere in the section. Settings for your plugin alone belong in `config_schema`; use this only for a core section your plugin reads. Portable `plugin.json` packages put it under `extensions."com.nousresearch.hermes".config_keys`. |
 | `license` | str | SPDX-style license id (e.g. `MIT`). |
 | `homepage` | str | Project URL. |
 | `tags` | list of str | Free-form discovery tags (e.g. `[gateway, telegram]`). |
@@ -1053,7 +1053,7 @@ def register(ctx):
 
 **What `register()` does:**
 - Called exactly once at startup
-- `ctx.register_tool()` puts your tool in the registry — the model sees it immediately
+- `ctx.register_tool()` puts your tool in the registry — the model sees it immediately. A plugin toolset is on for every platform until the user saves a choice in `hermes tools`; pass `default_platforms=("feishu",)` for a tool that only works on some platforms, so its toolset defaults on there and off elsewhere (a user who enables it elsewhere keeps it). The default is per toolset: it is scoped only when every tool in it sets `default_platforms` (to their union); one tool without it keeps the toolset on everywhere
 - `ctx.register_hook()` subscribes to lifecycle events
 - `ctx.register_cli_command()` registers a CLI subcommand (e.g. `hermes my-plugin <subcommand>`)
 - `ctx.register_command()` registers an in-session slash command (e.g. `/myplugin <args>` inside CLI / gateway chat) — see [Register slash commands](#register-slash-commands) below
@@ -1112,6 +1112,26 @@ Windows-safe namespace. Malformed existing state is reported and preserved.
 Config and state have different owners: settings are user-visible behavior in
 `config.yaml`, while state is plugin-owned runtime data under
 `<HERMES_HOME>/plugin-data/`. Neither API exposes another plugin's namespace.
+
+### Process-local expiry deadlines
+
+Use `hermes_time.deadline_clock()` for temporary token and cache lifetimes that
+must expire while the computer is asleep. It advances through system suspend
+on Linux, macOS and Windows. Where no supported native clock is available, it
+uses Python's monotonic clock. For example:
+
+```python
+from hermes_time import deadline_clock
+
+expires_at = deadline_clock() + ttl_seconds
+# On later cache reads:
+expired = deadline_clock() >= expires_at
+```
+
+Create and check each deadline with this same clock. Its epoch is unspecified:
+do not persist these values in `ctx.state` or compare them with `time.time()`
+or `time.monotonic()`. Existing execution-duration and watchdog clocks keep
+their own semantics.
 
 ### Settings form in the Desktop
 
@@ -1468,6 +1488,23 @@ from agent.retry_utils import parse_retry_after_seconds
 def wait_before_retry(response, fallback=5.0):
     seconds = parse_retry_after_seconds(response.headers)
     time.sleep(fallback if seconds is None else seconds)
+```
+
+### Price a main-endpoint call with the key Hermes uses
+
+Hermes prices a model on a custom OpenAI-compatible endpoint from that endpoint's `/models` list,
+and a keyed endpoint (LiteLLM, vLLM with `--api-key`) answers that list only with its key. A plugin
+that prices a call itself, such as an observability exporter, gets the same key Hermes' own pricing
+sends from `agent.aux_accounting.main_endpoint_pricing_key(base_url)`. It returns the key only when
+`base_url` is the configured main endpoint (`model.base_url`), so a saved key never goes to another
+host. It returns `None` when a credential source (`key_cmd`) owns that endpoint or when config cannot
+be read, so price without a key then. Call it per request: it reads the served profile's config.
+
+```python
+from agent.aux_accounting import main_endpoint_pricing_key
+
+def pricing_key(base_url):
+    return main_endpoint_pricing_key(base_url) or ""
 ```
 
 ### Send the Hermes User-Agent header
@@ -2086,13 +2123,14 @@ def register(ctx):
 
 After registration, users can type `/mystatus` in any session. The command appears in autocomplete, `/help` output, and the Telegram bot menu.
 
-**Signature:** `ctx.register_command(name: str, handler: Callable, description: str = "", args_hint: str = "")`
+**Signature:** `ctx.register_command(name: str, handler: Callable, description: str = "", args_hint: str = "", argument_mode: str | None = None, busy_policy: str | None = None)`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `name` | `str` | Command name without the leading slash (e.g. `"lcm"`, `"mystatus"`) |
 | `handler` | `Callable[[str], str \| None]` | Called with the raw argument string, plus any calling-session keywords it declares (see below). May also be `async`. |
 | `description` | `str` | Shown in `/help`, autocomplete, and Telegram bot menu |
+| `busy_policy` | `str \| None` | `"dispatch"` runs the command while the session's turn is still running, as built-in `/btw` does. By default the classic CLI holds a plugin command until the turn ends and a messaging chat treats it like a follow-up message. The TUI and Desktop already run every plugin command at once. A handler that opts in must return promptly and leave the running turn alone (start a [session fork](../plugin-llm-access.md#from-a-slash-command), post a status). On the classic CLI and messaging chats a `quick_commands` entry of the same name owns the name mid-turn as it does between turns, and waits for the turn. |
 
 **Key differences from `register_cli_command()`:**
 
@@ -2113,6 +2151,7 @@ After registration, users can type `/mystatus` in any session. The command appea
 | `session_key` | The routing key of the calling chat. |
 | `platform` | Where the command came from: `telegram`, `discord`, …, `local` (CLI/Desktop sessions owned by the gateway), `cli`, `tui`, `desktop`. |
 | `source` | The adapter-derived `gateway.session.SessionSource` (`user_id`, `chat_id`, `chat_type`, `thread_id`, …) when the gateway dispatched the command, else `None`. |
+| `side_question_token` | A lease on the calling session's live agent for [`ctx.side_question` / `ctx.fork_session`](../plugin-llm-access.md#from-a-slash-command), or `None` (no live agent yet, no consented plugin loaded). Only a handler that **names** it gets one (`**kwargs` alone does not), because issuing it captures the whole conversation. |
 
 Every surface passes them: messaging platforms, the classic CLI, the TUI and Desktop. Sync handlers run in the gateway executor and async handlers are awaited, as before.
 
@@ -2156,6 +2195,8 @@ A sync slash-command handler can ask the user who ran it to pick one option with
 | Telegram, Discord, Slack | A card with one button per choice (plus "Other") |
 | Other messaging platforms | A numbered list; the user replies with the number or the label |
 | Classic CLI, Ink TUI, Desktop | The clarify picker |
+
+A command running while the agent works (`busy_policy="dispatch"`) can ask while the agent's own `clarify` question is open. The classic CLI shows them one at a time, and each answer goes back to the one that asked it: the command's `clarify` request carries the `ask_owner` token its `slash.exec` sent, as `owner`.
 
 A choice is a string (the label and the value) or a dict `{"value", "label", "description"}`; the description is shown after the label. A typed value or label, in any case, also picks that choice. `ask_choice` returns `None` when the user cancels, types something that is not a choice, or lets the clarify timeout (`agent.clarify_timeout`) pass. It also returns `None` when nothing can ask: a hook, a cron job, an async handler (blocking would stall the event loop that delivers the answer). The handler then falls back to its text usage:
 
@@ -2526,7 +2567,6 @@ def register(ctx):
 | `slack` | `slack_bolt.AsyncApp` | `app.event()` / `app.action()` / `app.command()` |
 | `matrix` | Matrix client | event callbacks |
 | `teams` | Teams `App` | `on_message` / `on_card_action` decorators |
-| `dingtalk` | `DingTalkStreamClient` | `register_callback_handler` for other stream topics |
 | `feishu` | lark_oapi client | API calls; event routing |
 | `line`, `api_server`, `msgraph_webhook` | aiohttp `web.Application` | `router.add_get/post` — custom routes (wired before the router freezes) |
 | everything else (whatsapp, signal, irc, email, sms, ntfy, wecom, weixin, bluebubbles, yuanbao, ...) | `None` | connect-time hook; work through the `adapter` handle |

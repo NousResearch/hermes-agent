@@ -1,7 +1,7 @@
 """An unattended plugin install never lifts a ``plugins.disabled`` entry, also one written during its download.
 
 The default installer, the left-core migrator and the gateway-start catalog platform recovery all install
-through one seam (``left_core_migration._install_into``), whose enable step used to write the plugin into
+through one seam (``left_core_migration.migrate._install_into``), whose enable step used to write the plugin into
 ``plugins.enabled`` and purge it from ``plugins.disabled`` whatever the operator had put there while the
 clone ran. Real catalog install path (real clone of a local repo, real enable and config writes); only the
 https transport is redirected, and the "download" is held while the operator's disable lands.

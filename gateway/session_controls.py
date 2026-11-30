@@ -961,8 +961,8 @@ class AuthorityConnection:
         receipt = await self.authority.receipt(self.actor, ref, admission_id)
         # A transferred steer also reads started (as its receiving claim): only its own claim is stopped here;
         # the transfer is refused below and settles with that claim.
-        if receipt.status == 'started' and authority_persistence(self.authority).admissions.get(
-                admission_id=admission_id).status == 'started':
+        if receipt.status == 'started' and (await asyncio.to_thread(
+                authority_persistence(self.authority).admissions.get, admission_id=admission_id)).status == 'started':
             # Stopped in this RPC: an editor that exits right after its cancel never sends a follow-up
             # interrupt. A stale generation means the turn already settled.
             try:

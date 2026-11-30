@@ -947,7 +947,16 @@ async def reset_and_rehome_messages(runner, session_key, old_session_id):
     return entry, release
 
 
-async def admit_route_wake(runner, adapter, source, text, producer, metadata=None, *, request_id=None, replay=None):
+def route_wake_identity(runner, source, producer, request_id=None) -> str:
+    """The admission identity (its ``request_id``, and the admitted turn's ``message_id``) that
+    ``admit_route_wake`` gives a *producer* wake for ``source``'s route."""
+    import uuid
+    key = runner._session_key_for_source(source)
+    return json.dumps([producer, key, request_id or uuid.uuid4().hex], separators=(',', ':'))
+
+
+async def admit_route_wake(runner, adapter, source, text, producer, metadata=None, *, request_id=None, replay=None,
+                           heartbeat_session_id=None):
     """Commit a producer wake (Kanban push wake, /loop tick) for ``source``'s route into the
     authority FIFO, like heartbeats and process completions, instead of a classic turn that
     interrupts or races the admitted one. ``False`` when no authority serves the scope or the
@@ -964,8 +973,7 @@ async def admit_route_wake(runner, adapter, source, text, producer, metadata=Non
     entry = route_entry(authority, key) if authority is not None else None
     if authority is None or entry is None:
         return False
-    import uuid
-    identity = json.dumps([producer, key, request_id or uuid.uuid4().hex], separators=(',', ':'))
+    identity = route_wake_identity(runner, source, producer, request_id)
     if source.platform == Platform.LOCAL or detached_route_of(source):
         # A local route (or a conversation its chat moved past, answered by its app viewers) has no
         # messaging provenance to borrow: its wake rides local_automation_v1 on the live session's own
@@ -978,6 +986,7 @@ async def admit_route_wake(runner, adapter, source, text, producer, metadata=Non
                              message_id=identity, metadata={'gateway_session_key': key,
                                                             'gateway_session_id': entry.session_id,
                                                             **(metadata or {})})
+        event._heartbeat_session_id = heartbeat_session_id
         await authority.admit_automation(adapter, event, identity, replay=replay)
         return True
     from gateway.session_envelope import restore_native
@@ -991,5 +1000,7 @@ async def admit_route_wake(runner, adapter, source, text, producer, metadata=Non
                          message_id=identity, metadata={'gateway_session_key': key,
                                                         'gateway_session_id': entry.session_id,
                                                         **(metadata or {})})
+    # A heartbeat-form wake (``/loop … --later --forever``) delivers as quietly as a heartbeat did.
+    event._heartbeat_session_id = heartbeat_session_id
     await authority.admit_automation(adapter, event, identity, replay=replay)
     return True

@@ -304,9 +304,11 @@ def sender_may_see_activity(adapter: Any, event: Any) -> bool:
     # The handler's own gate runs under the scope its wrapper binds (``_standalone_scoped``: the launch
     # profile's once multi-profile hosting is active); ambient ``os.environ`` can differ from it then.
     launch_scope = getattr(runner, "_standalone_launch_scope", None)
+    muted = getattr(runner, "_mute_drops", None)
     try:
         with launch_scope() if callable(launch_scope) else contextlib.nullcontext():
-            verdict = bool(check(source))
+            # A /mute'd chat sees no typing or 👀 either: its message will be dropped too.
+            verdict = bool(check(source)) and not (callable(muted) and muted(event) is True)
     except Exception:
         logger.debug("Activity authorization probe failed; keeping typing/reactions", exc_info=True)
         verdict = True
@@ -732,7 +734,7 @@ def compile_mention_patterns(raw, *, log_prefix: str, platform_label: str | None
                              logger_: logging.Logger | None = None) -> list[re.Pattern]:
     """Compile regex wake-word/mention patterns from config or env values.
 
-    * **Config-style** (dingtalk, telegram): pass ``platform_label``. ``raw`` must be a
+    * **Config-style** (telegram): pass ``platform_label``. ``raw`` must be a
       list or string (else warn + ``[]``); non-string entries skipped; info log on load.
     * **Wakeword-style** (photon, bluebubbles): pass ``defaults``. ``raw`` may be None
       (defaults), a string (JSON list or comma/newline separated), a list, or a scalar.
@@ -783,7 +785,7 @@ def compile_mention_patterns(raw, *, log_prefix: str, platform_label: str | None
 # ─── Fence-Aware Markdown Chunking ───────────────────────────────────────────
 # Shared core for gateway/stream_consumer.py (``prefer_paragraphs=False, balance_fences=True``),
 # paragraph mode (``prefer_paragraphs=True, balance_fences=False``, derived from the Yuanbao adapter,
-# now a plugin) and weixin (``greedy_pack_blocks``).
+# now a plugin) and plugin adapters such as Weixin (``greedy_pack_blocks``).
 
 
 def text_has_unclosed_fence(text: str) -> bool:

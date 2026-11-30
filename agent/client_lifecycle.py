@@ -846,6 +846,21 @@ class ClientLifecycleMixin:
         self._apply_client_headers_for_base_url(str(self.base_url or ""))
         return self._replace_primary_openai_client(reason=f"{profile.name}_credential_{reason}")
 
+    def _token_is_another_pool_seat(self, token: str) -> bool:
+        """``resolve_anthropic_token`` answers with the pool's FIRST available seat, not the one this
+        agent leases: once a rotated-away seat's 401 bench runs out, adopting it would swap the live key
+        for the revoked one and undo the rotation (#138469). Read the store the resolver just read."""
+        leased = getattr(self, "_credential_pool_entry_id", None)
+        if getattr(self, "_credential_pool", None) is None or not leased:
+            return False
+        try:
+            from agent.credential_pool import load_pool
+            seats = load_pool("anthropic").entries()
+        except Exception:
+            logger.debug("Anthropic pool read for credential refresh failed", exc_info=True)
+            return False
+        return any(seat.id != leased and seat.runtime_api_key == token for seat in seats)
+
     def _try_refresh_anthropic_client_credentials(self) -> bool:
         # Only native Anthropic rotates OAuth tokens; other anthropic_messages providers (MiniMax, Alibaba, ...)
         # and Azure use static keys — a refresh would pick up the ~/.claude OAuth token and break auth.
@@ -871,7 +886,7 @@ class ClientLifecycleMixin:
             logger.debug("Anthropic credential refresh failed: %s", exc)
             return False
         new_token = new_token.strip() if isinstance(new_token, str) else ""
-        if not new_token or new_token == self._anthropic_api_key:
+        if not new_token or new_token == self._anthropic_api_key or self._token_is_another_pool_seat(new_token):
             return False
         with suppress(Exception):
             self._anthropic_client.close()

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import marshal
 import subprocess
 import sys
 import zipfile
@@ -85,13 +86,13 @@ def test_pack_lark_oapi_hpkg_is_deterministic_importable_and_audited_by_bytecode
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
     # bytecode._uncovered audits .hpkg members and catches missing/stale .pyc inside archives.
-    missing, unparseable = bytecode._uncovered(site)
+    missing, unparseable = bytecode._uncovered(site, Path(sys.executable))
     assert missing == [] and unparseable == 0
 
     broken = site / "broken.hpkg"
     with zipfile.ZipFile(broken, "w", compression=zipfile.ZIP_STORED) as zf:
         zf.writestr("demo/__init__.py", "X = 1\n")
-    missing_after, _ = bytecode._uncovered(site)
+    missing_after, _ = bytecode._uncovered(site, Path(sys.executable))
     assert any("broken.hpkg:demo/__init__.py" in str(item) for item in missing_after)
 
 
@@ -113,3 +114,52 @@ def test_pack_site_package_hpkg_fails_closed_on_native_or_data_files_or_missing_
     pyc.unlink()
     with pytest.raises(ValueError, match="bytecode|pyc"):
         hpkg_packages.pack_site_package_hpkg(site_unbaked, "lark_oapi", Path(sys.executable))
+
+
+_UNCHECKED_HEADER = importlib.util.MAGIC_NUMBER + (1).to_bytes(4, "little") + bytes(8)
+_CODE = marshal.dumps(compile("X = 1\n", "demo/__init__.py", "exec"))
+
+
+@pytest.mark.parametrize("pyc", [
+    pytest.param(_UNCHECKED_HEADER, id="header-only"),
+    pytest.param(bytes(4) + _UNCHECKED_HEADER[4:] + _CODE, id="wrong-magic"),
+    pytest.param(_UNCHECKED_HEADER[:4] + bytes(4) + _UNCHECKED_HEADER[8:] + _CODE, id="timestamp"),
+    pytest.param(_UNCHECKED_HEADER + marshal.dumps(("X", 1)), id="not-code"),
+])
+def test_bytecode_audit_reports_an_archived_pyc_the_staged_interpreter_cannot_load(tmp_path: Path, pyc: bytes):
+    """The bake's coverage gate judges an archived pyc the way zipimport will: the staged
+    interpreter's magic, the unchecked-hash flag and an unmarshalable code object."""
+    from scripts.bundles import bytecode
+
+    site = tmp_path / "site-packages"
+    site.mkdir()
+    for name, data in (("good", _UNCHECKED_HEADER + _CODE), ("bad", pyc)):
+        with zipfile.ZipFile(site / f"{name}.hpkg", "w") as zf:
+            zf.writestr("demo/__init__.py", "X = 1\n")
+            zf.writestr("demo/__init__.pyc", data)
+    missing, unparseable = bytecode._uncovered(site, Path(sys.executable))
+    assert missing == [Path(f"{site / 'bad.hpkg'}:demo/__init__.py")]
+    assert unparseable == 0
+
+
+def test_pack_refuses_a_broken_pyc_before_removing_the_loose_package(tmp_path: Path, monkeypatch):
+    """A pyc the staged interpreter can't load fails the pack while the loose package,
+    its metadata and the site's .pth are still as they were."""
+    from scripts.bundles import hpkg_packages
+
+    real = hpkg_packages._compile_deterministic_pycs
+
+    def header_only(*args):
+        compiled = real(*args)
+        pyc = compiled["lark_oapi/api/im/client.pyc"]
+        pyc.write_bytes(pyc.read_bytes()[:16])
+        return compiled
+
+    monkeypatch.setattr(hpkg_packages, "_compile_deterministic_pycs", header_only)
+    site = _make_baked_lark_site(tmp_path)
+    with pytest.raises(ValueError, match="lark_oapi/api/im/client.py"):
+        hpkg_packages.pack_site_package_hpkg(site, "lark_oapi", Path(sys.executable))
+    assert (site / "lark_oapi" / "api" / "im" / "client.py").is_file()
+    assert (site / "lark_oapi-1.7.5.dist-info" / "METADATA").is_file()
+    assert not (site / "lark_oapi.hpkg").exists()
+    assert not (site / hpkg_packages.HPKG_PTH_NAME).exists()

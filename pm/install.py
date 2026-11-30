@@ -1145,6 +1145,10 @@ def drift(*, include_venv: bool = True) -> dict[str, str]:
     during a partial update) are skipped, not fatal."""
     if not paths.facts_path().is_file() and not paths.runtime_facts_path().is_file():
         return {}
+    if nix_package() is not None:
+        # The package puts its pinned tools on PATH (runtimeDeps in nix/hermes-agent.nix) and its
+        # environment is its closure: a tool PM installed beside it is opt-in, never owed.
+        return {}
 
     problems: dict[str, str] = {}
     lockfile = _lockfile()

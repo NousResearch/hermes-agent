@@ -186,8 +186,9 @@ def test_a_plugin_update_follows_the_same_rule(client, tmp_path, monkeypatch, is
 def test_extras_are_checked_through_the_worker(client, tmp_path, monkeypatch, isolated_python):
     _nix_package(tmp_path, monkeypatch, isolated_python)
     (tmp_path / "home").mkdir()
-    with pytest.raises(InstallError, match="extra 'no-such-extra' \\(not built into this package\\)"):
+    with pytest.raises(InstallError, match="extra 'no-such-extra' \\(no such extra in this Hermes\\)") as caught:
         client.sync_venv(["no-such-extra"], explicit=True)
+    assert caught.value.remedy == "nothing was changed"  # no rebuild adds an extra Hermes does not declare
     assert client.venv_is_current() is True
     assert client.venv_is_current(extras=["no-such-extra"]) is False
     with pytest.raises(InstallError, match="part of its Nix package"):
@@ -246,6 +247,42 @@ def test_a_nix_package_owes_no_pm_tools_once_pm_has_installed_one(tmp_path, monk
     assert drift() == {}
 
 
+def test_pm_repair_on_a_nix_package_says_what_repairs_it(tmp_path, monkeypatch, isolated_python, capsys):
+    """The plugin loader tells a user with a missing dependency to run `hermes pm repair`."""
+    from pm import cli
+
+    _nix_package(tmp_path, monkeypatch, isolated_python)
+    assert cli.cmd_repair(None) == 1
+    assert "part of its Nix package" in capsys.readouterr().out
+
+
+def test_a_bare_pm_install_on_a_nix_package_fetches_none_of_the_packages_tools(tmp_path, monkeypatch, isolated_python):
+    """The wrapper already puts the pinned tools on PATH; fetching them again cost 1.5 GB and left a
+    standalone Python fact behind (#145208). Optional defaults (the browser) stay the user's choice."""
+    import argparse
+    from pm import cli
+    from pm.defaults import default_packages
+
+    _nix_package(tmp_path, monkeypatch, isolated_python)
+    monkeypatch.setenv("PATH", os.environ["PATH"])  # activate() rewrites it
+    fetched: list[str] = []
+    monkeypatch.setattr(cli, "_install_names", lambda names, **kwargs: fetched.extend(names) or 0)
+    monkeypatch.setattr(cli, "_install_python_environments", lambda extras, **kwargs: 0)
+    assert cli.cmd_install(argparse.Namespace(names=[], extra=None)) == 0
+    assert fetched == default_packages(cli._lockfile().names())
+
+
+def test_pm_doctor_on_a_nix_package_counts_the_packages_tools_as_present(tmp_path, monkeypatch, isolated_python,
+                                                                         capsys):
+    import argparse
+    from pm import cli
+
+    _nix_package(tmp_path, monkeypatch, isolated_python)
+    monkeypatch.setattr(cli, "_doctor_uv_cache", lambda **kwargs: 0)
+    assert cli.cmd_doctor(argparse.Namespace(repair=False)) == 0
+    assert "ripgrep: provided by the Nix package" in capsys.readouterr().out
+
+
 def test_a_nix_stamp_without_an_import_path_is_a_build_error(tmp_path, monkeypatch):
     from pm import nix_admission
 
@@ -286,7 +323,7 @@ def test_missing_reports_extras_against_the_installed_core(tmp_path, monkeypatch
     assert package.missing(["web"]) == []
     assert package.missing(["voice"]) == ["absent-dist>=2 (extra 'voice')"]
     assert package.missing(["all"]) == ["absent-dist>=2 (extra 'all')"]
-    assert package.missing(["unknown"]) == ["extra 'unknown' (not built into this package)"]
+    assert package.missing(["unknown"]) == ["extra 'unknown' (no such extra in this Hermes)"]
     plugin = tmp_path / "plugin"
     plugin.mkdir()
     (plugin / "plugin.yaml").write_text('name: plugin\npython_dependencies: ["odd-dist>=1", "present-dist>=2", '

@@ -706,7 +706,8 @@ class TestSecondaryStartupFailureRecovery:
     async def test_token_lock_held_by_own_predecessor_stays_queued(self, monkeypatch, tmp_path):
         """#131875: after a restart the old gateway of the SAME home may still hold a secondary's
         bot-token lock while it drains. That holder exits on its own, so the real lock path's
-        conflict keeps the secondary queued for reconnect instead of parking it fatal for good."""
+        conflict keeps the secondary queued for reconnect instead of parking it fatal for good,
+        and startup does not exit 78 over a primary conflict while that retry is pending."""
         from gateway.platforms.base import BasePlatformAdapter
 
         class _LockedDiscord(BasePlatformAdapter):
@@ -747,6 +748,11 @@ class TestSecondaryStartupFailureRecovery:
         assert not any(kw.get("platform_state") == "fatal" for _key, kw in statuses)
         bridge = list(runner._background_tasks)
         assert len(bridge) == 1
+        # Even when the primary's own platform lost to a FOREIGN holder (the exit-78 case), the
+        # queued secondary keeps the gateway up so the bridge can hand off once it runs.
+        runner._startup_ownership_conflict = True
+        assert runner._start_handle_no_connections(0, 2, [], ["telegram: held by 'other'"]) is False
+        assert getattr(runner, "_exit_code", None) is None
         bridge[0].cancel()
         with suppress(asyncio.CancelledError):
             await bridge[0]

@@ -717,6 +717,7 @@ class GatewaySecondaryReconnectMixin:
             _await_running_then_schedule(),
             name=f"secondary-startup-reconnect:{profile_name}:{platform.value}",
         ))
+        self._startup_secondary_retry_queued = True  # startup must stay up for the handoff (#131875)
         if adapter is not None:  # it owns its bot from the boot sweep on; the handoff passes the hold on
             self._hold_secondary_claims(profile_name, platform, bridge, self._adapter_claims(platform, adapter))
 

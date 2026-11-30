@@ -109,6 +109,8 @@ class GatewayStartupMixin:
     _startup_parked_platforms: bool = False
     # A startup platform failure was a live foreign token/profile holder (exit 78 when nothing else runs).
     _startup_ownership_conflict: bool = False
+    # A secondary-profile platform is queued to retry once the gateway runs: exiting 78 would strand it.
+    _startup_secondary_retry_queued: bool = False
 
     def _serving_state(self) -> str:
         return "degraded" if self._startup_parked_platforms else "running"
@@ -1448,7 +1450,7 @@ class GatewayStartupMixin:
                 )
             return False
         if startup_nonretryable_errors and not startup_retryable_errors:
-            if self._startup_ownership_conflict:
+            if self._startup_ownership_conflict and not self._startup_secondary_retry_queued:
                 # Another gateway owns a token/profile: staying up would be a second, deaf owner.
                 reason = "; ".join(startup_nonretryable_errors)
                 logger.error("Gateway hit a non-retryable startup conflict: %s", reason)
@@ -1697,7 +1699,7 @@ class GatewayStartupMixin:
         startup_nonretryable_errors: list[str] = []
         startup_retryable_errors: list[str] = []
         self._startup_parked_platforms = False  # fresh boot: no platform has failed yet
-        self._startup_ownership_conflict = False
+        self._startup_ownership_conflict = self._startup_secondary_retry_queued = False
         (
             _aborted, enabled_platform_count, _multiplex_skipped_platforms, _pending_connects
         ) = await self._start_prefilter_platforms()

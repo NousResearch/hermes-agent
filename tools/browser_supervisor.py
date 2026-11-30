@@ -373,13 +373,6 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         if loop is None or not loop.is_running():
             return _fail("supervisor loop is not running")
 
-        async def _attach(target_id: str) -> str:
-            attach = await self._cdp("Target.attachToTarget", {"targetId": target_id, "flatten": True}, timeout=timeout)
-            sid = attach["result"]["sessionId"]
-            await self._enable_page_domains(sid, timeout=timeout)
-            await self._install_dialog_bridge(sid)
-            return sid
-
         async def _focus() -> dict[str, Any]:
             from agent.vault_store import normalize_origin
             targets = (await self._cdp("Target.getTargets", timeout=timeout)).get("result", {}).get("targetInfos", [])
@@ -401,16 +394,30 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                 # than let the probe fall through to another session's tab on the same origin.
                 candidates, probe = own, None
             for target_id, url in candidates:
-                sid = await _attach(target_id)
-                if probe:
-                    probed = await self._cdp("Runtime.evaluate", {"expression": probe, "returnByValue": True},
-                                             session_id=sid, timeout=timeout)
-                    if not probed.get("result", {}).get("result", {}).get("value"):
-                        await self._cdp("Target.detachFromTarget", {"sessionId": sid}, timeout=timeout)
-                        continue
-                with self._state_lock:
-                    self._page_session_id = sid
-                return {"ok": True, "url": url, "session_id": sid}
+                sid = None
+                try:
+                    # A tab paused in JS (e.g. an unresolved dialog) must not
+                    # consume the entire scan deadline and hide later OTP tabs.
+                    attach = await self._cdp("Target.attachToTarget", {"targetId": target_id, "flatten": True},
+                                             timeout=min(timeout, 1.0))
+                    sid = attach["result"]["sessionId"]
+                    if probe:
+                        probed = await self._cdp("Runtime.evaluate", {"expression": probe, "returnByValue": True},
+                                                 session_id=sid, timeout=min(timeout, 1.0))
+                        if not probed.get("result", {}).get("result", {}).get("value"):
+                            continue
+                    await self._enable_page_domains(sid, timeout=timeout)
+                    await self._install_dialog_bridge(sid)
+                    with self._state_lock:
+                        self._page_session_id = sid
+                    selected, sid = sid, None  # retain the selected attachment
+                    return {"ok": True, "url": url, "session_id": selected}
+                except (TimeoutError, KeyError):
+                    continue
+                finally:
+                    if sid is not None:
+                        with contextlib.suppress(Exception):
+                            await self._cdp("Target.detachFromTarget", {"sessionId": sid}, timeout=min(timeout, 1.0))
             return _fail(f"no open page on {origin or 'any site'}" + (" with the expected form" if accept and candidates else ""))
 
         try:

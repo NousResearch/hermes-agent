@@ -1,41 +1,46 @@
-"""#146763: Windows service discovery must resolve whoami.exe/schtasks.exe from System32 before PATH tools."""
+"""Tests that Windows service tools in gateway_runtime_service resolve to System32."""
+
 import os
-import shutil
-from types import SimpleNamespace
+import subprocess
 import time
+from types import SimpleNamespace
 
-from hermes_cli import gateway_runtime_service as service
+from hermes_cli import gateway_runtime_service as grs
 
 
-def test_run_prepends_system32_ahead_of_msys_tools_on_path(tmp_path, monkeypatch):
-    system_root = tmp_path / "Windows"
-    sys32 = system_root / "System32"
-    sys32.mkdir(parents=True)
-    for exe in ("whoami.exe", "schtasks.exe"):
-        (sys32 / exe).write_text("", encoding="utf-8")
+def test_run_resolves_system32_exe_on_windows(tmp_path, monkeypatch):
+    sys32 = tmp_path / "System32"
+    sys32.mkdir()
+    whoami = sys32 / "whoami.exe"
+    whoami.write_text("", encoding="utf-8")
 
-    # Simulate bundled Git/MSYS2 usr/bin earlier on PATH shadowing whoami.exe.
-    msys_bin = tmp_path / "git" / "usr" / "bin"
-    msys_bin.mkdir(parents=True)
-    (msys_bin / "whoami.exe").write_text("", encoding="utf-8")
+    monkeypatch.setattr(grs.sys, "platform", "win32")
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
 
-    monkeypatch.setenv("SystemRoot", str(system_root))
-    monkeypatch.setenv("PATH", str(msys_bin) + os.pathsep + os.environ.get("PATH", ""))
-    monkeypatch.setattr(service.sys, "platform", "win32")
+    seen = {}
 
-    seen = []
+    def fake_run(argv, **kwargs):
+        seen["argv"] = list(argv)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    def fake_subprocess_run(argv, **kwargs):
-        seen.append((argv, kwargs.get("env", {}).get("PATH", "")))
-        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    grs._run(["whoami.exe", "/USER", "/FO", "CSV", "/NH"], time.monotonic() + 5)
 
-    monkeypatch.setattr(service.subprocess, "run", fake_subprocess_run)
+    assert seen["argv"][0] == os.path.join(str(tmp_path), "System32", "whoami.exe")
+    assert seen["argv"][1:] == ["/USER", "/FO", "CSV", "/NH"]
 
-    service._run(["whoami.exe", "/USER", "/FO", "CSV", "/NH"], time.monotonic() + 5, encoding=None)
-    service._run(["schtasks.exe", "/Query", "/FO", "CSV", "/NH"], time.monotonic() + 5, encoding=None)
 
-    assert len(seen) == 2
-    for expected_exe, (argv, child_path) in zip(("whoami.exe", "schtasks.exe"), seen):
-        assert argv[0] == expected_exe
-        assert child_path.startswith(str(sys32) + os.pathsep)
-        assert shutil.which(expected_exe, path=child_path).lower() == str(sys32 / expected_exe).lower()
+def test_run_falls_back_to_bare_exe_when_missing_in_system32(tmp_path, monkeypatch):
+    monkeypatch.setattr(grs.sys, "platform", "win32")
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+
+    seen = {}
+
+    def fake_run(argv, **kwargs):
+        seen["argv"] = list(argv)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    grs._run(["schtasks.exe", "/Query"], time.monotonic() + 5)
+
+    assert seen["argv"] == ["schtasks.exe", "/Query"]

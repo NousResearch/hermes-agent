@@ -75,26 +75,19 @@ class ExistingService:
 _WINDOWS_SYSTEM32_EXES = frozenset({"schtasks.exe", "whoami.exe"})
 
 
-def _windows_system32_env() -> dict[str, str] | None:
-    """Prepend SystemRoot\\System32 to PATH so bundled Git/MSYS2 tools cannot shadow whoami.exe/schtasks.exe."""
+def _windows_system32_exe(exe: str) -> str:
+    """Resolve Windows service tools to SystemRoot\\System32\\<exe> so bundled Git/MSYS2 tools cannot shadow them."""
     system_root = os.environ.get("SystemRoot") or os.environ.get("windir") or r"C:\Windows"
-    sys32 = os.path.join(system_root, "System32")
-    if not os.path.isdir(sys32):
-        return None
-    env = dict(os.environ)
-    env["PATH"] = sys32 + os.pathsep + env.get("PATH", "")
-    return env
+    candidate = os.path.join(system_root, "System32", exe)
+    return candidate if os.path.isfile(candidate) else exe
 
 
 def _run(argv: list[str] | tuple[str, ...], deadline: float, *, encoding: str | None = "utf-8"):
-    kwargs: dict = {}
     if sys.platform == "win32" and argv and argv[0] in _WINDOWS_SYSTEM32_EXES:
-        env = _windows_system32_env()
-        if env is not None:
-            kwargs["env"] = env
+        argv = [_windows_system32_exe(argv[0]), *argv[1:]]
     return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True,
                           text=encoding is not None, encoding=encoding, errors="strict" if encoding else None,
-                          creationflags=windows_hide_flags(), timeout=remaining(deadline), check=False, **kwargs)
+                          creationflags=windows_hide_flags(), timeout=remaining(deadline), check=False)
 
 
 def _verify_binding(verify, *args, **kwargs):

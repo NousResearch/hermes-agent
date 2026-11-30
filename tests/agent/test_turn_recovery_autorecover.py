@@ -135,13 +135,15 @@ def test_ladder_schedule_honours_retry_after_and_platform_stop_hint(monkeypatch)
         return min(base_delay * 2 ** (attempt - 1), max_delay)
     monkeypatch.setattr(retry_utils, "jittered_backoff", _recording_backoff)
 
+    from agent.error_classifier import FailoverReason
+
     plain = _Err(503, "down")
-    assert [ladder_wait_seconds(c, plain) for c in (1, 2, 3, 4, 5)] == [15, 30, 60, 60, 60]
+    assert [ladder_wait_seconds(c, plain, reason=FailoverReason.server_error) for c in (1, 2, 3, 4, 5)] == [15, 30, 60, 60, 60]
     assert calls[0] == (1, 15.0, 60.0)
-    assert ladder_wait_seconds(1, _Err(529, "Overloaded", {"Retry-After": "4"})) == 4
+    assert ladder_wait_seconds(1, _Err(529, "Overloaded", {"Retry-After": "4"}), reason=FailoverReason.overloaded) == 4
     # Past the 60 s cap the provider's own cooldown is honoured, up to 120 s.
-    assert ladder_wait_seconds(1, _Err(529, "Overloaded", {"Retry-After": "90"})) == 90
-    assert ladder_wait_seconds(1, _Err(529, "Overloaded", {"Retry-After": "900"})) == 120
+    assert ladder_wait_seconds(1, _Err(529, "Overloaded", {"Retry-After": "90"}), reason=FailoverReason.overloaded) == 90
+    assert ladder_wait_seconds(1, _Err(529, "Overloaded", {"Retry-After": "900"}), reason=FailoverReason.overloaded) == 120
 
     tg = _Agent(platform="telegram")
     _settle(tg, plain)
@@ -195,3 +197,13 @@ def test_usage_window_rate_limit_past_ladder_reach_stays_out():
     soon = ClassifiedError(reason=FailoverReason.rate_limit, status_code=429,
                            error_context={"reset_at": _time.time() + 90})
     assert ladder_eligible(agent, soon) is True
+
+    # Cutoff tracks the configured cycle count's un-jittered reach:
+    # default 5 cycles = 450 s -> 550 s reset stays out; 10 cycles = 1050 s -> 700 s reset parks.
+    mid = ClassifiedError(reason=FailoverReason.rate_limit, status_code=429,
+                          error_context={"reset_at": _time.time() + 550})
+    assert ladder_eligible(agent, mid) is False
+    long_ladder = _Agent(cycles=10)
+    longer = ClassifiedError(reason=FailoverReason.rate_limit, status_code=429,
+                             error_context={"reset_at": _time.time() + 700})
+    assert ladder_eligible(long_ladder, longer) is True

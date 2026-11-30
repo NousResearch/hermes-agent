@@ -30,9 +30,6 @@ _LADDER_CAP_S = 60.0
 # throttled key from being hammered back the moment it frees up.
 _RATE_LIMIT_BASE_DELAY_S = 30.0
 _RATE_LIMIT_CAP_S = 120.0
-# A usage-window rate limit whose reset lands far past the ladder's total reach cannot be waited
-# out by this path: 5 cycles at ≤120 s ≈ 10 min, so resets beyond that stay out.
-_WINDOW_RESET_MAX_S = 600.0
 # A provider that names its own cooldown knows better than the schedule, within reason.
 _RETRY_AFTER_CAP_S = 120.0
 
@@ -52,7 +49,20 @@ def auto_recovery_cycles(agent: Any) -> int:
     return max(int(getattr(agent, "_auto_recovery_cycles", 0) or 0), 0)
 
 
-def ladder_wait_seconds(cycle: int, api_error: Any, *, reason: Optional[FailoverReason] = None) -> float:
+def _rate_limit_ladder_reach_seconds(cycles: int) -> float:
+    """Minimum (un-jittered) total wait across ``cycles`` rate-limit recovery cycles.
+
+    Default 5 cycles -> 30 + 60 + 120 + 120 + 120 = 450 s; scales with ``auto_recovery_cycles``
+    so a usage-window reset beyond what the configured ladder can actually wait out stays out,
+    while higher cycle counts can wait out proportionally longer windows.
+    """
+    return sum(
+        min(_RATE_LIMIT_BASE_DELAY_S * (2 ** (c - 1)), _RATE_LIMIT_CAP_S)
+        for c in range(1, cycles + 1)
+    )
+
+
+def ladder_wait_seconds(cycle: int, api_error: Any, *, reason: FailoverReason) -> float:
     """Wait before recovery ``cycle`` (1-based): jittered 15/30/60/60/60 s (rate limits 30/60/120/
     120/120 s), or the provider's ``Retry-After`` when present (honoured past the cap, up to 120 s)."""
     from agent.retry_utils import jittered_backoff, provider_retry_after_seconds
@@ -68,11 +78,12 @@ def ladder_eligible(agent: Any, classified: Any) -> bool:
     format, policy, billing, overflow ... are deterministic for this request; ``rate_limit`` is
     included unless the usage window resets past what this ladder can wait out), and no answer
     text streamed to the user yet (delivered text is never replayed by this path)."""
-    if auto_recovery_cycles(agent) <= 0 or classified.reason not in _LADDER_REASONS:
+    cycles = auto_recovery_cycles(agent)
+    if cycles <= 0 or classified.reason not in _LADDER_REASONS:
         return False
     if classified.reason is FailoverReason.rate_limit:
         reset_at = classified.error_context.get("reset_at") if isinstance(classified.error_context, dict) else None
-        if isinstance(reset_at, (int, float)) and reset_at - time.time() > _WINDOW_RESET_MAX_S:
+        if isinstance(reset_at, (int, float)) and reset_at - time.time() > _rate_limit_ladder_reach_seconds(cycles):
             return False
     streamed = getattr(agent, "_current_streamed_assistant_text", "") or ""
     return not agent._has_content_after_think_block(streamed)

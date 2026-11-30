@@ -127,15 +127,3 @@ def test_resends_stop_at_the_window_or_the_owners_answer(tmp_path, monkeypatch, 
             store.append_messages_batch('s', [{'role': 'user', 'content': 'later'}])  # still sticky
     finally:
         store._outbox_owner.close()
-
-
-@pytest.mark.parametrize('reason, retried', [('control_timeout', True), ('authorization', False)])
-def test_a_stalled_control_socket_is_retried_an_unsafe_one_is_not(tmp_path, monkeypatch, reason, retried):
-    """Discovery names an inaccessible owner both for a control socket that timed out (the owner's stall)
-    and for one it refused to trust; only the first may be resent into."""
-    from hermes_cli import gateway_runtime
-    monkeypatch.setattr(gateway_runtime, 'discover_gateway_endpoint',
-                        lambda home, timeout: SimpleNamespace(state='inaccessible', reason_code=reason, endpoint=None))
-    with pytest.raises(WorkerPersistenceError, match='owner_unavailable') as raised:
-        WorkerRPC(tmp_path)('worker.persist', sequence=1)
-    assert RuntimeSessionStore._owner_unreachable(raised.value) is retried

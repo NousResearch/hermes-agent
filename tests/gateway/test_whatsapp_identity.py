@@ -7,6 +7,7 @@ from gateway.config import Platform
 from gateway.run import _profile_runtime_scope
 from gateway.session import SessionSource
 from gateway.whatsapp_identity import expand_whatsapp_aliases
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
 
 def test_aliases_resolve_on_modern_platforms_layout(tmp_path, monkeypatch):
@@ -64,7 +65,6 @@ def test_aliases_still_resolve_when_only_the_scoped_dir_has_mappings(tmp_path, m
     (launch_home / "platforms" / "whatsapp" / "session").mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(launch_home))
 
-    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
     token = set_hermes_home_override(str(profile_home))
     try:
         assert expand_whatsapp_aliases("999999999999999@lid") == {

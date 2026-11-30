@@ -139,3 +139,24 @@ def test_runtime_gives_no_approval_callback_when_nobody_can_answer(monkeypatch):
         set_approval_callback(None)
     assert interactive._codex_session._approval_callback is panel
     assert single_query._codex_session._approval_callback is None
+
+
+def test_turn_context_rides_the_codex_turn_input(monkeypatch):
+    """The codex thread takes no api_content sidecar: this turn's injected context (pre_llm_call
+    context and the must-deliver notes merged into it, e.g. the spoken-reply note) rides the input
+    codex receives, while ``original_user_message`` stays the words the user sent."""
+    from agent import conversation_loop, turn_recovery
+
+    sent = []
+
+    def _run(**kw):
+        sent.append((kw["user_message"], kw["original_user_message"]))
+        return {"final_response": "ok", "completed": True}
+
+    monkeypatch.setattr(turn_recovery, "activate_codex_app_server_fallback", lambda agent, result: False)
+    agent = SimpleNamespace(_run_codex_app_server_turn=_run)
+    for context in ("[Voice: reply briefly]", ""):
+        state = SimpleNamespace(user_message="hi", original_user_message="hi", _plugin_user_context=context,
+                                messages=[], effective_task_id="t", _should_review_memory=False, turn_id=1)
+        conversation_loop._codex_app_server_turn(agent, state)
+    assert sent == [("hi\n\n[Voice: reply briefly]", "hi"), ("hi", "hi")]

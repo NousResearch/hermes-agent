@@ -1639,8 +1639,13 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
 def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
     """The codex app-server's result for this turn, or None when its failure activated a fallback and the
     generic loop retries the same user turn."""
+    # The codex thread takes no api_content sidecar, so this turn's injected context (pre_llm_call
+    # context and the must-deliver notes merged into it, e.g. the spoken-reply note) rides its input.
+    user_input = s.user_message
+    if isinstance(user_input, str) and isinstance(s._plugin_user_context, str) and s._plugin_user_context:
+        user_input = f"{user_input}\n\n{s._plugin_user_context}"
     codex_result = agent._run_codex_app_server_turn(
-        user_message=s.user_message, original_user_message=s.original_user_message,
+        user_message=user_input, original_user_message=s.original_user_message,
         messages=s.messages, effective_task_id=s.effective_task_id,
         should_review_memory=s._should_review_memory, turn_id=s.turn_id,
     )

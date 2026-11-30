@@ -120,3 +120,59 @@ def test_retry_preserves_cas_errors_and_budget(outcome, monkeypatch):
     else:
         assert scheduler_adoption.adopt_with_retry("exec") == outcome
         assert adopt.call_count == 2
+
+
+def test_exhausted_adoption_past_ack_window_reports_one_failure(tmp_path, monkeypatch):
+    """A worker whose adoption retries outlast the ack window and then give up ran nothing:
+    the dispatcher must still deliver exactly one failure and close the ledger row as failed."""
+    import sys
+
+    from cron import executions, scheduler
+    from cron.jobs import claim_job_for_fire, create_job, get_job, use_cron_store
+    from gateway.systemd_scope import GatewayChildDispatch
+
+    home = tmp_path / "profile"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(executions, "EXECUTIONS_FILE", home / "cron" / "executions.db")
+    monkeypatch.setattr(scheduler, "load_config_readonly", dict)
+    monkeypatch.setattr(scheduler, "HANDOFF_ADOPTION_GRACE_SECONDS", 1.0)  # ack window
+    delivered = []
+    monkeypatch.setattr(scheduler, "_deliver_result", lambda *a, **k: delivered.append(True))
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        "import sqlite3, sys, time\n"
+        "from pathlib import Path\n"
+        "import cron.executions as executions\n"
+        "import cron.scheduler as scheduler\n"
+        "executions.HANDOFF_ADOPTION_GRACE_SECONDS = 2.5  # retry budget outlasts the ack window\n"
+        "def busy(_execution_id):\n"
+        "    time.sleep(0.5)  # one busy-timeout wait\n"
+        "    error = sqlite3.OperationalError('database is locked')\n"
+        "    error.sqlite_errorcode = sqlite3.SQLITE_BUSY\n"
+        "    raise error\n"
+        "executions.adopt_claimed_execution = busy\n"
+        "args = sys.argv\n"
+        "scheduler._run_external_worker_payload(\n"
+        "    Path(args[args.index('--external-worker-file') + 1]),\n"
+        "    Path(args[args.index('--ack-file') + 1]))\n",
+        encoding="utf-8",
+    )
+
+    def dispatch(command, **kwargs):
+        flags = command[command.index("--external-worker-file"):]
+        return GatewayChildDispatch("degraded", [sys.executable, str(worker), *flags])
+
+    monkeypatch.setattr("gateway.systemd_scope.restart_safe_gateway_child_argv", dispatch)
+    with use_cron_store(home):
+        job = create_job(prompt="Reply OK", schedule="every 1h", deliver="local")
+        claimed = claim_job_for_fire(job["id"], manual=True, return_job=True)
+        assert scheduler.run_one_job(claimed)
+        row = executions.get_execution(claimed["execution_id"])
+        record = get_job(job["id"])
+    assert len(delivered) == 1, "an occurrence that never started failed silently"
+    assert row["started_at"] is None, "the body must never have run"
+    assert row["status"] == "failed", row
+    assert "before ownership acknowledgement" in (row["error"] or ""), row
+    assert "database is locked" in (record.get("last_error") or ""), record
+    assert record.get("fire_claim") is None

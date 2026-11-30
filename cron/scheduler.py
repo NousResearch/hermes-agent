@@ -3479,18 +3479,17 @@ def _wait_for_external_cron_worker_body(
         current = get_execution(execution_id)
         if current and current.get("status") in FIRER_FINISHED_STATES:
             return True
-        # If the adopted worker died without terminalizing, its owner is
-        # now provably gone. Recover to ``unknown`` rather than routing the
-        # exception through the pre-handoff dispatch-failure path, which
-        # would falsely assert that no side effect could have happened.
-        #
-        # Record the cause THIS waiter observed instead of letting the blanket
-        # sweep stamp "Scheduler restarted ...", and then RAISE: the sweep leaves
-        # the row terminal, so returning success here made run_one_job skip
-        # mark_job_run entirely and the job's fire claim outlived its lost
-        # execution, refusing the next manual fire with "Job is already being
-        # fired" (#128509). Raising routes the existing post-handoff bookkeeping
-        # instead: retire the claim and report the uncertain run, not a pre-dispatch failure.
+        from cron.scheduler_adoption import raise_if_never_adopted
+        from cron.scheduler_diagnostics import external_worker_stderr_tail
+
+        stderr_tail = external_worker_stderr_tail(stderr_path) if stderr_path is not None else ""
+        raise_if_never_adopted(current, returncode, stderr_tail)
+        # The adopted worker died without terminalizing: recover to ``unknown``, not the
+        # pre-handoff failure path (which would assert no side effect ran). Record the cause
+        # THIS waiter observed instead of the sweep's "Scheduler restarted ...", then RAISE:
+        # returning success skipped mark_job_run and the fire claim outlived its lost
+        # execution, refusing the next manual fire (#128509). The post-handoff bookkeeping
+        # retires the claim and reports the uncertain run.
         from cron.scheduler_worker_failure import external_worker_exited_reason
 
         reason = external_worker_exited_reason(returncode)
@@ -3501,11 +3500,6 @@ def _wait_for_external_cron_worker_body(
             current = get_execution(execution_id)
             if current and current.get("status") in FIRER_FINISHED_STATES:
                 return True
-        stderr_tail = ""
-        if stderr_path is not None:
-            from cron.scheduler_diagnostics import external_worker_stderr_tail
-
-            stderr_tail = external_worker_stderr_tail(stderr_path)
         raise RuntimeError(f"{reason}{stderr_tail}")
 
 
@@ -3521,10 +3515,14 @@ def _wait_for_external_cron_worker(
     handoff_files: tuple[Path, ...] = (),
     stderr_path: Optional[Path] = None,
 ) -> bool:
+    from cron.scheduler_adoption import WorkerNeverAdoptedError
+
     try:
         return _wait_for_external_cron_worker_body(
             process, execution_id=execution_id, stderr_path=stderr_path
         )
+    except WorkerNeverAdoptedError:
+        raise  # nothing ran: the dispatcher still owns the failure report
     except Exception as wait_error:
         raise _ExternalWorkerPostHandoffError(str(wait_error)) from wait_error
     finally:

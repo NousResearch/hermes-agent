@@ -23,7 +23,7 @@
         "type": "string"
       },
       "tasks": {
-        "description": "One entry per subagent; several run in parallel, up to 10 for this user (set via delegation.max_concurrent_children). Required when spawning.",
+        "description": "One entry per subagent; several run in parallel. The user sets the entry limit with delegation.max_concurrent_children. Required when spawning.",
         "items": {
           "properties": {
             "context": {
@@ -35,10 +35,11 @@
               "type": "string"
             },
             "images": {
-              "description": "Images this child must SEE (max 8): local file paths or http(s) URLs — e.g. a screenshot the user sent, a design mock, a chart. Vision-capable children receive the pixels on their first turn; non-vision children get path hints for vision_analyze. Text files do NOT belong here — put paths in 'context' instead.",
+              "description": "Images this child must SEE: local file paths or http(s) URLs — e.g. a screenshot the user sent, a design mock, a chart. Vision-capable children receive the pixels on their first turn; non-vision children get path hints for vision_analyze. Text files do NOT belong here — put paths in 'context' instead.",
               "items": {
                 "type": "string"
               },
+              "maxItems": 8,
               "type": "array"
             },
             "output_schema": {
@@ -53,6 +54,7 @@
           ],
           "type": "object"
         },
+        "maxItems": 10,
         "minItems": 1,
         "type": "array"
       }

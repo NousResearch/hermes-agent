@@ -63,19 +63,21 @@ def _ask_chat(runner, source, session_key, loop, question, labels) -> Optional[s
     return None
 
 
-def viewer_choices(live, session_id: str):
-    """Bind the local-session asker: the ``clarify`` server request to *live*'s attached viewers."""
+def viewer_choices(live, session_id: str, owner: Optional[str] = None):
+    """Bind the local-session asker: the ``clarify`` server request to *live*'s attached viewers, tagged
+    with the running viewer's *owner* token so only its command waiter takes it, never its turn's pump."""
     from hermes_cli.plugin_choices import bind_asker
-    return bind_asker(lambda question, labels: _ask_viewers(live, session_id, question, labels))
+    return bind_asker(lambda question, labels: _ask_viewers(live, session_id, question, labels, owner))
 
 
-def _ask_viewers(live, session_id, question, labels) -> Optional[str]:
+def _ask_viewers(live, session_id, question, labels, owner=None) -> Optional[str]:
     from gateway.session_server_requests import ask_viewer_result
     from tools.clarify_gateway import get_clarify_timeout
     timeout = get_clarify_timeout()
     result = ask_viewer_result(live.event_stream, session_id, "clarify",
                                {"questions": [{"qid": "q0", "question": question, "choices": labels,
-                                               "multi_select": False}]},
+                                               "multi_select": False}],
+                                **({"owner": owner} if owner else {})},
                                timeout=timeout if timeout > 0 else None, qids=["q0"])
     answer = ((result or {}).get("answers") or {}).get("q0")
     return answer if isinstance(answer, str) else None

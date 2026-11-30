@@ -26,7 +26,7 @@ from hermes_constants import get_hermes_home
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from tests.gateway.restart_test_helpers import make_restart_runner
-from tools import browser_session_lifecycle as bt_lifecycle
+from browser import session_lifecycle as bt_lifecycle
 
 # Safety net so a regression parks the executor thread forever instead of
 # hanging CI.  No assertion below depends on elapsed time.

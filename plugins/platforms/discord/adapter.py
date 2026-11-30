@@ -139,8 +139,8 @@ _NATIVE_SLASH_COMMAND_SPECS: tuple = (
     ("insights", "slash.insights.description",
      (("days", int, 7, "platform.discord.command.insights.arg_days", None),),
      "/insights {days}", None),
-    ("reload-mcp", "slash.reload_mcp.description", (), "/reload-mcp", None),
-    ("reload-skills", "platform.discord.command.reload_skills.description", (), "/reload-skills", None),
+    ("reload", "slash.reload.description", (("target", str, "", "platform.discord.command.reload.arg_target", (("slash.reload_mcp.description", "mcp"),
+       ("platform.discord.command.reload_skills.description", "skills"))),), "/reload {target}", None),
     ("voice", "platform.discord.command.voice.description",
      (("mode", str, "", "platform.discord.command.voice.arg_mode",
        # `join` and `channel` both hit _handle_voice_channel_join; expose both to match docs.
@@ -314,7 +314,7 @@ from gateway.platforms.base import (
     _prefix_within_utf16_limit, utf16_len, validate_inbound_media_size,
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
-from tools.url_safety import is_safe_url
+from utils.url_safety import is_safe_url
 from gateway.platforms._shared import (
     decode_json_list_literal as _decode_json_list_literal, env_is_connected as _env_is_connected,
     extra_or_secret as _extra_or_secret, platform_gate_env as _scoped_gate_env, request_never_left,
@@ -3795,13 +3795,13 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
 
     async def _process_voice_input(self, guild_id: int, user_id: int, pcm_data: bytes, captured_for: int | None):
         """Convert PCM -> WAV -> STT -> callback; dropped if the binding moved off *captured_for* during STT."""
-        from tools.voice_mode_transcript import is_whisper_hallucination
+        from speech.voice_mode_transcript import is_whisper_hallucination
         tmp_f = tempfile.NamedTemporaryFile(suffix=".wav", prefix="vc_listen_", delete=False)
         wav_path = tmp_f.name
         tmp_f.close()
         try:
             await asyncio.to_thread(VoiceReceiver.pcm_to_wav, pcm_data, wav_path)
-            from tools.transcription_tools import transcribe_audio
+            from speech.transcription.transcriber import transcribe_audio
             result = await asyncio.to_thread(transcribe_audio, wav_path)
             if not result.get("success"):
                 return
@@ -6202,7 +6202,7 @@ def _define_discord_view_classes() -> None:
     VaultCodeView = build_vault_code_view(discord, _HermesView)
 
     class SlashConfirmView(_HermesView):
-        """Approve Once / Always Approve / Cancel for slash-command confirmations (``/reload-mcp``,
+        """Approve Once / Always Approve / Cancel for slash-command confirmations (``/reload mcp``,
         ``GatewayRunner._request_slash_confirm``); clicks call ``tools.slash_confirm.resolve(...)``."""
 
         def __init__(self, session_key: str, confirm_id: str, allowed_user_ids: set, allowed_role_ids: Optional[set] = None):

@@ -12,6 +12,7 @@ loading the runner. Building the env here keeps those opt-outs in every child.
 from __future__ import annotations
 
 import os
+import shutil
 from collections.abc import Callable, Iterable
 
 #: Suite-wide guards a spawned Hermes child must keep, with the value used when
@@ -38,4 +39,13 @@ def hermes_child_env(keep: Iterable[str] | Callable[[str], bool], **overrides: s
     env = {name: value for name, value in os.environ.items() if wanted(name)}
     env.update({name: os.environ.get(name) or default for name, default in SUITE_OPT_OUTS.items()})
     env.update(overrides)
+    return env
+
+
+def prebuilt_tui_env(tui_dir: os.PathLike[str] | str) -> dict[str, str]:
+    """Env overrides for launching a prebuilt ``hermes --tui`` bundle with lazy installs off."""
+    env = {"HERMES_TUI_DIR": os.fspath(tui_dir)}
+    node = shutil.which("node")
+    if node:
+        env["HERMES_NODE"] = node
     return env

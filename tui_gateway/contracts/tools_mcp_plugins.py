@@ -249,7 +249,7 @@ class SkillsReloadResult(Result):
 
 
 method("skills.reload", params=SkillsReloadParams, result=SkillsReloadResult,
-       doc="Re-scan skill dirs; the pre-rendered ``output`` is what /reload-skills prints.")
+       doc="Re-scan skill dirs; the pre-rendered ``output`` is what /reload skills prints.")
 
 
 # ── learning graph (/journey) ─────────────────────────────────────────────────────────────────
@@ -415,7 +415,7 @@ class McpRuntimeStatus(WireEnum):
 
 
 class McpServerRuntimeRow(Result):
-    """Safe projection of ``tools.mcp_tool_discovery.get_mcp_status`` rows."""
+    """Safe projection of ``tools.mcp.discovery.get_mcp_status`` rows."""
 
     name: str
     transport: str

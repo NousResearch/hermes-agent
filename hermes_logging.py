@@ -334,7 +334,10 @@ COMPONENT_PREFIXES = {
     # memory-provider profile refusals (#140058), which the operator reads in gateway.log.
     "gateway": ("gateway", "hermes_plugins", "plugins.platforms", "agent.memory_caller_scope"),
     "agent": ("agent", "run_agent", "model_tools", "batch_runner"),
-    "tools": ("tools",),
+    # ``browser``: the browser sessions, launcher and CDP supervisor that left ``tools/`` keep their component.
+    # ``speech``: the voice and speech modules left ``tools/`` and stay under this component.
+    # ``utils.url_safety``: the SSRF guard left ``tools/``; its "Blocked request" lines stay under this component.
+    "tools": ("tools", "browser", "speech", "utils.url_safety"),
     "cli": ("hermes_cli", "cli"),
     "cron": ("cron",),
     "gui": ("hermes_cli.web_server", "hermes_cli.pty_bridge", "hermes_cli.desktop", "tui_gateway", "uvicorn"),

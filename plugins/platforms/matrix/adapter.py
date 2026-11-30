@@ -142,12 +142,12 @@ def _resolve_matrix_bang_command(name: str) -> str | None:
         return None
     candidates = list(dict.fromkeys((name.lower(), name.lower().replace("_", "-"))))
     try:
-        from hermes_cli.commands import is_gateway_known_command
+        from hermes_cli.commands import is_command_on_input
         for candidate in candidates:
-            if is_gateway_known_command(candidate):
+            if is_command_on_input(candidate):
                 return candidate
     except Exception:
-        logger.debug("Matrix: is_gateway_known_command failed for %r", name, exc_info=True)
+        logger.debug("Matrix: is_command_on_input failed for %r", name, exc_info=True)
     try:
         from agent.skill_commands import get_skill_commands
         skill_commands = get_skill_commands() or {}  # keys are slash-prefixed ("/arxiv")
@@ -1365,7 +1365,7 @@ class MatrixAdapter(BasePlatformAdapter):
     async def send_image(
         self, chat_id: str, image_url: str, caption: Optional[str] = None, reply_to: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None) -> SendResult:
-        from tools.url_safety import is_safe_url
+        from utils.url_safety import is_safe_url
         if not is_safe_url(image_url):
             logger.warning("Matrix: blocked unsafe image URL (SSRF protection)")
             return await super().send_image(chat_id, image_url, caption, reply_to, metadata=metadata)
@@ -1379,7 +1379,7 @@ class MatrixAdapter(BasePlatformAdapter):
 
     async def _download_external_media_with_cap(self, url: str) -> tuple[bytes, str, str]:
         """Download external media while enforcing redirect safety and size caps."""
-        from tools.url_safety import is_safe_url
+        from utils.url_safety import is_safe_url
         if not is_safe_url(url):
             raise ValueError("blocked unsafe media URL")
 
@@ -1417,7 +1417,7 @@ class MatrixAdapter(BasePlatformAdapter):
                         return data, ct, fname
                 raise ValueError("too many redirects")
         except ImportError:
-            from tools.url_safety import create_ssrf_safe_async_client
+            from utils.url_safety import create_ssrf_safe_async_client
             _httpx_kw: dict = {"proxy": self._proxy_url} if self._proxy_url else {}
             _httpx_kw["event_hooks"] = {"response": [ssrf_redirect_guard]}
             async with create_ssrf_safe_async_client(**_httpx_kw) as http:
@@ -3095,10 +3095,10 @@ def interactive_setup() -> None:
             print_info("⚠️  No allowlist set - anyone who can message the bot can use it!")
         for line in ("📬 Home Room: where Hermes delivers cron job results and notifications.",
                      "   Room IDs look like !abc123:server (shown in Element room settings)",
-                     "   You can also set this later by typing /set-home in a Matrix room.",
+                     "   You can also set this later by typing /sethome in a Matrix room.",
                      "Leave blank to clear a previously saved home room (cron / notifications)."):
             print_info(line)
-        home_room = prompt("Home room ID (leave empty to set later with /set-home)").strip()
+        home_room = prompt("Home room ID (leave empty to set later with /sethome)").strip()
         if home_room:
             save_env_value("MATRIX_HOME_ROOM", home_room)
         elif remove_env_value("MATRIX_HOME_ROOM"):

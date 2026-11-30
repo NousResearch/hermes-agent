@@ -31,6 +31,7 @@ from hermes_constants import (
 )
 from registration_lifecycle import replacement_coordinator
 from utils import env_var_enabled
+from hermes_cli.commands import registered_command_key
 from hermes_cli.config import load_config_readonly
 from hermes_cli.config_env_routing import note_loaded_plugin_env
 from hermes_cli.middleware import VALID_MIDDLEWARE
@@ -1468,9 +1469,25 @@ def get_plugin_command_handler(name: str) -> Optional[Callable]:
     return entry["handler"] if entry else None
 
 
+def registered_plugin_command(name: str) -> Optional[str]:
+    """The registered plugin command typed as *name* (a handler answers it), else None: the exact
+    spelling, then the case-insensitive and ``_``/``-`` match (:func:`registered_command_key`), then
+    Telegram's ``_`` -> ``-`` respelling. Exact-first keeps plugins ``my_tool`` and ``my-tool`` apart."""
+    candidates = (name, registered_command_key(get_plugin_commands(), name), name.replace("_", "-"))
+    return next((key for key in dict.fromkeys(candidates) if key and get_plugin_command_handler(key)), None)
+
+
 def get_plugin_commands() -> dict[str, dict]:
     """Plugin commands dict (name -> {handler, description, plugin}) after idempotent discovery."""
     return _ensure_plugins_discovered()._plugin_commands
+
+
+def plugin_command_runs_mid_turn(registered: str | None) -> bool:
+    """True when the plugin command registered as *registered* (a name the dispatch resolver returned:
+    :func:`registered_plugin_command`, :func:`registered_command_key`; never a typed spelling) has
+    ``busy_policy="dispatch"``: the classic CLI and messaging run it while the turn runs."""
+    entry = get_plugin_commands().get(registered) if registered else None
+    return isinstance(entry, dict) and entry.get("busy_policy") == "dispatch"
 
 
 def get_plugin_auxiliary_tasks() -> list[dict[str, Any]]:
@@ -1506,12 +1523,16 @@ def get_plugin_toolsets() -> list[tuple]:
         from tools.registry import registry
     except Exception:
         return []
+    from toolsets import TOOLSETS
     # Group plugin tool names by their toolset, then map each toolset back to the plugin that
     # registered it (first owner wins) for the description.
     toolset_tools: dict[str, list[str]] = {}
     for tool_name in manager._plugin_tool_names:
         entry = registry.get_entry(tool_name)
-        if entry:
+        # A toolset that toolsets.py declares stays a core toolset when a plugin adds a tool to it,
+        # the rule toolsets._get_plugin_toolset_names applies. Counted as a plugin toolset it would
+        # be turned on for every platform (tools_config._enabled_plugin_toolsets).
+        if entry and entry.toolset not in TOOLSETS:
             toolset_tools.setdefault(entry.toolset, []).append(entry.name)
     toolset_plugin: dict[str, LoadedPlugin] = {}
     for loaded in manager._plugins.values():

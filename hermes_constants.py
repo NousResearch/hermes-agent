@@ -15,7 +15,7 @@ from pathlib import Path
 
 _profile_fallback_warned: bool = False
 
-# TUI busy-indicator styles (CLI /indicator, TUI gateway config, /help registry).
+# TUI busy-indicator styles (CLI /statusbar indicator, TUI gateway config, /help registry).
 # Keep in sync with INDICATOR_STYLES / DEFAULT_INDICATOR_STYLE in ui-tui/src/app/interfaces.ts.
 INDICATOR_STYLES: tuple[str, ...] = ("ascii", "emoji", "kaomoji", "unicode")
 DEFAULT_INDICATOR_STYLE: str = "kaomoji"
@@ -1558,7 +1558,7 @@ def venv_python_path(venv_dir, *, windows: bool | None = None) -> Path:
 # update post-probe shares this set so the guard that BLOCKS and the hint that EXPLAINS agree.
 FIRST_PARTY_MODULE_ROOTS = frozenset({
     "agent", "acp_adapter", "cli", "cron", "gateway", "model_tools", "plugins",
-    "providers", "tools", "toolsets", "run_agent", "tui_gateway", "utils", "hermes_agent",
+    "providers", "tools", "browser", "speech", "toolsets", "run_agent", "tui_gateway", "utils", "hermes_agent",
 })
 
 

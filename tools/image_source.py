@@ -157,7 +157,7 @@ def _resolve_data_url(s: str) -> tuple[bytes, str]:
 def _http_block_reason(url: str) -> Optional[str]:
     """Block reason, or None when allowed. Refuses policy-blocked URLs BEFORE any network I/O;
     ``_download_image`` re-checks per attempt and against the final redirect target (intentional)."""
-    from tools.url_safety import is_safe_url
+    from utils.url_safety import is_safe_url
     from tools.website_policy import check_website_access
     if not is_safe_url(url):
         return "blocked: unsafe or private URL"

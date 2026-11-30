@@ -1,4 +1,5 @@
 """Exercise saved graph runs and profile-scoped entry points."""
+from itertools import pairwise
 import json
 from pathlib import Path
 import subprocess
@@ -414,7 +415,7 @@ def loop_document(*body, max_items=100):
     steps = [step("each", "loop", path="payload.items", max_items=max_items), *body,
              step("summary", "script", language="python", source="import json,sys\nprint(json.dumps(json.load(sys.stdin)['inputs']['each']))")]
     edges = [edge("trigger", "each"), edge("each", body[0]["id"], "item"), edge("each", "summary", "done")]
-    edges.extend(edge(left["id"], right["id"]) for left, right in zip(body, body[1:]))
+    edges.extend(edge(left["id"], right["id"]) for left, right in pairwise(body))
     return document(steps, edges)
 
 

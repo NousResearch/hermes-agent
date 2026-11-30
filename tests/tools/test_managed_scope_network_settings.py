@@ -9,7 +9,8 @@ from unittest.mock import patch
 import pytest
 
 from hermes_cli import managed_scope
-from tools import env_passthrough, url_safety
+from tools import env_passthrough
+from utils import url_safety
 
 
 def _reset() -> None:

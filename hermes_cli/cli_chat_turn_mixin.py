@@ -294,7 +294,7 @@ class CLIChatTurnMixin:
         from cli import logger
         if turn.thinking_started:
             try:
-                from tools.voice_mode import stop_thinking_sound
+                from speech.voice.mode import stop_thinking_sound
                 stop_thinking_sound()
             except Exception:
                 pass
@@ -400,7 +400,7 @@ class CLIChatTurnMixin:
         if self._voice_tts:
             try:
                 from tools.tts_tool import check_tts_requirements
-                from tools.tts_tool_speaker import stream_tts_to_speaker
+                from speech.synthesis.speaker import stream_tts_to_speaker
                 turn.use_streaming_tts = check_tts_requirements()
             except Exception:
                 logging.debug("streaming TTS arm check failed", exc_info=True)
@@ -471,7 +471,7 @@ class CLIChatTurnMixin:
             _approval_session_token = None
         agent_message = turn.voice_prefix + message if turn.voice_prefix else message
         self.agent._voice_turn_pending = bool(turn.voice_prefix)  # auxiliary.voice_chat route
-        # One-shot /model and /reload-skills notes; _prepend_note_to_message also handles
+        # One-shot /model and /reload skills notes; _prepend_note_to_message also handles
         # multimodal content-part lists (string concat raised TypeError with an image).
         _taken_notes = {}
         for _note_attr in ("_pending_model_switch_note", "_pending_skills_reload_note"):
@@ -481,7 +481,7 @@ class CLIChatTurnMixin:
                 _taken_notes[_note_attr] = _note
                 setattr(self, _note_attr, None)
         # Barged mid-speech (VAD or record key)? Tell the model it was cut off.
-        from tools.tts_streaming import SPEECH_INTERRUPTED_NOTE, take_speech_interrupted
+        from speech.synthesis.streaming import SPEECH_INTERRUPTED_NOTE, take_speech_interrupted
         if take_speech_interrupted():
             agent_message = _prepend_note_to_message(agent_message, SPEECH_INTERRUPTED_NOTE)
         _moa_cfg = getattr(self, "_pending_moa_config", None)
@@ -580,7 +580,7 @@ class CLIChatTurnMixin:
         # records or a barge capture is live. voice.thinking_sound gates it (default on).
         if self._voice_mode:
             try:
-                from tools.voice_mode import start_thinking_sound
+                from speech.voice.mode import start_thinking_sound
                 turn.thinking_started = start_thinking_sound(should_play=lambda: (
                     self._voice_tts_done.is_set() and not self._voice_recording
                     and not self._voice_barge_capture.is_set()))
@@ -927,7 +927,7 @@ class CLIChatTurnMixin:
                     width=self._scrollback_box_width(),
                 ))
 
-            # Billing CTA pins the single action (Nous → /topup, others → billing page) so it
+            # Billing CTA pins the single action (Nous → /billing topup, others → billing page) so it
             # stays visible instead of scrolling away inside the response prose.
             _limit = (turn.result or {}).get("usage_limit") if turn.result else None
             if isinstance(_limit, dict):

@@ -333,7 +333,7 @@ class GatewaySlashCommandsMixin(
 
     async def _handle_whoami_command(self, event: MessageEvent) -> str:
         """Handle /whoami — platform, DM-vs-group scope, tier and runnable commands (always allowed)."""
-        from gateway.slash_access import policy_for_runner_source
+        from gateway.slash_access import display_command, policy_for_runner_source
         source = event.source
         policy = policy_for_runner_source(self, source)
         platform = source.platform.value if source and source.platform else "?"
@@ -348,7 +348,7 @@ class GatewaySlashCommandsMixin(
         # Non-admin: floor first (mirrors slash_access._ALWAYS_ALLOWED_FOR_USERS), then operator
         # additions, deduped in order.
         runnable = list(dict.fromkeys(["help", "whoami"] + sorted(policy.user_runnable_commands)))
-        runnable_str = ", ".join(f"/{c}" for c in runnable) if runnable else t("gateway.shared.none_marker")
+        runnable_str = ", ".join(map(display_command, runnable)) if runnable else t("gateway.shared.none_marker")
         return head + t("gateway.whoami.tier_user", commands=runnable_str)
 
     async def _handle_kanban_command(self, event: MessageEvent) -> str:
@@ -450,29 +450,34 @@ class GatewaySlashCommandsMixin(
         """Handle /stop command - interrupt a running agent.  A truly hung agent (blocked thread
         never checking _interrupt_requested) is caught by the early intercept in _handle_message();
         this handler runs via normal dispatch or as a fallback, and force-cleans the session lock in
-        all cases.  The session is preserved so the user can continue."""
+        all cases.  The session is preserved so the user can continue.  The background processes this
+        chat's session started are killed too (never another chat's: ``gateway/stop_processes.py``)."""
         event.accept_interrupt()  # past admission and slash access: the adapter may cancel the turn
         from gateway.run import _AGENT_PENDING_SENTINEL, _INTERRUPT_REASON_STOP
+        from gateway.stop_processes import chat_process_ids, stop_chat_processes, stopped_reply
         source = event.source
         session_entry = await self.async_session_store.get_or_create_session(source)
         session_key = session_entry.session_key
+        # A turn the app started while the chat was elsewhere still runs on its own key (/resume).
+        from gateway.session_detached import chat_running_key
+        run_key = chat_running_key(self, session_key, session_entry)
+        processes = chat_process_ids(  # before any yield: a later turn's stay
+            {session_key, run_key}, (getattr(session_entry, "session_id", None),
+                                     getattr(self._running_agents.get(run_key), "session_id", None)))
         await self._hm_stop_owner_turn(session_key)  # also between turns, before the next claim (N53)
 
         async def _stop(key: str, invalidation_reason: str) -> None:
             await self._interrupt_and_clear_session(
                 key, source, interrupt_reason=_INTERRUPT_REASON_STOP,
                 invalidation_reason=invalidation_reason)
-        # A turn the app started while the chat was elsewhere still runs on its own key (/resume).
-        from gateway.session_detached import chat_running_key
-        run_key = chat_running_key(self, session_key, session_entry)
         agent = self._running_agents.get(run_key)
         if agent is _AGENT_PENDING_SENTINEL:  # force-clean the sentinel so the session is unlocked
             await _stop(run_key, "stop_command_pending")
             logger.info("STOP (pending) for session %s — sentinel cleared", run_key)
-            return EphemeralReply(t("gateway.stop.stopped_pending"))
+            return stopped_reply("gateway.stop.stopped_pending", await stop_chat_processes(processes))
         if agent:  # force-clean the session lock so a truly hung agent doesn't keep it forever
             await _stop(run_key, "stop_command_handler")
-            return EphemeralReply(t("gateway.stop.stopped"))
+            return stopped_reply("gateway.stop.stopped", await stop_chat_processes(processes))
 
         # No run under the caller's own key: a live turn in THIS chat may still carry a differently
         # shaped key. One scan feeds both tiers; the chat tier is a superset of the thread-sibling
@@ -491,18 +496,20 @@ class GatewaySlashCommandsMixin(
             else "stop_command_chat_scope"
         )
         if fallback_keys and self._is_user_authorized_for_source(source):
+            processes |= chat_process_ids(fallback_keys)  # their runs are live: no later turn holds them
             for fallback_key in fallback_keys:
                 await _stop(fallback_key, reason)
             logger.info("STOP (%s) by %s — interrupted %d run(s): %s",
                         reason, session_key, len(fallback_keys), ", ".join(fallback_keys))
-            return EphemeralReply(t("gateway.stop.stopped"))
+            return stopped_reply("gateway.stop.stopped", await stop_chat_processes(processes))
 
         # No running agent anywhere for this scope. Background delegations the session dispatched in an
         # earlier turn still count as "active": stop them; each returns as an interrupted completion.
         from tools.async_delegation import interrupt_for_session
-        if interrupt_for_session(session_key=session_key, reason="stop_command",
-                                 parent_session_id=str(getattr(session_entry, "session_id", "") or "")):
-            return EphemeralReply(t("gateway.stop.stopped"))
+        interrupted = interrupt_for_session(session_key=session_key, reason="stop_command",
+                                            parent_session_id=str(getattr(session_entry, "session_id", "") or ""))
+        if (killed := await stop_chat_processes(processes)) or interrupted:
+            return stopped_reply("gateway.stop.stopped", killed)
         # A platform status indicator can still be stuck —
         # e.g. Slack's persistent assistant.threads.setStatus survives a gateway restart or a turn
         # that died without a final send.
@@ -516,9 +523,9 @@ class GatewaySlashCommandsMixin(
         return t("gateway.stop.no_active")
 
     async def _handle_platform_command(self, event: MessageEvent) -> str:
-        """Handle ``/platform list|pause|resume [name]`` — inspect and manually control failed/paused
-        adapters (pause stops the reconnect watcher; resume re-queues for retry)."""
-        # Strip the leading "/platform" (or "/PLATFORM") token if present
+        """Handle ``/platforms [list|pause|resume <name>]`` — status (bare or ``list``), and manual
+        control of failed/paused adapters (pause stops the reconnect watcher; resume re-queues)."""
+        # Strip the leading "/platforms" (or "/PLATFORMS") token if present
         parts = (getattr(event, "content", "") or "").strip().split(maxsplit=2)
         if parts and parts[0].lower().lstrip("/").startswith("platform"):
             parts = parts[1:]
@@ -653,16 +660,14 @@ class GatewaySlashCommandsMixin(
         return {}
 
     async def _handle_help_command(self, event: MessageEvent) -> str:
-        """Handle /help command - list available commands."""
-        return self._telegramized_command_reply(
-            event, _execute("help", options=self._catalog_options(event)).text)
-
-    async def _handle_commands_command(self, event: MessageEvent) -> str:
-        # Page size is a surface parameter (Telegram messages are shorter).
-        page_size = 15 if event.source.platform == Platform.TELEGRAM else 20
+        """Handle /help — list available commands; ``/help <page>`` is the paginated full list."""
+        args = event.get_command_args().strip()
+        # A page is the full listing, its own ``help-pages`` permission; without it the one-page help.
+        paged = args.isdigit() and not self._check_slash_access(event.source, "help-pages")
+        page_size = 15 if event.source.platform == Platform.TELEGRAM else 20  # Telegram messages are shorter
         options = {"page_size": page_size, **self._catalog_options(event)}
-        reply = _execute("commands", args=event.get_command_args(), options=options)
-        return self._telegramized_command_reply(event, reply.text)
+        return self._telegramized_command_reply(
+            event, _execute("help", args=args if paged else "", options=options).text)
 
     async def _handle_set_home_command(self, event: MessageEvent) -> str:
         """Handle /sethome command -- set the current chat as the platform's home channel."""
@@ -1068,7 +1073,10 @@ class GatewaySlashCommandsMixin(
         cycle = ["off", "new", "all", "verbose"] + ([] if live is not None else ["log"])
         current = (getattr(live, "tool_progress_mode", None) if live is not None else None) or \
             resolve_display_setting(user_config, platform_key, "tool_progress", "all")
-        new_mode = cycle[(cycle.index(current if current in cycle else "all") + 1) % len(cycle)]
+        requested = event.get_command_args().strip().lower()
+        if requested and requested not in cycle:
+            return t("gateway.verbose.usage", modes="|".join(cycle))
+        new_mode = requested or cycle[(cycle.index(current if current in cycle else "all") + 1) % len(cycle)]
         if live is not None:
             live.tool_progress_mode = new_mode  # what ``config.get verbose`` and the next tool event read
         description = t(f"gateway.verbose.mode_{new_mode}")
@@ -1158,8 +1166,15 @@ class GatewaySlashCommandsMixin(
                 example = t("gateway.footer.example_line", preview=preview)
         return t("gateway.footer.saved", state=_state(new_state), example=example)
 
+    async def _handle_reload_command(self, event: MessageEvent) -> Optional[str]:
+        """``/reload mcp|skills``: run that reload; bare or unknown lists the subcommands (the ``.env``
+        reload of a bare ``/reload`` is the terminal's: the gateway reads its own environment)."""
+        sub = (event.get_command_args().split() or [""])[0].lower()
+        handler = {"mcp": self._handle_reload_mcp_command, "skills": self._handle_reload_skills_command}.get(sub)
+        return await handler(event) if handler else t("commands.reload_usage")
+
     async def _handle_reload_mcp_command(self, event: MessageEvent) -> Optional[str]:
-        """Handle /reload-mcp — reconnect MCP servers and rebuild the cached agent. Reloading
+        """Handle /reload mcp — reconnect MCP servers and rebuild the cached agent. Reloading
         invalidates the provider prompt cache (tool schemas live in the system prompt), so it routes
         through slash-confirm; "Always Approve" persists ``approvals.mcp_reload_confirm: false``."""
         session_key = self._session_key_for_source(event.source)
@@ -1180,7 +1195,7 @@ class GatewaySlashCommandsMixin(
                 try:
                     from cli import save_config_value
                     save_config_value("approvals.mcp_reload_confirm", False)
-                    logger.info("User opted out of /reload-mcp confirmation (session=%s)", session_key)
+                    logger.info("User opted out of /reload mcp confirmation (session=%s)", session_key)
                 except Exception as exc:
                     logger.warning("Failed to persist mcp_reload_confirm=false: %s", exc)
             # once / always → run the reload
@@ -1189,11 +1204,11 @@ class GatewaySlashCommandsMixin(
                 return f"{result}\n\n" + t("gateway.reload_mcp.always_followup")
             return result
         return await self._request_slash_confirm(
-            event=event, command="reload-mcp", title="/reload-mcp",
+            event=event, command="reload", title="/reload mcp",
             message=t("gateway.reload_mcp.confirm_prompt"), handler=_on_confirm)
 
     async def _handle_reload_skills_command(self, event: MessageEvent) -> str:
-        """Handle /reload-skills — rescan skills dir, queue a note for next turn. Skills are invoked at
+        """Handle /reload skills — rescan skills dir, queue a note for next turn. Skills are invoked at
         runtime, not baked into the system prompt, so this does NOT clear the prompt cache. The diff
         goes into ``_pending_skills_reload_notes[session_key]``, prepended to the NEXT user message —
         nothing out-of-band, so alternation is preserved."""

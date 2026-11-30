@@ -336,3 +336,72 @@ def test_a_staged_catalog_update_never_replaces_a_local_plugin_under_the_old_key
     with (home / "config.yaml").open("w", encoding="utf-8") as f:
         yaml.safe_dump({"plugins": {"enabled": ["google_meet"], "disabled": ["google-meet"]}}, f)
     assert [tree for _d, _n, tree in enabled_plugin_entries(installing=staged)] == [local]
+
+
+def test_managed_memory_provider_joins_dependency_discovery(homes, tmp_path, monkeypatch):
+    """Regression for #161959: managed-only memory.provider stays in PM dependency discovery."""
+    from hermes_cli import managed_scope
+    from pm.workspace import enabled_member_dirs
+
+    default_home, profile_home = homes
+    managed_dir = tmp_path / "etc-hermes"
+    managed_dir.mkdir()
+    managed_cfg = managed_dir / "config.yaml"
+    managed_cfg.write_text("memory:\n  provider: honcho\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed_dir))
+    managed_scope.invalidate_managed_cache()
+
+    for home in (default_home, profile_home):
+        honcho = home / "plugins" / "honcho"
+        honcho.mkdir(parents=True)
+        (honcho / "plugin.yaml").write_text('name: honcho\npython_dependencies: ["honcho-ai>=1,<2"]\n', encoding="utf-8")
+    exa = default_home / "plugins" / "exa"
+    exa.mkdir(parents=True)
+    (exa / "plugin.yaml").write_text('name: exa\npython_dependencies: ["exa-py>=1,<2"]\n', encoding="utf-8")
+
+    # Default home enables only exa; profile_home is a live profile with no local config.yaml.
+    _write_config(default_home, ["exa"])
+    (profile_home / "profile.yaml").write_text("name: work\n", encoding="utf-8")
+
+    by_root = pstate.enabled_plugins_ordered()
+    assert by_root[default_home / "plugins"] == ["exa", "honcho"]
+    assert by_root[profile_home / "plugins"] == ["honcho"]
+    assert enabled_member_dirs() == [
+        default_home / "plugins" / "exa",
+        default_home / "plugins" / "honcho",
+        profile_home / "plugins" / "honcho",
+    ]
+    # Proposed-home admission keeps managed memory.provider alongside proposed plugins.
+    proposed = pstate.enabled_plugins_ordered(proposed_home=default_home, enabled=["exa"], disabled=[])
+    assert proposed[default_home / "plugins"] == ["exa", "honcho"]
+
+    # Updating managed config is reflected immediately (not pinned by _SELECTIONS cache).
+    managed_cfg.write_text("memory:\n  provider: \"\"\n", encoding="utf-8")
+    managed_scope.invalidate_managed_cache()
+    assert pstate.enabled_plugins_ordered() == {default_home / "plugins": ["exa"]}
+
+
+def test_managed_plugins_enabled_and_disabled_overlay_home_selection(homes, tmp_path, monkeypatch):
+    """Managed plugins.enabled and plugins.disabled apply to both home reads and proposed admission."""
+    from hermes_cli import managed_scope
+    from pm.workspace import enabled_member_dirs
+
+    default_home, _ = homes
+    managed_dir = tmp_path / "etc-hermes"
+    managed_dir.mkdir()
+    (managed_dir / "config.yaml").write_text(
+        "memory:\n  provider: blocked-provider\nplugins:\n  enabled: [corp-plug]\n  disabled: [blocked-provider]\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed_dir))
+    managed_scope.invalidate_managed_cache()
+
+    for name in ("corp-plug", "blocked-provider"):
+        pdir = default_home / "plugins" / name
+        pdir.mkdir(parents=True)
+        (pdir / "plugin.yaml").write_text(f'name: {name}\npython_dependencies: ["{name}-dep>=1,<2"]\n', encoding="utf-8")
+    _write_config(default_home, [])
+
+    assert enabled_member_dirs() == [default_home / "plugins" / "corp-plug"]
+    proposed = pstate.enabled_plugins_ordered(proposed_home=default_home, enabled=[], disabled=[])
+    assert proposed == {default_home / "plugins": ["corp-plug"]}

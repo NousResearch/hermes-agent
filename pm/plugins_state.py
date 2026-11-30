@@ -24,17 +24,18 @@ def _profiles_root() -> Path:
 
 
 def _selection_readers(config_path: Path):
-    """``(version(path), read(path), local)`` for a home's selection; *local*: it is read from the file at
-    *path*. PM's dependency runtime reads the LOCAL file it publishes to and compare-and-swaps
+    """``(version(path), read(path), local, honor_managed)`` for a home's selection; *local*: it is read from the
+    file at *path*. PM's dependency runtime reads the LOCAL file it publishes to and compare-and-swaps
     (``pm.publication``): it has neither the remote config backend's client nor the plane credential, so a
-    remote deployment never fails PM closed there. Every other process reads through the selected config
-    backend; a file deployment never asks whether this is PM's runtime (the selector is all it needs)."""
+    remote deployment never fails PM closed there (and skips the managed overlay, which D18 disables in remote
+    mode). Every other process reads through the selected config backend; a file deployment never asks whether
+    this is PM's runtime (the selector is all it needs)."""
     import os
 
     from hermes_cli import config_backend
 
     if os.environ.get(config_backend.BACKEND_ENV, "").strip().lower() in ("", "file"):
-        return config_backend.config_version, config_backend.read_config_doc, True
+        return config_backend.config_version, config_backend.read_config_doc, True, True
     from pm.package import InstallError
     from pm.runtime import is_runtime
     try:
@@ -42,9 +43,9 @@ def _selection_readers(config_path: Path):
     except InstallError:  # an application process whose packaged PM runtime is damaged: not PM's runtime
         in_runtime = False
     if not in_runtime:
-        return config_backend.config_version, config_backend.read_config_doc, False
+        return config_backend.config_version, config_backend.read_config_doc, False, True
     backend, home = config_backend.local_file_layer(config_path)
-    return (lambda _path: backend.version(home)), (lambda _path: backend.read_user_doc(home)), True
+    return (lambda _path: backend.version(home)), (lambda _path: backend.read_user_doc(home)), True, False
 
 
 def _bytes_or_none(path: Path) -> Optional[bytes]:
@@ -54,35 +55,73 @@ def _bytes_or_none(path: Path) -> Optional[bytes]:
         return None
 
 
+def _validate_selection(config: dict[str, Any], source: Path) -> dict[str, Any]:
+    for section in ("plugins", "memory"):
+        if config.get(section) is not None and not isinstance(config[section], dict):
+            raise ValueError(f"{section} must be a mapping: {source}")
+    plugins = config.get("plugins") or {}
+    for key in ("enabled", "disabled"):
+        names = plugins.get(key)
+        if names is not None and (not isinstance(names, list)
+                                  or any(not isinstance(name, str) for name in names)):
+            raise ValueError(f"plugins.{key} must be a list of names: {source}")
+    provider = (config.get("memory") or {}).get("provider")
+    if provider is not None and not isinstance(provider, str):
+        raise ValueError(f"memory.provider must be a name: {source}")
+    return config
+
+
+def _overlay_managed_selection(
+    config: Optional[dict[str, Any]], *, honor_managed: bool
+) -> Optional[dict[str, Any]]:
+    """Apply the managed-scope overlay (``/etc/hermes/config.yaml``) onto a home's selection.
+
+    Returns *config* unchanged (including ``None``) when no managed config applies.
+    """
+    if not honor_managed:
+        return config
+    from hermes_cli import managed_scope
+
+    managed_dir = managed_scope.get_managed_dir()
+    if managed_dir is None or not managed_scope.load_managed_config():
+        return config
+    base = copy.deepcopy(config) if config is not None else {}
+    overlaid = managed_scope.apply_managed_overlay(base)
+    return _validate_selection(overlaid, managed_dir / "config.yaml")
+
+
 def read_home_selection(home: Path) -> Optional[dict[str, Any]]:
-    """The plugin/memory selection a home's config.yaml declares (None: no config yet).
+    """The plugin/memory selection a home's config.yaml declares, with the managed overlay applied
+    (None: no home or managed config yet).
 
     The public reader for anything that must agree with what PM installs for that home.
     An unreadable selection raises rather than shrinking the next dependency generation;
     empty YAML is an explicit empty configuration, as in the CLI loader.
     """
     config_path = home / "config.yaml"
-    config_version, read_config_doc, local = _selection_readers(config_path)
+    config_version, read_config_doc, local, honor_managed = _selection_readers(config_path)
     # Stat before the YAML stack: a home without config needs none (PM's own runtime tree has none).
     # Only a missing file means "no config"; a symlink loop or permission error still refuses.
     try:
         config_version(config_path)
     except FileNotFoundError:
-        return None
+        return _overlay_managed_selection(None, honor_managed=honor_managed)
     except OSError as exc:
         raise ValueError(f"could not read plugin selection: {config_path}") from exc
     if not local:  # a remote config backend: no file to key a parse on
-        return _parse_home_selection(config_path, read_config_doc)
+        return _overlay_managed_selection(
+            _parse_home_selection(config_path, read_config_doc), honor_managed=honor_managed
+        )
     seen = _bytes_or_none(config_path)
     cached = _SELECTIONS.get(config_path)
     if seen is not None and cached is not None and cached[0] == seen:
-        return copy.deepcopy(cached[1])
+        return _overlay_managed_selection(copy.deepcopy(cached[1]), honor_managed=honor_managed)
     config = _parse_home_selection(config_path, read_config_doc)
     if config is not None and seen is not None and _bytes_or_none(config_path) == seen:  # the parse is of *seen*
         if len(_SELECTIONS) >= _SELECTIONS_MAX:
             _SELECTIONS.clear()
         _SELECTIONS[config_path] = (seen, copy.deepcopy(config))
-    return config
+    return _overlay_managed_selection(config, honor_managed=honor_managed)
 
 
 # config.yaml path -> (the bytes parsed, validated selection). Every PM request reads every home's selection, and a
@@ -108,19 +147,7 @@ def _parse_home_selection(config_path: Path, read_config_doc) -> Optional[dict[s
         return {}
     if not isinstance(config, dict):
         raise ValueError(f"configuration must be a mapping: {config_path}")
-    for section in ("plugins", "memory"):
-        if config.get(section) is not None and not isinstance(config[section], dict):
-            raise ValueError(f"{section} must be a mapping: {config_path}")
-    plugins = config.get("plugins") or {}
-    for key in ("enabled", "disabled"):
-        names = plugins.get(key)
-        if names is not None and (not isinstance(names, list)
-                                  or any(not isinstance(name, str) for name in names)):
-            raise ValueError(f"plugins.{key} must be a list of names: {config_path}")
-    provider = (config.get("memory") or {}).get("provider")
-    if provider is not None and not isinstance(provider, str):
-        raise ValueError(f"memory.provider must be a name: {config_path}")
-    return config
+    return _validate_selection(config, config_path)
 
 
 def _enabled_from_config(config: dict[str, Any], plugins_dir: Optional[Path] = None,
@@ -230,6 +257,8 @@ def enabled_selection(*, proposed_home=None, enabled=None, disabled=None, instal
             config = config or {}
             if proposed_home is not None and home.resolve() == Path(proposed_home).resolve():
                 config = {**config, "plugins": {"enabled": list(enabled or ()), "disabled": list(disabled or ())}}
+                _, _, _, honor_managed = _selection_readers(home / "config.yaml")
+                config = _overlay_managed_selection(config, honor_managed=honor_managed) or {}
             selected = _enabled_from_config(config, home / "plugins", installing)
             provider = _provider_from_config(home, config, installing=installing)
             if provider and provider not in {name for name, _tree in selected}:

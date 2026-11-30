@@ -91,6 +91,7 @@ const VENDOR_CASING: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bVl\b/g, 'VL'],
   [/\bIt\b/g, 'IT'],
   [/\bFp8\b/g, 'FP8'],
+  [/\bMtp\b/g, 'MTP'],
   [/\bAi\b/g, 'AI']
 ]
 

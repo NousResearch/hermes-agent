@@ -93,7 +93,6 @@ describe('Webapp instance session', () => {
   })
 
   it.each([
-    { response: null, status: 'missing' },
     { response: { ...instance(), status: 'stopped' }, status: 'inactive' },
     { response: { ...instance(), status: 'pending', webDomain: '' }, status: 'inactive' }
   ])('ends the old session and blocks access when the instance is $status', async ({ response, status }) => {
@@ -106,24 +105,64 @@ describe('Webapp instance session', () => {
   })
 
   it.each([
-    { httpStatus: 401, message: 'Unauthorized', state: 'unauthorized', logout: true },
-    { httpStatus: 403, message: 'Active organization required', state: 'organization-required', logout: true },
-    { httpStatus: 404, message: 'Instance not found', state: 'missing', logout: true },
-    { httpStatus: 503, message: 'Instance could not be retrieved', state: 'error', logout: false }
-  ])('handles the instance endpoint HTTP $httpStatus contract and can recover on retry', async ({
-    httpStatus, message, state, logout
+    { httpStatus: 401, message: 'Unauthorized', logout: true },
+    { httpStatus: 403, message: 'Active organization required', logout: true },
+    { httpStatus: 404, message: 'Instance not found', logout: true },
+    { httpStatus: 503, message: 'Instance could not be retrieved', logout: false }
+  ])('redirects after the instance endpoint returns HTTP $httpStatus', async ({
+    httpStatus, message, logout
   }) => {
     const { fetcher, navigate, session } = setup()
     fetcher.mockResolvedValueOnce(json({ error: message }, httpStatus))
     await session.synchronize(identity)
-    expect(session.state.get().status).toBe(state)
-    expect(session.state.get().error).toBe(message)
+    expect(session.state.get().status).toBe('redirecting')
     expect(fetcher.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(
       logout ? ['/api/instance', '/hermes/auth/logout'] : ['/api/instance']
     )
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('https://unitalk.ai')
+  })
+
+  it('ends the old session before redirecting when there is no instance', async () => {
+    const { fetcher, navigate, session } = setup()
+    const logout = deferred<Response>()
+    fetcher.mockResolvedValueOnce(json({ instance: null }))
+    fetcher.mockImplementationOnce(() => logout.promise)
+    const lookup = session.synchronize(identity)
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
     expect(navigate).not.toHaveBeenCalled()
-    await session.retry()
-    expect(session.state.get().status).toBe('ready')
+    logout.resolve(json({ ok: true }))
+    await lookup
+    expect(session.state.get().status).toBe('redirecting')
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('https://unitalk.ai')
+  })
+
+  it('still redirects when cleanup of a missing instance fails', async () => {
+    const { fetcher, navigate, session } = setup()
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      fetcher.mockResolvedValueOnce(json({ instance: null }))
+      fetcher.mockResolvedValueOnce(json({ error: 'Logout failed' }, 500))
+      await session.synchronize(identity)
+      expect(navigate).toHaveBeenCalledExactlyOnceWith('https://unitalk.ai')
+    } finally {
+      warning.mockRestore()
+    }
+  })
+
+  it.each([
+    { description: 'network failure', result: () => Promise.reject(new TypeError('Failed to fetch')) },
+    { description: 'timeout', result: () => Promise.reject(new DOMException('Timed out', 'TimeoutError')) },
+    { description: 'invalid JSON', result: () => Promise.resolve(new Response('not json')) },
+    { description: 'malformed instance', result: () => Promise.resolve(json({ instance: { app: 'hermes' } })) },
+    { description: 'invalid instance domain', result: () => Promise.resolve(json({
+      instance: { ...instance(), webDomain: 'example.com' }
+    })) }
+  ])('redirects on $description during instance lookup', async ({ result }) => {
+    const { fetcher, navigate, session } = setup()
+    fetcher.mockImplementationOnce(result)
+    await session.synchronize(identity)
+    expect(session.state.get().status).toBe('redirecting')
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('https://unitalk.ai')
   })
 
   it('treats a plain-text auth-init 401 as expired authentication, not as a missing instance', async () => {
@@ -150,6 +189,48 @@ describe('Webapp instance session', () => {
     expect(session.state.get().status).toBe('ready')
     expect(session.state.get().identity?.organizationId).toBe('org_2')
     expect(calls).toEqual(['/hermes/api/auth/me'])
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('does not redirect when a superseded instance lookup fails late', async () => {
+    const { fetcher, navigate, session } = setup()
+    const first = deferred<Response>()
+    fetcher.mockImplementationOnce(() => first.promise)
+    const old = session.synchronize(identity)
+    await waitFor(() => expect(fetcher).toHaveBeenCalledOnce())
+    const next = session.synchronize({ ...identity, organizationId: 'org_2' })
+    fetcher.mockResolvedValueOnce(json({ instance: instance(ownHost, 'org_2') }))
+    first.resolve(json({ error: 'Instance unavailable' }, 503))
+    await Promise.all([old, next])
+    expect(session.state.get().status).toBe('ready')
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('does not redirect when a newer organization is selected during cleanup', async () => {
+    const { fetcher, navigate, session } = setup()
+    const logout = deferred<Response>()
+    fetcher.mockResolvedValueOnce(json({ instance: null }))
+    fetcher.mockImplementationOnce(() => logout.promise)
+    const old = session.synchronize(identity)
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
+    const next = session.synchronize({ ...identity, organizationId: 'org_2' })
+    fetcher.mockResolvedValueOnce(json({ instance: instance(ownHost, 'org_2') }))
+    logout.resolve(json({ ok: true }))
+    await Promise.all([old, next])
+    expect(session.state.get().status).toBe('ready')
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('does not redirect if publishing the redirect disposes the session', async () => {
+    const { fetcher, navigate, session } = setup()
+    fetcher.mockResolvedValueOnce(json({ error: 'Instance unavailable' }, 503))
+    const unsubscribe = session.state.subscribe(state => {
+      if (state.status === 'redirecting') {
+        session.dispose()
+      }
+    })
+    await session.synchronize(identity)
+    unsubscribe()
     expect(navigate).not.toHaveBeenCalled()
   })
 
@@ -230,12 +311,9 @@ describe('Webapp instance session', () => {
     expect(session.state.get().status).toBe('ready')
   })
 
-  it('can retry a failed lookup and does not repeat a completed reconciliation on rerender', async () => {
+  it('does not repeat a completed reconciliation on rerender', async () => {
     const { fetcher, session } = setup()
-    fetcher.mockRejectedValueOnce(new TypeError('Failed to fetch'))
     await session.synchronize(identity)
-    expect(session.state.get().status).toBe('error')
-    await session.retry()
     expect(session.state.get().status).toBe('ready')
     const count = fetcher.mock.calls.length
     await session.synchronize({ ...identity })

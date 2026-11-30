@@ -55,7 +55,7 @@ describe('usePluginProbe', () => {
     expect(await result.current.settled()).toBeNull()
   })
 
-  it('prefers Electron inspection when the preload provides it', async () => {
+  it('keeps native component detection when an older host has no disclosure', async () => {
     const probePluginRepo = vi.fn(async () => found('native'))
     const gateway = vi.fn(async () => found('gateway'))
     vi.stubGlobal('hermesDesktop', { probePluginRepo })
@@ -65,7 +65,24 @@ describe('usePluginProbe', () => {
 
     await waitFor(() => expect(result.current.probe?.agentName).toBe('native'))
     expect(probePluginRepo).toHaveBeenCalledWith({ identifier: 'owner/repo' })
-    expect(gateway).not.toHaveBeenCalled()
+    expect(gateway).toHaveBeenCalledWith('owner/repo')
+  })
+
+  it('uses the connected hosts capability registry, not the native clients registry', async () => {
+    const capabilities = {
+      declared: ['conversation.cards', 'skills.catalog'],
+      supported: ['conversation.cards'],
+      unsupported: ['skills.catalog'],
+      hash: 'b'.repeat(64),
+      descriptions: { 'conversation.cards': 'Post cards' }
+    }
+
+    vi.stubGlobal('hermesDesktop', { probePluginRepo: vi.fn(async () => found('native')) })
+    const gateway = vi.fn(async () => ({ ...found('host'), sha: 'a'.repeat(40), capabilities }))
+    const { result } = renderHook(() => usePluginProbe('unavailable', gateway))
+
+    act(() => result.current.start('owner/repo'))
+    await waitFor(() => expect(result.current.probe?.capabilities).toEqual(capabilities))
   })
 
   it('does not restart an inspection when the caller passes a fresh gateway closure each render', async () => {

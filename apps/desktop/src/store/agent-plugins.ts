@@ -336,7 +336,24 @@ export async function toggleAgentPlugin(
   }
 }
 
+export interface PluginCapabilityDisclosure {
+  declared: string[]
+  supported: string[]
+  unsupported: string[]
+  hash: string
+  descriptions: Record<string, string>
+  granted?: string[]
+  pending?: string[]
+}
+
+export interface PluginCapabilityConsent {
+  sha: string
+  hash: string
+  approved: string[]
+}
+
 export interface AgentPluginInstallResult {
+  capabilities?: PluginCapabilityDisclosure
   ok: boolean
   /** The client stopped waiting; the backend may still finish the install. */
   timedOut?: boolean
@@ -380,6 +397,7 @@ const NO_LIVE: AgentPluginLiveNow = { mcpServers: [], skills: [] }
 const PLUGIN_INSTALL_REQUEST_TIMEOUT_MS = 120_000
 
 interface InstallReply {
+  capabilities?: PluginCapabilityDisclosure
   ok?: boolean
   plugin_name?: string
   warnings?: string[]
@@ -442,6 +460,7 @@ export async function installAgentPlugin(
     /** The commit the install dialog inspected: a custom source with no `ref` whose branch moved since is
      *  refused by the backend, never installed at the new tip. */
     inspectedSha?: string
+    capabilityConsent?: PluginCapabilityConsent
     /** Target profile's HERMES_HOME (null/undefined = backend launch profile). */
     profile?: string | null
   }
@@ -454,7 +473,8 @@ export async function installAgentPlugin(
       enable: opts.enable ?? true,
       ...(opts.catalogName ? { catalog_name: opts.catalogName } : {}),
       ...(opts.ref ? { ref: opts.ref } : {}),
-      ...(!opts.ref && opts.inspectedSha ? { inspected_sha: opts.inspectedSha } : {})
+      ...(!opts.ref && opts.inspectedSha ? { inspected_sha: opts.inspectedSha } : {}),
+      ...(opts.capabilityConsent ? { capability_consent: opts.capabilityConsent } : {})
     },
     opts.profile
   )
@@ -471,6 +491,7 @@ export async function installAgentPlugin(
     return {
       ok: true,
       pluginName: result.plugin_name,
+      capabilities: result.capabilities,
       warnings: result.warnings,
       missingEnv: result.missing_env,
       enabled: result.enabled,
@@ -500,6 +521,7 @@ export async function installAgentPlugin(
 /** What a repository holds, the shape native Desktop's `probePluginRepo` answers. `unavailable`: the
  *  backend cannot inspect at all (it predates `plugins.manage inspect`), which no retry changes. */
 export interface AgentPluginInspection {
+  capabilities?: PluginCapabilityDisclosure
   ok: boolean
   agent: boolean
   desktop: boolean
@@ -537,6 +559,7 @@ export async function inspectAgentPlugin(
       sha?: string | null
       warnings?: string[]
       insecure?: boolean
+      capabilities?: PluginCapabilityDisclosure
       error?: string
     }>(
       'plugins.manage',
@@ -563,6 +586,7 @@ export async function inspectAgentPlugin(
       desktopName: result?.desktop_name ?? null,
       warnings: result?.warnings ?? [],
       insecure: Boolean(result?.insecure),
+      ...(result.capabilities ? { capabilities: result.capabilities } : {}),
       ...(ok && typeof result.sha === 'string' && COMMIT_SHA_RE.test(result.sha)
         ? { sha: result.sha.toLowerCase() }
         : {}),

@@ -28,7 +28,7 @@ class _HostGone(ProviderProfile):
         self._maybe_raise("is_stale_credential_error")
         return True
 
-    def refresh_runtime_credentials(self, *, reason):
+    def refresh_runtime_credentials(self, *, reason, rejected_token=None):
         self._maybe_raise("refresh_runtime_credentials")
         return ("fresh-token", None)
 

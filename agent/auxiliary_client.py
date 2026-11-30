@@ -3645,7 +3645,7 @@ def _refresh_provider_credentials(provider: str, *, failed_api_key: str = "") ->
         profile = get_provider_profile(normalized)
         if profile is None:
             return False
-        refresher = lambda: profile.refresh_runtime_credentials(reason="auxiliary_unauthorized")
+        refresher = lambda: profile.refresh_runtime_credentials(reason="auxiliary_unauthorized", rejected_token=failed_api_key)
     try:
         if not (refresher(failed_api_key) if normalized == "anthropic" else refresher()):
             return False

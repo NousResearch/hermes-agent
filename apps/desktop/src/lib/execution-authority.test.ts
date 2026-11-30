@@ -2,7 +2,7 @@ import { JsonRpcGatewayClient } from '@hermes/shared'
 import type { GatewayEvent } from '@hermes/shared'
 import { describe, expect, it } from 'vitest'
 
-import { acceptExecutionEvent, executionAdmission } from './execution-authority'
+import { acceptExecutionEvent, executionAdmission, executionRejection } from './execution-authority'
 import frames from './execution-authority.frames.json'
 
 /**
@@ -137,6 +137,18 @@ describe('execution authority fence over real owner frames', () => {
     expect(executionAdmission(start)).toBe(start.admission_id)
     expect(cancellation.admission_id).toEqual(expect.any(String))
     expect(executionAdmission(cancellation)).toBeNull()
+  })
+
+  it('names the fence reason that dropped a frame, and none for an admitted one', () => {
+    const authorities = new Map()
+    expect(acceptExecutionEvent(authorities, 's', 'message.start', { authority_epoch: 2, execution_generation: 4 })).toBe(true)
+    expect(executionRejection(authorities, 's', 'message.start', { authority_epoch: 2, execution_generation: 4 })).toBeNull()
+    expect(executionRejection(authorities, 's', 'message.complete', { authority_epoch: 2, execution_generation: 3 })).toBe('older_generation')
+    expect(executionRejection(authorities, 's', 'session.info', { authority_epoch: 3, execution_generation: 1, payload: { running: true } })).toBeNull()
+    expect(acceptExecutionEvent(authorities, 's', 'session.info', { authority_epoch: 3, execution_generation: 1, payload: { running: true } })).toBe(true)
+    expect(executionRejection(authorities, 's', 'message.complete', { authority_epoch: 2, execution_generation: 4 })).toBe('retired_epoch')
+    expect(acceptExecutionEvent(authorities, 's', 'message.complete', { authority_epoch: 3, execution_generation: 1 })).toBe(true)
+    expect(executionRejection(authorities, 's', 'message.start', { authority_epoch: 3, execution_generation: 1 })).toBe('terminal_fence')
   })
 
   it('admits an unstamped idle session.info that names its generation, and strips one that does not', () => {

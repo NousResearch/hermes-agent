@@ -2,7 +2,7 @@ import { type GatewayEvent, registryBackendScopeKey } from '@hermes/shared'
 import { useCallback, useEffect, useRef } from 'react'
 
 import type { GatewayEventPayload } from '@/lib/chat-messages'
-import { acceptExecutionEvent, executionAdmission } from '@/lib/execution-authority'
+import { acceptExecutionEvent, executionAdmission, executionFrameStamp, executionRejection } from '@/lib/execution-authority'
 import {
   approvalReplaySessionId,
   resolveGatewayEventSessionId,
@@ -103,6 +103,31 @@ const HANDLERS: GatewayEventHandler[] = [
 
 type ExecutionAuthorities = Parameters<typeof acceptExecutionEvent>[0]
 
+/** #161907 C3: a rejected frame used to vanish without a trace, leaving a lost
+ *  `message.complete` indistinguishable from one the backend never sent. One
+ *  debug line per dropped frame names the generations that decided it. */
+function logDroppedExecutionFrame(
+  authorities: ExecutionAuthorities,
+  authorityKey: string,
+  event: GatewayEvent,
+  sessionId: string
+): void {
+  const authority = authorities.get(authorityKey)
+  const stamp = executionFrameStamp(event, event.type)
+
+  console.debug('[execution-fence] dropped', {
+    admissionId: executionAdmission(event),
+    authorityEpoch: authority?.epoch ?? null,
+    authorityGeneration: authority?.generation ?? null,
+    authorityTerminal: authority?.terminal ?? null,
+    eventType: event.type,
+    frameEpoch: stamp?.epoch ?? null,
+    frameGeneration: stamp?.generation ?? null,
+    reason: executionRejection(authorities, authorityKey, event.type, event),
+    sessionId
+  })
+}
+
 /** The event's own timestamp (epoch seconds) when finite, else now. */
 function gatewayEventOccurredAt(payload: GatewayEventPayload | undefined): number {
   return typeof payload?.timestamp === 'number' && Number.isFinite(payload.timestamp)
@@ -124,6 +149,8 @@ function admitExecutionEvent(
   const previousAuthority = authorities.get(authorityKey)
 
   if (sessionId && !acceptExecutionEvent(authorities, authorityKey, event.type, event)) {
+    logDroppedExecutionFrame(authorities, authorityKey, event, sessionId)
+
     return false
   }
 

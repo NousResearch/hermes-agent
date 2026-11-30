@@ -1253,10 +1253,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             if not is_xai and not (stored.access_token or "").strip() and not (stored.refresh_token or "").strip():
                 return entry
             tokens_changed = (stored.access_token, stored.refresh_token) != (entry.access_token, entry.refresh_token)
-            if tokens_changed or stored.last_status == STATUS_DEAD != entry.last_status:
+            if tokens_changed or stored.last_status in {STATUS_DEAD, STATUS_EXHAUSTED} - {entry.last_status}:
                 logger.debug(
                     "Pool entry %s: adopting the %s row %s by another pool instance",
-                    entry.id, display, "rotated" if tokens_changed else "marked DEAD",
+                    entry.id, display, "rotated" if tokens_changed else f"marked {stored.last_status}",
                 )
                 self._replace_entry(entry, stored)
                 return stored
@@ -1465,8 +1465,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # Single-use refresh tokens: sync -> POST -> write-back must be atomic across Hermes processes, or two
         # processes adopt the same on-disk token, both POST it, and the loser gets ``refresh_token_reused`` /
         # ``invalid_grant`` (for Anthropic sources other than claude_code there was no recovery path at all).
-        # Serialize through the shared cross-process auth-store flock; a waiter's in-lock re-sync picks up the
-        # winner's rotated token rather than POSTing the grant the winner already spent (Codex: unless forced).
+        # Serialize through the shared cross-process auth-store flock, then re-sync: a changed stored row is adopted
+        # on the rules below; an unchanged one lets a late 401 take the bearer a sibling already rotated in memory.
         with _auth_store_lock(timeout_seconds=self._single_use_refresh_lock_timeout()):
             if self.provider == "openai-codex":
                 synced = self._sync_entry_from_auth_store(entry)
@@ -1475,14 +1475,14 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 return self._refresh_entry_impl(synced, force=force) if allow_post else None
             synced = self._sync_entry_from_pool_store(entry)
             # claude_code grants live in one ~/.claude/.credentials.json (or Keychain) every profile reads: take its lock
-            # (inner, per ``_auth_store_lock``'s ordering) and re-read it before adopting. A ``claude`` CLI rotating it
-            # between this read and the POST is retried by ``_recover_failed_refresh``.
+            # (inner, per ``_auth_store_lock``'s ordering) and re-read it before adopting. If the ``claude`` CLI rotates
+            # it before the POST, ``_recover_failed_refresh`` retries once with the re-read grant.
             claude_code = self.provider == "anthropic" and synced.source == "claude_code"
             with self._claude_code_credentials_lock() if claude_code else contextlib.nullcontext():
                 if claude_code:
                     synced = self._sync_anthropic_entry_from_credentials_file(synced)
-                if failed_key:
-                    adopt = self._replaces_failed_key(synced, failed_key)
+                if failed_key and synced is entry:  # nothing changed on disk: only this process's rotation counts
+                    adopt = self._replaces_failed_key(entry, failed_key)
                 else:  # claude_code: only a new grant counts; a pool-owned row also counts a new bearer
                     adopt = synced.refresh_token != entry.refresh_token or (
                         not claude_code and synced.access_token != entry.access_token)

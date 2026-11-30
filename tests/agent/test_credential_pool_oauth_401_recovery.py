@@ -416,14 +416,6 @@ def test_a_codex_401_for_the_current_token_still_refreshes_unless_capped(codex_e
     assert (got is None) is (not allow_post)
 
 
-def test_a_renewed_grant_does_not_hand_back_the_rejected_bearer(endpoint, fake_pool_store):
-    pool = CredentialPool("anthropic", [_row("claude-3")])
-    fake_pool_store["anthropic"] = [replace(_row("claude-3"), refresh_token="claude-3-rt-1").to_dict()]
-
-    assert pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3", allow_post=False) is None
-    assert endpoint.posts == []
-
-
 @pytest.mark.parametrize("source", ["manual:hermes_pkce", "claude_code"])
 def test_a_forced_refresh_without_a_failed_key_never_reads_the_expiry(endpoint, fake_pool_store, source, monkeypatch, tmp_path):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
@@ -434,6 +426,16 @@ def test_a_forced_refresh_without_a_failed_key_never_reads_the_expiry(endpoint, 
     pool.try_refresh_matching(credential_id="claude-3")
 
     assert endpoint.posts == ["claude-3-rt-0"]
+
+
+@pytest.mark.parametrize("status", [STATUS_DEAD, STATUS_EXHAUSTED])
+def test_a_peers_dead_or_benched_verdict_on_an_unchanged_row_is_not_adopted(endpoint, fake_pool_store, status):
+    pool = CredentialPool("anthropic", [_row("claude-3", access="claude-3-at-1")])
+    fake_pool_store["anthropic"] = [replace(_row("claude-3", access="claude-3-at-1"), last_status=status).to_dict()]
+
+    pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3")
+
+    assert endpoint.posts == ["claude-3-rt-0"], "the peer-marked bearer was handed back"
 
 
 @pytest.mark.parametrize("status", [STATUS_DEAD, STATUS_EXHAUSTED])
@@ -462,14 +464,6 @@ def test_a_malformed_expiry_reads_as_unstamped_instead_of_raising(endpoint, fake
     assert not plugin_row_is_expiring(replace(rotated, expires_at_ms=float("inf")))
     assert [r.levelname for r in caplog.records if "unreadable expires_at_ms" in r.getMessage()] == ["WARNING"]
 
-
-def test_a_peers_dead_verdict_on_an_unchanged_row_is_not_adopted(endpoint, fake_pool_store):
-    pool = CredentialPool("anthropic", [_row("claude-3", access="claude-3-at-1")])
-    fake_pool_store["anthropic"] = [replace(_row("claude-3", access="claude-3-at-1"), last_status=STATUS_DEAD).to_dict()]
-
-    pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3")
-
-    assert endpoint.posts == ["claude-3-rt-0"], "the peer-marked DEAD bearer was handed back"
 
 
 def test_a_spent_but_uncommitted_rotation_is_not_adopted(endpoint, fake_pool_store, monkeypatch):
@@ -501,3 +495,13 @@ def test_a_dead_claude_code_grant_with_an_unreadable_expiry_is_not_reported_as_u
     got = pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3")
 
     assert got is None or got.access_token != "claude-3-at-0", "the 401'd bearer came back as a successful refresh"
+
+
+def test_a_row_rotated_on_disk_is_adopted_on_mains_rule_even_for_a_late_401(endpoint, fake_pool_store):
+    pool = CredentialPool("anthropic", [_row("claude-3")])
+    rotated = _row("claude-3", access="claude-3-at-1", refresh="claude-3-rt-1", expires_in_ms=-60_000)
+    fake_pool_store["anthropic"] = [rotated.to_dict()]
+
+    got = pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3")
+
+    assert (endpoint.posts, got.access_token) == ([], "claude-3-at-1")

@@ -1,0 +1,55 @@
+name: CodeQL
+
+# Weekly CodeQL scan of main (and on manual dispatch). Findings land in the
+# Security tab (Code scanning > CodeQL), one category per language.
+# Tests are excluded: everything under tests/ and tests-js/ (not shipped code).
+
+on:
+  schedule:
+    # Mondays, 07:45 UTC.
+    - cron: '45 7 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ['actions', 'javascript-typescript', 'python']
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Init CodeQL
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: default
+          # paths-ignore and query-filters are config-file keys, not action inputs.
+          config: |
+            paths-ignore:
+              - 'tests/**'
+              - 'tests-js/**'
+            query-filters:
+              - exclude:
+                  problem.severity:
+                    - warning
+                    - recommendation
+
+      - name: CodeQL Analysis
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: '/language:${{ matrix.language }}'

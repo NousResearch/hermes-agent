@@ -10,8 +10,9 @@ KEY = 'agent:main:telegram:dm:202'
 
 
 class _Store:
-    """``set_session_metadata`` writes whichever entry is current; the two ``_update_entry``
-    variants apply *mutate* to the current entry under the store lock (False: no save)."""
+    """In-memory ``SessionStore`` double: ``set_session_metadata`` writes whichever entry is current;
+    both ``_update_entry`` variants apply *mutate* to the current entry (False: nothing changed). No
+    lock, no persistence."""
 
     def __init__(self):
         self._entries = {}

@@ -172,8 +172,9 @@ class SessionLifecycleMixin:
             return True
 
     def _update_entry_metadata(self, session_key: str, mutate) -> bool:
-        """Metadata-only variant of ``_update_entry``. Like ``update_session``, save one row
-        outside ``_lock`` so a slow routing write cannot block the loop on it (#158204)."""
+        """``_update_entry`` that saves only this entry's row, as ``update_session`` does: the
+        sessions.json mirror catches up on the next full save. True once *mutate* applied, even if a
+        reset replaced the entry before the save (the replacement is what gets saved)."""
         with self._lock:
             entry = self._entry_locked(session_key)
             if entry is None or mutate(entry) is False:

@@ -1167,8 +1167,8 @@ class SessionStore(
         ``updated_at``: a background write must not make an idle session look fresh.
 
         Internal bookkeeping must not advance the user-activity clock used by housekeeping
-        and restart recovery. A turn worker writes these (a room's silence decision), so the row is
-        saved outside ``_lock`` like the turn's cwd (#158204).
+        and restart recovery. Turns (a room's silence decision) and every Slack thread reply (its
+        watermark) write these, so only the row is saved (#133891, #158204).
         """
         return self._update_entry_metadata(session_key, lambda e: e.metadata.__setitem__(key, value))
 

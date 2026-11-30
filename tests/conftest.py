@@ -200,6 +200,10 @@ os.environ["HERMES_TEST_ISOLATION"] = os.environ.get("HERMES_HOME", "") or "1"
 # ran a real `uv pip install boto3` into the shared venv while other files raced
 # on whether botocore was importable yet.
 os.environ["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
+# ...and it reaches children whose env is rebuilt without it (see the module docstring).
+from tests._fixtures.child_lazy_install_fence import install as _install_child_lazy_install_fence
+
+_install_child_lazy_install_fence()
 
 #: HERMES_HOME as it stood when conftest was imported - i.e. before any test
 #: module could import code that configures logging. Recorded so the guard in
@@ -388,6 +392,7 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     tools_config_mod = sys.modules.get("hermes_cli.tools_config")
     if tools_config_mod is not None and hasattr(tools_config_mod, "_gateway_plugin_toolsets"):
         monkeypatch.setattr(tools_config_mod, "_gateway_plugin_toolsets", None)
+        monkeypatch.setattr(tools_config_mod, "_gateway_plugin_toolset_platforms", None, raising=False)
 
     # 4. Deterministic locale / timezone / hashseed. CI runs in UTC with
     #    C.UTF-8 locale; local dev often doesn't. Pin everything.

@@ -70,7 +70,7 @@ except ImportError:
         "PRIVATE": "private_chat", "PUBLIC": "public_chat", "TRUSTED_PRIVATE": "trusted_private_chat"})
     TrustState = type("_TrustStateStub", (), {"UNVERIFIED": 0, "VERIFIED": 1})  # type: ignore[misc,assignment]
 
-from gateway.approval_actor import approval_refusal, picker_refusal, refusal_text
+from gateway.approval_actor import approval_is_list_only, approval_refusal, picker_refusal, refusal_text
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, ExecApprovalPrompt, transcode_to_ogg_opus,
@@ -142,12 +142,12 @@ def _resolve_matrix_bang_command(name: str) -> str | None:
         return None
     candidates = list(dict.fromkeys((name.lower(), name.lower().replace("_", "-"))))
     try:
-        from hermes_cli.commands import is_gateway_known_command
+        from hermes_cli.commands import is_command_on_input
         for candidate in candidates:
-            if is_gateway_known_command(candidate):
+            if is_command_on_input(candidate):
                 return candidate
     except Exception:
-        logger.debug("Matrix: is_gateway_known_command failed for %r", name, exc_info=True)
+        logger.debug("Matrix: is_command_on_input failed for %r", name, exc_info=True)
     try:
         from agent.skill_commands import get_skill_commands
         skill_commands = get_skill_commands() or {}  # keys are slash-prefixed ("/arxiv")
@@ -347,7 +347,7 @@ def _resolve_max_message_length(config) -> int:
 # the multiplex gateway imports this once and a module constant would collide every profile's Olm
 # identity in one crypto.db.
 # Store directory for E2EE keys and sync state. Mirrors the pairing-store fix (a6397c379). See #89168.
-from hermes_constants import get_hermes_dir as _get_hermes_dir
+from hermes_constants import get_hermes_dir as _get_hermes_dir, mkdir_under_hermes_home, named_profile_home
 
 _STARTUP_GRACE_SECONDS = 5  # ignore messages older than this many seconds before startup
 
@@ -506,7 +506,7 @@ def _write_matrix_recovery_key_output_file(recovery_key: str) -> Optional[Path]:
     path = _recovery_key_output_path()
     if path is None:
         return None
-    path.parent.mkdir(parents=True, exist_ok=True)
+    mkdir_under_hermes_home(path.parent) if named_profile_home(path.parent) else path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -527,7 +527,7 @@ def _get_matrix_recovery_key_output_target() -> tuple[Optional[Path], str]:
     if path.exists():
         return None, "exists"
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        mkdir_under_hermes_home(path.parent) if named_profile_home(path.parent) else path.parent.mkdir(parents=True, exist_ok=True)
     except Exception as exc:
         return None, f"unusable: {exc}"
     return path, ""
@@ -1058,7 +1058,7 @@ class MatrixAdapter(BasePlatformAdapter):
             from mautrix.crypto import OlmMachine
             from mautrix.crypto.store.asyncpg import PgCryptoStore
             from mautrix.util.async_db import Database
-            self._store_dir.mkdir(parents=True, exist_ok=True)
+            mkdir_under_hermes_home(self._store_dir)
             phase = "create"
             if (self._store_dir / "crypto_store.pickle").exists():  # pre-SQLite era
                 logger.info("Matrix: removing legacy crypto_store.pickle (migrated to SQLite)")
@@ -1185,7 +1185,7 @@ class MatrixAdapter(BasePlatformAdapter):
             logger.error("Matrix: homeserver URL not configured")
             return False
         # Resolved here, inside the profile scope, so multiplexed profiles never share it.
-        self._resolve_store_dir().mkdir(parents=True, exist_ok=True)
+        mkdir_under_hermes_home(self._resolve_store_dir())  # a dead profile home is never recreated
         client_session = _create_matrix_session(self._proxy_url)
         api = HTTPAPI(base_url=self._homeserver, token=self._access_token or "", client_session=client_session)
         state_store = MemoryStateStore()
@@ -1451,7 +1451,7 @@ class MatrixAdapter(BasePlatformAdapter):
                 result = await self.send_image(chat_id=chat_id, image_url=image_url, caption=caption, metadata=metadata)
             if not result.success:
                 logger.warning("Matrix: failed to send image %d/%d: %s", idx, total, result.error)
-            delivered = delivered or result.success
+            delivered = delivered or (result.success and not result.link_fallback)
         return SendResult(success=delivered, error=None if delivered else "all images failed to send")
 
     async def send_document(
@@ -2409,7 +2409,9 @@ class MatrixAdapter(BasePlatformAdapter):
             return True
         if requester := approval_refusal(prompt.session_key, sender, extra=self.config.extra, request_id=prompt.request_id,
                                          choice=choice):
-            await self._send_invalid_reaction_feedback(room_id, reacts_to, refusal_text(requester))
+            # Silent refusal in peer-bot rooms: feedback can itself become another bot's input.
+            if not approval_is_list_only(prompt.session_key, prompt.request_id):
+                await self._send_invalid_reaction_feedback(room_id, reacts_to, refusal_text(requester))
             return True
         try:
             from tools.approval import resolve_gateway_approval_card
@@ -2486,7 +2488,11 @@ class MatrixAdapter(BasePlatformAdapter):
             await self._send_invalid_reaction_feedback(room_id, target_event_id, t("platform.matrix.reaction.unauthorized"))
             return False
         # getattr: object.__new__-built test doubles may lack the attributes.
-        if getattr(self, "_approval_require_sender", True) and (requester := getattr(prompt, "requester_user_id", None)) and sender != requester:
+        # Independent approvers must be able to react even when Matrix normally
+        # requires the prompt requester. The shared approval gate still checks ids.
+        list_only = prompt_label == "approval" and approval_is_list_only(
+            getattr(prompt, "session_key", ""), getattr(prompt, "request_id", None))
+        if not list_only and getattr(self, "_approval_require_sender", True) and (requester := getattr(prompt, "requester_user_id", None)) and sender != requester:
             logger.info("Matrix: ignoring %s reaction from %s; requester is %s", prompt_label, sender, requester)
             await self._send_invalid_reaction_feedback(room_id, target_event_id, t("platform.matrix.reaction.not_requester"))
             return False
@@ -3089,10 +3095,10 @@ def interactive_setup() -> None:
             print_info("⚠️  No allowlist set - anyone who can message the bot can use it!")
         for line in ("📬 Home Room: where Hermes delivers cron job results and notifications.",
                      "   Room IDs look like !abc123:server (shown in Element room settings)",
-                     "   You can also set this later by typing /set-home in a Matrix room.",
+                     "   You can also set this later by typing /sethome in a Matrix room.",
                      "Leave blank to clear a previously saved home room (cron / notifications)."):
             print_info(line)
-        home_room = prompt("Home room ID (leave empty to set later with /set-home)").strip()
+        home_room = prompt("Home room ID (leave empty to set later with /sethome)").strip()
         if home_room:
             save_env_value("MATRIX_HOME_ROOM", home_room)
         elif remove_env_value("MATRIX_HOME_ROOM"):

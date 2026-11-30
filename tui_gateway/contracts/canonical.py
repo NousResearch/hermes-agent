@@ -179,10 +179,12 @@ class SessionInventoryFields(Result):
 
 
 class CanonicalClientLabel(Result):
-    """The client a session's creator declared itself as (``session.create`` ``client``)."""
+    """The client a session's creator declared itself as (``session.create`` ``client``); ``kind`` only
+    when it named one this owner knows."""
 
     name: str
     version: str | None = None
+    kind: str | None = None
 
 
 class CanonicalSessionInfo(SessionInventoryFields, OpenModel):
@@ -254,6 +256,8 @@ class SessionStats(Result):
     provider: str
     fallback_model: str | None = None
     plan_gauge: PlanGauge | None = None
+    # ``agent/prompt_cache_clock.py::prompt_cache_warm_until``: epoch seconds; absent = unknown.
+    prompt_cache_warm_until: float | None = None
 
 
 canonical_method("session.stats", params=SessionStatsParams, result=SessionStats,

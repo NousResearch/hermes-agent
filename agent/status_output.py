@@ -8,6 +8,7 @@ import logging
 import sys
 
 from agent.i18n import t
+from agent.notice_clear import deliver_notice_clear
 from agent.session_activity import ActivityProvenance
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
@@ -197,9 +198,16 @@ class StatusOutputMixin:
         """Fire a structured ``AgentNotice`` to the active driver (TUI / CLI)."""
         self._call_callback("notice_callback", notice, origin="_emit_notice")
 
-    def _emit_notice_clear(self, key: str) -> None:
-        """Clear a previously-fired sticky notice by ``key`` (e.g. on recovery)."""
-        self._call_callback("notice_clear_callback", key, origin="_emit_notice_clear")
+    def _emit_notice_clear(self, key: str, *, scope: str | None = None) -> None:
+        """Clear a previously-fired sticky notice by ``key``; ``scope`` names what ended
+        (``NotificationClearPayload.scope``: ``session`` | ``account``). Never raises."""
+        cb = getattr(self, "notice_clear_callback", None)
+        if cb is None:
+            return
+        try:
+            deliver_notice_clear(cb, key, scope)
+        except Exception:
+            logger.debug("notice_clear_callback error in _emit_notice_clear", exc_info=True)
 
     def _emit_wait_notice(self, text: str) -> None:
         """Rewrite the live status line (CLI spinner, TUI ``thinking.delta``, gateway activity)

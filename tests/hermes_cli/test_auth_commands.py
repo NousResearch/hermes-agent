@@ -1034,3 +1034,21 @@ def test_openrouter_loopback_callback_binds_nonce_path_and_rejects_forged_redire
     assert seen["forged_status"] == 404
     assert seen["genuine_status"] == 200
     assert code == "good-code"
+
+
+def test_auth_list_shows_a_signed_out_login_as_out_of_rotation(tmp_path, monkeypatch, capsys):
+    """A dead row (revoked grant, signed-out CLI login) is skipped by every request; the list must say so."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    row = {"label": "work", "auth_type": "oauth", "source": "manual", "access_token": "tok", "last_status_at": 1.0}
+    _write_auth_store(tmp_path, {"version": 1, "providers": {}, "credential_pool": {"openrouter": [
+        {**row, "id": "dead01", "priority": 0, "last_status": "dead", "last_error_code": 401,
+         "last_error_reason": "invalid_token"},
+        {**row, "id": "live01", "label": "home", "priority": 1, "access_token": "tok2"}]}})
+
+    from hermes_cli.auth_commands import auth_list_command
+
+    auth_list_command(type("Args", (), {"provider": "openrouter"})())
+
+    lines = {line.split()[1]: line for line in capsys.readouterr().out.splitlines() if line.strip().startswith("#")}
+    assert "signed out" in lines["work"] and "left rotation" in lines["work"]
+    assert "signed out" not in lines["home"]

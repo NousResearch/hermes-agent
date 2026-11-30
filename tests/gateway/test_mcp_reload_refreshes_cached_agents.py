@@ -35,7 +35,7 @@ def _make_source() -> SessionSource:
 
 
 def _make_event() -> MessageEvent:
-    return MessageEvent(text="/reload-mcp", source=_make_source(), message_id="m1")
+    return MessageEvent(text="/reload mcp", source=_make_source(), message_id="m1")
 
 
 def _make_runner_with_cached_agents(num_agents: int = 2):

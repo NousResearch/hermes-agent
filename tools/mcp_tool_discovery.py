@@ -398,8 +398,14 @@ def _select_new_servers(servers: dict[str, dict]) -> dict[str, dict]:
                 _core._parallel_safe_servers.discard(own_key)
     for srv in stale_cached:
         auth_park = getattr(srv, "_auth_park", None)
-        # Parked on an OAuth failure and not re-authorized since: leave it to its timed self-probe.
-        if auth_park is None or auth_park[0].credential_stamp() != auth_park[1]:
+        if auth_park is not None:
+            # Parked on an OAuth failure: wake only once a re-authorization rewrote the credentials.
+            wake = auth_park[0].credential_stamp() != auth_park[1]
+        else:
+            # One free wake per park streak; once a revival has failed the parked backoff decides,
+            # or every cron tick / new session respawned the broken child (official-plugins#401).
+            wake = not (getattr(srv, "_park_quiet", False) or getattr(srv, "_parked_probe_failures", 0))
+        if wake:
             _loop._signal_reconnect(srv)
     return new_servers
 
@@ -714,6 +720,15 @@ def _awaiting_connect(wanted: set[str], scope) -> list[str]:
     # would skip it anyway, and entering it takes the cross-process discovery lock (up to 120 s of
     # waiting when another process holds it) and logs a failed pass, every call, for nothing.
     return sorted(name for name in _unregistered(wanted, scope) if not _connect_cooldown_active(name))
+
+
+def retry_mcp_connections_now() -> None:
+    """Let an explicit reload retry enabled servers in this profile once, without changing
+    automatic discovery's backoff or another profile's same-named server."""
+    names = _enabled_config_names()
+    with _core._lock:
+        for name in names:
+            _clear_connect_failure(name)
 
 
 def _enabled_config_names() -> set[str]:

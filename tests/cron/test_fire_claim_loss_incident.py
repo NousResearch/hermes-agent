@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+from pathlib import Path
 
 import pytest
 
@@ -101,61 +102,63 @@ def test_gateway_restart_cannot_reclaim_live_worker_claim(
     assert seen["adopted_by"]
 
 
-def test_worker_refuses_execution_when_claim_was_already_retaken(
-    temp_home, tmp_path, monkeypatch
+def test_gateway_run_settles_quietly_when_its_worker_finds_the_claim_retaken(
+    temp_home, monkeypatch
 ):
     """A claim re-taken by the replacement gateway before adoption cannot be stolen back: the
-    worker refuses to run instead of double-firing the job."""
+    worker refuses to run instead of double-firing, and the dispatching gateway's ``run_one_job``
+    sees a settled row instead of reporting a dispatch failure (no failure notice, no incident)."""
     from cron import scheduler
-    from cron.executions import (
-        create_execution,
-        latest_execution,
-        mark_execution_handoff_pending,
-    )
+    from cron.executions import create_execution, get_execution
+    from cron.incidents import list_incidents
     from cron.jobs import create_job, get_job, load_jobs, save_jobs
     from hermes_time import now as hermes_now
+    from tools.process_registry import GatewayChildDispatch
 
     job = create_job(prompt="x", schedule="every 5m", name="retaken")
-    # The store's claim was already re-stamped by the replacement gateway; the payload still
-    # carries the dead gateway's owner string.
+    retaken = {"at": hermes_now().isoformat(), "by": "other-gateway:1:tok"}
     jobs = load_jobs()
     for row in jobs:
         if row["id"] == job["id"]:
-            row["fire_claim"] = {
-                "at": hermes_now().isoformat(),
-                "by": "other-gateway:1:tok",
-            }
+            row["fire_claim"] = dict(retaken)
     save_jobs(jobs)
-
     record = create_execution(job["id"], source="builtin")
-    assert mark_execution_handoff_pending(record["id"]) is not None
-    payload_job = dict(get_job(job["id"]))
-    payload_job["execution_id"] = record["id"]
-    payload_job["fire_claim"] = {
-        "at": hermes_now().isoformat(),
-        "by": "dead-gateway:1:tok",
-    }
+    fired = dict(get_job(job["id"]), execution_id=record["id"])
+    fired["fire_claim"] = {"at": hermes_now().isoformat(), "by": "dead-gateway:1:tok"}
 
-    payload = tmp_path / "payload.json"
-    payload.write_text(
-        json.dumps({
-            "job": payload_job,
-            "profile_home": str(temp_home),
-            "multiplex_active": False,
-        }),
-        encoding="utf-8",
-    )
+    class WorkerProcess:
+        """The restart-safe worker, run to completion at spawn; exit 1 = it refused."""
+
+        pid = os.getpid()
+
+        def __init__(self, command):
+            arg = command.index
+            ok = scheduler._run_external_worker_payload(
+                Path(command[arg("--external-worker-file") + 1]),
+                Path(command[arg("--ack-file") + 1]))
+            self.returncode = 0 if ok else 1
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            return self.returncode
+
     monkeypatch.setattr(
-        scheduler, "run_one_job", lambda *_a, **_k: pytest.fail("must not run")
-    )
+        "tools.process_registry.restart_safe_gateway_child_argv",
+        lambda command, **_kw: GatewayChildDispatch("scoped", list(command)))
+    monkeypatch.setattr(scheduler.subprocess, "Popen", lambda command, **_kw: WorkerProcess(command))
+    monkeypatch.setattr(scheduler, "_run_one_job_body", lambda *_a, **_k: pytest.fail("must not run"))
+    monkeypatch.setattr(
+        scheduler, "_deliver_crash_failure", lambda *_a, **_k: pytest.fail("false failure notice"))
 
-    assert (
-        scheduler._run_external_worker_payload(payload, tmp_path / "ack.ready") is False
-    )
+    assert scheduler.run_one_job(fired, adapters=None, loop=None, verbose=False) is True
 
-    finished = latest_execution(job["id"])
+    finished = get_execution(record["id"])
     assert finished["status"] == "failed"
     assert "ownership lost before the worker started" in finished["error"]
+    assert get_job(job["id"])["fire_claim"] == retaken
+    assert list_incidents() == []
 
 
 def test_discarded_stale_result_opens_incident(temp_home):

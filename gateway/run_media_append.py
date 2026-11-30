@@ -26,13 +26,15 @@ _JSON_MEDIA_TOOL_PATH_FIELDS: dict[str, tuple[str, ...]] = {
 # Tool output may hold literal MEDIA: examples (docs, logs); only deliberate media producers may auto-append.
 _AUTO_APPEND_MEDIA_TOOL_NAMES = {"text_to_speech", "text_to_speech_tool", *_JSON_MEDIA_TOOL_PATH_FIELDS}
 
+_ABS_PATH_PREFIX = r'(?:[A-Za-z]:[/\\]|/|~\/)'
+_MEDIA_EXTENSION = (r'\.(?:png|jpe?g|gif|webp|'
+                    r'mp4|mov|avi|mkv|webm|ogg|opus|mp3|wav|m4a|'
+                    r'flac|epub|pdf|zip|rar|7z|docx?|xlsx?|pptx?|'
+                    r'txt|csv|apk|ipa)')
 # Extension-anchored MEDIA: matcher (mirrors the dispatch site); a bare ``MEDIA:`` in prose never auto-appends.
-_TOOL_MEDIA_RE = re.compile(
-    r'MEDIA:((?:[A-Za-z]:[/\\]|/|~\/)\S+\.(?:png|jpe?g|gif|webp|'
-    r'mp4|mov|avi|mkv|webm|ogg|opus|mp3|wav|m4a|'
-    r'flac|epub|pdf|zip|rar|7z|docx?|xlsx?|pptx?|'
-    r'txt|csv|apk|ipa))',
-    re.IGNORECASE)
+_TOOL_MEDIA_RE = re.compile(r'MEDIA:(' + _ABS_PATH_PREFIX + r'\S+' + _MEDIA_EXTENSION + ')', re.IGNORECASE)
+# A JSON path field is already delimited, so spaces are legal there (a HERMES_HOME under "/Users/Jane Doe").
+_JSON_MEDIA_PATH_RE = re.compile(_ABS_PATH_PREFIX + r'.+' + _MEDIA_EXTENSION, re.IGNORECASE)
 
 
 def _json_payload_media_paths(tool_name: Optional[str], content: str) -> list[str]:
@@ -82,10 +84,12 @@ def _collect_auto_append_media_tags(
         if tool_name not in _AUTO_APPEND_MEDIA_TOOL_NAMES:
             continue
         content = str(msg.get("content") or "")
-        # JSON-payload producers emit a path field, not a MEDIA: tag; extract it: deterministic delivery.
-        if tool_name in _JSON_MEDIA_TOOL_PATH_FIELDS and "MEDIA:" not in content:
-            path = next((path for path in _json_payload_media_paths(tool_name, content)
-                         if _TOOL_MEDIA_RE.fullmatch(f"MEDIA:{path}") and path not in history_media_paths), "")
+        # JSON-payload producers emit a path field, not a MEDIA: tag; the field wins even when other
+        # result text (the echoed prompt) contains "MEDIA:", so a prompt can neither hide nor forge one.
+        json_paths = _json_payload_media_paths(tool_name, content)
+        if json_paths:
+            path = next((path for path in json_paths
+                         if _JSON_MEDIA_PATH_RE.fullmatch(path) and path not in history_media_paths), "")
             if path:
                 media_tags.append(f"MEDIA:{path}")
             continue
@@ -124,11 +128,9 @@ def _collect_history_media_paths(agent_history: list[dict[str, Any]]) -> set:
         if role not in ("assistant", "tool", "function"):
             continue
         content = str(msg.get("content", "") or "")
+        if role != "assistant":
+            cid = str(msg.get("tool_call_id") or msg.get("call_id") or "")
+            paths.update(_json_payload_media_paths(tool_name_by_call_id.get(cid), content)[:1])
         if "MEDIA:" in content:
             _add_text_media_paths(content)
-            continue
-        if role == "assistant":
-            continue
-        cid = str(msg.get("tool_call_id") or msg.get("call_id") or "")
-        paths.update(_json_payload_media_paths(tool_name_by_call_id.get(cid), content)[:1])
     return paths

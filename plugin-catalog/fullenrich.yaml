@@ -2,9 +2,7 @@ name: fullenrich
 title: FullEnrich
 repo: https://github.com/FullEnrich/fullenrich-skills
 sha: 0439b964570841bb2a628c76d39203d8afeac4d2
-description: >-
-  Search B2B people and companies, enrich work emails and phone numbers, and export results through FullEnrich's hosted MCP server. Includes nine workflow skills for prospecting, CSV enrichment, outreach drafting, meeting preparation and recruiting.
-  Disclosure: MCP requests send search filters and contact identifiers or uploaded contact data to FullEnrich. A FullEnrich account is required; enrichment and exports can consume credits. Skills may use user-selected files and separately connected CRM or messaging tools; FullEnrich MCP itself does not send messages or write to a CRM. No local executable code, background service or telemetry implementation is bundled. OAuth is managed by Hermes through the separate sign-in command.
+description: "Search B2B people and companies, enrich work emails and phone numbers, and export results through FullEnrich's hosted MCP server. Includes nine workflow skills for prospecting, CSV enrichment, outreach drafting, meeting preparation and recruiting. Disclosure — MCP requests send search filters and contact identifiers or uploaded contact data to FullEnrich; a FullEnrich account is required and enrichment and exports consume credits; the skills may use files you select and separately connected CRM or messaging tools, while FullEnrich MCP itself does not send messages or write to a CRM; no local executable code, background service or telemetry is bundled; OAuth is handled by Hermes through the separate sign-in command."
 maintainer: FullEnrich
 tier: community
 category: tools

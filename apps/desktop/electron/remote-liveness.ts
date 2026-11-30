@@ -176,6 +176,11 @@ const sleepBeforeConfirm = () => new Promise<void>(resolve => setTimeout(resolve
 // One full-window verdict in flight per cached descriptor, however many
 // dispatches come back inconclusive while it runs.
 const outOfBudgetConfirmations = new WeakMap<object, Promise<void>>()
+// Dispatch probes a descriptor answered. A detached confirmation that fails
+// after a newer probe answered is stale (its own socket stalled), not a verdict.
+const dispatchAnswers = new WeakMap<object, number>()
+
+const answeredCount = (connectionPromise: object) => dispatchAnswers.get(connectionPromise) ?? 0
 
 /**
  * Finish the verdict an inconclusive dispatch could not: one fresh-socket
@@ -201,6 +206,8 @@ function confirmOutsideDispatchBudget<TConnection extends RemoteConnectionDescri
     return
   }
 
+  const answeredBefore = answeredCount(connectionPromise)
+
   const verdict = probeDescriptorHealth(probe, connection, {
     timeoutMs: POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS,
     freshSocket: true
@@ -211,6 +218,14 @@ function confirmOutsideDispatchBudget<TConnection extends RemoteConnectionDescri
           `Pooled remote dispatch probe inconclusive (${detail}) but a full-window confirmation answered; keeping descriptor.`
         ),
       async (error: unknown) => {
+        if (answeredCount(connectionPromise) !== answeredBefore) {
+          log?.(
+            `Pooled remote full-window confirmation failed (${describeProbeFailure(error)}) after a newer dispatch probe answered; keeping descriptor.`
+          )
+
+          return
+        }
+
         if (currentConnectionPromise() === connectionPromise) {
           await retire(
             new Error(`${detail}; full-window confirmation: ${describeProbeFailure(error)}`, { cause: error })
@@ -318,6 +333,8 @@ export async function ensureHealthyPooledRemoteBackendForDispatch<TConnection ex
         `Pooled remote dispatch probe missed (${describeProbeFailure(firstError)}) but a fresh-socket confirmation answered; keeping descriptor.`
       )
     }
+
+    dispatchAnswers.set(connectionPromise, answeredCount(connectionPromise) + 1)
   } catch (error) {
     if (error instanceof InconclusiveDispatchProbeError) {
       log?.(`Pooled remote dispatch probe inconclusive (${error.message})`)

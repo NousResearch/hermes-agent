@@ -1,5 +1,6 @@
 import {
   Button,
+  BuyCreditsDialog,
   cn,
   Codicon,
   Dialog,
@@ -33,19 +34,8 @@ const CREDITS_PURPLE = '#7c3aed'
 const LINK_URLS = {
   aiCredits: 'https://agent.unitalk.ai/spend',
   bookDemo: 'https://cal.com/severine/unitalk-demo',
-  pricing: 'https://unitalk.ai/home/tarifs',
-  settings: 'https://unitalk.ai/settings/common'
+  pricing: 'https://unitalk.ai/home/tarifs'
 }
-
-const CHECKOUT_URL = 'https://unitalk.ai/api/checkout/credits'
-const CREDITS_DETAILS_URL = 'https://unitalk.ai/credits'
-const CREDITS_PER_EURO = 500
-const MAX_CUSTOM_AMOUNT = 9000
-const MIN_CUSTOM_AMOUNT = 5
-const PRESET_AMOUNTS = [5, 10, 25, 50, 100, 250]
-
-const CREDITS_FORMAT = new Intl.NumberFormat('de-DE')
-const EURO_FORMAT = new Intl.NumberFormat('de-DE', { currency: 'EUR', style: 'currency' })
 
 // Hermes Web owns the LiteLLM gateway key, so the Desktop asks it for the
 // active team's remaining credits instead of calling the gateway directly.
@@ -54,19 +44,6 @@ const TEAM_CREDITS_REFRESH_MS = 60_000
 const TEAM_CREDITS_FORMAT = new Intl.NumberFormat('fr-FR')
 const teamCreditsCache = new Map()
 const teamCreditsInflight = new Map()
-
-const formatCredits = amount => CREDITS_FORMAT.format(amount * CREDITS_PER_EURO)
-const formatEuro = amount => EURO_FORMAT.format(amount)
-
-const clampAmount = value => {
-  const parsed = Number(value)
-
-  if (!Number.isFinite(parsed)) {
-    return MIN_CUSTOM_AMOUNT
-  }
-
-  return Math.min(MAX_CUSTOM_AMOUNT, Math.max(MIN_CUSTOM_AMOUNT, parsed))
-}
 
 const ICON = 'shrink-0 text-(--ui-text-secondary)'
 
@@ -108,7 +85,7 @@ function MenuActionRow({ icon, label, onSelect, trailing }) {
   })
 }
 
-function PublicMenuRows({ credits, onBuyCredits, openLink }) {
+function PublicMenuRows({ credits, onBuyCredits, onOpenSettings, openLink }) {
   return jsxs('div', {
     className: 'flex flex-col gap-1',
     children: [
@@ -116,7 +93,7 @@ function PublicMenuRows({ credits, onBuyCredits, openLink }) {
         icon: jsx(Codicon, { className: ICON, name: 'settings', size: '0.875rem' }),
         key: 'settings',
         label: 'Settings',
-        onSelect: () => openLink(LINK_URLS.settings)
+        onSelect: onOpenSettings
       }),
       jsxs(MenuActionRow, {
         icon: jsx(Codicon, { className: ICON, name: 'zap', size: '0.875rem' }),
@@ -219,11 +196,13 @@ function useTeamCredits({ menuOpen, organizationId, signedIn }) {
     if (!request) {
       request = loadTeamCredits(organizationId)
       teamCreditsInflight.set(organizationId, request)
-      request.catch(() => undefined).finally(() => {
-        if (teamCreditsInflight.get(organizationId) === request) {
-          teamCreditsInflight.delete(organizationId)
-        }
-      })
+      request
+        .catch(() => undefined)
+        .finally(() => {
+          if (teamCreditsInflight.get(organizationId) === request) {
+            teamCreditsInflight.delete(organizationId)
+          }
+        })
     }
 
     request
@@ -351,142 +330,6 @@ function CreateOrganizationDialog({ onOpenChange, open }) {
   })
 }
 
-function BuyCreditsDialog({ onOpenChange, onOpenUrl, open }) {
-  const [amount, setAmount] = useState(PRESET_AMOUNTS[0])
-  const [custom, setCustom] = useState(false)
-  const [draft, setDraft] = useState(String(PRESET_AMOUNTS[0]))
-
-  useEffect(() => {
-    if (open) {
-      return
-    }
-
-    setAmount(PRESET_AMOUNTS[0])
-    setCustom(false)
-    setDraft(String(PRESET_AMOUNTS[0]))
-  }, [open])
-
-  const effectiveAmount = custom ? clampAmount(draft) : amount
-
-  const choosePreset = value => {
-    setAmount(value)
-    setCustom(false)
-  }
-
-  const startCustom = () => {
-    setDraft(String(amount))
-    setCustom(true)
-  }
-
-  const blurCustom = () => {
-    const next = clampAmount(draft)
-
-    setAmount(next)
-    setDraft(String(next))
-  }
-
-  const buy = () => {
-    const refCode =
-      typeof window.promotekit_referral === 'string' ? `&refCode=${encodeURIComponent(window.promotekit_referral)}` : ''
-
-    onOpenUrl(`${CHECKOUT_URL}?amount=${encodeURIComponent(effectiveAmount)}${refCode}`)
-    onOpenChange(false)
-  }
-
-  return jsx(Dialog, {
-    onOpenChange,
-    open,
-    children: jsxs(DialogContent, {
-      children: [
-        jsxs(DialogHeader, {
-          className: 'items-center',
-          children: [
-            jsx('div', {
-              className: 'mb-1 grid size-16 place-items-center rounded-full bg-primary text-primary-foreground',
-              children: jsx(Codicon, { name: 'zap', size: '2rem' })
-            }),
-            jsx(DialogTitle, {
-              className: 'w-full text-center',
-              children: 'Buy AI credits'
-            }),
-            jsxs(DialogDescription, {
-              className: 'text-center',
-              children: [
-                'Credits are the currency you use to chat, search the web, talk with your apps or generate images and video with any model in Unitalk ',
-                jsx('button', {
-                  className: 'cursor-pointer text-(--ui-blue) hover:underline',
-                  onClick: () => onOpenUrl(CREDITS_DETAILS_URL),
-                  type: 'button',
-                  children: 'View details'
-                })
-              ]
-            })
-          ]
-        }),
-        jsx('div', {
-          className: 'my-2 text-center text-3xl font-semibold text-primary',
-          children: formatEuro(effectiveAmount)
-        }),
-        jsx('div', {
-          className: 'grid grid-cols-3 gap-2',
-          children: PRESET_AMOUNTS.map(value =>
-            jsx(
-              Button,
-              {
-                className: cn(
-                  'h-auto w-full flex-col gap-1 py-3',
-                  !custom &&
-                    amount === value &&
-                    'bg-(--ui-bg-quaternary) text-(--ui-text-primary) shadow-[inset_0_0_0_1.5px_var(--ui-purple)]'
-                ),
-                onClick: () => choosePreset(value),
-                type: 'button',
-                variant: 'outline',
-                children: [
-                  jsx('span', { className: 'text-base font-semibold', children: formatEuro(value) }),
-                  jsx('span', {
-                    className: 'text-[0.6875rem] text-primary',
-                    children: `${formatCredits(value)} AI credits`
-                  })
-                ]
-              },
-              value
-            )
-          )
-        }),
-        custom
-          ? jsx(Input, {
-              'aria-label': 'Custom credit amount',
-              autoFocus: true,
-              className: 'w-full',
-              max: MAX_CUSTOM_AMOUNT,
-              min: MIN_CUSTOM_AMOUNT,
-              onBlur: blurCustom,
-              onChange: event => setDraft(event.target.value),
-              placeholder: 'Enter an amount (5 – 9,000)',
-              type: 'number',
-              value: draft
-            })
-          : jsx(Button, {
-              className: 'w-full',
-              onClick: startCustom,
-              type: 'button',
-              variant: 'outline',
-              children: 'Custom'
-            }),
-        jsx(DialogFooter, {
-          children: jsx(Button, {
-            className: 'w-full',
-            onClick: buy,
-            type: 'button',
-            children: 'Buy credits'
-          })
-        })
-      ]
-    })
-  })
-}
-
 function UserPanelContent({ onOpenUrl }) {
   const snapshot = useValue(host.clerk.snapshot)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -500,6 +343,11 @@ function UserPanelContent({ onOpenUrl }) {
   const openLink = url => {
     setMenuOpen(false)
     onOpenUrl(url)
+  }
+
+  const openSettings = () => {
+    setMenuOpen(false)
+    host.navigate('/settings?tab=profile')
   }
 
   const signedIn = snapshot.enabled && snapshot.status === 'signed-in' && Boolean(snapshot.user)
@@ -557,6 +405,7 @@ function UserPanelContent({ onOpenUrl }) {
                 setMenuOpen(false)
                 setBuyOpen(true)
               },
+              onOpenSettings: openSettings,
               openLink
             })
           ]
@@ -678,34 +527,38 @@ function UserPanelContent({ onOpenUrl }) {
                   jsxs('div', {
                     className: 'flex flex-col gap-1',
                     children: [
-                      jsxs(DropdownMenuItem, {
-                        className: 'min-w-0',
-                        disabled: pending,
-                        onSelect: event => {
-                          event.preventDefault()
-                          void switchTo(null)
+                      jsxs(
+                        DropdownMenuItem,
+                        {
+                          className: 'min-w-0',
+                          disabled: pending,
+                          onSelect: event => {
+                            event.preventDefault()
+                            void switchTo(null)
+                          },
+                          children: [
+                            jsx(AccountAvatar, {
+                              className: 'size-5',
+                              imageUrl: user.imageUrl,
+                              label: user.fullName || user.email || user.username || 'Personal'
+                            }),
+                            jsx('span', {
+                              className: 'min-w-0 flex-1 truncate',
+                              children: 'Personal account'
+                            }),
+                            pendingOrganizationId === PERSONAL_ORGANIZATION_ID
+                              ? jsx(GlyphSpinner, { className: 'ml-auto shrink-0' })
+                              : !activeOrganization
+                                ? jsx(Codicon, {
+                                    className: 'ml-auto shrink-0 text-foreground',
+                                    name: 'check',
+                                    size: '0.75rem'
+                                  })
+                                : null
+                          ]
                         },
-                        children: [
-                          jsx(AccountAvatar, {
-                            className: 'size-5',
-                            imageUrl: user.imageUrl,
-                            label: user.fullName || user.email || user.username || 'Personal'
-                          }),
-                          jsx('span', {
-                            className: 'min-w-0 flex-1 truncate',
-                            children: 'Personal account'
-                          }),
-                          pendingOrganizationId === PERSONAL_ORGANIZATION_ID
-                            ? jsx(GlyphSpinner, { className: 'ml-auto shrink-0' })
-                            : !activeOrganization
-                              ? jsx(Codicon, {
-                                  className: 'ml-auto shrink-0 text-foreground',
-                                  name: 'check',
-                                  size: '0.75rem'
-                                })
-                              : null
-                        ]
-                      }, 'personal'),
+                        'personal'
+                      ),
                       ...snapshot.organizations.map(organization => {
                         const active = activeOrganization?.id === organization.id
 
@@ -768,6 +621,7 @@ function UserPanelContent({ onOpenUrl }) {
               setMenuOpen(false)
               setBuyOpen(true)
             },
+            onOpenSettings: openSettings,
             openLink
           }),
           snapshot.tokenSyncError

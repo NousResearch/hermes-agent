@@ -48,7 +48,11 @@ it guards. `plan → snapshot → apply → restart-per-kind → verify → repo
   `hermes_cli/update_fleet_scope.py` judges every unit/label/process by the home it actually runs on
   (live environ, unit `Environment=`, plist `HERMES_HOME`), and a runtime of another `HERMES_HOME` on the
   same account — a sibling install, the real `hermes-gateway.service` seen from a scratch home — is named and
-  left alone, never restarted (#93349).
+  left alone, never restarted (#93349). On Windows a paused profile gateway comes back through the detached
+  restart watcher, and one that was down through a detached cold start; both inherit the updater's session.
+  From session 0 (an OpenSSH login) a registered `InteractiveToken` logon task starts the gateway in the
+  signed-in user's session instead (`_logon_task_start`), and the watcher or spawn stays the start whenever
+  the task yields no ready gateway (#108077).
 - **Verify**: gateways stamp `code_sha`/`code_version` into `gateway_state.json` on every
   runtime-status write (`gateway/status.py`); the updater compares each live gateway against the
   fresh checkout and prints a fleet version matrix. After the commit point (the tree moved) nothing

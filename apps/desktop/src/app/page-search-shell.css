@@ -29,11 +29,17 @@
   margin-bottom: var(--portal-page-header-gap);
 }
 
-.page-redesigned .page-scroll :is(.conn-page, .conn-tools-page, .capabilities-scroll) {
+/* Match `:root[data-shell='portal']` specificity so lazy-loaded tab stylesheets (connections.css)
+   cannot leave `overflow-y: auto; overscroll-behavior: contain` on inner wrappers and trap wheel
+   scrolling below the page header. */
+:root[data-shell='portal']
+  .page-redesigned
+  .page-scroll
+  :is(.conn-page, .conn-tools-page, .capabilities-scroll) {
   overflow: visible;
+  overscroll-behavior: auto;
   scrollbar-gutter: auto;
 }
-
 /* The bar's row is the page column (the header's), so its controls line up with the H1 above. */
 .page-redesigned .portal-page-sticky-row {
   width: 100%;
@@ -154,14 +160,35 @@
   padding-inline: var(--page-content-inset);
 }
 
-/* A master-detail page (Messaging) keeps its list and detail in the same column as its heading. */
-.page-redesigned .page-search-body:has(.master-detail) {
+/* A master-detail page (Messaging) shares the page's column and single outer scroller: give its
+   search row breathing room under the sticky bar and disarm nested `overscroll-contain` scrollers
+   so wheel scrolling works from anywhere over the list or detail pane. */
+:root[data-shell='portal'] .page-redesigned .page-scroll > .page-search-body:has(.master-detail) {
   width: 100%;
   max-width: var(--page-content-max-width);
   margin-inline: auto;
   padding-inline: var(--page-content-inset);
+  padding-block: 1.5rem var(--portal-page-end-space);
 }
 
+:root[data-shell='portal']
+  .page-redesigned
+  .page-scroll
+  > .page-search-body:has(.master-detail)
+  :is(
+    section,
+    .page-search-body,
+    .master-detail,
+    .master-detail aside,
+    .master-detail aside > div,
+    .master-detail main,
+    .master-detail main > div
+  ) {
+  height: auto;
+  overflow: visible;
+  overscroll-behavior: auto;
+  scrollbar-gutter: auto;
+}
 .page-header {
   width: 100%;
   max-width: var(--page-content-max-width);

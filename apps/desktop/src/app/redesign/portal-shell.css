@@ -24,43 +24,23 @@
   background-color: transparent;
 }
 
-:root[data-shell='portal'] [data-tree-group][data-window-top] > [data-panel-header]::before {
-  content: '';
-  position: absolute;
-  z-index: 0;
-  inset-inline: 0;
-  top: var(--zone-band-height, 100%);
-  height: 100dvh;
-  border-block-start: 1px solid var(--portal-stroke-hairline);
-  border-inline-start: 1px solid var(--portal-stroke-hairline);
-  background-color: var(--ui-editor-surface-background);
-  pointer-events: none;
-}
-
 :root[data-shell='portal'] [data-tree-group][data-window-top] > [data-panel-header] > * {
   position: relative;
   z-index: 1;
 }
 
-/* That painter runs a window's height past its zone, so the zone must clip it without becoming a
-   scroll container: under `overflow: hidden` the overhang is scrollable, and a focus move inside the
-   zone (a row scrolled into view) slid the whole panel up under the band, leaving a bare strip at
-   its foot. */
 :root[data-shell='portal'] [data-tree-group] {
   overflow: clip;
 }
 
-/* A zone's header is either the chat bar, a tab row or a bare 6px drag strip. The panel behind it
-   is the zone's own painter, so the header paints no surface of its own; the strip (and the chat
-   bar's trailing cluster) carry their fill. */
+/* A zone's header is the 48px chat bar or a tab row; the zone itself paints the panel surface. */
 :root[data-shell='portal'] [data-tree-group] > [data-panel-header] {
   gap: 0.25rem;
   padding-inline: 0.5rem;
   background-color: transparent;
 }
 
-/* Paint the 1px tab-bar bottom divider above ::before so the panel's 100dvh fill never covers it
-   (Figma 2366:20737). */
+/* 1px tab-bar bottom divider (Figma 2366:20737). */
 :root[data-shell='portal'] [data-tree-group] > [data-panel-header]::after {
   content: '';
   position: absolute;
@@ -69,24 +49,7 @@
   height: 1px;
   background-color: var(--portal-stroke-divider);
   pointer-events: none;
-}
-
-/* The sessions pane paints its own translucent panel so the artwork reads through it. */
-:root[data-shell='portal'] [data-tree-group][data-zone-pane='sessions'] > [data-panel-header]::before {
-  background-color: transparent;
-}
-
-/* The outer edge of the row needs no hairline: the rail's canvas is the edge. */
-:root[data-shell='portal']
-  [data-tree-group][data-window-top][data-window-start]:not([data-zone-page])
-  > [data-panel-header]::before {
-  border-inline-start-width: 0;
-}
-
-/* A workspace page lies on the frame like the chat does (06 · Settings/Account 16292:19723), with no
-   edge of its own at the top. */
-:root[data-shell='portal'] [data-tree-group][data-window-top][data-zone-page] > [data-panel-header]::before {
-  border-block-start-width: 0;
+  -webkit-app-region: no-drag;
 }
 
 /* The columns inside the frame meet square. The tree clips them to the frame's own outer radius
@@ -160,12 +123,6 @@
     overflow: clip;
     border: 1px solid var(--portal-stroke-hairline);
     border-radius: var(--portal-radius-frame);
-  }
-
-  /* Inside the frame the panels meet without hairlines: their fills tell them apart (Panel and
-     Panel/flexible draw no stroke), and the frame's own edge is its shadow and highlight. */
-  :root[data-shell='portal'] [data-tree-group][data-window-top] > [data-panel-header]::before {
-    border-width: 0;
   }
 
   :root[data-shell='portal'] [data-overlay-surface][data-page-surface] {

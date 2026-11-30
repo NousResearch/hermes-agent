@@ -1253,7 +1253,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             if not is_xai and not (stored.access_token or "").strip() and not (stored.refresh_token or "").strip():
                 return entry
             tokens_changed = (stored.access_token, stored.refresh_token) != (entry.access_token, entry.refresh_token)
-            if tokens_changed or (entry.last_status != STATUS_DEAD  # our own DEAD verdict is never downgraded
+            if tokens_changed or (entry.last_status != STATUS_DEAD  # a status-only sync keeps our DEAD verdict
                                   and stored.last_status in {STATUS_DEAD, STATUS_EXHAUSTED} - {entry.last_status}):
                 logger.debug(
                     "Pool entry %s: adopting the %s row %s by another pool instance",

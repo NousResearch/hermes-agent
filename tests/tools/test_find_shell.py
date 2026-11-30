@@ -128,7 +128,7 @@ class TestFindBashCollapsedToPmShell:
 
     def test_slow_installed_bash_is_not_reported_missing(self, monkeypatch):
         """A candidate that timed out surfaces as slow startup, not as
-        install advice (agent-home #1109)."""
+        install advice (#133756)."""
         from pm.shell import BashResolution, ProbeOutcome, ProbeResult
 
         monkeypatch.setattr("pm.shell.resolve_bash", lambda: BashResolution(None, (

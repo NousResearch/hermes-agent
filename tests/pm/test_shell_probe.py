@@ -1,6 +1,6 @@
 """The bash startup probe: a candidate is used only after ``-c "exit 0"`` exits 0
 within the bound, and a refused candidate keeps why, so a slow Git Bash is not
-reported as a missing install (agent-home #1109).
+reported as a missing install (#133756).
 
 The live cases probe the host's resolved bash; ``BASH_ENV``, which a
 non-interactive bash sources before ``-c``, delays its startup for real with a

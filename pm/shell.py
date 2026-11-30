@@ -103,7 +103,7 @@ def windows_bash_candidates(on_path: str | None, env: Mapping[str, str]) -> list
 
 
 # Git for Windows (MSYS2) bash has been measured at 6.6s for ``-c "exit 0"`` on a
-# loaded host (agent-home #1109) and 7-13s under memory pressure (#133756), while
+# loaded Windows 11 host and 7-13s under memory pressure (#133756), while
 # a healthy start is well under a second. The bound stays finite: a candidate that
 # has not exited by then is unverified and is not used. Probes run one after
 # another and _find_bash resolves per command, so one resolution shares a total

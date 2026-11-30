@@ -47,8 +47,8 @@ def home(tmp_path, monkeypatch):
     _reset_providers()
     plugin = tmp_path / "plugins" / "demo-slow"
     plugin.mkdir(parents=True)
-    (plugin / "plugin.yaml").write_text("name: demo-slow\nkind: model-provider\nversion: 1.0\n")
-    (plugin / "__init__.py").write_text(_INIT)
+    (plugin / "plugin.yaml").write_text("name: demo-slow\nkind: model-provider\nversion: 1.0\n", encoding="utf-8")
+    (plugin / "__init__.py").write_text(_INIT, encoding="utf-8")
     yield tmp_path
     _reset_providers()
 
@@ -131,15 +131,15 @@ def test_a_plugin_import_waiting_on_a_scanning_threads_module_import_does_not_de
     gate = types.ModuleType(gate_name)
     gate.plugin_running, gate.module_importing, gate.module_saw = threading.Event(), threading.Event(), None
     monkeypatch.setitem(sys.modules, gate_name, gate)
-    (tmp_path / f"{module_name}.py").write_text(_CYCLE_MODULE.format(gate=gate_name))
+    (tmp_path / f"{module_name}.py").write_text(_CYCLE_MODULE.format(gate=gate_name), encoding="utf-8")
     monkeypatch.syspath_prepend(str(tmp_path))
     home.mkdir()
     providers.list_providers()  # process-wide discovery first, then a fresh layer the threads below scan
     providers._HOME_LAYERS.clear()
     plugin = home / "plugins" / "demo-cycle"
     plugin.mkdir(parents=True)
-    (plugin / "plugin.yaml").write_text("name: demo-cycle\nkind: model-provider\nversion: 1.0\n")
-    (plugin / "__init__.py").write_text(_CYCLE_INIT.format(gate=gate_name, module=module_name))
+    (plugin / "plugin.yaml").write_text("name: demo-cycle\nkind: model-provider\nversion: 1.0\n", encoding="utf-8")
+    (plugin / "__init__.py").write_text(_CYCLE_INIT.format(gate=gate_name, module=module_name), encoding="utf-8")
 
     scanning = threading.Thread(target=get_provider_profile, args=("demo-cycle",), daemon=True)
     importing = threading.Thread(target=__import__, args=(module_name,), daemon=True)

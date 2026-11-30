@@ -24,6 +24,9 @@ VOICE_DEFAULTS = {
     "client_direct": True,
     # Brief, speakable reply guidance on spoken voice turns (agent/voice_turn_route.py).
     "concise_responses": True,
+    # Your own words for every voice conversation (language, tone, pace): added to each spoken turn
+    # (chained mode) and to the GPT-Live persona. Typed turns never see them.
+    "instructions": "",
     "beep_enabled": True,  # record start/stop beeps in CLI voice mode
     "beep_volume": 0.3,  # beep amplitude multiplier, 0.0-1.0
     "thinking_sound": True,  # ambient bubble sound while the agent works (volume = beep_volume)

@@ -733,6 +733,8 @@ export const jaOverrides = {
         maxSnapshots: 'チェックポイント上限'
       },
       voice: {
+        instructions: '音声の指示',
+        conciseResponses: '短い音声応答',
         maxRecordingSeconds: '最大録音時間',
         autoTts: '応答を読み上げる'
       },
@@ -894,6 +896,8 @@ export const jaOverrides = {
         }
       },
       voice: {
+        instructions: 'すべての音声会話で Hermes にどう話してほしいかを自分の言葉で書きます（言語、詳しさ、読み方）。音声のターンごとに送られ、GPT-Live のペルソナにも追加されます。入力したメッセージには付きません。',
+        conciseResponses: '応答が読み上げられるとき、短く話しやすい文（表やコードブロックなし）で答えるよう求めます。オフにすると音声入力をキーボード入力と同じに扱います。',
         autoTts: 'アシスタントの応答を自動で読み上げます。'
       },
       stt: {

@@ -198,3 +198,5 @@
 @container workflows (width < 52rem) {
   .workflows-navigation { inset-block-end: 4.5rem; }
 }
+
+.workflows-loop-history > :not(summary) { margin-block-start: .625rem; }

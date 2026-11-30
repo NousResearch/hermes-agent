@@ -48,6 +48,7 @@ class Control(BaseModel):
     """A run-level action or a decision for a specific Approval step."""
     action: Literal["approve", "reject", "pause", "resume", "cancel"]
     step: str | None = None
+    iteration: int | None = Field(default=None, ge=0, strict=True)
 
 
 def _store(profile: str | None) -> Store:
@@ -160,7 +161,7 @@ def control(run_id: str, body: Control, profile: str | None = None):
     """Persist an operator decision and wake a worker if the run becomes runnable."""
     store = _store(profile)
     try:
-        state = store.request(run_id, body.action, body.step)
+        state = store.request(run_id, body.action, body.step, iteration=body.iteration)
         if state["status"] == "queued":
             dispatch(store.root.parent, run_id)
         return state

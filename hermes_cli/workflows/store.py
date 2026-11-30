@@ -129,7 +129,8 @@ class Store:
                 document = json.loads(found[0])
             graph = parse(document)
             for key, pin in pins.items():
-                if key not in graph.steps or graph.steps[key]["kind"] in TRIGGERS or pin["port"] not in graph.ports[key]:
+                if (key not in graph.steps or graph.steps[key]["kind"] in TRIGGERS | {"loop"}
+                        or pin["port"] not in graph.ports[key]):
                     raise ValueError(f"Invalid pinned output for step {key}")
             selected, nodes = self._entry(graph, "test", trigger, through)
             return self._insert(conn, uuid.uuid4().hex, document, payload, "test",
@@ -222,7 +223,7 @@ class Store:
                 "SELECT 1 FROM runs WHERE status IN ('queued','running') OR (status='waiting' AND wake IS NOT NULL) LIMIT 1"
             ).fetchone() is not None
 
-    def request(self, run_id: str, action: str, step: str | None = None) -> dict:
+    def request(self, run_id: str, action: str, step: str | None = None, *, iteration: int | None = None) -> dict:
         """Apply a control request or raise Conflict if the run has moved on.
 
         Approval decisions select a node output. Pause and cancel on an active
@@ -234,7 +235,7 @@ class Store:
                 raise Conflict("This run has ended")
             if action in ("approve", "reject"):
                 row = state["nodes"].get(step)
-                if not row or row["status"] != "approval":
+                if not row or row["status"] != "approval" or row.get("iteration") != iteration:
                     raise Conflict("This step is no longer awaiting a decision")
                 decision = "approved" if action == "approve" else "rejected"
                 row.update(status="done", port=decision, output={"decision": decision}, finished=time.time())

@@ -21,7 +21,7 @@ export function StepTest({ step, run, pin, error: submitError, disabled, test, c
   const [error, setError] = useState('')
   const node = run && Object.hasOwn(run.nodes, step.id) ? run.nodes[step.id] : undefined
   const handles = ports(step)
-  const canPin = !isTrigger(step.kind)
+  const canPin = !isTrigger(step.kind) && step.kind !== 'loop'
 
   /** Edit a pinned value, seed one from the latest result, or start with an empty object. */
   function edit() {

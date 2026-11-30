@@ -407,3 +407,103 @@ def test_schedule_node_applies_one_job_and_starts_its_own_branch():
     assert run["nodes"]["review"]["status"] == "approval"
     legacy, _ = store.admit("workflow", None, "schedule")
     assert legacy["trigger"] == "trigger"
+
+
+def loop_document(*body, max_items=100):
+    """Build a manual loop with a completion step and a linear body."""
+    steps = [step("each", "loop", path="payload.items", max_items=max_items), *body,
+             step("summary", "script", language="python", source="import json,sys\nprint(json.dumps(json.load(sys.stdin)['inputs']['each']))")]
+    edges = [edge("trigger", "each"), edge("each", body[0]["id"], "item"), edge("each", "summary", "done")]
+    edges.extend(edge(left["id"], right["id"]) for left, right in zip(body, body[1:]))
+    return document(steps, edges)
+
+
+def test_loop_runs_inline_script_for_each_item_in_order(tmp_path):
+    store = Store(tmp_path)
+    script = step("transform", "script", language="python", source=
+                  "import json,sys\nvalue=json.load(sys.stdin)['outputs']['each']\nprint(json.dumps(value['item']*3))")
+    graph = loop_document(script)
+    store.save(graph)
+    run, _ = store.admit(graph["id"], {"items": [4, 2, 5]}, "manual")
+    advance(tmp_path, run["id"])
+    result = store.read(run["id"])
+    assert result["status"] == "completed"
+    assert result["nodes"]["summary"]["output"] == {"count": 3, "results": [
+        {"index": 0, "outputs": {"transform": 12}}, {"index": 1, "outputs": {"transform": 6}},
+        {"index": 2, "outputs": {"transform": 15}},
+    ]}
+    assert [frame["input"]["item"] for frame in result["loops"]["each"]["iterations"]] == [4, 2, 5]
+    assert "items" not in result["loops"]["each"]
+
+
+def test_loop_approval_is_scoped_to_its_iteration_and_survives_restart(tmp_path):
+    store = Store(tmp_path)
+    graph = loop_document(step("review", "approval", message="Review current item?"))
+    store.save(graph)
+    run, _ = store.admit(graph["id"], {"items": ["first", "second"]}, "manual")
+    key = run["id"]
+    advance(tmp_path, key)
+    first = store.read(key)
+    assert first["status"] == "waiting" and "summary" not in first["nodes"]
+    assert first["nodes"]["review"]["iteration"] == 0
+    with pytest.raises(Conflict):
+        store.request(key, "approve", "review")
+    store.request(key, "approve", "review", iteration=0)
+    advance(tmp_path, key)
+    second = Store(tmp_path).read(key)
+    assert second["nodes"]["review"]["iteration"] == 1
+    assert second["loops"]["each"]["iterations"][0]["nodes"]["review"]["port"] == "approved"
+    with pytest.raises(Conflict):
+        store.request(key, "approve", "review", iteration=0)
+    store.request(key, "reject", "review", iteration=1)
+    advance(tmp_path, key)
+    final = store.read(key)
+    assert final["status"] == "completed"
+    assert [part["outputs"]["review"]["decision"] for part in final["nodes"]["summary"]["output"]["results"]] == [
+        "approved", "rejected",
+    ]
+
+
+@pytest.mark.parametrize("items,status", [([], "completed"), ([1, 2], "failed"), ({"bad": 1}, "failed")])
+def test_loop_guards_input_before_any_body_side_effect(tmp_path, items, status):
+    store = Store(tmp_path)
+    graph = loop_document(step("review", "approval", message="Do a thing?"), max_items=1)
+    store.save(graph)
+    run, _ = store.admit(graph["id"], {"items": items}, "manual")
+    advance(tmp_path, run["id"])
+    result = store.read(run["id"])
+    assert result["status"] == status
+    if status == "completed":
+        assert result["nodes"]["summary"]["output"] == {"count": 0, "results": []}
+        assert result["nodes"]["review"]["status"] == "skipped"
+    else:
+        assert "review" not in result["nodes"] and "summary" not in result["nodes"]
+
+
+def test_loop_test_through_done_includes_body_and_each_agent_gets_its_own_turn(tmp_path, monkeypatch):
+    from hermes_cli.workflows import steps
+
+    keys = []
+
+    def agent(_home, _config, data, identity, _cancelled, _checkpoint):
+        keys.append(identity)
+        return data["outputs"]["each"]["item"]
+
+    monkeypatch.setattr(steps, "agent", agent)
+    graph = loop_document(step("agent", "agent", profile="default", prompt="Review this item"))
+    store = Store(tmp_path)
+    run = store.admit_test(graph["id"], graph, {"items": ["x", "y"]}, "summary", {})
+    advance(tmp_path, run["id"])
+    result = store.read(run["id"])
+    assert len(set(keys)) == len(keys) == 2
+    assert result["status"] == "completed"
+    assert result["nodes"]["summary"]["output"]["results"] == [
+        {"index": 0, "outputs": {"agent": "x"}}, {"index": 1, "outputs": {"agent": "y"}},
+    ]
+
+
+def test_loop_rejects_item_branch_rejoining_done_directly():
+    graph = loop_document(step("review", "approval", message="Review?"))
+    graph["scenario"]["edges"].append(edge("review", "summary", "approved"))
+    with pytest.raises(ValueError, match="item branch"):
+        parse(graph)

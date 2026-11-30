@@ -61,6 +61,17 @@ clarification is separately indicated on its run node, with the response
 handled by the original chat. Wait nodes persist their deadline and resume
 when the gateway's profile maintenance pass finds it due.
 
+## Loop checkpoints
+
+`graph.py` keeps item branches acyclic and assigns their nodes to one Loop.
+`loops.py` opens each item through the Loop node and archives the body
+checkpoints after they settle. The runner can resume a parked item after a
+restart. Each Agent submission and Approval decision carries its iteration,
+so they cannot overlap with the same step from a previous item. Completed item
+history is bounded to 8 MiB per run and the Done result uses the ordinary
+1 MiB node output limit. If either cap is exceeded, the run fails with its
+already completed checkpoints available for inspection.
+
 ## Editor tests
 
 `POST /api/workflows/{workflow}/test-runs` creates a durable test run. Supplying a

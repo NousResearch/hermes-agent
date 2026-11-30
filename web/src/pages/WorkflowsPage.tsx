@@ -9,7 +9,7 @@ import { TabsList, TabsTrigger } from "@nous-research/ui/ui/components/tabs";
 import { Toast } from "@nous-research/ui/ui/components/toast";
 import {
   Bot, Calendar, CircleCheck, Code, GitBranch, Maximize, Network, PanelsTopLeft,
-  Radio, Redo, Timer, Workflow, ZoomIn, ZoomOut,
+  Radio, Redo, Repeat2, Timer, Workflow, ZoomIn, ZoomOut,
 } from "lucide-react";
 import { cloneElement, type ReactElement, useEffect, useId, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
@@ -24,7 +24,7 @@ import { WorkflowCodeEditor } from "./workflow-code-editor";
 const icons: Record<string, typeof Workflow> = {
   calendar: Calendar, broadcast: Radio, code: Code, "git-branch": GitBranch,
   "type-hierarchy-sub": Network, hubot: Bot, pass: CircleCheck, watch: Timer,
-  layout: PanelsTopLeft, redo: Redo, "zoom-in": ZoomIn, "zoom-out": ZoomOut, "screen-full": Maximize,
+  layout: PanelsTopLeft, redo: Redo, sync: Repeat2, "zoom-in": ZoomIn, "zoom-out": ZoomOut, "screen-full": Maximize,
 };
 
 const Icon: WorkflowHost["Icon"] = ({ name, size, className }) => {

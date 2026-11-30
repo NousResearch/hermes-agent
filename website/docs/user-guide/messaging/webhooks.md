@@ -862,6 +862,17 @@ different branches or feed the same downstream step.
   to browse fields from the test payload, pinned outputs, and the selected or
   latest run. Type to filter the suggestions or enter a path directly.
   Comparisons accept JSON values. No model runs until an Agent step is reached.
+- **Loop over items** repeats the steps connected to **Item**, in order. Set
+  **Array path** to an array such as `payload.events`, `payload` for a root array,
+  or `outputs.prepare.items`. With a node ID of `each`, body steps can read the
+  current value from `outputs.each.item`, its zero-based `index`, and the total
+  `count`. Connect **Done** to the step that should run after the loop. Its
+  output contains `count` and ordered `results`, with each item's `index` and
+  the `outputs` of the last executed steps in that item's branches. An empty
+  array goes straight to **Done**. The maximum is 100 items per loop and can
+  be lowered in Settings. The input limit is checked before any item runs.
+  Keep the Item branch separate from Done and place loops in sequence to process
+  multiple arrays. Run History lets you open each completed item and its agent chats.
 - **Agent** uses the prompt, target Hermes profile, and optional model saved on
   the step. **Use profile default** follows the target profile's model.
   An explicit pick applies to the step's chat. To route into a
@@ -880,7 +891,9 @@ different branches or feed the same downstream step.
 1. Enter a sample JSON value under **Test workflow**. If the graph has multiple
    entries, choose a trigger under **Start at**. Select **Run workflow test** to
    run the branch that starts there, or open a step's **Test** tab and choose **Test through step** to run it and
-   the upstream steps that supply its input. Local Desktop and authorized Webapp
+   the upstream steps that supply its input. A test through a loop step or a step
+   it supplies runs the needed Item steps for every array entry. Pins on steps
+   inside the loop apply on each iteration. Local Desktop and authorized Webapp
    connections can test unsaved edits.
 2. Open a step's **Test** tab to see its input, output, selected branch, and any
    error. **Run history** lets you inspect earlier runs. Use **Use as test data**

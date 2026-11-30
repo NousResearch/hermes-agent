@@ -25,13 +25,14 @@ function upstream(edges: Edge[], target: string) {
 }
 
 /** Add paths from shallow to deep. Skip keys the workflow's dot syntax cannot address. */
-function expand(examples: Example[]) {
+function expand(examples: Example[], arrayOnly: boolean) {
   const options = new Map<string, string>()
   let level = examples
   for (let depth = 0; level.length && depth <= MAX_DEPTH && options.size < MAX_OPTIONS; depth++) {
     const next: Example[] = []
     for (const { path, value } of level) {
-      if (path !== 'payload' && !options.has(path) && options.size < MAX_OPTIONS) {
+      if ((path !== 'payload' || arrayOnly) && (!arrayOnly || Array.isArray(value))
+          && !options.has(path) && options.size < MAX_OPTIONS) {
         options.set(path, value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value)
       }
       if (value === null || typeof value !== 'object' || next.length >= MAX_OPTIONS) continue
@@ -47,17 +48,20 @@ function expand(examples: Example[]) {
 }
 
 /** Suggest readable paths for the current graph from the editor payload, run, and pins. */
-export function conditionPaths(edges: Edge[], target: string, payload: string, pins: TestPins, run?: Run): Map<string, string> {
+export function conditionPaths(edges: Edge[], target: string, payload: string, pins: TestPins, run?: Run, arrayOnly = false): Map<string, string> {
   const examples: Example[] = []
   try { examples.push({ path: 'payload', value: JSON.parse(payload) }) } catch { /* The sample may be mid-edit. */ }
   if (run) examples.push({ path: 'payload', value: run.payload })
   const ancestry = upstream(edges, target)
   for (const id of ancestry.upstream) {
     const row = run?.nodes[id]
-    const example = Object.hasOwn(pins, id) ? pins[id] : row
+    const entersItem = edges.some(edge => edge.source === id && edge.sourceHandle === 'item'
+      && (edge.target === target || ancestry.upstream.has(edge.target)))
+    const item = entersItem ? run?.loops?.[id]?.iterations.at(-1)?.input : undefined
+    const example = Object.hasOwn(pins, id) ? pins[id] : item ? { output: item } : row
     if (!example || !Object.hasOwn(example, 'output')) continue
     if (ancestry.direct.has(id)) examples.push({ path: `inputs.${id}`, value: example.output })
     examples.push({ path: `outputs.${id}`, value: example.output })
   }
-  return expand(examples)
+  return expand(examples, arrayOnly)
 }

@@ -1,5 +1,5 @@
 export type TriggerKind = 'trigger' | 'schedule' | 'webhook'
-export type StepKind = TriggerKind | 'script' | 'if' | 'switch' | 'agent' | 'approval' | 'wait'
+export type StepKind = TriggerKind | 'script' | 'if' | 'switch' | 'agent' | 'approval' | 'wait' | 'loop'
 export type Operator = 'eq' | 'ne' | 'exists' | 'missing'
 export type ScriptLanguage = 'python' | 'javascript'
 
@@ -38,6 +38,7 @@ export type StepConfig = Partial<Predicate & ScriptSource> & {
   cases?: SwitchCase[]
   schedule?: string
   route?: string
+  max_items?: number
 }
 
 export interface Position { x: number; y: number }
@@ -58,6 +59,8 @@ export type TestPins = Record<string, TestPin>
 /** One step's checkpoint. Parents are the IDs that supplied its live inputs. */
 export interface RunNode {
   status: string
+  loop?: string
+  iteration?: number
   execution_outcome?: 'completed_before_settlement'
   parents?: string[]
   profile?: string
@@ -70,6 +73,12 @@ export interface RunNode {
   started?: number
   finished?: number
 }
+/** An archived iteration keeps the virtual item output and its body checkpoints. */
+export interface LoopIteration {
+  input: { item: unknown; index: number; count: number }
+  nodes: Record<string, RunNode>
+}
+
 /** A persisted run with the definition as it existed at admission. */
 export interface Run extends RunSummary {
   definition: Workflow
@@ -78,12 +87,14 @@ export interface Run extends RunSummary {
   payload: unknown
   control?: string | null
   nodes: Record<string, RunNode>
+  loops?: Record<string, { iterations: LoopIteration[] }>
   test?: { through: string | null; pins: TestPins }
 }
 
 /** Reconstruct a node's input from the saved payload and the live parents in its checkpoint. */
 export function stepInput(run: Run, id: string) {
-  const parents = run.nodes[id]?.parents
+  const row = run.nodes[id]
+  const parents = row?.parents
   if (!parents) return undefined
   const outputs = new Map<string, unknown>()
   const pending = [...parents]
@@ -91,7 +102,9 @@ export function stepInput(run: Run, id: string) {
     const parent = pending.pop()!
     if (outputs.has(parent)) continue
     const checkpoint = run.nodes[parent]
-    outputs.set(parent, checkpoint?.output ?? null)
+    const iteration = parent === row.loop && row.iteration !== undefined && row.loop
+      ? run.loops?.[row.loop]?.iterations[row.iteration] : undefined
+    outputs.set(parent, iteration?.input ?? checkpoint?.output ?? null)
     pending.push(...(checkpoint?.parents ?? []))
   }
   return { payload: run.payload, inputs: Object.fromEntries(parents.map(key => [key, outputs.get(key)])),
@@ -109,6 +122,7 @@ export function stepOutcome(node?: RunNode): string {
     case 'approval': return 'Awaiting approval'
     case 'delay': return 'Waiting'
     case 'running': return 'Running'
+    case 'looping': return 'Iterating'
     case 'failed': return 'Failed'
     case 'cancelled':
       return node.execution_outcome === 'completed_before_settlement' ? 'Cancelled · execution completed' : 'Cancelled'
@@ -126,7 +140,8 @@ export const KIND_LABEL: Record<StepKind, string> = {
   switch: 'Switch',
   agent: 'Agent',
   approval: 'Approval',
-  wait: 'Wait'
+  wait: 'Wait',
+  loop: 'Loop over items'
 }
 
 const PREDICATE: Predicate = { path: 'payload.type', op: 'eq', value: 'example' }
@@ -140,7 +155,8 @@ const CONFIG: Record<StepKind, (profile: string) => StepConfig> = {
   switch: () => ({ cases: [{ ...PREDICATE, id: 'case-1' }] }),
   agent: profile => ({ profile, prompt: '' }),
   approval: () => ({ message: '' }),
-  wait: () => ({ seconds: 60 })
+  wait: () => ({ seconds: 60 }),
+  loop: () => ({ path: 'payload.items', max_items: 100 })
 }
 
 /** Entry nodes have an output and cannot receive a connection. */
@@ -176,6 +192,7 @@ export function ports(step: Step): string[] {
     case 'if': return ['true', 'false']
     case 'switch': return [...(step.config.cases ?? []).map(item => item.id), 'default']
     case 'approval': return ['approved', 'rejected']
+    case 'loop': return ['item', 'done']
     default: return ['out']
   }
 }
@@ -184,7 +201,7 @@ export function ports(step: Step): string[] {
 export function compatibleTestPins(steps: Step[], pins: TestPins): TestPins {
   const active = new Map<string, TestPin>()
   for (const step of steps) {
-    if (isTrigger(step.kind) || !Object.hasOwn(pins, step.id)) continue
+    if (isTrigger(step.kind) || step.kind === 'loop' || !Object.hasOwn(pins, step.id)) continue
     const pin = pins[step.id]
     if (ports(step).includes(pin.port)) active.set(step.id, pin)
   }

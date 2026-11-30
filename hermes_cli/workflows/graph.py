@@ -12,7 +12,8 @@ from typing import Any
 
 
 TRIGGERS = frozenset({"trigger", "schedule", "webhook"})
-KINDS = TRIGGERS | {"script", "if", "switch", "agent", "approval", "wait"}
+KINDS = TRIGGERS | {"script", "if", "switch", "agent", "approval", "wait", "loop"}
+MAX_LOOP_ITEMS = 100
 MAX_PAYLOAD_BYTES = 1024 * 1024
 MAX_SCRIPT_SOURCE_BYTES = 64 * 1024
 SCRIPT_EXTENSIONS = {"python": ".py", "javascript": ".js"}
@@ -44,6 +45,8 @@ class Graph:
     steps: dict[str, dict]
     incoming: dict[str, list[tuple[str, str]]]
     ports: dict[str, set[str]]
+    loop_bodies: dict[str, tuple[str, ...]]
+    loop_owner: dict[str, str]
 
     def trigger(self, source: str, selected: str | None, through: str | None = None) -> str:
         """Resolve the entry node and preserve older externally triggered single-root graphs."""
@@ -75,12 +78,15 @@ class Graph:
         if target not in self.steps:
             raise ValueError(f"Unknown test target: {target}")
         needed = set()
-        pending = [target]
+        pending = [target, *self.loop_bodies.get(target, ())]
         while pending:
             key = pending.pop()
             if key not in needed:
                 needed.add(key)
-                pending.extend(source for source, _ in self.incoming[key])
+                for source, handle in self.incoming[key]:
+                    pending.append(source)
+                    if handle == "done":
+                        pending.extend(self.loop_bodies.get(source, ()))
         return needed
 
 
@@ -150,6 +156,17 @@ def _ports(kind: str, config: dict) -> set[str]:
             ports.add(port)
             _predicate_config(case)
         return ports
+    if kind == "loop":
+        _fields(config, {"path", "max_items"})
+        path = config.get("path")
+        if not isinstance(path, str) or (path != "payload" and (
+            not path.startswith(("payload.", "inputs.", "outputs.")) or any(not key for key in path.split("."))
+        )):
+            raise ValueError("Loop array paths start with payload, inputs. or outputs.")
+        limit = config.get("max_items", MAX_LOOP_ITEMS)
+        if type(limit) is not int or not 1 <= limit <= MAX_LOOP_ITEMS:
+            raise ValueError(f"Loop maximum items must be 1–{MAX_LOOP_ITEMS}")
+        return {"item", "done"}
     if kind == "script":
         _script_config(config)
         return {"out"}
@@ -248,6 +265,38 @@ def _execution_order(steps: dict, incoming: dict, outgoing: dict) -> tuple[str, 
     return tuple(order)
 
 
+def _loop_bodies(steps, incoming, outgoing, order):
+    """Find each loop's item branch and forbid edges that cross its iteration boundary."""
+    entries = defaultdict(list)
+    for target, parents in incoming.items():
+        for source, handle in parents:
+            if handle == "item" and steps[source]["kind"] == "loop":
+                entries[source].append(target)
+    bodies, owners = {}, {}
+    for loop, step in steps.items():
+        if step["kind"] != "loop":
+            continue
+        pending = list(entries[loop])
+        if not pending:
+            raise ValueError(f"Loop {loop} needs a connection from its item output")
+        body = set()
+        while pending:
+            key = pending.pop()
+            if key in body:
+                continue
+            if steps[key]["kind"] == "loop":
+                raise ValueError("Nested loops are not supported")
+            body.add(key)
+            pending.extend(outgoing[key])
+        for key in body:
+            if key in owners or any(source not in body and (source, handle) != (loop, "item")
+                                    for source, handle in incoming[key]):
+                raise ValueError(f"Step {key} must stay inside loop {loop}'s item branch. Use the done output to continue.")
+            owners[key] = loop
+        bodies[loop] = tuple(key for key in order if key in body)
+    return bodies, owners
+
+
 def parse(document: dict) -> Graph:
     """Validate a versioned workflow definition and build its execution topology.
 
@@ -268,7 +317,22 @@ def parse(document: dict) -> Graph:
     json_text(document)
     steps, ports = _steps(shape["steps"])
     incoming, outgoing = _connections(shape["edges"], ports)
-    return Graph(document, _execution_order(steps, incoming, outgoing), steps, dict(incoming), ports)
+    order = _execution_order(steps, incoming, outgoing)
+    bodies, owners = _loop_bodies(steps, incoming, outgoing, order)
+    return Graph(document, order, steps, dict(incoming), ports, bodies, owners)
+
+
+def path_value(path: str, data: dict) -> Any:
+    """Read a JSON path, preserving the distinction between null and a missing value."""
+    value = data
+    for key in path.split("."):
+        if isinstance(value, dict) and key in value:
+            value = value[key]
+        elif isinstance(value, list) and key.isascii() and key.isdigit() and len(key) < 10 and int(key) < len(value):
+            value = value[int(key)]
+        else:
+            return MISSING
+    return value
 
 
 def matches(config: dict, data: dict) -> bool:
@@ -277,15 +341,7 @@ def matches(config: dict, data: dict) -> bool:
     Missing paths are distinct from JSON null. Equality compares normalized JSON,
     so object key order is ignored and booleans retain their JSON type.
     """
-    value = data
-    for key in config["path"].split("."):
-        if isinstance(value, dict) and key in value:
-            value = value[key]
-        elif isinstance(value, list) and key.isascii() and key.isdigit() and len(key) < 10 and int(key) < len(value):
-            value = value[int(key)]
-        else:
-            value = MISSING
-            break
+    value = path_value(config["path"], data)
     op = config["op"]
     if op in ("exists", "missing"):
         return (value is not MISSING) == (op == "exists")

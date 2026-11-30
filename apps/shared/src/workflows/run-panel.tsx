@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 
 import { type WorkflowRequest, useWorkflowHost } from './host'
-import { type Run, type RunSummary, type StepKind, stepOutcome, stepTitle } from './model'
+import { type LoopIteration, type Run, type RunNode, type RunSummary, type Step, type StepKind, stepOutcome, stepTitle } from './model'
 
 interface RunPanelProps {
   request: WorkflowRequest
@@ -28,7 +28,7 @@ export function useWorkflowRuns(connection: string, profile: string, request: Wo
     queryFn: () => request(`/${workflow}/runs`),
     refetchInterval: 3000
   })
-  const latest = kind === 'if' || kind === 'switch' ? history.data?.[0]?.id : undefined
+  const latest = kind === 'if' || kind === 'switch' || kind === 'loop' ? history.data?.[0]?.id : undefined
   const id = selected || latest || ''
   const detail = useQuery<Run>({
     enabled: Boolean(id),
@@ -43,15 +43,15 @@ export function useWorkflowRuns(connection: string, profile: string, request: Wo
 /** Read durable run history and apply controls to the selected run. */
 export function RunPanel({ request, history, runId, run, runError, refresh,
   select, loadTestData, report }: RunPanelProps) {
-  const { Button, Select, openSession } = useWorkflowHost()
+  const { Button, Select } = useWorkflowHost()
   const [busy, setBusy] = useState(false)
   const trigger = run?.definition.scenario.steps.find(step => step.id === run.trigger)
 
   /** Apply a control request and refresh both the selected run and its history row. */
-  async function control(action: string, step?: string) {
+  async function control(action: string, step?: string, iteration?: number) {
     setBusy(true)
     try {
-      await request(`/runs/${runId}/control`, 'POST', { action, step })
+      await request(`/runs/${runId}/control`, 'POST', { action, step, ...(iteration === undefined ? {} : { iteration }) })
       await Promise.all([refresh(), history.refetch()])
     } catch (error) {
       report(error)
@@ -90,26 +90,54 @@ export function RunPanel({ request, history, runId, run, runError, refresh,
         {run.definition.scenario.steps.map(step => {
           const item = run.nodes[step.id]
           return <li key={step.id}>
-            <div className="workflows-actions workflows-run-step">
-              <strong>{stepTitle(step)}</strong><small>{stepOutcome(item)}</small>
-              {item?.session_id && item.profile && <Button type="button" onClick={() => {
-                const owner = item.profile!
-                void openSession(item.session_id!, owner).catch(report)
-              }}>Open session</Button>}
-            </div>
-            {item?.status === 'approval' && <>
+            <StepResult step={step} node={item} report={report} />
+            {item?.status === 'approval' && !FINISHED.has(run.status) && <>
               <p>{step.config.message}</p>
               <div className="workflows-actions">
-                <Button type="button" disabled={busy} onClick={() => void control('approve', step.id)}>Approve</Button>
-                <Button type="button" disabled={busy} onClick={() => void control('reject', step.id)}>Reject</Button>
+                <Button type="button" disabled={busy} onClick={() => void control('approve', step.id, item.iteration)}>Approve</Button>
+                <Button type="button" disabled={busy} onClick={() => void control('reject', step.id, item.iteration)}>Reject</Button>
               </div>
             </>}
-            {item?.error && <p role="alert">{item.error}</p>}
-            {item?.output !== undefined &&
-              <details><summary>Output</summary><pre>{JSON.stringify(item.output, null, 2)}</pre></details>}
+            {run.loops?.[step.id]?.iterations.length ? <LoopHistory key={run.id}
+              iterations={run.loops[step.id].iterations} steps={run.definition.scenario.steps} report={report} /> : null}
           </li>
         })}
       </ol>
     </>}
   </section>
+}
+
+/** Show a checkpoint's outcome with the same session link for current and archived items. */
+function StepResult({ step, node, report }: { step: Step; node?: RunNode; report: (error: unknown) => void }) {
+  const { Button, openSession } = useWorkflowHost()
+  return <>
+    <div className="workflows-actions workflows-run-step">
+      <strong>{stepTitle(step)}</strong><small>{stepOutcome(node)}</small>
+      {node?.iteration !== undefined && <small>Item {node.iteration + 1}</small>}
+      {node?.session_id && node.profile && <Button type="button" onClick={() => {
+        const { session_id, profile } = node
+        if (session_id && profile) void openSession(session_id, profile).catch(report)
+      }}>Open session</Button>}
+    </div>
+    {node?.error && <p role="alert">{node.error}</p>}
+    {node?.output !== undefined && <details><summary>Output</summary><pre>{JSON.stringify(node.output, null, 2)}</pre></details>}
+  </>
+}
+
+/** Let an operator inspect one completed iteration without rendering the whole archive at once. */
+function LoopHistory({ iterations, steps, report }: { iterations: LoopIteration[]; steps: Step[]; report: (error: unknown) => void }) {
+  const { Select } = useWorkflowHost()
+  const [selected, setSelected] = useState('0')
+  const frame = iterations[Number(selected)]
+  return <details className="workflows-loop-history">
+    <summary>Completed items ({iterations.length})</summary>
+    <Select label="Loop item to inspect" value={selected} change={setSelected}
+      options={iterations.map(({ input }) => ({ value: String(input.index), label: `Item ${input.index + 1} of ${input.count}` }))} />
+    {frame && <>
+      <details><summary>Item data</summary><pre>{JSON.stringify(frame.input.item, null, 2)}</pre></details>
+      <ul>{steps.filter(step => Object.hasOwn(frame.nodes, step.id)).map(step => <li key={step.id}>
+        <StepResult step={step} node={frame.nodes[step.id]} report={report} />
+      </li>)}</ul>
+    </>}
+  </details>
 }

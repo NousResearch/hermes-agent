@@ -230,3 +230,29 @@ it('shows a known step completion in the history of a cancelled run', async () =
     query.clear()
   }
 })
+
+it('adds an item loop and suggests array paths from the test payload', async () => {
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  request.mockResolvedValue([])
+  const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
+  try {
+    fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Test workflow' }))
+    fireEvent.change(screen.getByLabelText('Test payload (JSON)'), {
+      target: { value: '{"jobs":[{"title":"Engineer"}],"channel":"test"}' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Add Loop over items step' }))
+    expect(screen.getByRole('button', { name: 'Output item of Loop over items' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Output done of Loop over items' })).toBeTruthy()
+    const array = screen.getByRole('combobox', { name: 'Array path' })
+    fireEvent.focus(array)
+    const option = await screen.findByRole('option', { name: /payload\.jobs/ })
+    expect(screen.queryByRole('option', { name: /payload\.channel/ })).toBeNull()
+    fireEvent.click(option)
+    expect((array as HTMLInputElement).value).toBe('payload.jobs')
+    expect((screen.getByLabelText('Maximum items') as HTMLInputElement).value).toBe('100')
+  } finally {
+    view.unmount()
+    query.clear()
+  }
+})

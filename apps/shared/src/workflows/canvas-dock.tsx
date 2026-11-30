@@ -6,11 +6,11 @@ import type { HistoryCommands } from './draft-history'
 import { KIND_LABEL, type StepKind } from './model'
 
 export const STEP_DRAG_TYPE = 'application/x-hermes-workflow-step'
-const STEP_TYPES = ['schedule', 'webhook', 'script', 'if', 'switch', 'agent', 'approval', 'wait'] as const satisfies readonly StepKind[]
+const STEP_TYPES = ['schedule', 'webhook', 'script', 'if', 'switch', 'agent', 'approval', 'wait', 'loop'] as const satisfies readonly StepKind[]
 export type AddableStep = typeof STEP_TYPES[number]
 
 const STEP_ICON: Record<AddableStep, string> = {
-  schedule: 'calendar', webhook: 'broadcast', script: 'code', if: 'git-branch', switch: 'type-hierarchy-sub', agent: 'hubot', approval: 'pass', wait: 'watch'
+  schedule: 'calendar', webhook: 'broadcast', script: 'code', if: 'git-branch', switch: 'type-hierarchy-sub', agent: 'hubot', approval: 'pass', wait: 'watch', loop: 'sync'
 }
 
 /** Decode a step from a drag that began in the workflow dock. */

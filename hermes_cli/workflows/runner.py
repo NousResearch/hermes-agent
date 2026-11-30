@@ -11,6 +11,7 @@ from gateway.status import _try_acquire_file_lock
 from hermes_constants import get_hermes_home
 from . import steps
 from .graph import TRIGGERS, json_text, matches, parse
+from .loops import begin_loop, settle_loops
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -36,7 +37,8 @@ def _choose(state: dict, graph, now: float) -> tuple[str | None, dict]:
                 row.update(status="done", port="out", output=None, finished=now)
             continue
         incoming = graph.incoming[key]
-        if any(nodes.get(source, {}).get("status") not in ("done", "skipped") for source, _ in incoming):
+        if any(not _settled_input(nodes.get(source, {}), graph.loop_owner.get(key) == source)
+               for source, _ in incoming):
             continue
         live = {source: nodes[source].get("output") for source, port in incoming
                 if nodes[source].get("port") == port}
@@ -45,6 +47,12 @@ def _choose(state: dict, graph, now: float) -> tuple[str | None, dict]:
             continue
         return key, live
     return None, {}
+
+
+def _settled_input(row, inside_loop):
+    """Allow the current item to feed its branch while the done output stays parked."""
+    status = row.get("status")
+    return status in ("done", "skipped") or (inside_loop and status == "looping")
 
 
 def _ancestors(nodes, inputs):
@@ -69,7 +77,13 @@ def _plan(state, graph):
     if _control(state):
         return
     now = time.time()
-    key, inputs = _choose(state, graph, now)
+    while True:
+        settle_loops(state, graph, now)
+        if state["status"] == "failed":
+            return
+        key, inputs = _choose(state, graph, now)
+        if key is not None or not settle_loops(state, graph, now):
+            break
     if key is None:
         nodes = state["nodes"].values()
         due = [row["wake"] for row in nodes if row["status"] == "delay"]
@@ -79,17 +93,21 @@ def _plan(state, graph):
     step = graph.steps[key]
     config = step.get("config", {})
     row = {"status": "running", "started": now, "parents": list(inputs)}
+    if loop := graph.loop_owner.get(key):
+        row.update(loop=loop, iteration=state["nodes"][loop]["output"]["index"])
+    data = {"payload": state["payload"], "inputs": inputs, "outputs": _ancestors(state["nodes"], inputs)}
+    state["nodes"][key] = row
+    state["status"] = "running"
     pin = state.get("test", {}).get("pins", {}).get(key)
-    if pin is not None:
+    if step["kind"] == "loop":
+        begin_loop(state, key, row, config, data, now)
+    elif pin is not None:
         row.update(status="done", port=pin["port"], output=pin["output"], pinned=True, finished=now)
     elif step["kind"] == "approval":
         row.update(status="approval")
     elif step["kind"] == "wait":
         row.update(status="delay", wake=now + config["seconds"])
-    state["nodes"][key] = row
-    state["status"] = "running"
-    return key, {"payload": state["payload"], "inputs": inputs,
-                 "outputs": _ancestors(state["nodes"], inputs)}
+    return key, data
 
 
 def _execute(home, state, step, data, cancelled, checkpoint):
@@ -108,7 +126,11 @@ def _execute(home, state, step, data, cancelled, checkpoint):
     if kind == "script":
         return "out", steps.script(home, config, data, cancelled)
     if kind == "agent":
-        identity = hashlib.sha256(json_text([state["id"], step["id"]]).encode()).hexdigest()
+        key = [state["id"], step["id"]]
+        row = state["nodes"].get(step["id"], {})
+        if "iteration" in row:
+            key.extend((row["loop"], row["iteration"]))
+        identity = hashlib.sha256(json_text(key).encode()).hexdigest()
         return "out", steps.agent(home, config, data, identity, cancelled, checkpoint)
     raise ValueError(f"Unexpected executing step kind {kind}")
 

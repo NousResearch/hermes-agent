@@ -27,11 +27,13 @@ interface InspectorProps {
 type PathOptions = { paths: string[]; types: Map<string, string> }
 
 /** Offer example paths while leaving expressions editable as plain text. */
-function DataPath({ value, change, options }: { value: string; change: (next: string) => void; options: PathOptions }) {
+function DataPath({ value, change, options, label = 'Data path' }: {
+  value: string; change: (next: string) => void; options: PathOptions; label?: string
+}) {
   const { Combobox: ComboboxInput } = useWorkflowHost()
   const field = useId()
   return <div className="workflows-path-field">
-    <label htmlFor={field}>Data path</label>
+    <label htmlFor={field}>{label}</label>
     <ComboboxInput id={field} value={value} placeholder="inputs.step-id.field" onChange={change} browseOnFocus
       options={options.paths} renderOption={path => <span className="flex min-w-0 items-center gap-2">
         <code className="truncate" title={path}>{path}</code>
@@ -97,8 +99,8 @@ export function Inspector({ step, triggerSettings, connection, profile, edges, e
   const { Button, Input, Textarea } = useWorkflowHost()
   const config = step.config
   const options = useMemo(() => {
-    const types = step.kind === 'if' || step.kind === 'switch'
-      ? conditionPaths(edges, step.id, testPayload, pins, exampleRun) : new Map<string, string>()
+    const types = step.kind === 'if' || step.kind === 'switch' || step.kind === 'loop'
+      ? conditionPaths(edges, step.id, testPayload, pins, exampleRun, step.kind === 'loop') : new Map<string, string>()
     return { types, paths: [...types.keys()] }
   }, [step.kind, step.id, edges, testPayload, pins, exampleRun])
   const controls: Record<Step['kind'], () => ReactNode> = {
@@ -110,6 +112,13 @@ export function Inspector({ step, triggerSettings, connection, profile, edges, e
     if: () => <Condition predicate={config} change={predicate => change({ ...config, ...predicate })} options={options} />,
     switch: () => <Cases cases={config.cases ?? []} change={cases => change({ ...config, cases })} options={options} />,
     agent: () => <AgentSettings config={config} change={change} connection={connection} owner={profile} />,
+    loop: () => <>
+      <DataPath label="Array path" value={config.path ?? ''} change={path => change({ ...config, path })} options={options} />
+      <label>Maximum items<Input type="number" min={1} max={100} value={config.max_items ?? 100}
+        onChange={event => change({ ...config, max_items: Number(event.target.value) })} /></label>
+      <small>Connect Item to the steps that repeat. In those steps, read <code>outputs.{step.id}.item</code>.</small>
+      <small>Connect Done to continue after all items. Its output contains the results in order.</small>
+    </>,
     approval: () => <label>Approval question<Textarea rows={5} value={config.message ?? ''}
       onChange={event => change({ ...config, message: event.target.value })} /></label>,
     wait: () => <label>Seconds<Input type="number" min={1} max={604800} value={config.seconds ?? 60}

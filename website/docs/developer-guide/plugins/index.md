@@ -390,7 +390,25 @@ The same refactor moved a few turn helpers into `session_rules.turns` and folded
 | `hermes_state_common.TITLE_SOURCE_DERIVED`, `TITLE_SOURCE_LLM` | the values stored in `sessions.title_source` |
 | `hermes_state_wal` (the whole module, e.g. `apply_wal_with_fallback`) | `sqlite_support` |
 
-They follow the `hermes_state` window: supported through v0.26 and removed no earlier than v0.27.0. No other moved name is carried. A plugin should import from `session_rules.turns` and `sqlite_support` now.
+They follow the `hermes_state` window: supported through v0.26 and removed no earlier than v0.27.0. A plugin should import from `session_rules.turns` and `sqlite_support` now.
+
+#### Moved modules kept for pinned catalog plugins
+
+Some internal modules moved to the package that owns their work. Pinned catalog plugins import them by their old module name, so each old name below stays importable and gives the same module object as the new one:
+
+| Old module | Module now |
+|---|---|
+| `tools.mcp_oauth_manager` | `tools.mcp.oauth_manager` |
+| `tools.mcp_tool` | `tools.mcp.client` |
+| `tools.mcp_tool_common` | `tools.mcp.common` |
+| `tools.mcp_tool_config` | `tools.mcp.config` |
+| `tools.mcp_tool_handlers` | `tools.mcp.handlers` |
+| `tools.mcp_tool_schema` | `tools.mcp.schema` |
+| `tools.mcp_tool_scope` | `tools.mcp.scope` |
+| `tools.send_message_targets` | `gateway.outbound.targets` |
+| `tools.send_message_tool` | `gateway.outbound.send` |
+
+These modules are internal under both names: neither is on the published plugin API, and a name inside one can change in any release. The old module names follow the same window: supported through v0.26 and removed no earlier than v0.27.0. No other moved name is carried.
 
 #### Core PRs that break a pinned catalog plugin
 
@@ -2123,13 +2141,14 @@ def register(ctx):
 
 After registration, users can type `/mystatus` in any session. The command appears in autocomplete, `/help` output, and the Telegram bot menu.
 
-**Signature:** `ctx.register_command(name: str, handler: Callable, description: str = "", args_hint: str = "")`
+**Signature:** `ctx.register_command(name: str, handler: Callable, description: str = "", args_hint: str = "", argument_mode: str | None = None, busy_policy: str | None = None)`
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `name` | `str` | Command name without the leading slash (e.g. `"lcm"`, `"mystatus"`) |
 | `handler` | `Callable[[str], str \| None]` | Called with the raw argument string, plus any calling-session keywords it declares (see below). May also be `async`. |
 | `description` | `str` | Shown in `/help`, autocomplete, and Telegram bot menu |
+| `busy_policy` | `str \| None` | `"dispatch"` runs the command while the session's turn is still running, as built-in `/btw` does. By default the classic CLI holds a plugin command until the turn ends and a messaging chat treats it like a follow-up message. The TUI and Desktop already run every plugin command at once. A handler that opts in must return promptly and leave the running turn alone (start a [session fork](../plugin-llm-access.md#from-a-slash-command), post a status). On the classic CLI and messaging chats a `quick_commands` entry of the same name owns the name mid-turn as it does between turns, and waits for the turn. |
 
 **Key differences from `register_cli_command()`:**
 
@@ -2150,6 +2169,7 @@ After registration, users can type `/mystatus` in any session. The command appea
 | `session_key` | The routing key of the calling chat. |
 | `platform` | Where the command came from: `telegram`, `discord`, …, `local` (CLI/Desktop sessions owned by the gateway), `cli`, `tui`, `desktop`. |
 | `source` | The adapter-derived `gateway.session.SessionSource` (`user_id`, `chat_id`, `chat_type`, `thread_id`, …) when the gateway dispatched the command, else `None`. |
+| `side_question_token` | A lease on the calling session's live agent for [`ctx.side_question` / `ctx.fork_session`](../plugin-llm-access.md#from-a-slash-command), or `None` (no live agent yet, no consented plugin loaded). Only a handler that **names** it gets one (`**kwargs` alone does not), because issuing it captures the whole conversation. |
 
 Every surface passes them: messaging platforms, the classic CLI, the TUI and Desktop. Sync handlers run in the gateway executor and async handlers are awaited, as before.
 
@@ -2193,6 +2213,8 @@ A sync slash-command handler can ask the user who ran it to pick one option with
 | Telegram, Discord, Slack | A card with one button per choice (plus "Other") |
 | Other messaging platforms | A numbered list; the user replies with the number or the label |
 | Classic CLI, Ink TUI, Desktop | The clarify picker |
+
+A command running while the agent works (`busy_policy="dispatch"`) can ask while the agent's own `clarify` question is open. The classic CLI shows them one at a time, and each answer goes back to the one that asked it: the command's `clarify` request carries the `ask_owner` token its `slash.exec` sent, as `owner`.
 
 A choice is a string (the label and the value) or a dict `{"value", "label", "description"}`; the description is shown after the label. A typed value or label, in any case, also picks that choice. `ask_choice` returns `None` when the user cancels, types something that is not a choice, or lets the clarify timeout (`agent.clarify_timeout`) pass. It also returns `None` when nothing can ask: a hook, a cron job, an async handler (blocking would stall the event loop that delivers the answer). The handler then falls back to its text usage:
 

@@ -107,6 +107,21 @@ def tree_moves(repo: Path, tree: str | None) -> dict[str, str]:
     return moves_from_source(read_file(repo, tree, MOVES_FILE))
 
 
+def _module(path: str) -> str:
+    return path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+
+
+def module_moves(repo: Path, tree: str | None, changes: list[Change]) -> dict[str, str]:
+    """Old module name -> current name: every Python file ``changes`` renames, then ``tree``'s ``MOVES``.
+
+    Most moved modules get no ``MOVES`` key, and a line that only names one by its new name is still the
+    base's line. A root-level module is left out: its bare name is also an ordinary word in code.
+    """
+    renames = {_module(c.old): _module(c.new) for c in changes
+               if c.status == "R" and c.old and c.new and c.old.endswith(".py") and "/" in c.new.removesuffix("/__init__.py")}
+    return renames | tree_moves(repo, tree)
+
+
 def _pair_moves(changes: list[Change], original, base_files: set[str]) -> list[Change]:
     """Pair each new file with the base file the head's ``MOVES`` says it was.
 

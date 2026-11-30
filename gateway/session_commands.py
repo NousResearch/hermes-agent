@@ -162,7 +162,7 @@ def command_verdict(name, arg=''):
 
 
 def _parse(params, dispatch):
-    allowed = {'session_id', 'profile', 'name', 'arg'} if dispatch else {'session_id', 'profile', 'command'}
+    allowed = {'session_id', 'profile', 'name', 'arg'} if dispatch else {'session_id', 'profile', 'command', 'ask_owner'}
     if (set(params) - allowed or any(not isinstance(v, str) for v in params.values())):
         raise AuthorityRefusal('invalid_params')
     text = params.get('name', '') if dispatch else params.get('command', '')
@@ -456,6 +456,12 @@ def _notice_only(name):
     return retired_command_notice(name)
 
 
+def _ask_owner(params):
+    """The viewer's ``slash.exec ask_owner`` token, echoed on its command's clarify requests (``owner``)."""
+    owner = params.get('ask_owner')
+    return owner if isinstance(owner, str) and owner else None
+
+
 async def execute_command(connection, ref, params, *, dispatch=False):
     authority, actor = connection.authority, connection.actor
     authority.authorize(actor, ref, 'session:read')
@@ -511,7 +517,7 @@ async def execute_command(connection, ref, params, *, dispatch=False):
     if runner_command is not None:
         from gateway.plugin_command_choice import viewer_choices
         with (_profile_runtime_scope(home), _session_workspace(authority.runner, live.source),
-              viewer_choices(live, ref.session_id)):
+              viewer_choices(live, ref.session_id, _ask_owner(params))):
             output = await _run_runner_command(authority.runner, live, name, arg, *runner_command)
         return {'type': 'exec', 'output': _text(output)}
     if definition is None:

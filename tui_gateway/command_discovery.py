@@ -142,6 +142,7 @@ class _Catalog:
         self.commands: dict[str, dict[str, str | None]] = {}
         self.cat_map: dict[str, list[list[str]]] = {}  # insertion order = category order
         self.plugin_commands: dict[str, str] = {}  # every plugin command, also those a display row hides
+        self.plugin_busy_commands: list[str] = []
 
     def add(self, key: str, desc: str, cat: str) -> None:
         self.canon[key.lower()] = key
@@ -191,6 +192,8 @@ def _catalog_plugin_commands(cat: _Catalog, module_loader) -> None:
         if not isinstance(info, dict):
             continue
         cat.plugin_commands[pname] = str(info.get("description") or "Plugin command")
+        if info.get("busy_policy") == "dispatch":  # register_command: a client runs it mid-turn
+            cat.plugin_busy_commands.append(pname)
         if key.lower() in cat.canon:
             continue
         cat.add(key, cat.plugin_commands[pname], "Plugin commands")
@@ -261,7 +264,7 @@ def command_catalog(load_cfg=None, module_loader=import_module, scope=None) -> d
         "commands": cat.commands,
         "categories": [{"name": c, "pairs": rows} for c, rows in cat.cat_map.items()],
         "skills": skills, "skill_count": len(skills), "warning": warning, "plugin_discovery_error": plugin_error,
-        "plugin_commands": cat.plugin_commands,
+        "plugin_commands": cat.plugin_commands, "plugin_busy_commands": cat.plugin_busy_commands,
         # ``/old`` -> rendered rename notice: clients answer these before alias or fuzzy matching.
         "retired": module_loader("hermes_cli.commands").retired_command_notices()}
 

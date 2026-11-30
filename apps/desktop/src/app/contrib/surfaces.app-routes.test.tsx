@@ -28,6 +28,7 @@ vi.mock('../chat', () => ({ ChatView: () => <div data-testid="chat-view" /> }))
 vi.mock('../capabilities', () => ({ CapabilitiesView: () => null }))
 vi.mock('../messaging', () => ({ MessagingView: () => null }))
 vi.mock('../artifacts', () => ({ ArtifactsView: () => null }))
+vi.mock('../inbox', () => ({ InboxView: () => null }))
 vi.mock('../chat/sidebar', () => ({ ChatSidebar: () => null }))
 // The splash reads the live session store this file mocks; with no splash the pane is its routes.
 vi.mock('../discovery/splash-layer', async () => ({

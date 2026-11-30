@@ -16,13 +16,14 @@ import { $routeTiles, closeRouteTile, type RouteTile } from '@/store/route-tiles
 import { $portalShell, usePortalShell } from '@/store/shell-variant'
 
 import { RouteTileContext } from '../overlays/overlay-view'
-import { ArtifactsView, CapabilitiesView, CronView, MessagingView, ProfilesView, SettingsView } from '../page-views'
+import { ArtifactsView, CapabilitiesView, CronView, InboxView, MessagingView, ProfilesView, SettingsView } from '../page-views'
 import {
   $routesVersion,
   ARTIFACTS_ROUTE,
   CAPABILITIES_ROUTE,
   contributedRoutes,
   CRON_ROUTE,
+  INBOX_ROUTE,
   MESSAGING_ROUTE,
   PROFILES_ROUTE,
   ROUTES_AREA,
@@ -48,6 +49,7 @@ const BUILTIN_PAGES: Record<string, BuiltinPage> = {
     title: 'Capabilities',
     label: t => t.sidebar.nav.capabilities
   },
+  [INBOX_ROUTE]: { render: () => <InboxView />, title: 'Inbox', label: t => t.sidebar.nav.inbox },
   [CRON_ROUTE]: {
     render: () => <CronView onClose={() => closeRouteTile(CRON_ROUTE)} />,
     title: 'Routines',

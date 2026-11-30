@@ -37,6 +37,35 @@ class CallStopped(GatewayClientError):
     """The caller stopped waiting (:meth:`GatewayConnection.call_until`); the request was sent."""
 
 
+_WAITS_LOCK = threading.Lock()
+
+
+def hold_wait(cli, wake) -> None:
+    """Make *wake* (a wait on the gateway: a plugin command, /cron, an owner restart) a Ctrl+C target of
+    *cli*. Several run at once (each mid-turn plugin command has a thread of its own), so each holds its
+    own entry in ``cli._gateway_command_waits``, newest last, and drops only that (:func:`release_wait`)."""
+    with _WAITS_LOCK:
+        cli._gateway_command_waits = (*getattr(cli, "_gateway_command_waits", ()), wake)
+
+
+def release_wait(cli, wake) -> None:
+    with _WAITS_LOCK:
+        cli._gateway_command_waits = tuple(w for w in getattr(cli, "_gateway_command_waits", ()) if w is not wake)
+
+
+def stop_newest_wait(cli) -> bool:
+    """Ctrl+C: stop the newest live wait (the one the user started last, whose wait line they just saw);
+    the next press stops the one before it, and only with none left does Ctrl+C reach the turn. False
+    when no wait is held."""
+    with _WAITS_LOCK:
+        *older, newest = getattr(cli, "_gateway_command_waits", ()) or (None,)
+        if newest is None:
+            return False
+        cli._gateway_command_waits = tuple(older)
+    newest.set()
+    return True
+
+
 def _resume_plain(exc, session_id, typed):
     """A keyed ``session.resume`` the owner refused with ``exc``: returns when the caller resumes plain,
     else raises. Only a refusal in ``_KEY_NOT_TAKEN`` resumes plain (a keyed startup alias on a Desktop/TUI
@@ -203,6 +232,9 @@ class GatewayConnection:
         # waiter or the frame comes first, so an answer faster than the verb's reply is kept.
         self._side: dict[str, queue.Queue] = {}
         self._side_lock = threading.Lock()
+        # Server requests by the ``owner`` their params carry (a mid-turn plugin command's ``ctx.ask_choice``,
+        # ``slash.exec ask_owner``): only that asker reads them, never the turn pump or an idle drain.
+        self._owned: dict[str, queue.Queue] = {}
         # The wake events of :meth:`call_until` commands in flight, each on its own socket.
         self._commands: set[threading.Event] = set()
         # This CLI's launch-only key (``--api-key`` or a keyed startup alias), set by the session store:
@@ -359,7 +391,7 @@ class GatewayConnection:
                 self._put_loss(frame)
                 return
             params = frame.get("params") if isinstance(frame, dict) else None
-            if isinstance(params, dict) and self._take_side(params):
+            if isinstance(params, dict) and (self._take_owned(frame, params) or self._take_side(params)):
                 continue
             if isinstance(params, dict):
                 sid = params.get("session_id")
@@ -377,6 +409,26 @@ class GatewayConnection:
             return False
         self.side_waiter(payload["task_id"]).put(payload)
         return True
+
+    def _take_owned(self, frame, params):
+        owner = params.get("owner")
+        if "method" not in frame or "id" not in frame or not isinstance(owner, str):
+            return False
+        with self._side_lock:
+            inbox = self._owned.get(owner)
+        if inbox is None:  # another viewer's asker: shown like any session request
+            return False
+        inbox.put(frame)
+        return True
+
+    def owned_requests(self, owner) -> queue.Queue:
+        """The inbox of the server requests tagged ``owner`` (open it before the call that makes them)."""
+        with self._side_lock:
+            return self._owned.setdefault(owner, queue.Queue())
+
+    def drop_owned_requests(self, owner):
+        with self._side_lock:
+            self._owned.pop(owner, None)
 
     def side_waiter(self, task_id) -> queue.Queue:
         with self._side_lock:

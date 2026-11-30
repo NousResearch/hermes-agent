@@ -1,129 +1,86 @@
-"""A 429 whose Retry-After outlasts a live wait rotates the pool on the FIRST hit.
+"""A 429 whose provider reset outlasts a live wait rotates the pool on the FIRST hit (#147070).
 
-Anthropic answers a spent subscription window with 429 + ``Retry-After`` of several minutes. The
-retry-once-then-rotate ladder sat that window out (capped at 600s) on the dead credential while a
-second pooled account stood idle; a short Retry-After still gets its one retry first.
+Anthropic answers a spent account window with 429 + a ``Retry-After`` of minutes, and not always with the
+unified plan-window headers. The retry-once-then-rotate ladder sat that wait out (capped at 600 s) on the
+spent credential while a second pooled account stood idle; a short wait still gets its one retry first.
+
+Real ``anthropic`` errors, the real ``extract_api_error_context`` the turn loop feeds the pool, a real
+``CredentialPool``.
 """
 from __future__ import annotations
 
 import time
-from types import SimpleNamespace
 
-from agent.agent_runtime_helpers import recover_with_credential_pool
+import anthropic
+import httpx
+import pytest
+
+from agent.agent_runtime_helpers import extract_api_error_context, recover_with_credential_pool
 from agent.credential_pool import CredentialPool, PooledCredential
 from agent.error_classifier import classify_api_error
 from agent.turn_recovery import recover_after_classification
 from agent.turn_retry_state import TurnRetryState
 
-_BASE = "https://api.anthropic.com"
 _MSG = "This request would exceed your account's rate limit. Please try again later."
 
 
-def _entry(entry_id, priority):
+def _entry(entry_id: str, priority: int) -> PooledCredential:
     return PooledCredential.from_dict("anthropic", {
         "id": entry_id, "label": entry_id, "auth_type": "oauth", "priority": priority,
-        "access_token": f"tok-{entry_id}", "refresh_token": f"rt-{entry_id}", "base_url": _BASE,
-        "source": "manual", "expires_at_ms": int((time.time() + 30 * 86400) * 1000),
+        "access_token": f"sk-ant-oat01-{entry_id}", "refresh_token": f"rt-{entry_id}",
+        "base_url": "https://api.anthropic.com", "source": "manual",
+        "expires_at_ms": int((time.time() + 30 * 86400) * 1000),
     })
 
 
-class _RateLimited(Exception):
-    def __init__(self, retry_after, message=_MSG):
-        super().__init__(f"HTTP 429: {message}")
-        self.status_code = 429
-        self.message = message
-        self.body = {"type": "error", "error": {"type": "rate_limit_error", "message": message}}
-        headers = {"retry-after": str(retry_after)} if retry_after is not None else {}
-        self.response = SimpleNamespace(headers=headers)
+def _429(*, retry_after=None, message=_MSG, top_level_retry_after=None) -> anthropic.RateLimitError:
+    body = {"type": "error", "error": {"type": "rate_limit_error", "message": message}}
+    if top_level_retry_after is not None:
+        body["retry_after"] = top_level_retry_after
+    headers = {"retry-after": str(retry_after)} if retry_after is not None else {}
+    response = httpx.Response(429, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"),
+                              json=body, headers=headers)
+    return anthropic.RateLimitError(f"Error code: 429 - {body}", response=response, body=body)
 
 
 class _Agent:
-    log_prefix = ""
-    provider = "anthropic"
-    api_mode = "anthropic_messages"
-    base_url = _BASE
-    model = "claude-opus-5-5"
+    log_prefix, provider, api_mode = "", "anthropic", "anthropic_messages"
+    base_url, model = "https://api.anthropic.com", "claude-opus-5-5"
     _fallback_activated = False
 
-    def __init__(self, pool):
+    def __init__(self, pool: CredentialPool):
         self._credential_pool = pool
         first = pool.select()
-        self._credential_pool_entry_id = first.id
-        self.api_key = first.runtime_api_key
+        self._credential_pool_entry_id, self.api_key = first.id, first.runtime_api_key
 
     def _recover_with_credential_pool(self, **kwargs):
         return recover_with_credential_pool(self, **kwargs)
 
     def _swap_credential(self, entry):
-        self.api_key = entry.runtime_api_key
-        self._credential_pool_entry_id = entry.id
+        self._credential_pool_entry_id, self.api_key = entry.id, entry.runtime_api_key
         return True
 
-    def _is_entitlement_failure(self, error_context, status_code):
-        return False
-
-    def __getattr__(self, name):
+    def __getattr__(self, name):  # the other recovery rungs this 429 passes through are no-ops here
         return lambda *args, **kwargs: None
 
 
-def _hit(agent, retry_after, message=_MSG):
-    err = _RateLimited(retry_after, message)
-    classified = classify_api_error(err, provider=agent.provider, model=agent.model)
-    return recover_after_classification(
-        agent, err, classified, TurnRetryState(), status_code=429,
-        error_context={"message": message}, messages=[], api_messages=[],
-    )
+@pytest.mark.parametrize("error, rotates_now", [
+    (_429(retry_after=524), True),
+    (_429(top_level_retry_after=168), True),  # a body-level retry_after beside the nested error object
+    (_429(message="Rate limit reached. Resets in 3 minutes."), True),
+    (_429(retry_after=5), False),
+    (_429(message="Rate limit reached. Retry after 5 seconds."), False),
+    (_429(retry_after=5, message="Rate limit reached. Resets in 3 minutes."), False),  # the header wins
+    (_429(), False),
+])
+def test_first_429_rotates_only_when_the_provider_reset_outlasts_a_live_wait(error, rotates_now):
+    agent = _Agent(CredentialPool(provider="anthropic", entries=[_entry("acct1", 0), _entry("acct2", 1)]))
+    classified = classify_api_error(error, provider=agent.provider, model=agent.model)
 
-
-def _pool():
-    return CredentialPool(provider="anthropic", entries=[_entry("acct1", 0), _entry("acct2", 1)])
-
-
-def test_long_retry_after_rotates_immediately():
-    agent = _Agent(_pool())
-    retry_now, rotated = _hit(agent, 524)
-    assert retry_now and rotated
-    assert agent._credential_pool_entry_id == "acct2"
-
-
-def test_short_retry_after_still_retries_same_credential_first():
-    agent = _Agent(_pool())
-    _, rotated = _hit(agent, 5)
-    assert not rotated
-    assert agent._credential_pool_entry_id == "acct1"
-
-
-def test_message_only_long_reset_rotates_on_first_429():
-    """Rotate on a long text-only reset; short waits and explicit headers still win."""
-    agent = _Agent(_pool())
-    retry_now, rotated = _hit(agent, None, "Rate limit reached. Resets in 3 minutes.")
-    assert retry_now and rotated
-    assert agent._credential_pool_entry_id == "acct2"
-
-    short_agent = _Agent(_pool())
-    _, rotated = _hit(short_agent, None, "Rate limit reached. Retry after 5 seconds.")
-    assert not rotated
-    assert short_agent._credential_pool_entry_id == "acct1"
-
-    header_agent = _Agent(_pool())
-    _, rotated = _hit(header_agent, 5, "Rate limit reached. Resets in 3 minutes.")
-    assert not rotated
-    assert header_agent._credential_pool_entry_id == "acct1"
-
-
-def test_top_level_retry_after_beside_error_rotates_on_first_429():
-    """Use a top-level body cooldown even when a nested error object is present."""
-    agent = _Agent(_pool())
-    err = _RateLimited(168)
-    err.response.headers = {}
-    err.body = {
-        "retry_after": 168,
-        "error": {"type": "rate_limit_error", "message": _MSG},
-    }
-    classified = classify_api_error(err, provider=agent.provider, model=agent.model)
     retry_now, rotated = recover_after_classification(
-        agent, err, classified, TurnRetryState(), status_code=429,
-        error_context={"message": _MSG}, messages=[], api_messages=[],
+        agent, error, classified, TurnRetryState(), status_code=429,
+        error_context=extract_api_error_context(error), messages=[], api_messages=[],
     )
-    assert retry_now and rotated
-    assert agent._credential_pool_entry_id == "acct2"
+
+    assert (bool(retry_now and rotated), agent._credential_pool_entry_id) == (
+        (True, "acct2") if rotates_now else (False, "acct1"))

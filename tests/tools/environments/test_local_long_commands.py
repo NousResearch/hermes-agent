@@ -2,15 +2,14 @@
 
 import json
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from tests.tools._child_env_fixtures import child_env as _isolated_child_env
-from tools.environments.local import LocalEnvironment
-
-
-pytestmark = pytest.mark.platforms("windows")
+from tools.environments import local as local_env
+from tools.environments.local import LocalEnvironment, _find_bash, _stage_bash_command
 
 
 @pytest.fixture(name="local_shell")
@@ -25,6 +24,7 @@ def _local_shell(_isolated_child_env, monkeypatch):  # health: allow F811 -- pyt
         env.cleanup()
 
 
+@pytest.mark.platforms("windows")
 @pytest.mark.parametrize("padding", ["short", "x" * 40_000, "\U0001f600" * 9_000],
                          ids=["short", "beyond-createprocess-limit", "long-non-bmp"])
 def test_complete_command_preserves_stdin_status_and_session(local_shell, padding):
@@ -52,6 +52,7 @@ def test_complete_command_preserves_stdin_status_and_session(local_shell, paddin
     assert set(script_dir.iterdir()) == original_files
 
 
+@pytest.mark.platforms("windows")
 def test_many_config_declared_keys_keep_terminal_and_file_reads_working(local_shell):
     env = local_shell
     home = Path(os.environ["HERMES_HOME"])
@@ -66,3 +67,34 @@ def test_many_config_declared_keys_keep_terminal_and_file_reads_working(local_sh
     result = env.execute("printf 'terminal works\\n'; cat payload.txt")
     assert result["returncode"] == 0, result
     assert result["output"] == "terminal works\nfile contents\n"
+
+
+def test_staged_command_that_bash_cannot_read_fails_instead_of_succeeding(tmp_path):
+    staged, wrapper = _stage_bash_command(
+        'IFS= read -r line; printf \'%s|%s|%s\\n\' "$0" "$1" "$line"; (exit 7)', str(tmp_path))
+    ran = subprocess.run([_find_bash(), "-c", wrapper, "zero", "one"], input="stdin\n", check=False,
+                         capture_output=True, text=True, encoding="utf-8", timeout=30)
+    assert (ran.returncode, ran.stdout) == (7, "zero|one|stdin\n"), ran
+    assert not os.path.exists(staged)
+
+    staged, wrapper = _stage_bash_command("printf ran", str(tmp_path))
+    os.unlink(staged)
+    missing = subprocess.run([_find_bash(), "-c", wrapper], check=False, capture_output=True,
+                             text=True, encoding="utf-8", timeout=30)
+    assert missing.returncode == 126, missing
+    assert missing.stdout == ""
+    assert "missing or unreadable" in missing.stderr
+
+
+@pytest.mark.platforms("windows")
+def test_spawn_failure_removes_the_staged_command(local_shell, monkeypatch):
+    script_dir = Path(local_shell.get_temp_dir())
+    original_files = set(script_dir.iterdir())
+
+    def _refuse(*_args, **_kwargs):
+        raise ValueError("embedded null character")
+
+    monkeypatch.setattr(local_env.subprocess, "Popen", _refuse)
+    with pytest.raises(ValueError):
+        local_shell._run_bash("# " + "x" * 9_000 + "\ntrue")
+    assert set(script_dir.iterdir()) == original_files

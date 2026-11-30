@@ -199,6 +199,31 @@ def _quote_bash_path(path: str) -> str:
     return shlex.quote(_bash_safe_path(path))
 
 
+_STAGED_COMMAND_VAR = "__hermes_staged_command"
+
+
+def _stage_bash_command(cmd_string: str, temp_dir: str) -> tuple[str, str]:
+    """Write *cmd_string* to a file in *temp_dir*; return ``(path, wrapper)`` where the short
+    ``bash -c`` *wrapper* runs it with stdin, positional parameters and status intact.
+    The file unlinks itself before user code runs. A file bash cannot read fails the command
+    with 126 and says so: a bare ``eval "$(< file)"`` evaluated nothing and returned 0."""
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", newline="\n", delete=False,
+        dir=temp_dir, prefix="hermes-command-", suffix=".sh",
+    ) as script:
+        try:
+            quoted = _quote_bash_path(script.name)
+            script.write(f"unset {_STAGED_COMMAND_VAR}; command rm -f -- {quoted}\n{cmd_string}")
+        except BaseException:
+            script.close()
+            os.unlink(script.name)
+            raise
+    unreadable = shlex.quote(f"hermes: staged command {script.name} is missing or unreadable")
+    wrapper = (f'if {_STAGED_COMMAND_VAR}="$(< {quoted})"; then eval "${_STAGED_COMMAND_VAR}"; '
+               f"else printf '%s\\n' {unreadable} >&2; (exit 126); fi")
+    return script.name, wrapper
+
+
 def _cwd_usable(path: str) -> bool:
     """True when *path* is a directory this process can actually chdir into
     (``isdir`` alone passes ``/root`` for a non-root user; ``Popen(cwd=)`` then dies)."""
@@ -1300,18 +1325,7 @@ class LocalEnvironment(BaseEnvironment):
             # Git Bash can silently truncate -c at 8,186 Unicode code points.
             # Leave some headroom and count the complete script, including login init.
             if _IS_WINDOWS and len(cmd_string) > 8_000:
-                with tempfile.NamedTemporaryFile(
-                    mode="w", encoding="utf-8", newline="\n", delete=False,
-                    dir=self.get_temp_dir(), prefix="hermes-command-", suffix=".sh",
-                ) as script:
-                    command_file = script.name
-                    quoted = self._quote_shell_path(command_file)
-                    # Bash reads the whole file before eval. Unlink before user
-                    # code can exit, exec, replace traps, or be interrupted.
-                    script.write(f"command rm -f -- {quoted}\n{cmd_string}")
-                # Keep stdin available for the caller and preserve bash -c's
-                # positional parameters and top-level return semantics.
-                cmd_string = f'eval "$(< {quoted})"'
+                command_file, cmd_string = _stage_bash_command(cmd_string, self.get_temp_dir())
             args = [bash, *(["-l"] if login else []), "-c", cmd_string]
             # Not spawn_owned: an awaited command needs no spawn-ledger entry; own_process_groups below hands
             # its group to the owner-death supervisor and _wait_for_process releases it.
@@ -1323,7 +1337,7 @@ class LocalEnvironment(BaseEnvironment):
                 start_new_session=True, cwd=self._spawn_cwd(),
                 pass_fds=tuple(fd for fd in (secret_fd, source_fd, restore_fd) if fd >= 0),
                 creationflags=windows_hide_flags() if _IS_WINDOWS else 0)
-        except (OSError, UnicodeEncodeError):
+        except BaseException:  # a ValueError/KeyboardInterrupt from Popen strands the file too
             if command_file is not None:
                 with contextlib.suppress(OSError):
                     os.unlink(command_file)

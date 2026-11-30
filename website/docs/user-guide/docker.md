@@ -348,6 +348,30 @@ The repo's `docker-compose.yml` runs the dashboard as a second container at `127
 
 `docker-compose.windows.yml` publishes the dashboard with `ports: - "127.0.0.1:9119:9119"` and binds `0.0.0.0` inside its container. There, set `webapp.host 0.0.0.0` instead, move that `ports:` entry to the `gateway` service, give the gateway a sign-in provider (a `0.0.0.0` Webapp refuses to start without one), and pass `-f docker-compose.windows.yml` to every `docker compose` command above.
 
+### Windows fork: persisted model settings and Git sync
+
+The repository's `docker-compose.windows.yml` builds `hermes-agent:fork` from the local checkout and stores `/opt/data` in a Docker named volume. The selected model, provider, API credentials, sessions and other Hermes state survive container recreation without crossing the Windows/WSL filesystem boundary, which can corrupt SQLite WAL state on bind mounts. API credentials stay inside the volume's `.env` and must not be committed.
+
+To migrate an existing `%USERPROFILE%\.hermes` home into the named volume, stop the gateway and run this one-time copy. The original host folder is left in place as a backup:
+
+```powershell
+docker compose -f docker-compose.windows.yml stop gateway
+docker compose -f docker-compose.windows.yml run --rm --no-deps -v "$env:USERPROFILE\.hermes:/source:ro" --entrypoint sh gateway -c "cp -a /source/. /opt/data/"
+docker compose -f docker-compose.windows.yml up -d gateway
+```
+
+Only the non-secret model routing fields are mirrored in `docker/hermes-model-config.yaml`. With the gateway running, export its current values before committing a configuration change:
+
+```powershell
+just sync-docker-model-config Export
+git switch -c codex/docker-model-config-sync
+git add docker/hermes-model-config.yaml
+git commit -m "Sync Docker model settings"
+git push -u origin HEAD
+```
+
+After pulling a change to that file on another machine, apply it to the running gateway with `just sync-docker-model-config Import`. The helper copies only `model.default` and `model.provider`; it never reads or writes `.env`, `auth.json`, session databases, memories or logs.
+
 ## Running interactively (CLI chat)
 
 To open an interactive chat session against a running data directory:

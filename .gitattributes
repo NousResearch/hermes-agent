@@ -11,6 +11,7 @@ uv.lock text eol=lf
 Dockerfile  text eol=lf
 *.dockerfile text eol=lf
 docker/entrypoint.sh text eol=lf
+docker/** text eol=lf
 
 # Every file git detects as text is stored with LF; the rules below also pin the checkout.
 * text=auto

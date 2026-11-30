@@ -75,6 +75,12 @@ check-uv-lock:
 lint-docker:
     scripts/ci/lint_docker.sh
 
+# Export/import the safe model routing snapshot between the Windows Docker home and this fork
+[group('docker')]
+[windows]
+sync-docker-model-config direction:
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/docker_model_config_sync.ps1 -Direction {{direction}}
+
 # Validate every plugin-catalog entry's structure (no clone, no install)
 [group('check')]
 check-plugin-catalog:

@@ -52,7 +52,7 @@ jobs:
 
           for PR in "${prs[@]}"; do
             pr=$(gh pr view "$PR" --repo "$REPO" \
-              --json state,isDraft,labels,reviewDecision,mergeable,headRefOid --jq '.')
+              --json state,isDraft,labels,author,reviewDecision,mergeable,headRefOid --jq '.')
             state=$(jq -r .state <<<"$pr")
             draft=$(jq -r .isDraft <<<"$pr")
             labels=$(jq -r '[.labels[].name] | join(" ")' <<<"$pr")
@@ -64,6 +64,11 @@ jobs:
               echo "PR #$PR is closed or draft."
               continue
             fi
+            author=$(jq -r .author.login <<<"$pr")
+            case " Abelion512 belbelion dependabot[bot] " in
+              *" $author "*) ;;
+              *) echo "PR #$PR author $author is not allowlisted for auto-merge."; continue ;;
+            esac
             case " $labels " in
               *" automerge "*) ;;
               *) echo "PR #$PR has no automerge label. Skipping."; continue ;;
@@ -96,7 +101,7 @@ jobs:
             fi
 
             checks=$(gh api "repos/$REPO/commits/$sha/check-runs?per_page=100" \
-              --paginate --jq '.check_runs[] | select(.name != "auto-merge") | {status, conclusion}' \
+              --paginate --jq '.check_runs[] | select(.name != "auto-merge") | {name, status, conclusion}' \
               | jq -s '.')
             count=$(jq 'length' <<<"$checks")
             if [ "$count" -eq 0 ]; then
@@ -109,6 +114,36 @@ jobs:
               continue
             fi
 
+            required=(
+              "Analyze (actions)"
+              "Analyze (c-cpp)"
+              "Analyze (csharp)"
+              "Analyze (javascript-typescript)"
+              "Analyze (python)"
+              "Analyze (rust)"
+              "Scan lockfiles / osv-scan"
+              "Detect affected areas"
+              "Python lints / Python lints"
+              "Python tests / Run tests (1/3)"
+              "Python tests / Run tests (2/3)"
+              "Python tests / Run tests (3/3)"
+              "JS & TS checks / JS & TS checks"
+              "Rust tests / cargo test (bootstrap installer)"
+              "Catalog tests / Catalog tests"
+              "Bootstrap installer / install.sh protocol + small fresh-install E2E"
+              "Docs Site / docs-site-checks"
+              "OS-specific tests / macOS/Windows lanes off on PR/push (Linux-first)"
+              "Remote terminal backends / SSH + Docker backends (real sshd, real daemon)"
+              "Repository guards / Repository guards"
+            )
+            for req in "${required[@]}"; do
+              ok=$(jq --arg req "$req" '[.[] | select(.name == $req and .status == "completed" and .conclusion == "success")] | length' <<<"$checks")
+              if [ "$ok" -eq 0 ]; then
+                echo "PR #$PR required check missing or not green: $req"
+                continue 2
+              fi
+            done
+
             echo "Gate green. Squash-merging PR #$PR."
-            gh pr merge "$PR" --repo "$REPO" --squash
+            gh pr merge "$PR" --repo "$REPO" --squash --match-head-commit "$sha"
           done

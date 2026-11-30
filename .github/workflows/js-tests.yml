@@ -9,6 +9,9 @@ on:
         type: string
         default: ''
 
+permissions:
+  contents: read
+
 jobs:
   check:
     name: JS & TS checks

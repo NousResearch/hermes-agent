@@ -282,7 +282,7 @@ TODO_SCHEMA = {
                 "type": "boolean",
                 "description": (
                     "true: update existing items by id, add new ones. "
-                    "false (default): replace the entire list with a fresh plan."
+                    "false: replace the entire list with a fresh plan."
                 ),
                 "default": False
             }

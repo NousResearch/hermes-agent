@@ -4443,14 +4443,12 @@ Write only the summary body. Do not include any preamble or prefix."""
             first = next(i for i, msg in enumerate(compressed) if msg.get("role") != "system")
             if len(compressed) != before and compressed[first].get("role") != "user":
                 if _template_visible_role(carrier) is None:
-                    # Carrier merged into a tail assistant(tool_calls) row:
-                    # moving it would split it from its tool results. Keep
-                    # the head row and skip appending a duplicate replay with
-                    # the same message_uid (#131104).
+                    # Carrier merged into a tail assistant(tool_calls) row: moving it would split it from its
+                    # tool results. Keep the head row and append no replay: the tool results after the
+                    # summary keep the turn in flight, and one row holds the uid (#131104).
                     compressed[:] = kept
                     return compressed
-                else:
-                    compressed.insert(first, compressed.pop(compressed.index(carrier)))
+                compressed.insert(first, compressed.pop(compressed.index(carrier)))
             # The summary role was picked against a head that ended on the row
             # just removed: an assistant carrier would now open the visible
             # sequence (or follow an assistant). Use the _force_user_leading

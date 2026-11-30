@@ -565,3 +565,72 @@ def test_picker_catalog_signed_out_falls_through_to_curated(sub_path):
     prof = get_provider_profile("qwen-subscription")
     assert prof.picker_catalog(False) is None
     assert models.provider_model_ids("qwen-subscription") == ["qwen4-max", "qwen3.8-max", "qwen3.8-flash"]
+
+
+# ---------------------------------------------------------------------------
+# Runtime credential self-heal (the 401 refresh-and-retry facility)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("reason", ["unauthorized", "stale", "auxiliary_unauthorized"])
+def test_refresh_hook_remints_with_forced_refresh(sub_path, monkeypatch, reason):
+    import hermes_cli.auth_qwen_subscription as aqs
+    from providers import get_provider_profile
+    prof = get_provider_profile("qwen-subscription")
+    calls = []
+
+    def fake_resolve(**kw):
+        calls.append(kw)
+        return {"api_key": "new-at", "base_url": QWEN_SUBSCRIPTION_BASE_URL}
+
+    monkeypatch.setattr(aqs, "resolve_qwen_subscription_runtime_credentials", fake_resolve)
+    assert prof.refresh_runtime_credentials(reason=reason) == ("new-at", QWEN_SUBSCRIPTION_BASE_URL)
+    assert calls == [{"force_refresh": True}]
+
+
+def test_refresh_hook_none_on_auth_error(sub_path, monkeypatch):
+    # A rate-limited or dead refresh declines; the caller surfaces the sign-in card.
+    import hermes_cli.auth_qwen_subscription as aqs
+    from hermes_cli.auth_constants import AuthError
+    from providers import get_provider_profile
+    prof = get_provider_profile("qwen-subscription")
+
+    def deny(**kw):
+        raise AuthError("refresh rate-limited", provider="qwen-subscription",
+                        code="qwen_subscription_rate_limited", retry_after=30.0, retryable=True)
+
+    monkeypatch.setattr(aqs, "resolve_qwen_subscription_runtime_credentials", deny)
+    assert prof.refresh_runtime_credentials(reason="unauthorized") is None
+
+
+def test_refresh_hook_none_on_empty_token(sub_path, monkeypatch):
+    import hermes_cli.auth_qwen_subscription as aqs
+    from providers import get_provider_profile
+    prof = get_provider_profile("qwen-subscription")
+    monkeypatch.setattr(aqs, "resolve_qwen_subscription_runtime_credentials",
+                        lambda **kw: {"api_key": "", "base_url": QWEN_SUBSCRIPTION_BASE_URL})
+    assert prof.refresh_runtime_credentials(reason="unauthorized") is None
+
+
+def test_refresh_hook_base_url_none_when_absent(sub_path, monkeypatch):
+    import hermes_cli.auth_qwen_subscription as aqs
+    from providers import get_provider_profile
+    prof = get_provider_profile("qwen-subscription")
+    monkeypatch.setattr(aqs, "resolve_qwen_subscription_runtime_credentials",
+                        lambda **kw: {"api_key": "new-at"})
+    assert prof.refresh_runtime_credentials(reason="unauthorized") == ("new-at", None)
+
+
+def test_refresh_notice_names_the_login():
+    from providers import get_provider_profile
+    prof = get_provider_profile("qwen-subscription")
+    notice = prof.credential_refresh_notice(reason="unauthorized")
+    assert notice and "Qwen Plus" in notice
+
+
+def test_route_profiles_selects_the_subscription_refresh_override():
+    # The exact lookup the 401 recovery path runs: provider name -> our override.
+    from agent.provider_route_hooks import route_profiles
+    from providers import get_provider_profile
+    prof = get_provider_profile("qwen-subscription")
+    found = route_profiles("refresh_runtime_credentials", "qwen-subscription", QWEN_SUBSCRIPTION_BASE_URL)
+    assert found and found[0] is prof

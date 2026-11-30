@@ -5,6 +5,7 @@ import {
   displayModelName,
   formatModelPillLabel,
   modelDisplayParts,
+  modelSourceLabel,
   modelVariantTag
 } from './model-status-label'
 
@@ -172,6 +173,14 @@ describe('model-status-label', () => {
     // Quant-only ids are unchanged: quant stays off the pill.
     expect(modelDisplayParts('Qwen3.6-27B-Q8_0')).toEqual({ name: 'Qwen3.6 27B', tag: 'Q8' })
     expect(formatModelPillLabel('Qwen3.6-27B-Q8_0')).toBe('Qwen3.6 27B')
+  })
+
+  it('reads the namespace before the final path segment, empty when unqualified', () => {
+    expect(modelSourceLabel('team-a/deepseek-v4-pro')).toBe('team-a')
+    expect(modelSourceLabel('org/team-a/deepseek-v4-pro')).toBe('org/team-a')
+    expect(modelSourceLabel(' Team A /deepseek-v4-pro ')).toBe('Team A')
+    expect(modelSourceLabel('deepseek-v4-pro')).toBe('')
+    expect(modelSourceLabel('/deepseek-v4-pro')).toBe('')
   })
 
   describe('currentPickerSelection', () => {

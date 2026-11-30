@@ -294,5 +294,27 @@ def test_dispatch_uses_first_resolvable_delegation_fallback():
         "backup", "backup-model", fallback_url, "test-key",
     )
 
+
+def test_exhausted_chain_names_each_route_without_blaming_config():
+    """When the primary and every fallback fail credential resolution, the refusal names each tried route and
+    its reason instead of telling the operator to fix a configuration that is fine (quota is transient)."""
+    from hermes_cli.auth import AuthError
+    from agent.subagents.config import _resolve_delegation_credentials
+
+    cfg = {"provider": "nous", "model": "primary-model",
+           "fallback_providers": [{"provider": "anthropic", "model": "claude-x"}]}
+
+    def resolve(requested, **kwargs):
+        raise AuthError(f"{requested} quota exhausted", provider=requested)
+
+    with patch("hermes_cli.runtime_provider.resolve_runtime_provider", side_effect=resolve):
+        with pytest.raises(ValueError) as exc_info:
+            _resolve_delegation_credentials(cfg, _parent())
+    message = str(exc_info.value)
+    assert "nous quota exhausted" in message
+    assert "anthropic/claude-x: anthropic quota exhausted" in message
+    assert "Check that the provider is configured" not in message
+
+
 if __name__ == "__main__":
     unittest.main()

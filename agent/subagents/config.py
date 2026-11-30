@@ -8,7 +8,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional
 from utils import base_url_hostname, is_truthy_value
+from hermes_cli.auth import AuthError
 from hermes_cli.fallback_config import scoped_fallback_chain
+from hermes_cli.runtime_provider import format_runtime_provider_error, resolve_runtime_with_fallback
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -428,21 +430,33 @@ def _direct_endpoint_credentials(v: dict, explicit_request_overrides) -> dict:
         _merge_request_overrides(request_overrides, explicit_request_overrides),
     )
 
+def _unavailable_route_note(exc) -> str:
+    """Copy for a route whose primary *and* fallback chain all failed credential resolution: each tried
+    fallback with its reason (``resolve_runtime_with_fallback`` records them), so a transient quota cap does
+    not read as a configuration mistake."""
+    tried = "; ".join(reason.rstrip(".") for reason in exc.fallback_failures)
+    return f" Fallback providers tried: {tried}." if tried else " No fallback_providers are configured."
+
 def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_base_url: Optional[str] = None,
                                   fallback_providers: Optional[list] = None) -> dict:
     """``delegation.provider`` branch: full bundle via the runtime provider system. ``explicit_base_url`` is handed
     to the resolver the way the main agent hands it ``model.base_url``: the provider keeps its own key on it.
     ``fallback_providers`` (the route's own chain) is walked at resolution time when the primary raises an
     AuthError (missing/expired credentials, exhausted quota, cooled-down pool), so a quota-walled primary
-    fails over instead of refusing the spawn."""
+    fails over instead of refusing the spawn. The endpoint and ``api_mode`` pins belong to the primary only."""
     configured_provider = v["provider"]
     try:
-        from hermes_cli.runtime_provider import resolve_runtime_with_fallback
         endpoint = {"explicit_base_url": explicit_base_url} if explicit_base_url else {}
         config = {"fallback_providers": fallback_providers} if fallback_providers else None
         runtime, fallback_entry = resolve_runtime_with_fallback(
             config, requested=configured_provider, target_model=v["model"], **endpoint,
         )
+    except AuthError as exc:
+        # A credential state (exhausted quota, expired login, cooled-down pool), not a typo in config.yaml.
+        raise ValueError(
+            f"Delegation provider '{configured_provider}' is unavailable: {format_runtime_provider_error(exc).rstrip('.')}."
+            f"{_unavailable_route_note(exc)}"
+        ) from exc
     except Exception as exc:
         raise ValueError(
             f"Cannot resolve delegation provider '{configured_provider}': {exc}. "
@@ -479,13 +493,23 @@ def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_
             f"Refusing to build a subagent with an incomplete credential bundle — check the provider's "
             f"configuration / auth, or set delegation.base_url for a direct endpoint."
         )
-    return _credential_bundle(
+    bundle = _credential_bundle(
         selected_model or runtime.get("model") or None,
         selected_provider if runtime.get("provider") == _RUNTIME_PROVIDER_CUSTOM else runtime.get("provider"),
         runtime.get("base_url"), api_key, runtime.get("api_mode"),
         _merge_request_overrides(runtime.get("request_overrides"), explicit_request_overrides) or {},
         command=pinned_command, args=list(runtime.get("args") or []),
     )
+    if explicit_base_url and fallback_entry is None:
+        if not _resolver_kept_endpoint(bundle, explicit_base_url):
+            # The resolver ignored the override (provider without a base_url knob): don't silently reroute.
+            raise ValueError(
+                f"Delegation provider '{configured_provider}' does not accept delegation.base_url "
+                f"({explicit_base_url}); it resolved to {bundle['base_url']}. Remove delegation.base_url, "
+                f"or set delegation.api_key for a direct endpoint."
+            )
+        bundle["api_mode"] = v.get("api_mode") or bundle["api_mode"]
+    return bundle
 
 def _resolver_kept_endpoint(named: dict, configured_url: str) -> bool:
     """Whether the runtime resolver used ``configured_url``, allowing for its own path normalisation (OpenCode
@@ -508,21 +532,14 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
     values["api_mode"] = str(cfg.get("api_mode") or "").strip().lower() or None
     explicit_request_overrides = cfg.get("request_overrides") if isinstance(cfg.get("request_overrides"), dict) else None
     is_native_sdk_provider = (values["provider"] or "").strip().lower() in _NATIVE_SDK_PROVIDERS
+    # A named provider pins the child, so it may only use a chain declared on its own route:
+    # `scoped_fallback_chain` enforces that and normalizes entries.
+    fallback = _resolve_child_fallback_chain(parent_agent, cfg, pinned=True)
 
     if values["base_url"] and not is_native_sdk_provider:
         if (values["provider"] or "").lower() not in ("", "custom", "auto") and not values["api_key"]:
             # The parent's key belongs to the parent's provider: a named provider resolves its own key for this URL.
-            named = _runtime_provider_credentials(values, explicit_request_overrides, values["base_url"])
-            if not _resolver_kept_endpoint(named, values["base_url"]):
-                # The resolver ignored the override (provider without a base_url knob): don't silently reroute.
-                raise ValueError(
-                    f"Delegation provider '{values['provider']}' does not accept delegation.base_url "
-                    f"({values['base_url']}); it resolved to {named['base_url']}. Remove delegation.base_url, "
-                    f"or set delegation.api_key for a direct endpoint."
-                )
-            if values["api_mode"]:
-                named["api_mode"] = values["api_mode"]
-            return named
+            return _runtime_provider_credentials(values, explicit_request_overrides, values["base_url"], fallback)
         return _direct_endpoint_credentials(values, explicit_request_overrides)
     if not values["provider"]:
         # Pure inherit; explicit request_overrides still merge OVER the parent's.
@@ -530,12 +547,7 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
             values["model"], None, None, None, None,
             _merge_request_overrides(getattr(parent_agent, "request_overrides", None), explicit_request_overrides),
         )
-    # This branch is always pinned (an explicit delegation.provider), so the child may only use a
-    # chain declared on its own route: `scoped_fallback_chain` enforces that and normalizes entries.
-    return _runtime_provider_credentials(
-        values, explicit_request_overrides,
-        fallback_providers=_resolve_child_fallback_chain(parent_agent, cfg, pinned=True),
-    )
+    return _runtime_provider_credentials(values, explicit_request_overrides, fallback_providers=fallback)
 
 def _load_config() -> dict:
     """The ``delegation`` config section (read-only — do NOT mutate). Prefers the shared ``load_config_readonly()``

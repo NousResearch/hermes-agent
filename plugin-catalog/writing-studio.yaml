@@ -1,7 +1,7 @@
 name: writing-studio
 title: Writing Studio
 repo: https://github.com/rishiruben/hermes-writing-studio
-sha: 84a585974b346754bfcfe0848c985fdad4be9e04
+sha: c63c401050489d0f7b405399c1148670fa1ddbda
 description: >-
   Long-form editorial writing canvas for Hermes Desktop with live agent collaboration, voice
   dictation, and three-tier AIP/0.1 provenance tracking (human-typed/dictated, human ideas
@@ -13,8 +13,9 @@ description: >-
   (resolved per call via get_hermes_home()), and pre_llm_call injects <writing_studio_live_context>
   (up to 2,400 chars) only for the active profile while Writing Studio is focused. Cross-profile
   DB and context sharing is off by default and requires explicit opt-in via
-  WRITING_STUDIO_SHARED_PROFILES=1. Optional /voice/transcribe endpoint reads OPENAI_API_KEY via
-  agent.secret_scope.get_secret and sends recorded audio to OpenAI Whisper.
+  WRITING_STUDIO_SHARED_PROFILES=1. Voice dictation delegates in-process to Hermes' native
+  /api/audio/transcribe route and falls back to OPENAI_API_KEY via agent.secret_scope.get_secret
+  when mounted standalone.
 maintainer: rishiruben
 tier: community
 category: desktop
@@ -22,6 +23,12 @@ requires_hermes: ">=0.21.6"
 docs_url: https://github.com/rishiruben/hermes-writing-studio#readme
 readme: true
 version: "0.1.0"
+image: https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/c63c401050489d0f7b405399c1148670fa1ddbda/assets/studio-human-reframed.jpg
+screenshots:
+  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/c63c401050489d0f7b405399c1148670fa1ddbda/assets/studio-full-dictation.jpg
+  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/c63c401050489d0f7b405399c1148670fa1ddbda/assets/studio-approval-gate.jpg
+  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/c63c401050489d0f7b405399c1148670fa1ddbda/assets/studio-human-reframed.jpg
+  - https://raw.githubusercontent.com/rishiruben/hermes-writing-studio/c63c401050489d0f7b405399c1148670fa1ddbda/assets/studio-ai-provenance.jpg
 platforms: []
 capabilities:
   provides_tools:

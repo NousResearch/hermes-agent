@@ -835,3 +835,61 @@ def test_native_dispatch_child_environment(tmp_path, monkeypatch, cache_source, 
     assert (cache / "reused").read_text(encoding="utf-8-sig") == "xx"
     assert all(not home.exists() for home in homes)
     assert dict(os.environ) == before
+
+
+def test_pack_uv_cache_archive_rejects_symlinks_and_native_prepared_validates_windows_archive(tmp_path, monkeypatch):
+    """Windows native preparation ships uv-cache.hpkg instead of a loose directory, and
+    native_prepared validates the archive digest on win32 targets while rejecting mixed layouts."""
+    from scripts.build.inputs import AgentInputs, RESOURCE_ENV
+    from scripts.bundles import native_prepared
+
+    source = tmp_path / "uv-cache"
+    (source / "archive-v0" / "bucket").mkdir(parents=True)
+    (source / "archive-v0" / "bucket" / "file.py").write_text("ok\n", encoding="utf-8")
+    os.symlink("file.py", source / "archive-v0" / "bucket" / "link.py")
+    with pytest.raises(ValueError, match="symlink"):
+        native.pack_uv_cache_archive(source, tmp_path / "bad.hpkg")
+    (source / "archive-v0" / "bucket" / "link.py").unlink()
+
+    out = tmp_path / "win-payload"
+    for rel in ("hermes-agent/pyproject.toml", "tools/python/python.exe",
+                "venv/Lib/site-packages/marker.py", "pm-runtime/Lib/site-packages/marker.py",
+                "enabled-features.json"):
+        p = out / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text('[project]\nname = "hermes-agent"\nversion = "0.1.0"\n' if rel.endswith(".toml") else "ok\n",
+                     encoding="utf-8")
+    (out / "pm-runtime" / "pm-runtime.json").write_text(
+        json.dumps({"python": "../tools/python/python.exe", "sitePackages": "Lib/site-packages"}),
+        encoding="utf-8",
+    )
+    for name in RESOURCE_ENV:
+        d = out / "hermes-agent" / name
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "keep").write_text("ok\n", encoding="utf-8")
+    native.pack_uv_cache_archive(source, out / "uv-cache.hpkg")
+
+    inputs = AgentInputs(
+        project=out / "hermes-agent" / "pyproject.toml",
+        code=out / "hermes-agent",
+        repo="hermes-agent",
+        placement="contained",
+        target="win32-x64",
+        python=out / "tools" / "python" / "python.exe",
+        site_packages=out / "venv" / "Lib" / "site-packages",
+        environment=out / "venv",
+        tools=out / "tools",
+        pm_runtime=out / "pm-runtime",
+        ref="HEAD",
+        resources={name: out / "hermes-agent" / name for name in RESOURCE_ENV},
+        features=out / "enabled-features.json",
+    )
+    monkeypatch.setattr(native_prepared, "current_target", lambda: "win32-x64")
+    prepared = native_prepared.publish_prepared(out, tmp_path, "a" * 40, inputs)
+    loaded = native_prepared.load_prepared(prepared)
+    assert loaded.target == "win32-x64"
+
+    # Tampering with uv-cache.hpkg invalidates the prepared record.
+    (out / "uv-cache.hpkg").write_bytes(b"corrupted")
+    with pytest.raises(ValueError, match="prepared bytes changed"):
+        native_prepared.load_prepared(prepared)

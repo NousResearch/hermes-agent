@@ -15,6 +15,7 @@ import asyncio
 from contextlib import suppress
 import logging
 from pathlib import Path
+import sys
 import threading
 import uuid
 
@@ -344,8 +345,10 @@ def stop_authority_turns(authority, *, in_process=False, reason=None):
     if not in_process:
         return signalled
     from gateway.run import _AGENT_PENDING_SENTINEL
-    from gateway.session_managed_worker import ManagedWorker
     from gateway.session_runtime_workers import interrupt_for_stop
+    # Never imported here: a stop must load no module boot did not (STOP_PATH_MODULES), and with
+    # the module unloaded no ManagedWorker exists to find.
+    managed = sys.modules.get('gateway.session_managed_worker')
     running = getattr(authority.runner, '_running_agents', {})
     for sid, live in list(authority.sessions.items()):
         generation = live.event_stream.execution.get('execution_generation')
@@ -356,8 +359,8 @@ def stop_authority_turns(authority, *, in_process=False, reason=None):
             agent = running.get(live.route)
         if agent is None or agent is _AGENT_PENDING_SENTINEL:
             authority.pending_stops[sid] = generation
-        elif isinstance(agent, ManagedWorker):
-            # execute_managed's finally already dropped it from _managed_workers; settlement is pending.
+        elif managed is not None and isinstance(agent, managed.ManagedWorker):
+            # Still adopted after execute_managed dropped it from _managed_workers (settlement pending).
             _stop_managed_worker(agent, reason)
         else:
             interrupt_for_stop(authority, agent, 'Profile stopping', tool_reason='gateway shutdown')
@@ -366,8 +369,8 @@ def stop_authority_turns(authority, *, in_process=False, reason=None):
 
 
 def _stop_managed_worker(worker, reason):
-    """One shutdown Stop for a managed worker: a closed or already-stopped worker is skipped (the
-    stop join re-polls), and ``reason`` is recorded only by the Stop that latches. Returns 0 or 1."""
+    """One shutdown Stop for a managed worker; a closed or already-stopped one is skipped (the stop
+    join re-polls). Returns 0 or 1."""
     from persistence.core.errors import AuthorityRefusal
     if worker.closed.is_set() or (getattr(worker, 'stop', None) is not None and worker.stop.is_set()):
         return 0
@@ -375,8 +378,8 @@ def _stop_managed_worker(worker, reason):
     try:
         worker.control({'type': 'stop'})
     except AuthorityRefusal as exc:
-        # A full control queue: control() latched worker.stop first, and the owner's read
-        # loop escalates on that latch alone (terminate after STOP_ACK_SECONDS).
+        # A full queue: control() latched worker.stop first and the owner's read loop escalates on
+        # it (terminate after STOP_ACK_SECONDS). Or the worker closed meanwhile: nothing to stop.
         logger.debug('managed Stop not queued (%s); the latch escalates it', exc.reason)
     return 1
 

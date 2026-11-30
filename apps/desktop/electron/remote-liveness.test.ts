@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   ensureHealthyPooledRemoteBackendForDispatch,
+  POOLED_DISPATCH_CONFIRM_MIN_TIMEOUT_MS,
   POOLED_REMOTE_DISPATCH_BUDGET_MS,
   POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS,
   POWER_RESUME_REVALIDATION_HOLDOFF_MS,
@@ -404,10 +405,22 @@ describe('ensureHealthyPooledRemoteBackendForDispatch', () => {
     expect(log).toHaveBeenCalledWith(expect.stringContaining('socket hang up; errno ECONNRESET'))
   })
 
-  it('answers a slow miss + confirmation inside the renderer WebSocket-mint budget', async () => {
+  it.each([
+    // [pause before the confirmation, confirmation timeout the gate must give]
+    [1_500, POOLED_REMOTE_DISPATCH_BUDGET_MS - 11_500],
+    // A slow pause would leave less than a real liveness window: floor it.
+    [6_000, POOLED_DISPATCH_CONFIRM_MIN_TIMEOUT_MS]
+  ])('fits a slow miss + confirmation into the WebSocket-mint budget (pause %ims)', async (pauseMs, expectedMs) => {
     const healthy = { baseUrl: 'http://127.0.0.1:49525', mode: 'remote' }
-    const connectionPromise = Promise.resolve(healthy)
     let clock = 0
+
+    // A slow SSH bring-up resolves the descriptor 30s in; that is not the gate's time.
+    const connectionPromise = Promise.resolve().then(() => {
+      clock += 30_000
+
+      return healthy
+    })
+
     let confirmTimeoutMs = 0
 
     // Worst case: the pooled probe burns its full timeout before failing.
@@ -415,6 +428,7 @@ describe('ensureHealthyPooledRemoteBackendForDispatch', () => {
       async (_connection: unknown, _path: string, options: { freshSocket?: boolean; timeoutMs: number }) => {
         if (!options.freshSocket) {
           clock += options.timeoutMs
+
           throw new Error(`Timed out connecting to Hermes backend after ${options.timeoutMs}ms`)
         }
 
@@ -427,7 +441,7 @@ describe('ensureHealthyPooledRemoteBackendForDispatch', () => {
     await expect(
       ensureHealthyPooledRemoteBackendForDispatch({
         confirmDelay: async () => {
-          clock += 1_500
+          clock += pauseMs
         },
         connectionPromise,
         currentConnectionPromise: () => connectionPromise,
@@ -438,7 +452,7 @@ describe('ensureHealthyPooledRemoteBackendForDispatch', () => {
       })
     ).resolves.toBe(healthy)
 
-    expect(clock + confirmTimeoutMs).toBeLessThanOrEqual(POOLED_REMOTE_DISPATCH_BUDGET_MS)
+    expect(confirmTimeoutMs).toBe(expectedMs)
     expect(POOLED_REMOTE_DISPATCH_BUDGET_MS).toBeLessThan(RECONNECT_ATTEMPT_TIMEOUT_MS)
   })
 

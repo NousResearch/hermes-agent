@@ -16,7 +16,11 @@ export const POOLED_DISPATCH_PROBE_RETRY_DELAY_MS = 1_500
 // renderer bounds the IPC that waits on it (a WebSocket URL mint) at 20s
 // (RECONNECT_ATTEMPT_TIMEOUT_MS in src/lib/with-timeout.ts), so a confirmation
 // that answers must land inside that window, with room left for the mint.
+// It is timed from the resolved descriptor (an SSH bring-up before that is
+// not the gate's), and the confirmation never gets less than a real liveness
+// window: a short caller deadline must not read as a dead backend.
 export const POOLED_REMOTE_DISPATCH_BUDGET_MS = 17_000
+export const POOLED_DISPATCH_CONFIRM_MIN_TIMEOUT_MS = 5_000
 export const REMOTE_LIVENESS_FAILURE_LIMIT = 3
 // Even at the capped retry path, consecutive liveness observations are at most
 // about 48s apart (ticket mint + socket open + backoff + the next status probe).
@@ -184,11 +188,11 @@ export async function ensureHealthyPooledRemoteBackendForDispatch<TConnection ex
   reconnect,
   retire
 }: EnsureHealthyPooledRemoteBackendForDispatchOptions<TConnection>): Promise<TConnection> {
-  const startedAt = now()
   let connection: TConnection
 
   try {
     connection = await connectionPromise
+    const startedAt = now()
 
     if (currentConnectionPromise() !== connectionPromise) {
       return reconnect()
@@ -209,7 +213,12 @@ export async function ensureHealthyPooledRemoteBackendForDispatch<TConnection ex
 
       try {
         const remainingMs = POOLED_REMOTE_DISPATCH_BUDGET_MS - (now() - startedAt)
-        const timeoutMs = Math.max(1, Math.min(POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS, remainingMs))
+
+        const timeoutMs = Math.min(
+          POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS,
+          Math.max(POOLED_DISPATCH_CONFIRM_MIN_TIMEOUT_MS, remainingMs)
+        )
+
         await probeDescriptorHealth(probe, connection, { timeoutMs, freshSocket: true })
       } catch (confirmError) {
         throw new Error(

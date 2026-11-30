@@ -658,7 +658,8 @@ def _owning_entry_credential(rp, base_url: str) -> tuple[bool, Any]:
 
 def owned_config_url_credential(base_url: str, model_cfg: dict[str, Any], provider: str) -> tuple[bool, Any]:
     """:func:`_owning_entry_credential` for a built-in route running on ``model.base_url``: an entry
-    that owns that URL and declares a credential supplies it, never the built-in's env/pool key."""
+    that owns that URL and declares a credential supplies it, never the built-in's env/pool key.
+    A built-in's own canonical endpoint is the exception: no ``providers:`` row owns that URL."""
     rp = _rp()
     cfg_url = rp._config_base_url_for_provider(model_cfg, provider)
     if not cfg_url or cfg_url != _clean(base_url).rstrip("/"):

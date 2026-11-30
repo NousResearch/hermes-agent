@@ -406,14 +406,21 @@ def _discard_kept_state_db(kept: Path) -> None:
 def _state_db_unchanged_since_kept(state_path: Path, kept: Path) -> bool:
     import filecmp
 
+    from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access
+
     # -shm is a shared-memory index that any reader rewrites; only the data files say "touched".
-    for suffix in ("", "-wal", "-journal"):
-        live = state_path.with_name(state_path.name + suffix)
-        copy = kept.with_name(kept.name + suffix)
-        if live.exists() != copy.exists():
-            return False
-        if live.exists() and not filecmp.cmp(live, copy, shallow=False):
-            return False
+    # A raw read under a live in-process connection would cancel its POSIX locks: unknown, keep.
+    try:
+        with offline_file_access(state_path, what="compare"):
+            for suffix in ("", "-wal", "-journal"):
+                live = state_path.with_name(state_path.name + suffix)
+                copy = kept.with_name(kept.name + suffix)
+                if live.exists() != copy.exists():
+                    return False
+                if live.exists() and not filecmp.cmp(live, copy, shallow=False):
+                    return False
+    except LiveConnectionError:
+        return False
     return True
 
 
@@ -421,20 +428,24 @@ def _keep_replaced_state_db(state_path: Path) -> Path:
     """Copy the database an auto-restore is about to overwrite, sidecars included, byte for byte.
 
     The snapshot can be far older than the damaged file, which often still holds recoverable rows.
-    An OSError here stops the restore: a damaged database beats no database.
+    An OSError here stops the restore: a damaged database beats no database. So does a live
+    connection in this process (``LiveConnectionError``): closing the raw copy's file handles
+    would cancel that connection's POSIX locks, and the restore would refuse under it anyway.
     """
     from hermes_cli.backup_atomic import _fsync_file, _fsync_staged_dir
+    from hermes_cli.sqlite_safe_read import offline_file_access
 
     stamp = _time.strftime("%Y%m%d-%H%M%S", _time.gmtime())
     kept = state_path.with_name(f"{state_path.name}.replaced-{stamp}-{os.getpid()}")
     try:
-        for suffix in _SQLITE_FILE_SUFFIXES:
-            source = state_path.with_name(state_path.name + suffix)
-            if source.exists():
-                target = kept.with_name(kept.name + suffix)
-                shutil.copy2(source, target)
-                target.chmod(0o600)
-                _fsync_file(target)
+        with offline_file_access(state_path, what="copy aside"):
+            for suffix in _SQLITE_FILE_SUFFIXES:
+                source = state_path.with_name(state_path.name + suffix)
+                if source.exists():
+                    target = kept.with_name(kept.name + suffix)
+                    shutil.copy2(source, target)
+                    target.chmod(0o600)
+                    _fsync_file(target)
         _fsync_staged_dir(state_path.parent)
     except OSError:
         _discard_kept_state_db(kept)
@@ -480,8 +491,14 @@ def _print_restore_refused() -> None:
 def _keep_and_restore_state_db(state_path: Path, snap_state: Path) -> bool:
     from hermes_cli.backup import verify_sqlite_integrity
     from hermes_cli.backup_restore import _safe_restore_db
+    from hermes_cli.sqlite_safe_read import LiveConnectionError
 
-    kept = _keep_replaced_state_db(state_path)
+    try:
+        kept = _keep_replaced_state_db(state_path)
+    except LiveConnectionError as exc:
+        logger.error("%s", exc)
+        _print_restore_refused()
+        return False
     if not _safe_restore_db(snap_state, state_path):
         # A restore can fail after it unlinked or partly rewrote state.db; then the copy is the
         # only pre-restore image left, so it is dropped only when the live files are untouched.

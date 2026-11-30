@@ -247,6 +247,88 @@ export function nativeManifestTemplate(template, version) {
   return template.replace('${version}', version)
 }
 
+const UAP13_XMLNS = 'http://schemas.microsoft.com/appx/manifest/uap/windows10/13'
+export const EMBEDDED_APPINSTALLER_PATH = 'app\\resources\\Update.appinstaller'
+
+/**
+ * Resolve the authoritative sideload Windows App Installer feed for uap13:AutoUpdate.
+ * Strictly returns null for Store, commit, light, dev/local (no release tag or no HTTPS
+ * R2 base), and unqualified channelRequest builds so only official stable/canary sideload
+ * release packages embed AutoUpdate.
+ *
+ * @param {{ tag?: string, store?: boolean, light?: boolean, channelRequest?: unknown, publicUrl?: string | null, variant?: string }} params
+ * @returns {{ channel: 'stable' | 'canary', selfUri: string, bundleUriFor: (name: string, version: string) => string } | null}
+ */
+export function sideloadAutoUpdateFeed({ tag, store, light, channelRequest, publicUrl, variant }) {
+  if (store || light || channelRequest || variant !== 'bundled') return null
+  const value = String(tag || '')
+  /** @type {'stable' | 'canary' | null} */
+  let channel = null
+  if (STABLE_TAG_RE.test(value)) channel = 'stable'
+  else if (CANARY_TAG_RE.test(value)) channel = 'canary'
+  else return null
+
+  const base = String(publicUrl || '').trim().replace(/\/+$/, '')
+  if (!/^https:\/\/[^/\s]+/i.test(base)) return null
+  return {
+    channel,
+    selfUri: `${base}/releases/win32/${channel}/${channel}.appinstaller`,
+    bundleUriFor: (name, version) => `${base}/releases/win32/${channel}/${name}-${version}-win.msixbundle`
+  }
+}
+
+/** @param {string} value */
+function xmlAttrEscape(value) {
+  return String(value).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+}
+
+/**
+ * Inject uap13:AutoUpdate into a sideload MSIX manifest template (inside <Properties>)
+ * and declare uap13 in <Package> + IgnorableNamespaces.
+ *
+ * @param {string} xml
+ * @param {string} [appInstallerPath]
+ */
+export function embedAutoUpdateManifest(xml, appInstallerPath = EMBEDDED_APPINSTALLER_PATH) {
+  if (!xml.includes('</Properties>')) throw new Error('MSIX manifest missing </Properties>')
+  if (!/IgnorableNamespaces="[^"]*"/.test(xml)) throw new Error('MSIX manifest missing IgnorableNamespaces')
+  let out = xml
+  if (!out.includes(`xmlns:uap13="${UAP13_XMLNS}"`)) {
+    out = out.replace(
+      /(IgnorableNamespaces="[^"]*")/,
+      `xmlns:uap13="${UAP13_XMLNS}"\n   $1`
+    )
+  }
+  out = out.replace(/IgnorableNamespaces="([^"]*)"/, (_, list) => {
+    const tokens = list.split(/\s+/).filter(Boolean)
+    if (!tokens.includes('uap13')) tokens.push('uap13')
+    return `IgnorableNamespaces="${tokens.join(' ')}"`
+  })
+  const block = `    <uap13:AutoUpdate>\n      <uap13:AppInstaller File="${xmlAttrEscape(appInstallerPath)}" />\n    </uap13:AutoUpdate>\n  </Properties>`
+  return out.replace('  </Properties>', block)
+}
+
+/**
+ * Render the embedded Update.appinstaller XML matching scripts/bundles/release_artifacts.py.
+ *
+ * @param {{ identity: string, publisher: string, version: string, selfUri: string, bundleUri: string }} params
+ */
+export function renderEmbeddedAppInstaller({ identity, publisher, version, selfUri, bundleUri }) {
+  if (!identity || !publisher || !version || !selfUri || !bundleUri) {
+    throw new Error('Embedded Update.appinstaller requires identity, publisher, version, selfUri, and bundleUri')
+  }
+  return [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    `<AppInstaller xmlns="http://schemas.microsoft.com/appx/appinstaller/2017/2" Uri="${xmlAttrEscape(selfUri)}" Version="${xmlAttrEscape(version)}">`,
+    `  <MainBundle Name="${xmlAttrEscape(identity)}" Publisher="${xmlAttrEscape(publisher)}" Version="${xmlAttrEscape(version)}" Uri="${xmlAttrEscape(bundleUri)}" />`,
+    '  <UpdateSettings>',
+    '    <OnLaunch HoursBetweenUpdateChecks="12" />',
+    '  </UpdateSettings>',
+    '</AppInstaller>',
+    ''
+  ].join('\n')
+}
+
 /** MsixTarget derives its quad from app semver even when shortVersion is set.
  * Bake the admitted quad into the already staged nonstable template instead.
  * @param {string} desktopDir

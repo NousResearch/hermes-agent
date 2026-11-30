@@ -1,10 +1,10 @@
 name: metacomputer
 title: metacomputer
 repo: https://github.com/metavert-io/metacomputer
-sha: 6e4762cc6a710cafd6cece3e7cdfd3a10934b39a
+sha: 3436982c25d54377d4a08ebf41cec36c21f5f3b1
 subdir: agent-plugin
-version: "0.7.0"
-description: "Gives your agent a disposable computer of its own: an isolated Ubuntu or macOS desktop VM on your Mac, or an Ubuntu one in a cloud, that it operates like a person through Cua Driver's MCP tools, with skills for when and how to use it. Needs macOS on Apple silicon and metacomputer installed (its install script builds the first computer and adds the MCP tools to your agent). The Agent Plugins v1 package (plugin.json, mcp.json and skills/): the metacomputer and cua-driver skills and an MCP server whose launcher runs the metacomputer installed on the Mac (nothing else; it says how to install when there's none)."
+version: "0.7.1"
+description: "Gives your agent a disposable computer of its own: an isolated Ubuntu or macOS desktop VM on your Mac or another Mac you own, or an Ubuntu one in a cloud, that it operates like a person through Cua Driver's MCP tools, with skills for when and how to use it. Needs macOS on Apple silicon and metacomputer installed (its install script builds the first computer and adds the MCP tools to your agent). The Agent Plugins v1 package (plugin.json, mcp.json and skills/): the metacomputer and cua-driver skills and an MCP server whose launcher runs the metacomputer installed on the Mac (nothing else; it says how to install when there's none)."
 maintainer: metavert-io
 tier: community
 category: tools

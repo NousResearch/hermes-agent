@@ -33,7 +33,7 @@ from acp_adapter.events import (
     AssistantMessageIdAllocator, _build_plan_update_from_todo_result, _send_update, flush_open_tool_calls,
     make_message_cb, make_step_cb, make_thinking_cb, make_tool_progress_cb,
 )
-from acp_adapter.model_catalog import build_model_state, fallback_model_state
+from acp_adapter.model_catalog import MODEL_CONFIG_ID, build_model_state, fallback_model_state
 from acp_adapter import modes as _modes
 from acp_adapter.permissions import make_approval_callback
 from acp_adapter.provenance import session_provenance_meta
@@ -276,7 +276,7 @@ class _TurnCallbacks:
 class HermesACPAgent(SlashCommandsMixin, acp.Agent):
     """ACP Agent implementation wrapping Hermes AIAgent."""
 
-    _MODEL_CONFIG_ID = "model"
+    _MODEL_CONFIG_ID = MODEL_CONFIG_ID
     # mode id -> (edit approval policy, display name, description): ``acp_adapter/modes.py``
     _EDIT_APPROVAL_POLICY_CONFIG_ID = _modes.EDIT_APPROVAL_POLICY_CONFIG_ID
     _EDIT_APPROVAL_POLICY_DEFAULT = _modes.DEFAULT_EDIT_APPROVAL_POLICY
@@ -342,6 +342,12 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
         mode = str(getattr(state, "mode", "") or self._MODE_DEFAULT)
         policy = self._MODE_TO_EDIT_APPROVAL_POLICY.get(mode, self._EDIT_APPROVAL_POLICY_DEFAULT)
         return policy, state.cwd
+
+    @staticmethod
+    def _picker_route(state: SessionState) -> tuple:
+        """What the model selector is built from: a same-model switch between custom servers changes only base_url."""
+        agent = state.agent
+        return state.model, getattr(agent, "provider", None), str(getattr(agent, "base_url", "") or "")
 
     def _build_model_state(self, state: SessionState) -> SessionConfigOptionSelect | None:
         """Authenticated providers + models, from the shared Hermes inventory (same substrate
@@ -687,10 +693,12 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                     f"{replay_verb} will still succeed, partial transcript may be missing",
                     state.session_id, exc_info=True,
                 )
+        # Build before scheduling the notices: an await after them lets them reach the editor before this response.
+        config_options = await asyncio.to_thread(self._session_config_options, state)
         self._schedule_available_commands_update(state.session_id)
         self._schedule_soon(lambda: self._send_usage_update(state))
         return {
-            "config_options": await asyncio.to_thread(self._session_config_options, state),
+            "config_options": config_options,
             "modes": self._session_modes(state),
             "field_meta": self._provenance_meta(state.session_id, getattr(state.agent, "session_id", state.session_id)),
         }
@@ -916,14 +924,14 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
 
         # Slash commands are text-only; a prompt with media goes to the agent even if it starts with "/".
         if text_only_prompt and isinstance(user_content, str) and user_text.startswith("/"):
-            previous_route = (state.model, getattr(state.agent, "provider", None))
+            previous_route = self._picker_route(state)
             # Off the loop: /model validates through switch_model (network I/O) and /compress
             # calls the LLM; handlers are sync and hold no loop-bound state.
             response_text = await asyncio.to_thread(self._handle_slash_command, user_text, state)
             if response_text is not None:
                 if self._conn:
                     await self._conn.session_update(session_id, acp_wire.update_agent_message_text(response_text))
-                    if previous_route != (state.model, getattr(state.agent, "provider", None)):
+                    if previous_route != self._picker_route(state):
                         # Editors replace the selector list, including the retained approval policy.
                         options = await asyncio.to_thread(self._session_config_options, state)
                         await self._conn.session_update(session_id, ConfigOptionUpdate(
@@ -1205,6 +1213,8 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
             state.config_options = options
         self.session_manager.save_session(session_id)
         logger.info("Session %s: config option %s updated", session_id, config_id)
-        return SetSessionConfigOptionResponse(
-            config_options=await asyncio.to_thread(self._session_config_options, state)
-        )
+        route = self._picker_route(state)
+        options = await asyncio.to_thread(self._session_config_options, state)
+        while route != (route := self._picker_route(state)):  # a model pick finished during the catalog hop
+            options = await asyncio.to_thread(self._session_config_options, state)
+        return SetSessionConfigOptionResponse(config_options=options)

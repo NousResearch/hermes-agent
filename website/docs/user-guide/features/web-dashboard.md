@@ -1059,7 +1059,10 @@ There is no unauthenticated public-bind option — to keep it local, bind
 127.0.0.1 and tunnel in (SSH / Tailscale).
 ```
 
-A gateway hosts the same dashboard routes, so the same refusal applies to it, and it reads the provider configuration from **its own** environment and `config.yaml`: credentials provided only to a separate dashboard service (its `EnvironmentFile`, say) do not reach the gateway. The gateway prints this message on stderr (the journal, or launchd's log file) and exits `78` (EX_CONFIG), so the generated systemd unit stops restarting it (`RestartPreventExitStatus=78`) and launchd does not relaunch it. Fix the configuration, then `hermes gateway start`.
+A gateway hosts the same dashboard routes, so the same refusal applies to it, and it reads the provider configuration from **its own** environment and `config.yaml`: credentials provided only to a separate dashboard service (its `EnvironmentFile`, say) do not reach the gateway. When the refusal stops the gateway from starting any listener (its private loopback listener is gated by `dashboard.public_url`; a refused Webapp listener alone falls back to that one and the gateway keeps running), the gateway prints this message on stderr (the journal, or launchd's log file) and exits with one of two codes:
+
+- `78` (EX_CONFIG) when the configuration decided the refusal. The generated systemd unit stops restarting it (`RestartPreventExitStatus=78`) and the generated launchd service does not relaunch it. Fix the configuration, then `hermes gateway start`.
+- `1` when a restart may register a provider: a plugin that could provide sign-in failed to load (any non-bundled plugin counts, since any of them can register a provider), or plugin loading had not finished. The message lists these under "A restart may register a provider", and the generated units restart the gateway.
 
 #### Worked example: Nous Research
 

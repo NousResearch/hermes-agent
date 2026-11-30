@@ -811,4 +811,12 @@ export const it: Translations = {
     installed: (title: string) => `${title} installato. Inserisci le credenziali per collegarlo.`,
     installFailed: (title: string) => `Impossibile installare ${title}`,
   },
+
+  // TODO: translate
+  chatPage: {
+    mobileOverlay: {
+      placeholder: 'Try "refactor the auth module"',
+      ariaLabel: "Chat prompt",
+    },
+  },
 };

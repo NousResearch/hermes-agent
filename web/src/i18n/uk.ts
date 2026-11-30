@@ -813,4 +813,12 @@ export const uk: Translations = {
     installed: (title: string) => `${title} встановлено. Введіть облікові дані, щоб підключити його.`,
     installFailed: (title: string) => `Не вдалося встановити ${title}`,
   },
+
+  // TODO: translate
+  chatPage: {
+    mobileOverlay: {
+      placeholder: 'Try "refactor the auth module"',
+      ariaLabel: "Chat prompt",
+    },
+  },
 };

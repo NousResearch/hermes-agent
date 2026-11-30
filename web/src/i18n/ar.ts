@@ -741,4 +741,12 @@ export const ar = defineLocale({
     installed: (title: string) => `تم تثبيت ${title}. أدخل بيانات الاعتماد الخاصة بها لربطها.`,
     installFailed: (title: string) => `تعذّر تثبيت ${title}`,
   },
+
+  // TODO: translate
+  chatPage: {
+    mobileOverlay: {
+      placeholder: 'Try "refactor the auth module"',
+      ariaLabel: "Chat prompt",
+    },
+  },
 });

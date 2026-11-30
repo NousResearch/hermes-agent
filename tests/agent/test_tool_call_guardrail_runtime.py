@@ -461,17 +461,26 @@ def test_default_run_conversation_warns_without_guardrail_halt():
     assert any("repeated_exact_failure_warning" in content for content in tool_contents)
 
 
+_REPLAY_CALLS = {
+    "kanban_comment": ({"task_id": "task-1", "body": "hello"}, lambda i: {"ok": True, "task_id": "task-1", "comment_id": i}),
+    "terminal": ({"command": "check progress"}, lambda i: {"output": f"progress {i}", "exit_code": 0}),
+    "mcp__ci__get_build_status": ({"build": "b1"}, lambda i: {"state": "running", "progress": 10 * i}),
+}
+
+
 @pytest.mark.parametrize("tool_name, config, platform, dispatched", [
     ("kanban_comment", {}, "cli", 7),  # attended default: warned, never blocked
     ("kanban_comment", _hard_stop_config(), "cli", 5),  # hard stops opted in
     ("kanban_comment", {}, "telegram", 5),  # unattended platforms hard-stop by default
     ("terminal", _hard_stop_config(), "cli", 7),  # changing command output is observation
+    ("mcp__ci__get_build_status", _hard_stop_config(), "cli", 7),  # a poll whose progress moves
 ])
 def test_run_conversation_bounds_successful_replays_with_fresh_results(tool_name, config, platform, dispatched):
-    """#137170: an identical state-changing call that keeps succeeding with a fresh id is warned
-    from the 3rd success and, with hard stops on, never reaches dispatch a 6th time."""
+    """#137170: an identical state-changing call that keeps succeeding with only a fresh id is warned
+    from the 3rd success and, with hard stops on, never reaches dispatch a 6th time; a call whose
+    result changes beyond its ids (progress) is observation and never counts."""
     agent = _make_agent(tool_name, config=config, platform=platform)
-    args = {"task_id": "task-1", "body": "hello"} if tool_name == "kanban_comment" else {"command": "check progress"}
+    args, result_for = _REPLAY_CALLS[tool_name]
     agent.client.chat.completions.create.side_effect = [
         _mock_response(
             content="", finish_reason="tool_calls",
@@ -481,10 +490,7 @@ def test_run_conversation_bounds_successful_replays_with_fresh_results(tool_name
     ] + [_mock_response(content="done", finish_reason="stop")]
 
     with (
-        patch("model_tools.handle_function_call", side_effect=[
-            json.dumps({"ok": True, "comment_id": i, "output": f"progress {i}", "exit_code": 0})
-            for i in range(7)
-        ]) as dispatch,
+        patch("model_tools.handle_function_call", side_effect=[json.dumps(result_for(i)) for i in range(7)]) as dispatch,
         patch.object(agent, "_persist_session"),
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),
@@ -493,7 +499,7 @@ def test_run_conversation_bounds_successful_replays_with_fresh_results(tool_name
 
     tool_contents = [m["content"] for m in result["messages"] if m.get("role") == "tool"]
     assert dispatch.call_count == dispatched
-    if tool_name == "terminal":
+    if tool_name != "kanban_comment":
         assert result["final_response"] == "done"
         assert not any("succeeded" in c for c in tool_contents)
         return
@@ -536,6 +542,8 @@ def test_run_conversation_successful_replay_notice_lands_on_multimodal_result():
     assert result["final_response"] == "done"
     tool_contents = [json.dumps(m["content"]) for m in result["messages"] if m.get("role") == "tool"]
     assert ["each one succeeded" in c for c in tool_contents] == [False, False, True]
+
+
 
 
 def test_guardrail_halt_emits_final_response_through_stream_delta_callback():

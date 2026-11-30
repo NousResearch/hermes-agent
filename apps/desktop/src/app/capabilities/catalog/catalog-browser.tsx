@@ -269,6 +269,13 @@ function CatalogFilteredCards({
 const detailRelated = (entries: CatalogEntry[], selected: CatalogEntry | undefined, shown: boolean) =>
   selected && shown ? relatedEntries(entries, selected, RELATED_COUNT) : []
 
+/** Provider rows lead the feed order; appended, they sit behind every page of the public feed. */
+const leadWithProviders = (entries: CatalogEntry[], sources?: Record<string, string>) =>
+  sources ? [...entries.filter(entry => entry.provider), ...entries.filter(entry => !entry.provider)] : entries
+
+/** A provider preview is fetched from the provider, so the public snapshot hint does not apply. */
+const detailFooter = (selected: CatalogEntry, snapshotHint: string) => (selected.provider ? undefined : snapshotHint)
+
 /** Discovery shelves show only while browsing everything. */
 /** Shelves (not a flat grid) while nothing narrows or ranks by use the catalog, and also
  *  while only tiers (plugins) or several categories do: Official / Verified
@@ -377,9 +384,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   const root = useRef<HTMLDivElement>(null)
   useEffect(() => (CATALOG_POINTER_ENABLED && root.current ? trackCatalogPointer(root.current) : undefined), [])
 
-  const merged = mergeInstalled(data ?? [], installedEntries ?? [], matchInstalled)
-  // Provider rows lead the feed order; appended, they sit behind every page of the public feed.
-  const entries = sources ? [...merged.filter(entry => entry.provider), ...merged.filter(entry => !entry.provider)] : merged
+  const entries = leadWithProviders(mergeInstalled(data ?? [], installedEntries ?? [], matchInstalled), sources)
   const visible = isSuperseded ? entries.filter(entry => !isSuperseded(entry)) : entries
   const filtered = sortCatalog(filterCatalog(visible, facets, deferredQuery, isInstalled, kind), sort, kind)
 
@@ -552,7 +557,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                     ))}
                     {filtered.length > limit && <CatalogMoreButton onMore={() => setLimit(value => value + PAGE_SIZE)} />}
                   </ListColumn>
-                  <DetailColumn footer={selected.provider ? undefined : c.snapshotHint}>
+                  <DetailColumn footer={detailFooter(selected, c.snapshotHint)}>
                     <div className="sm:hidden">
                       <Button onClick={() => setDetailOpen(false)} size="sm" variant="text">
                         <Codicon name="arrow-left" />

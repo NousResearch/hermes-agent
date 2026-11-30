@@ -562,12 +562,8 @@ def _check_fn_cached(fn: Callable) -> bool:
 
 
 def _core_tools_gated_by(fn: Callable) -> set[str]:
-    """Names of ``_HERMES_CORE_TOOLS`` members whose registered ``check_fn`` is *fn*."""
-    try:
-        from toolsets import _HERMES_CORE_TOOLS
-        core = frozenset(_HERMES_CORE_TOOLS)
-    except Exception:
-        return set()
+    """Names of the core tools whose registered ``check_fn`` is *fn*."""
+    core = registry.core_tool_names
     return {e.name for e in registry._snapshot_entries() if e.check_fn is fn and e.name in core}
 
 
@@ -619,6 +615,9 @@ class ToolRegistry:
         self._lock = threading.RLock()
         # Bumped on every mutation; get_tool_definitions memoizes against it.
         self._generation: int = 0
+        # The tools every platform's base toolset carries; ``toolsets.py`` assigns them when it is
+        # imported. A check that drops one is logged as a warning, since a core tool is never searchable.
+        self.core_tool_names: frozenset[str] = frozenset()
 
     @staticmethod
     def current_scope_key() -> str:
@@ -1123,15 +1122,10 @@ class ToolRegistry:
     def _attr(self, name: str, attr: str):
         return getattr(self.get_entry(name), attr, None)
 
-    def get_max_result_size(self, name: str, default: float | None = None) -> int | float:
-        """Return per-tool max result size, or *default* (or global default)."""
+    def get_max_result_size(self, name: str, default: float) -> int | float:
+        """Return per-tool max result size, or *default* when the tool declares none."""
         size = self._attr(name, "max_result_size_chars")
-        if size is not None:
-            return size
-        if default is not None:
-            return default
-        from tools.budget_config import DEFAULT_RESULT_SIZE_CHARS
-        return DEFAULT_RESULT_SIZE_CHARS
+        return default if size is None else size
 
     def get_deadline_floor(self, name: str, args: dict) -> Optional[float]:
         """Seconds this call may legitimately block for, as the tool itself declares it, or

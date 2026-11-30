@@ -372,7 +372,7 @@ class TestPerToolThresholds:
         from tools.registry import registry
         try:
             import tools.file_tools
-            val = registry.get_max_result_size("read_file")
+            val = registry.get_max_result_size("read_file", default=0)
             # float('inf') disables the Layer 2 result-size guard.
             assert 0 < val < float("inf"), val
         except ImportError:
@@ -382,7 +382,7 @@ class TestPerToolThresholds:
         from tools.registry import registry
         try:
             import tools.file_tools
-            val = registry.get_max_result_size("search_files")
+            val = registry.get_max_result_size("search_files", default=0)
             assert 0 < val < float("inf"), val
         except ImportError:
             pytest.skip("file_tools not importable in test env")

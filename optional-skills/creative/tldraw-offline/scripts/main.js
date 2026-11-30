@@ -1,4 +1,4 @@
-// tldraw offline — document script (script/main.js)
+// tldraw office — document script (script/main.js)
 //
 // A document script's default export receives a ctx object and runs whenever the
 // document loads (and reruns when you save the script). Contract, verified against

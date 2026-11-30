@@ -1,14 +1,14 @@
 ---
-title: "Tldraw Offline — Drive and script tldraw offline canvases with an agent"
+title: "Tldraw Offline — Drive and script tldraw office canvases with an agent"
 sidebar_label: "Tldraw Offline"
-description: "Drive and script tldraw offline canvases with an agent"
+description: "Drive and script tldraw office canvases with an agent"
 ---
 
 {/* This page is auto-generated from the skill's SKILL.md by website/scripts/generate-skill-docs.py. Edit the source SKILL.md, not this page. */}
 
 # Tldraw Offline
 
-Drive and script tldraw offline canvases with an agent.
+Drive and script tldraw office canvases with an agent.
 
 ## Skill metadata
 
@@ -28,20 +28,20 @@ Drive and script tldraw offline canvases with an agent.
 The following is the complete skill definition that Hermes loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
 :::
 
-# tldraw offline Skill
+# tldraw office Skill
 
-Work with the tldraw offline desktop app (offline.tldraw.com): read the open
-canvas, make edits, and write **document scripts** — JavaScript embedded in a
-`.tldraw` file that runs on load and gives the file durable behavior. The app
-runs a **local HTTP API** (default `localhost:7236`) that a coding agent drives
-with plain `curl` from its terminal — this is exactly how the app's own homepage
-demo (Codex editing a canvas live) works. The agent does NOT use computer-use /
-GUI clicking, and does NOT hand-edit the `.tldraw` file directly. Keep tldraw
-offline open while you work.
+Work with the tldraw office desktop app (office.tldraw.com, formerly tldraw
+offline): read the open canvas, make edits, and write **document scripts** —
+JavaScript embedded in a `.tldraw` file that runs on load and gives the file
+durable behavior. The app runs a **local HTTP API** (default `localhost:7236`)
+that a coding agent drives with plain `curl` from its terminal — this is exactly
+how the app's own homepage demo (Codex editing a canvas live) works. The agent
+does NOT use computer-use / GUI clicking, and does NOT hand-edit the `.tldraw`
+file directly. Keep tldraw office open while you work.
 
 ## When to Use
 
-- The user has tldraw offline open and asks you to build or modify a canvas
+- The user has tldraw office open and asks you to build or modify a canvas
   (diagrams, wireframes, layouts).
 - You want to add durable behavior to a drawing (reactive shapes, interactive
   buttons, animation, connection logic) via an embedded document script.
@@ -51,9 +51,9 @@ them. Agents are far better at scripting the canvas than at drawing on it.
 
 ## Prerequisites
 
-- **tldraw offline installed and running**, with a document open. Releases:
-  https://github.com/tldraw/tldraw-offline/releases/latest (macOS DMG, Windows
-  x64/Arm64, Linux `x86_64`/`arm64` AppImage or amd64/arm64 `.deb`).
+- **tldraw office installed and running**, with a document open. Releases:
+  https://github.com/tldraw/tldraw-office/releases/latest (macOS DMG, Windows
+  x64/Arm64, Linux `x86_64`/`arm64` AppImage or amd64 `.deb`).
 - **Agent skills installed in the app**: `Develop → Install Agent Skills`. The
   app writes its own tldraw skill into `~/.codex/skills/`, `~/.claude/skills/`,
   `~/.cursor/skills/`, and `~/.gemini/skills/` — teaching that agent the `curl`

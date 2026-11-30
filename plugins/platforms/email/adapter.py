@@ -35,6 +35,7 @@ from gateway.platforms.helpers import cancel_task, hash_for_log
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform, PlatformConfig
 from utils import is_truthy_value
+from utils.files import atomic_json_write
 from gateway.platforms._shared import get_scoped_secret as _get_secret, coerce_port, decode_json_list_literal, send_error
 from gateway.platforms.send_targets import StandaloneSendPolicy, regex_stripped_parser
 from hermes_constants import get_hermes_home
@@ -506,7 +507,7 @@ class EmailAdapter(BasePlatformAdapter):
     # Per-account seen-UID snapshot surviving adapter recreation: the reconnect watcher builds a FRESH
     # adapter per retry; without this connect(is_reconnect=True) would re-mark the mailbox seen and skip
     # mail that arrived during the outage. Keyed by address (multiplex runs several accounts); same-process only.
-    _seen_uids_snapshot: dict[str, set] = {}
+    _seen_uids_snapshot: dict[str, tuple[str, set]] = {}  # address -> (UIDVALIDITY, seen UIDs)
     # Accounts already warned about a missing authserv_id pin. Per address, not per first connect: an account whose
     # first connect fails is brought up by the reconnect watcher (is_reconnect=True) and must still warn once.
     _missing_pin_warned: set = set()
@@ -544,7 +545,8 @@ class EmailAdapter(BasePlatformAdapter):
         # Every UID at or below this boundary is history (existed when a previous run baselined the
         # mailbox) or has been handled; 0 = nothing baselined yet in this process.
         self._baseline: int = 0
-        self._persisted_baseline: Optional[tuple[int, list[int]]] = None  # last state written, to skip unchanged writes
+        self._persisted_baseline: Optional[tuple[str, int, list[int]]] = None  # last state written, to skip unchanged writes
+        self._uidvalidity = ""  # INBOX UIDVALIDITY the in-memory UIDs belong to
         self._poll_task: Optional[asyncio.Task] = None
         self._last_fetch_failed, self._last_fetch_error = False, ""  # "checked, nothing new" vs "the check itself failed"
         # chat_id (sender email) -> last subject + message-id for threading
@@ -612,22 +614,32 @@ class EmailAdapter(BasePlatformAdapter):
         baseline = min(pending) - 1 if pending else max([self._baseline, *handled])
         above = sorted(u for u in handled if u > baseline)
         self._baseline = baseline
-        if (baseline, above) == self._persisted_baseline:
+        if (uidvalidity, baseline, above) == self._persisted_baseline:
             return
         path = _seen_uids_state_path(self._address)
         payload = {"version": _SEEN_UIDS_STATE_VERSION, "address": self._address, "uidvalidity": uidvalidity,
                    "baseline": baseline, "uids": above}
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path = path.with_name(path.name + ".tmp")
-            tmp_path.write_text(json.dumps(payload), encoding="utf-8")
-            os.replace(tmp_path, path)  # atomic: an interrupted write cannot leave a truncated baseline
-            with suppress(OSError):
-                os.chmod(path, 0o600)
+            atomic_json_write(path, payload, indent=None, mode=0o600)  # an interrupted write cannot truncate the baseline
         except (OSError, TypeError, ValueError) as e:
             logger.warning("[Email] Could not persist seen-UID state %s: %s", path, e)
         else:
-            self._persisted_baseline = (baseline, above)
+            self._persisted_baseline = (uidvalidity, baseline, above)
+
+    def _rebaseline(self, imap: imaplib.IMAP4) -> str:
+        """Treat everything currently in INBOX as history (first-ever run, or a renumbered mailbox); returns the log line."""
+        self._seen_uids = set()
+        if uidnext := _imap_int_field(imap, "UIDNEXT"):
+            # Take the boundary from the mailbox itself rather than enumerating it — UID SEARCH ALL is
+            # capped at _seen_uids_max, and the trimmed-away lower half was then re-read as new mail (#60637).
+            self._baseline = uidnext - 1
+            return f"Baseline UID {self._baseline}; {_imap_int_field(imap, 'EXISTS')} existing messages skipped."
+        # No UIDNEXT (not RFC 3501-compliant): enumerate, as this path always did.
+        status, data = imap.uid("search", None, "ALL")
+        self._seen_uids.update(data[0].split() if status == "OK" and data and data[0] else ())
+        self._baseline = max([0, *(int(u) for u in self._seen_uids if u.isdigit())])
+        self._trim_seen_uids()
+        return f"{len(self._seen_uids)} existing messages skipped."
 
     def _connect_imap(self) -> imaplib.IMAP4:
         """Create an IMAP connection using implicit TLS, STARTTLS, or plaintext."""
@@ -685,10 +697,10 @@ class EmailAdapter(BasePlatformAdapter):
                 uidvalidity = _imap_field(imap, "UIDVALIDITY")
                 persisted = self._load_baseline(uidvalidity)
                 snapshot = self._seen_uids_snapshot.get(self._address)
-                if is_reconnect and snapshot is not None:
+                if is_reconnect and snapshot is not None and snapshot[0] == uidvalidity:
                     # Same-process reconnect: restore the previous adapter's baseline so mail that
                     # arrived during the outage stays eligible for the next poll.
-                    self._seen_uids = set(snapshot)
+                    self._seen_uids = set(snapshot[1])
                     if persisted is not None:
                         self._baseline = persisted[0]
                     passed = (f"[Email] IMAP reconnect test passed. Restored {len(self._seen_uids)} seen UIDs; "
@@ -701,22 +713,11 @@ class EmailAdapter(BasePlatformAdapter):
                     self._seen_uids = set(above)
                     passed = (f"[Email] IMAP connection test passed. Resumed from the baseline UID {self._baseline}; "
                               "messages received while the gateway was down will be processed.")
-                elif uidnext := _imap_int_field(imap, "UIDNEXT"):
-                    # Nothing to resume from: everything already in the mailbox is history. Take the
-                    # boundary from the mailbox itself rather than enumerating it — UID SEARCH ALL is
-                    # capped at _seen_uids_max, and the trimmed-away lower half was then re-read as
-                    # new mail (#60637).
-                    self._baseline = uidnext - 1
-                    passed = (f"[Email] IMAP connection test passed. Baseline UID {self._baseline}; "
-                              f"{_imap_int_field(imap, 'EXISTS')} existing messages skipped.")
-                else:  # no UIDNEXT (not RFC 3501-compliant): enumerate, as this path always did
-                    status, data = imap.uid("search", None, "ALL")
-                    self._seen_uids.update(data[0].split() if status == "OK" and data and data[0] else ())
-                    self._baseline = max([0, *(int(u) for u in self._seen_uids if u.isdigit())])
-                    self._trim_seen_uids()
-                    passed = f"[Email] IMAP connection test passed. {len(self._seen_uids)} existing messages skipped."
+                else:  # nothing to resume from (first-ever run, or the mailbox was renumbered)
+                    passed = f"[Email] IMAP connection test passed. {self._rebaseline(imap)}"
                 logger.info(passed)
-            self._seen_uids_snapshot[self._address] = set(self._seen_uids)
+            self._uidvalidity = uidvalidity
+            self._seen_uids_snapshot[self._address] = (uidvalidity, set(self._seen_uids))
             self._persist_baseline(uidvalidity)
             return True
         except Exception as e:
@@ -826,6 +827,11 @@ class EmailAdapter(BasePlatformAdapter):
         try:
             with self._inbox() as imap:
                 uidvalidity = _imap_field(imap, "UIDVALIDITY")
+                if uidvalidity and self._uidvalidity and uidvalidity != self._uidvalidity:
+                    # The server renumbered INBOX mid-run: the held UIDs and boundary now name different
+                    # messages, so neither skip new mail by them nor replay what is already there.
+                    logger.warning("[Email] INBOX UIDVALIDITY changed; re-baselining. %s", self._rebaseline(imap))
+                self._uidvalidity = uidvalidity or self._uidvalidity
                 status, data = imap.uid("search", None, "UNSEEN")
                 for uid in (data[0].split() if status == "OK" and data and data[0] else []):
                     if uid in self._seen_uids or self._is_history(uid):
@@ -874,7 +880,7 @@ class EmailAdapter(BasePlatformAdapter):
             logger.error("[Email] IMAP fetch error: %s", e)
             self._last_fetch_failed, self._last_fetch_error = True, str(e)
         # Keep the reconnect snapshot current so a mid-outage adapter recreation does not re-dispatch messages already processed.
-        self._seen_uids_snapshot[self._address] = set(self._seen_uids)
+        self._seen_uids_snapshot[self._address] = (uidvalidity, set(self._seen_uids))
         self._persist_baseline(uidvalidity, unconsumed)
         return results
 

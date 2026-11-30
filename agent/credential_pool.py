@@ -1491,9 +1491,9 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 return self._refresh_entry_impl(synced, force=force) if allow_post else None
 
     def _replaces_failed_key(self, synced: PooledCredential, failed_key: str) -> bool:
-        """``synced`` holds a bearer other than the failed one that is not DEAD, due, or a spent rotation."""
+        """``synced`` holds a bearer other than the failed one that is not DEAD/EXHAUSTED, due, or a spent rotation."""
         from agent.anthropic_credentials import entry_rotation_is_spent
-        return (synced.runtime_api_key not in ("", failed_key) and synced.last_status != STATUS_DEAD
+        return (synced.runtime_api_key not in ("", failed_key) and synced.last_status not in (STATUS_DEAD, STATUS_EXHAUSTED)
                 and not self._entry_needs_refresh(synced)
                 and not (self.provider == "anthropic" and entry_rotation_is_spent(synced)))
 

@@ -1,23 +1,24 @@
 """Verda Inference provider profile."""
 
-from providers import register_provider
-from providers.base import ProviderProfile
 from typing import Any
 
-from agent.reasoning_effort import (
-    KIMI_K3_EFFORTS,
-    clamp_effort,
-    requested_effort,
-)
+from agent.reasoning_effort import KIMI_K3_EFFORTS, clamp_effort, requested_effort
+from providers import register_provider
+from providers.base import ProviderProfile
+
+
+KIMI = "kimi-k3-1-pro"
+DEEPSEEK = "deepseek-4-1-flash-1017"
+
 
 class VerdaProfile(ProviderProfile):
-    """Map reasoning controls to Verda's top-level reasoning_effort."""
+    """Map Hermes reasoning controls to Verda's top-level reasoning_effort."""
 
     def supported_reasoning_efforts(
         self, model: str | None
     ) -> tuple[str, ...] | None:
-        if model == "kimi-k3-1-pro":
-            return KIMI_K3_EFFORTS
+        if model in (KIMI, DEEPSEEK):
+            return ("none", "low", "high", "max")
         return None
 
     def build_api_kwargs_extras(
@@ -28,19 +29,27 @@ class VerdaProfile(ProviderProfile):
         **context: Any,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         supported = self.supported_reasoning_efforts(model)
-        if not supported:
+        if supported is None or not isinstance(reasoning_config, dict):
             return {}, {}
+
+        if (
+            reasoning_config.get("enabled") is False
+            or reasoning_config.get("effort") == "none"
+        ):
+            return {}, {"reasoning_effort": "none"}
 
         effort = requested_effort(reasoning_config)
-        # Disabling reasoning is unconfirmed; leave the server default.
-        if effort is None or effort == "none":
+        if effort is None:
             return {}, {}
 
-        clamped = clamp_effort(effort, supported)
+        # Both models use the existing Kimi low/high/max clamp for active
+        # reasoning. Handle "none" separately so "minimal" still maps to "low".
+        clamped = clamp_effort(effort, KIMI_K3_EFFORTS)
         if clamped not in supported:
             return {}, {}
 
         return {}, {"reasoning_effort": clamped}
+
 
 verda = VerdaProfile(
     name="verda",
@@ -50,14 +59,20 @@ verda = VerdaProfile(
     env_vars=("VERDA_INFERENCE_API_KEY",),
     base_url="https://inference.verda.com/v1",
     auth_type="api_key",
-    default_aux_model="kimi-k3-1-pro",
-    fallback_models=("kimi-k3-1-pro",),
+    default_aux_model=KIMI,
+    fallback_models=(KIMI, DEEPSEEK),
     model_capabilities={
-        "kimi-k3-1-pro": {
+        KIMI: {
             "supports_reasoning": True,
             "supports_vision": True,
             "supports_tools": True,
-            "context_window": 1048576,
+            "context_window": 1_048_576,
+        },
+        DEEPSEEK: {
+            "supports_reasoning": True,
+            "supports_vision": True,
+            "supports_tools": True,
+            "context_window": 1_048_576,
         },
     },
 )

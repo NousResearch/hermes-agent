@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setSessionOwnerResolver } from '@/api/client'
 import type { PreviewTarget } from '@/store/preview'
 
-import { AudioFilePreview } from './preview-file'
+import { MediaFilePreview } from './preview-file'
 
 /**
  * Regression for #audio-preview: a `.wav` selected in the file browser showed
@@ -17,33 +17,36 @@ import { AudioFilePreview } from './preview-file'
  * real player for it.
  */
 
-function audioTarget(path: string): PreviewTarget {
+function mediaTarget(path: string, previewKind: 'audio' | 'video' = 'audio'): PreviewTarget {
   return {
     binary: true,
     byteSize: 1_048_576,
     kind: 'file',
     label: path.split('/').pop() || path,
     path,
-    previewKind: 'audio',
+    previewKind,
     source: path,
     url: `file://${path}`
   }
 }
 
-describe('AudioFilePreview playback', () => {
+describe('MediaFilePreview playback', () => {
   afterEach(() => {
     cleanup()
     delete (window as { hermesDesktop?: unknown }).hermesDesktop
   })
 
-  it('plays an audio file without reading it as text', async () => {
+  it.each([
+    ['audio', '/home/me/take.wav'],
+    ['video', '/home/me/clip.mp4']
+  ] as const)('plays an %s file without reading it as text', async (kind, path) => {
     const readFileText = vi.fn(async () => ({ binary: true, byteSize: 1_048_576, text: '' }))
     window.hermesDesktop = { readFileText } as never
 
-    const { container } = render(<AudioFilePreview reloadKey={0} target={audioTarget('/home/me/take.wav')} />)
+    const { container } = render(<MediaFilePreview kind={kind} reloadKey={0} target={mediaTarget(path, kind)} />)
 
     const player = await waitFor(() => {
-      const element = container.querySelector('audio')
+      const element = container.querySelector(kind)
 
       expect(element).not.toBeNull()
 
@@ -51,7 +54,7 @@ describe('AudioFilePreview playback', () => {
     })
 
     // A Range-capable stream, never a capped data URL; and no text sniff (that produced the refusal).
-    expect(player.getAttribute('src')).toBe(`hermes-media://stream/${encodeURIComponent('/home/me/take.wav')}`)
+    expect(player.getAttribute('src')).toBe(`hermes-media://stream/${encodeURIComponent(path)}`)
     expect(screen.queryByText(/binary file/i)).toBeNull()
     expect(readFileText).not.toHaveBeenCalled()
   })
@@ -64,7 +67,7 @@ describe('AudioFilePreview playback', () => {
     window.hermesDesktop = { getGatewayFileStreamUrl } as never
 
     const { container } = render(
-      <AudioFilePreview reloadKey={0} sessionId="sess-docker" target={audioTarget('/workspace/out/take.wav')} />
+      <MediaFilePreview kind="audio" reloadKey={0} sessionId="sess-docker" target={mediaTarget('/workspace/out/take.wav')} />
     )
 
     await waitFor(() => expect(container.querySelector('audio')?.getAttribute('src')).toBe('hermes-media://ticket/abc'))

@@ -26,9 +26,8 @@ describe('localPreviewTarget audio classification', () => {
     expect(localPreviewTarget('/home/me/notes.txt')?.previewKind).toBe('text')
   })
 
-  // A video file is media, but the rail has no video kind yet — it must fall
-  // through to the existing text/binary path rather than pretend to be audio.
-  it('does not classify a video file as audio', () => {
-    expect(localPreviewTarget('/home/me/clip.mp4')?.previewKind).not.toBe('audio')
+  // A video file gets the rail's video player, never the audio one.
+  it('classifies a video file as video, not audio', () => {
+    expect(localPreviewTarget('/home/me/clip.mp4')?.previewKind).toBe('video')
   })
 })

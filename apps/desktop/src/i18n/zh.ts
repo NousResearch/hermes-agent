@@ -4668,6 +4668,7 @@ export const zhOverrides = {
     binaryTitle: '这看起来像二进制文件',
     binaryBody: label => `预览 ${label} 可能会显示不可读文本。`,
     audioUnavailable: '无法加载此音频文件进行播放。',
+    videoUnavailable: '无法加载此视频文件进行播放。',
     largeTitle: '此文件较大',
     largeBody: (label, size) => `${label} 大小为 ${size}。加载大文件可能需要片刻。`,
     previewAnyway: '仍然预览',

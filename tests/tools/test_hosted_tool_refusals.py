@@ -55,7 +55,7 @@ def test_browser_exec_runs_no_tenant_python_on_the_host(monkeypatch, no_spawn):
 
 
 def test_checkpoints_take_and_restore_nothing_on_the_host(tmp_path, no_spawn):
-    from tools.checkpoint_manager import CheckpointManager
+    from agent.checkpoints.manager import CheckpointManager
 
     mgr = CheckpointManager(enabled=True)
     (tmp_path / "f.txt").write_text("x")
@@ -104,7 +104,7 @@ def test_a_cron_script_does_not_run_on_the_host(tmp_path, no_spawn):
 
 
 def test_an_mcp_stdio_server_is_not_started_on_the_host(no_spawn):
-    from tools.mcp_tool import MCPServerTask
+    from tools.mcp.client import MCPServerTask
 
     server = MCPServerTask("user-server")
     with bind_state(A), pytest.raises(HostedToolRefused):
@@ -124,7 +124,7 @@ def test_media_delivery_never_attaches_a_host_file(tmp_path):
 
 def test_transcription_reads_no_host_audio(tmp_path, no_spawn):
     from tools.environments import sandbox_conformance as conformance
-    from tools.transcription_tools import transcribe_audio
+    from speech.transcription.transcriber import transcribe_audio
 
     audio = tmp_path / "voice.ogg"
     audio.write_bytes(b"OggS")
@@ -159,7 +159,7 @@ def test_local_calls_still_reach_every_guarded_path(tmp_path):
     """With no scope bound the same entry points behave as before (spot checks of the cheap ones)."""
     from agent.coding_context import build_coding_workspace_block
     from agent.skill_preprocessing import run_inline_shell
-    from tools.checkpoint_manager import CheckpointManager
+    from agent.checkpoints.manager import CheckpointManager
 
     assert run_inline_shell("echo LOCAL", tmp_path, 5) == "LOCAL"
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)

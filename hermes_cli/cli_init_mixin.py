@@ -11,10 +11,11 @@ import os
 import queue
 import threading
 from datetime import datetime
+from hermes_cli.cli_modal_mixin import ClarifyLine
 from hermes_cli.fallback_config import get_fallback_chain
-from hermes_state_ids import new_session_id
 from pathlib import Path
 from rich.console import Console
+from session_rules.session_ids import new_session_id
 from typing import Any, Dict, List, Optional
 from utils import base_url_host_matches, base_url_hostname, is_truthy_value
 
@@ -125,8 +126,8 @@ class CLIInitMixin:
         # tool_progress: "off" | "new" | "all" | "verbose"; YAML 1.1 parses bare `off` as False.
         _raw_tp = display.get("tool_progress", "all")
         self.tool_progress_mode = "off" if _raw_tp is False else str(_raw_tp)
-        # focus_view (/focus) is display-only: snaps tool_progress to "off" (stashing the
-        # pre-focus mode for /focus off); never changes what is sent to the model.
+        # focus_view (/verbose focus) is display-only: snaps tool_progress to "off" (stashing the
+        # pre-focus mode for /verbose focus off); never changes what is sent to the model.
         self._focus_view_enabled = bool(display.get("focus_view", False))
         self._focus_saved_tool_progress = self._focus_last_counted_tool = None
         self._focus_hidden_lines = 0
@@ -138,6 +139,8 @@ class CLIInitMixin:
         self.resume_display = display.get("resume_display", "full")  # "full" | "minimal"
         self.bell_on_complete = display.get("bell_on_complete", False)
         self.bell_on_prompt = display.get("bell_on_prompt", False)  # bell when a blocking modal opens
+        self.program_status_enabled = bool(display.get("program_status", True))
+        self.program_resume_enabled = bool(display.get("program_resume", True))
         self.show_reasoning = display.get("show_reasoning", True)
         self.reasoning_full = display.get("reasoning_full", False)
         _configure_output_history(
@@ -437,7 +440,7 @@ class CLIInitMixin:
             # the store before relying on resume.
             self._session_db_unavailable = True
             logger.warning("Failed to initialize SessionDB — session will NOT be indexed for search: %s", e)
-            from hermes_state_user_copy import describe_storage_failure, storage_failure_details
+            from storage_user_copy import describe_storage_failure, storage_failure_details
             from agent.i18n import t
             failure = describe_storage_failure(e)
             def _present_store_warning():
@@ -469,6 +472,7 @@ class CLIInitMixin:
             self._gateway_session_open = True
             from hermes_cli import gateway_plugin_commands, tools_config
             tools_config._gateway_plugin_toolsets = lambda: gateway_plugin_commands.toolsets(self)
+            tools_config._gateway_plugin_toolset_platforms = lambda: gateway_plugin_commands.toolset_default_platforms(self)
             _adopt_gateway_toolsets(self, store)
             from hermes_cli.gateway_tools import bind_session
             bind_session(self, store.connection)  # the session's processes, before _init_agent's chat proxy
@@ -486,7 +490,6 @@ class CLIInitMixin:
         from hermes_cli.gateway_session_store import GatewaySessionStore
         store = getattr(self, "_session_db", None)
         if not isinstance(store, GatewaySessionStore) or not getattr(self, "_gateway_session_open", False):
-            from hermes_state_ids import new_session_id
             return new_session_id(now)
         from hermes_cli.gateway_owner_restart import through_owner_restart
         if branch_of:
@@ -531,6 +534,7 @@ class CLIInitMixin:
         self._slash_confirm_state = self._model_picker_state = None
         self._clarify_deadline = self._sudo_deadline = self._approval_deadline = self._slash_confirm_deadline = 0
         self._approval_lock = threading.Lock()
+        self._clarify_line = ClarifyLine()  # a turn and a mid-turn plugin command take turns on the panel
         try:  # composer placeholder chosen once so it stays stable on screen
             from hermes_cli.tips import get_random_composer_placeholder
             self._composer_placeholder = get_random_composer_placeholder()

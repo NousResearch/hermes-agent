@@ -231,6 +231,12 @@ class GatewayControlServer:
     async def start(self) -> bool:
         """Bind and start serving. Returns True on success, False otherwise."""
         try:
+            # Build one default ``identify`` answer before accepting. A fresh process's first answer
+            # pays every lazy cost (the code-identity git walk, the first psutil process probe),
+            # which a loaded host stretches past a client's identify deadline; warm, it takes
+            # milliseconds. It also pins the code identity the gateway booted with, not a checkout
+            # an update swapped in before the first client asked.
+            await asyncio.to_thread(build_identify_payload)
             return await (self._start_windows() if _IS_WINDOWS else self._start_posix())
         except Exception as exc:
             await self.stop()
@@ -362,7 +368,8 @@ class GatewayControlServer:
                 response = {"ok": True, "protocol": CONTROL_PROTOCOL_VERSION,
                             "result": handler(params) if wants_params else handler()}
         except Exception as exc:
-            response = {"ok": False, "error": f"{type(exc).__name__}: {exc}", "protocol": CONTROL_PROTOCOL_VERSION}
+            from storage_user_copy import error_type_name
+            response = {"ok": False, "error": f"{error_type_name(exc)}: {exc}", "protocol": CONTROL_PROTOCOL_VERSION}
         if request_id is not None:
             response["id"] = request_id
         try:
@@ -557,12 +564,16 @@ def rescan_gateway_profiles(home: Path, *, timeout: float = 8.0) -> Optional[dic
     return query_gateway_control(home, "rescan-profiles", timeout=timeout)
 
 
-def request_unserve_profile(home: Path, name: str) -> Optional[dict[str, Any]]:
-    return query_gateway_control(home, "unserve-profile", params={"name": name}, timeout=8.0)
+def request_unserve_profile(home: Path, name: str, *, follow: bool = False) -> Optional[dict[str, Any]]:
+    """``follow`` reads the outcome of the in-flight unserve a ``pending`` answer named."""
+    params = {"name": name, "follow": True} if follow else {"name": name}
+    return query_gateway_control(home, "unserve-profile", params=params, timeout=8.0)
 
 
-def request_serve_profile_hot(home: Path, name: str) -> Optional[dict[str, Any]]:
-    return query_gateway_control(home, "serve-profile", params={"name": name}, timeout=8.0)
+def request_serve_profile_hot(home: Path, name: str, *, follow: bool = False) -> Optional[dict[str, Any]]:
+    """``follow`` reads the outcome of the in-flight serve a ``pending`` answer named."""
+    params = {"name": name, "follow": True} if follow else {"name": name}
+    return query_gateway_control(home, "serve-profile", params=params, timeout=8.0)
 
 
 def migrate_gateway_profile_identity(home: Path, old_name: str, new_name: str, *,

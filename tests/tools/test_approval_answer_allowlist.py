@@ -11,7 +11,7 @@ their answer straight through to ``grant``:
 So a client that starts sending ``{"choice": "approve"}`` after an upgrade, a truncated payload, or
 a plugin bug read as consent and the command ran.
 
-This test pins the allow-list in ``tools.approval._human_decision.grant``.
+This test pins the allow-list in ``tools.approval._ask_human.grant``.
 """
 
 from __future__ import annotations
@@ -54,13 +54,11 @@ def _clean_approval_env(monkeypatch):
     monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
     approval_module._session_approved.clear()
     approval_module._permanent_approved.clear()
-    approval_module._pending.clear()
     approval_module._denial_tally.clear()
     set_approval_callback(None)
     yield
     approval_module._session_approved.clear()
     approval_module._permanent_approved.clear()
-    approval_module._pending.clear()
     approval_module._denial_tally.clear()
     set_approval_callback(None)
 

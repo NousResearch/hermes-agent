@@ -131,7 +131,10 @@ meaningful:
    `requires_hermes` is its only floor: set one when the package needs a recent
    Hermes (a server declaration key an older release ignores). `version` matches the
    pinned code, and Python dependencies resolve under Hermes's core constraints
-   (`hermes plugins validate --install-deps` is what CI runs).
+   (`hermes plugins validate --install-deps` is what CI runs, on the PR's own Hermes;
+   for an entry whose `requires_hermes` excludes that Hermes, such as a cap below it,
+   only the capability probe that imports the plugin may fail there, and every other
+   check still has to pass).
 15. **No skins or forks of bundled plugins.** A change to a bundled plugin is a
    PR against `hermes-agent`, not a competing listing, and vendor-lookalike skins
    are not listed under Nous branding.
@@ -207,14 +210,14 @@ maintainer: OwnerName
 tier: community             # official | verified | community (default community);
                             # official and verified are set by Nous maintainers only
 category: memory            # desktop | memory | platform | web | tools | voice | automation | models | general
-                            # (default desktop) — the shelf the entry sits on at /docs/plugins
+                            # (default desktop) — used by catalog clients for grouping
 requires_hermes: ">=0.19"   # optional; enforced at install and update (also declare it in plugin.yaml)
 docs_url: ""                # optional
 version: "1.4.0"            # optional human label for the sha (quote it); shown as "1.4.0 @ abcd1234"
 image: ""                   # optional https image on a GitHub host, 2:1 (e.g. 1200x600), e.g.
                             # https://raw.githubusercontent.com/owner/repo/<sha>/docs/banner.png
-screenshots: []             # optional, up to 6 https images on a GitHub host; gallery on /docs/plugins/<name>
-readme: true                # optional, default true; the README at the PINNED SHA renders on /docs/plugins/<name>
+screenshots: []             # optional, up to 6 https images on a GitHub host; displayed by catalog clients
+readme: true                # optional, default true; include the README at the PINNED SHA
 platforms: []               # optional, e.g. [linux, macos]; empty = all
 title: ""                   # optional human name on cards ("NVIDIA App"); default = name
 onboarding: false           # optional; offered on the Desktop onboarding card (official or verified entries only)
@@ -234,14 +237,57 @@ the plugin integrates into Hermes, and that company is well known or reputable.
 `verified`; a contributor PR that sets either is changed to `community` in
 review (maintainer review is the gate; no CI check inspects the tier value).
 
-`default: true` ships an entry to every Hermes home: it is installed at its pin
-and enabled at the end of every install (source installer, Desktop, Docker, Nix,
-Termux: on first start where the installer runs no Hermes code), again by
-`hermes update` for a default added since, and when a profile is created. Each
-home gets it once: a user who removes or disables it keeps that choice through
-every later update. Only `official` and `verified` entries may set it; the
-validator refuses it elsewhere and Hermes ignores it on any other tier. Homes
-with `security.allow_lazy_installs: false` fetch nothing.
+`default: true` ships an entry to every Hermes home at its pinned commit and
+enables it automatically:
+
+- **Foreground preflight before first backend/gateway start:** Docker
+  (`docker/stage2-hook.sh`, default 300 s timeout), Desktop (DMG, MSIX,
+  AppImage, and local source backends, default 120 s timeout), and
+  `hermes profile create` (120 s timeout)
+  run `python -m hermes_cli.default_plugins ensure` in the foreground before
+  starting the local backend/gateway so default plugins and their Python
+  dependencies are live for the very first session. If the deadline is reached,
+  startup continues while the detached installer child finishes in the
+  background. The preflight holds only for the kinds a process reads once at
+  start (model and memory providers, tools, hooks, skills, commands):
+  `category: platform` defaults install after those in the same child while the
+  gateway starts, and the running gateway serves each platform as it lands (the
+  install's `reload-plugins` nudge loads the plugin, its dependencies are
+  adopted in place, and the platform reconcile starts the adapter), so a
+  container or Desktop start no longer waits on them. `ensure --json` names
+  them in `background`; their outcome is in `logs/default-plugins.log`.
+- **Updates and CLI rechecks:** Source installs and `hermes update` install
+  defaults in the foreground across all profile homes. On CLI starts (including
+  Nix, Termux, and already-maintained revisions), boot bootstrap rechecks the
+  live catalog using local state only (zero network wait) and spawns the
+  detached installer child whenever the revision, cache, or default set needs a
+  pass.
+- **User choices stick:** Each home records automatic installs under
+  `_default_plugins_installed` in `config.yaml`, so a user who removes or
+  disables a default plugin keeps that choice through every later start and
+  update.
+- **Offline fail-open and retry:** When offline or if an install fails,
+  preflight fails open without stalling startup. Exponential retry backoff
+  applies to the background/CLI boot step (reopening Desktop or restarting a
+  container retries the foreground preflight immediately, failing open quickly
+  if still offline); an interrupted install leaves an in-progress marker so the
+  next pass reinstalls it cleanly.
+- **Tier and opt-out gates:** Only `official` and `verified` entries may set
+  `default: true` (the validator refuses it elsewhere and Hermes ignores it on
+  any other tier). Homes with `security.allow_lazy_installs: false` (or
+  `HERMES_DISABLE_LAZY_INSTALLS=1`) fetch nothing.
+- **Platforms leaving core:** a `category: platform` default named after a
+  platform the running core still bundles (`plugins/platforms/<name>`) is not
+  installed by default on that core, since such a plugin stands down there. It
+  becomes a default on the first core that drops the platform. Cores released
+  before this rule install it anyway, so give such an entry a version spec
+  instead of `true`: `default: ">=0.23.6"` (the first release without the
+  platform) is a default only on Hermes 0.23.6 or newer, judged like
+  `requires_hermes` (a build with an unknown version passes). Cores older than
+  the spec form read only `default: true`, so they skip it. Keep the entry's
+  `requires_hermes` at the plugin's real floor: that one gates every install,
+  including the move of an existing user's setup off a core that dropped the
+  platform before the release that `default` names.
 
 `version`, `image`, `screenshots` and `readme` are cosmetic: none is parsed or
 used to pick what installs. The sha stays the release; bump `version` in the
@@ -251,14 +297,12 @@ so the Desktop catalog and the docs site never fetch from third-party hosts;
 pin the raw URL to the entry's commit and the picture is as immutable as the
 code.
 
-Every entry gets a page at `https://hermes-agent.nousresearch.com/docs/plugins/<name>`
-and every maintainer a page at `/docs/plugins/by/<maintainer>`, both generated
-from these files at docs build time. `screenshots:` fills the page's gallery;
-the build fetches the README (from `subdir` if set, else the repo root) **at the
-pinned sha** — GitHub and GitLab repos, on by default, `readme: false` opts out — and renders it
-through an allowlist (raw HTML dropped, links and images resolved against the
-pinned tree). The page therefore shows the README the reviewer read, and it
-changes only when a reviewed re-pin lands.
+Every entry gets a page on the Hermes Marketplace at
+`https://hermes-agent.nousresearch.com/marketplace/<name>`, built from these files. Catalog clients can display `screenshots`
+and the README (from `subdir` if set, else the repo root) **at the pinned sha**. README rendering supports GitHub and
+GitLab repositories, is on by default, and accepts `readme: false` to opt out.
+Raw HTML is dropped, and links and images resolve against the pinned tree, so
+the displayed README is the one the reviewer read.
 
 ## removed.yaml — the blocklist
 

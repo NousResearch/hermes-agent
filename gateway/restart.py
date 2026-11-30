@@ -239,18 +239,18 @@ def is_global_startup_conflict(error_code: str | None) -> bool:
     return bool(code) and (code == "lock_conflict" or code.endswith("_lock"))
 
 
-def lock_conflict_with_own_predecessor(adapter: object) -> bool:
-    """True when an adapter's current ``{scope}_lock`` fatal came from a live holder stamped with
-    THIS process's launch home: a restart racing its own predecessor, not a foreign gateway.
+def is_foreign_startup_conflict(adapter: object) -> bool:
+    """True when an adapter's current fatal is a global startup conflict with a holder on ANOTHER
+    home: the ownership conflict that exits 78 at startup or parks a secondary (#83183).
 
-    A supervised restart (launchd ``kickstart -k``, systemd, s6) can start the replacement while
-    the old gateway still drains and holds the platform lock. Routing that as an ownership
-    conflict exits 78, which every generated unit treats as "do not relaunch", so no gateway runs
-    at all (#131875). The predecessor exits on its own, so the adapter keeps its retry and the
-    reconnect watcher takes the lock over once it is gone. ``_acquire_platform_lock`` stamps the
-    exact fatal code it set, so a later, different fatal never inherits an old stamp."""
+    A ``{scope}_lock`` held on this process's launch home is excluded (#131875). A supervised
+    restart (launchd ``kickstart -k``, systemd, s6) can start the replacement while the old
+    gateway still drains and holds the platform lock, and exit 78 there means no gateway runs at
+    all. The adapter keeps its retry and the reconnect watcher takes the lock once it is
+    released. ``_acquire_platform_lock`` stamps the exact fatal code it set, so a later,
+    different fatal never inherits an old stamp."""
     code = getattr(adapter, "fatal_error_code", None)
-    return is_global_startup_conflict(code) and code == getattr(adapter, "_platform_lock_own_home_code", None)
+    return is_global_startup_conflict(code) and code != getattr(adapter, "_platform_lock_own_home_code", None)
 
 
 def is_gateway_supervisor_process(environ: Mapping[str, str] | None = None) -> bool:

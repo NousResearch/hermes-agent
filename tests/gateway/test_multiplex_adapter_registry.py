@@ -703,7 +703,7 @@ class TestSecondaryStartupFailureRecovery:
         ]
 
     @pytest.mark.asyncio
-    async def test_token_lock_held_by_own_predecessor_stays_queued(self, monkeypatch, tmp_path):
+    async def test_token_lock_held_by_own_predecessor_stays_queued(self, monkeypatch, tmp_path, caplog):
         """#131875: after a restart the old gateway of the SAME home may still hold a secondary's
         bot-token lock while it drains. That holder exits on its own, so the real lock path's
         conflict keeps the secondary queued for reconnect instead of parking it fatal for good,
@@ -753,6 +753,7 @@ class TestSecondaryStartupFailureRecovery:
         runner._startup_ownership_conflict = True
         assert runner._start_handle_no_connections(0, 2, [], ["telegram: held by 'other'"]) is False
         assert getattr(runner, "_exit_code", None) is None
+        assert "while secondary-profile platforms retry" in caplog.text
         bridge[0].cancel()
         with suppress(asyncio.CancelledError):
             await bridge[0]

@@ -15,8 +15,8 @@
    the same edge for every zone; a tab row that cannot share the band sits on the panel under its
    corner. The header's ::before paints the panel (clipped by the zone) ahead of everything else
    in the zone, so every pane, opaque or not, and the tab row sit on it. */
-:root[data-shell='portal'] [data-tree-group][data-window-top] {
-  background-color: var(--ui-editor-surface-background);
+:root[data-shell='portal'] [data-tree-group][data-window-top]:not([data-zone-pane='sessions']) {
+  background: var(--artwork-stage-noise), linear-gradient(var(--artwork-veil));
 }
 
 :root[data-shell='portal'] [data-tree-group][data-window-top][data-zone-pane='sessions'],

@@ -21,14 +21,14 @@ const rule = (css: string, selector: string) => {
   return match?.[1] ?? ''
 }
 
-it('gives the rail room for a 48px target around a 26px glyph, centred under the macOS lights', () => {
-  expect(declaration(SPACE, '--portal-rail-width')).toBe('5rem')
-  expect(declaration(SPACE, '--portal-rail-button')).toBe('3rem')
-  expect(declaration(SPACE, '--portal-rail-glyph')).toBe('1.625rem')
+it('gives the rail room for a 40px target around a 22px glyph, centred under the macOS lights', () => {
+  expect(declaration(SPACE, '--portal-rail-width')).toBe('4.5rem')
+  expect(declaration(SPACE, '--portal-rail-button')).toBe('2.5rem')
+  expect(declaration(SPACE, '--portal-rail-glyph')).toBe('1.375rem')
   // The band and the developer rail keep the 20px chrome glyph.
   expect(declaration(SPACE, '--portal-chrome-glyph')).toBe('1.25rem')
   // The band's lead mirrors the token in px.
-  expect(PORTAL_RAIL_WIDTH).toBe(80)
+  expect(PORTAL_RAIL_WIDTH).toBe(72)
 })
 
 it('paints the selected destination as a rounded 10% tile with a keyboard ring', () => {

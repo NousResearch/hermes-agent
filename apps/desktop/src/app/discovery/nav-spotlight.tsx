@@ -131,7 +131,7 @@ export function NavSpotlight({ anchor, connector = true, dim, railOnly = false, 
     let highlighted: HTMLElement | null = null
 
     const paint = () => {
-      frame = requestAnimationFrame(paint)
+      frame = 0
       const ring = ringRef.current
       const path = pathRef.current
       const row = anchor.current
@@ -184,10 +184,41 @@ export function NavSpotlight({ anchor, connector = true, dim, railOnly = false, 
       }
     }
 
-    frame = requestAnimationFrame(paint)
+    const schedule = () => {
+      if (!frame) {
+        frame = requestAnimationFrame(paint)
+      }
+    }
+
+    const resizeObserver = new ResizeObserver(schedule)
+    resizeObserver.observe(document.documentElement)
+    if (anchor.current) {
+      resizeObserver.observe(anchor.current)
+    }
+    for (const region of document.querySelectorAll(NAV_REGIONS)) {
+      resizeObserver.observe(region)
+    }
+
+    const rootObserver = new MutationObserver(schedule)
+    rootObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-sessions-docked', 'data-route-covered', 'class']
+    })
+
+    window.addEventListener('resize', schedule, { passive: true })
+    window.addEventListener('scroll', schedule, { capture: true, passive: true })
+    window.addEventListener('transitionend', schedule, { capture: true, passive: true })
+    schedule()
 
     return () => {
-      cancelAnimationFrame(frame)
+      if (frame) {
+        cancelAnimationFrame(frame)
+      }
+      resizeObserver.disconnect()
+      rootObserver.disconnect()
+      window.removeEventListener('resize', schedule)
+      window.removeEventListener('scroll', schedule, true)
+      window.removeEventListener('transitionend', schedule, true)
       highlighted?.removeAttribute('data-splash-highlight')
     }
   }, [anchor, connector, railOnly, spot])

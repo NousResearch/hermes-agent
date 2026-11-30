@@ -240,22 +240,30 @@ async function wingPeak(page: Page, region: Locator): Promise<number> {
   const clip = (await region.boundingBox())!
   const shoot = async () => (await page.screenshot({ animations: 'disabled', clip })).toString('base64')
 
-  const setStrength = (strength: null | string) =>
-    page.evaluate(strength => {
-      for (const name of ['--portal-wing-opacity', '--portal-page-wing-opacity']) {
-        if (strength === null) {
-          document.documentElement.style.removeProperty(name)
+  const setArtworkNone = (off: boolean) =>
+    page.evaluate(hide => {
+      const root = document.documentElement
+      for (const attr of ['data-artwork-dark', 'data-artwork-light'] as const) {
+        const saved = `data-test-saved-${attr}`
+        if (hide) {
+          root.setAttribute(saved, root.getAttribute(attr) ?? '')
+          root.setAttribute(attr, 'none')
         } else {
-          document.documentElement.style.setProperty(name, strength)
+          const prev = root.getAttribute(saved)
+          if (prev) {
+            root.setAttribute(attr, prev)
+          } else {
+            root.removeAttribute(attr)
+          }
+          root.removeAttribute(saved)
         }
       }
-    }, strength)
+    }, off)
 
   const withArt = await shoot()
-  await setStrength('0')
+  await setArtworkNone(true)
   const withoutArt = await shoot()
-  await setStrength(null)
-
+  await setArtworkNone(false)
   return page.evaluate(
     async pngs => {
       const pixels = await Promise.all(

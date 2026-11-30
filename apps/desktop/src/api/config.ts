@@ -15,7 +15,7 @@ import type {
   StatusResponse
 } from '@/types/hermes'
 
-import { capabilityScoped, hermesApi, type ProfileScope, profileScoped, STARTUP_REQUEST_TIMEOUT_MS } from './client'
+import { capabilityScoped, hermesApi, type ProfileScope, STARTUP_REQUEST_TIMEOUT_MS } from './client'
 
 type ConfigReadOrigin = { connectionId?: string; priority?: 'foreground'; profile?: string }
 
@@ -85,9 +85,9 @@ export function resolveConfigWriteScope(
   return capabilityScoped(requestScope)
 }
 
-export function getStatus(profile?: string): Promise<StatusResponse> {
+export function getStatus(profile?: ProfileScope): Promise<StatusResponse> {
   return hermesApi<StatusResponse>({
-    ...profileScoped(profile),
+    ...capabilityScoped(profile),
     path: '/api/status'
   })
 }

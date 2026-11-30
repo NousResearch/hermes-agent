@@ -332,8 +332,8 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
   const pinnedOwner = useSettingsOwner()
   const agentLayout = usePortalShell() && Boolean(pinnedOwner) && !embedded
   const scopeProfile = pinnedOwner ?? requestedProfile
-  // An agent page restarts (and watches) its owner's messaging gateway; classic keeps the active one.
-  const restartProfile = pinnedOwner?.profile
+  // An agent page restarts (and watches) its pinned machine + profile owner; classic keeps the active one.
+  const restartScope = pinnedOwner
   const [platforms, setPlatforms] = useState<MessagingPlatformInfo[] | null>(null)
   // Catalog platforms this profile has not installed: picking one installs it, then its card takes over.
   const [available, setAvailable] = useState<MessagingCatalogPlatform[]>([])
@@ -373,14 +373,14 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
   const restartGatewayNow = useCallback(async () => {
     // runGatewayRestart never rejects: it toasts the failure and settles the
     // statusbar indicator; the banner stays if the restart did not complete.
-    const ok = await runGatewayRestart(restartProfile)
+    const ok = await runGatewayRestart(restartScope)
 
     if (ok) {
       setRestartNeeded(false)
       setRestartPlatforms(new Set())
       window.setTimeout(() => void refreshPlatformsRef.current(true), 4000)
     }
-  }, [restartProfile])
+  }, [restartScope])
 
   // The running gateway applied the save itself (any profile): no restart banner; re-read status once
   // the adapter had a moment to connect. Only a gateway that could not (or an older one) needs a restart.
@@ -718,7 +718,7 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
         message: [connectedBot, m.telegramQr.savedRestarting].filter(Boolean).join(' · ')
       })
       setRestartNeeded(false)
-      const ok = await watchGatewayRestartOutcome(restartProfile)
+      const ok = await watchGatewayRestartOutcome(restartScope)
 
       if (!ok) {
         setRestartNeeded(true)
@@ -726,7 +726,7 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
           kind: 'error',
           title: m.restartFailedManual,
           message: m.restartFailedManualDetail,
-          action: { label: m.restartAgain, onClick: () => void runGatewayRestart(restartProfile) },
+          action: { label: m.restartAgain, onClick: () => void runGatewayRestart(restartScope) },
           secondaryAction: {
             label: m.openLogs,
             onClick: () => void window.hermesDesktop?.revealLogs?.().catch(() => undefined)
@@ -1195,7 +1195,7 @@ function PlatformDetail({
         <section>
           <RelayLinkSetup
             // A new backend or profile is a new flow: no code, poll or account list carries over.
-            key={`${connectionId ?? 'local'}:${scopeProfile ?? ''}:${platform.id}`}
+            key={`${typeof scopeProfile === 'object' && scopeProfile !== null ? `${scopeProfile.connectionId ?? 'local'}:${scopeProfile.profile ?? ''}` : `${connectionId ?? 'local'}:${scopeProfile ?? ''}`}:${platform.id}`}
             platform={platform}
             scopeProfile={scopeProfile}
           />

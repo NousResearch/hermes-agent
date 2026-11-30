@@ -142,9 +142,9 @@ export function runCurator(): Promise<ActionResponse> {
   })
 }
 
-export function restartGateway(profile?: null | string): Promise<ActionResponse> {
+export function restartGateway(profile?: ProfileScope): Promise<ActionResponse> {
   return hermesApi<ActionResponse>({
-    ...profileScoped(profile),
+    ...capabilityScoped(profile),
     path: '/api/gateway/restart',
     method: 'POST'
   })

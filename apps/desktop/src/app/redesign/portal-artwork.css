@@ -319,10 +319,21 @@
 }
 
 /* A new chat's stage and a page body take the lighter veil (02 · Composer, 06 · Settings/Account). */
-:root[data-shell='portal'] [data-tree-group][data-window-top][data-zone-page],
+:root[data-shell='portal'] [data-tree-group][data-window-top]:is([data-zone-page], :has([data-chat-landing='true'])),
 :root[data-shell='portal'] [data-chat-surface][data-chat-landing='true'],
 :root[data-shell='portal'] [data-overlay-surface][data-page-surface] {
   --artwork-veil: var(--portal-surface-stage-veil);
+}
+
+/* Side tool panes (Files, Review, Items, Preview) use the sidebar's translucent veil over [data-contrib-shell]'s art. */
+:root[data-shell='portal']
+  [data-tree-group][data-window-top]:is(
+    [data-zone-pane='files'],
+    [data-zone-pane='review'],
+    [data-zone-pane='chat-items'],
+    [data-zone-pane^='preview-tile']
+  ) {
+  background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background));
 }
 
 /* Page bodies, the docked composer's floor, and the sticky prompt fade carry the veiled artwork. */
@@ -334,13 +345,17 @@
   background-blend-mode: normal, normal, var(--artwork-blend);
 }
 
-/* A page's nav panel (Settings 16292:19818) uses the sidebar's veil over the full-strength art. */
-:root[data-shell='portal'] [data-page-surface] :is([data-tour='overlay-nav'], .page-sidebar-panel) {
+/* A page's non-scrolling nav panel (Settings 16292:19818) uses the sidebar's veil over full-strength art. */
+:root[data-shell='portal'] [data-page-surface] .page-sidebar-panel {
   background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background)), var(--artwork-paint);
   background-color: var(--portal-surface-canvas);
   background-blend-mode: normal, normal, var(--artwork-blend);
 }
 
+/* Overlay nav scrolls directly (overflow-y-auto): paint flattened opaque sidebar fill so it composite-scrolls. */
+:root[data-shell='portal'] [data-page-surface] [data-tour='overlay-nav'] {
+  background: var(--artwork-panel-noise), var(--portal-sidebar-background);
+}
 /* The stage's own layers leave the panel's paint showing. */
 :root[data-shell='portal'] [data-tree-group][data-window-top] :is([data-chat-surface], [data-slot='composer-bounds']) {
   background-color: transparent;

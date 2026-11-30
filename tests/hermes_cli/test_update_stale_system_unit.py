@@ -6,8 +6,10 @@ import pytest
 
 from hermes_cli import gateway as gateway_mod
 from hermes_cli import update_cmd_fleet as fleet
+from hermes_cli.update_cmd_stale_survivors import signal_stale_fleet_survivors
 
 LEGACY_EXEC = "ExecStart=/home/u/.hermes/hermes-agent/venv/bin/python -m hermes_cli.main gateway run --replace"
+MAIN_PID = 4321
 
 
 def _restart_installed_unit(tmp_path, monkeypatch, edit):
@@ -25,34 +27,43 @@ def _restart_installed_unit(tmp_path, monkeypatch, edit):
 
     def recorded_systemctl(argv, **_kwargs):
         calls.append(argv)
-        out = "active\n" if "is-active" in argv else ("0\n" if "show" in argv else "")
+        out = "active\n" if "is-active" in argv else (f"{MAIN_PID}\n" if "show" in argv else "")
         return SimpleNamespace(returncode=0, stdout=out, stderr="")
 
     monkeypatch.setattr(fleet, "_systemctl", recorded_systemctl)
     monkeypatch.setattr(fleet, "_systemd_unit_owned_by_update", lambda *_a, **_k: True)
     monkeypatch.setattr(fleet, "_needs_sudo", lambda scope: scope == "system")  # non-root updater
     monkeypatch.setattr(fleet, "_sudo_noninteractive_ok", lambda _probe: True)  # passwordless sudo
-    restarted, failed = [], []
+    drained = []  # a SIGUSR1 drain exits the gateway, and Restart=always respawns the unit as installed
+    monkeypatch.setattr(fleet, "_drain_or_signal_gateway_for_update", lambda pid, *_a, **_k: drained.append(pid) or True)
+    out = fleet._GatewayRestartOutcome(
+        incomplete=False, phase_errors=[], pre_restart_gateway_pids=[], restarted_services=[],
+        failed_or_stale_units=[], relaunched_profiles=[], externally_supervised_profiles=[], killed_pids=set())
     fleet._restart_one_systemd_gateway_unit(
         svc, scope="system", scope_cmd=["systemctl"], drain_budget=1.0, _manage_cmd_cache={},
-        restarted_services=restarted, failed_or_stale_units=failed)
+        restarted_services=out.restarted_services, failed_or_stale_units=out.failed_or_stale_units,
+        left_running=out.left_running_pids)
     mutating = [c for c in calls if {"restart", "start", "reset-failed"} & set(c)]
-    return svc, restarted, failed, mutating
+    return svc, out, mutating, drained
 
 
 @pytest.mark.platforms("linux")
 def test_stale_exec_start_is_left_running_and_reported(tmp_path, monkeypatch, capsys):
-    svc, restarted, failed, mutating = _restart_installed_unit(
+    svc, out, mutating, drained = _restart_installed_unit(
         tmp_path, monkeypatch, lambda line: LEGACY_EXEC if line.startswith("ExecStart=") else line)
 
-    assert (restarted, failed, mutating) == ([], [svc], [])
+    assert (out.restarted_services, out.failed_or_stale_units, mutating, drained) == ([], [svc], [], [])
     assert "sudo hermes gateway restart --system" in capsys.readouterr().out
+    # Fleet verification then sees the untouched gateway on the old SHA: it must not drain it either.
+    stale_row = {"profile": "default", "pid": MAIN_PID, "state": "stale", "code_sha": "a" * 40}
+    assert signal_stale_fleet_survivors([stale_row], out, 1.0) == []
+    assert drained == []
 
 
 @pytest.mark.platforms("linux")
 def test_drift_outside_exec_start_still_restarts(tmp_path, monkeypatch):
-    svc, restarted, failed, mutating = _restart_installed_unit(
+    svc, out, mutating, drained = _restart_installed_unit(
         tmp_path, monkeypatch, lambda line: line.replace("RestartSec=5", "RestartSec=30"))
 
-    assert (restarted, failed) == ([svc], [])
+    assert (out.restarted_services, out.failed_or_stale_units, drained) == ([svc], [], [MAIN_PID])
     assert mutating

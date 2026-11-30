@@ -33,7 +33,7 @@ def signal_stale_fleet_survivors(fleet: list, restart, drain_budget: float) -> l
     """
     from hermes_cli.update_cmd_fleet import _drain_or_signal_gateway_for_update, _restart_left_pending, _signalled_identity
 
-    pids = stale_fleet_survivor_pids(fleet, set(restart.killed_pids))
+    pids = stale_fleet_survivor_pids(fleet, set(restart.killed_pids) | restart.left_running_pids)
     if not pids:
         return []
     try:

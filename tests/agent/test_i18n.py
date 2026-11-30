@@ -101,6 +101,18 @@ def test_default_when_nothing_set(monkeypatch):
     assert i18n.get_language() == "en"
 
 
+def test_russian_gateway_and_platform_prose_is_translated():
+    # Key parity alone passes when a newly added Russian entry still contains English prose.
+    import re
+
+    for key, value in _flatten(_load_raw("ru")).items():
+        if not key.startswith(("gateway.", "platform.")) or key == "platform.email.standalone_subject":
+            continue
+        text = re.sub(r"\{[^}]+\}", "", value)
+        if re.search(r"[a-zA-Z]{2,} [a-zA-Z]{2,}", text):
+            assert re.search(r"[а-яё]", text, re.IGNORECASE), key
+
+
 def test_language_is_per_profile_under_multiplex(monkeypatch, tmp_path):
     """HERMES_LANGUAGE in the DEFAULT profile's environ must not leak into a secondary profile's
     turn, and the config-language cache must not freeze one profile's ``display.language`` for all."""

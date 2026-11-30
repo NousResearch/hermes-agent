@@ -242,6 +242,18 @@ function retainCompletedTurnTools(messages: ChatMessage[], previous: ChatMessage
     return messages
   }
 
+  // The persisted row has no wall-clock duration of its own, and the live
+  // message's `durationS` (stamped at turn completion) dies with it when this
+  // refresh replaces the live transcript. Carry it onto the durable copy so
+  // the turn-duration badge stays visible instead of blinking out ~1s after
+  // the reply lands.
+  const refreshed =
+    messages[finalIndex].durationS === undefined && previousFinal.durationS !== undefined
+      ? messages.map((message, index) =>
+          index === finalIndex ? { ...message, durationS: previousFinal.durationS } : message
+        )
+      : messages
+
   const previousUserIndex = previous.findLastIndex(
     (message, index) => index < previousFinalIndex && message.role === 'user'
   )
@@ -254,7 +266,7 @@ function retainCompletedTurnTools(messages: ChatMessage[], previous: ChatMessage
     previous[previousUserIndex].rowId === undefined ||
     previous[previousUserIndex].rowId !== messages[userIndex].rowId
   ) {
-    return messages
+    return refreshed
   }
 
   const existingIds = new Set(
@@ -280,10 +292,10 @@ function retainCompletedTurnTools(messages: ChatMessage[], previous: ChatMessage
   )
 
   if (!missing.length) {
-    return messages
+    return refreshed
   }
 
-  return messages.map((message, index) =>
+  return refreshed.map((message, index) =>
     index === finalIndex ? { ...message, parts: [...missing, ...message.parts] } : message
   )
 }

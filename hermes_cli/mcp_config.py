@@ -420,6 +420,10 @@ def _probe_single_server(
     Returns ``(tool_name, description)`` tuples; raises on connection failure. ``details`` is an
     out-param filled with ``schema_chars``/``prompts``/``resources`` so the return shape stays stable.
     """
+    # A profile a plugin runs elsewhere: that backend connects its MCP servers, and it writes the entry
+    # this probe would start (stdio) or call (HTTP). Refuse before either, for every caller of the probe.
+    from hermes_cli.profiles_run_elsewhere import require_home_runs_here
+    require_home_runs_here()
     issues = validate_mcp_server_entry(name, config)
     if issues:
         rejected = ValueError("; ".join(issues))
@@ -633,6 +637,10 @@ def _add_probe_timeout(server_config: dict) -> Optional[float]:
 
 def cmd_mcp_add(args):
     """Add a new MCP server with discovery-first tool selection."""
+    # A profile a plugin runs elsewhere: refused before a token is asked for and saved, and before the probe,
+    # whose refusal would read below as a failed connection that offers to save the entry anyway.
+    from hermes_cli.profiles_run_elsewhere import exit_if_profile_runs_elsewhere
+    exit_if_profile_runs_elsewhere("mcp add")
     name = args.name
     url = getattr(args, "url", None)
     # --command uses dest="mcp_command" (see hermes_cli/main.py for why the dest is renamed).
@@ -734,7 +742,7 @@ def cmd_mcp_add(args):
         _success(
             f"Saved '{name}' to {display_hermes_home()}/config.yaml ({tool_count}/{len(tools)} tools enabled)"
         )
-        _info("Start a new session to use these tools, or run /reload-mcp to load them into open sessions.")
+        _info("Start a new session to use these tools, or run /reload mcp to load them into open sessions.")
 
 
 def cmd_mcp_remove(args):
@@ -907,6 +915,10 @@ def _reauth_oauth_server(name: str, server_config: dict, *, flow: str | None = N
     Browser login clears cached state and re-probes. Device login replaces state only after
     approval. Both verify a token landed. Shared by ``login`` and ``reauth``.
     """
+    from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
+    if (elsewhere := run_elsewhere_for_home(get_hermes_home())) is not None:
+        _error(elsewhere.message())  # before the stored tokens are dropped or the entry's server is called
+        return False
     url = server_config.get("url")
     if not url:
         _error(f"Server '{name}' has no URL — not an OAuth-capable server")
@@ -1138,7 +1150,7 @@ def cmd_mcp_configure(args):
     config.setdefault("mcp_servers", {})[name] = server_entry
     save_config(config)
     _success(f"Updated config: {len(chosen)}/{total} tools enabled")
-    _info("Run /reload-mcp for changes to take effect.")
+    _info("Run /reload mcp for changes to take effect.")
 
 
 _MCP_USAGE = (

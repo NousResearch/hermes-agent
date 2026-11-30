@@ -257,6 +257,8 @@ async def refresh_resumed_policy(authority, ref, *, attached=False):
         from storage_user_copy import error_type_name
         reason = (None if isinstance(exc, TransientStoreError) else getattr(exc, 'reason', None)) or error_type_name(exc)
         busy = reason in {'session_busy', 'unknown_execution', 'revision_conflict'}
+        if getattr(exc, 'field', None):
+            reason += f'[{exc.field}]' + (f': {exc.detail}' if exc.detail else '')
         logger.log(logging.INFO if busy else logging.WARNING, 'Session %s keeps its stored policy on resume: %s',
                    ref.session_id, reason)
 
@@ -285,7 +287,7 @@ def drop_session_terminal(authority, ref):
 
 
 async def _publish(authority, ref, moved=False):
-    from gateway.session_local import local_session_info, publish_local_policy
+    from gateway.session_local import publish_local_policy, publish_local_session_info
     if moved:  # before the drain can run a turn on the new binding with the old environment
         try:
             await asyncio.to_thread(drop_session_terminal, authority, ref)
@@ -300,5 +302,4 @@ async def _publish(authority, ref, moved=False):
     # Every viewer already attached adopts the new generation (its next fenced edit would otherwise be
     # refused as stale) and repaints from the refreshed policy, as a reasoning/workspace edit publishes.
     authority._publish_pending(ref)
-    authority.sessions[ref.session_id].event_stream.publish(
-        ref.session_id, local_session_info(authority, ref), event_type='session.info')
+    publish_local_session_info(authority, ref)

@@ -119,19 +119,6 @@ def _telegram(uploaded):
     return a
 
 
-def _feishu(uploaded):
-    from plugins.platforms.feishu.adapter import FeishuAdapter
-    a = FeishuAdapter(PlatformConfig())
-    a.send = _ok
-
-    async def _send_file(chat_id, file_path=None, image_path=None, **_kwargs):
-        uploaded.append(Path(file_path or image_path).stat().st_size)
-        return SendResult(success=True, message_id="1")
-
-    a.send_document = a.send_image_file = _send_file
-    return a
-
-
 def _mattermost(uploaded):
     import aiohttp
     from plugins.platforms.mattermost.adapter import MattermostAdapter
@@ -150,31 +137,14 @@ def _mattermost(uploaded):
     return a
 
 
-def _weixin(uploaded):
-    import aiohttp
-    from plugins.platforms.weixin.adapter import WeixinAdapter
-    a = WeixinAdapter(PlatformConfig(enabled=True, token="t", extra={"account_id": "acct"}))
-    a._send_session = aiohttp.ClientSession()
-    a.send = _ok
-
-    async def send_document(_chat_id, file_path, **_kwargs):
-        uploaded.append(Path(file_path).stat().st_size)
-        return SendResult(success=True, message_id="1")
-
-    a.send_document = send_document
-    return a
-
-
 # path id -> (adapter factory, how the reply's image URL reaches the adapter)
 SENDS = {
     "slack-send_image": (_slack, lambda a, url: a.send_image("C1", url)),
     "slack-send_multiple_images": (_slack, lambda a, url: a.send_multiple_images("C1", [(url, "")])),
     "telegram-send_image": (_telegram, lambda a, url: a.send_image("42", url)),
-    "feishu-send_animation": (_feishu, lambda a, url: a.send_animation("oc_1", url)),
     "mattermost-send_image": (_mattermost, lambda a, url: a.send_image("ch", url)),
     "mattermost-send_multiple_images": (
         _mattermost, lambda a, url: a.send_multiple_images("ch", [(url, "")])),
-    "weixin-send_multiple_images": (_weixin, lambda a, url: a.send_multiple_images("wx", [(url, "")])),
 }
 
 

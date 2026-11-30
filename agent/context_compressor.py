@@ -31,8 +31,10 @@ from agent.auxiliary_client import (
 from agent.context_engine import ContextEngine, sanitize_memory_context
 from agent.context_compressor_durable import DurableStateMixin
 from agent.context_compressor_prellm import PreLlmSkipMixin
-from agent.context_compressor_window import CompactionWindowMixin
-from agent.context_compressor_prune import ProactivePruneMixin
+from agent.context_compressor_window import CompactionWindowMixin, summary_view
+from agent.context_compressor_prune import (
+    ProactivePruneMixin, delegate_stub, stub_arguments, terminal_stub, tool_output_text,
+)
 from agent.context_compressor_summary import SummaryDispatchMixin
 from agent.context_compressor_sampling import SummaryInputSamplingMixin
 from agent.context_compressor_prompt_rules import EPISTEMIC_STANCE_RULE, UNVERIFIED_HYPOTHESES_SECTION, _today_for_prompt
@@ -56,9 +58,8 @@ from session_rules import turns as _turns
 from session_rules.turns import drop_stale_api_content
 from persistence.core.errors import PersistenceError
 from tools.todo_tool import TODO_INJECTION_HEADER
-from session_rules.turns import (
-    _content_text_for_contains, is_compaction_summary_message, user_originated_turn_view,
-)
+from tools.tool_result_storage import strip_archive_list
+from session_rules.turns import _content_text_for_contains, is_compaction_summary_message, user_originated_turn_view
 from session_rules.turns import (
     _BACKGROUND_PROCESS_NOTIFICATION_PREFIX,
     _DB_PERSISTED_MARKER,
@@ -330,6 +331,8 @@ MODEL_ONLY_DISPLAY_METADATA_KEY = "model_only"
 # they don't duplicate live copies in recall; never persisted (unknown column).
 _COMPACTION_TAIL_MARKER = "_compaction_tail"
 PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY = "_proactive_prune_rearm_tokens"
+PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY = "_proactive_prune_cold_credit"
+PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR = {PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY: None, PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY: None}
 
 _NO_USER_TASK_SENTINEL = "None. This session contains no user-authored turns."
 COMPRESSION_CONTINUATION_USER_CONTENT = (
@@ -759,7 +762,21 @@ _PRUNED_TOOL_PLACEHOLDER = "[Old tool output cleared to save context space]"
 
 def _is_summary_stub(content: str) -> bool:
     """True for a ``[tool] ... (N chars)`` summary (a prune-only one may carry the rule) or a lean-tail demotion stub."""
-    return (s := without_skill_safety_rule(content)).startswith("[") and " chars)" in s and len(s) < 400 or is_demoted_stub(s)
+    return (s := without_skill_safety_rule(content)).startswith("[") and (" chars)" in s or " chars result)" in s) and len(s) < 400 or is_demoted_stub(s)
+
+
+def _is_demotable_text(content: Any, min_prune_chars: int) -> bool:
+    """A string tool body the prune may still shorten: not empty, not already a placeholder or stub."""
+    return (
+        isinstance(content, str) and len(content) > min_prune_chars and content != _PRUNED_TOOL_PLACEHOLDER
+        and not content.startswith(("[Duplicate tool output", "[screenshot removed")) and not _is_summary_stub(content)
+    )
+
+
+def _is_protected_skill_row(tool_name: str, tool_args: str, protected_skills: Optional[set[str]]) -> bool:
+    """A skill_view result whose skill (lower-cased) is in ``protected_skills``; None protects nothing."""
+    skill = _json_dict(tool_args).get("name", "") if protected_skills and tool_name == "skill_view" else ""
+    return isinstance(skill, str) and bool(skill) and skill.lower() in protected_skills
 
 
 # Shared floor; the clarify summary cap must stay strictly BELOW it so a preserved
@@ -913,9 +930,9 @@ def _build_recovery_footer(session_id: str, region_len: int) -> str:
         "\n\n" + _LEAN_RECOVERY_HEADING + "\n"
         f"The {region_len} compacted message(s) remain fully preserved in "
         "session history. If you need any detail this summary does not carry "
-        "(exact command output, file contents, error text, earlier "
-        "reasoning), recover it with: "
-        f"session_search(query='<keywords>', session_id='{session_id}') — "
+        "(exact command output, file contents, error text, earlier reasoning), recover it with: "
+        f"session_search(query='<keywords>', session_id='{session_id}', "
+        "role_filter='user,assistant,tool', detail='full') — "
         "do not guess at lost specifics when you can look them up."
     )
 
@@ -1257,11 +1274,15 @@ def _last_assistant_index(messages: list[dict[str, Any]]) -> int:
 
 def _pending_tool_round(messages: list[dict[str, Any]]) -> range:
     """Indices of the tool results the transcript ends with — a round the model has not answered yet; empty when
-    the transcript ends in any other row. /steer rows after the round do not answer it: a steer is delivered
-    after the newest tool result before the next API call, and two can land in one iteration (one when the tool
-    batch ends, one before the request), so every contiguous trailing steer row is skipped."""
+    the round already has an assistant answer.
+
+    The model answers a tool result by emitting the NEXT assistant message, so rows that landed after the round
+    without being one do not settle it: a /steer (delivered after the newest tool result, and two can land in one
+    iteration), a background-process notice delivered as a user row, a prompt queued behind the turn. Those rows
+    are walked over, and the round is reported pending while no assistant row follows it (#137105)."""
     end = len(messages)
-    while end and messages[end - 1].get("display_kind") == STEER_DISPLAY_KIND:
+    # Walk back over the rows appended after the round that are not the model's answer to it.
+    while end and messages[end - 1].get("role") not in ("assistant", "tool"):
         end -= 1
     start = end
     while start > 0 and messages[start - 1].get("role") == "tool":
@@ -1562,10 +1583,7 @@ def _summarize_tool_result(tool_name: str, tool_args: str, tool_content: str) ->
 
 
 def _sum_terminal(name, args, content, content_len, line_count):
-    cmd = _str_arg(args, "command")
-    cmd = cmd if len(cmd) <= 80 else cmd[:77] + "..."
-    exit_code = m.group(1) if (m := re.search(r'"exit_code"\s*:\s*(-?\d+)', content)) else "?"
-    return f"[terminal] ran `{cmd}` -> exit {exit_code}, {line_count} lines output"
+    return terminal_stub(args, content, line_count)
 
 
 def _sum_write_file(name, args, content, content_len, line_count):
@@ -1606,9 +1624,7 @@ def _sum_web_extract(name, args, content, content_len, line_count):
 
 
 def _sum_delegate_task(name, args, content, content_len, line_count):
-    goal = _str_arg(args, "goal")
-    goal = goal if len(goal) <= 60 else goal[:57] + "..."
-    return f"[delegate_task] '{goal}' ({content_len:,} chars result)" + _result_failure_suffix(content)
+    return delegate_stub(args, content, content_len)
 
 
 def _sum_execute_code(name, args, content, content_len, line_count):
@@ -1916,11 +1932,12 @@ def _summarize_tool_result_unguarded(tool_name: str, tool_args: str, tool_conten
     if (refused := _summarize_refused_tool_result(tool_name, args, content)) is not None:
         return refused
     content_len = len(content)
-    line_count = content.count("\n") + 1 if content.strip() else 0
+    output_text = tool_output_text(tool_name, content)
+    line_count = output_text.count("\n") + 1 if output_text.strip() else 0
     summarizer = _TOOL_RESULT_SUMMARIZERS.get(tool_name)
     if summarizer is not None:
         return summarizer(tool_name, args, content, content_len, line_count)
-    first_arg = "".join(f" {k}={str(v)[:40]}" for k, v in list(args.items())[:2])
+    first_arg = stub_arguments(args)
     return f"[{tool_name}]{first_arg} ({content_len:,} chars result)" + _result_failure_suffix(content)
 
 
@@ -2280,15 +2297,13 @@ class ContextCompressor(
                 self._persist_consecutive_overload_aborts()
 
     def _load_proactive_prune_rearm_tokens(self) -> None:
-        """Restore the cache-boundary runway for a resumed durable session."""
-        self._load_durable(
-            "_proactive_prune_rearm_tokens", "get_session_model_config_value", "proactive prune runway",
-            int, 0, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY, 0,
-        )
+        """Restore the cache-boundary runway and the cold-prune credit for a resumed durable session."""
+        for key in (PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY):  # attr == key
+            self._load_durable(key, "get_session_model_config_value", "proactive prune runway", int, 0, key, 0)
 
     def _clear_durable_proactive_prune_rearm(self) -> None:
-        """Best-effort removal of the persisted prune-runway key; transcript untouched."""
-        self._durable_write("patch_session_model_config", "proactive prune runway clear", {PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY: None})
+        """Best-effort removal of the persisted prune-runway keys; transcript untouched."""
+        self._durable_write("patch_session_model_config", "proactive prune runway clear", dict(PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR))
 
     def _persist_fallback_compression_streak(self) -> None:
         self._durable_write("set_compression_fallback_streak", "compression fallback streak", self._fallback_compression_streak)
@@ -2699,8 +2714,8 @@ class ContextCompressor(
         self.proactive_prune_min_result_chars = max(_PRUNE_MIN_CHARS, int(proactive_prune_min_result_chars or 8000))
         # Every commit breaks the prompt-cache prefix; require a meaningful reclaim batch so fires are episodic.
         self.proactive_prune_min_reclaim_tokens = max(0, int(proactive_prune_min_reclaim_tokens or 0))
-        # A committed prune is a cache boundary: rearm only after the prompt regrows the reclaimed tokens.
-        self._proactive_prune_rearm_tokens: int = 0
+        # Rearm after a committed prune only once the prompt regrows; cold prunes credit the next warm gate.
+        self._proactive_prune_rearm_tokens = self._proactive_prune_cold_credit = 0
         # Dedup key for the over-threshold "reclamation no-oped" warning
         # (#101889) so a tool loop riding above the threshold warns once per
         # distinct reason + rearm snapshot instead of every iteration.
@@ -3056,17 +3071,11 @@ class ContextCompressor(
             if new_msg is not None:
                 result[idx] = new_msg
             return new_msg is not None
-        if (
-            not isinstance(content, str) or not content or content == _PRUNED_TOOL_PLACEHOLDER
-            or content.startswith(("[Duplicate tool output", "[screenshot removed"))
-            or _is_summary_stub(content) or len(content) <= min_prune_chars
-        ):
+        if not _is_demotable_text(content, min_prune_chars):
             return False
         tool_name, tool_args = call_id_to_tool.get(msg.get("tool_call_id", ""), ("unknown", ""))
-        if protected_skills and tool_name == "skill_view":
-            _skill = _json_dict(tool_args).get("name", "")
-            if isinstance(_skill, str) and _skill.lower() in protected_skills:
-                return False
+        if _is_protected_skill_row(tool_name, tool_args, protected_skills):
+            return False
         result[idx] = {**msg, "content": _summarize_tool_result(tool_name, tool_args, content)}
         return True
 
@@ -3079,67 +3088,6 @@ class ContextCompressor(
         if ctx > 0:
             ceiling = min(ceiling, int(ctx * TAIL_MAX_CONTEXT_FRACTION))
         return max(ceiling, token_budget)
-
-    def _pressure_demote_tail(
-        self, result: list[dict[str, Any]], prune_boundary: int, protect_tail_tokens: int,
-        call_id_to_tool: dict[str, tuple[str, str]], min_prune_chars: int, spared: range,
-    ) -> int:
-        """Pass 4: demote tool-result bodies inside the protected tail when it alone exceeds the soft
-        budget (#61932). Keeps a short recent floor and the ``spared`` pending tool round verbatim; overrides
-        the skill guard (else the dead-end recurs). Tool-call arguments stay byte-exact. Returns the number of
-        tool results demoted."""
-        soft_ceiling = self._tail_soft_ceiling(protect_tail_tokens)
-        demote_end = len(result) - min(_PRESSURE_KEEP_RECENT_MESSAGES, len(result))
-        start = max(0, prune_boundary)
-
-        def _protected_region_tokens() -> int:
-            return sum(_estimate_msg_budget_tokens(result[i]) for i in range(start, len(result)))
-
-        demoted = 0
-
-        def _shrink_at(i: int) -> None:
-            nonlocal demoted
-            if i in spared:
-                return
-            if self._demote_tool_result_at(result, i, call_id_to_tool, min_prune_chars):
-                demoted += 1
-
-        if demote_end <= prune_boundary or _protected_region_tokens() <= soft_ceiling:
-            return 0
-        for i in range(start, demote_end):
-            _shrink_at(i)
-            if _protected_region_tokens() <= soft_ceiling:
-                break
-        # If the recent floor is still dominated by huge tool bodies, demote all but the newest.
-        if _protected_region_tokens() > soft_ceiling:
-            last_tool_idx = next((i for i in range(len(result) - 1, -1, -1) if result[i].get("role") == "tool"), None)
-            for i in (i for i in range(start, len(result)) if i != last_tool_idx):
-                _shrink_at(i)
-            # Last resort, unless it is the spared pending round: the newest body may exceed the soft budget
-            # alone (one 200KB read); summarize it.
-            if (
-                last_tool_idx is not None and last_tool_idx not in spared and last_tool_idx >= prune_boundary
-                and _protected_region_tokens() > soft_ceiling
-            ) and self._demote_tool_result_at(result, last_tool_idx, call_id_to_tool, min_prune_chars):
-                demoted += 1
-        if demoted and not self.quiet_mode:
-            logger.info(
-                "Pre-compression pressure demotion: reclaimed protected-tail tool output (%d change(s); "
-                "protected region now ~%s tokens, soft ceiling %s)",
-                demoted, f"{_protected_region_tokens():,}", f"{soft_ceiling:,}",
-            )
-        return demoted
-
-    def _spared_pending_tool_round(self, messages: list[dict[str, Any]]) -> range:
-        """Return the pending round, owning assistant(tool_calls) row included, only when it fits the input window's
-        hard share. The call's args are part of the unread round: the model reads its result next to them."""
-        pending = _pending_tool_round(messages)
-        if pending and pending.start > 0 and messages[pending.start - 1].get("tool_calls"):
-            pending = range(pending.start - 1, pending.stop)
-        input_window = self._effective_input_window(
-            getattr(self, "context_length", 0) or 0, getattr(self, "max_tokens", None))
-        hard_share = int(input_window * TAIL_MAX_CONTEXT_FRACTION)
-        return pending if sum(_estimate_msg_budget_tokens(messages[i]) for i in pending) <= hard_share else range(0)
 
     def _prune_old_tool_results(
         self, messages: list[dict[str, Any]], protect_tail_count: int,
@@ -3166,9 +3114,12 @@ class ContextCompressor(
         protected_skills = _collect_protected_skill_names(result, prune_boundary)
         # Pass 2: summarize old tool results. Tool-call arguments are canonical execution
         # records and are never rewritten; summary input is bounded separately by
-        # _render_tool_call_for_summary().
+        # _render_tool_call_for_summary(). An unread round too big to spare can straddle the boundary: its
+        # rows before it keep the same head/tail excerpt the pressure pass gives the rest (#137105).
+        unread = _pending_tool_round(result)
         pruned += sum(
-            self._demote_tool_result_at(result, i, call_id_to_tool, min_prune_chars, protected_skills)
+            (self._demote_unread_at if i in unread else self._demote_tool_result_at)(
+                result, i, call_id_to_tool, min_prune_chars, protected_skills)
             for i in range(max(0, prune_boundary))
         )
         # Pass 3: retire image payloads inside the protected tail; re-sent embeds otherwise make
@@ -3190,7 +3141,7 @@ class ContextCompressor(
         otherwise an identical lockout after a full compaction (rearm back
         at 0) would be silent (#101889).
         """
-        self._proactive_prune_rearm_tokens = 0
+        self._proactive_prune_rearm_tokens = self._proactive_prune_cold_credit = 0
         self._last_reclaim_block_warn = None
 
     def _billed_basis_over_threshold(self, current_tokens: int | None) -> bool:
@@ -4117,8 +4068,8 @@ Write only the summary body. Do not include any preamble or prefix."""
         # len(messages)+1 when head_end >= n) cannot trigger IndexError. (#75588)
         start = max(0, min(start, n))
         end = max(start, min(end, n))
-        return [
-            (idx, cls._strip_summary_prefix(_content_text_for_contains(messages[idx].get("content"))))
+        return [  # an earlier archive list is not summary text: it must not seed the next summarizer
+            (idx, strip_archive_list(cls._strip_summary_prefix(_content_text_for_contains(messages[idx].get("content")))))
             for idx in range(start, end) if cls._is_context_summary_message(messages[idx])
         ]
 
@@ -5083,12 +5034,10 @@ Write only the summary body. Do not include any preamble or prefix."""
             messages, compress_start, fresh=bool(force or focus_topic or bypass_cooldown),
             provider_context=bool(memory_context.strip()),
         )
-        if prepared:
-            compress_end = prepared.compress_end
+        compress_end = prepared.compress_end if prepared is not None else compress_end
+        # Summarize first, archive after: the summarizer reads the ORIGINAL rows; _commit_window writes later.
+        plan, messages = messages, summary_view(messages, canonical_messages, compress_start, compress_end)
         turns_to_summarize = messages[compress_start:compress_end]
-        # Lean mode demotes stale tail tool results before summary generation so stubs exist even if it aborts.
-        if getattr(self, "tail_mode", "lean") == "lean":
-            messages = self._demote_stale_tail_tools(messages, compress_end)
         scan = self._scan_window_handoffs(messages, compress_start, compress_end, turns_to_summarize)
         turns_to_summarize = scan.turns_to_summarize
         self._record_compression_regions(
@@ -5136,8 +5085,9 @@ Write only the summary body. Do not include any preamble or prefix."""
             summary = self._fallback_summary_for_window(
                 telemetry, turns_to_summarize, compress_end - compress_start, feasibility_skip,
             )
-        # Phase 4: Assemble compressed message list
-        compressed = self._assemble_compressed(messages, compress_start, compress_end, scan, summary)
+        # Phase 4: the summary exists, so archive what the compaction drops or shortens, then assemble.
+        messages, pruned_count = self._commit_window(canonical_messages, plan, pruned_count, compress_start, compress_end)
+        compressed = self._assemble_with_archive_list(messages, compress_start, compress_end, scan, summary)
         return self._finalize_compressed(compressed, canonical_messages, n_messages, spare_pending_images, pruned_count)
 
     def _assemble_compressed(

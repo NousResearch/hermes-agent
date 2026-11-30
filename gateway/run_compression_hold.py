@@ -28,18 +28,29 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
     displaced the turn during the wait (the caller drops it), True to start the turn."""
     if not await runner._session_has_compression_in_flight(session_key):
         return True
-    budget = await asyncio.to_thread(runner._hygiene_turn_hold_budget)
     started = time.monotonic()
+    budget = await asyncio.to_thread(runner._hygiene_turn_hold_budget)
     logger.info(
         "Holding new turn for session %s up to %.1fs: a context compression is still committing",
         session_key, budget,
     )
-    while time.monotonic() - started < budget:
-        await asyncio.sleep(min(_POLL_SECONDS, max(budget - (time.monotonic() - started), 0.005)))
+
+    def _left() -> float:
+        return budget - (time.monotonic() - started)
+
+    while _left() > 0:
+        await asyncio.sleep(min(_POLL_SECONDS, max(_left(), 0.0)))
         if not runner._is_session_run_current(session_key, run_generation):
             logger.info("Held turn for session %s was displaced (stop/new) during compression", session_key)
             return False
-        if not await runner._session_has_compression_in_flight(session_key):
+        if _left() <= 0:
+            break
+        try:
+            # One deadline for the whole hold: a slow store read must not stretch it.
+            held = await asyncio.wait_for(runner._session_has_compression_in_flight(session_key), _left())
+        except TimeoutError:
+            break
+        if not held:
             logger.info(
                 "Compression for session %s finished after %.1fs; starting the held turn",
                 session_key, time.monotonic() - started,

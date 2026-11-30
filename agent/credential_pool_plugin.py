@@ -126,7 +126,10 @@ def plugin_row_is_expiring(entry: PooledCredential) -> bool:
     The token endpoint's ``expires_in`` is the only clock: many providers issue opaque bearers (Google's
     ``ya29.*``) with no JWT ``exp`` to decode, so without this a long session sends the dead bearer.
     """
-    return entry.expires_at_ms is not None and int(entry.expires_at_ms) <= int(time.time() * 1000) + _EXPIRY_SKEW_MS
+    try:
+        return entry.expires_at_ms is not None and int(entry.expires_at_ms) <= int(time.time() * 1000) + _EXPIRY_SKEW_MS
+    except (TypeError, ValueError):  # an unreadable stamp: renew (which rewrites it) rather than trust the bearer
+        return True
 
 
 def apply_plugin_refresh_result(entry: PooledCredential, result: Any) -> PooledCredential:

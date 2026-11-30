@@ -465,3 +465,14 @@ def test_a_refresh_only_codex_store_sync_posts_the_new_grant_instead_of_adopting
     pool.try_refresh_matching(api_key_hint="stale-bearer", credential_id="cx-1")
 
     assert codex_endpoint == ["cx-1-rt-store"]
+
+
+def test_a_malformed_expiry_on_a_peer_rotated_row_is_renewed_not_raised(endpoint, fake_pool_store):
+    pool = CredentialPool("anthropic", [_row("claude-3")])
+    fake_pool_store["anthropic"] = [replace(_row("claude-3", access="claude-3-at-1", refresh="claude-3-rt-1"),
+                                            expires_at_ms="malformed").to_dict()]
+
+    got = pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3")
+
+    assert endpoint.posts == ["claude-3-rt-1"]
+    assert got.access_token == "claude-3-at-2"

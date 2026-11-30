@@ -8,6 +8,7 @@ from agent.credential_pool_errors import _normalize_error_context, redact_error_
 from agent.credential_pool_selection import CredentialPoolSelectionMixin, seen_in_store
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
 
+import contextlib
 import logging
 import os
 import threading
@@ -1153,8 +1154,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # Permanent OAuth failures become STATUS_DEAD, not STATUS_EXHAUSTED:
         # otherwise a revoked credential re-enters rotation every hour and
         # fails immediately until the user removes it (#32849); a row whose
-        # refresh grant just went DEAD stays DEAD on the 401 that follows. A ``bench`` row's grant just
-        # minted tokens, so its reason (Codex ``token_invalidated``) names the access token, not the grant.
+        # refresh grant just went DEAD stays DEAD on the 401 that follows. A ``bench`` row hit the refresh cap
+        # on a live grant, so its reason (Codex ``token_invalidated``) names the access token, not the grant.
         terminal = entry.last_status == STATUS_DEAD or (
             not bench and self._is_terminal_auth_failure(status_code, normalized_error))
         # Carry the classifier's verdict so the cooldown is sized by what
@@ -1473,24 +1474,22 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     return synced
                 return self._refresh_entry_impl(synced, force=force) if allow_post else None
             synced = self._sync_entry_from_pool_store(entry)
-            if self.provider == "anthropic" and synced.source == "claude_code":
-                # claude_code entries are NOT profile-owned: the refresh token lives in one shared
-                # ~/.claude/.credentials.json (or Keychain) every profile reads. The profile-scoped lock above
-                # only covers THIS profile's auth.json, so take the dedicated shared-file lock (inner, per the
-                # ordering invariant on ``_auth_store_lock``) and re-read that authoritative file before any
-                # adopt-and-return shortcut fires. The official ``claude`` CLI rotating out-of-band is handled
-                # by the sync-and-retry-once fallback in ``_recover_failed_refresh``.
-                with self._claude_code_credentials_lock():
+            # claude_code entries are NOT profile-owned: the refresh token lives in one shared
+            # ~/.claude/.credentials.json (or Keychain) every profile reads. The profile-scoped lock above
+            # only covers THIS profile's auth.json, so take the dedicated shared-file lock (inner, per the
+            # ordering invariant on ``_auth_store_lock``) and re-read that authoritative file before any
+            # adopt-and-return shortcut fires. The official ``claude`` CLI rotating out-of-band is handled
+            # by the sync-and-retry-once fallback in ``_recover_failed_refresh``.
+            claude_code = self.provider == "anthropic" and synced.source == "claude_code"
+            with self._claude_code_credentials_lock() if claude_code else contextlib.nullcontext():
+                if claude_code:
                     synced = self._sync_anthropic_entry_from_credentials_file(synced)
-                    if synced.refresh_token != entry.refresh_token:
-                        return synced
-                    return self._refresh_entry_impl(synced, force=force) if allow_post else None
-            # Judge the bearer the 401'd request sent, not this row's copy: re-POSTing revokes a sibling (#138337).
-            rotated = (synced.runtime_api_key not in ("", failed_key) and not self._entry_needs_refresh(synced)
-                       if failed_key else synced.access_token != entry.access_token)
-            if rotated or synced.refresh_token != entry.refresh_token:
-                return synced
-            return self._refresh_entry_impl(synced, force=force) if allow_post else None
+                # Judge the bearer the 401'd request sent: a sibling may have rotated the row (no re-POST).
+                usable = synced.runtime_api_key not in ("", failed_key) and not self._entry_needs_refresh(synced)
+                rotated = usable if failed_key else not claude_code and synced.access_token != entry.access_token
+                if rotated or synced.refresh_token != entry.refresh_token:
+                    return synced
+                return self._refresh_entry_impl(synced, force=force) if allow_post else None
 
     def _claude_code_credentials_lock(self):
         """Cross-process lock keyed to the shared claude_code credentials file.

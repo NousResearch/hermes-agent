@@ -32,19 +32,16 @@ export function buildBundlePlan({ releaseDir, name, version, fileVersion }) {
   const arm64 = path.join(releaseDir, `${name}-${fileVersion}-win-arm64.msix`)
   return [
     {
-      kind: 'universal',
       out: path.join(releaseDir, `${name}-${version}-win.msixbundle`),
       inputs: [x64, arm64],
       stagingDir: path.join(releaseDir, '__bundle-staging-universal'),
     },
     {
-      kind: 'x64',
       out: path.join(releaseDir, `${name}-${fileVersion}-win-x64.msixbundle`),
       inputs: [x64],
       stagingDir: path.join(releaseDir, '__bundle-staging-x64'),
     },
     {
-      kind: 'arm64',
       out: path.join(releaseDir, `${name}-${fileVersion}-win-arm64.msixbundle`),
       inputs: [arm64],
       stagingDir: path.join(releaseDir, '__bundle-staging-arm64'),

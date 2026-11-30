@@ -191,3 +191,98 @@ def test_websocket_close_prepares_profile_policy_off_loop(profile_home, monkeypa
 
     asyncio.run(drive_close())
     assert read_started.is_set(), "test did not enter the profile policy reader"
+
+
+def test_handoff_watcher_reads_the_launch_scope_off_the_loop(monkeypatch):
+    """The reported stack (#144883): every ``_handoff_watcher`` tick enters the launch profile's scope
+    once multiplexing is on, and building it reads the launch ``.env``. That read must run in a worker
+    while the loop keeps serving callbacks; the body still sees the launch profile's terminal policy."""
+    import types
+
+    from agent import secret_scope
+    from gateway import run
+    from hermes_constants import get_process_hermes_home
+    from tui_gateway.launch_profile_policy import activate_multi_profile_hosting
+
+    launch_env = get_process_hermes_home() / ".env"
+    launch_env.parent.mkdir(parents=True, exist_ok=True)
+    launch_env.write_text("LAUNCH_TOKEN=x\n", encoding="utf-8")
+    (launch_env.parent / "config.yaml").write_text("terminal:\n  timeout: 77\n", encoding="utf-8")
+    activate_multi_profile_hosting()
+    real_load = secret_scope.load_env_file
+    reads: list[tuple[bool, bool]] = []
+    seen: list[object] = []
+    loop_holder: dict[str, asyncio.AbstractEventLoop] = {}
+
+    def stalled_load(path, *args, **kwargs):
+        if path == launch_env:
+            ran = threading.Event()
+            loop_holder["loop"].call_soon_threadsafe(ran.set)  # runs only if the loop is free
+            reads.append((threading.current_thread() is threading.main_thread(), ran.wait(2.0)))
+        return real_load(path, *args, **kwargs)
+
+    monkeypatch.setattr(secret_scope, "load_env_file", stalled_load)
+    monkeypatch.setattr(run, "_handoff_watch_scopes", lambda _runner: [(None, None)])
+
+    async def no_sleep(_seconds):
+        return None
+
+    class _Coordination:
+        async def list_pending_handoffs(self):
+            seen.append((get_terminal_scope() or {}).get("TERMINAL_TIMEOUT"))
+            return []
+
+    states = iter([True, False])
+    runner = types.SimpleNamespace(
+        persistence=types.SimpleNamespace(aio=types.SimpleNamespace(coordination=_Coordination())),
+        _run_in_executor_with_context=asyncio.to_thread,
+    )
+
+    class _Running:
+        def __bool__(self):
+            return next(states, False)
+
+    runner._running = _Running()
+
+    async def process_handoff(row, profile_name=None):
+        return None
+
+    runner._process_handoff = process_handoff
+
+    async def drive():
+        loop_holder["loop"] = asyncio.get_running_loop()
+        monkeypatch.setattr(run.asyncio, "sleep", no_sleep)
+        await asyncio.wait_for(run.GatewayRunner._handoff_watcher(runner, interval=0.0), timeout=10)
+
+    asyncio.run(drive())
+
+    assert reads, "the watcher never built the launch scope"
+    assert all(not on_loop and loop_ran for on_loop, loop_ran in reads), (
+        f"launch .env was read on the event loop thread (on_loop, loop_ran) = {reads}")
+    assert seen == ["77"], "the tick did not see the launch profile's terminal policy"
+
+
+def test_async_routed_scope_builds_the_policy_under_the_routed_profile(profile_home, tmp_path, monkeypatch):
+    """Moving the build off the loop must keep ``bind_state``'s rule: the terminal policy is built
+    under the TARGET profile's home and secrets, so a managed ``${VAR}`` in ``terminal:`` resolves
+    against the routed profile, never the caller's environment."""
+    from gateway import run
+    from hermes_cli import managed_scope
+
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text("terminal:\n  ssh_host: ${SSH_TARGET}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    monkeypatch.setenv("SSH_TARGET", "launch-host")
+    managed_scope.invalidate_managed_cache()
+    with (profile_home / ".env").open("a", encoding="utf-8") as f:
+        f.write("SSH_TARGET=routed-host\n")
+
+    async def body():
+        async with run._async_profile_runtime_scope(profile_home):
+            return (get_terminal_scope() or {}).get("TERMINAL_SSH_HOST")
+
+    try:
+        assert asyncio.run(body()) == "routed-host"
+    finally:
+        managed_scope.invalidate_managed_cache()

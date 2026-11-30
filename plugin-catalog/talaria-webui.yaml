@@ -6,7 +6,7 @@ description: "Extends Hermes Agent API capabilities to deliver a richer chat int
 maintainer: liamsmith86
 tier: community
 category: web
-requires_hermes: '>=0.23.5'
+requires_hermes: ">=0.23.5"
 docs_url: https://github.com/liamsmith86/talaria-webui/tree/2b413412f959449c8e47174841c39ece43218fb5/src/talaria/hermes_plugin
 version: "1.7.0"
 image: https://raw.githubusercontent.com/liamsmith86/talaria-webui/2b413412f959449c8e47174841c39ece43218fb5/.github/assets/social-preview.jpg

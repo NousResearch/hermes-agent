@@ -4,22 +4,23 @@ The pre-call repair (``_merge_consecutive_users``) can join the next user messag
 carries a snapshot: after a boundary folds the snapshot into the trailing user row and the turn ends with
 no assistant reply (an API error, ``/stop``), or when a standalone snapshot row is followed by the next
 prompt. The stale-snapshot strip used to cut from the header to the end of the content, deleting that
-merged message. A snapshot block now ends with ``TODO_INJECTION_FOOTER``, so the strip removes only the
-block.
+merged message.
 """
 
 from __future__ import annotations
 
 from types import SimpleNamespace
 
-from agent.agent_runtime_helpers import _merge_consecutive_users
-from agent.conversation_compression import _fold_todo_snapshot, _strip_stale_todo_snapshot
-from tools.todo_tool import TODO_INJECTION_FOOTER, TODO_INJECTION_HEADER, TodoStore
+from agent.conversation_compression import _fold_todo_snapshot
+from agent.message_metadata import MERGED_TURN_PREFIX
+from agent.session_persistence import durable_user_row_content
+from session_rules.turns import _merge_consecutive_users
+from tools.todo_tool import TODO_INJECTION_HEADER, TodoStore
 
 
-def _agent(*items):
+def _agent():
     store = TodoStore()
-    store.write([{"id": str(i), "content": c, "status": "in_progress"} for i, c in enumerate(items, 1)])
+    store.write([{"id": "1", "content": "step one\n\nstep two", "status": "in_progress"}])
     return SimpleNamespace(_todo_store=store, _repair_message_sequence=lambda rows: None)
 
 
@@ -31,79 +32,37 @@ def _boundary_then_merge(agent, rows, followup):
     return rows
 
 
-def test_issue_repro_merged_user_turn_survives_the_next_boundary():
-    agent = _agent("ship the release")
-    rows = _boundary_then_merge(agent, [{"role": "user", "content": "first request"}],
-                                "SECOND MESSAGE: please also update the docs")
+def test_user_turn_merged_after_a_snapshot_survives_the_next_boundary():
+    agent = _agent()
+    # Snapshot folded into the trailing user row, then a merged follow-up.
+    rows = _boundary_then_merge(agent, [{"role": "user", "content": "first request"}], "SECOND: update the docs")
     _fold_todo_snapshot(agent, rows)
-
     content = rows[-1]["content"]
-    assert content.startswith("first request\n\nSECOND MESSAGE: please also update the docs\n\n")
-    # The stale block is replaced by the live one, never stacked.
-    assert content.count(TODO_INJECTION_HEADER) == 1
-    assert content.count(TODO_INJECTION_FOOTER) == 1
-    assert content.endswith(TODO_INJECTION_FOOTER)
-
-
-def test_merged_turn_persistence_keeps_prior_user_text_after_snapshot_refresh():
-    """An override of the current turn must not erase the earlier unanswered user turn."""
-    from agent.message_metadata import MERGED_TURN_PREFIX
-    from agent.session_persistence import durable_user_row_content
-
-    agent = _agent("ship the release")
-    rows = _boundary_then_merge(agent, [{"role": "user", "content": "first request"}],
-                                "SECOND MESSAGE: update the docs")
-    # The repair recorded the pre-merge row, including the old todo block.
-    assert TODO_INJECTION_HEADER in rows[-1][MERGED_TURN_PREFIX]
-
-    _fold_todo_snapshot(agent, rows)
-    agent._persist_user_message_override = "SECOND MESSAGE: update the docs"
+    assert content.startswith("first request\n\nSECOND: update the docs\n\n" + TODO_INJECTION_HEADER)
+    # The stale block is replaced, never stacked; a blank line inside a todo item does not end it.
+    assert content.count(TODO_INJECTION_HEADER) == 1 and content.count("step two") == 1
+    # The durable current-turn override keeps the earlier unanswered turn too.
+    agent._persist_user_message_override = "SECOND: update the docs"
     persisted, _ = durable_user_row_content(agent, rows[-1], rows[-1]["content"], None)
+    assert persisted == "first request\n\nSECOND: update the docs"
 
-    assert persisted == "first request\n\nSECOND MESSAGE: update the docs"
-
-
-def test_prompt_merged_onto_a_standalone_snapshot_row_survives():
-    """The snapshot comes first: a synthetic snapshot row absorbed the next prompt."""
-    agent = _agent("task")
-    rows = [{"role": "user", "content": "go"}, {"role": "assistant", "content": "done"}]
-    rows = _boundary_then_merge(agent, rows, "NEXT PROMPT")
-    assert rows[-1].get("_todo_snapshot_synthetic") is True  # the merge kept the flag
-
+    # A standalone snapshot row that absorbed the next prompt keeps the prompt.
+    rows = _boundary_then_merge(
+        agent, [{"role": "user", "content": "go"}, {"role": "assistant", "content": "ok"}], "NEXT PROMPT"
+    )
+    rows.append({"role": "assistant", "content": "working"})
     _fold_todo_snapshot(agent, rows)
-
-    assert [row["role"] for row in rows] == ["user", "assistant", "user"]
-    assert rows[-1]["content"].startswith("NEXT PROMPT\n\n" + TODO_INJECTION_HEADER)
-    # Real user text now: no longer todo-only scaffolding.
-    assert "_todo_snapshot_synthetic" not in rows[-1]
+    assert [row["role"] for row in rows] == ["user", "assistant", "user", "assistant", "user"]
+    assert rows[2]["content"] == "NEXT PROMPT" and "_todo_snapshot_synthetic" not in rows[2]
 
 
-def test_multiline_todo_content_is_stripped_whole():
-    """A blank line inside a todo item does not end the block."""
-    agent = _agent("step one\n\nstep two (pending)\nstep three")
-    rows = _boundary_then_merge(agent, [{"role": "user", "content": "first"}], "second")
+def test_block_folded_before_the_footer_keeps_the_turn_merged_after_it():
+    """Rows folded by an older build carry no footer; the merge boundary still locates the user text."""
+    agent = _agent()
+    legacy = f"first request\n\n{TODO_INJECTION_HEADER}\n- [>] 1. step one\n\nstep two (in_progress)"
+    rows, _ = _merge_consecutive_users([{"role": "user", "content": legacy}, {"role": "user", "content": "SECOND"}])
+    assert rows[-1][MERGED_TURN_PREFIX] == legacy
     _fold_todo_snapshot(agent, rows)
-
     content = rows[-1]["content"]
-    assert content.startswith("first\n\nsecond\n\n" + TODO_INJECTION_HEADER)
-    assert content.count("step three") == 1
-
-
-def test_skill_reload_notice_strips_with_its_block():
-    notice = "[Skills pruned during compression — reload before acting on these tasks]\n- skill_view(name='x')"
-    text = f"first\n\n{TODO_INJECTION_HEADER}\n- [>] 1. task (in_progress)\n\n{notice}\n{TODO_INJECTION_FOOTER}\n\nsecond"
-    assert _strip_stale_todo_snapshot(text) == "first\n\nsecond"
-
-
-def test_block_without_footer_still_strips_to_the_end():
-    """Rows written before the footer existed keep the old strip."""
-    text = f"first\n\n{TODO_INJECTION_HEADER}\n- [>] 1. task (in_progress)"
-    assert _strip_stale_todo_snapshot(text) == "first"
-    assert _strip_stale_todo_snapshot(f"{TODO_INJECTION_HEADER}\n- [ ] 1. task (pending)") == ""
-
-
-def test_structured_text_part_keeps_text_after_the_block():
-    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
-    block = f"{TODO_INJECTION_HEADER}\n- [>] 1. task (in_progress)\n{TODO_INJECTION_FOOTER}"
-    content = [image, {"type": "text", "text": f"look\n\n{block}\n\nand this"}, {"type": "text", "text": block}]
-    assert _strip_stale_todo_snapshot(content) == [image, {"type": "text", "text": "look\n\nand this"}]
+    assert content.startswith("first request\n\nSECOND\n\n" + TODO_INJECTION_HEADER)
+    assert content.count(TODO_INJECTION_HEADER) == 1

@@ -14,7 +14,7 @@ import logging
 from typing import Any, Optional, Sequence, cast
 
 from gateway.session import SessionEntry
-from gateway.session_lifecycle import chat_owned
+from gateway.session_lifecycle import chat_owned, is_delegate_child_row
 from persistence import STORE_FAILURES
 
 
@@ -152,13 +152,12 @@ class GatewayNotificationOwnershipMixin:
             if row.ended_at and row.end_reason in _USER_BOUNDARY_END_REASONS:
                 return "terminal", session_id, row
             config = row.model_config
-            if session_id == current_session_id:
-                # A route still naming a subagent row no chat owns is a stale capture: the turn's route self-heal
-                # moves off it (is_delegate_child_row) and drops this completion, so it must not be acked here.
-                # A walkable _delegate_from keeps deliver: the turn heals the route and climbs to the parent.
-                stale = (row.created_source == "subagent" and not chat_owned(config)
-                         and not _delegate_parent(config))
-                return ("terminal" if stale else "deliver"), session_id, row
+            # A route still naming a subagent row no chat owns is a stale capture: the turn's route self-heal
+            # (is_delegate_child_row) moves off it before resolving, so judge it as the turn will, by the walk
+            # below (a marker climbs to a parent that must exist and be open; markerless rows are terminal).
+            if session_id == current_session_id and not is_delegate_child_row(
+                    {"model_config": config, "created_source": row.created_source}):
+                return "deliver", session_id, row
             # A hop compressed into the current route is its conversation (a resumed delegate run), as
             # admission rules: climbing past it would reach the parent the run was spawned from.
             if current_session_id and row.end_reason == "compression":

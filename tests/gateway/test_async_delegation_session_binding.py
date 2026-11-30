@@ -581,8 +581,9 @@ async def test_delegate_completion_preserves_real_route_ownership(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("config, delivered_to", [
-    ({}, None), ({"_delegate_from": ""}, None), ({"_chat_adopted": True}, "worker"), ("marked", "parent"),
-], ids=["markerless", "blank_marker", "adopted", "marked"])
+    ({}, None), ({"_delegate_from": ""}, None), ({"_delegate_from": "gone-parent"}, None),
+    ({"_chat_adopted": True}, "worker"), ("marked", "parent"),
+], ids=["markerless", "blank_marker", "missing_parent", "adopted", "marked"])
 async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
     tmp_path, request, private_db_probe_cleanup, config, delivered_to,
 ):

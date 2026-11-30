@@ -32,15 +32,14 @@ from agent.context_compressor_summary import accepts_keyword_argument
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
 from agent.conversation_compression_codex import _compress_context_via_codex_app_server
 from agent.conversation_compression_deadline import resolve_context_compression_timeouts
-from agent.conversation_compression_scaffolding import _SYNTHETIC_USER_FLAGS, _message_text, is_user_role_scaffolding
+from agent.conversation_compression_scaffolding import (
+    _SYNTHETIC_USER_FLAGS, _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row,
+    _todo_snapshot_is_only_content, close_todo_snapshot, is_user_role_scaffolding,
+    strip_stale_todo_snapshot_from_merge_prefix,
+)
 from agent.conversation_compression_telemetry import (
     _emit_aborted_attempt_telemetry, _emit_blocked_attempt_telemetry, _emit_bypassed_attempt_telemetry,
     _emit_compression_attempt_telemetry, _record_committed_attempt_effect, _snapshot_compression_effect_input,
-)
-from agent.conversation_compression_todo import (
-    _strip_stale_todo_snapshot,
-    _strip_stale_todo_snapshot_from_row,
-    _todo_snapshot_is_only_content,
 )
 from agent.memory_provider import PRE_COMPRESS_CHECKPOINT_API_VERSION
 from storage_user_copy import error_type_name
@@ -2946,13 +2945,7 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
                     # assistant rows, so use the normal replay repair to keep metadata consistent.
                     agent._repair_message_sequence(compressed)
             else:
-                # A consecutive-user merge recorded the pre-merge content for durable
-                # persistence. Strip this stale snapshot from its prefix as well;
-                # otherwise the current-turn override drops the earlier user turn.
-                from agent.message_metadata import MERGED_TURN_PREFIX
-                _merged_prefix = _todo_message.get(MERGED_TURN_PREFIX)
-                if isinstance(_merged_prefix, str):
-                    _todo_message[MERGED_TURN_PREFIX] = _strip_stale_todo_snapshot(_merged_prefix)
+                strip_stale_todo_snapshot_from_merge_prefix(_todo_message)
                 _replace_message_content(_todo_message, _todo_stripped)
                 # No longer todo-only scaffolding; other synthetic flags stay authoritative and
                 # _is_real_user_message() recomputes provenance from content + flags.
@@ -2969,8 +2962,7 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
         if _reload_notice:
             todo_snapshot = f"{todo_snapshot}\n\n{_reload_notice}"
         # Closes the block, so the next strip keeps a user turn merged after it (#137652).
-        from tools.todo_tool import TODO_INJECTION_FOOTER
-        todo_snapshot = f"{todo_snapshot}\n{TODO_INJECTION_FOOTER}"
+        todo_snapshot = close_todo_snapshot(todo_snapshot)
         # Fold the snapshot into a trailing REAL user msg (no synthetic user/user pair);
         # strip old snapshots first. Scaffolding tails must not absorb it (provenance).
         # Any snapshot merged at an earlier boundary is stripped first so repeated compactions refresh

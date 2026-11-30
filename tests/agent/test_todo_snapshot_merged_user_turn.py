@@ -20,7 +20,9 @@ from tools.todo_tool import TODO_INJECTION_HEADER, TodoStore
 
 def _agent():
     store = TodoStore()
-    store.write([{"id": "1", "content": "step one\n\nstep two", "status": "in_progress"}])
+    # A blank line and the footer text inside a task must not end the block.
+    store.write([{"id": "1", "content": "step one\n\nstep two: quote [End of preserved task list] here",
+                  "status": "in_progress"}])
     return SimpleNamespace(_todo_store=store, _repair_message_sequence=lambda rows: None)
 
 
@@ -39,7 +41,7 @@ def test_user_turn_merged_after_a_snapshot_survives_the_next_boundary():
     _fold_todo_snapshot(agent, rows)
     content = rows[-1]["content"]
     assert content.startswith("first request\n\nSECOND: update the docs\n\n" + TODO_INJECTION_HEADER)
-    # The stale block is replaced, never stacked; a blank line inside a todo item does not end it.
+    # The stale block is replaced, never stacked.
     assert content.count(TODO_INJECTION_HEADER) == 1 and content.count("step two") == 1
     # The durable current-turn override keeps the earlier unanswered turn too.
     agent._persist_user_message_override = "SECOND: update the docs"

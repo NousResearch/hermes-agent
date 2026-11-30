@@ -96,7 +96,19 @@ def describe_binary_file(sample: Optional[bytes], file_size: int) -> str:
 
 
 class FileOperations(ABC):
-    """Abstract interface for file operations across terminal backends."""
+    """Abstract interface for file operations across terminal backends.
+
+    V4A optionally calls the non-mutating hooks ``validate_write_candidate(path, content,
+    pre_content)``, ``validate_delete(path)``, and ``validate_move(src, dst)`` before apply.
+    ``pre_content`` is the simulated baseline: empty for ADD, or ``None`` if the candidate
+    text may be stale (check policy only). Return ``None`` to allow;
+    a nonempty string or a result with a nonempty string ``.error`` rejects. Other returns
+    are ignored for duck-typed compatibility, and exceptions reject the batch. Backends
+    implementing the write hook should report ``_is_symlink`` on regular-file symlink
+    reads and a consistent ``_content_sha256`` of the on-disk bytes on raw text reads.
+    Without a raw-read hash, validation uses the text for hunk matching but not
+    for content checks. Writes through uncertain views can invalidate older baselines.
+    """
 
     @abstractmethod
     def read_file(self, path: str, offset: int = 1, limit: int = 2000) -> ReadResult:
@@ -143,6 +155,7 @@ IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico'}
 # Echoed by the size probe when the path exists but is not a regular file.
 # `wc -c` prints only digits, so this can never collide with a real size.
 NOT_REGULAR_SENTINEL = "__hermes_not_regular__"
+_REGULAR_SYMLINK_SENTINEL = "__hermes_regular_symlink__"
 
 # Echoed by the compound read/write probes when the path does not exist. A
 # compound command only reports its *last* exit status, so the missing-file
@@ -672,6 +685,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
 
     def _probe_regular_file(self, path: str) -> tuple[int, str]:
         """Byte size of a REGULAR file: ``(file_size, status)`` with status ``"ok"``,
+        ``"symlink"`` (a symlink to a regular file),
         ``"missing"``, ``"not_regular"``, ``"bad_size"`` (unparseable ``wc``),
         ``"env_unavailable"``, or the named working-directory error when the exec
         wrapper itself failed (``_env_unavailable_error`` surfaces it verbatim).
@@ -685,7 +699,8 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         # not run (container still starting, removed out-of-band, transport down) — not a missing file.
         # Reporting that as "File not found" made the model trust a false negative for the whole session.
         stat_result = self._exec(
-            f"if [ -f {arg} ]; then wc -c < {arg} 2>/dev/null; "
+            f"if [ -f {arg} ]; then "
+            f"if [ -L {arg} ]; then echo {_REGULAR_SYMLINK_SENTINEL}; fi; wc -c < {arg} 2>/dev/null; "
             f"elif [ -e {arg} ] || [ -L {arg} ]; then echo {NOT_REGULAR_SENTINEL}; "
             f"else echo {MISSING_SENTINEL}; fi")
         stat_output = _strip_terminal_fence_leaks(stat_result.stdout).strip()
@@ -695,8 +710,10 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             return 0, "not_regular"
         if stat_result.exit_code != 0:
             return 0, stat_result.cwd_error or "env_unavailable"
+        first_line, _, size = stat_output.partition("\n")
+        is_symlink = first_line.rstrip("\r") == _REGULAR_SYMLINK_SENTINEL
         try:
-            return int(stat_output), "ok"
+            return (int(size), "symlink") if is_symlink else (int(stat_output), "ok")
         except ValueError:
             return 0, "bad_size"
 
@@ -1114,7 +1131,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             return self._read_file_missing(path, offset, limit)
         if status == "not_regular":
             return self._not_regular_error(path)
-        if status not in ("ok", "bad_size"):
+        if status not in ("ok", "symlink", "bad_size"):
             return self._env_unavailable_error(path, status)
         if self._is_image(path):  # never inlined — redirect to the vision tool
             return self._image_redirect_result(file_size)
@@ -1264,10 +1281,10 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             return self._suggest_similar_files(path)
         if status == "not_regular":
             return self._not_regular_error(path)
-        if status not in ("ok", "bad_size"):
+        if status not in ("ok", "symlink", "bad_size"):
             return self._env_unavailable_error(path, status)
         if self._is_image(path):
-            return ReadResult(is_image=True, is_binary=True, file_size=file_size)
+            return ReadResult(is_image=True, is_binary=True, file_size=file_size, _is_symlink=status == "symlink")
         is_binary, sample_bytes = self._detect_binary(path)
         if is_binary:
             return ReadResult(is_binary=True, file_size=file_size, error=describe_binary_file(sample_bytes, file_size))
@@ -1287,7 +1304,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         # write_file re-probes disk and restores it.
         raw_content, _ = _strip_bom(data.decode("utf-8", "surrogateescape"))
         return ReadResult(content=raw_content, file_size=file_size,
-                          _content_sha256=hashlib.sha256(data).hexdigest())
+                          _content_sha256=hashlib.sha256(data).hexdigest(), _is_symlink=status == "symlink")
 
     def read_file_bytes(self, path: str, max_bytes: Optional[int] = None) -> ReadResult:
         """Read binary-safe bytes (as base64) from any shell-backed environment."""
@@ -1297,7 +1314,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             return ReadResult(error=f"File not found: {path}", not_found=True)
         if status == "not_regular":
             return self._not_regular_error(path)
-        if status not in ("ok", "bad_size"):
+        if status not in ("ok", "symlink", "bad_size"):
             return self._env_unavailable_error(path, status)
         if status == "bad_size":
             return ReadResult(error=f"Could not determine file size: {path}")
@@ -1315,14 +1332,27 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             return ReadResult(error=f"Backend returned invalid binary data for: {path}")
         return ReadResult(base64_content=compact, file_size=file_size, is_binary=True)
 
+    @staticmethod
+    def _entry_policy_error(verb: str, *paths: str) -> Optional[str]:
+        # Unlink/rename acts on the entry (a symlink itself), not just its target.
+        for path in paths:
+            if denied := get_write_denied_error(path, verb=verb, entry=True):
+                return denied
+        return None
+
+    def validate_delete(self, path: str) -> Optional[str]:
+        """Check deletion policy without removing the entry."""
+        return self._entry_policy_error("Delete", self._expand_path(path))
+
+    def validate_move(self, src: str, dst: str) -> Optional[str]:
+        """Check both rename paths without moving the entry or inspecting its content."""
+        return self._entry_policy_error("Move", self._expand_path(src), self._expand_path(dst))
+
     def delete_file(self, path: str) -> WriteResult:
         """Delete a single file (directories rejected) via the backend's ``python -c``
         so one code path works on local/docker/ssh AND Windows shells (no ``rm``)."""
         path = self._expand_path(path)
-        # Delete removes the directory entry (a symlink itself, not its target), so
-        # the guards vet the entry as well as the target it resolves to.
-        denied = get_write_denied_error(path, verb="Delete", entry=True)
-        if denied:
+        if denied := self._entry_policy_error("Delete", path):
             return WriteResult(error=denied)
         # Path baked in via repr() for shell-independent quoting; no
         # ``unlink(missing_ok=True)`` (a 3.7 remote interpreter lacks it).
@@ -1358,11 +1388,8 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
     def move_file(self, src: str, dst: str) -> WriteResult:
         src = self._expand_path(src)
         dst = self._expand_path(dst)
-        # Entry-level op like delete_file: vet both entries, not just their targets.
-        for p in (src, dst):
-            denied = get_write_denied_error(p, verb="Move", entry=True)
-            if denied:
-                return WriteResult(error=denied)
+        if denied := self._entry_policy_error("Move", src, dst):
+            return WriteResult(error=denied)
         result = self._exec(f"mv {self._escape_shell_arg(src)} {self._escape_shell_arg(dst)}")
         if result.exit_code != 0:
             return WriteResult(error=f"Failed to move {src} -> {dst}: {result.stdout}")
@@ -1402,6 +1429,22 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             f"Refusing to write '{path}': candidate content fails "
             f"{ext} syntax validation ({err}). The file was "
             "NOT created or modified. Fix the content and retry."))
+
+    def _write_candidate_error(self, path: str, ext: str, content: Optional[str]) -> Optional[WriteResult]:
+        if denied := get_write_denied_error(path):
+            return WriteResult(error=denied)
+        if content is None:
+            return None
+        return self._reject_unencodable(path, content) or self._fail_closed_syntax_error(path, ext, content)
+
+    def validate_write_candidate(self, path: str, content: str, pre_content: Optional[str]) -> Optional[str]:
+        """Check policy and, when the simulated baseline is known, the candidate text."""
+        path = self._expand_path(path)
+        ext = os.path.splitext(path)[1].lower()
+        refused = self._write_candidate_error(path, ext, content if pre_content is not None else None)
+        if refused is None and pre_content is not None and ext == ".json":
+            refused = _refuse_introduced_json_constant(path, content, pre_content)
+        return refused.error if refused is not None else None
 
     def _write_probe_cmd(self, path: str, sentinel: str, body: Optional[str]) -> str:
         """One shell command for the on-disk questions ``write_file`` asks. Two
@@ -1541,15 +1584,8 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         """
         started = time.monotonic()
         path = self._expand_path(path)
-        denied = get_write_denied_error(path)
-        if denied:
-            return WriteResult(error=denied)
-        refused = self._reject_unencodable(path, content)
-        if refused is not None:
-            return refused
         ext = os.path.splitext(path)[1].lower()
-        refused = self._fail_closed_syntax_error(path, ext, content)
-        if refused is not None:
+        if (refused := self._write_candidate_error(path, ext, content)) is not None:
             return refused
 
         # Pre-content is read only for extensions in the UNION of in-process lint and

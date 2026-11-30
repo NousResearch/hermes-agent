@@ -487,7 +487,7 @@ def _target_regular_file_state(filepath: str, task_id: str = "default") -> str:
         _size, status = file_ops._probe_regular_file(file_ops._expand_path(resolved or filepath))
     except Exception:
         return "unavailable"
-    if status in ("ok", "bad_size"):
+    if status in ("ok", "symlink", "bad_size"):
         # bad_size: ``[ -f ]`` succeeded, only ``wc`` was unparseable.
         return "exists"
     if status in ("missing", "not_regular"):

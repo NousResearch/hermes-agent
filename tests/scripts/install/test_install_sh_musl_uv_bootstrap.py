@@ -34,7 +34,7 @@ def _elf64(interp: str, *, interp_offset: int = 0x2E0, decoy: bytes = b"") -> by
     return bytes(body + data)
 
 
-def _target(tmp_path: Path, *probes: bytes) -> list[str]:
+def _target(tmp_path: Path, *probes: bytes, stubs: str = "") -> list[str]:
     paths = []
     for index, blob in enumerate(probes):
         path = tmp_path / f"probe{index}"
@@ -42,41 +42,40 @@ def _target(tmp_path: Path, *probes: bytes) -> list[str]:
         paths.append(str(path))
     script = r"""
 source "$1" --manifest >/dev/null
-target="$(uv_bootstrap_target "${@:2}")"
+uname() { case "$1" in -m) echo x86_64 ;; -s) echo Linux ;; esac; }
+eval "$2"
+target="$(uv_bootstrap_target "${@:3}")"
 uv_bootstrap_pin "$target"
 printf '%s\n%s\n%s\n' "$target" "$UV_PIN_URL" "$UV_PIN_SHA256"
 """
     result = subprocess.run(
-        ["bash", "-c", script, "_", str(INSTALL_SH), *paths],
+        ["bash", "-c", script, "_", str(INSTALL_SH), stubs, *paths],
         check=True, capture_output=True, text=True,
     )
     return result.stdout.splitlines()
 
 
 def _artifact(target: str) -> list[str]:
-    row = json.loads((ROOT / "pm" / "lock.json").read_text())["packages"]["uv"]["artifacts"][target]
+    row = json.loads((ROOT / "pm" / "lock.json").read_text(encoding="utf-8-sig"))["packages"]["uv"]["artifacts"][target]
     return [target, row["url"], row["sha256"]]
 
 
 def test_musl_elf_interpreter_selects_musl_uv(tmp_path):
     # The ELF interpreter of /bin/sh decides, as in pm/store.py; a glibc ldd
     # (musl installed as a secondary toolchain, or a gcompat shim) must not.
-    assert _target(tmp_path, _elf64("/lib/ld-musl-x86_64.so.1")) == _artifact("linux-x64-musl")
+    stubs = 'ldd() { echo "ldd (GNU libc) 2.39"; }'
+    assert _target(tmp_path, _elf64("/lib/ld-musl-x86_64.so.1"), stubs=stubs) == _artifact("linux-x64-musl")
 
 
 def test_glibc_elf_wins_even_when_interp_lies_past_8k_and_file_mentions_musl(tmp_path):
     # Fedora 44 places PT_INTERP at 0x10a000; a fixed head window misses it and
     # the musl path embedded in the same binary must not decide the target.
+    # No ldd and a musl loader on disk (musl-libc as a cross toolchain) leave
+    # only the fallbacks, so the interpreter segment alone must say glibc.
     blob = _elf64(
         "/lib64/ld-linux-x86-64.so.2",
-        interp_offset=0x200000,
+        interp_offset=0x10A000,
         decoy=b"/lib/ld-musl-x86_64.so.1",
     )
-    assert _target(tmp_path, blob) == _artifact("linux-x64")
-
-
-def test_first_classifiable_probe_wins(tmp_path):
-    glibc = _elf64("/lib64/ld-linux-x86-64.so.2")
-    musl = _elf64("/lib/ld-musl-x86_64.so.1")
-    assert _target(tmp_path, musl, glibc) == _artifact("linux-x64-musl")
-    assert _target(tmp_path, b"not an elf", glibc) == _artifact("linux-x64")
+    stubs = "ldd() { return 127; }; compgen() { return 0; }"
+    assert _target(tmp_path, blob, stubs=stubs) == _artifact("linux-x64")

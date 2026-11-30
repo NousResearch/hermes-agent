@@ -63,6 +63,29 @@ def test_elf_loader_returns_unknown_for_invalid_segments(tmp_path, damage):
     assert store._elf_loader_is_musl(binary) is None
 
 
+def test_glibc_host_with_musl_toolchain_keeps_glibc_target(monkeypatch, tmp_path):
+    from pm import store
+
+    # Fedora 44: bash's PT_INTERP sits at 0x10a000 and musl-libc (a cross
+    # toolchain) puts /lib/ld-musl-x86_64.so.1 on disk; the userland is glibc.
+    fake_sh = tmp_path / "sh"
+    _elf_with_interpreter(fake_sh, b"/lib64/ld-linux-x86-64.so.2\0", 0x10A000)
+    real_glob = Path.glob
+
+    def glob(self, pattern):
+        if self == Path("/lib") and pattern == "ld-musl-*.so.1":
+            return iter([Path("/lib/ld-musl-x86_64.so.1")])
+        return real_glob(self, pattern)
+
+    monkeypatch.setattr(Path, "glob", glob)
+    monkeypatch.setattr(store, "_native_linux_uses_musl",
+                        lambda: store._elf_loader_is_musl(fake_sh), raising=False)
+    monkeypatch.setattr(store, "_native_machine", lambda: "x86_64")
+    monkeypatch.setattr(store, "_is_bionic_libc", lambda: False)
+
+    assert store.current_target() == "linux-x64"
+
+
 def test_musl_userland_gets_a_satisfiable_native_musl_closure(monkeypatch, tmp_path):
     from pm import store
 

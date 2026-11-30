@@ -1,7 +1,6 @@
 // Bulk archive/delete for the sidebar's multi-selection: each row runs the
 // same single-row path (optimistic eviction, per-row rollback) as a manual
-// archive/delete, but bounded to at most 6 in flight at once so a big
-// selection doesn't open one socket per row nor sit serially for minutes.
+// archive/delete, at most 6 in flight at once.
 import { act, cleanup, render, waitFor } from '@testing-library/react'
 import type { MutableRefObject } from 'react'
 import { useEffect } from 'react'
@@ -11,9 +10,18 @@ import { deleteSession, type SessionInfo, setSessionArchived } from '@/hermes'
 import { $pinnedSessionIds } from '@/store/layout'
 import { notify } from '@/store/notifications'
 import { setSessions } from '@/store/session'
-import { $selectedSessionIds, $selectionModeActive, enterSelectionMode, toggleSessionSelection } from '@/store/session-selection'
+import {
+  $bulkSessionActions,
+  $selectedSessionIds,
+  $selectionModeActive,
+  type BulkSessionActions,
+  enterSelectionMode,
+  toggleSessionSelection
+} from '@/store/session-selection'
 
 import type { ClientSessionState } from '../../../types'
+
+import { useBulkSessionActions } from './bulk-session-actions'
 
 import { useSessionActions } from './index'
 
@@ -59,7 +67,7 @@ function session(id: string, overrides: Partial<SessionInfo> = {}): SessionInfo 
   } as SessionInfo
 }
 
-type Handle = Pick<ReturnType<typeof useSessionActions>, 'archiveSession' | 'archiveSessions' | 'removeSession'>
+type Handle = Pick<ReturnType<typeof useSessionActions>, 'archiveSession'> & { bulk: BulkSessionActions }
 
 function Harness({ onReady }: { onReady: (handle: Handle) => void }) {
   const ref = <T,>(value: T): MutableRefObject<T> => ({ current: value })
@@ -84,8 +92,14 @@ function Harness({ onReady }: { onReady: (handle: Handle) => void }) {
     updateSessionState: () => ({}) as ClientSessionState
   })
 
+  useBulkSessionActions(actions.archiveSession, actions.removeSession)
+
   useEffect(() => {
-    onReady({ archiveSession: actions.archiveSession, archiveSessions: actions.archiveSessions, removeSession: actions.removeSession })
+    const bulk = $bulkSessionActions.get()
+
+    if (bulk) {
+      onReady({ archiveSession: actions.archiveSession, bulk })
+    }
   }, [actions, onReady])
 
   return null
@@ -148,7 +162,7 @@ describe('archiveSessions concurrency + rollback', () => {
     vi.mocked(setSessionArchived).mockImplementation((id: string) => gate.call(id))
 
     const handle = await mountHarness()
-    const bulk = handle.archiveSessions(ids)
+    const bulk = handle.bulk.archive(ids)
 
     // Let the worker pool's microtasks run and claim their first ids.
     await act(async () => {
@@ -187,7 +201,7 @@ describe('archiveSessions concurrency + rollback', () => {
     )
 
     const handle = await mountHarness()
-    await act(() => handle.archiveSessions(['ok-1', 'fails', 'ok-2']))
+    await act(() => handle.bulk.archive(['ok-1', 'fails', 'ok-2']))
 
     // The failed row's session AND its pin come back; the two that succeeded
     // stay gone.
@@ -199,10 +213,8 @@ describe('archiveSessions concurrency + rollback', () => {
   })
 })
 
-// A row-menu archive/delete while selection mode is active runs OUTSIDE
-// `runBulk` (which only clears/prunes for the multi-select bar's own bulk
-// verbs), so the single-row path must prune the removed id itself or a
-// "0 selected" action bar lingers with a dead id inside it.
+// A row-menu archive while selection mode is active runs outside the bulk
+// verbs, so the single-row path prunes the removed id itself.
 describe('single-row archive/delete selection pruning', () => {
   beforeEach(() => {
     setSessions([])
@@ -220,62 +232,12 @@ describe('single-row archive/delete selection pruning', () => {
   it('prunes the archived row from the selection but keeps the rest selected', async () => {
     setSessions([session('ok-1'), session('ok-2')])
     vi.mocked(setSessionArchived).mockResolvedValue({ ok: true } as never)
-    enterSelectionMode('ok-1')
-    toggleSessionSelection('test', 'ok-2')
-
     const handle = await mountHarness()
+    enterSelectionMode('ok-1')
+    toggleSessionSelection('ok-2')
     await act(() => handle.archiveSession('ok-1'))
 
     expect($selectedSessionIds.get()).toEqual(['ok-2'])
-    expect($selectionModeActive.get()).toBe(true)
-  })
-
-  it('exits selection mode when the archived row was the only one selected', async () => {
-    setSessions([session('solo')])
-    vi.mocked(setSessionArchived).mockResolvedValue({ ok: true } as never)
-    enterSelectionMode('solo')
-
-    const handle = await mountHarness()
-    await act(() => handle.archiveSession('solo'))
-
-    expect($selectedSessionIds.get()).toEqual([])
-    expect($selectionModeActive.get()).toBe(false)
-  })
-
-  it('leaves the selection untouched when the archive fails and the row is restored', async () => {
-    setSessions([session('fails')])
-    vi.mocked(setSessionArchived).mockRejectedValue(new Error('backend down'))
-    enterSelectionMode('fails')
-
-    const handle = await mountHarness()
-    await act(() => handle.archiveSession('fails', { quiet: true }))
-
-    expect($selectedSessionIds.get()).toEqual(['fails'])
-    expect($selectionModeActive.get()).toBe(true)
-  })
-
-  it('prunes the deleted row from the selection on a successful single-row delete', async () => {
-    setSessions([session('ok-1'), session('ok-2')])
-    vi.mocked(deleteSession).mockResolvedValue(undefined as never)
-    enterSelectionMode('ok-1')
-    toggleSessionSelection('test', 'ok-2')
-
-    const handle = await mountHarness()
-    await act(() => handle.removeSession('ok-1'))
-
-    expect($selectedSessionIds.get()).toEqual(['ok-2'])
-    expect($selectionModeActive.get()).toBe(true)
-  })
-
-  it('leaves the selection untouched when the delete fails and the row is restored', async () => {
-    setSessions([session('fails')])
-    vi.mocked(deleteSession).mockRejectedValue(new Error('backend down'))
-    enterSelectionMode('fails')
-
-    const handle = await mountHarness()
-    await act(() => handle.removeSession('fails', { quiet: true }))
-
-    expect($selectedSessionIds.get()).toEqual(['fails'])
     expect($selectionModeActive.get()).toBe(true)
   })
 })

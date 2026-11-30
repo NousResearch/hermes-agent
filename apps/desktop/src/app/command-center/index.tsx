@@ -68,7 +68,7 @@ const EMPTY_TRUNCATED: Record<string, boolean> = {}
 interface CommandCenterViewProps {
   initialSection?: CommandCenterSection
   onClose: () => void
-  onDeleteSession: (sessionId: string) => Promise<void>
+  onDeleteSession: (sessionId: string) => Promise<unknown>
   // Accepted for call-site parity; navigation lives in the global Cmd+K palette.
   onNavigateRoute?: (path: string) => void
   onOpenSession: (sessionId: string, session?: SessionInfo) => void

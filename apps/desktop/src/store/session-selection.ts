@@ -10,8 +10,8 @@ export const $selectionModeActive = atom(false)
 export const $selectedSessionIds = atom<string[]>([])
 
 export interface BulkSessionActions {
-  archive: (sessionIds: string[]) => void
-  remove: (sessionIds: string[]) => void
+  archive: (sessionIds: string[]) => Promise<void>
+  remove: (sessionIds: string[]) => Promise<void>
 }
 
 // Published by the wiring layer (ContribWiring) so the action bar — several
@@ -23,23 +23,23 @@ export function registerBulkSessionActions(actions: BulkSessionActions | null): 
   $bulkSessionActions.set(actions)
 }
 
-// The DATA order each scope's rows render in, published by the section that
-// owns them (see sessions-section.tsx). Range selection walks this order, not
-// DOM order — virtualization only mounts a window, and a range spanning a
-// scrolled-out row must still cover everything between its two ends. A plain
-// module map, not a store: nothing needs to render off it.
-const rowOrderByScope = new Map<string, string[]>()
+// The DATA order of each list's shown rows, published by the section that
+// owns it (see sessions-section.tsx) under a per-section key. Range selection
+// walks this order, not DOM order: virtualization only mounts a window, and a
+// range spanning a scrolled-out row must still cover everything between its
+// two ends. A plain module map, not a store: nothing renders off it.
+const rowOrderByList = new Map<string, readonly string[]>()
 
 // The last row touched by an explicit click (enter, toggle, or the target end
-// of a previous range) — the anchor a following shift-click ranges from.
+// of a previous range): the anchor a following shift-click ranges from.
 let anchorId: string | null = null
 
-export function registerSessionRowOrder(scope: string, ids: string[]): void {
-  rowOrderByScope.set(scope, ids)
+export function registerSessionRowOrder(listKey: string, ids: readonly string[]): void {
+  rowOrderByList.set(listKey, ids)
 }
 
-export function forgetSessionRowOrder(scope: string): void {
-  rowOrderByScope.delete(scope)
+export function forgetSessionRowOrder(listKey: string): void {
+  rowOrderByList.delete(listKey)
 }
 
 /** Row-menu entry point: start selection mode with exactly this row selected. */
@@ -50,8 +50,7 @@ export function enterSelectionMode(sessionId: string): void {
 }
 
 /** Plain click while selection mode is active: add/remove just this row. */
-export function toggleSessionSelection(scope: string, sessionId: string): void {
-  void scope
+export function toggleSessionSelection(sessionId: string): void {
   const current = $selectedSessionIds.get()
 
   anchorId = sessionId
@@ -60,24 +59,34 @@ export function toggleSessionSelection(scope: string, sessionId: string): void {
   )
 }
 
-/** Shift-click while selection mode is active: the contiguous range from the
- *  anchor to this row, within the row's own scope. Falls back to a plain
- *  toggle when there's no anchor or no registered order for the scope (e.g. a
- *  project lane that never published one), rather than doing nothing. */
-export function selectSessionRange(scope: string, sessionId: string): void {
-  const order = rowOrderByScope.get(scope)
+/** Shift-click while selection mode is active: the contiguous run from the
+ *  anchor to this row within the one list that holds both. Ranges never span
+ *  two lists; with no anchor, or the anchor in another list (or a project lane
+ *  that publishes no order), it degrades to a plain toggle. */
+export function selectSessionRange(sessionId: string): void {
+  const anchor = anchorId
+  const order = anchor && [...rowOrderByList.values()].find(ids => ids.includes(anchor) && ids.includes(sessionId))
 
-  if (!order || !anchorId || !order.includes(anchorId) || !order.includes(sessionId)) {
-    toggleSessionSelection(scope, sessionId)
+  if (!anchor || !order) {
+    toggleSessionSelection(sessionId)
 
     return
   }
 
-  const anchorIndex = order.indexOf(anchorId)
+  const anchorIndex = order.indexOf(anchor)
   const targetIndex = order.indexOf(sessionId)
   const [start, end] = anchorIndex <= targetIndex ? [anchorIndex, targetIndex] : [targetIndex, anchorIndex]
 
   $selectedSessionIds.set(order.slice(start, end + 1))
+}
+
+/** A row click while selection mode is on: ⇧ ranges, anything else toggles. */
+export function applySelectionClick(sessionId: string, shiftKey: boolean): void {
+  if (shiftKey) {
+    selectSessionRange(sessionId)
+  } else {
+    toggleSessionSelection(sessionId)
+  }
 }
 
 /** Escape, click-out, or a bulk verb finishing: exit selection mode entirely. */

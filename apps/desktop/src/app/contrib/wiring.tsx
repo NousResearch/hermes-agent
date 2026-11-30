@@ -90,7 +90,6 @@ import {
   setBusy,
   setMessages
 } from '@/store/session'
-import { registerBulkSessionActions } from '@/store/session-selection'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import { $titlebarAppActionsSide, titlebarAppActionsClusterCounts } from '@/store/titlebar-app-actions'
@@ -141,6 +140,7 @@ import { usePreviewRouting } from '../session/hooks/use-preview-routing'
 import { usePromptActions } from '../session/hooks/use-prompt-actions'
 import { useRouteResume } from '../session/hooks/use-route-resume'
 import { useSessionActions } from '../session/hooks/use-session-actions'
+import { useBulkSessionActions } from '../session/hooks/use-session-actions/bulk-session-actions'
 import { useSessionListActions } from '../session/hooks/use-session-list-actions'
 import { useSessionStateCache } from '../session/hooks/use-session-state-cache'
 import { useTranscriptPeerSync } from '../session/hooks/use-transcript-peer-sync'
@@ -544,14 +544,12 @@ export function ContribWiring({ children }: { children: ReactNode }) {
 
   const {
     archiveSession,
-    archiveSessions,
     branchCurrentSession,
     branchLoadedSession,
     branchStoredSession,
     createBackendSessionForSend,
     openNewSessionTile,
     removeSession,
-    removeSessions,
     resumeSession,
     selectSidebarItem,
     startFreshSessionDraft,
@@ -579,19 +577,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     updateSessionState
   })
 
-  // The sidebar's multi-select verbs. Published through the store rather than
-  // threaded down: the row menu that offers them is several prop layers below,
-  // and they act on the STORE's selection, not on the row they were invoked
-  // from.
-  useEffect(() => {
-    registerBulkSessionActions({
-      archive: ids => void archiveSessions(ids),
-      remove: ids => void removeSessions(ids)
-    })
-
-    return () => registerBulkSessionActions(null)
-  }, [archiveSessions, removeSessions])
-
+  useBulkSessionActions(archiveSession, removeSession)
   useFreshSessionRequest(startFreshSessionDraft)
   useGatewayScopeRefresh(activeConnectionId, activeGatewayProfile, refreshCurrentModel, refreshHermesConfig)
 
@@ -752,9 +738,8 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     updateSessionState
   })
 
-  // Runs outside the selected ChatBar so queues belonging to background
-  // sessions continue once those sessions are idle. The session dispatcher
-  // routes each send to its owner; a disconnected foreground is not a global gate.
+  // Runs outside the selected ChatBar so background sessions' queues continue once idle; the
+  // dispatcher routes each send to its owner (a disconnected foreground is not a global gate).
   // Queues of chats not on screen: drain the local ones, re-read the owner-held ones on each gateway open.
   useBackgroundQueueDrain({ enabled: true, runtimeIdByStoredSessionIdRef, selectedStoredSessionId, submitText })
   useOwnerQueueReconcile(requestGateway)
@@ -1384,9 +1369,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
           <CommandCenterView
             initialSection={commandCenterInitialSection}
             onClose={closeOverlayToPreviousRoute}
-            onDeleteSession={async sessionId => {
-              await removeSession(sessionId)
-            }}
+            onDeleteSession={removeSession}
             onLoadMoreSessions={loadMoreSessions}
             onNavigateRoute={path => navigateToWorkspacePage(navigate, path)}
             onOpenSession={openStoredSession}

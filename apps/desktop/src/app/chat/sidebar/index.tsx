@@ -133,7 +133,6 @@ import { $sessionDotStateById, sessionStatusBucket } from '@/store/session-dot-s
 import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
 import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
-import { clearSessionSelection } from '@/store/session-selection'
 import { $workingSessionIds } from '@/store/session-states'
 import { ackAllSessionsRead } from '@/store/session-unread'
 import { markSessionUnread } from '@/store/session-unread-remote'
@@ -151,6 +150,7 @@ import { SidebarFilterMenu } from './filter-menu'
 import { buildGatewaySessionGroups, scopeGatewaySessionGroups, useGatewaySessionGroups } from './gateway-group-model'
 import { SidebarLoadMoreRow } from './load-more-row'
 import { navItemActive, NavItemTrailing, useSidebarNavItems } from './nav-items'
+import { useNewSessionShortcutFlash } from './new-session-shortcut-flash'
 import { orderByIds, reconcileOrderIds, resolveManualSessionOrderIds, sameIds } from './order'
 import { filterSessionsByProfileScope } from './profile-scope'
 import { ProfileRail } from './profile-switcher'
@@ -494,7 +494,7 @@ export function ChatSidebar({
   const newSessionCombo = useStore($bindings)['session.new']?.[0]
   const newSessionKbd = newSessionCombo ? comboTokens(newSessionCombo) : []
   const [searchQuery, setSearchQuery] = useState('')
-  const [newSessionKbdFlash, setNewSessionKbdFlash] = useState(false)
+  const newSessionKbdFlash = useNewSessionShortcutFlash()
   const [messagingLoadMorePending, setMessagingLoadMorePending] = useState<Record<string, boolean>>({})
   const [recentsLoadMorePending, setRecentsLoadMorePending] = useState(false)
   const messagingOpenIds = useStore($sidebarMessagingOpenIds)
@@ -510,57 +510,6 @@ export function ChatSidebar({
     window.addEventListener(SESSION_SEARCH_FOCUS_EVENT, onFocus)
 
     return () => window.removeEventListener(SESSION_SEARCH_FOCUS_EVENT, onFocus)
-  }, [])
-
-  // Escape cancels the sidebar's multi-select. Capture phase and
-  // unconditional: selection is a sidebar-wide mode, so it must not depend on
-  // where focus happens to sit, and clearing an inactive selection is a no-op.
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        clearSessionSelection()
-      }
-    }
-
-    window.addEventListener('keydown', onKeyDown, true)
-
-    return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [])
-
-  // A click on sidebar space that ISN'T a session row or the selection action
-  // bar cancels the selection — the empty area below the list, a section
-  // header, the nav. Row clicks are excluded because they carry their own
-  // selection gestures; the action bar and any open menu/dialog are excluded
-  // so clicking "Archive 7 chats" doesn't also cancel the very thing clicked.
-  const onSidebarPointerDown = useCallback((event: React.PointerEvent<HTMLElement>) => {
-    if (
-      (event.target as HTMLElement).closest(
-        '[data-session-row], [data-row-actions], [data-session-selection-bar], [role="menu"], [role="dialog"], [data-slot="dropdown-menu-trigger"]'
-      )
-    ) {
-      return
-    }
-
-    clearSessionSelection()
-  }, [])
-
-  // Flash the ⌘N hint full-opacity (no transition) for the press, so hitting
-  // the shortcut visibly pings its affordance in the sidebar.
-  useEffect(() => {
-    let timeout: ReturnType<typeof setTimeout> | undefined
-
-    const onShortcut = () => {
-      setNewSessionKbdFlash(true)
-      clearTimeout(timeout)
-      timeout = setTimeout(() => setNewSessionKbdFlash(false), 140)
-    }
-
-    window.addEventListener('hermes:new-session-shortcut', onShortcut)
-
-    return () => {
-      window.removeEventListener('hermes:new-session-shortcut', onShortcut)
-      clearTimeout(timeout)
-    }
   }, [])
 
   const activeSidebarSessionId = currentView === 'chat' ? selectedSessionId : null
@@ -1544,7 +1493,6 @@ export function ChatSidebar({
       collapsible="none"
       data-tip-region=""
       data-tour="sessions-sidebar"
-      onPointerDown={onSidebarPointerDown}
     >
       <SidebarSelectionActionBar />
       <SidebarContent className="gap-0 overflow-hidden bg-transparent px-2.5">
@@ -1723,7 +1671,6 @@ export function ChatSidebar({
                 pinned={false}
                 preserveOrder
                 rootClassName="min-h-32 flex-1 overflow-hidden p-0"
-                selectionScope="search-results"
                 sessions={searchResults}
                 showProfileTags={showAllProfiles}
               />
@@ -1751,7 +1698,6 @@ export function ChatSidebar({
                 open={pinsOpen}
                 pinned
                 rootClassName="shrink-0 p-0 pb-1"
-                selectionScope="pinned"
                 sessions={pinnedSessions}
                 showProfileTags={showAllProfiles}
                 sortable={pinnedSessions.length > 1}
@@ -1951,11 +1897,6 @@ export function ChatSidebar({
                   'min-h-32 flex-1 overflow-hidden p-0',
                   !recentsVirtualizes && 'compact:min-h-0 compact:flex-none compact:overflow-visible'
                 )}
-                // Stable regardless of the (possibly translated, project-name-
-                // swapping) `sessionsLabel` — the default `label` fallback
-                // would otherwise re-key this section's range-selection scope
-                // on every locale switch or project entry/exit.
-                selectionScope="sessions"
                 sessions={displayAgentSessions}
                 sortable={!showAllProfiles && agentSessions.length > 1}
               />
@@ -2013,10 +1954,6 @@ export function ChatSidebar({
                     open={messagingOpenIds.includes(group.sourceId)}
                     pinned={false}
                     rootClassName="shrink-0 p-0"
-                    // The stable source id, not the (possibly shared or
-                    // translated) display `label` — two platforms rendering
-                    // the same label text must not share one ⇧-click range.
-                    selectionScope={group.sourceId}
                     sessions={shownSessions}
                     showProfileTags={showAllProfiles && !ownerGrouped}
                   />

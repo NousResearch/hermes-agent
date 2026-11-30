@@ -30,7 +30,6 @@ import {
 import type { AgentProfileRoute } from '@/store/profile'
 import { sessionPinId } from '@/store/session'
 import { $sessionDotStateById, hasLiveTurn } from '@/store/session-dot-state'
-import { forgetSessionRowOrder, registerSessionRowOrder } from '@/store/session-selection'
 
 import { SIDEBAR_FOCUS_VISIBLE, SidebarDateDivider, SidebarSectionMeta } from './chrome'
 import { GatewayProfileGroups } from './gateway-groups'
@@ -46,6 +45,7 @@ import {
 import { WorkspaceAddButton } from './projects/workspace-header'
 import { ReorderableList, useSortableBindings } from './reorderable-list'
 import { SidebarSessionSkeletons } from './section-states'
+import { useSelectableRows } from './selection-row-order'
 import { SidebarSessionRow } from './session-row'
 import { VirtualSessionList } from './virtual-session-list'
 
@@ -200,10 +200,6 @@ interface SidebarSessionsSectionProps {
   // grouping is active — the flat recents list opts in; dense tree surfaces
   // (pinned, projects, messaging) keep the one-line row.
   card?: boolean
-  // Range-selection scope for this section's rows (⇧-click). Defaults to the
-  // section label, which is already unique per sidebar section; ranges never
-  // span two scopes, so each list selects on its own.
-  selectionScope?: string
 }
 
 export function SidebarSessionsSection({
@@ -251,8 +247,7 @@ export function SidebarSessionsSection({
   showProfileTags = false,
   grouping = 'none',
   preserveOrder = pinned,
-  card = false,
-  selectionScope
+  card = false
 }: SidebarSessionsSectionProps) {
   const { t } = useI18n()
   const showAllSessions = useStore($sidebarShowAllSessions)
@@ -279,7 +274,6 @@ export function SidebarSessionsSection({
   // The flat recents/pinned list is the only place sessions reorder by hand;
   // grouped/tree views always sort by creation date and never drag.
   const sessionsDraggable = sortable && !!onReorderSessions
-  const scope = selectionScope ?? label
 
   // Only Pinned arrives pre-ordered as a flat sequence. Recents keeps its
   // recency sort — the drag order is layered on per date group below, so the
@@ -303,7 +297,6 @@ export function SidebarSessionsSection({
         onToggleUnread: () => onToggleUnread(session.id),
         onResume: () => onResumeSession(session.id, session),
         reorderable: draggable && !branchStem,
-        selectionScope: scope,
         session,
         showProfile: showProfileTags,
         unread: session.unread === true
@@ -328,7 +321,6 @@ export function SidebarSessionsSection({
       onTogglePin,
       onToggleUnread,
       pinned,
-      scope,
       showProfileTags
     ]
   )
@@ -453,10 +445,8 @@ export function SidebarSessionsSection({
     return manualOrderIds?.length ? orderRowsWithinGroups(rows, manualOrderIds) : rows
   }, [grouping, displayEntries, dotStates, manualOrderIds, statusDividerLabels])
 
-  // Closed date/status buckets keep their divider and drop the sessions under
-  // it. Same array when nothing is collapsed so the virtualizer's rows ref
-  // stays stable across parent re-renders.
-  const visibleRows = useMemo(() => hideCollapsedGroupRows(flatRows, isListGroupOpen), [flatRows, isListGroupOpen])
+  // Closed buckets keep their divider and drop their sessions (see the hook).
+  const visibleRows = useSelectableRows(flatRows, isListGroupOpen, Boolean(groups?.length))
 
   // dnd-kit must see exactly the ids it renders, in render order: the sortable
   // set is derived from the rows, not from `sessions`. Feeding it the unrendered
@@ -481,28 +471,6 @@ export function SidebarSessionsSection({
       $sidebarListGroupIds.set([])
     }
   }, [flatRows, grouping])
-
-  // Publish the row order ⇧-click ranges over. The DATA order, not the mounted
-  // order: virtualization renders a window, and a range from a row scrolled out
-  // of view must still cover everything between the two ends. Grouped sections
-  // (profile/project lanes) and project lanes both publish nothing: a shared
-  // order across lanes would let a range spill from one lane into the next, so
-  // ⇧-click there degrades to selecting just the clicked row (the row-menu
-  // entry point still works everywhere).
-  const selectionOrderIds = useMemo(
-    () => (groups?.length ? null : flatRows.flatMap(row => (row.kind === 'session' ? [row.entry.session.id] : []))),
-    [flatRows, groups]
-  )
-
-  useEffect(() => {
-    if (selectionOrderIds === null) {
-      return
-    }
-
-    registerSessionRowOrder(scope, selectionOrderIds)
-
-    return () => forgetSessionRowOrder(scope)
-  }, [scope, selectionOrderIds])
 
   // Pinned never virtualizes. Virtualization needs a bounded viewport to
   // measure against, and Pinned deliberately has none — however many chats you
@@ -633,7 +601,6 @@ export function SidebarSessionsSection({
         onToggleUnread={onToggleUnread}
         pinned={pinned}
         rows={visibleRows}
-        selectionScope={scope}
         showProfileTags={showProfileTags}
         sortable={sessionsDraggable}
       />
@@ -694,7 +661,6 @@ const sessionDropTargetProps = (pinned: boolean) =>
 
 interface SortableSessionRowProps {
   session: SessionInfo
-  selectionScope?: string
   isPinned: boolean
   isSelected: boolean
   unread: boolean

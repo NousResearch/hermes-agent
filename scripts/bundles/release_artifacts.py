@@ -495,6 +495,21 @@ def _extract_uap13_appinstaller_path(appx_bytes: bytes) -> str | None:
     return rel_file.replace("\\", "/").lstrip("/") if rel_file else None
 
 
+def _find_opc_zip_member(archive: zipfile.ZipFile, logical_name: str) -> str | None:
+    """Resolve a manifest-declared OPC part name inside an MSIX / MSIXBundle ZIP.
+
+    MakeAppx percent-encodes characters such as ``+`` (``%2B``) and spaces (``%20``)
+    in ZIP member names while keeping literal characters in ``AppxBundleManifest.xml``
+    and ``AppxManifest.xml``.
+    """
+    target = logical_name.replace("\\", "/").lstrip("/")
+    matches = [
+        name for name in archive.namelist()
+        if unquote(name.replace("\\", "/")).lstrip("/").casefold() == target.casefold()
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
 def bundle_carries_sideload_autoupdate(
     bundle: Path,
     *,
@@ -518,12 +533,14 @@ def bundle_carries_sideload_autoupdate(
                 or b_id.get("Version") != expected_version
             ):
                 return False
-            inner_name = _inner_msix_name(bmanifest, expected_arch)
-            if not inner_name or inner_name not in outer.namelist():
+            inner_logical = _inner_msix_name(bmanifest, expected_arch)
+            inner_name = _find_opc_zip_member(outer, inner_logical) if inner_logical else None
+            if not inner_name:
                 return False
             with outer.open(inner_name, "r") as raw_inner, zipfile.ZipFile(raw_inner, "r") as inner:
-                ai_member = _extract_uap13_appinstaller_path(inner.read("AppxManifest.xml"))
-                if not ai_member or ai_member not in inner.namelist():
+                ai_logical = _extract_uap13_appinstaller_path(inner.read("AppxManifest.xml"))
+                ai_member = _find_opc_zip_member(inner, ai_logical) if ai_logical else None
+                if not ai_member:
                     return False
                 ai = ET.fromstring(inner.read(ai_member))
     except (OSError, zipfile.BadZipFile, KeyError, ET.ParseError):

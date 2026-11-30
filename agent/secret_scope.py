@@ -172,9 +172,6 @@ def set_secret_scope(secrets: Optional[Mapping[str, str]], *, profile_home: Opti
         switched = legacy_switch(profile_home or get_routing_process_hermes_home(), secrets=secrets)
         if switched is not None:
             return switched
-    if secrets is not None:
-        from hermes_constants import get_routing_process_hermes_home
-        secrets = prepare_secret_scope(secrets, profile_home or get_routing_process_hermes_home())
     bound = None if secrets is None else BoundSecrets(secrets, str(profile_home) if profile_home else None)
     return push_state(secrets=bound)
 
@@ -635,14 +632,6 @@ def overlay_secret_scope(base, overlay):
     if isinstance(base, LiveSecretScope):
         return LiveSecretScope((dict(overlay), base))
     return {**base, **overlay}
-
-
-def prepare_secret_scope(secrets, home):
-    """Explicit mappings are caller overlays, never guessed copies of store values."""
-    from hermes_secret_routing import routed_provider
-    if isinstance(secrets, LiveSecretScope) or routed_provider() is None:
-        return secrets
-    return overlay_secret_scope(build_profile_secret_scope(Path(home)), secrets)
 
 
 def refresh_installed_secret_scope(hermes_home: Path) -> bool:

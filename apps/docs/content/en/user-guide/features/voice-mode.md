@@ -173,6 +173,17 @@ voice:
 
 This does not change speech recognition, language hints, editable transcription, TTS, tool use, the `auxiliary.voice_chat` model route, or conversation history.
 
+### Voice instructions
+
+Tell Hermes how to talk with you in every voice conversation, in your own words. They go with each spoken turn (after the response guidance above, so they win where they differ) and are added to the GPT-Live persona in `gpt-live` mode. Typed messages never see them.
+
+```yaml
+voice:
+  instructions: "I speak English, sometimes Indonesian. Always reply in English."
+```
+
+Use them for the language to answer in, how much detail you want read aloud, or how to pronounce names. `voice.instructions` still applies with `concise_responses: false`. `voice.gpt_live.instructions` stays as the GPT-Live-only addition. In the Desktop app both settings are under **Settings → Voice → Conversation**.
+
 ### Silence Detection
 
 Two-stage algorithm detects when you've finished speaking:
@@ -515,6 +526,7 @@ voice:
   auto_tts: false                  # Enable automatic spoken replies in gateway chats
   auto_tts_mode: "all"             # "all" (legacy default) | "voice_only"
   concise_responses: true          # Brief, speakable replies when the reply is heard (CLI, TUI, Desktop, messaging)
+  instructions: ""                 # Your own words for every voice conversation (spoken turns + GPT-Live)
   beep_enabled: true               # Play record start/stop beeps
   silence_threshold: 200           # RMS level (0-32767) below which counts as silence
   silence_duration: 3.0            # Seconds of silence before auto-stop

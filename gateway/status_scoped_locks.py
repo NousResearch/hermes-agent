@@ -23,6 +23,22 @@ def scoped_lock_pid_is_ours(record: dict[str, Any]) -> bool:
     return persistent_record_pidns_checkable(record.get("pidns"))
 
 
+def scoped_lock_record_is_own_home(record: Optional[dict[str, Any]]) -> bool:
+    """Whether a live scoped-lock holder's record was written by a process launched on THIS home.
+
+    Writer and reader stamp the same launch home (``_build_pid_record``), so under multiplex a
+    secondary profile's token record carries the host gateway's home on both sides. One gateway
+    runs per home (``gateway.lock``), so a live same-home holder seen at startup is the draining
+    predecessor of a supervised restart, or a same-home helper process (setup worker, dashboard)
+    that releases on its own: both clear without operator action, unlike a foreign gateway
+    (#131875). A record without a usable home stamp (older writer) reads as foreign."""
+    if not isinstance(record, dict):
+        return False
+    home = record.get("hermes_home")
+    return (isinstance(home, str) and bool(home.strip())
+            and _status._same_hermes_home(home, _status._get_process_hermes_home()))
+
+
 def _same_owner(existing: dict[str, Any], holder: Any) -> bool:
     """Whether the home's ``gateway.lock`` record names the process that wrote *existing*: same pid in
     the same namespace, and the same start time when both carry one."""

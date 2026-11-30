@@ -661,7 +661,7 @@ def _resolve_single_delivery_target(
     if deliver_value == "local":
         return None
     if _inbox.is_inbox_token(deliver_value):
-        return _inbox.inbox_target()
+        return _inbox.target_for(job, lambda: _resolve_single_delivery_target(job, "origin", skipped=skipped))
     room_address = parse_room_deliver_token(deliver_value)
     if room_address is not None:
         return resolve_room_target(job, room_address)

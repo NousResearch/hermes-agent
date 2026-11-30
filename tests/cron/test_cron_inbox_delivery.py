@@ -75,3 +75,22 @@ def test_a_script_job_cannot_target_the_inbox(tmp_path):
         flipped = call(action="update", job_id=agent_job["job_id"], no_agent=True, script=str(script))
         assert flipped["success"] is False and "no_agent" in flipped["error"], flipped
         assert jobs.get_job(agent_job["job_id"]).get("no_agent") is not True
+
+
+def test_a_fire_without_a_run_session_reaches_its_creating_chat(monkeypatch):
+    """A fire refused before its run session existed has nothing to file: its notice goes where
+    ``origin`` sent it before the Inbox default, not into a second delivery error."""
+    from cron import inbox
+    from cron.scheduler_delivery import _resolve_delivery_targets
+    import persistence_assembly
+    monkeypatch.setattr(persistence_assembly, "open_persistence", lambda scope: object())
+    monkeypatch.setattr(persistence_assembly, "profile_scope", lambda: None)
+    job = {"id": "j1", "deliver": "inbox", "execution_id": "cron:j1:fire-1",
+           "origin": {"platform": "local", "chat_id": "local-chat-1"}}
+
+    monkeypatch.setattr(inbox, "_run_session", lambda store, job: None)
+    targets = _resolve_delivery_targets(job, for_failure=True)
+    assert [(t["platform"], t["chat_id"]) for t in targets] == [("local", "local-chat-1")]
+
+    monkeypatch.setattr(inbox, "_run_session", lambda store, job: "local-run-1")
+    assert [t["platform"] for t in _resolve_delivery_targets(job, for_failure=True)] == ["inbox"]

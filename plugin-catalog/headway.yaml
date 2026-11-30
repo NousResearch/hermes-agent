@@ -1,7 +1,7 @@
 name: headway
 title: Headway
 repo: https://github.com/hanii090/headway-hermes-plugin
-sha: 3889f35010f0225cdc139cfdaaeba2d20b3d7fe7
+sha: b7d260eb87590f9eb66ddb4b22aa509a025c0606
 description: >-
   Proof-of-progress circuit breaker: different commands are not necessarily progress.
   Watches local terminal, file-mutation, and read/search calls for unchanged bounded

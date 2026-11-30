@@ -71,12 +71,17 @@ def _cached_pyc_for_source(py_file: Path) -> Path:
     return default_pycs[0]
 
 
+def _fail_walk(error: OSError) -> None:
+    """``os.walk`` skips a directory it cannot list; a pack that skipped one would ship without it."""
+    raise error
+
+
 def _collect_package_members(
     site_packages: Path, pkg_dir: Path, dist_info: Path
 ) -> list[tuple[str, Path]]:
     """Validate pure-Python eligibility and collect ``(archive_rel_path, source_path)`` pairs."""
     members: list[tuple[str, Path]] = []
-    for directory, dirs, files in os.walk(pkg_dir):
+    for directory, dirs, files in os.walk(pkg_dir, onerror=_fail_walk):
         current = Path(directory)
         dirs.sort()
         for name in dirs:
@@ -97,7 +102,7 @@ def _collect_package_members(
             members.append((rel_py, candidate))
             members.append((rel_pyc, pyc_src))
 
-    for directory, dirs, files in os.walk(dist_info):
+    for directory, dirs, files in os.walk(dist_info, onerror=_fail_walk):
         current = Path(directory)
         dirs.sort()
         for name in dirs:

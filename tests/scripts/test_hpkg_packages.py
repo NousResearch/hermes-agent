@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import marshal
+import os
 import subprocess
 import sys
 import zipfile
@@ -176,3 +177,28 @@ def test_pack_probe_ignores_the_builders_pythonpath(tmp_path: Path, monkeypatch)
     monkeypatch.setenv("PYTHONPATH", str(shadow.parent))
     site = _make_baked_lark_site(tmp_path / "staged")
     assert hpkg_packages.pack_site_package_hpkg(site, "lark_oapi", Path(sys.executable)) is not None
+
+
+@pytest.mark.parametrize("unlisted_rel", ["lark_oapi/api/im", "lark_oapi-1.7.5.dist-info"])
+def test_pack_fails_on_a_directory_it_cannot_list(tmp_path: Path, monkeypatch, unlisted_rel: str):
+    """A listing error inside the package or its metadata fails the pack; it never ships an
+    archive missing that subtree after removing the loose copy."""
+    from scripts.bundles import hpkg_packages
+
+    site = _make_baked_lark_site(tmp_path)
+    unlisted = site / unlisted_rel
+    real_scandir = os.scandir
+    refused: list[str] = []
+
+    def scandir(path="."):
+        if isinstance(path, (str, os.PathLike)) and Path(path) == unlisted and not refused:
+            refused.append(str(path))
+            raise PermissionError(13, "listing refused once", str(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    with pytest.raises(PermissionError):
+        hpkg_packages.pack_site_package_hpkg(site, "lark_oapi", Path(sys.executable))
+    assert (site / "lark_oapi" / "api" / "im" / "client.py").is_file()
+    assert (site / "lark_oapi-1.7.5.dist-info" / "METADATA").is_file()
+    assert not (site / "lark_oapi.hpkg").exists()

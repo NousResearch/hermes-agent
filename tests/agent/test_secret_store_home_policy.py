@@ -91,3 +91,37 @@ def test_a_write_for_a_marked_home_still_reaches_the_store(store):
         reset_hermes_home_override(token)
     assert provider.env_view(home).get("WRITTEN_KEY") == "saved-marker"
     assert "saved-marker" not in (home / ".env").read_text(encoding="utf-8")
+
+
+def _stamps(home):
+    """The free-tier inventory stamp and the model-catalog credential fingerprint, taken for *home*."""
+    from hermes_cli import free_tier_bootstrap
+    from hermes_cli.models import _credential_fingerprint
+    from hermes_constants import set_hermes_home_override, reset_hermes_home_override
+    token = set_hermes_home_override(home)
+    try:
+        return free_tier_bootstrap._config_stamp(), _credential_fingerprint("openrouter")
+    finally:
+        reset_hermes_home_override(token)
+
+
+def test_cache_stamps_of_a_marked_home_ask_the_store_nothing(store, monkeypatch):
+    """The free-tier and model-cache stamps read the store's version only for a home it serves."""
+    provider, root = store
+    home = _marked(root)
+    monkeypatch.setattr(provider, "view_version", _down)
+    monkeypatch.setattr(provider, "boot", _down)
+    _stamps(home)
+
+
+def test_cache_stamps_of_an_unmarked_home_follow_the_store_version(store):
+    """Control: an unmarked home's stamps change when the store's view does."""
+    provider, root = store
+    home = root / "profiles" / "ops"
+    home.mkdir(parents=True)
+    (home / "config.yaml").write_text("{}\n", encoding="utf-8")
+    before = _stamps(home)
+    provider.write_view(home, env_set={"STAMP_KEY": "v1"})
+    after = _stamps(home)
+    assert before[0] != after[0]
+    assert before[1] != after[1]

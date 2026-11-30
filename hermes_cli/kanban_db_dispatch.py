@@ -1026,10 +1026,8 @@ def _classify_dead_worker(
 
     A clean exit or a crash carries the worker's own last output (``worker_output``
     in the event payload, appended to the error text) so the board and the retry
-    worker see WHY instead of a bare label. A rate-limited requeue appends no output, but it
-    does read the provider's own words for the ONE datum that changes its retry: the instant
-    the usage window reopens (``quota_resets_at``), parsed from the failed run's output so the
-    respawn guard can hold until then instead of probing a guessed cooldown.
+    worker see WHY instead of a bare label; a rate-limited requeue attaches only
+    ``quota_resets_at`` so the respawn guard can hold until the window reopens.
     """
     dead = _classify_dead_worker_exit(pid, claimer, exit_code, task_id=task_id, board=board)
     if task_id and not dead.rate_limited:
@@ -1038,10 +1036,7 @@ def _classify_dead_worker(
             dead.error_text += f"{WORKER_OUTPUT_SEP}{worker_output!r}"
             dead.event_payload["worker_output"] = worker_output
     elif task_id and dead.rate_limited:
-        resets_at = _rate_limit_reset_hint(conn, task_id, board=board)
-        if resets_at is not None:
-            dead.event_payload["quota_resets_at"] = int(resets_at)
-            dead.error_text += f" — provider window reopens at {_iso_utc(resets_at)}"
+        _record_rate_limit_reset(conn, task_id, dead, board=board)
     return dead
 
 
@@ -1913,7 +1908,7 @@ def _dispatch_lane_task(
         if current >= per_profile_cap:
             result.skipped_per_profile_capped.append((task_id, assignee, current))
             return False
-    guard_reason = check_respawn_guard(conn, task_id, lane=lane)
+    guard_reason = check_respawn_guard(conn, task_id, lane=lane, board=board)
     if guard_reason is not None:
         result.respawn_guarded.append((task_id, guard_reason))
         # Event so ``hermes kanban tail`` shows why the task looks stuck.
@@ -2092,6 +2087,7 @@ def _any_spawnable_review(
     conn: sqlite3.Connection,
     review_rows: list[sqlite3.Row],
     *,
+    board: Optional[str] = None,
     per_profile_cap: Optional[int] = None,
     per_profile_running: Optional[dict[str, int]] = None,
 ) -> bool:
@@ -2115,7 +2111,7 @@ def _any_spawnable_review(
             continue
         if per_profile_cap is not None and running.get(assignee, 0) >= per_profile_cap:
             continue
-        if check_respawn_guard(conn, row["id"], lane="review") is None:
+        if check_respawn_guard(conn, row["id"], lane="review", board=board) is None:
             return True
     return False
 
@@ -2199,7 +2195,7 @@ def _dispatch_once_locked(
     # one slot back.
     ready_budget = spawn_budget
     if spawn_budget is not None and spawn_budget > 0 and _any_spawnable_review(
-        conn, review_rows,
+        conn, review_rows, board=board,
         per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
     ):
         ready_budget = max(spawn_budget - 1, 0)
@@ -2709,8 +2705,5 @@ from hermes_cli import kanban_db_workspace as _kbw
 # ``_kb`` import, so this binds even while ``kanban_db`` is mid-import, and it
 # keeps ``kanban_db_dispatch.check_respawn_guard`` patchable for tests.
 from hermes_cli.kanban_db_respawn_guard import (
-    DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS,
-    _iso_utc,
-    _rate_limit_reset_hint,
-    check_respawn_guard,
+    DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS, _record_rate_limit_reset, check_respawn_guard,
 )

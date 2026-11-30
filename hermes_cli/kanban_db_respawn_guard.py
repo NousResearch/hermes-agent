@@ -87,8 +87,19 @@ def _iso_utc(epoch: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(epoch)))
 
 
+def _record_rate_limit_reset(
+    conn: Optional[sqlite3.Connection], task_id: str, dead: Any, *, board: Optional[str] = None,
+) -> None:
+    """Stamp ``quota_resets_at`` onto a rate-limited dead-worker booking when the run named one."""
+    resets_at = _rate_limit_reset_hint(conn, task_id, board=board)
+    if resets_at is not None:
+        dead.event_payload["quota_resets_at"] = int(resets_at)
+        dead.error_text += f" — provider window reopens at {_iso_utc(resets_at)}"
+
+
 def _rate_limit_reset_hint(
     conn: Optional[sqlite3.Connection], task_id: str, *, board: Optional[str] = None,
+    run_id: Optional[int] = None,
 ) -> Optional[float]:
     """Epoch the failed run's provider said its usage window reopens, or None.
 
@@ -110,20 +121,23 @@ def _rate_limit_reset_hint(
     # would push the boundary forward each time and hold the card forever, so parse against the
     # instant the run ended (the live clock when the run is still open).
     anchor = now
+    run_started_at = None
     if conn is not None:
-        run_id = _kb._current_run_id(conn, task_id)
         if run_id is None:
-            # Guard time: the quota-walled run is already closed, so its result is the newest row.
+            run_id = _kb._current_run_id(conn, task_id)
+        if run_id is None:
+            # Guard time: use the same end-time ordering as the streak and respawn guard.
             closed = conn.execute(
                 "SELECT id FROM task_runs WHERE task_id = ? AND ended_at IS NOT NULL "
-                "ORDER BY id DESC LIMIT 1",
+                "ORDER BY ended_at DESC, id DESC LIMIT 1",
                 (task_id,),
             ).fetchone()
             run_id = int(closed["id"]) if closed is not None else None
         if run_id is not None:
             ended = conn.execute(
-                "SELECT ended_at FROM task_runs WHERE id = ?", (run_id,),
+                "SELECT started_at, ended_at FROM task_runs WHERE id = ?", (run_id,),
             ).fetchone()
+            run_started_at = _kb._to_epoch(ended["started_at"]) if ended is not None else None
             ended_at = _kb._to_epoch(ended["ended_at"]) if ended is not None else None
             if ended_at is not None:
                 anchor = ended_at
@@ -133,14 +147,27 @@ def _rate_limit_reset_hint(
                 (task_id, run_id),
             ).fetchone()
             payload = _kb._json_dict(row["payload"]) if row is not None else {}
+            has_worker_result = row is not None
             for key in ("resets_at", "quota_resets_at"):
                 value = payload.get(key)
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
-                    if 0 < float(value) - now <= horizon:
+                    if 0 < float(value) - anchor <= horizon:
                         return float(value)
             if isinstance(payload.get("last_output"), str):
                 texts.append(payload["last_output"])
-    texts.append(_worker_final_output(task_id, board=board))
+        else:
+            has_worker_result = False
+    else:
+        has_worker_result = False
+    # A managed run's result is authoritative even when it contains no reset. A CLI log may be
+    # used only when its mtime proves the current run rotated or wrote it after the run began.
+    if not has_worker_result and run_id is not None and run_started_at is not None:
+        try:
+            log_mtime = _kb.worker_log_path(task_id, board=board).stat().st_mtime
+        except OSError:
+            log_mtime = None
+        if log_mtime is not None and log_mtime >= run_started_at:
+            texts.append(_worker_final_output(task_id, board=board))
     for text in texts:
         instant = reset_instant_from_message(text, now=anchor)
         if instant is not None and 0 < instant - anchor <= horizon:
@@ -170,6 +197,7 @@ def _rate_limit_streak(conn: sqlite3.Connection, task_id: str, *, limit: int = 1
 
 def rate_limit_hold(
     conn: sqlite3.Connection, task_id: str, latest_run, now: int, base_cooldown: int,
+    *, board: Optional[str] = None,
 ) -> Optional[str]:
     """``"rate_limit_cooldown"`` while a quota-wall run's next attempt is still held, else None.
 
@@ -189,10 +217,15 @@ def rate_limit_hold(
     if not isinstance(resets_at, (int, float)) or isinstance(resets_at, bool):
         # A run booked before this guard recorded the instant (or whose worker_result landed after
         # the reap) still names it in its own output: read that run, never a guessed cooldown.
-        resets_at = _rate_limit_reset_hint(conn, task_id)
+        resets_at = _rate_limit_reset_hint(
+            conn, task_id, board=board, run_id=int(latest_run["id"]),
+        )
     if isinstance(resets_at, (int, float)) and not isinstance(resets_at, bool):
         horizon = _resolve_rate_limit_reset_max_seconds()
-        if now < float(resets_at) and float(resets_at) - now <= horizon:
+        reset_epoch = float(resets_at)
+        if reset_epoch > 0 and now >= reset_epoch:
+            return None
+        if 0 < reset_epoch - now <= horizon:
             return "rate_limit_cooldown"
     hold = base_cooldown
     ceiling = _resolve_rate_limit_max_cooldown_seconds()
@@ -205,6 +238,7 @@ def rate_limit_hold(
 
 def check_respawn_guard(
     conn: sqlite3.Connection, task_id: str, *, lane: str = "ready",
+    board: Optional[str] = None,
 ) -> Optional[str]:
     """Return a guard reason if ``task_id`` should NOT be re-spawned, else None.
 
@@ -243,7 +277,7 @@ def check_respawn_guard(
     #    forever, spaced, and reaches neither the breaker nor blocker_auth.
     rl_cooldown = _kb._resolve_rate_limit_cooldown_seconds()
     latest_run = conn.execute(
-        "SELECT outcome, ended_at, metadata, error FROM task_runs "
+        "SELECT id, outcome, ended_at, metadata, error FROM task_runs "
         "WHERE task_id = ? AND ended_at IS NOT NULL "
         "ORDER BY ended_at DESC, id DESC LIMIT 1",  # runs end on whole seconds: the later insert wins a tie
         (task_id,),
@@ -260,7 +294,7 @@ def check_respawn_guard(
             return None
         # Hold elapsed returns None here (not a fall-through): the stamped quota text would
         # otherwise re-trap the task in ``blocker_auth``.
-        return rate_limit_hold(conn, task_id, latest_run, now, rl_cooldown)
+        return rate_limit_hold(conn, task_id, latest_run, now, rl_cooldown, board=board)
 
     # 2. Quota / auth blocker: retrying immediately will not help.  The text
     #    judged is normally the LATEST ended run's own ``error`` (fallbacks in

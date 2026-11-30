@@ -80,7 +80,7 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          bash scripts/run_tests.sh tests/pm/test_store_acl_windows_live.py
+          bash scripts/run_tests.sh tests/pm/test_store_acl_windows_live.py tests/pm/test_filesystem_inherit_acl.py
 
       - name: Run Telegram CLOSE-WAIT reconnect live E2E (#87057)
         shell: bash

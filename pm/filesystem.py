@@ -255,6 +255,11 @@ def inherit_parent_acl(path: Path) -> bool:
     DACL makes the root inherit from its parent, and Windows propagates that down the tree in place
     of the entries the children inherited from the staging folder. Explicit entries are kept.
 
+    A parent whose own grants are "this folder only" (explicit entries without container
+    inheritance, or marked no-propagate) passes them nothing, and an empty DACL inheriting nothing
+    denies everyone. Those explicit entries are copied onto the root as inheritable ones, so the
+    tree ends with the parent's access either way.
+
     Best effort, never raises: a volume without ACLs (FAT, some shares) keeps what it had. Returns
     whether the DACL was applied; always False off Windows.
     """
@@ -264,17 +269,57 @@ def inherit_parent_acl(path: Path) -> bool:
     from ctypes import wintypes
 
     advapi = ctypes.WinDLL("advapi32", use_last_error=True)
-    advapi.InitializeAcl.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD]
-    advapi.InitializeAcl.restype = wintypes.BOOL
+    advapi.GetNamedSecurityInfoW.argtypes = [wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p,
+                                             ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                                             ctypes.POINTER(ctypes.c_void_p)]
+    advapi.GetNamedSecurityInfoW.restype = wintypes.DWORD
     advapi.SetNamedSecurityInfoW.argtypes = [wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p,
                                              ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
     advapi.SetNamedSecurityInfoW.restype = wintypes.DWORD
-    acl = ctypes.create_string_buffer(8)  # sizeof(ACL) with no entries
-    if not advapi.InitializeAcl(acl, ctypes.sizeof(acl), 2):  # ACL_REVISION
-        return False
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
     se_file_object, dacl, unprotected_dacl = 1, 0x00000004, 0x20000000
+    parent_dacl, descriptor = ctypes.c_void_p(), ctypes.c_void_p()
+    if advapi.GetNamedSecurityInfoW(os.fspath(Path(path).parent), se_file_object, dacl, None, None,
+                                    ctypes.byref(parent_dacl), None, ctypes.byref(descriptor)) != 0:
+        return False
+    try:
+        if not parent_dacl.value:  # a NULL DACL grants everyone and passes nothing down
+            return False
+        size = int.from_bytes(ctypes.string_at(parent_dacl.value + 2, 2), "little")
+        aces = _parent_only_aces(ctypes.string_at(parent_dacl.value, size))
+    finally:
+        kernel32.LocalFree(descriptor)
+    acl = ctypes.create_string_buffer(_acl_bytes(aces))
     return advapi.SetNamedSecurityInfoW(os.fspath(path), se_file_object, dacl | unprotected_dacl,
                                         None, None, acl, None) == 0
+
+
+_ACCESS_ALLOWED, _ACCESS_DENIED = 0, 1
+_OBJECT_INHERIT, _CONTAINER_INHERIT, _NO_PROPAGATE, _INHERIT_ONLY, _INHERITED = 0x01, 0x02, 0x04, 0x08, 0x10
+
+
+def _parent_only_aces(acl: bytes) -> list[bytes]:
+    """The explicit plain allow/deny entries of a raw ACL that apply to its folder but never reach
+    a grandchild folder, rewritten as explicit object+container-inheriting entries, denies first."""
+    denied: list[bytes] = []
+    allowed: list[bytes] = []
+    offset = 8  # sizeof(ACL)
+    for _ in range(int.from_bytes(acl[4:6], "little")):
+        kind, flags, size = acl[offset], acl[offset + 1], int.from_bytes(acl[offset + 2:offset + 4], "little")
+        ace, offset = acl[offset:offset + size], offset + size
+        reaches_below = flags & _CONTAINER_INHERIT and not flags & _NO_PROPAGATE
+        if kind not in (_ACCESS_ALLOWED, _ACCESS_DENIED) or flags & (_INHERITED | _INHERIT_ONLY) or reaches_below:
+            continue
+        rewritten = bytes((kind, _OBJECT_INHERIT | _CONTAINER_INHERIT)) + ace[2:]
+        (denied if kind == _ACCESS_DENIED else allowed).append(rewritten)
+    return denied + allowed
+
+
+def _acl_bytes(aces: list[bytes]) -> bytes:
+    body = b"".join(aces)
+    # ACL header: AclRevision=ACL_REVISION, Sbz1, AclSize, AceCount, Sbz2.
+    return bytes((2, 0)) + (8 + len(body)).to_bytes(2, "little") + len(aces).to_bytes(2, "little") + b"\0\0" + body
 
 
 #: A handle still open inside the tree. Windows reports antivirus and indexer scans of freshly

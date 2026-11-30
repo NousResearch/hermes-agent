@@ -69,10 +69,16 @@ def _git_unusable(cwd: Path | None = None) -> bool:
 def _run_git(repo_dir: Path, *args: str) -> str | None:
     if _git_unusable(repo_dir):
         return None
+    # Version probes are read-only: without source_git_env() a probe inherits the
+    # checkout's promisor settings, so asking about a commit the clone never fetched
+    # downloads its history, and the 3s timeout below kills only git -- orphaning an
+    # index-pack that leaves a ~100MB tmp_pack in .git/objects/pack on every probe.
+    from hermes_cli.source_check import source_git_env
+
     try:
         result = subprocess.run(
-            ["git", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3, cwd=str(repo_dir),
-            check=False,
+            ["git", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3,
+            cwd=str(repo_dir), env=source_git_env(), check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return None

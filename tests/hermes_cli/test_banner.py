@@ -81,3 +81,37 @@ def test_baked_banner_uses_live_identity(monkeypatch):
 
     monkeypatch.setattr(version_info, "get_code_identity", lambda: {"short_sha": "a1b2c3d4"})
     assert banner._baked_banner_state() == {"upstream": "a1b2c3d4", "local": "a1b2c3d4", "ahead": 0}
+
+
+def test_latest_release_tag_skips_canary_tags(tmp_path, monkeypatch):
+    """A canary tag at HEAD is not a release: describe prefers the nearest tag, so the banner
+    used to link releases/tag/v0.21.5+canary.<stamp>, which does not exist."""
+    import os
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=repo, text=True, capture_output=True, check=True,
+            env={"HOME": str(tmp_path), "PATH": os.environ["PATH"]},
+        ).stdout.strip()
+
+    git("init", "-q")
+    git("config", "user.name", "Hermes Test")
+    git("config", "user.email", "hermes@example.invalid")
+    (repo / "tracked").write_text("release\n", encoding="utf-8")
+    git("add", "tracked")
+    git("commit", "-qm", "release")
+    git("tag", "-a", "v0.21.4", "-m", "release")
+    (repo / "tracked").write_text("next\n", encoding="utf-8")
+    git("commit", "-qam", "next")
+    git("tag", "-a", "v0.21.5+canary.20260101T000000Z", "-m", "canary")
+
+    monkeypatch.setattr(banner, "_latest_release_cache", None)
+
+    tag, url = banner.get_latest_release_tag(repo)
+
+    assert tag == "v0.21.4"
+    assert url == f"{banner._RELEASE_URL_BASE}/v0.21.4"

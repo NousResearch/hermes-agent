@@ -14,7 +14,7 @@ from typing import Any, Callable, Dict, Literal, Optional
 from agent.message_metadata import append_message
 from agent.reasoning_promotion import answer_in_reasoning_capability
 from agent.repetition_guard import STOP_PATH_MIN_CHARS, is_runaway_repetition
-from agent.stream_delivery import publish_held_final_row
+from agent.stream_delivery import publish_held_final_row, settle_handoff_hold
 from agent.turn_failure_copy import stamp_failure
 from agent.turn_empty_response import (
     housekeeping_reply_line, recover_empty_response, take_housekeeping_reply_line,
@@ -145,8 +145,10 @@ def _handoff_echo_action(agent: Any, final_response: Any) -> Literal["keep", "re
     visible = agent._strip_think_blocks(final_response or "").strip()
     # A text-only finished assistant reply: the paraphrased fallback's eligibility rule.
     if classify_summary_content(visible, paraphrased=True) != "standalone":
+        settle_handoff_hold(agent, deliver=True)
         return "keep"
-    # Partial-stream recovery would otherwise resurrect the streamed echo as the answer.
+    # The stream hold kept the echo off the display; partial-stream recovery must not resurrect it.
+    settle_handoff_hold(agent, deliver=False)
     agent._current_streamed_assistant_text = ""
     if getattr(agent, "_handoff_echo_retried", False):
         logger.warning("Model repeated the compaction handoff again; treating the reply as empty")

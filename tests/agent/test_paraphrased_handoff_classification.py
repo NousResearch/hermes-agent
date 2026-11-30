@@ -103,6 +103,37 @@ def test_live_handoff_echo_is_never_returned_as_the_answer():
     assert not any(PARAPHRASED_HANDOFF in str(m.get("content")) for m in result["messages"])
 
 
+@pytest.mark.parametrize(
+    ("first_reply", "shown_first"),
+    [(PARAPHRASED_HANDOFF, False), (_HANDOFF_MARKER_PREFIX + " is the header string; formatting only.", True)],
+    ids=["echo-never-streamed", "marker-led-reply-streams"],
+)
+def test_streamed_handoff_echo_never_reaches_the_display(first_reply, shown_first):
+    """With streaming on, a reply opening with the marker waits for its verdict: an echo never
+    reaches the display callback; a real reply that only starts like one is delivered whole."""
+    import os
+    from pathlib import Path
+
+    from run_agent import AIAgent
+    from tests.fakes.fake_llm_provider import FakeLLMServer, Text, write_hermes_home
+
+    answer = "The parser bug is fixed."
+    with FakeLLMServer([Text(first_reply, chunk_chars=6), Text(answer, chunk_chars=6)]) as srv:
+        write_hermes_home(Path(os.environ["HERMES_HOME"]), srv.base_url)
+        agent = AIAgent(base_url=srv.base_url, api_key="sk-fake-e2e", provider="custom", model="fake-model",
+                        quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["todo"])
+        shown: list = []
+        agent.stream_delta_callback = shown.append
+        result = agent.run_conversation("is the parser fixed?")
+
+    streamed = "".join(text for text in shown if text)
+    if shown_first:
+        assert (result["final_response"], streamed) == (first_reply, first_reply)
+    else:
+        assert (result["final_response"], streamed) == (answer, answer)
+        assert len(srv.main_requests()) == 2
+
+
 def test_adopted_paraphrased_echo_is_not_double_wrapped():
     wrapped = ContextCompressor._with_summary_prefix(PARAPHRASED_HANDOFF)
     assert wrapped.startswith(SUMMARY_PREFIX)

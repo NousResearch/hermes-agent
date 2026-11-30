@@ -314,7 +314,7 @@ function groupSidebarNav(builtIn: NavItem[], manifests: PluginManifest[]) {
     automationItems.unshift({ path: "/workflows", label: "Workflows", icon: Workflow });
   }
   const otherItems = coreItems.filter(item => !automationItems.includes(item));
-  const divider = otherItems.findIndex(item => item.path === "/skills");
+  const divider = otherItems.findIndex(item => item.path === "/plugins");
   const split = divider < 0 ? otherItems.length : divider;
   return { mainItems: otherItems.slice(0, split), settingsItems: otherItems.slice(split), pluginItems, automationItems };
 }
@@ -908,6 +908,8 @@ function SidebarNavigation({ groups, ...linkProps }: Omit<SidebarNavLinkProps, "
       <SidebarNavList items={groups.mainItems} {...linkProps} />
       <SidebarNavSection heading="Automation" headingId="hermes-sidebar-automation-heading"
         items={groups.automationItems} {...linkProps} />
+      {groups.automationItems.length > 0 && groups.settingsItems.length > 0 &&
+        <div aria-hidden="true" className="border-t border-current/10 pt-2" />}
       <SidebarNavList items={groups.settingsItems} {...linkProps} />
       <SidebarNavSection heading={linkProps.t.app.pluginNavSection} headingId="hermes-sidebar-plugin-nav-heading"
         items={groups.pluginItems} {...linkProps} />

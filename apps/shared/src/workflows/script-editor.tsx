@@ -15,11 +15,11 @@ const FILE_PATH: Record<ScriptLanguage, string> = { python: 'workflow.py', javas
 
 /** Edit inline code or open a saved file reference as a copy in the editor. */
 export function ScriptEditor({ config, change, importScript, save, busy, sourceRevision }: ScriptEditorProps) {
-  const { CodeEditor } = useWorkflowHost()
+  const { Button, CodeEditor, Select } = useWorkflowHost()
   if (config.file) {
     return <div className="workflows-script-import">
       <div>Script file <code>{config.file}</code></div>
-      <button type="button" disabled={busy} onClick={importScript}>Open in editor</button>
+      <Button type="button" disabled={busy} onClick={importScript}>Open in editor</Button>
       <small>Edits are saved as a copy in this workflow.</small>
     </div>
   }
@@ -28,15 +28,12 @@ export function ScriptEditor({ config, change, importScript, save, busy, sourceR
   const source = config.source ?? SCRIPT_STARTERS[language]
 
   return <div className="workflows-script-editor">
-    <label>Language
-      <select value={language} disabled={busy} onChange={event => {
-        const next = event.target.value as ScriptLanguage
+    <div className="workflows-field"><span>Language</span>
+      <Select label="Language" value={language} disabled={busy} change={value => {
+        const next = value as ScriptLanguage
         change({ ...config, language: next, source: source === SCRIPT_STARTERS[language] ? SCRIPT_STARTERS[next] : source })
-      }}>
-        <option value="python">Python</option>
-        <option value="javascript">JavaScript</option>
-      </select>
-    </label>
+      }} options={[{ value: 'python', label: 'Python' }, { value: 'javascript', label: 'JavaScript' }]} />
+    </div>
     <div className="workflows-code">
       <CodeEditor key={`${language}:${sourceRevision}`} ariaLabel="Script source" autoFocus={false}
         filePath={FILE_PATH[language]} initialValue={source}

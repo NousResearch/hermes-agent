@@ -1,5 +1,7 @@
 import { useState } from 'react'
 
+import { useWorkflowHost } from './host'
+
 import { canConnect, type Edge, edgeKey, isTrigger, ports, type Step, stepTitle, type Workflow } from './model'
 
 interface ConnectionsProps {
@@ -10,6 +12,7 @@ interface ConnectionsProps {
 
 /** Edit the selected node's outgoing edges using its declared output handles. */
 export function Connections({ step, scenario, change }: ConnectionsProps) {
+  const { Button, Select } = useWorkflowHost()
   const [port, setPort] = useState('')
   const [target, setTarget] = useState('')
   const outputs = ports(step)
@@ -21,24 +24,24 @@ export function Connections({ step, scenario, change }: ConnectionsProps) {
   return <section aria-label="Connections" className="workflows-panel workflows-connections">
     {edges.length === 0 && <p className="workflows-tray-empty">No outgoing connections.</p>}
     <div className="workflows-actions workflows-field-row workflows-wiring">
-      <label>Output<select value={sourceHandle} onChange={event => setPort(event.target.value)}>
-        {outputs.map(output => <option key={output}>{output}</option>)}
-      </select></label>
-      <label className="workflows-target">Target step<select value={destination?.id ?? ''} onChange={event => setTarget(event.target.value)}>
-        <option value="">Select a step</option>
-        {possible.map(item => <option key={item.id} value={item.id}>{stepTitle(item)} · {item.id}</option>)}
-      </select></label>
-      <button type="button" disabled={!destination || !canConnect(scenario.edges, candidate)}
-        onClick={() => change([...scenario.edges, candidate])}>Connect</button>
+      <div className="workflows-field"><span>Output</span>
+        <Select label="Output" value={sourceHandle} options={outputs.map(value => ({ value, label: value }))} change={setPort} />
+      </div>
+      <div className="workflows-field workflows-target"><span>Target step</span>
+        <Select label="Target step" value={destination?.id ?? ''} placeholder="Select a step" change={setTarget}
+          options={possible.map(item => ({ value: item.id, label: `${stepTitle(item)} · ${item.id}` }))} />
+      </div>
+      <Button type="button" disabled={!destination || !canConnect(scenario.edges, candidate)}
+        onClick={() => change([...scenario.edges, candidate])}>Connect</Button>
     </div>
     {edges.length > 0 && <ul className="workflows-edges">
       {edges.map(edge => {
         const node = scenario.steps.find(item => item.id === edge.target)
         return <li key={edgeKey(edge)} className="workflows-actions workflows-connection">
           <span><code>{edge.sourceHandle}</code> <span aria-hidden="true">→</span> {node ? stepTitle(node) : edge.target}</span>
-          <button type="button" onClick={() => change(scenario.edges.filter(item => edgeKey(item) !== edgeKey(edge)))}>
+          <Button type="button" onClick={() => change(scenario.edges.filter(item => edgeKey(item) !== edgeKey(edge)))}>
             Remove connection
-          </button>
+          </Button>
         </li>
       })}
     </ul>}

@@ -41,6 +41,7 @@
     "./workflows/*": "./src/workflows/*.ts",
     "./undo-shortcuts": "./src/undo-shortcuts.ts",
     "./workflows/page": "./src/workflows/page.tsx",
+    "./workflows/tray": "./src/workflows/tray.tsx",
     "./workflows/workflows.css": "./src/workflows/workflows.css"
   },
   "types": "./src/index.ts",

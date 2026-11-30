@@ -43,7 +43,7 @@ export function useWorkflowRuns(connection: string, profile: string, request: Wo
 /** Read durable run history and apply controls to the selected run. */
 export function RunPanel({ request, history, runId, run, runError, refresh,
   select, loadTestData, report }: RunPanelProps) {
-  const { openSession } = useWorkflowHost()
+  const { Button, Select, openSession } = useWorkflowHost()
   const [busy, setBusy] = useState(false)
   const trigger = run?.definition.scenario.steps.find(step => step.id === run.trigger)
 
@@ -62,13 +62,12 @@ export function RunPanel({ request, history, runId, run, runError, refresh,
 
   return <section className="workflows-panel workflows-run" aria-label="Run history">
     <div className="workflows-actions workflows-history-header">
-      <select aria-label="Run to inspect" value={runId} onChange={event => select(event.target.value)}>
-        <option value="">Select a run</option>
-        {runId && !history.data?.some(item => item.id === runId) && <option value={runId}>Latest run</option>}
-        {history.data?.map(item => <option key={item.id} value={item.id}>
-          {new Date(item.created * 1000).toLocaleString()} · {item.status}
-        </option>)}
-      </select>
+      <Select label="Run to inspect" value={runId} placeholder="Select a run" change={select}
+        options={[
+          ...(runId ? [{ value: '', label: 'Clear selection' }] : []),
+          ...(runId && !history.data?.some(item => item.id === runId) ? [{ value: runId, label: 'Latest run' }] : []),
+          ...(history.data ?? []).map(item => ({ value: item.id, label: `${new Date(item.created * 1000).toLocaleString()} · ${item.status}` }))
+        ]} />
     </div>
     {history.error && <p role="alert">{history.error.message}</p>}
     {runError && <p role="alert">{runError.message}</p>}
@@ -78,13 +77,13 @@ export function RunPanel({ request, history, runId, run, runError, refresh,
         {trigger && <small>From {stepTitle(trigger)}</small>}
         {run.test?.through && <small>Through {run.definition.scenario.steps.find(step => step.id === run.test?.through)?.config.title
           || run.test.through}</small>}
-        <button type="button" onClick={() => loadTestData(run)}>Use as test data</button>
+        <Button type="button" onClick={() => loadTestData(run)}>Use as test data</Button>
         {run.control && <small>{run.control} requested</small>}
         {!FINISHED.has(run.status) && <>
-          <button type="button" disabled={busy || Boolean(run.control)} onClick={() => void control(run.status === 'paused' ? 'resume' : 'pause')}>
+          <Button type="button" disabled={busy || Boolean(run.control)} onClick={() => void control(run.status === 'paused' ? 'resume' : 'pause')}>
             {run.status === 'paused' ? 'Resume' : 'Pause'}
-          </button>
-          <button type="button" disabled={busy || run.control === 'cancel'} onClick={() => void control('cancel')}>Cancel</button>
+          </Button>
+          <Button type="button" disabled={busy || run.control === 'cancel'} onClick={() => void control('cancel')}>Cancel</Button>
         </>}
       </div>
       <ol>
@@ -93,16 +92,16 @@ export function RunPanel({ request, history, runId, run, runError, refresh,
           return <li key={step.id}>
             <div className="workflows-actions workflows-run-step">
               <strong>{stepTitle(step)}</strong><small>{stepOutcome(item)}</small>
-              {item?.session_id && item.profile && <button type="button" onClick={() => {
+              {item?.session_id && item.profile && <Button type="button" onClick={() => {
                 const owner = item.profile!
                 void openSession(item.session_id!, owner).catch(report)
-              }}>Open session</button>}
+              }}>Open session</Button>}
             </div>
             {item?.status === 'approval' && <>
               <p>{step.config.message}</p>
               <div className="workflows-actions">
-                <button type="button" disabled={busy} onClick={() => void control('approve', step.id)}>Approve</button>
-                <button type="button" disabled={busy} onClick={() => void control('reject', step.id)}>Reject</button>
+                <Button type="button" disabled={busy} onClick={() => void control('approve', step.id)}>Approve</Button>
+                <Button type="button" disabled={busy} onClick={() => void control('reject', step.id)}>Reject</Button>
               </div>
             </>}
             {item?.error && <p role="alert">{item.error}</p>}

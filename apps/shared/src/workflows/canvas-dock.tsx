@@ -27,11 +27,11 @@ interface CanvasIconProps extends ComponentProps<'button'> {
 
 /** Use the app tooltip while keeping the native button's focus, drag, and accessible name. */
 function CanvasIcon({ icon, label, tip = label, flip, ...button }: CanvasIconProps) {
-  const { Icon, Tip } = useWorkflowHost()
+  const { Button, Icon, Tip } = useWorkflowHost()
   return <Tip label={tip}>
-    <button {...button} type="button" aria-label={label} className="workflows-icon-button">
+    <Button {...button} type="button" aria-label={label} icon>
       <Icon name={icon} size="1.05rem" className={flip ? 'workflows-flip-icon' : undefined} />
-    </button>
+    </Button>
   </Tip>
 }
 

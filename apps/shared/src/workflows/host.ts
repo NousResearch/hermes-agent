@@ -1,9 +1,30 @@
-import { createContext, type ComponentType, type ReactNode, useContext } from 'react'
+import { createContext, type ComponentProps, type ComponentType, type ReactNode, useContext } from 'react'
 
 export type WorkflowMethod = 'GET' | 'PUT' | 'POST' | 'DELETE'
 export type WorkflowRequest = <T>(suffix: string, method?: WorkflowMethod, body?: unknown) => Promise<T>
 
+export interface WorkflowButtonProps extends ComponentProps<'button'> {
+  tone?: 'primary' | 'danger'
+  icon?: boolean
+}
+
+export interface WorkflowSelectProps {
+  label: string
+  value: string
+  options: readonly { value: string; label: string }[]
+  placeholder?: string
+  disabled?: boolean
+  className?: string
+  change: (value: string) => void
+}
+
 export interface WorkflowHost {
+  Button: ComponentType<WorkflowButtonProps>
+  Input: ComponentType<Omit<ComponentProps<'input'>, 'size' | 'prefix' | 'suffix'>>
+  Textarea: ComponentType<ComponentProps<'textarea'>>
+  Select: ComponentType<WorkflowSelectProps>
+  TabList: ComponentType<ComponentProps<'div'>>
+  Tab: ComponentType<{ value: string; active: boolean; children: ReactNode }>
   request: WorkflowRequest
   api: <T>(path: string, profile: string) => Promise<T>
   notify: (message: string) => void

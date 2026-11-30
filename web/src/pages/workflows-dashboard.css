@@ -23,3 +23,18 @@
   min-block-size: 0;
   overflow: hidden;
 }
+
+/* Native fields use the same theme tokens as the Dashboard's Cron form. */
+.dashboard-workflow-field {
+  min-inline-size: 0;
+  padding: .5rem .75rem;
+  border: 1px solid var(--color-border);
+  background: color-mix(in srgb, var(--color-background) 40%, transparent);
+  font-family: var(--theme-font-mono);
+  font-size: .875rem;
+}
+.dashboard-workflow-field:focus-visible {
+  outline: 1px solid color-mix(in srgb, var(--color-foreground) 30%, transparent);
+}
+
+.dashboard-workflows textarea.dashboard-workflow-field { width: 100%; min-block-size: 4rem; }

@@ -34,7 +34,7 @@ function ScheduleTriggerSettings({ workflow, step, profile, connection, stepSave
     queryFn: () => request(path),
     refetchOnWindowFocus: true
   })
-  const { notify } = useWorkflowHost()
+  const { Button, Input, notify } = useWorkflowHost()
   const [applying, setApplying] = useState(false)
   const [error, setError] = useState('')
   const expression = step.config.schedule ?? ''
@@ -57,21 +57,22 @@ function ScheduleTriggerSettings({ workflow, step, profile, connection, stepSave
 
   return <section className="workflows-panel" aria-label="Schedule trigger settings">
     <label>Cron schedule
-      <input value={expression} placeholder="0 9 * * *" disabled={applying}
+      <Input value={expression} placeholder="0 9 * * *" disabled={applying}
         onChange={event => change({ ...step.config, schedule: event.target.value })} />
     </label>
     {installed && <small>In Scheduled Jobs · {installed.schedule_display} · {installed.enabled ? 'Enabled' : 'Paused'}</small>}
     {(!stepSaved || dirty) && <small>Save the workflow to apply this schedule.</small>}
     {(error || status.error) && <p role="alert">{error || status.error?.message}</p>}
-    <button type="button" disabled={busy || applying || dirty || !stepSaved || !expression.trim()
+    <Button type="button" disabled={busy || applying || dirty || !stepSaved || !expression.trim()
       || installed?.matches} onClick={() => void apply()}>
       {installed ? 'Update schedule' : 'Apply schedule'}
-    </button>
+    </Button>
   </section>
 }
 
 /** Name the signed gateway route that delivers events to one workflow entry. */
 export function TriggerSettings(props: TriggerSettingsProps) {
+  const { Input } = useWorkflowHost()
   const { workflow, step, profile, change } = props
   if (step.kind === 'schedule') return <ScheduleTriggerSettings {...props} />
   if (step.kind !== 'webhook') return null
@@ -79,7 +80,7 @@ export function TriggerSettings(props: TriggerSettingsProps) {
   const prefix = profile === 'default' ? '' : `/p/${profile}`
   return <section className="workflows-panel" aria-label="Webhook trigger settings">
     <label>Webhook route
-      <input value={route} spellCheck={false} placeholder="intake"
+      <Input value={route} spellCheck={false} placeholder="intake"
         onChange={event => change({ ...step.config, route: event.target.value })} />
     </label>
     <small>Match the name of a signed gateway route configured for this workflow.</small>

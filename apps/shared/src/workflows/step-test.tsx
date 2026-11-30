@@ -1,5 +1,7 @@
 import { useState } from 'react'
 
+import { useWorkflowHost } from './host'
+
 import { isTrigger, ports, type Run, type RunNode, type Step, stepInput, stepOutcome, type TestPin } from './model'
 
 interface StepTestProps {
@@ -14,6 +16,7 @@ interface StepTestProps {
 
 /** Run through the selected step, inspect its execution, and override its test output. */
 export function StepTest({ step, run, pin, error: submitError, disabled, test, changePin }: StepTestProps) {
+  const { Button, Select, Textarea } = useWorkflowHost()
   const [editor, setEditor] = useState<{ port: string; text: string }>()
   const [error, setError] = useState('')
   const node = run && Object.hasOwn(run.nodes, step.id) ? run.nodes[step.id] : undefined
@@ -50,29 +53,28 @@ export function StepTest({ step, run, pin, error: submitError, disabled, test, c
         {pin && !node?.pinned && <small>Output pinned for tests</small>}
       </div>
       <div className="workflows-actions">
-        {canPin && !editor && <button type="button" disabled={disabled} onClick={edit}>
+        {canPin && !editor && <Button type="button" disabled={disabled} onClick={edit}>
           {pin ? 'Edit pinned output' : 'Mock output'}
-        </button>}
-        <button className="workflows-primary" type="button" disabled={disabled || Boolean(editor)}
-          onClick={test}>Test through step</button>
+        </Button>}
+        <Button tone="primary" type="button" disabled={disabled || Boolean(editor)}
+          onClick={test}>Test through step</Button>
       </div>
     </div>
     {submitError && <p role="alert">{submitError}</p>}
     {editor && <form className="workflows-pin-editor" onSubmit={event => { event.preventDefault(); apply() }}>
-      {handles.length > 1 && <label>Output handle
-        <select value={editor.port} onChange={event => setEditor({ ...editor, port: event.target.value })}>
-          {handles.map(handle => <option key={handle}>{handle}</option>)}
-        </select>
-      </label>}
+      {handles.length > 1 && <div className="workflows-field"><span>Output handle</span>
+        <Select label="Output handle" value={editor.port} change={port => setEditor({ ...editor, port })}
+          options={handles.map(value => ({ value, label: value }))} />
+      </div>}
       <label>Pinned output (JSON)
-        <textarea rows={4} value={editor.text} spellCheck={false}
+        <Textarea rows={4} value={editor.text} spellCheck={false}
           onChange={event => setEditor({ ...editor, text: event.target.value })} />
       </label>
       {error && <p role="alert">{error}</p>}
       <div className="workflows-actions">
-        <button className="workflows-primary" type="submit">Pin output</button>
-        <button type="button" onClick={() => setEditor(undefined)}>Cancel editing</button>
-        {pin && <button type="button" onClick={() => { changePin(); setEditor(undefined) }}>Remove pin</button>}
+        <Button tone="primary" type="submit">Pin output</Button>
+        <Button type="button" onClick={() => setEditor(undefined)}>Cancel editing</Button>
+        {pin && <Button type="button" onClick={() => { changePin(); setEditor(undefined) }}>Remove pin</Button>}
       </div>
     </form>}
     {node && run && <StepData run={run} id={step.id} node={node} />}

@@ -3,10 +3,21 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { expect, it, vi } from 'vitest'
 
 import type { Run, Workflow } from '@hermes/shared/workflows/model'
+
+import { stubMenuDomApis } from '@/test/jsdom'
+
 import { WorkflowPage } from './page'
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }))
 vi.mock('@/api/client', async importOriginal => ({ ...(await importOriginal<typeof import('@/api/client')>()), hermesApi: request }))
+
+stubMenuDomApis()
+
+/** Open the desktop select and choose a visible option through the normal keyboard path. */
+async function chooseOption(label: string, name: string | RegExp) {
+  fireEvent.keyDown(screen.getByRole('combobox', { name: label }), { key: 'ArrowDown' })
+  fireEvent.click(await screen.findByRole('option', { name }))
+}
 
 it('tests an unsaved graph through the selected approval, then saves it', async () => {
   const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -42,8 +53,7 @@ it('tests an unsaved graph through the selected approval, then saves it', async 
     fireEvent.change(screen.getByLabelText('Approval question'), { target: { value: 'Continue intake?' } })
     fireEvent.click(screen.getByRole('button', { name: /trigger · trigger/i }))
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'Connections' }), { button: 0 })
-    const select = screen.getByLabelText('Target step') as HTMLSelectElement
-    fireEvent.change(select, { target: { value: select.options[1].value } })
+    await chooseOption('Target step', /Approval · approval-/i)
     fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
     fireEvent.click(screen.getByRole('button', { name: 'Test workflow' }))
     fireEvent.change(screen.getByLabelText('Test payload (JSON)'), { target: { value: '{"kind":"job"}' } })
@@ -62,7 +72,7 @@ it('tests an unsaved graph through the selected approval, then saves it', async 
     await waitFor(() => expect(screen.getByText('completed', { exact: true, selector: 'strong' })).toBeTruthy())
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await screen.findByRole('option', { name: 'Daily intake' })
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Saved workflows' }).textContent).toBe('Daily intake'))
     expect(saved?.scenario.edges).toEqual([{ source: 'trigger', target: approval, sourceHandle: 'out' }])
   } finally {
     view.unmount()
@@ -92,8 +102,7 @@ it('offers captured upstream fields in If and Switch without selecting the run i
   })
   const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
   try {
-    await screen.findByRole('option', { name: 'Example workflow' })
-    fireEvent.change(screen.getByLabelText('Saved workflows'), { target: { value: graph.id } })
+    await chooseOption('Saved workflows', 'Example workflow')
     fireEvent.click(screen.getByRole('button', { name: /Filter\s*If/i }))
     const field = screen.getByRole('combobox', { name: 'Data path' })
     fireEvent.focus(field)
@@ -101,7 +110,7 @@ it('offers captured upstream fields in If and Switch without selecting the run i
     fireEvent.click(screen.getByRole('option', { name: /inputs\.enrich\.isApplication/ }))
     expect((field as HTMLInputElement).value).toBe('inputs.enrich.isApplication')
     fireEvent.click(screen.getByRole('button', { name: 'Run history' }))
-    expect((screen.getByLabelText('Run to inspect') as HTMLSelectElement).value).toBe('')
+    expect(screen.getByRole('combobox', { name: 'Run to inspect' }).textContent).toBe('Select a run')
 
     fireEvent.click(screen.getByRole('button', { name: /Route\s*Switch/i }))
     const switchField = screen.getByRole('combobox', { name: 'Data path' })
@@ -125,8 +134,7 @@ it('offers keyboard undo and redo while leaving focused text fields to native ed
   request.mockImplementation(async ({ path }) => path.split('?')[0] === '/api/workflows' ? [graph] : [])
   const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
   try {
-    await screen.findByRole('option', { name: 'Layout workflow' })
-    fireEvent.change(screen.getByLabelText('Saved workflows'), { target: { value: graph.id } })
+    await chooseOption('Saved workflows', 'Layout workflow')
     const canvas = screen.getByLabelText('Workflow canvas')
     const card = screen.getByRole('button', { name: /wait · wait/i })
     const position = () => card.parentElement!.style.left
@@ -181,7 +189,7 @@ it('configures triggers from their nodes and starts a test at the requested entr
     await waitFor(() => expect(saved?.scenario.steps.map(step => step.kind)).toEqual(['trigger', 'schedule', 'webhook']))
     const webhook = saved!.scenario.steps[2]
     fireEvent.click(screen.getByRole('button', { name: 'Test workflow' }))
-    fireEvent.change(screen.getByLabelText('Start at'), { target: { value: webhook.id } })
+    await chooseOption('Start at', 'Webhook trigger')
     fireEvent.click(screen.getByRole('button', { name: 'Run workflow test' }))
     await waitFor(() => expect(request).toHaveBeenCalledWith(expect.objectContaining({
       path: `/api/workflows/${saved!.id}/test-runs?profile=career`,
@@ -210,12 +218,10 @@ it('shows a known step completion in the history of a cancelled run', async () =
   })
   const view = render(<QueryClientProvider client={query}><WorkflowPage profile="career" connection="local" /></QueryClientProvider>)
   try {
-    await screen.findByRole('option', { name: 'Intake' })
-    fireEvent.change(screen.getByLabelText('Saved workflows'), { target: { value: graph.id } })
+    await chooseOption('Saved workflows', 'Intake')
     fireEvent.click(screen.getByRole('button', { name: 'Run history' }))
     const history = within(screen.getByRole('region', { name: 'Run history' }))
-    await history.findByRole('option', { name: /cancelled/ })
-    fireEvent.change(history.getByLabelText('Run to inspect'), { target: { value: run.id } })
+    await chooseOption('Run to inspect', /cancelled/)
     expect(await history.findByText('Cancelled · execution completed')).toBeTruthy()
     expect(history.getByRole('button', { name: 'Open session' })).toBeTruthy()
     expect(history.queryByText('Output', { exact: true })).toBeNull()

@@ -14,7 +14,7 @@ interface AgentSettingsProps {
 
 /** Fetch the model catalog for the target profile and apply a session-only selection. */
 export function AgentSettings({ config, change, connection, owner }: AgentSettingsProps) {
-  const { api } = useWorkflowHost()
+  const { api, Textarea, Select } = useWorkflowHost()
   const target = config.profile || owner
   const profiles = useQuery<{ profiles: { name: string }[] }>({
     queryKey: ['workflows', connection, owner, 'agent-profiles'],
@@ -31,28 +31,29 @@ export function AgentSettings({ config, change, connection, owner }: AgentSettin
   const groups = catalog.data?.providers ?? []
   const listed = groups.some(group => group.models?.some(model => JSON.stringify([group.slug, model]) === current))
 
+  const modelOptions = [
+    { value: '', label: 'Use profile default' },
+    ...(current && !listed ? [{ value: current, label: `${config.model} · ${config.provider}` }] : []),
+    ...groups.flatMap(group => (group.models ?? []).map(model => ({
+      value: JSON.stringify([group.slug, model]), label: `${model} · ${group.name}`
+    })))
+  ]
+
   return <>
-    <label>Hermes profile
-      <select value={target} onChange={event => change({ ...config, profile: event.target.value, model: undefined, provider: undefined })}>
-        {names.map(name => <option key={name} value={name}>{name}</option>)}
-      </select>
-    </label>
-    <label>Model
-      <select value={current} onChange={event => {
-        const [provider, model] = event.target.value ? JSON.parse(event.target.value) as [string, string] : []
+    <div className="workflows-field"><span>Hermes profile</span>
+      <Select label="Hermes profile" value={target} options={names.map(name => ({ value: name, label: name }))}
+        change={profile => change({ ...config, profile, model: undefined, provider: undefined })} />
+    </div>
+    <div className="workflows-field"><span>Model</span>
+      <Select label="Model" value={current} options={modelOptions} change={value => {
+        const [provider, model] = value ? JSON.parse(value) as [string, string] : []
         change({ ...config, model, provider })
-      }}>
-        <option value="">Use profile default</option>
-        {current && !listed && <option value={current}>{config.model} · {config.provider}</option>}
-        {groups.filter(group => group.models?.length).map(group => <optgroup label={group.name} key={group.slug}>
-          {group.models?.map(model => <option key={model} value={JSON.stringify([group.slug, model])}>{model}</option>)}
-        </optgroup>)}
-      </select>
-    </label>
+      }} />
+    </div>
     {catalog.isPending && <small role="status">Loading models…</small>}
     {catalog.error && <p role="alert">{catalog.error.message}</p>}
     <label>Prompt
-      <textarea className="workflows-agent-prompt" rows={12} value={config.prompt ?? ''}
+      <Textarea className="workflows-agent-prompt" rows={12} value={config.prompt ?? ''}
         onChange={event => change({ ...config, prompt: event.target.value })} />
     </label>
   </>

@@ -107,12 +107,25 @@ def select_catch_up_ids(sync_data, startup_ts, window, cap=20, *, saved_at, user
 
 _NO_GRACE_SKIPS = (0, 0.0, float("inf"))  # (count, oldest age, newest age) of startup-grace drops
 _SINCE_SYNC_ATTEMPTS = 2  # a transient failure gets one retry before the saved cursor is given up
+_RATE_LIMIT_DELAYS = (2, 4, 8)  # seconds; fits the 30 s connect budget (a timeout also keeps the cursor)
+
+
+class CatchUpRateLimited(Exception):
+    """The homeserver kept rate-limiting the catch-up sync: fail this connect so the reconnect retries it from
+    the saved cursor (a tokenless fallback would advance past the offline messages)."""
+
+
+def _rate_limited(exc: BaseException) -> bool:
+    errcode = getattr(exc, "errcode", None)
+    return getattr(exc, "http_status", None) == 429 or (
+        isinstance(errcode, str) and errcode.upper() == "M_LIMIT_EXCEEDED")
 
 
 def _cursor_rejected(exc: BaseException) -> bool:
-    """A 4xx answer (unknown/expired ``since``) or a malformed response: the cursor is unusable."""
+    """A 4xx answer (unknown/expired ``since``) or a malformed response: the cursor is unusable. A 429 says
+    nothing about the cursor and is never a rejection."""
     status = getattr(exc, "http_status", None)
-    return isinstance(exc, ValueError) or (isinstance(status, int) and 400 <= status < 500)
+    return isinstance(exc, ValueError) or (isinstance(status, int) and 400 <= status < 500 and not _rate_limited(exc))
 
 
 class MatrixCatchUp:
@@ -183,7 +196,7 @@ class MatrixCatchUp:
 
     async def initial_sync(self, client, *, store_dir, user_id, startup_ts, joined_rooms: set):
         """Resume from the saved cursor when catch-up is armed and one exists, selecting the replayable events;
-        else a tokenless sync."""
+        else a tokenless sync. Raises CatchUpRateLimited rather than give up a cursor the homeserver throttled."""
         since = load_since(store_dir, user_id) if self.active else None
         data = await self._since_sync(client, since[0]) if since else None
         if data is None:
@@ -201,19 +214,29 @@ class MatrixCatchUp:
         return data
 
     async def _since_sync(self, client, token):
-        for attempt in range(1, _SINCE_SYNC_ATTEMPTS + 1):
+        failures = throttled = 0
+        while True:
             try:
                 data = await client.sync(since=token, timeout=10000, full_state=True)
                 if not isinstance(data, dict):
                     raise ValueError("unexpected sync response type")
                 return data
             except Exception as exc:
+                if _rate_limited(exc):
+                    if throttled == len(_RATE_LIMIT_DELAYS):
+                        raise CatchUpRateLimited("Matrix catch-up sync still rate-limited; the saved cursor is "
+                                                 "kept and the reconnect retries it") from exc
+                    logger.info("Matrix: catch-up sync rate-limited; retrying in %ds", _RATE_LIMIT_DELAYS[throttled])
+                    await sleep(_RATE_LIMIT_DELAYS[throttled])
+                    throttled += 1
+                    continue
                 if _cursor_rejected(exc):
                     logger.warning("Matrix: saved catch-up cursor rejected; falling back to initial sync", exc_info=True)
                     return None
-                if attempt == _SINCE_SYNC_ATTEMPTS:
+                failures += 1
+                if failures == _SINCE_SYNC_ATTEMPTS:
                     logger.warning("Matrix: catch-up sync failed %d times; falling back to initial sync, so messages "
-                                   "sent while the gateway was offline are not replayed", attempt, exc_info=True)
+                                   "sent while the gateway was offline are not replayed", failures, exc_info=True)
                     return None
                 logger.info("Matrix: catch-up sync failed (%s); retrying", exc)
                 await sleep(2)

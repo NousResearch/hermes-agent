@@ -498,7 +498,13 @@ def _keep_and_restore_state_db(state_path: Path, snap_state: Path) -> bool:
     print(f"    `hermes sessions recover --source {kept} --output <new-path> --allow-partial`")
     # The restore ran; only SQLite finding bad bytes in the result is a failure (#147938).
     restored = verify_sqlite_integrity(state_path, check_header=True, run_pragma=True)
-    return restored.get("valid") is not False
+    if restored.get("valid") is False:
+        # The snapshot is already published: say so, never imply nothing changed (#139012).
+        print(f"  ✗ state.db WAS replaced from snapshot {snap_state.parent.name}, but SQLite finds the"
+              f" restored copy damaged ({restored.get('message', 'unknown error')}).")
+        print(f"    The database it replaced is kept at {kept}")
+        return False
+    return True
 
 
 def _verify_and_restore_one_state_db(home: Path, *, label: str, snapshot_id: str | None = None) -> None:

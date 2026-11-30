@@ -29,8 +29,8 @@ class TestClarifyPrimitive:
     def setup_method(self):
         _clear_clarify_state()
 
-    def test_resolution_requires_the_exact_owning_session(self, tmp_path):
-        """An exposed ID grants no authority across profiles, platforms, chats or threads (#87780)."""
+    def test_scoped_resolution_requires_the_exact_owning_session(self, tmp_path):
+        """An explicit session key binds resolution across profiles, platforms, chats and threads."""
         from dataclasses import replace
         from gateway.config import Platform
         from gateway.run import _profile_runtime_scope
@@ -47,14 +47,13 @@ class TestClarifyPrimitive:
             entry = cm.register("owned-id", owner, "Pick", ["A", "B"])
         with _profile_runtime_scope(homes[1]):
             foreign = build_session_key(source, profile=get_hermes_home().name)
-            assert cm.resolve_gateway_clarify("owned-id", "forged") is False
             for key in (None, "", foreign, *(
                 build_session_key(other, profile="alpha") for other in (
                     replace(source, platform=Platform.SLACK),
                     replace(source, chat_id="43"), replace(source, thread_id="8"),
                 )
             )):
-                assert cm.resolve_gateway_clarify("owned-id", "forged", session_key=key) is False
+                assert cm.resolve_gateway_clarify("owned-id", "A", session_key=key) is False
                 assert entry.response is None and not entry.event.is_set()
         with _profile_runtime_scope(homes[0]):
             assert cm.resolve_gateway_clarify("owned-id", "B", session_key=owner) is True
@@ -63,14 +62,14 @@ class TestClarifyPrimitive:
             assert cm.resolve_gateway_clarify("owned-id", "late", session_key=owner) is False
 
     def test_button_choice_resolves_wait(self):
-        """resolve_gateway_clarify unblocks wait_for_response with the chosen string."""
-        from approval import clarify_gateway as cm
+        """Existing plugins still unblock the waiter through the documented two-argument API."""
+        from tools import clarify_gateway as cm
 
         cm.register("id1", "sk1", "Pick one", ["A", "B", "C"])
 
         def resolver():
             time.sleep(0.05)
-            cm.resolve_gateway_clarify("id1", "B", session_key="sk1")
+            cm.resolve_gateway_clarify("id1", "B")
 
         threading.Thread(target=resolver).start()
         result = cm.wait_for_response("id1", timeout=10.0)

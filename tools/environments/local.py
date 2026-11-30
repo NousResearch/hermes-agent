@@ -932,7 +932,7 @@ def _make_run_env(env: dict) -> dict:
     # seat uses an inline ``DISPLAY=:0 cmd`` prefix, which bash applies after this env. Empty (or module
     # missing) → the seat env passes through untouched.
     try:
-        from tools.bot_desktop.runtime import host_published_env
+        from bots.desktop.runtime import host_published_env
         published = host_published_env()
     except Exception:
         published = {}

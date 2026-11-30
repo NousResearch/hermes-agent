@@ -42,7 +42,7 @@ GONE = "gone"
 
 
 def _sandbox():
-    from tools.bot_desktop import runtime as _bd_runtime
+    from bots.desktop import runtime as _bd_runtime
     env = _bd_runtime._sandbox_env(create=True)
     if env is None:
         raise RuntimeError("the terminal backend's sandbox is not running, so there is nowhere to run the browser")
@@ -151,7 +151,7 @@ def _key_lock(key: str) -> threading.Lock:
 def _spawn_owned(env, user, udd: str, key: str, published: dict) -> int:
     """Launch the sandbox Chromium and own it under ``key`` from the moment it exists, before its port is
     up, so stop_sandbox_browser can always stop it; returns its sandbox pid."""
-    from tools.bot_desktop import sandbox_host
+    from bots.desktop import sandbox_host
     from tools.environments import streams
     exe = sandbox_host.chromium_executable(env)
     if not exe:
@@ -165,7 +165,7 @@ def _spawn_owned(env, user, udd: str, key: str, published: dict) -> int:
 
 def create_sandbox_session(cache_key: str) -> dict[str, Any]:
     """Session on the sandbox Chromium (attach to the running one, else launch it)."""
-    from tools.bot_desktop import sandbox_host
+    from bots.desktop import sandbox_host
     from browser.session import _session_record
     from tools.environments import streams
     env, published = _sandbox()
@@ -205,7 +205,7 @@ def sandbox_browser_alive(session_info: dict[str, Any]) -> bool:
     the sandbox answers that it died, was relaunched (new DevTools path) or the sandbox was replaced (new
     forward). Re-probed only after a connection through the forward failed or the last confirmation expired;
     a probe that cannot reach the sandbox keeps the session."""
-    from tools.bot_desktop import runtime as _bd_runtime, sandbox_host
+    from bots.desktop import runtime as _bd_runtime, sandbox_host
     from tools.environments import streams
     env = _bd_runtime._sandbox_env(create=False)
     if env is None:
@@ -245,7 +245,7 @@ def _stop_launched(key: str) -> None:
         launched = _launched.pop(key, None)
     if launched is None:
         return
-    from tools.bot_desktop import sandbox_host
+    from bots.desktop import sandbox_host
     from tools.environments import streams
     env, pid, start, udd = launched
     if start is None:

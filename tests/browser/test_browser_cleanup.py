@@ -285,7 +285,7 @@ class _Completed:
 @pytest.fixture
 def fake_sandbox(monkeypatch, isolated_sessions):
     from browser import session_sandbox as browser_session_sandbox
-    from tools.bot_desktop import runtime, sandbox_host
+    from bots.desktop import runtime, sandbox_host
     from tools.environments import streams
     sandbox, env = _FakeSandbox(), object()
     monkeypatch.setattr(browser_session_sandbox, "_launched", {}, raising=False)
@@ -455,7 +455,7 @@ class _FakeContainers:
 @pytest.fixture
 def fake_containers(monkeypatch, isolated_sessions):
     from browser import session_sandbox as browser_session_sandbox
-    from tools.bot_desktop import runtime, sandbox_host
+    from bots.desktop import runtime, sandbox_host
     from tools.environments import streams
     containers = _FakeContainers()
     monkeypatch.setattr(browser_session_sandbox, "_launched", {}, raising=False)

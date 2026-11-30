@@ -449,7 +449,7 @@ def _sync_bot_capabilities(sid: str, session: dict) -> None:
                 title = str(persistence.sessions.get_title(key) or "").strip() if persistence is not None and key else ""
         if title != "Bot Chat":
             return
-        from tools.bot_mode_probe import capability_fingerprint
+        from bots.roster_probe import capability_fingerprint
         current = capability_fingerprint(session.get("profile_home") or None)
         if current == "unavailable":
             return

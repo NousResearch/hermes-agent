@@ -179,7 +179,7 @@ Hermes 支持[多个 profile](../reference/profile-commands.md)——独立的 `
 - 一个专用的 s6 服务槽位 `/run/hermes-service/gateway-<name>/`，运行时动态注册，无需重建镜像。
 - 崩溃后的自动重启，由 `s6-supervise` 管理退避。
 - 每个 profile 独立的轮转日志：`${HERMES_HOME}/logs/gateways/<name>/current`。
-- 跨容器重启的状态持久化：启动协调器会读取该 profile 的 `gateway_state.json`，仅在记录的运行意图为 `running` 时自动拉起（`desired_state`，由 `hermes gateway start`/`stop` 写入；旧卷上为遗留的 `gateway_state`，启动时会将其记录为 `desired_state`，使启动中途的重启不会抹掉它）。
+- 跨容器重启的状态持久化：启动协调器会读取该 profile 的 `gateway_state.json`，仅在记录的运行意图为 `running` 时自动拉起（`desired_state`，由 `hermes gateway start`/`stop` 写入；旧卷上为遗留的 `gateway_state`，启动时会将其记录为 `desired_state`，使启动中途的重启不会抹掉它）。非 standalone profile 的槽位保持关闭：其意图会拉起复用它的根 gateway。
 
 容器内生命周期命令与宿主机上一致：
 

@@ -587,6 +587,110 @@ class TestBuildExecuteCodeSchema(unittest.TestCase):
         self.assertEqual(schema_none["description"], schema_all["description"])
 
 
+class TestExecuteCodeDeferredToolsSchema(unittest.TestCase):
+    """execute_code schema must match generate_hermes_tools_module() when tools are deferred or refused."""
+
+    @staticmethod
+    def _fake_tool_defs():
+        defs = [{"type": "function", "function": build_execute_code_schema()}]
+        for name in ("terminal", "read_file", "web_search", "web_extract"):
+            defs.append({
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "description": f"{name} tool",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            })
+        return defs
+
+    @staticmethod
+    def _exported_sandbox_tools(enabled_tools: list[str]) -> set[str]:
+        src = generate_hermes_tools_module(list(_sandbox_tools_for(enabled_tools)))
+        ns: dict = {}
+        exec(src, ns)
+        return {name for name in SANDBOX_ALLOWED_TOOLS if callable(ns.get(name))}
+
+    def test_deferred_web_tools_excluded_from_execute_code_schema_and_module(self):
+        import model_tools
+        from tools.tool_search import ToolSearchConfig
+
+        model_tools._clear_tool_defs_cache()
+        cfg = ToolSearchConfig.from_raw({"enabled": "on", "defer": ["web_search", "web_extract"]})
+        try:
+            with patch("model_tools._select_tool_names",
+                       return_value={"execute_code", "terminal", "read_file", "web_search", "web_extract"}), \
+                 patch("model_tools.registry.get_definitions", return_value=self._fake_tool_defs()), \
+                 patch("tools.tool_search.load_config", return_value=cfg):
+                defs = model_tools.get_tool_definitions(quiet_mode=True)
+        finally:
+            model_tools._clear_tool_defs_cache()
+
+        enabled_names = [d["function"]["name"] for d in defs]
+        self.assertNotIn("web_search", enabled_names)
+        self.assertNotIn("web_extract", enabled_names)
+        self.assertNotIn("web_search", model_tools._last_resolved_tool_names)
+        self.assertNotIn("web_extract", model_tools._last_resolved_tool_names)
+
+        exec_schema = next(d["function"] for d in defs if d["function"]["name"] == "execute_code")
+        desc = exec_schema["description"]
+        advertised = {name for name, _ in _TOOL_DOC_LINES if f"{name}(" in desc}
+        exported = self._exported_sandbox_tools(enabled_names)
+
+        self.assertEqual(advertised, {"terminal", "read_file"})
+        self.assertEqual(advertised, exported)
+
+    def test_non_deferred_web_tools_included_in_execute_code_schema_and_module(self):
+        import model_tools
+        from tools.tool_search import ToolSearchConfig
+
+        model_tools._clear_tool_defs_cache()
+        cfg = ToolSearchConfig.from_raw({"enabled": "on", "defer": []})
+        try:
+            with patch("model_tools._select_tool_names",
+                       return_value={"execute_code", "terminal", "read_file", "web_search", "web_extract"}), \
+                 patch("model_tools.registry.get_definitions", return_value=self._fake_tool_defs()), \
+                 patch("tools.tool_search.load_config", return_value=cfg):
+                defs = model_tools.get_tool_definitions(quiet_mode=True)
+        finally:
+            model_tools._clear_tool_defs_cache()
+
+        enabled_names = [d["function"]["name"] for d in defs]
+        exec_schema = next(d["function"] for d in defs if d["function"]["name"] == "execute_code")
+        desc = exec_schema["description"]
+        advertised = {name for name, _ in _TOOL_DOC_LINES if f"{name}(" in desc}
+        exported = self._exported_sandbox_tools(enabled_names)
+
+        self.assertEqual(advertised, {"terminal", "read_file", "web_search", "web_extract"})
+        self.assertEqual(advertised, exported)
+
+    def test_hosted_refused_tool_excluded_from_execute_code_schema(self):
+        import model_tools
+        from tools.tool_search import ToolSearchConfig
+
+        model_tools._clear_tool_defs_cache()
+        cfg = ToolSearchConfig.from_raw({"enabled": "off"})
+        try:
+            with patch("model_tools._select_tool_names",
+                       return_value={"execute_code", "terminal", "read_file", "web_search", "web_extract"}), \
+                 patch("model_tools.registry.get_definitions", return_value=self._fake_tool_defs()), \
+                 patch("tools.tool_search.load_config", return_value=cfg), \
+                 patch("tools.hosted_tool_policy.hosted_tool_refusal",
+                       side_effect=lambda name: "refused" if name == "web_search" else None):
+                defs = model_tools.get_tool_definitions(quiet_mode=True)
+        finally:
+            model_tools._clear_tool_defs_cache()
+
+        enabled_names = [d["function"]["name"] for d in defs]
+        self.assertNotIn("web_search", enabled_names)
+        self.assertNotIn("web_search", model_tools._last_resolved_tool_names)
+        exec_schema = next(d["function"] for d in defs if d["function"]["name"] == "execute_code")
+        desc = exec_schema["description"]
+        advertised = {name for name, _ in _TOOL_DOC_LINES if f"{name}(" in desc}
+        self.assertEqual(advertised, {"terminal", "read_file", "web_extract"})
+        self.assertEqual(advertised, self._exported_sandbox_tools(enabled_names))
+
+
 # ---------------------------------------------------------------------------
 # Environment variable filtering (security critical)
 # ---------------------------------------------------------------------------

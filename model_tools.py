@@ -494,7 +494,18 @@ def _compute_tool_definitions(enabled_toolsets: Optional[list[str]] = None, disa
     from tools.context import hosted_tool_refusal
     # A hosted scope runs only its allowlist (the tool_search bridge included): advertising the
     # rest would only earn refusals.
-    return [tool for tool in filtered_tools if hosted_tool_refusal(tool["function"]["name"]) is None]
+    filtered_tools = [tool for tool in filtered_tools if hosted_tool_refusal(tool["function"]["name"]) is None]
+    # Rebuild execute_code's schema against the final active tool set: deferred (tool_search)
+    # and hosted-refused tools are not in agent.valid_tool_names and are omitted from
+    # generate_hermes_tools_module(), so advertising them in execute_code causes ImportError.
+    final_available = {t["function"]["name"] for t in filtered_tools}
+    if "execute_code" in final_available:
+        filtered_tools = [
+            _rewrite_execute_code(td, final_available) if td["function"]["name"] == "execute_code" else td
+            for td in filtered_tools
+        ]
+    _last_resolved_tool_names = [t["function"]["name"] for t in filtered_tools]
+    return filtered_tools
 
 
 def _active_model_config() -> tuple[str, dict[str, Any]]:

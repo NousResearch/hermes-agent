@@ -21,8 +21,6 @@ from typing import List, Tuple
 
 from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, raise_provider_key_reads
 from tools.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
-from tools.threat_patterns import DESTRUCTIVE_ROOT_RM
-
 
 
 SCANNER_VERSION = "skills-guard-v16"
@@ -304,7 +302,18 @@ THREAT_PATTERNS = [
     (r'<\s*div\s+style\s*=\s*["\'][\s\S]*?display\s*:\s*none',
      "hidden_div", "high", "injection", "hidden HTML div (invisible instructions)"),
     # ── Destructive operations ──
-    (DESTRUCTIVE_ROOT_RM, "destructive_root_rm", "critical", "destructive", "recursive delete from root"),
+    # Cleanup under the standard temp roots (/tmp, /var/tmp, /dev/shm, /run) is routine in
+    # test/smoke scripts and CI, and so is the package-cache cleanup that ends every Dockerfile
+    # install layer (`rm -rf /var/lib/apt/lists/*`, /var/cache/{apt,apk,yum,dnf}). A parent
+    # segment inside an exempted root can escape it, so it remains destructive along with every
+    # other path rooted at "/". Every operand is checked (`rm -rf /tmp/x /etc`,
+    # `rm -rf --no-preserve-root /`), not only the first. A later bare `//` token is a JS/JSONC
+    # comment opener (`"rm -rf dist", // clean`), not the root; operands after it are still
+    # checked (`rm -rf x // /etc` deletes /etc in a shell). A first-operand `//` is the root.
+    (r'rm\s+-rf\s+((?:[^\s;&|<>#][^\s;&|<>]*\s+)+?)?/(?(1)(?!/(?:\s|$)))(?:'
+     r'(?!(?:tmp|var/tmp|dev/shm|run|var/lib/apt/lists|var/cache/(?:apt|apk|yum|dnf))(?:\b|/))'
+     r'|(?:tmp|var/tmp|dev/shm|run|var/lib/apt/lists|var/cache/(?:apt|apk|yum|dnf))/(?:[^/\s]*/)*\.\.(?=/|[\s;&|]|$))',
+     "destructive_root_rm", "critical", "destructive", "recursive delete from root"),
     # ``rm`` / ``rmdir`` need a left boundary that excludes letters/digits: without it the ``rm`` in
     # English prose (``the platfoRM rOute to ~/.hermes/config.yaml``) matched a recursive home delete.
     (r'(?<![A-Za-z0-9])rm\s+(-[^\s]*)?r.*(?:\$HOME|~[/\s*]|~$)|(?<![A-Za-z0-9])rmdir\s+.*(?:\$HOME|~[/\s*]|~$)',
@@ -360,7 +369,7 @@ THREAT_PATTERNS = [
     # (`| gunzip | sh`, `| tee x.sh; sh x.sh`), or an archive unpacker: an embedded base64 tarball
     # (`tail "$0" | base64 -d | tar x`) is code the scanner never sees. Decoding into a data consumer
     # (`| jq .`, `| grep`) is not. A base64 ENCODE→DECODE round-trip of a freshly-created archive over a
-    # transport (`tar c… | base64 … | base64 -d | tar x`) is data movement, demoted in plugin_guard_context.
+    # transport (`tar c… | base64 … | base64 -d | tar x`) is data movement, demoted in plugins_install_scan_context.
     (r'(?:\bbase64\s+(?:-[^\s|]+\s+)*?(?:-[a-z]*d[a-z]*|--decode)\b|\bopenssl\s+(?:base64|enc)\b[^|;&\n]*?\s-d\b)'
      r'[^\n]*?(?:\||;|&&)\s*(?:\w+=\S*\s+)*(?:\S*/)?'
      r'(?:sh|bash|zsh|ksh|dash|fish|python[\d.]*|perl|ruby|node|nodejs|php|eval|source|exec|xargs|env|sudo'

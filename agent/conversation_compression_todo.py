@@ -45,6 +45,24 @@ def _strip_stale_todo_snapshot(content: Any) -> Any:
     return content
 
 
+def _strip_stale_todo_snapshot_from_row(message: dict) -> Any:
+    """``message`` content without its stale snapshot block, keeping user text merged after it.
+
+    A block folded before the footer existed has no end marker, but when the consecutive-user repair
+    merged a turn after it, ``MERGED_TURN_PREFIX`` records exactly where the merged text starts.
+    """
+    from agent.message_metadata import MERGED_TURN_PREFIX
+    from tools.todo_tool import TODO_INJECTION_FOOTER, TODO_INJECTION_HEADER
+    content, prefix = message.get("content"), message.get(MERGED_TURN_PREFIX)
+    if (
+        isinstance(content, str) and isinstance(prefix, str) and content.startswith(prefix)
+        and TODO_INJECTION_HEADER in prefix and TODO_INJECTION_FOOTER not in prefix
+    ):
+        head, tail = _strip_snapshot_text(prefix), content[len(prefix):].strip()
+        return f"{head}\n\n{tail}" if head and tail else head or tail
+    return _strip_stale_todo_snapshot(content)
+
+
 def _todo_snapshot_is_only_content(content: Any, stripped: Any) -> bool:
     """Return whether stripping the snapshot leaves no structured content.
     Text snapshots trail a string; structured ones occupy their own text part, so only an empty remainder

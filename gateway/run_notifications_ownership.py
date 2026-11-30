@@ -131,6 +131,13 @@ class GatewayNotificationOwnershipMixin:
         Generic parent pointers also describe compression and branches; only
         ``_delegate_from`` authorizes walking out of an execution transcript.
         """
+        saved_route: list = []  # the stale worker row the route names, once the walk climbs past it
+        verdict, owner, row = await self._walk_completion_owner(session_id, current_session_id, saved_route)
+        # Admission checks the route as saved, before the turn heals it: a deliverable completion names that row.
+        return (verdict, *saved_route[0]) if saved_route and verdict == "deliver" else (verdict, owner, row)
+
+    async def _walk_completion_owner(self, session_id: str, current_session_id: str, saved_route: list):
+        """The provenance walk behind ``_lookup_completion_owner``: one ``seen`` set and one hop budget."""
         from gateway.run import _USER_BOUNDARY_END_REASONS
         store = cast(Any, self).persistence
         if store is None:
@@ -157,13 +164,13 @@ class GatewayNotificationOwnershipMixin:
                     return "deliver", session_id, row
                 # A route still naming a subagent row no chat owns is a stale capture: the turn's route
                 # self-heal moves off it and walks its marker to the parent, so a markerless row is dropped
-                # and a marked one is deliverable only while that parent is. Admission still checks the route
-                # as saved, so a deliverable completion keeps the row it names as its target.
+                # and a marked one is deliverable only while that parent is, within the same hop budget.
                 parent = _delegate_parent(config)
-                if not parent:
+                if not parent or hops == _MAX_DELEGATE_PROVENANCE_HOPS:
                     return "terminal", session_id, row
-                verdict, _owner, _target = await self._lookup_completion_owner(parent)
-                return verdict, session_id, (row if verdict != "retry" else None)
+                saved_route.append((session_id, row))
+                current_session_id, session_id = "", parent
+                continue
             # A hop compressed into the current route is its conversation (a resumed delegate run), as
             # admission rules: climbing past it would reach the parent the run was spawned from.
             if current_session_id and row.end_reason == "compression":

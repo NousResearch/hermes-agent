@@ -495,7 +495,7 @@ def _background_session_key(session_id: Optional[str]) -> str:
     """Routing key for a detached completion, captured on THIS thread (contextvars don't
     cross the pool). Empty string = no durable consumer."""
     try:
-        from tools.approval_context import get_current_session_key
+        from approval.context import get_current_session_key
         session_key = get_current_session_key(default="")
     except Exception:
         session_key = ""

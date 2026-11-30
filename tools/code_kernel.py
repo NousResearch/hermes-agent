@@ -481,7 +481,7 @@ def _resolve_owner(task_id: str) -> str:
     (verified live, both directions). Children get their own kernels keyed by delegation session id.
     """
     try:
-        from tools.approval_context import get_current_session_key
+        from approval.context import get_current_session_key
         session_key = get_current_session_key(default="")
     except Exception:
         session_key = ""
@@ -519,7 +519,7 @@ def session_close_owner(owner: str) -> str:
 
 
 def shutdown_kernels_for_owner(owner: str) -> None:
-    """Dispose every kernel a session owns — wired into ``tools.approval.clear_session``
+    """Dispose every kernel a session owns — wired into ``approval.gate.clear_session``
     so kernels die at the same boundary that clears approval/yolo state (/new, session close).
 
     See #88637.

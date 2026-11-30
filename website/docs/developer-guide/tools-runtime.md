@@ -181,7 +181,7 @@ When a tool handler is async, `run_async()` bridges it to the sync dispatch path
 
 ## The DANGEROUS_PATTERNS approval flow
 
-The terminal tool integrates a dangerous-command approval system defined in `tools/approval.py`:
+The terminal tool integrates a dangerous-command approval system defined in `approval/gate.py`:
 
 1. **Pattern detection** — `DANGEROUS_PATTERNS` is a list of `(regex, description)` tuples covering destructive operations:
    - Recursive deletes (`rm -rf`)

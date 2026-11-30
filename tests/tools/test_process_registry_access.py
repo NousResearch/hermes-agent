@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import tools.approval_context as ac
+import approval.context as ac
 from tools import process_manage_tool as pm
 from tools import process_registry as pr
 from tools import process_registry_results as results

@@ -286,10 +286,10 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
     denied = blocked.format(why="was denied by the user.")
 
     try:
-        import tools.approval as _approval
-        from tools.approval_context import _fire_approval_hook, get_current_session_key
-        from tools.approval_gateway_wait import _await_gateway_decision
-        from tools.approval_prompt import prompt_dangerous_approval
+        import approval.gate as _approval
+        from approval.context import _fire_approval_hook, get_current_session_key
+        from approval.gateway_wait import _await_gateway_decision
+        from approval.prompt import prompt_dangerous_approval
     except Exception:
         return blocked.format(why=_APPROVAL_UNAVAILABLE)
 
@@ -326,11 +326,11 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
             return blocked.format(why=_NO_HUMAN)
         # -q (every kanban worker), cron and unattended platforms can have a callback registered that nobody
         # answers: fail closed now, and never auto-approve, whatever approvals.<context>_mode says.
-        from tools.approval_context import _no_user_can_answer
+        from approval.context import _no_user_can_answer
         if _no_user_can_answer():
             return blocked.format(why=_NO_HUMAN)
         # Same observer payload as the gateway branch (#131876), fired like the
-        # dangerous-command CLI prompt in tools/approval.py.
+        # dangerous-command CLI prompt in approval/gate.py.
         hook_kwargs = dict(command=display, description=description, pattern_key="protected_instruction_file",
                            pattern_keys=["protected_instruction_file"], session_key=session_key, surface="cli")
         _fire_approval_hook("pre_approval_request", **hook_kwargs)
@@ -399,7 +399,7 @@ def _check_approval_required_write(paths: list[str], task_id: str = "default") -
             "without the user's explicit consent.")
 
         try:
-            import tools.approval as _approval
+            import approval.gate as _approval
         except Exception:
             return blocked.format(why=_APPROVAL_UNAVAILABLE)
 

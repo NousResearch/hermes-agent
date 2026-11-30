@@ -116,8 +116,8 @@ def _worker_config(authority, policy):
 def _session_yolo(authority, route, policy):
     """The route's bypass as the in-process turn arms it on the owner, the one place a revocation
     is recorded: a ``--yolo`` launch seeded once per boundary, then the persisted ``/yolo`` copy."""
-    from tools.approval import is_session_yolo_enabled
-    from tools.approval_yolo import restore_gateway_yolo
+    from approval.gate import is_session_yolo_enabled
+    from approval.yolo import restore_gateway_yolo
     store = getattr(authority.runner, 'session_store', None)
     entry = store.lookup_by_session_key(route) if store is not None else None
     restore_gateway_yolo(route, getattr(entry, 'yolo', None), launch=bool(policy.yolo))
@@ -147,7 +147,7 @@ def worker_turn_scope(frame):
     except AuthorityRefusal as exc:
         raise ValueError('invalid_managed_worker_bootstrap') from exc
     if turn['yolo']:
-        from tools.approval import enable_session_yolo
+        from approval.gate import enable_session_yolo
         enable_session_yolo(frame['route'])
     with finite_turn_scope(turn['finite'], turn['unattended']), surface_turn_scope(surface), \
             display_turn_scope(frame['scope']['execution_id'], display):

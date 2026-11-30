@@ -690,7 +690,7 @@ class TestProtectedInstructionFiles:
 
     def test_prompts_even_under_yolo(self, tmp_path, approvals, monkeypatch):
         """The whole point: auto-approve/yolo must NOT bypass this gate."""
-        import tools.approval as A
+        import approval.gate as A
         monkeypatch.setattr(A, "_YOLO_MODE_FROZEN", True)
         target = tmp_path / "AGENTS.md"
         approvals["answer"] = "deny"
@@ -928,8 +928,8 @@ class TestProtectedInstructionFiles:
     # ---- gateway round-trip ----------------------------------------------
 
     def test_gateway_notify_resolve_once_allows(self, tmp_path):
-        import tools.approval as A
-        from tools import approval_context
+        import approval.gate as A
+        from approval import context as approval_context
         session_key = "protected-files-test-session"
         token = approval_context.set_current_session_key(session_key)
         try:
@@ -957,8 +957,8 @@ class TestProtectedInstructionFiles:
         users tapped it and got re-prompted on every write (#81887). Asserting
         the two layers together is what catches that drift.
         """
-        import tools.approval as A
-        from tools import approval_context
+        import approval.gate as A
+        from approval import context as approval_context
         from tui_gateway.server import _approval_request_payload
 
         session_key = "protected-files-payload-session"

@@ -969,8 +969,8 @@ def _run_agent_sync(self, run: _RunLaunch, agent, approval_notify, *, _api_serve
     # a config with a few stdio servers — even for sessions that never run a worker-routed command. Sessions
     # held by a live transport are never reaped, so with the desktop app open for days those fleets
     # accumulate until the OS refuses new process spawns.
-    from tools.approval import register_gateway_notify, unregister_gateway_notify
-    from tools.approval_context import reset_current_session_key, set_current_session_key
+    from approval.gate import register_gateway_notify, unregister_gateway_notify
+    from approval.context import reset_current_session_key, set_current_session_key
     session_id = run.session_id
     effective_task_id = session_id or run.run_id
     # (token, reset) pairs unwound in the finally block; bound only once each step succeeds.
@@ -1221,7 +1221,7 @@ async def _execute_run(self, run: _RunLaunch, *, _api_server) -> None:
 def _unregister_approval_notify(approval_session_key: Optional[str]) -> None:
     """Best-effort release of a run's approval waiter (no-op without a key)."""
     with suppress(Exception):
-        from tools.approval import unregister_gateway_notify
+        from approval.gate import unregister_gateway_notify
         if approval_session_key:
             unregister_gateway_notify(approval_session_key)
 
@@ -1397,8 +1397,8 @@ async def _handle_run_approval(self, request: web.Request, *, _api_server) -> we
             return _json_error(_openai_error, 'Room approvals require once or deny', status=400)
         return await _respond_authority_run(self, run_id, body, kind='approval', _api_server=_api_server)
     # Normalize before the allow-list check below so aliases ("approve") aren't rejected here; the
-    # alias map lives in tools.approval (lazy import: this module must not pull it in at load time).
-    from tools.approval import canonical_approval_choice
+    # alias map lives in approval.gate (lazy import: this module must not pull it in at load time).
+    from approval.gate import canonical_approval_choice
     choice = canonical_approval_choice(body.get("choice", ""))
     room_scoped = bool(self._room_grant_token(request))
     raw_request_id = body.get("request_id")
@@ -1422,7 +1422,7 @@ async def _handle_run_approval(self, request: web.Request, *, _api_server) -> we
         if failed:
             return _json_error(_openai_error, message, code=code, status=status)
     try:
-        from tools.approval import resolve_gateway_approval
+        from approval.gate import resolve_gateway_approval
         resolved = resolve_gateway_approval(
             approval_session_key, choice, resolve_all=resolve_all, request_id=request_id or None)
     except Exception as exc:

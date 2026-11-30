@@ -130,6 +130,18 @@ REQUIRED_NAMES: dict[str, str] = {
     "hermes_state_common": "module",  # v0.22.7..v0.23.1: the updater reads its text, see REQUIRED_TEXT
     "model_tools": "module",  # v0.22.7..v0.23.0: fresh-process import, hermes_cli/update_cmd_validation.py:10
     "run_agent": "module",  # v0.22.7..v0.23.0: fresh-process import, hermes_cli/update_cmd_validation.py:10
+    # A process that outlives the update imports these lazily on its next turn, message, tool call or human
+    # prompt. tools.approval and tools.clarify_gateway are also on the published plugin API.
+    "tools.approval": "module",  # v0.21.6..v0.23.5: gateway/run_turn_runner.py:1081@v0.23.5; plugins: hermes_cli/data/plugin_api.json:157
+    "tools.approval_context": "module",  # v0.21.6..v0.23.5: model_tools.py:846@v0.23.5
+    "tools.approval_notify_lease": "module",  # v0.23.2..v0.23.5: tools/approval.py:685@v0.23.5
+    "tools.approval_wrappers": "module",  # v0.23.2..v0.23.5: tools/approval_detection.py:441@v0.23.5
+    "tools.approval_yolo": "module",  # v0.21.6..v0.23.5: gateway/run_turn_prepare.py:785@v0.23.5
+    "tools.clarify_gateway": "module",  # v0.21.6..v0.23.5: gateway/run_inbound.py:385@v0.23.5; plugins: hermes_cli/data/plugin_api.json:166
+    "tools.human_input_hooks": "module",  # v0.21.6..v0.23.5: tools/clarify_tool.py:124@v0.23.5
+    "tools.self_repo_guard": "module",  # v0.21.6..v0.23.5: tools/terminal_tool_guards.py:670@v0.23.5
+    "tools.slash_confirm": "module",  # v0.21.6..v0.23.5: gateway/run_inbound.py:275@v0.23.5
+    "tools.write_approval": "module",  # v0.21.6..v0.23.5: tools/memory_tool.py:88@v0.23.5
     # A process that outlives the update runs its old per-turn browser cleanup, which imports these lazily.
     "tools.browser_session": "module",  # v0.22.7..v0.23.5: tools/browser_session_lifecycle.py:27@v0.23.5
     "tools.browser_session_cloud": "module",  # v0.22.7..v0.23.5: agent/chat_completion_helpers.py:2274@v0.23.5

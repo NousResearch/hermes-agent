@@ -35,7 +35,7 @@ approval:
     command: "command"
     code: "code"
     action: "action"
-  # Approval timeout window (tools/approval_context.py format_approval_window): 300 → "5 minutes".
+  # Approval timeout window (approval/context.py format_approval_window): 300 → "5 minutes".
   window:
     hour_one: "{count} hour"
     hour_other: "{count} hours"

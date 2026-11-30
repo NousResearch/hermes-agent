@@ -13,7 +13,7 @@ from contextlib import suppress
 def caller_session_key() -> str:
     """The current gateway/CLI session key, or "" outside one (#29177)."""
     with suppress(Exception):
-        from tools.approval_context import get_current_session_key
+        from approval.context import get_current_session_key
         return get_current_session_key(default="") or ""
     return ""
 

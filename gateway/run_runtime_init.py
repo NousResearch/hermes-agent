@@ -153,7 +153,7 @@ class GatewayRuntimeInitMixin:
         self._failed_platforms: Dict[Platform, Dict[str, Any]] = {}
         # Strong refs to detached fatal-error handler tasks so the loop can't GC them mid-run.
         self._fatal_handler_tasks: set = set()
-        # Slash-confirm state lives in tools.slash_confirm (module-level) so adapters resolve callbacks
+        # Slash-confirm state lives in approval.slash_confirm (module-level) so adapters resolve callbacks
         # without a runner backref; a counter keeps confirm_ids compact (64-byte callback_data caps)
         # and its random start keeps a pre-restart card from answering a new confirmation.
         from gateway.platforms.helpers import prompt_id_counter

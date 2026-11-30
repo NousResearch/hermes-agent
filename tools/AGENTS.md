@@ -191,7 +191,7 @@ interrupted entry's `summary` is the child's last real assistant text (`_build_r
 `tests/tools/`. Test the handler through the registry (real dispatch), not the bare function only;
 assert contracts ("every registered tool has a toolset", "no schema description names a tool from
 another toolset") rather than tool counts. Approval/security-boundary tools are E2E'd with real
-imports against a temp `HERMES_HOME` (see `tests/tools/test_approval_config_readonly.py`).
+imports against a temp `HERMES_HOME` (see `tests/approval/test_approval_config_readonly.py`).
 
 ## Surface capability is a property of the SESSION, never of the process env
 

@@ -185,7 +185,7 @@ def test_waiter_is_a_runner_entrypoint_the_approval_gate_lets_through(root):
     refused exactly when bots talked to each other, and the reply never woke the sender."""
     import shlex
 
-    from tools.approval import detect_dangerous_command
+    from approval.gate import detect_dangerous_command
     from tools.bot_mode_dm import runner_script
 
     env = {"id": "b" * 32, "target_handle": "researcher", "target_connection": "ssh-vps"}

@@ -34,7 +34,7 @@ DEFAULT_CHILD_TIMEOUT: Optional[float] = None
 # deadlock the parent's prompt_toolkit TUI. Every worker gets a non-interactive
 # callback via ThreadPoolExecutor(initializer=...): deny by default, approve when
 # delegation.subagent_auto_approve is true. Both warn for audit. Gateway sessions
-# are unaffected (they resolve approvals via tools/approval.py's per-session queue).
+# are unaffected (they resolve approvals via approval/gate.py's per-session queue).
 def _subagent_auto_deny(command: str, description: str, **kwargs) -> str:
     """Auto-deny (safe default): returns 'deny' so the child sees a recoverable refusal."""
     logger.warning(

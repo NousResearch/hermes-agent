@@ -291,7 +291,7 @@ def require_host_feature(feature: str, what: str) -> None:
 
 def prompt_callback_accessors():
     """(getter, setter) pairs for every thread-local prompt callback a tool may need mid-dispatch
-    (lazy: terminal_tool imports tools.approval at load, so a top-level import risks a cycle).
+    (lazy: terminal_tool imports approval.gate at load, so a top-level import risks a cycle).
     Add a new per-thread prompt here — a callback missing from this table is silently absent on
     every parallel/timeout worker, so the tool believes nobody can answer."""
     from agent.vault_backends import unlock as vault_unlock

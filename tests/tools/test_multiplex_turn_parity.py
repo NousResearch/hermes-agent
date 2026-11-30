@@ -113,7 +113,7 @@ def test_terminal_backend_consumers_read_the_routed_scope(two_homes):
 def test_permanent_allowlist_is_per_profile(two_homes):
     """Profile A's ``command_allowlist`` must not pre-approve commands for routed profile B, and
     B's own 'always' approvals must not be folded into A's set."""
-    from tools import approval
+    from approval import gate as approval
 
     a, b = two_homes
     approval.load_permanent_allowlist()  # launch-profile startup load (A)

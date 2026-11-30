@@ -25,8 +25,8 @@ class _Agent:
 
 
 def _raise_approval(key):
-    from tools import approval as approval_mod
-    from tools.approval_gateway_wait import _ApprovalEntry
+    from approval import gate as approval_mod
+    from approval.gateway_wait import _ApprovalEntry
 
     approval_mod._gateway_queues.setdefault(key, []).append(_ApprovalEntry({"command": "rm -rf notes"}))
 

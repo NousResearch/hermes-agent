@@ -25,7 +25,7 @@ from gateway.run_turn_runner import TurnRunner
 from gateway.session import SessionSource
 from gateway.turn_context import TurnContext
 from agent.subagents import background as ad
-from tools import approval
+from approval import gate as approval
 
 SESSION = "agent:main:telegram:dm:111"
 

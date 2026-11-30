@@ -132,7 +132,7 @@ def test_session_close_does_not_touch_another_agents_kernel(provider):
     keys = []
     try:
         for scope in (A, B):
-            from tools.approval_context import reset_current_session_key, set_current_session_key
+            from approval.context import reset_current_session_key, set_current_session_key
             from tools.code_kernel import _resolve_owner
             token = set_current_session_key("shared-session")
             try:

@@ -190,7 +190,7 @@ def test_host_local_background_command_bypasses_configured_backend(tmp_path, mon
             raise AssertionError("host-local command reached configured backend")
 
     import tools.process_registry as process_registry_mod
-    from tools import self_repo_guard
+    from approval.detection import self_repo_guard
 
     task_id = "bot-delivery"
     monkeypatch.setattr(

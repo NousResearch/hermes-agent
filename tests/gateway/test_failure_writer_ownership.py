@@ -139,7 +139,8 @@ def test_failure_owner_follows_only_live_lineage_markers(tmp_path):
 
 
 def test_context_overflow_exception_persists_nothing(tmp_path):
-    """A payload-too-large exception must not write the user row or a boundary (#1630)."""
+    """Exception-path overflow (400/500 on a long session) must not write the user row or a
+    boundary — the same no-grow rule as the persist path (#1630)."""
     import asyncio
     from gateway.config import GatewayConfig, Platform
     from gateway.platforms.event import MessageEvent
@@ -174,47 +175,40 @@ def test_context_overflow_exception_persists_nothing(tmp_path):
     asyncio.run(check())
 
 
-def test_unclassified_generic_400_persists_user_message(tmp_path):
-    """A bare provider 400 is not enough evidence to discard a long-session user turn."""
+def test_moderation_exception_on_long_session_is_not_an_overflow(tmp_path):
+    """#134261: an escaped provider 400 the classifier names a safety-filter block is not a context
+    overflow on a >50-row session: the user's turn is kept (boundary closed), not discarded behind
+    the /compress guidance."""
     import asyncio
     from gateway.config import GatewayConfig, Platform
     from gateway.platforms.event import MessageEvent
-    from gateway.run import GatewayRunner
+    from gateway.run import GatewayRunner, _context_overflow_reply
     from gateway.session import SessionSource, SessionStore
 
     async def check():
         store = SessionStore(tmp_path / "sessions", GatewayConfig())
         runner = object.__new__(GatewayRunner)
         runner.session_store = store
-        runner._session_db = None
 
-        async def refresh(*args):
+        async def stop_typing(event, source):
             return None
 
-        runner._refresh_agent_cache_message_count = refresh
-        source = SessionSource(platform=Platform.TELEGRAM, chat_id="synthetic", user_id="synthetic")
+        runner._hmwa_stop_typing_for_turn = stop_typing
+        source = SessionSource(platform=Platform.TELEGRAM, chat_id="risk", user_id="u")
         entry = store.get_or_create_session(source)
-        sid = entry.session_id
-        db = store._db_for_session_id(sid)
-        try:
-            prepared = runner._PreparedTurn(
-                [{"role": "user", "content": "fixture"}] * 100,
-                "", "synthetic inbound", None, None, None, sid, "synthetic-owner",
-            )
-            result = {"failed": True, "error": 'HTTP 400: {"detail":"Bad Request"}', "messages": []}
-            failed, hidden, overflow = runner._hmwa_classify_turn_failure(result, prepared.history, entry)
-            assert failed and not overflow
-            await runner._hmwa_persist_turn_transcript(
-                event=MessageEvent(text="synthetic inbound", source=source, message_id="synthetic-id"),
-                source=source, session_entry=entry, session_key=entry.session_key,
-                agent_result=result, agent_messages=[], prepared=prepared, response="",
-                agent_failed_early=failed, hidden_reasoning_incomplete=hidden,
-                is_context_overflow_failure=overflow,
-            )
-            rows = db.get_messages(sid)
-            assert any(row["role"] == "user" and row["content"] == "synthetic inbound" for row in rows)
-        finally:
-            db.close()
+        db = store._persistence_for_session_id(entry.session_id)
+        prepared = runner._PreparedTurn(
+            [{"role": "user", "content": "x"}] * 60, "", "x", "x", None, None, entry.session_id, "owner-risk",
+        )
+        err = RuntimeError('HTTP 400: {"error": {"message": "Content Exists Risk", "type": "invalid_request_error"}}')
+        err.status_code = 400
+        before = db.messages.count_all()
+        reply = await runner._hmwa_agent_error_reply(
+            err, MessageEvent(text="x", source=source, message_id="m-risk"), source, entry, entry.session_key, prepared,
+        )
+        assert reply != _context_overflow_reply()
+        assert db.messages.count_all() > before
+        close_stores_under(db.scope.profile_dir)
 
     asyncio.run(check())
 

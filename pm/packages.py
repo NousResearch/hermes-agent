@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from collections.abc import Callable, Iterable, Iterator
+from functools import partial
 from pathlib import Path
 from typing import Literal, Optional
 
@@ -470,6 +472,54 @@ class _UnresolvedPointerError(Exception):
     """A pointer-shaped sdist entry whose ``archive-v0`` target the payload cache does not hold."""
 
 
+def _pointer_text_bucket(name: str, size: int, read: Callable[[], bytes],
+                         has_bucket: Callable[[str], bool]) -> str | None:
+    """The ``archive-v0`` bucket a uv pointer file's text names, or ``None`` if it is not a pointer.
+
+    The one text rule for both payload formats: a loose ``uv-cache/`` file and a ``uv-cache.hpkg``
+    member. Raises ``_UnresolvedPointerError`` for a bucket *has_bucket* rejects.
+    """
+    if Path(name).suffix.lower() in _SDIST_NON_POINTER_SUFFIXES or not 0 < size <= 256:
+        return None
+    try:
+        text = read().decode("utf-8-sig").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not text.startswith("archive-v0/"):
+        return None
+    bucket = text[len("archive-v0/"):]
+    if not bucket or "/" in bucket or "\\" in bucket or bucket in (".", "..") or not has_bucket(bucket):
+        raise _UnresolvedPointerError(name)
+    return bucket
+
+
+def _sdist_tree_buckets(revisions: Iterable[tuple[int, list[str | None]]]) -> set[str] | None:
+    """The ``archive-v0`` buckets one ``sdists-v*`` tree's non-editable revisions reference.
+
+    Each revision is its wheel count and each entry's bucket (``None`` for a non-pointer). A
+    revision holding wheels must name one bucket per wheel, and a tree holding files must hold a
+    wheel revision. Returns ``None`` when the layout is unrecognized or a pointer cannot be
+    resolved, so the caller falls back to a full merge instead of risking a compiler-free source
+    build. Both payload formats judge each tree with this rule.
+    """
+    buckets: set[str] = set()
+    saw_revision = saw_whl_revision = False
+    try:
+        for whl_count, pointers in revisions:
+            saw_revision = True
+            found = {bucket for bucket in pointers if bucket is not None}
+            if whl_count:
+                saw_whl_revision = True
+                if len(found) != whl_count:
+                    return None
+            buckets |= found
+    except _UnresolvedPointerError:
+        return None
+    if saw_revision and not saw_whl_revision:
+        return None
+    return buckets
+
+
 def _parse_archive_pointer(path: Path, payload_cache: Path, root: Path) -> str | None:
     """The validated ``archive-v0`` bucket name *path* references, or ``None`` if it is not a pointer.
 
@@ -484,61 +534,28 @@ def _parse_archive_pointer(path: Path, payload_cache: Path, root: Path) -> str |
         if "archive-v0" in Path(os.readlink(path)).parts:
             raise _UnresolvedPointerError(path)
         return None
-    if not path.is_file() or path.suffix.lower() in _SDIST_NON_POINTER_SUFFIXES:
+    if not path.is_file():
         return None
     try:
         size = path.stat().st_size
-        if size <= 0 or size > 256:
-            return None
-        text = path.read_text(encoding="utf-8-sig").strip()
-    except (OSError, UnicodeDecodeError):
+    except OSError:
         return None
-    if not text.startswith("archive-v0/"):
-        return None
-    bucket = text[len("archive-v0/"):]
-    if not bucket or "/" in bucket or "\\" in bucket or bucket in (".", ".."):
-        raise _UnresolvedPointerError(path)
-    if not (payload_cache / "archive-v0" / bucket).is_dir():
-        raise _UnresolvedPointerError(path)
-    return bucket
+    return _pointer_text_bucket(path.name, size, path.read_bytes,
+                                lambda bucket: (payload_cache / "archive-v0" / bucket).is_dir())
 
 
-def _collect_sdist_dir_buckets(sdist_dir: Path, payload_cache: Path, root: Path) -> set[str] | None:
-    """Collect ``archive-v0`` buckets referenced by non-editable builds under one ``sdists-v*`` dir.
-
-    Returns ``None`` if the cache layout is unrecognized or a pointer cannot be resolved, so the
-    caller falls back to a full merge instead of risking a compiler-free source build.
-    """
-    buckets: set[str] = set()
-    saw_non_editable_files = False
-    saw_whl_revision = False
+def _sdist_dir_revisions(sdist_dir: Path, payload_cache: Path,
+                         root: Path) -> Iterator[tuple[int, list[str | None]]]:
+    """Each non-editable revision directory under one loose ``sdists-v*`` dir, for ``_sdist_tree_buckets``."""
     for child in sdist_dir.iterdir():
         if child.name == "editable" or not child.is_dir():
             continue
         for dirpath, dirnames, filenames in os.walk(child):
             current = Path(dirpath)
-            link_dirs = [name for name in dirnames if (current / name).is_symlink()]
-            candidates = [*filenames, *link_dirs]
-            if not candidates:
-                continue
-            saw_non_editable_files = True
-            whl_count = sum(1 for name in filenames if name.endswith(".whl"))
-            rev_buckets: set[str] = set()
-            for name in candidates:
-                try:
-                    bucket = _parse_archive_pointer(current / name, payload_cache, root)
-                except _UnresolvedPointerError:
-                    return None
-                if bucket is not None:
-                    rev_buckets.add(bucket)
-            if whl_count:
-                saw_whl_revision = True
-                if len(rev_buckets) != whl_count:
-                    return None
-            buckets.update(rev_buckets)
-    if saw_non_editable_files and not saw_whl_revision:
-        return None
-    return buckets
+            candidates = [*filenames, *(name for name in dirnames if (current / name).is_symlink())]
+            if candidates:
+                yield (sum(name.endswith(".whl") for name in filenames),
+                       [_parse_archive_pointer(current / name, payload_cache, root) for name in candidates])
 
 
 def _plan_sdist_seed(payload_cache: Path) -> tuple[list[str], list[Path]] | None:
@@ -557,7 +574,7 @@ def _plan_sdist_seed(payload_cache: Path) -> tuple[list[str], list[Path]] | None
         if name in _SEED_MARKERS:
             continue
         if name.startswith("sdists-v") and entry.is_dir() and not entry.is_symlink():
-            found = _collect_sdist_dir_buckets(entry, payload_cache, root)
+            found = _sdist_tree_buckets(_sdist_dir_revisions(entry, payload_cache, root))
             if found is None:
                 return None
             buckets.update(found)
@@ -621,56 +638,34 @@ def _extract_seed_member(archive, info, dst: Path) -> Path:
     return dst
 
 
-def _parse_archive_pointer_bytes(archive, info, name: str, present_buckets: set[str]) -> str | None:
-    """Validate an ``archive-v0/<bucket>`` pointer member inside ``uv-cache.hpkg``."""
-    if Path(name).suffix.lower() in _SDIST_NON_POINTER_SUFFIXES:
-        return None
-    if info.file_size <= 0 or info.file_size > 256:
-        return None
-    try:
-        text = archive.read(info).decode("utf-8-sig").strip()
-    except (OSError, UnicodeDecodeError):
-        return None
-    if not text.startswith("archive-v0/"):
-        return None
-    bucket = text[len("archive-v0/"):]
-    if not bucket or "/" in bucket or "\\" in bucket or bucket in (".", ".."):
-        raise _UnresolvedPointerError(info.filename)
-    if bucket not in present_buckets:
-        raise _UnresolvedPointerError(info.filename)
-    return bucket
+def _archive_sdist_revisions(archive, revisions: dict[tuple[str, ...], list],
+                             present_buckets: set[str]) -> Iterator[tuple[int, list[str | None]]]:
+    """Each revision directory of one archived ``sdists-v*`` tree (``(name, ZipInfo)`` entries),
+    for ``_sdist_tree_buckets``."""
+    for entries in revisions.values():
+        yield (sum(name.endswith(".whl") for name, _ in entries),
+               [_pointer_text_bucket(name, info.file_size, partial(archive.read, info), present_buckets.__contains__)
+                for name, info in entries])
 
 
 def _plan_sdist_archive_seed(archive, members: list[tuple[tuple[str, ...], object]]) -> tuple[list[tuple[tuple[str, ...], object]], list[tuple[tuple[str, ...], object]]] | None:
-    """Plan selective ``scope="sdists"`` extraction directly from ``uv-cache.hpkg``."""
+    """Plan selective ``scope="sdists"`` extraction directly from ``uv-cache.hpkg``.
+
+    The rules are ``_plan_sdist_seed``'s: each ``sdists-v*`` tree is judged on its own by
+    ``_sdist_tree_buckets``, and every pointer by ``_pointer_text_bucket``.
+    """
     present_buckets = {parts[1] for parts, _ in members if len(parts) >= 3 and parts[0] == "archive-v0"}
-    sdist_dirs: dict[tuple[str, ...], list[tuple[tuple[str, ...], object]]] = {}
+    trees: dict[str, dict[tuple[str, ...], list[tuple[str, object]]]] = {}
     for parts, info in members:
         if len(parts) >= 3 and parts[0].startswith("sdists-v") and parts[1] != "editable":
-            sdist_dirs.setdefault(parts[:-1], []).append((parts, info))
+            trees.setdefault(parts[0], {}).setdefault(parts[:-1], []).append((parts[-1], info))
 
     referenced_buckets: set[str] = set()
-    saw_non_editable_files = False
-    saw_whl_revision = False
-    for dir_parts in sorted(sdist_dirs):
-        entries = sdist_dirs[dir_parts]
-        saw_non_editable_files = True
-        whl_count = sum(1 for parts, _ in entries if parts[-1].endswith(".whl"))
-        rev_buckets: set[str] = set()
-        for parts, info in entries:
-            try:
-                bucket = _parse_archive_pointer_bytes(archive, info, parts[-1], present_buckets)
-            except _UnresolvedPointerError:
-                return None
-            if bucket is not None:
-                rev_buckets.add(bucket)
-        if whl_count:
-            saw_whl_revision = True
-            if len(rev_buckets) != whl_count:
-                return None
-        referenced_buckets.update(rev_buckets)
-    if saw_non_editable_files and not saw_whl_revision:
-        return None
+    for revisions in trees.values():
+        found = _sdist_tree_buckets(_archive_sdist_revisions(archive, revisions, present_buckets))
+        if found is None:
+            return None
+        referenced_buckets |= found
 
     bucket_members: list[tuple[tuple[str, ...], object]] = []
     other_members: list[tuple[tuple[str, ...], object]] = []

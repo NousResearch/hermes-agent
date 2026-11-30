@@ -208,29 +208,41 @@ def _child_dict(parent: dict, key: str) -> dict:
     return child
 
 
-def record_consent(plugin_id: str, granted: Iterable[str], declared: Iterable[str]) -> None:
-    """Persist a consent decision: ``granted_capabilities`` (union with prior grants), the consent
-    record (hash of the declared set the user saw + UTC timestamp), and the legacy ``allow_*`` key
-    for each grant so existing enforcement sites keep working unchanged."""
+def record_consent(plugin_id: str, granted: Iterable[str], declared: Iterable[str], *,
+                   replace: bool = False) -> None:
+    """Persist a consent decision: ``granted_capabilities``, the consent record (hash of the declared
+    set the user saw + UTC timestamp), and the legacy ``allow_*`` key for each grant so existing
+    enforcement sites keep working unchanged.
+
+    ``replace=False`` is the update re-consent: it reviews only the additions, so the grant is the
+    union with prior grants. ``replace=True`` is an install review: the user saw every declared power
+    as a choice (prior grants included, unchecked), so the persisted set is exactly *granted* and
+    every other known id is revoked, mirrored legacy gate included.
+    """
     from hermes_cli.config import load_config, save_config
     config = load_config()
     entry = _child_dict(_child_dict(_child_dict(config, "plugins"), "entries"), plugin_id)
     previous = entry.get(GRANTED_KEY)
-    merged = (list(previous) if isinstance(previous, list) else []) + _known(granted)
-    entry[GRANTED_KEY] = sorted(_known(c for c in merged if isinstance(c, str)))
+    previous = _known(c for c in previous if isinstance(c, str)) if isinstance(previous, list) else []
+    merged = _known(granted) if replace else previous + _known(granted)
+    entry[GRANTED_KEY] = sorted(_known(merged))
     entry[CONSENT_KEY] = {
         "hash": capability_set_hash(_known(declared)),
         "granted_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
-    # Bridge: mirror each grant into its legacy gate (enforcement sites still read allow_*).
-    for cap in entry[GRANTED_KEY]:
+    # Bridge: mirror each grant into its legacy gate (enforcement sites still read allow_*). A revoked
+    # grant turns an existing gate off explicitly: the canonical check honours a truthy legacy key on
+    # its own. A gate that was never written stays absent.
+    revoked = (set(previous) | set(_known(declared))) - set(entry[GRANTED_KEY]) if replace else set()
+    for cap, live in [(c, True) for c in entry[GRANTED_KEY]] + [(c, False) for c in sorted(revoked)]:
         if not CAPABILITY_REGISTRY[cap].legacy_path:
             continue
         *parents, leaf = CAPABILITY_REGISTRY[cap].legacy_path
-        node = entry
+        node: Any = entry
         for part in parents:
-            node = _child_dict(node, part)
-        node[leaf] = True
+            node = _child_dict(node, part) if live else (node.get(part) if isinstance(node, dict) else None)
+        if live or (isinstance(node, dict) and leaf in node):
+            node[leaf] = live
 
     save_config(config)
     logger.info(

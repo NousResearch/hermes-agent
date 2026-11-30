@@ -183,6 +183,24 @@ class TestConsentPersistence:
             {"tools.override", "llm.model_override"}
         )
 
+    def test_install_consent_replaces_previous_grants_and_clears_their_legacy_gates(self, hermes_home):
+        # An install approval is the explicit set: what a reinstall review left unchecked is revoked,
+        # including the mirrored legacy gate, which the canonical check still honours on its own.
+        record_consent("capplug", ["tools.override", "llm.model_override"], ["tools.override", "llm.model_override"])
+        record_consent("capplug", ["llm.model_override"], ["tools.override", "llm.model_override"], replace=True)
+        entry = _read_cfg(hermes_home)["plugins"]["entries"]["capplug"]
+        assert entry["granted_capabilities"] == ["llm.model_override"]
+        assert entry["allow_tool_override"] is False
+        assert entry["llm"]["allow_model_override"] is True
+        assert granted_capabilities("capplug") == frozenset({"llm.model_override"})
+        assert plugin_capability_granted("capplug", "tools.override") is False
+        assert plugin_capability_granted("capplug", "llm.model_override") is True
+        record_consent("capplug", [], ["tools.override", "llm.model_override"], replace=True)
+        entry = _read_cfg(hermes_home)["plugins"]["entries"]["capplug"]
+        assert entry["granted_capabilities"] == []
+        assert entry["llm"]["allow_model_override"] is False
+        assert not granted_capabilities("capplug")
+
 
     def test_declined_stays_off(self, hermes_home):
         # No record_consent call — nothing granted.

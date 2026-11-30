@@ -1516,7 +1516,7 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
             reply_to_text=reply_meta[1] if reply_meta else None, reply_to_author_id=reply_meta[0] if reply_meta else None,
             reply_to_is_own_message=reply_to_is_own, media_urls=[attachment.path for attachment in attachments],
             media_types=[attachment.media_type for attachment in attachments], message_type=message_type, raw_message=event,
-            reply_expected=self._reply_expected(event, is_dm=is_dm, addressed=addressed, in_thread=reply_parent_id is not None),
+            reply_expected=self._reply_expected(event, is_dm=is_dm, addressed=addressed, in_thread=thread_id is not None),
         )
 
     def _reply_expected(self, event: dict, *, is_dm: bool, addressed: bool, in_thread: bool) -> Optional[bool]:

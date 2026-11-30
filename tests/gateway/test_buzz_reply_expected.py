@@ -104,6 +104,11 @@ class TestReplyExpected:
                           _ev("m", content="@Chip fix it", root="own-root", created_at=13))
         assert got == {"s": False, "u": False, "m": True}
 
+    async def test_mention_only_event_tag_is_not_a_thread_reply(self, followup_silent):
+        event = _ev("q", content="What does this mean?", created_at=11)
+        event["tags"].append(["e", OWN_ROOT["id"], "", "mention"])
+        assert await _poll(followup_silent, event) == {"q": None}
+
     async def test_thread_followup_silence_accepts_env_style_strings(self):
         for raw, want in (("true", False), ("1", False), ("no", None), ("", None)):
             a = _capturing({"thread_followup_silence": raw})

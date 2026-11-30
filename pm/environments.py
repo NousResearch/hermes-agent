@@ -351,7 +351,24 @@ def _recorded_venv(project_root: Path) -> Path | None:
         # A named state folder selects nothing: its process keeps the interpreter its launcher chose,
         # whatever is written into the folder afterwards.
         return None
-    path = runtime_facts_path(project_root)
+    return _read_recorded_venv(install_state_dir(project_root))
+
+
+def own_state_committed_venv(project_root: Path) -> Path | None:
+    """``committed_venv`` as a process WITHOUT a named state folder would see it.
+
+    A definition published for a supervisor (a gateway service) never carries the publisher's
+    ``HERMES_INSTALL_STATE_DIR``, so its launcher selects from ``installs/<key>`` whatever folder
+    the publishing process was named. Raises ``RuntimeError`` like ``committed_venv``.
+    """
+    if named_install_state_dir() is None:
+        return committed_venv(project_root)  # the same folder either way
+    state = installs_root() / install_key(project_root)
+    return _read_recorded_venv(state) or payload_venv(project_root)
+
+
+def _read_recorded_venv(state: Path) -> Path | None:
+    path = state / "facts.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
@@ -368,7 +385,7 @@ def _recorded_venv(project_root: Path) -> Path | None:
     if not isinstance(value, str):
         raise RuntimeError("invalid dependency environment path")
     environment = Path(value).resolve()
-    generations = install_state_dir(project_root) / "environments"
+    generations = state / "environments"
     if not environment.is_relative_to(generations.resolve()) or not (environment / "pyvenv.cfg").is_file():
         raise RuntimeError(f"dependency environment is missing or outside this install: {environment}")
     return environment

@@ -90,8 +90,8 @@ ACHIEVEMENTS: list[dict[str, Any]] = [
     # Hermes Native
     _ach("skillsmith", "Skillsmith", "Work with Hermes skills enough to leave fingerprints.", "Hermes Native", "hammer_scroll", metric="skill_events", tiers=[5000, 15000, 40000, 100000, 250000]),
     _ach("skill_issue_skill_created", "Skill Issue? Skill Created.", "Create or patch durable procedures instead of repeating yourself.", "Hermes Native", "anvil", metric="skill_manage_events", tiers=[25, 75, 200, 600, 1500]),
-    _ach("memory_keeper", "Memory Keeper", "Persist durable knowledge with memory or Mnemosyne.", "Hermes Native", "crystal", metric="memory_events", tiers=[100, 300, 1000, 3000, 8000]),
-    _ach("memory_palace", "Memory Palace", "Build a serious durable-memory trail.", "Hermes Native", "palace", metric="memory_write_events", tiers=[100, 300, 1000, 3000, 8000]),
+    _ach("memory_keeper", "Memory Keeper", "Consult and maintain your persistent memory — memory, Mnemosyne and Viking KB events.", "Hermes Native", "crystal", metric="memory_events", tiers=[100, 300, 1000, 3000, 8000]),
+    _ach("memory_palace", "Memory Palace", "Write knowledge that outlives the session — durable memory adds and updates.", "Hermes Native", "palace", metric="memory_write_events", tiers=[100, 300, 1000, 3000, 8000]),
     _ach("context_dragon", "Context Dragon", "Brush against compression, huge context, or token pressure repeatedly.", "Hermes Native", "dragon", metric="context_events", tiers=[5000, 15000, 40000, 100000, 250000]),
     _ach("gateway_dweller", "Gateway Dweller", "Live through gateway-connected Hermes workflows.", "Hermes Native", "antenna", metric="gateway_events", tiers=[5000, 15000, 40000, 100000, 250000]),
     _ach("plugin_goblin", "Plugin Goblin", "Use or develop plugins enough that the dashboard notices.", "Hermes Native", "puzzle", metric="plugin_events", tiers=[1000, 3000, 8000, 20000, 50000]),
@@ -133,7 +133,7 @@ ACHIEVEMENTS: list[dict[str, Any]] = [
     _ach("marathon_operator", "Marathon Operator", "Accumulate a serious number of Hermes sessions.", "Lifestyle", "marathon", metric="session_count", tiers=[75, 200, 500, 1500, 5000]),
     _ach("weekend_warrior", "Weekend Warrior", "Run Hermes on weekends enough times to make it a lifestyle.", "Lifestyle", "calendar", metric="weekend_sessions", tiers=[25, 75, 200, 600, 1500]),
     _ach("night_shift_operator", "Night Shift Operator", "Run sessions during gremlin hours repeatedly.", "Lifestyle", "moon", metric="night_sessions", tiers=[25, 75, 200, 600, 1500]),
-    _ach("cache_hit_appreciator", "Cache Hit Appreciator", "Notice or benefit from prompt/cache behavior.", "Lifestyle", "cache", metric="cache_events", tiers=[100, 300, 1000, 3000, 8000], secret=True),
+    _ach("cache_hit_appreciator", "Cache Hit Appreciator", "Ride the prompt cache — cache hits carrying repeat context instead of fresh reads.", "Lifestyle", "cache", metric="cache_events", tiers=[100, 300, 1000, 3000, 8000], secret=True),
 
 ]
 
@@ -385,8 +385,8 @@ def analyze_messages(session_id: str, title: str, messages: list[dict[str, Any]]
         "tts_calls": _count_tool(tool_sequence, "tts", "text_to_speech"),
         "skill_events": _count_tool(tool_sequence, "skill") + len(re.findall(r"\bskill", lower)),
         "skill_manage_events": _count_tool(tool_sequence, "skill_manage"),
-        "memory_events": _count_tool(tool_sequence, "memory", "mnemosyne"),
-        "memory_write_events": _count_tool(tool_sequence, "mnemosyne_remember", "memory"),
+        "memory_events": _count_tool(tool_sequence, "memory", "mnemosyne", "viking"),
+        "memory_write_events": _count_tool(tool_sequence, "mnemosyne_remember", "viking_remember", "viking_add_resource", "memory"),
         "port_conflict": bool(PORT_RE.search(full_text)),
         "port_conflict_events": 1 if PORT_RE.search(full_text) else 0,
         "traceback_events": hits(r"traceback|exception"),
@@ -507,8 +507,8 @@ METRIC_LABELS = {
     "tiny_patch_after_errors_events": "tiny typo-style fixes after error clusters",
     "skill_events": "Hermes skill mentions or tool use",
     "skill_manage_events": "skill_manage create/patch/delete operations",
-    "memory_events": "memory or Mnemosyne tool events",
-    "memory_write_events": "durable memory writes",
+    "memory_events": "memory, Mnemosyne or Viking KB tool events",
+    "memory_write_events": "durable memory writes (memory, viking_remember, viking_add_resource)",
     "context_events": "context, compression, token, or cache-pressure mentions",
     "gateway_events": "gateway/API/chat-platform activity",
     "plugin_events": "dashboard plugin development or usage signals",

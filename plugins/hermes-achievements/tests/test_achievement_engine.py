@@ -275,3 +275,17 @@ class CompactionScanTests(unittest.TestCase):
             data = plugin_api.evaluate_all(profile="ghost")
             self.assertIn("unknown profile", data.get("error") or "")
             self.assertGreater(len(data.get("achievements") or []), 0)  # structurally valid payload
+
+    def test_memory_metrics_count_viking_family_and_split_writes(self):
+        messages = [
+            {"role": "assistant", "tool_calls": [{"function": {"name": "viking_remember"}}]},
+            {"role": "assistant", "tool_calls": [{"function": {"name": "viking_search"}}]},
+            {"role": "assistant", "tool_calls": [{"function": {"name": "viking_add_resource"}}]},
+            {"role": "assistant", "tool_calls": [{"function": {"name": "memory"}}]},
+            {"role": "assistant", "tool_calls": [{"function": {"name": "terminal"}}]},
+        ]
+
+        stats = plugin_api.analyze_messages("s1", "Memory work", messages)
+
+        self.assertEqual(stats["memory_events"], 4)  # all Viking KB + memory tool events
+        self.assertEqual(stats["memory_write_events"], 3)  # durable writes only: remember, add_resource, memory

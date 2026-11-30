@@ -94,6 +94,7 @@ test('recovering a previously ready local gateway does not prompt or install whe
   const installed = { kind: 'command' }
   let resolved = installed
   const ensureLocalRuntime = vi.fn(async backend => backend)
+
   const start = () =>
     runPrimaryBackendStartup({
       assertCurrentAttempt: () => {},

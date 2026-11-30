@@ -3013,14 +3013,16 @@ class _RunDelivery:
 def _pre_result_delivery_directive(
     d: _RunDelivery, fence: _FireOwnership, deliver_content: str,
 ) -> Optional[tuple[str, str, Any]]:
-    """Fire ``pre_result_delivery`` for a composed success notice.
+    """Fire ``pre_result_delivery`` for a composed result notice (success or failure).
+
+    Every job type reaches this one seam from ``_save_compose_deliver``: agent and script-only
+    (``no_agent``) jobs alike, success notices and failure notices alike. The payload's
+    ``for_failure`` tells a plugin which kind it is looking at.
 
     Returns ``(action, plugin, payload)`` with action ``"handled"`` or ``"hold"`` for the first
  valid directive, else None for a normal send. Never raises for plugin behaviour (fail-open);
     ``_FireClaimLostDuringSideEffect`` propagates so a stale fire cannot trigger an external post.
     """
-    if not d.success:
-        return None
     try:
         from hermes_cli.lifecycle import has_hook
         if not has_hook("pre_result_delivery"):
@@ -3048,7 +3050,7 @@ def _pre_result_delivery_directive(
         "source": "cron", "job_id": job.get("id"), "job_name": job.get("name") or job.get("id"),
         "execution_id": job.get("execution_id"), "session_id": d.session_id,
         "scheduled_at": job.get("_scheduled_instant"), "content": content,
-        "job": dict(job), "targets": targets,
+        "job": dict(job), "targets": targets, "for_failure": not d.success,
     }
     try:
         with fence.side_effect_fence() as owns_hook:
@@ -3178,21 +3180,21 @@ def _save_compose_deliver(
 
     if not d.should_deliver:
         return
-    # Plugin result-delivery gate (success notices only): a "handled" plugin posts the card itself,
-    # a "hold" withholds the send as "held" (not a failure, no streak). Target-less reminders still
-    # reach the hook (fork behaviour). Fires inside the side-effect fence via
-    # _pre_result_delivery_directive; a raise or timeout falls back to a normal send.
-    if d.success:
-        directive = _pre_result_delivery_directive(d, fence, deliver_content)
-        if directive is not None:
-            action, plugin, detail = directive
-            if action == "handled":
-                d.delivery_attempted = True
-                job["last_delivery_handled"] = {"plugin": plugin, "receipt": detail}
-                return
-            if action == "hold":
-                d.delivery_error = f"held:{plugin}:{detail or 'held'}"
-                return
+    # Plugin result-delivery gate, one send point for every job type (agent and script-only) and
+    # both notice kinds: a "handled" plugin posts the card itself, a "hold" withholds the send as
+    # "held" (not a delivery failure; a held failure notice leaves the run itself failed).
+    # Target-less reminders still reach the hook (fork behaviour). Fires inside the side-effect
+    # fence via _pre_result_delivery_directive; a raise or timeout falls back to a normal send.
+    directive = _pre_result_delivery_directive(d, fence, deliver_content)
+    if directive is not None:
+        action, plugin, detail = directive
+        if action == "handled":
+            d.delivery_attempted = True
+            job["last_delivery_handled"] = {"plugin": plugin, "receipt": detail}
+            return
+        if action == "hold":
+            d.delivery_error = f"held:{plugin}:{detail or 'held'}"
+            return
     d.unresolved_origin = _origin_unresolved(job, for_failure=not d.success)
     execution_id = job.get('execution_id')
     if execution_id and not job.get('no_agent'):

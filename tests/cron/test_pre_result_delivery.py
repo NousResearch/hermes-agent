@@ -48,14 +48,16 @@ def test_no_plugin_normal_send(monkeypatch):
     assert _pre_result_delivery_directive(_delivery(job), _fence(job), "hello") is None
 
 
-def test_failure_path_skips_hook(monkeypatch):
+def test_failure_notice_reaches_hook_with_for_failure(monkeypatch):
     seen = []
     manager = _isolate_hooks(monkeypatch)
     manager._hooks.setdefault("pre_result_delivery", []).append(
-        lambda **kwargs: seen.append(True) or {"action": "handled", "receipt": "r"})
+        lambda **kwargs: seen.append(kwargs) or {"action": "handled", "receipt": "r"})
     job = _job()
-    assert _pre_result_delivery_directive(_delivery(job, success=False), _fence(job), "x") is None
-    assert seen == []
+    action, _plugin, receipt = _pre_result_delivery_directive(
+        _delivery(job, success=False), _fence(job), "x")
+    assert (action, receipt) == ("handled", "r")
+    assert [p["for_failure"] for p in seen] == [True]
 
 
 def test_handled_skips_send(monkeypatch):

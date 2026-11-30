@@ -36,6 +36,7 @@ _BOT_DM_MAX_CHARS = 16200
 _OWNER_STATE_REFUSALS = frozenset({
     'queue_full', 'runtime_draining', 'runtime_retired', 'stale_epoch', 'stale_generation',
     'storage_unavailable', 'runtime_coordination_required', 'session_busy', 'not_found',
+    'no_live_target',
 })
 _PRODUCER_MAX_CHARS = 1024 * 1024
 

@@ -32,11 +32,14 @@ MODEL_UNAVAILABLE = "model_unavailable"
 TARGET_SCOPE_UNRESOLVED = "target_scope_unresolved"
 UNKNOWN = "unknown"
 
+# §3 error-name split: idle-seat DM queue reason (retryable, per spec §3)
+NO_LIVE_TARGET = "no_live_target"
+
 ALL_REASONS = frozenset({
     RUNTIME_OFFLINE, QUEUED_EXPIRED, DELIVERY_TIMEOUT, AGENT_BLOCKED, CANCELLED,
     PROVIDER_AUTH_OR_ACCESS, PROVIDER_QUOTA_LIMIT, PROVIDER_RATE_LIMIT,
     PROVIDER_SERVER_ERROR, CONTEXT_OVERFLOW, MISSING_CONFIG, MODEL_UNAVAILABLE,
-    TARGET_SCOPE_UNRESOLVED, UNKNOWN,
+    TARGET_SCOPE_UNRESOLVED, UNKNOWN, NO_LIVE_TARGET,
 })
 
 # Not a bot-turn reason (kept out of ALL_REASONS): the runtime refusal code a Bot Chat delivery id's
@@ -45,7 +48,7 @@ ALL_REASONS = frozenset({
 HELD_NOT_SENT = "runtime_coordination_required"
 
 #: Reasons a supervisor may retry automatically without human intervention.
-AUTO_RETRYABLE = frozenset({RUNTIME_OFFLINE, DELIVERY_TIMEOUT, PROVIDER_RATE_LIMIT, PROVIDER_SERVER_ERROR})
+AUTO_RETRYABLE = frozenset({RUNTIME_OFFLINE, DELIVERY_TIMEOUT, PROVIDER_RATE_LIMIT, PROVIDER_SERVER_ERROR, NO_LIVE_TARGET})
 
 
 # Retry session policy: a retried bot turn NEVER mints a fresh session. Transient

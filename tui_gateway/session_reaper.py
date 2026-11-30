@@ -338,9 +338,14 @@ _IDLE_LEASE_RELEASE_S = 600.0
 
 def _session_lease_is_idle(sid: str, session: dict, now: float) -> bool:
     """A liveness-tracked (Desktop) lease on a record with no turn, build, input wait or delegation in flight,
-    untouched for ``_IDLE_LEASE_RELEASE_S``. A borrowed compute-host token (``enabled=False``) is not ours."""
+    untouched for ``_IDLE_LEASE_RELEASE_S``. A borrowed compute-host token (``enabled=False``) is not ours.
+    A persistent seat lease (``persistent=True``) is never released by the idle reaper — it is held for the
+    whole lifetime of an open desktop local-DM seat and ends only on explicit close or process death
+    (``_prune_dead``). See #152459."""
     lease = session.get("active_session_lease")
     if lease is None or not getattr(lease, "track_liveness", False) or not getattr(lease, "enabled", True):
+        return False
+    if getattr(lease, "persistent", False):
         return False
     if now - float(session.get("last_active") or 0.0) <= _IDLE_LEASE_RELEASE_S:
         return False

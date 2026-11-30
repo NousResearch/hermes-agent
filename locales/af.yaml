@@ -135,7 +135,7 @@ gateway:
     branched_thread_many: "⑂ Vertak na **{title}** in 'n nuwe draad ({count} boodskappe gekopieer)\nDraad: {thread}\nOorspronklik: `{parent}` — hierdie klets bly daarop\nTak: `{new}`\nGebruik `/branch --here` om in hierdie klets te vertak."
     thread_fallback: "Geen draad kon hier geskep word nie, so die tak het hierdie klets se sessie vervang."
   commands:
-    usage: "Gebruik: `/commands [page]`"
+    usage: "Gebruik: `/help [page]`"
     skill_header: "⚡ **Vaardigheidsopdragte**:"
     default_desc: "Vaardigheidsopdrag"
     none: "Geen opdragte beskikbaar nie."
@@ -841,7 +841,7 @@ gateway:
     no_command: "Vinnige opdrag '/{command}' het geen opdrag gedefinieer nie."
     unsupported_type: "Vinnige opdrag '/{command}' het 'n nie-ondersteunde tipe (ondersteun: 'exec', 'alias')."
     no_target: "Vinnige opdrag '/{command}' het geen teiken gedefinieer nie."
-  unknown_command: "Onbekende opdrag `/{command}`. Tik /commands om te sien wat beskikbaar is, of stuur weer sonder die voorste skuinsstreep om dit as 'n gewone boodskap te stuur."
+  unknown_command: "Onbekende opdrag `/{command}`. Tik /help om te sien wat beskikbaar is, of stuur weer sonder die voorste skuinsstreep om dit as 'n gewone boodskap te stuur."
   session:
     auto_reset_notice: "◐ Sessie herstel nadat dit gestop is. Gesprekgeskiedenis uitgevee.\nGebruik /resume om 'n vorige sessie te blaai en te herstel.\n"
     auto_reset_context_exhausted: "\n\n🔄 Sessie outomaties herstel — die gesprek het die maksimum konteksgrootte oorskry en kon nie verder saamgepers word nie. Jou volgende boodskap sal 'n vars sessie begin."
@@ -937,18 +937,6 @@ gateway:
     unknown_subcommand: "Onbekende /memory-subopdrag. Gebruik: pending, approve <id>, reject <id>, approval <on|off>."
   approvals:
     admin_only: "Slegs gateway-administrateurs kan die permanente goedkeuringsmodus verander."
-  heartbeat:
-    unavailable: "Hartklop onbeskikbaar (geen sessie nie)."
-    paused: "⏸ Hartklop gepouseer: {prompt}"
-    none_set: "Geen hartklop gestel nie."
-    no_resume: "Geen hartklop om te hervat nie."
-    resumed: "▶ Hartklop hervat (elke {interval}): {prompt}"
-    cleared: "✓ Hartklop verwyder."
-    usage: "Gebruik: /heartbeat every <interval> <prompt>  (bv. /heartbeat every 10m Kontroleer CI)\nOok: /heartbeat status | pause | resume | clear"
-    interval_too_small: "Interval te klein — minimum is {min_seconds}s."
-    prompt_required: "Gebruik: /heartbeat every <interval> <prompt> — die prompt is verpligtend."
-    invalid_prefix: "Ongeldige hartklop"
-    set: "♥ Hartklop gestel (elke {interval}): {prompt}\nVuur as 'n gewone beurt af wanneer hierdie sessie ledig is en die interval verstreke is. Bestaan slegs terwyl die gateway loop — gebruik `hermes cron` vir blywende skedules."
   refine:
     unavailable: "Verfyn onbeskikbaar (geen sessie nie)."
     nothing_yet: "Nog niks om te verfyn nie — stuur eers 'n boodskap."
@@ -962,8 +950,8 @@ gateway:
     start_failed: "/review kon nie begin nie: {error}"
   subgoal:
     no_goal: "Geen aktiewe doelwit nie. Stel een met /goal <text>."
-    usage_remove: "Gebruik: /subgoal remove <n>"
-    remove_not_int: "/subgoal remove: <n> moet 'n heelgetal wees (indeks vanaf 1)."
+    usage_remove: "Gebruik: /goal remove <n>"
+    remove_not_int: "/goal remove: <n> moet 'n heelgetal wees (indeks vanaf 1)."
     removed: "✓ Subdoelwit {index} verwyder: {text}"
     cleared_one: "✓ {count} subdoelwit verwyder."
     cleared_other: "✓ {count} subdoelwitte verwyder."
@@ -1497,6 +1485,11 @@ platform:
     prompt_other: "✏️ Ander (tik antwoord)"
     prompt_expired: ⌛ Daardie navraag wag nie meer op 'n antwoord nie. Stuur jou antwoord as 'n gewone boodskap.
 slash:
+  folded:
+    goal-add: "Voeg ekstra kriteria by die aktiewe doelwit of bestuur dit"
+    model-runtime: "Wissel die codex app-server-looptyd vir OpenAI/Codex-modelle"
+    status-egress: "Wys Docker-uitgangsinstaanbediener-status"
+    help-pages: "Blaai deur alle opdragte en vaardighede (bladsy vir bladsy)"
   rewind:
     description: "Spoel terug na 'n vroeëre opdrag om dit te wysig & weer te stuur, of vurk van daar af (Esc Esc)"
   approve:
@@ -1583,8 +1576,6 @@ slash:
     description: "Voeg 'n boodskap ná die volgende gereedskapsoproep in sonder om te onderbreek"
   goal:
     description: "Stel 'n staande doelwit waaraan Hermes oor beurte heen werk totdat dit bereik is"
-  heartbeat:
-    description: "Stel 'n herhalende prompt wat hierdie sessie weer binnegaan wanneer dit ledig is"
   refine:
     description: "Hersien hierdie gesprek nou en stoor lesse in geheue/vaardighede"
   review:
@@ -1595,12 +1586,8 @@ slash:
     description: "Skryf 'n markdown-implementeringsplan na .hermes/plans/ sonder om enigiets uit te voer"
   moa:
     description: "Voer een prompt deur die verstek Mixture of Agents-voorafinstelling en herstel dan jou model"
-  subgoal:
-    description: "Voeg ekstra kriteria by die aktiewe doelwit of bestuur dit"
   status:
     description: "Wys sessie-, model-, token- en konteksinligting"
-  egress:
-    description: "Wys Docker-uitgangsinstaanbediener-status"
   context:
     description: "Wys gedetailleerde konteksvenster-aansig met gebruiksmeter, kategorieverdeling, kompressiestatistieke en deurset"
   whoami:
@@ -1613,22 +1600,16 @@ slash:
     description: "Wys huidige konfigurasie"
   model:
     description: "Verander model (sessie-omvang; --global om permanent te stoor)"
-  codex-runtime:
-    description: "Wissel die codex app-server-looptyd vir OpenAI/Codex-modelle"
   personality:
     description: "Stel 'n voorafbepaalde persoonlikheid"
   statusbar:
     description: "Wissel die konteks-/modelstatusbalk"
-  battery:
-    description: "Wissel 'n kleurgekodeerde battery-aanwyser in die statusbalk"
   timestamps:
     description: "Wissel [HH:MM]-tydstempels op boodskappe en /history"
   diff:
     description: "Wys git-veranderinge in die werkgids"
   verbose:
     description: "Wissel gereedskap-vorderingsvertoon: off -> new -> all -> verbose"
-  focus:
-    description: "Wissel fokusaansig — wys net jou prompt en die finale antwoord"
   footer:
     description: "Wissel die gateway se looptyd-metadata-voetstuk op finale antwoorde"
   yolo:
@@ -1641,8 +1622,6 @@ slash:
     description: "Vinnige modus — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)"
   skin:
     description: "Wys of verander die vertoon-skin/tema"
-  indicator:
-    description: "Kies die TUI se besig-aanwyserstyl"
   voice:
     description: "Wissel stemmodus"
   wake:
@@ -1661,8 +1640,6 @@ slash:
     description: "Lys vaardigheidsbundels (aliasse /<name> vir meerdere vaardighede)"
   pet:
     description: "Wissel of neem 'n petdex-gelukbringer aan (/pet, /pet list, /pet <slug>)"
-  hatch:
-    description: "Genereer 'n nuwe petdex-troeteldier uit 'n beskrywing"
   learn:
     description: "Leer 'n herbruikbare vaardigheid uit enigiets wat jy beskryf (gidse, URL's, hierdie geselsie, notas)"
   init:
@@ -1683,8 +1660,6 @@ slash:
     description: "Koppel blaaiergereedskap via CDP aan jou lewendige Chromium-familie-blaaier"
   plugins:
     description: "Lys geïnstalleerde plugins en hul status"
-  commands:
-    description: "Blaai deur alle opdragte en vaardighede (bladsy vir bladsy)"
   help:
     description: "Wys beskikbare opdragte (/help skills lys vaardigheidsopdragte, /help <teks> filter)"
   palette:
@@ -1693,12 +1668,8 @@ slash:
     description: "Herbegin die gateway ordelik nadat aktiewe lopies voltooi is"
   usage:
     description: "Wys tokengebruik en tariefperke; `reset` los 'n gebankte Codex-limiet-terugstelling in"
-  subscription:
-    description: "Bekyk jou Nous-plan en verander dit in die blaaier"
   login:
     description: "Meld aan met 'n Nous-rekening (behou jou koppelaars)"
-  topup:
-    description: "Wys jou Nous-saldo en bestuur fakturering op die portaal"
   backup:
     description: "Toestand-momentopnames en deelbare profielargiewe (snapshot, export, import)"
   billing:
@@ -2636,7 +2607,7 @@ cli:
     battery_none_nothing_shown: "geen battery bespeur nie, so niks sal hier vertoon word nie"
     battery_currently: " — tans {reading}"
     battery_state: "Battery-aanwyser {state}{detail}"
-    battery_usage: "Gebruik: /battery [on|off|status]"
+    battery_usage: "Gebruik: /statusbar battery [on|off|status]"
     battery_on: "Battery-aanwyser aan{detail}"
     battery_off: "Battery-aanwyser af"
     latency_label: "{value}s"
@@ -2741,7 +2712,7 @@ cli:
       valid_scope: "Bereik:       by verstek sessie-gebonde, --global om permanent te stoor"
       effort_set: "✓ Redenering-inspanning gestel op '{effort}' {scope}"
     indicator:
-      usage: "Gebruik: /indicator [{styles}]"
+      usage: "Gebruik: /statusbar indicator [{styles}]"
       status: "Besig-aanwyserstyl: {style}"
       unknown_style: "(._.) Onbekende aanwyserstyl: {arg}"
       label: "Besig-aanwyserstyl"
@@ -2761,7 +2732,7 @@ cli:
       progress_save: "┊ stoor…"
       progress_drawing: "┊ teken {state}…"
       describe_prompt: "(o_o) Beskryf jou troeteldier: "
-      usage: "(o_o) Gebruik: /hatch <beskrywing>  (bv. /hatch 'n klein kuberjakkals)"
+      usage: "(o_o) Gebruik: /pet hatch <beskrywing>  (bv. /pet hatch 'n klein kuberjakkals)"
       default_name: "Troeteldier"
       designing: "(o_o) Ontwerp '{concept}'… ('n minuut se beeldmodel-oproepe)"
       base_failed: "(x_x) Kon nie 'n basisvoorkoms genereer nie: {error}"
@@ -3089,20 +3060,6 @@ cli:
       remote_gateway: "/browser connect en /browser disconnect bestuur 'n Chromium-blaaier op die gateway-gasheer — slegs beskikbaar wanneer aan 'n plaaslike gateway gekoppel."
       checking: "Kontroleer Chromium-blaaier se afstandontfouting by {url}..."
       status_gateway_default: "🌐 Blaaier: die gateway se verstek-blaaier (geen lewendige CDP-verbinding nie)"
-    heartbeat:
-      label: "Hartklopte"
-      paused: "⏸ Hartklop gepouseer: {prompt}"
-      none_set: "Geen hartklop gestel nie."
-      none_to_resume: "Geen hartklop om te hervat nie."
-      resumed: "▶ Hartklop hervat (elke {interval}): {prompt}"
-      cleared: "✓ Hartklop verwyder."
-      usage: "Gebruik: /heartbeat every <interval> <prompt>   (bv. /heartbeat every 10m Kontroleer CI)"
-      usage_also: "Ook: /heartbeat status | pause | resume | clear"
-      interval_too_small: "Interval te klein — minimum is {min_seconds}s."
-      prompt_required: "Gebruik: /heartbeat every <interval> <prompt> — die prompt is verpligtend."
-      invalid_label: "Ongeldige hartklop"
-      set: "♥ Hartklop gestel (elke {interval}): {prompt}"
-      set_note: "Vuur as 'n gewone beurt af wanneer die sessie ledig is en die interval verstryk het. Bestuur met /heartbeat pause | resume | clear; bestaan net solank hierdie Hermes-proses loop — gebruik `hermes cron` vir blywende skedules."
     refine:
       nothing_yet: "Nog niks om te verfyn nie — stuur eers 'n boodskap."
       empty: "Nog niks om te verfyn nie — die gesprek is leeg."
@@ -3121,8 +3078,8 @@ cli:
       goal_defers_note: "Let wel: 'n aktiewe /goal dryf hierdie sessie — lus-wekkings word uitgestel totdat die doelwit klaar is, pouseer of geparkeer word."
     subgoal:
       no_goal: "Geen aktiewe doelwit nie. Stel een met /goal <teks>."
-      usage_remove: "Gebruik: /subgoal remove <n>"
-      remove_needs_int: "/subgoal remove: <n> moet 'n heelgetal wees (indeks begin by 1)."
+      usage_remove: "Gebruik: /goal remove <n>"
+      remove_needs_int: "/goal remove: <n> moet 'n heelgetal wees (indeks begin by 1)."
       removed: "✓ Subdoelwit {index} verwyder: {text}"
       cleared_one: "✓ {count} subdoelwit verwyder."
       cleared_other: "✓ {count} subdoelwitte verwyder."
@@ -3145,7 +3102,7 @@ cli:
       editor_failed: "(>_<) Kon nie redigeerder oopmaak nie: {error}"
       empty: "(._.) Leë prompt — niks gestuur nie."
     focus:
-      usage: "Gebruik: /focus [on|off|status]"
+      usage: "Gebruik: /verbose focus [on|off|status]"
     toggle:
       save_failed: "Kon nie {setting}-instelling in config.yaml stoor nie"
     footer:
@@ -3930,11 +3887,11 @@ tips:
   t338: "/status wys sessie-inligting met een oogopslag: ID, titel, model, tokengebruik en verstreke tyd."
   t339: "/image <path> heg 'n plaaslike beeldlêer aan jou volgende prompt sonder plak of sleep-en-los."
   t340: "/platforms wys die verbindingsstatus van die gateway en boodskapplatforms direk van binne die klets."
-  t341: "/commands blaai deur die volledige lys van slash-opdragte + geïnstalleerde vaardighede — handig op platforms sonder tab-voltooiing."
+  t341: "/help blaai deur die volledige lys van slash-opdragte + geïnstalleerde vaardighede — handig op platforms sonder tab-voltooiing."
   t342: "/toolsets lys elke beskikbare gereedskapstel sodat jy weet wat -t/--toolsets aanvaar."
   t343: "/voice tts skakel slegs-TTS-modus aan of af — die agent antwoord hardop, maar jy tik steeds jou prompte."
   t344: "/reload skills skandeer ~/.hermes/skills/ weer sodat inprop-vaardighede verskyn sonder om die sessie te herbegin."
-  t345: "/indicator kaomoji|emoji|unicode|ascii kies die styl van die TUI-besig-aanwyser wat tydens agent-lopies gewys word."
+  t345: "/statusbar indicator kaomoji|emoji|unicode|ascii kies die styl van die TUI-besig-aanwyser wat tydens agent-lopies gewys word."
   t346: "/debug upload laai 'n opsomming op (weergawes, konfigurasiesleutels, foutetellings; geen logteks nie) en gee 'n deelbare skakel terug — werk ook in die klets."
   t347: "hermes -z \"<prompt>\" is die suiwerste eenmalige lopie: finale antwoord op stdout, niks anders nie — ideaal om in skripte te pyp."
   t348: "hermes chat --pass-session-id spuit die sessie-ID in die stelselprompt in sodat die agent daarna kan verwys."

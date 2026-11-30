@@ -800,6 +800,8 @@ class PoolChoice:
 def _resolve_from_pool(provider: str, requested_provider: str, model_cfg: dict[str, Any], explicit_api_key, explicit_base_url,
                        target_model) -> Optional[dict[str, Any]]:
     """Runtime from the provider's credential pool, or None to continue down the ladder."""
+    if _is_external_process_provider(provider):
+        return None  # its own rung reads the pool and keeps the launch command (background review reads rt["command"])
     # A Foundry endpoint rejects Claude Code OAuth tokens, and pairing an OAuth row with a
     # config-stored Foundry model.base_url presents the subscription token to a non-Anthropic host:
     # select from (and attach, for 429/401 recovery) only the rows bound to that Foundry origin;

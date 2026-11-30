@@ -927,7 +927,7 @@ class CLIChatTurnMixin:
                     width=self._scrollback_box_width(),
                 ))
 
-            # Billing CTA pins the single action (Nous → /topup, others → billing page) so it
+            # Billing CTA pins the single action (Nous → /billing topup, others → billing page) so it
             # stays visible instead of scrolling away inside the response prose.
             _limit = (turn.result or {}).get("usage_limit") if turn.result else None
             if isinstance(_limit, dict):

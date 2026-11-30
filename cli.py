@@ -1124,14 +1124,13 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         "profile": ("_handle_profile_command", False), "toolsets": ("show_toolsets", False),
         "config": ("show_config", False), "redraw": ("_cmd_redraw", True), "clear": ("_cmd_clear", True),
         "history": ("show_history", False), "title": ("_cmd_title", True), "new": ("_cmd_new", True),
-        "model": ("_handle_model_switch", True), "codex-runtime": ("_handle_codex_runtime", True),
+        "model": ("_handle_model_switch", True),
         "retry": ("_cmd_retry", True), "prompt": ("_handle_prompt_compose_command", True),
         "undo": ("_cmd_undo", True), "save": ("save_conversation", True), "skills": ("_cmd_skills", True),
         "platforms": ("_cmd_platforms", True), "status": ("_show_session_status", False),
-        "context": ("_show_context_breakdown", True), "egress": ("_cmd_egress", True),
+        "context": ("_show_context_breakdown", True),
         "statusbar": ("_cmd_statusbar", True), "verbose": ("_handle_verbose_command", True), "yolo": ("_toggle_yolo", False),
-        "compress": ("_manual_compress", True), "subscription": ("_show_subscription", False),
-        "topup": ("_show_billing", True), "insights": ("_show_insights", True), "update": ("_cmd_update", True),
+        "compress": ("_manual_compress", True), "insights": ("_show_insights", True), "update": ("_cmd_update", True),
         "version": ("_cmd_version", True), "paste": ("_handle_paste_command", False), "reload": ("_cmd_reload", True),
         "plugins": ("_cmd_plugins", True), "backup": ("_cmd_backup", True), "stop": ("_handle_stop_command", False),
         "agents": ("_handle_agents_command", False), "bg": ("_handle_background_command", True),
@@ -1214,12 +1213,10 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         base_cmd = cmd_lower.split()[0]
         bare = base_cmd.lstrip("/")
         skill_bundles = get_skill_bundles()
-        quick_commands = self.config.get("quick_commands", {}) or {}
         user_args = cmd_original[len(base_cmd):].strip()
         from hermes_cli.commands import registered_command_key
-        quick = registered_command_key(quick_commands, bare)  # the typed spelling first: report_now ≠ report-now
-        if quick is not None:
-            return self._run_quick_command(f"/{quick}", quick_commands[quick], user_args)
+        if (quick := self._quick_command(bare)) is not None:
+            return self._run_quick_command(f"/{quick[0]}", quick[1], user_args)
         from hermes_cli import gateway_plugin_commands
         try:
             plugin = gateway_plugin_commands.resolve(self, bare)  # the gateway's registered name; None off it
@@ -1304,7 +1301,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
             with bind_asker(clarify_asker(self._clarify_callback)):  # ctx.ask_choice: the clarify panel
                 result = resolve_plugin_command_result(invoke_plugin_command(
                     plugin_handler, user_args, source=None, session_id=session_id, session_key=session_id,
-                    platform="cli"))
+                    platform="cli", session_agent=getattr(self, "agent", None)))
             if result:
                 _cprint(str(result))
         except Exception as e:

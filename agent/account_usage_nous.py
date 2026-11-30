@@ -1,5 +1,5 @@
 """``/usage``'s Nous account views: the portal fetch, the credits and usage-window snapshot (window bars,
-Keep going and billing hints), the off-route section and the ``/topup`` balance view.
+Keep going and billing hints), the off-route section and the ``/billing topup`` balance view.
 
 Kept apart from ``agent.account_usage`` (snapshot types and the other providers' fetchers): only Nous
 reads the portal account. Late-imports the facade's snapshot types.
@@ -83,7 +83,7 @@ def _usage_window_rows(gauges: Any, *, paused_reason: Any, keep_going_on_credits
                        cta: bool = True) -> tuple[list[AccountUsageWindow], list[str]]:
     """One row per server allowance, in the server's order, plus the top-tier, payment-paused and top-up-off
     lines. Empty unless the list has an allowance that stops every model. ``keep_going_on_credits``: the
-    account setting (None: an older server). ``cta=False``: the setting's status without its /topup action."""
+    account setting (None: an older server). ``cta=False``: the setting's status without its /billing topup action."""
     from agent.usage_gauges import SCOPE_TOP_TIER, all_scope, gauge_title, parse_gauges
     parsed = parse_gauges(gauges)
     if not parsed or not all_scope(parsed):
@@ -382,7 +382,7 @@ def _snapshot_from_credits_state(state) -> Optional[AccountUsageSnapshot]:
 
 @dataclass(frozen=True)
 class CreditsView:
-    """Surface-agnostic ``/topup`` balance view: one portal fetch, consumed identically by every money surface.
+    """Surface-agnostic ``/billing topup`` balance view: one portal fetch, consumed identically by every money surface.
     Fail-open: not logged in / portal unreachable → ``logged_in`` False, ``topup_url`` None; ``failure`` is set
     only when the account fetch failed (credential refused vs outage), never on a clean logout."""
 
@@ -395,8 +395,8 @@ class CreditsView:
 
 
 def build_credits_view(*, markdown: bool = False, timeout: float = 10.0) -> CreditsView:
-    """/topup view: balance block + identity line + top-up URL. Reuses the /usage fetch + snapshot so numbers
-    match; the balance block drops the trailing top-up/hint lines (/topup has its own affordance).
+    """/billing topup view: balance block + identity line + top-up URL. Reuses the /usage fetch + snapshot so numbers
+    match; the balance block drops the trailing top-up/hint lines (/billing topup has its own affordance).
     Fail-open → ``CreditsView(logged_in=False)``, with ``failure`` set when the portal fetch failed."""
     from agent.account_usage import render_account_usage_lines
     not_logged_in = CreditsView(logged_in=False)
@@ -405,7 +405,7 @@ def build_credits_view(*, markdown: bool = False, timeout: float = 10.0) -> Cred
     try:
         account = _fetch_portal_account(timeout)
     except Exception as exc:
-        logger.debug("credits ▸ /topup portal fetch failed (fail-open)", exc_info=True)
+        logger.debug("credits ▸ /billing topup portal fetch failed (fail-open)", exc_info=True)
         from hermes_cli.nous_billing import classify_billing_lookup_failure
         return CreditsView(logged_in=False, failure=classify_billing_lookup_failure(exc))
     if account is None or not getattr(account, "logged_in", False):

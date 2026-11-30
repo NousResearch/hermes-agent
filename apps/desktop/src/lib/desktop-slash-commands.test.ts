@@ -71,7 +71,7 @@ const REGISTRY_CATALOG = registryCatalog(
     '/loop': 'mixed',
     '/lcm': 'text'
   },
-  { '/tasks': '/agents', '/background': '/bg', '/q': '/queue', '/proactive': '/loop' }
+  { '/tasks': '/agents', '/background': '/bg', '/q': '/queue' }
 )
 
 describe('desktop slash command curation', () => {
@@ -221,8 +221,8 @@ describe('desktop slash command curation', () => {
   })
 
   it('treats _ and - as the same character in command names', () => {
-    expect(canonicalDesktopSlashCommand('/codex_runtime')).toBe('/codex-runtime')
-    expect(resolveDesktopCommand('/codex_runtime')).toEqual(resolveDesktopCommand('/codex-runtime'))
+    expect(canonicalDesktopSlashCommand('/memory_graph')).toBe(canonicalDesktopSlashCommand('/memory-graph'))
+    expect(resolveDesktopCommand('/memory_graph')).toEqual(resolveDesktopCommand('/memory-graph'))
 
     rememberDesktopCommandsCatalog({
       ...REGISTRY_CATALOG,
@@ -387,10 +387,10 @@ describe('desktop slash command curation', () => {
 
     const refusedBefore = [
       '/prompt',
-      '/battery',
-      '/focus',
+      '/statusbar',
+      '/verbose',
       '/tools',
-      '/subscription',
+      '/login',
       '/discard',
       '/mute',
       '/topic',
@@ -404,7 +404,7 @@ describe('desktop slash command curation', () => {
     expect(isDesktopSlashSuggestion('/pause')).toBe(true)
     expect(desktopSlashUnavailableMessage('/sethome')).toBe('/sethome is only used from messaging platforms.')
     expect(desktopSlashUnavailableMessage('/restart')).toBe('/restart is only used from messaging platforms.')
-    expect(desktopSlashUnavailableMessage('/subscription')).toBe('/subscription is managed from the desktop sidebar.')
+    expect(desktopSlashUnavailableMessage('/login')).toBe('/login is managed from the desktop sidebar.')
     // User-activated extensions are never hidden.
     expect(isDesktopSlashSuggestion('/gif-search')).toBe(true)
   })

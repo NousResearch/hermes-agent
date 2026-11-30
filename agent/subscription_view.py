@@ -1,4 +1,4 @@
-"""Surface-agnostic core for the ``/subscription`` TUI screen.
+"""Surface-agnostic core for the ``/billing upgrade`` TUI screen.
 
 Companion to :mod:`agent.billing_view` — same fail-open philosophy (``logged_in=False``
 when not logged in / portal unreachable; never crash) and decimal money end-to-end.

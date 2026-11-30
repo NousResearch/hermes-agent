@@ -135,7 +135,7 @@ gateway:
     branched_thread_many: "⑂ تم التفريع إلى **{title}** في سلسلة جديدة (تم نسخ {count} رسائل)\nالسلسلة: {thread}\nالأصل: `{parent}` — تبقى هذه المحادثة عليه\nالفرع: `{new}`\nاستخدم `/branch --here` للتفريع في هذه المحادثة."
     thread_fallback: "تعذر إنشاء سلسلة هنا، لذا حل الفرع محل جلسة هذه المحادثة."
   commands:
-    usage: "الاستخدام: `/commands [page]`"
+    usage: "الاستخدام: `/help [page]`"
     skill_header: "⚡ **أوامر المهارات**:"
     default_desc: "أمر مهارة"
     none: "لا توجد أوامر متاحة."
@@ -841,7 +841,7 @@ gateway:
     no_command: "الأمر السريع '/{command}' لا يحدد أي أمر."
     unsupported_type: "الأمر السريع '/{command}' من نوع غير مدعوم (المدعوم: 'exec' و'alias')."
     no_target: "الأمر السريع '/{command}' لا يحدد أي هدف."
-  unknown_command: "أمر غير معروف `/{command}`. اكتب /commands لعرض الأوامر المتاحة، أو أعد الإرسال دون الشرطة المائلة في البداية لإرساله كرسالة عادية."
+  unknown_command: "أمر غير معروف `/{command}`. اكتب /help لعرض الأوامر المتاحة، أو أعد الإرسال دون الشرطة المائلة في البداية لإرساله كرسالة عادية."
   session:
     auto_reset_notice: "◐ أُعيد تعيين الجلسة بعد إيقافها. تم مسح سجل المحادثة.\nاستخدم /resume لاستعراض جلسة سابقة واستعادتها.\n"
     auto_reset_context_exhausted: "\n\n🔄 أُعيد تعيين الجلسة تلقائيًا — تجاوزت المحادثة الحد الأقصى لحجم السياق ولم يكن بالإمكان ضغطها أكثر. ستبدأ رسالتك التالية جلسة جديدة."
@@ -937,18 +937,6 @@ gateway:
     unknown_subcommand: "أمر فرعي غير معروف لـ /memory. استخدم: pending أو approve <id> أو reject <id> أو approval <on|off>."
   approvals:
     admin_only: "لا يمكن تغيير وضع الموافقة الدائم إلا لمشرفي البوّابة."
-  heartbeat:
-    unavailable: "النبض غير متاح (لا توجد جلسة)."
-    paused: "⏸ أُوقف النبض مؤقتًا: {prompt}"
-    none_set: "لم يُضبط أي نبض."
-    no_resume: "لا يوجد نبض لاستئنافه."
-    resumed: "▶ استُؤنف النبض (كل {interval}): {prompt}"
-    cleared: "✓ تم مسح النبض."
-    usage: "الاستخدام: /heartbeat every <interval> <prompt>  (مثال: /heartbeat every 10m Check CI)\nأيضًا: /heartbeat status | pause | resume | clear"
-    interval_too_small: "الفاصل الزمني صغير جدًا — الحد الأدنى {min_seconds} ثانية."
-    prompt_required: "الاستخدام: /heartbeat every <interval> <prompt> — المطالبة مطلوبة."
-    invalid_prefix: "نبض غير صالح"
-    set: "♥ تم ضبط النبض (كل {interval}): {prompt}\nيُنفَّذ كدور عادي كلما كانت هذه الجلسة خاملة وانقضى الفاصل الزمني. يستمر ما دامت البوّابة تعمل — استخدم `hermes cron` للجداول الدائمة."
   refine:
     unavailable: "التحسين غير متاح (لا توجد جلسة)."
     nothing_yet: "لا شيء لتحسينه بعد — أرسل رسالة أولًا."
@@ -962,8 +950,8 @@ gateway:
     start_failed: "فشل بدء /review: {error}"
   subgoal:
     no_goal: "لا يوجد هدف نشط. اضبط واحدًا بـ /goal <text>."
-    usage_remove: "الاستخدام: /subgoal remove <n>"
-    remove_not_int: "/subgoal remove: يجب أن يكون <n> عددًا صحيحًا (فهرس يبدأ من 1)."
+    usage_remove: "الاستخدام: /goal remove <n>"
+    remove_not_int: "/goal remove: يجب أن يكون <n> عددًا صحيحًا (فهرس يبدأ من 1)."
     removed: "✓ أُزيل الهدف الفرعي {index}: {text}"
     cleared_one: "✓ تم مسح {count} هدف فرعي."
     cleared_other: "✓ تم مسح {count} أهداف فرعية."
@@ -1497,6 +1485,11 @@ platform:
     prompt_other: "✏️ غير ذلك (اكتب الإجابة)"
     prompt_expired: ⌛ لم يعد هذا الطلب ينتظر إجابة. أرسل ردك كرسالة عادية.
 slash:
+  folded:
+    goal-add: "إضافة معايير إضافية إلى الهدف النشط أو إدارتها"
+    model-runtime: "تبديل بيئة تشغيل codex app-server لنماذج OpenAI/Codex"
+    status-egress: "عرض حالة وكيل الخروج الشبكي (proxy) في Docker"
+    help-pages: "استعراض كل الأوامر والمهارات (مع تقسيم إلى صفحات)"
   rewind:
     description: "الإرجاع إلى موجّه سابق لتعديله وإعادة إرساله، أو التفريع من هناك (Esc Esc)"
   approve:
@@ -1583,8 +1576,6 @@ slash:
     description: "إدراج رسالة بعد استدعاء الأداة التالي دون مقاطعة"
   goal:
     description: "تعيين هدف دائم يعمل عليه Hermes عبر الأدوار حتى تحقيقه"
-  heartbeat:
-    description: "تعيين مطالبة متكررة تعود إلى هذه الجلسة عند الخمول"
   refine:
     description: "مراجعة هذه المحادثة الآن وحفظ الدروس في الذاكرة/المهارات"
   review:
@@ -1595,12 +1586,8 @@ slash:
     description: "كتابة خطة تنفيذ بصيغة markdown في .hermes/plans/ دون تنفيذ أي شيء"
   moa:
     description: "تشغيل مطالبة واحدة عبر الإعداد الافتراضي لـ Mixture of Agents ثم استعادة نموذجك"
-  subgoal:
-    description: "إضافة معايير إضافية إلى الهدف النشط أو إدارتها"
   status:
     description: "عرض معلومات الجلسة والنموذج والرموز والسياق"
-  egress:
-    description: "عرض حالة وكيل الخروج الشبكي (proxy) في Docker"
   context:
     description: "عرض تفصيلي لنافذة السياق مع مقياس الاستخدام وتوزيع الفئات وإحصاءات الضغط ومعدّل الإنتاجية"
   whoami:
@@ -1613,22 +1600,16 @@ slash:
     description: "عرض الإعدادات الحالية"
   model:
     description: "تبديل النموذج (على مستوى الجلسة؛ --global للتثبيت الدائم)"
-  codex-runtime:
-    description: "تبديل بيئة تشغيل codex app-server لنماذج OpenAI/Codex"
   personality:
     description: "تعيين شخصية محددة مسبقًا"
   statusbar:
     description: "تبديل شريط حالة السياق/النموذج"
-  battery:
-    description: "تبديل مؤشر بطارية ملوّن في شريط الحالة"
   timestamps:
     description: "تبديل الطوابع الزمنية [HH:MM] على الرسائل و/history"
   diff:
     description: "عرض تغييرات git في مجلد العمل"
   verbose:
     description: "تدوير عرض تقدّم الأدوات: off -> new -> all -> verbose"
-  focus:
-    description: "تبديل عرض التركيز — إظهار مطالبتك والرد النهائي فقط"
   footer:
     description: "تبديل تذييل بيانات وقت التشغيل للبوّابة في الردود النهائية"
   yolo:
@@ -1641,8 +1622,6 @@ slash:
     description: "الوضع السريع — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)"
   skin:
     description: "عرض سمة العرض أو تغييرها"
-  indicator:
-    description: "اختيار نمط مؤشر الانشغال في TUI"
   voice:
     description: "تبديل وضع الصوت"
   wake:
@@ -1661,8 +1640,6 @@ slash:
     description: "سرد حزم المهارات (أسماء بديلة /<name> لعدة مهارات)"
   pet:
     description: "تبديل أو تبنّي تميمة petdex (/pet، /pet list، /pet <slug>)"
-  hatch:
-    description: "توليد حيوان أليف petdex جديد من وصف"
   learn:
     description: "تعلّم مهارة قابلة لإعادة الاستخدام من أي شيء تصفه (مجلدات، روابط، هذه المحادثة، ملاحظات)"
   init:
@@ -1683,8 +1660,6 @@ slash:
     description: "ربط أدوات المتصفح بمتصفحك الحي من عائلة Chromium عبر CDP"
   plugins:
     description: "سرد الإضافات المثبّتة وحالتها"
-  commands:
-    description: "استعراض كل الأوامر والمهارات (مع تقسيم إلى صفحات)"
   help:
     description: "عرض الأوامر المتاحة (/help skills يسرد أوامر المهارات، /help <text> يرشّح النتائج)"
   palette:
@@ -1693,12 +1668,8 @@ slash:
     description: "إعادة تشغيل البوّابة بسلاسة بعد إنهاء التشغيلات النشطة"
   usage:
     description: "عرض استخدام الرموز وحدود المعدّل؛ `reset` يستبدل إعادة تعيين حد Codex المدّخرة"
-  subscription:
-    description: "عرض خطة Nous الخاصة بك وتغييرها في المتصفح"
   login:
     description: "تسجيل الدخول بحساب Nous (مع الاحتفاظ بموصّلاتك)"
-  topup:
-    description: "عرض رصيد Nous الخاص بك وإدارة الفوترة على البوابة"
   backup:
     description: "لقطات الحالة وأرشيفات الملفات الشخصية القابلة للمشاركة (snapshot, export, import)"
   billing:
@@ -2636,7 +2607,7 @@ cli:
     battery_none_nothing_shown: "لم تُرصد بطارية، لذا لن يظهر شيء هنا"
     battery_currently: " — حاليًا {reading}"
     battery_state: "مؤشر البطارية {state}{detail}"
-    battery_usage: "الاستخدام: /battery [on|off|status]"
+    battery_usage: "الاستخدام: /statusbar battery [on|off|status]"
     battery_on: "مؤشر البطارية مفعّل{detail}"
     battery_off: "مؤشر البطارية معطّل"
     latency_label: "{value}ث"
@@ -2741,7 +2712,7 @@ cli:
       valid_scope: "النطاق:       على مستوى الجلسة افتراضيًا، --global للحفظ الدائم"
       effort_set: "✓ تم ضبط جهد الاستدلال على '{effort}' {scope}"
     indicator:
-      usage: "الاستخدام: /indicator [{styles}]"
+      usage: "الاستخدام: /statusbar indicator [{styles}]"
       status: "نمط مؤشر الانشغال: {style}"
       unknown_style: "(._.) نمط مؤشر غير معروف: {arg}"
       label: "نمط مؤشر الانشغال"
@@ -2761,7 +2732,7 @@ cli:
       progress_save: "┊ جارٍ الحفظ…"
       progress_drawing: "┊ جارٍ رسم {state}…"
       describe_prompt: "(o_o) صِف حيوانك الأليف: "
-      usage: "(o_o) الاستخدام: /hatch <description>  (مثال: /hatch a tiny cyber fox)"
+      usage: "(o_o) الاستخدام: /pet hatch <description>  (مثال: /pet hatch a tiny cyber fox)"
       default_name: "الحيوان الأليف"
       designing: "(o_o) جارٍ تصميم '{concept}'… (دقيقة من استدعاءات نموذج الصور)"
       base_failed: "(x_x) تعذّر إنشاء المظهر الأساسي: {error}"
@@ -3089,20 +3060,6 @@ cli:
       remote_gateway: "‏/browser connect و /browser disconnect يديران متصفحًا من عائلة Chromium على مضيف البوابة — متاح فقط عند الاتصال ببوابة محلية."
       checking: "جارٍ التحقق من التصحيح عن بُعد لمتصفح Chromium على {url}..."
       status_gateway_default: "🌐 المتصفح: الواجهة الافتراضية لمتصفح البوابة (لا يوجد اتصال CDP مباشر)"
-    heartbeat:
-      label: "النبضات"
-      paused: "⏸ تم إيقاف النبض مؤقتًا: {prompt}"
-      none_set: "لم يُضبط أي نبض."
-      none_to_resume: "لا يوجد نبض لاستئنافه."
-      resumed: "▶ تم استئناف النبض (كل {interval}): {prompt}"
-      cleared: "✓ تم مسح النبض."
-      usage: "الاستخدام: /heartbeat every <interval> <prompt>   (مثال: /heartbeat every 10m تحقّق من CI)"
-      usage_also: "أيضًا: /heartbeat status | pause | resume | clear"
-      interval_too_small: "الفاصل الزمني قصير جدًا — الحد الأدنى {min_seconds} ثانية."
-      prompt_required: "الاستخدام: /heartbeat every <interval> <prompt> — المطالبة مطلوبة."
-      invalid_label: "نبض غير صالح"
-      set: "♥ تم ضبط النبض (كل {interval}): {prompt}"
-      set_note: "يعمل كدور عادي كلما كانت الجلسة خاملة وانقضى الفاصل الزمني. استخدم /heartbeat pause | resume | clear للإدارة؛ يبقى فقط ما دامت عملية Hermes هذه تعمل — استخدم `hermes cron` للجداول الدائمة."
     refine:
       nothing_yet: "لا شيء لتحسينه بعد — أرسل رسالة أولًا."
       empty: "لا شيء لتحسينه بعد — المحادثة فارغة."
@@ -3121,8 +3078,8 @@ cli:
       goal_defers_note: "ملاحظة: يوجد /goal نشط يقود هذه الجلسة — تُؤجَّل تنبيهات الحلقة حتى ينتهي الهدف أو يتوقف مؤقتًا أو يُركن."
     subgoal:
       no_goal: "لا يوجد هدف نشط. عيّن واحدًا عبر /goal <text>."
-      usage_remove: "الاستخدام: /subgoal remove <n>"
-      remove_needs_int: "/subgoal remove: يجب أن يكون <n> عددًا صحيحًا (الفهرس يبدأ من 1)."
+      usage_remove: "الاستخدام: /goal remove <n>"
+      remove_needs_int: "/goal remove: يجب أن يكون <n> عددًا صحيحًا (الفهرس يبدأ من 1)."
       removed: "✓ أُزيل الهدف الفرعي {index}: {text}"
       cleared_one: "✓ تم مسح {count} هدف فرعي."
       cleared_other: "✓ تم مسح {count} أهداف فرعية."
@@ -3145,7 +3102,7 @@ cli:
       editor_failed: "(>_<) تعذّر فتح المحرر: {error}"
       empty: "(._.) مطالبة فارغة — لم يُرسل شيء."
     focus:
-      usage: "الاستخدام: /focus [on|off|status]"
+      usage: "الاستخدام: /verbose focus [on|off|status]"
     toggle:
       save_failed: "فشل حفظ إعداد {setting} في config.yaml"
     footer:
@@ -3930,11 +3887,11 @@ tips:
   t338: "/status يعرض معلومات الجلسة بلمحة: المعرّف والعنوان والنموذج واستخدام الرموز والوقت المنقضي."
   t339: "/image <path> يرفق ملف صورة محلي بمطالبتك التالية دون لصق أو سحب وإفلات."
   t340: "/platforms يعرض حالة اتصال البوّابة ومنصات المراسلة من داخل المحادثة مباشرة."
-  t341: "/commands يعرض القائمة الكاملة لأوامر الشرطة المائلة والمهارات المثبّتة على صفحات — مفيد على المنصات التي لا تدعم الإكمال بـ Tab."
+  t341: "/help يعرض القائمة الكاملة لأوامر الشرطة المائلة والمهارات المثبّتة على صفحات — مفيد على المنصات التي لا تدعم الإكمال بـ Tab."
   t342: "/toolsets يسرد كل مجموعات الأدوات المتاحة لتعرف ما يقبله -t/--toolsets."
   t343: "/voice tts يبدّل وضع TTS فقط — يرد الوكيل بصوت مسموع بينما تظل تكتب مطالباتك."
   t344: "/reload skills يُعيد فحص ~/.hermes/skills/ لتظهر المهارات المضافة دون إعادة تشغيل الجلسة."
-  t345: "/indicator kaomoji|emoji|unicode|ascii يختار نمط مؤشر الانشغال في TUI الذي يظهر أثناء عمل الوكيل."
+  t345: "/statusbar indicator kaomoji|emoji|unicode|ascii يختار نمط مؤشر الانشغال في TUI الذي يظهر أثناء عمل الوكيل."
   t346: "/debug upload يرفع ملخصًا (الإصدارات وأسماء مفاتيح الإعداد وأعداد الأخطاء؛ دون نص السجلات) ويعيد رابطًا قابلًا للمشاركة — يعمل في المحادثة أيضًا."
   t347: "hermes -z \"<prompt>\" هو أنقى تشغيل لمرة واحدة: الإجابة النهائية على stdout ولا شيء غيرها — مثالي للتمرير في السكربتات."
   t348: "hermes chat --pass-session-id يحقن معرّف الجلسة في موجّه النظام ليتمكن الوكيل من الإشارة إليه."

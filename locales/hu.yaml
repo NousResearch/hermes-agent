@@ -138,7 +138,7 @@ gateway:
     branched_thread_many: "⑂ Elágazás **{title}** néven új szálban ({count} üzenet másolva)\nSzál: {thread}\nEredeti: `{parent}` — ez a csevegés rajta marad\nÁg: `{new}`\nA `/branch --here` ebben a csevegésben ágaztat el."
     thread_fallback: "Itt nem sikerült szálat létrehozni, így az ág e csevegés munkamenetét váltotta le."
   commands:
-    usage: "Használat: `/commands [page]`"
+    usage: "Használat: `/help [page]`"
     skill_header: "⚡ **Készségparancsok**:"
     default_desc: "Készségparancs"
     none: "Nincsenek elérhető parancsok."
@@ -851,7 +851,7 @@ gateway:
     no_command: "A '/{command}' gyorsparancshoz nincs parancs megadva."
     unsupported_type: "A '/{command}' gyorsparancs típusa nem támogatott (támogatott: 'exec', 'alias')."
     no_target: "A '/{command}' gyorsparancshoz nincs cél megadva."
-  unknown_command: "Ismeretlen parancs: `/{command}`. A /commands paranccsal megnézheted, mi érhető el, vagy küldd el újra a kezdő perjel nélkül, hogy normál üzenetként menjen."
+  unknown_command: "Ismeretlen parancs: `/{command}`. A /help paranccsal megnézheted, mi érhető el, vagy küldd el újra a kezdő perjel nélkül, hogy normál üzenetként menjen."
   session:
     auto_reset_notice: |
       ◐ A munkamenet a leállítás után visszaállt. A beszélgetési előzmények törölve.
@@ -951,18 +951,6 @@ gateway:
     unknown_subcommand: "Ismeretlen /memory alparancs. Használható: pending, approve <id>, reject <id>, approval <on|off>."
   approvals:
     admin_only: "A tartós jóváhagyási módot csak az átjáró adminjai módosíthatják."
-  heartbeat:
-    unavailable: "A szívverés nem érhető el (nincs munkamenet)."
-    paused: "⏸ Szívverés szüneteltetve: {prompt}"
-    none_set: "Nincs szívverés beállítva."
-    no_resume: "Nincs folytatható szívverés."
-    resumed: "▶ Szívverés folytatva ({interval} időközönként): {prompt}"
-    cleared: "✓ Szívverés törölve."
-    usage: "Használat: /heartbeat every <interval> <prompt>  (pl. /heartbeat every 10m Nézd meg a CI-t)\nTovábbi: /heartbeat status | pause | resume | clear"
-    interval_too_small: "Túl kicsi időköz — a minimum {min_seconds} s."
-    prompt_required: "Használat: /heartbeat every <interval> <prompt> — a prompt megadása kötelező."
-    invalid_prefix: "Érvénytelen szívverés"
-    set: "♥ Szívverés beállítva ({interval} időközönként): {prompt}\nNormál körként fut le, amikor ez a munkamenet üresjáratban van, és letelt az időköz. Csak amíg az átjáró fut — tartós ütemezéshez használd a `hermes cron` parancsot."
   refine:
     unavailable: "A finomítás nem érhető el (nincs munkamenet)."
     nothing_yet: "Még nincs mit finomítani — küldj először egy üzenetet."
@@ -976,8 +964,8 @@ gateway:
     start_failed: "A /review nem indult el: {error}"
   subgoal:
     no_goal: "Nincs aktív cél. Adj meg egyet a /goal <text> paranccsal."
-    usage_remove: "Használat: /subgoal remove <n>"
-    remove_not_int: "/subgoal remove: az <n> egész szám legyen (1-től számozott index)."
+    usage_remove: "Használat: /goal remove <n>"
+    remove_not_int: "/goal remove: az <n> egész szám legyen (1-től számozott index)."
     removed: "✓ {index}. részcél eltávolítva: {text}"
     cleared_one: "✓ {count} részcél törölve."
     cleared_other: "✓ {count} részcél törölve."
@@ -1514,6 +1502,11 @@ platform:
     prompt_other: "✏️ Egyéb (írd be a választ)"
     prompt_expired: ⌛ Ez a kérdés már nem vár válaszra. Küldd el a válaszodat normál üzenetként.
 slash:
+  folded:
+    goal-add: "További kritériumok hozzáadása vagy kezelése az aktív célhoz"
+    model-runtime: "A codex app-server futtatókörnyezet be-/kikapcsolása OpenAI/Codex modellekhez"
+    status-egress: "A Docker kimenő proxy állapotának megjelenítése"
+    help-pages: "Minden parancs és skill böngészése (lapozva)"
   rewind:
     description: "Visszatekerés egy korábbi prompthoz a szerkesztéshez és újraküldéshez, vagy elágazás onnan (Esc Esc)"
   approve:
@@ -1600,8 +1593,6 @@ slash:
     description: "Üzenet beszúrása a következő eszközhívás után, megszakítás nélkül"
   goal:
     description: "Állandó cél beállítása, amin a Hermes körökön át dolgozik, amíg el nem éri"
-  heartbeat:
-    description: "Ismétlődő prompt beállítása, ami tétlenség esetén újra belép a munkamenetbe"
   refine:
     description: "A beszélgetés átnézése most, és a tanulságok mentése a memóriába/skillekbe"
   review:
@@ -1612,12 +1603,8 @@ slash:
     description: "Markdown megvalósítási terv írása a .hermes/plans/ mappába, végrehajtás nélkül"
   moa:
     description: "Egy prompt futtatása az alapértelmezett Mixture of Agents előbeállítással, majd a modelled visszaállítása"
-  subgoal:
-    description: "További kritériumok hozzáadása vagy kezelése az aktív célhoz"
   status:
     description: "Munkamenet-, modell-, token- és kontextusinformációk megjelenítése"
-  egress:
-    description: "A Docker kimenő proxy állapotának megjelenítése"
   context:
     description: "Részletes kontextusablak-nézet használati mérővel, kategóriabontással, tömörítési statisztikákkal és átviteli sebességgel"
   whoami:
@@ -1630,22 +1617,16 @@ slash:
     description: "Aktuális konfiguráció megjelenítése"
   model:
     description: "Modellváltás (munkamenetre érvényes; a --global tartósítja)"
-  codex-runtime:
-    description: "A codex app-server futtatókörnyezet be-/kikapcsolása OpenAI/Codex modellekhez"
   personality:
     description: "Előre definiált személyiség beállítása"
   statusbar:
     description: "A kontextus/modell állapotsor be-/kikapcsolása"
-  battery:
-    description: "Színkódolt akkumulátorjelző be-/kikapcsolása az állapotsorban"
   timestamps:
     description: "[HH:MM] időbélyegek be-/kikapcsolása az üzeneteken és a /history kimenetén"
   diff:
     description: "Git változások megjelenítése a munkakönyvtárban"
   verbose:
     description: "Eszközfolyamat-kijelzés váltása: off -> new -> all -> verbose"
-  focus:
-    description: "Fókusznézet be-/kikapcsolása — csak a promptod és a végső válasz látszik"
   footer:
     description: "Az átjáró futásidejű metaadat-lábléce a végső válaszokon be/ki"
   yolo:
@@ -1658,8 +1639,6 @@ slash:
     description: "Gyors mód — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)"
   skin:
     description: "A megjelenítési skin/téma megjelenítése vagy módosítása"
-  indicator:
-    description: "A TUI foglaltságjelző stílusának kiválasztása"
   voice:
     description: "Hangmód be-/kikapcsolása"
   wake:
@@ -1678,8 +1657,6 @@ slash:
     description: "Skillcsomagok listázása (/<name> aliasok több skillhez)"
   pet:
     description: "Petdex kabala be-/kikapcsolása vagy befogadása (/pet, /pet list, /pet <slug>)"
-  hatch:
-    description: "Új petdex kedvenc létrehozása leírás alapján"
   learn:
     description: "Újrahasznosítható skill tanulása bármiből, amit leírsz (mappák, URL-ek, ez a chat, jegyzetek)"
   init:
@@ -1700,8 +1677,6 @@ slash:
     description: "Böngészőeszközök csatlakoztatása a futó Chromium-alapú böngésződhez CDP-n"
   plugins:
     description: "Telepített pluginek és állapotuk listázása"
-  commands:
-    description: "Minden parancs és skill böngészése (lapozva)"
   help:
     description: "Elérhető parancsok megjelenítése (a /help skills a skillparancsokat listázza, a /help <text> szűr)"
   palette:
@@ -1710,12 +1685,8 @@ slash:
     description: "Az átjáró kíméletes újraindítása az aktív futások befejezése után"
   usage:
     description: "Tokenhasználat és sebességkorlátok megjelenítése; a `reset` beváltja a félretett Codex limit-visszaállítást"
-  subscription:
-    description: "A Nous csomagod megtekintése és módosítása a böngészőben"
   login:
     description: "Bejelentkezés Nous fiókkal (a csatlakoztatott appjaid megmaradnak)"
-  topup:
-    description: "A Nous egyenleged megjelenítése és a számlázás kezelése a portálon"
   backup:
     description: "Állapot-pillanatképek és megosztható profilarchívumok (snapshot, export, import)"
   billing:
@@ -2653,7 +2624,7 @@ cli:
     battery_none_nothing_shown: "nem található akkumulátor, így itt nem jelenik meg semmi"
     battery_currently: " — jelenleg {reading}"
     battery_state: "Akkumulátorjelző {state}{detail}"
-    battery_usage: "Használat: /battery [on|off|status]"
+    battery_usage: "Használat: /statusbar battery [on|off|status]"
     battery_on: "Akkumulátorjelző be{detail}"
     battery_off: "Akkumulátorjelző ki"
     latency_label: "{value}s"
@@ -2758,7 +2729,7 @@ cli:
       valid_scope: "Hatókör:      alapból munkamenet-szintű, a --global kapcsolóval tartós"
       effort_set: "✓ Gondolkodási erőfeszítés beállítva: '{effort}' {scope}"
     indicator:
-      usage: "Használat: /indicator [{styles}]"
+      usage: "Használat: /statusbar indicator [{styles}]"
       status: "Elfoglaltság-jelző stílusa: {style}"
       unknown_style: "(._.) Ismeretlen jelzőstílus: {arg}"
       label: "Elfoglaltság-jelző stílusa"
@@ -2778,7 +2749,7 @@ cli:
       progress_save: "┊ mentés…"
       progress_drawing: "┊ {state} rajzolása…"
       describe_prompt: "(o_o) Írd le a kisállatodat: "
-      usage: "(o_o) Használat: /hatch <leírás>  (pl. /hatch egy apró kiberróka)"
+      usage: "(o_o) Használat: /pet hatch <leírás>  (pl. /pet hatch egy apró kiberróka)"
       default_name: "Kisállat"
       designing: "(o_o) '{concept}' tervezése… (kb. egy percnyi képmodell-hívás)"
       base_failed: "(x_x) Nem sikerült alapkinézetet generálni: {error}"
@@ -3106,20 +3077,6 @@ cli:
       remote_gateway: "A /browser connect és /browser disconnect egy Chromium böngészőt kezel az átjáró gépén — csak helyi átjáróval érhető el."
       checking: "A Chromium böngésző távoli hibakeresésének ellenőrzése: {url}..."
       status_gateway_default: "🌐 Böngésző: az átjáró alapértelmezett böngésző-háttere (nincs élő CDP-kapcsolat)"
-    heartbeat:
-      label: "Szívverések"
-      paused: "⏸ Szívverés szüneteltetve: {prompt}"
-      none_set: "Nincs beállított szívverés."
-      none_to_resume: "Nincs folytatható szívverés."
-      resumed: "▶ Szívverés folytatva ({interval} időközzel): {prompt}"
-      cleared: "✓ Szívverés törölve."
-      usage: "Használat: /heartbeat every <interval> <prompt>   (pl. /heartbeat every 10m Nézd meg a CI-t)"
-      usage_also: "Továbbá: /heartbeat status | pause | resume | clear"
-      interval_too_small: "Túl kicsi időköz — a minimum {min_seconds}s."
-      prompt_required: "Használat: /heartbeat every <interval> <prompt> — a prompt megadása kötelező."
-      invalid_label: "Érvénytelen szívverés"
-      set: "♥ Szívverés beállítva ({interval} időközzel): {prompt}"
-      set_note: "Normál körként fut le, amikor a munkamenet tétlen és letelt az időköz. Kezelés: /heartbeat pause | resume | clear; csak addig él, amíg ez a Hermes folyamat fut — tartós ütemezéshez használd a `hermes cron` parancsot."
     refine:
       nothing_yet: "Még nincs mit finomítani — küldj először egy üzenetet."
       empty: "Még nincs mit finomítani — a beszélgetés üres."
@@ -3138,8 +3095,8 @@ cli:
       goal_defers_note: "Megjegyzés: ezt a munkamenetet egy aktív /goal vezérli — a ciklusébresztések várnak, amíg a cél befejeződik, szünetel vagy parkolópályára kerül."
     subgoal:
       no_goal: "Nincs aktív cél. Állíts be egyet: /goal <text>."
-      usage_remove: "Használat: /subgoal remove <n>"
-      remove_needs_int: "/subgoal remove: az <n> egész szám kell legyen (1-től számozva)."
+      usage_remove: "Használat: /goal remove <n>"
+      remove_needs_int: "/goal remove: az <n> egész szám kell legyen (1-től számozva)."
       removed: "✓ {index}. részcél eltávolítva: {text}"
       cleared_one: "✓ {count} részcél törölve."
       cleared_other: "✓ {count} részcél törölve."
@@ -3162,7 +3119,7 @@ cli:
       editor_failed: "(>_<) Nem sikerült megnyitni a szerkesztőt: {error}"
       empty: "(._.) Üres prompt — nem küldtünk semmit."
     focus:
-      usage: "Használat: /focus [on|off|status]"
+      usage: "Használat: /verbose focus [on|off|status]"
     toggle:
       save_failed: "A(z) {setting} beállítás mentése a config.yaml fájlba nem sikerült"
     footer:
@@ -3947,11 +3904,11 @@ tips:
   t338: "A /status egy pillantással mutatja a munkamenet adatait: azonosító, cím, modell, tokenhasználat és eltelt idő."
   t339: "A /image <path> helyi képfájlt csatol a következő promptodhoz beillesztés vagy húzd-és-ejtsd nélkül."
   t340: "A /platforms közvetlenül a chatből mutatja az átjáró és az üzenetküldő platformok kapcsolati állapotát."
-  t341: "A /commands lapozva listázza az összes slash-parancsot és telepített skillt — hasznos ott, ahol nincs tab-kiegészítés."
+  t341: "A /help lapozva listázza az összes slash-parancsot és telepített skillt — hasznos ott, ahol nincs tab-kiegészítés."
   t342: "A /toolsets kilistázza az összes elérhető eszközkészletet, így tudod, mit fogad el a -t/--toolsets."
   t343: "A /voice tts a csak-TTS módot kapcsolja — az ügynök hangosan válaszol, de a promptjaidat továbbra is gépeled."
   t344: "A /reload skills újraolvassa a ~/.hermes/skills/ mappát, így a bemásolt skillek a munkamenet újraindítása nélkül megjelennek."
-  t345: "A /indicator kaomoji|emoji|unicode|ascii kiválasztja a TUI elfoglaltságjelzőjének stílusát, amely az ügynök futása alatt látszik."
+  t345: "A /statusbar indicator kaomoji|emoji|unicode|ascii kiválasztja a TUI elfoglaltságjelzőjének stílusát, amely az ügynök futása alatt látszik."
   t346: "A /debug upload feltölt egy összefoglalót (verziók, konfigurációs kulcsok, hibaszámok; naplószöveg nélkül), és megosztható linket ad vissza — chatben is működik."
   t347: "A hermes -z \"<prompt>\" a legtisztább egylövetű mód: csak a végső válasz a stdout-on, semmi más — ideális szkriptekben csövezéshez."
   t348: "A hermes chat --pass-session-id beszúrja a munkamenet-azonosítót a rendszerpromptba, hogy az ügynök hivatkozhasson rá."

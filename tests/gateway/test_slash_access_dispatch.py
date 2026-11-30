@@ -474,3 +474,96 @@ async def test_gating_isolated_per_platform():
     tg_src = _make_source(platform=Platform.TELEGRAM, user_id="999", chat_id="t1")
     result = await runner._handle_message(_make_event("/whoami", tg_src))
     assert "Tier: unrestricted" in result
+
+
+# ---------------------------------------------------------------------------
+# Folded forms — an operator list naming a retired command (``subgoal``, ``codex-runtime``,
+# ``egress``) admits exactly the folded action through the real dispatch gate, never the
+# parent command's other actions.
+# ---------------------------------------------------------------------------
+
+
+def _gated(allowed):
+    return _make_runner(platform_extra={"allow_admin_from": ["111"], "user_allowed_commands": allowed})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("busy", [False, True])
+async def test_subgoal_grant_runs_goal_criteria_but_not_the_goal_itself(busy):
+    runner = _gated(["subgoal"])
+    runner._handle_goal_command = AsyncMock(return_value="goal-ran")
+    runner._busy_goal_command = AsyncMock(return_value="goal-ran")
+    src = _make_source(user_id="999")
+    if busy:
+        sk = build_session_key(src)
+        runner._running_agents[sk] = MagicMock()
+        runner._session_state(sk).turn.started_ts = 0
+    for allowed in ("/goal add tests pass", "/goal remove 1", "/goal subgoals"):
+        assert await runner._handle_message(_make_event(allowed, src)) == "goal-ran", allowed
+    for denied in ("/goal ship it", "/goal clear"):
+        assert "⛔" in await runner._handle_message(_make_event(denied, src)), denied
+
+
+@pytest.mark.asyncio
+async def test_codex_runtime_grant_runs_model_runtime_but_not_a_model_switch():
+    runner = _gated(["codex-runtime"])
+    runner._handle_codex_runtime_command = AsyncMock(return_value="runtime-ran")
+    src = _make_source(user_id="999")
+    assert await runner._handle_message(_make_event("/model --runtime auto", src)) == "runtime-ran"
+    assert "⛔" in await runner._handle_message(_make_event("/model gpt-5", src))
+    runner._handle_codex_runtime_command.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_egress_grant_answers_status_with_the_egress_proxy_status_only(monkeypatch):
+    from hermes_cli import proxy_cli
+    monkeypatch.setattr(proxy_cli, "format_status_text", lambda: "EGRESS-STATUS")
+    runner = _gated(["egress"])
+    src = _make_source(user_id="999")
+    assert await runner._handle_message(_make_event("/status", src)) == "EGRESS-STATUS"
+    # An admitted command, not an answer from the gate: the command hooks still see it.
+    assert any(call.args[0] == "command:status" for call in runner.hooks.emit_collect.await_args_list)
+    assert "⛔" in await runner._handle_message(_make_event("/model --runtime auto", src))
+
+
+@pytest.mark.asyncio
+async def test_denial_and_whoami_name_folded_grants_by_their_invocation():
+    runner = _gated(["subgoal", "codex-runtime"])
+    src = _make_source(user_id="999")
+    denial = await runner._handle_message(_make_event("/goal clear", src))
+    whoami = await runner._handle_message(_make_event("/whoami", src))
+    for text in (denial, whoami):
+        assert "/goal add" in text and "/model --runtime" in text
+        assert "/goal-add" not in text and "/model-runtime" not in text
+
+
+@pytest.mark.asyncio
+async def test_help_lists_a_folded_grant_but_not_its_parent_command():
+    runner = _gated(["subgoal", "codex-runtime", "egress"])
+    help_text = await runner._handle_message(_make_event("/help", _make_source(user_id="999")))
+    for form in ("/goal add|remove|subgoals", "/model --runtime", "/status (egress)"):
+        assert form in help_text
+    assert "`/goal [" not in help_text and "`/model [" not in help_text
+
+
+@pytest.mark.asyncio
+async def test_help_shows_a_parent_grant_without_the_forms_folded_into_it():
+    runner = _gated(["goal", "model"])
+    help_text = await runner._handle_message(_make_event("/help", _make_source(user_id="999")))
+    assert "`/goal [" in help_text and "`/model [" in help_text
+    for folded in ("/goal add", "add <criterion>", "subgoals", "--runtime"):
+        assert folded not in help_text, folded
+
+
+def test_every_folded_hint_names_a_live_hint_alternative():
+    """A registry wording change that orphans a folded alternative fails here, never silently in help."""
+    from hermes_cli.commands import COMMAND_REGISTRY, FOLDED_PERMISSION_FORMS, _hint_for
+
+    owners = [cmd for cmd in COMMAND_REGISTRY if cmd.folded_hints]
+    assert {key for cmd in owners for key, _ in cmd.folded_hints} <= set(FOLDED_PERMISSION_FORMS)
+    for cmd in owners:
+        parent_only = _hint_for(cmd, {cmd.name})
+        for _key, alternative in cmd.folded_hints:
+            assert alternative in cmd.args_hint, (cmd.name, alternative)
+            assert alternative not in parent_only, (cmd.name, alternative)
+        assert "||" not in parent_only.replace(" ", "") and _hint_for(cmd, None) == cmd.args_hint

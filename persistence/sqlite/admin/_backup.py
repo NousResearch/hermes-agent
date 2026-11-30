@@ -310,11 +310,11 @@ def verify_sqlite_integrity(
     # hold the pages and the caller asked for the probe; without either the raw verdict stands.
     wal_may_serve = run_pragma and _wal_may_hold_pages(path)
     note = ""
+    raw_verdict = ""  # what the main file alone says, when only the WAL can still serve it
     if size < 100:  # SQLite minimum viable size (header + 1 page)
-        if not wal_may_serve:
-            return _done(f"too small ({size} bytes) to be a valid SQLite database", size=size)
+        raw_verdict = f"too small ({size} bytes) to be a valid SQLite database"
         note = f"main file only {size} bytes, read through its WAL; "
-    if check_header and not note:
+    elif check_header:
         # Refused when a live connection exists: close() would cancel this process's POSIX locks
         # (see sqlite_safe_read). An OSError (a Windows sharing violation) or a short read is
         # refused too. Neither is evidence of corruption, so SQLite's own probe decides below.
@@ -322,9 +322,19 @@ def verify_sqlite_integrity(
         if head is None or len(head) < len(_SQLITE_HEADER):
             note = "cannot read header; "
         elif head != _SQLITE_HEADER:
-            if not wal_may_serve:
-                return _done(f"missing SQLite header magic (got {head[:16].hex()!r})", size=size)
+            raw_verdict = f"missing SQLite header magic (got {head[:16].hex()!r})"
             note = f"main header damaged (got {head[:16].hex()!r}), read through its WAL; "
+    if raw_verdict:
+        if not wal_may_serve:
+            return _done(raw_verdict, size=size)
+        # A stale or torn -wal (shorter than its header, or frames that never committed) opens
+        # as an EMPTY database whose integrity check passes; only pages SQLite can see prove the
+        # WAL still serves the database, or that empty schema would be kept over the snapshot.
+        pages, exc = _query_ro_sqlite(path, lambda c: c.execute("PRAGMA page_count").fetchone()[0])
+        if exc is not None:
+            return _done(f"{note}page probe failed: {exc}", _probe_verdict(exc), size=size)
+        if not pages:
+            return _done(f"{raw_verdict}; its -wal holds no page SQLite can read", size=size)
     if max_bytes > 0 and size > max_bytes:
         # O(1) probe: the header check caught the zeroed signature; reading sqlite_master + page
         # geometry catches malformed-schema and truncated-header-page classes without a data walk.

@@ -252,7 +252,7 @@ def _record_completion_attempt(root: Path, *, failed: bool, inputs: str | None =
         pass  # a read-only install state degrades to unbounded retries, never blocks boot
 
 
-def _charge_completion_attempt(root: Path) -> tuple[str, int, int] | None:
+def _charge_completion_attempt(root: Path) -> tuple[bytes, int, int] | None:
     """Charge the tail attempt BEFORE its child starts (#127284); returns the record it replaced.
 
     A tail that dies with the launch that started it -- the Desktop stopping its backend at a
@@ -265,14 +265,15 @@ def _charge_completion_attempt(root: Path) -> tuple[str, int, int] | None:
     record = _completion_attempts_path(root)
     try:
         before = record.stat()
-        previous = (record.read_text(encoding="utf-8-sig"), before.st_atime_ns, before.st_mtime_ns)
+        # Bytes, not text: a damaged record must not stop the owed tail from starting.
+        previous = (record.read_bytes(), before.st_atime_ns, before.st_mtime_ns)
     except OSError:
         previous = None
     _record_completion_attempt(root, failed=True)
     return previous
 
 
-def _refund_completion_attempt(root: Path, previous: tuple[str, int, int] | None) -> None:
+def _refund_completion_attempt(root: Path, previous: tuple[bytes, int, int] | None) -> None:
     """A tail the user interrupted (Ctrl+C) did not fail: restore the record its charge replaced,
     age included, so the failures before it keep their backoff window."""
     record = _completion_attempts_path(root)
@@ -280,8 +281,8 @@ def _refund_completion_attempt(root: Path, previous: tuple[str, int, int] | None
         if previous is None:
             record.unlink(missing_ok=True)
             return
-        text, atime_ns, mtime_ns = previous
-        record.write_text(text, encoding="utf-8")
+        data, atime_ns, mtime_ns = previous
+        record.write_bytes(data)
         os.utime(record, ns=(atime_ns, mtime_ns))
     except OSError:
         pass  # bookkeeping never blocks a launch; the charge stands

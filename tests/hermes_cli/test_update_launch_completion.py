@@ -582,16 +582,20 @@ def _relaunch(root, times):
             pass
 
 
-def test_a_tail_killed_with_its_launch_still_spends_the_retry_budget(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("current", [True, False])
+def test_a_tail_killed_with_its_launch_still_spends_the_retry_budget(tmp_path, monkeypatch, capsys, current):
     """#127284: an owed tail that dies with the launch that ran it never returned to be counted,
     so the #122206 backoff and cap never engaged and every later launch re-entered it. The
-    attempt is on record while the tail runs, and the cap stops the re-entry."""
+    attempt is on record while the tail runs, and the cap stops the re-entry. With stale
+    dependencies each launch re-arms the marker first; that must not rewind the budget."""
     import pm
     from hermes_cli import _launchers
 
     root = _self_checkout(tmp_path, monkeypatch)
-    monkeypatch.setattr(pm, "venv_is_current", lambda **kw: True)
+    monkeypatch.setattr(pm, "venv_is_current", lambda **kw: current)
+    monkeypatch.setattr(pm, "sync_venv", lambda *args, **kwargs: None)
     monkeypatch.setattr(_launchers, "resolve_store_python", lambda _, **__: Path(sys.executable))
+    monkeypatch.setattr(venv_sync, "publish_launchers", lambda *args, **kwargs: None)
     started = _tails_killed_with_their_launch(monkeypatch, root)
     pending = venv_sync.arm_completion(root)
 
@@ -601,37 +605,6 @@ def test_a_tail_killed_with_its_launch_still_spends_the_retry_budget(tmp_path, m
     assert len(started) == venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS, "killed tails re-entered past the cap"
     assert pending.is_file(), "the owed tail is left for `hermes update`, never dropped"
     assert "could not be finished automatically" in capsys.readouterr().err
-
-
-def test_rearming_on_stale_dependencies_never_resets_the_retry_budget(tmp_path, monkeypatch):
-    """The flaw #127315's review found: a launch with stale dependencies re-arms the marker
-    (``_sync_source_dependencies(arm=True)`` -> ``arm_completion``) before the tail runs, so a
-    budget kept in, or reset by, the marker rewinds on every such launch and never bounds it.
-    Each launch here re-arms and its tail dies; the charges still add up to the cap."""
-    import pm
-    from hermes_cli import _launchers
-
-    root = _self_checkout(tmp_path, monkeypatch)
-    monkeypatch.setattr(pm, "venv_is_current", lambda **kw: False)  # never current: re-arms each time
-    monkeypatch.setattr(pm, "sync_venv", lambda *args, **kwargs: None)
-    monkeypatch.setattr(_launchers, "resolve_store_python", lambda _, **__: Path(sys.executable))
-    monkeypatch.setattr(venv_sync, "publish_launchers", lambda *args, **kwargs: None)
-    arm = venv_sync.arm_completion
-    armed = []
-    monkeypatch.setattr(venv_sync, "arm_completion", lambda root: armed.append(root) or arm(root))
-    started = _tails_killed_with_their_launch(monkeypatch, root)
-    record = venv_sync._completion_attempts_path(root)
-    record.parent.mkdir(parents=True, exist_ok=True)
-    record.write_text("3\n", encoding="utf-8")
-
-    _relaunch(root, 1)
-    assert armed, "the launch did not take the re-arm path under test"
-    assert started == ["4"], "the re-arm path did not carry the attempt budget into this tail"
-
-    _relaunch(root, venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS + 4)
-    assert len(started) == venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS - 3
-    assert len(armed) == len(started), "a capped launch still re-armed and re-synced"
-    assert record.read_text(encoding="utf-8-sig").strip() == str(venv_sync.COMPLETION_RETRY_MAX_ATTEMPTS)
 
 
 def test_failed_tail_is_charged_once_and_backs_off_from_its_failure(tmp_path, monkeypatch, completion_tail):

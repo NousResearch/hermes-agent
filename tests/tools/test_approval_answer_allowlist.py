@@ -11,7 +11,7 @@ their answer straight through to ``grant``:
 So a client that starts sending ``{"choice": "approve"}`` after an upgrade, a truncated payload, or
 a plugin bug read as consent and the command ran.
 
-This test pins the allow-list in ``tools.approval._human_decision.grant``.
+This test pins the allow-list in ``tools.approval._ask_human.grant``.
 """
 
 from __future__ import annotations

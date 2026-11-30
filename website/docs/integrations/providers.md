@@ -321,7 +321,7 @@ If your ChatGPT plan doesn't include GPT-6.2, select `gpt-6-sol` instead.
 If your plan includes GPT-6.2 but the optional [Codex app-server runtime](../user-guide/features/codex-app-server-runtime.md)
 rejects it on an older binary, update the binary Hermes launches (including any explicit
 `model.codex_bin` path) to a compatible release, such as [0.169.1](https://github.com/openai/codex/releases/tag/rust-v0.169.1).
-Alternatively, use `/codex-runtime auto` and start a fresh session to use Hermes' native route.
+Alternatively, use `/model --runtime auto` and start a fresh session to use Hermes' native route.
 Neither option changes your plan's model access.
 
 Both models use Responses for tool calling, accept text and images, and support reasoning

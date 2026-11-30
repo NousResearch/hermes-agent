@@ -976,7 +976,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         return agent_history, observed_group_context, _collect_history_media_paths(agent_history)
 
     def _prepend_pending_note(self, attr: str) -> None:
-        """Consume a one-shot per-session note (model switch, /reload-skills) into the NEXT user
+        """Consume a one-shot per-session note (model switch, /reload skills) into the NEXT user
         message. Nothing hits the transcript out-of-band, so alternation stays intact."""
         ctx = self._ctx
         notes = getattr(self._runner, attr, None)

@@ -65,4 +65,13 @@ describe('/billing (TUI)', () => {
     expect(rpc).not.toHaveBeenCalled()
     expect(getOverlayState().billing).toBeNull()
   })
+
+  it('an Object.prototype name prints the usage instead of crashing', async () => {
+    for (const arg of ['constructor', '__proto__', 'toString']) {
+      const { run, rpc, sys } = buildCtx({})
+      await run(arg)
+      expect(sys).toHaveBeenCalledWith(t('slashCmd.topup.billingUsage'))
+      expect(rpc).not.toHaveBeenCalled()
+    }
+  })
 })

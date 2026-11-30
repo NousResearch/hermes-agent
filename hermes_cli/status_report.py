@@ -105,7 +105,7 @@ def build_status_fields(
 
 
 def egress_status_lines() -> list[str]:
-    """What ``/egress`` shows, as a trailing ``/status`` section (blank line first); empty unless the
+    """The Docker egress proxy status, as a trailing ``/status`` section (blank line first); empty unless the
     egress proxy is enabled in config or has been set up, so users without it see no extra noise."""
     from hermes_cli.proxy_cli import egress_status_section
     text = egress_status_section()

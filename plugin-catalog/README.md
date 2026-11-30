@@ -280,9 +280,14 @@ enables it automatically:
   platform the running core still bundles (`plugins/platforms/<name>`) is not
   installed by default on that core, since such a plugin stands down there. It
   becomes a default on the first core that drops the platform. Cores released
-  before this rule install it anyway, so until they age out, hold such an entry
-  at `default: false` (or give it a `requires_hermes` floor) until the removal
-  ships.
+  before this rule install it anyway, so give such an entry a version spec
+  instead of `true`: `default: ">=0.23.6"` (the first release without the
+  platform) is a default only on Hermes 0.23.6 or newer, judged like
+  `requires_hermes` (a build with an unknown version passes). Cores older than
+  the spec form read only `default: true`, so they skip it. Keep the entry's
+  `requires_hermes` at the plugin's real floor: that one gates every install,
+  including the move of an existing user's setup off a core that dropped the
+  platform before the release that `default` names.
 
 `version`, `image`, `screenshots` and `readme` are cosmetic: none is parsed or
 used to pick what installs. The sha stays the release; bump `version` in the

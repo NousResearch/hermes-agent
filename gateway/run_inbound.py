@@ -1453,11 +1453,10 @@ class GatewayInboundMixin(
         try:
             from gateway.session_moa_turn import arm_admitted_moa
             arm_admitted_moa(self, _quick_key, event)  # restored by the finally below
-            # Fail-open plugin consume inside the claimed slot (#129958); once per message.
-            if not is_internal:
-                _consumed, _consumer_reply = await self._hm_post_admission_consume(event, source, _quick_key)
-                if _consumed:
-                    return _consumer_reply
+            # Fail-open plugin consume inside the claimed slot (#129958), then the compression hold.
+            _ended, _early_reply = await self._hm_before_turn(event, source, _quick_key, is_internal, _run_generation)
+            if _ended:
+                return _early_reply
             try:
                 _agent_result = await self._handle_message_with_agent(event, source, _quick_key, _run_generation)
             except TurnLeaseTimeoutError as exc:

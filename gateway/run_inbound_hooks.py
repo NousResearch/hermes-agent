@@ -21,6 +21,7 @@ from typing import Optional, Tuple
 
 from agent.i18n import t
 from gateway.platforms.event import MessageEvent
+from gateway.run_compression_hold import hold_for_inflight_compression
 from gateway.session import SessionSource, build_session_context
 
 # Log-record parity with the origin module.
@@ -107,6 +108,21 @@ class GatewayInboundHooksMixin:
             return False, None
         from gateway.run_inbound_consumer import run_post_admission_hook
         return await run_post_admission_hook(self, event, source, session_key)
+
+    async def _hm_before_turn(
+        self, event: MessageEvent, source: SessionSource, session_key: str, is_internal: bool,
+        run_generation: int,
+    ) -> tuple[bool, Optional[str]]:
+        """The claimed slot's last gates before the turn starts: the post-admission consume (once
+        per external message), then the in-flight compression hold. ``(True, reply)`` ends the
+        message with ``reply``; ``(False, None)`` starts the turn."""
+        if not is_internal:
+            consumed, reply = await self._hm_post_admission_consume(event, source, session_key)
+            if consumed:
+                return True, reply
+        if not await hold_for_inflight_compression(self, session_key, run_generation):
+            return True, None
+        return False, None
 
     async def _hm_pre_gateway_dispatch_hook(
         self, event: MessageEvent, source: SessionSource

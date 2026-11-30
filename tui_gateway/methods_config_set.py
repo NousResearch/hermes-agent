@@ -205,6 +205,8 @@ def _set_model(rid, params, key, value, session):
             _start_agent_build(sid, session)
             if init_err := _cfgset_await_agent(session, rid):
                 return init_err
+        if not failed_agent_init and (model := _noop_model_pick(session, value)):
+            return _kv(rid, key, model, warning="", scope="session")  # already on it: no revalidation (#161595)
         with _session_profile_runtime_scope(session):
             result = _apply_model_switch(sid, session, value, confirm_expensive_model=confirmed,
                                          parsed_flags=parsed_flags)

@@ -69,3 +69,18 @@ def test_a_real_switch_still_runs_worker_and_mirror(monkeypatch, command):
     ran, _ = _run(monkeypatch, _session(agent=agent), command)
 
     assert ran == {"worker": [command], "mirror": [command]}
+
+
+def test_config_set_same_route_skips_the_switch(monkeypatch):
+    """The picker's ``config.set model`` shares the no-op: no ``switch_model`` revalidation either."""
+    from hermes_cli import config
+    agent = SimpleNamespace(model="m1", provider="p1", base_url="u", api_key="k", api_mode="chat")
+    session = _session(agent=agent)
+    switched = []
+    monkeypatch.setattr(config, "load_config", lambda: {"model": {"default": "m1", "provider": "p1"}})
+    monkeypatch.setattr(server, "_sessions", {"sid": session})
+    monkeypatch.setattr(server, "_apply_model_switch", lambda *a, **k: switched.append(a) or {"value": "x", "warning": ""})
+
+    resp = server._methods["config.set"](1, {"session_id": "sid", "key": "model", "value": "m1 --provider p1"})
+
+    assert resp["result"]["value"] == "m1" and switched == []

@@ -1059,6 +1059,8 @@ There is no unauthenticated public-bind option — to keep it local, bind
 127.0.0.1 and tunnel in (SSH / Tailscale).
 ```
 
+A gateway hosts the same dashboard routes, so the same refusal applies to it, and it reads the provider configuration from **its own** environment and `config.yaml`: credentials provided only to a separate dashboard service (its `EnvironmentFile`, say) do not reach the gateway. The gateway prints this message on stderr (the journal, or launchd's log file) and exits `78` (EX_CONFIG), so the generated systemd unit stops restarting it (`RestartPreventExitStatus=78`) and launchd does not relaunch it. Fix the configuration, then `hermes gateway start`.
+
 #### Worked example: Nous Research
 
 From a logged-in Hermes install to a Nous-gated dashboard in three steps.

@@ -358,6 +358,7 @@ def _require_token(request: Request) -> None:
 from hermes_cli.web_server_boundary import (  # re-exported: web_server.<name> stays the public seam
     _DESKTOP_ATTACHMENT_WS_MAX_BYTES,
     _LOOPBACK_HOST_VALUES,
+    DashboardAuthRefusal,
     _dashboard_public_hosts,
     _dashboard_public_origins,
     _desktop_loopback_auth_exempt,
@@ -1030,7 +1031,7 @@ def _configure_auth_gate(
         # No escape hatch serves a gated dashboard without a provider.
         from hermes_cli.dashboard_auth import list_providers
         if not list_providers():
-            raise SystemExit(_no_auth_provider_message(host))
+            raise DashboardAuthRefusal(_no_auth_provider_message(host))
         _log.info(
             "Dashboard binding to %s with auth gate enabled. Providers: %s",
             host,

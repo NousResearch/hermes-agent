@@ -1195,8 +1195,8 @@ def test_start_device_attempt_remerges_concurrent_rotation(sub_env):
     with patch("hermes_cli.auth_qwen_subscription._read_shared_subscription_file", side_effect=[stale, newer]):
         attempt = _start_device_attempt("attempt-x")
     assert attempt["revision"] == "r2"  # re-merged from the newer concurrent state
-    # integer expiry difference identifies the newer rotation reliably (string equality is
-    # miscompiled by this build's uops optimizer in warmed code)
+    # integer expiry difference identifies the newer rotation reliably: a concurrent refresh
+    # keeps the revision but advances expiresAt, so compare the integer expiry delta
     assert attempt["tokens"]["expiresAt"] - (base_expiry + 5000) == 0
     assert attempt["signInAttempt"] == "attempt-x"
 

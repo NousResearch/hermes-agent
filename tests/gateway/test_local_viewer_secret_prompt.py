@@ -120,7 +120,7 @@ def portal(monkeypatch):
 
 def _intake_in_worker(turn, payload, out, **kw):
     from gateway.session_portal_secret_intake import deliver_portal_secret_intake, portal_secret_intake_scope
-    from tools.thread_context import propagate_context_to_thread
+    from tools.context import propagate_context_to_thread
     scope = portal_secret_intake_scope(turn, SimpleNamespace(_interrupt_requested=False))
     scope.__enter__()
     worker = threading.Thread(target=propagate_context_to_thread(

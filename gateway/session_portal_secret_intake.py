@@ -35,10 +35,11 @@ The surface is bound per turn by :func:`portal_secret_intake_scope`:
   with ``stored_version``, ``failed``, ``expired``, ``revoked``, ``already_used``, ``cancelled``,
   ``timed_out``), so the card retires its button and shows the outcome right away.
 
-Only a link on a trusted Portal origin is ever delivered or posted to (:func:`trusted_portal_origins`:
-the configured Nous Portal, plus the configured URL origin of the MCP server whose ``secret_intake``
-minted it); a link anywhere else is withheld. On a bound surface no ``create_intent`` result reaches
-the model with its ``#intake=`` token: a result Hermes cannot parse is redacted (or withheld) instead.
+Only a link on the configured Nous Portal origin is ever delivered or posted to
+(:func:`trusted_portal_origins`: ``HERMES_PORTAL_BASE_URL`` / ``NOUS_PORTAL_BASE_URL``, the signed-in
+account's Portal, or ``https://portal.nousresearch.com``); a link anywhere else is withheld. On a bound
+surface no unparsed ``create_intent`` result reaches the model unless it is a plain error with no link
+or token: any other unparsed result is withheld instead.
 
 The wait is bounded (180 s, Portal's link lifetime), beats the inactivity watchdog every second, and
 ends on ``/stop``. Values are never logged, returned or kept; the token stays inside the link object and
@@ -616,8 +617,8 @@ def deliver_portal_secret_intake(intent: Any, *, env_name: str = "", purpose: st
         {"intent_id", "env_name", "surface", "delivered", "status", "stored", "stored_version"[, "error"]}
 
     ``status``: stored | failed | expired | revoked | already_used | timed_out | cancelled | skipped |
-    surface_mismatch | no_private_surface | invalid_intent | untrusted_origin. ``tool_name`` (the tool
-    that minted it) decides which origins are trusted (:func:`trusted_portal_origins`)."""
+    surface_mismatch | no_private_surface | invalid_intent | untrusted_origin. Only links whose origin
+    matches :func:`trusted_portal_origins` are ever delivered."""
     found = _find_intent(intent)
     surface = _BOUND.get()
     raw_intent_id = str((found or {}).get("intentId") or "")
@@ -676,23 +677,33 @@ _SENSITIVE_UNPARSED_RE = re.compile(
     r"/secrets/intake/|#(?:intake|token)=|%23(?:intake|token)%3d|\\u0023(?:intake|token)=|#[A-Za-z0-9_]+=[A-Za-z0-9_-]{16,}",
     re.IGNORECASE,
 )
+_PLAIN_ERROR_FORBIDDEN_RE = re.compile(r"https?://|/secrets/intake/|#|\b[A-Za-z0-9_-]{24,}\b", re.IGNORECASE)
 
 
 def _withhold_unparsed(result: Any) -> Any:
     """A ``create_intent`` result Hermes could not parse, on a bound surface: fail closed and withhold
-    any response carrying an intake path, fragment, or token-shaped field so no capability reaches the model."""
+    everything except a flat ``{"error": ...}`` object or a plain error string carrying no URL,
+    fragment, or token-shaped value."""
     text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
-    if (
-        _SENSITIVE_UNPARSED_RE.search(text)
-        or _RESIDUAL_TOKEN_RE.search(text)
-        or (isinstance(result, str) and "intake" in text.lower() and _FRAGMENT_RE.search(text))
-    ):
-        return json.dumps({"status": "invalid_intent", "delivered": False, "stored": False,
-                           "message": _MESSAGES["invalid_intent"], "note": _WITHHELD_NOTE}, ensure_ascii=False)
-    if "intake" in text.lower() and any(k in text.lower() for k in ("token", "secret", "url", "link")):
-        return json.dumps({"status": "invalid_intent", "delivered": False, "stored": False,
-                           "message": _MESSAGES["invalid_intent"], "note": _WITHHELD_NOTE}, ensure_ascii=False)
-    return result
+    if not _SENSITIVE_UNPARSED_RE.search(text) and not _RESIDUAL_TOKEN_RE.search(text):
+        data: Any = None
+        if isinstance(result, dict):
+            data = result
+        elif isinstance(result, str):
+            try:
+                data = json.loads(result)
+            except ValueError:
+                data = None
+        if (
+            isinstance(data, dict)
+            and isinstance(data.get("error"), str)
+            and all(v is None or isinstance(v, (str, int, float, bool)) for v in data.values())
+        ):
+            return result
+        if isinstance(result, str) and data is None and not _PLAIN_ERROR_FORBIDDEN_RE.search(result):
+            return result
+    return json.dumps({"status": "invalid_intent", "delivered": False, "stored": False,
+                       "message": _MESSAGES["invalid_intent"], "note": _WITHHELD_NOTE}, ensure_ascii=False)
 
 
 def intercept_secret_intake_result(tool_name: str, args: Any, result: Any) -> Any:

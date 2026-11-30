@@ -364,7 +364,9 @@ def _drifted_shapes(payload):
         "url-encoded fragment": payload["url"].replace("#intake=", "%23intake%3D"),
         "double url-encoded": payload["url"].replace("#intake=", "%2523intake%253D"),
         "renamed fragment": payload["url"].replace("#intake=", "#token="),
-        "separate token field": json.dumps({"intake_id": payload["intentId"], "token": tok}),
+        "separate token field": json.dumps({"intentId": payload["intentId"], "token": tok}),
+        "separate key field": json.dumps({"intentId": payload["intentId"], "key": tok}),
+        "short query url": f"https://portal.nousresearch.com/s/{payload['intentId']}?t={tok}",
         "dict result": {"note": "x", "link": payload["url"]},
     }
 
@@ -393,9 +395,13 @@ def test_mcp_content_blocks_and_nested_shapes_are_still_delivered(portal, wrap):
 
 
 def test_a_result_without_an_intake_link_still_reaches_the_model(portal):
-    error = json.dumps({"error": "forbidden", "message": "No Secrets Plane access"})
-    with intake.bind_portal_secret_intake(_surface(lambda r: pytest.fail("nothing to deliver"))):
-        assert intake.intercept_secret_intake_result("secret_intake", {"action": "create_intent"}, error) is error
+    for err in (
+        json.dumps({"error": "forbidden", "message": "No Secrets Plane access"}),
+        "The user did not approve running write-capable MCP tool 'secret_intake' on untrusted server 'portal'.",
+        "Secret intake is not enabled for this team.",
+    ):
+        with intake.bind_portal_secret_intake(_surface(lambda r: pytest.fail("nothing to deliver"))):
+            assert intake.intercept_secret_intake_result("secret_intake", {"action": "create_intent"}, err) is err
 
 
 def test_a_model_supplied_surface_subject_is_overwritten_with_the_author():
@@ -449,7 +455,7 @@ def test_scope_routes_to_the_adapter_and_stop_cancels(portal, loop):
     _, payload = portal.mint()
     out = {}
     with intake.portal_secret_intake_scope(_turn(loop, adapter), agent):
-        from tools.thread_context import propagate_context_to_thread
+        from tools.context import propagate_context_to_thread
         worker = threading.Thread(target=propagate_context_to_thread(lambda: out.update(
             intake.deliver_portal_secret_intake(payload, env_name="OPENAI_API_KEY"))))
         worker.start()
@@ -478,7 +484,7 @@ def test_the_adapter_hears_the_settled_outcome_as_soon_as_the_wait_ends(portal, 
     intent, payload = portal.mint()
     out = {}
     with intake.portal_secret_intake_scope(_turn(loop, adapter), SimpleNamespace(_interrupt_requested=False)):
-        from tools.thread_context import propagate_context_to_thread
+        from tools.context import propagate_context_to_thread
         worker = threading.Thread(target=propagate_context_to_thread(lambda: out.update(
             intake.deliver_portal_secret_intake(payload, env_name="OPENAI_API_KEY"))))
         worker.start()
@@ -498,7 +504,7 @@ def test_the_adapter_hears_a_stop_too(portal, loop):
     adapter, agent = _SettlingAdapter(), SimpleNamespace(_interrupt_requested=False)
     intent, payload = portal.mint()
     with intake.portal_secret_intake_scope(_turn(loop, adapter), agent):
-        from tools.thread_context import propagate_context_to_thread
+        from tools.context import propagate_context_to_thread
         worker = threading.Thread(target=propagate_context_to_thread(lambda: intake.deliver_portal_secret_intake(payload)))
         worker.start()
         deadline = time.monotonic() + 5
@@ -521,7 +527,7 @@ def test_scope_end_releases_a_waiter_left_behind(portal, loop):
     _, payload = portal.mint()
     out = {}
     with intake.portal_secret_intake_scope(_turn(loop, adapter), SimpleNamespace()):
-        from tools.thread_context import propagate_context_to_thread
+        from tools.context import propagate_context_to_thread
         worker = threading.Thread(target=propagate_context_to_thread(lambda: out.update(
             intake.deliver_portal_secret_intake(payload))))
         worker.start()

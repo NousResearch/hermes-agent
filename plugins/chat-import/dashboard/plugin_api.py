@@ -19,6 +19,8 @@ from hermes_cli.config import get_env_value_prefer_dotenv
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 MAX_KEPT_UPLOADS = 5
 MAX_LOGGED_IDS = 20
+ZIP_CONTENT_TYPES = ("application/zip", "application/x-zip-compressed")
+UNSUPPORTED_FILE = "Please select a ZIP export archive or a Claude JSON manifest file."
 
 
 def _sibling(name: str) -> Any:
@@ -66,10 +68,6 @@ async def _read_upload(upload: UploadFile) -> bytes:
     return data
 
 
-def _basename(name: str) -> str:
-    return name.lower().replace("\\", "/").rsplit("/", 1)[-1]
-
-
 def _analyze(data: bytes) -> tuple[Any, list[Any]]:
     try:
         return archive.analyze_zip(data, parsers.detect_parser)
@@ -77,53 +75,51 @@ def _analyze(data: bytes) -> tuple[Any, list[Any]]:
         raise ImportFailure(400, str(exc), tracing.STEP_ARCHIVE_READ) from None
 
 
-@router.post("/preview")
-async def preview(files: list[UploadFile] = File(...)) -> dict[str, Any]:
-    manifest_file = next((f for f in files if (f.filename or "").lower().endswith(".json")), None)
-    zip_files = [f for f in files if (f.filename or "").lower().endswith(".zip") or f.content_type in (
-        "application/zip", "application/x-zip-compressed")]
+def _data_file_required(data: bytes) -> ImportFailure:
+    try:
+        manifest = parsers.parse_claude_manifest(data.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        return ImportFailure(400, str(exc), tracing.STEP_MANIFEST_READ)
+    data_file = parsers.conversations_data_file(manifest)
+    if not data_file:
+        return ImportFailure(
+            400, "This Claude manifest does not reference a conversations data file.", tracing.STEP_MANIFEST_READ)
+    return ImportFailure(409, {
+        "error": "data_file_required",
+        "filename": data_file["filename"],
+        "exportUrl": data_file.get("export_url"),
+    }, tracing.STEP_MANIFEST_READ)
 
-    if manifest_file:
-        try:
-            manifest = parsers.parse_claude_manifest((await _read_upload(manifest_file)).decode("utf-8"))
-        except (ValueError, UnicodeDecodeError) as exc:
-            raise ImportFailure(400, str(exc), tracing.STEP_MANIFEST_READ) from None
-        data_file = parsers.conversations_data_file(manifest)
-        if not data_file:
-            raise ImportFailure(
-                400, "This Claude manifest does not reference a conversations data file.", tracing.STEP_MANIFEST_READ)
-        target = _basename(data_file["filename"])
-        matching = next((f for f in zip_files if _basename(f.filename or "") == target), None)
-        if not matching:
-            raise ImportFailure(409, {
-                "error": "data_file_required",
-                "filename": data_file["filename"],
-                "exportUrl": data_file.get("export_url"),
-            }, tracing.STEP_MANIFEST_READ)
-        data = await _read_upload(matching)
-    elif zip_files:
-        data = await _read_upload(zip_files[0])
-    else:
-        raise ImportFailure(
-            400, "Please select a ZIP export archive or a Claude JSON manifest file.", tracing.STEP_UPLOAD_READ)
 
-    parser, conversations = _analyze(data)
-    upload_id = hashlib.sha256(data).hexdigest()
-
+def _remember(provider_id: str, provider_name: str, conversations: list[Any], upload_id: str) -> dict[str, Any]:
     with _lock:
-        _uploads[upload_id] = {"provider": parser.provider_id, "conversations": conversations}
+        _uploads[upload_id] = {"provider": provider_id, "conversations": conversations}
         _uploads.move_to_end(upload_id)
         while len(_uploads) > MAX_KEPT_UPLOADS:
             _uploads.popitem(last=False)
 
     return {
         "uploadId": upload_id,
-        "provider": parser.provider_id,
-        "providerName": parser.provider_name,
+        "provider": provider_id,
+        "providerName": provider_name,
         "conversations": [
             {"id": c.id, "title": c.title, "messages": len(c.messages)} for c in conversations
         ],
     }
+
+
+@router.post("/preview")
+async def preview(file: UploadFile = File(...)) -> dict[str, Any]:
+    name = (file.filename or "").lower()
+    data = await _read_upload(file)
+
+    if name.endswith(".json"):
+        raise _data_file_required(data)
+    if not name.endswith(".zip") and file.content_type not in ZIP_CONTENT_TYPES:
+        raise ImportFailure(400, UNSUPPORTED_FILE, tracing.STEP_UPLOAD_READ)
+
+    parser, conversations = _analyze(data)
+    return _remember(parser.provider_id, parser.provider_name, conversations, hashlib.sha256(data).hexdigest())
 
 
 def _log_failed_conversations(job: dict[str, Any], failed: dict[str, str]) -> None:

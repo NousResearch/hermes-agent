@@ -77,7 +77,7 @@ def client(plugin) -> TestClient:
 
 def _preview(client) -> str:
     data = _zip({"conversations.json": CLAUDE_EXPORT})
-    return client.post(f"{PREFIX}/preview", files=[("files", ("claude.zip", data, "application/zip"))]).json()["uploadId"]
+    return client.post(f"{PREFIX}/preview", files=[("file", ("claude.zip", data, "application/zip"))]).json()["uploadId"]
 
 
 def _import(client, upload_id: str) -> tuple[str, dict]:
@@ -93,7 +93,7 @@ def _import(client, upload_id: str) -> tuple[str, dict]:
 
 def test_a_bad_archive_returns_the_step_and_logs_it_below_warning(client, caplog):
     with caplog.at_level(logging.INFO, logger=LOGGER):
-        response = client.post(f"{PREFIX}/preview", files=[("files", ("x.zip", b"not a zip", "application/zip"))])
+        response = client.post(f"{PREFIX}/preview", files=[("file", ("x.zip", b"not a zip", "application/zip"))])
 
     body = response.json()
     assert response.status_code == 400
@@ -109,7 +109,7 @@ def test_a_missing_data_zip_keeps_its_detail_and_adds_the_step(client):
         {"filename": "conversations-000.zip", "category": "conversations", "export_url": "https://claude.ai/b"},
     ]}
     response = client.post(
-        f"{PREFIX}/preview", files=[("files", ("manifest.json", json.dumps(manifest).encode(), "application/json"))])
+        f"{PREFIX}/preview", files=[("file", ("manifest.json", json.dumps(manifest).encode(), "application/json"))])
 
     body = response.json()
     assert response.status_code == 409

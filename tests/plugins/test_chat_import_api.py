@@ -84,7 +84,7 @@ def _wait(client, job_id):
 def test_preview_then_import_a_claude_export(client, tmp_path):
     data = _zip({"conversations.json": CLAUDE_EXPORT})
 
-    preview = client.post(f"{PREFIX}/preview", files=[("files", ("claude.zip", data, "application/zip"))])
+    preview = client.post(f"{PREFIX}/preview", files=[("file", ("claude.zip", data, "application/zip"))])
 
     assert preview.status_code == 200
     body = preview.json()
@@ -138,7 +138,7 @@ def test_import_opens_the_database_of_the_profile_that_started_it(tmp_path, monk
     app.include_router(module.router, prefix=PREFIX)
     client = TestClient(app)
     data = _zip({"conversations.json": CLAUDE_EXPORT})
-    upload_id = client.post(f"{PREFIX}/preview", files=[("files", ("claude.zip", data, "application/zip"))]).json()[
+    upload_id = client.post(f"{PREFIX}/preview", files=[("file", ("claude.zip", data, "application/zip"))]).json()[
         "uploadId"]
 
     job = _wait(client, client.post(f"{PREFIX}/import", json={"uploadId": upload_id}).json()["jobId"])
@@ -147,18 +147,10 @@ def test_import_opens_the_database_of_the_profile_that_started_it(tmp_path, monk
     assert homes == [profile_home]
 
 
-def test_preview_uses_the_claude_manifest_to_pick_the_data_zip(client):
-    manifest = {"data_files": [
-        {"filename": "memories-000.zip", "category": "memories", "export_url": "https://claude.ai/a"},
-        {"filename": "conversations-000.zip", "category": "conversations", "export_url": "https://claude.ai/b"},
-    ]}
-    files = [
-        ("files", ("manifest.json", json.dumps(manifest).encode(), "application/json")),
-        ("files", ("memories-000.zip", _zip({"memories.json": []}), "application/zip")),
-        ("files", ("conversations-000.zip", _zip({"conversations.json": CLAUDE_EXPORT}), "application/zip")),
-    ]
+def test_preview_reads_the_claude_data_zip_named_by_the_manifest(client):
+    data = _zip({"conversations.json": CLAUDE_EXPORT})
 
-    response = client.post(f"{PREFIX}/preview", files=files)
+    response = client.post(f"{PREFIX}/preview", files=[("file", ("conversations-000.zip", data, "application/zip"))])
 
     assert response.status_code == 200
     assert response.json()["provider"] == "claude"
@@ -170,7 +162,7 @@ def test_preview_asks_for_the_missing_data_zip(client):
     ]}
 
     response = client.post(
-        f"{PREFIX}/preview", files=[("files", ("manifest.json", json.dumps(manifest).encode(), "application/json"))])
+        f"{PREFIX}/preview", files=[("file", ("manifest.json", json.dumps(manifest).encode(), "application/json"))])
 
     assert response.status_code == 409
     assert response.json()["detail"] == {
@@ -180,16 +172,28 @@ def test_preview_asks_for_the_missing_data_zip(client):
     }
 
 
+def test_preview_rejects_a_manifest_without_conversations(client):
+    manifest = {"data_files": [
+        {"filename": "memories-000.zip", "category": "memories", "export_url": "https://claude.ai/a"},
+    ]}
+
+    response = client.post(
+        f"{PREFIX}/preview", files=[("file", ("manifest.json", json.dumps(manifest).encode(), "application/json"))])
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "This Claude manifest does not reference a conversations data file."
+
+
 @pytest.mark.parametrize(
     ("files", "detail"),
     [
-        ([("files", ("notes.txt", b"hi", "text/plain"))],
+        ([("file", ("notes.txt", b"hi", "text/plain"))],
          "Please select a ZIP export archive or a Claude JSON manifest file."),
-        ([("files", ("x.zip", _zip({"random.txt": "x"}), "application/zip"))],
+        ([("file", ("x.zip", _zip({"random.txt": "x"}), "application/zip"))],
          "Unsupported export archive format. Supported providers: ChatGPT, Claude, Grok."),
-        ([("files", ("x.zip", _zip({"conversations.json": []}), "application/zip"))],
+        ([("file", ("x.zip", _zip({"conversations.json": []}), "application/zip"))],
          "No valid conversations found in the export archive."),
-        ([("files", ("x.zip", b"not a zip", "application/zip"))],
+        ([("file", ("x.zip", b"not a zip", "application/zip"))],
          "Please select a ZIP export archive or a Claude JSON manifest file."),
     ],
 )
@@ -204,7 +208,7 @@ def test_preview_rejects_uploads_over_the_limit(client, plugin, monkeypatch):
     monkeypatch.setattr(plugin.archive, "MAX_UPLOAD_BYTES", 10)
 
     response = client.post(
-        f"{PREFIX}/preview", files=[("files", ("x.zip", _zip({"conversations.json": CLAUDE_EXPORT}), "application/zip"))])
+        f"{PREFIX}/preview", files=[("file", ("x.zip", _zip({"conversations.json": CLAUDE_EXPORT}), "application/zip"))])
 
     assert response.status_code == 413
 
@@ -215,7 +219,7 @@ def test_job_fails_when_the_database_cannot_open(client, plugin, monkeypatch):
 
     monkeypatch.setattr(plugin, "_open_db", locked)
     data = _zip({"conversations.json": CLAUDE_EXPORT})
-    upload_id = client.post(f"{PREFIX}/preview", files=[("files", ("claude.zip", data, "application/zip"))]).json()[
+    upload_id = client.post(f"{PREFIX}/preview", files=[("file", ("claude.zip", data, "application/zip"))]).json()[
         "uploadId"]
 
     job = _wait(client, client.post(f"{PREFIX}/import", json={"uploadId": upload_id}).json()["jobId"])

@@ -925,15 +925,13 @@ def _import_members_exclusive(
                 # drops are gone and there is nothing left to compare.
                 before = _count_session_rows(target)
                 kanban_before = None if before else _count_kanban_rows(target)
-                _import_db_member(zf, member, target, new_file_mode)
-                after = _count_session_rows(target)
+                # Count the staged bytes, not the live file a writer may refill after the restore.
+                count = _count_session_rows if before else _count_kanban_rows if kanban_before else None
+                after = _import_db_member(zf, member, target, new_file_mode, count_staged=count)
                 if before and after and after[1] < before[1]:
                     db_shrunk.append((rel, before, after))
-                kanban_after = _count_kanban_rows(target) if kanban_before else None
-                if kanban_before and kanban_after and (
-                    kanban_after[0] < kanban_before[0] or kanban_after[1] < kanban_before[1]
-                ):
-                    kanban_shrunk.append((rel, kanban_before, kanban_after))
+                if kanban_before and after and (after[0] < kanban_before[0] or after[1] < kanban_before[1]):
+                    kanban_shrunk.append((rel, kanban_before, after))
             elif keep_host is None or not keep_host.publish(zf, member, parts, target, new_file_mode):
                 _extract_member_atomically(zf, member, target, new_file_mode)
             if target.name == "config.yaml":  # extraction keeps the live file's mode

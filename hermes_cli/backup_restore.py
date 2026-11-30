@@ -612,11 +612,12 @@ def _import_db_member(
     member: str,
     target: Path,
     new_file_mode: Optional[int] = None,
-) -> None:
+    count_staged: Optional[Callable[[Path], Any]] = None,
+) -> Any:
     from gateway.runtime_ownership import OwnershipConflict, exclusive_maintenance
     try:
         with exclusive_maintenance([target.absolute().parent, target.resolve().parent]):
-            _import_db_member_exclusive(zf, member, target, new_file_mode)
+            return _import_db_member_exclusive(zf, member, target, new_file_mode, count_staged)
     except OwnershipConflict as exc:
         raise OSError(str(exc)) from exc
 
@@ -626,7 +627,8 @@ def _import_db_member_exclusive(
     member: str,
     target: Path,
     new_file_mode: Optional[int] = None,
-) -> None:
+    count_staged: Optional[Callable[[Path], Any]] = None,
+) -> Any:
     """Publish a SQLite ``.db`` member onto *target* without replacing its inode.
 
     ``_extract_member_atomically`` publishes with a rename.  For an ordinary
@@ -645,7 +647,10 @@ def _import_db_member_exclusive(
     on the imported data, and the sidecars are handled there.
 
     Raises ``OSError`` when the database could not be replaced safely, so the
-    caller reports a skipped file instead of counting a silent success.
+    caller reports a skipped file instead of counting a silent success. Returns
+    ``count_staged`` applied to the restored copy (the archive's bytes, not the
+    live file a writer may have refilled since); ``None`` without a counter or
+    when no live database was replaced.
     """
     if not target.exists():
         # "Missing" is not "unheld": a gateway or dashboard that had the database open when it
@@ -660,7 +665,7 @@ def _import_db_member_exclusive(
                 "leave them writing an invisible database. Stop those processes and re-run the import."
             )
         _extract_member_atomically(zf, member, target, new_file_mode)
-        return
+        return None
 
     # The database keeps its own mode/ownership: the bytes come from the
     # archive but the file does not, so the archive has no say in either.
@@ -695,11 +700,14 @@ def _import_db_member_exclusive(
             )
         restore_file_owner(target, owner)
         restore_file_mode(target, mode)
+        return count_staged(Path(tmp_name)) if count_staged else None
     finally:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
+        # The staged count opens the copy read-only, which can leave its own -shm beside it.
+        for leftover in (tmp_name, f"{tmp_name}-wal", f"{tmp_name}-shm"):
+            try:
+                os.unlink(leftover)
+            except OSError:
+                pass
 
 
 def _get_config_path_value(data: dict[str, Any], dotted: tuple[str, ...]) -> Any:

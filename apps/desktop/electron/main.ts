@@ -87,7 +87,7 @@ import {
 import { canImportHermesCli, PROBE_TIMEOUT_MS, shouldTrustHermesOverride, verifyHermesCli } from './backend-probes'
 import { recycleOwnedBackend } from './backend-recycle'
 import { isPidAliveWindows, waitForBackendRelease } from './backend-release-gate'
-import { createInstalledRuntimeGate } from './backend-resolution'
+import { createInstalledRuntimeGate, resolvePublishedLauncherInstall } from './backend-resolution'
 import { desktopBackendSpawnEnv } from './backend-spawn-env'
 import {
   isHostKeyChangedBootFailure,
@@ -646,7 +646,6 @@ import {
   type UpdaterStrategy
 } from './updater'
 import {
-  discoverUserLauncherInstall,
   launcherInstallRoot,
   observeUpdaterHandoff,
   repairMacUpdaterHelper,
@@ -654,8 +653,7 @@ import {
   resolveStagedUpdaterBinary,
   resolveVenvDir,
   spawnUpdaterProcess,
-  stagedUpdaterSupportsPrewrittenMarker,
-  type UserLauncherDiscovery
+  stagedUpdaterSupportsPrewrittenMarker
 } from './updater-process'
 import { AppInstallerStrategy } from './updater/app-installer'
 import { createChannelAppInstallerStrategy } from './updater/app-installer'
@@ -4942,29 +4940,16 @@ async function resolveHermesBackend(backendArgs: string[], progress?: typeof adv
   if (bootstrapRepairRequested) {
     rememberLog('[bootstrap] repair requested; bypassing the usable active runtime to re-run the installer')
   } else {
-    // 5. A source install outside ACTIVE_HERMES_ROOT (install.sh --dir, a
-    //    setup-hermes.sh clone), found through the launcher it published at a
-    //    fixed user-bin location: a Finder/Dock launch inherits a PATH without
-    //    ~/.local/bin. The reported root is then resolved and probed like any
-    //    installed runtime; HERMES_DESKTOP_IGNORE_EXISTING=1 skips it too.
-    const discovery: UserLauncherDiscovery = discoverUserLauncherInstall(IS_WINDOWS, HERMES_HOME)
-    const userInstall: UserLauncherDiscovery['found'] = discovery.found
+    // 5. A source install a launcher published at a fixed user-bin location (backend-resolution).
+    const userBackend: SourceBackend | null = await resolvePublishedLauncherInstall(installedRuntimeGate, backendArgs, {
+      activeRoot: ACTIVE_HERMES_ROOT,
+      hermesHome: HERMES_HOME,
+      isWindows: IS_WINDOWS,
+      log: rememberLog
+    })
 
-    if (userInstall) {
-      const userBackend: SourceBackend | null = await installedRuntimeGate.resolve(userInstall.root, () =>
-        resolveSourceInstallationBackend(userInstall.root, backendArgs, BOOT_RUNG_PROBE)
-      )
-
-      if (userBackend) {
-        rememberLog(`[boot] Using Hermes install at ${userInstall.root} (published launcher ${userInstall.launcher})`)
-
-        return userBackend
-      }
-
-      rememberLog(`[bootstrap] Hermes install at ${userInstall.root} (from ${userInstall.launcher}) is not usable`)
-    } else {
-      installedRuntimeGate.refuseUnconfirmed(discovery.timedOut)
-      rememberLog(`[bootstrap] no usable Hermes install at ${ACTIVE_HERMES_ROOT} and no published user-bin launcher`)
+    if (userBackend) {
+      return userBackend
     }
   }
 
@@ -5052,6 +5037,7 @@ async function ensureRuntime(
   }
 
   if (backend.kind === 'bootstrap-needed') {
+    getFirstRunSetupGate().refuseReinstallAfterReady(backend, bootstrapRepairRequested)
     rememberLog('[bootstrap] no Hermes install found; starting first-launch bootstrap')
 
     if (await handOffWindowsBootstrapRecovery('bootstrap-needed')) {
@@ -11020,6 +11006,7 @@ async function dialPoolBackend(profile, entry, opts: { forceLocal?: boolean; poo
   }, restartStaleLocalGateway)
 
   assertPoolEntryStillOwned(poolKey, entry)
+  getFirstRunSetupGate().markLocalGatewayReady()
 
   return { ...connection, profile, logs: hermesLog.slice(-80), ...getWindowState() }
 }

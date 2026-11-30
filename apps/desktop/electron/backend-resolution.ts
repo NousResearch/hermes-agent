@@ -1,3 +1,50 @@
+import { resolveSourceInstallationBackend, type SourceBackend } from './source-backend'
+import { discoverUserLauncherInstall, type UserLauncherDiscovery } from './updater-process'
+
+export type InstalledRuntimeGate = ReturnType<typeof createInstalledRuntimeGate>
+
+interface PublishedLauncherRungOptions {
+  activeRoot: string
+  hermesHome: string
+  isWindows: boolean
+  log: (message: string) => void
+}
+
+/**
+ * A source install outside ACTIVE_HERMES_ROOT (install.sh --dir, a setup-hermes.sh
+ * clone), found through the launcher it published at a fixed user-bin location: a
+ * Finder/Dock launch inherits a PATH without ~/.local/bin. The reported root is
+ * resolved and probed like any installed runtime; a probe that times out anywhere
+ * on this rung is refused (Retry), never returned as "no install" (#79087).
+ */
+export async function resolvePublishedLauncherInstall(
+  gate: InstalledRuntimeGate,
+  backendArgs: string[],
+  { activeRoot, hermesHome, isWindows, log }: PublishedLauncherRungOptions
+): Promise<SourceBackend | null> {
+  const discovery: UserLauncherDiscovery = discoverUserLauncherInstall(isWindows, hermesHome)
+  const userInstall: UserLauncherDiscovery['found'] = discovery.found
+
+  if (!userInstall) {
+    gate.refuseUnconfirmed(discovery.timedOut)
+    log(`[bootstrap] no usable Hermes install at ${activeRoot} and no published user-bin launcher`)
+
+    return null
+  }
+
+  const userBackend: SourceBackend | null = await gate.resolve(userInstall.root, () =>
+    resolveSourceInstallationBackend(userInstall.root, backendArgs, { hermesHome, onProbeTimeout: 'accept', log })
+  )
+
+  log(
+    userBackend
+      ? `[boot] Using Hermes install at ${userInstall.root} (published launcher ${userInstall.launcher})`
+      : `[bootstrap] Hermes install at ${userInstall.root} (from ${userInstall.launcher}) is not usable`
+  )
+
+  return userBackend
+}
+
 /**
  * HERMES_DESKTOP_IGNORE_EXISTING=1 (`hermes desktop --ignore-existing`) keeps
  * Desktop off installed runtimes (ACTIVE_HERMES_ROOT, or the install a

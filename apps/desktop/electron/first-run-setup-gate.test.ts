@@ -115,6 +115,9 @@ test('a previously ready local gateway only allows setup again for explicit repa
   gate.markLocalGatewayReady()
 
   await assert.rejects(gate.wait(bootstrapBackend), /Retry the gateway connection/)
+  // Installer entries outside the primary boot (secondary profiles, gateway restarts) ask the same question.
+  assert.throws(() => gate.refuseReinstallAfterReady(bootstrapBackend), /Retry the gateway connection/)
+  gate.refuseReinstallAfterReady(bootstrapBackend, true)
 
   gate.resetForRepair()
   const repair = gate.wait(bootstrapBackend, true)

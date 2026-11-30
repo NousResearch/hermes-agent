@@ -3526,9 +3526,17 @@ def _prepare_same_provider_retry(
             api_key=resolved_api_key, async_mode=async_mode,
         )
     else:
+        retry_api_key = resolved_api_key
+        # A plugin OAuth provider shares a rotating credential file: after a refresh the route-time
+        # bearer snapshot is stale, so re-resolve from the refreshed file (the resolver re-reads it
+        # when no explicit key is given) rather than re-pinning the refused bearer.
+        from providers import get_provider_profile
+        retry_profile = get_provider_profile(resolved_provider)
+        if retry_profile is not None and getattr(retry_profile, "auth_type", "") == "oauth_external":
+            retry_api_key = None
         retry_client, retry_model = _get_cached_client(
             resolved_provider, resolved_model, async_mode=async_mode, base_url=resolved_base_url,
-            api_key=resolved_api_key, api_mode=resolved_api_mode, main_runtime=main_runtime, task=task,
+            api_key=retry_api_key, api_mode=resolved_api_mode, main_runtime=main_runtime, task=task,
         )
         effective_provider = _effective_provider_for_client(retry_client, resolved_provider)
     if retry_client is None:
@@ -3860,7 +3868,7 @@ def _plan_fallback_auth_retry(
     """After an auth error on a fallback candidate: refresh credentials and rebuild the request.
     Returns ``(refresh_provider, retry)``; ``retry`` = ``(client, kwargs, destination)`` or None."""
     fb_provider = _auth_refresh_provider_for_route(destination.provider, destination.base_url)
-    refresh_kwargs = {"failed_api_key": failed_api_key} if fb_provider == "anthropic" else {}
+    refresh_kwargs = {"failed_api_key": failed_api_key}
     if fb_provider not in {"auto", "", None} and _refresh_provider_credentials(fb_provider, **refresh_kwargs):
         retry_client, retry_model = _get_cached_client(
             fb_provider, destination.model, **({"async_mode": True} if async_mode else {}),
@@ -7530,8 +7538,7 @@ def _ladder_credential_rungs(
         resolved_provider, route.base_info, _effective_provider_for_client(client, ""))
     if (aux_errors.auth_refresh(first_err.verdict) and auth_refresh_provider not in {"auto", "", None}
             and not client_is_nous):
-        refresh_kwargs = ({"failed_api_key": getattr(client, "api_key", "")}
-                          if auth_refresh_provider == "anthropic" else {})
+        refresh_kwargs = {"failed_api_key": getattr(client, "api_key", "")}
         if _refresh_provider_credentials(auth_refresh_provider, **refresh_kwargs):
             if auth_refresh_provider != _normalize_aux_provider(resolved_provider):
                 # The stale client is cached under the route label (e.g. "auto"), not the

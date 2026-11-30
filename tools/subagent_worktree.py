@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from hermes_cli._subprocess_compat import harden_git_argv, noninteractive_git_env
+from utils.git import run_git
 
 logger = logging.getLogger(__name__)
 
@@ -31,9 +32,7 @@ def _run_git(args, cwd: str, timeout: int = _GIT_TIMEOUT, env=None):
     repo the parent sits in and ``worktree add`` runs hooks, so a malicious ``.git/config`` must
     not execute.
     """
-    return subprocess.run(["git", *harden_git_argv(args)], cwd=cwd, capture_output=True,
-                          text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                          stdin=subprocess.DEVNULL, env=env or noninteractive_git_env(), check=False)
+    return run_git(harden_git_argv(args), cwd=cwd, env=env or noninteractive_git_env(), timeout=timeout)
 
 
 def local_backend_active() -> bool:

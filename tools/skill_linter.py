@@ -13,10 +13,13 @@ from __future__ import annotations
 import importlib
 import re
 from dataclasses import dataclass
+from difflib import get_close_matches
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
-from agent.skill_utils import parse_frontmatter
+import toolsets
+from agent.skill_utils import extract_skill_conditions, parse_frontmatter
+from tools.registry import registry
 
 # v0.23.3 and earlier gateways cache agent.skill_utils at boot without get_skill_desc_limit.
 _skill_utils = importlib.import_module("agent.skill_utils")
@@ -142,15 +145,10 @@ def _static_tool_names() -> set[str]:
     At CLI time the registry is usually empty (tools register on module import), so the static
     union carries the check; plugin/MCP tools are only visible once registered, which is why an
     unknown *tool* name is a warning, never an error."""
-    import toolsets
     names: set[str] = set()
     for toolset in toolsets.TOOLSETS:
         names.update(toolsets.resolve_toolset(toolset, include_registry=False))
-    try:
-        from tools.registry import registry
-        names.update(registry.get_all_tool_names())
-    except ImportError:
-        pass
+    names.update(registry.get_all_tool_names())
     return names
 
 
@@ -171,10 +169,6 @@ def _check_conditions(frontmatter: dict[str, Any]) -> Iterator[LintFinding]:
     typo (error); a name nothing resolves may be a plugin toolset not loaded here (warning); a tool
     name is always a warning because plugin/MCP tools are not statically knowable. Known but
     unavailable is never a finding."""
-    from difflib import get_close_matches
-
-    import toolsets
-    from agent.skill_utils import extract_skill_conditions
     conditions = extract_skill_conditions(frontmatter)
     toolset_names = toolsets.get_toolset_names()
     tool_names: Optional[set[str]] = None

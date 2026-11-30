@@ -232,7 +232,11 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
             if modified_args is not None:
                 function_args = modified_args
         except Exception as _hook_err:
-            logger.debug("pre_tool_call hook error: %s", _hook_err)
+            # Fail closed: a dispatch failure must not let the call skip guards and the
+            # thread tool whitelist silently (#161241).
+            logger.warning("pre_tool_call dispatch failed for %s; blocking the call: %s",
+                           function_name, _hook_err, exc_info=True)
+            block_message = f"pre_tool_call hook dispatch failed ({type(_hook_err).__name__}); {function_name} was not run"
         if block_message is not None:
             return function_args, (tool_error(block_message), "plugin_block", block_message)
 

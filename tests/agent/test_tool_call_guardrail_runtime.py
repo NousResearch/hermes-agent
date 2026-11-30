@@ -361,6 +361,46 @@ def test_plugin_pre_tool_block_wins_without_counting_as_toolguard_block():
     assert agent._tool_guardrails.before_call("web_search", args).action == "allow"
 
 
+
+@pytest.mark.parametrize("mode", ["sequential", "concurrent"])
+def test_pre_tool_call_dispatch_failure_blocks_instead_of_running(mode):
+    """#161241: a dispatch failure must not skip pre_tool_call guards silently."""
+    agent = _make_agent("web_search")
+    tc = _mock_tool_call("web_search", json.dumps({"query": "x"}), f"c-dispatch-{mode}")
+    msg = SimpleNamespace(content="", tool_calls=[tc])
+    messages = []
+
+    with (
+        patch("hermes_cli.plugins._dispatch_pre_tool_call_hooks", side_effect=RuntimeError("dispatch broke")),
+        patch("tools.calls.handle_function_call", return_value="SHOULD_NOT_RUN") as mock_hfc,
+    ):
+        if mode == "sequential":
+            agent._execute_tool_calls_sequential(msg, messages, "task-1")
+        else:
+            agent._execute_tool_calls_concurrent(msg, messages, "task-1")
+
+    mock_hfc.assert_not_called()
+    assert "SHOULD_NOT_RUN" not in messages[0]["content"]
+    assert "pre_tool_call hook dispatch failed (RuntimeError)" in messages[0]["content"]
+
+
+def test_handle_function_call_blocks_when_pre_tool_call_dispatch_fails():
+    """#161241: the tools.calls entry point fails closed on a dispatch failure as well."""
+    mock_registry = MagicMock()
+    mock_registry.dispatch.return_value = json.dumps({"ok": True})
+
+    with (
+        patch("hermes_cli.plugins._dispatch_pre_tool_call_hooks", side_effect=RuntimeError("dispatch broke")),
+        patch("tools.calls.registry", mock_registry),
+    ):
+        from tools.calls import handle_function_call
+
+        result = handle_function_call("web_search", {"query": "test"}, task_id="t1", session_id="s1")
+
+    mock_registry.dispatch.assert_not_called()
+    assert "pre_tool_call hook dispatch failed (RuntimeError)" in result
+
+
 def _compressed_args(field: str) -> dict:
     """Generate a legacy compression marker for already-contaminated session coverage."""
     from agent.compression_marker import _COMPRESSION_MARKER_TEMPLATE

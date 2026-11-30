@@ -33,6 +33,8 @@ def test_new_function_level_imports_under_tools_block(tmp_path, capsys, path, te
     ("from tools.helper import value", "from pkg.helper import value"),
     ("from tools import helper as moved", "from pkg import helper as moved"),
     ("from tools import old_helper", "from pkg import helper as old_helper"),
+    ("from tools import helper as helper", "from pkg import helper as helper"),
+    ("from tools import (helper)", "from pkg import (helper)"),
 ])
 def test_an_import_that_follows_a_renamed_module_is_not_new(tmp_path, capsys, before, after):
     """A module that leaves tools/ gets no MOVES key; the function-level import that names it is the base's."""

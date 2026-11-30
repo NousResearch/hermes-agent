@@ -655,6 +655,22 @@ def test_device_code_network_failure_wraps_autherror(device_env):
     assert exc.value.code == "qwen_subscription_device_failed"
 
 
+def test_device_poll_transport_failure_backs_off_and_retries(device_env, monkeypatch):
+    # A non-HTTPError transport failure during polling backs off and retries to completion (the
+    # CLI's resilient poll); the catch-all is a deliberate retry boundary, not a raw leak.
+    # Narrowing it to httpx.HTTPError lets the RuntimeError escape and fails this pin.
+    naps = []
+    monkeypatch.setattr("hermes_cli.auth_qwen_subscription.time.sleep", lambda s: naps.append(s))
+    responses = [_Response(payload=_DEVICE_PAYLOAD),
+                 RuntimeError("synthetic transport failure during poll"),
+                 _Response(payload=_token_payload(access_token="device-at"))]
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=responses) as post:
+        creds = _qwen_subscription_device_code_login(open_browser=False)
+    assert post.call_count == 3  # device/code, failed poll (retried), successful poll
+    assert creds["api_key"] == "device-at"
+    assert max(naps) >= 10  # interval 5 doubled to a >=10s backoff nap after the transport failure
+
+
 def test_device_honors_recorded_device_cooldown(device_env):
     creds = _make_subscription_creds(retryAfter={"device": int(time.time() * 1000) + 120_000})
     _write_subscription_creds(device_env, creds)
@@ -1097,6 +1113,32 @@ def test_token_response_rejects_non_string_token(field, value):
     with pytest.raises(AuthError) as exc:
         _subscription_token_fields({**_token_payload(), field: value}, invalid_code="x")
     assert exc.value.code == "x"
+
+
+def test_token_response_stored_verbatim_not_stripped():
+    # The CLI stores tokens verbatim (tokenSchema string().min(1)); Hermes must not normalize away
+    # surrounding whitespace. Length is the JIT-robust signal — stripping would shorten the token.
+    from hermes_cli.auth_qwen_subscription import _subscription_token_fields
+    raw_access = "  access-token  "
+    raw_refresh = "\trefresh-token\n"
+    fields = _subscription_token_fields(
+        {**_token_payload(), "access_token": raw_access, "refresh_token": raw_refresh},
+        invalid_code="x")
+    assert len(fields["access_token"]) - len(raw_access) == 0
+    assert len(fields["refresh_token"]) - len(raw_refresh) == 0
+
+
+def test_refresh_sends_stored_refresh_token_verbatim(sub_env):
+    # The refresh form carries the stored refresh token verbatim (CLI parity); a padded token is
+    # sent as-is, not stripped. Length is the JIT-robust signal.
+    padded_rt = "  refresh-token  "
+    creds = _make_subscription_creds(refresh_token=padded_rt, expires_at=int((time.time() - 10) * 1000))
+    _write_subscription_creds(sub_env, creds)
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post",
+               return_value=_Response(payload=_token_payload())) as post:
+        _refresh_qwen_subscription_tokens(_read_qwen_subscription_credentials())
+    sent = post.call_args.kwargs["data"]["refresh_token"]
+    assert len(sent) - len(padded_rt) == 0
 
 
 @pytest.mark.parametrize("expires_at", [None, "abc", [1], float("inf")], ids=["null", "string", "list", "infinity"])

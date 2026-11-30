@@ -6,17 +6,23 @@ import { useSessionView } from '@/app/chat/session-view'
 import { type FileOrigin, findLocalFile, type LocalFile } from '@/lib/local-file'
 import { $connection } from '@/store/session'
 
-/** The chat a transcript file belongs to: its agent's machine, folder and tool calls. */
-export function useTranscriptOrigin(): FileOrigin {
+/** The chat a transcript file belongs to: its agent's machine, folder and tool calls.
+ *  A preview-rail tab names its own session: the calls of another chat say nothing about its file. */
+export function useTranscriptOrigin(sessionOverride?: string): FileOrigin {
   const view = useSessionView()
   const { connectionId } = useComposerScope()
   const cwd = useStore(view.$cwd)
   const storedId = useStore(view.$storedId)
   const runtimeId = useStore(view.$runtimeId)
 
+  const otherSession = sessionOverride && sessionOverride !== storedId && sessionOverride !== runtimeId ? sessionOverride : ''
+
   return useMemo(
-    () => ({ connectionId, cwd, messages: () => view.$messages.get(), sessionId: storedId || runtimeId }),
-    [connectionId, cwd, runtimeId, storedId, view]
+    () =>
+      otherSession
+        ? { sessionId: otherSession }
+        : { connectionId, cwd, messages: () => view.$messages.get(), sessionId: storedId || runtimeId },
+    [connectionId, cwd, otherSession, runtimeId, storedId, view]
   )
 }
 

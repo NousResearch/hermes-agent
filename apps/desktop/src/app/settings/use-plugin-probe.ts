@@ -34,15 +34,22 @@ export function usePluginProbe(unavailableMessage: string, gatewayProbe?: Gatewa
 
       const run: Promise<ProbeResult> = nativeRun
         ? nativeRun.then(async native => {
-            // Host authority, not the client binary, decides which powers exist. Older hosts
-            // retain the native inspection and install pending, never with inferred grants.
-            if (!native.ok || !native.agent || !viaGateway) {
+            // Host authority, not the client binary, decides which powers exist. A manifest that declares
+            // none has nothing for the host to decide, so that inspection stands on its own as it always
+            // did; an unknown declaration asks. Older hosts (no disclosure) and hosts that cannot inspect
+            // keep the native inspection and install pending, never with inferred grants.
+            if (!native.ok || !native.agent || !viaGateway || native.declaredCapabilities?.length === 0) {
               return native
             }
 
             const host = await viaGateway(repo)
 
-            return host.ok && host.capabilities ? host : native
+            if (!host.ok || !host.capabilities) {
+              return native
+            }
+
+            // The host's disclosure, and the commit it read, over the native component detection.
+            return { ...native, ...(host.sha ? { sha: host.sha } : {}), capabilities: host.capabilities }
           })
         : viaGateway
           ? viaGateway(repo)

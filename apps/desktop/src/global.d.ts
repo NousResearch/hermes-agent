@@ -767,6 +767,9 @@ declare global {
         insecure?: boolean
         /** The commit that was inspected; an install of this source is held to it. */
         sha?: string
+        /** The agent manifest's `capabilities:` ids as written, `[]` when it declares none (Electron's probe);
+         *  which of them the host supports is the host's disclosure (`capabilities`). Absent when unknown. */
+        declaredCapabilities?: string[]
         /** The backend read the catalog entry at its pin (`inspectAgentPlugin`); never set by Electron's probe. */
         catalogPin?: boolean
         /** Inspection itself is missing here (not a failed read): Retry cannot help. */

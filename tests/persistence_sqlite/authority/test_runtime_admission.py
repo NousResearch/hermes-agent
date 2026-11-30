@@ -125,6 +125,19 @@ def test_surrogate_admission_payload_is_lossless_through_rehome(store):
     raw.encode('utf-8')
     assert json.loads(raw)['text'] == _NORMALIZED_TEXT
 
+    # A stored payload that keeps its surrogate is bound again by every rewrite of the row.
+    from persistence.sqlite.authority._admission_owner import compact_api_payloads
+    store.sessions.create(NewSession(session_id='a', source='api_server'))
+    api, _ = admit_session_input(holder, epoch=epoch, principal_id='api', session_id='a', request_id='req', payload={
+        'text': _SURROGATE_TEXT, 'api_turn_v1': {'media': [], 'history': [{'role': 'user', 'content': 'x'}]}})
+    claimed = claim_session_input(holder, epoch=epoch, session_id='a')
+    settle_session_input(holder, epoch=epoch, admission_id=api['admission_id'], generation=claimed['generation'],
+                         outcome='completed')
+    assert compact_api_payloads(holder, [api['admission_id']]) == 1
+    compacted = json.loads(holder._conn.execute('SELECT payload_json FROM session_admissions WHERE admission_id=?',
+                                                (api['admission_id'],)).fetchone()[0])
+    assert compacted['text'] == _NORMALIZED_TEXT and compacted['api_turn_v1']['history'] is None
+
 
 def test_settlement_and_captured_recovery_sanitize_only_unpaired_surrogates(store):
     from persistence.sqlite.conversation._store.terminal import RESULT_PREFIX, load_result

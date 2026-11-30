@@ -14,10 +14,12 @@ import asyncio
 from dataclasses import asdict
 from functools import partial
 
+from gateway.session_automation import automation_identity_origin
 from gateway.session_persistence import authority_persistence
 from persistence.authority.admissions import QueuedReplacement, steer_replayed
 from persistence.authority.vocabulary import STEERING
 from persistence.core.errors import AuthorityRefusal
+from session_rules.automation import automation_descriptor
 
 # A steer carries plain text and its presentation only. Attachments, finite runs, classic-CLI turns,
 # native envelopes and automation rows are whole turns: neither verb may drop what they carry.
@@ -65,7 +67,11 @@ def pending_rows(authority, ref):
     claim: listed ``started`` and ``steering``, because it may still go back to its queue place, and a
     client must not retire an admission it no longer sees. The caller holds the stream lock."""
     from gateway.session_authority import admission_row
-    rows = {row['admission_id']: row for row in authority._pending_rows(ref)}
+    # Terminal notices remain in the execution FIFO and report through process status/turn events,
+    # not as cancellable user prompts. An unknown turn must stay visible so it can be resolved.
+    rows = {row['admission_id']: row for row in authority._pending_rows(ref)
+            if row['status'] == 'unknown' or
+            automation_identity_origin(automation_descriptor(row['payload'])) != 'process_notification'}
     entry = authority.steer_transfers.get(ref.session_id)
     for admission_id in entry[1] if entry is not None else ():
         row = authority_persistence(authority).admissions.get(admission_id=admission_id)

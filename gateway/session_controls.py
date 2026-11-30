@@ -1033,6 +1033,8 @@ class AuthorityConnection:
             params["prompt_id"], {"answer": params["answer"]}, kind="clarify")
 
     async def close(self):
+        from gateway.session_llm_oneshot import forget
+        forget(self)  # nobody is left to read its one-shot replies: cancel them before any await
         if not (self._siblings or self.subscriptions or self.handed_back):
             self._release()  # nothing to detach: no await, so a cancel cannot land here
             return
@@ -1073,9 +1075,7 @@ class AuthorityConnection:
             self._release()
 
     def _release(self):
-        from gateway.session_llm_oneshot import forget
         from gateway.session_local_migration import unbind_native_transport
-        forget(self)  # nobody is left to read its one-shot replies
         unbind_native_transport(self.authority, self.actor)
         self.subscriptions.clear()
         self.authority.events.pop(self.actor.transport_id, None)

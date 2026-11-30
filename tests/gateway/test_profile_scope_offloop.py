@@ -294,7 +294,8 @@ def test_async_routed_scope_builds_the_policy_under_the_routed_profile(profile_h
 
 def test_websocket_close_finishes_teardown_when_cancelled_during_scope_preparation(profile_home, monkeypatch):
     """Cancelling close() while the owner scope is prepared in its worker must not abandon teardown:
-    the live session still loses this subscriber, and the transport and event registration go."""
+    the live session still loses this subscriber, and the transport and event registration go.
+    Its one-shot replies are cancelled before that first await, as before the hop existed."""
     from types import SimpleNamespace
 
     from gateway import session_local_migration
@@ -305,12 +306,18 @@ def test_websocket_close_finishes_teardown_when_cancelled_during_scope_preparati
     released: list[bool] = []
     real_build = terminal_scope.build_profile_terminal_scope
 
+    forgotten: list[object] = []
+    forgotten_before_prep: list[bool] = []
+
     def stalled_build(*args, **kwargs):
+        forgotten_before_prep.append(bool(forgotten))
         read_started.set()
         released.append(release.wait(5.0))
         return real_build(*args, **kwargs)
 
     monkeypatch.setattr(terminal_scope, "build_profile_terminal_scope", stalled_build)
+    from gateway import session_llm_oneshot
+    monkeypatch.setattr(session_llm_oneshot, "forget", forgotten.append)
     unbound: list[str] = []
     monkeypatch.setattr(session_local_migration, "unbind_native_transport",
                         lambda _authority, actor: unbound.append(actor.transport_id))
@@ -350,6 +357,7 @@ def test_websocket_close_finishes_teardown_when_cancelled_during_scope_preparati
 
     asyncio.run(drive())
     assert released == [True]
+    assert forgotten_before_prep == [True], "one-shot replies outlived the socket into the teardown"
     assert live.subscribers == set()
     assert unbound == ["cancel-test"]
     assert connection.subscriptions == {}

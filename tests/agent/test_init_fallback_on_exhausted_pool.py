@@ -385,7 +385,7 @@ def test_init_fallback_rung_keeps_its_explicit_key_and_own_timeout(tmp_path, mon
 
 @pytest.mark.parametrize("key, kept, remedy", [
     ("sk-pooled-" + "2" * 24, True, None),
-    ("sk-explicit-" + "3" * 24, False, "hermes auth add anthropic"),
+    ("sk-explicit-" + "3" * 24, False, "hermes auth add anthropic --type api-key"),
     (lambda: "sk-minted-" + "4" * 24, False, "per-request token"),
 ])
 def test_bind_init_fallback_runtime_keeps_only_a_pool_that_holds_the_key(caplog, key, kept, remedy):

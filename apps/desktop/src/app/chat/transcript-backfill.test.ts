@@ -370,6 +370,39 @@ describe('graftRefreshedTailOntoBackfill', () => {
     expect(merged.map(message => message.rowId)).toEqual([662, 700, 701, 746, 747])
   })
 
+  it('does not render a pure-text live copy twice when the merge path runs (#162028)', () => {
+    // A row glued on late (row 10 before row 2) makes prefixIsEarlier false,
+    // so the graft falls through to mergeOverlappingTail instead of the
+    // replace branch. The live bubble carries no tool calls, so only a text
+    // match against the newest assistant row on the page can catch it.
+    const previous: ChatMessage[] = [
+      chat('old-glued', 10),
+      chat('tail-b', 2),
+      chat('tail-c', 3),
+      {
+        id: 'assistant-stream-1',
+        role: 'assistant',
+        pending: true,
+        parts: [{ type: 'text', text: 'reply' }]
+      }
+    ]
+
+    const refreshed: ChatMessage[] = [
+      chat('tail-b', 2),
+      chat('tail-c', 3),
+      {
+        id: 'hydrated-4',
+        role: 'assistant',
+        rowId: 4,
+        parts: [{ type: 'text', text: 'reply' }]
+      }
+    ]
+
+    const merged = graftRefreshedTailOntoBackfill(refreshed, previous)
+
+    expect(countText(merged, 'reply')).toBe(1)
+  })
+
   it('keeps a parked clarify row at the tail when the page covers the durable rows (#162028)', () => {
     // A parked server request is an ordinary assistant row with no stored
     // id and no display kind. It is the newest live thing, so it stays at

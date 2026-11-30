@@ -380,10 +380,13 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   // The page rows that actually land on screen, and the tool calls each one
   // already carries. A live row whose calls one fresh row already holds is
   // that row's streaming copy under a live id, not a second row: the page's
-  // copy wins and the live one is not re-appended. Computed before placing
-  // the previous window so the check sees the filtered page, not the raw one.
+  // copy wins and the live one is not re-appended. A live bubble with no
+  // calls matches by text against the newest assistant row on the page
+  // instead. Computed before placing the previous window so the check sees
+  // the filtered page, not the raw one.
   const freshRows = dropPageRowsOfStoppedTurns(previous, dropPageFoldsCutByTheBoundary(previous, refreshedTail))
   const freshToolCalls = freshRows.map(message => ({ role: message.role, toolCallIds: new Set(toolCallIdsOf(message)) }))
+  const lastFreshAssistant = [...freshRows].reverse().find(message => message.role === 'assistant')
 
   const freshRowHoldsLiveRow = (live: ChatMessage): boolean => {
     if (live.role !== 'assistant') {
@@ -392,13 +395,25 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
 
     const liveToolCalls = toolCallIdsOf(live)
 
-    if (liveToolCalls.length === 0) {
+    if (liveToolCalls.length > 0) {
+      return freshToolCalls.some(
+        ({ role, toolCallIds }) => role === live.role && liveToolCalls.every(id => toolCallIds.has(id))
+      )
+    }
+
+    // A live bubble with no tool calls has no call ids to match on. Its
+    // hydrated copy is the newest assistant row on the page, so match the
+    // bubble by text against that row only: a streaming copy of the newest
+    // reply, not a second row. A genuinely new reply the page has not
+    // persisted yet is the reconcilers' to re-attach, and an empty bubble
+    // never matches.
+    if (!isLiveStreamBubble(live) || !lastFreshAssistant) {
       return false
     }
 
-    return freshToolCalls.some(
-      ({ role, toolCallIds }) => role === live.role && liveToolCalls.every(id => toolCallIds.has(id))
-    )
+    const liveText = chatMessageText(live).trim()
+
+    return liveText !== '' && chatMessageText(lastFreshAssistant).trim() === liveText
   }
 
   const place = (messages: ChatMessage[], fresh: boolean): ChatMessage[] => {

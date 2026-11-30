@@ -10,7 +10,8 @@ matches and returns ``None``, which is never retried. The budget is measured fro
 worker's first attempt, not from the gateway's acknowledgement window: once that window
 closes the gateway keeps waiting on the worker process and accepts its terminal row
 (``scheduler._wait_for_external_cron_worker``), so a late adoption still runs the occurrence,
-while giving up at the window boundary would throw it away.
+while giving up at the window boundary would throw it away. A retry that exhausts after the
+window still reports as a dispatch failure: ``raise_if_never_adopted`` reads the ledger row.
 """
 
 from __future__ import annotations
@@ -62,3 +63,22 @@ def adopt_with_retry(execution_id: str):
                     "retrying for up to %.0fs", execution_id, exc, HANDOFF_ADOPTION_GRACE_SECONDS)
             attempt += 1
             time.sleep(pause)
+
+
+class WorkerNeverAdoptedError(RuntimeError):
+    """The worker exited while the durable row still held the gateway's pending handoff."""
+
+
+def raise_if_never_adopted(record, returncode, stderr_tail: str) -> None:
+    """Hand a dead worker's failure back to the dispatcher when it never adopted the row.
+
+    Retrying adoption can outlast the gateway's acknowledgement window, so elapsed time
+    cannot tell a run that never started from one whose owner died mid-run. The ledger can:
+    adoption is the single ``claimed`` -> ``running`` CAS, and an exited process can no longer
+    win it. A row still ``claimed`` with its handoff pending ran nothing, is still owned by
+    the gateway, and must leave through the dispatch-failure lane that notifies the owner.
+    """
+    if record and record.get("status") == "claimed" and record.get("handoff_pending"):
+        raise WorkerNeverAdoptedError(
+            f"cron external worker exited before ownership acknowledgement "
+            f"(exit {returncode}){stderr_tail}")

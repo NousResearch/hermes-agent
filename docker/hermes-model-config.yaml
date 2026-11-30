@@ -1,4 +1,0 @@
-# Safe to version: model routing only. Keep API keys in %USERPROFILE%\.hermes\.env.
-model:
-  default: nvidia/nemotron-3.5-super-vl
-  provider: openrouter

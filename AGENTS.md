@@ -170,3 +170,7 @@ per variant and a name → variant table (`tools/environments/`, its table still
 | `providers/` | `providers/README.md` | `ProviderProfile` registry and ABC |
 
 PR workflow: `CONTRIBUTING.md` (maintainers: the `hermes-agent-dev` skill, not shipped here).
+
+## Fork maintenance and autonomy
+
+`upstream` (`NousResearch/hermes-agent`) is the product source of truth; `origin` is this fork. Before adding a feature, check upstream `main` and release notes, then extend an upstream path instead of duplicating it. Keep fork-only changes small, reviewed and on `codex/*` branches. Sync upstream changes in a dedicated branch, preserve the prompt-cache and core/tool-surface invariants above, and review security advisories, config migrations, docs and prompt-surface changes. Never commit `.env`, `auth.json`, session databases or other `HERMES_HOME` state; only the allowlisted safe settings in `docker/hermes-runtime-config.json` are mirrored to GitHub. The runtime autonomy and upstream-sync procedure is documented in `website/docs/developer-guide/fork-maintenance.md`.

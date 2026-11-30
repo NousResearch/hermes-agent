@@ -360,17 +360,16 @@ docker compose -f docker-compose.windows.yml run --rm --no-deps -v "$env:USERPRO
 docker compose -f docker-compose.windows.yml up -d gateway
 ```
 
-Only the non-secret model routing fields are mirrored in `docker/hermes-model-config.yaml`. With the gateway running, export its current values before committing a configuration change:
+Only an allowlist of non-secret model, approval, privacy and autonomy settings is mirrored in `docker/hermes-runtime-config.json`. With the gateway running, export current values before committing a configuration change:
 
 ```powershell
-just sync-docker-model-config Export
-git switch -c codex/docker-model-config-sync
-git add docker/hermes-model-config.yaml
-git commit -m "Sync Docker model settings"
-git push -u origin HEAD
+just sync-docker-runtime-config Export
+git add docker/hermes-runtime-config.json
+git commit -m "Sync Docker runtime settings"
+git push
 ```
 
-After pulling a change to that file on another machine, apply it to the running gateway with `just sync-docker-model-config Import`. The helper copies only `model.default` and `model.provider`; it never reads or writes `.env`, `auth.json`, session databases, memories or logs.
+Commit exports on a reviewed `codex/*` branch. After pulling a change to that file on another machine, apply it to the running gateway with `just sync-docker-runtime-config Import`. The helper accepts only its explicit key allowlist; it never reads or writes `.env`, `auth.json`, session databases, memories or logs.
 
 ## Running interactively (CLI chat)
 

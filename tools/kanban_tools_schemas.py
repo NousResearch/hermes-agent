@@ -5,6 +5,9 @@ from typing import Any
 
 from hermes_cli.kanban_workflow import ARCHIVED, DEFAULT_WORKFLOW
 
+KANBAN_LIST_DEFAULT_LIMIT = 50
+KANBAN_LIST_MAX_LIMIT = 200
+
 _DESC_TASK_ID_DEFAULT = (
     "Task id. If omitted, defaults to HERMES_KANBAN_TASK from the env — the "
     "task the dispatcher spawned you to work on. That default only exists for "
@@ -81,7 +84,8 @@ KANBAN_LIST_SCHEMA = _schema(
         },
         "tenant": _prop("string", "Optional tenant/project namespace filter."),
         "include_archived": {**_prop("boolean", "Include archived tasks."), "default": False},
-        "limit": {**_prop("integer", "Optional maximum rows to return."), "default": 50, "maximum": 200},
+        "limit": {**_prop("integer", "Optional maximum rows to return."),
+                  "default": KANBAN_LIST_DEFAULT_LIMIT, "maximum": KANBAN_LIST_MAX_LIMIT},
     },
     [],
 )

@@ -169,3 +169,26 @@ def test_settlement_and_captured_recovery_sanitize_only_unpaired_surrogates(stor
                                 (RESULT_PREFIX + row2['admission_id'],)).fetchone()[0]
     raw2.encode('utf-8')
     assert load_result(raw2)['note'] == 'truncated byte ' + chr(0xFFFD) + '; explicit pair 🎮'
+
+
+def test_a_stored_surrogate_payload_is_read_and_rewritten_by_every_later_step(store):
+    from persistence.authority.runtime import DeferredPick
+    holder = _holder(store)
+    epoch = begin_runtime_epoch(holder, instance_id='boot')
+    # Media cleanup projects a live hosted prompt in SQL: json_extract decodes the stored escape.
+    root = '/media/native-inputs'
+    document = {'path': f"{root}/{'b' * 64}/report.pdf", 'sha256': 'b' * 64}
+    admit_session_input(holder, epoch=epoch, principal_id='human', session_id='s', request_id='hosted:room:1',
+                        payload={'text': f"{_SURROGATE_TEXT}\n[Shared attachment] file: {document['path']}\n"})
+    assert store.admissions.unheld_media([document], after_id=0, retain_history=False,
+                                         media_root=root).held == frozenset({document['path']})
+    # A deferred pick slot is rewritten at the next turn boundary and when the user is asked.
+    for operation, request_id, payload in (('model', 'pick \udcc3', {'model': 'm'}), ('reasoning', 'level', {'effort': 'high'})):
+        store.runtime.defer_model_pick(epoch, key=f'receipt.{operation}', digest=operation, session_id='s',
+                                       pick=DeferredPick(operation, 'human', request_id, payload))
+    slot = store.runtime.deferred_pick('s')
+    store.runtime.mark_deferred_pick_asked('s', stored=slot.stored, confirm='yes')
+    asked = store.runtime.deferred_pick('s')
+    rest = {k: v for k, v in asked.pick.items() if k != 'reasoning'}
+    assert store.runtime.replace_deferred_pick('s', stored=asked.stored, pick=rest) == store.runtime.deferred_pick('s').stored
+    assert store.runtime.deferred_pick('s').pick['request_id'] == 'pick \udcc3'

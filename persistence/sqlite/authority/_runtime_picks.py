@@ -66,7 +66,7 @@ def model_in_transaction(holder, conn, session_id, payload, prepared):
     if level is None:
         conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
     else:
-        conn.execute('UPDATE state_meta SET value=? WHERE key=?', (_json({'reasoning': level}), key))
+        conn.execute('UPDATE state_meta SET value=? WHERE key=?', (_sqlite_payload_json({'reasoning': level}), key))
     return {session_id, target}, {'model': model, 'provider': config['provider'], 'execution_generation': generation,
                                   **({'effort': payload['reasoning']} if 'reasoning' in payload else {})}
 
@@ -81,7 +81,7 @@ def reasoning_in_transaction(holder, conn, session_id, payload, prepared):
         pick.pop('reasoning', None)
         pick.get('payload', {}).pop('reasoning', None)
         if 'application_id' in pick:
-            conn.execute('UPDATE state_meta SET value=? WHERE key=?', (_json(pick), key))
+            conn.execute('UPDATE state_meta SET value=? WHERE key=?', (_sqlite_payload_json(pick), key))
         else:
             conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
     return {session_id, snapshot['target']}, {'effort': payload['effort'], 'execution_generation': generation}
@@ -266,7 +266,7 @@ def forget_deferred_pick(holder, session_id, stored):
 
 def replace_deferred_pick(holder, session_id, stored, pick):
     """Store *pick* in the deferred slot while it still holds exactly *stored*; returns the text written, matched or not."""
-    rest = _json(pick)
+    rest = _sqlite_payload_json(pick)
     holder._execute_write(lambda conn: conn.execute(
         'UPDATE state_meta SET value=? WHERE key=? AND value=?', (rest, DEFERRED_PICK_PREFIX + session_id, stored)))
     return rest
@@ -280,7 +280,7 @@ def mark_deferred_pick_asked(holder, session_id, stored, confirm):
         raise AuthorityRefusal('invalid_params') from exc
     if not isinstance(pick, dict):
         raise AuthorityRefusal('invalid_params')
-    value = _json({**pick, 'awaiting_confirm': confirm})
+    value = _sqlite_payload_json({**pick, 'awaiting_confirm': confirm})
     holder._execute_write(lambda conn: conn.execute(
         'UPDATE state_meta SET value=? WHERE key=? AND value=?',
         (value, DEFERRED_PICK_PREFIX + session_id, stored)))

@@ -162,16 +162,14 @@ class SessionLifecycleMixin:
         return "suspended" if entry.suspended else None
 
     def _update_entry(self, session_key: str, mutate) -> bool:
-        """Apply ``mutate(entry)`` and snapshot the index under ``_lock``, then full-save that snapshot
-        after releasing it, so the state.db write never runs under ``_lock``.
-        False when the entry is missing or *mutate* returned False (nothing to persist)."""
+        """Apply ``mutate(entry)`` under ``_lock`` and full-save; False when the entry is missing
+        or *mutate* returned False (nothing to persist)."""
         with self._lock:
             entry = self._entry_locked(session_key)
             if entry is None or mutate(entry) is False:
                 return False
-            data, generation = self._snapshot_routing_locked()
-        self._persist_routing_data(data, generation)
-        return True
+            self._save()
+            return True
 
     def _update_entry_metadata(self, session_key: str, mutate) -> bool:
         """``_update_entry`` that saves only the key's current row after releasing ``_lock``, as

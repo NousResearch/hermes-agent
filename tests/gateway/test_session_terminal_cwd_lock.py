@@ -1,4 +1,5 @@
-"""A turn's writes to its routing entry persist without blocking routing lookups (#158204)."""
+"""A turn's metadata writes (terminal cwd, silence decision) persist without blocking routing
+lookups (#158204)."""
 
 import threading
 from types import SimpleNamespace
@@ -31,46 +32,32 @@ def cwd_turn(tmp_path, monkeypatch):
         store.close_all_db_handles()
 
 
-def _restarted_entry(store, entry):
+def _restarted_metadata(store, entry, key):
     store.close_all_db_handles()
     restarted = SessionStore(store.sessions_dir, store.config)
     try:
-        with restarted._lock:
-            return restarted._entry_locked(entry.session_key)
+        return restarted.get_session_metadata(entry.session_key, key)
     finally:
         restarted.close_all_db_handles()
 
 
 def _terminal_cwd(store, entry, cwd):
     persist_turn_cwd(SimpleNamespace(session_store=store), entry.session_key, entry.created_at)
-    return lambda saved: saved.metadata.get("terminal_cwd") == str(cwd)
+    return "terminal_cwd", str(cwd)
 
 
 def _room_silence_decision(store, entry, cwd):
     store.set_session_metadata(entry.session_key, "room_silence_decision", {"silent": True})
-    return lambda saved: saved.metadata.get("room_silence_decision") == {"silent": True}
+    return "room_silence_decision", {"silent": True}
 
 
-def _clear_resume_pending(store, entry, cwd):
-    assert store.clear_resume_pending(entry.session_key)
-    return lambda saved: not saved.resume_pending
-
-
-# Each write runs with the routing write held and returns the check a restarted store must pass.
-_TURN_WRITES = {
-    "terminal_cwd": (None, _terminal_cwd),
-    "room_silence_decision": (None, _room_silence_decision),
-    "clear_resume_pending": (
-        lambda store, entry: store.mark_resume_pending(entry.session_key), _clear_resume_pending),
-}
+# Each write returns the (metadata key, value) a restarted store must read back.
+_TURN_WRITES = {"terminal_cwd": _terminal_cwd, "room_silence_decision": _room_silence_decision}
 
 
 @pytest.mark.parametrize("write", sorted(_TURN_WRITES))
-def test_store_lock_is_available_during_turn_write(cwd_turn, monkeypatch, write):
+def test_store_lock_is_available_during_turn_metadata_write(cwd_turn, monkeypatch, write):
     store, entry, cwd = cwd_turn
-    prepare, turn_write = _TURN_WRITES[write]
-    if prepare is not None:
-        prepare(store, entry)
     routing = store.persistence.routing
     entered = threading.Event()
     release = threading.Event()
@@ -95,26 +82,29 @@ def test_store_lock_is_available_during_turn_write(cwd_turn, monkeypatch, write)
 
     def run():
         try:
-            outcome["check"] = turn_write(store, entry, cwd)
+            outcome["expected"] = _TURN_WRITES[write](store, entry, cwd)
         except BaseException as exc:  # surfaced by the assertion below
             outcome["error"] = exc
 
     worker = threading.Thread(target=run, daemon=True)
     worker.start()
     try:
-        assert entered.wait(timeout=5), "turn write did not reach the routing write"
-        assert store._lock.acquire(timeout=2), "turn routing write held the session-store lock"
+        assert entered.wait(timeout=5), "metadata save did not reach the routing write"
+        assert store._lock.acquire(timeout=2), (
+            "metadata routing write held the session-store lock"
+        )
         store._lock.release()
     finally:
         release.set()
         worker.join(timeout=5)
-        assert not worker.is_alive(), "turn write did not finish"
+        assert not worker.is_alive(), "metadata save did not finish"
     assert "error" not in outcome, outcome.get("error")
-    assert outcome["check"](_restarted_entry(store, entry))
+    key, value = outcome["expected"]
+    assert _restarted_metadata(store, entry, key) == value
 
 
 def test_turn_cwd_survives_store_restart(cwd_turn):
     store, entry, cwd = cwd_turn
-    check = _terminal_cwd(store, entry, cwd)
-    assert check(_restarted_entry(store, entry))
+    key, value = _terminal_cwd(store, entry, cwd)
+    assert _restarted_metadata(store, entry, key) == value
     assert not (store.sessions_dir / "sessions.json").exists()

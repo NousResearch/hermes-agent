@@ -534,9 +534,9 @@ from cron.executions import (
     get_execution, mark_execution_handoff_pending, mark_execution_running,
     recover_interrupted_executions, settle_unstarted_execution, terminalize_dead_owner)
 from cron.scheduler_liveness import (
-    ExecutionProgressStamper, _inactivity_watchdog_loop, raise_inactivity_timeout,
-)
-from cron.scheduler_bookkeeping import _BoundedCronSessionDB, _classify_delivery_outcome
+    ExecutionProgressStamper, _inactivity_watchdog_loop, raise_inactivity_timeout)
+from cron.scheduler_bookkeeping import (
+    _BoundedCronSessionDB, _classify_delivery_outcome, end_and_release_cron_session)
 from cron.fire_claim_loss import adopt_worker_fire_claim, record_discarded_result
 from cron.cancellation import (CancelRequest, _CancelEventLike, _CombinedCancelEvent, cancel_reason,
                                clear_cancel, finish_lost_execution,
@@ -2115,42 +2115,15 @@ def _finalize_cron_session(session_db, agent, job_id: str, job_name: str, cron_s
                     break
             except (Exception, KeyboardInterrupt):
                 continue
-    # Book cron_complete only when the last row is a real assistant reply ([SILENT] counts). Only a
-    # POSITIVELY recognized bad status downgrades (keep tuple in sync with
-    # lifecycle_statuses); unknown values / probe failures fail OPEN (#93820).
-    _end_reason = "cron_complete"
-    try:
-        _status = _sessions.lifecycle_statuses([_final_cron_session_id]).get(_final_cron_session_id)
-        _lifecycle = _status.value if _status is not None else None
-        if _lifecycle in ("interrupted", "error", "empty"):
-            _end_reason = "cron_incomplete_no_output"
-            logger.warning(
-                "Job '%s': session ended without a final assistant "
-                "message (lifecycle=%s) — booking run as %s",
-                job_id, _lifecycle, _end_reason)
-    except (Exception, KeyboardInterrupt) as e:
-        logger.debug("Job '%s': session lifecycle classification failed: %s", job_id, e)
-    # Stamp the job's workdir on the row BEFORE end_session (title-write ordering, #50536): the
-    # sidebar groups by cwd prefix and nothing else writes a cron row's cwd (#108205).
-    if workdir:
-        try:
-            _sessions.update_cwd(_final_cron_session_id, workdir)
-        except (Exception, KeyboardInterrupt) as e:
-            logger.debug("Job '%s': failed to stamp workdir on session row: %s", job_id, e, exc_info=True)
-    try:
-        _sessions.end(_final_cron_session_id, _end_reason)
-        # The scheduler owns cron-session finalization. AIAgent.close() also finalizes owned session rows by
-        # default; once the run's handle is closed, that second end would reach the just-closed
-        # store (#94736). The reason is durably booked, so disarm only the agent's
-        # redundant row-finalization; its resource teardown still runs in _teardown_cron_agent.
+    # One owner ends the row and releases the handle. Behind a timed-out write that is the deferred
+    # finish, never the agent's own close(): its agent_close end raced the outstanding write.
+    def _finish(sessions, store):
+        end_and_release_cron_session(sessions, store, agent, job_id, _final_cron_session_id, workdir)
+    if _session_db.defer_until_settled(lambda: _finish(getattr(session_db, "sessions", None), session_db)):
         if agent is not None:
             agent._end_session_on_close = False
-    except (Exception, KeyboardInterrupt) as e:
-        logger.debug("Job '%s': failed to end session: %s", job_id, e)
-    try:
-        _session_db.close()
-    except (Exception, KeyboardInterrupt) as e:
-        logger.debug("Job '%s': failed to close SQLite session store: %s", job_id, e)
+        return
+    _finish(_sessions, _session_db)
 
 
 def _normalize_newlines(text: str) -> str:

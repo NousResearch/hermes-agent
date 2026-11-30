@@ -273,3 +273,42 @@ def test_dispatch_guard_releases_after_sessiondb_finalization_hang(tmp_path):
         release.set()
         sched._running_job_ids.discard(sched._inflight_key("cleanup-guard-hang"))
         sched._shutdown_parallel_pool()
+
+
+def test_title_timeout_leaves_one_finalizer_behind_the_outstanding_write(tmp_path, monkeypatch):
+    """Review of #138160's fix: behind a timed-out title write, the real AIAgent's close() must
+    not end the row itself ("agent_close" raced the write and won); the scheduler ends it with
+    the cron outcome and releases the handle only after the outstanding write settles."""
+    import run_agent
+    from cron.scheduler import _finalize_cron_session
+    from tests.fixtures.storage_seed import seed_session
+    from tests.gateway.fixtures.storage_handles import storage_handle
+
+    store = storage_handle(tmp_path)
+    seed_session(store, "title-hang", "cron")
+    events, release = [], threading.Event()
+    real_set_title, real_end, real_close = store.sessions.set_title, store.sessions.end, store.close
+
+    def blocked_set_title(session_id, title):
+        release.wait(5)
+        events.append("title")
+        return real_set_title(session_id, title)
+
+    monkeypatch.setattr(store.sessions, "set_title", blocked_set_title)
+    monkeypatch.setattr(store.sessions, "end", lambda sid, reason: (events.append(reason), real_end(sid, reason))[1])
+    monkeypatch.setattr(store, "close", lambda: (events.append("close"), real_close())[1])
+    agent = run_agent.AIAgent(
+        model="local-model", provider="custom", base_url="http://127.0.0.1:9/v1", api_key="x",
+        quiet_mode=True, skip_context_files=True, skip_memory=True, platform="cron",
+        session_id="title-hang", session_db=store, persistence=store)
+    with patch("cron.scheduler._cron_cleanup_timeout_seconds", return_value=0.05):
+        _finalize_cron_session(store, agent, "job-hang", "hang", "title-hang")
+        _teardown_cron_agent(agent, "job-hang")
+    release.set()
+    deadline = time.monotonic() + 5
+    while "close" not in events and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert events[:1] == ["title"], events  # nothing else wrote while the title write was blocked
+    # The scheduler's own verdict for a row with no assistant reply, never "agent_close".
+    assert events[-2:] == ["cron_incomplete_no_output", "close"], events
+    assert storage_handle(tmp_path).sessions.get("title-hang").end_reason == "cron_incomplete_no_output"

@@ -42,7 +42,8 @@ def launcher_activation_failure(root: Path) -> str | None:
     Read-only: no process is started.
     """
     from hermes_cli._launchers import publishes_service_launcher
-    from pm.environments import named_install_state_dir, own_state_committed_venv
+    from pm.environments import (
+        named_install_state_dir, own_install_state_dir, own_state_committed_venv, site_packages)
 
     # An externally owned interpreter (Nix, developer venv) or a macOS app's own launcher keeps its
     # own packages.
@@ -51,13 +52,19 @@ def launcher_activation_failure(root: Path) -> str | None:
     try:
         # The definition never carries a caller's HERMES_INSTALL_STATE_DIR: read the state the
         # service's launcher will select from, not the folder this process was named.
-        if own_state_committed_venv(root) is not None:
-            return None
+        environment = own_state_committed_venv(root)
     except RuntimeError as exc:  # an unreadable or foreign record fails the launcher the same way
-        if named_install_state_dir() is not None and isinstance(exc.__cause__, OSError):
-            return None  # a sandboxed caller cannot read installs/<key>; the service can
-        return str(exc)
-    return "no dependency environment is committed for this install"
+        if named_install_state_dir() is not None and isinstance(exc.__cause__, PermissionError):
+            return None  # a sandboxed caller may not read installs/<key>; the service can
+        return str(exc)  # a record that is not a readable file (a directory, bad JSON) fails it too
+    if environment is None:
+        return "no dependency environment is committed for this install"
+    # activate_dependencies refuses a recorded generation without site-packages; only a sealed
+    # payload's own environment (nothing recorded) may lack one and keep its interpreter's paths.
+    selected = site_packages(environment)
+    if not selected.is_dir() and (own_install_state_dir(root) / "facts.json").is_file():
+        return f"dependency environment has no site-packages: {selected}"
+    return None
 
 
 def definition_launcher_failure(definition: str, *, system: bool = False,

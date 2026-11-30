@@ -7,7 +7,9 @@ definition from the invoking tree, so a checkout or staged workspace with nothin
 overwrite a working (or hand-fixed) definition with that loop.
 """
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,7 @@ import pytest
 from hermes_cli import gateway as gw
 from hermes_cli._launchers import ENTRY_POINTS
 from hermes_cli import gateway_service_owner
+from pm.environments import site_packages
 
 # Literal launcher text: the refresh's own pytest belt refuses any unit naming a pytest tmp path.
 NEW_UNIT = '[Service]\nExecStart="/srv/hermes-agent/.hermes/bin/hermes" "gateway" "run"\n'
@@ -82,20 +85,67 @@ def test_a_named_state_caller_checks_the_install_state_the_service_will_start_wi
 
     # Control: an environment committed in the install's own state (real PM record) is what the
     # service selects, so the same named-state caller now publishes it.
-    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from pm.environments import install_key, installs_root
-    token = set_hermes_home_override(gw.get_hermes_home())
-    try:
-        state = installs_root() / install_key(tree)
-    finally:
-        reset_hermes_home_override(token)
-    generation = state / "environments" / "g1"
-    generation.mkdir(parents=True)
-    (generation / "pyvenv.cfg").write_text("", encoding="utf-8")
-    (state / "facts.json").write_text(json.dumps({"packages": {"venv": {"environment": str(generation)}}}),
-                                      encoding="utf-8")
+    state = _install_state(tree)
+    generation = _commit_generation(state)
     assert gw.refresh_systemd_unit_if_needed(system=False) is True
     assert published == [tree] and unit.read_text(encoding="utf-8-sig") == NEW_UNIT
+    # The launcher's own activation step accepts that state in a process the unit would start.
+    env = {k: v for k, v in os.environ.items() if k != "HERMES_INSTALL_STATE_DIR"}
+    env["HERMES_HOME"] = str(gw.get_hermes_home())
+    boot = subprocess.run(
+        [sys.executable, "-c", "import sys; from pathlib import Path; from pm.environments import "
+         "activate_dependencies; activate_dependencies(Path(sys.argv[1])); print(sys.path[1])", str(tree)],
+        check=False, env=env, capture_output=True, text=True, timeout=60, cwd=Path(__file__).resolve().parents[2])
+    assert boot.returncode == 0, boot.stderr
+    assert Path(boot.stdout.strip()) == site_packages(generation).resolve()
+
+
+def _install_state(tree: Path) -> Path:
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from pm.environments import install_key, installs_root
+
+    token = set_hermes_home_override(gw.get_hermes_home())
+    try:
+        return installs_root() / install_key(tree)
+    finally:
+        reset_hermes_home_override(token)
+
+
+def _commit_generation(state: Path, *, with_site_packages: bool = True) -> Path:
+    generation = state / "environments" / "g1"
+    generation.mkdir(parents=True)
+    (generation / "pyvenv.cfg").write_text(f"version = {sys.version_info[0]}.{sys.version_info[1]}.0\n",
+                                           encoding="utf-8")
+    if with_site_packages:
+        site_packages(generation).mkdir(parents=True)
+    (state / "facts.json").write_text(json.dumps({"packages": {"venv": {"environment": str(generation)}}}),
+                                      encoding="utf-8")
+    return generation
+
+
+@pytest.mark.parametrize("broken", ["generation without site-packages", "facts.json is a directory"])
+def test_a_named_state_caller_keeps_the_unit_when_the_install_state_fails_activation(
+        broken, uncommitted_store_tree, tmp_path, monkeypatch, capsys):
+    """The launcher refuses both states at boot, so the check must too, even from a named-state caller."""
+    tree, published = uncommitted_store_tree
+    monkeypatch.setenv("HERMES_INSTALL_STATE_DIR", str(tmp_path / "launcher-named-state"))
+    working = "[Service]\nExecStart=/opt/venv/bin/python -m hermes_cli.main gateway run\n"
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text(working, encoding="utf-8")
+    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: unit)
+    monkeypatch.setattr(gw, "systemd_unit_is_current", lambda system=False: False)
+    monkeypatch.setattr(gateway_service_owner, "unit_belongs_to_caller", lambda *a, **k: True)
+    monkeypatch.setattr(gw, "generate_systemd_unit", lambda **kw: NEW_UNIT)
+    monkeypatch.setattr(gw, "_run_systemctl", lambda args, **kw: None)
+    state = _install_state(tree)
+    if broken == "facts.json is a directory":
+        (state / "facts.json").mkdir(parents=True)
+    else:
+        _commit_generation(state, with_site_packages=False)
+
+    assert gw.refresh_systemd_unit_if_needed(system=False) is False
+    assert published == [] and unit.read_text(encoding="utf-8-sig") == working
+    assert "would exit at start" in capsys.readouterr().out
 
 
 def test_launchd_start_keeps_the_working_plist_instead_of_reporting_a_broken_one_started(

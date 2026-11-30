@@ -53,7 +53,7 @@ The helpers:
 | `js(expr)` | Evaluate JavaScript and return the value (wrap function bodies as `js('(() => {...})()')`). |
 | `fill_input(selector, text)` | Type into an input. |
 | `click_at_xy(x, y)` | Click viewport coordinates. |
-| `capture_screenshot()` | Save a screenshot and print its path. |
+| `capture_screenshot()` | Save a screenshot and return its path. |
 | `cdp('Domain.method', **kwargs)` | Raw CDP — e.g. `cdp('Accessibility.getFullAXTree')` for the accessibility tree, `cdp('DOM.getBoxModel', backendNodeId=n)` for click coordinates. |
 | `ensure_real_tab()` | Recover from a stale or internal tab. |
 
@@ -67,9 +67,9 @@ wait_for_load()
 print(js("[...document.querySelectorAll('article h2 a')].slice(0, 10).map(a => a.textContent.trim())"))
 ```
 
-**Screenshots.** On a model with native vision, an image saved by
-`capture_screenshot()` is attached to the tool result and the model inspects it
-directly. Text-only models are told to work text-first (`page_info()`, `js()`,
+**Screenshots.** Use `print(capture_screenshot())` to include the saved path as
+`screenshot_path` in the tool result. When native vision is available for tool
+results, the image is also attached. Text-only models are told to work text-first (`page_info()`, `js()`,
 `fill_input()`); they can still hand a saved path to `vision_analyze`. On
 messaging platforms you can ask the agent to send you a screenshot — it arrives
 as a native photo attachment.

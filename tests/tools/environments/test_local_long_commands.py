@@ -91,10 +91,16 @@ def test_spawn_failure_removes_the_staged_command(local_shell, monkeypatch):
     script_dir = Path(local_shell.get_temp_dir())
     original_files = set(script_dir.iterdir())
 
+    staged: list[Path] = []
+
     def _refuse(*_args, **_kwargs):
+        staged.extend(path for path in script_dir.iterdir() if path.name.startswith("hermes-command-"))
         raise ValueError("embedded null character")
 
+    bash = _find_bash()  # resolve before Popen refuses: the Git Bash probe spawns too
+    monkeypatch.setattr(local_env, "_find_bash", lambda: bash)
     monkeypatch.setattr(local_env.subprocess, "Popen", _refuse)
     with pytest.raises(ValueError):
         local_shell._run_bash("# " + "x" * 9_000 + "\ntrue")
+    assert staged, "the spawn must fail after the command was staged"
     assert set(script_dir.iterdir()) == original_files

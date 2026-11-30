@@ -41,6 +41,7 @@ def list_systemd_user_scope_units(pattern: str) -> list[str]:
             timeout=15,
             stdin=subprocess.DEVNULL,
             env=systemd_user_bus_env(),
+            check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return []
@@ -81,6 +82,7 @@ def _stop_systemd_unit(unit_name: str, *, no_block: bool = False) -> bool:
             timeout=15,
             stdin=subprocess.DEVNULL,
             env=systemd_user_bus_env(),
+            check=False,
         )
         if result.returncode != 0:
             stderr = (result.stderr or b"").decode(errors="replace").strip()

@@ -215,4 +215,4 @@ def test_real_systemd_foreground_command_has_its_own_cgroup(real_systemd_gateway
     cgroups = [line.split(":", 2)[2] for line in result["output"].splitlines()
                if line.count(":") >= 2 and line.split(":", 1)[0].isdigit()]
     assert any(path.endswith("/" + unit) for path in cgroups), result
-    assert unit not in Path("/proc/self/cgroup").read_text()
+    assert unit not in Path("/proc/self/cgroup").read_text(encoding="utf-8")

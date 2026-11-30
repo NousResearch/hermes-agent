@@ -38,15 +38,13 @@ def resolve_launch_route(params: dict, config: dict) -> dict:
     return resolved
 
 
-def with_entry_default_model(params: dict, config: dict) -> dict:
-    """A ``--provider <entry>`` pick without ``-m`` runs that entry's own default model, as the classic
-    CLI resolves it (#86978); the profile default was sized and chosen for another endpoint. A pick
-    with no configured entry, or an entry without a default model, keeps the profile default. Not an
-    alias decode: the client's key and endpoint stay the client's (no ``model_requested`` stamp)."""
+def entry_default_model(params: dict, config: dict) -> str:
+    """The model a ``--provider <entry>`` pick without ``-m`` runs: that entry's own default model, as the
+    classic CLI resolves it (#86978), since the profile default was chosen for another endpoint. ``''`` for
+    no pick, a typed model, no configured entry or an entry without a default (the profile default stands)."""
     provider = params.get('provider')
     if 'model' in params or not isinstance(provider, str) or not provider.strip():
-        return params
+        return ''
     from hermes_cli.runtime_provider_custom import _get_named_custom_provider
     entry = _get_named_custom_provider(provider.strip(), config=config, resolve_credentials=False)
-    default = str((entry or {}).get('model') or '').strip()
-    return dict(params, model=default) if default else params
+    return str((entry or {}).get('model') or '').strip()

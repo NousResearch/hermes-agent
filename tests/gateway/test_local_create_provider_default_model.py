@@ -1,5 +1,6 @@
 """``session.create`` with a ``--provider <entry>`` pick and no ``-m`` (``hermes -z``, stream-json): the
-session runs the entry's own default model, and an exact retry (launch key included) returns it (#86978)."""
+session runs the entry's own default model, and an exact retry (launch key included, or after the entry's
+default changed) returns it (#86978)."""
 import pytest
 import pytest_asyncio
 from persistence_assembly import close_stores_under
@@ -40,5 +41,10 @@ async def test_provider_only_create_runs_the_entry_default_and_its_exact_retry_r
     keyed = create('keyed', provider='named-host', api_key='sk-launch')
     assert model(keyed) == 'model-named'
     assert create('keyed', provider='named-host', api_key='sk-launch') == keyed
-    assert model(create('plain', provider='named-host')) == 'model-named'
+    # The default is the owner's fill, not the client's request: a retry after the entry's default
+    # changed is still the same request, and returns the session as created.
+    (home / 'config.yaml').write_text(CONFIG.replace('model-named', 'model-renamed'), encoding='utf-8')
+    assert create('keyed', provider='named-host', api_key='sk-launch') == keyed
+    assert model(keyed) == 'model-named'
+    assert model(create('plain', provider='named-host')) == 'model-renamed'
     assert model(create('unpicked')) == 'model-main'

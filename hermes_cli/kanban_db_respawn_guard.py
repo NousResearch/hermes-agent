@@ -112,7 +112,7 @@ def check_respawn_guard(
     #    judged is normally the LATEST ended run's own ``error`` (fallbacks in
     #    ``_blocker_evidence``), not the task-level ``last_failure_error``:
     #    that stamp is only written on failures and cleared only on success,
-    #    unblock, reassignment or a board transfer, so a later run ending ``blocked``/
+    #    unblock, a manual reclaim, reassignment or a board transfer, so a later run ending ``blocked``/
     #    ``review_requested``/``changes_requested`` leaves a stale quota
     #    string parked over evidence that no longer holds it (#119070).  The
     #    stamp still gates the match (``_blocker_evidence`` returns None while

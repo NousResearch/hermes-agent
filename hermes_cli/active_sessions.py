@@ -497,6 +497,11 @@ class ActiveSessionLease:
     state_path: Optional[Path] = None
     lock_path: Optional[Path] = None
     track_liveness: bool = False
+    # A seat lease is held for the whole lifetime of the open seat (profile loaded,
+    # input loop active), not just the input-admission window. The idle-session reaper
+    # must not release it; only an explicit seat close or process death (``_prune_dead``)
+    # ends it. See #152459.
+    persistent: bool = False
 
     def release(self) -> None:
         if self.released or not self.enabled:
@@ -550,6 +555,7 @@ def _read_live_entries(
 def _lease_entry(
     *, lease_id: str, session_id: str, surface: str,
     metadata: Optional[dict[str, Any]] = None, track_liveness: bool = False,
+    persistent: bool = False,
 ) -> dict[str, Any]:
     now = time.time()
     entry: dict[str, Any] = {
@@ -563,6 +569,8 @@ def _lease_entry(
     }
     if track_liveness:
         entry["track_liveness"] = True
+    if persistent:
+        entry["persistent"] = True
     if metadata:
         entry["metadata"] = _clean_metadata(metadata)
     return entry
@@ -571,6 +579,7 @@ def _lease_entry(
 def try_acquire_active_session(
     *, session_id: str, surface: str, config: Any, metadata: Optional[dict[str, Any]] = None,
     registry_home: str | Path | None = None, track_liveness: bool = False,
+    persistent: bool = False,
 ) -> tuple[Optional[ActiveSessionLease], Optional[str]]:
     """Acquire an active-session slot: ``(lease, None)`` or ``(None, ActiveSessionRefusal)``.
 
@@ -581,26 +590,32 @@ def try_acquire_active_session(
 
     Liveness tracking keeps richer desktop lifecycle semantics; ``registry_home`` lets profile-scoped
     backends share the owning profile's registry even when launched from another home. See #94595.
+
+    ``persistent`` marks a seat lease held for the whole lifetime of an open desktop
+    local-DM seat (profile loaded, input loop active), not just the input-admission
+    window: the idle-session reaper must not release it. Only an explicit seat close or
+    process death (``_prune_dead``) ends it. See #152459.
     """
     max_sessions = resolve_max_concurrent_sessions(config)
     lease_id = uuid.uuid4().hex
     key = str(session_id or "")
 
     # No stored id yet => nothing to fence or record (and the strict schema
-    # refuses empty session ids): hand back a no-op lease.
-    if not key and not track_liveness:
+    # refuses empty session ids): hand back a no-op lease. A persistent seat lease
+    # always carries a real session id, so it never takes this path.
+    if not key and not track_liveness and not persistent:
         return ActiveSessionLease(
             lease_id=lease_id, session_id=key, surface=str(surface), enabled=False
         ), None
 
     entry = _lease_entry(
         lease_id=lease_id, session_id=key, surface=str(surface), metadata=metadata,
-        track_liveness=track_liveness,
+        track_liveness=track_liveness, persistent=persistent,
     )
     state_path, lock_path = _lease_paths(registry_home=registry_home)
     lease = ActiveSessionLease(
         lease_id=lease_id, session_id=key, surface=str(surface), state_path=state_path,
-        lock_path=lock_path, track_liveness=track_liveness,
+        lock_path=lock_path, track_liveness=track_liveness, persistent=persistent,
     )
     with _FileLock(lock_path):
         # A capacity cap could degrade open; exclusivity cannot: "could not
@@ -830,6 +845,28 @@ def active_session_registry_snapshot(
             if len(kept_entries) != len(current_entries):
                 _write_entries(state_path, kept_entries)
     return entries
+
+
+def resolve_seat_lease(
+    registry_home: str | Path | None = None, *, session_id: str,
+) -> Optional[dict[str, Any]]:
+    """Resolve the live lease held for ``session_id`` — a desktop local-DM seat's Bot Chat tip.
+
+    Returns the pruned registry entry (its ``lease_id``, ``session_id``, ``surface``,
+    ``pid``, ``process_start_time`` and ``metadata``) or ``None`` when the seat is not
+    currently held: never leased, already closed, or its process is dead. Liveness is
+    proven exactly as ``_prune_dead`` does, so a dead holder is never reported as a live
+    seat. This is the registry-side half of the idle-seat owner lookup: a seat that is
+    open but idle still holds its seat lease here even after the input-admission window
+    has passed. See #152459.
+    """
+    key = str(session_id or "")
+    if not key:
+        return None
+    for entry in active_session_registry_snapshot(registry_home, strict=True):
+        if str(entry.get("session_id") or "") == key:
+            return entry
+    return None
 
 
 @contextmanager

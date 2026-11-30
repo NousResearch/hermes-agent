@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 import time
@@ -18,6 +19,7 @@ from typing import Any, Callable, Iterator, Optional
 
 logger = logging.getLogger(__name__)
 _MAX_RATE_LIMIT_RETRIES = 5
+ERROR_BODY_LIMIT_BYTES = 8 * 1024  # a refusal (429 included) is read only this far
 _bucket_open_at: dict[str, float] = {}  # url -> monotonic time its bucket refills
 
 
@@ -36,6 +38,58 @@ def _seconds(value: Any) -> float:
         return max(0.0, min(float(value), 60.0))
     except (TypeError, ValueError):
         return 1.0
+
+
+def close_response(resp: Any) -> None:
+    close = getattr(resp, "close", None)
+    if callable(close):
+        close()
+        return
+    release = getattr(resp, "release", None)
+    if callable(release):
+        release()
+
+
+async def read_bytes_limited(resp: Any, limit_bytes: int) -> tuple[Optional[bytes], bool]:
+    """Read at most *limit_bytes*; returns ``(body, truncated)``. ``(None, False)`` when the object
+    has no streaming ``content.read`` coroutine (proxy/test double) — callers use ``json()``/``text()``."""
+    content = getattr(resp, "content", None)
+    read = getattr(content, "read", None)
+    if content is None or not inspect.iscoroutinefunction(read):
+        return None, False
+    try:
+        chunks: list[bytes] = []
+        total = 0
+        while total <= limit_bytes:
+            chunk = await read(limit_bytes + 1 - total)
+            if not chunk:
+                break
+            if isinstance(chunk, str):
+                chunk = chunk.encode("utf-8", "replace")
+            total += len(chunk)
+            chunks.append(chunk)
+            if total > limit_bytes:
+                close_response(resp)
+                return b"".join(chunks)[:limit_bytes], True
+        return b"".join(chunks), False
+    except (TypeError, AttributeError):
+        # Quacked like a stream but wasn't — caller uses native json()/text().
+        return None, False
+
+
+async def _retry_after(resp: Any, headers: Any) -> Any:
+    """``retry_after`` from a 429's (size-capped) JSON body, else the ``Retry-After`` header."""
+    retry_after = headers.get("Retry-After")
+    body, truncated = await read_bytes_limited(resp, ERROR_BODY_LIMIT_BYTES)
+    if truncated:  # an oversized 429 is not parsed; the header still says how long to wait
+        return retry_after
+    try:
+        if body is None:  # no streaming body (proxy/test double)
+            body = await resp.read()
+        return json.loads(body or b"{}").get("retry_after", retry_after)
+    except (ValueError, AttributeError):  # an unreadable 429 body still waits the header value
+        logger.debug("Discord 429 body unreadable; waiting Retry-After %s", retry_after)
+        return retry_after
 
 
 def multipart(aiohttp: Any, payload: Optional[dict], files: list) -> Callable[[], Any]:
@@ -72,12 +126,7 @@ async def post_paced(session: Any, url: str, read: Any, error_prefix: str, *,
                 if str(headers.get("X-RateLimit-Remaining", "")) == "0":
                     _bucket_open_at[url] = time.monotonic() + _seconds(headers.get("X-RateLimit-Reset-After"))
                 if resp.status == 429 and attempt < _MAX_RATE_LIMIT_RETRIES:
-                    retry_after = headers.get("Retry-After")
-                    try:
-                        retry_after = json.loads(await resp.read() or b"{}").get("retry_after", retry_after)
-                    except (ValueError, AttributeError):  # an unreadable 429 body still waits the header value
-                        logger.debug("Discord 429 body unreadable; waiting Retry-After %s", retry_after)
-                    _bucket_open_at[url] = time.monotonic() + _seconds(retry_after)
+                    _bucket_open_at[url] = time.monotonic() + _seconds(await _retry_after(resp, headers))
                     continue
                 return await read(resp, error_prefix)
     raise AssertionError("unreachable")

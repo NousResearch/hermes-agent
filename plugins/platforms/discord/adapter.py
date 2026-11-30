@@ -1171,7 +1171,8 @@ def _env_bool(name: str, default: bool = False) -> bool:
 
 from plugins.platforms.discord.adapter_media import DiscordMediaMixin
 from plugins.platforms.discord.standalone_rest import (
-    api_url as _rest_url, multipart as _multipart, post_paced as _post_paced)
+    ERROR_BODY_LIMIT_BYTES as _DISCORD_STANDALONE_ERROR_BODY_LIMIT_BYTES, api_url as _rest_url,
+    multipart as _multipart, post_paced as _post_paced, read_bytes_limited as _standalone_read_response_bytes_limited)
 from plugins.platforms.discord.adapter_opus import load_opus_codec
 from plugins.platforms.discord.adapter_authorization import DiscordAuthorizationMixin, is_automated_message
 from plugins.platforms.discord.adapter_slash_auth import DiscordSlashAuthMixin
@@ -6662,7 +6663,6 @@ if DISCORD_AVAILABLE:
 # Process-local channel-type probe cache: avoids re-probing every send when the directory cache misses.
 _DISCORD_CHANNEL_TYPE_PROBE_CACHE: dict[str, bool] = {}
 _DISCORD_STANDALONE_JSON_BODY_LIMIT_BYTES = 1 * 1024 * 1024
-_DISCORD_STANDALONE_ERROR_BODY_LIMIT_BYTES = 8 * 1024
 
 
 def _remember_channel_is_forum(chat_id: str, is_forum: bool) -> None:
@@ -6680,45 +6680,6 @@ def _derive_forum_thread_name(message: str) -> str:
     if not first_line:
         first_line = t("platform.discord.forum.default_title")
     return first_line[:100]
-
-
-def _standalone_close_response(resp: Any) -> None:
-    close = getattr(resp, "close", None)
-    if callable(close):
-        close()
-        return
-    release = getattr(resp, "release", None)
-    if callable(release):
-        release()
-
-
-async def _standalone_read_response_bytes_limited(
-    resp: Any, limit_bytes: int,
-) -> tuple[Optional[bytes], bool]:
-    """Read at most *limit_bytes*; returns ``(body, truncated)``. ``(None, False)`` when the object
-    has no streaming ``content.read`` coroutine (proxy/test double) — callers use ``json()``/``text()``."""
-    content = getattr(resp, "content", None)
-    read = getattr(content, "read", None)
-    if content is None or not inspect.iscoroutinefunction(read):
-        return None, False
-    try:
-        chunks: list[bytes] = []
-        total = 0
-        while total <= limit_bytes:
-            chunk = await read(limit_bytes + 1 - total)
-            if not chunk:
-                break
-            if isinstance(chunk, str):
-                chunk = chunk.encode("utf-8", "replace")
-            total += len(chunk)
-            chunks.append(chunk)
-            if total > limit_bytes:
-                _standalone_close_response(resp)
-                return b"".join(chunks)[:limit_bytes], True
-        return b"".join(chunks), False
-    except (TypeError, AttributeError):
-        # Quacked like a stream but wasn't — caller uses native json()/text().
-        return None, False
 
 
 def _standalone_response_encoding(resp: Any) -> str:

@@ -56,6 +56,28 @@ def test_forum_post_with_media_survives_a_429(standin, tmp_path):
     assert standin.threads_of(forum["id"])[0]["id"] == result["thread_id"]
 
 
+def test_oversized_429_body_is_read_only_up_to_the_error_limit(standin, tmp_path, monkeypatch):
+    import aiohttp
+
+    forum = standin.add_text_channel("700000000000000003", "reports")
+    forum["type"] = 15
+    standin.fail("start_thread", {**_RATE_LIMITED, "padding": "x" * 24 * 1024}, status=429, times=1)
+    pulled = []
+    real_read = aiohttp.StreamReader.read
+
+    async def counting_read(self, n=-1):
+        chunk = await real_read(self, n)
+        pulled.append(len(chunk))
+        return chunk
+
+    monkeypatch.setattr(aiohttp.StreamReader, "read", counting_read)
+
+    result = _send(forum["id"], "nightly report", [])
+
+    assert result.get("success") is True, result  # the header's Retry-After still paces the retry
+    assert sum(pulled) <= 2 * (8 * 1024 + 1), pulled  # the 24 KiB refusal is never buffered whole
+
+
 def test_attachment_upload_survives_a_429(standin, tmp_path):
     channel = standin.add_text_channel("700000000000000002", "general")
     image, size = _image(tmp_path)

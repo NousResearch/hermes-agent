@@ -489,6 +489,37 @@ def test_assemble_gives_a_commit_claim_no_windows_autoupdate_record(tmp_path: Pa
     assert "windowsAutoUpdate" not in manifest
 
 
+def _stage_universal_with_the_workflow_step(tmp_path: Path, server, base: str, *, tag: str, archive: str,
+                                           build_commit: str = "", payload_has_recorder: bool = True):
+    """Run the bundle job's real "Stage universal bundles to R2" step on signed-bundle fixtures.
+
+    The step's checkout is the claimed payload and it runs the recorder only when that file exists, so
+    ``payload_has_recorder=False`` models a payload older than scripts/bundles/msix_autoupdate.py. The
+    file written here is only that presence marker: the ``python`` shim always runs the recorder from
+    this test checkout. Returns the step result and the staged receipt."""
+    release = tmp_path / "apps/desktop/release"
+    release.mkdir(parents=True)
+    universal = "Product-1.2.3-win.msixbundle"
+    (release / universal).write_bytes(b"universal bundle transport fixture")
+    (release / f"Store-{universal}").write_bytes(b"Store bundle transport fixture")
+    for arch in ("x64", "arm64"):
+        _build_nested_arch_bundle(
+            release / f"Product-1.2.3-win-{arch}.msixbundle", identity="test.application", publisher="CN=Test",
+            version=WINDOWS_VERSION, arch=arch, feed_uri=f"{base}/releases/win32/stable/stable.appinstaller",
+            bundle_uri=f"{base}/releases/tag/{archive}/{universal}")
+    if payload_has_recorder:
+        marker = tmp_path / "scripts/bundles/msix_autoupdate.py"
+        marker.parent.mkdir(parents=True)
+        marker.write_text("# presence marker for the step's file test\n", encoding="utf-8")
+    jobs = _workflow()["jobs"]
+    staged = shell_step(tmp_path, server, "", "", dict(
+        HERMES_BUILD_COMMIT=build_commit, HERMES_PAYLOAD_TAG=tag, HERMES_ARCHIVE_TAG=archive,
+        RELEASE_COMMIT=RECEIPT_COMMIT, CLOUDFLARE_R2_PUBLIC_URL=base,
+    ), script=stage_step(jobs[universal_assembler(jobs)])["run"])
+    receipt = server.store.get(f"releases/tag/{archive}/handoff-windows-universal.json")
+    return staged, json.loads(receipt[0]) if receipt else None
+
+
 def test_a_real_candidate_records_windows_autoupdate_from_the_bundle_jobs_verdict(
         tmp_path: Path, r2_server, https_origin, monkeypatch):  # health: allow F811 -- pytest injects the imported r2_server and https_origin fixtures by parameter name
     """The candidate-manifest job downloads metadata only, never the multi-GB per-arch bundles, so
@@ -502,21 +533,7 @@ def test_a_real_candidate_records_windows_autoupdate_from_the_bundle_jobs_verdic
     _stage_darwin_handoff(built, "arm64")
     _stage_windows_handoff(built, "x64")
     _stage_windows_handoff(built, "arm64")
-    release = tmp_path / "apps/desktop/release"
-    release.mkdir(parents=True)
-    universal = "Product-1.2.3-win.msixbundle"
-    (release / universal).write_bytes(b"universal bundle transport fixture")
-    (release / f"Store-{universal}").write_bytes(b"Store bundle transport fixture")
-    for arch in ("x64", "arm64"):
-        _build_nested_arch_bundle(
-            release / f"Product-1.2.3-win-{arch}.msixbundle", identity="test.application", publisher="CN=Test",
-            version=WINDOWS_VERSION, arch=arch, feed_uri=f"{base}/releases/win32/stable/stable.appinstaller",
-            bundle_uri=f"{base}/releases/tag/{ATTEMPT}/{universal}")
-    jobs = _workflow()["jobs"]
-    staged = shell_step(tmp_path, r2_server, "", "", dict(
-        HERMES_BUILD_COMMIT="", HERMES_PAYLOAD_TAG="v1.2.3", HERMES_ARCHIVE_TAG=ATTEMPT,
-        RELEASE_COMMIT=RECEIPT_COMMIT, CLOUDFLARE_R2_PUBLIC_URL=base,
-    ), script=stage_step(jobs[universal_assembler(jobs)])["run"])
+    staged, _ = _stage_universal_with_the_workflow_step(tmp_path, r2_server, base, tag="v1.2.3", archive=ATTEMPT)
     assert staged.returncode == 0, staged.stdout + staged.stderr
 
     monkeypatch.setattr(stable, "stable_context", _fake_stable_context(lanes=lane_set.DEFAULT))
@@ -528,3 +545,20 @@ def test_a_real_candidate_records_windows_autoupdate_from_the_bundle_jobs_verdic
         "channel": "stable", "version": WINDOWS_VERSION,
         "digests": {arch: files[f"Product-1.2.3-win-{arch}.msixbundle"]["sha256"] for arch in ("x64", "arm64")},
     }
+
+
+@pytest.mark.parametrize("claim", [
+    pytest.param(dict(tag="v1.2.3", archive=ATTEMPT, payload_has_recorder=False), id="payload-without-recorder"),
+    pytest.param(dict(tag="commit.20261130T120000Z-v1.2.3", archive="commit.20261130T120000Z-v1.2.3",
+                      build_commit=RECEIPT_COMMIT), id="commit-claim"),
+])
+def test_the_staging_step_stages_bundles_without_a_verdict_it_cannot_or_need_not_record(
+        tmp_path: Path, r2_server, claim):  # health: allow F811 -- pytest injects the imported r2_server fixture by parameter name
+    """A claimed payload that predates the recorder must still stage its bundles (a missing verdict
+    only means no record), and a commit claim, which feeds no channel, skips the inspection."""
+    staged, receipt = _stage_universal_with_the_workflow_step(tmp_path, r2_server, "https://cdn.example", **claim)
+    assert staged.returncode == 0, staged.stdout + staged.stderr
+    assert {row["path"] for row in receipt["files"]} == {
+        "Product-1.2.3-win.msixbundle", "Store-Product-1.2.3-win.msixbundle",
+        "Product-1.2.3-win-x64.msixbundle", "Product-1.2.3-win-arm64.msixbundle"}
+    assert not (tmp_path / "apps/desktop/release/windows-autoupdate.json").exists()

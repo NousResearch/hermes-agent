@@ -94,11 +94,12 @@ _json = canonical_json
 def _sqlite_text(text: str) -> str:
     """JSON text for a stored result or receipt, bindable by SQLite.
 
-    SQLite encodes TEXT strictly as UTF-8, so a lone UTF-16 surrogate (tool output decoded with
-    ``surrogateescape``, a provider's split emoji) raises inside the write transaction and leaves the
-    turn ``unknown`` with no way to settle or discard it (#144413). A split surrogate pair is re-joined
-    into its character and only an unpaired surrogate becomes U+FFFD, the replacement the transcript
-    store applies to the same text. Text that already encodes, every ordinary row, is returned as is."""
+    SQLite binds TEXT strictly as UTF-8, so a lone UTF-16 surrogate (tool output decoded with
+    ``surrogateescape``, a provider's split emoji) would fail the settlement write (#144413). A split
+    surrogate pair is re-joined into its character and an unpaired surrogate becomes U+FFFD; the
+    transcript store replaces both halves of a split pair instead. Text that encodes is returned as is."""
+    if text.isascii():
+        return text
     try:
         text.encode('utf-8')
     except UnicodeEncodeError:
@@ -107,11 +108,13 @@ def _sqlite_text(text: str) -> str:
 
 
 def _sqlite_payload_json(value: dict) -> str:
-    """``canonical_json(value)``, bindable by SQLite and lossless: when the canonical text holds a surrogate,
-    the same value is stored with every non-ASCII character escaped, so ``json.loads`` of the stored row returns
-    the payload the caller sent (a split pair as its character). Admission digests are derived from that
-    decoded value, so a stored, rehomed or folded payload keeps its retry identity."""
+    """``canonical_json(value)``, bindable by SQLite: when the canonical text holds a surrogate, the same
+    value is stored with every non-ASCII character escaped. ``json.loads`` of the stored row keeps a lone
+    surrogate and returns a split pair as its character; admission digests are derived from that decoded
+    value, so a pair and its character are one retry identity."""
     encoded = canonical_json(value)
+    if encoded.isascii():
+        return encoded
     try:
         encoded.encode('utf-8')
     except UnicodeEncodeError:

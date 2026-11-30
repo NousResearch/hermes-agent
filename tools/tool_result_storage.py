@@ -29,7 +29,7 @@ _ARCHIVE_SUBDIRS = (SPILLOVER_SUBDIR, PRUNED_SUBDIR)
 # retention window — see _spillover_retention_hours().
 SPILLOVER_MAX_AGE_HOURS = 24
 _BUDGET_TOOL_NAME = "__budget_enforcement__"
-# The exact key set tools/mcp_tool_handlers.py::_render_call_tool_result emits. A JSON object whose
+# The exact key set tools/mcp/handlers.py::_render_call_tool_result emits. A JSON object whose
 # keys stay inside this set is that handler's own envelope, never an arbitrary tool's JSON payload.
 _MCP_ENVELOPE_KEYS = frozenset({"result", "structuredContent", "_meta"})
 _ENVELOPE_METADATA_TAG = "<mcp-result-metadata>"
@@ -478,6 +478,16 @@ def archive_compaction_drops(
 
 
 ARCHIVE_LIST_HEADING = "Archived tool output (exact originals; read_file a path to recover one):"
+# Exactly what archive_list_for_summary appends: the heading, then only "- <path>/cache/pruned/<name>" lines.
+_ARCHIVE_LIST_BLOCK_RE = re.compile(
+    r"\n*" + re.escape(ARCHIVE_LIST_HEADING) + r"(?:\n- [^\n]*cache/pruned/[A-Za-z0-9_.-]+)+(?=\n|$)")
+
+
+def strip_archive_list(summary: str) -> str:
+    """*summary* without the archive list block(s) a compaction appended (a summary written before lists
+    stopped re-stacking can carry several). Only the generated shape matches, so a quoted heading in summary
+    text survives. The lists stay on the stored rows the retention sweep reads."""
+    return _ARCHIVE_LIST_BLOCK_RE.sub("", summary).rstrip() if ARCHIVE_LIST_HEADING in summary else summary
 
 
 def _row_text(row: Any) -> str:

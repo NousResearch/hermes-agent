@@ -20,7 +20,8 @@ from typing import Any, Dict, List, NamedTuple, Optional
 
 from hermes_cli.plugin_catalog import (
     CATALOG_TIERS, PluginCatalogEntry, RemovedEntry, cached_removed_entries, entry_capability_summary, filter_entries,
-    find_removed, get_live_catalog_entry, load_catalog_live, match_removed, resolved_removed_entries,
+    find_catalog_entry_for_user, find_removed, get_live_catalog_entry, load_catalog_live, match_removed,
+    resolved_removed_entries,
     _NAME_RE, _normalize_repo,
 )
 from pm.filesystem import is_junction
@@ -55,7 +56,7 @@ def raise_if_removed(*candidates: str) -> None:
 def resolve_catalog_name(identifier: str, console) -> PluginCatalogEntry:
     """Bare name → live catalog entry, or exit 1 with a pointer to ``search``."""
     from hermes_cli.plugins_cmd import _fail
-    entry = get_live_catalog_entry(identifier)
+    entry = find_catalog_entry_for_user(identifier)
     if entry is None:
         _fail(console, (
             f"[red]Error:[/red] '{identifier}' is not in the Hermes plugin catalog and is not a Git URL or "
@@ -89,9 +90,14 @@ def write_catalog_sidecar(target: Path, entry: PluginCatalogEntry, sha: Optional
 
 
 def _install_record(plugin_dir: Path) -> Optional[dict]:
-    """The installer-owned ``.install-metadata.json`` record for a dir under the plugins dir, else ``None``."""
+    """The installer-owned ``.install-metadata.json`` record for a dir under the plugins dir, else ``None``.
+    The parent is compared as a directory: discovery records a linked profile's plugins under its resolved
+    directory, while the plugins dir is spelled through the name the profile was opened by."""
     from hermes_cli.plugins_cmd import PluginOperationError, _plugins_dir, _read_install_metadata
-    if plugin_dir.parent != _plugins_dir():
+    plugins_dir = _plugins_dir()
+    # Canonical paths, not samefile: a filesystem that reports file id 0 (FAT) gives every directory one id.
+    if plugin_dir.parent != plugins_dir and (os.path.normcase(os.path.realpath(plugin_dir.parent))
+                                             != os.path.normcase(os.path.realpath(plugins_dir))):
         return None
     try:
         record = _read_install_metadata().get(plugin_dir.name)
@@ -840,7 +846,7 @@ def cmd_search(term: str = "", *, json_output: bool = False) -> None:
 def cmd_info(name: str) -> None:
     """Full catalog entry for *name*; falls back to installed-plugin details for non-catalog names."""
     from hermes_cli.plugins_cmd import _console, cmd_show
-    entry = get_live_catalog_entry(name)
+    entry = find_catalog_entry_for_user(name)
     if entry is None:
         cmd_show(name)
         return

@@ -468,6 +468,25 @@ offline (no network call, no subprocess):
   the agent uses (absent or false reads `off`), from the profile's own `config.yaml` like the other
   snapshot fields (a managed-scope overlay is not read). Snapshots counted before this field
   existed carry no value for it and still package.
+- Group chats, four size buckets (`0` … `gte_251`): `group_chat_count_bucket` (group chats that exist,
+  not disbanded), `group_chat_active_7d_count_bucket` (those with a message posted in the last 7 days, by
+  a person or a scheduled post; bot replies alone do not count), `group_chat_created_7d_count_bucket`
+  (those created in the last 7 days) and `group_chat_peer_count_bucket` (those with a member served by
+  another gateway).
+  Each profile's snapshot counts the group chats its gateway hosts (in its `state.db`); the root
+  profile's also counts a standalone `hermes serve` backend's (in the root `shared-state.db`) that its
+  gateway has not taken over, so each group chat is counted once.
+  The stores are only read and never created: no store reads `0`, and a store that cannot be read leaves
+  the four fields out rather than reporting a false zero.
+  This read adds no `-wal`/`-shm` files to a store no process has open; a store copied with its `-wal` but
+  not its `-shm` gains the `-shm` SQLite needs to read that `-wal`.
+  A group chat created and disbanded inside the window is not counted as created.
+  Room ids, names, members, link targets and message text are never read into the event.
+- `hosting` (`self_hosted`, `nous_cloud`): who hosts the install.
+  It reads `nous_cloud` only when the `HERMES_HOSTING` environment variable says so (Hermes Cloud sets it on
+  the agents it runs); anything else, or nothing, reads `self_hosted`, and the variable's raw value is never
+  recorded.
+  It carries no account, agent or machine identifier.
 
 ### Decision-data metrics
 
@@ -651,7 +670,7 @@ leave — only the closed values below.
 
 | Metric | Dimensions | Question it answers |
 |---|---|---|
-| `hermes.file_edit.count` | tool (`patch`, `write_file`), mode (`replace`, `v4a`, `whole_file`), outcome (`applied`, `already_applied`, `no_match`, `ambiguous`, `failed`), match strategy (the patch tool's fuzzy-match chain: `exact`, `line_trimmed`, `whitespace_normalized`, `indentation_flexible`, `escape_normalized`, `trimmed_boundary`, `unicode_normalized`, `block_anchor`, `context_aware`; `none` when nothing was matched) | Which fuzzy-match strategies earn their keep, and how often edits miss or are ambiguous. One row per edit tool call; a multi-hunk V4A patch reports the loosest strategy any hunk needed. |
+| `hermes.file_edit.count` | tool (`patch`, `write_file`), mode (`replace`, `v4a`, `whole_file`), outcome (`applied`, `already_applied`, `no_match`, `ambiguous`, `failed`), match strategy (the patch tool's fuzzy-match chain: `exact`, `line_trimmed`, `whitespace_normalized`, `indentation_flexible`, `escape_normalized`, `trimmed_boundary`, `unicode_normalized`, `whitespace_collapsed`, `block_anchor`, `context_aware`; `none` when nothing was matched) | Which fuzzy-match strategies earn their keep, and how often edits miss or are ambiguous. One row per edit tool call; a multi-hunk V4A patch reports the loosest strategy any hunk needed. |
 | `hermes.loop_guard.count` | provider, model, signal (`repeated_tool_call`, `loop_detected`, `iteration_cap`), detector (`exact_failure`, `idempotent_no_progress`, `same_tool_failure`, `identical_call_streak`, `identical_cycle`, `web_search_cap`, `subagent_cap`, `iteration_budget`) | How often each stuck-loop guard fires, per model. `repeated_tool_call` is a warning the call still ran with, `loop_detected` a block or halt, `iteration_cap` a turn that spent its iteration budget. At most once per turn per signal and detector. |
 | `hermes.tool_recovery.count` | provider, model, tool (built-in name, else `mcp` / `plugin`), next tool (`same`, `different`, `none`), next outcome (`success`, `error`, `no_tool_call`, `gave_up`) | Whether models recover after a failed tool call. One row per failed call, resolved against the model's next round: its next call to the same tool, else its first call; `no_tool_call` when it answered in text instead, `gave_up` when the turn ended without its reply (halted, budget spent, interrupted, errored). |
 | `hermes.terminal.outcome.count` | backend (the terminal backends), command kind (`git`, `package_manager`, `build`, `test_runner`, `python`, `node`, `shell_builtin`, `shell`, `file_ops`, `network`, `container`, `other`), outcome (`ok`, `nonzero`, `timeout`, `killed`) | Which kinds of commands fail or time out, per backend. The kind comes from a fixed table of the first program word (after env assignments and `sudo`-style wrappers). One row per foreground command that reached an exit status; `timeout` / `killed` come from Hermes' own deadline and interrupt flags, so a command's own `exit 124` is `nonzero`. `hermes.execution_backend.count` counts the same calls by whether the backend served them — disjoint dimensions, not a second count of outcomes. |
@@ -773,7 +792,7 @@ packages use v4, which adds `failure_class` to `hermes.compression.count` and
 `hermes.memory.op.count` and still accepts their v3 field sets (and, extended in place with additive values only, also after v4 shipped in a stable release,
 `failure_class` on `hermes.extension.install.count` / `hermes.update.run` plus `registry` on the
 former, still accepting their earlier v4 field sets; `hermes.prepared_compaction.count` and the
-snapshot's optional `compression_prepare_ahead` arrived the same way), as v3 accepted the v2
+snapshot's optional `compression_prepare_ahead`, `group_chat_*` counts and `hosting` arrived the same way), as v3 accepted the v2
 field sets of `hermes.model_route.count`, `hermes.tool_call.count` and the task
 counters, so counters recorded before an upgrade drain safely.
 Vocabularies derived from in-repo registries (tool names, platforms, memory

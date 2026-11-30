@@ -37,10 +37,61 @@ the baked roots must have a pyc. Unparseable fixtures (deliberately
 invalid test data) are counted and skipped, not failed.
 """
 
+import json
 import subprocess
 from pathlib import Path
 
 MARKER = ".hermes-baked-pycache"
+
+# Run by the staged interpreter: the magic number, the marshal format and the grammar
+# an archived module must satisfy are those of the interpreter that will import it.
+_HPKG_AUDIT = """\
+import importlib.util, json, marshal, sys, types, zipfile
+checked, missing, unparseable = 0, [], 0
+with zipfile.ZipFile(sys.argv[1]) as zf:
+    names = set(zf.namelist())
+    for info in zf.infolist():
+        py = info.filename
+        if info.is_dir() or not py.endswith('.py'):
+            continue
+        if py + 'c' in names:
+            raw = zf.read(py + 'c')
+            try:
+                code = marshal.loads(raw[16:])
+            except (EOFError, ValueError, TypeError):
+                code = None
+            if (raw[:4] == importlib.util.MAGIC_NUMBER and int.from_bytes(raw[4:8], 'little') == 1
+                    and isinstance(code, types.CodeType)):
+                checked += 1
+                continue
+        else:
+            try:
+                compile(zf.read(info), py, 'exec')
+            except SyntaxError:
+                unparseable += 1
+                continue
+        missing.append(py)
+print(json.dumps([checked, missing, unparseable]))
+"""
+
+
+def verify_hpkg_archive_bytecode(archive_path: Path, python: Path) -> tuple[int, list[str], int]:
+    """Judge every ``.py`` member of a ``.hpkg`` archive by its adjacent ``.pyc`` (the legacy
+    layout ``zipimporter`` loads directly), under *python*, the staged interpreter that will
+    import it: the pyc must carry that interpreter's magic number, the unchecked-hash flag and
+    a code object it can unmarshal.
+
+    Returns ``(checked_py_count, missing_or_invalid_member_names, unparseable_count)``.
+    """
+    proc = subprocess.run(
+        [str(python), "-I", "-c", _HPKG_AUDIT, str(archive_path)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        check=False, timeout=10 * 60, stdin=subprocess.DEVNULL,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"bytecode audit of {archive_path.name} failed under {python}: {proc.stderr}")
+    checked, missing, unparseable = json.loads(proc.stdout)
+    return checked, missing, unparseable
 
 
 def _interpreter_stdlib(root: Path, python: Path) -> Path:
@@ -76,8 +127,8 @@ def _import_roots(root: Path, python: Path) -> list[Path]:
     return roots
 
 
-def _uncovered(root: Path) -> tuple[list[Path], int]:
-    """Parseable .py files without a pyc, and unparseable fixtures skipped."""
+def _uncovered(root: Path, python: Path) -> tuple[list[Path], int]:
+    """Parseable .py files without a pyc (loose files and ``*.hpkg`` archives), plus unparseable skips."""
     from importlib.util import cache_from_source
     missing: list[Path] = []
     unparseable = 0
@@ -94,6 +145,12 @@ def _uncovered(root: Path) -> tuple[list[Path], int]:
             unparseable += 1
         else:
             missing.append(path)
+    for archive in sorted(root.glob("*.hpkg")):
+        if not archive.is_file():
+            continue
+        _checked, archive_missing, archive_unparseable = verify_hpkg_archive_bytecode(archive, python)
+        unparseable += archive_unparseable
+        missing.extend(Path(f"{archive}:{member}") for member in archive_missing)
     return missing, unparseable
 
 
@@ -115,7 +172,7 @@ def bake_bytecode(root: Path, python: Path) -> dict:
             [str(python), "-I", "-m", "compileall", "-q", "-f",
              "--invalidation-mode", "unchecked-hash", str(source_root)],
             check=True, timeout=30 * 60, stdin=subprocess.DEVNULL)
-        missing, _unparseable = _uncovered(source_root)
+        missing, _unparseable = _uncovered(source_root, python)
         if missing:
             sample = ", ".join(str(m.relative_to(root)) for m in missing[:5])
             raise ValueError(f"{len(missing)} payload modules have no bytecode pyc "

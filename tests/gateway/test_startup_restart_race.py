@@ -210,7 +210,9 @@ async def test_start_gateway_does_not_start_cron_after_aborted_startup(tmp_path,
         async def wait_for_shutdown(self):
             return None
 
-        async def stop(self):
+        async def stop(
+            self, *, restart: bool = False, detached_restart: bool = False, service_restart: bool = False
+        ):
             self.session_store.close_all_db_handles()
 
     def fail_if_cron_starts(*args, **kwargs):
@@ -219,7 +221,7 @@ async def test_start_gateway_does_not_start_cron_after_aborted_startup(tmp_path,
 
     _patch_aborted_startup(monkeypatch, AbortedStartupRunner)
     monkeypatch.setattr("gateway.run._start_cron_ticker", fail_if_cron_starts)
-    monkeypatch.setattr("tools.mcp_tool_lifecycle.shutdown_mcp_servers", lambda: None)
+    monkeypatch.setattr("tools.mcp.lifecycle.shutdown_mcp_servers", lambda: None)
 
     with pytest.raises(SystemExit) as exc:
         await gateway_run.start_gateway(config=GatewayConfig(), replace=False, verbosity=None)
@@ -261,7 +263,9 @@ async def test_start_gateway_preserves_service_restart_fallback_after_aborted_st
         async def wait_for_shutdown(self):
             return None
 
-        async def stop(self):
+        async def stop(
+            self, *, restart: bool = False, detached_restart: bool = False, service_restart: bool = False
+        ):
             self.session_store.close_all_db_handles()
 
     def fail_if_cron_starts(*args, **kwargs):
@@ -270,7 +274,7 @@ async def test_start_gateway_preserves_service_restart_fallback_after_aborted_st
 
     _patch_aborted_startup(monkeypatch, AbortedStartupRunner)
     monkeypatch.setattr("gateway.run._start_cron_ticker", fail_if_cron_starts)
-    monkeypatch.setattr("tools.mcp_tool_lifecycle.shutdown_mcp_servers", lambda: None)
+    monkeypatch.setattr("tools.mcp.lifecycle.shutdown_mcp_servers", lambda: None)
 
     with pytest.raises(SystemExit) as exc:
         await gateway_run.start_gateway(
@@ -321,7 +325,9 @@ async def test_start_gateway_classifies_startup_signal_exit(
         async def wait_for_shutdown(self):
             return None
 
-        async def stop(self):
+        async def stop(
+            self, *, restart: bool = False, detached_restart: bool = False, service_restart: bool = False
+        ):
             self.session_store.close_all_db_handles()
 
     def capture_signal_state(runner, state):
@@ -338,7 +344,7 @@ async def test_start_gateway_classifies_startup_signal_exit(
         "gateway.run_bootstrap._start_gateway_make_shutdown_signal_handler", capture_signal_state
     )
     monkeypatch.setattr("gateway.run._start_cron_ticker", fail_if_cron_starts)
-    monkeypatch.setattr("tools.mcp_tool_lifecycle.shutdown_mcp_servers", lambda: None)
+    monkeypatch.setattr("tools.mcp.lifecycle.shutdown_mcp_servers", lambda: None)
 
     result = await gateway_run.start_gateway(
         config=GatewayConfig(), replace=False, verbosity=None

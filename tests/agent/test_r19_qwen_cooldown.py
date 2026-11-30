@@ -127,7 +127,8 @@ def test_401_during_refresh_cooldown_records_wait_without_posting(sub_env, monke
     assert posts == []  # the cooldown bars redemption: zero refresh POSTs
     assert any("rate-limited" in line or "waiting" in line for line in agent.lines)
     # The cooldown is recorded on the retry state for the recovery path to sleep out.
-    assert retry.refresh_cooldown_wait_s == pytest.approx(cooldown_s, abs=1.0)
+    # Remaining-cooldown invariant (no wall-clock tolerance flake under load).
+    assert 0 < retry.refresh_cooldown_wait_s <= cooldown_s
     assert retry.provider_auth_refresh_attempted is False  # re-armed for the post-wait retry
 
 

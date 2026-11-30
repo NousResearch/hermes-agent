@@ -288,8 +288,9 @@ def _qwen_subscription_shared_unchanged(
 ) -> bool:
     """True when the shared file still holds the state this refresh started from.
 
-    The CLI serializes shared-file access with proper-lockfile; Hermes guards by comparing
-    the shared state instead (cross-platform, no lock machinery). A concurrent signIn changes
+    The CLI serializes shared-file access with proper-lockfile; Hermes complements the plugin's
+    inter-process flock with a shared-state comparison, covering refresh callers that take no flock
+    and the CLI's separate proper-lockfile (a different lock path). A concurrent signIn changes
     revision; a concurrent refresh keeps revision but advances expiresAt — so compare both, or
     a same-revision rotation would be clobbered on success or destroyed by invalid_grant cleanup.
     expiresAt is compared as an integer difference: a refresh always recomputes it from the
@@ -394,8 +395,9 @@ def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: fl
         except (ValueError, AttributeError, TypeError):
             error_code = ""
         if error_code == "invalid_grant":
-            # The CLI serializes shared-file access with proper-lockfile; Hermes guards by
-            # comparing the shared state instead (cross-platform, no lock machinery). If another
+            # The CLI serializes shared-file access with proper-lockfile; Hermes complements the
+            # plugin's inter-process flock with a shared-state comparison (covering non-flock callers
+            # and the CLI's separate proper-lockfile). If another
             # client rotated the login while this refresh was in flight — a new signIn (revision
             # changed) or a concurrent refresh (same revision, rotated tokens) — the file now
             # holds a valid newer login; adopt it instead of destroying it with the cleanup.

@@ -46,10 +46,18 @@ function mimeForExtension(path: string): string {
     return `audio/${extension.slice(1)}`
   }
 
+  if (['.mp4', '.webm', '.mov'].includes(extension)) {
+    return `video/${extension.slice(1)}`
+  }
+
   return 'application/octet-stream'
 }
 
 describe('previewKindForFile', () => {
+  it.each(['.mp4', '.webm', '.mov'])('classifies a binary-sniffed %s as video', extension => {
+    expect(classify(`/home/me/clip${extension}`, { binary: true })).toBe('video')
+  })
+
   // The user-visible bug: the sniff says binary, and the classifier must
   // out-vote it for a format the rail can actually play.
   it.each(['.wav', '.mp3', '.flac', '.m4a', '.ogg', '.opus'])(
@@ -73,10 +81,9 @@ describe('previewKindForFile', () => {
     expect(classify('/home/me/notes.txt', { binary: false, mimeType: 'text/plain' })).toBe('text')
   })
 
-  // A video file is playable media but has no rail affordance yet: it must not
-  // be handed to the audio player, and it must keep today's behaviour.
+  // A video file goes to the video player, never the audio one.
   it('does not classify a video file as audio', () => {
-    expect(classify('/home/me/clip.mp4', { binary: true, mimeType: 'video/mp4' })).not.toBe('audio')
+    expect(classify('/home/me/clip.mp4', { binary: true, mimeType: 'video/mp4' })).toBe('video')
   })
 
   // Mime is the stronger signal when the name has no usable extension (an

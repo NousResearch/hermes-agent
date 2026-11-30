@@ -395,16 +395,34 @@ def await_delivery(
         time.sleep(_POLL_SECONDS if remaining is None else min(_POLL_SECONDS, remaining))
 
 
+def notify_progress(on_record: Callable[[dict[str, Any]], None] | None, record: dict[str, Any]) -> None:
+    """Hand one polled receipt to a progress callback. The callback never decides the wait: it
+    reports, so a failure in it is logged and the poll continues."""
+    if on_record is None:
+        return
+    try:
+        on_record(record)
+    except Exception:
+        log.debug("delivery progress callback failed for %s", record.get("delivery_id"), exc_info=True)
+
+
 async def await_delivery_async(
     profile_home: Path | str, delivery_id: str, timeout: float | None,
     *, should_stop: Callable[[], bool] | None = None,
+    on_record: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any] | None:
-    """``await_delivery`` for an event loop: never blocks a worker thread for the whole budget."""
+    """``await_delivery`` for an event loop: never blocks a worker thread for the whole budget.
+
+    ``on_record`` sees every receipt this loop reads, so a caller can mirror the delivery's
+    progress (queued -> claimed) while the wait is still in flight instead of guessing a state
+    at admission time."""
     import asyncio
 
     deadline = None if timeout is None else time.monotonic() + timeout
     while True:
         record = await asyncio.to_thread(_poll_receipt, profile_home, delivery_id)
+        if record is not None:
+            notify_progress(on_record, record)
         if record is None or record["status"] not in _PENDING:
             return record
         if should_stop is not None and should_stop():

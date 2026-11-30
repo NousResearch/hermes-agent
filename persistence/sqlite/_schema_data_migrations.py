@@ -30,6 +30,7 @@ DATA_MIGRATION_V16_DELEGATE_TAGGING = "data_migration_v16_delegate_tagging"
 DATA_MIGRATION_V18_GATEWAY_METADATA = "data_migration_v18_gateway_metadata"
 DATA_MIGRATION_V20_USAGE_SEED = "data_migration_v20_usage_seed"
 DATA_MIGRATION_V25_PROMPT_DEDUPE = "data_migration_v25_prompt_dedupe"
+DATA_MIGRATION_V33_SUBAGENT_RETAG = "data_migration_v33_subagent_retag"
 
 _STATUS_DONE = "done"
 _STATUS_SKIPPED = "skipped"
@@ -91,6 +92,7 @@ __all__ = [
     "DATA_MIGRATION_V18_GATEWAY_METADATA",
     "DATA_MIGRATION_V20_USAGE_SEED",
     "DATA_MIGRATION_V25_PROMPT_DEDUPE",
+    "DATA_MIGRATION_V33_SUBAGENT_RETAG",
     "data_migration_owed",
     "run_best_effort_backfill",
     "settle_data_migration",

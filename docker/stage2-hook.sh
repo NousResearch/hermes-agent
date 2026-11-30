@@ -263,18 +263,20 @@ fi
 # bricking the gateway. On-demand dependency installs go to PM generations
 # under $HERMES_HOME/installs, never into this tree.
 
-# Trees the uid-hermes runtime writes that a root-run Hermes command (`docker exec` with
-# HERMES_DOCKER_EXEC_AS_ROOT=1, `docker run --entrypoint` naming the venv binary) can leave
-# root-owned. Repaired on every boot, not only when $HERMES_HOME itself is mis-owned:
-#   profiles           read by the hermes-run reconciler (02-reconcile-profiles)
-#   cron               the scheduler rewrites jobs.json
-#   installs tools cache logs/update_receipts
-#                      PM's dependency state, tool store, uv cache + download partials and
-#                      receipts; a root-created locks/install.lock stops every supervised
-#                      service and restart-loops the container (#159960)
+# Trees the uid-hermes runtime must write that a root-run Hermes command leaves root-owned
+# (`docker exec` with HERMES_DOCKER_EXEC_AS_ROOT=1, `docker run --entrypoint` naming the venv
+# binary). Healed on every boot, not only when $HERMES_HOME itself is mis-owned (needs_chown
+# above), so a restart self-heals:
+#   profiles           the hermes-run reconciler (02-reconcile-profiles) walks it
+#   cron               the scheduler reads and rewrites jobs.json
+#   installs           a root-created locks/install.lock stops every supervised service, which
+#                      tears the container down into a restart loop (#159960)
+#   cache/uv           PM's shared uv cache, written by the same root-run builds; left root-owned,
+#                      every later uid-hermes uv build fails "Could not acquire lock"
 #   platforms/pairing  0600 root-owned approvals leave approved users unauthorized (#10270)
 #   pairing            the legacy pairing location
-for sub in profiles cron installs tools cache logs/update_receipts platforms/pairing pairing; do
+# A correctly owned tree costs one read-only walk; rootless containers warn and continue.
+for sub in profiles cron installs cache/uv platforms/pairing pairing; do
     if [ -d "$HERMES_HOME/$sub" ] && tree_has_non_hermes_owner "$HERMES_HOME/$sub"; then
         chown_hermes_tree "$HERMES_HOME/$sub"
     fi

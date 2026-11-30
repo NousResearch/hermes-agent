@@ -17,7 +17,7 @@ from pathlib import Path
 import psutil
 
 from hermes_cli.skill_catalog.identity import source_id
-from hermes_cli.skill_catalog.locks import FileLease, coordination_root, lease_held, writer_hold
+from hermes_cli.skill_catalog.locks import FileLease, _redirected, coordination_root, lease_held, writer_hold
 from hermes_cli.skill_catalog import validation as v
 from hermes_cli.skill_catalog.validation import CatalogError
 
@@ -169,6 +169,21 @@ def _admission(reservation_id, row):
         "expected_path_revision", "expected_installation_revision")} | {"reservation_id": reservation_id}
 
 
+def _lease_shaped(entry):
+    """A token-named regular file is the only entry core ever creates under registrations/."""
+    try:
+        v._token(entry.name)
+    except (ValueError, UnicodeError):
+        return False
+    try:
+        info = entry.stat(follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True  # an entry whose shape cannot be read is left to the lease probe
+    return stat.S_ISREG(info.st_mode) and not _redirected(info)
+
+
 class _Handle:
     def __init__(self, projection, entry, leases):
         self.projection, self.entry, self.leases = projection, entry, leases
@@ -187,19 +202,32 @@ class Projection:
         self._handles = {}
 
     def _registration_names(self):
-        """Registration lease files are never unlinked; a missing directory has none."""
+        """Lease-shaped evidence under registrations/: the only trace a holder can leave.
+
+        Core creates each lease as a token-named regular file through non-following opens
+        below the resolved cache root, so nothing else is evidence of a holder. A redirected
+        component below that root, registrations/ that is not a directory, and any entry core
+        could never have created as a lease (a non-token name, a directory, FIFO, socket or
+        symlink) are ignored without being followed; lease files are never unlinked, so a
+        missing directory has none. Only an existing registrations/ directory that cannot be
+        enumerated is uncertain.
+        """
+        registrations = self.directory / "registrations"
         try:
-            return {path.name for path in (self.directory / "registrations").iterdir()}
+            for ancestor in (self.directory.parent, self.directory):
+                if _redirected(ancestor.lstat()):
+                    return set()
+            info = registrations.lstat()
+            if _redirected(info) or not stat.S_ISDIR(info.st_mode):
+                return set()
+            with os.scandir(registrations) as entries:
+                return {entry.name for entry in entries if _lease_shaped(entry)}
         except FileNotFoundError:
             return set()
         except OSError:
             raise _unavailable() from None
 
     def _registration_held(self, registration_id):
-        try:
-            v._token(registration_id)
-        except (ValueError, UnicodeError):
-            raise _unavailable() from None
         return lease_held(self.directory / "registrations" / registration_id, root=self.root)
 
     def _held(self):
@@ -207,8 +235,8 @@ class Projection:
 
         Every live registration holds its own lease exclusively; observers only take
         shared tries, so probes never contend with one another, only with a holder.
-        A holder is positive authority and decides before any entry beside it that
-        cannot be observed; those raise only where no holder exists.
+        A holder is positive authority and decides before any lease-shaped entry
+        beside it that cannot be probed; those raise only where no holder exists.
         """
         unobservable = False
         for name in sorted(self._registration_names()):
@@ -239,8 +267,9 @@ class Projection:
         return doc
 
     def _prune(self, doc):
-        for registration_id in self._registration_names() | set(doc["registrations"]):
-            if not self._registration_held(registration_id):
+        shaped = self._registration_names()
+        for registration_id in shaped | set(doc["registrations"]):
+            if registration_id not in shaped or not self._registration_held(registration_id):
                 _drop(doc, registration_id)
             elif registration_id not in doc["registrations"]:
                 raise _unavailable()

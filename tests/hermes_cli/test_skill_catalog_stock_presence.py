@@ -3,12 +3,16 @@
 Pins the class, not the instance: a probe is a shared try that only a real exclusive holder
 refuses, so concurrent probes never see one another; an unreadable, redirected or malformed
 coordination tree is served stock unless a provider is positively known (in-process entries
-or an observed holder), where ownership_state_unavailable keeps deciding.
+or an observed holder), where ownership_state_unavailable keeps deciding. Stock writes refuse
+only on lease-shaped uncertainty: an entry core could never have created as a lease is not a
+holder, on the read and the write path alike.
 """
 import asyncio
 import json
 import os
+import stat
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -178,6 +182,49 @@ def test_transactions_never_masquerade_as_holders(tmp_path, monkeypatch):
         release.set()
         writer.join(10)
     assert observed == [{}]
+
+
+def _transacting(home, ready, stop, out):
+    """Another providerless Hermes process running gate transactions on the same home."""
+    from hermes_cli.skill_catalog.projection import Projection
+    store = Projection(home)
+    ready.set()
+    count = 0
+    try:
+        while not stop.is_set():
+            store.read()
+            count += 1
+    except Exception as exc:  # health: allow BLE001 -- reported to the cell, which asserts on it
+        out.put((count, repr(exc)))
+        return
+    out.put((count, None))
+
+
+def test_foreign_process_transactions_never_masquerade_as_holders(tmp_path):
+    """Natural timing: pruning in another process overlaps local probes with no pause anywhere."""
+    import multiprocessing
+    from hermes_cli.skill_catalog.projection import Projection
+    for _ in range(3):
+        _stale_registration(tmp_path)
+    context = multiprocessing.get_context('spawn')
+    ready, stop, out = context.Event(), context.Event(), context.Queue()
+    process = context.Process(target=_transacting, args=(tmp_path, ready, stop, out))
+    process.start()
+    store = Projection(tmp_path)
+    probes = holders = 0
+    try:
+        assert ready.wait(30)
+        end = time.monotonic() + 2
+        while time.monotonic() < end and process.is_alive():
+            holders += store._held()
+            probes += 1
+    finally:
+        stop.set()
+        transactions, error = out.get(timeout=30)
+        process.join(10)
+    assert error is None, error  # a transaction that saw a probe as a holder refused
+    assert probes > 200 and transactions > 20, (probes, transactions)
+    assert holders == 0, (holders, probes, transactions)
 
 
 def test_real_holder_refuses_every_concurrent_probe(tmp_path):
@@ -431,3 +478,190 @@ def test_lookup_keeps_busy_gate_refusal(stock):
         with pytest.raises(CatalogError) as caught:
             bootstrap.lookup('default', deadline=time.monotonic())
     assert caught.value.code == 'busy'
+
+
+# --- D16: stock writes refuse only on lease-shaped uncertainty ------------------------------
+
+LIVE = 'cache/skill-catalog/live-v1'
+SKILL = '---\nname: {name}\ndescription: A stock local edit beside catalog residue.\n---\n\n# Probe\n\nBody.\n'
+
+
+def _residue(home, count=3):
+    """Leases of exited providers beside a retired presence file and a corrupt projection."""
+    directory = home / LIVE
+    (directory / 'registrations').mkdir(parents=True, exist_ok=True)
+    leases = [directory / 'registrations' / uuid.uuid4().hex for _ in range(count)]
+    for lease in leases:
+        lease.touch()
+    (directory / 'presence.lock').touch()
+    (directory / 'claims.json').write_text('not json')
+    return leases
+
+
+def _junk(home, tmp_path):
+    """Every entry under registrations/ core could never have created as a lease."""
+    registrations = home / LIVE / 'registrations'
+    registrations.mkdir(parents=True, exist_ok=True)
+    (registrations / '.DS_Store').write_bytes(b'\0\0\0\1Bud1')
+    (registrations / uuid.uuid4().hex).mkdir()
+    os.mkfifo(registrations / uuid.uuid4().hex)
+    os.mknod(registrations / uuid.uuid4().hex, stat.S_IFSOCK | 0o600)
+    (registrations / uuid.uuid4().hex).symlink_to(tmp_path / 'held-elsewhere')
+    for _ in range(2):
+        (registrations / uuid.uuid4().hex).touch()  # stale regular leases nothing holds
+
+
+def _none(home, tmp_path):
+    pass
+
+
+def _stale_only(home, tmp_path):
+    _residue(home)
+
+
+def _relocated_cache(home, tmp_path):
+    volume = tmp_path / 'volume'
+    volume.mkdir()
+    (home / 'cache').symlink_to(volume, target_is_directory=True)
+    _residue(home)
+
+
+def _junk_ds_store(home, tmp_path):
+    _residue(home)
+    (home / LIVE / 'registrations/.DS_Store').write_bytes(b'\0\0\0\1Bud1')
+
+
+def _junk_directory(home, tmp_path):
+    _residue(home)
+    (home / LIVE / 'registrations' / uuid.uuid4().hex).mkdir()
+
+
+def _lease_fifo(home, tmp_path):
+    _residue(home)
+    os.mkfifo(home / LIVE / 'registrations' / uuid.uuid4().hex)
+
+
+def _lease_socket(home, tmp_path):
+    _residue(home)
+    os.mknod(home / LIVE / 'registrations' / uuid.uuid4().hex, stat.S_IFSOCK | 0o600)
+
+
+def _lease_symlink(home, tmp_path):
+    leases = _residue(home)
+    (home / LIVE / 'registrations' / uuid.uuid4().hex).symlink_to(leases[0])
+
+
+def _registrations_file(home, tmp_path):
+    (home / LIVE).mkdir(parents=True)
+    (home / LIVE / 'registrations').write_text('')
+
+
+def _registrations_redirect(home, tmp_path):
+    elsewhere = tmp_path / 'elsewhere'
+    elsewhere.mkdir()
+    (elsewhere / uuid.uuid4().hex).touch()
+    (home / LIVE).mkdir(parents=True)
+    (home / LIVE / 'registrations').symlink_to(elsewhere, target_is_directory=True)
+
+
+def _live_redirect(home, tmp_path):
+    elsewhere = tmp_path / 'elsewhere'
+    _residue(elsewhere)
+    (home / 'cache/skill-catalog').mkdir(parents=True)
+    (home / LIVE).symlink_to(elsewhere / LIVE, target_is_directory=True)
+
+
+def _lease_unreadable(home, tmp_path):
+    _residue(home)[0].chmod(0)
+
+
+def _registrations_unreadable(home, tmp_path):
+    _residue(home)
+    (home / LIVE / 'registrations').chmod(0)
+
+
+# shape -> (builder, stock write accepted). Only a token-named regular lease that cannot be
+# probed, or an existing registrations directory that cannot be enumerated, is uncertain.
+WRITE_SHAPES = {
+    'none': (_none, True), 'stale-only': (_stale_only, True), 'cache-symlink': (_relocated_cache, True),
+    'junk-ds-store': (_junk_ds_store, True), 'junk-directory': (_junk_directory, True),
+    'lease-fifo': (_lease_fifo, True), 'lease-socket': (_lease_socket, True),
+    'lease-symlink': (_lease_symlink, True), 'registrations-file': (_registrations_file, True),
+    'registrations-symlink': (_registrations_redirect, True), 'live-symlink': (_live_redirect, True),
+    'lease-unreadable': (_lease_unreadable, False),
+    'registrations-unreadable': (_registrations_unreadable, False),
+}
+
+unprivileged = pytest.mark.skipif(os.geteuid() == 0, reason='mode 000 shapes need an unprivileged user')
+
+
+def _restore(root):
+    for base, dirs, files in os.walk(root):
+        for name in dirs + files:
+            path = Path(base) / name
+            if not path.is_symlink() and not stat.S_IMODE(path.lstat().st_mode) & 0o700:
+                path.chmod(0o700)
+    for base, dirs, files in os.walk(root):  # a second pass reaches what the first could not list
+        for name in dirs + files:
+            path = Path(base) / name
+            if not path.is_symlink() and not stat.S_IMODE(path.lstat().st_mode) & 0o700:
+                path.chmod(0o700)
+
+
+@pytest.mark.platforms('posix')
+@unprivileged
+@pytest.mark.parametrize('shape', sorted(WRITE_SHAPES))
+def test_stock_write_routes_refuse_only_lease_shaped_uncertainty(stock, client, tmp_path, shape):
+    """POST /api/skills and PUT /api/skills/content on a providerless home, one row per shape."""
+    home, oversized, _frozen, _spawned = stock
+    build, accepted = WRITE_SHAPES[shape]
+    existing = 'existing-' + shape
+    assert client.post('/api/skills', json=dict(name=existing, content=SKILL.format(name=existing))).status_code == 200
+    build(home, tmp_path)
+    try:
+        name = 'probe-' + shape
+        created = client.post('/api/skills', json=dict(name=name, content=SKILL.format(name=name)))
+        edited = client.put('/api/skills/content', json=dict(name=existing, content=SKILL.format(name=existing)))
+        expected = 200 if accepted else 400
+        assert (created.status_code, edited.status_code) == (expected, expected), (created.text, edited.text)
+        assert (home / 'skills' / name / 'SKILL.md').exists() is accepted
+        if not accepted:
+            assert 'ownership_state_unavailable' in created.text and 'ownership_state_unavailable' in edited.text
+        # Reads stay stock under every shape, the refused-write rows included.
+        assert [row[1] for row in oversized()] == STOCK_STATUSES
+    finally:
+        _restore(home)
+
+
+@pytest.mark.platforms('posix')
+@unprivileged
+@pytest.mark.parametrize('shape', sorted(WRITE_SHAPES))
+def test_skill_manage_create_refuses_only_lease_shaped_uncertainty(stock, tmp_path, shape):
+    from tools.skill_manager_tool import skill_manage
+    home, _oversized, _frozen, _spawned = stock
+    build, accepted = WRITE_SHAPES[shape]
+    build(home, tmp_path)
+    try:
+        name = 'probe-' + shape
+        result = json.loads(skill_manage('create', name, content=SKILL.format(name=name)))
+        assert result.get('success') is accepted, result
+        assert (home / 'skills' / name / 'SKILL.md').exists() is accepted
+        if not accepted:
+            assert 'ownership_state_unavailable' in result['error']
+    finally:
+        _restore(home)
+
+
+@pytest.mark.platforms('posix')
+def test_real_holder_beside_junk_keeps_write_authority(stock, client, remote, tmp_path):
+    """A live owner in this home decides beside every junk shape: its claim refuses, the rest admits."""
+    from hermes_cli.skill_catalog.projection import Projection
+    home, _oversized, _frozen, _spawned = stock
+    _source, process = remote
+    _junk(home, tmp_path)
+    assert Projection(home)._held()
+    claimed = client.put('/api/skills/content', json=dict(name='remote', content=SKILL.format(name='remote')))
+    assert claimed.status_code != 200 and 'ownership_conflict' in claimed.text, claimed.text
+    created = client.post('/api/skills', json=dict(name='beside', content=SKILL.format(name='beside')))
+    assert created.status_code == 200, created.text
+    assert process.is_alive()

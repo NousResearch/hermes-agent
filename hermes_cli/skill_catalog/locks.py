@@ -59,9 +59,12 @@ def _try_lock(fd, shared):
         raise ctypes.WinError(number)
 
 
-def _redirect(path):
-    info = path.lstat()
+def _redirected(info):
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
+
+
+def _redirect(path):
+    return _redirected(path.lstat())
 
 
 def _windows_open(path, root=None, *, create=True):

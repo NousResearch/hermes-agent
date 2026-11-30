@@ -286,25 +286,69 @@ def test_cross_process_liveness_missing_corrupt_and_crash(tmp_path, damage):
         assert p.read()["registrations"] == {}
 
 
-def test_presence_permission_failure_never_proves_absence(tmp_path, monkeypatch):
-    """A registration lease that cannot be inspected is unreadable liveness, not absence."""
-    from hermes_cli.skill_catalog import locks
-    original = locks._open_file
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(os.geteuid() == 0, reason="mode 000 shapes need an unprivileged user")
+@pytest.mark.parametrize("uncertain", ["lease", "registrations"])
+def test_presence_permission_failure_never_proves_absence(tmp_path, uncertain):
+    """Only lease-shaped evidence that cannot be probed is uncertain: a token-named regular file
+    under registrations/ that cannot be opened, or a registrations directory that cannot be
+    enumerated. Writes refuse there and nowhere else; junk beside it is never the reason."""
     p = projection(tmp_path)
-    stale = p.directory / "registrations" / uuid.uuid4().hex
-    stale.parent.mkdir(parents=True)
-    stale.touch()
+    registrations = p.directory / "registrations"
+    registrations.mkdir(parents=True)
+    (registrations / ".DS_Store").touch()
+    (registrations / uuid.uuid4().hex).mkdir()
+    lease = registrations / uuid.uuid4().hex
+    lease.touch()
+    with p.generic(["local"]) as stock_only:
+        assert stock_only  # stale lease beside junk: nothing is held, nothing is uncertain
+    (lease if uncertain == "lease" else registrations).chmod(0)
+    try:
+        with pytest.raises(CatalogError) as caught:
+            with p.generic(["local"]):
+                pytest.fail("unknown absence admitted")
+        assert caught.value.code == "ownership_state_unavailable"
+    finally:
+        (lease if uncertain == "lease" else registrations).chmod(0o700)
+    with p.generic(["local"]) as stock_only:
+        assert stock_only
 
-    def denied(path, root=None, **kwargs):
-        if path.parent.name == "registrations":
-            raise PermissionError("private")
-        return original(path, root, **kwargs)
 
-    monkeypatch.setattr(locks, "_open_file", denied)
-    with pytest.raises(CatalogError) as caught:
-        with p.generic(["local"]):
-            pytest.fail("unknown absence admitted")
-    assert caught.value.code == "ownership_state_unavailable"
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(os.geteuid() == 0, reason="mode 000 shapes need an unprivileged user")
+def test_impossible_holders_are_ignored_without_being_followed(tmp_path):
+    """Entries core could never have created as a lease are not holders on the write path."""
+    import stat
+    p = projection(tmp_path)
+    registrations = p.directory / "registrations"
+    registrations.mkdir(parents=True)
+    (registrations / ".DS_Store").write_bytes(b"\0\0\0\1Bud1")
+    (registrations / ".DS_Store").chmod(0)  # unprobeable, but never lease-shaped
+    (registrations / uuid.uuid4().hex).mkdir()
+    os.mkfifo(registrations / uuid.uuid4().hex)
+    os.mknod(registrations / uuid.uuid4().hex, stat.S_IFSOCK | 0o600)
+    (registrations / uuid.uuid4().hex).symlink_to(tmp_path / "never-opened")
+    (registrations / uuid.uuid4().hex).touch()  # a stale regular lease nothing holds
+    with p.generic(["local"]) as stock_only:
+        assert stock_only
+    assert not p._held()
+    # Core refuses to create below a redirect, so a redirected registrations/ or live-v1
+    # holds no lease of this home, whatever the target contains.
+    redirected = projection(tmp_path / "redirected")
+    redirected.directory.mkdir(parents=True)
+    (redirected.directory / "registrations").symlink_to(registrations, target_is_directory=True)
+    with redirected.generic(["local"]) as stock_only:
+        assert stock_only
+    live = projection(tmp_path / "live")
+    live.directory.parent.mkdir(parents=True)
+    live.directory.symlink_to(p.directory, target_is_directory=True)
+    with live.generic(["local"]) as stock_only:
+        assert stock_only
+    flat = projection(tmp_path / "flat")
+    flat.directory.mkdir(parents=True)
+    (flat.directory / "registrations").write_text("")
+    with flat.generic(["local"]) as stock_only:
+        assert stock_only
 
 
 def test_providerless_generic_never_creates_coordination_tree(tmp_path):

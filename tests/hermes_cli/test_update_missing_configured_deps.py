@@ -148,20 +148,26 @@ def test_update_installs_the_extras_configured_features_need(monkeypatch, tmp_pa
     assert "Discord" not in out and "MCP servers" not in out
 
 
-def test_update_asks_for_every_extra_a_configured_platform_declares(monkeypatch):
-    """Matrix with E2EE on needs ``[matrix-e2ee]`` too (``PlatformEntry.extra_names_fn``, #139398)."""
-    from types import SimpleNamespace
-
-    import gateway.config
-    import hermes_cli.config
-    from gateway.platform_registry import platform_registry
+@pytest.mark.parametrize(("profile_mode", "env_mode", "rows"), [
+    ("off", "required", []),  # the profile turned E2EE off: no python-olm build, nothing missing
+    ("required", "off", [("Matrix", "hermes pm install --extra matrix", "matrix-e2ee")]),
+])
+def test_update_installs_matrix_e2ee_by_the_profiles_own_mode(monkeypatch, tmp_path, profile_mode, env_mode, rows):
+    """#139398: the updater picks Matrix's extras with the E2EE mode its adapter connects with
+    (config.yaml here outranks a stray process env), not one read from the environment alone."""
+    import pm.extras
     from hermes_cli import main_install_repair as repair
+    from plugins.platforms.matrix import adapter as matrix_adapter
 
-    entry = SimpleNamespace(name="matrix", label="Matrix", install_hint="matrix hint", check_fn=lambda: False,
-                            extra_names_fn=lambda: ["matrix", "matrix-e2ee"])
-    connected = SimpleNamespace(get_connected_platforms=lambda: [SimpleNamespace(value="matrix")])
-    monkeypatch.setattr(gateway.config, "load_gateway_config", lambda: connected)
-    monkeypatch.setattr(platform_registry, "get", lambda name: entry if name == "matrix" else None)
-    monkeypatch.setattr(hermes_cli.config, "load_config_readonly", dict)
-    assert repair._configured_features_missing_deps() == [
-        ("Matrix", "matrix hint", "matrix"), ("Matrix", "matrix hint", "matrix-e2ee")]
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for name in ("MATRIX_ACCESS_TOKEN", "MATRIX_PASSWORD", "MATRIX_HOMESERVER", "MATRIX_ENCRYPTION"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("MATRIX_E2EE_MODE", env_mode)
+    (tmp_path / "config.yaml").write_text(
+        f"platforms:\n  matrix:\n    enabled: true\n    token: syt_profile_token\n    e2ee_mode: '{profile_mode}'\n"
+        "    extra:\n      homeserver: https://matrix.example.org\n      user_id: '@bot:example.org'\n",
+        encoding="utf-8")
+    monkeypatch.setattr(pm.extras, "available", lambda extra: extra != "matrix-e2ee")  # plain SDK only
+    monkeypatch.setattr(pm, "available", pm.extras.available)
+    monkeypatch.setattr(matrix_adapter, "_check_e2ee_deps", lambda: False)
+    assert repair._configured_features_missing_deps() == rows

@@ -56,11 +56,12 @@ def _restore_tool_and_agent_modules():
         or name == "agent"
         or name.startswith("agent.")
         or name.startswith("browser.")
+        or name.startswith("approval.")
     }
     try:
         yield
     finally:
-        _reset_modules(("tools", "agent", "browser."))
+        _reset_modules(("tools", "agent", "browser.", "approval."))
         sys.modules.update(original_modules)
 
 
@@ -167,7 +168,7 @@ def _install_fake_tools_package():
     context.set_interrupt = lambda value=True: interrupt_event.set() if value else interrupt_event.clear()
     context.is_interrupted = lambda: interrupt_event.is_set()
     context._interrupt_event = interrupt_event
-    sys.modules["tools.approval"] = types.SimpleNamespace(
+    sys.modules["approval.gate"] = types.SimpleNamespace(
         detect_dangerous_command=lambda *args, **kwargs: None,
         check_dangerous_command=lambda *args, **kwargs: {"approved": True},
         check_all_command_guards=lambda *args, **kwargs: {"approved": True},
@@ -288,19 +289,19 @@ class TestShellEscapeBypass:
     while the shell still executes it."""
 
     def test_backslash_escape_bypass_caught(self):
-        from tools.approval import detect_dangerous_command
+        from approval.gate import detect_dangerous_command
         # literal: r-backslash-m -rf /  (shell collapses r\m -> rm)
         assert detect_dangerous_command("r\\m -rf /")[0] is True
 
     def test_empty_string_literal_bypass_caught(self):
-        from tools.approval import detect_dangerous_command
+        from approval.gate import detect_dangerous_command
         assert detect_dangerous_command("r''m -rf /")[0] is True
         assert detect_dangerous_command('r""m -rf /')[0] is True
 
     def test_plain_dangerous_still_caught(self):
-        from tools.approval import detect_dangerous_command
+        from approval.gate import detect_dangerous_command
         assert detect_dangerous_command("rm -rf /")[0] is True
 
     def test_benign_command_not_flagged(self):
-        from tools.approval import detect_dangerous_command
+        from approval.gate import detect_dangerous_command
         assert detect_dangerous_command("ls -la")[0] is False

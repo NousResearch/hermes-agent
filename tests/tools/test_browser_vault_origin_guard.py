@@ -180,7 +180,7 @@ class TestFill:
         meta = store.add_item(kind="payment", label="Card", origin="https://shop.example", secret=_CARD)
         page = _FakePage("https://elsewhere.example/checkout", _CARD_CONTROLS)
         with _on_page(page), \
-             patch("tools.approval_prompt.request_elicitation_consent", return_value="accept") as consent:
+             patch("approval.prompt.request_elicitation_consent", return_value="accept") as consent:
             out = json.loads(browser_vault_tool.browser_vault_fill(meta.id, task_id="t"))
         _refused_before_resolution(out, backend, page)
         consent.assert_not_called()

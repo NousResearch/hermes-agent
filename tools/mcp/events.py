@@ -429,7 +429,7 @@ def _consent_error(server_name: str, args: dict) -> Optional[str]:
     deliver = args.get("deliver") or "log"
     target = f"'{deliver}' chat {args['deliver_chat_id']}" if args.get("deliver_chat_id") else f"'{deliver}'"
     try:
-        from tools.approval_prompt import request_elicitation_consent
+        from approval.prompt import request_elicitation_consent
         answer = request_elicitation_consent(
             f"Subscribe to MCP event '{args['name']}' from server '{server_name}'? Each event starts an "
             f"unattended agent run that follows the instructions below and sends its result to {target}.",

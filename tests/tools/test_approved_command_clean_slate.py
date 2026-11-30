@@ -199,7 +199,7 @@ def test_execute_code_approved_clears_stale_interrupt_bit(monkeypatch):
     from tools.code_execution_tool import execute_code
 
     monkeypatch.setattr(
-        "tools.approval.check_execute_code_guard",
+        "approval.gate.check_execute_code_guard",
         lambda *a, **k: {"approved": True, "user_approved": True},
     )
     set_interrupt(True)
@@ -220,7 +220,7 @@ def test_execute_code_non_approved_still_interrupts_on_stale_bit(monkeypatch):
     from tools.code_execution_tool import execute_code
 
     monkeypatch.setattr(
-        "tools.approval.check_execute_code_guard",
+        "approval.gate.check_execute_code_guard",
         lambda *a, **k: {"approved": True},  # approved, but NOT user_approved
     )
     set_interrupt(True)

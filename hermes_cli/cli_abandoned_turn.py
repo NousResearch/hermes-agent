@@ -34,7 +34,7 @@ def adopt_turn_state(cli, turn, agent) -> None:
     # titling and the exit summary target the live child, not the ended parent.
     if (agent and getattr(agent, "session_id", None)
             and agent.session_id != cli.session_id):
-        from tools.approval_yolo import transfer_session_yolo
+        from approval.yolo import transfer_session_yolo
         transfer_session_yolo(cli.session_id, agent.session_id)
         cli.session_id = agent.session_id
         cli._write_terminal_breadcrumb()

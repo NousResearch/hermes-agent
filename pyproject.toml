@@ -758,6 +758,8 @@ include = [
   "browser.*",
   "speech",
   "speech.*",
+  "approval",
+  "approval.*",
 ]
 
 [tool.setuptools.package-data]

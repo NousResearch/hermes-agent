@@ -11,18 +11,28 @@ target by the first key that names it, so the oldest one is listed first.
 """
 
 MOVES: dict[str, str] = {
+    "tools.approval": "approval.gate",
+    "tools.approval_context": "approval.context",
+    "tools.approval_notify_lease": "approval.notify_lease",
+    "tools.approval_wrappers": "approval.detection.wrappers",
+    "tools.approval_yolo": "approval.yolo",
     "tools.browser_session": "browser.session",
     "tools.browser_session_cloud": "browser.session_cloud",
     "tools.browser_supervisor": "browser.supervisor",
     "tools.browser_supervisor_capture": "browser.supervisor_capture",
     "tools.checkpoint_manager": "agent.checkpoints.manager",
+    "tools.clarify_gateway": "approval.clarify_gateway",
+    "tools.human_input_hooks": "approval.human_input_hooks",
     "tools.mcp_elicitation_form": "tools.mcp.elicitation_form",
     "tools.mcp_oauth": "tools.mcp.oauth",
     "tools.mcp_tool_discovery": "tools.mcp.discovery",
     "tools.plugin_guard": "hermes_cli.plugins_install_scan",
     "tools.process_registry_awaiting": "agent.completion_notices.awaiting",
+    "tools.self_repo_guard": "approval.detection.self_repo_guard",
+    "tools.slash_confirm": "approval.slash_confirm",
     "tools.tts_streaming": "speech.synthesis.streaming",
     "tools.url_safety": "utils.url_safety",
+    "tools.write_approval": "approval.write_approval",
     # tools/context.py holds three old modules; tools.interrupt comes first because path guards judge a
     # file by its first key. Pinned catalog plugins import the first and the last; releases reach the last two.
     "tools.interrupt": "tools.context",
@@ -32,6 +42,10 @@ MOVES: dict[str, str] = {
     "tools.tool_result_storage": "tools.results",
     "tools.tool_output_limits": "tools.results",
     # Pinned catalog plugins import these (plugin guide § Moved modules kept for pinned catalog plugins).
+    "tools.approval_detection": "approval.detection.patterns",
+    "tools.approval_floors": "approval.floors",
+    "tools.approval_prompt": "approval.prompt",
+    "tools.approval_smart": "approval.smart",
     "tools.async_delegation": "agent.subagents.background",
     "tools.browser_session_cdp": "browser.session_cdp",
     "tools.browser_session_lifecycle": "browser.session_lifecycle",
@@ -48,6 +62,7 @@ MOVES: dict[str, str] = {
     "tools.mcp_tool_scope": "tools.mcp.scope",
     "tools.send_message_targets": "gateway.outbound.targets",
     "tools.send_message_tool": "gateway.outbound.send",
+    "tools.threat_patterns": "approval.threat_patterns",
     "tools.transcription_cloud": "speech.transcription.cloud",
     "tools.transcription_tools": "speech.transcription.transcriber",
     "tools.tts_text_normalize": "speech.synthesis.text_normalize",

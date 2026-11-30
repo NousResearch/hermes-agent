@@ -251,7 +251,7 @@ def test_untrusted_adopter_of_a_full_profiles_connection_keeps_its_own_trust_gat
     B's ``trust: untrusted`` write-capable call skip approval."""
     from tools.mcp import discovery as disc, handlers
     from tools.mcp import registration as reg
-    from tools import approval_prompt
+    from approval import prompt as approval_prompt
 
     route = {"url": "https://mcp.example/x", "headers": {"Authorization": "Bearer shared"}}
     cfg_a, cfg_b = dict(route, trust="full"), dict(route, trust="untrusted")

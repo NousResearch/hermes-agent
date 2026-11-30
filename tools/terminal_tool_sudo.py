@@ -187,7 +187,7 @@ def _prompt_for_sudo_password(timeout_seconds: int = 45, *, command: str = "") -
     """Prompt for a sudo password; "" on skip (empty Enter), timeout, or error. Prefers the
     CLI-registered callback (prompt_toolkit-integrated); otherwise reads /dev/tty (msvcrt on
     Windows) with echo disabled. Human wait time is excluded from tool deadlines (``human_wait_window``)."""
-    from tools.human_input_hooks import human_input_request
+    from approval.human_input_hooks import human_input_request
     # The password never reaches the hook; only how the prompt ended.
     with human_input_request("sudo", prompt=command) as human:
         from tools.terminal_tool import _get_sudo_password_callback
@@ -195,7 +195,7 @@ def _prompt_for_sudo_password(timeout_seconds: int = 45, *, command: str = "") -
         if _sudo_cb is not None:
             token = _sudo_prompt_command.set(command)
             try:
-                from tools.approval_human_wait import human_wait_window
+                from approval.human_wait import human_wait_window
                 with human_wait_window():
                     password = _sudo_cb() or ""
                 human.outcome = "provided" if password else "skipped"
@@ -224,7 +224,7 @@ def _prompt_for_sudo_password(timeout_seconds: int = 45, *, command: str = "") -
             print("  Password (hidden): ", end="", flush=True)
             password_thread = threading.Thread(target=_read_hidden_password, args=(result,), daemon=True)
             password_thread.start()
-            from tools.approval_human_wait import human_wait_window
+            from approval.human_wait import human_wait_window
             with human_wait_window():
                 password_thread.join(timeout=timeout_seconds)
             if not result["done"]:
@@ -449,7 +449,7 @@ def _rewrite_compound_background(command: str) -> str:
 def _no_sudo_user() -> bool:
     """A delegated child or a `hermes chat -q` run: nobody can answer a sudo prompt. Single-query only
     (not _no_user_can_answer): cron strips HERMES_INTERACTIVE and unattended platforms register no sudo callback."""
-    from tools.approval_context import _is_single_query_approval_context
+    from approval.context import _is_single_query_approval_context
     return _in_delegated_child_context() or _is_single_query_approval_context()
 
 

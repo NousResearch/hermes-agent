@@ -27115,7 +27115,7 @@
       },
       "PendingApproval": {
         "additionalProperties": true,
-        "description": "One unresolved ``tools/approval.py`` gateway queue entry as ``server._approval_request_payload``\nrenders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool.",
+        "description": "One unresolved ``approval/gate.py`` gateway queue entry as ``server._approval_request_payload``\nrenders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool.",
         "properties": {
           "request_id": {
             "anyOf": [

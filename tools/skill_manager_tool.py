@@ -677,7 +677,7 @@ def _run_write_gate(build_staging):
     ``build_staging(wa) -> (payload, gist)`` runs only when staging. Fails open if
     write_approval cannot be imported."""
     try:
-        from tools import write_approval as wa
+        from approval import write_approval as wa
     except Exception:
         return None  # fail open
     decision = wa.evaluate_gate(wa.SKILLS)

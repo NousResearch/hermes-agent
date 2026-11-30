@@ -155,7 +155,7 @@ def grant_computer_use_approvals(monkeypatch):
     computer_use fails CLOSED when nobody can answer (no interactive user, no
     gateway), so dispatch tests that only care about routing must present an
     interactive CLI with a granting callback. "once" persists nothing, so no
-    grant leaks into ``tools.approval``'s session/permanent stores.
+    grant leaks into ``approval.gate``'s session/permanent stores.
     """
     from tools.computer_use import tool as cu_tool
 

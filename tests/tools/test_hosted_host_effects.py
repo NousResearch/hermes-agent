@@ -26,7 +26,7 @@ host_dir = _conformance_host_dir
 
 
 def _remote_execute_code(provider, monkeypatch, payload):
-    from tools import approval
+    from approval import gate as approval
     import tools.code_kernel_remote as remote
     from gateway import systemd_scope
     from tools.registry import registry
@@ -285,7 +285,7 @@ def test_local_process_checkpoint_and_receipt_unchanged():
 
 
 def test_terminal_output_spill_and_blocked_scripts_stay_off_host():
-    from tools.approval_floors import _save_blocked_payload
+    from approval.floors import _save_blocked_payload
     from tools.environments.base_output import _new_output_collector
     with bind_state(A):
         assert _new_output_collector(SimpleNamespace(), True)._spill_path is None

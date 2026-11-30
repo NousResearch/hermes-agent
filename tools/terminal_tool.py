@@ -80,7 +80,7 @@ FOREGROUND_MAX_TIMEOUT = _safe_parse_import_env("TERMINAL_MAX_FOREGROUND_TIMEOUT
 # Approval / sudo-prompt UI callbacks (CLI registers prompt_toolkit-aware
 # ones). Thread-local so overlapping ACP sessions, each on its own executor
 # thread, can't stomp on each other (GHSA-qg5c-hvr5-hjgr). Gateway mode
-# resolves approvals via the per-session queue in tools.approval instead.
+# resolves approvals via the per-session queue in approval.gate instead.
 _callback_tls = threading.local()
 
 
@@ -136,7 +136,7 @@ def _container_profile() -> str:
     return session or home_profile_name()
 
 
-from tools.approval import (
+from approval.gate import (
     check_all_command_guards as _check_all_guards_impl,
 )
 
@@ -1222,7 +1222,7 @@ def _run_approval_guards(command: str, env_type: str, config: dict[str, Any], *,
     if approval.get("smart_approved"):
         return _ApprovalVerdict(note=f"Command was flagged ({desc}) and auto-approved by smart approval.")
     if approval.get("pre_approved"):
-        from tools.approval_provenance import preapproval_note
+        from approval.provenance import preapproval_note
         return _ApprovalVerdict(note=preapproval_note(approval["pre_approved"]))
     return _ApprovalVerdict()
 
@@ -1624,7 +1624,7 @@ def terminal_tool(
             # Session key for cwd records: the contextvar doesn't cross tool-worker
             # threads, so fall back to the raw task_id (the top-level agent's
             # session_key) as a stable anchor.
-            from tools.approval import get_current_session_key
+            from approval.gate import get_current_session_key
 
             session_key = get_current_session_key(default="") or (task_id or "")
             # A delegated child inherits its parent's session key (approvals, completion routing),

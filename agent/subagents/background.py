@@ -854,7 +854,7 @@ def _dispatch_admitted(
     # unit queues behind a full pool and the stale monitor kills it before its child ever starts.
     executor = _get_executor(max(max_async_children, live_units))
 
-    from tools.approval_notify_lease import acquire, run as run_with_notify_lease
+    from approval.notify_lease import acquire, run as run_with_notify_lease
     lease = acquire(session_key)
     with _records_lock:
         record["_approval_lease"] = lease

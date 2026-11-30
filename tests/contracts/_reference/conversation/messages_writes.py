@@ -286,6 +286,61 @@ class MessageWritesMixin(MessageBase):
                         ids.add(raw_id)
             return ids
 
+        def _row_uids(row: _StoredRow) -> set[str]:
+            uids_set: set[str] = set()
+            if row.message.message_uid:
+                uids_set.add(row.message.message_uid)
+            for absorbed in row.message.absorbed_message_uids:
+                if absorbed:
+                    uids_set.add(absorbed)
+            return uids_set
+
+        def _expand_ids(rows: list[_StoredRow], seed_ids: set[int]) -> set[int]:
+            del_ids: set[int] = set(seed_ids)
+            tc_ids: set[str] = set()
+            uids: set[str] = set()
+            row_tc_map: dict[int, set[str]] = {
+                int(r.id): _row_tc_ids(r) for r in rows if r.message.role == "assistant"
+            }
+            changed = True
+            while changed:
+                changed = False
+                for r in rows:
+                    rid = int(r.id)
+                    if rid not in del_ids:
+                        continue
+                    r_uids = _row_uids(r)
+                    if not r_uids.issubset(uids):
+                        uids.update(r_uids)
+                        changed = True
+                    if r.message.role == "assistant":
+                        r_tcs = row_tc_map.get(rid, set())
+                        if not r_tcs.issubset(tc_ids):
+                            tc_ids.update(r_tcs)
+                            changed = True
+                    elif r.message.role == "tool" and r.message.tool_call_id:
+                        if r.message.tool_call_id not in tc_ids:
+                            tc_ids.add(r.message.tool_call_id)
+                            changed = True
+                for r in rows:
+                    rid = int(r.id)
+                    if rid in del_ids:
+                        continue
+                    if r.message.message_uid and r.message.message_uid in uids:
+                        del_ids.add(rid)
+                        changed = True
+                        continue
+                    if r.message.role == "assistant":
+                        r_tcs = row_tc_map.get(rid, set())
+                        if r_tcs and (r_tcs & tc_ids):
+                            del_ids.add(rid)
+                            tc_ids.update(r_tcs)
+                            changed = True
+                    elif r.message.role == "tool" and r.message.tool_call_id and r.message.tool_call_id in tc_ids:
+                        del_ids.add(rid)
+                        changed = True
+            return del_ids
+
         with self._write_transaction(p_scope):
             self._write_guards(p_scope, session_id, reject_live=reject_live, insert=False)
             transcript = self._transcript(p_scope, session_id)
@@ -321,57 +376,42 @@ class MessageWritesMixin(MessageBase):
             else:
                 initial_ids = {int(target_row.id)}
 
-            all_delete_ids: set[int] = set(initial_ids)
-            tc_ids: set[str] = set()
-            uids: set[str] = set()
-            row_tc_map: dict[int, set[str]] = {
-                int(r.id): _row_tc_ids(r) for r in all_rows if r.message.role == "assistant"
-            }
-
-            changed = True
-            while changed:
-                changed = False
-                for r in all_rows:
-                    rid = int(r.id)
-                    if rid not in all_delete_ids:
-                        continue
-                    if r.message.message_uid and r.message.message_uid not in uids:
-                        uids.add(r.message.message_uid)
-                        changed = True
-                    if r.message.role == "assistant":
-                        r_tcs = row_tc_map.get(rid, set())
-                        if not r_tcs.issubset(tc_ids):
-                            tc_ids.update(r_tcs)
-                            changed = True
-                    elif r.message.role == "tool" and r.message.tool_call_id:
-                        if r.message.tool_call_id not in tc_ids:
-                            tc_ids.add(r.message.tool_call_id)
-                            changed = True
-
-                for r in all_rows:
-                    rid = int(r.id)
-                    if rid in all_delete_ids:
-                        continue
-                    if r.message.message_uid and r.message.message_uid in uids:
-                        all_delete_ids.add(rid)
-                        changed = True
-                        continue
-                    if r.message.role == "assistant":
-                        r_tcs = row_tc_map.get(rid, set())
-                        if r_tcs and (r_tcs & tc_ids):
-                            all_delete_ids.add(rid)
-                            tc_ids.update(r_tcs)
-                            changed = True
-                    elif r.message.role == "tool" and r.message.tool_call_id and r.message.tool_call_id in tc_ids:
-                        all_delete_ids.add(rid)
-                        changed = True
-
+            all_delete_ids = _expand_ids(all_rows, initial_ids)
             transcript.rows = [r for r in transcript.rows if int(r.id) not in all_delete_ids]
             transcript.recount()
             self._bump_transcript_revision(p_scope, session_id)
+
+            total_deleted_ids: set[int] = set(all_delete_ids)
+            deleted_uids: set[str] = set()
+            for r in all_rows:
+                if int(r.id) in all_delete_ids:
+                    deleted_uids.update(_row_uids(r))
+
+            if deleted_uids:
+                lineage = resume_lineage(self._backend, p_scope, str(session_id))
+                for anc_sid_str in reversed([sid for sid in lineage if sid != str(session_id)]):
+                    anc_sid = SessionId(anc_sid_str)
+                    anc_tx = self._transcript(p_scope, anc_sid)
+                    if anc_tx is None:
+                        continue
+                    anc_rows = sorted(anc_tx.rows, key=lambda r: int(r.id))
+                    anc_seed = {
+                        int(r.id) for r in anc_rows if r.message.message_uid and r.message.message_uid in deleted_uids
+                    }
+                    if not anc_seed:
+                        continue
+                    anc_del = _expand_ids(anc_rows, anc_seed)
+                    anc_tx.rows = [r for r in anc_tx.rows if int(r.id) not in anc_del]
+                    anc_tx.recount()
+                    self._bump_transcript_revision(p_scope, anc_sid)
+                    total_deleted_ids.update(anc_del)
+                    for r in anc_rows:
+                        if int(r.id) in anc_del:
+                            deleted_uids.update(_row_uids(r))
+
             remaining = transcript.active()
             return DeleteMessagesResult(
-                deleted_ids=tuple(MessageId(i) for i in sorted(all_delete_ids)),
+                deleted_ids=tuple(MessageId(i) for i in sorted(total_deleted_ids)),
                 remaining_message_count=len(remaining),
                 has_compressed_summary=any(r.message.compressed_summary for r in remaining),
             )

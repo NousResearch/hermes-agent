@@ -34,10 +34,11 @@ from ._store.compression import (
 )
 from ._store.detached_results import append_completion_note, append_delegation_delivery
 from ._store.identity import _restore_row_identity
+from ._store.message_delete import delete_message
 from ._store.messages import (
     _append_messages_in_transaction, _ensure_display_order, _execute_transcript_write,
     _row_to_message_dict, _stamp_tool_call_uids, append_message, append_messages_batch, archive_and_compact, assert_resume_safe,
-    clear_messages, conversation_revision, deactivate_message, deactivate_messages_by_display_kind, delete_message,
+    clear_messages, conversation_revision, deactivate_message, deactivate_messages_by_display_kind,
     display_message_count,
     find_pr_url_messages, get_active_message_ids, get_active_message_watermark, get_message_role, get_messages,
     get_messages_around, get_messages_as_conversation, get_resume_conversations, has_gateway_input_owner,

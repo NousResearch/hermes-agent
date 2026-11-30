@@ -5,7 +5,6 @@ import argparse
 import base64
 import gzip
 import hashlib
-import io
 import json
 import os
 import plistlib
@@ -17,7 +16,6 @@ import tempfile
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
-import zlib
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Iterable

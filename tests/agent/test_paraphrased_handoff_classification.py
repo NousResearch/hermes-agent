@@ -72,6 +72,37 @@ def test_paraphrased_handoff_classification(is_summary, role, content, expected)
     assert is_summary({"role": role, "content": content}) is expected
 
 
+def test_live_handoff_echo_is_never_returned_as_the_answer():
+    """The live final-response path applies the replay classification: an echoed handoff is
+    re-asked once (hint on the request tail only) and never becomes the turn's answer or a row."""
+    from unittest.mock import MagicMock, patch
+
+    from run_agent import AIAgent
+    from tests.agent.test_run_agent import _mock_response
+
+    with (
+        patch("model_tools.get_tool_definitions", return_value=[]),
+        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("agent.process_bootstrap.OpenAI"),
+    ):
+        agent = AIAgent(api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1",
+                        quiet_mode=True, skip_context_files=True, skip_memory=True)
+    agent.client = MagicMock()
+    agent._cached_system_prompt = "You are helpful."
+    agent.compression_enabled = False
+    agent.save_trajectories = False
+    agent.client.chat.completions.create.side_effect = [
+        _mock_response(content=PARAPHRASED_HANDOFF, finish_reason="stop"),
+        _mock_response(content="The parser bug is fixed.", finish_reason="stop"),
+    ]
+    with patch.object(agent, "_persist_session"), patch.object(agent, "_save_trajectory"):
+        result = agent.run_conversation("is the parser fixed?")
+
+    assert result["final_response"] == "The parser bug is fixed."
+    assert agent.client.chat.completions.create.call_count == 2
+    assert not any(PARAPHRASED_HANDOFF in str(m.get("content")) for m in result["messages"])
+
+
 def test_adopted_paraphrased_echo_is_not_double_wrapped():
     wrapped = ContextCompressor._with_summary_prefix(PARAPHRASED_HANDOFF)
     assert wrapped.startswith(SUMMARY_PREFIX)

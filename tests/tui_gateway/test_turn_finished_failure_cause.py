@@ -174,8 +174,8 @@ class TestTheReportedRecordNowNamesItsCause:
         with caplog.at_level(logging.INFO, logger="tui_gateway.server"):
             _run(session)
 
-        assert "failure_reason=AuthorityRefusal" in _finished(caplog)
-        assert "[gateway-turn] AuthorityRefusal: session_busy" in capsys.readouterr().err
+        assert "failure_reason=RuntimeStoreError" in _finished(caplog)
+        assert "[gateway-turn] RuntimeStoreError: session_busy" in capsys.readouterr().err
 
 
 

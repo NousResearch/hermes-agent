@@ -14,6 +14,7 @@ import threading
 import time
 from pathlib import Path
 
+import persistence_assembly
 from tui_gateway.hosted_room_driver import (
     HostedRoomBinding,
     HostedRoomRuntime,
@@ -43,8 +44,12 @@ class CountingRooms:
 
 
 def make_runtime(provider: CountingRooms, tmp_path: Path) -> HostedRoomRuntime:
+    # Upstream moved the runtime onto the persistence store handle (db_path is gone).
+    store = persistence_assembly.open_persistence(
+        persistence_assembly.profile_scope(home=tmp_path))
     return HostedRoomRuntime(  # type: ignore[arg-type]
-        db_path=str(tmp_path / "rooms.db"),
+        store=store,
+        placement="profile",
         rooms=provider,
         rpc=object(),
         turn_lock=contextlib.nullcontext,

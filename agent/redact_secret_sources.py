@@ -20,6 +20,11 @@ import threading
 from pathlib import Path
 
 REDACTED_SECRET_SOURCE_VALUE = "«redacted:secret-source»"
+# The marker names the variable that holds the value (``«redacted:secret-source:GITHUB_TOKEN»``), so the
+# agent can reach for ``$GITHUB_TOKEN`` instead of the literal it cannot see. A name outside the
+# shell-identifier shape keeps the bare marker: a name must never break the marker's own grammar
+# (``«redacted:[^»\s]*»``, which the field passes recognise as already masked).
+_MARKER_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 
 # A bulk source also supplies ordinary config (``AWS_REGION=eu-central-1``, ``PROJECT_DIR=/srv/app``),
 # and a registered value becomes an unanchored substring scrub over every later tool result and file
@@ -47,7 +52,7 @@ _SECRET_LINE_RE = re.compile(r"[A-Za-z0-9+/=]{16,}")
 # home key -> its registered exact values, longest first; or, until a scrub first reads it, the applied
 # ``{name: value}`` map. Classifying imports agent.redact, which latches security.redact_secrets at import,
 # and startup publishes from load_hermes_dotenv BEFORE hermes_cli/main.py bridges that setting.
-_VALUES_BY_HOME: dict[str, tuple[str, ...] | dict[str, str]] = {}
+_VALUES_BY_HOME: dict[str, tuple[tuple[str, str], ...] | dict[str, str]] = {}
 _LOCK = threading.Lock()
 
 
@@ -102,18 +107,22 @@ def _multiline_fragments(value: str) -> list[str]:
     return out
 
 
-def _exact_forms(values: dict[str, str]) -> tuple[str, ...]:
-    exact: dict[str, None] = {}
+def _marker(name: str) -> str:
+    return f"«redacted:secret-source:{name}»" if _MARKER_NAME_RE.fullmatch(name) else REDACTED_SECRET_SOURCE_VALUE
+
+
+def _exact_forms(values: dict[str, str]) -> tuple[tuple[str, str], ...]:
+    """``(exact form, marker)`` pairs; a form two variables share keeps the first one's name."""
+    exact: dict[str, str] = {}
     for name, value in values.items():
         if _worth_registering(name, value):
-            exact[value] = None
-            exact[value.strip()] = None  # what a shell prints after word splitting / echo
+            forms = [value, value.strip()]  # what a shell prints after word splitting / echo
             # How a tool that serialises its result as JSON (MCP, read_file of a .json) carries it.
-            exact[json.dumps(value)[1:-1]] = None
-            exact[json.dumps(value, ensure_ascii=False)[1:-1]] = None
-            exact.update(dict.fromkeys(_multiline_fragments(value)))
+            forms += [json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1]]
+            for form in forms + _multiline_fragments(value):
+                exact.setdefault(form, _marker(name))
     # Longest first, so a value that is a substring of another never shadows its superstring.
-    return tuple(sorted(exact, key=len, reverse=True))
+    return tuple(sorted(exact.items(), key=lambda item: len(item[0]), reverse=True))
 
 
 def publish_secret_source_values(hermes_home: str | Path, values: dict[str, str]) -> None:
@@ -130,7 +139,7 @@ def publish_secret_source_values(hermes_home: str | Path, values: dict[str, str]
             _VALUES_BY_HOME.pop(key, None)
 
 
-def _registered(key: str) -> tuple[str, ...]:
+def _registered(key: str) -> tuple[tuple[str, str], ...]:
     entry = _VALUES_BY_HOME.get(key, ())
     while isinstance(entry, dict):
         exact = _exact_forms(entry)  # outside the lock: the first call imports agent.redact
@@ -151,7 +160,7 @@ def redact_secret_source_values(text: str) -> str:
         return text
     from hermes_constants import hermes_home_key
 
-    for value in _registered(hermes_home_key()):
+    for value, marker in _registered(hermes_home_key()):
         if value in text:
-            text = text.replace(value, REDACTED_SECRET_SOURCE_VALUE)
+            text = text.replace(value, marker)
     return text

@@ -17,6 +17,8 @@ import sys
 import threading
 from unittest.mock import patch
 
+import pytest
+
 from tests.hermes_cli.test_cli_interrupt_ack_race import _make_cli
 
 INTERRUPT = "operator note: stop and read notes.txt"
@@ -32,7 +34,7 @@ class _Scenario:
     there: the base clears the old turn's interrupt from the lease wait, the fix joins the old worker.
     """
 
-    def __init__(self):
+    def __init__(self, rotate_to=None):
         from hermes_state import SessionDB
         from run_agent import AIAgent
 
@@ -51,6 +53,8 @@ class _Scenario:
         self.second_chat = threading.Event()
         self.turns: list[dict] = []
         self.worker = None
+        self.rotate_to = rotate_to  # compression published a child session before the monitor gave up
+        self.overlapped = False
         clear = self.agent.clear_interrupt
 
         def clear_interrupt(*args, **kwargs):
@@ -64,6 +68,8 @@ class _Scenario:
     def loop(self, agent, user_message, system_message, history, *args, **kwargs):
         self.turns.append({"user": user_message, "history": list(history or [])})
         if len(self.turns) > 1:
+            self.overlapped = self.overlapped or bool(self.worker and self.worker.is_alive())
+            self.release.set()
             return {"final_response": "done", "messages": list(history or []), "api_calls": 1, "completed": True}
         self.worker = threading.current_thread()
         join = self.worker.join
@@ -75,6 +81,8 @@ class _Scenario:
             return join(timeout)
 
         self.worker.join = joined
+        if self.rotate_to:
+            agent.session_id = self.rotate_to
         self.cli._interrupt_queue.put(INTERRUPT)  # typed while the summary call runs
         self.release.wait()
         stopped = bool(agent._interrupt_requested)
@@ -94,8 +102,9 @@ class _Scenario:
         )
 
 
-def test_requeued_message_runs_after_the_interrupted_turn_stops():
-    s = _Scenario()
+@pytest.mark.parametrize("rotate_to", [None, "compressed-child"])
+def test_requeued_message_runs_after_the_interrupted_turn_stops(rotate_to):
+    s = _Scenario(rotate_to)
     p_loop, p_creds, p_route, p_init = s.patches()
     try:
         with p_loop, p_creds, p_route, p_init:
@@ -108,9 +117,10 @@ def test_requeued_message_runs_after_the_interrupted_turn_stops():
     finally:
         s.release.set()
 
+    assert not s.overlapped, "the next turn started while the interrupted turn still ran"
     assert s.turns[0]["stopped_by_interrupt"] is True, "the interrupted turn ran on after its interrupt was cleared"
     assert [t["user"] for t in s.turns[1:]] == [INTERRUPT]
-    assert s.turns[1]["history"] == COMPRESSED
+    assert s.turns[1]["history"] == COMPRESSED, "the next turn did not start from the old turn's final transcript"
     assert response == "done"
     assert s.agent._interrupt_requested is False
 

@@ -371,15 +371,22 @@ def _format_offending_chars(value: str, limit: int = 3) -> str:
     return ", ".join(seen)
 
 
-def _sanitize_loaded_credentials(env: dict[str, str] | None = None) -> None:
-    """Strip non-ASCII from credential env vars (``_CREDENTIAL_SUFFIXES``) so the codebase never sees them.
-    *env* defaults to ``os.environ`` (a secret store's one-time import sanitizes the values it stores).
+def _sanitize_loaded_credentials() -> None:
+    """The loader's sweep of ``os.environ`` once a pass has published its values: strip non-ASCII from
+    credential env vars (``_CREDENTIAL_SUFFIXES``) so the codebase never sees them. Read-only paths that
+    only compute what a load would publish use :func:`_strip_non_ascii_credentials` on their own dict,
+    never this sweep: it marks the point a load's values are live in the process env.
+    """
+    _strip_non_ascii_credentials(os.environ)
+
+
+def _strip_non_ascii_credentials(target) -> None:
+    """Strip non-ASCII from the credential names (``_CREDENTIAL_SUFFIXES``) of the mapping *target*, in place.
 
     Emits a one-line warning to stderr when characters are stripped. Silent stripping would mask copy-paste
     corruption (Unicode lookalike glyphs from PDFs / rich-text editors, ZWSP from web pages) as opaque
     provider-side "invalid API key" errors (see #6843).
     """
-    target = os.environ if env is None else env
     for key, value in list(target.items()):
         if not any(key.endswith(suffix) for suffix in _CREDENTIAL_SUFFIXES):
             continue
@@ -632,7 +639,7 @@ def launch_dotenv_values(path: Path, raw: bytes) -> dict[str, str]:
     with _DOTENV_LOCK:
         layer = _dotenv_layer(parse_dotenv_bytes(raw), override=True, load_pass=None, source=f"dotenv {path}")
     values = {name: value for name, (value, _baseline) in layer.items()}
-    _sanitize_loaded_credentials(values)
+    _strip_non_ascii_credentials(values)
     return values
 
 
@@ -831,7 +838,7 @@ def apply_config_bootstrap_env(backend_names, home: Path | None = None, project_
     # ``.env`` resolves as it does with the local store.
     early = store_names - bootstrap_env_names_for(None) - names
     early_values = {name: env[name] for name in early if name in env}
-    _sanitize_loaded_credentials(early_values)  # and in the form the dotenv load leaves them
+    _strip_non_ascii_credentials(early_values)  # and in the form the dotenv load leaves them
     for name in names | store_names:
         value = early_values.get(name, env.get(name))
         if value is not None and os.environ.get(name) != value:

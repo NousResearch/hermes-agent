@@ -791,12 +791,13 @@ def _announce_authorization_url(
     authorization_url: str, port: int, redirect_uri: str | None, redirect_host: str | None = None,
 ) -> None:
     """Print the URL (always, as the fallback) and open the browser when possible."""
-    print(f"\n  MCP OAuth: authorization required.\n  Open this URL in your browser:\n\n    {authorization_url}\n", file=sys.stderr)
-    if os.getenv("SSH_CLIENT") or os.getenv("SSH_TTY"):
-        if redirect_uri:
-            print(_SSH_HINT_PROXY.format(redirect_uri=redirect_uri), file=sys.stderr)
-        elif port:
-            print(_SSH_HINT_LOOPBACK.format(host=redirect_host or "127.0.0.1", port=port), file=sys.stderr)
+    with contextlib.suppress(OSError, ValueError):  # A closed console must not abort authorization.
+        print(f"\n  MCP OAuth: authorization required.\n  Open this URL in your browser:\n\n    {authorization_url}\n", file=sys.stderr)
+        if os.getenv("SSH_CLIENT") or os.getenv("SSH_TTY"):
+            if redirect_uri:
+                print(_SSH_HINT_PROXY.format(redirect_uri=redirect_uri), file=sys.stderr)
+            elif port:
+                print(_SSH_HINT_LOOPBACK.format(host=redirect_host or "127.0.0.1", port=port), file=sys.stderr)
     if not _can_open_browser():
         note = "Headless environment detected — open the URL manually."
     else:
@@ -804,7 +805,8 @@ def _announce_authorization_url(
         with contextlib.suppress(Exception):
             opened = webbrowser.open(authorization_url)
         note = "Browser opened automatically." if opened else "Could not open browser — please open the URL manually."
-    print(f"  ({note})\n", file=sys.stderr)
+    with contextlib.suppress(OSError, ValueError):
+        print(f"  ({note})\n", file=sys.stderr)
 
 
 def _make_redirect_handler(port: int, redirect_uri: str | None = None, redirect_host: str | None = None):

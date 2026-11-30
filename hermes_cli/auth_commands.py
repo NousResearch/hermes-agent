@@ -499,7 +499,7 @@ def auth_add_command(args) -> None:
         from hermes_cli.auth_qwen import QWEN_OAUTH_DISCONTINUED
         print(QWEN_OAUTH_DISCONTINUED)
         requested = str(getattr(args, "auth_type", "") or "").strip().lower()
-        if requested == "api-key":
+        if requested in ("api-key", "api_key"):
             print("Adding a qwen-subscription API-key credential instead.")
         else:
             print("Adding the Qwen CLI login (qwen-subscription) instead.")

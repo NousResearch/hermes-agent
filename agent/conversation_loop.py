@@ -1852,6 +1852,10 @@ def run_conversation(
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
     with native_turn_images(user_message):
+        # Steer intake is open only while this turn can read it (InterruptControlMixin; a mock agent has neither).
+        steering = getattr(type(agent), "_open_turn_steering", None) is not None
+        if steering:
+            agent._open_turn_steering()
         try:
             result = _run_conversation_turn(
                 agent,
@@ -1871,6 +1875,10 @@ def run_conversation(
                 prelude=prelude,
             )
         finally:
+            # Every exit (early returns and exceptions included) closes intake without draining: text a steer
+            # left buffered stays for the host (the TUI gateway queues it; other hosts' next turn reads it).
+            if steering:
+                agent._close_turn_steering()
             end_voice_turn_route(agent)
             # Every turn exit (early returns included): a machine session stops warming; a chat a
             # person types into keeps its budget of keep-alives while idle (prompt_cache_lifecycle).

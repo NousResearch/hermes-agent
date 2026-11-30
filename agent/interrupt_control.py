@@ -157,6 +157,21 @@ def _ic_signal_tool_workers(agent, active: bool, **kw) -> None:
             pass
 
 
+def _queue_steer(agent, text: str, *, ticket, active_turn_only: bool) -> bool:
+    """Append a steer part. ``active_turn_only`` refuses once the run's final drain closed intake.
+    A module function, so ``InterruptControlMixin.steer(obj, ...)`` keeps working on non-mixin objects."""
+    if not text or not text.strip():
+        return False
+    cleaned = text.strip()
+    with _ic_lock(agent, "_pending_steer_lock"):
+        if active_turn_only and not getattr(agent, "_turn_steering_open", False):
+            return False
+        _set_steer_parts(agent, _steer_parts(agent) + [(ticket, cleaned)])
+        # The turn no longer ran on its own (first-task-done detection reads this off the result).
+        agent._turn_user_intervened = True
+    return True
+
+
 class InterruptControlMixin:
     """interrupt()/hard_interrupt()/clear_interrupt()/steer()/redirect() (see module docstring)."""
 
@@ -307,18 +322,24 @@ class InterruptControlMixin:
                 _set_steer_parts(self, [])
         return True
 
+    def _open_turn_steering(self) -> None:
+        with _ic_lock(self, "_pending_steer_lock"):
+            self._turn_steering_open = True
+
+    def _close_turn_steering(self) -> None:
+        """Every exit of the turn: later steers get their road's next-turn answer. Buffered text stays put."""
+        with _ic_lock(self, "_pending_steer_lock"):
+            self._turn_steering_open = False
+
+    def steer_active_turn(self, text: str) -> bool:
+        """Accept a steer while this run can consume it or return it as a follow-up."""
+        return _queue_steer(self, text, ticket=None, active_turn_only=True)
+
     def steer(self, text: str, *, ticket=None) -> bool:
         """Queue user text for delivery as its own user row after the current tool batch finishes (no
         interrupt); multiple calls concatenate with newlines. Returns False for empty text. ``ticket``
         names the submission, so ``withdraw_steer`` can settle exactly it, whatever text others carry."""
-        if not text or not text.strip():
-            return False
-        cleaned = text.strip()
-        with _ic_lock(self, "_pending_steer_lock"):
-            _set_steer_parts(self, _steer_parts(self) + [(ticket, cleaned)])
-        # The turn no longer ran on its own (first-task-done detection reads this off the result).
-        self._turn_user_intervened = True
-        return True
+        return _queue_steer(self, text, ticket=ticket, active_turn_only=False)
 
     def redirect(self, text: str) -> bool:
         """Redirect the active turn without converting it into a new task: during a model request only that
@@ -412,6 +433,7 @@ class InterruptControlMixin:
         turn) and keep each ticketed one buffered. A transfer is never a follow-up a restart may discard:
         settlement withdraws it and its admission goes back to its own queue place."""
         with _ic_lock(self, "_pending_steer_lock"):
+            self._turn_steering_open = False
             parts = _steer_parts(self)
             _set_steer_parts(self, [part for part in parts if part[0] is not None])
         return "\n".join(text for ticket, text in parts if ticket is None) or None

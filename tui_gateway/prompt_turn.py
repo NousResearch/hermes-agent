@@ -439,16 +439,22 @@ def _dispatch_followup_turn(rid, sid: str, session: dict, prompt: Any, what: str
         _notif_release_claim(session, claim)
 
 
+def _take_turn_leftover_steer(st: _TurnRun) -> str | None:
+    """Steer text this turn accepted but never read: finalize's ``pending_steer`` export (popped, so the follow-ups
+    do not queue it again) plus what an early exit left in the agent's buffer. Intake is closed by now."""
+    result = st.result if isinstance(st.result, dict) else {}
+    parts = [result.pop("pending_steer", None)]
+    if getattr(type(st.agent), "_drain_leftover_steer", None) is not None:
+        parts.append(st.agent._drain_leftover_steer())
+    return "\n".join(p for p in parts if isinstance(p, str) and p.strip()) or None
+
+
 def _run_post_turn_followups(
     rid, sid: str, session: dict, result: Any, goal_followup: str | None) -> None:
     """Chain whatever should run after ``running`` was released.  Order: a mid-turn user
-    prompt wins over every auto follow-up (drain it, skip the rest); a leftover /steer is
-    requeued first so it isn't dropped; then goal continuation, then completion
-    notifications.  Each nested submit re-checks ``running`` under the lock."""
-    steer = result.get("pending_steer") if isinstance(result, dict) else None
-    if isinstance(steer, str) and steer.strip():
-        with session["history_lock"]:
-            _enqueue_prompt(session, steer, session.get("transport"))
+    prompt wins over every auto follow-up (drain it, skip the rest); a leftover /steer was
+    queued when ``running`` was released, so it isn't dropped; then goal continuation, then
+    completion notifications.  Each nested submit re-checks ``running`` under the lock."""
     if _drain_queued_prompt(rid, sid, session):
         return
     if goal_followup:
@@ -1237,11 +1243,16 @@ def _run_prompt_submit(
                 # A stale interim closure must not fire during a later turn.
                 st.agent.interim_assistant_callback = None
                 with session["history_lock"]:
-                    session["running"] = False
+                    # Released, with this turn's follow-ups (a queued user prompt first) still to run in run().
+                    _hand_off_turn_followups(session, segments)
                     session["last_active"] = time.time()
                     session.pop("_turn_user_input", None)  # per turn: never leaks into the next one
                     if not st.error_retained:
                         _clear_inflight_turn(session)
+                    # After the finished turn stops counting as live (the queue's duplicate scrub), ahead of any
+                    # notification waking now.
+                    if leftover_steer := _take_turn_leftover_steer(st):
+                        _enqueue_prompt(session, leftover_steer, session.get("transport"))
                     _release_hosted_room_turn_slot(session)
                     if session.get(SESSION_KEY) is segments:
                         session.pop(SESSION_KEY)
@@ -1275,10 +1286,13 @@ def _run_prompt_submit(
         # _prepare_turn_input owns profile binding for the worker. The context
         # here only gates presentation; do not introduce a second runtime scope.
         from agent.notification_presentation import notification_policy_snapshot
-        with notification_policy_snapshot(agent, "tui", notification_config), notification_turn(agent, muted=muted, session_id=sid):
-            followup = run_body()
-        if followup is not None:
-            _run_post_turn_followups(rid, sid, session, *followup)
+        try:
+            with notification_policy_snapshot(agent, "tui", notification_config), notification_turn(agent, muted=muted, session_id=sid):
+                followup = run_body()
+            if followup is not None:
+                _run_post_turn_followups(rid, sid, session, *followup)
+        finally:
+            _end_turn_followups(session, segments)
     # The handle is resolved BEFORE _sessions_lock: a profile session opens its own SessionDB through the
     # state registry, and _sessions_lock gates every create/close/prompt on this backend.
     with _routing_provenance_db(session) as routing_db, _persistence_for(routing_db) as routing, _sessions_lock:

@@ -348,7 +348,14 @@ def test_review_budget_still_bounded_by_shared_cap(
         cfgmod, "load_config",
         lambda *a, **k: {"kanban": {"review_dispatch": True}},
     )
+    guard_boards = []
+    real_guard = kbd.check_respawn_guard
 
+    def record_guard_board(*args, **kwargs):
+        guard_boards.append(kwargs.get("board"))
+        return real_guard(*args, **kwargs)
+
+    monkeypatch.setattr(kbd, "check_respawn_guard", record_guard_board)
     spawns: list = []
     with kbc.connect() as conn:
         kb.create_task(conn, title="ready-1", assignee="alice")
@@ -356,7 +363,9 @@ def test_review_budget_still_bounded_by_shared_cap(
             _park_in_review(conn, f"review-{i}", "reviewer")
         res = kbd.dispatch_once(
             conn, spawn_fn=_fake_spawn_factory(spawns), max_in_progress=2,
+            board="review-board",
         )
 
     # Budget 2 total across both lanes, reservation notwithstanding.
     assert len(res.spawned) == 2
+    assert guard_boards and set(guard_boards) == {"review-board"}

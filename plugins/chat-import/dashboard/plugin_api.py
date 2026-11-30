@@ -12,6 +12,7 @@ from typing import Any
 from fastapi import APIRouter, File, Header, HTTPException, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 
+from agent.memory_provider import spawn_context_thread
 from hermes_cli.config import get_env_value_prefer_dotenv
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
@@ -172,7 +173,7 @@ async def start_import(body: ImportBody) -> dict[str, Any]:
             "error": None,
         }
 
-    threading.Thread(target=_run_job, args=(job_id, conversations), daemon=True).start()
+    spawn_context_thread(_run_job, name=f"chat-import-{job_id}", args=(job_id, conversations)).start()
     return {"jobId": job_id}
 
 

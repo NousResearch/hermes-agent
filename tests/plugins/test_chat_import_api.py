@@ -14,6 +14,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 from hermes_state import SessionDB
 
 PLUGIN_DIR = Path(__file__).resolve().parents[2] / "plugins" / "chat-import"
@@ -110,6 +111,39 @@ def test_preview_then_import_a_claude_export(client, tmp_path):
         assert db.get_session("conv-1")["title"] == "Greeting Chat"
     finally:
         db.close()
+
+
+def test_import_opens_the_database_of_the_profile_that_started_it(tmp_path, monkeypatch):
+    module = _load("dashboard/plugin_api.py", "hermes_chat_import_profile_test")
+    profile_home = tmp_path / "profiles" / "work"
+    profile_home.mkdir(parents=True)
+    homes = []
+
+    def open_db():
+        homes.append(get_hermes_home())
+        return SessionDB(db_path=tmp_path / "state.db")
+
+    monkeypatch.setattr(module, "_open_db", open_db)
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def bind_profile(request, call_next):
+        token = set_hermes_home_override(profile_home)
+        try:
+            return await call_next(request)
+        finally:
+            reset_hermes_home_override(token)
+
+    app.include_router(module.router, prefix=PREFIX)
+    client = TestClient(app)
+    data = _zip({"conversations.json": CLAUDE_EXPORT})
+    upload_id = client.post(f"{PREFIX}/preview", files=[("files", ("claude.zip", data, "application/zip"))]).json()[
+        "uploadId"]
+
+    job = _wait(client, client.post(f"{PREFIX}/import", json={"uploadId": upload_id}).json()["jobId"])
+
+    assert job["imported"] == ["conv-1", "conv-2"]
+    assert homes == [profile_home]
 
 
 def test_preview_uses_the_claude_manifest_to_pick_the_data_zip(client):

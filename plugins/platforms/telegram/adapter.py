@@ -2511,7 +2511,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 logger.warning("[%s] set_my_commands FAILED for scope %s: %s", self.name, scope_name, scope_err)
         if hidden_count:
             logger.info(
-                "[%s] Telegram menu: %d commands registered, %d hidden (over %d limit). Use /commands for full list.",
+                "[%s] Telegram menu: %d commands registered, %d hidden (over %d limit). Use /help <page> for the full list.",
                 self.name, len(menu_commands), hidden_count, max_commands)
 
     @staticmethod

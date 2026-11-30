@@ -104,11 +104,18 @@ def bind_init_fallback_runtime(agent) -> None:
     from agent.credential_auth_recovery import _entry_for
     _rebind_fallback_credential_pool(agent, agent.provider, agent.model)
     pool, key = getattr(agent, "_credential_pool", None), getattr(agent, "api_key", None)
-    if pool is not None and not (isinstance(key, str) and key and _entry_for(pool, None, key) is not None):
-        logger.warning(
-            "Fallback %s/%s: its credential is not in the %s credential pool, so the pool is not used "
-            "for rotation; add the key to the pool (hermes auth add) or drop the entry's own api_key / key_env.",
-            agent.provider, agent.model, getattr(pool, "provider", "?"))
+    static_key = isinstance(key, str) and bool(key)
+    if pool is not None and not (static_key and _entry_for(pool, None, key) is not None):
+        pool_provider = getattr(pool, "provider", None) or agent.provider
+        if static_key:
+            logger.warning(
+                "Fallback %s/%s: its key is not in the %s credential pool, so that pool is not used for "
+                "rotation. Run `hermes auth add %s` with this key, or remove the fallback entry's own "
+                "api_key / key_env to use the pool's keys.", agent.provider, agent.model, pool_provider, pool_provider)
+        else:
+            logger.warning(
+                "Fallback %s/%s: it authenticates with a per-request token, so the %s credential pool is "
+                "not used for rotation.", agent.provider, agent.model, pool_provider)
         agent._credential_pool = agent._credential_pool_entry_id = None
     agent._use_prompt_caching, agent._use_native_cache_layout = agent._anthropic_prompt_cache_policy()
 

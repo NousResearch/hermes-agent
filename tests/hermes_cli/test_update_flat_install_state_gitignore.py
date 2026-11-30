@@ -72,6 +72,7 @@ FLAT_INSTALL_RUNTIME_STATE = (
     "hooks/on_session_end.sh",
     "cache/banner_snapshot.json",
     "checkpoints/abcd123d/0001.json",
+    "sandboxes/docker/default/workspace/notes.md",
     "pending_messages/telegram.json",
     "plugin-data/example/state.json",
     "kanban/boards/x",

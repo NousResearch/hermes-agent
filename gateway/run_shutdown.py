@@ -180,7 +180,7 @@ def _active_async_delegation_count() -> int:
     """Process-local async delegations that a graceful restart must not amputate. A module
     function, not a mixin method: every stop-path double gets it without a stub."""
     try:
-        from tools.async_delegation import active_count
+        from agent.subagents.background import active_count
         return active_count()
     except Exception:  # health: allow BLE001 -- a count probe on the stop path must never raise
         return 0
@@ -347,7 +347,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         ):
             return True
         def _delegations_active() -> bool:
-            from tools.async_delegation import active_count
+            from agent.subagents.background import active_count
             return active_count() > 0
 
         def _processes_active() -> bool:
@@ -1683,7 +1683,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             return _interrupted
 
         def _interrupt_delegations() -> None:
-            from tools.async_delegation import interrupt_all as _interrupt_async
+            from agent.subagents.background import interrupt_all as _interrupt_async
             _count_step(
                 "Shutdown (%s): interrupted %d background delegation(s)",
                 lambda: _interrupt_async(reason=f"gateway shutdown ({phase})", resumable=True),
@@ -1697,7 +1697,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             cleanup_all_environments()
 
         def _cleanup_browsers() -> None:
-            from tools.browser_session_lifecycle import cleanup_all_browsers
+            from browser.session_lifecycle import cleanup_all_browsers
             cleanup_all_browsers()
 
         _step("cleanup_all_environments", _cleanup_environments)

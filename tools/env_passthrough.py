@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 # Process-wide set of env var names registered by skills for sandbox
 # passthrough. Deliberately NOT a ContextVar: tool dispatch fans each tool
 # call onto a worker whose context is a copy_context() snapshot taken at
-# submit time (tools.thread_context.propagate_context_to_thread), so a
+# submit time (tools.context.propagate_context_to_thread), so a
 # registration made inside one tool's worker (skill_view calling
 # register_env_passthrough) never reaches the submitting thread's context —
 # every subsequent tool (execute_code, terminal) re-snapshots the original

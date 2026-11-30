@@ -103,8 +103,8 @@ if not _loaded_env_paths:
 
 from model_tools import get_toolset_for_tool
 from tools.terminal_tool_lifecycle import cleanup_vm, get_active_env
-from tools.interrupt import set_interrupt as _set_interrupt
-from tools.browser_session_lifecycle import cleanup_browser
+from tools.context import set_interrupt as _set_interrupt
+from browser.session_lifecycle import cleanup_browser
 from tools.connectors.turn import agent_connection_surface, scoped_connection_surface
 
 from agent.memory_provider import is_trivial_prompt
@@ -299,7 +299,7 @@ class AIAgent(
         as both the store and its interface."""
         # Persistence-isolated forks (background review) must not lazily open the canonical state DB —
         # that would re-arm the flush to write the fork's harness turn into the user's real session.
-        from tools.hosted_tool_policy import host_feature_enabled
+        from tools.context import host_feature_enabled
         if getattr(self, "_persist_disabled", False) or not host_feature_enabled("session_recall"):
             return None  # hosted: the profile's state.db is not the agent's recall store
         if self._session_db is not None:
@@ -795,7 +795,7 @@ class AIAgent(
         (/refine, with or without focus) is user-initiated: it bypasses the automatic-only delegate,
         ``enabled`` and idle-defer gates (#87250: ``enabled: false`` stops only automatic forks).
         """
-        from tools.hosted_tool_policy import host_feature_enabled
+        from tools.context import host_feature_enabled
         if not host_feature_enabled("background_review"):
             return  # hosted: the review fork writes the profile's memory and skills on this host
         # Automatic-review gates run at enqueue/spawn time; the idle dispatcher re-checks `enabled` at dispatch time.
@@ -837,7 +837,7 @@ class AIAgent(
         from agent.background_review import (
             finish_background_review_run, prepare_background_review_run, spawn_background_review_thread,
         )
-        from tools.thread_context import propagate_context_to_thread
+        from tools.context import propagate_context_to_thread
 
         review_run = prepare_background_review_run(self)
         if review_run is None:
@@ -1237,7 +1237,7 @@ class AIAgent(
     def _cap_delegate_task_calls(tool_calls: list) -> list:
         """Cap delegate_task calls in one turn at max_concurrent_children (non-delegate calls all kept);
         returns the original list when nothing was truncated."""
-        from tools.delegate_tool import _get_max_concurrent_children
+        from agent.subagents.spawn import _get_max_concurrent_children
         max_children = _get_max_concurrent_children()
         delegate_count = sum(1 for tc in tool_calls if tc.function.name == "delegate_task")
         if delegate_count <= max_children:
@@ -1397,7 +1397,8 @@ class AIAgent(
 
     def _dispatch_delegate_task(self, function_args: dict) -> str:
         """Single call site for delegate_task dispatch; new DELEGATE_TASK_SCHEMA fields are added only here."""
-        from tools.delegate_tool import _strip_model_hidden_task_fields, delegate_task as _delegate_task
+        from tools.delegate_task_tool import _strip_model_hidden_task_fields
+        from agent.subagents.spawn import delegate_task as _delegate_task
         # Top-level MODEL delegations run in the background (handle returned, results re-enter as messages),
         # unless the session's delegate_task is the joined variant (one-shot, delegation.gateway_mode inline).
         # An ORCHESTRATOR SUBAGENT (depth > 0) stays synchronous — it needs results in-turn and owns no gateway

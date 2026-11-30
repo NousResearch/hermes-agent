@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from tools.tool_output_limits import _coerce_int, _coerce_positive_int
+from tools.results import _coerce_int, _coerce_positive_int
 
 logger = logging.getLogger(__name__)
 

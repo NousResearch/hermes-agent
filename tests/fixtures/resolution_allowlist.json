@@ -425,7 +425,7 @@
     "kind": "bare_which"
   },
   {
-    "path": "tools/browser_lightpanda.py",
+    "path": "browser/lightpanda.py",
     "symbol": "find_lightpanda_binary",
     "kind": "bare_which"
   },
@@ -490,17 +490,17 @@
     "kind": "bare_which"
   },
   {
-    "path": "tools/process_registry.py",
+    "path": "gateway/systemd_scope.py",
     "symbol": "_build_systemd_scope_argv",
     "kind": "bare_which"
   },
   {
-    "path": "tools/process_registry.py",
+    "path": "gateway/systemd_scope.py",
     "symbol": "_stop_systemd_unit",
     "kind": "bare_which"
   },
   {
-    "path": "tools/process_registry.py",
+    "path": "gateway/systemd_scope.py",
     "symbol": "_systemd_run_user_scope_available",
     "kind": "bare_which"
   },
@@ -515,27 +515,27 @@
     "kind": "bare_which"
   },
   {
-    "path": "tools/transcription_audio.py",
+    "path": "speech/transcription/audio.py",
     "symbol": "_convert_caf_to_wav",
     "kind": "bare_which"
   },
   {
-    "path": "tools/transcription_audio.py",
+    "path": "speech/transcription/audio.py",
     "symbol": "_find_binary",
     "kind": "bare_which"
   },
   {
-    "path": "tools/tts_tool_delivery.py",
+    "path": "speech/synthesis/delivery.py",
     "symbol": "_concat_audio_files",
     "kind": "bare_which"
   },
   {
-    "path": "tools/tts_tool_delivery.py",
+    "path": "speech/synthesis/delivery.py",
     "symbol": "_finalize_wav_output",
     "kind": "bare_which"
   },
   {
-    "path": "tools/tts_tool_delivery.py",
+    "path": "speech/synthesis/delivery.py",
     "symbol": "_write_wav_bytes_as",
     "kind": "bare_which"
   },
@@ -580,7 +580,7 @@
     "kind": "known_path_table"
   },
   {
-    "path": "tools/bot_desktop/browser.py",
+    "path": "browser/desktop_profile.py",
     "symbol": "_system_executable",
     "kind": "bare_which"
   },

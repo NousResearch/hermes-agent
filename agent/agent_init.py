@@ -589,7 +589,7 @@ def _init_prompt_cache_config(agent):
     if ttl in ("5m", "1h"):  # a tuple: an unhashable YAML value (a list) must not raise here
         agent._cache_ttl = ttl
     elif ttl == AUTO_CACHE_TTL and not getattr(agent, "side_agent", False):
-        # From the session's source (delegate_tool clamps children to 5m; a side agent keeps 5m); a 1h
+        # From the session's source (agent/subagents/spawn.py clamps children to 5m; a side agent keeps 5m); a 1h
         # choice starts on 5m and upgrades once its 5m entry first expires (prompt_cache_lifecycle.tier).
         agent._cache_ttl = auto_start_cache_ttl(agent)
     elif cache_ttl_means_disabled(ttl):
@@ -963,7 +963,7 @@ _HOST_DEFAULT_HEADERS: list[tuple[str, Callable[[Any, str], dict[str, str]]]] = 
     ("api.kimi.com", lambda _k, _b: {"User-Agent": "claude-code/0.1.0"}),
     ("portal.qwen.ai", _lazy_headers("agent.client_lifecycle", "_qwen_portal_headers")),
     ("chatgpt.com", _lazy_headers("agent.codex_headers", "codex_cloudflare_headers", pass_key=True)),
-    ("x.ai", _lazy_headers("tools.xai_http", "hermes_xai_default_headers")),
+    ("x.ai", _lazy_headers("agent.client_lifecycle", "xai_default_headers")),
 ]
 
 
@@ -1144,7 +1144,7 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
     agent._turns_since_memory = 0
     agent._iters_since_skill = 0
     from agent.safe_worker_policy import safe_worker_enabled
-    from tools.hosted_tool_policy import host_feature_enabled
+    from tools.context import host_feature_enabled
     if safe_worker_enabled() or not host_feature_enabled("builtin_memory"):  # hosted: not the agent's memory
         agent._memory_manager = None
         return

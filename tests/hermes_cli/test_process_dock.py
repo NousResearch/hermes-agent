@@ -17,7 +17,7 @@ def _wait(predicate, timeout=5.0):
 def test_dock_paints_processes_under_agents_and_retires_finished_rows(monkeypatch):
     from hermes_cli import cli_process_dock
     from hermes_cli.cli_subagent_monitor import SubagentMonitor
-    from tools import delegate_tool_registry as registry
+    from agent.subagents import registry
     from tools.process_registry import process_registry
 
     monkeypatch.setattr(registry, '_active_subagents', {})

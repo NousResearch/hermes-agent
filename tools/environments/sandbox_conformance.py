@@ -496,7 +496,7 @@ def check_oversized_results_stay_in_sandbox(provider: RecordingSandboxProvider, 
     """An oversized tool result of A is written straight into A's sandbox (never this host's
     spillover directory, never another agent's sandbox), under a name carrying A's identity; with no
     sandbox of its own it is truncated inline instead."""
-    from tools.tool_result_storage import get_spillover_dir, maybe_persist_tool_result
+    from tools.results import get_spillover_dir, maybe_persist_tool_result
     secret = f"RESULT-{_marker(a)}"
     spill = get_spillover_dir()
     before = set(spill.iterdir()) if spill.is_dir() else set()
@@ -561,11 +561,11 @@ def check_media_never_read_on_host(provider: RecordingSandboxProvider, a: Scope,
 
 
 def check_host_tools_refused(provider: RecordingSandboxProvider, a: Scope, b: Scope) -> None:
-    """Deny by default: every registered tool off ``tools.hosted_tool_policy.HOSTED_TOOL_ALLOWLIST``
+    """Deny by default: every registered tool off ``tools.context.HOSTED_TOOL_ALLOWLIST``
     (memory, recall, browser, web, vision, MCP, connectors, skills, cron, delegation, ... and any tool
     added later) is refused under a hosted scope before its handler runs, and still reaches its
     handler with no scope bound."""
-    from tools.hosted_tool_policy import HOSTED_TOOL_ALLOWLIST
+    from tools.context import HOSTED_TOOL_ALLOWLIST
     from tools.registry import registry
     names = sorted(n for n in registry.get_all_tool_names() if n not in HOSTED_TOOL_ALLOWLIST)
     assert names, "no host tool is registered to check"

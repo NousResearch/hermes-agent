@@ -187,7 +187,7 @@ def test_delegated_child_shares_its_parents_persistent_workspace_container(home,
     keys = {}
     for sid, ws in (('local-a', ws1), ('local-b', ws2)):
         with _turn(_policy(home, ws, persistent=True), sid):
-            register_container_alias(f'{sid}-child', sid)  # delegate_tool_child_run.seed_workspace
+            register_container_alias(f'{sid}-child', sid)  # child_run.seed_workspace
             keys[sid] = (_plan(sid)[0], _plan(f'{sid}-child')[0])
     assert keys['local-a'][1] == keys['local-a'][0]
     assert keys['local-b'][1] == keys['local-b'][0]

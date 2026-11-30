@@ -566,10 +566,12 @@ def _is_routed_home(target_home: str | Path) -> bool:
 
     Same launch-home identity as ``agent.secret_scope.serves_routed_profile()``: under a host that
     mirrors the served profile into ``HERMES_HOME``, the live env var names the served home and the
-    launch residue would never be stripped from that profile's child env."""
-    from hermes_constants import get_routing_process_hermes_home
+    launch residue would never be stripped from that profile's child env. Compares through
+    ``hermes_home_key`` like ``secret_scope._is_process_home`` (one identity seam, one cache, no
+    per-call ``Path.resolve()``; #145022)."""
+    from hermes_constants import get_routing_process_hermes_home, hermes_home_key
     try:
-        return Path(target_home).resolve() != get_routing_process_hermes_home().resolve()
+        return hermes_home_key(target_home) != hermes_home_key(get_routing_process_hermes_home())
     except OSError:
         return True
 
@@ -920,7 +922,8 @@ def _make_run_env(env: dict) -> dict:
 # configured HERMES_HOME spelling (possibly a junction to another drive).
 _hermes_repo_root: Path = Path(project_root_str())
 _hermes_repo_root_aliases: tuple[Path, ...] = _build_hermes_repo_root_aliases(
-    _hermes_repo_root, Path(__file__).absolute().parents[2], get_process_hermes_home())
+    # The repo root as this file's own path spells it: one parent per dot in the module name.
+    _hermes_repo_root, Path(__file__).absolute().parents[__name__.count(".")], get_process_hermes_home())
 _in_venv: bool = (getattr(sys, "base_prefix", sys.prefix) != sys.prefix
                   or hasattr(sys, "real_prefix"))  # real_prefix: virtualenv<20
 _hermes_site_packages: list[Path] | None = None  # lazily cached by local_pythonpath

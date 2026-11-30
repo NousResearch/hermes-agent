@@ -160,8 +160,8 @@ def _apply_output_transform_hook(command, output, returncode, task_id, env_type)
 
 
 def _truncate_head_tail(output: str) -> str:
-    from tools.tool_output_limits import get_max_bytes
-    from tools.tool_output_truncate import truncate_head_tail
+    from tools.results import get_max_bytes
+    from tools.results import truncate_head_tail
     return truncate_head_tail(output, get_max_bytes())
 
 

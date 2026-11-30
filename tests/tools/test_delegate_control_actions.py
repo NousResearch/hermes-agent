@@ -13,7 +13,7 @@ import weakref
 
 import pytest
 
-from tools.delegate_tool import (
+from agent.subagents.spawn import (
     _handle_control_action,
     _is_descendant_of,
     _owns_subagent_record,
@@ -176,7 +176,7 @@ def test_steer_closed_acceptance_is_refused():
 
 
 def test_stop_interrupts_owned_child(monkeypatch):
-    import tools.delegate_tool_registry as dt
+    import agent.subagents.registry as dt
 
     parent = _StubParent()
     child = _StubChild(parent)
@@ -196,7 +196,7 @@ def test_stop_interrupts_owned_child(monkeypatch):
 
 
 def test_stop_foreign_child_is_refused(monkeypatch):
-    import tools.delegate_tool_registry as dt
+    import agent.subagents.registry as dt
 
     parent = _StubParent()
     foreign = _StubChild(_StubParent())
@@ -223,7 +223,7 @@ def test_stop_foreign_child_is_refused(monkeypatch):
 
 
 def test_delegate_task_control_action_bypasses_spawn_pause():
-    from tools.delegate_tool import set_spawn_paused
+    from agent.subagents.spawn import set_spawn_paused
 
     parent = _StubParent()
     set_spawn_paused(True)
@@ -680,7 +680,7 @@ def test_attribution_line_uses_owner_task_id(monkeypatch):
     when task_id is a collapsed container key (surface flag on)."""
     import hermes_cli.config as _cfg
     from tools.process_registry import ProcessRegistry
-    from tools.process_registry_notifications import format_process_notification
+    from agent.completion_notices.rendering import format_process_notification
 
     monkeypatch.setattr(
         _cfg,
@@ -708,7 +708,7 @@ def test_attribution_line_uses_owner_task_id(monkeypatch):
 
 
 def test_completion_notification_trims_subagent_output_wall():
-    from tools.process_registry_notifications import format_process_notification
+    from agent.completion_notices.rendering import format_process_notification
 
     parent = _StubParentWithSession("sess-attr-4")
     child = _StubChild(parent)

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from hermes_cli.active_sessions import _FileLock
+from tools.context import run_async
 
 log = logging.getLogger(__name__)
 
@@ -109,8 +110,7 @@ def _authority_rpc(home, method, params):
             return asyncio.run(request())
         # A gateway-hosted tool call runs on a thread with a live loop, where asyncio.run() raises
         # before anything is dialed (#139303).
-        from model_tools import _run_async
-        return _run_async(request())
+        return run_async(request())
     except Exception as exc:
         if not rpc_started:
             raise PreDialError(str(exc)) from exc

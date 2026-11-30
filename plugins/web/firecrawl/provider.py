@@ -15,7 +15,7 @@ import httpx
 from plugins.web._common import BaseWebSearchProvider, keyless_extract, keyless_search, search_fail, search_ok, setup_schema, with_origin_status
 from tools import managed_tool_gateway as _gateway
 from tools import tool_backend_helpers as _backend_helpers
-from tools.url_safety import is_safe_url
+from utils.url_safety import is_safe_url
 # Module-level (cheap import) so tests can monkeypatch the policy gate on this module.
 from tools.website_policy import check_website_access
 

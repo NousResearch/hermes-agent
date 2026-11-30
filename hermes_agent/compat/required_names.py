@@ -148,6 +148,7 @@ REQUIRED_NAMES: dict[str, str] = {
     "tools.mcp_tool_discovery": "module",  # v0.21.6..v0.23.5: acp_adapter/server.py:477@v0.23.5
     "tools.plugin_guard": "module",  # v0.21.6..v0.23.1: hermes_cli/plugins_cmd.py:209@v0.23.1
     "tools.tts_streaming": "module",  # v0.21.6..v0.23.5: tui_gateway/prompt_turn.py:747@v0.23.5
+    "tools.url_safety": "module",  # plugins: hermes_cli/data/plugin_api.json:170
     "toolsets": "module",  # v0.22.7..v0.23.0: fresh-process import, hermes_cli/update_cmd_validation.py:10
     "hermes_cli/_launchers.py": "by-path",  # v0.21.6..v0.23.0: scripts/install.ps1:1393
     "hermes_cli/_update_takeover.py": "by-path",  # v0.21.6..v0.23.0: hermes_cli/_old_updater.py:137@v0.23.0

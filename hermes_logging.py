@@ -336,7 +336,8 @@ COMPONENT_PREFIXES = {
     "agent": ("agent", "run_agent", "model_tools", "batch_runner"),
     # ``browser``: the browser sessions, launcher and CDP supervisor that left ``tools/`` keep their component.
     # ``speech``: the voice and speech modules left ``tools/`` and stay under this component.
-    "tools": ("tools", "browser", "speech"),
+    # ``utils.url_safety``: the SSRF guard left ``tools/``; its "Blocked request" lines stay under this component.
+    "tools": ("tools", "browser", "speech", "utils.url_safety"),
     "cli": ("hermes_cli", "cli"),
     "cron": ("cron",),
     "gui": ("hermes_cli.web_server", "hermes_cli.pty_bridge", "hermes_cli.desktop", "tui_gateway", "uvicorn"),

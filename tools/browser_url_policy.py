@@ -15,7 +15,7 @@ import socket
 import urllib.parse
 from typing import Callable, Optional
 
-from tools.url_safety import (
+from utils.url_safety import (
     _BLOCKED_HOSTNAMES,
     _authority_ambiguity,
     _is_always_blocked_ip,

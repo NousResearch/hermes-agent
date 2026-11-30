@@ -419,6 +419,42 @@ async def test_disconnect_detaches_bot_task_that_ignores_cancel(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_cancelled_disconnect_still_closes_client_and_releases_lock(monkeypatch):
+    """Cancelling disconnect() during the bounded bot-task wait (reconnect watcher cancel, gateway
+    disconnect deadline) still closes the client and frees the token lock, then propagates."""
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="test-token"))
+    released = []
+    monkeypatch.setattr(adapter, "_release_platform_lock", lambda: released.append(True))
+    release, in_bounded_wait = asyncio.Event(), asyncio.Event()
+
+    async def _wedged_client_start():
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            in_bounded_wait.set()  # disconnect() cancelled us and is now in the bounded wait
+            await release.wait()
+
+    wedged = asyncio.create_task(_wedged_client_start())
+    await asyncio.sleep(0)
+    client = AsyncMock()
+    adapter._bot_task, adapter._client, adapter._running = wedged, client, True
+    adapter._post_connect_task = None
+    adapter._voice_clients = {}
+    teardown = asyncio.ensure_future(adapter.disconnect())
+    try:
+        await asyncio.wait_for(in_bounded_wait.wait(), timeout=2.0)
+        teardown.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await teardown
+        client.close.assert_awaited_once()
+        assert released == [True]
+        assert adapter._running is False and adapter._client is None
+    finally:
+        release.set()
+        await asyncio.gather(wedged, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_safe_sync_slash_commands_only_mutates_diffs():
     desired_same = {
         "name": "status",

@@ -1483,6 +1483,17 @@ class TestActiveAgentsTurnBoundaryWrite:
 
         assert status.read_runtime_status()["desired_state"] == "stopped"
 
+    def test_status_writes_never_add_back_a_desired_state_the_file_no_longer_has(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        state = tmp_path / "gateway_state.json"
+        state.write_text(json.dumps({"gateway_state": "running", "desired_state": "running"}), encoding="utf-8")
+        status.write_runtime_status(gateway_state="running")
+        state.write_text(json.dumps({"gateway_state": "running"}), encoding="utf-8")
+
+        status.write_runtime_status(gateway_state="stopped")
+
+        assert "desired_state" not in status.read_runtime_status()
+
 
 class TestGatewayBusyDerivation:
     """Pure contract for derive_gateway_busy / derive_gateway_drainable — the

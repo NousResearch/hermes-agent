@@ -43,7 +43,9 @@ def _gateway_launch(cli):
     """This run's explicit launch flags as gateway ``session.create`` policy (main handed them to AIAgent)."""
     explicit_model = getattr(cli, "_explicit_model_override", False)
     provider = getattr(cli, "_explicit_provider", None)
-    explicit_provider = provider not in {None, "", "auto"}
+    # A `--provider` without `-m` picks the route of a NEW session (with the model it resolved to).
+    # On a resume the session's frozen route stands, and only a typed -m is checked against it.
+    explicit_provider = provider not in {None, "", "auto"} and (explicit_model or not getattr(cli, "_resumed", False))
     return {"model": cli.model if explicit_model or explicit_provider else None,
             "provider": provider if explicit_provider else None,
             "api_key": getattr(cli, "_explicit_api_key", None),

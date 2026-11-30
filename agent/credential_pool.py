@@ -1252,11 +1252,11 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             # peer blanked mid-write): adopting it would replace a usable credential with nothing.
             if not is_xai and not (stored.access_token or "").strip() and not (stored.refresh_token or "").strip():
                 return entry
-            if (stored.access_token, stored.refresh_token) != (entry.access_token, entry.refresh_token) or (
-                    stored.last_status == STATUS_DEAD != entry.last_status):  # a peer's DEAD verdict, tokens unchanged
+            tokens_changed = (stored.access_token, stored.refresh_token) != (entry.access_token, entry.refresh_token)
+            if tokens_changed or stored.last_status == STATUS_DEAD != entry.last_status:
                 logger.debug(
-                    "Pool entry %s: adopting %s OAuth tokens rotated by another pool instance",
-                    entry.id, display,
+                    "Pool entry %s: adopting the %s row %s by another pool instance",
+                    entry.id, display, "rotated" if tokens_changed else "marked DEAD",
                 )
                 self._replace_entry(entry, stored)
                 return stored
@@ -1481,8 +1481,12 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             with self._claude_code_credentials_lock() if claude_code else contextlib.nullcontext():
                 if claude_code:
                     synced = self._sync_anthropic_entry_from_credentials_file(synced)
-                if (self._replaces_failed_key(synced, failed_key) if failed_key else synced.refresh_token
-                        != entry.refresh_token or not claude_code and synced.access_token != entry.access_token):
+                if failed_key:
+                    adopt = self._replaces_failed_key(synced, failed_key)
+                else:  # claude_code: only a new grant counts; a pool-owned row also counts a new bearer
+                    adopt = synced.refresh_token != entry.refresh_token or (
+                        not claude_code and synced.access_token != entry.access_token)
+                if adopt:
                     return synced
                 return self._refresh_entry_impl(synced, force=force) if allow_post else None
 

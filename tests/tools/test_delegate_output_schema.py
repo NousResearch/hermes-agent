@@ -16,8 +16,8 @@ import json
 import threading
 from unittest.mock import MagicMock, patch
 
+from tools.delegate_task_tool import DELEGATE_TASK_SCHEMA
 from tools.delegate_tool import (
-    DELEGATE_TASK_SCHEMA,
     _run_single_child,
     delegate_task,
 )

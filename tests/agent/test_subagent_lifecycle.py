@@ -350,7 +350,7 @@ def test_plugin_toolsets_are_known_toolsets(lifecycle, monkeypatch):
 def test_provider_is_plugin_facing_only():
     """``provider`` lives on the plugin request; no model-facing delegate_task field can carry a route."""
     import dataclasses
-    from tools.delegate_tool import DELEGATE_TASK_SCHEMA
+    from tools.delegate_task_tool import DELEGATE_TASK_SCHEMA
 
     assert "provider" in {field.name for field in dataclasses.fields(SubagentLaunchRequest)}
     props = DELEGATE_TASK_SCHEMA["parameters"]["properties"]

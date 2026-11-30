@@ -69,5 +69,43 @@ try {
         -ReadInfo { param($fullName) [pscustomobject]@{ Uri=[uri]'https://cdn.example/feed.appinstaller'; OnLaunch=$false; HoursBetweenUpdateChecks=0 } } `
         -ApplyPause { param($family, $uri) throw 'Must not pause when OnLaunch is already false' }
     if (-not $noOnLaunch -or $noOnLaunch.pausedForSmoke) { throw 'Expected OnLaunch=false package to stay unpaused' }
+    # Exercise the default ApplyPause path against a stubbed Set-AppxPackageAutoUpdateSettings
+    # so both call order and arguments are pinned by the test suite.
+    $cmdletCalls = New-Object Collections.ArrayList
+    function Set-AppxPackageAutoUpdateSettings {
+        [CmdletBinding()]
+        param(
+            [string]$PackageFamilyName,
+            [string]$AppInstallerUri = $null,
+            [switch]$ClearPreviousSettings,
+            [Nullable[bool]]$CheckOnLaunch = $null,
+            [switch]$PauseUpdates,
+            [Nullable[int]]$HoursToPause = $null
+        )
+        [void]$cmdletCalls.Add([pscustomobject]@{
+            family = $PackageFamilyName
+            uri = $AppInstallerUri
+            clear = [bool]$ClearPreviousSettings
+            checkOnLaunch = $CheckOnLaunch
+            pause = [bool]$PauseUpdates
+            hoursToPause = $HoursToPause
+        })
+    }
+    try {
+        $defaultBound = Suspend-SmokeAppInstallerOnLaunch 'Fixture.Hermes_abc' 'Fixture.Hermes_1.2.3.0_x64__abc' `
+            -ReadInfo { param($fullName) [pscustomobject]@{ Uri=[uri]'https://cdn.example/releases/win32/canary/canary.appinstaller'; OnLaunch=$true; HoursBetweenUpdateChecks=12 } }
+        if (-not $defaultBound -or -not $defaultBound.pausedForSmoke) { throw 'Expected default ApplyPause to pause OnLaunch' }
+        if ($cmdletCalls.Count -ne 2) { throw "Expected 2 Set-AppxPackageAutoUpdateSettings calls, got $($cmdletCalls.Count)" }
+        if ($cmdletCalls[0].family -cne 'Fixture.Hermes_abc' -or
+            $cmdletCalls[0].uri -cne 'https://cdn.example/releases/win32/canary/canary.appinstaller' -or
+            -not $cmdletCalls[0].clear -or $cmdletCalls[0].checkOnLaunch -ne $false -or $cmdletCalls[0].pause) {
+            throw 'First Set-AppxPackageAutoUpdateSettings call must clear settings and set CheckOnLaunch=$false'
+        }
+        if ($cmdletCalls[1].family -cne 'Fixture.Hermes_abc' -or -not $cmdletCalls[1].pause -or $cmdletCalls[1].hoursToPause -ne 24) {
+            throw 'Second Set-AppxPackageAutoUpdateSettings call must pause updates for 24 hours'
+        }
+    } finally {
+        Remove-Item Function:\Set-AppxPackageAutoUpdateSettings -ErrorAction SilentlyContinue
+    }
     Write-Output 'PASS: MSIX identity/executable and MSIXBUNDLE native-slice admission'
 } finally { Remove-Item -LiteralPath $temp -Recurse -Force }

@@ -33,9 +33,11 @@ _REASONING_STALE_TIMEOUT_FLOORS: dict[int, tuple[str, ...]] = {
         # Mythos-class named models (claude-fable-5, claude-mythos-5): 1M ctx + 128K output, a heavier
         # thinking phase than the numbered line — otherwise the stale detector trips the circuit breaker.
         "claude-fable", "claude-mythos",
-        # Gemini 4 (gemini-4-argon): thinks longer than 3.x, and a long-decode turn re-prefills the
-        # whole output so far at every hop before the next token arrives.
-        "gemini-4",
+        # Gemini Pro & Gemini 4 thinking lines: streamGenerateContent buffers functionCall parts until
+        # the full JSON arguments finish generating (OpenAI-compat gateways emit no incremental tool_calls
+        # chunks in the gap), producing 240-400s+ silent windows after early thought summaries; Gemini 4
+        # also re-prefills the whole output so far at every hop on long decodes.
+        "gemini-2.5-pro", "gemini-3-pro", "gemini-3.1-pro", "gemini-4",
     ),
     300: (
         "nemotron-3-nano", "nemotron-3.5-lightning", "qwq-32b", "o3-mini", "o4-mini",
@@ -48,6 +50,9 @@ _REASONING_STALE_TIMEOUT_FLOORS: dict[int, tuple[str, ...]] = {
         # MiniMax M2.x (m2.5/m2.7): reasoning_content before first content token; 240s
         # mid-think stalls observed (#62353).
         "minimax-m2",
+        # Gemini 3 non-Pro variants (gemini-3-flash, gemini-3.5..3.8-flash, -flash-lite): all 3.x models
+        # steer thinking via thinkingLevel and buffer functionCall JSON; Pro slugs above win longest-first.
+        "gemini-3",
     ),
     # Anthropic Claude 4.x+ thinking variants (anchored so 3.x never matches).
     240: ("claude-opus-4", "claude-opus-5"),

@@ -470,3 +470,98 @@ def test_login_reuses_existing_credentials_without_device_flow(monkeypatch):
                         lambda **k: device_called.append(1) or {})
     _login_qwen_subscription(SimpleNamespace(timeout=30.0, no_browser=True), None, force_new_login=False)
     assert device_called == []
+
+
+# ---------------------------------------------------------------------------
+# Picker identity and provider-owned catalog seams
+# ---------------------------------------------------------------------------
+
+class _CatalogResp:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._payload
+
+
+def test_picker_label_override_beats_models_dev_name(monkeypatch):
+    # The picker row is named by get_label; the models.dev catalog calls the vendor
+    # "Alibaba", which must not stand in for the subscription login's own identity.
+    import hermes_cli.providers as prov
+    monkeypatch.setattr(prov, "_models_dev_info", lambda canonical, allow_network=True: SimpleNamespace(
+        env=["DASHSCOPE_API_KEY"], name="Alibaba", api="https://dashscope.aliyuncs.com/compatible-mode/v1", doc=""))
+    assert prov.get_label("qwen-subscription") == "Qwen Plus (Qwen CLI login)"
+
+
+def test_profile_catalog_seams():
+    from providers import get_provider_profile
+    prof = get_provider_profile("qwen-subscription")
+    assert prof is not None
+    assert callable(prof.picker_catalog)
+    assert prof.fallback_models == ("qwen4-max", "qwen3.8-max", "qwen3.8-flash")
+    assert prof.static_models == prof.fallback_models
+    assert prof.catalog_credential_files == ("~/.qwen/subscription_credentials.json",)
+
+
+def test_static_catalog_row_registered():
+    from hermes_cli import models
+    assert models.static_catalog("qwen-subscription") == ["qwen4-max", "qwen3.8-max", "qwen3.8-flash"]
+
+
+def test_picker_catalog_live_ids(sub_path, monkeypatch):
+    _write_creds(sub_path.parent.parent)
+    monkeypatch.delenv("HERMES_QWEN_SUBSCRIPTION_BASE_URL", raising=False)
+    from providers import get_provider_profile
+    prof = get_provider_profile("qwen-subscription")
+    seen = {}
+
+    def fake_get(url, *, headers=None, timeout=None, **kw):
+        seen["url"] = url
+        seen["headers"] = headers
+        return _CatalogResp({"data": [{"id": "qwen4-max"}, {"id": "qwen3.8-max"}, {"id": "qwen3.8-flash"}]})
+
+    monkeypatch.setattr("httpx.get", fake_get)
+    assert prof.picker_catalog(False) == ["qwen4-max", "qwen3.8-max", "qwen3.8-flash"]
+    assert seen["url"] == QWEN_SUBSCRIPTION_BASE_URL.rstrip("/") + "/models"
+    assert seen["headers"]["Authorization"].startswith("Bearer ")
+
+
+def test_picker_catalog_force_refresh_passthrough(sub_path, monkeypatch):
+    import hermes_cli.auth_qwen_subscription as aqs
+    from providers import get_provider_profile
+    prof = get_provider_profile("qwen-subscription")
+    calls = []
+
+    def fake_resolve(**kw):
+        calls.append(kw)
+        return {"base_url": QWEN_SUBSCRIPTION_BASE_URL, "api_key": "at"}
+
+    monkeypatch.setattr(aqs, "resolve_qwen_subscription_runtime_credentials", fake_resolve)
+    monkeypatch.setattr("httpx.get", lambda *a, **k: _CatalogResp({"data": [{"id": "qwen4-max"}]}))
+    assert prof.picker_catalog(True) == ["qwen4-max"]
+    assert calls == [{"force_refresh": True}]
+
+
+def test_picker_catalog_probe_failure_uses_cli_cache(sub_path, monkeypatch):
+    _write_creds(sub_path.parent.parent)  # CLI-cached models: ["qwen4-max"]
+    from providers import get_provider_profile
+    prof = get_provider_profile("qwen-subscription")
+
+    def boom(*a, **k):
+        import httpx
+        raise httpx.ConnectError("synthetic transport failure")
+
+    monkeypatch.setattr("httpx.get", boom)
+    assert prof.picker_catalog(False) == ["qwen4-max"]
+
+
+def test_picker_catalog_signed_out_falls_through_to_curated(sub_path):
+    # No CLI login: the hook declines (None) and the generic path serves fallback_models.
+    from providers import get_provider_profile
+    from hermes_cli import models
+    prof = get_provider_profile("qwen-subscription")
+    assert prof.picker_catalog(False) is None
+    assert models.provider_model_ids("qwen-subscription") == ["qwen4-max", "qwen3.8-max", "qwen3.8-flash"]

@@ -3848,8 +3848,6 @@ def _run_external_worker_payload(payload_path: Path, ack_path: Path) -> bool:
                     execution_id,
                 )
                 return False
-            if not adopt_worker_fire_claim(job, execution_id):  # liveness follows the worker
-                return False
             try:
                 ack_path.parent.mkdir(parents=True, exist_ok=True)
                 # Write-to-temp + atomic rename: an in-place write let O_CREAT expose an empty
@@ -3871,6 +3869,9 @@ def _run_external_worker_payload(payload_path: Path, ack_path: Path) -> bool:
                     "Cron external worker could not publish ready acknowledgement for %s",
                     execution_id,
                 )
+                return False
+            # After the ack: a refusal settles the row, and the acknowledged waiter sees it finished.
+            if not adopt_worker_fire_claim(job, execution_id):  # liveness follows the worker
                 return False
             old_external_execution = os.environ.get("_HERMES_CRON_EXTERNAL_WORKER")
             os.environ["_HERMES_CRON_EXTERNAL_WORKER"] = execution_id

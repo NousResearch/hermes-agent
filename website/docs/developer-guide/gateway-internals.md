@@ -117,6 +117,60 @@ Text-only submissions keep the `{text}` payload and fingerprint. The ACP transpo
 agent uses this for image, image resource-link and embedded-image prompt blocks;
 Ink and Desktop still attach through the legacy `image.attach`/`file.attach` RPCs.
 
+## Webhook route move storage contract
+
+`RoutingRepository.move_settled_webhook_route` moves one open, uncompressed
+webhook session to an unoccupied Discord thread in one SQLite transaction.
+The current authority must own the completed admission and its generation.
+The transaction checks the durable signed opt-in, the reserved Home parent
+against the admitted destination and the requested thread's parent, and the
+confirmed Discord thread ID against the destination's canonical shared thread
+key in the webhook session's profile namespace. The move preserves
+transcript rows and fences legacy imports of the origin. The route cache and
+save locks cover the move and cache replacement. Older snapshots fold in the
+new entry through the fast-save generation and the durable origin fence
+removes the old entry.
+
+The settled reply path reloads dynamic routes and checks the exact retained
+route, active webhook authority, configured Home and native Discord adapter
+before creation, before binding, and before initial publication. Dynamic
+handoffs require a readable, valid current route at each check. The retained
+route digest includes the explicit single-family signature pin and effective
+secret. The pin selects verification before the gateway derives signed delivery
+identity, and a pin change invalidates retained delivery.
+Successful blank replies and silence markers close as `webhook_handoff_silent`
+without taking the external reservation. A definitive
+pre-create refusal closes the webhook with `webhook_handoff_refused` and no
+reservation. Startup can close unattempted settlements from older epochs
+when their routes still authorize recovery. Compression, branched lineage,
+and split routing and session stores are refused before requesting creation.
+
+For local reconciliation, inspect the settled admission result through
+`admissions.settled_result` while the admission result is retained. The `webhook_thread_attempt` field is the reserved
+Home channel ID. The `webhook_handoff` field records only the following progress
+states and, once known, the confirmed Discord thread ID.
+
+| State | Meaning |
+| --- | --- |
+| `creation_unknown` | The creation slot was consumed. A POST may have reached Discord. |
+| `created` | Discord returned the thread ID. The route was never bound. |
+| `bound` | The route moved. Initial publication was never reserved. |
+| `publish_unknown` | The one-message publication slot was consumed. Discord may have accepted the text. |
+| `published` | Discord confirmed the initial message. |
+
+An older prototype reservation with only `webhook_thread_attempt` is treated as
+uncertain. Discord HTTP rejections after reservation are also kept as
+`creation_unknown`; the reservation alone does not establish whether a
+thread exists. The earlier prototype used different deduplication keys for handoff
+receipts. Those keys are not migrated, so do not replay deliveries from a
+prototype ledger into this implementation. The progress fields store no reply
+text or credentials. No boot or duplicate path creates, binds, or publishes on
+behalf of an existing reservation. There is no automatic orphan cleanup, resend,
+or operator replay command. If Discord created a thread without a retained ID,
+reconciliation requires checking Discord through the configured Home's trusted
+administrators. Revocation stops the remaining handoff steps. A route already
+bound to Discord remains bound and uses ordinary Discord authorization.
+
 ## Native admission startup recovery
 
 Ordinary gateway startup recovers accepted native inputs after adapter connection,

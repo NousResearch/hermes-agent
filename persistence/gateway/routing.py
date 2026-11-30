@@ -247,6 +247,32 @@ class RoutingRepository(Protocol):
         """Replace ``routing_scope``'s whole index with ``entries`` in one write (keys absent from ``entries`` go; other routing scopes are untouched). Pairs with an empty key or entry are dropped; retired routes are skipped, and their keys are returned so the sessions.json mirror leaves them out too."""
         ...
 
+    def reserve_webhook_thread(
+        self, *, epoch: int, admission_id: str, generation: int, session_id: str,
+        routing_scope: str, origin_key: str, home_id: str,
+    ) -> bool:
+        """Reserve the only external creation attempt while the exact webhook route can move."""
+        ...
+
+    def advance_webhook_handoff(
+        self, *, epoch: int, admission_id: str, state: str, thread_id: str | None = None,
+    ) -> bool:
+        """Record a confirmed creation or advance the one-shot initial publication."""
+        ...
+
+    def move_settled_webhook_route(
+        self, *, epoch: int, admission_id: str, generation: int, session_id: str,
+        routing_scope: str, origin_key: str, destination_key: str, destination_json: str,
+    ) -> bool:
+        """Move a completed webhook's exact open session and routing entry in one store write.
+
+        The store requires the signed opt-in and matching confirmed reservation.
+        The caller authorizes the live Discord destination and must serialize the gateway's routing cache and mirror with this write. The session and
+        index must share this store. An occupied destination, changed origin, obsolete
+        admission, or replay returns False without moving either route.
+        """
+        ...
+
     def fence_retired_routes(self, session_ids: Iterable[str], *, namespace: str, expiring: Iterable[str] = ()) -> None:
         """Fence the routes of ``session_ids``, retired in the profile whose routing keys use the ``agent:<namespace>:`` slot, and drop them, in one write. Sweep fences older than the retry horizon are reclaimed first; each id gets a fence for ``namespace`` and, when this store holds no session of that id, for ``main`` too; a fence of an ``expiring`` id ages out at the horizon and never shortens a permanent one. Every routing row (any routing scope) whose key's namespace is fenced for the id its entry names is deleted. No id: no write."""
         ...

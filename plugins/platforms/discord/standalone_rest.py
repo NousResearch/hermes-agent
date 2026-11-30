@@ -57,3 +57,18 @@ async def post_paced(session: Any, url: str, read: Any, error_prefix: str, **kwa
                 continue
             return await read(resp, error_prefix)
     raise AssertionError("unreachable")
+
+
+async def post_once(client, path: str, body: dict, *, proxy_options=None) -> dict:
+    """Use the live bot's REST identity without retrying a non-idempotent write."""
+    import aiohttp
+
+    http = client.http
+    session_options, request_options = proxy_options or ({}, {})
+    headers = {"Authorization": f"Bot {http.token}", "User-Agent": http.user_agent}
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20), **session_options) as session:
+        async with session.post(api_url(path), json=body, headers=headers, allow_redirects=False,
+                                **request_options) as response:
+            if response.status not in (200, 201):
+                raise RuntimeError(f"Discord handoff POST returned HTTP {response.status}")
+            return await response.json()

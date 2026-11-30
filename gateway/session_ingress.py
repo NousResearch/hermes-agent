@@ -338,7 +338,9 @@ async def execute_admission(authority, ref, row):
         # turn's resolver never re-reads (and on a transient failure drops) an admitted completion.
         event.metadata['gateway_proven_session_id'] = (
             authority.physical_target(ref) if 'native_text_v1' in row['payload'] else event.metadata['gateway_session_id'])
-    provenance = row['payload'].get('native_text_v1', {}).get('provenance')
+    envelope = row['payload'].get('native_text_v1', {})
+    event._webhook_handoff = 'handoff' in envelope.get('webhook_delivery', {})
+    provenance = envelope.get('provenance')
     home = None
     if provenance is not None:
         from gateway.session_ingress_context import restore_provenance
@@ -393,9 +395,9 @@ async def execute_admission(authority, ref, row):
             authority.pending_results[row['admission_id']] = {
                 'result': result, 'usage': captured.get('usage', {}),
                 **({'session_usage': captured['session_usage']} if 'session_usage' in captured else {})}
-            if not is_api and response:
+            if not is_api and (response or event._webhook_handoff):
                 adapter = authority.runner._adapter_for_source(event.source)
-                if adapter is not None:
+                if adapter is not None or event._webhook_handoff:
                     # A recovered turn with no live delivery waiter: the drain sends this only after
                     # it commits the terminal outcome (deliver_settled), so a failed settlement never
                     # leaves an externally answered admission started -> unknown. A live waiter
@@ -495,7 +497,11 @@ async def deliver_settled(authority, admission_id):
     delivered = False
     try:
         with await _execution_scope(authority, home):
-            delivered = await deliver_response(adapter, event, session_key, response)
+            if getattr(event, '_webhook_handoff', False):
+                from gateway.webhook_handoff import deliver_handoff_reply
+                delivered = await deliver_handoff_reply(authority, admission_id, adapter, event, session_key, response)
+            else:
+                delivered = await deliver_response(adapter, event, session_key, response)
     except Exception:
         logger.exception('Delivery of settled admission %s failed', admission_id)
     finally:

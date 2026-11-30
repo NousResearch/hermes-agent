@@ -20,16 +20,22 @@ from tests.gateway.fixtures.webhook_route_authority import mount_authority
 
 
 @asynccontextmanager
-async def settled_before_finalizer(*, compress=False):
-    config = PlatformConfig(enabled=True, extra={
-        "secret": "owned-secret",
-        "routes": {"fixture": {"prompt": "{text}", "deliver": "log"}},
-    })
+async def settled_before_finalizer(*, compress=False, outcome="completed", result=None, handoff=False):
+    route = {"prompt": "{text}", "deliver": "log"}
+    if handoff:
+        route.update(handoff_to="discord", signature="github")
+    config = PlatformConfig(enabled=True, extra={"secret": "owned-secret", "routes": {"fixture": route}})
     adapter = WebhookAdapter(config)
     app = web.Application()
     mount_authority(app, adapter)
     app.router.add_post("/webhooks/{route_name}", adapter._handle_webhook)
     async with TestClient(TestServer(app)) as client:
+        runner = adapter._message_handler.__self__
+        if handoff:
+            from gateway.config import HomeChannel, Platform
+            runner.config.platforms[Platform.DISCORD] = PlatformConfig(
+                enabled=True, home_channel=HomeChannel(Platform.DISCORD, "100", "fixture"),
+            )
         body = json.dumps({"text": "one turn only"}).encode()
         headers = {
             "X-GitHub-Delivery": "settled-before-finalizer",
@@ -39,7 +45,6 @@ async def settled_before_finalizer(*, compress=False):
         }
         response = await client.post("/webhooks/fixture", data=body, headers=headers)
         assert response.status == 202, await response.text()
-        runner = adapter._message_handler.__self__
         authority = runner.session_authority
         row = dict(raw_holder(authority.persistence)._read_one("SELECT * FROM session_admissions"))
         claimed = authority.persistence.admissions.claim(
@@ -68,7 +73,8 @@ async def settled_before_finalizer(*, compress=False):
             epoch=authority.epoch,
             admission_id=row["admission_id"],
             generation=claimed.generation,
-            outcome="completed",
+            outcome=outcome,
+            result=result,
         )
         # Crash after the durable settlement but before the process-local finalizer.
         for task in list(adapter._background_tasks):
@@ -172,3 +178,90 @@ async def test_duplicate_request_finalizes_settled_webhook_without_reexecution()
         assert authority.persistence.sessions.get(row["target_session_id"]).end_reason == "webhook_complete"
         assert scheduled == []
         assert len(raw_holder(authority.persistence)._read_all("SELECT * FROM session_admissions")) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusal", [
+    None, "occupied", "failed", "ambiguous", "profile", "stale_epoch", "no_opt_in", "unreserved",
+    "unconfirmed", "wrong_parent", "wrong_thread", "wrong_destination_key", "per_user_key", "wrong_source_profile",
+])
+async def test_settled_webhook_route_move_preserves_real_history(refusal):
+    from dataclasses import replace
+
+    from gateway.config import Platform
+    from gateway.session import SessionSource, SessionStore
+
+    async with settled_before_finalizer(
+        outcome="failed" if refusal == "failed" else "completed",
+        result={"result": {"completed": refusal != "ambiguous", "final_response": "original answer"}},
+        handoff=refusal != "no_opt_in",
+    ) as (
+        client, body, headers, runner, authority, row
+    ):
+        store = runner.session_store
+        runner.config.thread_sessions_per_user = refusal == "per_user_key"
+        sid = row["target_session_id"]
+        origin = store.lookup_by_session_id(sid)
+        store.append_to_transcript(sid, {"role": "user", "content": "one turn only"})
+        store.append_to_transcript(sid, {"role": "assistant", "content": "original answer"})
+        reply = SessionSource(
+            platform=Platform.DISCORD, chat_id="200", chat_type="thread",
+            thread_id="200", parent_chat_id="101" if refusal == "wrong_parent" else "100", user_id="300",
+        )
+        key = store._generate_session_key(reply)
+        if refusal == "wrong_destination_key":
+            key = store._generate_session_key(replace(reply, chat_id="201", thread_id="201"))
+        if refusal == "profile":
+            key = key.replace("agent:main:", "agent:other:", 1)
+        peer = replace(reply, profile="other") if refusal == "wrong_source_profile" else reply
+        destination = replace(origin, session_key=key, origin=peer,
+                              platform=Platform.DISCORD, chat_type="thread")
+        if refusal == "occupied":
+            other = store.get_or_create_session(reply)
+
+        routing = authority.persistence.routing
+        scope = store._routing_scope()
+        before = routing.load_routing_entries(routing_scope=scope)
+        admission = authority.persistence.admissions.get(admission_id=row["admission_id"])
+        epoch = authority.epoch - (refusal == "stale_epoch")
+        claim = dict(epoch=epoch, admission_id=admission.admission_id,
+                     generation=admission.generation, session_id=sid, routing_scope=scope,
+                     origin_key=origin.session_key)
+        if refusal != "unreserved":
+            reserved = refusal not in {"failed", "ambiguous", "stale_epoch", "no_opt_in"}
+            assert routing.reserve_webhook_thread(**claim, home_id="100") is reserved
+            if reserved and refusal != "unconfirmed":
+                assert routing.advance_webhook_handoff(
+                    epoch=epoch, admission_id=admission.admission_id, state="created",
+                    thread_id="201" if refusal == "wrong_thread" else "200",
+                )
+        move = dict(**claim, destination_key=key, destination_json=json.dumps(destination.to_dict()))
+        assert routing.move_settled_webhook_route(**move) is (refusal is None)
+
+        restarted = SessionStore(sessions_dir=store.sessions_dir, config=runner.config)
+        if refusal:
+            assert routing.load_routing_entries(routing_scope=scope) == before
+            assert authority.persistence.sessions.get(sid).source == "webhook"
+            if refusal == "occupied":
+                assert restarted.lookup_by_session_key(key).session_id == other.session_id
+            return
+        assert not routing.move_settled_webhook_route(**move)
+        routing.upsert_routing_entry(origin.session_key, before[origin.session_key], routing_scope=scope)
+        response = await client.post("/webhooks/fixture", data=body, headers=headers)
+        assert response.status == 200
+        assert (await response.json())["status"] == "duplicate"
+        assert authority.persistence.sessions.get(sid).ended_at is None
+        assert restarted.lookup_by_session_key(origin.session_key) is None
+        assert routing.latest_session_for_peer(
+            source="webhook", session_key=origin.session_key, chat_id=origin.origin.chat_id,
+            user_id=origin.origin.user_id, chat_type=origin.origin.chat_type,
+        ) is None
+        continued = restarted.get_or_create_session(reply)
+        assert continued.session_id == sid
+        assert [(m["role"], m["content"]) for m in restarted.load_transcript(sid)] == [
+            ("user", "one turn only"), ("assistant", "original answer"),
+        ]
+        assert restarted.get_or_create_session(replace(reply, user_id="301")).session_id == sid
+        unrelated = restarted.get_or_create_session(replace(reply, chat_id="201", thread_id="201"))
+        assert unrelated.session_id != sid
+        assert restarted.load_transcript(unrelated.session_id) == []

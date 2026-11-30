@@ -244,8 +244,12 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
         if provenance is None:
             raise AuthorityRefusal('permission_denied')
         delivery = snapshot_destination(adapter, adapter._delivery_info.get(event.source.chat_id))
+        from gateway.webhook_handoff import signed_handoff, snapshot_handoff
+        digest = route_digest(adapter, event.source.chat_id, handoff=signed_handoff.get() is not None)
+        if body_digest := snapshot_handoff(runner, adapter, event.source, delivery, digest):
+            envelope["webhook_body_sha256"] = body_digest
         envelope['webhook_delivery'] = delivery
-        envelope['webhook_route'] = route_digest(adapter, event.source.chat_id)
+        envelope['webhook_route'] = digest
     if event.source.role_authorized:
         envelope['reauthorize'] = 'roles'
     if provenance is not None:
@@ -355,6 +359,7 @@ async def check_native_route(runner, payload, session_id, available_source, adap
         from gateway.platforms.webhook_delivery import route_digest, validate_destination
         envelope = payload['native_text_v1']
         validate_destination(envelope.get('webhook_delivery'))
-        if envelope.get('webhook_route') != route_digest(adapter, event.source.chat_id):
+        handoff = 'handoff' in envelope['webhook_delivery']
+        if envelope.get('webhook_route') != route_digest(adapter, event.source.chat_id, handoff=handoff):
             raise AuthorityRefusal('admission_conflict')
     return event.source, route

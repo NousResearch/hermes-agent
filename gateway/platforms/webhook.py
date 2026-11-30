@@ -41,7 +41,9 @@ from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.tcp_site import start_tcp_site
 from gateway.platforms.webhook_coalesce import WebhookCoalescer, validate_coalesce_config
-from gateway.platforms.webhook_filters import DEFAULT_SCRIPT_TIMEOUT_SECONDS, WebhookRouteProcessor
+from gateway.platforms.webhook_filters import (
+    DEFAULT_SCRIPT_TIMEOUT_SECONDS, WebhookRouteProcessor, validate_handoff_filters,
+)
 from gateway.platforms.webhook_mcp_events import (
     handle_mcp_event_control, mcp_event_delivery_id, render_mcp_event_prompt)
 from gateway.response_filters import is_autonomous_silence_response
@@ -71,6 +73,12 @@ _SIGNATURE_SCHEMES: dict[str, frozenset[str]] = {
     "github": frozenset({"github"}),
     "gitlab": frozenset({"gitlab", "standard"}),
     "linear": frozenset({"linear"}),
+}
+_HANDOFF_SIGNATURE_FAMILIES = {
+    "standard": "standard",
+    "generic_v2": "v2",
+    "github": "github",
+    "linear": "linear",
 }
 _UNPINNED_SIGNATURE_FAMILIES = frozenset().union(*_SIGNATURE_SCHEMES.values())
 _TEMPLATE_KEY_RE = re.compile(r"\{([a-zA-Z0-9_.]+)\}")
@@ -154,6 +162,11 @@ def _timestamp_fresh(raw: str, stale_msg: str, *args) -> bool:
 def _signature_pin_error(name: str, route: dict) -> Optional[str]:
     """Error text when the route's ``signature`` pin is set but not a known scheme (a typo must not unpin)."""
     pin = route.get("signature")
+    if "handoff_to" in route:
+        if isinstance(pin, str) and pin in _HANDOFF_SIGNATURE_FAMILIES:
+            return None
+        return (f"[webhook] Route '{name}' requires an explicit signature for Discord handoff; expected one of "
+                f"{', '.join(sorted(_HANDOFF_SIGNATURE_FAMILIES))}, got {pin!r}.")
     if pin is None or (isinstance(pin, str) and pin in _SIGNATURE_SCHEMES):
         return None
     return (f"[webhook] Route '{name}' has signature {pin!r}; expected one of "
@@ -167,6 +180,36 @@ def _json_error(message: str, status: int) -> web.Response:
 def check_webhook_requirements() -> bool:
     """Check if webhook adapter dependencies are available."""
     return AIOHTTP_AVAILABLE
+
+
+_HANDOFF_SIGNATURE_HEADERS = (
+    ("standard", ("svix-id", "svix-timestamp", "svix-signature")),
+    ("standard", ("webhook-id", "webhook-timestamp", "webhook-signature")),
+    ("linear", ("linear-signature",)),
+    ("github", ("x-hub-signature-256",)),
+    ("gitlab", ("x-gitlab-token",)),
+    ("v2", ("x-webhook-timestamp", "x-webhook-signature-v2")),
+    ("v1", ("x-webhook-signature",)),
+)
+_CANONICAL_TIMESTAMP = re.compile(r"(?:0|[1-9][0-9]*)")
+
+
+def _valid_handoff_signature_headers(headers, expected_family: str) -> bool:
+    """Require one complete header group for the configured family."""
+    present = []
+    for family, names in _HANDOFF_SIGNATURE_HEADERS:
+        fields = [headers.getall(name, ()) for name in names]
+        if any(fields):
+            present.append((family, fields))
+    if len(present) != 1:
+        return False
+    family, fields = present[0]
+    if family != expected_family or any(len(field) != 1 or not field[0] for field in fields):
+        return False
+    values = [field[0] for field in fields]
+    if len(values) == 3:
+        return bool(("." not in values[0] and re.fullmatch(r"[!-~]+", values[0])) and _CANONICAL_TIMESTAMP.fullmatch(values[1]))
+    return len(values) == 1 or bool(_CANONICAL_TIMESTAMP.fullmatch(values[0]))
 
 
 def _validate_svix_signature(body: bytes, secret: str, msg_id: str, timestamp: str, signature_header: str) -> bool:
@@ -251,6 +294,16 @@ class WebhookAdapter(BasePlatformAdapter):
 
     # --- Lifecycle ---
 
+    @staticmethod
+    def _validate_handoff(name: str, route: dict, secret: str) -> None:
+        if "handoff_to" not in route:
+            return
+        if (str(route["handoff_to"]).strip().lower() != "discord"
+                or secret == _INSECURE_NO_AUTH or route.get("deliver_only")
+                or route.get("cron_job") or "coalesce" in route):
+            raise ValueError(f"[webhook] Route '{name}' requires a signed, immediate agent run for handoff_to: discord")
+        validate_handoff_filters(route.get("filters"))
+
     def _validate_route(self, name: str, route: dict) -> None:
         """Startup validation: secret required; INSECURE_NO_AUTH only on loopback (crash early on a public footgun)."""
         secret = route.get("secret", self._global_secret)
@@ -273,6 +326,7 @@ class WebhookAdapter(BasePlatformAdapter):
                 raise ValueError(f"[webhook] Route '{name}' sets both deliver_only and cron_job. They are mutually "
                                  f"exclusive: deliver_only pushes the rendered template as a message, cron_job fires "
                                  f"an existing cron job (which handles its own delivery).")
+        self._validate_handoff(name, route, secret)
         validate_coalesce_config(name, route)
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
@@ -330,6 +384,10 @@ class WebhookAdapter(BasePlatformAdapter):
         except Exception:
             logger.warning("[webhook] Destination unavailable for %s", chat_id, exc_info=True)
             return SendResult(success=False, error="Webhook destination unavailable or unauthorized")
+        if "handoff" in delivery:
+            from gateway.webhook_handoff import legacy_webhook_reply
+            if legacy_webhook_reply.get() != chat_id:
+                return SendResult(success=False, error="Webhook handoff requires settled delivery")
         return await self._deliver_to(delivery, chat_id, content)
 
     async def _deliver_to(self, delivery: dict[str, Any], chat_id: str, content: str) -> SendResult:
@@ -437,13 +495,14 @@ class WebhookAdapter(BasePlatformAdapter):
             return False
         try:
             # Hot-reloaded from the request handler: a malformed block must skip the route, not 500 the request.
+            self._validate_handoff(name, route, effective_secret)
             validate_coalesce_config(name, route)
         except ValueError as e:
             logger.warning("[webhook] Dynamic route '%s' skipped: %s", name, e)
             return False
         return True
 
-    def _reload_dynamic_routes(self) -> None:
+    def _reload_dynamic_routes(self, *, require_current: bool = False) -> bool:
         """Reload agent-created subscriptions when the file's stat identity changes.
 
         Runs on every POST before auth, so it never takes the CLI writer lock: writers publish via
@@ -460,25 +519,26 @@ class WebhookAdapter(BasePlatformAdapter):
                 self._dynamic_routes, self._routes = {}, dict(self._static_routes)
                 logger.debug("[webhook] Dynamic subscriptions file removed, cleared dynamic routes")
             self._dynamic_routes_stat = None
-            return
+            return True
         except OSError as e:
             logger.error("[webhook] Failed to read dynamic routes: %s", e)
-            return
-        if stat_key == self._dynamic_routes_stat:
-            return  # No change
+            return False
+        changed = stat_key != self._dynamic_routes_stat
+        if not require_current and not changed:
+            return True  # Availability-oriented callers may reuse the cache.
         try:
             data = json.loads(subs_path.read_text(encoding="utf-8-sig"))
         except ValueError as e:
             # Keep the last good snapshot, and remember this version so it is parsed once, not per POST.
             self._dynamic_routes_stat = stat_key
             logger.error("[webhook] Failed to parse dynamic routes: %s", e)
-            return
+            return False
         except OSError as e:
             logger.error("[webhook] Failed to read dynamic routes: %s", e)
-            return
+            return False
         if not isinstance(data, dict):
             self._dynamic_routes_stat = stat_key  # keep the last good snapshot; parse this version once
-            return
+            return False
         try:
             self._dynamic_routes = {  # static routes take precedence
                 k: v for k, v in data.items()
@@ -486,10 +546,26 @@ class WebhookAdapter(BasePlatformAdapter):
             }
             self._routes = {**self._dynamic_routes, **self._static_routes}
             self._dynamic_routes_stat = stat_key
-            logger.info("[webhook] Reloaded %d dynamic route(s): %s", len(self._dynamic_routes),
-                        ", ".join(self._dynamic_routes.keys()) or "(none)")
+            if changed:
+                logger.info("[webhook] Reloaded %d dynamic route(s): %s", len(self._dynamic_routes),
+                            ", ".join(self._dynamic_routes.keys()) or "(none)")
+            return True
         except Exception as e:
             logger.error("[webhook] Failed to reload dynamic routes: %s", e)
+            return False
+
+    def _current_handoff_route(self, name: str) -> Optional[dict]:
+        if name not in self._static_routes and not self._reload_dynamic_routes(require_current=True):
+            return None
+        route = self._routes.get(name)
+        if not route or "handoff_to" not in route or route.get("enabled", True) is False:
+            return None
+        try:
+            self._validate_route(name, route)
+        except ValueError as exc:
+            logger.warning("[webhook] Handoff route '%s' unavailable: %s", name, exc)
+            return None
+        return route
 
     async def _handle_profile_ingress(self, request: web.Request) -> web.StreamResponse:
         profile = self._resolve_request_profile(request)
@@ -563,11 +639,26 @@ class WebhookAdapter(BasePlatformAdapter):
         if pin_error := _signature_pin_error(route_name, route_config):
             logger.error("%s Refusing request.", pin_error)
             return None, _json_error("Webhook route has an invalid signature pin", 403)
+        try:
+            self._validate_handoff(route_name, route_config, secret)
+        except ValueError as exc:
+            logger.warning("%s", exc)
+            return None, _json_error("Webhook route has an invalid handoff", 403)
+        authenticated_ids = [] if "handoff_to" in route_config else None
+        signature_options = {"authenticated_ids": authenticated_ids} if authenticated_ids is not None else {}
         if secret != _INSECURE_NO_AUTH and not self._validate_signature(
-                request, raw_body, secret, route_config.get("signature")):
+                request, raw_body, secret, route_config.get("signature"), **signature_options):
             logger.warning("[webhook] Invalid signature for route %s", route_name)
             # Same 404 as an unknown route, so a bad signature cannot enumerate configured route names.
             return None, _json_error(f"Unknown route: {route_name}", 404)
+        if authenticated_ids is not None:
+            from gateway.platforms.webhook_delivery import digest_route_config
+
+            body_digest = hashlib.sha256(raw_body).hexdigest()
+            request["handoff_delivery_id"] = (
+                "standard:" + authenticated_ids[0] if authenticated_ids else "body:" + body_digest
+            )
+            request["handoff_fingerprint"] = (digest_route_config(route_config, secret), body_digest)
         return raw_body, None
 
     @staticmethod
@@ -643,6 +734,8 @@ class WebhookAdapter(BasePlatformAdapter):
         self._reload_dynamic_routes()  # hot-reload dynamic subscriptions (stat-gated, lock-free)
         route_name = request.match_info.get("route_name", "")
         route_config = self._routes.get(route_name)
+        if route_config and "handoff_to" in route_config:
+            route_config = self._current_handoff_route(route_name)
         profile = self._resolve_request_profile(request)
         if profile is _PROFILE_REJECTED:
             return route_name, None, profile, _json_error("Unknown or unconfigured profile", 404)
@@ -685,7 +778,8 @@ class WebhookAdapter(BasePlatformAdapter):
         if error_response is not None:
             return error_response
         headers = request.headers
-        delivery_id = _header_delivery_id(headers)
+        handoff_id = request["handoff_delivery_id"] if "handoff_to" in route_config else None
+        delivery_id = handoff_id if handoff_id is not None else _header_delivery_id(headers)
         # A parked profile is retried, before any delivery id is recorded. The check resolves
         # ``profile_routes`` against the very source admission builds for this delivery.
         from gateway.platforms.webhook_ingress import parked_profile_refusal
@@ -703,15 +797,17 @@ class WebhookAdapter(BasePlatformAdapter):
         mcp_control = await handle_mcp_event_control(self, route_name, route_config, payload, profile)
         if mcp_control is not None:
             return mcp_control
-        delivery_id = mcp_event_delivery_id(route_config, payload) or delivery_id
-        event_type = (headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "")
-                      or payload.get("event_type", "") or payload.get("type", "") or "unknown")
+        header_event = ""
+        if handoff_id is None:
+            delivery_id = mcp_event_delivery_id(route_config, payload) or delivery_id
+            header_event = headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "")
+        event_type = header_event or payload.get("event_type", "") or payload.get("type", "") or "unknown"
         allowed_events = route_config.get("events", [])
         if allowed_events and event_type not in allowed_events:
             logger.debug("[webhook] Ignoring event %s for route %s (allowed: %s)", event_type, route_name,
                          allowed_events)
             return web.json_response({"status": "ignored", "event": event_type})
-        if not self._route_processor.route_filters_match(route_config, payload, event_type, request.headers):
+        if not self._route_processor.route_filters_match(route_config, payload, event_type, headers if handoff_id is None else None):
             logger.info("[webhook] filtered event=%s route=%s", event_type, route_name)
             return web.json_response({"status": "ignored", "reason": "filter", "route": route_name})
         # Script, prompt render and skill lookup read the profile's home (skills/, config); the runner
@@ -762,8 +858,17 @@ class WebhookAdapter(BasePlatformAdapter):
         """Acknowledge only after the authority commits the immutable delivery."""
         logger.info("[webhook] %s event=%s route=%s prompt_len=%d delivery=%s", request.method, event_type, route_name,
                     len(prompt), delivery_id)
-        outcome = await self._admit_agent_run(payload, prompt, delivery_id, now, route_config=route_config,
-                                              route_name=route_name, profile=profile, event_type=event_type)
+        from gateway.webhook_handoff import signed_handoff
+        binding = None
+        if "handoff_to" in route_config:
+            identity = _WebhookDeliveryIdentity.from_parts(profile, route_name, delivery_id)
+            binding = (self, identity.session_chat_id, *request["handoff_fingerprint"])
+        token = signed_handoff.set(binding)
+        try:
+            outcome = await self._admit_agent_run(payload, prompt, delivery_id, now, route_config=route_config,
+                                                  route_name=route_name, profile=profile, event_type=event_type)
+        finally:
+            signed_handoff.reset(token)
         if outcome is None:
             return _json_error("Admission unavailable; retry this delivery", 503)
         if outcome == "duplicate":
@@ -840,7 +945,7 @@ class WebhookAdapter(BasePlatformAdapter):
             # A post_gateway_admission plugin consumed the delivery: nothing was committed, so the
             # reply goes to the destination this request just validated, not a retained row.
             reply = getattr(event, '_consumer_reply', None)
-            if reply:
+            if reply and "handoff_to" not in route_config:
                 from gateway.platforms.webhook_delivery import snapshot_destination
                 await self._deliver_to(snapshot_destination(self, self._delivery_info.get(session_chat_id)),
                                        session_chat_id, reply)
@@ -879,11 +984,16 @@ class WebhookAdapter(BasePlatformAdapter):
     # --- Signature validation ---
 
     def _validate_signature(self, request: web.Request, body: bytes, secret: str,
-                            scheme: Optional[str] = None) -> bool:
+                            scheme: Optional[str] = None, *, authenticated_ids: list[str] | None = None) -> bool:
         """Validate webhook signature (GitHub, GitLab, Svix, Standard Webhooks, Linear, generic V2).
 
-        ``scheme`` is the route's ``signature`` pin; ``None`` accepts every supported family."""
+        Handoff requires an explicit single-family pin. Ordinary routes can omit the pin."""
         headers = request.headers
+        handoff_family = None
+        if authenticated_ids is not None:
+            handoff_family = _HANDOFF_SIGNATURE_FAMILIES.get(scheme)
+            if handoff_family is None or not _valid_handoff_signature_headers(headers, handoff_family):
+                return False
 
         def _header(name: str) -> str:
             return headers.get(name, "") or headers.get(name.lower(), "") or headers.get(name.upper(), "")
@@ -901,7 +1011,7 @@ class WebhookAdapter(BasePlatformAdapter):
         present = {"standard": any(svix), "linear": _header("linear-signature"),
                    "github": headers.get("X-Hub-Signature-256", ""), "gitlab": headers.get("X-Gitlab-Token", ""),
                    "v2": headers.get("X-Webhook-Signature-V2", ""), "v1": headers.get("X-Webhook-Signature", "")}
-        family = next((name for name, value in present.items() if value), None)
+        family = handoff_family or next((name for name, value in present.items() if value), None)
         route_name = request.match_info.get("route_name", "")
         if family is None:
             logger.debug("[webhook] Secret configured but no signature header found")
@@ -918,18 +1028,21 @@ class WebhookAdapter(BasePlatformAdapter):
         # V1, GitHub and Linear are the same body-only MAC under one secret, so an unpinned route
         # accepts a captured V1 MAC relabelled as either; a pin is what closes that (#84265).
         allowed = _UNPINNED_SIGNATURE_FAMILIES if scheme is None else _SIGNATURE_SCHEMES.get(scheme, frozenset())
-        if family not in allowed:
+        if handoff_family is None and family not in allowed:
             logger.warning("[webhook] Route '%s' is pinned to signature '%s'; rejecting a %s signature",
                            route_name, scheme, family)
             return False
         if family == "standard":
-            return _validate_svix_signature(body, secret, *svix)
+            verified = _validate_svix_signature(body, secret, *svix)
+            if verified and authenticated_ids is not None:
+                authenticated_ids.append(svix[0])
+            return verified
         if family == "linear":
             return secrets_match(present["linear"], _hex_hmac(secret, body))
         if family == "github":
             return secrets_match(present["github"], "sha256=" + _hex_hmac(secret, body))
         if family == "gitlab":
-            return secrets_match(present["gitlab"], secret)
+            return authenticated_ids is None and secrets_match(present["gitlab"], secret)
         # Generic V2: hex HMAC-SHA256 of "<timestamp>.<body>", X-Webhook-Timestamp required. Presence of
         # the V2 header COMMITS to V2 — no fallback to V1 on a missing/bad timestamp.
         v2_timestamp = headers.get("X-Webhook-Timestamp", "")

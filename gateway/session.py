@@ -22,7 +22,7 @@ from gateway.session_recovery import SessionRecoveryMixin
 from gateway.session_lifecycle import SessionLifecycleMixin, _iso, _new_session_id, _now, _parse_iso
 from gateway.session_transcript import SessionTranscriptMixin
 # Inverse of _session_key_namespace, defined in the neutral session_keys module (storage must not import gateway).
-from session_keys import profile_from_session_key_namespace
+from session_keys import profile_from_session_key_namespace, shared_discord_thread_key
 
 logger = logging.getLogger(__name__)
 
@@ -756,7 +756,10 @@ def build_session_key(
     # Duck-typed sources may lack user_id_alt: read the participant only when it matters.
     participant_id = _canonical_participant(source) if (isolate_user or not is_dm) else None
 
-    parts = [_session_key_namespace(profile), source.platform.value, chat_type_slot]
+    ns = _session_key_namespace(profile)
+    if (source.platform, chat_type_slot, chat_id, isolate_user) == (Platform.DISCORD, "thread", thread_id, False) and thread_id:
+        return shared_discord_thread_key(ns, thread_id)
+    parts = [ns, source.platform.value, chat_type_slot]
     if source.platform == Platform.SLACK and source.scope_id:
         parts.append(str(source.scope_id))
     if chat_id:
@@ -838,7 +841,7 @@ class SessionStore(
         self._routing_db_loaded = False
         self._routing_fallback_baseline: Optional[dict[str, Any]] = None
         self._lock = threading.Lock()  # guards _entries / _loaded only
-        self._save_lock = threading.Lock()  # whole-index persistence, never held with _lock
+        self._save_lock = threading.Lock()  # persistence lock, acquired after _lock when both are held
         # Fast (single-entry) and full saves share one generation counter so they are totally
         # ordered; _fast_persisted_entries: key -> (revision, entry_json) since the last rewrite.
         self._routing_generation = 0

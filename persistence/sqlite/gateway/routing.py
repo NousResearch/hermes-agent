@@ -15,19 +15,24 @@ from typing import Any, Optional
 from persistence.sqlite._state.errors import StateDbReplacedError
 from persistence import JsonValue, SessionId, SessionRowMissing
 from persistence.core.artifacts import SessionArtifacts
+from persistence.core.errors import HandoffUnsettled
+from session_keys import profile_from_session_key_namespace, shared_discord_thread_key
 from persistence.gateway.routing import (
     ORPHAN_ADOPTION_MAX_GAP_S, NeverActivePrune, NeverActiveSession, OrphanReport, RecoveredPeerSession,
-    TopicAlreadyLinked, TopicBinding, normalize_topic_profile_name,
+    TopicAlreadyLinked, TopicBinding, normalize_topic_profile_name, route_namespace,
 )
 
 from .._backend import SQLiteStore, register_repository, translated
+from ..authority.coordination import _require_settled
 from ..conversation._store.core import _session_row_dict
 from ..conversation._store.local import owned_lineage_ids
 from ..conversation._store.sessions import _own_profile_name
+from ..conversation._store.terminal import RESULT_PREFIX
 from ..conversation.sessions import session_record
 from ._local_lineage import hand_off_conversations, moved_receipts
 from ._routes import (
     _COMPRESSION_LINEAGE_CTE, _ORPHAN_CONTIGUITY_DONORS_SQL, _ORPHAN_LINEAGE_DONOR_SQL, _ORPHANS_SQL,
+    MOVED_WEBHOOK_ROUTE_PREFIX,
     _PEER_BY_KEY_SQL, _PEER_BY_TUPLE_SQL, ROUTE_RETIRED_SQL, apply_telegram_topic_migration, fence_shared_routes,
     route_retired_params,
 )
@@ -128,6 +133,162 @@ class SQLiteRoutingRepository:
         with translated():
             holder = self._store.holder()
             return holder._execute_write(_do)
+
+    @staticmethod
+    def _settled_webhook_candidate(holder, conn, *, epoch, admission_id, generation, session_id,
+                                   routing_scope, origin_key):
+        candidate = conn.execute("""
+            SELECT 1 FROM sessions s
+            JOIN session_admissions a ON a.target_session_id = s.id
+            JOIN runtime_epoch e ON e.singleton = 1
+            JOIN gateway_routing r ON r.scope = ? AND r.session_key = s.session_key
+            JOIN state_meta result ON result.key = ? || a.admission_id
+            WHERE s.id = ? AND s.session_key = ? AND s.source = 'webhook'
+              AND s.ended_at IS NULL AND s.handoff_state IS NULL
+              AND s.runtime_generation = ? AND e.epoch = ?
+              AND a.admission_id = ? AND a.owner_epoch = e.epoch AND a.generation = s.runtime_generation
+              AND a.status = 'terminal' AND a.outcome = 'completed'
+              AND json_type(result.value, '$.result.completed') = 'true'
+              AND COALESCE(json_extract(result.value, '$.result.failed'), 0) = 0
+              AND COALESCE(json_extract(result.value, '$.result.interrupted'), 0) = 0
+              AND COALESCE(json_extract(result.value, '$.result.error'), '') = ''
+              AND json_extract(a.payload_json, '$.native_text_v1.route') = s.session_key
+              AND json_type(a.payload_json, '$.native_text_v1.webhook_body_sha256') = 'text'
+              AND json_type(a.payload_json, '$.native_text_v1.webhook_route') = 'text'
+              AND json_type(a.payload_json, '$.native_text_v1.webhook_delivery.handoff.chat_id') = 'text'
+              AND json_extract(r.entry_json, '$.session_id') = s.id
+              AND NOT EXISTS (
+                  SELECT 1 FROM gateway_routing other
+                  WHERE (other.scope, other.session_key) != (r.scope, r.session_key)
+                    AND CASE WHEN json_valid(other.entry_json)
+                        THEN json_extract(other.entry_json, '$.session_id') END = s.id
+              )
+              AND NOT EXISTS (SELECT 1 FROM sessions WHERE parent_session_id = s.id)
+              AND s.parent_session_id IS NULL
+            """, (routing_scope, RESULT_PREFIX, session_id, origin_key, generation, epoch, admission_id)).fetchone()
+        if candidate is None:
+            return False
+        try:
+            _require_settled(holder, conn, session_id)
+        except HandoffUnsettled:
+            return False
+        return True
+
+    def reserve_webhook_thread(
+        self, *, epoch: int, admission_id: str, generation: int, session_id: str,
+        routing_scope: str, origin_key: str, home_id: str,
+    ) -> bool:
+        holder = self._store.holder()
+
+        def reserve(conn):
+            if not self._settled_webhook_candidate(
+                holder, conn, epoch=epoch, admission_id=admission_id, generation=generation,
+                session_id=session_id, routing_scope=routing_scope, origin_key=origin_key,
+            ):
+                return False
+            return bool(conn.execute("""
+                UPDATE state_meta
+                SET value = json_set(value, '$.webhook_thread_attempt', ?,
+                                     '$.webhook_handoff.state', 'creation_unknown')
+                WHERE key = ? AND json_type(value, '$.webhook_thread_attempt') IS NULL
+                  AND EXISTS (SELECT 1 FROM session_admissions
+                    WHERE admission_id = ?
+                      AND json_extract(payload_json, '$.native_text_v1.webhook_delivery.handoff.chat_id') = ?)
+                """, (home_id, RESULT_PREFIX + admission_id, admission_id, home_id)).rowcount)
+
+        with translated():
+            return holder._execute_write(reserve)
+
+    def advance_webhook_handoff(
+        self, *, epoch: int, admission_id: str, state: str, thread_id: str | None = None,
+    ) -> bool:
+        previous = {
+            "created": "creation_unknown",
+            "publish_unknown": "bound",
+            "published": "publish_unknown",
+        }[state]
+        if state == "created":
+            if not thread_id or not thread_id.isdecimal():
+                return False
+        elif thread_id is not None:
+            return False
+
+        def advance(conn):
+            return bool(conn.execute("""
+                UPDATE state_meta SET value = CASE WHEN ? IS NULL
+                    THEN json_set(value, '$.webhook_handoff.state', ?)
+                    ELSE json_set(value, '$.webhook_handoff.state', ?, '$.webhook_handoff.thread_id', ?) END
+                WHERE key = ? AND json_extract(value, '$.webhook_handoff.state') = ?
+                  AND EXISTS (SELECT 1 FROM session_admissions a JOIN runtime_epoch e ON e.singleton = 1
+                    WHERE a.admission_id = ? AND a.owner_epoch = e.epoch AND e.epoch = ?
+                      AND a.status = 'terminal' AND a.outcome = 'completed')
+                """, (thread_id, state, state, thread_id, RESULT_PREFIX + admission_id, previous,
+                      admission_id, epoch)).rowcount)
+
+        with translated():
+            return self._store.holder()._execute_write(advance)
+
+    def move_settled_webhook_route(
+        self, *, epoch: int, admission_id: str, generation: int, session_id: str,
+        routing_scope: str, origin_key: str, destination_key: str, destination_json: str,
+    ) -> bool:
+        destination = json.loads(destination_json)
+        peer = destination["origin"]
+        thread_id = peer["thread_id"]
+        if (not isinstance(thread_id, str) or not thread_id.isascii() or not thread_id.isdecimal()
+                or (destination["session_id"], destination["session_key"], destination["platform"],
+                    destination["chat_type"], peer["platform"], peer["chat_type"], peer["chat_id"]) != (
+                    session_id, destination_key, "discord", "thread", "discord", "thread", thread_id)):
+            return False
+        holder = self._store.holder()
+
+        def move(conn):
+            namespace = route_namespace(origin_key)
+            if (destination_key != shared_discord_thread_key(f"agent:{namespace}", thread_id)
+                    or peer.get("profile") not in (None, profile_from_session_key_namespace(namespace))):
+                return False
+            if not self._settled_webhook_candidate(
+                holder, conn, epoch=epoch, admission_id=admission_id, generation=generation,
+                session_id=session_id, routing_scope=routing_scope, origin_key=origin_key,
+            ):
+                return False
+            if not conn.execute("""
+                SELECT 1 FROM state_meta m JOIN session_admissions a ON m.key = ? || a.admission_id
+                WHERE a.admission_id = ?
+                  AND json_extract(m.value, '$.webhook_handoff.state') = 'created'
+                  AND json_extract(m.value, '$.webhook_handoff.thread_id') = ?
+                  AND json_extract(m.value, '$.webhook_thread_attempt') = ?
+                  AND json_extract(a.payload_json, '$.native_text_v1.webhook_delivery.handoff.chat_id') = ?
+                """, (RESULT_PREFIX, admission_id, peer["thread_id"], peer.get("parent_chat_id"),
+                      peer.get("parent_chat_id"))).fetchone():
+                return False
+            if conn.execute("""
+                SELECT 1 FROM sessions WHERE session_key = ?
+                UNION ALL SELECT 1 FROM gateway_routing WHERE scope = ? AND session_key = ?
+                """, (destination_key, routing_scope, destination_key)).fetchone():
+                return False
+            conn.execute("""
+                UPDATE sessions
+                SET session_key = ?, source = 'discord', chat_id = ?, chat_type = 'thread', thread_id = ?,
+                    user_id = ?, origin_json = ?, transport_profile = ?, runtime_revision = runtime_revision + 1
+                WHERE id = ?
+                """, (destination_key, peer["chat_id"], peer["thread_id"], peer["user_id"], json.dumps(peer),
+                      destination.get("transport_profile"), session_id))
+            conn.execute("""
+                UPDATE gateway_routing SET session_key = ?, entry_json = ?, updated_at = ?
+                WHERE scope = ? AND session_key = ?
+                """, (destination_key, destination_json, time.time(), routing_scope, origin_key))
+            conn.execute("""
+                UPDATE state_meta SET value = json_set(value, '$.webhook_handoff.state', 'bound')
+                WHERE key = ?
+                """, (RESULT_PREFIX + admission_id,))
+            # Legacy sessions.json can still contain the origin after a crash at commit.
+            conn.execute("INSERT INTO state_meta(key, value) VALUES (?, '1')",
+                         (f"{MOVED_WEBHOOK_ROUTE_PREFIX}{session_id}:{origin_key}",))
+            return True
+
+        with translated():
+            return holder._execute_write(move)
 
     def fence_retired_routes(self, session_ids: Iterable[str], *, namespace: str, expiring: Iterable[str] = ()) -> None:
         ids = sorted({str(sid) for sid in session_ids if sid})

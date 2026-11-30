@@ -80,7 +80,7 @@ Routes define how different webhook sources are handled. Each route is a named e
 |----------|----------|-------------|
 | `events` | No | List of event types to accept (e.g. `["pull_request"]`). If empty, all events are accepted. Event type is read from `X-GitHub-Event`, `X-GitLab-Event`, or `event_type` in the payload. |
 | `secret` | **Yes** | HMAC secret for signature validation. Falls back to the global `secret` if not set on the route. Set to `"INSECURE_NO_AUTH"` for testing only (skips validation). |
-| `signature` | No | Pin the route to one signature scheme: `generic` (`X-Webhook-Signature-V2` + `X-Webhook-Timestamp`, or Standard Webhooks / Svix headers), `github` (`X-Hub-Signature-256`), `gitlab` (`X-Gitlab-Token`, or a GitLab signing token sent as Standard Webhooks headers) or `linear` (`Linear-Signature`). Every other header family gets the same `404` as an unknown route. Omit it to accept every supported scheme (the behaviour before this key existed). `hermes webhook subscribe` writes `signature: generic` for new routes. Recommended; see [Pin the signature scheme](#pin-the-signature-scheme). |
+| `signature` | No | Pin the route to one signature scheme: `generic` (`X-Webhook-Signature-V2` + `X-Webhook-Timestamp`, or Standard Webhooks / Svix headers), `github` (`X-Hub-Signature-256`), `gitlab` (`X-Gitlab-Token`, or a GitLab signing token sent as Standard Webhooks headers) or `linear` (`Linear-Signature`). Every other header family gets the same `404` as an unknown route. Omit it to accept every supported scheme (the behaviour before this key existed). `hermes webhook subscribe` writes `signature: generic` for new routes. Discord handoff requires a [single-family pin](#continuing-a-webhook-session-in-discord). Recommended; see [Pin the signature scheme](#pin-the-signature-scheme). |
 | `profile` | No | Profile authorized to execute this route when `gateway.multiplex_profiles` is enabled. Omit it for a default-profile-only route; set a profile name (for example `coder`) to bind the route and its secret to `/p/coder/webhooks/<route>`. Dynamic subscriptions set it with `hermes webhook subscribe <name> --route-profile coder`. |
 | `prompt` | No | Template string with dot-notation payload access (e.g. `{pull_request.title}`). If omitted, the full JSON payload is dumped into the prompt. Payload fields are untrusted — see [Authenticated does not mean trusted](#authenticated-does-not-mean-trusted). |
 | `filters` | No | Declarative payload filters evaluated after auth/body/event filtering and before agent or direct delivery work. Non-matches return `{"status":"ignored","reason":"filter"}` with HTTP 200. |
@@ -92,6 +92,7 @@ Routes define how different webhook sources are handled. Each route is a named e
 | `deliver_only` | No | If `true`, skip the agent entirely — the rendered `prompt` template becomes the literal message that gets delivered. Zero LLM cost, sub-second delivery. See [Direct Delivery Mode](#direct-delivery-mode) for use cases. Requires `deliver` to be a real target (not `log`). |
 | `cron_job` | No | Fire an existing cron job (by ID or name) on each event instead of starting a fresh webhook agent session. The rendered `prompt` becomes transient per-run context; the job's own prompt, skills, model, and delivery settings apply. Mutually exclusive with `deliver_only`. See [Event-Triggered Cron Jobs](#event-triggered-cron-jobs). |
 | `coalesce` | No | Debounce rapid distinct events on the same logical entity into one agent run. Block with a required `key` (payload field or template identifying the entity, e.g. `pull_request.number`), optional `window_seconds` (quiet window, default 30) and `max_wait_seconds` (dispatch cap, default 300). See [Event Coalescing](#event-coalescing). Mutually exclusive with `deliver_only` and `cron_job`. |
+| `handoff_to` | No | Set to `discord` on a signed, immediate agent route to publish a successful turn in a private Discord Home thread and continue the same session there. See [Continuing a webhook session in Discord](#continuing-a-webhook-session-in-discord). |
 | `mirror_to_session` | No | Default `false`. When `true`, after a successful delivery to a chat platform the delivered message is also written into that chat's session transcript (as a labelled user turn, the same way continuable cron briefs are), so when you reply in that chat the agent knows what it just sent you. See [Replying to a delivery](#replying-to-a-delivery). |
 
 ### Full example
@@ -373,6 +374,70 @@ By default a delivery is fire-and-forget: each webhook event runs in its own ses
 - The mirrored text enters the chat's history as if you had sent it. On a [`deliver_only`](#direct-delivery-mode) route it is the raw rendered payload, so only enable it for sources whose content you trust to sit in your conversation (your own services, not a public issue tracker).
 
 ---
+
+### Continuing a webhook session in Discord
+
+Set `handoff_to: discord` and an explicit `signature` on the immediate agent route.
+In YAML route configuration and dynamic subscription records, choose exactly one:
+
+- `signature: standard` for Standard Webhooks (including GitLab signing tokens)
+  or Svix. Both spellings use the same verification and delivery identity.
+- `signature: generic_v2` for `X-Webhook-Timestamp` and `X-Webhook-Signature-V2`.
+- `signature: github` for `X-Hub-Signature-256`.
+- `signature: linear` for `Linear-Signature`.
+
+Handoff rejects omitted or invalid pins, including `generic` and `gitlab`.
+Use a fresh, distinct signing secret when changing the pin, including when
+moving the sender to a fresh route. Treat a change of provider or delivery
+identity as a cutover with no guarantee of deduplication continuity.
+
+On opted-in routes, Standard Webhooks and Svix use the exact verified signing ID
+within the route. Signing IDs use visible ASCII without periods, timestamps use
+canonical decimal digits, and signing headers must belong to one family with
+one value per header. GitHub, Linear and generic V2 use the SHA-256 of the verified
+body, so byte-identical authorized bodies on the same route can collapse into one
+delivery. Set event types in the signed payload when the route uses an event
+filter or an event-dependent prompt. Handoff filters can use the signed payload
+and its event type. HTTP header references, including in composite filters,
+make the handoff route invalid.
+
+Run `/sethome` in the Discord guild text channel that should receive handoffs.
+The command records the channel, guild, and invoking user in the receiving
+profile's Home configuration. An environment-only Home supplies a channel ID
+without the guild and user metadata recorded by `/sethome`. The command also
+writes the legacy `DISCORD_HOME_CHANNEL` setting. After running it, remove that
+override from the profile's `.env` and launch environment before restarting so
+the gateway loads the saved Home metadata from `config.yaml`.
+
+The native Discord bot creates a private, non-invitable thread in the receiving
+profile's configured Home text channel. Choose a Home whose Discord administrators
+and thread moderators you trust with the turn output. Discord controls who can
+read the thread, including users with View Channel and Manage Threads. A Hermes
+allowlist controls bot interactions and does not restrict who can read Discord
+messages. The bot adds no members and changes no permissions. If Home records a
+specific user, that user must be an authorized member of the Home's guild with
+View Channel, Manage Threads, Read Message History, and Send Messages in Threads.
+
+The gateway sends one text message with mentions disabled. It forces outbound
+secret masking even when the stored reply is unmasked, strips local delivery
+directives, and truncates the formatted reply to Discord's message limit with
+an ellipsis. Initial attachments are outside this mode. Failed or interrupted
+turns retain ordinary result delivery. Successful blank replies and silence
+markers close the webhook session without creating a thread. A revoked handoff never falls back to
+another destination.
+
+This option requires a shared thread session key and the launch profile's
+routing index and session ledger in the same store. Homes pointing to existing
+threads, cross-profile Discord routing, compressed or branched webhook sessions,
+and relay-only Discord delivery are unsupported. A definitive refusal before
+creation closes the settled webhook without a Discord write.
+
+Creation and initial publication each get at most one HTTP attempt. A restart
+never retries an uncertain write. Discord may have created a thread before a
+creation response was lost or before binding completed. A bound thread still
+accepts authorized follow-ups if initial publication is skipped or uncertain.
+See the [storage and recovery contract](../../developer-guide/gateway-internals.md#webhook-route-move-storage-contract)
+for reconciliation states.
 
 ## Direct Delivery Mode {#direct-delivery-mode}
 

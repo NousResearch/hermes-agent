@@ -9,6 +9,7 @@ import functools
 import logging
 import json
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
 from utils import atomic_json_write
@@ -662,6 +663,32 @@ class SessionPersistenceMixin:
     def _entries_as_dicts(self) -> dict[str, Any]:
         """Serializable snapshot of ``_entries``. Lock held."""
         return {key: entry.to_dict() for key, entry in self._entries.items()}
+
+    def move_webhook_route(self, persistence, claim, source, destination_key, transport_profile):
+        """Publish the durable move before the inbound thread can resolve its route."""
+        origin_key, session_id = claim["origin_key"], claim["session_id"]
+        with self._lock:
+            entry = self._entry_locked(origin_key)
+            if (entry is None or entry.session_id != session_id or entry.active_turn_token
+                    or destination_key in self._entries):
+                return False
+            moved = replace(entry, session_key=destination_key, origin=source, chat_type=source.chat_type,
+                            platform=source.platform, transport_profile=transport_profile,
+                            display_name=source.chat_name, prompt_pin=None)
+            encoded = json.dumps(moved.to_dict())
+            with self._save_lock:
+                if not persistence.routing.move_settled_webhook_route(
+                    **claim, destination_key=destination_key, destination_json=encoded,
+                ):
+                    return False
+                del self._entries[origin_key]
+                self._entries[destination_key] = moved
+                fast = self._lazy("_fast_persisted_entries", dict)
+                fast.pop(origin_key, None)
+                # Older whole-index snapshots fold in this destination. The durable move
+                # fence filters out their old origin entry.
+                fast[destination_key] = (self._next_routing_generation_locked(), encoded)
+            return True
 
     def _save(self) -> None:
         """Persist the routing index while the caller holds ``_lock``."""

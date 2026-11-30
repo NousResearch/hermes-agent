@@ -106,3 +106,22 @@ _PIN_ADMITS = {"generic": {"v2", "standard"}, "github": {"github"}, "gitlab": {"
 async def test_each_pin_admits_only_its_own_families(pin, family):
     expected = 202 if family in _PIN_ADMITS[pin] else 404
     assert await _post(_adapter({"signature": pin}), _FAMILY_HEADERS[family](), f"{pin}-{family}") == expected
+
+
+@pytest.mark.parametrize("pin", [None, "generic", "gitlab", "typo", ["standard", "generic_v2"]])
+@pytest.mark.asyncio
+async def test_handoff_requires_explicit_single_family_pin(pin):
+    import json
+
+    from hermes_constants import get_hermes_home
+
+    route = {"handoff_to": "discord", "signature": pin} if pin is not None else {"handoff_to": "discord"}
+    adapter = _adapter(route)
+    with pytest.raises(ValueError, match="explicit signature for Discord handoff"):
+        adapter._validate_route("r", adapter._routes["r"])
+    assert await _post(adapter, _standard_headers(), "static") == 404
+
+    subscriptions = get_hermes_home() / "webhook_subscriptions.json"
+    subscriptions.write_text(json.dumps({"r": route}))
+    dynamic = WebhookAdapter(PlatformConfig(enabled=True, extra={"secret": SECRET}))
+    assert await _post(dynamic, _standard_headers(), "dynamic") == 404

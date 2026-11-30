@@ -52,6 +52,7 @@ def _sql_session_last_active(alias: str = "s") -> str:
 # slot of that profile's routing keys. Only routing saves read it, so the launch profile's own
 # creates, binds and generation walks never see another profile's retirement.
 ROUTE_FENCE_PREFIX = 'gateway.retired_route.v1.'
+MOVED_WEBHOOK_ROUTE_PREFIX = 'gateway.moved_webhook_route.v1.'
 _EXPIRED = "json_valid(value) AND json_extract(value, '$.retired_at') < ?"
 
 
@@ -73,6 +74,9 @@ def route_fence_key(namespace, session_id):
 # ``route_namespace``, :now the save's time.
 ROUTE_RETIRED_SQL = """(
     EXISTS (SELECT 1 FROM state_meta m
+             WHERE m.key = :moved_webhook_prefix || json_extract(:entry, '$.session_id') || ':' || :key)
+    OR
+    EXISTS (SELECT 1 FROM state_meta m
              WHERE m.key = :retired_prefix || json_extract(:entry, '$.session_id')
                AND (:ns = 'main' OR NOT CASE WHEN json_valid(m.value)
                                              THEN json_extract(m.value, '$.own') IS NOT NULL ELSE 0 END))
@@ -88,7 +92,8 @@ ROUTE_RETIRED_SQL = """(
 
 def route_retired_params(session_key, entry_json, now):
     """The named parameters of ``ROUTE_RETIRED_SQL`` for one routing entry saved at *now*."""
-    return {'entry': entry_json, 'ns': route_namespace(session_key), 'now': now, 'horizon': RETRY_HORIZON_S,
+    return {'entry': entry_json, 'key': session_key, 'moved_webhook_prefix': MOVED_WEBHOOK_ROUTE_PREFIX,
+            'ns': route_namespace(session_key), 'now': now, 'horizon': RETRY_HORIZON_S,
             'retired_prefix': RETIRED_PREFIX, 'fence_prefix': ROUTE_FENCE_PREFIX}
 
 

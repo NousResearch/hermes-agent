@@ -156,16 +156,28 @@ def _end_unless_ledger_busy(holder, session_id: str, session_key, end_reason: st
 def finalize_webhook(holder, *, epoch, session_id, admission_id, generation, admission_epoch, reason):
     """End only the settled admitted generation, atomically with the epoch fence."""
     from ..conversation._store.sessions import _end_and_bump
+    from ..conversation._store.terminal import RESULT_PREFIX
     sid = session_id
     def write(conn):
         return _end_and_bump(holder, conn, """
             UPDATE sessions SET ended_at=?, end_reason=?
-            WHERE id=? AND ended_at IS NULL AND runtime_generation=?
+            WHERE id=? AND source='webhook' AND ended_at IS NULL AND runtime_generation=?
               AND EXISTS (SELECT 1 FROM runtime_epoch WHERE singleton=1 AND epoch=?)
               AND EXISTS (SELECT 1 FROM session_admissions WHERE admission_id=?
-                AND target_session_id=? AND status='terminal' AND generation=? AND owner_epoch=?)
+                AND target_session_id=? AND status='terminal' AND generation=? AND owner_epoch=?
+                AND (json_type(payload_json, '$.native_text_v1') IS NULL
+                  OR json_extract(payload_json, '$.native_text_v1.route')=sessions.session_key)
+                AND NOT (outcome='completed'
+                  AND json_type(payload_json, '$.native_text_v1.webhook_delivery.handoff') IS 'object'
+                  AND EXISTS (SELECT 1 FROM state_meta WHERE key = ? || admission_id
+                    AND ((owner_epoch = ? AND ? NOT IN ('webhook_handoff_refused', 'webhook_handoff_silent'))
+                         OR json_type(value, '$.webhook_thread_attempt') IS NOT NULL)
+                    AND json_type(value, '$.result.completed') = 'true'
+                    AND COALESCE(json_extract(value, '$.result.failed'), 0) = 0
+                    AND COALESCE(json_extract(value, '$.result.interrupted'), 0) = 0
+                    AND COALESCE(json_extract(value, '$.result.error'), '') = '')))
               AND NOT EXISTS (SELECT 1 FROM session_admissions WHERE target_session_id=? AND status!='terminal')
             """, (time.time(), reason, sid, generation,
                   epoch, admission_id, sid, generation,
-                  admission_epoch, sid), sid, reason)
+                  admission_epoch, RESULT_PREFIX, epoch, reason, sid), sid, reason)
     return bool(holder._execute_write(write))

@@ -1170,7 +1170,9 @@ def _env_bool(name: str, default: bool = False) -> bool:
 
 
 from plugins.platforms.discord.adapter_media import DiscordMediaMixin
-from plugins.platforms.discord.standalone_rest import api_url as _rest_url, post_paced as _post_paced
+from plugins.platforms.discord.standalone_rest import (
+    api_url as _rest_url, post_once as _post_once, post_paced as _post_paced,
+)
 from plugins.platforms.discord.adapter_opus import load_opus_codec
 from plugins.platforms.discord.adapter_authorization import DiscordAuthorizationMixin, is_automated_message
 from plugins.platforms.discord.adapter_slash_auth import DiscordSlashAuthMixin
@@ -5301,6 +5303,127 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             logger.debug("[%s] Failed to rename Discord thread %s", self.name, thread_id, exc_info=True)
             return False
 
+    def _private_handoff_parent_allowed(self, client, parent, home):
+        if (self._client is not client or not isinstance(parent, discord.TextChannel)
+                or str(parent.id) != home["chat_id"]):
+            return False
+        guild = parent.guild
+        if (client.get_guild(guild.id) is not guild or not guild.me or not client.user
+                or guild.me.id != client.user.id or home.get("scope_id", str(guild.id)) != str(guild.id)):
+            return False
+        self._refresh_live_gates()
+        permissions = parent.permissions_for(guild.me)
+        keys = self._discord_channel_keys_from_channel(parent)
+        allowed = self._get_allowed_channels()
+        ignored = self._get_ignored_channels()
+        if (not permissions.view_channel or not permissions.create_private_threads
+                or not permissions.send_messages_in_threads or "*" in ignored or keys & ignored
+                or (allowed and "*" not in allowed and not keys & allowed)):
+            return False
+        return True
+
+    def _private_handoff_owner_allowed(self, parent, owner):
+        if owner is None:
+            return True
+        if not self._is_allowed_user(str(owner.id), owner, guild=parent.guild, channel_ids={str(parent.id)}):
+            return False
+        permissions = parent.permissions_for(owner)
+        return (permissions.view_channel and permissions.manage_threads and permissions.read_message_history
+                and permissions.send_messages_in_threads)
+
+    @staticmethod
+    def _discord_aiohttp_proxy_options():
+        from gateway.platforms.base import resolve_proxy_url, proxy_kwargs_for_aiohttp
+        return proxy_kwargs_for_aiohttp(resolve_proxy_url(platform_env_var="DISCORD_PROXY"))
+
+    async def _private_handoff_current_parent(self, client, home):
+        if self._client is not client:
+            return None
+        parent = await asyncio.wait_for(self._resolve_channel(home["chat_id"]), timeout=10)
+        if not self._private_handoff_parent_allowed(client, parent, home):
+            return None
+        owner_id = home.get("user_id")
+        if not owner_id:
+            return parent
+        if not owner_id.isdecimal():
+            return None
+        guild = parent.guild
+        owner = guild.get_member(int(owner_id))
+        if owner is None:
+            try:
+                owner = await asyncio.wait_for(guild.fetch_member(int(owner_id)), timeout=10)
+            except discord.NotFound:
+                logger.warning("[discord] Webhook handoff Home owner is not a guild member")
+                return None
+            except (discord.HTTPException, TimeoutError, OSError):
+                logger.warning("[discord] Webhook handoff Home owner lookup unavailable", exc_info=True)
+                return None
+            parent = client.get_channel(int(home["chat_id"])) or parent
+            if not self._private_handoff_parent_allowed(client, parent, home) or parent.guild is not guild:
+                return None
+        if (str(owner.id) != owner_id or owner.guild is not guild or owner.bot
+                or not self._private_handoff_owner_allowed(parent, owner)):
+            logger.warning("[discord] Webhook handoff Home owner permission denied")
+            return None
+        return parent
+
+    async def prepare_private_handoff(self, home: dict[str, str]):
+        if not self._client or not DISCORD_AVAILABLE or home.get("thread_id") or not home["chat_id"].isdecimal():
+            return None
+        client = self._client
+        parent = await self._private_handoff_current_parent(client, home)
+        if parent is None:
+            return None
+
+        def matches_thread(thread, thread_id):
+            return (self._client is client and isinstance(thread, discord.Thread) and str(thread.id) == thread_id
+                    and thread.guild is parent.guild and thread.parent_id == parent.id and client.user is not None
+                    and thread.owner_id == client.user.id
+                    and thread.type == discord.ChannelType.private_thread and not thread.invitable)
+
+        async def create():
+            # discord.py retries some 5xx responses internally, including thread creation.
+            data = await _post_once(client, f"channels/{parent.id}/threads", {
+                "name": "Hermes webhook handoff", "type": discord.ChannelType.private_thread.value,
+                "invitable": False, "auto_archive_duration": 1440,
+            }, proxy_options=self._discord_aiohttp_proxy_options())
+            return str(data["id"])
+
+        async def resolve(thread_id):
+            if self._client is not client:
+                return None
+            thread = await asyncio.wait_for(self._resolve_channel(thread_id), timeout=10)
+            if not matches_thread(thread, thread_id):
+                return None
+            current = await self._private_handoff_current_parent(client, home)
+            if current is None or current.guild is not parent.guild:
+                return None
+            live_thread = client.get_channel(thread.id) or thread
+            return live_thread if matches_thread(live_thread, thread_id) else None
+
+        return create, resolve
+
+    def private_handoff_source(self, thread):
+        return self.build_source(
+            chat_id=str(thread.id), thread_id=str(thread.id), chat_type="thread",
+            chat_name=self._format_thread_chat_name(thread), guild_id=str(thread.guild.id),
+            parent_chat_id=str(thread.parent_id),
+        )
+
+    def private_handoff_text(self, content: str) -> str:
+        """Fit the formatted text into one Discord message."""
+        formatted = self.format_message(content).strip()
+        if utf16_len(formatted) > self.MAX_MESSAGE_LENGTH:
+            formatted = _prefix_within_utf16_limit(formatted, self.MAX_MESSAGE_LENGTH - 1).rstrip() + "…"
+        return formatted
+
+    async def publish_private_handoff(self, thread, content: str) -> None:
+        data = await _post_once(self._client, f"channels/{thread.id}/messages", {
+            "content": content, "allowed_mentions": {"parse": []},
+        }, proxy_options=self._discord_aiohttp_proxy_options())
+        if not str(data.get("id", "")).isdecimal():
+            raise RuntimeError("Discord handoff publication response omitted the message ID")
+
     async def create_handoff_thread(self, parent_chat_id: str, name: str) -> Optional[str]:
         """Create a handoff thread under a text channel; returns the thread id or ``None``.
         Falls back to seed-message + ``message.create_thread``; DMs/voice/threads can't host threads."""
@@ -5733,9 +5856,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         if not is_safe_url(att.url):
             raise ValueError(f"Blocked unsafe attachment URL (SSRF protection): {att.url}")
         import aiohttp
-        from gateway.platforms.base import resolve_proxy_url, proxy_kwargs_for_aiohttp
-        _proxy = resolve_proxy_url(platform_env_var="DISCORD_PROXY")
-        _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(_proxy)
+        _sess_kw, _req_kw = self._discord_aiohttp_proxy_options()
         async with aiohttp.ClientSession(**_sess_kw) as session:
             async with session.get(
                 att.url, timeout=aiohttp.ClientTimeout(total=30), **_req_kw,

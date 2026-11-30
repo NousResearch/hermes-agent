@@ -333,7 +333,7 @@ Hermes 在启动时会检测到此情况并拒绝启用 E2EE，日志显示：`d
 :::
 
 :::info
-如果未安装 `mautrix[encryption]`（`[matrix-e2ee]` extra）或缺少 `libolm`，机器人会自动回退到普通（未加密）客户端。你会在日志中看到警告。默认的 `MATRIX_E2EE_MODE=off` 下不会安装任何相关依赖，也不会记录警告。
+如果无法安装 `mautrix[encryption]`（`[matrix-e2ee]` extra）或缺少 `libolm`：`optional` 模式会回退到普通（未加密）客户端，并在日志中记录警告；`required` 模式（包括 `MATRIX_ENCRYPTION=true`）会报错并拒绝启动 Matrix 适配器。默认的 `MATRIX_E2EE_MODE=off` 下不会安装任何相关依赖，也不会记录警告。
 :::
 
 ## 主房间

@@ -405,6 +405,16 @@ def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
     )
 
 
+def _feed_refresh_cooldown_backoff(api_error: Any, cooldown: float) -> None:
+    """Surface a provider refresh cooldown as the turn's Retry-After so ``compute_error_backoff``
+    waits it out before the next attempt — the same machinery a 429 uses. Provider-scoped: only
+    the cooldown-gated refresh branch calls this."""
+    body = getattr(api_error, "body", None)
+    merged = dict(body) if isinstance(body, dict) else {}
+    merged["retry_after"] = cooldown
+    api_error.body = merged
+
+
 def _refresh_credentials_after_401(
     agent: Any, api_error: Exception, _retry: TurnRetryState, status_code: Optional[int]
 ) -> bool:
@@ -445,10 +455,20 @@ def _refresh_credentials_after_401(
         _print_nous_401_diagnostics(agent, api_error)
     if not _retry.provider_auth_refresh_attempted and (profile := _credential_refresh_profile(agent)) is not None:
         _retry.provider_auth_refresh_attempted = True
+        from agent.provider_route_hooks import ask_on_error_path
         if agent._try_refresh_provider_runtime_credentials(reason="unauthorized"):
-            from agent.provider_route_hooks import ask_on_error_path
             agent._buffer_vprint("🔐 " + (ask_on_error_path(profile, "credential_refresh_notice", "", reason="unauthorized") or (
                 f"{profile.display_name or profile.name} credentials refreshed after 401. Retrying request...")))
+            return True
+        # A cooldown-gated refresh (the CLI's 429 requestWithCooldown) is a wait-and-retry, not a
+        # dead-grant sign-in failure: wait out the recorded cooldown, then re-attempt the refresh.
+        cooldown = ask_on_error_path(profile, "credential_refresh_retry_after", None, reason="unauthorized")
+        if isinstance(cooldown, (int, float)) and cooldown > 0:
+            _retry.provider_auth_refresh_attempted = False
+            agent._buffer_vprint(
+                f"⏱️ {profile.display_name or profile.name} refresh is rate-limited; "
+                f"waiting {cooldown:.0f}s before retrying...")
+            _feed_refresh_cooldown_backoff(api_error, cooldown)
             return True
     if (
         agent.api_mode == "anthropic_messages"

@@ -140,6 +140,13 @@ class QwenSubscriptionProfile(ProviderProfile):
     def credential_refresh_notice(self, *, reason: str) -> str:
         return "Qwen Plus sign-in renewed from the Qwen CLI login. Retrying request..."
 
+    def credential_refresh_retry_after(self, *, reason: str) -> float | None:
+        """The recorded CLI-parity refresh cooldown: a 429 bars redemption until it passes. A pure
+        read; the recovery path waits it out and retries rather than surfacing a sign-in failure."""
+        from hermes_cli.auth_qwen_subscription import qwen_subscription_refresh_cooldown_seconds
+
+        return qwen_subscription_refresh_cooldown_seconds()
+
 
 qwen_subscription = QwenSubscriptionProfile(
     name="qwen-subscription",

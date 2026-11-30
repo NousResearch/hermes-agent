@@ -733,6 +733,13 @@ class ProviderProfile:
         """Status line after ``refresh_runtime_credentials(reason=...)`` succeeded; "" = generic wording."""
         return ""
 
+    def credential_refresh_retry_after(self, *, reason: str) -> float | None:
+        """Seconds the provider's refresh is cooldown-gated for after ``refresh_runtime_credentials``
+        declined; None = no cooldown. The recovery path waits this out and retries instead of
+        surfacing a terminal sign-in failure. Pure read; the default None leaves other providers
+        on their existing terminal path."""
+        return None
+
     def request_rejection_hint(self, *, status_code: int | None, base_url: str) -> tuple[str, ...]:
         """User-facing lines explaining an endpoint's hard rejection of *any* route (pure); default none."""
         return ()

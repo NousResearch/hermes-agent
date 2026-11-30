@@ -225,6 +225,19 @@ class SQLiteProfileRepairAdmin(AdminFile):
                 "SELECT scope, session_key, entry_json, updated_at FROM gateway_routing "
                 "ORDER BY scope, session_key")]
 
+    def gateway_routing_row(self, scope: str, keys: Iterable[str]) -> Optional[dict[str, Any]]:
+        """The first of *keys* (in order) holding a ``gateway_routing`` row under *scope*."""
+        if self._absent():
+            return None
+        with self._reader() as holder:
+            for key in keys:
+                rows = holder._read_all(
+                    "SELECT scope, session_key, entry_json, updated_at FROM gateway_routing "
+                    "WHERE scope = ? AND session_key = ?", (scope, key))
+                if rows:
+                    return dict(rows[0])
+        return None
+
     def find_profile_less_telegram_topic_rows(self) -> list[dict[str, Any]]:
         """``telegram_dm_topic_bindings`` rows labelled ``default`` whose ``session_key`` names a named
         profile: written by a multiplexer that had not yet learned to stamp the routed profile.
@@ -503,6 +516,21 @@ class SQLiteProfileRepairAdmin(AdminFile):
             return holder._execute_write(_do)
 
     # evidence for JSON-file repairs
+
+    def stale_legacy_receipt_ids(self, profile: str) -> list[str]:
+        """Sessions whose row is already on *profile*'s namespace while a ``state_meta`` receipt
+        still routes ``agent:main:``: what an older ``--legacy-main rekey`` left behind (it rewrote
+        only ``sessions.session_key``). ``rekey_legacy_main_sessions`` aligns them."""
+        if self._absent():
+            return []
+        namespace = _session_key_namespace(profile) + ":"
+        with self._reader() as holder:
+            rows = holder._read_all(
+                "SELECT s.id AS id, m.value AS value FROM state_meta m JOIN sessions s "
+                "ON m.key IN (? || s.id, ? || s.id) WHERE substr(s.session_key, 1, ?) = ?",
+                (POLICY_PREFIX, API_BINDING_PREFIX, len(namespace), namespace))
+        return sorted({r["id"] for r in rows
+                       if str((_receipt(r["value"]) or {}).get("route") or "").startswith(_LEGACY_MAIN_PREFIX)})
 
     def key_profiles_for_chat(self, platform: str, chat_id: str) -> set[str]:
         """Profiles whose keyed sessions hold *(platform, chat_id)* in this store: the evidence for

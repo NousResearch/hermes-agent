@@ -19,6 +19,14 @@ ACP_MAX_MODELS_PER_PROVIDER = 200
 MODEL_CONFIG_ID = "model"
 
 
+def model_select(current_value: str, options: list[SessionConfigSelectOption]) -> SessionConfigOptionSelect:
+    """The model selector every ACP surface sends (single owner of its id, label and ``model`` category)."""
+    return SessionConfigOptionSelect(
+        id=MODEL_CONFIG_ID, name="Model", description="Active provider and model for the session.",
+        category="model", type="select", current_value=current_value, options=options,
+    )
+
+
 def _named_custom_provider_catalogs() -> list[tuple[str, str, list[tuple[str, str]]]]:
     """``(slug, label, [(model_id, description), ...])`` for named endpoints (v12 ``providers:``
     and legacy ``custom_providers:``), which canonical provider enumeration never lists.
@@ -165,15 +173,7 @@ def fallback_model_state(model: str, provider: str) -> SessionConfigOptionSelect
     codex = _semantic_provider(provider, normalize_provider) == "openai-codex"
     choice = encode_model_choice("openai-codex" if codex else provider, model)
     available = [] if codex and codex_model_requires_account_discovery(model) else [SessionConfigSelectOption(value=choice, name=model)]
-    return SessionConfigOptionSelect(
-        id=MODEL_CONFIG_ID,
-        name="Model",
-        description="Active provider and model for the session.",
-        category="model_config",
-        type="select",
-        current_value=choice,
-        options=available,
-    )
+    return model_select(choice, available)
 
 
 @dataclass
@@ -332,23 +332,7 @@ def build_model_state(model: str, provider: str, base_url: str) -> SessionConfig
         ))
 
     if not select_options and current_is_empty:
-        return SessionConfigOptionSelect(
-            id=MODEL_CONFIG_ID,
-            name="Model",
-            description="Active provider and model for the session.",
-            category="model_config",
-            type="select",
-            current_value="",
-            options=[],
-        )
+        return model_select("", [])
     if select_options or (current_model_id and requires_discovery):
-        return SessionConfigOptionSelect(
-            id=MODEL_CONFIG_ID,
-            name="Model",
-            description="Active provider and model for the session.",
-            category="model_config",
-            type="select",
-            current_value=current_model_id if current_model_id or current_is_empty else select_options[0].value,
-            options=select_options,
-        )
+        return model_select(current_model_id if current_model_id or current_is_empty else select_options[0].value, select_options)
     return None

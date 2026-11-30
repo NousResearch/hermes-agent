@@ -12,7 +12,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 from websockets.protocol import State
-from acp_adapter import wire as acp_wire
 
 
 def event(kind, seq=1, sid='s', admission=None):
@@ -114,6 +113,7 @@ class PostAckWire:
 @pytest.mark.asyncio
 async def test_a_full_queue_never_drops_a_post_ack_recovery():
     """Session t fills the queue while session s's ack lands after a gap re-attach covering it."""
+    from acp_adapter import wire as acp_wire
     from acp_adapter.gateway_server import GatewayACPAgent
     from hermes_cli.gateway_client import GatewayClient
     from tests.waiting import async_wait_until

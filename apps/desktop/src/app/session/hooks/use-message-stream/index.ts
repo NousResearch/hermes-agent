@@ -108,6 +108,11 @@ function streamMessageIndex(messages: readonly ChatMessage[], streamId: string):
     : messages.findIndex(message => message.id === streamId)
 }
 
+/** Parts that render as the turn's reply: text or a tool call. A notice row and
+ *  an empty or reasoning-only bubble carry none. */
+const hasReplyParts = (message: ChatMessage): boolean =>
+  message.parts.some(part => part.type === 'tool-call' || (part.type === 'text' && part.text.trim() !== ''))
+
 /**
  * A reply landing on the turn retires the watchdog's no-reply card: the
  * placeholder row goes, and a bubble that carried real content keeps the
@@ -943,10 +948,12 @@ export function useMessageStream({
         // reply — clear `interim` so it regains the action footer.
         const completeMessage = (message: ChatMessage): ChatMessage => {
           // #161907: the watchdog may have stamped its no-reply card on this
-          // bubble before the late terminal frame arrived. A frame without a
-          // failure carries the reply, so the placeholder goes with it.
+          // bubble before the late terminal frame arrived. Only a frame with
+          // reply content — final text, or a bubble that settled visible reply
+          // parts — carries the answer the notice denied; an empty frame is not
+          // that answer and must leave the notice standing.
           const settled = {
-            ...(completionError ? message : withoutNoReplyNotice(message)),
+            ...(completionError || !(finalText || hasReplyParts(message)) ? message : withoutNoReplyNotice(message)),
             completedAt: occurredAt,
             parts: completeOpenTimelineParts(message.parts, occurredAt),
             pending: false,
@@ -1170,7 +1177,15 @@ export function useMessageStream({
         // result; the turn is over now, so a lost tool.complete must not keep it spinning.
         // A completion carrying a reply retires the watchdog's no-reply card;
         // a real completion error replaces the notice through completeMessage.
-        if (!completionError) {
+        // An empty terminal frame carries no reply, so the notice survives it.
+        const completionCarriesReply =
+          Boolean(finalText) ||
+          nextMessages.some(
+            (message, index) =>
+              index > lastUserIndex && message.role === 'assistant' && !message.hidden && hasReplyParts(message)
+          )
+
+        if (!completionError && completionCarriesReply) {
           nextMessages = retireNoReplyNotices(nextMessages, lastUserIndex)
         }
 

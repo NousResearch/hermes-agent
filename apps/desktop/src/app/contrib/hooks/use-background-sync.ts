@@ -559,7 +559,8 @@ export async function hydrateStoredSessionTranscript({
       }
 
       // The merge landed: a pending background reply check may now be decided.
-      confirmTranscriptLoaded(runtimeSessionId)
+      // The stored id lets a reconnect-re-minted runtime match its check.
+      confirmTranscriptLoaded(runtimeSessionId, storedSessionId)
 
       return true
     } catch {

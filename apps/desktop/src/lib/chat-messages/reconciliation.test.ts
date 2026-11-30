@@ -633,6 +633,32 @@ it('keeps the no-reply notice while the stored rows for its turn hold no reply',
   expect(merged.at(-1)?.errorSurface?.code).toBe('no_reply')
 })
 
+// #161907: a repeated prompt makes the newest stored user row ambiguous. A
+// notice on an older turn must not claim the newest turn's reply as its own.
+it('keeps an earlier turn no-reply notice when the newest prompt repeats it', () => {
+  const local = withNoReplyNotice([row('local-user-1', 'user', 'continue')])
+  const noticeId = local.at(-1)?.id
+
+  expect(local.at(-1)?.errorSurface?.code).toBe('no_reply')
+
+  const merged = preserveLocalAssistantErrors(
+    [
+      row('stored-user-1', 'user', 'continue'),
+      row('stored-user-2', 'user', 'continue'),
+      row('stored-reply', 'assistant', 'The log is clean.')
+    ],
+    [
+      ...local,
+      row('local-user-2', 'user', 'continue'),
+      row('local-reply', 'assistant', 'The log is clean.')
+    ]
+  )
+
+  expect(merged.some(message => message.id === noticeId)).toBe(true)
+  expect(merged.filter(message => message.errorSurface?.code === 'no_reply')).toHaveLength(1)
+  expect(merged.find(message => message.id === 'stored-reply')?.errorSurface).toBeUndefined()
+})
+
 it('still preserves a local error that is not a no-reply notice', () => {
   const failed = row('local-failure', 'assistant', '', {
     error: 'upstream timeout',

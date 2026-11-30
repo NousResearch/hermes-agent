@@ -474,6 +474,53 @@ describe('live turn event silence', () => {
     expect(chatMessageText($sessionStates.get()['rt-bg-reply']!.messages[0])).toBe('the stored answer')
   })
 
+  it('stamps the pending check on the runtime a reconnect re-minted', async () => {
+    publishSessionState(
+      'rt-mint-old',
+      state({ awaitingResponse: true, busy: true, storedSessionId: 's-mint', turnLive: true })
+    )
+    const refreshTranscript = vi.fn()
+    backend(async () => ({ sessions: [] }), refreshTranscript)
+    noteSessionEvent('rt-mint-old')
+
+    await vi.advanceTimersByTimeAsync(SILENCE_MS)
+
+    expect(refreshTranscript).not.toHaveBeenCalled()
+    expect(card('rt-mint-old')).toBeUndefined()
+
+    // The reconnect re-minted the runtime under a new id, same stored session.
+    // The load is confirmed by the stored id, and the notice lands on the
+    // runtime the window actually shows now.
+    $activeSessionId.set('rt-mint-new')
+    publishSessionState('rt-mint-new', state({ messages: [], storedSessionId: 's-mint' }))
+    confirmTranscriptLoaded('rt-mint-new', 's-mint')
+
+    expect(card('rt-mint-new')?.errorSurface?.code).toBe('no_reply')
+  })
+
+  it('does not stamp a load that belongs to another stored session', async () => {
+    publishSessionState(
+      'rt-swap',
+      state({ awaitingResponse: true, busy: true, storedSessionId: 's-ended', turnLive: true })
+    )
+    const refreshTranscript = vi.fn()
+    backend(async () => ({ sessions: [] }), refreshTranscript)
+    noteSessionEvent('rt-swap')
+
+    await vi.advanceTimersByTimeAsync(SILENCE_MS)
+
+    expect(refreshTranscript).not.toHaveBeenCalled()
+    expect(card('rt-swap')).toBeUndefined()
+
+    // The runtime now hosts a different stored session: the transcript that
+    // loaded there says nothing about the turn that ended under the old one.
+    $activeSessionId.set('rt-swap')
+    publishSessionState('rt-swap', state({ messages: [], storedSessionId: 's-other' }))
+    confirmTranscriptLoaded('rt-swap', 's-other')
+
+    expect(card('rt-swap')).toBeUndefined()
+  })
+
   it('asks the backend that owns the turn, not the window gateway', async () => {
     publishSessionState('rt-remote', partial('partial', { storedSessionId: 's-remote' }))
     recordSessionEventScope({ connectionId: 'homelab', profile: 'work', session_id: 'rt-remote' })

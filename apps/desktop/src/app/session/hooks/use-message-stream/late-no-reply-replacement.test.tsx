@@ -83,6 +83,30 @@ it('drops an appended no-reply notice row when the late reply lands', () => {
   expect(assistantRows().map(message => chatMessageText(message))).toEqual(['The log is clean.'])
 })
 
+it('keeps the no-reply notice when a late completion carries no reply at all', () => {
+  vi.useFakeTimers()
+  stream = renderMessageStream(SID)
+
+  // A turn that really had no reply: the notice is a row of its own below the
+  // prompt, and the terminal frame that follows carries no text and no error.
+  // That frame is not the reply the notice denied.
+  stream.states.set(SID, {
+    ...stream.state(),
+    awaitingResponse: false,
+    busy: false,
+    heartbeatSettledStreamId: null,
+    messages: withNoReplyNotice([
+      { id: 'user-q', parts: [textPart('summarize the log')], role: 'user', timestamp: 1 }
+    ]),
+    streamId: null,
+    turnLive: false
+  })
+
+  emit({ payload: { text: '' }, session_id: SID, type: 'message.complete' })
+
+  expect(noReplyCards()).toHaveLength(1)
+})
+
 it('still shows a real completion error on a settled turn that carried the notice', async () => {
   await settledTurnWithNotice()
 

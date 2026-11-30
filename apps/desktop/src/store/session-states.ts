@@ -522,11 +522,26 @@ const pendingTurnReplyChecks = new Map<string, string>()
  *  background reply check — by runtime id, or by stored id when a reconnect
  *  re-minted the runtime — and stamp only what the loaded transcript shows. */
 export function confirmTranscriptLoaded(runtimeId: string, storedSessionId?: null | string) {
-  const pendingId = pendingTurnReplyChecks.has(runtimeId)
-    ? runtimeId
-    : storedSessionId
-      ? [...pendingTurnReplyChecks].find(([, stored]) => stored === storedSessionId)?.[0]
-      : undefined
+  const endedStoredSessionId = pendingTurnReplyChecks.get(runtimeId)
+
+  if (endedStoredSessionId !== undefined) {
+    pendingTurnReplyChecks.delete(runtimeId)
+
+    // A reconnect can re-mint the runtime under another stored session: the
+    // pending check belonged to the one that ended, so a load of a different
+    // stored session can neither answer it nor inherit its notice.
+    if (storedSessionId && storedSessionId !== endedStoredSessionId) {
+      return
+    }
+
+    markTurnWithoutReply(runtimeId)
+
+    return
+  }
+
+  const pendingId = storedSessionId
+    ? [...pendingTurnReplyChecks].find(([, stored]) => stored === storedSessionId)?.[0]
+    : undefined
 
   if (!pendingId) {
     return

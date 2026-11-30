@@ -556,8 +556,13 @@ function storedTurnHasReply(
   if (storedUserIndex < 0) {
     storedUserIndex = mergedNextMessages.findLastIndex(visibleUser)
 
+    // Without a rowId the only anchor left is the shared tail turn. A repeated
+    // prompt makes the newest stored user row ambiguous: a notice on an older
+    // local turn would claim the newest turn's reply as its own. Match the
+    // fallback only when the notice's turn IS the tail local turn.
     if (
       storedUserIndex < 0 ||
+      currentMessages.slice(localUserIndex + 1).some(visibleUser) ||
       currentMessages.filter(visibleUser).length !== mergedNextMessages.filter(visibleUser).length ||
       !userTurnMatch(mergedNextMessages[storedUserIndex], localUser)
     ) {

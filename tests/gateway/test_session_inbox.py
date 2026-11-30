@@ -266,3 +266,34 @@ async def test_a_compressed_run_is_listed_once_at_its_live_tip(owner, tmp_path):
     assert INBOX_MARKER in owner.persistence.sessions.get(child).model_config
     listed = await list_items(_connection(owner), None, {})
     assert [item['session_id'] for item in listed['items']] == [child]
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('opened', ['root', 'tip'])
+async def test_a_compressed_run_continues_from_its_live_tip(owner, tmp_path, monkeypatch, opened):
+    """The marker and the finished state live on the tip, the policy on the lineage root: a reply through
+    either id converts the run once, and a still-running tip under an ended root stays read-only."""
+    from cron.inbox import INBOX_MARKER
+    from gateway.session_contract import SessionRef
+    from gateway.session_inbox import CONTINUED, continue_if_inbox
+    import gateway.session_policy_refresh as refresh
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import SessionId
+    monkeypatch.setattr(refresh, '_publish', lambda authority, ref, moved=False: None)
+
+    sid = _filed_run(owner, tmp_path, ended=False)
+    child = f'{sid}-2'
+    owner.persistence.messages.append(sid, NewMessage.from_live({'role': 'user', 'content': 'standup'}))
+    owner.persistence.lineage.publish_compression_child(
+        sid, CompressionChild(session_id=SessionId(child), source='cron'),
+        [NewMessage.from_live({'role': 'user', 'content': 'standup'})], require_compression_lease=False)
+    ref = SessionRef(owner.profile_id, sid if opened == 'root' else child)
+
+    await continue_if_inbox(_connection(owner), ref)  # the tip still runs: the root's end is compression's
+    assert owner.persistence.bindings.receipt(sid).policy['source'] == 'cron'
+
+    owner.persistence.sessions.end(child, 'cron_complete')
+    await continue_if_inbox(_connection(owner), ref)
+    assert owner.persistence.bindings.receipt(sid).policy['source'] == 'gui'
+    assert owner.persistence.sessions.get(child).model_config.get(CONTINUED) is True
+    assert INBOX_MARKER in owner.persistence.sessions.get(child).model_config

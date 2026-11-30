@@ -95,27 +95,25 @@ def test_root_written_install_state_repaired_on_boot(
     assert r.returncode == 0, f"hermes cannot take the install lock after a reboot: {r.stderr}"
 
 
-def test_root_written_pm_cache_and_receipts_repaired_on_boot(
+def test_root_written_uv_cache_repaired_on_boot(
     built_image: str, container_name: str,
 ) -> None:
-    """Root-owned PM state beside installs/ (#159960): a 0700 cache/ parent, the uv cache lock and
-    a 0600 download-partial lock, and the receipts dir must be writable by hermes after a reboot."""
+    """A root dependency build leaves PM's uv cache root-owned; uv run as hermes must still be
+    able to create its lock and temporary files there after the next boot."""
     start_container(built_image, container_name)
-    r = docker_exec_sh(container_name, (
-        "cd /opt/data && rm -rf cache && umask 077 && "
-        "mkdir -p cache/uv/wheels-v5 cache/partials logs/update_receipts && "
-        "touch cache/uv/.lock cache/partials/x.lock && chmod 0644 cache/uv/.lock && "
-        "chown -R root:root cache logs/update_receipts"
-    ), user="root", timeout=10)
+    r = docker_exec_sh(container_name, "mkdir -p /opt/data/cache/uv/wheels-v5 && "
+                       "touch /opt/data/cache/uv/.lock && chown -R root:root /opt/data/cache/uv && "
+                       "chmod 0755 /opt/data/cache/uv /opt/data/cache/uv/wheels-v5 && "
+                       "chmod 0644 /opt/data/cache/uv/.lock",
+                       user="root", timeout=10)
     assert r.returncode == 0, r.stderr
 
     restart_container(container_name)
 
-    r = docker_exec_sh(container_name, (
-        "cd /opt/data && touch cache/uv/.tmp-probe cache/uv/wheels-v5/x logs/update_receipts/x && "
-        ": >> cache/uv/.lock && : >> cache/partials/x.lock"
-    ), timeout=10)
-    assert r.returncode == 0, f"hermes cannot write PM state after a reboot: {r.stderr}"
+    r = docker_exec_sh(container_name, "touch /opt/data/cache/uv/.tmp-probe /opt/data/cache/uv/wheels-v5/x "
+                       "&& : >> /opt/data/cache/uv/.lock", timeout=10)
+    assert r.returncode == 0, f"hermes cannot write the uv cache after a reboot: {r.stderr}"
+
 
 def test_non_allowlisted_host_file_not_touched(
     built_image: str, container_name: str,

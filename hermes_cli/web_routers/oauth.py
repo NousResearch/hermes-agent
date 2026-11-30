@@ -326,7 +326,7 @@ def _epoch_ms_to_iso(value: Any) -> Optional[str]:
     if not value:
         return None
     try:
-        return datetime.fromtimestamp(value / 1000, tz=UTC).isoformat()
+        return datetime.fromtimestamp(int(value) / 1000, tz=UTC).isoformat()
     except (ValueError, OverflowError, OSError, TypeError):
         return str(value)
 

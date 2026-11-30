@@ -646,6 +646,15 @@ def test_device_code_429_records_cooldown(device_env):
     assert on_disk["retryAfter"]["device"] >= time.time() * 1000 + 110_000
 
 
+def test_device_code_network_failure_wraps_autherror(device_env):
+    # A non-HTTPError transport failure on device/code is wrapped as AuthError (refresh parity),
+    # not leaked raw to the interactive caller.
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=RuntimeError("transport down")):
+        with pytest.raises(AuthError) as exc:
+            _qwen_subscription_device_code_login(open_browser=False)
+    assert exc.value.code == "qwen_subscription_device_failed"
+
+
 def test_device_honors_recorded_device_cooldown(device_env):
     creds = _make_subscription_creds(retryAfter={"device": int(time.time() * 1000) + 120_000})
     _write_subscription_creds(device_env, creds)
@@ -1105,6 +1114,17 @@ def test_shared_unchanged_malformed_state_is_changed(expires_at):
     assert _qwen_subscription_shared_unchanged({"revision": "r1", "tokens": dict(start)}, "r1", "garbage") is False
 
 
+@pytest.mark.parametrize("expires_at,start_expiry", [("1000", 1000), (True, 1)], ids=["numeric-string", "bool"])
+def test_shared_unchanged_coercible_malformed_state_is_changed(expires_at, start_expiry):
+    # A numeric-string/bool expiresAt that int() would coerce to the start value is still a
+    # malformed shape (the CLI schema requires a finite number); fail closed rather than let it
+    # compare equal and clobber the file.
+    from hermes_cli.auth_qwen_subscription import _qwen_subscription_shared_unchanged
+    start = {"access_token": "***", "expiresAt": start_expiry}
+    current = {"revision": "r1", "tokens": {"access_token": "***", "expiresAt": expires_at}}
+    assert _qwen_subscription_shared_unchanged(current, "r1", start) is False
+
+
 def test_start_device_attempt_tolerates_malformed_previous_tokens(sub_env):
     # The signIn merge reads the previous file without the schema gate; a non-dict tokens value
     # must not crash the attempt write (the device flow is the recovery path for broken files).
@@ -1118,17 +1138,34 @@ def test_start_device_attempt_tolerates_malformed_previous_tokens(sub_env):
 
 
 def test_start_device_attempt_remerges_concurrent_rotation(sub_env):
-    # A concurrent CLI rotation landing between the previous-read and the attempt write owns the
-    # newer state; the attempt merge must re-merge from it, not clobber it with the stale snapshot.
+    # The shared reader is consumed twice: the previous-read, then the pre-write re-check.
+    # side_effect feeds a stale snapshot first and a newer rotation second, so commenting out
+    # the re-merge block leaves the attempt on the stale state and fails this pin.
     from hermes_cli.auth_qwen_subscription import _start_device_attempt
-    _write_subscription_creds(sub_env)  # previous snapshot on disk (revision r1)
-    previous = _read_qwen_subscription_credentials()
-    newer = _make_subscription_creds(access_token="***", expires_at=previous["tokens"]["expiresAt"] + 5000)
+    base_expiry = 1_900_000_000_000
+    stale = _make_subscription_creds(access_token="***", expires_at=base_expiry)
+    stale["revision"] = "r1"
+    newer = _make_subscription_creds(access_token="***", expires_at=base_expiry + 5000)
     newer["revision"] = "r2"
-    with patch("hermes_cli.auth_qwen_subscription._read_shared_subscription_file", return_value=newer):
+    with patch("hermes_cli.auth_qwen_subscription._read_shared_subscription_file", side_effect=[stale, newer]):
         attempt = _start_device_attempt("attempt-x")
     assert attempt["revision"] == "r2"  # re-merged from the newer concurrent state
     # integer expiry difference identifies the newer rotation reliably (string equality is
     # miscompiled by this build's uops optimizer in warmed code)
-    assert attempt["tokens"]["expiresAt"] - (previous["tokens"]["expiresAt"] + 5000) == 0
+    assert attempt["tokens"]["expiresAt"] - (base_expiry + 5000) == 0
+    assert attempt["signInAttempt"] == "attempt-x"
+
+
+def test_start_device_attempt_ignores_foreign_concurrent_file(sub_env):
+    # A concurrent file from another deployment must not be adopted by the re-merge (the CLI's
+    # matches()-gated merge); with no matching previous login the attempt stays fresh-config.
+    from hermes_cli.auth_qwen_subscription import _start_device_attempt
+    foreign = _make_subscription_creds(access_token="***")
+    foreign["revision"] = "r2"
+    foreign["baseUrl"] = "https://other.example.com"
+    with patch("hermes_cli.auth_qwen_subscription._read_shared_subscription_file", side_effect=[None, foreign]):
+        attempt = _start_device_attempt("attempt-x")
+    # foreign file not adopted: a fresh config-shaped attempt (revision = the attempt id, no tokens)
+    assert attempt["revision"] == "attempt-x"
+    assert "tokens" not in attempt
     assert attempt["signInAttempt"] == "attempt-x"

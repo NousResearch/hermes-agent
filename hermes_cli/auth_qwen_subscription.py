@@ -205,7 +205,11 @@ def _qwen_subscription_token_is_expiring(
 
 
 def _retry_after_seconds(header_value: Any) -> float:
-    """Server ``Retry-After`` as non-negative seconds: delta-seconds or HTTP-date, as the CLI parses both.
+    """Server ``Retry-After`` as non-negative seconds: delta-seconds or HTTP-date.
+
+    The HTTP-date fallback parses the RFC 7231 IMF-fixdate family only — a deliberate
+    narrowing vs the CLI's ``Date.parse`` (which also accepts ISO 8601); compliant
+    ``Retry-After`` servers send IMF-fixdate, so they are covered.
 
     Only a delta-seconds value whose millisecond conversion is finite is accepted — the CLI
     guards ``Number.isFinite`` on ``retryAfterMs = delay * 1000``, not on the raw seconds.
@@ -231,7 +235,11 @@ def _retry_after_seconds(header_value: Any) -> float:
 
 
 def _is_http_url(value: Any) -> bool:
-    """The CLI deviceSchema requires .url() on the verification URIs."""
+    """The CLI deviceSchema requires .url() on the verification URIs.
+
+    Hermes narrows to http/https (a deliberate stricter deviation): the verification URIs are
+    browser approval pages, so any other scheme is unusable here.
+    """
     try:
         from urllib.parse import urlparse
         parsed = urlparse(str(value))
@@ -241,12 +249,13 @@ def _is_http_url(value: Any) -> bool:
 
 
 def _subscription_token_fields(payload: Any, *, invalid_code: str) -> dict[str, Any]:
-    """Validate a token response against the CLI's ``tokenSchema`` and normalize it.
+    """Validate a token response against the CLI's ``tokenSchema``.
 
     The CLI tokenSchema is string().min(1) for access_token/refresh_token; reject non-string
     values (int/bool/list/dict) rather than coercing them via str(), matching the file-read
-    gate. Deliberately stricter than .min(1): whitespace-only tokens are rejected too (fail
-    loud at the boundary) — they are unusable credentials, not a login.
+    gate. Accepted tokens are stored verbatim as the CLI stores them (strip is used only for
+    the emptiness check). Deliberately stricter than .min(1): whitespace-only tokens are
+    rejected too (fail loud at the boundary) — they are unusable credentials, not a login.
     """
     if not isinstance(payload, dict):
         raise _qwen_sub_err("Qwen Plus token response is not a JSON object.", invalid_code)
@@ -254,20 +263,20 @@ def _subscription_token_fields(payload: Any, *, invalid_code: str) -> dict[str, 
     refresh_raw = payload.get("refresh_token")
     if not isinstance(access_raw, str) or not isinstance(refresh_raw, str):
         raise _qwen_sub_err("Qwen Plus token response missing required fields.", invalid_code)
-    access_token = access_raw.strip()
-    refresh_token = refresh_raw.strip()
     expires_in = payload.get("expires_in")
     if (
-        not access_token or not refresh_token
+        not access_raw.strip() or not refresh_raw.strip()
         or payload.get("token_type") != "Bearer"
         or not isinstance(expires_in, (int, float)) or isinstance(expires_in, bool)
         or not _is_finite_number(expires_in) or expires_in <= 0
         or not isinstance(payload.get("scope"), str)
     ):
         raise _qwen_sub_err("Qwen Plus token response missing required fields.", invalid_code)
+    # int() truncates a fractional expires_in (sub-second lifetime, absorbed by the 30s refresh
+    # skew); the CLI keeps the fraction. A deliberate micro-deviation, integer ms downstream.
     return {
-        "access_token": access_token,
-        "refresh_token": refresh_token,
+        "access_token": access_raw,
+        "refresh_token": refresh_raw,
         "token_type": "Bearer",
         "scope": payload["scope"],
         "expires_in": int(expires_in),
@@ -298,8 +307,17 @@ def _qwen_subscription_shared_unchanged(
         cur_tokens = {}
     if not isinstance(cur_tokens, dict) or not isinstance(start_tokens, dict):
         return False
+    cur_expires = cur_tokens.get("expiresAt", 0)
+    start_expires = start_tokens.get("expiresAt", 0)
+    # The CLI schema requires a finite number; a numeric-string/bool that int() would coerce
+    # is still a malformed shape, so fail closed rather than letting it compare equal.
+    if (
+        not isinstance(cur_expires, (int, float)) or isinstance(cur_expires, bool)
+        or not isinstance(start_expires, (int, float)) or isinstance(start_expires, bool)
+    ):
+        return False
     try:
-        return int(cur_tokens.get("expiresAt", 0)) - int(start_tokens.get("expiresAt", 0)) == 0
+        return int(cur_expires) - int(start_expires) == 0
     except (TypeError, ValueError, OverflowError):
         return False
 
@@ -310,8 +328,8 @@ def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: fl
     start_revision = creds.get("revision")
     tokens = creds.get("tokens") or {}
     start_tokens = dict(tokens)
-    refresh_token = str(tokens.get("refresh_token", "") or "").strip()
-    if not refresh_token:
+    refresh_token = str(tokens.get("refresh_token", "") or "")
+    if not refresh_token.strip():
         raise _qwen_sub_err(
             f"Qwen Plus refresh token missing. {_SIGN_IN_HINT}", "qwen_subscription_refresh_token_missing", relogin=True)
 
@@ -518,7 +536,7 @@ def _qwen_subscription_authorization_url(user_code: str) -> str:
 
     The interactive signIn displays/opens this scene-tagged authorize URL instead of the
     server's raw verification_uri_complete; mirroring it keeps the approval UX identical
-    to the CLI's proven path (the server URI is still schema-validated).
+    to the CLI's own path (the server URI is still schema-validated).
     """
     from urllib.parse import urlencode
     query = urlencode({"user_code": user_code, "client": "cli", "entry": "qwen_code", "paywallScene": "cli"})
@@ -554,7 +572,12 @@ def _start_device_attempt(attempt: str) -> dict[str, Any]:
     prev_revision = previous.get("revision") if isinstance(previous, dict) else None
     prev_tokens_raw = previous.get("tokens") if isinstance(previous, dict) else None
     prev_tokens = dict(prev_tokens_raw) if isinstance(prev_tokens_raw, dict) else {}
-    if current is not None and not _qwen_subscription_shared_unchanged(current, prev_revision, prev_tokens):
+    if (
+        current is not None
+        and current.get("baseUrl") == QWEN_SUBSCRIPTION_AUTH_BASE_URL
+        and current.get("clientId") == QWEN_SUBSCRIPTION_CLIENT_ID
+        and not _qwen_subscription_shared_unchanged(current, prev_revision, prev_tokens)
+    ):
         previous = current
     attempt_creds = {
         **(previous if previous is not None else {
@@ -597,7 +620,7 @@ def _request_device_authorization(attempt_creds: dict[str, Any], timeout_seconds
             data={"client_id": QWEN_SUBSCRIPTION_CLIENT_ID, "scope": QWEN_SUBSCRIPTION_SCOPE},
             timeout=timeout_seconds,
         )
-    except httpx.HTTPError as exc:
+    except Exception as exc:
         raise _qwen_sub_err(f"Qwen Plus device authorization failed: {exc}", "qwen_subscription_device_failed") from exc
     if response.status_code == 429:
         retry_after = _retry_after_seconds(response.headers.get("Retry-After"))
@@ -686,7 +709,7 @@ def _qwen_subscription_device_code_login(
                       "client_id": QWEN_SUBSCRIPTION_CLIENT_ID, "device_code": device["device_code"]},
                 timeout=timeout_seconds,
             )
-        except httpx.HTTPError:
+        except Exception:  # health: allow BLE001 -- deliberate catch-all retry boundary: any transport failure backs off and re-polls until the deadline, as the CLI does
             delay = max(interval, delay * 2)  # network error: back off and retry, as the CLI does
             continue
         if poll.status_code >= 400:

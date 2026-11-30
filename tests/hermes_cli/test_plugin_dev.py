@@ -58,6 +58,58 @@ def test_doctor_accepts_manifest_defaults_from_runtime_parser(tmp_path: Path) ->
     assert report.manifest.kind == "standalone"
 
 
+def test_doctor_checks_lazy_plugin_requirements_from_pyproject(tmp_path: Path) -> None:
+    import json
+
+    from hermes_cli.plugin_dev import doctor_plugin
+    from hermes_cli.plugins_cmd import cmd_plugin_doctor
+
+    (tmp_path / "plugin.yaml").write_text(
+        "name: lazy-provider\nprovides_hooks: [pre_tool_call]\n", encoding="utf-8",
+    )
+    (tmp_path / "__init__.py").write_text(
+        "def on_call(**kwargs):\n    import hermes_doctor_absent_fixture\n"
+        "def register(ctx):\n    ctx.register_hook('pre_tool_call', on_call)\n", encoding="utf-8",
+    )
+    requirements = [
+        "hermes-doctor-absent-fixture>=1",
+        "packaging<1",
+        "hermes-doctor-other-platform; python_version < '2'",
+    ]
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "lazy-provider"\nversion = "1.0"\n'
+        + f"dependencies = {json.dumps(requirements)}\n", encoding="utf-8",
+    )
+
+    report = doctor_plugin(tmp_path)
+
+    assert not report.ok, report.format_text()
+    assert report.registered_hooks == ("pre_tool_call",)
+    errors = "\n".join(f.message for f in report.findings if f.level == "error")
+    assert requirements[0] in errors
+    assert requirements[1] in errors
+    assert "hermes-doctor-other-platform" not in errors
+    assert "hermes pm repair" in errors
+    with pytest.raises(SystemExit) as failure:
+        cmd_plugin_doctor(str(tmp_path), ci=True)
+    assert failure.value.code == 1
+
+
+def test_doctor_leaves_external_python_requirements_to_the_sidecar(tmp_path: Path) -> None:
+    from hermes_cli.plugin_dev import doctor_plugin
+
+    (tmp_path / "plugin.yaml").write_text(
+        "name: sidecar\npython_runtime: external\n"
+        "python_dependencies: ['hermes-doctor-sidecar-fixture<2']\n", encoding="utf-8",
+    )
+    (tmp_path / "__init__.py").write_text("def register(ctx): pass\n", encoding="utf-8")
+
+    report = doctor_plugin(tmp_path)
+
+    assert report.ok, report.format_text()
+    assert "hermes-doctor-sidecar-fixture" not in report.format_text()
+
+
 def test_doctor_restores_global_tool_policy_and_module_state(tmp_path: Path) -> None:
     import sys
 

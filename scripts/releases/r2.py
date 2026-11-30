@@ -415,7 +415,7 @@ def verify_remote_artifact(
 
 def download_object(
     creds: dict[str, str], base: str, bucket: str, key: str, file: Path, now: str,
-    *, expected_size: int, expected_sha256: str, part_size: int | None = None, ranged: bool = True,
+    *, expected_size: int, expected_sha256: str, part_size: int | None = None, ranged: bool = False,
 ) -> None:
     url = R2Scope.configured().object_url(base, bucket, key)
     parsed = urlparse(url)
@@ -466,7 +466,7 @@ class _TransferMismatch(ValueError):
 
 def download_public_object(
     base: str, key: str, file: Path, *, expected_size: int, expected_sha256: str,
-    part_size: int | None = None, ranged: bool = True,
+    part_size: int | None = None, ranged: bool = False,
 ) -> None:
     def headers(_attempt: int, range_header: str | None = None, *, fresh_timestamp: bool = False) -> dict[str, str]:
         return {"Range": range_header} if range_header is not None else {}
@@ -478,7 +478,7 @@ def download_public_object(
 
 def _download_url(
     url: str, file: Path, request_headers: Callable[..., dict[str, str]],
-    *, expected_size: int, expected_sha256: str, part_size: int | None = None, ranged: bool = True,
+    *, expected_size: int, expected_sha256: str, part_size: int | None = None, ranged: bool = False,
 ) -> None:
     """Publish a download locally only after its exact receipt matches."""
     from . import r2_multipart

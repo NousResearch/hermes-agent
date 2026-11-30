@@ -127,10 +127,8 @@ class Archive:
                     raise ValueError(f"R2 did not report the input size: {url}")
                 size = int(length)
             verified = work / "verified"
-            # stage_inputs() already fetches every unique digest concurrently across files;
-            # keep each archive read single-stream so nested ranged pools do not starve connections.
             r2.download_object(self.creds, self.base, self.bucket, key, verified, r2.amz_timestamp(),
-                               expected_size=size, expected_sha256=pin.sha256, ranged=False)
+                               expected_size=size, expected_sha256=pin.sha256)
             verified.replace(destination)
         return origin
 

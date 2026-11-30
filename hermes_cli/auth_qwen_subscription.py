@@ -337,6 +337,22 @@ def qwen_subscription_refresh_cooldown_seconds() -> float | None:
     return wait_seconds if wait_seconds > 0 else None
 
 
+def _adopt_concurrent_qwen_login(message: str, code: str) -> dict[str, Any]:
+    """Adopt a newer concurrent shared login, or fail closed when none is usable yet.
+
+    Under a rotating grant the local mint can be the revoked one; when another client wrote a
+    newer state mid-refresh, prefer that login. If it is not a usable login yet (e.g. an
+    in-progress signIn), raise rather than hand back a possibly-revoked token.
+    """
+    try:
+        fresh = _read_qwen_subscription_credentials()
+    except AuthError:
+        fresh = None
+    if fresh is not None:
+        return fresh
+    raise _qwen_sub_err(message, code, relogin=True)
+
+
 def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: float = 30.0) -> dict[str, Any]:
     """Refresh in place with the CLI's protocol, preserving revision/models/metadata."""
     from hermes_cli.auth import _save_qwen_subscription_credentials
@@ -385,18 +401,11 @@ def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: fl
             # holds a valid newer login; adopt it instead of destroying it with the cleanup.
             current = _read_shared_subscription_file()
             if not _qwen_subscription_shared_unchanged(current, start_revision, start_tokens):
-                fresh = None
-                try:
-                    fresh = _read_qwen_subscription_credentials()
-                except AuthError:
-                    fresh = None
-                if fresh is not None:
-                    return fresh
-                # The newer concurrent state (e.g. an in-progress signIn) is not a usable
-                # login yet; preserve it intact rather than destroying it with the cleanup.
-                raise _qwen_sub_err(
+                # The newer concurrent state (e.g. an in-progress signIn) may not be a usable
+                # login yet; adopt it or fail closed, preserving it rather than cleaning up.
+                return _adopt_concurrent_qwen_login(
                     f"Qwen Plus refresh token was rejected (invalid_grant). {_SIGN_IN_HINT}",
-                    "qwen_subscription_refresh_invalid_grant", relogin=True)
+                    "qwen_subscription_refresh_invalid_grant")
             # The grant is dead for every client sharing this file. Mirror the CLI's refresh
             # cleanup exactly: a completed login's file is removed so later reads fail locally
             # with the sign-in hint; a file still marked with a signInAttempt keeps its marker
@@ -449,17 +458,10 @@ def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: fl
         # than returning the local mint. If the newer state is not a usable login yet,
         # fail closed instead of handing back a possibly-revoked token.
         logger.debug("Qwen Plus refresh write skipped: shared-file state changed mid-refresh")
-        fresh = None
-        try:
-            fresh = _read_qwen_subscription_credentials()
-        except AuthError:
-            fresh = None
-        if fresh is not None:
-            return fresh
-        raise _qwen_sub_err(
+        return _adopt_concurrent_qwen_login(
             "Qwen Plus refresh succeeded but the shared login changed mid-refresh. "
             f"{_SIGN_IN_HINT}",
-            "qwen_subscription_refresh_state_changed", relogin=True)
+            "qwen_subscription_refresh_state_changed")
     _save_qwen_subscription_credentials(creds)
     return creds
 

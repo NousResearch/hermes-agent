@@ -442,6 +442,12 @@ class SQLiteProfileRepairAdmin(AdminFile):
                         "WHERE id = ? AND session_key = ?",
                         (new_ns + session_key[len(_LEGACY_MAIN_PREFIX):], profile,
                          _rekey_origin_json(origin_json, profile), session_id, session_key)).rowcount
+                # An older rekey renamed the key but left origin_json on default: align it too.
+                for session_id, origin_json in conn.execute(
+                        f"SELECT id, origin_json FROM sessions WHERE id IN ({_session_ids_placeholders(chunk)}) "
+                        "AND substr(session_key, 1, ?) = ?", (*chunk, len(new_ns), new_ns)).fetchall():
+                    if (fixed := _rekey_origin_json(origin_json, profile)) != origin_json:
+                        conn.execute("UPDATE sessions SET origin_json = ? WHERE id = ?", (fixed, session_id))
                 meta_keys = [prefix + sid for sid in chunk
                              for prefix in (POLICY_PREFIX, API_BINDING_PREFIX)]
                 _rekey_meta_receipts(conn, meta_keys, new_ns, profile, legacy_routes)

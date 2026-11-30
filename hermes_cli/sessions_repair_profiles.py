@@ -329,8 +329,10 @@ class RepairPlan:
                         _fix=lambda s, st=store, r=row: {
                             "routing_deleted": s.db(st).delete_gateway_routing_rows([(r["scope"], r["session_key"])])}))
                 continue
-            if not row["scope"]:
-                continue  # un-scoped local/API routes live in the owning profile's store
+            if not row["scope"] and not (key_profile == "default" and self.legacy_main == "move"):
+                # Un-scoped local/API routes live in the owning profile's store: a rekey keeps a
+                # legacy route here, but a legacy-main move hands its session (and route) to default.
+                continue
             if key_profile == store.profile and not self.multiplexes:
                 continue  # a standalone gateway's own index lives in its own store
             routing_store = self.routing_store

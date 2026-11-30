@@ -1,0 +1,22 @@
+name: shinjuku-ai
+title: Shinjuku private AI
+repo: https://github.com/ShinjukuStaition/hermes-shinjuku-ai
+sha: 7259ecf6e9c42d68a6f4f01e402b87063c485a35
+version: "0.2.0"
+description: "Beta, in testing. Makes a private AI model the main model of Hermes, in a Hermes profile of its own named shinjuku. The user's own Shinjuku wallet on this computer pays for each request privately, from the AI credit or the private balance, over Tor by default; the user needs no AI account and no AI key. A native model-provider plugin (plugin.yaml + __init__.py, no Python dependencies, no telemetry, no updater). It needs the Shinjuku wallet the user installs (npm install -g shinjuku, then shinjuku setup; npm.cmd and shinjuku.cmd on Windows); the wallet's own setup (shinjuku setup --add-to hermes) asks, makes the profile, copies these same files into it and into the main Hermes home (files only, no key and no setting there), and writes the profile's settings. Disclosure — Paid AI: every request that Hermes sends in the shinjuku profile is paid from the user's wallet with no question per request (choosing this model is the user's yes; only the wallet's own limits stop a payment). The plugin starts the user's own closed-source Shinjuku wallet (npm shinjuku, not covered by the pinned sha) in the background on this computer only (127.0.0.1:11402, shinjuku infer start); it keeps running after Hermes closes. The plugin itself connects only to that local address. The wallet sends each question to Shinjuku's server, over Tor by default (when the user chose no Tor in the wallet's setup: to pay.shinjukustaition.com on the normal web, where Shinjuku's server sees the user's IP address and keeps no log of it); the server asks the AI service Lyber, so Shinjuku's server and Lyber read each question; this is not end-to-end encryption. In the shinjuku profile only, the plugin writes config.yaml (Hermes's helper tasks use the same private model; no fallback provider, no external memory, no cloud speech; the web, search, browser, sub-agent and scheduled-job toolsets are off; other providers are hidden in the model picker), stores the wallet's local key in that profile's own key store, keeps the last model list in shinjuku_ai_models.json, and writes lines into SOUL.md; it changes no setting of another profile. The plugin registers the shinjuku model twice through Hermes's public register_provider, once for this Hermes profile as Hermes loads it and once for the whole Hermes process, because Hermes can drop the first record when two threads load the plugin at once; the second record is offered only in a profile that holds this plugin, and in a profile without the plugin it sends nothing and uses no key. The plugin changes none of Hermes's own code."
+maintainer: Shinjuku StAItion
+tier: community
+category: models
+docs_url: https://github.com/ShinjukuStaition/hermes-shinjuku-ai
+requires_hermes: ">=0.23.3"
+readme: true
+platforms: [windows, linux]
+known_issues:
+  - "Beta: the full test of this plugin by a new user has not passed yet."
+  - "Install and set up the Shinjuku wallet in a terminal first: npm install -g shinjuku, then shinjuku setup --add-to hermes."
+  - "After you press Stop AI steps, the next answer can begin with a sentence about your last message: Hermes keeps the plugin's Stop line as an earlier answer of the model. A fix is in progress."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

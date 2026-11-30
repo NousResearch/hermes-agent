@@ -1090,7 +1090,7 @@ SESSION_SEARCH_SCHEMA = {
                 "type": "string",
                 "enum": ["adaptive", "full"],
                 "description": (
-                    "Discovery shape only. 'adaptive' (default) fully hydrates the "
+                    "Discovery shape only. 'adaptive' fully hydrates the "
                     "top-ranked result and returns only the exact anchor message for "
                     "lower-ranked results. 'full' returns bookends and the complete "
                     "anchored window for every result."
@@ -1146,7 +1146,7 @@ SESSION_SEARCH_SCHEMA = {
                 "type": "integer",
                 "description": (
                     "Scroll shape only. Messages to return on each side of the anchor "
-                    "(anchor itself always included). Default 5."
+                    "(anchor itself always included)."
                 ),
                 "default": 5,
                 "minimum": 1,

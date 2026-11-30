@@ -67,7 +67,7 @@ KANBAN_LIST_SCHEMA = _schema(
         "List Kanban task summaries so an orchestrator can discover work to route. Supports the same core filters as the CLI: assignee, "
         "status, tenant, include_archived, and limit. Returns compact rows "
         "with ids, title, status, assignee, priority, parent/child ids, and "
-        "counts. Bounded to 50 rows by default, with truncation "
+        "counts. Bounded, with truncation "
         "metadata. Also recomputes ready tasks before listing, matching the "
         "CLI. Orchestrator-only — dispatcher-spawned task workers never see "
         "this tool."
@@ -80,8 +80,8 @@ KANBAN_LIST_SCHEMA = _schema(
             "description": "Optional task status filter.",
         },
         "tenant": _prop("string", "Optional tenant/project namespace filter."),
-        "include_archived": _prop("boolean", "Include archived tasks. Defaults to false."),
-        "limit": {**_prop("integer", "Optional maximum rows to return (default 50)."), "maximum": 200},
+        "include_archived": {**_prop("boolean", "Include archived tasks."), "default": False},
+        "limit": {**_prop("integer", "Optional maximum rows to return."), "default": 50, "maximum": 200},
     },
     [],
 )
@@ -464,9 +464,10 @@ KANBAN_CREATE_SCHEMA = _schema(
             "description": (
                 "Initial card status. Use 'blocked' for tasks that "
                 "require immediate human ops (R3 gate) to skip the "
-                "brief running-to-blocked transition. Defaults to "
-                "'running', which preserves the usual dispatch path."
+                "brief running-to-blocked transition. 'running' "
+                "preserves the usual dispatch path."
             ),
+            "default": "running",
         },
         "skills": {
             "type": "array",
@@ -481,7 +482,7 @@ KANBAN_CREATE_SCHEMA = _schema(
                 "assignee's profile."
             ),
         },
-        "goal_mode": _prop("boolean", (
+        "goal_mode": {**_prop("boolean", (
                 "Run the dispatched worker in a goal loop. When true, "
                 "after each turn an auxiliary judge checks the worker's "
                 "response against this card's title/body; if the work "
@@ -490,12 +491,12 @@ KANBAN_CREATE_SCHEMA = _schema(
                 "complete (or the goal-turn budget is exhausted, which "
                 "blocks the task for human review). Use this for "
                 "open-ended cards where one shot rarely finishes the "
-                "work. Defaults to false (classic single-shot worker)."
-        )),
-        "completion_contract": _prop("string", (
-            "Declare at creation: local-only (default), OWNER/REPO for PR publication, or an exact GitHub PR URL. "
+                "work. When false, the worker is a classic single-shot worker."
+        )), "default": False},
+        "completion_contract": {**_prop("string", (
+            "Declare at creation: local-only, OWNER/REPO for PR publication, or an exact GitHub PR URL. "
             "PR tasks cannot complete until repository-required exact-head CI passes. On publication pass metadata.published_pr."
-        )),
+        )), "default": "local-only"},
         "goal_max_turns": _prop("integer", (
                 "Turn budget for goal_mode workers. Caps how many "
                 "continuation turns the worker may take before the task "

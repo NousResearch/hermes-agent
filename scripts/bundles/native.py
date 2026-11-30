@@ -447,9 +447,9 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
         print(f"✓ uv-cache: packed {packed} entries into {UV_CACHE_ARCHIVE_NAME} (ZIP_STORED)", flush=True)
         git_fact = facts.get("git")
         if git_fact and git_fact.get("entry"):
+            # record_tools() below hashes the trimmed tree into facts.json.
             trimmed = trim_portable_git(store_dir / git_fact["entry"])
             if trimmed:
-                facts.refresh_digests(store_dir)
                 print(f"✓ git: trimmed {trimmed} unused Vim/git-doc files from staged PortableGit")
 
     bad = _arch_guard(store_dir)

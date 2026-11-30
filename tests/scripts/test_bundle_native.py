@@ -996,10 +996,12 @@ def test_repacking_replaces_a_link_left_at_the_staging_name_without_writing_thro
 def test_trim_portable_git_removes_allowlisted_docs_and_vim_while_preserving_runtime_and_licenses(tmp_path):
     """PortableGit trimming removes only audited non-license files under usr/share/vim and
     ucrt64/share/doc/git-doc, keeping bash.exe, git.exe, coreutils, zoneinfo, and all licenses."""
-    from pm.lock import Facts
-    from pm.store import tree_digest
+    from pm.lock import Facts, Lockfile
+    from pm.store import current_target, tree_digest
+    from scripts.bundles.payload import record_tools
 
-    store = tmp_path / "tools"
+    root = tmp_path / "payload"
+    store = root / "tools"
     git_dir = store / "git-2.56.1+1-win32-x64"
     keep_files = [
         "cmd/git.exe",
@@ -1025,6 +1027,7 @@ def test_trim_portable_git_removes_allowlisted_docs_and_vim_while_preserving_run
         p.write_text(rel, encoding="utf-8")
 
     facts_path = store / "facts.json"
+    untrimmed = tree_digest(git_dir)
     facts_path.write_text(json.dumps({
         "schema": 1,
         "packages": {
@@ -1033,7 +1036,7 @@ def test_trim_portable_git_removes_allowlisted_docs_and_vim_while_preserving_run
                 "version": "2.56.1+1",
                 "target": "win32-x64",
                 "artifacts": ["a" * 64],
-                "digest": tree_digest(git_dir),
+                "digest": untrimmed,
             }
         },
     }), encoding="utf-8")
@@ -1047,7 +1050,13 @@ def test_trim_portable_git_removes_allowlisted_docs_and_vim_while_preserving_run
     # Empty trimmed subdirectory pruned cleanly.
     assert not (git_dir / "ucrt64/share/doc/git-doc").exists()
 
-    # Refreshing facts.json records the exact post-trim tree digest.
-    facts = Facts(facts_path, strict=True)
-    facts.refresh_digests(store)
-    assert facts.get("git")["digest"] == tree_digest(git_dir)
+    # Preparation trims before record_tools, which must publish the trimmed tree's
+    # digest rather than keep the staged (untrimmed) one.
+    lock = Lockfile(tmp_path / "lock.json")
+    lock.set_pin("git", "2.56.1+1", {current_target(): {
+        "url": "https://example.invalid/git.zip", "sha256": "a" * 64,
+    }})
+    lock.save()
+    record_tools(root, lock.path, current_target(), {"git": git_dir.name})
+    published = Facts(facts_path, strict=True).get("git")["digest"]
+    assert published == tree_digest(git_dir) != untrimmed

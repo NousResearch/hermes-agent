@@ -1,4 +1,5 @@
-"""A turn's terminal cwd persists without blocking routing lookups (#158204)."""
+"""A turn's metadata writes (terminal cwd, silence decision) persist without blocking routing
+lookups (#158204)."""
 
 import threading
 from types import SimpleNamespace
@@ -31,7 +32,19 @@ def cwd_turn(tmp_path, monkeypatch):
         store.close_all_db_handles()
 
 
-def test_store_lock_is_available_during_turn_cwd_write(cwd_turn, monkeypatch):
+# The turn worker's two metadata writes: its terminal cwd and a room's silence decision.
+_TURN_WRITES = {
+    "terminal_cwd": lambda store, entry: persist_turn_cwd(
+        SimpleNamespace(session_store=store), entry.session_key, entry.created_at
+    ),
+    "room_silence_decision": lambda store, entry: store.set_session_metadata(
+        entry.session_key, "room_silence_decision", {"silent": True}
+    ),
+}
+
+
+@pytest.mark.parametrize("write", sorted(_TURN_WRITES))
+def test_store_lock_is_available_during_turn_metadata_write(cwd_turn, monkeypatch, write):
     store, entry, _ = cwd_turn
     routing = store.persistence.routing
     entered = threading.Event()
@@ -53,23 +66,20 @@ def test_store_lock_is_available_during_turn_cwd_write(cwd_turn, monkeypatch):
     monkeypatch.setattr(
         routing, "replace_routing_entries", hold_write(routing.replace_routing_entries)
     )
-    runner = SimpleNamespace(session_store=store)
     worker = threading.Thread(
-        target=persist_turn_cwd,
-        args=(runner, entry.session_key, entry.created_at),
-        daemon=True,
+        target=_TURN_WRITES[write], args=(store, entry), daemon=True
     )
     worker.start()
     try:
-        assert entered.wait(timeout=5), "cwd save did not reach the routing write"
+        assert entered.wait(timeout=5), "metadata save did not reach the routing write"
         assert store._lock.acquire(timeout=2), (
-            "cwd routing write held the session-store lock"
+            "metadata routing write held the session-store lock"
         )
         store._lock.release()
     finally:
         release.set()
         worker.join(timeout=5)
-        assert not worker.is_alive(), "cwd save did not finish"
+        assert not worker.is_alive(), "metadata save did not finish"
 
 
 def test_turn_cwd_survives_store_restart(cwd_turn):

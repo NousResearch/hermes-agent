@@ -1298,12 +1298,11 @@ def render_system_prompt_sections(
 
 
 def render_review_destinations(
-    enabled_ids: Iterable[str], scopes: Iterable[str], session_info: Mapping[str, Any],
-    available_tools: Iterable[str],
+    enabled_ids: Iterable[str], triggers: Iterable[str], available_tools: Iterable[str],
 ) -> list[RenderedReviewDestination]:
     """Render the background-review destinations the user enabled, after idempotent discovery."""
     return _ensure_plugins_discovered().render_review_destinations(
-        enabled_ids, scopes, session_info, available_tools)
+        enabled_ids, triggers, available_tools)
 
 
 def invoke_middleware(kind: str, **kwargs: Any) -> list[Any]:

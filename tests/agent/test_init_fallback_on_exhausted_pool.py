@@ -342,3 +342,42 @@ def test_init_fallback_rung_owns_its_client_pool_and_prompt_caching(
     assert agent._primary_runtime["use_prompt_caching"] is True
     if native_client:
         assert agent._primary_runtime["anthropic_api_key"] == key
+
+
+@pytest.mark.parametrize("rung, model, env_var", [
+    ("anthropic", "claude-sonnet-4-5", "ANTHROPIC_API_KEY"),
+    ("openrouter", "anthropic/claude-sonnet-4.5", "OPENROUTER_API_KEY"),
+])
+def test_init_fallback_rung_keeps_its_explicit_key_and_own_timeout(tmp_path, monkeypatch, rung, model, env_var):
+    """The rung's client takes the rung's configured timeout, not the dead primary's, and a pool
+    that does not hold the rung's explicit key is not bound: the next turn's restore would
+    otherwise reselect from it and swap the configured key for the env-seeded one."""
+    from agent import anthropic_adapter
+    from agent.agent_runtime_helpers import restore_primary_runtime
+    from agent.credential_pool import CredentialPool
+    from hermes_constants import get_hermes_home
+    (get_hermes_home() / "config.yaml").write_text(
+        "providers:\n  openai-codex:\n    request_timeout_seconds: 7\n"
+        f"  {rung}:\n    request_timeout_seconds: 300\n", encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "OPENROUTER_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv(env_var, f"sk-{rung}-pool-key-" + "0" * 24)
+    explicit = f"sk-{rung}-explicit-key-" + "1" * 24
+
+    with patch("model_tools.get_tool_definitions", return_value=_make_tool_defs()), \
+         patch("model_tools.check_toolset_requirements", return_value={}), \
+         patch.object(anthropic_adapter, "build_anthropic_client",
+                      wraps=anthropic_adapter.build_anthropic_client) as build:
+        agent = AIAgent(
+            provider="openai-codex", model="gpt-5.4", api_key=None, base_url=None,
+            credential_pool=CredentialPool("openai-codex", []),
+            quiet_mode=True, skip_context_files=True, skip_memory=True,
+            fallback_model=[{"provider": rung, "model": model, "api_key": explicit}],
+        )
+        timeout = build.call_args.kwargs["timeout"] if agent._anthropic_client is not None \
+            else agent._client_kwargs["timeout"]
+        assert timeout == 300
+        assert agent._credential_pool is None
+        assert restore_primary_runtime(agent) is True
+    assert (agent.provider, agent.api_key) == (rung, explicit)

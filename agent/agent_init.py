@@ -772,6 +772,7 @@ def _routed_client_kwargs(agent, fallback_model, _provider_timeout) -> Optional[
     if _pick.bound:
         return None
     if _pick.client is not None:
+        _provider_timeout = get_provider_request_timeout(agent.provider, agent.model)  # the rung's, not the primary's
         if getattr(agent, "api_mode", None) != "anthropic_messages":
             return _client_kwargs_from_routed(_pick.client, _provider_timeout)
         # The rung speaks the Anthropic wire (#141486, #150445): build the native client, as the
@@ -918,7 +919,7 @@ def _build_client(agent, api_key, base_url, fallback_model):
         _init_bedrock_client(agent, base_url)
     else:
         _init_openai_client(agent, api_key, base_url, fallback_model, _provider_timeout)
-    if getattr(agent, "_fallback_activated", False):  # set only by the init-time chain walk
+    if getattr(agent, "_fallback_activated", False):  # during construction, only the init-time chain walk sets it
         bind_init_fallback_runtime(agent)
 
 

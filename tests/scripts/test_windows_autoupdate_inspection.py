@@ -386,7 +386,8 @@ def test_assemble_records_windows_autoupdate_only_when_both_arches_pass_without_
     assert "windowsAutoUpdate" not in manifest_partial
 
 
-def test_assemble_gives_a_commit_claim_no_windows_autoupdate_record(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize("bound_to", ["stable", "canary"])
+def test_assemble_gives_a_commit_claim_no_windows_autoupdate_record(tmp_path: Path, monkeypatch, bound_to: str):
     """A commit claim runs the stable pipeline on its own ``commit.<stamp>-vX.Y.Z`` tag and its
     Windows lane stages both per-arch bundles, but it publishes to no channel, so there is no
     feed to inspect against: the candidate assembles with no ``windowsAutoUpdate`` record."""
@@ -396,14 +397,16 @@ def test_assemble_gives_a_commit_claim_no_windows_autoupdate_record(tmp_path: Pa
     monkeypatch.setattr(r2, "put", lambda *, tag, key, file, **kwargs: None)
     tag = "commit.20261130T120000Z-v1.2.4"
     win_ver = release_windows_version(tag, None)
+    universal = f"HermesBundled-{win_ver}-win.msixbundle"
     manifest = _run_assemble(
         tmp_path / "commit-claim",
         tag=tag,
         archive=tag,
         win_ver=win_ver,
-        # Bound to the stable feed, so a commit tag mapped to any channel would record one.
-        feed_uri="https://cdn.example/releases/win32/stable/stable.appinstaller",
-        bundle_uri=f"https://cdn.example/releases/tag/{tag}/HermesBundled-{win_ver}-win.msixbundle",
+        # Bound to that channel's feed and bundle, so a commit tag mapped to it would record one.
+        feed_uri=f"https://cdn.example/releases/win32/{bound_to}/{bound_to}.appinstaller",
+        bundle_uri=(f"https://cdn.example/releases/win32/canary/{universal}" if bound_to == "canary"
+                    else f"https://cdn.example/releases/tag/{tag}/{universal}"),
     )
     assert {row["platform"] for row in manifest["packages"]} == {"windows"}
     assert "windowsAutoUpdate" not in manifest

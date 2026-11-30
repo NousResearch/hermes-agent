@@ -495,6 +495,7 @@ class ToolCallGuardrailController:
             self._is_idempotent(tool_name)
             or tool_name in FAILURE_TOLERANT_TOOL_NAMES
             or is_stall_guard_repeatable(tool_name)
+            or _drives_live_ui(tool_name)
             or (isinstance(action, str) and action.strip().lower() in _READ_ONLY_ACTIONS)
         )
 
@@ -666,6 +667,12 @@ def _tool_failure_recovery_hint(tool_name: str, count: int) -> str:
 
 def _ordinal(count: int) -> str:
     return f"{count}{'th' if 11 <= count % 100 <= 13 else {1: 'st', 2: 'nd', 3: 'rd'}.get(count % 10, 'th')}"
+
+
+def _drives_live_ui(tool_name: str) -> bool:
+    """Browser / desktop drivers (built-in ``browser_*``, MCP ``*__browser_*``, ``computer_use``):
+    the same scroll, key press or page script legitimately repeats while the page moves under it."""
+    return tool_name == "computer_use" or tool_name.rpartition("__")[2].startswith("browser_")
 
 
 def _coerce_args(args: Mapping[str, Any] | None) -> Mapping[str, Any]:

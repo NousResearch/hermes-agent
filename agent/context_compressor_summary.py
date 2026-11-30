@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import inspect
+import logging
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
 
 if TYPE_CHECKING:
     from agent.context_compressor import _HandoffScan
+
+logger = logging.getLogger(__name__)
 
 
 def accepts_keyword_argument(callable_obj: Any, name: str) -> bool:
@@ -27,49 +30,32 @@ def accepts_keyword_argument(callable_obj: Any, name: str) -> bool:
 
 
 class SummaryDispatchMixin:
-    def _adopt_main_api_key(self, api_key: Any, *, provider: str = "") -> bool:
-        """Adopt a live same-provider credential onto the compressor snapshot.
+    def adopt_main_credential(self, agent: Any) -> None:
+        """Point the compressor's main-route key at the key ``agent`` sends right now (#138469).
 
-        Returns True when the snapshot was replaced. The fallen-back pin must not omit
-        an OAuth-shaped key that came from the live client or published runtime (#138469).
+        The summary call carries a copy of the main route's key (``main_runtime``, and the pinned route
+        once the aux model fell back). Pool rotation and out-of-process refreshes move the agent's key
+        without moving that copy; Anthropic revokes a rotated OAuth token, so the copy 401s every
+        compaction while the main loop keeps working. Only a copy of the SAME provider and endpoint is
+        replaced: a compressor tracking another route keeps its own key.
         """
-        live_provider = str(provider or "").strip().lower()
-        self_provider = str(getattr(self, "provider", "") or "").strip().lower()
-        if not live_provider or live_provider != self_provider:
-            return False
-        live_key = api_key
-        if live_key is None or live_key == "":
-            return False
-        if isinstance(live_key, str):
-            live_key = live_key.strip()
-            if not live_key:
-                return False
-        self.api_key = live_key
-        self._live_main_credential_adopted = True
-        return True
+        from hermes_cli.route_identity import normalize_route_base_url
 
-    def _adopt_live_main_api_key(self) -> bool:
-        """Replace a stale compressor snapshot with this turn's published main credential.
+        anthropic = getattr(agent, "api_mode", None) == "anthropic_messages"
+        live = getattr(agent, "_anthropic_api_key" if anthropic else "api_key", None) or getattr(agent, "api_key", None)
+        if not live or live == self.api_key:
+            return
+        same_provider = str(self.provider or "").strip().lower() == str(getattr(agent, "provider", "") or "").strip().lower()
+        if same_provider and normalize_route_base_url(self.base_url) == normalize_route_base_url(
+                getattr(agent, "base_url", "")):
+            self.api_key = live
 
-        After fallback the pin copies ``self.api_key``. That snapshot can already have diverged
-        from the working client when the main loop never 401'd (#138469, gap after #121756).
-        Read only the context-local runtime so a compat mirror from another session cannot leak in.
-        """
-        from agent.auxiliary_client import _RUNTIME_MAIN_CONTEXT
-        live = _RUNTIME_MAIN_CONTEXT.get() or {}
-        if isinstance(live, dict) and self._adopt_main_api_key(
-            live.get("api_key"), provider=str(live.get("provider") or ""),
-        ):
-            return True
-        return bool(getattr(self, "_live_main_credential_adopted", False))
-
-    @staticmethod
-    def _oauth_shaped_credential(value: Any) -> bool:
-        """True for rotate-and-revoke OAuth shapes (Anthropic oat/JWT/cc-), not Console static keys."""
-        if not isinstance(value, str) or not value:
-            return False
-        from agent.anthropic_credentials import _is_oauth_token
-        return _is_oauth_token(value)
+    def _clear_fallback_latch_after_access_error(self) -> None:
+        """An auth/quota error on the already-pinned main route: drop the latch so the next attempt
+        re-reads ``auxiliary.compression`` instead of re-pinning a dead main route for hours (#138469)."""
+        if getattr(self, "_summary_model_fallen_back", False):
+            self._summary_model_fallen_back = False
+            logger.info("Compression: main-route summary hit an auth/quota error; auxiliary.compression applies again")
 
     def _apply_summary_route(self, call_kwargs: dict, pinned: Optional[dict[str, Any]] = None) -> None:
         """Pin the summary route onto ``call_kwargs`` for both compression entry points.
@@ -96,33 +82,15 @@ class SummaryDispatchMixin:
         from agent.auxiliary_task_config import authoritative_auxiliary_task
 
         call_kwargs["task"] = authoritative_auxiliary_task(call_kwargs.get("task") or "compression")
-        adopted = self._adopt_live_main_api_key()
-        pin_key = self.api_key
-        # No live session key: do not stamp a revocable snapshot as explicit api_key. call_llm would
-        # skip pool/live resolution and 401 for the rest of the latch (#138469). Static keys stay pinned.
-        if pin_key and not adopted and self._oauth_shaped_credential(pin_key):
-            pin_key = None
         for key, value in (
             ("provider", self.provider),
             ("model", self.model),
             ("base_url", self.base_url),
-            ("api_key", pin_key),
+            ("api_key", self.api_key),
             ("api_mode", getattr(self, "api_mode", "")),
         ):
             if value:
                 call_kwargs[key] = value
-            elif key == "api_key":
-                call_kwargs.pop("api_key", None)
-        runtime = call_kwargs.get("main_runtime")
-        if not isinstance(runtime, dict) and pin_key is None:
-            # Seed an empty runtime so a later setdefault cannot re-inject the omitted snapshot.
-            runtime = {}
-            call_kwargs["main_runtime"] = runtime
-        if isinstance(runtime, dict):
-            if pin_key:
-                runtime["api_key"] = pin_key
-            else:
-                runtime.pop("api_key", None)
 
     def _summarize_window(
         self, messages: list[dict[str, Any]], turns_to_summarize: list[dict[str, Any]], scan: _HandoffScan,

@@ -11,7 +11,7 @@ import {
   Bot, Calendar, CircleCheck, Code, GitBranch, Maximize, Network, PanelsTopLeft,
   Radio, Redo, Repeat2, Timer, Workflow, ZoomIn, ZoomOut,
 } from "lucide-react";
-import { cloneElement, type ReactElement, useEffect, useId, useState } from "react";
+import { cloneElement, type ReactElement, useId, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 
 import { useProfileScope } from "@/contexts/useProfileScope";
@@ -64,19 +64,9 @@ const workflowControls = {
 
 /** Reuse the graph editor with the Dashboard's normal session, profile switcher, and chat route. */
 export default function WorkflowsPage() {
-  const { profile, currentProfile, profiles, setProfile } = useProfileScope();
-  const [params, setParams] = useSearchParams();
-  const linkedProfile = params.get("profile");
-  const owner = linkedProfile && profiles.includes(linkedProfile) ? linkedProfile : profile || currentProfile;
-  useEffect(() => {
-    if (!linkedProfile || !profiles.includes(linkedProfile)) return;
-    if (profile !== linkedProfile) setProfile(linkedProfile);
-    setParams(current => {
-      const next = new URLSearchParams(current);
-      next.delete("profile");
-      return next;
-    }, { replace: true });
-  }, [linkedProfile, profile, profiles, setParams, setProfile]);
+  const { profile, currentProfile, setProfile } = useProfileScope();
+  const [params] = useSearchParams();
+  const owner = profile || currentProfile;
   const workflowId = params.get("workflow") || undefined;
   const navigate = useNavigate();
   const { toast, showToast } = useToast();

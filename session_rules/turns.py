@@ -85,16 +85,59 @@ def is_content_blank(content: Any) -> bool:
     return False
 
 
-_REPLAY_SIDECAR_KEYS = ("api_content", "anthropic_content_blocks", "bedrock_content_blocks", "codex_message_items")
+# Ordered provider replay sidecars the native converters send INSTEAD of ``content``:
+# key -> (is a text block, build a text block, is a tool block).
+_ORDERED_REPLAY_SIDECARS = {
+    "anthropic_content_blocks": (
+        lambda b: b.get("type") == "text", lambda text: {"type": "text", "text": text},
+        lambda b: b.get("type") == "tool_use",
+    ),
+    "bedrock_content_blocks": (
+        lambda b: "text" in b, lambda text: {"text": text}, lambda b: "toolUse" in b,
+    ),
+}
+
+
+def _resync_ordered_sidecar(blocks: list[Any], text: str, spec: tuple) -> list[Any]:
+    """*blocks* with every text block replaced by one block of *text*, at the first text block's
+    slot (else before the first tool block). Thinking and tool blocks keep their order, so signed
+    interleaved thinking still replays exactly."""
+    is_text, make_text, is_tool = spec
+    kept, slot = [], None
+    for block in blocks:
+        if isinstance(block, dict) and is_text(block):
+            slot = len(kept) if slot is None else slot
+            continue
+        kept.append(block)
+    if slot is None:
+        slot = next((i for i, b in enumerate(kept) if isinstance(b, dict) and is_tool(b)), len(kept))
+    if text:
+        kept.insert(slot, make_text(text))
+    return kept
 
 
 def drop_stale_api_content(msg: dict[str, Any]) -> None:
-    """Drop the replay sidecars (``api_content`` and the provider-native exact-replay blocks) from a
-    message whose content was rewritten (converters replay them instead of ``content``, so they would
-    resend what the rewrite removed; cost is one cache miss). Signed thinking survives in
-    ``reasoning_details``."""
-    for key in _REPLAY_SIDECAR_KEYS:
-        msg.pop(key, None)
+    """Invalidate the replay sidecars of a message whose content was rewritten: the converters
+    send them instead of ``content``, so a stale one resends what the rewrite changed (cost is one
+    cache miss). ``api_content`` and ``codex_message_items`` (its reasoning replays from the
+    separate ``codex_reasoning_items``) are dropped; the ordered Anthropic/Bedrock blocks keep
+    their thinking and tool blocks in order and take the new text, since rebuilding them from the
+    parallel lists can invalidate interleaved thinking signatures."""
+    msg.pop("api_content", None)
+    msg.pop("codex_message_items", None)
+    content = msg.get("content")
+    representable = isinstance(content, str) or (
+        isinstance(content, list) and not any(
+            str(_field(p, "type") or "").strip().lower() in _NON_TEXT_PART_TYPES for p in content))
+    text = flatten_message_text(content) if representable else ""
+    for key, spec in _ORDERED_REPLAY_SIDECARS.items():
+        blocks = msg.get(key)
+        if not isinstance(blocks, list):
+            continue
+        if representable:
+            msg[key] = _resync_ordered_sidecar(blocks, text, spec)
+        else:
+            msg.pop(key)
 
 
 STEER_DISPLAY_KIND = "steer"

@@ -330,6 +330,90 @@
     };
   }
 
+  function useBoardProfilePolicy(boardSlug) {
+    const [state, setState] = useState({ board: boardSlug, status: "loading" });
+    useEffect(function () {
+      let cancelled = false;
+      setState({ board: boardSlug, status: "loading" });
+      SDK.fetchJSON(withBoard(`${API}/profile-policy`, boardSlug))
+        .then(function (data) {
+          if (!cancelled) setState({ board: boardSlug, status: "ready", data });
+        })
+        .catch(function (err) {
+          if (!cancelled) setState({
+            board: boardSlug,
+            status: "error",
+            error: parseApiErrorMessage(err),
+          });
+        });
+      return function () { cancelled = true; };
+    }, [boardSlug]);
+    return state.board === boardSlug
+      ? state
+      : { board: boardSlug, status: "loading" };
+  }
+
+  function profileIsSelectable(policy, name) {
+    if (!policy || policy.status !== "ready" || !name) return false;
+    if (policy.data.policy === "unrestricted") return true;
+    return (policy.data.profiles || []).some(function (profile) { return profile.name === name; });
+  }
+
+  function ProfileAssignmentControl(props) {
+    const policy = props.policy;
+    const className = props.className || "h-8 text-sm";
+    if (!policy || policy.status === "loading") {
+      return h("div", { className: "flex flex-col gap-1" },
+        h(Select, { value: "", disabled: true, className },
+          h(SelectOption, { value: "" }, "Loading eligible profiles…")),
+      );
+    }
+    if (policy.status === "error") {
+      return h("div", { className: "flex flex-col gap-1" },
+        h(Select, { value: "", disabled: true, className },
+          h(SelectOption, { value: "" }, "Profile eligibility unavailable")),
+        h("div", { className: "text-xs text-destructive", role: "alert" },
+          policy.error || "Could not load eligible profiles."),
+      );
+    }
+    if (policy.data.policy === "unrestricted") {
+      return h(Input, Object.assign({
+        value: props.value,
+        onChange: props.onChange,
+        placeholder: props.placeholder,
+        className,
+      }, props.inputProps || {}));
+    }
+    const profiles = policy.data.profiles || [];
+    const selected = profiles.some(function (profile) { return profile.name === props.value; })
+      ? props.value
+      : "";
+    return h("div", { className: "flex flex-col gap-1" },
+      h(Select, Object.assign({
+        value: selected,
+        disabled: profiles.length === 0,
+        className,
+      }, selectChangeHandler(function (value) {
+        props.onChange({ target: { value: value } });
+      })),
+        profiles.length === 0
+          ? h(SelectOption, { value: "" }, "No profiles eligible for this board")
+          : h(SelectOption, { value: "" }, props.allowUnassign ? "(unassign)" : "— select profile —"),
+        profiles.map(function (profile) {
+          return h(SelectOption, { key: profile.name, value: profile.name },
+            profile.description ? `${profile.name} — ${profile.description}` : profile.name);
+        }),
+      ),
+      profiles.length === 0
+        ? h("div", { className: "text-xs text-muted-foreground" },
+            "This board's allowlist is explicitly empty.")
+        : props.currentValue && !selected
+          ? h("div", { className: "text-xs text-muted-foreground" },
+              `Current: ${props.currentValue} (not eligible)`)
+          : null,
+    );
+  }
+
   // -------------------------------------------------------------------------
   // Minimal safe markdown renderer.
   //
@@ -642,6 +726,7 @@
     const [config, setConfig] = useState(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
+    const profilePolicy = useBoardProfilePolicy(board);
 
     const [tenantFilter, setTenantFilter] = useState("");
     const [assigneeFilter, setAssigneeFilter] = useState("");
@@ -1328,6 +1413,7 @@
        selectedIds.size > 0 ? h(BulkActionBar, {
          count: selectedIds.size,
          assignees: (boardData && boardData.assignees) || [],
+         profilePolicy,
          onApply: applyBulk,
          onClear: clearSelected,
          onSelectAllVisible: selectAllVisible,
@@ -1341,6 +1427,7 @@
         h(BoardColumns, {
           board: filteredBoard,
           boardMeta: boardList.find(function (item) { return item.slug === board; }) || null,
+          profilePolicy,
           laneByProfile,
           selectedIds,
           failedIds,
@@ -1367,6 +1454,7 @@
           renderMarkdown: renderMd,
           allTasks: boardData.columns.reduce(function (acc, c) { return acc.concat(c.tasks); }, []),
           assignees: (boardData && boardData.assignees) || [],
+          profilePolicy,
           eventTick: taskEventTick[selectedTaskId] || 0,
           // Hook for the side-drawer's doPatch to use the same in-app
           // dialog machinery as the column-card flow. TaskDetail also
@@ -1561,6 +1649,16 @@
     const [msg, setMsg] = useState(null);
     const [copiedKey, setCopiedKey] = useState(null);
     const [reassignProfile, setReassignProfile] = useState(task.assignee || "");
+    const policy = props.profilePolicy;
+    const restricted = policy && policy.status === "ready" && policy.data.policy !== "unrestricted";
+    const profiles = restricted
+      ? (policy.data.profiles || [])
+      : (props.assignees || []).map(function (name) { return { name: name, description: "" }; });
+    const selectorDisabled = !policy || policy.status !== "ready" || (restricted && profiles.length === 0);
+    useEffect(function () {
+      if (policy && policy.status === "ready"
+          && reassignProfile && !profileIsSelectable(policy, reassignProfile)) setReassignProfile("");
+    }, [policy, reassignProfile]);
 
     const execAction = function (action) {
       if (busy) return;
@@ -1636,8 +1734,8 @@
         return;
       }
       if (action.kind === "reassign") {
-        if (!reassignProfile) {
-          setMsg({ ok: false, text: tx(t, "pickProfileFirst", "Pick a profile first.") });
+        if (!reassignProfile || !profileIsSelectable(policy, reassignProfile)) {
+          setMsg({ ok: false, text: tx(t, "pickProfileFirst", "Pick an eligible profile first.") });
           return;
         }
         setBusy(true); setMsg(null);
@@ -1714,12 +1812,21 @@
             h("select", {
               className: "hermes-kanban-recovery-select",
               value: reassignProfile,
+              disabled: selectorDisabled,
               onChange: function (e) { setReassignProfile(e.target.value); },
             },
-              h("option", { value: "" }, "(unassigned)"),
-              (assignees || []).map(function (a) {
-                return h("option", { key: a, value: a }, a);
-              }),
+              selectorDisabled
+                ? h("option", { value: "" },
+                    !policy || policy.status === "loading"
+                      ? "Loading eligible profiles…"
+                      : policy.status === "error"
+                        ? "Profile eligibility unavailable"
+                        : "No profiles eligible for this board")
+                : h("option", { value: "" }, "(unassigned)"),
+              !selectorDisabled ? profiles.map(function (profile) {
+                return h("option", { key: profile.name, value: profile.name },
+                  profile.description ? `${profile.name} — ${profile.description}` : profile.name);
+              }) : null,
             ),
           )
         : null,
@@ -1732,7 +1839,7 @@
             busy: busy,
             extra: {
               copied: copiedKey === a.label,
-              disabled: (a.kind === "reassign" && !reassignProfile),
+              disabled: (a.kind === "reassign" && (!reassignProfile || selectorDisabled)),
             },
           });
         }),
@@ -1784,6 +1891,7 @@
                 task: props.task,
                 boardSlug: props.boardSlug,
                 assignees: props.assignees,
+                profilePolicy: props.profilePolicy,
                 onRefresh: props.onRefresh,
               });
             }),
@@ -2630,6 +2738,16 @@
     const [assignee, setAssignee] = useState("");
     const [reclaimFirst, setReclaimFirst] = useState(false);
     const [priority, setPriority] = useState("");
+    const policy = props.profilePolicy;
+    const restricted = policy && policy.status === "ready" && policy.data.policy !== "unrestricted";
+    const profiles = restricted
+      ? (policy.data.profiles || [])
+      : (props.assignees || []).map(function (name) { return { name: name, description: "" }; });
+    const selectorDisabled = !policy || policy.status !== "ready" || (restricted && profiles.length === 0);
+    useEffect(function () {
+      if (selectorDisabled && assignee) setAssignee("");
+      else if (assignee && assignee !== "__none__" && !profileIsSelectable(policy, assignee)) setAssignee("");
+    }, [policy, assignee, selectorDisabled]);
     return h("div", { className: "hermes-kanban-bulk" },
       h("span", { className: "hermes-kanban-bulk-count" },
         `${props.count} ${tx(t, "selected", "selected")}`),
@@ -2703,12 +2821,21 @@
         h(Select, Object.assign({
           value: assignee,
           className: "h-7 text-xs",
+          disabled: selectorDisabled,
         }, selectChangeHandler(setAssignee)),
-          h(SelectOption, { value: "" }, "— reassign —"),
-          h(SelectOption, { value: "__none__" }, "(unassign)"),
-          props.assignees.map(function (a) {
-            return h(SelectOption, { key: a, value: a }, a);
-          }),
+          selectorDisabled
+            ? h(SelectOption, { value: "" },
+                !policy || policy.status === "loading"
+                  ? "Loading eligible profiles…"
+                  : policy.status === "error"
+                    ? "Profile eligibility unavailable"
+                    : "No profiles eligible for this board")
+            : h(SelectOption, { value: "" }, "— reassign —"),
+          !selectorDisabled ? h(SelectOption, { value: "__none__" }, "(unassign)") : null,
+          !selectorDisabled ? profiles.map(function (profile) {
+            return h(SelectOption, { key: profile.name, value: profile.name },
+              profile.description ? `${profile.name} — ${profile.description}` : profile.name);
+          }) : null,
         ),
         h(Button, {
           onClick: function () {
@@ -2716,7 +2843,7 @@
             props.onApply({ assignee: assignee === "__none__" ? "" : assignee, reclaim_first: reclaimFirst });
             setAssignee("");
           },
-          disabled: !assignee,
+          disabled: !assignee || selectorDisabled,
           size: "sm",
           title: "Apply the selected assignee to all selected tasks.",
         }, tx(t, "apply", "Apply")),
@@ -2925,6 +3052,7 @@
           key: col.name,
           column: col,
           boardMeta: props.boardMeta,
+          profilePolicy: props.profilePolicy,
           laneByProfile: props.laneByProfile,
           selectedIds: props.selectedIds,
           failedIds: props.failedIds,
@@ -3046,6 +3174,7 @@
       showCreate ? h(InlineCreate, {
         columnName: props.column.name,
         allTasks: props.allTasks,
+        profilePolicy: props.profilePolicy,
         defaultWorkspaceKind: (props.boardMeta && props.boardMeta.default_workspace_kind) || "scratch",
         defaultWorkspacePath: (props.boardMeta && props.boardMeta.default_workdir) || "",
         onSubmit: function (body) {
@@ -3308,10 +3437,14 @@
     // = backend default.
     const [goalMode, setGoalMode] = useState(false);
     const [goalMaxTurns, setGoalMaxTurns] = useState("");
+    useEffect(function () {
+      if (assignee && !profileIsSelectable(props.profilePolicy, assignee)) setAssignee("");
+    }, [props.profilePolicy, assignee]);
 
     const submit = function () {
       const trimmed = title.trim();
       if (!trimmed) return;
+      if (assignee && !profileIsSelectable(props.profilePolicy, assignee)) return;
       const body = {
         title: trimmed,
         assignee: assignee.trim() || null,
@@ -3393,20 +3526,22 @@
                 ? tx(t, "specifier", "specifier")
                 : tx(t, "assigneeLabel", "Assignee"),
                 tx(t, "assigneeLabelHint", "(blank = dispatcher picks)")),
-              h(Input, {
+              h(ProfileAssignmentControl, {
+                policy: props.profilePolicy,
                 value: assignee,
                 onChange: function (e) { setAssignee(e.target.value); },
                 placeholder: props.columnName === "triage"
                   ? tx(t, "specifier", "specifier")
                   : tx(t, "assigneePlaceholder", "assignee"),
-                className: "h-8 text-sm",
-                title: props.columnName === "triage"
-                  ? "Hermes profile that will spec this task (default: the dispatcher's configured specifier). Leave blank to let the dispatcher pick."
-                  : "Hermes profile to assign. Leave blank and the dispatcher will pick from available profiles when the task is Ready.",
-                style: { textTransform: "none" },
-                autoCapitalize: "none",
-                autoCorrect: "off",
-                spellCheck: false,
+                inputProps: {
+                  title: props.columnName === "triage"
+                    ? "Hermes profile that will spec this task (default: the dispatcher's configured specifier). Leave blank to let the dispatcher pick."
+                    : "Hermes profile to assign. Leave blank and the dispatcher will pick from available profiles when the task is Ready.",
+                  style: { textTransform: "none" },
+                  autoCapitalize: "none",
+                  autoCorrect: "off",
+                  spellCheck: false,
+                },
               }),
             ),
             h("div", { className: "flex flex-col gap-1 w-20" },
@@ -3509,7 +3644,7 @@
           h(Button, {
             type: "submit",
             size: "sm",
-            disabled: !title.trim(),
+            disabled: !title.trim() || !props.profilePolicy || props.profilePolicy.status !== "ready",
           }, tx(t, "create", "Create")),
         ),
       ),
@@ -3820,6 +3955,7 @@
           renderMarkdown: props.renderMarkdown,
           allTasks: props.allTasks,
           assignees: props.assignees || [],
+          profilePolicy: props.profilePolicy,
           boardSlug: boardSlug,
           onPatch: doPatch,
           onSpecify: doSpecify,
@@ -4020,7 +4156,7 @@
       ),
       h("div", { className: "hermes-kanban-drawer-meta" },
         h(MetaRow, { label: tx(i18n, "status", "Status"), value: t.status }),
-        h(AssigneeEditor, { task: t, onPatch: props.onPatch }),
+        h(AssigneeEditor, { task: t, onPatch: props.onPatch, profilePolicy: props.profilePolicy }),
         h(PriorityEditor, { task: t, onPatch: props.onPatch }),
         h(ModelEditor, { task: t, onPatch: props.onPatch }),
         t.tenant ? h(MetaRow, { label: tx(i18n, "tenant", "Tenant"), value: t.tenant }) : null,
@@ -4050,6 +4186,7 @@
         task: t,
         boardSlug: props.boardSlug,
         assignees: props.assignees,
+        profilePolicy: props.profilePolicy,
         diagnostics: t.diagnostics || [],
         onRefresh: props.onRefresh,
       }),
@@ -4366,6 +4503,10 @@
     const [editing, setEditing] = useState(false);
     const [v, setV] = useState(props.task.assignee || "");
     useEffect(function () { setV(props.task.assignee || ""); }, [props.task.assignee]);
+    useEffect(function () {
+      if (props.profilePolicy && props.profilePolicy.status === "ready"
+          && v && !profileIsSelectable(props.profilePolicy, v)) setV("");
+    }, [props.profilePolicy, v]);
     if (!editing) {
       return h("div", { className: "hermes-kanban-meta-row" },
         h("span", { className: "hermes-kanban-meta-label" }, tx(t, "assignee", "Assignee")),
@@ -4377,24 +4518,38 @@
       );
     }
     const save = function () {
+      if (v && !profileIsSelectable(props.profilePolicy, v)) return;
       props.onPatch({ assignee: v.trim() || "" }).then(function () { setEditing(false); });
     };
+    const restricted = props.profilePolicy && props.profilePolicy.status === "ready"
+      && props.profilePolicy.data.policy !== "unrestricted";
+    const showActions = restricted || !props.profilePolicy || props.profilePolicy.status !== "ready";
     return h("div", { className: "hermes-kanban-meta-row" },
       h("span", { className: "hermes-kanban-meta-label" }, tx(t, "assignee", "Assignee")),
-      h(Input, {
-        value: v, autoFocus: true,
+      h(ProfileAssignmentControl, {
+        policy: props.profilePolicy,
+        value: v,
+        currentValue: props.task.assignee,
+        allowUnassign: true,
         onChange: function (e) { setV(e.target.value); },
-        onKeyDown: function (e) {
-          if (e.key === "Enter") { e.preventDefault(); save(); }
-          if (e.key === "Escape") setEditing(false);
-        },
-        placeholder: tx(t, "emptyAssignee", "(empty = unassign)"),
         className: "h-7 text-xs flex-1",
-        style: { textTransform: "none" },
-        autoCapitalize: "none",
-        autoCorrect: "off",
-        spellCheck: false,
+        placeholder: tx(t, "emptyAssignee", "(empty = unassign)"),
+        inputProps: {
+          autoFocus: true,
+          onKeyDown: function (e) {
+            if (e.key === "Enter") { e.preventDefault(); save(); }
+            if (e.key === "Escape") setEditing(false);
+          },
+          style: { textTransform: "none" },
+          autoCapitalize: "none",
+          autoCorrect: "off",
+          spellCheck: false,
+        },
       }),
+      restricted ? h(Button, { onClick: save, size: "sm", disabled: !props.profilePolicy || props.profilePolicy.status !== "ready" },
+        tx(t, "save", "Save")) : null,
+      showActions ? h(Button, { onClick: function () { setEditing(false); }, size: "sm" },
+        tx(t, "cancel", "Cancel")) : null,
     );
   }
 

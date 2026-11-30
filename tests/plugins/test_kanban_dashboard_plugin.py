@@ -59,6 +59,76 @@ def client(kanban_home):
     app.include_router(_load_plugin_router(), prefix="/api/plugins/kanban")
     return TestClient(app)
 
+def _make_profile(home: Path, name: str, description: str = "") -> None:
+    profile = home / "profiles" / name
+    profile.mkdir(parents=True, exist_ok=True)
+    (profile / "config.yaml").write_text("{}\n", encoding="utf-8")
+    (profile / "profile.yaml").write_text(
+        json.dumps({"description": description}), encoding="utf-8",
+    )
+
+
+def test_profile_policy_unrestricted_for_absent_and_null(client, kanban_home):
+    _make_profile(kanban_home, "lead", "Backend delivery")
+    for value in ("absent", None):
+        if value == "absent":
+            kb.create_board("alpha")
+            path = kb.board_metadata_path("alpha")
+            metadata = json.loads(path.read_text(encoding="utf-8"))
+            metadata.pop("allowed_profiles", None)
+            path.write_text(json.dumps(metadata), encoding="utf-8")
+        else:
+            kb.create_board("alpha")
+            kb.write_board_metadata("alpha", allowed_profiles=None)
+
+        response = client.get("/api/plugins/kanban/profile-policy?board=alpha")
+
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["policy"] == "unrestricted"
+        assert {row["name"] for row in payload["profiles"]} >= {"default", "lead"}
+        assert next(row for row in payload["profiles"] if row["name"] == "lead")["description"] == "Backend delivery"
+
+
+def test_profile_policy_intersects_board_and_global_allowlists(client, kanban_home):
+    _make_profile(kanban_home, "lead", "Backend delivery")
+    _make_profile(kanban_home, "security", "Security review")
+    kb.create_board("alpha")
+    kb.write_board_metadata("alpha", allowed_profiles=["lead", "security"])
+    (kanban_home / "config.yaml").write_text(
+        "kanban:\n  dispatch_profiles: [lead]\n", encoding="utf-8",
+    )
+
+    response = client.get("/api/plugins/kanban/profile-policy?board=alpha")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["policy"] == "restricted"
+    assert response.json()["profiles"] == [
+        {"name": "lead", "description": "Backend delivery"},
+    ]
+
+
+def test_profile_policy_distinguishes_explicitly_empty_allowlist(client, kanban_home):
+    kb.create_board("alpha")
+    kb.write_board_metadata("alpha", allowed_profiles=[])
+
+    response = client.get("/api/plugins/kanban/profile-policy?board=alpha")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["policy"] == "empty"
+    assert response.json()["profiles"] == []
+
+
+def test_profile_policy_invalid_configuration_returns_error(client, kanban_home):
+    kb.create_board("alpha")
+    kb.board_metadata_path("alpha").write_text("{broken", encoding="utf-8")
+
+    response = client.get("/api/plugins/kanban/profile-policy?board=alpha")
+
+    assert response.status_code == 409
+    assert "invalid" in response.json()["detail"]
+
+
 # ---------------------------------------------------------------------------
 # GET /board on an empty DB
 # ---------------------------------------------------------------------------

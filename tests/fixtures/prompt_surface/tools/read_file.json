@@ -1,5 +1,5 @@
 {
-  "description": "Read a text file with line numbers and pagination. Use this instead of cat/head/tail in terminal. Output format: 'LINE_NUM|CONTENT'. Suggests similar filenames if not found. Use offset and limit for large files. Reads exceeding ~100K characters are truncated on a line boundary and return a next_offset; continue with offset to read the rest. Documents auto-extract to readable text: .ipynb, Office (.docx/.xlsx/.pptx and legacy .doc/.ppt/.xls), PDF (text layer), OpenDocument, RTF, EPUB, SQLite (.db/.sqlite: schema, row counts, first rows). Cannot read images/binary — use vision_analyze for images.",
+  "description": "Read a text file with line numbers and pagination, or list a directory. Use this instead of cat/head/tail/ls in terminal. Output format: 'LINE_NUM|CONTENT'. Reads exceeding ~100K characters are truncated on a line boundary and return a next_offset; continue with offset to read the rest. Documents auto-extract to readable text: .ipynb, Office (.docx/.xlsx/.pptx and legacy .doc/.ppt/.xls), PDF (text layer), OpenDocument, RTF, EPUB, SQLite (.db/.sqlite: schema, row counts, first rows). Cannot read images/binary — use vision_analyze for images.",
   "name": "read_file",
   "parameters": {
     "properties": {
@@ -9,13 +9,13 @@
       },
       "limit": {
         "default": 2000,
-        "description": "Maximum lines (default/max 2000); in outline mode, maximum headings (capped at 500). Output is also character-budgeted.",
+        "description": "Maximum lines (default/max 2000) with a ~100K-character budget and next_offset continuation. In outline mode, maximum headings (capped at 500).",
         "maximum": 2000,
         "type": "integer"
       },
       "mode": {
         "default": "read",
-        "description": "outline: Markdown headings/levels/source lines, not body content; scans up to 2 MiB per call. Stop when a useful heading is found and read its body. Follow next_cursor only for more headings; scan_complete marks a complete outline. Default read is unchanged.",
+        "description": "outline: Markdown headings, levels and source lines. Scans up to 2 MiB per call. Use a heading's line number to read its body. Follow next_cursor for more headings; scan_complete marks a complete outline.",
         "enum": [
           "read",
           "outline"
@@ -24,12 +24,11 @@
       },
       "offset": {
         "default": 1,
-        "description": "Starting line (1-based); in outline mode, initial heading ordinal. Ignored with cursor.",
-        "minimum": 1,
+        "description": "Starting line (1-based); negative reads the last N lines. In outline mode, the initial heading ordinal (ignored with cursor).",
         "type": "integer"
       },
       "path": {
-        "description": "Path to the file to read (absolute, relative, or ~/path)",
+        "description": "File to read, or a directory to list with each entry's type and size (absolute, relative, or ~/path)",
         "type": "string"
       }
     },

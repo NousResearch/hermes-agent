@@ -34,6 +34,23 @@ def is_worker_process():
 
 
 
+# The worker's reply deadline for an owner RPC must outlast the owner's own transcript-
+# write patience: the owner answers worker.persist only after committing that write, and a
+# worker that gives up first poisons its own store while the save still lands, and the
+# admission books 'execution unknown' despite success, burning the card's retry budget
+# (#145022 field data: worker waited 20 s against the owner's own 60 s). The margin covers
+# dispatch, serialization and the reply hop; the wait stays finite and a genuinely dead
+# owner still fails fast through the socket close path. The base value comes through the
+# sanctioned persistence door so retuning the store's patience retunes this deadline with
+# it; tests/agent/test_worker_rpc_patience.py guards the outlast-and-bounded relation.
+_RPC_REPLY_MARGIN_S = 15.0
+
+
+def _worker_rpc_patience_s() -> float:
+    from persistence_assembly import transcript_write_patience_s
+    return transcript_write_patience_s() + _RPC_REPLY_MARGIN_S
+
+
 def apply_row_annotations(messages, annotations):
     """Mirror the owner's in-place row stamps onto the worker's dicts (None = the owner popped it)."""
     for message, annotation in zip(messages, annotations, strict=True):
@@ -194,7 +211,7 @@ class WorkerRPC:
                     self._drop()
                     link = self._connection()
                     link.send(request_id, message)
-                response = link.receive(20)
+                response = link.receive(_worker_rpc_patience_s())
             except BaseException:
                 # Outcome unknown once sent: surface the error and never resend; the next call redials.
                 self._drop()
@@ -378,10 +395,14 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             wait_seconds=1800.0, poll_interval_seconds=1.0, on_wait=None,
             wait_notice_interval_seconds=15.0, should_abort=None, acquire_patience_s=0.5,
             on_contended=None):
-        # Reuse only the local polling orchestrator, not the SQLite mixin surface. Same signature
+        # Reuse only the shared polling orchestrator over this store's RPC try. Same signature
         # as the owner's (``on_contended``: a busy-database notice; the RPC try never raises it).
-        from hermes_state_compression import SessionCompressionMixin
-        return SessionCompressionMixin.acquire_session_turn_lease(self, session_id, holder,
+        from types import SimpleNamespace
+        from persistence.authority.coordination import acquire_turn_lease_waiting
+        attempts = SimpleNamespace(try_acquire_turn_lease=lambda *, session_id, holder, ttl_seconds, patience_s:
+                                   self.try_acquire_session_turn_lease(session_id, holder, ttl_seconds=ttl_seconds,
+                                                                       patience_s=patience_s))
+        return acquire_turn_lease_waiting(attempts, session_id=session_id, holder=holder,
             ttl_seconds=ttl_seconds, wait_seconds=wait_seconds,
             poll_interval_seconds=poll_interval_seconds, on_wait=on_wait,
             wait_notice_interval_seconds=wait_notice_interval_seconds,
@@ -457,8 +478,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         return self._session_number(session_id, 'compression_recovery_deadline', float, 0.0)
 
     def get_session_model_config_value(self, session_id, key, default=None):
-        from hermes_state_sessions import _parse_model_config
-        return _parse_model_config(self.get_session(session_id).get('model_config')).get(key, default)
+        from persistence.conversation.sessions import parse_model_config
+        return parse_model_config(self.get_session(session_id).get('model_config')).get(key, default)
 
     def update_conversation_model_config_value(self, session_id, key, update):
         # A worker owns exactly its session row, so the read-modify-write is that row's; the owner applies
@@ -466,6 +487,18 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         self._session(session_id)
         self.patch_session_model_config(session_id, {key: update(self.get_session_model_config_value(session_id, key))})
         return session_id
+
+    def patch_model_config_at_tip(self, session_id, patch):
+        # The row a worker owns IS the live tip of its conversation; a rotation hands it a fresh owner,
+        # so there is no ended parent to resolve here.
+        self._session(session_id)
+        self.patch_session_model_config(session_id, dict(patch))
+        return session_id
+
+    def recent_model_config_key_ids(self, key, limit):
+        # The scan a worker can answer: its own session (it may read no other row).
+        sid = self.scope['session_id']
+        return [sid] if limit > 0 and self.get_session_model_config_value(sid, key) is not None else []
 
     def session_ids_with_model_config_key(self, key):
         # The scan a worker can answer: its own session (it may read no other row).

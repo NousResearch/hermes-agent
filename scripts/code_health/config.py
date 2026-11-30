@@ -29,13 +29,16 @@ TARGETS = {
 }
 
 METRIC_FIX = {
-    "CC": "split it: extract phases into a topical sibling (`<stem>_<topic>.py`), or replace a"
-    " branch ladder with a dict/table -> handler",
-    "FUNC_LINES": "extract phases into named helpers or a topical sibling module",
+    "CC": "split it: extract phases into a topic module (in the `<stem>/` folder, see"
+    " FILE_LINES), or replace a branch ladder with a dict/table -> handler",
+    "FUNC_LINES": "extract phases into named helpers or a topic module in the `<stem>/` folder",
     "NESTING": "return early, or extract the inner block into a helper",
-    "FILE_LINES": "offset the growth in the same PR: move an existing function or class into a"
-    " topical sibling `<stem>_<topic>.py` (moved code keeps its cap; see root AGENTS.md), or put"
-    " new tests in a new `test_<stem>_<topic>.py`; new behaviour never goes into a facade",
+    "FILE_LINES": "offset the growth in the same PR: turn `<stem>.py` into a `<stem>/` package and"
+    " move an existing function or class into a topic module there (moved code keeps its cap)."
+    " A root or `acp_adapter/` module's new package joins pyproject's `packages.find` include, or"
+    " the wheel drops it. A test file splits into `tests/<area>/<stem>/test_<topic>.py` files"
+    " (with `__init__.py`). Flat siblings, tools and facades: root AGENTS.md § Packages and"
+    " Python shape",
     "MEASURE": "the file must parse and measure (a file that cannot be measured cannot be"
     " judged); fix the syntax, or report the measurer bug",
 }
@@ -148,6 +151,12 @@ RULES: tuple[Rule, ...] = (
          " flag? `is_truthy_value(...)`, which is False for any non-flag string such as a key",
          "ast", blocking=WARN_UNTIL_REPLAYED),
     # Structure.
+    # An import inside a function hides a dependency, usually one a module-level cycle forced.
+    # Scoped to tools/ while its rework removes those cycles.
+    Rule("PLC0415", "import inside a function", "import it at module top. When that makes a cycle,"
+         " the cycle is the bug: move the names both modules need down into a module both import."
+         " A deliberate lazy import (an optional extra, a measured startup cost) takes"
+         " `# health: allow PLC0415 -- <why>`", "ruff", include=("tools/*",)),
     Rule("HX011", "if/elif ladder on one name", "use a dict/table -> handler (`_SLASH_DISPATCH`"
          " is the shape)", "ast", exclude=()),
     # Session store: an fd the lock-safety registry cannot see (closing any raw fd on the file
@@ -174,6 +183,13 @@ RULES: tuple[Rule, ...] = (
          " redacted form (`redact_phone`); the verbatim value goes to `logger.debug`. A content-named"
          " value that holds no user data (a config string) takes `# health: allow HX017 -- <why>`",
          "ast", include=("gateway/*", "plugins/platforms/*")),
+    # utils is importable from every package only while it pulls none of the product in.
+    Rule("HX018", "utils reaches product code", "`utils/` imports only the standard library,"
+         " third-party packages, other `utils` modules, `hermes_constants`, `hermes_platform` and"
+         " `hermes_yaml`, and never looks a module up in `sys.modules`: pass the value in"
+         " as an argument, or keep the helper in the package that owns the knowledge. A real"
+         " exception takes `# health: allow HX018 -- <why>`; see utils/AGENTS.md", "ast",
+         include=("utils/*",)),
 )
 
 RULES_BY_ID = {rule.id: rule for rule in RULES}

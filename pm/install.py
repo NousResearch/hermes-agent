@@ -15,8 +15,10 @@ from typing import Optional
 
 from pm import paths
 from pm.downloader import DownloadPaused, ProgressFn
+from pm.environments import remember_inherited_path
 from pm.filesystem import native, remove_tree, retry_held
 from pm.lock import Facts, Lockfile
+from pm.nix_admission import REMEDY as NIX_REMEDY, NixPackage, nix_package
 from pm.package import InstallError, Package, Runner, StatePackage, compose_env
 from pm.plugin_inputs import Candidates, Members, PluginInput, Selection, StagedUpdate
 from pm.registry import get_package, walk
@@ -87,14 +89,20 @@ def _heal_exec_bit(binary: Path, *, heal: bool = True) -> bool:
 
 def _installed_location(package: Package, lockfile: Lockfile, target: str, *,
                         verify: bool = False, allow_outdated: bool = False,
-                        roots: tuple[Path, ...] | None = None, heal: bool = True):
+                        roots: tuple[Path, ...] | None = None, heal: bool = True,
+                        root_facts: dict[Path, Facts] | None = None):
     """Prefer the current pin. An explicit read may retain a prior PM install. ``heal=False``
-    keeps the lookup read-only (scripts/tool_store_pins.py asks it about a store it must not touch)."""
+    keeps the lookup read-only (scripts/tool_store_pins.py asks it about a store it must not touch).
+    ``root_facts`` maps each root to its already-read facts, for a caller looking up many packages."""
     search_roots = dict.fromkeys(roots if roots is not None else (paths.store_root(), paths.writable_store_root()))
+    primary = paths.store_root() if root_facts is None else None
     fallback = None
     for root in search_roots:
         store = Store(root)
-        facts = _facts() if root == paths.store_root() else Facts(root / "facts.json")
+        if root_facts is not None:
+            facts = root_facts[root]
+        else:
+            facts = _facts() if root == primary else Facts(root / "facts.json")
         # Every row may hold the exact pin, but only the selected (first) row may be the outdated
         # fallback, never an older pin another install keeps; a later root's fallback still
         # replaces it, as before.
@@ -133,6 +141,8 @@ def installed_package(name: str, *, allow_outdated: bool = False) -> InstalledPa
     if package.internal:
         raise ValueError(f"{name} is internal PM tooling, not an application package")
     target = current_target()
+    if package.native_abi_reason(target):
+        return None
     location = _installed_location(package, _lockfile(), target, allow_outdated=allow_outdated)
     if location is None:
         return None
@@ -211,7 +221,8 @@ def enabled_extras() -> list[str]:
 
 
 def is_installed(name: str) -> bool:
-    return _installed_location(get_package(name), _lockfile(), current_target()) is not None
+    package, target = get_package(name), current_target()
+    return package.native_abi_reason(target) is None and _installed_location(package, _lockfile(), target) is not None
 
 
 def sealed() -> bool:
@@ -478,7 +489,7 @@ def _install(
             package.name, "not in the lockfile", "add it with `hermes pm lock --bump`"
         )
 
-    reason = package.missing_reason(target)
+    reason = package.missing_reason(target) or package.native_abi_reason(target)
     if reason is not None:
         raise InstallError(package.name, f"unavailable on {target}: {reason}", "none")
 
@@ -634,6 +645,8 @@ def ensure(
         _operation.lock()
     missing = []
     for package in chain:
+        if reason := package.native_abi_reason(target):
+            raise InstallError(package.name, reason, "select a compatible package")
         identity = (package.name, lockfile.version(package.name), target,
                     json.dumps(_identity(lockfile, package.name, target), sort_keys=True))
         if identity in checked:
@@ -753,6 +766,9 @@ def venv_is_current(*, extras: list[str] | None = None, plugins: Members | Candi
     from pm.packages import Venv
 
     root = paths.repo_root() if project_root is None else Path(project_root).absolute()
+    if project_root is None or root.resolve() == paths.repo_root().resolve():
+        if (package := nix_package()) is not None:
+            return not package.missing(extras or (), *_nix_members(plugins, extras))
     package = get_package("venv") if project_root is None else Venv(root)
     fact = Facts(runtime_facts_path(root), strict=True).get("venv")
     if fact is None:
@@ -829,8 +845,8 @@ def _publication(plugins: PluginInput | None):
     return None
 
 
-def _publish_inactive(change) -> None:
-    """A disabled plugin's code changes without touching the dependency environment."""
+def _publish_unbuilt(change, reason: str) -> None:
+    """A plugin change that builds nothing: a disabled plugin's code, or any change on a Nix package."""
     from pm import receipt
     from hermes_cli.runtime_state import finish_publication, recover_publication
 
@@ -840,7 +856,7 @@ def _publish_inactive(change) -> None:
     except BaseException:
         recover_publication(paths.repo_root())
         raise
-    receipt.record_venv_rebuild(False, "inactive plugin")
+    receipt.record_venv_rebuild(False, reason)
 
 
 def _target_selection(package, fact: dict, *, extras, inputs: dict, repair: bool, shipped, frozen):
@@ -935,6 +951,64 @@ def decline_extras(names: list[str]) -> None:
         record_declined_extras(add=names, project_root=paths.repo_root())
 
 
+def _nix_members(plugins: PluginInput | None, extras):
+    """(members judged whole, enabled members judged only on what *extras* add) for a call that
+    changes no selection: it asks about the plugins it names (Members replace discovery, as in a
+    build), and an enabled plugin it does not name is not its doing (see _nix_changed_members).
+    """
+    from pm.publication import candidate_members
+
+    named = plugins.dirs if isinstance(plugins, (Candidates, Members)) else ()
+    if isinstance(plugins, Members) or not extras:
+        return named, ()
+    asked = {Path(directory).resolve() for directory in named}
+    return named, [directory for directory in candidate_members() if Path(directory).resolve() not in asked]
+
+
+def _nix_changed_members(change):
+    """The members a plugin change adds or replaces.
+
+    A plugin that was already enabled is not this change's doing: one the package cannot satisfy
+    (enabled by hand, or before a package downgrade) must not keep every other plugin from being
+    enabled or disabled, itself included.
+    """
+    from collections.abc import Mapping
+    from pm.publication import candidate_members
+
+    if isinstance(change.members, Mapping):  # a staged update: only the plugin being replaced
+        target = change.target.resolve()
+        return {identity: source for identity, source in change.members.items() if Path(identity).resolve() == target}
+    before = {Path(directory).resolve() for directory in candidate_members()}
+    return [directory for directory in change.members if Path(directory).resolve() not in before]
+
+
+def _sync_nix(nix: NixPackage, extras, *, plugins: PluginInput | None, repair: bool) -> None:
+    """sync_venv on a Nix package, under the held dependency lock (see pm.nix_admission).
+
+    The environment is the package's store closure, so no generation is built and no dependency
+    state is recorded. A plugin change is published when that closure already satisfies what it
+    brings in; a missing package refuses it by name.
+    """
+    from pm import receipt
+    from pm.publication import StagedPlugin
+
+    if repair:
+        raise InstallError("venv", "this install's dependency environment is part of its Nix package",
+                           "rebuild or reinstall the package")
+    if unavailable := nix.unavailable(extras or ()):
+        raise InstallError("venv", "this Nix package cannot provide " + ", ".join(unavailable), "nothing was changed")
+    change = _publication(plugins)
+    members, enabled = (_nix_changed_members(change), ()) if change is not None else _nix_members(plugins, extras)
+    lacking = nix.missing(extras or (), members, enabled)
+    if lacking:
+        raise InstallError("venv", "the Nix package's dependency environment lacks " + ", ".join(lacking), NIX_REMEDY)
+    if change is None:
+        receipt.record_venv_rebuild(False, "nix package")
+    else:
+        _publish_unbuilt(change, "inactive plugin" if isinstance(change, StagedPlugin) and not change.active
+                         else "nix package")
+
+
 def _sync_locked(extras, *, package, plugins, repair: bool, explicit: bool, shipped, frozen,
                  evict_incompatible_plugins: bool) -> None:
     """sync_venv's body under the held dependency lock."""
@@ -943,7 +1017,7 @@ def _sync_locked(extras, *, package, plugins, repair: bool, explicit: bool, ship
 
     change = _publication(plugins)
     if isinstance(change, StagedPlugin) and not change.active:
-        _publish_inactive(change)
+        _publish_unbuilt(change, "inactive plugin")
     elif evict_incompatible_plugins:
         from pm.plugin_eviction import sync_evicting
 
@@ -997,6 +1071,9 @@ def sync_venv(extras: Optional[list[str]] = None, *, explicit: bool = False,
     ("ok" with ``venv_rebuild`` false) and refusals ("failed") both get
     a receipt. Plugin selection data is discovered and published by the worker
     under this lock; no executable transaction phases cross the process boundary."""
+    from pm.environments import refuse_dependency_change
+
+    refuse_dependency_change()  # before the receipt: nothing of this install is touched
     from pm import receipt
 
     token = receipt.begin("sync")
@@ -1008,9 +1085,16 @@ def sync_venv(extras: Optional[list[str]] = None, *, explicit: bool = False,
             raise ValueError("only an explicit sync of the discovered plugin selection may disable plugins")
         if carried and (repair or plugins is not None or not set(carried) <= set(extras or ())):
             raise ValueError("carried extras belong to a feature sync of the discovered selection")
+        from hermes_cli.runtime_state import recover_publication
+
+        if (nix := nix_package()) is not None:
+            with _venv_install_lock(patient=explicit or repair):
+                recover_publication(paths.repo_root())
+                _sync_nix(nix, extras, plugins=plugins, repair=repair)
+            outcome = "ok"
+            return
         shipped, frozen = _feature_policy(extras, repair=repair)
         package = get_package("venv")
-        from hermes_cli.runtime_state import recover_publication
         from functools import partial
         sync = partial(_sync_locked, package=package, plugins=plugins, repair=repair, explicit=explicit,
                        shipped=shipped, frozen=frozen, evict_incompatible_plugins=evict_incompatible_plugins)
@@ -1062,6 +1146,10 @@ def drift(*, include_venv: bool = True) -> dict[str, str]:
     it installed. Lockfile packages this build doesn't know (version skew
     during a partial update) are skipped, not fatal."""
     if not paths.facts_path().is_file() and not paths.runtime_facts_path().is_file():
+        return {}
+    if nix_package() is not None:
+        # The package puts its pinned tools on PATH (runtimeDeps in nix/hermes-agent.nix) and its
+        # environment is its closure: a tool PM installed beside it is opt-in, never owed.
         return {}
 
     problems: dict[str, str] = {}
@@ -1128,11 +1216,18 @@ def _store_path_dirs() -> list[str]:
 
     lockfile = _lockfile()
     target = current_target()
+    # Resolved once per call, not once per package: each resolution walks the install stamp and
+    # payload manifest from disk and re-reads facts.json, and every terminal command composes this
+    # PATH (~11 ms -> <1 ms).
+    primary = paths.store_root()
+    roots = tuple(dict.fromkeys((primary, paths.writable_store_root())))
+    root_facts = {root: _facts() if root == primary else Facts(root / "facts.json") for root in roots}
     locations: dict[str, object] = {}
 
     def located(package):
         if package.name not in locations:
-            locations[package.name] = _installed_location(package, lockfile, target)
+            locations[package.name] = _installed_location(
+                package, lockfile, target, roots=roots, root_facts=root_facts)
         return locations[package.name]
 
     dirs: list[str] = []
@@ -1190,6 +1285,7 @@ def activate(*, allow_incomplete: bool = False) -> list[str]:
     path = os.environ.get("PATH", "")
     first = store_first_path(path)
     if first != path:
+        remember_inherited_path()
         os.environ["PATH"] = first
     return problems
 

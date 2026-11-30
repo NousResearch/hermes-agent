@@ -47,6 +47,8 @@ def test_structure_then_targeted_body_read(document):
     assert page["body_read"] is False
     body = call(document, offset=page["outline"][1]["line"], limit=3)
     assert "Must pass." in body["content"]
+    tail = call(document, mode="read", offset=-1)
+    assert tail["content"].splitlines() == ["6|## Acceptance"]
 
 
 @pytest.mark.parametrize("fence", ["`", "~"])

@@ -1,7 +1,47 @@
 """Old module name -> current module name.
 
-A key is added when a module moves and is never removed; when the target moves again, only its
-value changes. Plain dicts and no imports, because a process from an older release reads this file.
+A key is added when a module moves; when the target moves again, only its value changes. A key a
+supported release reaches (``required_names.py``) is never removed. Plain dicts and no imports, because
+a process from an older release reads this file.
+
+A key no release reaches is here only because a catalog-pinned plugin imports the old name; the plugin
+guide lists those and the release that may remove them. A module folded into one that already existed is
+such a key too, only when the target defines every name the old module published, unchanged. Path guards judge the
+target by the first key that names it, so the oldest one is listed first.
 """
 
-MOVES: dict[str, str] = {}
+MOVES: dict[str, str] = {
+    "tools.browser_session": "browser.session",
+    "tools.browser_session_cloud": "browser.session_cloud",
+    "tools.browser_supervisor": "browser.supervisor",
+    "tools.browser_supervisor_capture": "browser.supervisor_capture",
+    "tools.checkpoint_manager": "agent.checkpoints.manager",
+    "tools.mcp_elicitation_form": "tools.mcp.elicitation_form",
+    "tools.mcp_oauth": "tools.mcp.oauth",
+    "tools.mcp_tool_discovery": "tools.mcp.discovery",
+    "tools.plugin_guard": "hermes_cli.plugins_install_scan",
+    "tools.tts_streaming": "speech.synthesis.streaming",
+    # Pinned catalog plugins import these (plugin guide § Moved modules kept for pinned catalog plugins).
+    "tools.browser_session_cdp": "browser.session_cdp",
+    "tools.browser_session_lifecycle": "browser.session_lifecycle",
+    "tools.mcp_oauth_manager": "tools.mcp.oauth_manager",
+    "tools.mcp_tool": "tools.mcp.client",
+    "tools.mcp_tool_common": "tools.mcp.common",
+    "tools.mcp_tool_config": "tools.mcp.config",
+    "tools.mcp_tool_handlers": "tools.mcp.handlers",
+    "tools.mcp_tool_schema": "tools.mcp.schema",
+    "tools.mcp_tool_scope": "tools.mcp.scope",
+    "tools.send_message_targets": "gateway.outbound.targets",
+    "tools.send_message_tool": "gateway.outbound.send",
+    "tools.transcription_cloud": "speech.transcription.cloud",
+    "tools.transcription_tools": "speech.transcription.transcriber",
+    "tools.tts_text_normalize": "speech.synthesis.text_normalize",
+    "tools.tts_tool_providers": "speech.synthesis.providers",
+    "tools.voice_live": "speech.voice.live",
+    "tools.voice_mode": "speech.voice.mode",
+    "tools.voice_mode_transcript": "speech.voice_mode_transcript",
+    # Folded into session_rules.turns by the storage interface (#149567); the OpenViking and hermes-council pins import it.
+    "agent.message_content": "session_rules.turns",
+    # Folded into sqlite_support by the storage interface (#151855); the holographic 0.29.x pin imports it.
+    "hermes_state_wal": "sqlite_support",
+}

@@ -8,6 +8,7 @@ call and at turn end of a local-viewer turn, and returned by the ``session.stats
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import dataclasses
 import time
@@ -100,7 +101,46 @@ def usage_stats(agent) -> dict:
                  if getattr(agent, "_fallback_activated", False) is True else None)
     if (gauge := plan_gauge(agent)) is not None:  # absent off a window plan, as on the embedded path
         stats["plan_gauge"] = gauge
+    if (warm_until := safe_warm_until(agent)) is not None:
+        stats["prompt_cache_warm_until"] = warm_until
     return stats
+
+
+def safe_warm_until(agent) -> float | None:
+    """The live/cold indicator's end (``prompt_cache_warm_until``); None when unknown, never raises."""
+    with contextlib.suppress(Exception):
+        from agent.prompt_cache_clock import prompt_cache_warm_until
+        warm_until = prompt_cache_warm_until(agent) if agent is not None else None
+        return round(warm_until, 3) if warm_until is not None else None
+    return None
+
+
+def stored_warm_until(authority, ref) -> float | None:
+    """:func:`safe_warm_until` for a session no agent holds (a resume after a restart): its saved clock,
+    checked against the stored context generation and route. None when unknown, never raises."""
+    with contextlib.suppress(Exception):
+        from agent.prompt_cache_clock import current_generation, stored_prompt_cache_warm_until
+        from gateway.session_persistence import authority_persistence
+        from gateway.session_tui_reads import _context_id, _saved_route
+        store = authority_persistence(authority)
+        tip = _context_id(authority, ref)
+        row = store.sessions.get(tip)
+        if row is not None:
+            warm_until = stored_prompt_cache_warm_until(row.prompt_cache_clock, session_id=tip,
+                                                        generation=current_generation(store.usage, tip),
+                                                        saved_route=_saved_route(row))
+            return round(warm_until, 3) if warm_until is not None else None
+    return None
+
+
+def status_bar_extras(agent) -> dict:
+    """The embedded ``_get_usage`` view's ``plan_gauge`` and ``cache_warm_until``, each only when known."""
+    extras: dict = {}
+    if (gauge := plan_gauge(agent)) is not None:
+        extras["plan_gauge"] = gauge
+    if (warm_until := safe_warm_until(agent)) is not None:
+        extras["cache_warm_until"] = warm_until
+    return extras
 
 
 def carried_compression_count(live, agent=None) -> int:
@@ -156,6 +196,8 @@ def tui_usage(stats: dict) -> dict:
         usage["active_subagents"] = stats["active_subagents"]
     if isinstance(stats.get("plan_gauge"), dict):
         usage["plan_gauge"] = stats["plan_gauge"]
+    if isinstance(stats.get("prompt_cache_warm_until"), (int, float)):
+        usage["cache_warm_until"] = stats["prompt_cache_warm_until"]
     return usage
 
 
@@ -202,6 +244,29 @@ def publish_usage(turn, agent, *, record: bool = False) -> None:
                 captured["session_usage"] = stats
 
 
+def idle_usage_publisher(owner, agent):
+    """The agent's ``prompt_cache_callback`` for a local viewer's session: one ``session.usage`` frame on the
+    session's own stream, which outlives the turn's execution, so a keep-alive between turns moves every
+    viewer's live/cold indicator (and the totals it billed) instead of leaving it to go cold at the old end.
+    An agent the session no longer runs (``/model``, ``/new`` evicted it mid-refresh) publishes nothing."""
+    if owner is None:
+        return None
+    authority, session_id, _generation = owner
+
+    def publish() -> None:
+        from gateway.session_contract import SessionRef
+        live = authority.sessions.get(session_id)
+        if live is not None and authority.agent(SessionRef(authority.profile_id, session_id)) is agent:
+            live.event_stream.publish(session_id, usage_frame(usage_stats(agent)), event_type="session.usage")
+    return publish
+
+
+def publish_cold_cache(live, session_id) -> None:
+    """Tell a session's viewers its prompt cache is cold now: a committed model switch, compaction or reset
+    rewrote the prefix, and the evicted agent that held the old window will publish nothing more."""
+    live.event_stream.publish(session_id, {"prompt_cache_warm_until": 0.0}, event_type="session.usage")
+
+
 _STORED_COUNTERS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")
 
 
@@ -223,17 +288,63 @@ def snapshot_usage(authority, ref, agent) -> dict | None:
         result = usage_stats(agent)
         result["compression_count"] = carried_compression_count(authority.sessions.get(ref.session_id), agent)
         return tui_usage(result)
-    row = authority.db.get_session(ref.session_id)
-    return tui_usage(_stored_stats(row)) if row else None
+    from gateway.session_persistence import authority_persistence
+    row = authority_persistence(authority).sessions.get(ref.session_id)
+    if row is None:
+        return None
+    usage = tui_usage(_stored_stats(row.as_session_row()))
+    # An agent built but not used yet restores the saved clock itself; with none, the store answers.
+    warm_until = safe_warm_until(agent) if agent is not None else stored_warm_until(authority, ref)
+    if warm_until is not None:
+        usage["cache_warm_until"] = warm_until
+    return usage
+
+
+async def account_usage(connection, ref, params):
+    """``session.account_usage {session_id}``: the CLI's /usage account blocks for the route this
+    session runs (``_session_runtime``: its agent's, else the one its next turn resolves, so
+    ``provider: auto`` is the saved login), fetched off the loop in the owning profile's scope:
+    the provider's plan limits, then the Nous section whenever Nous is signed in (``nous_usage_view``), with
+    the same read's dollar model on a Nous route (``nous_usage``: the classic CLI's two-bar block)."""
+    import asyncio
+    from agent.account_usage import account_limit_lines
+    from agent.account_usage_nous import nous_usage_view
+    from agent.billing_usage import usage_model_wire
+    from agent.billing_links import is_nous_inference_route
+    from gateway.session_authorities import owner_scope
+    from gateway.session_llm_oneshot import _session_runtime
+    from hermes_cli.auth import AuthError
+    await connection.authority.resolve(connection.actor, ref)
+    authority = connection.authority
+    runtime = _session_runtime(authority, ref)
+    credits_state = getattr(authority.agent(ref), "_credits_state", None)  # the last reply's Nous gauges
+
+    def fetch():
+        with owner_scope(authority):
+            try:
+                route = runtime() or {}
+            except AuthError:  # signed out: no route to report limits or a Nous balance for
+                route = {}
+            provider, base_url = route.get("provider") or "", route.get("base_url") or ""
+            lines = account_limit_lines(provider, base_url=base_url or None, api_key=route.get("api_key"))
+            nous_route = is_nous_inference_route(provider, base_url)
+            nous, usage = nous_usage_view(nous_route=nous_route, credits_state=credits_state)
+        dollars = usage_model_wire(usage)
+        return {"lines": lines, "nous_lines": nous, "nous_route": nous_route} | ({"nous_usage": dollars} if dollars else {})
+    return await asyncio.to_thread(fetch)
 
 
 async def stats(connection, ref, params):
     """``session.stats {session_id}``: the same dict ``session.usage`` carries."""
-    from hermes_state_runtime import RuntimeStoreError
+    from persistence.core.errors import AuthorityRefusal
     if set(params) - {"session_id", "profile"}:
-        raise RuntimeStoreError("invalid_params")
+        raise AuthorityRefusal("invalid_params")
     await connection.authority.resolve(connection.actor, ref)
     agent = connection.authority.agent(ref)
     result = usage_stats(agent)
     result["compression_count"] = carried_compression_count(connection.authority.sessions.get(ref.session_id), agent)
+    if agent is None:
+        warm_until = await asyncio.to_thread(stored_warm_until, connection.authority, ref)
+        if warm_until is not None:
+            result["prompt_cache_warm_until"] = warm_until
     return result

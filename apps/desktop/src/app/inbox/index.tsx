@@ -7,6 +7,7 @@ import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { PageLoader } from '@/components/page-loader'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { RowButton } from '@/components/ui/row-button'
 import { Tip } from '@/components/ui/tooltip'
@@ -134,12 +135,7 @@ export function InboxView(props: InboxViewProps) {
       ) : !loaded ? (
         <PageLoader label={copy.loading} />
       ) : items.length === 0 ? (
-        <div className="grid h-full place-items-center px-6 text-center">
-          <div>
-            <div className="text-sm font-medium">{copy.emptyTitle}</div>
-            <div className="mt-1 text-xs text-muted-foreground">{copy.emptyDesc}</div>
-          </div>
-        </div>
+        <EmptyState className="h-full px-6" description={copy.emptyDesc} title={copy.emptyTitle} />
       ) : (
         <div className="h-full overflow-y-auto [scrollbar-gutter:stable]">
           <ul className="mx-auto flex max-w-3xl flex-col gap-px px-3 pb-2">

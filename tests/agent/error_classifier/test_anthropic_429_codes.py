@@ -13,9 +13,9 @@ class MockAPIError(Exception):
         self.body = body or {}
 
 
-def test_anthropic_429_credits_required_is_billing():
-    """Plan-entitlement exhaustion inside a rate_limit_error envelope must rotate,
-    not retry (port of can1357/oh-my-pi#11333)."""
+def test_anthropic_429_credits_required_is_model_entitlement():
+    """Plan-entitlement exhaustion inside a rate_limit_error envelope must rotate, not retry, and
+    stay model-scoped so the credential keeps serving its other models (port of can1357/oh-my-pi#11333)."""
     e = MockAPIError(
         "Error code: 429 - rate_limit_error: Usage credits are required for this model.",
         status_code=429,
@@ -31,31 +31,32 @@ def test_anthropic_429_credits_required_is_billing():
 
     result = classify_api_error(e, provider="anthropic", model="claude-fable-5")
 
-    assert result.reason == FailoverReason.billing
+    assert result.reason == FailoverReason.model_entitlement
     assert result.retryable is False
     assert result.should_rotate_credential is True
     assert result.should_fallback is True
 
 
-@pytest.mark.parametrize(("detail_code", "message", "billing"), [
+@pytest.mark.parametrize("status_code", [429, None])  # HTTP 429, and a status-less stream error
+@pytest.mark.parametrize(("detail_code", "message", "reason"), [
     # Verbatim body from platform.claude.com/docs/en/api/rate-limits#reaching-your-spend-cap.
     ("enforced_spend_limit_reached",
      "You have reached your API usage limits: your organization has crossed its monthly API usage "
      "threshold, set based on your organization's API tier. You will regain access on 2026-12-01 at 00:00 UTC.",
-     True),
-    ("credits_required", "This request would exceed your organization's rate limit.", True),
+     FailoverReason.billing),
+    ("credits_required", "This request would exceed your organization's rate limit.", FailoverReason.model_entitlement),
     # Ramp limits are real throttling and keep the retry path.
-    ("ramp_limit_exceeded", "This request would exceed your organization's ramp limit.", False),
+    ("ramp_limit_exceeded", "This request would exceed your organization's ramp limit.", FailoverReason.rate_limit),
 ])
-def test_anthropic_429_detail_error_code_decides_billing(detail_code, message, billing):
+def test_anthropic_detail_error_code_decides_the_wall(status_code, detail_code, message, reason):
     """Anthropic's spend cap and credits walls share ``type: rate_limit_error`` with throttling;
-    only ``error.details.error_code`` tells them apart (#91091: a ~50 min retry stall)."""
+    only ``error.details.error_code`` tells them apart (#91091: retried as a rate limit)."""
     body = {"type": "error", "error": {"type": "rate_limit_error", "message": message,
                                        "details": {"error_code": detail_code}}}
-    e = MockAPIError(f"Error code: 429 - {body}", status_code=429, body=body)
+    e = MockAPIError(f"Error code: 429 - {body}", status_code=status_code, body=body)
 
     result = classify_api_error(e, provider="anthropic", model="claude-opus-5-5")
 
-    assert (result.reason == FailoverReason.billing) is billing
-    assert result.retryable is not billing
+    assert result.reason == reason
+    assert result.retryable is (reason == FailoverReason.rate_limit)
     assert result.should_fallback is True

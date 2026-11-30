@@ -162,7 +162,7 @@ _NOUS_USAGE_WINDOW_402_CODE = "usage_window_and_credits_exhausted"
 _BILLING_ERROR_CODES = frozenset({
     "insufficient_quota", "billing_not_active", "payment_required", "insufficient_credits",
     "no_usable_credits", "balance_depleted", "model_not_supported_on_free_tier",
-    "member_spend_cap_exceeded", "credits_required", "terminal_quota_exhausted", _XAI_SPENDING_LIMIT_ERROR_CODE,
+    "member_spend_cap_exceeded", "terminal_quota_exhausted", _XAI_SPENDING_LIMIT_ERROR_CODE,
     # OpenAI (and OpenAI-compatible aggregators) spend/usage-limit family:
     # a credit balance or an org/project spend or usage cap is exhausted —
     # terminal for this credential until limits are raised.
@@ -170,17 +170,12 @@ _BILLING_ERROR_CODES = frozenset({
     "organization_usage_limit_exceeded", "project_spend_limit_exceeded",
     # Nous paid model behind an empty credit balance arrives as a 404 (#115702).
     "insufficient_credits_for_paid_model",
-    # Anthropic's monthly tier spend cap: a 429 ``rate_limit_error`` with no retry-after, told
-    # apart only by ``error.details.error_code`` (platform.claude.com/docs/en/api/rate-limits).
-    "enforced_spend_limit_reached",
 })
 
-# Anthropic plan-entitlement exhaustion: asking a subscription for a model the plan is not
-# entitled to returns 429 with a ``rate_limit_error`` envelope whose ``details.error_code``
-# is ``credits_required`` ("Usage credits are required for this model."). The envelope type
-# trips _RATE_LIMIT_PATTERNS, so _status_429 must check these BEFORE the rate-limit
-# disambiguation — otherwise the verdict stays retryable and the session re-hits the same
-# account until the retry budget dies (port of can1357/oh-my-pi#11333).
+# Anthropic plan-entitlement exhaustion: asking for a model the account is not entitled to returns
+# 429 ``rate_limit_error`` "Usage credits are required for this model." (``details.error_code``
+# ``credits_required``). Model-scoped, like any Anthropic per-model 429: the credential stays good
+# for the models it is entitled to (port of can1357/oh-my-pi#11333, openclaw/openclaw#201997).
 _CREDITS_REQUIRED_SIGNALS = ("credits_required", "usage credits are required")
 
 # Transient rate limiting. Bedrock "Throttling error: Too many tokens" also
@@ -1060,8 +1055,25 @@ def _moa_special_cases(c: _Ctx) -> Optional[Verdict]:
     return _v(_R.incomplete_response, **_ABORT_FALLBACK) if isinstance(c.error, InvalidProviderResponseError) else None
 
 
+# Anthropic's ``error.details.error_code``: the only field telling these walls apart from throttling,
+# since all share ``type: rate_limit_error`` (platform.claude.com/docs/en/api/rate-limits). The monthly
+# tier spend cap is org-wide and lifts on the 1st; ``ramp_limit_exceeded`` is real throttling (absent).
+_DETAIL_CODE_VERDICTS = {
+    "enforced_spend_limit_reached": _V_BILLING,
+    "credits_required": _V_MODEL_ENTITLEMENT,
+}
+
+
+def _by_detail_code(c: _Ctx) -> Optional[Verdict]:
+    """Verdict from ``error.details.error_code``, ahead of the envelope type on every path (HTTP 429
+    and status-less stream errors alike)."""
+    return _DETAIL_CODE_VERDICTS.get(_detail_error_code(c.body))
+
+
 def _by_error_code(c: _Ctx) -> Optional[Verdict]:
     """Structured error codes from the response body."""
+    if (detail := _by_detail_code(c)) is not None:
+        return detail
     # Request-validation failure as plain-text ``event: error`` SSE data behind
     # HTTP 200: retrying cannot succeed, a configured fallback still may.
     if c.code == PROVIDER_STREAM_NON_JSON_ERROR_CODE and "request validation failed:" in c.msg:
@@ -1275,8 +1287,10 @@ def _status_429(c: _Ctx) -> Verdict:
     # A structured billing code is decisive: LiteLLM stamps
     # ``terminal_quota_exhausted`` (a hard cap, not throttling) on 429s, and
     # this handler always returns, so _by_error_code never sees the code.
-    if c.code in _BILLING_ERROR_CODES or _detail_error_code(c.body) in _BILLING_ERROR_CODES:
+    if c.code in _BILLING_ERROR_CODES:
         return _V_BILLING
+    if (detail := _by_detail_code(c)) is not None:
+        return detail
     # Z.AI/Zhipu reuse 429 for server-wide overload: back off on the same
     # key instead of burning the pool (#14038).
     if any(p in c.msg for p in _OVERLOADED_PATTERNS):
@@ -1290,7 +1304,7 @@ def _status_429(c: _Ctx) -> Verdict:
     # ``rate_limit_error`` envelope, so it must win before the explicit-rate-limit check:
     # rotate to a sibling account instead of retrying the same one (#11333 upstream).
     if any(p in c.msg for p in _CREDITS_REQUIRED_SIGNALS):
-        return _V_BILLING
+        return _V_MODEL_ENTITLEMENT
     transient = _has_usage_limit_transient_signal(c.msg, c.body, c.headers)
     if not transient and any(p in c.msg for p in _LONG_QUOTA_WINDOW_PATTERNS):
         return _V_BILLING
@@ -1745,8 +1759,7 @@ def _code_from_payload(payload: Any, top_keys: Sequence[str], peek_message: bool
 
 
 def _detail_error_code(body: Any) -> str:
-    """Anthropic's ``error.details.error_code``: the only field telling a spend-cap or
-    credits 429 apart from throttling, since both carry ``type: rate_limit_error``."""
+    """``error.details.error_code`` lowercased, or ``""``."""
     details = _error_obj(body).get("details")
     code = details.get("error_code") if isinstance(details, dict) else None
     return code.strip().lower() if isinstance(code, str) else ""

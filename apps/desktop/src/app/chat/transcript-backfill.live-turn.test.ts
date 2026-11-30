@@ -304,5 +304,46 @@ describe('a refresh that lands while the turn runs', () => {
       expect(count(merged, 'brand new live text')).toBe(1)
       expect(merged.at(-1)?.id).toBe('assistant-stream-1')
     })
+
+    it('keeps a genuinely new live row that repeats the previous reply word for word (#162028)', () => {
+      // The previous turn's reply was "Done." and it is the last assistant
+      // row on the page. A NEW turn is now streaming a reply that also
+      // reads "Done.". The graft text match drops the live row, but the
+      // reconciler sees it as a genuinely new pending turn and keeps it,
+      // so the transcript shows "Done." twice, once per turn.
+      const previousAnswer: SessionMessage = {
+        id: 20,
+        role: 'assistant',
+        content: 'Done.',
+        timestamp: 1020
+      } as SessionMessage
+
+      const page: ChatMessage[] = [
+        row('tail-a', 700),
+        row('tail-b', 701),
+        ...toChatMessages([previousAnswer])
+      ]
+
+      const window: ChatMessage[] = [
+        ...page,
+        {
+          id: 'user-sub-new',
+          role: 'user',
+          parts: [{ type: 'text', text: 'and the next one?' }],
+          timestamp: 1030,
+          attachmentRefs: []
+        },
+        {
+          id: 'assistant-stream-9',
+          role: 'assistant',
+          pending: true,
+          parts: [{ type: 'text', text: 'Done.' }]
+        }
+      ]
+
+      const merged = refresh(page, window)
+
+      expect(count(merged, 'Done.')).toBe(2)
+    })
   })
 })

@@ -87,7 +87,7 @@ async def test_new_session_advertises_modes_and_model_config_option(monkeypatch)
     assert model_option.id == "model"
     assert model_option.current_value == "openrouter:gpt-5.4"
     assert any(opt.value == "openrouter:gpt-5.4" for opt in model_option.options)
-    assert model_option.category == "model_config"
+    assert model_option.category == "model"
     approval = resp.config_options[1]
     assert approval.id == "edit_approval_policy" and approval.category == "mode"
     assert approval.current_value == "ask"
@@ -374,22 +374,25 @@ class TestListAndFork:
 class TestSessionConfiguration:
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("command,provider,accepted,busy,changed", [
-        ("/model openai-codex:gpt-5.4-mini", "openai-codex", True, False, True),
-        ("/model openrouter:gpt-5.4", "openrouter", True, False, True),
-        ("/model", "openai-codex", True, False, False),
-        ("/model rejected", "openai-codex", False, False, False),
-        ("/model openai-codex:gpt-5.4-mini", "openai-codex", True, True, False),
+    @pytest.mark.parametrize("command,provider,accepted,busy,changed,servers", [
+        ("/model openai-codex:gpt-5.4-mini", "openai-codex", True, False, True, None),
+        ("/model openrouter:gpt-5.4", "openrouter", True, False, True, None),
+        ("/model", "openai-codex", True, False, False, None),
+        ("/model rejected", "openai-codex", False, False, False, None),
+        ("/model openai-codex:gpt-5.4-mini", "openai-codex", True, True, False, None),
+        # Same model, another custom server: only base_url moves, and the selector must follow it.
+        ("/model custom:gpt-5.4", "custom", True, False, True, ("http://a.test/v1", "http://b.test/v1")),
     ])
     async def test_model_prompt_updates_selectors_only_after_a_route_change(
-        self, monkeypatch, tmp_path, command, provider, accepted, busy, changed,
+        self, monkeypatch, tmp_path, command, provider, accepted, busy, changed, servers,
     ):
         from hermes_cli.model_switch import ModelSwitchResult
 
         new_model = command.rsplit(":", 1)[-1] if changed else "gpt-5.4"
+        old_url, new_url = servers or ("", "")
         agents = iter([
-            SimpleNamespace(model="gpt-5.4", provider="openai-codex"),
-            SimpleNamespace(model=new_model, provider=provider),
+            SimpleNamespace(model="gpt-5.4", provider=provider if servers else "openai-codex", base_url=old_url),
+            SimpleNamespace(model=new_model, provider=provider, base_url=new_url),
         ])
         manager = SessionManager(agent_factory=lambda: next(agents))
         agent = HermesACPAgent(session_manager=manager)

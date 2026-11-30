@@ -484,6 +484,7 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
       metadata: {
         custom: {
           ...timelineMeta,
+          ...(message.noticeKind ? { noticeKind: message.noticeKind } : {}),
           ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
           ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
           ...(message.failedTurn ? { failedTurn: true } : {}),

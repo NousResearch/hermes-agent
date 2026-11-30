@@ -4,7 +4,6 @@ import { createContext, type ReactNode, useCallback, useContext, useEffect, useM
 
 import { getHermesConfigRecord, type HermesConfigRecord, retainConfigReadOrigin, saveHermesConfig } from '@/hermes'
 
-import { TRANSLATIONS } from './catalog'
 import {
   DEFAULT_LOCALE,
   isRtlLocale,
@@ -14,8 +13,11 @@ import {
   resolveInitialLocale
 } from './languages'
 import { $appLocaleVersion, normalizeLocaleId, resolveTranslations } from './registry'
-import { $requestedLocale, setRuntimeI18nLocale } from './runtime'
+import { $requestedLocale, getRuntimeI18nLocale, runtimeTranslations, setRuntimeI18nLocale } from './runtime'
+import { LOCALE_HINT_STORAGE_KEY, startupLocale } from './startup-locale'
 import type { Locale, Translations } from './types'
+
+export { LOCALE_HINT_STORAGE_KEY } from './startup-locale'
 
 export interface I18nConfigClient {
   getConfig: () => Promise<HermesConfigRecord>
@@ -67,19 +69,6 @@ function toError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error))
 }
 
-/** Last locale an authoritative decision (saved config or an explicit user
- *  pick) landed on. A first-paint hint only — config stays authoritative, so
- *  a stale or hand-edited value self-corrects on the normal startup read. */
-export const LOCALE_HINT_STORAGE_KEY = 'desktop.i18n.localeHint'
-
-function readLocaleHint(): string | null {
-  try {
-    return window.localStorage.getItem(LOCALE_HINT_STORAGE_KEY)
-  } catch {
-    return null
-  }
-}
-
 function writeLocaleHint(locale: Locale): void {
   try {
     window.localStorage.setItem(LOCALE_HINT_STORAGE_KEY, locale)
@@ -102,10 +91,14 @@ const I18nContext = createContext<I18nContextValue>({
   configLoadError: null,
   isLoadingConfig: false,
   isSavingLocale: false,
-  locale: DEFAULT_LOCALE,
+  get locale() {
+    return getRuntimeI18nLocale()
+  },
   saveError: null,
   setLocale: async () => {},
-  t: TRANSLATIONS[DEFAULT_LOCALE]
+  get t() {
+    return runtimeTranslations()
+  }
 })
 
 export interface I18nProviderProps {
@@ -128,7 +121,7 @@ export function I18nProvider({
   const [locale, setLocaleState] = useState<Locale>(() =>
     initialLocale !== undefined
       ? normalizeLocale(initialLocale)
-      : resolveInitialLocale(readLocaleHint(), navigator.language)
+      : startupLocale()
   )
 
   const [isLoadingConfig, setIsLoadingConfig] = useState(false)

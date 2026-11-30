@@ -1,5 +1,7 @@
 import collapseBold from '@nous-research/ui/fonts/Collapse-Bold.woff2?url'
 
+import { readLocaleHint } from '../i18n/locale-hint'
+
 import { isTransparentWindow } from './transparent-windows'
 
 type BootPalette = Record<'accent' | 'accentForeground' | 'background' | 'foreground', string>
@@ -54,7 +56,8 @@ export function showBootFailure(error: unknown, reload: () => void = () => locat
   // inherits the page's colours.
   const palette = readBootPalette()
   const notice = document.createElement('main')
-  notice.lang = 'en'
+  const russian = /^ru(?:[-_]|$)/i.test(readLocaleHint() || navigator.language)
+  notice.lang = russian ? 'ru' : 'en'
   Object.assign(notice.style, {
     ...(palette && {
       background: palette.background,
@@ -89,18 +92,18 @@ export function showBootFailure(error: unknown, reload: () => void = () => locat
     textTransform: 'uppercase'
   })
 
-  // English is intentional: i18n lives in the app graph that failed to load.
+  // Keep this copy in the entry chunk so recovery survives a broken app graph.
   const heading = document.createElement('h1')
-  heading.textContent = 'Hermes couldn’t load'
+  heading.textContent = russian ? 'Не удалось открыть приложение «Hermes»' : 'Hermes couldn’t load'
   heading.style.cssText = 'color: inherit; font-size: 1.125rem; font-weight: 600; margin: 0'
 
   const message = document.createElement('p')
-  message.textContent = 'Part of the app didn’t load; reloading usually fixes it.'
+  message.textContent = russian ? 'Часть приложения не загрузилась. Попробуйте открыть окно ещё раз.' : 'Part of the app didn’t load; reloading usually fixes it.'
   message.style.cssText = 'font-size: 0.875rem; opacity: 0.7; margin: 16px 0; max-width: 36em'
 
   const button = document.createElement('button')
   button.type = 'button'
-  button.textContent = 'Reload'
+  button.textContent = russian ? 'Загрузить снова' : 'Reload'
   Object.assign(button.style, {
     font: '500 0.875rem/1.25rem system-ui, sans-serif',
     color: palette?.accentForeground ?? 'inherit',

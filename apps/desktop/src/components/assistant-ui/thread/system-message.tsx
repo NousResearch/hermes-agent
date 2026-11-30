@@ -12,13 +12,15 @@ import { LogView } from '@/components/ui/log-view'
 import { ToolIcon } from '@/components/ui/tool-icon'
 import { useI18n } from '@/i18n'
 import { en } from '@/i18n/en'
+import { russianReviewNotice } from '@/i18n/ru_review_notice'
+import { russianTimelineNotice } from '@/i18n/ru_timeline_notice'
 import type { Translations } from '@/i18n/types'
 import { LinkifiedText } from '@/lib/external-link'
 import { cn } from '@/lib/utils'
 
 const SLASH_STATUS_RE = /^slash:(?<command>\/[^\n]+)\n(?<output>[\s\S]*)$/
 const STEER_NOTE_RE = /^steer:(?<text>[\s\S]+)$/
-const REVIEW_NOTE_RE = /^review:(?<label>[^:\n]+):?\s*(?<detail>[\s\S]*)$/
+const REVIEW_NOTE_RE = /^review:(?<label>[^:：\n]+)[:：]?\s*(?<detail>[\s\S]*)$/
 // A usage-window plan gauge exactly as the backend renders it: `[` + 10 cells of
 // `|` then spaces + `]`. Only a window plan's /usage output carries one.
 const USAGE_WINDOW_GAUGE_RE = /\[(?=[| ]{10}\])\|* *\]/
@@ -104,8 +106,10 @@ function localizeFailedTurn(text: string, labels: Translations['assistant']['thr
 }
 
 export const SystemMessage: FC = () => {
-  const { t } = useI18n()
-  const text = useAuiState(s => messageContentText(s.message.content))
+  const { locale, t } = useI18n()
+  const storedText = useAuiState(s => messageContentText(s.message.content))
+  const noticeKind = useAuiState(s => s.message.metadata.custom?.noticeKind)
+  const text = locale === 'ru' ? russianTimelineNotice(noticeKind, storedText) : storedText
   const failedTurn = useAuiState(s => s.message.metadata.custom?.failedTurn === true)
   const asyncResult = useAuiState(s => s.message.metadata.custom?.asyncResult)
   const processResult = useAuiState(s => s.message.metadata.custom?.asyncResultKind === 'process')
@@ -157,7 +161,8 @@ export const SystemMessage: FC = () => {
   const reviewNote = text.match(REVIEW_NOTE_RE)
 
   if (reviewNote?.groups) {
-    const detail = reviewNote.groups.detail.trim()
+    const saved = { label: reviewNote.groups.label.trim(), detail: reviewNote.groups.detail.trim() }
+    const { label, detail } = locale === 'ru' ? russianReviewNotice(saved.label, saved.detail) : saved
 
     return (
       <MessagePrimitive.Root
@@ -169,7 +174,7 @@ export const SystemMessage: FC = () => {
           <ToolIcon className="text-(--tool-memory-legendary-icon)" name="brain" size="0.875rem" />
         </span>
         <span className={cn(SCAFFOLD_LABEL_CLASS, 'tool-memory-legendary-title shrink-0 text-transparent')}>
-          {reviewNote.groups.label.trim()}
+          {label}
         </span>
         {detail && (
           <span className={cn(SCAFFOLD_LABEL_CLASS, 'tool-memory-legendary-meta min-w-0 wrap-anywhere')}>{detail}</span>

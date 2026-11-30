@@ -30,6 +30,7 @@ const COMPARED_FIELDS = [
   'recovered',
   'asyncResult',
   'asyncResultKind',
+  'noticeKind',
   'pluginCard',
   'id',
   'role',

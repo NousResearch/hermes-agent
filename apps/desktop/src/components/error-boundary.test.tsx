@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { getRuntimeI18nLocale, setRuntimeI18nLocale } from '@/i18n/runtime'
+
 import { ErrorBoundary, RootErrorBoundary } from './error-boundary'
 
 const CURRENT_LOOKUP_ERROR = new Error('useClientLookup: Index 6 out of bounds (length: 2)')
@@ -317,4 +319,21 @@ describe('ErrorBoundary portal teardown recovery', () => {
     expect(screen.getByText('recovered')).toBeTruthy()
     expect(portalRecoveryWarningCount(warnSpy.mock.calls)).toBe(1)
   })
+})
+
+it('keeps the selected language when the root crash unmounts the locale provider', () => {
+  const previous = getRuntimeI18nLocale()
+  const Bomb = makeBomb({ error: new Error('render failed') })
+  const log = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+  try {
+    setRuntimeI18nLocale('ru')
+    render(<RootErrorBoundary><Bomb /></RootErrorBoundary>)
+    expect(screen.getByRole('button', { name: 'Повторить' })).toBeTruthy()
+    expect(screen.getByText('Что-то сломалось в интерфейсе')).toBeTruthy()
+  } finally {
+    cleanup()
+    setRuntimeI18nLocale(previous)
+    log.mockRestore()
+  }
 })

@@ -72,3 +72,55 @@ it('localizes the steering label and preserves the instruction', () => {
   expect(view.getByText('Указание принято')).toBeTruthy()
   expect(view.getByText('please continue')).toBeTruthy()
 })
+
+it.each([
+  ["Self-improvement review: Skill 'hermes-agent' patched", 'Навык «hermes-agent» исправлен'],
+  ['Проверка улучшений: Навык «hermes-agent» исправлен', 'Навык «hermes-agent» исправлен'],
+  [
+    "Self-improvement review: Memory updated · Skill 'demo' written (notes/guide.md)",
+    'Память обновлена · Навык «demo» записан (notes/guide.md)'
+  ],
+  [
+    "Self-improvement review: 📝 Patched notes/Plan.md in skill 'Guide' (2 replacements).",
+    '📝 Навык «Guide»: файл notes/Plan.md исправлен. Число замен: 2.'
+  ],
+  ["Self-improvement review: Skill 'Guide' updated (full rewrite).", 'Навык «Guide» переписан.'],
+  ["Self-improvement review: File 'README.md' removed from skill 'demo'.", 'Навык «demo»: удалён файл README.md.'],
+  ['Self-improvement review: Memory ➕ quote · Memory updated', 'Память ➕ quote · Memory updated'],
+  ['Self-improvement review: 📝 Skill \'one\' patched: "old" → "new"', '📝 Навык «one» исправлен: "old" → "new"']
+])('localizes generated review wording in a system row: %s', (event, expected) => {
+  const view = transcript([{ role: 'system', content: 'review:' + event }])
+  expect(view.getByText('Проверка улучшений')).toBeTruthy()
+  expect(view.getByText(expected)).toBeTruthy()
+})
+
+it('keeps review-like wording verbatim in a submitted message', () => {
+  const text = "review:Self-improvement review: Skill 'my-skill' patched"
+  const view = transcript([{ role: 'user', content: text }])
+  expect(view.getByText(text)).toBeTruthy()
+})
+
+it.each([
+  ['model_switch', '', 'Модель изменена'],
+  ['auto_continue', '', 'Прерванный запрос возобновлён'],
+  ['personality_switch', '', 'Стиль общения изменён'],
+  [
+    'process_complete',
+    'Background Process Failed (exit 10): echo Finished',
+    'Фоновый процесс: завершился ошибкой (код выхода 10): echo Finished'
+  ],
+  [
+    'async_delegation_complete',
+    'Subagent Tasks Completed: Review the report (2 tasks)',
+    'Фоновые задачи (завершено): Review the report (2 задачи)'
+  ]
+] as const)(
+  'localizes typed history notices and preserves their arguments: %s',
+  (display_kind, display_text, expected) => {
+    const view = transcript([
+      { role: 'user', display_kind, display_metadata: { display_text }, content: 'background output' }
+    ])
+
+    expect(view.getByText(expected)).toBeTruthy()
+  }
+)

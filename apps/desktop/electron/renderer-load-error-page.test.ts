@@ -84,3 +84,19 @@ test('loadRendererLoadErrorPage loads a data: URL and swallows loadURL rejection
 
   await assert.doesNotReject(() => loadRendererLoadErrorPage(rejectingWin))
 })
+
+test('shows the reason, missing files and recovery action in Russian', () => {
+  const html = buildRendererLoadErrorPage({
+    locale: 'ru-RU',
+    failure: 'incomplete',
+    missingAssets: ['assets/index.js'],
+    repairHint: 'hermes desktop --force-build'
+  })
+
+  assert.match(html, /<html lang="ru">/)
+  assert.match(html, /Не удалось открыть приложение/)
+  assert.match(html, /Отсутствуют файлы/)
+  assert.match(html, /assets\/index\.js/)
+  assert.match(html, /Команда восстановления/)
+  assert.match(html, /Загрузить снова/)
+})

@@ -5,7 +5,7 @@ import path from 'node:path'
 
 import { test } from 'vitest'
 
-import { localSkinHome, readLocalDisplaySkin, readLocalSkinPayload } from './local-skin'
+import { localSkinHome, readLocalDisplayLanguage, readLocalDisplaySkin, readLocalSkinPayload } from './local-skin'
 
 function makeHome() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-local-skin-'))
@@ -101,6 +101,22 @@ test('fails closed for malformed config and traversal-like skin names', () => {
 
     fs.writeFileSync(path.join(home, 'config.yaml'), 'display:\n  skin: ../../config\n')
     assert.equal(readLocalDisplaySkin(home, null), null)
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('native recovery reads the window profile language and tolerates a missing config', () => {
+  const home = makeHome()
+
+  try {
+    assert.equal(readLocalDisplayLanguage(home, 'default'), null)
+    const profile = localSkinHome(home, 'research')
+    fs.mkdirSync(profile, { recursive: true })
+    fs.writeFileSync(path.join(home, 'config.yaml'), 'display: {language: en}')
+    fs.writeFileSync(path.join(profile, 'config.yaml'), 'display: {language: ru}')
+    assert.equal(readLocalDisplayLanguage(home, 'research'), 'ru')
+    assert.equal(readLocalDisplayLanguage(home, 'default'), 'en')
   } finally {
     fs.rmSync(home, { recursive: true, force: true })
   }

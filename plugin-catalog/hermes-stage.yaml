@@ -1,7 +1,7 @@
 name: hermes-stage
 repo: https://github.com/davidpgil/hermes-stage
 sha: f7c25c7b63d9feb405634d45ce6d3159535514a7
-description: "A multi-profile terminal bot room for Hermes with one shared transcript, profile lens tabs, and public @name routing (`@everyone` and `@all` are not room addresses). Profiles load lazily; due cron jobs wake them, and public profile speech and cron notifications are mirrored from non-default profiles' state.db files into the room. Disclosure — joins the profiles you choose into one room: every room message (including other profiles' replies) is sent to each addressed profile's agent session, and a bot reply containing `@name` may wake a cold profile and start a turn (up to 3 rounds / 10 messages per discussion); starts a local gateway session for each profile in the room, saves the room transcript in plaintext under the Hermes state directory, and needs a one-time `npm install` of its Node dependencies (ink, react, string-width). The feed excludes tool calls, failed turns, private user prompts, assistant (pass) rows, and duplicate room rows."
+description: "A multi-profile terminal bot room for Hermes. The plugin owns one shared transcript with profile lens tabs over the same log; the roster comes from `profiles.list` and is not capped at six. One host-scoped gateway ticket serves the roster, member turns run in per-profile sessions titled `Group: <room>` and hidden from the session picker, and a bare message in the `STAGE` tab goes to every seated member. Address one profile with `@name`; there is no `@all` / `@everyone` broadcast address. Profiles load lazily and presence is plugin-side: the default profile is awake, other members start dim, and wake on focus, mention, a member turn, or a due cron job. Public Bot Chat speech, cron reports, and background-process / delegation notifications are mirrored from non-default profiles' state.db files into the room, and room events are pushed to the UI on append with a 15 s poll as a backstop. Disclosure — joins the profiles you choose into one room: every room message (including other profiles' replies) is sent to each addressed profile's agent session, and a bot reply containing `@name` may wake a cold profile and start a turn (up to 3 rounds / max(10, members × 3) messages per discussion); starts a local gateway session for each profile in the room, saves the room transcript in plaintext under the Hermes state directory, and needs a one-time `npm install` of its Node dependencies (ink, react, string-width). The feed excludes tool calls, failed turns, private user prompts, assistant (pass) rows, and duplicate room rows."
 maintainer: David Philipe Gil
 tier: community
 category: automation
@@ -14,7 +14,7 @@ platforms:
 title: Hermes Stage
 known_issues:
   - Approval UI is implemented but needs a pending approval to exercise end to end.
-  - The room is plugin-owned, not Hermes Desktop's hosted group-room engine.
+  - The Stage room is plugin-owned; it is not Hermes Desktop's hosted group-room engine and does not appear in Desktop's group-room views.
 capabilities:
   provides_tools: []
   provides_hooks: []

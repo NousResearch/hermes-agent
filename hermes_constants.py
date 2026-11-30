@@ -1128,6 +1128,8 @@ def prune_scratch_dir(scratch: Path | None = None, max_idle_hours: float = SCRAT
     protected = _SCRATCH_PRUNE_PROTECTED
     if hasattr(os, "getuid"):
         protected = protected | {f"hermes-ssh-{os.getuid()}"}  # windows-footgun: ok — gated on hasattr(os, "getuid")
+    if hasattr(os, "geteuid"):
+        protected = protected | {f"hermes-ssh-{os.geteuid()}"}  # windows-footgun: ok — gated on hasattr(os, "geteuid")
     return prune_idle_entries(root, max_idle_hours, protected, log_file)
 
 

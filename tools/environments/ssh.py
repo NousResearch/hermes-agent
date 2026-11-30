@@ -1,9 +1,11 @@
 """SSH remote execution environment with ControlMaster connection persistence."""
 
 import contextlib
+import contextvars
 import hashlib
 import logging
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -47,7 +49,13 @@ def _sync_error(reason: str, subject: str, what: str = "the SSH connection") -> 
 _CONTROL_DIR_MAX_BYTES = 103 - len("/0123456789abcdef.sock") - 17
 _CONTROL_DIR_ENV = "HERMES_SSH_CONTROL_DIR"
 _SHORT_TMP_ROOT = "/tmp"  # no-tmp: ok — AF_UNIX sun_path budget; every dir under it is ownership-checked
-_SSH_CONTROL_BIND_ERROR = "unix_listener: cannot bind to path"
+_SSH_CONTROL_BIND_RE = re.compile(r"unix_listener:\s+cannot bind to path\s+(.+?):\s")
+
+# Per-call (values, unset_names, [control_socket]) passed from SSHEnvironment.execute() across
+# BaseEnvironment's deadline worker thread (run_bounded_sync copies contextvars).
+_CALL_SSH_PLAN: contextvars.ContextVar[
+    tuple[dict[str, str], tuple[str, ...], list[Path]] | None
+] = contextvars.ContextVar("_hermes_ssh_call_plan", default=None)
 
 
 def _is_scratch_dir(path: Path | str) -> bool:
@@ -81,9 +89,27 @@ def _is_scratch_dir(path: Path | str) -> bool:
     return False
 
 
-def _is_control_socket_bind_error(returncode: int | None, output: str | None) -> bool:
-    """True when OpenSSH exited 255 because binding its ControlMaster Unix listener failed."""
-    return returncode == 255 and _SSH_CONTROL_BIND_ERROR in (output or "")
+def _is_control_socket_bind_error(
+    returncode: int | None,
+    output: str | None,
+    socket_path: Path | None = None,
+) -> bool:
+    """True when OpenSSH exited 255 with a unix_listener bind error matching *socket_path*."""
+    if returncode != 255 or not output:
+        return False
+    target = os.fspath(socket_path) if socket_path is not None else None
+    for line in output.splitlines():
+        match = _SSH_CONTROL_BIND_RE.search(line)
+        if not match:
+            continue
+        if target is None:
+            return True
+        bound_path = match.group(1).strip().strip('"')
+        if bound_path == target or (
+            bound_path.startswith(target + ".") and "/" not in bound_path[len(target) + 1:]
+        ):
+            return True
+    return False
 
 
 def _is_private_runtime_dir(path: str) -> bool:
@@ -118,8 +144,8 @@ def _open_control_dir(*, exclude: Iterable[Path] = ()) -> tuple[Path, bool]:
         tmp_candidates = [_SHORT_TMP_ROOT]
     roots = list(dict.fromkeys(tmp_candidates))
     candidates = [Path(root) / per_user for root in roots]
-    xdg = os.environ.get("XDG_RUNTIME_DIR", "")
-    if os.path.isabs(xdg) and _is_private_runtime_dir(xdg):
+    xdg = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    if xdg and os.path.isabs(xdg) and not _is_scratch_dir(xdg) and _is_private_runtime_dir(xdg):
         candidates.insert(0, Path(xdg) / "hermes-ssh")
     explicit = os.environ.get(_CONTROL_DIR_ENV, "").strip()
     if explicit and os.path.isabs(explicit) and not _is_scratch_dir(explicit):
@@ -247,12 +273,71 @@ class SSHEnvironment(BaseEnvironment):
                 return Path(ensure_owned_private_dir(current))
         return self._set_control_dir(*_open_control_dir(exclude=(current,) if existed else ()))
 
-    def _build_ssh_command(self, extra_args: list | None = None, send_env: Iterable[str] = ()) -> list:
+    def _control_master_is_alive(self, socket_path: Path) -> bool:
+        """Return True when the ControlMaster at *socket_path* responds to ``ssh -O check``."""
+        if not _SSH_MULTIPLEX:
+            return False
+        try:
+            st = socket_path.lstat()
+        except OSError:
+            return False
+        if not stat.S_ISSOCK(st.st_mode):
+            return False
+        cmd = ["ssh", "-o", f"ControlPath={socket_path}", "-O", "check"]
+        cmd.extend(self._target_flags("-p"))
+        cmd.append(f"{self.user}@{self.host}")
+        try:
+            res = subprocess.run(cmd, capture_output=True, timeout=5, stdin=subprocess.DEVNULL, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return res.returncode == 0
+
+    def _handle_control_bind_failure(
+        self,
+        socket_path: Path,
+        returncode: int | None,
+        output: str | None,
+    ) -> None:
+        """Rebuild control dir and raise EnvironmentConnectionError on dead-master bind failure.
+
+        Never silently replays the remote command: a post-return probe cannot prove the remote
+        command did not already execute before the control dir or master disappeared. If the
+        ControlMaster at *socket_path* is still alive, the remote command itself exited 255 and
+        we return its result untouched without eviction.
+        """
+        if not (_SSH_MULTIPLEX and _is_control_socket_bind_error(returncode, output, socket_path)):
+            return
+        if self._control_master_is_alive(socket_path):
+            return
+        logger.warning(
+            "SSH control socket bind failed for %s; reopening control dir and evicting backend without replay",
+            self.control_dir,
+        )
+        self._reopen_control_dir()
+        detail = (output or "").strip()
+        raise EnvironmentConnectionError(
+            f"SSH control socket bind failed: {detail}",
+            retry_hint="SSH control socket directory was rebuilt and the stale backend will be evicted — retry the command.",
+        )
+
+    def _build_ssh_command(
+        self,
+        extra_args: list | None = None,
+        send_env: Iterable[str] = (),
+        *,
+        control_socket_box: list[Path] | None = None,
+    ) -> list:
         send_env = tuple(sorted(send_env))
         cmd = ["ssh"]
         if _SSH_MULTIPLEX:
             self._ensure_control_dir()
-            cmd.extend(["-o", f"ControlPath={self._control_socket_for(send_env)}",
+            if control_socket_box is not None and control_socket_box[0].parent == self.control_dir:
+                socket_path = control_socket_box[0]
+            else:
+                socket_path = self._control_socket_for(send_env)
+                if control_socket_box is not None:
+                    control_socket_box[0] = socket_path
+            cmd.extend(["-o", f"ControlPath={socket_path}",
                         "-o", "ControlMaster=auto", "-o", "ControlPersist=300"])
         cmd.extend(["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=10"])
         # Names only; values ride the ssh client's own environment (never the remote command text).
@@ -264,12 +349,14 @@ class SSHEnvironment(BaseEnvironment):
 
     def _run_ssh(self, remote_cmd: str, timeout: float) -> subprocess.CompletedProcess:
         """Run one remote shell command over the multiplexed connection, capturing output."""
-        result = run_capture(self._build_ssh_command() + [remote_cmd], timeout=timeout)
-        if _SSH_MULTIPLEX and _is_control_socket_bind_error(result.returncode, result.stderr):
-            logger.warning("SSH control socket bind failed for %s; reopening control dir and retrying once",
-                           self.control_dir)
-            self._reopen_control_dir()
-            result = run_capture(self._build_ssh_command() + [remote_cmd], timeout=timeout)
+        if _SSH_MULTIPLEX:
+            self._ensure_control_dir()
+        socket_box = [self._control_socket_for(())]
+        result = run_capture(
+            self._build_ssh_command(control_socket_box=socket_box) + [remote_cmd],
+            timeout=timeout,
+        )
+        self._handle_control_bind_failure(socket_box[0], result.returncode, result.stderr)
         return result
 
     def _run_ssh_checked(self, remote_cmd: str, timeout: float, reason: str, subject: str) -> None:
@@ -421,20 +508,19 @@ class SSHEnvironment(BaseEnvironment):
             self._sync_manager.sync()  # rate-limited internally
 
     def execute(self, command: str, cwd: str = "", **kwargs) -> dict:
-        result = super().execute(command, cwd=cwd, **kwargs)
-        if not (_SSH_MULTIPLEX and _is_control_socket_bind_error(result.get("returncode"), result.get("output"))):
-            return result
-        logger.warning("SSH control socket bind failed for %s; reopening control dir and retrying once",
-                       self.control_dir)
-        self._reopen_control_dir()
-        retry = super().execute(command, cwd=cwd, **kwargs)
-        if _is_control_socket_bind_error(retry.get("returncode"), retry.get("output")):
-            detail = (retry.get("output") or "").strip()
-            raise EnvironmentConnectionError(
-                f"SSH control socket bind failed: {detail}",
-                retry_hint="SSH control socket directory could not be bound; the stale backend will be evicted — retry the command.",
-            )
-        return retry
+        values, unset_names = resolve_passthrough_env(hermes_env_loader=load_hermes_env_vars)
+        if _SSH_MULTIPLEX:
+            self._ensure_control_dir()
+        socket_box = [self._control_socket_for(tuple(sorted(values)))]
+        token = _CALL_SSH_PLAN.set((values, unset_names, socket_box))
+        try:
+            result = super().execute(command, cwd=cwd, **kwargs)
+        finally:
+            _CALL_SSH_PLAN.reset(token)
+        self._handle_control_bind_failure(
+            socket_box[0], result.get("returncode"), result.get("output"),
+        )
+        return result
 
     def _run_bash(self, cmd_string: str, *, login: bool = False, timeout: int = 120,
                   stdin_data: str | None = None) -> subprocess.Popen:
@@ -443,8 +529,15 @@ class SSHEnvironment(BaseEnvironment):
         client's env carries the values, so secrets never enter the remote ``bash -c`` argv. The
         remote sshd must ``AcceptEnv`` them (#14091). Profile-scoped names missing from the active
         scope are unset remotely so a shared host cannot serve another profile's value."""
-        values, unset_names = resolve_passthrough_env(hermes_env_loader=load_hermes_env_vars)
-        cmd = self._build_ssh_command(send_env=values) + bash_argv(shlex.quote(prepend_unset(cmd_string, unset_names)), login)
+        plan = _CALL_SSH_PLAN.get()
+        if plan is not None:
+            values, unset_names, socket_box = plan
+        else:
+            values, unset_names = resolve_passthrough_env(hermes_env_loader=load_hermes_env_vars)
+            socket_box = None
+        cmd = self._build_ssh_command(send_env=values, control_socket_box=socket_box) + bash_argv(
+            shlex.quote(prepend_unset(cmd_string, unset_names)), login,
+        )
         client_env = client_env_with(values)
         return _popen_bash(cmd, stdin_data, env=client_env) if client_env is not None else _popen_bash(cmd, stdin_data)
 

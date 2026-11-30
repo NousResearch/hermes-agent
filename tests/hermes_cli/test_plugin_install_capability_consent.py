@@ -218,3 +218,75 @@ def test_http_install_passes_reviewed_consent_to_the_profile_writer(source):
     assert response.status_code == 200, response.text
     assert response.json()["capabilities"]["granted"] == ["conversation.cards"]
     assert observations == [frozenset({"conversation.cards"})]
+
+
+def cli_console(monkeypatch):
+    import io
+    from rich.console import Console
+    console = Console(file=io.StringIO(), width=160)
+    monkeypatch.setattr(plugins_cmd, "_console", lambda: console)
+    monkeypatch.setattr(plugins_cmd, "_is_tty", lambda: False)
+    return console
+
+
+# Each CLI entry path writes its selection through a different door; the reviewed grants must already be
+# persisted at every one of them (and at the activation boundary the `source` fixture observes).
+def test_cli_plain_enable_writes_selection_after_persisted_consent(source, monkeypatch):
+    repo, observations = source
+    cli_console(monkeypatch)
+    selections = []
+    monkeypatch.setattr(plugins_cmd, "_set_plugin_enabled", lambda name, **_: (
+        selections.append(granted_capabilities(name)) or True))
+    plugins_cmd.cmd_install(repo.as_uri(), enable=True, yes_deps=True, grant_capabilities=["conversation.cards"])
+    assert selections == [{"conversation.cards"}], f"enabled before consent: {selections}"
+    assert observations == [frozenset({"conversation.cards"})]
+
+
+def test_cli_memory_provider_selection_follows_persisted_consent(source, monkeypatch):
+    from hermes_cli import memory_setup
+    repo, observations = source
+    cli_console(monkeypatch)
+    (repo / "__init__.py").write_text("class Probe(MemoryProvider):\n    pass\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "memory provider")
+    # Provider dependency acquisition is substituted; selection and the config write are real.
+    monkeypatch.setattr(memory_setup, "prepare_memory_provider_dependencies", lambda *a: None)
+    selections = []
+    save = plugins_cmd._save_memory_provider
+    monkeypatch.setattr(plugins_cmd, "_save_memory_provider", lambda name: (
+        selections.append(granted_capabilities(name)) or save(name)))
+    plugins_cmd.cmd_install(repo.as_uri(), enable=True, yes_deps=True, grant_capabilities=["conversation.cards"])
+    assert load_config()["memory"]["provider"] == "consent-demo"
+    assert selections == [{"conversation.cards"}], f"provider selected before consent: {selections}"
+    assert granted_capabilities("consent-demo") == {"conversation.cards"}
+    assert not observations  # the memory lane activates through memory.provider, never report_activation
+
+
+def test_cli_active_replacement_activates_after_persisted_consent(source, monkeypatch):
+    from hermes_constants import get_hermes_home
+    from pm import workspace
+    repo, observations = source
+    cli_console(monkeypatch)
+    plugins_cmd.cmd_install(repo.as_uri(), enable=True, yes_deps=True, grant_capabilities=[])
+    assert observations == [frozenset()]
+    target = get_hermes_home() / "plugins" / "consent-demo"
+    monkeypatch.setattr(workspace, "enabled_plugin_dirs", lambda **_: [target.resolve()])
+    selections = []
+    monkeypatch.setattr(plugins_cmd, "_set_plugin_enabled", lambda name, **_: selections.append(name) or True)
+    plugins_cmd.cmd_install(repo.as_uri(), force=True, enable=True, yes_deps=True,
+                            grant_capabilities=["conversation.cards"])
+    assert not selections  # a replacement keeps PM's selection
+    assert observations == [frozenset(), frozenset({"conversation.cards"})]
+    assert granted_capabilities("consent-demo") == {"conversation.cards"}
+
+
+def test_cli_unsupported_grant_refuses_before_any_selection(source, monkeypatch):
+    repo, observations = source
+    cli_console(monkeypatch)
+    selections = []
+    monkeypatch.setattr(plugins_cmd, "_set_plugin_enabled", lambda name, **_: selections.append(name) or True)
+    with pytest.raises(SystemExit):
+        plugins_cmd.cmd_install(repo.as_uri(), enable=True, yes_deps=True, grant_capabilities=["future.unsupported"])
+    assert not selections and not observations
+    assert not granted_capabilities("consent-demo")
+    assert "consent-demo" not in load_config().get("plugins", {}).get("enabled", [])

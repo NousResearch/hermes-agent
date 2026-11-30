@@ -350,19 +350,21 @@ def _prepare(request: dict, request_path: Path, result_path: Path) -> int:
     convert_treeless_checkout_first(root)
     with receipt.worker_context(update_id):
         try:
-            # This file runs from the new tree, so its lockfile carries the new
-            # pins; tools (incl. bumped uv/python) land before the sync uses them.
-            ensure_tools_for_sync()
-            # An update never fails because of a plugin: misfits are disabled and reported. A
-            # pre-PM tree that reached this code with no recorded selection carries its old venv.
-            pm.sync_venv(first_generation_selection(root), explicit=True, project_root=root,
-                         evict_incompatible_plugins=True)
+            try:
+                # This file runs from the new tree, so its lockfile carries the new
+                # pins; tools (incl. bumped uv/python) land before the sync uses them.
+                ensure_tools_for_sync()
+                # An update never fails because of a plugin: misfits are disabled and reported. A
+                # pre-PM tree that reached this code with no recorded selection carries its old venv.
+                pm.sync_venv(first_generation_selection(root), explicit=True, project_root=root,
+                             evict_incompatible_plugins=True)
+            except Exception:
+                # As a launch's failed sync does: the previous generation stays selected, and the
+                # paused gateways resume on it instead of waiting for a retry (#145470). Only the
+                # sync counts: a collector failure after it leaves the venv current.
+                record_failed_sync(root)
+                raise
             collect_superseded_generations(root)
-        except Exception:
-            # As a launch's failed sync does: the previous generation stays selected, and the
-            # paused gateways resume on it instead of waiting for a retry (#145470).
-            record_failed_sync(root)
-            raise
         finally:
             request["pm_receipt"] = receipt.last_for_update(update_id)
             _write_json(request_path, request)

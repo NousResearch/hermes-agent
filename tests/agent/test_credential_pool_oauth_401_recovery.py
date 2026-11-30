@@ -436,8 +436,9 @@ def test_a_forced_refresh_without_a_failed_key_never_reads_the_expiry(endpoint, 
     assert endpoint.posts == ["claude-3-rt-0"]
 
 
-def test_a_sibling_row_marked_dead_is_not_adopted(endpoint, fake_pool_store):
-    pool = CredentialPool("anthropic", [replace(_row("claude-3", access="claude-3-at-1"), last_status=STATUS_DEAD)])
+@pytest.mark.parametrize("status", [STATUS_DEAD, STATUS_EXHAUSTED])
+def test_a_sibling_row_marked_dead_or_benched_is_not_adopted(endpoint, fake_pool_store, status):
+    pool = CredentialPool("anthropic", [replace(_row("claude-3", access="claude-3-at-1"), last_status=status)])
 
     pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3")
 
@@ -445,8 +446,10 @@ def test_a_sibling_row_marked_dead_is_not_adopted(endpoint, fake_pool_store):
 
 
 
-def test_a_malformed_expiry_reads_as_unstamped_instead_of_raising(endpoint, fake_pool_store):
+def test_a_malformed_expiry_reads_as_unstamped_instead_of_raising(endpoint, fake_pool_store, caplog, monkeypatch):
     from agent.credential_pool_plugin import plugin_row_is_expiring
+
+    monkeypatch.setattr("agent.credential_pool_plugin._UNREADABLE_EXPIRY_WARNED", set())
 
     pool = CredentialPool("anthropic", [_row("claude-3")])
     rotated = replace(_row("claude-3", access="claude-3-at-1", refresh="claude-3-rt-1"), expires_at_ms="malformed")
@@ -457,6 +460,7 @@ def test_a_malformed_expiry_reads_as_unstamped_instead_of_raising(endpoint, fake
     assert (endpoint.posts, got.access_token) == ([], "claude-3-at-1")
     assert not plugin_row_is_expiring(rotated), "a stamp no refresh rewrites would refresh on every selection"
     assert not plugin_row_is_expiring(replace(rotated, expires_at_ms=float("inf")))
+    assert [r.levelname for r in caplog.records if "unreadable expires_at_ms" in r.getMessage()] == ["WARNING"]
 
 
 def test_a_peers_dead_verdict_on_an_unchanged_row_is_not_adopted(endpoint, fake_pool_store):

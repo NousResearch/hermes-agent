@@ -33,6 +33,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from hermes_cli.runtime_provider import PoolKey
 
 logger = logging.getLogger(__name__)
+_UNREADABLE_EXPIRY_WARNED: set[tuple[str, str]] = set()
 
 _EXPIRY_SKEW_MS = 120_000
 
@@ -128,7 +129,14 @@ def plugin_row_is_expiring(entry: PooledCredential) -> bool:
     """
     try:
         return entry.expires_at_ms is not None and int(entry.expires_at_ms) <= int(time.time() * 1000) + _EXPIRY_SKEW_MS
-    except (TypeError, ValueError, OverflowError):  # unreadable, like no stamp: a refresh need not rewrite it, so never loop on it
+    except (TypeError, ValueError, OverflowError):  # like no stamp: a refresh need not rewrite it, so never loop on it
+        if (entry.provider, entry.id) not in _UNREADABLE_EXPIRY_WARNED:
+            _UNREADABLE_EXPIRY_WARNED.add((entry.provider, entry.id))
+            logger.warning(
+                "%s credential %s has an unreadable expires_at_ms, so it is used until a 401 instead of renewed ahead "
+                "of expiry. Re-run 'hermes auth add %s' to repair it.", entry.provider, entry.label or entry.id[:8],
+                entry.provider,
+            )
         return False
 
 

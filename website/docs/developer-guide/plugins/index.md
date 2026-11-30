@@ -400,6 +400,7 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 |---|---|
 | `tools.browser_session_cdp` | `browser.session_cdp` |
 | `tools.browser_session_lifecycle` | `browser.session_lifecycle` |
+| `tools.interrupt` | `tools.context` |
 | `tools.mcp_oauth_manager` | `tools.mcp.oauth_manager` |
 | `tools.mcp_tool` | `tools.mcp.client` |
 | `tools.mcp_tool_common` | `tools.mcp.common` |
@@ -409,6 +410,7 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 | `tools.mcp_tool_scope` | `tools.mcp.scope` |
 | `tools.send_message_targets` | `gateway.outbound.targets` |
 | `tools.send_message_tool` | `gateway.outbound.send` |
+| `tools.thread_context` | `tools.context` |
 | `tools.transcription_cloud` | `speech.transcription.cloud` |
 | `tools.transcription_tools` | `speech.transcription.transcriber` |
 | `tools.tts_text_normalize` | `speech.synthesis.text_normalize` |

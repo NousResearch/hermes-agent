@@ -620,7 +620,7 @@ def delegate_task(
     dispatch handle when running in the background."""
     if parent_agent is None:
         return tool_error("delegate_task requires a parent agent context.")
-    from tools.hosted_tool_policy import host_feature_refusal
+    from tools.context import host_feature_refusal
     if refusal := host_feature_refusal("delegation", "delegate_task"):  # /review reaches here outside a tool call
         return tool_error(refusal)
 

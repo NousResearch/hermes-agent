@@ -144,7 +144,7 @@ registry.dispatch(name, args, **kwargs)
     ↓
 按名称查找 ToolEntry
     ↓
-[异步 handler？] → 通过 _run_async() 桥接
+[异步 handler？] → 通过 run_async() 桥接
 [同步 handler？]  → 直接调用
     ↓
 返回结果字符串（或 JSON 错误）
@@ -175,7 +175,7 @@ registry.dispatch(name, args, **kwargs)
 
 ### 异步桥接
 
-当工具 handler 为异步时，`_run_async()` 将其桥接到同步调度路径：
+当工具 handler 为异步时，`run_async()` 将其桥接到同步调度路径：
 
 - **CLI 路径（无运行中的事件循环）** — 使用持久化事件循环以保持缓存的异步客户端存活
 - **Gateway 路径（有运行中的事件循环）** — 使用 `asyncio.run()` 启动一个一次性线程

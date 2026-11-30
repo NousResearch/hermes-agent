@@ -1164,7 +1164,7 @@ def run_compress_context_with_progress_timeout(
     )
     # Sync mirror of gateway hygiene's run_in_executor + wait_for loop: offload,
     # poll idle budget + ceiling, fence-cancel on timeout so no late commit lands.
-    from tools.thread_context import propagate_context_to_thread
+    from tools.context import propagate_context_to_thread
     executor = _get_compress_timeout_executor()
     # Refuse rather than queue when the pool is full: a queued job would wait out
     # its budget unstarted and run stale later. Skip compression this cycle.

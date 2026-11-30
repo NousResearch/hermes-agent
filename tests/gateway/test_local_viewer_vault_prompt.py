@@ -89,7 +89,7 @@ def test_tool_worker_threads_inherit_the_code_prompt():
     """browser_vault runs on a tool worker when calls run in parallel; the callbacks must reach it."""
     from agent.vault_backends import unlock
     from gateway.session_vault_prompt import vault_prompt_scope
-    from tools.thread_context import propagate_context_to_thread
+    from tools.context import propagate_context_to_thread
     events, _ = _events()
     seen = {}
     with vault_prompt_scope(_turn(events), SimpleNamespace()):
@@ -237,7 +237,7 @@ def test_a_manager_unlocked_on_a_tool_worker_is_released_with_its_session():
     with the callbacks, or closing the chat leaves the manager unlocked until its idle timeout."""
     from agent.vault_backends import unlock
     from gateway.session_vault_prompt import release_unlocks, vault_prompt_scope
-    from tools.thread_context import propagate_context_to_thread
+    from tools.context import propagate_context_to_thread
     events, _ = _events()
     try:
         with vault_prompt_scope(_turn(events, session_id='s1'), SimpleNamespace()):

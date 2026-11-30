@@ -1,4 +1,4 @@
-"""Regression tests for the _run_async() event-loop lifecycle.
+"""Regression tests for the run_async() event-loop lifecycle.
 
 These tests verify the fix for GitHub issue #2104:
   "Event loop is closed" after vision_analyze used as first call in session.
@@ -7,7 +7,7 @@ Root cause: asyncio.run() creates and *closes* a fresh event loop on every
 call.  Cached httpx/AsyncOpenAI clients that were bound to the now-dead loop
 would crash with RuntimeError("Event loop is closed") when garbage-collected.
 
-The fix replaces asyncio.run() with a persistent event loop in _run_async().
+The fix replaces asyncio.run() with a persistent event loop in run_async().
 """
 
 import asyncio
@@ -47,29 +47,29 @@ async def _create_and_return_transport():
 class TestRunAsyncLoopLifecycle:
     def test_cached_transport_survives_between_calls(self):
         """A transport/future created in call 1 must be valid in call 2."""
-        from model_tools import _run_async
+        from tools.context import run_async
 
-        loop, fut = _run_async(_create_and_return_transport())
+        loop, fut = run_async(_create_and_return_transport())
 
         assert not loop.is_closed()
         assert fut.result() == "ok"
 
-        loop2 = _run_async(_get_current_loop())
+        loop2 = run_async(_get_current_loop())
         assert loop2 is loop, "Loop changed between calls"
         assert not loop.is_closed(), "Loop closed before second call"
 
 
 def test_concurrent_workers_reuse_distinct_loops():
     from concurrent.futures import ThreadPoolExecutor
-    from model_tools import _run_async
+    from tools.context import run_async
 
-    main = _run_async(_get_current_loop())
+    main = run_async(_get_current_loop())
     barrier = threading.Barrier(3, timeout=10)
 
     def worker():
-        loop, future = _run_async(_create_and_return_transport())
+        loop, future = run_async(_create_and_return_transport())
         barrier.wait()
-        assert _run_async(_get_current_loop()) is loop
+        assert run_async(_get_current_loop()) is loop
         assert not loop.is_closed() and future.result() == "ok"
         return loop, threading.get_ident()
 
@@ -81,19 +81,19 @@ def test_concurrent_workers_reuse_distinct_loops():
 
 
 class TestRunAsyncWithRunningLoop:
-    """When a loop is already running, _run_async falls back to a thread."""
+    """When a loop is already running, run_async falls back to a thread."""
 
     @pytest.mark.asyncio
     async def test_run_async_from_async_context(self):
-        """_run_async should still work when called from inside an
+        """run_async should still work when called from inside an
         already-running event loop (gateway / Atropos path)."""
-        from model_tools import _run_async
+        from tools.context import run_async
 
         async def _simple():
             return 42
 
-        assert _run_async(_simple()) == 42
-        loop = _run_async(_get_current_loop())
+        assert run_async(_simple()) == 42
+        loop = run_async(_get_current_loop())
         assert loop is not asyncio.get_running_loop()
 
     @pytest.mark.asyncio
@@ -108,7 +108,7 @@ class TestRunAsyncWithRunningLoop:
         caller returns).
         """
         import concurrent.futures
-        from model_tools import _run_async
+        from tools.context import run_async
 
         events = {
             "result_timeout": None,
@@ -138,7 +138,7 @@ class TestRunAsyncWithRunningLoop:
             def submit(self, fn, *args, **kwargs):
                 # Record which function got submitted -- should be the
                 # in-function worker wrapper, not bare asyncio.run, so we
-                # know _run_async is using a loop it owns and can cancel.
+                # know run_async is using a loop it owns and can cancel.
                 events["submitted_fn"] = getattr(fn, "__name__", repr(fn))
                 return TimeoutFuture()
 
@@ -155,13 +155,13 @@ class TestRunAsyncWithRunningLoop:
         )
 
         with pytest.raises(concurrent.futures.TimeoutError):
-            _run_async(_never_finishes())
+            run_async(_never_finishes())
 
         assert events["result_timeout"] == 300
-        # The worker wrapper creates its own event loop so _run_async can
+        # The worker wrapper creates its own event loop so run_async can
         # cancel the task on timeout — this must NOT be bare asyncio.run.
         assert events["submitted_fn"] != "run", (
-            "_run_async submitted asyncio.run directly — it must submit a "
+            "run_async submitted asyncio.run directly — it must submit a "
             "worker wrapper that owns the event loop so timeouts can cancel "
             "the task"
         )
@@ -183,7 +183,7 @@ class TestRunAsyncWithRunningLoop:
         future is a no-op, so the worker thread kept running the coroutine
         to completion (leaking one thread per tool-timeout).
         """
-        from model_tools import _run_async
+        from tools.context import run_async
 
         # Shrink the 300s internal timeout by patching future.result.
         # We do this surgically: let everything else run for real so the
@@ -216,12 +216,12 @@ class TestRunAsyncWithRunningLoop:
         import time as _time
         t0 = _time.time()
         with pytest.raises(_cf.TimeoutError):
-            _run_async(_slow_cancellable())
+            run_async(_slow_cancellable())
         elapsed = _time.time() - t0
 
         # Caller must return fast (no hang waiting for the coro).
         assert elapsed < 3.0, (
-            f"_run_async blocked caller for {elapsed:.1f}s — should return "
+            f"run_async blocked caller for {elapsed:.1f}s — should return "
             f"on timeout regardless of whether the coroutine has finished"
         )
 
@@ -232,7 +232,7 @@ class TestRunAsyncWithRunningLoop:
         assert cancel_observed.is_set(), (
             "Coroutine never received CancelledError — worker thread leaked "
             "(ThreadPoolExecutor.cancel() is a no-op on a running future; "
-            "_run_async must cancel the task inside its worker loop)"
+            "run_async must cancel the task inside its worker loop)"
         )
 
 
@@ -252,7 +252,7 @@ class TestVisionDispatchLoopSafety:
         import base64
         import io
         from PIL import Image
-        from model_tools import _get_tool_loop
+        from tools.context import _get_tool_loop
         from tools.registry import registry
 
         image = io.BytesIO()

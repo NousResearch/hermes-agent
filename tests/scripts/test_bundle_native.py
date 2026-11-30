@@ -1017,6 +1017,9 @@ def test_trim_portable_git_removes_allowlisted_docs_and_vim_while_preserving_run
         f"{mingw}/share/doc/xz/COPYING.GPLv2",
         "usr/share/vim/vim92/LICENSE",
         f"{mingw}/share/zoneinfo/UTC",
+        # Non-license siblings of the trimmed trees bound the allowlist.
+        "usr/share/perl5/core_perl/strict.pm",
+        f"{mingw}/share/doc/xz/README",
     ]
     drop_files = [
         "usr/share/vim/vim92/doc/help.txt",
@@ -1063,3 +1066,18 @@ def test_trim_portable_git_removes_allowlisted_docs_and_vim_while_preserving_run
     record_tools(root, lock.path, current_target(), {"git": git_dir.name})
     published = Facts(facts_path, strict=True).get("git")["digest"]
     assert published == tree_digest(git_dir) != untrimmed
+
+
+@pytest.mark.platforms("posix")
+def test_trim_portable_git_leaves_a_symlinked_trim_root_and_its_target_alone(tmp_path):
+    """A trim root that is a link is skipped, so nothing outside the staged tree is deleted."""
+    outside = tmp_path / "outside"
+    (outside / "vim92").mkdir(parents=True)
+    (outside / "vim92" / "defaults.vim").write_text("outside", encoding="utf-8")
+    git_dir = tmp_path / "tools" / "git-2.56.1+1-win32-x64"
+    (git_dir / "usr/share").mkdir(parents=True)
+    (git_dir / "usr/share/vim").symlink_to(outside, target_is_directory=True)
+
+    assert native.trim_portable_git(git_dir) == 0
+    assert (outside / "vim92" / "defaults.vim").is_file()
+    assert (git_dir / "usr/share/vim").is_symlink()

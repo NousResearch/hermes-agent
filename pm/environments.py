@@ -363,8 +363,12 @@ def own_state_committed_venv(project_root: Path) -> Path | None:
     """
     if named_install_state_dir() is None:
         return committed_venv(project_root)  # the same folder either way
-    state = installs_root() / install_key(project_root)
-    return _read_recorded_venv(state) or payload_venv(project_root)
+    return _read_recorded_venv(own_install_state_dir(project_root)) or payload_venv(project_root)
+
+
+def own_install_state_dir(project_root: Path) -> Path:
+    """``installs/<key>``: the state folder a process WITHOUT a named state folder selects from."""
+    return installs_root() / install_key(project_root)
 
 
 def _read_recorded_venv(state: Path) -> Path | None:

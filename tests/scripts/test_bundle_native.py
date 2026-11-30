@@ -993,33 +993,36 @@ def test_repacking_replaces_a_link_left_at_the_staging_name_without_writing_thro
     assert [entry.name for entry in out.iterdir()] == ["uv-cache.hpkg"]
 
 
-def test_trim_portable_git_removes_allowlisted_docs_and_vim_while_preserving_runtime_and_licenses(tmp_path):
+# Git for Windows builds x64 PortableGit under ucrt64/ and arm64 under clangarm64/.
+@pytest.mark.parametrize(("mingw", "target"), [("ucrt64", "win32-x64"), ("clangarm64", "win32-arm64")])
+def test_trim_portable_git_removes_allowlisted_docs_and_vim_while_preserving_runtime_and_licenses(
+        tmp_path, mingw, target):
     """PortableGit trimming removes only audited non-license files under usr/share/vim and
-    ucrt64/share/doc/git-doc, keeping bash.exe, git.exe, coreutils, zoneinfo, and all licenses."""
+    <mingw>/share/doc/git-doc, keeping bash.exe, git.exe, coreutils, zoneinfo, and all licenses."""
     from pm.lock import Facts, Lockfile
     from pm.store import current_target, tree_digest
     from scripts.bundles.payload import record_tools
 
     root = tmp_path / "payload"
     store = root / "tools"
-    git_dir = store / "git-2.56.1+1-win32-x64"
+    git_dir = store / f"git-2.56.1+1-{target}"
     keep_files = [
         "cmd/git.exe",
         "usr/bin/bash.exe",
         "usr/bin/sh.exe",
         "usr/bin/ssh.exe",
-        "ucrt64/libexec/git-core/git-remote-https.exe",
+        f"{mingw}/libexec/git-core/git-remote-https.exe",
         "usr/share/licenses/git/COPYING",
-        "ucrt64/share/doc/xz/COPYING",
-        "ucrt64/share/doc/xz/COPYING.GPLv2",
+        f"{mingw}/share/doc/xz/COPYING",
+        f"{mingw}/share/doc/xz/COPYING.GPLv2",
         "usr/share/vim/vim92/LICENSE",
-        "ucrt64/share/zoneinfo/UTC",
+        f"{mingw}/share/zoneinfo/UTC",
     ]
     drop_files = [
         "usr/share/vim/vim92/doc/help.txt",
         "usr/share/vim/vim92/syntax/python.vim",
-        "ucrt64/share/doc/git-doc/git-commit.adoc",
-        "ucrt64/share/doc/git-doc/RelNotes/2.56.0.adoc",
+        f"{mingw}/share/doc/git-doc/git-commit.adoc",
+        f"{mingw}/share/doc/git-doc/RelNotes/2.56.0.adoc",
     ]
     for rel in keep_files + drop_files:
         p = git_dir / rel
@@ -1034,7 +1037,7 @@ def test_trim_portable_git_removes_allowlisted_docs_and_vim_while_preserving_run
             "git": {
                 "entry": git_dir.name,
                 "version": "2.56.1+1",
-                "target": "win32-x64",
+                "target": target,
                 "artifacts": ["a" * 64],
                 "digest": untrimmed,
             }
@@ -1048,7 +1051,7 @@ def test_trim_portable_git_removes_allowlisted_docs_and_vim_while_preserving_run
     for rel in keep_files:
         assert (git_dir / rel).is_file(), f"must be preserved: {rel}"
     # Empty trimmed subdirectory pruned cleanly.
-    assert not (git_dir / "ucrt64/share/doc/git-doc").exists()
+    assert not (git_dir / f"{mingw}/share/doc/git-doc").exists()
 
     # Preparation trims before record_tools, which must publish the trimmed tree's
     # digest rather than keep the staged (untrimmed) one.

@@ -79,6 +79,7 @@ import {
   setBusy,
   setMessages
 } from '@/store/session'
+import { $sessionHandoffRequest } from '@/store/session-handoff'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import { armWakeWord, stopClientCapture } from '@/store/wake-word'
@@ -724,6 +725,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     editMessage,
     executeSlashCommand,
     handleThreadMessagesChange,
+    handoffSession,
     reloadFromMessage,
     restoreToMessage,
     steerPrompt,
@@ -750,6 +752,46 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     sttEnabled,
     updateSessionState
   })
+
+  // "Hand off to…" from a session menu: the same `handoffSession` the
+  // `/handoff <platform>` slash command runs, aimed at the row's session.
+  // handoff.request addresses a LIVE session, so a row with no runtime yet is
+  // resumed first (the way opening it would). Consume-once, like
+  // $newProjectSessionRequest above.
+  const sessionHandoffRequest = useStore($sessionHandoffRequest)
+
+  useEffect(() => {
+    if (!sessionHandoffRequest) {
+      return
+    }
+
+    const { platform, sessionId } = sessionHandoffRequest
+
+    $sessionHandoffRequest.set(null)
+
+    void (async () => {
+      try {
+        let runtimeId = getRuntimeIdForStoredSession(sessionId)
+
+        if (!runtimeId) {
+          await resumeSession(sessionId)
+          runtimeId = getRuntimeIdForStoredSession(sessionId)
+        }
+
+        if (!runtimeId) {
+          throw new Error(translateNow('desktop.sessionUnavailable'))
+        }
+
+        const result = await handoffSession(platform, { sessionId: runtimeId })
+
+        if (!result.ok && result.error) {
+          notifyError(new Error(result.error), result.error)
+        }
+      } catch (err) {
+        notifyError(err, translateNow('desktop.sessionUnavailable'))
+      }
+    })()
+  }, [getRuntimeIdForStoredSession, handoffSession, resumeSession, sessionHandoffRequest])
 
   // Runs outside the selected ChatBar so queues belonging to background
   // sessions continue once those sessions are idle. The session dispatcher

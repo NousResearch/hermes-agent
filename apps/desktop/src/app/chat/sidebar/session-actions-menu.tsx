@@ -64,6 +64,7 @@ import {
 } from '@/store/session'
 import { $sessionColorOverrides, setSessionColorOverride } from '@/store/session-color'
 import { ambientRequestFor } from '@/store/session-gone-latch'
+import { requestSessionHandoff } from '@/store/session-handoff'
 import type { SessionOwnerRoute } from '@/store/session-request-router'
 import { $sessionStates, $sessionTiles, closeAllOpenSessionTiles, requestForOwnedSession } from '@/store/session-states'
 import { ackStoredSessionId } from '@/store/session-unread'
@@ -420,6 +421,88 @@ function sessionActionScope(
   }
 }
 
+interface HandoffPlatform {
+  id: string
+  /** Backend hint: the platform's home channel, or "send this session here". */
+  hint: string
+}
+
+// The destination list inside the session menu's "Hand off" submenu. Asks the
+// backend's own `/handoff ` argument completion — the same connected-platform
+// list the slash popover offers — so the menu can never offer a destination the
+// slash command would refuse. Its own component so only an OPEN submenu fires
+// the request (same reasoning as MoveToProjectItems). Picking one hands the
+// intent to the app controller, which runs the same `handoffSession` as
+// `/handoff <platform>`.
+function HandoffPlatformItems({ kit, sessionId }: { kit: MenuKit; sessionId: string }) {
+  const { t } = useI18n()
+  const r = t.sidebar.row
+  const [platforms, setPlatforms] = useState<HandoffPlatform[] | null>(null)
+
+  useEffect(() => {
+    const gateway = activeGateway()
+    let cancelled = false
+
+    if (!gateway) {
+      setPlatforms([])
+
+      return
+    }
+
+    ambientRequestFor(gateway)<{ items?: { display?: unknown; meta?: unknown; text?: unknown }[] }>('complete.slash', {
+      text: '/handoff '
+    })
+      .then(result => {
+        if (cancelled) {
+          return
+        }
+
+        setPlatforms(
+          (result?.items ?? [])
+            .filter(item => typeof item.text === 'string' && item.text.trim())
+            .map(item => ({
+              hint: typeof item.meta === 'string' ? item.meta : '',
+              id: String(item.text).trim()
+            }))
+        )
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPlatforms([])
+        }
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  if (platforms === null) {
+    return <kit.Item disabled>{t.common.loading}</kit.Item>
+  }
+
+  if (platforms.length === 0) {
+    return <kit.Item disabled>{r.handoffNoPlatforms}</kit.Item>
+  }
+
+  return (
+    <>
+      {platforms.map(platform => (
+        <kit.Item
+          key={platform.id}
+          onSelect={() => {
+            triggerHaptic('selection')
+            requestSessionHandoff({ platform: platform.id, sessionId })
+          }}
+          title={platform.hint || undefined}
+        >
+          {platform.id}
+        </kit.Item>
+      ))}
+    </>
+  )
+}
+
 function useSessionActions({
   sessionId,
   title,
@@ -761,6 +844,15 @@ function useSessionActions({
           ) : (
             <MoveToProjectItems kit={kit} profile={profile} sessionId={sessionId} />
           )}
+        </kit.SubContent>
+      </kit.Sub>
+      <kit.Sub>
+        <kit.SubTrigger disabled={!sessionId}>
+          <Codicon name="send" size="0.875rem" />
+          <span>{r.handoff}</span>
+        </kit.SubTrigger>
+        <kit.SubContent>
+          <HandoffPlatformItems kit={kit} sessionId={sessionId} />
         </kit.SubContent>
       </kit.Sub>
       {tabItems.length > 0 && (

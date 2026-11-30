@@ -3351,6 +3351,8 @@ export const en: Translations = {
       copyId: 'Copy ID',
       export: 'Export',
       branchFrom: 'Branch',
+      handoff: 'Hand off to…',
+      handoffNoPlatforms: 'No messaging platforms connected',
       rename: 'Rename…',
       archive: 'Archive',
       unarchive: 'Unarchive',

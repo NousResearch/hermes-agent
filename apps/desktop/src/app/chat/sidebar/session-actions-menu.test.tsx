@@ -2,7 +2,9 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { atom } from 'nanostores'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { activeGateway } from '@/store/gateway'
 import { refreshProjectTree } from '@/store/projects'
+import { $sessionHandoffRequest } from '@/store/session-handoff'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
@@ -59,6 +61,8 @@ vi.mock('@/i18n', () => ({
           deleting: 'Deleting…',
           deleted: 'Session deleted',
           export: 'Export',
+          handoff: 'Hand off to…',
+          handoffNoPlatforms: 'No messaging platforms connected',
           hideTabBar: 'Hide tab bar',
           markRead: 'Mark as read',
           pin: 'Pin',
@@ -448,6 +452,61 @@ describe('SessionActionsMenu', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Move to project' }))
 
     await waitFor(() => expect(refreshProjectTree).toHaveBeenCalledTimes(1))
+  })
+
+  // The destination list is the backend's own `/handoff ` argument completion
+  // (connected platforms only), and picking one hands the intent to the app
+  // controller — which runs the same handoffSession as `/handoff <platform>`.
+  it('offers "Hand off to…" with the connected platforms and queues a handoff for this session', async () => {
+    const request = vi.fn(() =>
+      Promise.resolve({
+        items: [
+          { display: 'telegram', meta: '→ Home', text: 'telegram' },
+          { display: 'discord', meta: 'send this session here', text: 'discord' }
+        ]
+      })
+    )
+
+    vi.mocked(activeGateway).mockReturnValue({ request } as never)
+    $sessionHandoffRequest.set(null)
+    renderMenu()
+
+    const trigger = screen.getByRole('button', { name: 'Session actions' })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+
+    await screen.findByRole('menu')
+    // Nothing is asked until the submenu opens.
+    expect(request).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Hand off to…' }))
+
+    const telegram = await screen.findByRole('menuitem', { name: 'telegram' })
+    expect(screen.getByRole('menuitem', { name: 'discord' })).toBeTruthy()
+    expect(request).toHaveBeenCalledWith('complete.slash', { text: '/handoff ' })
+
+    fireEvent.click(telegram)
+
+    expect($sessionHandoffRequest.get()).toEqual({ platform: 'telegram', sessionId: 's1' })
+  })
+
+  it('says so, and queues nothing, when no messaging platform is connected', async () => {
+    vi.mocked(activeGateway).mockReturnValue({ request: vi.fn(() => Promise.resolve({ items: [] })) } as never)
+    $sessionHandoffRequest.set(null)
+    renderMenu()
+
+    const trigger = screen.getByRole('button', { name: 'Session actions' })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+
+    await screen.findByRole('menu')
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Hand off to…' }))
+
+    const empty = await screen.findByRole('menuitem', { name: 'No messaging platforms connected' })
+    expect(empty.getAttribute('aria-disabled')).toBe('true')
+    expect($sessionHandoffRequest.get()).toBeNull()
   })
 
   it('shows per-agent projects and New project… in redesign Move to project submenu', async () => {

@@ -3789,6 +3789,8 @@ export const deOverrides = {
       copyId: 'ID kopieren',
       export: 'Exportieren',
       branchFrom: 'Branch',
+      handoff: 'Übergeben an…',
+      handoffNoPlatforms: 'Keine Messaging-Plattform verbunden',
       rename: 'Umbenennen…',
       archive: 'Archivieren',
       unarchive: 'Archivierung aufheben',

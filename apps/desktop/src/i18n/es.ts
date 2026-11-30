@@ -3780,6 +3780,8 @@ export const esOverrides = {
       copyId: 'Copiar ID',
       export: 'Exportar',
       branchFrom: 'Rama',
+      handoff: 'Transferir a…',
+      handoffNoPlatforms: 'No hay plataformas de mensajería conectadas',
       rename: 'Renombrar',
       archive: 'Archivar',
       unarchive: 'Desarchivar',

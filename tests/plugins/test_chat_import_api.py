@@ -4,6 +4,7 @@ import asyncio
 import importlib.util
 import io
 import json
+import sqlite3
 import sys
 import time
 import zipfile
@@ -206,6 +207,21 @@ def test_preview_rejects_uploads_over_the_limit(client, plugin, monkeypatch):
         f"{PREFIX}/preview", files=[("files", ("x.zip", _zip({"conversations.json": CLAUDE_EXPORT}), "application/zip"))])
 
     assert response.status_code == 413
+
+
+def test_job_fails_when_the_database_cannot_open(client, plugin, monkeypatch):
+    def locked():
+        raise sqlite3.OperationalError("unable to open database file")
+
+    monkeypatch.setattr(plugin, "_open_db", locked)
+    data = _zip({"conversations.json": CLAUDE_EXPORT})
+    upload_id = client.post(f"{PREFIX}/preview", files=[("files", ("claude.zip", data, "application/zip"))]).json()[
+        "uploadId"]
+
+    job = _wait(client, client.post(f"{PREFIX}/import", json={"uploadId": upload_id}).json()["jobId"])
+
+    assert job["status"] == "failed"
+    assert job["error"] == "unable to open database file"
 
 
 def test_unknown_upload_and_job(client):

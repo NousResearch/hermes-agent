@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -121,3 +122,17 @@ def test_reports_progress_and_failures(db):
     assert seen == ["conv-ok"]
     assert result.imported == ["conv-ok"]
     assert result.failed == {"conv-bad": "refused"}
+
+
+def test_a_database_error_fails_only_that_conversation(db):
+    class LockedDB:
+        def import_sessions(self, sessions):
+            if sessions[0]["id"] == "conv-locked":
+                raise sqlite3.OperationalError("database is locked")
+            return db.import_sessions(sessions)
+
+    result = importer.import_conversations(
+        LockedDB(), [_conversation("conv-locked"), _conversation("conv-ok", title="Ok")])
+
+    assert result.imported == ["conv-ok"]
+    assert result.failed == {"conv-locked": "database is locked"}

@@ -100,6 +100,6 @@ def import_conversations(
                 result.imported.append(conversation.id)
             if on_progress:
                 on_progress(conversation.id)
-        except Exception as exc:
+        except (ValueError, sqlite3.Error) as exc:
             result.failed[conversation.id] = str(exc)
     return result

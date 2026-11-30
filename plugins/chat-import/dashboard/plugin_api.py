@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import sqlite3
 import sys
 import threading
 import uuid
@@ -141,7 +142,7 @@ def _run_job(job_id: str, conversations: list[Any]) -> None:
                 skipped=result.skipped,
                 failed=result.failed,
             )
-    except Exception as exc:
+    except (sqlite3.Error, OSError) as exc:
         with _lock:
             job.update(status="failed", error=str(exc))
 

@@ -71,6 +71,45 @@ def _completions(frames):
 
 
 @pytest.mark.asyncio
+async def test_durable_steer_replays_after_completion_and_refuses_conflicting_identity(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence, source='cli')
+    turn = Turn(monkeypatch)
+    with db:
+        await _submit(authority, 'running')
+        await asyncio.wait_for(turn.claimed.wait(), 30)
+        conn = _connection(authority)
+        params = dict(text='guidance', submission_id='durable-guidance',
+                      execution_generation=authority.executing['s'], expected_authority_epoch=authority.epoch)
+        reply, duplicate = await asyncio.gather(_call(conn, 'session.steer', **params),
+                                               _call(_connection(authority), 'session.steer', **params))
+        assert 'error' not in reply, reply
+        admission_id = reply['result']['admission_id']
+        assert duplicate['result']['admission_id'] == admission_id, duplicate
+        assert turn.agent.steers == ['guidance']
+        turn.release.set()
+        await asyncio.wait_for(authority.sessions['s'].task, 30)
+        replay = await _call(_connection(authority), 'session.steer', **params)
+        assert replay['result']['admission_id'] == admission_id, replay
+        assert replay['result']['outcome'] == 'steered', replay
+        conflict = await _call(conn, 'session.steer', **{**params, 'text': 'other'})
+        assert 'error' in conflict, conflict
+        conflict = await _call(conn, 'session.steer', **{**params, 'execution_generation': params['execution_generation'] + 1})
+        assert 'error' in conflict, conflict
+        assert turn.agent.steers == ['guidance']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('durable', [dict(submission_id='partial'), dict(expected_authority_epoch=1)])
+async def test_durable_steer_requires_both_identity_and_epoch(tmp_path, monkeypatch, durable):
+    db, authority = _authority(tmp_path, monkeypatch)
+    with db:
+        reply = await _call(_connection(authority), 'session.steer', text='guide', execution_generation=1, **durable)
+        assert 'error' in reply
+        assert _ledger(authority.persistence) == []
+
+
+@pytest.mark.asyncio
 async def test_steer_queued_delivers_the_queued_text_into_the_running_turn_exactly_once(tmp_path, monkeypatch):
     db, authority = _authority(tmp_path, monkeypatch)
     interactive(authority.persistence)

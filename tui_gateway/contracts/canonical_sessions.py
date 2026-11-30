@@ -302,6 +302,11 @@ class CanonicalCorrectionParams(CanonicalControlParams):
     text: str
 
 
+class CanonicalSteerParams(CanonicalCorrectionParams):
+    submission_id: str | None = None
+    expected_authority_epoch: int | None = None
+
+
 class CanonicalCorrectionAck(Result):
     status: Literal['queued', 'redirected', 'rejected']
     text: str
@@ -317,6 +322,12 @@ class CanonicalCorrectionResult(RootModel):
     when the busy-time text was a bare stop phrase that ended the LOCAL voice chat."""
 
     root: CanonicalCorrectionAck | CanonicalVoiceStopped
+
+
+class CanonicalSteerResult(RootModel):
+    """Durable steering returns an admission receipt; callers omitting both new fields keep the legacy verdict."""
+
+    root: AdmissionStatus | CanonicalCorrectionAck | CanonicalVoiceStopped
 
 
 class CanonicalApprovalParams(CanonicalControlParams):
@@ -358,7 +369,7 @@ for _name, _params, _result in (
     ('session.resume', CanonicalResumeParams, CanonicalSnapshot),
     ('session.list', CanonicalListParams, CanonicalListResult),
     ('session.interrupt', CanonicalControlParams, CanonicalSessionHandle),
-    ('session.steer', CanonicalCorrectionParams, CanonicalCorrectionResult),
+    ('session.steer', CanonicalSteerParams, CanonicalSteerResult),
     ('session.redirect', CanonicalCorrectionParams, CanonicalCorrectionResult),
     ('session.events.since', CanonicalEventsParams, CanonicalEventsResult),
     ('prompt.submit', CanonicalSubmitParams, CanonicalSubmitResult),

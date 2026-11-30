@@ -11,11 +11,12 @@ under the session's ``event_stream.lock`` (the lock the drain clears ``executing
 write ever waits under that lock, which loop-side receipts, attaches and publication take.
 """
 import asyncio
+import uuid
 from dataclasses import asdict
 from functools import partial
 
 from gateway.session_persistence import authority_persistence
-from persistence.authority.admissions import QueuedReplacement, steer_replayed
+from persistence.authority.admissions import GateRefusal, QueuedReplacement, SteeringTarget, steer_replayed
 from persistence.authority.vocabulary import STEERING
 from persistence.core.errors import AuthorityRefusal
 
@@ -132,6 +133,75 @@ def _deliver(authority, session_id, generation, agent, admission_id, text):
         ticketed = callable(getattr(agent, 'withdraw_steer', None))
         entry[1][admission_id] = bool(agent.steer(text, ticket=admission_id) if ticketed else agent.steer(text))
     return entry[1][admission_id]
+
+
+async def durable_steer(connection, ref, params):
+    """A disconnect cannot separate a durable admission from its transfer/requeue follow-up."""
+    from gateway.session_runtime_workers import track_mutation
+    return await asyncio.shield(track_mutation(connection.authority, _durable_steer(connection, ref, params)))
+
+
+async def _durable_steer(connection, ref, params):
+    authority, actor = connection.authority, connection.actor
+    authority.authorize(actor, ref, 'session:submit')
+    live = authority.sessions[ref.session_id]
+    async with live.mutation_lock:
+        authority.authorize(actor, ref, 'session:control')
+        authority.authorize(actor, ref, 'session:submit')
+        admissions = authority_persistence(authority).admissions
+        existing = await asyncio.to_thread(admissions.find, principal_id=actor.subject,
+                                           session_id=ref.session_id, request_id=params['submission_id'])
+        provisional = existing is None
+        admission_id = existing.admission_id if existing is not None else uuid.uuid4().hex
+        target = SteeringTarget(params['expected_authority_epoch'], params['execution_generation'], admission_id)
+        payload = {'text': params['text']}
+        from gateway.owner_identity import same_owner
+        if live.source is not None and not same_owner(live.source.user_id, actor.subject):
+            payload['local_operator_v1'] = {'profile_id': authority.profile_id, 'session_id': ref.session_id,
+                                            'principal_id': actor.subject}
+        interactive = _interactive(authority, ref.session_id)
+        with live.event_stream.lock:
+            agent = _receiving_agent(authority, ref.session_id, target.generation)
+            supported = interactive and ref.session_id not in getattr(authority, '_managed_workers', {})
+            gate = None if supported and agent is not None else GateRefusal(
+                'steer_unavailable' if supported else 'unsupported_control')
+            if provisional and gate is None and target.epoch == authority.epoch:
+                # Settlement must see the candidate BEFORE its storage write can commit.
+                _register(authority, ref.session_id, target.generation, admission_id)
+        from gateway.session_runtime_workers import tracked_write
+        def write():
+            return admissions.admit(epoch=authority.epoch, principal_id=actor.subject, session_id=ref.session_id,
+                                    request_id=params['submission_id'], payload=payload, intent='steer', steer=target,
+                                    gate=authority.gate_refusal() or gate)
+        try:
+            return await tracked_write(authority, write,
+                then=partial(_durable_committed, authority, ref, target, agent, params['text'], provisional), ordered=True)
+        except AuthorityRefusal:
+            if provisional:
+                with live.event_stream.lock:
+                    _unregister(authority, ref.session_id, target.generation, admission_id)
+            raise
+
+
+async def _durable_committed(authority, ref, target, agent, text, provisional, committed):
+    from gateway.session_authority import admission_row
+    from gateway.session_runtime_workers import tracked_write
+    row, _fresh = committed
+    live, admissions = authority.sessions[ref.session_id], authority_persistence(authority).admissions
+    if row.outcome == STEERING and row.owner_epoch == target.epoch == authority.epoch:
+        with live.event_stream.lock:
+            delivered = _deliver(authority, ref.session_id, target.generation, agent, row.admission_id, text)
+        if not delivered:
+            await tracked_write(authority, partial(admissions.revert_steer, epoch=authority.epoch,
+                                                   admission_id=row.admission_id, generation=target.generation))
+            row = await asyncio.to_thread(admissions.get, admission_id=row.admission_id)
+    with live.event_stream.lock:
+        if provisional and row.outcome != STEERING:
+            _unregister(authority, ref.session_id, target.generation, target.admission_id)
+    authority._publish_pending(ref)
+    if row.status == 'queued':
+        authority._schedule(ref)
+    return asdict(authority._receipt(admission_row(row)))
 
 
 async def steer_queued(connection, ref, params):

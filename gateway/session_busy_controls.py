@@ -190,7 +190,26 @@ def person_input_joined(authority, ref):
         running.clear_turn_origin()
 
 
+def durable_steer_params(params):
+    """Both opt-in fields are required together; omission preserves the legacy correction wire."""
+    durable = {'submission_id', 'expected_authority_epoch'} & set(params)
+    if not durable:
+        return False
+    if (durable != {'submission_id', 'expected_authority_epoch'}
+                or set(params) - {'session_id', 'profile', 'text', 'execution_generation', *durable}
+                or not isinstance(params.get('text'), str) or not params['text'].strip()
+                or type(params.get('execution_generation')) is not int
+                or type(params.get('expected_authority_epoch')) is not int
+                or not isinstance(params.get('submission_id'), str) or not params['submission_id']):
+        raise AuthorityRefusal('invalid_params')
+    return True
+
+
 async def correct(connection, ref, params, *, verb):
+    if verb == 'steer' and durable_steer_params(params):
+        authorize(connection, ref, params, 'session:control')
+        from gateway.session_queued_controls import durable_steer
+        return await durable_steer(connection, ref, params)
     if (set(params) - {'session_id', 'profile', 'text', 'execution_generation'}
             or not isinstance(params.get('text'), str) or not params['text'].strip()
             or type(params.get('execution_generation')) is not int):

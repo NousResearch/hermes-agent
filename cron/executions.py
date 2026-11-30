@@ -32,6 +32,10 @@ logger = logging.getLogger(__name__)
 EXECUTIONS_FILE: Optional[Path] = None
 MAX_TERMINAL_EXECUTIONS = 1000
 HANDOFF_ADOPTION_GRACE_SECONDS = 30.0
+# How long a worker's adoption waits for the ledger write lock. A cold worker start takes ~10-12s
+# of the 30s grace, so the remaining ~15s goes to the lock instead of the 5s default, which made
+# simultaneous cron starts fail with "database is locked" before acknowledging ownership.
+ADOPTION_BUSY_TIMEOUT_MS = 15_000
 # Floor for the live-owner stale-claim bound (#115692); see _live_owner_stale_after_seconds.
 LIVE_OWNER_STALE_CLAIM_FLOOR_SECONDS = 7200.0
 # ``cancelled``: an operator stopped the run (``hermes cron cancel``, removing the job mid-run).
@@ -47,7 +51,7 @@ _PROCESS_ID = uuid.uuid4().hex
 
 # --- executions ledger --------------------------------------------------------------------------
 
-def _connect() -> sqlite3.Connection:
+def _connect(busy_timeout_ms: int = 5000) -> sqlite3.Connection:
     # Late imports: a scheduler daemon that outlives an on-disk upgrade already has the OLD
     # ``hermes_cli.sqlite_util`` / ``cron.jobs`` cached, so new names must be resolved at call time,
     # not at import time (the guarantee cron/ledger.py used to carry, see e24c8499).
@@ -56,7 +60,8 @@ def _connect() -> sqlite3.Connection:
 
     path = EXECUTIONS_FILE or (get_hermes_home().resolve() / "cron" / "executions.db")
     _ensure_cron_dir(path.parent)
-    return open_db(path, db_label="cron/executions.db", synchronous_full=True, initialize=_initialize_schema)
+    return open_db(path, db_label="cron/executions.db", synchronous_full=True,
+                   initialize=_initialize_schema, busy_timeout_ms=busy_timeout_ms)
 
 
 def _initialize_schema(conn: sqlite3.Connection) -> None:
@@ -134,10 +139,10 @@ def _widen_status_check(conn: sqlite3.Connection) -> None:
 
 
 @contextmanager
-def _transaction() -> Iterator[sqlite3.Connection]:
+def _transaction(busy_timeout_ms: int = 5000) -> Iterator[sqlite3.Connection]:
     from hermes_cli.sqlite_util import transaction
 
-    with _lock, transaction(_connect()) as conn:
+    with _lock, transaction(_connect(busy_timeout_ms)) as conn:
         yield conn
 
 
@@ -309,7 +314,7 @@ def adopt_claimed_execution(execution_id: str) -> Optional[dict[str, Any]]:
     pid = os.getpid()
     process_started_at = _process_start_time(pid)
     now = _hermes_now().isoformat()
-    with _transaction() as conn:
+    with _transaction(ADOPTION_BUSY_TIMEOUT_MS) as conn:
         cur = conn.execute(
             """UPDATE executions
                SET process_id=?, pid=?, process_started_at=?,

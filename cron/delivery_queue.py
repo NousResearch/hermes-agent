@@ -21,7 +21,7 @@ from typing import Any, Callable, Iterator, Optional
 
 from agent.deadline import poll_until
 from agent.redact import redact_sensitive_text
-from cron.executions import _owner_is_live, _process_start_time
+from cron.executions import LEDGER_BUSY_TIMEOUT_MS, _owner_is_live, _process_start_time
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
 
@@ -143,7 +143,16 @@ def _connect() -> sqlite3.Connection:
     from hermes_cli.sqlite_util import open_db
 
     path = _path()
-    conn = open_db(path, db_label="cron/deliveries.db", synchronous_full=True, initialize=_initialize_schema)
+    conn = open_db(
+        path,
+        db_label="cron/deliveries.db",
+        # Same rationale as the executions ledger: ``synchronous_full=True`` makes each commit
+        # fsync, so a tick that dispatches many jobs serialises its delivery writes behind one
+        # write lock. The default 5s timeout turned that queue into ``database is locked``.
+        busy_timeout_ms=LEDGER_BUSY_TIMEOUT_MS,
+        synchronous_full=True,
+        initialize=_initialize_schema,
+    )
     try:
         path.chmod(0o600)
     except OSError:

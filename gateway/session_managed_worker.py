@@ -298,12 +298,9 @@ class ManagedWorker:
             arrived.cancel()
 
     def interrupt(self, message=None):
-        """The ``interrupt(message=None)`` ABI ``request_hard_interrupt`` falls back to. The worker
-        takes no message, only Stop; a Stop already latched is not queued again (the stop join re-polls).
-        ``control``'s refusals reach the caller: a user's Stop on a worker whose pipe failed mid-turn
-        must not read as accepted."""
-        if not self.stop.is_set():
-            self.control({'type': 'stop'})
+        """The ``interrupt(message=None)`` ABI ``request_hard_interrupt`` falls back to; the worker
+        takes no message, only Stop."""
+        self.control({'type': 'stop'})
 
     def respond(self, kind, prompt_id, value):
         self.control({'type': kind, 'prompt_id': prompt_id, 'value': value})

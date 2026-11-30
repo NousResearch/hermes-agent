@@ -1,9 +1,9 @@
 """Physical worker liveness and cooperative Stop across every served authority."""
 import asyncio
+from contextlib import suppress
 import logging
 
 from gateway.session_authorities import all_authorities
-from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
 
@@ -79,21 +79,18 @@ def side_agents(authority):
 
 
 def interrupt_for_stop(authority, agent, message, tool_reason=None):
-    """Hard-interrupt one agent for a profile/runtime stop; one agent's raise must not abort the stop
-    of every other turn (the join's deadline bounds a turn that then never ends). A managed worker
-    left adopted after its turn closed has nothing to stop, and a full control queue already latched
-    Stop. Any other raise is logged once per agent per authority. Returns whether a Stop was requested."""
+    """Hard-interrupt one agent for a profile/runtime stop. Its raise must not abort the stop of every
+    other turn: it is logged once per agent until the stop join ends (the join re-polls; its deadline
+    bounds a turn that then never ends). Returns False when it raised."""
     from agent.interrupt_compat import request_hard_interrupt
     try:
         return request_hard_interrupt(agent, message, tool_reason=tool_reason)
-    except Exception as exc:
-        if isinstance(exc, AuthorityRefusal) and exc.reason in ('managed_worker_lost', 'worker_control_backpressure'):
-            return exc.reason == 'worker_control_backpressure'
+    except Exception:
         failed = getattr(authority, '_stop_interrupt_failures', None)
         if failed is None:
             failed = authority._stop_interrupt_failures = {}
         if id(agent) not in failed:
-            failed[id(agent)] = agent  # held, so a later agent can never reuse this id and go unlogged
+            failed[id(agent)] = agent  # held until the join ends, so no other agent takes this id meanwhile
             logger.warning('Stop interrupt of %s raised; the stop continues', type(agent).__name__, exc_info=True)
         return False
 
@@ -225,11 +222,16 @@ def stop_authority_work(authority):
 
 async def join_authority_work(authority, timeout):
     deadline = asyncio.get_running_loop().time() + timeout
-    while True:
-        stop_authority_work(authority)
-        if (not list(physical_workers(authority)) and not list(executing_sessions(authority))
-                and not mutation_tasks(authority) and not side_agents(authority)):
-            return
-        if asyncio.get_running_loop().time() >= deadline:
-            raise TimeoutError('Profile workers did not stop; ownership retained')
-        await asyncio.sleep(.05)
+    try:
+        while True:
+            stop_authority_work(authority)
+            if (not list(physical_workers(authority)) and not list(executing_sessions(authority))
+                    and not mutation_tasks(authority) and not side_agents(authority)):
+                return
+            if asyncio.get_running_loop().time() >= deadline:
+                raise TimeoutError('Profile workers did not stop; ownership retained')
+            await asyncio.sleep(.05)
+    finally:
+        # A retained (timed-out) authority must not keep the agents interrupt_for_stop logged alive.
+        with suppress(AttributeError):
+            del authority._stop_interrupt_failures

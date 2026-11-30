@@ -530,6 +530,7 @@
     "plugins/secret_store/remote/backend.py hermes_secret_routing.SecretStoreUnavailable": 3,
     "plugins/secret_store/remote/backend.py hermes_secret_routing.request_restart": 1,
     "plugins/secret_store/remote/backend.py hermes_secret_routing.stays_local": 1,
+    "plugins/secret_store/remote/backend.py hermes_secret_routing.store_serves_home": 1,
     "plugins/secret_store/remote/importer.py agent.secret_scope._is_process_home": 1,
     "plugins/secret_store/remote/importer.py hermes_cli.auth": 2,
     "plugins/secret_store/remote/importer.py hermes_cli.config._env_write_lock": 1,

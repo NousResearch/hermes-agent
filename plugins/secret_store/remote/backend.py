@@ -29,6 +29,9 @@ memory only:
   ``secret_version_conflict``, or a reply carrying a change this write did not make, restarts the
   process instead of merging into a view it did not boot with.
 
+A home a plugin runs elsewhere (``hermes_secret_routing.store_serves_home`` false) is never booted:
+no import, no cached view, no poll; its ``.env`` writes are one PATCH of the named entries.
+
 The bootstrap set (:meth:`RemoteSecretStoreProvider.bootstrap_env_names`, the ``nous`` auth record
 the plane credential comes from) never leaves the local files. No value appears in any log line or
 error this module builds: they name the route, the HTTP status, the plane's error code and, for a
@@ -152,6 +155,7 @@ class _HomeState:
     next_poll: float = 0.0
     fetched_at: float = 0.0
     last_error: Optional[str] = None
+    served: bool = True   # False: a home this host does not serve, read fresh per call (``_unserved_state``)
 
     def __post_init__(self):
         self.cell.install(replace(self.view, version=1))
@@ -271,7 +275,12 @@ class RemoteSecretStoreProvider(SecretStoreProvider):
 
     def _state(self, home: Path) -> Optional[_HomeState]:
         """*home*'s state, fetching it (fail closed) on first use; None while this thread is
-        loading that very home (resolving its own credential reads only bootstrap entries)."""
+        loading that very home (resolving its own credential reads only bootstrap entries). A home
+        this host does not serve (``hermes_secret_routing.store_serves_home``) is never booted:
+        see :meth:`_unserved_state`."""
+        from hermes_secret_routing import store_serves_home
+        if not store_serves_home(Path(home)):
+            return self._unserved_state(Path(home))
         key = self._key(home)
         st = self._states.get(key)
         if st is not None:
@@ -301,6 +310,21 @@ class RemoteSecretStoreProvider(SecretStoreProvider):
                 event.set()
         self._ensure_poller()
         return st
+
+    def _unserved_state(self, home: Path) -> _HomeState:
+        """The plane's current view of a home this host does not serve (a plugin runs it
+        elsewhere), fetched for this one call: its files belong to that backend, so the one-time
+        import never runs for it (nothing read, refused, sent or rewritten), and nothing is cached
+        or polled, so a change made elsewhere never restarts this process. Its ``.env`` writes
+        still land here, each one CAS PATCH of the named entries against this fresh view."""
+        profile = self._profile_for(home)
+
+        def attempt() -> _HomeState:
+            token = self._bearer(home)  # resolved holding no lock of this store
+            with self._serialized(home):
+                view = self._get(home, profile, token=token)
+            return _HomeState(home=home, profile=profile, view=view, fetched_at=time.time(), served=False)
+        return self._retrying(profile, attempt)
 
     def _boot_fetch(self, home: Path, key: str) -> _HomeState:
         from hermes_secret_routing import SecretStoreUnavailable
@@ -451,7 +475,7 @@ class RemoteSecretStoreProvider(SecretStoreProvider):
             return "store_unavailable"
         except Exception:  # health: allow BLE001 -- a writer failure is never inspected, only reported fixed
             return "write_failed"
-        if foreign is not None:
+        if foreign is not None and st.served:   # an unserved home's view is no process state
             self._restart(f"profile {st.profile!r}: {foreign}")
         return code
 

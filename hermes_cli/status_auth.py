@@ -29,7 +29,12 @@ def _format_iso_timestamp(value) -> str:
 
 
 def _qwen_expiry(expires_at_ms) -> str:
-    return datetime.fromtimestamp(int(expires_at_ms) / 1000, tz=UTC).isoformat()
+    # A finite-but-huge expiresAt passes the credential gate (year > 9999); guard the
+    # formatter so `hermes status --full` reports the raw value instead of crashing.
+    try:
+        return datetime.fromtimestamp(int(expires_at_ms) / 1000, tz=UTC).isoformat()
+    except (ValueError, OverflowError, OSError):
+        return str(expires_at_ms)
 
 
 def _oauth_block(name: str, status: dict, hint: str, rows) -> None:

@@ -141,9 +141,14 @@ def _read_qwen_subscription_credentials() -> dict[str, Any]:
         raise _qwen_sub_err(
             f"Qwen Plus subscription login in {auth_path} is not completed (no tokens). {_SIGN_IN_HINT}",
             "qwen_subscription_signed_out")
-    if not str(tokens.get("access_token", "") or "").strip():
+    # CLI tokenSchema is string().min(1); reject non-string values (int/bool) rather than
+    # coercing them via str(). Whitespace-only is rejected too — a deliberate stricter
+    # deviation (the CLI accepts it): an unusable token is not a login.
+    access = tokens.get("access_token")
+    refresh = tokens.get("refresh_token")
+    if not isinstance(access, str) or not access.strip():
         raise _qwen_sub_err(f"Invalid Qwen Plus subscription credentials in {auth_path}.", "qwen_subscription_auth_invalid")
-    if not str(tokens.get("refresh_token", "") or "").strip():
+    if not isinstance(refresh, str) or not refresh.strip():
         raise _qwen_sub_err(f"Invalid Qwen Plus subscription credentials in {auth_path}.", "qwen_subscription_auth_invalid")
     # The CLI credentialSchema's tokens sub-schema: token_type literal "Bearer", scope string,
     # expires_in positive().finite(), expiresAt finite().
@@ -168,6 +173,8 @@ def _read_qwen_subscription_credentials() -> dict[str, Any]:
             v = retry_after.get(key)
             if v is not None and (not isinstance(v, (int, float)) or isinstance(v, bool) or not _is_finite_number(v)):
                 raise _qwen_sub_err(f"Invalid Qwen Plus subscription credentials in {auth_path}.", "qwen_subscription_auth_invalid")
+    # CLI signInAttempt is string().min(1).optional(); whitespace-only rejection is the same
+    # deliberate stricter deviation as the tokens (the CLI accepts it).
     sign_in_attempt = data.get("signInAttempt")
     if sign_in_attempt is not None and (not isinstance(sign_in_attempt, str) or not sign_in_attempt.strip()):
         raise _qwen_sub_err(f"Invalid Qwen Plus subscription credentials in {auth_path}.", "qwen_subscription_auth_invalid")
@@ -261,11 +268,32 @@ def _subscription_token_fields(payload: Any, *, invalid_code: str) -> dict[str, 
     }
 
 
+def _qwen_subscription_shared_unchanged(
+    current: dict[str, Any] | None, start_revision: Any, start_tokens: dict[str, Any],
+) -> bool:
+    """True when the shared file still holds the state this refresh started from.
+
+    The CLI serializes shared-file access with proper-lockfile; Hermes guards by comparing
+    the shared state instead (cross-platform, no lock machinery). A concurrent signIn changes
+    revision; a concurrent refresh keeps revision but advances expiresAt — so compare both, or
+    a same-revision rotation would be clobbered on success or destroyed by invalid_grant cleanup.
+    expiresAt is compared as an integer difference: a refresh always recomputes it from the
+    current clock, so any concurrent rotation moves it.
+    """
+    if current is None:
+        return True
+    if current.get("revision") != start_revision:
+        return False
+    cur_tokens = current.get("tokens") or {}
+    return int(cur_tokens.get("expiresAt", 0)) - int(start_tokens.get("expiresAt", 0)) == 0
+
+
 def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: float = 30.0) -> dict[str, Any]:
     """Refresh in place with the CLI's protocol, preserving revision/models/metadata."""
     from hermes_cli.auth import _save_qwen_subscription_credentials
     start_revision = creds.get("revision")
     tokens = creds.get("tokens") or {}
+    start_tokens = dict(tokens)
     refresh_token = str(tokens.get("refresh_token", "") or "").strip()
     if not refresh_token:
         raise _qwen_sub_err(
@@ -302,11 +330,12 @@ def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: fl
             error_code = ""
         if error_code == "invalid_grant":
             # The CLI serializes shared-file access with proper-lockfile; Hermes guards by
-            # revision instead (cross-platform, no lock machinery). If another client rotated
-            # the login while this refresh was in flight, the file now holds a valid newer
-            # login — adopt it instead of destroying it with the dead-grant cleanup.
+            # comparing the shared state instead (cross-platform, no lock machinery). If another
+            # client rotated the login while this refresh was in flight — a new signIn (revision
+            # changed) or a concurrent refresh (same revision, rotated tokens) — the file now
+            # holds a valid newer login; adopt it instead of destroying it with the cleanup.
             current = _read_shared_subscription_file()
-            if current is not None and current.get("revision") != start_revision:
+            if not _qwen_subscription_shared_unchanged(current, start_revision, start_tokens):
                 fresh = None
                 try:
                     fresh = _read_qwen_subscription_credentials()
@@ -339,10 +368,10 @@ def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: fl
         if response.status_code == 429:
             retry_after = _retry_after_seconds(response.headers.get("Retry-After"))
             if retry_after > 0:
-                # Revision guard, as on the success write-back: a concurrent rotation of
-                # the shared file owns the newer state; do not clobber it with this cooldown.
+                # State guard, as on the success write-back: a concurrent rotation of the
+                # shared file owns the newer state; do not clobber it with this cooldown.
                 current = _read_shared_subscription_file()
-                if current is None or current.get("revision") == start_revision:
+                if _qwen_subscription_shared_unchanged(current, start_revision, start_tokens):
                     prior_map = creds.get("retryAfter")
                     retry_after_map = dict(prior_map) if isinstance(prior_map, dict) else {}
                     retry_after_map["refresh"] = int(time.time() * 1000 + retry_after * 1000)
@@ -364,9 +393,9 @@ def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: fl
     refreshed_tokens = _subscription_token_fields(payload, invalid_code="qwen_subscription_refresh_invalid_response")
     creds["tokens"] = {**refreshed_tokens, "expiresAt": int(time.time() * 1000) + refreshed_tokens["expires_in"] * 1000}
     current = _read_shared_subscription_file()
-    if current is not None and current.get("revision") != start_revision:
-        # Another client already wrote a newer state; keep it (revision guard, see above).
-        logger.debug("Qwen Plus refresh write skipped: shared-file revision changed mid-refresh")
+    if not _qwen_subscription_shared_unchanged(current, start_revision, start_tokens):
+        # Another client already wrote a newer state; keep it (state guard, see above).
+        logger.debug("Qwen Plus refresh write skipped: shared-file state changed mid-refresh")
         return creds
     _save_qwen_subscription_credentials(creds)
     return creds
@@ -414,14 +443,18 @@ def resolve_qwen_subscription_runtime_credentials(
 def qwen_subscription_pool_seed() -> tuple[str, dict[str, Any]] | None:
     """Credential-pool entry for the CLI subscription login, or None when unusable.
 
-    refresh_if_expiring=False keeps pool discovery offline. A corrupt CLI file is a
-    boundary failure: log the traceback and leave the pool without this source.
+    refresh_if_expiring=False keeps pool discovery offline. A normal no-login state logs at
+    debug; a corrupt CLI file is a boundary failure: log the traceback and leave the pool
+    without this source.
     """
     try:
         from hermes_cli.auth import resolve_qwen_subscription_runtime_credentials
         creds = resolve_qwen_subscription_runtime_credentials(refresh_if_expiring=False)
     except Exception as exc:
-        logger.warning("Qwen Plus subscription token seed failed: %s", exc, exc_info=True)
+        if getattr(exc, "code", None) in NO_LOGIN_CODES:
+            logger.debug("Qwen Plus subscription token seed skipped (no login): %s", exc)
+        else:
+            logger.warning("Qwen Plus subscription token seed failed: %s", exc, exc_info=True)
         return None
     token = str(creds.get("api_key", "") or "")
     if not token:
@@ -461,7 +494,7 @@ def qwen_subscription_cached_models() -> list[str]:
     models = creds.get("models")
     if not isinstance(models, list):
         return []
-    return [m.strip() for m in models if isinstance(m, str) and m.strip()]
+    return [m.strip(_JS_TRIM_CHARS) for m in models if isinstance(m, str) and m.strip(_JS_TRIM_CHARS)]
 
 
 def _qwen_subscription_authorization_url(user_code: str) -> str:
@@ -477,11 +510,13 @@ def _qwen_subscription_authorization_url(user_code: str) -> str:
 
 
 def _read_previous_subscription_for_signin() -> dict[str, Any] | None:
-    """Best-effort previous-file read for the signIn attempt merge (the CLI's read()+matches).
+    """Best-effort previous-file read for the signIn attempt merge.
 
-    Tokens are optional here (an interrupted attempt file is a valid previous), and an
-    unreadable or foreign file falls back to a fresh config-shaped attempt instead of
-    aborting — the device flow is the recovery path for exactly those broken files.
+    Deliberately more lenient than the CLI's read() (which safeParses the full schema and
+    aborts on invalid): only the deployment match (baseUrl/clientId) is checked here, so an
+    interrupted attempt file (tokens optional) is a valid previous, and an unreadable or
+    foreign file falls back to a fresh config-shaped attempt. The device flow is the recovery
+    path for broken files; any carried stale tokens are overwritten when sign-in completes.
     """
     data = _read_shared_subscription_file()
     if data is None:
@@ -528,6 +563,7 @@ def _request_device_authorization(attempt_creds: dict[str, Any], timeout_seconds
     """POST device/code with the CLI's requestWithCooldown("device") semantics."""
     from hermes_cli.auth import _save_qwen_subscription_credentials
     start_revision = attempt_creds.get("revision")
+    start_tokens = dict(attempt_creds.get("tokens") or {})
     try:
         response = httpx.post(
             QWEN_SUBSCRIPTION_DEVICE_CODE_URL, headers=_QWEN_SUBSCRIPTION_HEADERS,
@@ -539,10 +575,10 @@ def _request_device_authorization(attempt_creds: dict[str, Any], timeout_seconds
     if response.status_code == 429:
         retry_after = _retry_after_seconds(response.headers.get("Retry-After"))
         if retry_after > 0:
-            # Revision guard, as on the refresh write-back: a concurrent rotation of the
+            # State guard, as on the refresh write-back: a concurrent rotation of the
             # shared file owns the newer state; do not clobber it with this cooldown.
             current = _read_shared_subscription_file()
-            if current is None or current.get("revision") == start_revision:
+            if _qwen_subscription_shared_unchanged(current, start_revision, start_tokens):
                 prior_map = attempt_creds.get("retryAfter")
                 attempt_creds["retryAfter"] = {
                     **(prior_map if isinstance(prior_map, dict) else {}),

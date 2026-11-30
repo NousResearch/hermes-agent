@@ -1025,3 +1025,56 @@ def test_device_cooldown_huge_integer_no_crash(sub_env):
     _write_subscription_creds(sub_env, prev)
     attempt = mod._start_device_attempt("attempt-id")
     assert attempt["signInAttempt"] == "attempt-id"
+
+
+def test_device_cooldown_non_finite_is_zero(device_env):
+    # A raw previous file (the signIn merge reads without the schema gate) may carry a
+    # non-finite device cooldown; the isfinite guard treats it as 0 so sign-in proceeds.
+    # float('inf') parses without exception, so the try/except alone does not catch it.
+    import hermes_cli.auth_qwen_subscription as mod
+    path = device_env / ".qwen" / "subscription_credentials.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    prev = {"baseUrl": QWEN_SUBSCRIPTION_AUTH_BASE_URL, "clientId": QWEN_SUBSCRIPTION_CLIENT_ID,
+            "revision": "prev-rev", "retryAfter": {"device": float("inf")}}
+    path.write_text(json.dumps(prev), encoding="utf-8")
+    attempt = mod._start_device_attempt("new-attempt")  # must not raise OverflowError
+    assert attempt["signInAttempt"] == "new-attempt"
+
+
+def test_cached_models_js_trim_bom(sub_env):
+    # JS trim removes U+FEFF (Python str.strip keeps it); the picker fallback must return
+    # the CLI's normalized ids, not BOM-prefixed ones that passed the JS-trim read gate.
+    _write_subscription_creds(sub_env, _make_subscription_creds(models=["\ufeffqwen4-max", "\ufeffqwen3.8-max"]))
+    assert qwen_subscription_cached_models() == ["qwen4-max", "qwen3.8-max"]
+
+
+@pytest.mark.parametrize("field", ["access_token", "refresh_token"])
+@pytest.mark.parametrize("value", [123, True, ["x"], {"a": 1}], ids=["int", "bool", "list", "dict"])
+def test_read_gate_rejects_non_string_token(sub_env, field, value):
+    # CLI tokenSchema is string().min(1); a non-string token must be rejected, not str()-coerced.
+    creds = _make_subscription_creds()
+    creds["tokens"][field] = value
+    _write_subscription_creds(sub_env, creds)
+    with pytest.raises(AuthError) as exc:
+        _read_qwen_subscription_credentials()
+    assert exc.value.code == "qwen_subscription_auth_invalid"
+
+
+def test_shared_unchanged_detects_same_revision_token_rotation():
+    # The CLI refresh preserves revision, so a concurrent refresh rotates tokens within the
+    # SAME revision (advancing expiresAt). The state guard must detect that, or a revision-only
+    # guard would clobber the newer rotation on success / destroy it on invalid_grant cleanup.
+    from hermes_cli.auth_qwen_subscription import _qwen_subscription_shared_unchanged
+    start = {"access_token": "***", "expiresAt": 1000}
+    # same revision, advanced expiresAt -> a concurrent refresh changed the state
+    rotated = {"revision": "r1", "tokens": {"access_token": "***", "expiresAt": 2000}}
+    assert _qwen_subscription_shared_unchanged(rotated, "r1", start) is False
+    # identical state -> unchanged
+    same = {"revision": "r1", "tokens": {"access_token": "***", "expiresAt": 1000}}
+    assert _qwen_subscription_shared_unchanged(same, "r1", start) is True
+    # a new signIn changes revision -> changed even with identical tokens
+    assert _qwen_subscription_shared_unchanged({"revision": "r2", "tokens": dict(start)}, "r1", start) is False
+    # absent file -> nothing newer to preserve
+    assert _qwen_subscription_shared_unchanged(None, "r1", start) is True
+    # a token-less attempt file matches an empty start (signIn merge carries no tokens)
+    assert _qwen_subscription_shared_unchanged({"revision": "r1"}, "r1", {}) is True

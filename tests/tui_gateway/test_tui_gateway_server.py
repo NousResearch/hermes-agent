@@ -9621,20 +9621,20 @@ def test_complete_slash_returns_plain_string_fields():
 
 def test_complete_slash_details_args():
     resp_root = server.handle_request(
-        {"id": "0", "method": "complete.slash", "params": {"text": "/details"}}
+        {"id": "0", "method": "complete.slash", "params": {"text": "/verbose details"}}
     )
     resp_section = server.handle_request(
-        {"id": "1", "method": "complete.slash", "params": {"text": "/details t"}}
+        {"id": "1", "method": "complete.slash", "params": {"text": "/verbose details t"}}
     )
     resp_mode = server.handle_request(
         {
             "id": "2",
             "method": "complete.slash",
-            "params": {"text": "/details thinking e"},
+            "params": {"text": "/verbose details thinking e"},
         }
     )
 
-    assert resp_root["result"]["replace_from"] == len("/details")
+    assert resp_root["result"]["replace_from"] == len("/verbose details")
     assert any(item["text"] == " thinking" for item in resp_root["result"]["items"])
     assert any(item["text"] == "thinking" for item in resp_section["result"]["items"])
     assert any(item["text"] == "expanded" for item in resp_mode["result"]["items"])
@@ -9717,12 +9717,12 @@ def test_complete_slash_prunes_unused_builtins_only_while_browsing(monkeypatch):
 def test_complete_slash_leaves_argument_stages_alone(monkeypatch):
     """Ranking applies to the command token, never to a command's own args.
 
-    `/details c` completes that command's modes; a skill named /clean also
+    `/verbose details c` completes that command's modes; a skill named /clean also
     starts with a `c` and must not be offered as one of them.
     """
     _slash_skill_fixtures(monkeypatch)
 
-    items = _slash_completions("/details c")
+    items = _slash_completions("/verbose details c")
 
     assert [item["text"] for item in items] == ["collapsed", "cycle"]
 

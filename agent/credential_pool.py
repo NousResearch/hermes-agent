@@ -5,7 +5,7 @@ from __future__ import annotations
 from agent.credential_pool_admin import CredentialPoolAdminMixin
 from agent.credential_pool_model_cooldowns import CredentialPoolModelCooldownMixin, model_cooldown_until
 from agent.credential_pool_errors import _normalize_error_context, redact_error_text
-from agent.credential_pool_selection import CredentialPoolSelectionMixin
+from agent.credential_pool_selection import CredentialPoolSelectionMixin, seen_in_store
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
 
 import logging
@@ -1084,31 +1084,15 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         removed_ids: Optional[list[str]] = None,
         status_cleared_ids: Optional[list[str]] = None,
     ) -> None:
-        # Self-locking: snapshotting self._entries must not race a rotation.
-        with self._lock:
-            payloads = [entry.to_dict() for entry in self._entries]
+        # Self-locking: snapshotting self._entries must not race a rotation; the store's own
+        # changes since this pool's last look (removals, benches) are taken first.
+        with self._lock, self._store_synced():
             written = persist_pool_entries(
-                self.provider, payloads,
-                removed_ids=removed_ids,
-                status_cleared_ids=status_cleared_ids,
-                token_bases=self._persisted_token_pairs,
+                self.provider, [entry.to_dict() for entry in self._entries], removed_ids=removed_ids,
+                status_cleared_ids=status_cleared_ids, token_bases=self._persisted_token_pairs,
             )
-            if written is None:
-                return
-            rows = auth_mod._entry_ids(written)
-            self._persisted_token_pairs = auth_mod._token_pairs_by_id(written)
-            for entry in self._entries:
-                row = rows.get(entry.id)
-                pair = self._persisted_token_pairs.get(entry.id, (None, None))
-                # Reference-only rows are intentionally secret-free on disk; never dehydrate
-                # their live in-memory credential while adopting a concurrent generation.
-                if row is None or not any(pair):
-                    continue
-                # Adopt only rows the store overrode with a peer's newer pair; re-hydrating an
-                # unchanged row would replace the live object (and pull peer cooldown state
-                # merged into the written row) on every ordinary flush.
-                if pair != (entry.access_token, entry.refresh_token):
-                    self._replace_entry(entry, PooledCredential.from_dict(self.provider, row))
+            if written is not None:
+                self._adopt_written_rows(written)
 
     def _adopt(self, entry: PooledCredential, *, persist: bool = True, **updates: Any) -> PooledCredential:
         """``replace(entry, **updates)``, swap it into the pool, optionally persist."""
@@ -2020,8 +2004,9 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 # Manual DEAD credentials are pruned after a 24h quiet window;
                 # singleton-seeded ones stay (audit trail, and the seeder would
                 # re-create them anyway). DEAD never re-enters via TTL — only a
-                # write-side re-auth sync clears it.
-                if _is_manual_source(entry.source):
+                # write-side re-auth sync clears it. Agent-CLI logins stay: an emptied pool reads as
+                # "none configured" and the CLI would quietly run on its default login.
+                if _is_manual_source(entry.source) and not auth_mod.pool_is_per_profile(self.provider):
                     dead_at = entry.last_status_at or 0
                     if dead_at and now - dead_at > DEAD_MANUAL_PRUNE_TTL_SECONDS:
                         logger.warning(
@@ -2950,6 +2935,7 @@ def load_pool(provider: str) -> CredentialPool:
 
     pool = CredentialPool(provider, entries)
     pool._persisted_token_pairs = auth_mod._token_pairs_by_id(raw_entries)
+    pool._store_seen = seen_in_store(raw_entries) if _profile_owns_pool_provider(provider) else None  # rows it owns
     if changed:
         pool._persist(removed_ids=sorted(disk_ids - {entry.id for entry in entries}))
     # Remember the root's borrowed rows so a later ``add_entry`` in this

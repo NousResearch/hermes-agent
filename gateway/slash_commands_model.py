@@ -606,8 +606,8 @@ class GatewayModelCommandsMixin:
         concurrent commands commit in issue order (see ``_model_switch_lock``)."""
         from hermes_cli.codex_runtime_switch import runtime_flag_args
         if (runtime_args := runtime_flag_args(event.get_command_args())) is not None:
-            # The access gate admitted /model; the runtime write is /codex-runtime's permission.
-            if event.source is not None and (denied := self._check_slash_access(event.source, "codex-runtime")):
+            # The access gate admitted /model; the runtime write is its own ``model-runtime`` permission.
+            if event.source is not None and (denied := self._check_slash_access(event.source, "model-runtime")):
                 return denied
             return await self._handle_codex_runtime_command(event, args=runtime_args)
         async with self._model_switch_lock():

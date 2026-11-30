@@ -106,7 +106,7 @@ async def show_tools(connection, ref, params):
 
 
 async def reload_skills(connection, ref, params):
-    """``/reload-skills`` (and the CLI's ``/skills install``): rescan the skill dirs in the owner,
+    """``/reload skills`` (and the CLI's ``/skills install``): rescan the skill dirs in the owner,
     whose skill-command map serves this session's skill and bundle invocations. The CLI renders
     main's lines from ``result`` and queues main's next-turn note itself."""
     if set(params) - {'session_id', 'profile'} or not isinstance(ref.session_id, str) or not ref.session_id:

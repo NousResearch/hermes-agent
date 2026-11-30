@@ -13,6 +13,7 @@ import { sessionTitle } from '@/lib/chat-runtime'
 import {
   type CommandsCatalogLike,
   type DesktopActionId,
+  desktopCatalogAdvertises,
   type DesktopCommandSurface,
   type DesktopPickerId,
   desktopRetiredSlashNotice,
@@ -179,18 +180,22 @@ interface SlashCommandDeps {
   ) => ClientSessionState
 }
 
+/** Local rows kept only for backends that predate a retirement (`/hatch` is now `/pet hatch`). */
+const OLDER_BACKEND_ACTIONS: ReadonlySet<string> = new Set(['hatch'])
+
 /** The /slash command dispatcher, extracted from usePromptActions. */
 type CommandDispatch = NonNullable<ReturnType<typeof parseCommandDispatch>>
 
-/** /hatch and `/pet hatch`: open the pet generator overlay, a typed description seeding its prompt. */
+/** `/pet hatch`: open the pet generator overlay, a typed description seeding its prompt. */
 function openPetGenerator(arg: string): void {
   const concept = arg.trim()
+
+  // Open first: opening on a clean slate resets the generator, which would wipe a seeded prompt.
+  openPetGenerate()
 
   if (concept) {
     $petGenInput.set(concept)
   }
-
-  openPetGenerate()
 }
 
 function dispatchDisplayText(dispatch: CommandDispatch, message: string): string | undefined {
@@ -1306,15 +1311,14 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         journey: async () => {
           openMemoryGraph()
         },
-        // /hatch opens the pet generator overlay (the desktop's rich, multi-step
-        // generate→pick→hatch→adopt flow). A typed description seeds the prompt
-        // so `/hatch a cyber fox` lands on the composer step prefilled.
+        // An older backend's /hatch (a current one retires it before this table): `/pet hatch`.
         hatch: async ({ arg }) => openPetGenerator(arg),
         pet: async ctx => {
           const [sub = '', rawValue = ''] = ctx.arg.trim().split(/\s+/)
           const lower = sub.toLowerCase()
 
-          // `/pet hatch <description>` is /hatch.
+          // `/pet hatch <description>` opens the pet generator overlay (the desktop's multi-step
+          // generate→pick→hatch→adopt flow); `/pet hatch a cyber fox` lands on the composer step prefilled.
           if (lower === 'hatch') {
             return openPetGenerator(ctx.arg.trim().slice(sub.length))
           }
@@ -1534,6 +1538,12 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             return openPicker(surface.picker, ctx)
 
           case 'action':
+            // An older backend's fallback row runs only when that backend's loaded catalog lists the
+            // command; an unloaded catalog or a current backend gets the command, and answers it.
+            if (OLDER_BACKEND_ACTIONS.has(surface.action) && !desktopCatalogAdvertises(`/${name}`, submittingSession)) {
+              return runExec(ctx)
+            }
+
             return actionHandlers[surface.action](ctx)
 
           case 'rpc':

@@ -73,7 +73,7 @@ TRACEBACK = "Traceback (most recent call last)"
 # requirement whose environment marker excludes this platform) — the table is re-validated
 # against pyproject.toml, so it cannot be used to hide a missing core dependency.
 _OPTIONAL_IMPORTS = {
-    "acp": "agent-client-protocol", "aiohttp": "aiohttp", "aiohttp_socks": "aiohttp-socks",
+    "acp": "agent-client-protocol", "aiohttp_socks": "aiohttp-socks",
     "aiosqlite": "aiosqlite", "anthropic": "anthropic",
     "asyncpg": "asyncpg", "azure": "azure-identity", "boto3": "boto3", "botocore": "boto3",
     "brotlicffi": "brotlicffi", "daytona": "daytona",
@@ -85,7 +85,7 @@ _OPTIONAL_IMPORTS = {
     "mcp": "mcp", "microsoft_teams": "microsoft-teams-apps", "mistralai": "mistralai",
     "modal": "modal", "numpy": "numpy", "pyopen_wakeword": "pyopen-wakeword",
     "opentelemetry": "opentelemetry-sdk", "parallel": "parallel-web", "pvporcupine": "pvporcupine",
-    "pyasn1": "pyasn1", "qrcode": "qrcode", "sentencepiece": "sentencepiece", "sherpa_onnx": "sherpa-onnx",
+    "pyasn1": "pyasn1", "sentencepiece": "sentencepiece", "sherpa_onnx": "sherpa-onnx",
     "slack_bolt": "slack-bolt", "slack_sdk": "slack-sdk", "sounddevice": "sounddevice",
     "telegram": "python-telegram-bot", "uvloop": "uvloop",
     "vercel": "vercel", "youtube_transcript_api": "youtube-transcript-api",

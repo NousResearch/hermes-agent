@@ -71,7 +71,7 @@ const REGISTRY_CATALOG = registryCatalog(
     '/loop': 'mixed',
     '/lcm': 'text'
   },
-  { '/tasks': '/agents', '/background': '/bg', '/q': '/queue', '/proactive': '/loop' }
+  { '/tasks': '/agents', '/background': '/bg', '/q': '/queue' }
 )
 
 describe('desktop slash command curation', () => {
@@ -221,8 +221,8 @@ describe('desktop slash command curation', () => {
   })
 
   it('treats _ and - as the same character in command names', () => {
-    expect(canonicalDesktopSlashCommand('/reload_mcp')).toBe('/reload-mcp')
-    expect(resolveDesktopCommand('/reload_mcp')).toEqual(resolveDesktopCommand('/reload-mcp'))
+    expect(canonicalDesktopSlashCommand('/memory_graph')).toBe(canonicalDesktopSlashCommand('/memory-graph'))
+    expect(resolveDesktopCommand('/memory_graph')).toEqual(resolveDesktopCommand('/memory-graph'))
 
     rememberDesktopCommandsCatalog({
       ...REGISTRY_CATALOG,
@@ -273,7 +273,7 @@ describe('desktop slash command curation', () => {
     expect(isDesktopSlashSuggestionWithOptions('/fork', { exactAlias: '/reset' })).toBe(false)
     // Aliases whose canonical has no desktop surface stay hidden even on an
     // exact match (isDesktopSlashCommand gate).
-    expect(isDesktopSlashSuggestionWithOptions('/reload_mcp', { exactAlias: '/reload_mcp' })).toBe(false)
+    expect(isDesktopSlashSuggestionWithOptions('/sb', { exactAlias: '/sb' })).toBe(false)
   })
 
   it('filters built-in catalog noise but keeps skill / quick-command extensions', () => {
@@ -360,14 +360,10 @@ describe('desktop slash command curation', () => {
     expect(isModelPickerCommand('/skills')).toBe(false)
   })
 
-  it('gives /resume (and its aliases) a first-class session picker surface', () => {
+  it('gives /resume a first-class session picker surface', () => {
     expect(isPickerCommand('/resume', 'session')).toBe(true)
-    expect(isPickerCommand('/sessions', 'session')).toBe(true)
-    expect(isPickerCommand('/switch', 'session')).toBe(true)
-    // Unlike /model, /resume shows in the popover; its aliases stay hidden.
+    // Unlike /model, /resume shows in the popover.
     expect(isDesktopSlashSuggestion('/resume')).toBe(true)
-    expect(isDesktopSlashSuggestion('/sessions')).toBe(false)
-    expect(isDesktopSlashCommand('/switch')).toBe(true)
     // The session picker is distinct from the model picker.
     expect(isModelPickerCommand('/resume')).toBe(false)
   })
@@ -391,10 +387,10 @@ describe('desktop slash command curation', () => {
 
     const refusedBefore = [
       '/prompt',
-      '/battery',
-      '/focus',
+      '/statusbar',
+      '/verbose',
       '/tools',
-      '/subscription',
+      '/login',
       '/discard',
       '/mute',
       '/topic',
@@ -408,7 +404,7 @@ describe('desktop slash command curation', () => {
     expect(isDesktopSlashSuggestion('/pause')).toBe(true)
     expect(desktopSlashUnavailableMessage('/sethome')).toBe('/sethome is only used from messaging platforms.')
     expect(desktopSlashUnavailableMessage('/restart')).toBe('/restart is only used from messaging platforms.')
-    expect(desktopSlashUnavailableMessage('/subscription')).toBe('/subscription is managed from the desktop sidebar.')
+    expect(desktopSlashUnavailableMessage('/login')).toBe('/login is managed from the desktop sidebar.')
     // User-activated extensions are never hidden.
     expect(isDesktopSlashSuggestion('/gif-search')).toBe(true)
   })
@@ -473,12 +469,12 @@ describe('rankSkillCommands', () => {
   })
 
   it('ranks an alias by the canonical command it resolves to', () => {
-    const ranked = rankSkillCommands([{ text: '/sessions' }, { text: '/research' }], {
+    const ranked = rankSkillCommands([{ text: '/reset' }, { text: '/research' }], {
       '/research': { usage: 5, origin: 'local' },
-      '/resume': { usage: 900, origin: 'local' }
+      '/new': { usage: 900, origin: 'local' }
     })
 
-    expect(ranked.map(row => row.text)).toEqual(['/sessions', '/research'])
+    expect(ranked.map(row => row.text)).toEqual(['/reset', '/research'])
   })
 })
 

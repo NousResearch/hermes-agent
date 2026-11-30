@@ -41,11 +41,11 @@ logger = logging.getLogger(__name__)
 # (key, map) pair. Scanning stays outside the lock (#14536, #74574).
 _skill_commands_by_key: dict[tuple, dict[str, dict[str, Any]]] = {}
 # Keep the last map callers could actually see, even when plugin lifecycle
-# invalidation drops the projection cache before /reload-skills can diff it.
+# invalidation drops the projection cache before /reload skills can diff it.
 _last_interactive_skill_commands_by_key: dict[tuple, dict[str, dict[str, Any]]] = {}
 # The on-disk signature each published map was scanned at (same key). The one gateway serves every
 # local session for its whole lifetime, so a skill installed or removed from another terminal must
-# move this signature and rescan on the next lookup instead of waiting for /reload-skills (CFG-8).
+# move this signature and rescan on the next lookup instead of waiting for /reload skills (CFG-8).
 _skill_commands_sig_by_key: dict[tuple, tuple] = {}
 _publish_lock = threading.Lock()
 # ``\w`` keeps Unicode letters (CJK, Cyrillic) so a ``name: 小说拆条`` skill registers ``/小说拆条``
@@ -463,12 +463,12 @@ def scan_skill_commands() -> dict[str, dict[str, Any]]:
 _MAX_WATCHED_SCOPES = 32
 # Scopes kept resident (LRU). Each distinct (platform, profile, project) keeps a whole command map; a
 # long-lived gateway visiting many repos would otherwise keep one per repo forever. An evicted scope
-# rescans on its next lookup, exactly as after /reload-skills.
+# rescans on its next lookup, exactly as after /reload skills.
 _MAX_CACHED_SCOPES = 2 * _MAX_WATCHED_SCOPES
 
 
 # One recency order for every per-scope table: separate orders let a scope used recently in one table be
-# the oldest in another, so evicting by either dropped a live scope's /reload-skills baseline.
+# the oldest in another, so evicting by either dropped a live scope's /reload skills baseline.
 _scope_recency: dict[tuple, None] = {}
 
 
@@ -545,7 +545,7 @@ def get_skill_commands() -> dict[str, dict[str, Any]]:
             _publish_scope(None, key)
     if cached is not None:
         # A skill installed or removed from another terminal moves the dir signature: rescan, so the
-        # long-lived gateway's palette and dispatch see it without /reload-skills (CFG-8).
+        # long-lived gateway's palette and dispatch see it without /reload skills (CFG-8).
         current = _skill_dirs_signature()
         if current is None or scanned_at is None or current == scanned_at:
             return cached
@@ -685,7 +685,7 @@ def reload_skills() -> dict[str, Any]:
     """Re-scan skill dirs and return a diff of the slash-command map (``added``
     / ``removed`` / ``unchanged`` / ``total`` / ``commands``; descriptions are the
     full frontmatter field). Does NOT invalidate the skills system-prompt cache:
-    skills are called by name, so ``/reload-skills`` costs no cache reset. The
+    skills are called by name, so ``/reload skills`` costs no cache reset. The
     plugin projection is rebuilt too, so a plugin enabled/disabled/installed
     since the last scan shows up without a restart."""
     key = (_resolve_skill_commands_platform(), _resolve_skill_commands_home(), _resolve_skill_commands_project())

@@ -45,7 +45,7 @@ def _add_skill(name):
     (path / 'SKILL.md').write_text(f'---\nname: {name}\ndescription: Added mid-run\n---\nSay {name.upper()}_BODY.\n')
 
 
-def _added_here(_cli):  # installed in the profile, then /reload-skills here
+def _added_here(_cli):  # installed in the profile, then /reload skills here
     _add_skill('fresh-skill')
 
 
@@ -59,7 +59,7 @@ def _added_elsewhere(cli):  # installed, then another client of this gateway res
 # the trusted repo's own skill in this process's cwd, which the gateway does not run from. A callable
 # step changes the profile's skills between commands; a repeated command's output is keyed ``<cmd> #2``.
 COMMANDS = ('/plugins', '/history', '/busy queue', '/help', '/help skills', '/probe-hook:probe check it',
-            '/repo-skill from the repo', _added_here, '/reload-skills', '/help skills', _added_elsewhere,
+            '/repo-skill from the repo', _added_here, '/reload skills', '/help skills', _added_elsewhere,
             '/other-skill go now', '/tools', '/tools disable probe_tools')
 COMPLETE = ('/probe', '/tools enable ', '/tools disable ')
 

@@ -6,6 +6,7 @@ strings are preserved verbatim (never re-parsed to float)."""
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
 import re
@@ -15,6 +16,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Mapping, Optional
 
+from hermes_constants import get_hermes_home
 from utils import is_truthy_value
 
 from agent.usage_gauges import (
@@ -527,6 +529,18 @@ def evaluate_credits_notices(state: CreditsState, latch: dict, *, model_is_free:
     return (to_show, to_clear)
 
 
+def notice_clear_scopes(state: CreditsState, latch_before: dict, to_clear) -> dict:
+    """What each of ``evaluate_credits_notices``' clears ended (``NotificationClearPayload.scope``): ``session``
+    when a session on a paid top-tier model would still need the line (only this session's model suppresses
+    it, e.g. a free model hiding ``credits.depleted``), else ``account`` (the account itself moved). Pure: it
+    re-runs the policy on a copy of the latch as it was before the evaluation."""
+    if not to_clear:
+        return {}
+    probe = copy.deepcopy(latch_before)
+    evaluate_credits_notices(state, probe, model_is_free=False, model_is_top_tier=True)
+    return {key: "session" if key in probe["active"] else "account" for key in to_clear}
+
+
 # Header contract: (field, kind[, default-when-absent]); a field is REQUIRED unless it has a default.
 # Header name = ``x-nous-credits-<field>`` (``x-nous-<field>`` for tool_pool_*), underscores → dashes.
 # micros: int >= 0 ("signed": may be negative; "bp": 0..10000); usd: the server's formatted string ^-?\d+\.\d{2}$
@@ -832,15 +846,22 @@ def forget_window_notices(session_id) -> None:
 _shown_route_notices: dict = {}
 
 
+def _route_notice_slot(session_id) -> tuple:
+    """One process serves many profiles and a session id is unique only within its home: the shown-lines memory
+    is keyed by (the turn's bound profile home, session id)."""
+    return (str(get_hermes_home()), session_id)
+
+
 def remember_shown_notices(session_id, shown_keys, cleared_keys) -> None:
     """Add the Nous lines just sent to this session's viewer, drop the ones just cleared. A rebuilt agent's latch
     may not know a line an earlier agent showed, so only an explicit clear forgets a key. Never raises."""
     if not session_id:
         return
-    shown = (_shown_route_notices.pop(session_id, set()) - set(cleared_keys)) \
+    slot = _route_notice_slot(session_id)
+    shown = (_shown_route_notices.pop(slot, set()) - set(cleared_keys)) \
         | {k for k in shown_keys if k in _ROUTE_BOUND_KEYS}  # the viewer gets the clears first, then the shows
     if shown:
-        _shown_route_notices[session_id] = shown
+        _shown_route_notices[slot] = shown
         if len(_shown_route_notices) > _SEEN_USAGE_BANDS_MAX:
             _shown_route_notices.pop(next(iter(_shown_route_notices)))
 
@@ -850,7 +871,7 @@ def forget_session_notices(session_id) -> set:
     Returns the keys its viewer was last sent."""
     _seen_window_notices.pop(session_id, None)
     _seen_usage_bands.pop(session_id, None)
-    return _shown_route_notices.pop(session_id, set())
+    return _shown_route_notices.pop(_route_notice_slot(session_id), set())
 
 
 def remember_window_notices(session_id, latch: dict) -> None:
@@ -943,8 +964,9 @@ def clear_off_route_notices(agent, shown: Optional[set] = None) -> None:
     if getattr(agent, "_credits_off_route_cleared", False) or getattr(agent, "notice_clear_callback", None) is None:
         return  # no viewer bound yet (a session-open seed): the first turn's call clears
     agent._credits_off_route_cleared = True
+    # Session-scoped: another session of the same viewer may still be on Nous and still need the line.
     for key in sorted(forget_session_notices(getattr(agent, "session_id", None)) | (shown or set())):
-        agent._emit_notice_clear(key)
+        agent._emit_notice_clear(key, scope="session")
 
 
 def seed_credits_at_session_start(agent) -> bool:

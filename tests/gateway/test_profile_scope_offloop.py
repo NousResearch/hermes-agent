@@ -292,9 +292,9 @@ def test_async_routed_scope_builds_the_policy_under_the_routed_profile(profile_h
         managed_scope.invalidate_managed_cache()
 
 
-def test_websocket_close_cleans_up_when_cancelled_during_scope_preparation(profile_home, monkeypatch):
-    """A second cancel while the owner scope is prepared in its worker must still unbind the
-    transport and drop its event registration (they ran unconditionally before the await existed)."""
+def test_websocket_close_finishes_teardown_when_cancelled_during_scope_preparation(profile_home, monkeypatch):
+    """Cancelling close() while the owner scope is prepared in its worker must not abandon teardown:
+    the live session still loses this subscriber, and the transport and event registration go."""
     from types import SimpleNamespace
 
     from gateway import session_local_migration
@@ -302,11 +302,12 @@ def test_websocket_close_cleans_up_when_cancelled_during_scope_preparation(profi
 
     read_started = threading.Event()
     release = threading.Event()
+    released: list[bool] = []
     real_build = terminal_scope.build_profile_terminal_scope
 
     def stalled_build(*args, **kwargs):
         read_started.set()
-        release.wait(2.0)
+        released.append(release.wait(5.0))
         return real_build(*args, **kwargs)
 
     monkeypatch.setattr(terminal_scope, "build_profile_terminal_scope", stalled_build)
@@ -314,31 +315,72 @@ def test_websocket_close_cleans_up_when_cancelled_during_scope_preparation(profi
     monkeypatch.setattr(session_local_migration, "unbind_native_transport",
                         lambda _authority, actor: unbound.append(actor.transport_id))
 
+    subscription = object()
+    live = SimpleNamespace(subscribers={subscription})
+
+    async def detach(_actor, sub, *, orphaned):
+        live.subscribers.discard(sub)
+
     authority = SimpleNamespace(
         profile_id=str(profile_home),
         runner=SimpleNamespace(config=SimpleNamespace(multiplex_profiles=True)),
-        sessions={},
+        sessions={"live-session": live},
         events={"cancel-test": object()},
+        detach=detach,
     )
     connection = object.__new__(AuthorityConnection)
     connection.authority = authority
     connection.actor = SimpleNamespace(transport_id="cancel-test")
     connection._siblings = {}
-    connection.subscriptions = {"evicted-session": object()}
+    connection.subscriptions = {"live-session": subscription}
     connection.handed_back = set()
 
     async def drive():
-        task = asyncio.create_task(connection.close())
-        while not read_started.is_set():
-            await asyncio.sleep(0)
-        task.cancel()
+        closing = asyncio.create_task(connection.close())
         try:
+            assert await asyncio.to_thread(read_started.wait, 5.0), "close never prepared the owner scope"
+            closing.cancel()
             with pytest.raises(asyncio.CancelledError):
-                await task
+                await closing
         finally:
             release.set()
+        # The teardown outlives its cancelled caller: wait for whatever it left running.
+        others = asyncio.all_tasks() - {asyncio.current_task()}
+        await asyncio.wait_for(asyncio.gather(*others), timeout=5)
 
     asyncio.run(drive())
+    assert released == [True]
+    assert live.subscribers == set()
     assert unbound == ["cancel-test"]
     assert connection.subscriptions == {}
     assert "cancel-test" not in authority.events
+
+
+def test_websocket_close_still_tears_down_when_a_sibling_close_fails(monkeypatch):
+    """A sibling whose teardown raises (its own scope preparation refused) must not leave this
+    socket's transport bound or its event registration behind."""
+    from types import SimpleNamespace
+
+    from gateway import session_local_migration
+    from gateway.session_controls import AuthorityConnection
+
+    unbound: list[str] = []
+    monkeypatch.setattr(session_local_migration, "unbind_native_transport",
+                        lambda _authority, actor: unbound.append(actor.transport_id))
+
+    class _FailingSibling:
+        async def close(self):
+            raise RuntimeError("cannot schedule new futures after shutdown")
+
+    authority = SimpleNamespace(sessions={}, events={"primary": object()})
+    connection = object.__new__(AuthorityConnection)
+    connection.authority = authority
+    connection.actor = SimpleNamespace(transport_id="primary")
+    connection._siblings = {"other": _FailingSibling()}
+    connection.subscriptions = {}
+    connection.handed_back = set()
+
+    asyncio.run(connection.close())
+    assert unbound == ["primary"]
+    assert "primary" not in authority.events
+    assert connection._siblings == {}

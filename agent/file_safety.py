@@ -381,18 +381,28 @@ def _classify_write_denial(path: str, *, entry: bool = False) -> Optional[str]:
 
     if is_protected_path(path) or (entry and is_protected_path(path, follow=False)):
         return "credential"
-    denial = _classify_resolved_write_denial(homes, resolved)
+    denial = _classify_resolved_write_denial(homes, resolved, entry=entry)
     if denial or not entry:
         return denial
     parent, leaf = split_entry(os.path.expanduser(str(path)))
     from terminal_backends.hosted_scope import sandbox_lexical_path
     lexical_parent = sandbox_lexical_path(parent or ".")
     entry_path = os.path.join(lexical_parent if lexical_parent is not None else os.path.realpath(parent or "."), leaf)
-    return _classify_resolved_write_denial(homes, entry_path)
+    return _classify_resolved_write_denial(homes, entry_path, entry=entry)
 
 
-def _classify_resolved_write_denial(homes: set[str], resolved: str) -> Optional[str]:
-    """Credential / protected-subpath / safe-root verdict for an already-resolved path."""
+def _classify_resolved_write_denial(
+    homes: set[str], resolved: str, *, entry: bool = False
+) -> Optional[str]:
+    """Credential / protected-subpath / safe-root verdict for an already-resolved path.
+
+    ``entry`` also matches the protected directory *node*, not only paths below it: a
+    Delete/Move targets the directory entry itself, and the prefix test is a plain
+    ``startswith`` on a prefix that carries a trailing separator, so the node never
+    matched and ``delete ~/.ssh (recursive)`` went through. Writes into the directory
+    stay denied either way; only the node-level operation gains the check, so creating a
+    missing ~/.ssh still works.
+    """
     # Only ``~/.ssh/config`` skips the credential deny (so the ``.ssh/`` prefix doesn't swallow it)
     # and reaches the approval prompt. Shell rc files need no exemption, and granting one would let
     # ``~/.bashrc`` -> ``~/.ssh/authorized_keys`` turn the credential deny into a shell_rc_write
@@ -401,7 +411,12 @@ def _classify_resolved_write_denial(homes: set[str], resolved: str) -> Optional[
     ssh_configs = {deny_key(os.path.realpath(os.path.join(home, ".ssh", "config"))) for home in homes}
     if key not in ssh_configs and any(
         key in map(deny_key, build_write_denied_paths(home))
-        or any(key.startswith(deny_key(prefix)) for prefix in build_write_denied_prefixes(home))
+        or any(
+            deny_path_under(key, deny_key(prefix).rstrip(os.sep))
+            if entry
+            else key.startswith(deny_key(prefix))
+            for prefix in build_write_denied_prefixes(home)
+        )
         for home in homes
     ):
         return "credential"

@@ -139,7 +139,8 @@ def reconcile_profile_gateways(
         log.warning("%s", boot_notice(folded, foreground=not default_should_start))
     if not dry_run:
         _cleanup_stale_runtime_files(hermes_home)
-        _persist_legacy_run_intent(hermes_home, default_prior_state)
+        if default_should_start:  # a foreground CMD restarts its own gateway on every boot
+            _persist_legacy_run_intent(hermes_home, default_prior_state)
         _register_service(scandir, "default", start=default_should_start)
     actions.append(_slot_action("default", hermes_home, default_prior_state, default_should_start,
                                 folded_into_root=bool(folded)))
@@ -150,7 +151,8 @@ def reconcile_profile_gateways(
         should_start = name in standalone and prior_state in _AUTOSTART_STATES and name != foreground
         if not dry_run:
             _cleanup_stale_runtime_files(entry)
-            _persist_legacy_run_intent(entry, prior_state)
+            if should_start:  # only a standalone slot runs its own gateway, which rewrites gateway_state
+                _persist_legacy_run_intent(entry, prior_state)
             _register_service(scandir, name, start=should_start)
         actions.append(_slot_action(name, entry, prior_state, should_start,
                                     folded_into_root=name in folded))

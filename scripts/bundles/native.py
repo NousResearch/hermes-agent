@@ -90,6 +90,11 @@ from pm.uv_cache_prune import lock_package_names, prune_uv_cache_to_lock
 __all__ = ["UV_CACHE_ARCHIVE_NAME", "lock_package_names", "pack_uv_cache_archive", "prune_uv_cache_to_lock", "stage_uv_cache"]
 
 
+def _raise_walk_error(error: OSError) -> None:
+    """``os.walk`` skips a directory it cannot list; an archive missing that subtree must not ship."""
+    raise error
+
+
 def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
     """Pack a staged Windows uv-cache tree into a deterministic ZIP_STORED ``.hpkg``.
 
@@ -101,7 +106,7 @@ def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
     """
     root = long_root(source)
     entries: list[tuple[str, Path]] = []
-    for directory, dirs, files in os.walk(root):
+    for directory, dirs, files in os.walk(root, onerror=_raise_walk_error):
         dir_path = Path(directory)
         dirs.sort()
         for name in dirs:

@@ -9,7 +9,7 @@ tier: community
 category: memory
 docs_url: https://github.com/m1n1m0th42/ObsidianMemex#readme
 readme: true
-platforms: [linux, macos, windows]
+platforms: [linux, macos]
 capabilities:
   provides_tools:
     - vault_list

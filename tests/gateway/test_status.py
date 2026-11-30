@@ -1471,6 +1471,18 @@ class TestActiveAgentsTurnBoundaryWrite:
         # _persist_active_agents helper safe to call on every turn.
         assert rec["gateway_state"] == "running"
 
+    def test_status_writes_never_restore_a_stale_desired_state(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        state = tmp_path / "gateway_state.json"
+        state.write_text(json.dumps({"gateway_state": "running", "desired_state": "running"}), encoding="utf-8")
+        status.write_runtime_status(gateway_state="running")  # snapshot now holds desired_state=running
+
+        state.write_text(json.dumps({**json.loads(state.read_text(encoding="utf-8")), "desired_state": "stopped"}),
+                         encoding="utf-8")  # an operator stop, written out of process
+        status.write_runtime_status(gateway_state="stopped")
+
+        assert status.read_runtime_status()["desired_state"] == "stopped"
+
 
 class TestGatewayBusyDerivation:
     """Pure contract for derive_gateway_busy / derive_gateway_drainable — the

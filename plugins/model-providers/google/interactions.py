@@ -191,6 +191,47 @@ def build_input_steps(messages: list[dict[str, Any]]) -> tuple[list[dict[str, An
     return steps, joined or None
 
 
+def _declare_required_properties(schema: dict, inherited: dict, local: dict) -> None:
+    required = schema.get("required")
+    if not isinstance(required, list) or schema.get("additionalProperties", True) is not True:
+        return  # Adding a declaration could exempt it from additionalProperties.
+    for name in required:
+        if isinstance(name, str) and name in inherited and name not in local:
+            definition = inherited[name]
+            # The enclosing object already enforces the full schema. Repeating a
+            # nested property tree at each level can grow the request exponentially.
+            declaration = {}
+            if isinstance(definition, dict) and "type" in definition:
+                declaration["type"] = definition["type"]
+            schema.setdefault("properties", {})[name] = declaration
+
+
+def _prepare_interactions_branches(schema: Any, inherited: Optional[dict] = None) -> None:
+    """Gemini validates required against properties on the very same schema node."""
+    if not isinstance(schema, dict):
+        return
+    local = schema.get("properties", {})
+    if not isinstance(local, dict):
+        return
+    enclosing = inherited or {}
+    if schema.get("unevaluatedProperties", True) is not True:
+        enclosing = {}  # Preserve which names this subschema considers evaluated.
+    scope = {**enclosing, **local}
+    _declare_required_properties(schema, enclosing, local)
+    for key, value in schema.items():
+        if key in ("properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies"):
+            if isinstance(value, dict):
+                for child in value.values():
+                    _prepare_interactions_branches(child, scope if key in ("dependentSchemas", "dependencies") else None)
+        elif key in ("allOf", "anyOf", "oneOf", "if", "then", "else", "not"):
+            for branch in value if isinstance(value, list) else [value]:
+                _prepare_interactions_branches(branch, scope)
+        elif key in ("items", "prefixItems", "additionalItems", "contains", "propertyNames",
+                     "additionalProperties", "unevaluatedProperties", "unevaluatedItems"):
+            for child in value if isinstance(value, list) else [value]:
+                _prepare_interactions_branches(child)
+
+
 def _tools(tools: Any) -> list[dict[str, Any]]:
     out = []
     for tool in tools if isinstance(tools, list) else []:
@@ -199,6 +240,7 @@ def _tools(tools: Any) -> list[dict[str, Any]]:
             if "description" in decl:
                 entry["description"] = decl["description"]
             if "parametersJsonSchema" in decl:
+                _prepare_interactions_branches(decl["parametersJsonSchema"])
                 entry["parameters"] = decl["parametersJsonSchema"]
             out.append(entry)
     return out

@@ -377,7 +377,9 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   const root = useRef<HTMLDivElement>(null)
   useEffect(() => (CATALOG_POINTER_ENABLED && root.current ? trackCatalogPointer(root.current) : undefined), [])
 
-  const entries = mergeInstalled(data ?? [], installedEntries ?? [], matchInstalled)
+  const merged = mergeInstalled(data ?? [], installedEntries ?? [], matchInstalled)
+  // Provider rows lead the feed order; appended, they sit behind every page of the public feed.
+  const entries = sources ? [...merged.filter(entry => entry.provider), ...merged.filter(entry => !entry.provider)] : merged
   const visible = isSuperseded ? entries.filter(entry => !isSuperseded(entry)) : entries
   const filtered = sortCatalog(filterCatalog(visible, facets, deferredQuery, isInstalled, kind), sort, kind)
 

@@ -115,6 +115,22 @@ it('keeps provider discovery visible before paged public category shelves', asyn
   expect(screen.getByRole('button', { name: source.label, pressed: true })).toBeTruthy()
 })
 
+it.each([['searched cards', true, 'example'], ['list rows', false, '']] as const)('keeps provider rows ahead of the paged public feed in %s', async (_, cards, query) => {
+  $catalogCardView.set(cards)
+  queryClient.setQueryData(['public-catalog', 'skills'], parseCatalog('skills', Array.from({ length: 70 }, (_row, index) => ({
+    name: `Example public ${index}`, source: 'github', category: 'work'
+  }))))
+  const { container } = render(<QueryClientProvider client={queryClient}><SkillCatalog profile={profile} query={query} renderInstalledDetail={() => null} skills={[]} /></QueryClientProvider>)
+  await waitFor(() => expect(api.mock.calls.some(([request]) => request.path.includes('/search'))).toBe(true))
+  await waitFor(() => expect(container.querySelector(`[data-entry-id="${identifier}"]`)).not.toBeNull())
+  expect(container.querySelectorAll('[data-entry-id]')).toHaveLength(60)
+
+  if (!cards) { expect(container.querySelector('[data-entry-id]')!.getAttribute('data-entry-id')).toBe(identifier) }
+
+  // Leading the cards never previews a provider row the user did not open.
+  expect(api.mock.calls.some(([request]) => request.path.includes('/preview'))).toBe(!cards)
+})
+
 it('bootstraps descriptors without hub installs and keeps same-named public and provider cards distinct', async () => {
   setup()
   const card = await teamCard()

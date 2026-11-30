@@ -56,13 +56,13 @@ def launcher_activation_failure(root: Path) -> str | None:
     return "no dependency environment is committed for this install"
 
 
-def refuse_unbootable_launcher_write(definition: str, kind: str, *, system: bool = False,
-                                     run_as_user: str | None = None) -> bool:
-    """Refuse (with guidance) to write *definition* when the store launcher it runs cannot start."""
+def definition_launcher_failure(definition: str, *, system: bool = False,
+                                run_as_user: str | None = None) -> tuple[Path, str] | None:
+    """``(root, reason)`` when the store launcher *definition* runs could not start, else ``None``."""
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
     if STORE_LAUNCHER_SUFFIX not in definition:
-        return False  # an interpreter command or an app's own launcher: nothing PM must commit for it
+        return None  # an interpreter command or an app's own launcher: nothing PM must commit for it
     root, home, _owner = service_launcher_scope(system=system, run_as_user=run_as_user)
     # health: allow HX016 -- the read-only PM lookup binds only the home, exactly as _prepare_service_launcher does
     token = set_hermes_home_override(home)
@@ -70,8 +70,16 @@ def refuse_unbootable_launcher_write(definition: str, kind: str, *, system: bool
         reason = launcher_activation_failure(root)
     finally:
         reset_hermes_home_override(token)
-    if reason is None:
+    return None if reason is None else (root, reason)
+
+
+def refuse_unbootable_launcher_write(definition: str, kind: str, *, system: bool = False,
+                                     run_as_user: str | None = None) -> bool:
+    """Refuse (with guidance) to write *definition* when the store launcher it runs cannot start."""
+    failure = definition_launcher_failure(definition, system=system, run_as_user=run_as_user)
+    if failure is None:
         return False
+    root, reason = failure
     print(f"✗ Not writing the gateway {kind}: its launcher {root / '.hermes' / 'bin' / 'hermes'} "
           f"would exit at start ({reason}).")
     print("  The installed service definition, if any, is left unchanged.")

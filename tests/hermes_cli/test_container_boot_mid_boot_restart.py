@@ -27,7 +27,7 @@ def test_a_restart_mid_boot_keeps_the_legacy_run_intent(
     home, scandir = tmp_path / "data", tmp_path / "svc"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
-    # What HERMES_GATEWAY_BOOTSTRAP_STATE seeds on a fresh volume: no desired_state.
+    # Legacy shape (HERMES_GATEWAY_BOOTSTRAP_STATE=running seeds it): no desired_state.
     (home / "gateway_state.json").write_text(json.dumps({"gateway_state": seeded}) + "\n", encoding="utf-8")
 
     def boot():
@@ -40,3 +40,39 @@ def test_a_restart_mid_boot_keeps_the_legacy_run_intent(
     assert boot() == expected
     assert boot() == expected
     assert (scandir / "gateway-default" / "down").exists() is (expected == "registered")
+
+
+def _boot(home: Path, scandir: Path) -> dict[str, str]:
+    return {a.profile: a.action for a in reconcile_profile_gateways(
+        hermes_home=home, scandir=scandir, container_argv=())}
+
+
+def test_an_operator_stop_survives_the_next_boot_after_the_intent_was_recorded(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from gateway.status import write_runtime_status
+    from hermes_cli.service_manager import _write_gateway_desired_state
+
+    home, scandir = tmp_path / "data", tmp_path / "svc"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "gateway_state.json").write_text(json.dumps({"gateway_state": "running"}), encoding="utf-8")
+
+    assert _boot(home, scandir)["default"] == "started"
+    write_runtime_status(gateway_state="running")  # the gateway loads the file with desired_state=running
+    _write_gateway_desired_state("gateway-default", "stopped")  # what the s6 stop command persists
+    write_runtime_status(gateway_state="stopped")  # the gateway's own shutdown write
+    assert json.loads((home / "gateway_state.json").read_text(encoding="utf-8"))["desired_state"] == "stopped"
+    assert _boot(home, scandir)["default"] == "registered"
+
+
+def test_a_multiplexed_named_profile_keeps_its_legacy_state(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home, scandir = tmp_path / "data", tmp_path / "svc"
+    coder = home / "profiles" / "coder"
+    coder.mkdir(parents=True)
+    (coder / "SOUL.md").write_text("", encoding="utf-8")
+    (coder / "gateway_state.json").write_text(json.dumps({"gateway_state": "running"}), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    assert _boot(home, scandir) == {"default": "started", "coder": "registered"}
+    assert "desired_state" not in json.loads((coder / "gateway_state.json").read_text(encoding="utf-8"))

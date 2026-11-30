@@ -227,6 +227,18 @@ def test_url_install_of_an_archived_handoff_repo_is_repinned_to_its_catalog_entr
     assert record["source"] == world["repo"].as_uri() and record["catalog"]["repo"] == world["repo"].as_uri()
 
 
+def test_plain_url_install_sidecar_skips_catalog_lookup(world, monkeypatch):
+    target = world["plugins_dir"] / "plain-plugin"
+    target.mkdir()
+    (target / "plugin.yaml").write_text("name: plain-plugin\nversion: 1.0.0\ndescription: d\n")
+    pc._update_install_record("plain-plugin", lambda _current: {
+        "source": "https://example.invalid/plain-plugin.git", "pinned": True, "revision": "0" * 40})
+    looked_up = []
+    monkeypatch.setattr(cat, "get_live_catalog_entry", lambda name: looked_up.append(name) or None)
+    assert cat.read_catalog_sidecar(target) is None
+    assert looked_up == []
+
+
 def test_ref_install_records_installed_sha_so_update_is_offered(world):
     """`install NAME --ref X` checks out X, not the reviewed pin; provenance must say X so list/TUI flag the
     drift and `update` re-pins instead of answering 'already at catalog pin'."""

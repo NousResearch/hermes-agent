@@ -131,6 +131,18 @@ it.each([['searched cards', true, 'example'], ['list rows', false, '']] as const
   expect(api.mock.calls.some(([request]) => request.path.includes('/preview'))).toBe(!cards)
 })
 
+it('keeps the public snapshot footer off a provider row in the list detail', async () => {
+  $catalogCardView.set(false)
+  const { container } = setup()
+  const open = (id: string) => fireEvent.click(container.querySelector(`[data-entry-id="${id}"] [data-slot="row-button"]`)!)
+  await waitFor(() => expect(container.querySelector(`[data-entry-id="${identifier}"]`)).not.toBeNull())
+  open('github:github:org/example')
+  expect(screen.getByText(/Browsing never contacts source repositories/)).toBeTruthy()
+  open(identifier)
+  await screen.findByText('Skill preview')
+  expect(screen.queryByText(/Browsing never contacts source repositories/)).toBeNull()
+})
+
 it('bootstraps descriptors without hub installs and keeps same-named public and provider cards distinct', async () => {
   setup()
   const card = await teamCard()

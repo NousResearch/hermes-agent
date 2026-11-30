@@ -552,7 +552,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                     ))}
                     {filtered.length > limit && <CatalogMoreButton onMore={() => setLimit(value => value + PAGE_SIZE)} />}
                   </ListColumn>
-                  <DetailColumn footer={c.snapshotHint}>
+                  <DetailColumn footer={selected.provider ? undefined : c.snapshotHint}>
                     <div className="sm:hidden">
                       <Button onClick={() => setDetailOpen(false)} size="sm" variant="text">
                         <Codicon name="arrow-left" />

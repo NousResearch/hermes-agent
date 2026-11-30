@@ -1019,7 +1019,7 @@ class SessionStore(
                 sid, tip, stale, reset_reason,
                 # The heal below moves the route onto the tip, so a worker row that compressed while the
                 # route still named it is judged on its continuation, which inherits created_source.
-                bool(tip and tip != sid and unbound and self._is_delegate_child_in_db(tip)),
+                bool(tip and tip != sid and unbound and self._is_delegate_child_in_db(tip, session_key)),
                 # Read before any mutation: a failed read raises with the route untouched, so the
                 # next message retries the proof instead of forking the chat into a fresh session.
                 delegate_owner=(self._poisoned_route_owner(session_key, sid)

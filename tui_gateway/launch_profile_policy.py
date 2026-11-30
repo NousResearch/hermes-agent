@@ -401,9 +401,9 @@ def _prepare_launch_profile_runtime_scope(launch_home: Path) -> tuple:
 @contextlib.asynccontextmanager
 async def async_launch_profile_scope_if_multiplexed():
     """``async with`` twin of :func:`launch_profile_scope_if_multiplexed`. Building the launch scope
-    reads the launch home's ``.env`` and ``config.yaml``; that runs in a worker thread and the loop
-    binds the prepared values, so a stalled profile file read cannot hold the loop past the liveness
-    watchdog (#144883). Single-profile hosts bind nothing, as before."""
+    reads the launch home's ``.env`` and ``config.yaml``; those reads run in a worker thread and the
+    loop binds the prepared values, so they cannot hold the loop past the liveness watchdog
+    (#144883). Single-profile hosts bind nothing, as before."""
     from agent.secret_scope import is_multiplex_active
     if not is_multiplex_active():
         yield

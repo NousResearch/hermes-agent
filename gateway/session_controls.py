@@ -154,6 +154,14 @@ async def _resume_transcript(authority, ref, snapshot, history, omit):
     return {'messages': [], 'messages_omitted': True, 'message_count': count, 'todo_state': todo_state}
 
 
+_TEARDOWNS: set = set()  # running connection teardowns; one whose caller was cancelled has no other owner
+
+
+def _log_abandoned_teardown(task):
+    if not task.cancelled() and task.exception() is not None:
+        logging.getLogger(__name__).error('connection teardown failed', exc_info=task.exception())
+
+
 class AuthorityConnection:
     def __init__(self, authority, transport, identity, *, operator=False):
         self.authority = authority
@@ -1031,17 +1039,30 @@ class AuthorityConnection:
             params["prompt_id"], {"answer": params["answer"]}, kind="clarify")
 
     async def close(self):
-        for sibling in self._siblings.values():
-            await sibling.close()
-        self._siblings.clear()
-        from gateway.session_llm_oneshot import forget
-        forget(self)  # nobody is left to read its one-shot replies
-        # Deletion may already have evicted a subscribed session; its membership died
-        # with it, and one retired ID must not leave the others (or the transport) attached.
-        # A sibling's teardown runs under the primary socket's scope: detach as this owner, as dispatch does.
-        # The owner scope is prepared in a worker (an await): a second cancel or a refused executor
-        # there must not leave the transport bound, so the unconditional cleanup runs in finally.
+        # Teardown awaits a worker (owner-scope preparation); a caller cancelled there must not leave
+        # live sessions holding this subscriber, so it runs to completion as its own task.
+        teardown = asyncio.ensure_future(self._teardown())
+        _TEARDOWNS.add(teardown)
+        teardown.add_done_callback(_TEARDOWNS.discard)
         try:
+            await asyncio.shield(teardown)
+        except asyncio.CancelledError:
+            teardown.add_done_callback(_log_abandoned_teardown)
+            raise
+
+    async def _teardown(self):
+        try:
+            for sibling in list(self._siblings.values()):
+                try:
+                    await sibling.close()
+                except Exception:  # one sibling must not keep the others (or this socket) attached
+                    logging.getLogger(__name__).warning('sibling connection teardown failed', exc_info=True)
+            self._siblings.clear()
+            from gateway.session_llm_oneshot import forget
+            forget(self)  # nobody is left to read its one-shot replies
+            # Deletion may already have evicted a subscribed session; its membership died
+            # with it, and one retired ID must not leave the others (or the transport) attached.
+            # A sibling's teardown runs under the primary socket's scope: detach as this owner, as dispatch does.
             if self.subscriptions or self.handed_back:
                 from gateway.session_authorities import async_owner_scope
                 async with async_owner_scope(self.authority):

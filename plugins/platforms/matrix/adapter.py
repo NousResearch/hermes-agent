@@ -548,15 +548,13 @@ def _redact_url_for_log(url: str) -> str:
 
 def matrix_deps_present() -> bool:
     """PASSIVE registry ``check_fn`` (status displays, config loading): never installs. The ACTIVE
-    ``ensure_matrix_deps`` runs from ``create_adapter()`` when this is False (#79812). With E2EE on,
-    the ``[matrix-e2ee]`` closure counts, so the updater's configured-features pass installs it."""
+    ``ensure_matrix_deps`` runs from ``create_adapter()`` when this is False (#79812). Plain SDK only:
+    E2EE needs the platform's config, so ``_extra_names`` and connect judge ``[matrix-e2ee]``."""
     try:
         from pm import available as is_available
-        if not is_available("matrix"):
-            return False
+        return is_available("matrix")
     except Exception:  # pragma: no cover — defensive
         return False
-    return _resolve_e2ee_mode() == "off" or _check_e2ee_deps()
 
 
 def check_matrix_requirements() -> bool:
@@ -570,18 +568,31 @@ def check_matrix_requirements() -> bool:
     if not homeserver:
         logger.warning("Matrix: MATRIX_HOMESERVER not set")
         return False
-    return ensure_matrix_deps()
+    if not ensure_matrix_deps():
+        return False
+    e2ee_mode = _resolve_e2ee_mode()
+    if e2ee_mode == "required" and not _check_e2ee_deps():
+        logger.error(
+            "Matrix: E2EE is required but dependencies are missing. %s. Without this, encrypted "
+            "rooms will not work. Set MATRIX_E2EE_MODE=off to disable E2EE.",
+            _E2EE_INSTALL_HINT)
+        return False
+    if e2ee_mode == "optional" and not _check_e2ee_deps():
+        logger.warning("Matrix: E2EE optional but dependencies are missing. %s", _E2EE_INSTALL_HINT)
+    return True
 
 
-def _extra_names() -> list[str]:
-    """``extra_names_fn``: ``[matrix-e2ee]`` joins ``[matrix]`` only with E2EE on (#139398)."""
-    return ["matrix", "matrix-e2ee"] if _resolve_e2ee_mode() != "off" else ["matrix"]
+def _extra_names(config: Any) -> list[str]:
+    """``extra_names_fn``: ``[matrix-e2ee]`` joins ``[matrix]`` only with E2EE on (#139398), resolved
+    from the platform config the adapter connects with, so install and connect agree on the mode."""
+    return ["matrix", "matrix-e2ee"] if _resolve_e2ee_mode(config.extra) != "off" else ["matrix"]
 
 
 def ensure_matrix_deps() -> bool:
     """ACTIVE deps-only installer (registry ``ensure_deps_fn``); rebinds the type globals. Installs the
     whole ``matrix`` extra when ANY declared package is missing (short-circuiting on ``import mautrix``
-    left asyncpg/aiosqlite uninstalled forever, #31116), then ``matrix-e2ee`` when E2EE is on.
+    left asyncpg/aiosqlite uninstalled forever, #31116). It sees no platform config, so ``[matrix-e2ee]``
+    installs at connect (``_connect_setup_e2ee``) under the adapter's own E2EE mode.
     """
     from pm import extras
 
@@ -607,19 +618,6 @@ def ensure_matrix_deps() -> bool:
             "Run `hermes pm install`, then restart Hermes."
         )
         return False
-    e2ee_mode = _resolve_e2ee_mode()
-    # E2EE off never asks for python-olm, whose libolm build needs cmake + a C++ compiler (#139398).
-    # A failed install never stops the adapter here: required refuses below, optional warns.
-    if e2ee_mode != "off" and not _check_e2ee_deps():
-        extras.ensure_and_bind("matrix-e2ee", _import, globals())
-    if e2ee_mode == "required" and not _check_e2ee_deps():
-        logger.error(
-            "Matrix: E2EE is required but dependencies are missing. %s. Without this, encrypted "
-            "rooms will not work. Set MATRIX_E2EE_MODE=off to disable E2EE.",
-            _E2EE_INSTALL_HINT)
-        return False
-    if e2ee_mode == "optional" and not _check_e2ee_deps():
-        logger.warning("Matrix: E2EE optional but dependencies are missing. %s", _E2EE_INSTALL_HINT)
     return True
 
 
@@ -1009,7 +1007,8 @@ class MatrixAdapter(BasePlatformAdapter):
 
     async def _connect_setup_e2ee(self, client: Any, api: Any, state_store: Any) -> bool:
         """Set up the Olm machine + crypto store. Returns False when connect must abort."""
-        if not _check_e2ee_deps():  # config.yaml e2ee_mode is invisible to the env-only deps gate
+        # E2EE off never reaches here: python-olm's libolm build needs cmake + a C++ compiler (#139398).
+        if not _check_e2ee_deps():
             from pm import extras
             await asyncio.to_thread(extras.ensure_and_bind, "matrix-e2ee", dict, {})
         if not _check_e2ee_deps():

@@ -255,19 +255,26 @@ def _configured_features_missing_deps() -> list[tuple[str, str, str]]:
     PM preserves recorded extras atomically, but configuration can reference an
     unselected SDK. Never call this in the updater's stale import graph (#10651).
     Rows are ``(label, hint, candidate extra)``: a platform's SDK is the extra named after it, or
-    one row per extra its ``extra_names_fn`` names (Matrix adds ``matrix-e2ee`` with E2EE on).
+    one row per unavailable extra its ``extra_names_fn`` names for the platform's loaded config
+    (Matrix adds ``matrix-e2ee`` when that config, the one its adapter connects with, turns E2EE on).
     """
     missing: list[tuple[str, str, str]] = []
     try:
         from gateway.config import load_gateway_config
         from gateway.platform_registry import platform_registry
+        from pm.extras import available
 
-        for platform in load_gateway_config().get_connected_platforms():
+        config = load_gateway_config()
+        for platform in config.get_connected_platforms():
             entry = platform_registry.get(platform.value)
-            if entry is not None and not entry.check_fn():
-                hint = entry.install_hint or "Run `hermes setup` to install support."
-                names = entry.extra_names_fn() if entry.extra_names_fn else (entry.name,)
-                missing.extend((entry.label, hint, name) for name in names)
+            if entry is None:
+                continue
+            if entry.extra_names_fn is not None:
+                names = [name for name in entry.extra_names_fn(config.platforms[platform]) if not available(name)]
+            else:
+                names = [] if entry.check_fn() else [entry.name]
+            hint = entry.install_hint or "Run `hermes setup` to install support."
+            missing.extend((entry.label, hint, name) for name in names)
     except Exception as exc:
         logger.debug("configured-platform dependency check skipped: %s", exc)
     try:

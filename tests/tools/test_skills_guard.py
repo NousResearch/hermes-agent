@@ -1391,7 +1391,10 @@ def _mining(findings):
     return [fi for fi in findings if fi.pattern_id == "crypto_mining"]
 
 
-@pytest.mark.parametrize("name", ["monero.svg", "monero.png", "Monero.JPEG", "monero.webp"])
+@pytest.mark.parametrize("name", [
+    "monero.svg", "monero.png", "Monero.JPEG", "monero.webp",
+    "monero-logo.svg", "monero_icon.png",
+])
 def test_coin_image_filename_is_not_a_critical_miner(tmp_path, name):
     """A logo catalog's ``monero.svg`` is a filename, not a miner (#161506)."""
     skill = tmp_path / "logo-design"
@@ -1412,6 +1415,9 @@ def test_coin_image_filename_is_not_a_critical_miner(tmp_path, name):
     "xmrig --coin monero\n",
     '{"file": "monero.svg", "bin": "xmrig"}\n',
     '{"file": "monero.svg.exe"}\n',
+    '{"file": "monero.svg_x"}\n',
+    '{"file": "monero.svg-bin"}\n',
+    '{"file": "monero_wallet.png"}\n',
 ])
 def test_mining_command_stays_critical(tmp_path, text):
     f = tmp_path / "run.json"

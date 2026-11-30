@@ -615,7 +615,10 @@ def _demote_inert_path_reference(pid: str, severity: str, description: str, line
 # filename alone was a critical (unoverridable) block. An image stem is not a miner. A miner
 # binary, pool, algorithm, or mining verb on the same line keeps the original severity.
 _COIN_ASSET_EXT = re.compile(
-    r"\.(?:svg|png|jpe?g|webp|gif|ico|avif)(?![A-Za-z0-9.])", re.IGNORECASE)
+    r"(?:[-_](?:logo|icon|badge|mark|wordmark|symbol|emblem|light|dark|white|black|color|\d+(?:x\d+)?))*"
+    r"\.(?:svg|png|jpe?g|webp|gif|ico|avif)(?![\w.-])",
+    re.IGNORECASE,
+)
 _MINING_MACHINERY = re.compile(
     r"xmrig|stratum|coinhive|cryptonight|randomx|cpuminer|minerd|nicehash|hashrate|donate-level"
     r"|\bmin(?:e[sd]?|ers?|ing)\b|--(?:coin|algo)\b", re.IGNORECASE)

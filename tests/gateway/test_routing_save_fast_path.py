@@ -14,55 +14,7 @@ import threading
 
 from gateway.config import GatewayConfig, Platform
 from gateway.session import SessionSource, SessionStore
-
-
-class _TracingHolder:
-    """Wraps the store holder's ``_execute_write`` so every verb's statements and their row
-    counts are recorded — the churn instrument the convoy fix demands (no table-clearing
-    DELETE from the fallback). Lifted to ``tests.helpers.routing`` by the helpers commit."""
-
-    def __init__(self, store) -> None:
-        self._holder = store.routing._store.holder()
-        self.statements: list[tuple[str, int]] = []
-        self._real = self._holder._execute_write
-
-    def __enter__(self):
-        holder = self._holder
-        recorder = self._record
-
-        def _traced(fn, **kwargs):
-            def _wrapped(conn):
-                return fn(_Conn(conn, recorder))
-            return self._real(_wrapped, **kwargs)
-        holder._execute_write = _traced
-        return self
-
-    def __exit__(self, *exc):
-        self._holder._execute_write = self._real
-        return False
-
-    def _record(self, sql, rows):
-        self.statements.append((" ".join(sql.split()), rows))
-
-
-class _Conn:
-    """Statement recorder over the write connection."""
-
-    def __init__(self, conn, record) -> None:
-        self._conn = conn
-        self._record = record
-
-    def execute(self, sql, params=()):
-        self._record(sql, 1)
-        return self._conn.execute(sql, params)
-
-    def executemany(self, sql, seq):
-        rows = list(seq)  # generators must not be spent by the recorder
-        self._record(sql, len(rows))
-        return self._conn.executemany(sql, rows)
-
-    def __getattr__(self, name):
-        return getattr(self._conn, name)
+from tests.helpers.routing import TracingHolder
 
 
 def _source(user_id: str = "user-1") -> SessionSource:
@@ -215,7 +167,7 @@ class TestFallbacks:
         entry = store.get_or_create_session(_source())
         db = store._routing_persistence
         monkeypatch.setattr(db.routing, "upsert_routing_entry", _raise_writer_mutex_timeout)
-        with _TracingHolder(db) as trace:
+        with TracingHolder(db) as trace:
             store.update_session(entry.session_key, last_prompt_tokens=4321)
         clears = [sql for sql, _n in trace.statements
                   if sql.upper().startswith("DELETE") and "session_key" not in sql]

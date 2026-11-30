@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -22,6 +23,8 @@ from tools.environments.base import BaseEnvironment, _SHELL_ENV_NAME_RE
 from tools.environments.base_output import _pipe_stdin
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_cli.process_identity import own_process_groups, release_process_groups
+from gateway import systemd_scope
+from gateway.status import _pid_exists
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, drop_bridge_markers
 from tools.environments.local_env_policy import (
     _ALWAYS_STRIP_FOLDED, _ALWAYS_STRIP_KEYS, _HERMES_PROVIDER_ENV_BLOCKLIST,
@@ -1172,6 +1175,136 @@ def _kill_process_windows(proc) -> None:
         proc.wait(timeout=2.0)
 
 
+# --- Foreground cgroup isolation for gateway-spawned local commands -----------------
+# #70716 isolates *background* executors in a transient systemd scope. A foreground
+# command still runs inside the gateway's own cgroup, so a memory-heavy foreground
+# build/test can push that cgroup past MemoryHigh/MemoryMax and let systemd-oomd kill the
+# whole messaging control plane — the same failure domain the background fix closed.
+_FOREGROUND_SCOPE_PREFIX = "hermes-fg"
+
+
+_FOREGROUND_DEGRADED_CONSEQUENCE = (
+    "foreground commands share the gateway cgroup, so a memory-heavy one can take the "
+    "messaging control plane down with it. Give this user a session bus "
+    "(`loginctl enable-linger <user>`) or install systemd-run.")
+_foreground_degraded_warned = False
+# Set once this process wraps a foreground command; gates the exit-time sweep below.
+_foreground_scope_issued = False
+
+
+def _warn_foreground_scope_degraded(detail: str) -> None:
+    """Report degraded foreground isolation once per process.
+
+    Separate flag from ``systemd_scope._warn_scope_degraded_once`` on purpose: that one
+    is a topic-level latch shared by cron/worker dispatch, and a condition there would
+    otherwise silence this one entirely.
+    """
+    global _foreground_degraded_warned
+    if _foreground_degraded_warned:
+        return
+    _foreground_degraded_warned = True
+    logger.warning("%s; %s", detail, _FOREGROUND_DEGRADED_CONSEQUENCE)
+
+
+def _foreground_scope_argv(args: list[str], run_env: dict) -> "tuple[list[str], str | None, dict]":
+    """Wrap *args* in a transient ``systemd-run --user --scope`` when this process is the
+    supervised gateway on Linux.
+
+    Returns ``(argv, unit_name, run_env)``. The environment is completed with the user-bus
+    variables on the scoped path only — the availability probe derives them
+    (``systemd_user_bus_env``) so a system-level unit without login variables can still
+    reach the manager, and a later spawn that skipped them would fail where the probe
+    succeeded. Every helper used here fails closed, so a fallback leaves the command
+    unwrapped (``unit_name is None``).
+    """
+    if _IS_WINDOWS:
+        return args, None, run_env
+    # Same gate and order as ``restart_safe_gateway_child_argv``: only a systemd-managed
+    # gateway has a user manager to scope into (an s6/Docker supervised gateway has none and
+    # must not warn), and the free env check runs before the gateway-identity probe.
+    if not (systemd_scope._IS_LINUX and os.environ.get("INVOCATION_ID")):
+        return args, None, run_env
+    if not systemd_scope._is_supervised_gateway_process():
+        return args, None, run_env
+    # Past this point the command is *meant* to be isolated, so every fallback is a
+    # degraded failure domain and must be reported (once), not silently degraded.
+    if not systemd_scope._systemd_run_user_scope_available():
+        _warn_foreground_scope_degraded("systemd-run --user --scope is unavailable")
+        return args, None, run_env
+    # The probe verdict is cached; a user bus lost since then would make systemd-run fail
+    # before the command runs (cron's ``scoped_spawn_lost_user_bus`` race). Run it unwrapped.
+    # Re-derive without an inherited address, or that stale value would pass for a live bus.
+    probe_env = dict(run_env)
+    probe_env.pop("DBUS_SESSION_BUS_ADDRESS", None)
+    bus_env = systemd_scope.systemd_user_bus_env(probe_env)
+    if "DBUS_SESSION_BUS_ADDRESS" not in bus_env:
+        _warn_foreground_scope_degraded("user D-Bus session is gone")
+        return args, None, run_env
+    # systemd-run needs the user bus, but the command must keep the bus _make_run_env chose
+    # (the Bot Desktop's private Xfce bus, #125830), so re-apply it inside the scope.
+    own_bus = run_env.get("DBUS_SESSION_BUS_ADDRESS")
+    inner = args
+    if own_bus and own_bus != bus_env["DBUS_SESSION_BUS_ADDRESS"]:
+        inner = ["env", f"DBUS_SESSION_BUS_ADDRESS={own_bus}", *args]
+    # Random, not a counter: a scope leaked past a restart must not collide with a later
+    # gateway that reuses the same PID ("Unit ... already exists").
+    suffix = f"{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    # Own cgroup only, no worker MemoryMax: a foreground build may legitimately need
+    # more than the background cap; the isolation alone protects the gateway.
+    scoped = systemd_scope._build_systemd_scope_argv(inner, unit_suffix=suffix, prefix=_FOREGROUND_SCOPE_PREFIX,
+                                                     memory_max=False)
+    if scoped == inner:
+        _warn_foreground_scope_degraded("no systemd-run wrapper could be built")
+        return args, None, run_env
+    global _foreground_scope_issued
+    _foreground_scope_issued = True
+    return scoped, f"{_FOREGROUND_SCOPE_PREFIX}-{suffix}.scope", bus_env
+
+
+def foreground_scope_pid(unit_name: str) -> int | None:
+    """The gateway PID encoded in a foreground scope's name, or ``None`` if it is not one."""
+    prefix = f"{_FOREGROUND_SCOPE_PREFIX}-"
+    if not unit_name.startswith(prefix) or not unit_name.endswith(".scope"):
+        return None
+    head = unit_name[len(prefix) : -len(".scope")].split("-", 1)[0]
+    return int(head) if head.isdigit() else None
+
+
+def sweep_dead_foreground_scopes() -> int:
+    """Stop every loaded foreground scope whose gateway PID is gone; returns how many.
+
+    The ExecStopPost half of #70716. It enumerates the units instead of deriving the PID
+    from the gateway's record: a record is not proof of a crash (a concurrent status read
+    can clean a stale one, and a ``--replace`` unlink no-ops when it already names the new
+    process), while the PID embedded in each unit name says exactly which gateway issued
+    it — so a live gateway keeps its scopes by construction rather than by timing. Best
+    effort: an unreachable manager or an unnameable unit means no stop, and enqueuing a
+    stop is not proof the scope is gone.
+    """
+    swept = 0
+    for unit in systemd_scope.list_systemd_user_scope_units(f"{_FOREGROUND_SCOPE_PREFIX}-*.scope"):
+        pid = foreground_scope_pid(unit)
+        if pid is None or _pid_exists(pid):
+            continue
+        if systemd_scope._stop_systemd_unit(unit, no_block=True):
+            swept += 1
+    return swept
+
+
+def stop_foreground_scopes() -> None:
+    """Stop this process's foreground scopes at host exit, once any was issued.
+
+    The PID stays in the glob, so profiles sharing one user manager never stop each
+    other's commands, and a glob that matches nothing is a no-op (``systemctl stop``
+    exits 0). A dead gateway's scopes are swept by ``sweep_dead_foreground_scopes``.
+    The stop is enqueued, not awaited: a SIGTERM-ignoring escapee must not hold gateway
+    shutdown for the stop job's timeout.
+    """
+    if not _foreground_scope_issued:
+        return
+    systemd_scope._stop_systemd_unit(f"{_FOREGROUND_SCOPE_PREFIX}-{os.getpid()}-*.scope", no_block=True)
+
+
 class LocalEnvironment(BaseEnvironment):
     """Run commands directly on the host: every execute() spawns a fresh bash;
     the session snapshot preserves exported env vars across calls (unless
@@ -1329,8 +1462,12 @@ class LocalEnvironment(BaseEnvironment):
             args = [bash, *(["-l"] if login else []), "-c", cmd_string]
             # Not spawn_owned: an awaited command needs no spawn-ledger entry; own_process_groups below hands
             # its group to the owner-death supervisor and _wait_for_process releases it.
+            # Foreground parity with the background scope: an OOM/limit breach inside the
+            # command must not take the gateway cgroup (and the messaging control plane)
+            # down with it. See #70716.
+            scoped_args, scope_unit, run_env = _foreground_scope_argv(args, run_env)
             proc = subprocess.Popen(
-                args, text=True, env=run_env, encoding="utf-8", errors="replace",
+                scoped_args, text=True, env=run_env, encoding="utf-8", errors="replace",
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
                 # detached-spawn: ok — owned via own_process_groups right below
@@ -1361,6 +1498,8 @@ class LocalEnvironment(BaseEnvironment):
             # platform, macOS included.
             from gateway.status import get_process_start_time
             proc._hermes_pgid_start = get_process_start_time(proc.pid)
+        if scope_unit:
+            proc._hermes_scope_unit = scope_unit
         if stdin_data is not None:
             _pipe_stdin(proc, stdin_data)
         return proc
@@ -1403,12 +1542,26 @@ class LocalEnvironment(BaseEnvironment):
         return proc
 
     def _kill_process(self, proc):
-        """Kill the entire process group (all children)."""
+        """Kill the entire process group (all children), then the transient scope that
+        held them: a double-forked descendant reparented to init still dies with its
+        cgroup when the wrapper's group no longer covers it. The scope is stopped only
+        after the parent was signalled (tools/AGENTS.md teardown order), and still when the
+        group kill raised something that is not an ``OSError`` — a leaked transient unit
+        outlives the command. See #70716."""
         try:
             (_kill_process_windows if _IS_WINDOWS else _kill_process_group_posix)(proc)
-        except OSError:  # ProcessLookupError / PermissionError included
+        except Exception as exc:
             with contextlib.suppress(Exception):
                 proc.kill()
+            if not isinstance(exc, OSError):  # ProcessLookupError / PermissionError are expected
+                raise
+        finally:
+            unit = getattr(proc, "_hermes_scope_unit", None)
+            if unit:
+                if not systemd_scope._stop_systemd_unit(unit):
+                    logger.debug(
+                        "foreground scope %s could not be reaped; the unit may "
+                        "outlive the command (its cgroup still holds survivors)", unit)
 
     def _force_kill_process(self, proc):
         """SIGKILL the whole group with no TERM grace or wait: the caller os._exit()s next."""
@@ -1424,6 +1577,16 @@ class LocalEnvironment(BaseEnvironment):
                 os.killpg(pgid, signal.SIGKILL)  # windows-footgun: ok — POSIX only (_IS_WINDOWS returned above)
         with contextlib.suppress(OSError):
             proc.kill()
+        unit = getattr(proc, "_hermes_scope_unit", None)
+        systemctl = shutil.which("systemctl") if unit else None
+        if systemctl:
+            # A setsid escapee lives in the scope, not the gateway cgroup, so the gateway
+            # unit's KillMode no longer reaps it. Fire-and-forget: no wait before os._exit().
+            with contextlib.suppress(OSError):
+                subprocess.Popen(
+                    [systemctl, "--user", "--no-block", "kill", "--signal=SIGKILL", unit],
+                    env=systemd_scope.systemd_user_bus_env(), stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def _parse_cwd_marker(self, result: dict):
         """Base semantics plus: Git Bash ``pwd -P`` emits MSYS form on Windows —

@@ -55,7 +55,11 @@ class ProcessOwnershipMixin:
 
     def _take_handoff_group(self, session: Any, proc: subprocess.Popen) -> None:
         """A foreground command that yields to background hands its supervised group over with the
-        pipe (LocalEnvironment._run_bash): the job keeps it, unless jobs here must outlive us."""
+        pipe (LocalEnvironment._run_bash): the job keeps it, unless jobs here must outlive us.
+        The transient scope the spawn used always travels with it (#70716): without the unit a later
+        `process kill` / checkpoint recovery has nothing to stop, and a double-forked descendant
+        survives inside that cgroup."""
+        session.systemd_unit = getattr(proc, "_hermes_scope_unit", "") or ""
         owned_pgid, proc._hermes_owned_pgid = getattr(proc, "_hermes_owned_pgid", None), None
         if owned_pgid is not None and self._owns_job(False):
             session._owned_pgid = owned_pgid

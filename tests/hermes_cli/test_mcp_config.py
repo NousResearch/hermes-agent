@@ -291,7 +291,7 @@ class TestMcpAdd:
         expected = ({"url": "https://explicit.example/mcp"} if transport == "url" else
                     {"command": "explicit-command", "args": ["explicit-arg"]})
 
-        def probe(name, config):
+        def probe(name, config, **_kw):
             assert config == expected
             return [("tool", "description")]
 
@@ -348,7 +348,7 @@ class TestMcpAdd:
             oauth_calls.append(args)
             return object()
 
-        monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: SimpleNamespace(
+        monkeypatch.setattr("tools.mcp.oauth_manager.get_manager", lambda: SimpleNamespace(
             get_or_build_provider=provider))
         monkeypatch.setattr("builtins.input", lambda _: "n")
         monkeypatch.setattr(mcp_config, "_choose_tools", lambda *args: 1)
@@ -404,7 +404,7 @@ class TestMcpAdd:
 
         rejected = case.startswith(("unknown", "install"))
 
-        def probe(name, config):
+        def probe(name, config, **_kw):
             assert not rejected, "Rejected presets must never connect"
             assert name == kwargs["name"]
             assert config == expected

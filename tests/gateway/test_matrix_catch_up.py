@@ -65,7 +65,7 @@ def harness(tmp_path, monkeypatch):
                 if window:
                     assert self.sync_store.next_batch == data["next_batch"]
                 if window and check_checkpoint and path.exists():
-                    assert json.loads(path.read_text())["next_batch"] == data["next_batch"]
+                    assert json.loads(path.read_text(encoding="utf-8-sig"))["next_batch"] == data["next_batch"]
                 return [asyncio.create_task(adapter._on_room_message(SimpleNamespace(
                     **raw, room_id=room, timestamp=raw["origin_server_ts"])))
                     for room, info in data.get("rooms", {}).get("join", {}).items()
@@ -95,7 +95,7 @@ async def connect(adapter, home):
 def seed(store, user=USER, token="s0", saved_at=NOW - 120):
     store.mkdir(parents=True, exist_ok=True)
     (store / "sync_token.json").write_text(json.dumps({
-        "user_id": user, "next_batch": token, "saved_at": saved_at}))
+        "user_id": user, "next_batch": token, "saved_at": saved_at}), encoding="utf-8")
 
 
 def delivered(adapter):
@@ -121,7 +121,7 @@ async def test_since_window_and_restart_never_replays_first_batch(harness):
     assert delivered(first) == {"$event0", "$event2"}
     clients[-1].sync.assert_awaited_once_with(since="s0", timeout=10000, full_state=True)
     assert QUIET in first._joined_rooms  # absent from incremental join map
-    assert json.loads((store / "sync_token.json").read_text())["next_batch"] == "s1"
+    assert json.loads((store / "sync_token.json").read_text(encoding="utf-8-sig"))["next_batch"] == "s1"
 
     second, _, home = make(3600)
     await connect(second, home)
@@ -181,7 +181,7 @@ async def test_foreign_identity_ignored_and_profiles_isolated(harness, tmp_path)
         await connect(adapter, home)
         clients[-1].sync.assert_awaited_once_with(timeout=10000, full_state=True)
         assert delivered(adapter) == set()
-        assert json.loads((store / "sync_token.json").read_text())["user_id"] == USER
+        assert json.loads((store / "sync_token.json").read_text(encoding="utf-8-sig"))["user_id"] == USER
         paths.append(store)
     assert paths[0] != paths[1]
 
@@ -189,14 +189,14 @@ async def test_foreign_identity_ignored_and_profiles_isolated(harness, tmp_path)
 @pytest.mark.parametrize("raw,expected", [(None, 0), ("bad", 0), ([], 0),
     (-1, 0), ("3600", 3600), (999999, 86400), (float("inf"), 0)])
 def test_window_resolution(raw, expected, caplog):
-    from plugins.platforms.matrix.catch_up import resolve_catch_up_window
+    from plugins.platforms.matrix.adapter_catch_up import resolve_catch_up_window
     assert resolve_catch_up_window({"catch_up_window_seconds": raw}) == expected
     assert len(caplog.records) == (1 if raw is None or isinstance(raw, list)
                                   or raw == "bad" or raw == float("inf") else 0)
 
 
 def test_selection_includes_encrypted_and_logs_limited(caplog):
-    from plugins.platforms.matrix.catch_up import select_catch_up_ids
+    from plugins.platforms.matrix.adapter_catch_up import select_catch_up_ids
     data = batch([event(0, kind="m.room.encrypted"), event(1, 3601)])
     data["rooms"]["join"][ROOM]["timeline"]["limited"] = True
     with caplog.at_level(logging.INFO):
@@ -206,7 +206,7 @@ def test_selection_includes_encrypted_and_logs_limited(caplog):
 
 @pytest.mark.asyncio
 async def test_persistent_store_skips_unchanged_and_bad_files(harness, tmp_path):
-    from plugins.platforms.matrix.catch_up import load_since, persistent_sync_store
+    from plugins.platforms.matrix.adapter_catch_up import load_since, persistent_sync_store
     store = persistent_sync_store(tmp_path, USER)
     await store.put_next_batch("s1")
     path = tmp_path / "sync_token.json"
@@ -217,14 +217,14 @@ async def test_persistent_store_skips_unchanged_and_bad_files(harness, tmp_path)
     assert load_since(tmp_path, USER) == ("s1", NOW)
     assert load_since(tmp_path, "@other:example.org") is None
     for raw in ("invalid", "[]", "{}", '{"user_id": "@bot:example.org", "next_batch": 3}'):
-        path.write_text(raw)
+        path.write_text(raw, encoding="utf-8")
         assert load_since(tmp_path, USER) is None
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["write_text", "replace"])
 async def test_checkpoint_failure_advances_and_dispatches_once_per_streak(harness, monkeypatch, caplog, failure):
-    from plugins.platforms.matrix import catch_up
+    from plugins.platforms.matrix import adapter_catch_up as catch_up
     make, clients = harness
     adapter, store, home = make(3600, check_checkpoint=False)
     seed(store)
@@ -283,7 +283,7 @@ async def test_checkpoint_without_numeric_time_falls_back(harness, saved_at):
     adapter, store, home = make(3600, [batch([event(0)])])
     seed(store, saved_at=saved_at)
     if saved_at == "missing":
-        (store / "sync_token.json").write_text(json.dumps({"user_id": USER, "next_batch": "s0"}))
+        (store / "sync_token.json").write_text(json.dumps({"user_id": USER, "next_batch": "s0"}), encoding="utf-8")
     await connect(adapter, home)
     clients[-1].sync.assert_awaited_once_with(timeout=10000, full_state=True)
     assert delivered(adapter) == set()
@@ -349,7 +349,7 @@ async def test_failed_checkpoint_removed_before_restart(harness, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_failed_checkpoint_unlink_logs_one_replay_error(harness, monkeypatch, caplog):
-    from plugins.platforms.matrix import catch_up
+    from plugins.platforms.matrix import adapter_catch_up as catch_up
     make, clients = harness
     adapter, store, home = make(3600, check_checkpoint=False)
     seed(store)
@@ -371,7 +371,7 @@ async def test_failed_checkpoint_unlink_logs_one_replay_error(harness, monkeypat
                 await adapter._absorb_sync(clients[-1], batch([event(i, 1)], f"s{i}"))
     assert delivered(adapter) == {"$event2", "$event3"}
     assert await clients[-1].sync_store.get_next_batch() == "s3"
-    assert json.loads(path.read_text())["next_batch"] == "s1"
+    assert json.loads(path.read_text(encoding="utf-8-sig"))["next_batch"] == "s1"
     errors = [r for r in caplog.records if r.name == catch_up.logger.name and r.levelno == logging.ERROR]
     assert len(errors) == 1
     assert str(path) in errors[0].message
@@ -441,3 +441,32 @@ async def test_disabled_window_removes_checkpoint_before_reenable(harness):
     await connect(restarted, home)
     clients[-1].sync.assert_awaited_once_with(timeout=10000, full_state=True)
     assert delivered(restarted) == set()
+
+
+@pytest.mark.asyncio
+async def test_e2ee_catch_up_keeps_backlog_window_open_for_late_drops(harness, monkeypatch, caplog):
+    """A replayed catch-up event is backlog, not the first live message: an older event decrypted after
+    it must still be counted and reported, and the summary names the knob that was in effect."""
+    make, _ = harness
+    adapter, store, home = make(3600, [batch([event(0)])])
+    seed(store)
+    adapter._encryption = True
+    adapter._connect_setup_e2ee = AsyncMock(return_value=True)
+    from mautrix.client import Client
+    monkeypatch.setattr(Client, "handle_sync", lambda self, data: [])  # E2EE: decrypts land after the sync
+
+    def decrypted(raw):
+        return adapter._on_room_message(SimpleNamespace(**raw, room_id=ROOM, timestamp=raw["origin_server_ts"]))
+    scope = set_hermes_home_override(str(home))
+    try:
+        with caplog.at_level(logging.WARNING, logger=matrix.logger.name):
+            assert await adapter.connect()
+            await decrypted(event(0))  # the catch-up event passes the gate first
+            await decrypted(event(9, age=7200))  # then older backlog is decrypted and dropped
+            await adapter.disconnect()
+    finally:
+        reset_hermes_home_override(scope)
+    assert delivered(adapter) == {"$event0"}
+    summaries = [r.getMessage() for r in caplog.records if "skipped" in r.getMessage()]
+    assert summaries == [summaries[0]] and summaries[0].startswith("Matrix: decrypted backlog skipped 1 ")
+    assert "catch_up_window_seconds (3600s)" in summaries[0]

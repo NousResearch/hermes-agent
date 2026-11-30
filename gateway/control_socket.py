@@ -125,18 +125,18 @@ def resolve_server_socket_path(home: Path) -> tuple[Path, Optional[Path]]:
 
 def resolve_client_socket_path(home: Path) -> Optional[Path]:
     """Candidate socket path a client should connect to for ``home``, or None. On POSIX an unprivate
-    direct socket is replaced only by a validated private pointer (else None). Path discovery only:
-    it does not authenticate the listener."""
+    direct socket yields a validated private pointer's target when there is one, else the direct
+    path itself. Path discovery only: it does not authenticate the listener."""
     direct = Path(home) / _SOCKET_FILENAME
     with contextlib.suppress(OSError):  # an un-stat-able stale inode (#123761) is absent, not an error
         if direct.exists():
             if not _IS_WINDOWS and direct.lstat().st_mode & 0o077:
-                # A shared mount can retain the unusable direct inode after fallback.
+                # A shared mount can retain the unusable direct inode after fallback. Without a valid
+                # pointer, keep answering with the direct path: a "no gateway" answer would let
+                # lifecycle guards skip the live-work check of an older gateway still serving there.
                 from hermes_cli.gateway_runtime_discovery import resolve_private_socket_path
-                try:
+                with contextlib.suppress(OSError, ValueError):
                     return resolve_private_socket_path(Path(home).resolve())
-                except (OSError, ValueError):
-                    return None
             return direct
     with contextlib.suppress(OSError):
         pointer = Path(home) / _POINTER_FILENAME

@@ -129,4 +129,4 @@ def test_unprivate_direct_socket_does_not_bypass_pointer_checks(short_root, untr
             ].chmod(0o755)
         with pytest.raises(DiscoveryError, match="unsafe_control_permissions"):
             resolve_private_socket_path(home)
-        assert resolve_client_socket_path(home) is None
+        assert resolve_client_socket_path(home) == home / "gateway.sock"

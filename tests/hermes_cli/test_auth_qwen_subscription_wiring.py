@@ -294,7 +294,7 @@ def test_providers_overlay():
 
 def test_providers_overlay_wins_over_catalog(monkeypatch):
     # With the models.dev catalog loaded, the overlay must still win: without it the
-    # provider silently reroutes to DashScope as api_key (verifier M6 mechanism probe).
+    # provider silently reroutes to DashScope as api_key.
     from types import SimpleNamespace
     import hermes_cli.providers as prov
     monkeypatch.setattr(prov, "_models_dev_info", lambda canonical, allow_network=True: SimpleNamespace(
@@ -309,3 +309,59 @@ def test_providers_overlay_wins_over_catalog(monkeypatch):
 def test_prefix_strip():
     from hermes_cli.model_normalize import normalize_model_for_provider
     assert normalize_model_for_provider("qwen-subscription/qwen3.8-max", "qwen-subscription") == "qwen3.8-max"
+
+
+def test_pool_seed_is_offline_even_with_expiring_token(sub_path, tmp_path, monkeypatch):
+    # Pool discovery never refreshes (refresh_if_expiring=False): an expiring token is
+    # seeded as-is rather than triggering a network refresh during discovery.
+    path = _write_creds(tmp_path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["tokens"]["expiresAt"] = int((time.time() - 10) * 1000)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    seen = {}
+
+    def rec(*, force_refresh=False, refresh_if_expiring=True, **kw):
+        seen["refresh_if_expiring"] = refresh_if_expiring
+        return {"api_key": "***", "source": "qwen-cli-subscription",
+                "expires_at_ms": data["tokens"]["expiresAt"],
+                "base_url": QWEN_SUBSCRIPTION_BASE_URL, "auth_file": str(path)}
+
+    monkeypatch.setattr(auth_mod, "resolve_qwen_subscription_runtime_credentials", rec)
+    from hermes_cli.auth_qwen_subscription import qwen_subscription_pool_seed
+    assert qwen_subscription_pool_seed() is not None
+    assert seen["refresh_if_expiring"] is False
+
+
+def test_qwen_subscription_terminal_refresh_codes():
+    from hermes_cli.auth import OAUTH_PROVIDER_FLOWS
+    flow = OAUTH_PROVIDER_FLOWS["qwen-subscription"]
+    for code in ("qwen_subscription_refresh_invalid_grant", "qwen_subscription_refresh_token_missing"):
+        exc = auth_mod.AuthError("dead grant", provider="qwen-subscription", code=code, relogin_required=True)
+        assert flow.is_terminal_refresh_error(exc) is True
+    transient = auth_mod.AuthError("rate limited", provider="qwen-subscription",
+                                   code="qwen_subscription_rate_limited", retryable=True)
+    assert flow.is_terminal_refresh_error(transient) is False
+
+
+def test_auxiliary_degraded_mode_keeps_qwen_subscription(monkeypatch):
+    # When the catalog is unavailable, the degraded fallback set must still keep the
+    # subscription route (it is provider-backed, not a custom api_key route).
+    import agent.auxiliary_client as aux
+    import hermes_cli.providers as prov
+
+    def boom(name):
+        raise RuntimeError("catalog unavailable")
+
+    monkeypatch.setattr(prov, "get_provider", boom)
+    assert aux._builtin_provider_present("qwen-subscription") is True
+
+
+def test_credential_sources_removal_step_qwen_subscription():
+    from agent import credential_sources as cs
+    step = next((s for s in cs._REGISTRY if s.provider == "qwen-subscription"), None)
+    assert step is not None
+    assert step.source_id == "qwen-cli-subscription"
+    assert step.match_fn is not None
+    assert step.match_fn("qwen-cli-subscription") is True
+    assert step.match_fn("manual:qwen-cli-subscription") is True
+    assert step.match_fn("device_code") is False

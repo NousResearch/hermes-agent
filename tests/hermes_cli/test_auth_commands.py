@@ -1377,8 +1377,8 @@ def test_auth_list_shows_a_signed_out_login_as_out_of_rotation(tmp_path, monkeyp
 
 def test_auth_add_qwen_oauth_redirects_to_subscription(tmp_path, monkeypatch, capsys):
     """#156945: `hermes auth add qwen-oauth` can never succeed via the retired
-    portal. It now adds the living Qwen CLI (subscription) credential instead,
-    under the qwen-subscription pool key that runtime resolution actually uses."""
+    portal. It now adds the active Qwen CLI (subscription) credential instead,
+    under the qwen-subscription pool key that runtime resolution uses."""
     hermes_home = tmp_path / "hermes"
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     _write_auth_store(tmp_path, {"version": 1, "providers": {}})

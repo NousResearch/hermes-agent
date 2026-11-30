@@ -524,6 +524,34 @@ def _keep_and_restore_state_db(state_path: Path, snap_state: Path) -> bool:
     return True
 
 
+def _restore_if_still_damaged(state_path: Path, snap_state: Path, *, label: str, snapshot_id: str) -> None:
+    """Re-verify state.db under the maintenance reservation, and restore only if it is still bad.
+
+    The guard's first verdict is read without the reservation: a repair (``hermes sessions
+    recover``, a manual copy) finishing between that read and the reservation would otherwise be
+    overwritten with this update's older snapshot. The reservation nests inside the restore's own.
+    """
+    from gateway.runtime_ownership import OwnershipConflict, exclusive_maintenance
+    from hermes_cli.backup import verify_sqlite_integrity
+
+    try:
+        with exclusive_maintenance([state_path.absolute().parent, state_path.resolve().parent]):
+            now = verify_sqlite_integrity(state_path, check_header=True, run_pragma=True)
+            if now.get("valid") is True:
+                print(f"  ✓ state.db verifies now ({label}); it was repaired meanwhile and left unchanged.")
+                return
+            if now.get("valid") is None or now.get("size") is None:
+                print(f"  ⚠ state.db verification deferred ({label}): {now.get('message', 'unknown error')}")
+                return
+            if _restore_state_db_from_snapshot(state_path, snap_state):
+                print(f"  ✓ Auto-restored from snapshot {snapshot_id} ({label})")
+            else:
+                print("  ✗ Auto-restore did not complete; see the restore diagnostic above.")
+    except OwnershipConflict as exc:
+        logger.error("%s", exc)
+        _print_restore_refused()
+
+
 def _verify_and_restore_one_state_db(home: Path, *, label: str, snapshot_id: str | None = None) -> None:
     """Integrity check for ONE home's state.db; auto-restore only from the snapshot THIS update took.
 
@@ -556,10 +584,7 @@ def _verify_and_restore_one_state_db(home: Path, *, label: str, snapshot_id: str
             print(f"  ⚠ Snapshot {snapshot_id} did not verify; state.db left unchanged.")
             return
         try:
-            if _restore_state_db_from_snapshot(state_path, snap_state):
-                print(f"  ✓ Auto-restored from snapshot {snapshot_id} ({label})")
-            else:
-                print("  ✗ Auto-restore did not complete; see the restore diagnostic above.")
+            _restore_if_still_damaged(state_path, snap_state, label=label, snapshot_id=snapshot_id)
         except OSError as exc:
             print(f"  ✗ Auto-restore file copy failed: {exc}")
     except Exception as exc:

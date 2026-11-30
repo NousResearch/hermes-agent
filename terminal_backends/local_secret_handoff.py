@@ -34,12 +34,13 @@ def profile_secret_names() -> tuple[str, ...]:
     secrets-only, so these are credentials whatever they are called (``PORTAL_CLIENT_SECRET``
     needs no naming convention). The bound scope under multiplex, else the active home's file;
     ``load_env_file`` is memoised on the file's bytes, so a call per command costs one read."""
-    from agent.secret_scope import current_secret_scope, load_env_file
+    from agent.secret_scope import current_secret_scope
     from hermes_cli.env_loader import source_supplied_names
     from hermes_constants import get_hermes_home
+    from hermes_secret_routing import read_profile_env  # the selected secret store's view of the profile
 
     scope = current_secret_scope()
-    names = set(scope) if scope is not None else set(load_env_file(get_hermes_home() / ".env"))
+    names = set(scope) if scope is not None else set(read_profile_env(get_hermes_home() / ".env"))
     names.update(source_supplied_names())
     return tuple(sorted(n for n in names if isinstance(n, str) and _SHELL_ENV_NAME_RE.fullmatch(n)))
 

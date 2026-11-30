@@ -27,6 +27,9 @@ class TurnRetryState:
     # separate one for a non-auth error the profile reads as a stale credential.
     provider_auth_refresh_attempted: bool = False
     provider_stale_refresh_attempted: bool = False
+    # A cooldown-gated provider refresh records its wait here; the recovery path sleeps it out
+    # (interruptibly) before retrying, so a 429-barred refresh is waited out, not hot-spun.
+    refresh_cooldown_wait_s: float = 0.0
     vertex_auth_retry_attempted: bool = False
 
     # Format / payload recovery guards

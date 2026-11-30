@@ -200,16 +200,15 @@ def provider_retry_after_seconds(error: Any) -> Optional[float]:
 
 
 def apply_refresh_cooldown_retry(
-    agent: Any, retry_state: Any, api_error: Any, cooldown: float, label: str
+    agent: Any, retry_state: Any, cooldown: float, label: str
 ) -> None:
     """Wait-and-retry bookkeeping for a cooldown-gated provider refresh (the CLI's 429
-    requestWithCooldown): re-arm the one-shot refresh, announce the wait, and surface the
-    cooldown as the turn's Retry-After so ``compute_error_backoff`` waits it out — the same
-    machinery a 429 uses. Provider-scoped: only the cooldown-gated refresh branch calls this."""
+    requestWithCooldown): re-arm the one-shot refresh, announce the wait, and record the cooldown
+    on the retry state. The recovery path (``handle_api_error``) performs the interruptible wait
+    before retrying, so the cooldown is slept out instead of hot-spinning 401 re-fires — a
+    recovered 401 short-circuits ``compute_error_backoff``, so the wait must happen on the
+    recovered path itself. Provider-scoped: only the cooldown-gated refresh branch calls this."""
     retry_state.provider_auth_refresh_attempted = False
+    retry_state.refresh_cooldown_wait_s = cooldown
     agent._buffer_vprint(
         f"⏱️ {label} refresh is rate-limited; waiting {cooldown:.0f}s before retrying...")
-    body = getattr(api_error, "body", None)
-    merged = dict(body) if isinstance(body, dict) else {}
-    merged["retry_after"] = cooldown
-    api_error.body = merged

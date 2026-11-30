@@ -454,7 +454,7 @@ def _refresh_credentials_after_401(
         cooldown = ask_on_error_path(profile, "credential_refresh_retry_after", None, reason="unauthorized")
         if isinstance(cooldown, (int, float)) and cooldown > 0:
             apply_refresh_cooldown_retry(
-                agent, _retry, api_error, cooldown, profile.display_name or profile.name)
+                agent, _retry, cooldown, profile.display_name or profile.name)
             return True
     if (
         agent.api_mode == "anthropic_messages"

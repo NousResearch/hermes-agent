@@ -157,6 +157,21 @@ def _extra_requirements(extra: str, installed: dict, seen: set[str]) -> list[str
     return wanted
 
 
+def _gated_off(extra: str, installed: dict) -> bool:
+    """The installed Hermes declares requirements for *extra* and none applies on this platform.
+
+    pyproject's ``[tool.hermes.extras-platforms]`` gate is not in the package, so the requirements'
+    own markers are the only record that an extra (``matrix`` on macOS) is unsupported here.
+    """
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    clause = f'extra == "{canonicalize_name(extra)}"'
+    markers = [Requirement(spec).marker for spec in installed["hermes-agent"].requires or ()]
+    own = [marker for marker in markers if marker is not None and clause in str(marker)]
+    return bool(own) and not any(marker.evaluate({"extra": canonicalize_name(extra)}) for marker in own)
+
+
 def _member_requirements(declaration, extras: Iterable[str]) -> list[str]:
     """What PM's own build installs for a plugin member under *extras*.
 
@@ -225,6 +240,8 @@ def missing(extras: Iterable[str] = (), members: Iterable[Path] | Mapping | None
         if wanted is None:
             report.append(f"extra '{extra}' (not built into this package)")
             continue
+        if _gated_off(extra, installed):
+            report.append(f"extra '{extra}' (not supported on this platform)")
         report.extend(f"{spec} (extra '{extra}')" for spec in _unmet(wanted, installed))
     for name, declaration in declarations:
         if reason := declaration.python_error(platform.python_version()):

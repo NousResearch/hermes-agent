@@ -126,9 +126,15 @@ function mutationSummary(operation: string, value: Record<string, unknown>): str
 function branchBoundary(params: Record<string, unknown>): Record<string, unknown> {
   const through = params.through_message_id
 
-  if (typeof through === 'number' && Number.isInteger(through) && through > 0) { return { through_message_id: through } }
+  if (params.snapshot === 'progress' && through === undefined && params.count === undefined) {
+    return { snapshot: 'progress' }
+  }
 
-  if (params.count !== undefined) { throw new Error('This message is not saved yet; wait for it to settle, then branch from it again') }
+  if (params.snapshot !== 'progress' && typeof through === 'number' && Number.isInteger(through) && through > 0) {
+    return { through_message_id: through, ...(params.snapshot === 'completed' && { snapshot: 'completed' }) }
+  }
+
+  if (params.snapshot !== undefined || params.count !== undefined) { throw new Error('This message is not saved yet; wait for it to settle, then branch from it again') }
 
   return {}
 }

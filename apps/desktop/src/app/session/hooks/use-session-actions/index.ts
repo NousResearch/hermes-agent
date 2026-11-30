@@ -161,6 +161,7 @@ import { branchCreateKey } from './branch-create-key'
 import type { SessionCreateOverrides } from './create-overrides'
 import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this-run'
 import { captureDisplayHydration } from './display-hydration'
+import { branchRpc, branchUsesForeground, type LiveBranchSnapshot, mayRetryBranchWithLegacyMethod, resolveLiveBranch } from './live-branch'
 import { reconcilePersistedLiveTurn } from './persisted-live-turn'
 import { provisionalTranscriptPaint, transcriptRestScope } from './provisional-transcript'
 import { rememberedOwnerForResume } from './remembered-owner'
@@ -2556,7 +2557,8 @@ export function useSessionActions({
       profile?: null | string,
       branchCount?: number,
       ownerRoute?: SessionOwnerRoute,
-      idempotencyKey?: string
+      idempotencyKey?: string,
+      snapshot?: LiveBranchSnapshot
     ): Promise<boolean> => {
       creatingSessionRef.current = true
 
@@ -2566,24 +2568,7 @@ export function useSessionActions({
       const key = idempotencyKey ?? `branch-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 
       try {
-        // A branch belongs to its parent's OWNING backend. Two facets, and both
-        // matter once more than one connection is configured:
-        //
-        // 1. PROFILE — passing `profile` on the create mirrors
-        //    desktopSessionCreateParams/resumeSession: in app-global remote mode
-        //    one backend serves every profile, so an omitted profile silently
-        //    lands the branch on the launch (default) profile — the "session
-        //    jumps between profiles after branching" bug.
-        // 2. CONNECTION — a profile name alone does not identify a backend when
-        //    several connections expose the same name. Routing on profile only
-        //    sends session.create to whatever socket happens to be active, so
-        //    branching a remote-owned parent from another connection creates the
-        //    child on the wrong backend (or nowhere), while the optimistic
-        //    sidebar row below still points at an id no backend owns — the
-        //    "Couldn't load this session" strand. removeSession already routes
-        //    by (connection, profile); this is the same ownership contract.
-        //
-        // An untagged parent keeps the historic profile-only path exactly.
+        // Both connection and profile identify the parent; a profile name alone can hit another owner.
         if (ownerRoute) {
           await ensureGatewayAgent(ownerRoute.connectionId, ownerRoute.profile)
         } else {
@@ -2605,7 +2590,8 @@ export function useSessionActions({
           ownerRoute,
           parentStoredId,
           profile,
-          sourceSessionId
+          sourceSessionId,
+          snapshot
         })
 
         let createFlight = branchCreateFlightsRef.current.get(createKey)
@@ -2617,6 +2603,7 @@ export function useSessionActions({
             // Stable per-attempt key: a lost-response retry of session.branch /
             // session.branch_whole returns the SAME child (#65410).
             idempotency_key: key,
+            ...(snapshot && { snapshot }),
             ...(branchCount !== undefined
               ? { count: branchCount, through_message_id: branchThroughRowId(branchMessages) }
               : {})
@@ -2636,10 +2623,10 @@ export function useSessionActions({
           createFlight = (
             sourceSessionId
               ? requestBranchGateway<SessionCreateResponse>(
-                  branchCount === undefined ? 'session.branch_whole' : 'session.branch',
+                  branchRpc(branchCount, snapshot),
                   branchParams
                 ).catch(err => {
-                  if (!isMissingRpcMethod(err)) {
+                  if (!mayRetryBranchWithLegacyMethod(snapshot, isMissingRpcMethod(err))) {
                     throw err
                   }
 
@@ -2747,13 +2734,8 @@ export function useSessionActions({
           updateSessionState(branched.session_id, state => ({ ...state, ...runtimeInfo }), routedSessionId)
         }
 
-        // Only take over the main pane when the chat being branched is the one
-        // already open there — branching a background/sidebar session must
-        // not yank the user's current view away from what they're looking at
-        // (the #69750 focus-stealing bug, reintroduced if this fires
-        // unconditionally). resumeSession reuses the runtime warm-cached above
-        // (ensureSessionState/updateSessionState) instead of an extra resume RPC.
-        if (parentStoredId !== null && selectedStoredSessionIdRef.current === parentStoredId) {
+        // Only ordinary branches can replace the current pane; a snapshot opens beside its source.
+        if (branchUsesForeground(snapshot, parentStoredId, selectedStoredSessionIdRef.current)) {
           navigate(sessionRoute(routedSessionId), { replace: true })
           await resumeSession(routedSessionId)
         } else {
@@ -2797,7 +2779,8 @@ export function useSessionActions({
                 profile,
                 branchCount,
                 ownerRoute,
-                key
+                key,
+                snapshot
               )
             }
           }
@@ -2842,16 +2825,8 @@ export function useSessionActions({
         return false
       }
 
-      if (busy) {
-        notify({ kind: 'warning', title: copy.sessionBusy, message: copy.branchStopCurrent })
 
-        return false
-      }
-
-      // Message-level branches still need the local message id to choose their
-      // prefix. Whole-chat branches send only the parent identity below; the
-      // backend reads the durable display projection without materializing it in
-      // the renderer.
+      // Only message-level branches need a renderer-selected boundary.
       let authoritativeMessages: ChatMessage[] | null = null
       const profile = await resolveSessionProfile(storedSessionId)
 
@@ -2860,6 +2835,20 @@ export function useSessionActions({
       // branch RPC must both land on the backend that owns the parent, not on
       // whichever socket is active.
       const ownerRoute = storedSessionId ? sessionOwnerRouteFromRow(cachedSessionRow(storedSessionId)) : undefined
+
+      if (busy) {
+        const describe = ownerRoute
+          ? requestGatewayForAgent<{ capabilities?: string[] }>(ownerRoute.connectionId, ownerRoute.profile, 'runtime.describe', {})
+          : requestGateway<{ capabilities?: string[] }>('runtime.describe', profile ? { profile } : {})
+
+        const selected = await resolveLiveBranch({ messages, messageId, describe, contextDrift, copy })
+
+        if (!selected) { return false }
+        clearNotifications()
+
+        return forkBranch(selected.prefix, runtimeId, storedSessionId, cwd?.trim(), profile, selected.prefix.length || undefined,
+          ownerRoute, undefined, selected.snapshot)
+      }
 
       if (messageId && storedSessionId) {
         try {
@@ -2904,7 +2893,7 @@ export function useSessionActions({
         ownerRoute
       )
     },
-    [copy, forkBranch]
+    [copy, forkBranch, requestGateway]
   )
 
   // Branch the open chat — optionally from a specific message — off its live transcript.

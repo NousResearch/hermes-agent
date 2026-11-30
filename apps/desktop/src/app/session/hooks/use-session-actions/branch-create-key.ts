@@ -1,5 +1,7 @@
 import type { SessionOwnerRoute } from '@/store/session-request-router'
 
+import { branchThroughRowId } from './branch-boundary'
+import type { LiveBranchSnapshot } from './live-branch'
 import type { BranchMessage } from './utils'
 
 interface BranchCreateKeyInput {
@@ -9,6 +11,7 @@ interface BranchCreateKeyInput {
   ownerRoute?: SessionOwnerRoute
   parentStoredId: null | string
   profile?: null | string
+  snapshot?: LiveBranchSnapshot
   sourceSessionId: null | string
 }
 
@@ -26,6 +29,7 @@ export function branchCreateKey({
   ownerRoute,
   parentStoredId,
   profile,
+  snapshot,
   sourceSessionId
 }: BranchCreateKeyInput): string {
   return JSON.stringify({
@@ -36,6 +40,8 @@ export function branchCreateKey({
     ownerProfile: ownerRoute?.profile || null,
     parentStoredId,
     profile: profile?.trim() || null,
+    snapshot,
+    through: snapshot ? branchThroughRowId(branchMessages) : undefined,
     sourceSessionId
   })
 }

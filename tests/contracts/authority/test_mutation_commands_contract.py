@@ -13,6 +13,7 @@ from persistence.conversation.sessions import NewSession
 VALID = [
     ("model", {"model": "gpt", "provider": "openai", "reasoning": "high"}, rt.ModelPick("gpt", provider="openai", reasoning="high")),
     ("branch", {"title": "b", "through_message_id": 3, "mcp_servers": {"fingerprint": "f"}}, rt.Branch(title="b", through_message_id=3, mcp_servers_fingerprint="f")),
+    ("branch", {"snapshot": "progress"}, rt.Branch(snapshot="progress")),
     ("reasoning", {"effort": None}, rt.ReasoningPick(None)),
     ("reasoning", {"effort": "XHigh"}, rt.ReasoningPick("XHigh")),
     ("workspace", {"cwd": "/w"}, rt.Workspace("/w")),
@@ -31,6 +32,7 @@ VALID = [
 INVALID = [
     ("model", {"model": " "}), ("model", {"model": "m", "reasoning": "hgih"}), ("model", {"model": "m", "extra": "x"}),
     ("branch", {"through_message_id": 0}), ("branch", {"mcp_servers": {"fingerprint": 1}}), ("reasoning", {"effort": "loud"}),
+    ("branch", {"snapshot": "progress", "through_message_id": 3}), ("branch", {"snapshot": "completed"}),
     ("workspace", {"cwd": "  "}), ("edit_policy", {"policy": "never"}), ("compress", {"keep_last": 2}), ("compress", {"preview": 1}),
     ("delete", {"x": 1}), ("import", {"sessions": {}}), ("rewind", {"target_message_id": True}), ("rename", {"title": 1}),
     ("archive", {"archived": 1}), ("sidebar", {}), ("sidebar", {"color": "red"}), ("unknown", {}), (None, {}), ("rename", ["title"]),

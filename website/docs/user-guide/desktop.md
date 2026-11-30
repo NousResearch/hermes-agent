@@ -243,6 +243,14 @@ The center of the app. You get:
 
 Async cron and delegation completions appear as collapsed timeline disclosures. Open the completion label to read the result body (including job output) as Markdown; long reports scroll within the disclosure. Task instructions and delivery envelopes are not shown as report content.
 
+#### Branch a running chat
+
+To start a separate chat from a saved message, use **Branch in new chat** on that message. To branch from the current progress instead, run `/branch` in the active Desktop chat while the turn is running. The source keeps running in its own chat; its queue, pending approvals and live tool calls are not transferred.
+
+The new chat takes a snapshot of the gateway's saved history, not what happens to be visible on screen. It can include the current prompt and fully saved tool-call batches. It leaves out incomplete tool batches, unsaved streaming text, and queued prompts, and marks an unfinished snapshot in the new chat. The new chat does not resume the source turn or rerun its tools. If the source has just started, the new chat may contain only the interruption notice and any input the gateway had already saved.
+
+An older gateway still requires the source to be idle. A gateway that cannot identify the running execution or whose transcript is changing through compaction may refuse the branch; wait for the turn to settle and try again. Regular sidebar branches still use the idle-only path.
+
 #### Status bar
 
 The bar along the bottom of the chat shows live session state and exposes quick controls without opening Settings:

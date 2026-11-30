@@ -535,6 +535,18 @@ it('never accepts another item operation as the confirmation result', async () =
   expect(screen.getByRole('button', { name: 'Recover original operation' })).toBeTruthy()
 })
 
+it('never settles a pending operation from another operation id', async () => {
+  confirmResponse = { ...completed, state: 'pending', outcome: null, settlement: 'reconciling' }
+  const original = api.getMockImplementation()!
+  api.mockImplementation((request: { path: string }) => request.path.includes('/operation') ? Promise.resolve({ ...completed, operation_id: 'another_operation', settlement: 'settled' }) : original(request))
+  setup()
+  fireEvent.click(within(await teamCard()).getByRole('button', { name: 'Install Example skill' }))
+  fireEvent.click(await screen.findByRole('checkbox'))
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm install' }))
+  await screen.findByText('invalid_response')
+  expect(screen.queryByText('installed', { selector: '[role="status"]' })).toBeNull()
+})
+
 it('leaves a prior operation recoverable after closing and reopening its card', async () => {
   confirmResponse = { ok: false, error: { code: 'outcome_unknown', message: 'Lost response' } }
   setup()

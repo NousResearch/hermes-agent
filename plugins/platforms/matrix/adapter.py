@@ -399,15 +399,9 @@ def _create_matrix_session(proxy_url: str | None):
 
 
 def _check_e2ee_deps() -> bool:
-    """True if all four E2EE deps import: olm, PgCryptoStore (also drives sqlite), asyncpg, aiosqlite.
-    Without all four, encrypted rooms fail at connect with ``No module named 'asyncpg'``.
-
-    Verifies python-olm (via mautrix.crypto.OlmMachine), the SQLite crypto store backend
-    (mautrix.crypto.store.asyncpg.PgCryptoStore — yes, the PgCryptoStore class also drives the sqlite
-    backend in mautrix 0.21), and the database drivers actually used at connect time (``asyncpg`` for the
-    underlying upgrade_table machinery, ``aiosqlite`` for the ``sqlite:///`` URL we pass to
-    ``Database.create``). See #31116.
-    """
+    """True if all four E2EE deps import: olm (via OlmMachine), PgCryptoStore (also drives the sqlite
+    backend in mautrix 0.21), asyncpg (upgrade_table machinery) and aiosqlite (the ``sqlite:///`` URL
+    passed to ``Database.create``). Without all four, encrypted rooms fail at connect (#31116)."""
     try:
         from mautrix.crypto import OlmMachine
         from mautrix.crypto.store.asyncpg import PgCryptoStore
@@ -1015,6 +1009,9 @@ class MatrixAdapter(BasePlatformAdapter):
 
     async def _connect_setup_e2ee(self, client: Any, api: Any, state_store: Any) -> bool:
         """Set up the Olm machine + crypto store. Returns False when connect must abort."""
+        if not _check_e2ee_deps():  # config.yaml e2ee_mode is invisible to the env-only deps gate
+            from pm import extras
+            await asyncio.to_thread(extras.ensure_and_bind, "matrix-e2ee", dict, {})
         if not _check_e2ee_deps():
             if self._e2ee_mode == "optional":
                 logger.warning(

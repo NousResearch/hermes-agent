@@ -180,3 +180,23 @@ def test_e2ee_off_first_start_installs_a_closure_without_python_olm(fresh_depend
     assert requested == ["matrix"]
     assert "mautrix" in _locked_closure(requested) and "python-olm" not in _locked_closure(requested)
     assert "python-olm" in _locked_closure(["matrix-e2ee"])
+
+
+@pytest.mark.parametrize(("mode", "connects"), [("optional", True), ("required", False)])
+def test_yaml_only_e2ee_mode_installs_the_e2ee_extra_at_connect(monkeypatch, mode, connects):
+    """config.yaml ``e2ee_mode`` with no env var still asks for [matrix-e2ee] before judging the crypto deps."""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    from gateway.config import PlatformConfig
+
+    monkeypatch.delenv("MATRIX_E2EE_MODE", raising=False)
+    monkeypatch.delenv("MATRIX_ENCRYPTION", raising=False)
+    adapter = matrix_adapter.MatrixAdapter(PlatformConfig(enabled=True, token="syt_test", extra={
+        "homeserver": "https://matrix.example.org", "user_id": "@bot:example.org", "e2ee_mode": mode}))
+    requested: list[str] = []
+    monkeypatch.setattr(pm_extras, "ensure_import", requested.append)
+    monkeypatch.setattr(matrix_adapter, "_check_e2ee_deps", lambda: False)
+    api = MagicMock(session=MagicMock(close=AsyncMock()))
+    assert asyncio.run(adapter._connect_setup_e2ee(MagicMock(), api, MagicMock())) is connects
+    assert requested == ["matrix-e2ee"]

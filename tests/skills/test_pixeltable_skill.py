@@ -13,6 +13,13 @@ SETUP_SH = SKILL_DIR / 'scripts' / 'setup.sh'
 MCP_REF = SKILL_DIR / 'references' / 'mcp-integration.md'
 PIPELINE_REF = SKILL_DIR / 'references' / 'multimodal-pipeline-examples.md'
 APPS_REF = SKILL_DIR / 'references' / 'apps-and-cloud.md'
+GUIDE_REFS = (
+    SKILL_DIR / 'references' / 'anti-patterns.md',
+    SKILL_DIR / 'references' / 'conventional-design.md',
+    SKILL_DIR / 'references' / 'expressions.md',
+    SKILL_DIR / 'references' / 'safe-changes.md',
+    SKILL_DIR / 'references' / 'schema-design.md',
+)
 
 
 @pytest.fixture(scope='module')
@@ -394,13 +401,76 @@ class TestApiCorrectness:
         assert 'the import fails' in apps
         assert 'pxt functions --json' in apps
         # These files do not teach the removed call forms.
-        for path in (PIPELINE_REF, MCP_REF, SETUP_SH):
+        for path in (PIPELINE_REF, MCP_REF, SETUP_SH, *GUIDE_REFS):
             text = path.read_text()
             assert 'pixeltable.iterators' not in text
             assert 'pxt.Required' not in text
+            assert 'num_computed_values' not in text
             assert 'ins_rows' not in text
             assert 'del_rows' not in text
             assert 'upd_rows' not in text
         assert 'CLIENT_OUTDATED' in apps and 'is not raised' in apps
         assert 'PXT-1429' not in skill_text
         assert 'PXT-1429' not in apps
+
+    def test_pxt_guide_is_the_release_source(self, skill_text: str) -> None:
+        assert '## Building from a spec' in skill_text
+        assert 'pxt lint app.py' in skill_text
+        assert "pixeltable[serve]>=0.7.26" in skill_text
+        assert 'Where they disagree, the guide is right.' in skill_text
+        for name in (
+            'conventional-design.md',
+            'schema-design.md',
+            'expressions.md',
+            'safe-changes.md',
+            'anti-patterns.md',
+        ):
+            assert f'references/{name}' in skill_text
+            path = SKILL_DIR / 'references' / name
+            text = path.read_text()
+            assert text.startswith('# ')
+            assert 'pxt guide' in text
+            assert '0.7.26' in text
+            assert 'python3 -m pip' in text
+            assert '\u2014' not in text
+            assert 'expressions.md#json' not in text
+        anti = (SKILL_DIR / 'references' / 'anti-patterns.md').read_text()
+        assert 'tenacity' in anti
+        assert 'NumPy' in anti
+        schema = (SKILL_DIR / 'references' / 'schema-design.md').read_text()
+        assert '`pxt guide json`' in schema
+        design = (SKILL_DIR / 'references' / 'conventional-design.md').read_text()
+        assert 'frame_iterator' in design
+        assert 'FrameIterator' not in design
+        assert 'DocumentSplitter' not in design
+        assert ">=0.7.26" in SETUP_SH.read_text()
+        self._assert_local_links_resolve()
+
+    def _assert_local_links_resolve(self) -> None:
+        link_re = re.compile(r'\[[^\]]+\]\(([^)]+)\)')
+        heading_re = re.compile(r'^(#{1,6})\s+(.*)$', re.MULTILINE)
+
+        def slug(title: str) -> str:
+            title = re.sub(r'`([^`]*)`', r'\1', title).lower().strip()
+            title = re.sub(r'[^\w\s-]', '', title)
+            return re.sub(r'\s+', '-', title)
+
+        def anchors(path: Path) -> set[str]:
+            seen: dict[str, int] = {}
+            found: set[str] = set()
+            for match in heading_re.finditer(path.read_text()):
+                base = slug(match.group(2))
+                count = seen.get(base, 0)
+                seen[base] = count + 1
+                found.add(base if count == 0 else f'{base}-{count}')
+            return found
+
+        for path in SKILL_DIR.rglob('*.md'):
+            for href in link_re.findall(path.read_text()):
+                if href.startswith(('http://', 'https://', 'mailto:')):
+                    continue
+                target, _, anchor = href.partition('#')
+                dest = path if not target else (path.parent / target).resolve()
+                assert dest.exists(), f'{path.name} links to missing {href}'
+                if anchor:
+                    assert anchor in anchors(dest), f'{path.name} dangling anchor {href}'

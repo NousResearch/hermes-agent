@@ -21,7 +21,7 @@ echo ""
 echo "--- Installing Pixeltable ---"
 python3 -m pip install --quiet pixeltable
 echo "Installed pixeltable"
-echo "For HTTP serving, also run: python3 -m pip install 'pixeltable[serve]'"
+echo "For HTTP serving, pxt guide, and pxt lint, also run: python3 -m pip install 'pixeltable[serve]>=0.7.26'"
 
 echo ""
 echo "--- Verifying import ---"

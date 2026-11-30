@@ -1,7 +1,7 @@
 ---
 name: pixeltable
 description: Multimodal data tables with auto-computed AI columns.
-version: 1.3.2
+version: 1.4.0
 author: Pierre Brunelle (@pierrebrunelle), Pixeltable (pixeltable.com)
 license: Apache-2.0
 platforms: [linux, macos]
@@ -24,6 +24,8 @@ Two ways to use it:
 - **Notebook or REPL.** `pxt.create_table()`, `add_computed_column()`, and `add_embedding_index()`, run through `terminal`. Use this for one-off pipelines. The procedures below use this form.
 
 Do not import LangChain, LlamaIndex, Haystack, or LangGraph for chunking, search, or tool calling. Do not keep the working set in pandas (`.collect().to_pandas()` is export only). Do not loop over rows calling a model. Insert a row and let the computed columns run.
+
+How this installed release behaves (flags, defaults, errors, known issues) is `pxt guide`, which needs Pixeltable 0.7.26 or newer. This skill keeps the judgment that holds across releases. Where they disagree, the guide is right. `pxt guide` lists the areas. `pxt guide tables` prints one. `pxt guide --path` prints the guide directory.
 
 ## When to Use
 
@@ -48,8 +50,10 @@ python3 -m pip install pixeltable
 HTTP serving needs the extra:
 
 ```bash
-python3 -m pip install 'pixeltable[serve]'
+python3 -m pip install 'pixeltable[serve]>=0.7.26'
 ```
+
+`pxt guide` and `pxt lint` need that version. Where `pxt guide` is not a command, run the same install with `-U`.
 
 Confirm the same interpreter:
 
@@ -95,16 +99,17 @@ print(t.collect())
 **Application path.** From the project directory, with `terminal`:
 
 ```bash
-python3 -m pip install 'pixeltable[serve]'
+python3 -m pip install 'pixeltable[serve]>=0.7.26'
 pxt init
 pxt service example --out app.py
 pxt schema check app.py
+pxt lint app.py
 pxt schema update app.py my_app
 pxt service update app.py my_app -f
 pxt service list
 ```
 
-`my_app` is a catalog directory, not a folder on disk. Without a TTY, a pending `pxt service update` exits 3 unless given `-f`. `pxt service list` prints the URL; do not assume port 8000. `pxt service run` is a foreground container entrypoint, not the command to start a service. After a later schema change, routes answer 409 until `pxt service update ... -f` again. Full flags, Cloud, secrets, and retries: `references/apps-and-cloud.md`.
+`my_app` is a catalog directory, not a folder on disk. `pxt lint` reviews `app.py` against `pxt guide review`. Allow 10 minutes, and fix its findings before the first table in the user's catalog. The phases are below. Without a TTY, a pending `pxt service update` exits 3 unless given `-f`. `pxt service list` prints the URL; do not assume port 8000. `pxt service run` is a foreground container entrypoint, not the command to start a service. After a later schema change, routes answer 409 until `pxt service update ... -f` again. Full flags, Cloud, secrets, and retries: `references/apps-and-cloud.md`. Where that file and `pxt guide` disagree, the guide is right.
 
 ## Quick Reference
 
@@ -127,6 +132,8 @@ pxt service list
 | Read one version | `pxt.get_table('my_app.products:1')` |
 | Named snapshot | `pxt.create_snapshot('my_app.baseline', t, if_exists='ignore')` |
 | Apply an app | `pxt schema update app.py my_app` then `pxt service update app.py my_app -f` |
+| Lint before the first table | `pxt schema check app.py` then `pxt lint app.py` |
+| Read release behavior | `pxt guide` or `pxt guide tables` |
 | Bind models in a process | `app.TableModel.bind_all('my_app')` |
 | List built-in functions | `pxt.list_functions()` or `pxt functions` |
 | Update rows by primary key | `t.batch_update([{'id': 1, 'score': 2.0}], if_not_exists='ignore')` |
@@ -136,6 +143,21 @@ Column types: `pxt.String`, `pxt.Int`, `pxt.Float`, `pxt.Bool`, `pxt.Timestamp`,
 **ResultSet.** `.collect()` returns a `ResultSet`. `print(results)` shows a table. `for row in results` yields a dict per row. `results[i]` is that dict, `results['col']` is a list, `results[i, 'col']` is one value. `.to_pandas()` exports. Do not call `.iterrows()`, `.to_string()`, or `results[i][1]`.
 
 Call `.where()` once. A second `.where()` raises. Combine predicates with `&` and `|`.
+
+## Building from a spec
+
+Work through these phases in order. Each phase ends with a check. Start the next one only when it passes. Run the commands with `terminal`.
+
+1. **Separate requirements from the proposed design.** Meet the outcomes, the input files, the API and report contracts, and the acceptance scenarios exactly. The spec's tables, columns, workers, queues, status columns, cron jobs, and metrics tables are a conventional design. Translate them with `references/conventional-design.md`. Do not copy them. A slow step behind an HTTP request is a route with `background=True`, and its job URL is the status to poll. Keep a list of departures for the report.
+2. **Look at the data before you create a table.** Read the sample files with plain Python: types, nulls, time zones, formats, duplicates. Do not load them into the project's tables yet.
+3. **Design the schema in `app.py`.** Entities, primary keys, types, nullability, and whether each value is stored, computed from its row, or queried across rows: `references/schema-design.md`. An aggregate per base row over a view goes in a second table keyed like the base, with a `@pxt.query` column. Run `pxt guide AREA` before writing each part.
+4. **Write derived values as expressions.** A UDF is for one step that has no expression form: `references/expressions.md`. Before writing one, run `pxt functions --search <task>` and `pxt functions --on <Type>`. Python's own operations do not work on a column: no f-strings, `str()`, `is None`, `and`, `or`, or `not`.
+5. **Get the design clean before any table exists.** Run `pxt schema check app.py`, then `pxt lint` on `app.py` and the load scripts. Allow 10 minutes. Repeat until it reports no findings, or a remaining finding does not work in this release (say what you tried). A finding stands even when the spec describes that design. Until this passes, try a call with `pxt.eval_udf()`, or tables in a scratch directory (`pxt schema update app.py my_app_dev`) that you drop. Insert a few rows there, never the full data.
+6. **Create the tables and load a small sample.** Run `pxt schema update app.py my_app` and insert a few rows. Check `pxt errors`, and compare a few results with an independent calculation. Fix key, type, and nullability mistakes now.
+7. **Load everything, serve it, and run the acceptance scenarios.** Run each report, query, and request in the spec, and check the results against the data.
+8. **Report.** What you built, each departure from the spec's design and why, each declined lint finding and why, what does not work yet, and Pixeltable gaps (`pxt feedback` in Pitfalls).
+
+Changing a project that already has data: show the plan and ask before you drop, revert, pass `--allow-destructive`, or add or recompute a paid model column on existing rows (`references/safe-changes.md`). Edit the files, run `pxt lint`, then `pxt schema diff app.py my_app`. Additive changes apply directly. Follow that file for a DESTRUCTIVE or UNSUPPORTED change, and ask first.
 
 ## Procedure
 
@@ -289,6 +311,7 @@ Cloud sign-in, secrets, and the hosted wait: `references/apps-and-cloud.md`. Ask
 - **Provider retries.** OpenAI, Anthropic, and Gemini retry rate-limit failures up to 10 times. Other providers retry up to 3 times, paced by `rate_limit` (600 requests a minute when unset). HTTP 429, 503, 408, and 504, plus connection errors and timeouts, are retried, and `Retry-After` is honored. Do not wrap the call in `tenacity` or another client. A cell that still fails is listed by `pxt errors PATH`.
 - **`next:` lines.** Since Pixeltable 0.7.20, a command refused for want of `-f` or `--allow-destructive` exits 3 and ends with `next: <command>  # <what it does>`. Run that command when it does what the user asked. Ask first when it drops data, stops or restarts what others call, or recomputes rows the user did not mention. `pxt errors PATH` prints a `next:` line for each recomputable failed column. A snapshot column never changes, so it names no recompute. A hosted wait stopped with SIGTERM exits 143, and Ctrl-C exits 130 (0.7.22+). Both print a `next:` line (`pxt db status ...` for a database change, `pxt service list ...` for a service) and the change continues in Cloud. Run that line.
 - **Gaps.** When Pixeltable cannot do what the task needs, or you work around it, show the user `pxt feedback --kind gap '<what was needed, what you tried, what happened>'`. That prints a preview and sends nothing. Add `--send` only after they agree. Single quotes keep the shell from running a command or expanding a variable in the text. Use placeholder data. Never put customer names, hosts, paths, or secrets in the text.
+- **Files are not the store.** Embeddings, caches, and progress markers that the app reads back belong in a table, an embedding index, or a stored computed column. JSON, pickle, and NumPy files are exports. Do not wrap a provider call in `tenacity` or a second client. Provider calls retry on their own (`pxt guide providers`).
 - **First import is slow.** The first `import pixeltable` prepares PostgreSQL. Later imports are faster.
 - **Wrong interpreter.** `python3 -c "import pixeltable"` must succeed in the interpreter you will keep using.
 - **Versions.** `t.history()` lists versions. `pxt.get_table('my_app.products:1')` reads that version and does not take writes. `pxt.create_snapshot('my_app.baseline', t, if_exists='ignore')` stores a named frozen copy. `t.revert()` and `pxt revert` drop the latest version permanently. Revert cannot pass version 0, and it refuses while a snapshot still references the current version. Run `pxt history` first.
@@ -336,7 +359,13 @@ print('Pixeltable verification passed')
 
 | Need | File |
 |---|---|
+| Turn a spec's workers, queues, and status columns into tables | `references/conventional-design.md` |
+| Keys, types, nullability, references, history | `references/schema-design.md` |
+| Expressions, and when to write a UDF | `references/expressions.md` |
+| Drops, recomputes, schema changes on a project with data | `references/safe-changes.md` |
+| Wrong stack | `references/anti-patterns.md` |
 | CLI, Cloud sign-in, secrets, hosted wait, retries, API traps | `references/apps-and-cloud.md` |
+| How this release behaves in one area | `pxt guide` (tables, expressions, queries, views, indexes, udfs, json, providers, serving, cli, cloud) |
 | Versions, snapshots, time travel | `references/apps-and-cloud.md` |
 | Hermes MCP config and tool names | `references/mcp-integration.md` |
 | Notebook recipes (audio, chained summary) | `references/multimodal-pipeline-examples.md` |

@@ -2,15 +2,18 @@
 
 Hermes runs these commands with `terminal`. Install with `python3 -m pip`, not a bare `pip`, so the interpreter matches the one that imports Pixeltable. Python 3.11 or newer. Official CLI reference: https://docs.pixeltable.com/platform/cli
 
+Release-specific flags, exit codes, error codes, and known issues also live in `pxt guide` (areas: `cli`, `cloud`, `providers`, `serving`, `tables`). `pxt guide` and `pxt lint` need Pixeltable 0.7.26 or newer. Where this file and the installed guide disagree, the guide is right. Build from a spec in the phases in `SKILL.md`.
+
 There is no `pxt serve`, `pxt deploy`, `pxt app`, or `pxt db create`. `pxt db update` creates a hosted database. Do not write a `[tool.pixeltable.service]` table. Hosted service size is `[pixeltable.database.services.'<path>']` in `pixeltable.toml`, or `[tool.pixeltable.database.services.'<path>']` in `pyproject.toml`.
 
 ## Application contract
 
 ```bash
-python3 -m pip install 'pixeltable[serve]'
+python3 -m pip install 'pixeltable[serve]>=0.7.26'
 pxt init
 pxt service example --out app.py
 pxt schema check app.py
+pxt lint app.py
 pxt schema update app.py my_app
 pxt service update app.py my_app -f
 pxt service list

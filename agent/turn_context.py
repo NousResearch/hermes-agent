@@ -616,9 +616,9 @@ def _refresh_mcp_tools_between_turns(agent: Any) -> None:
             from tools.connectors.mcp import adopt_late_connections
             adopt_late_connections(agent)
         # Import-cost gate: MCP tools are only registered by code that already imported
-        # ``tools.mcp_tool`` (~0.4s); not in sys.modules => nothing to do.
-        if not getattr(agent, "_skip_mcp_refresh", False) and "tools.mcp_tool" in sys.modules:
-            from tools.mcp_tool_discovery import has_registered_mcp_tools
+        # ``tools.mcp.client`` (~0.4s); not in sys.modules => nothing to do.
+        if not getattr(agent, "_skip_mcp_refresh", False) and "tools.mcp.client" in sys.modules:
+            from tools.mcp.discovery import has_registered_mcp_tools
             from tools.mcp_tool_agent import refresh_agent_mcp_tools
             if has_registered_mcp_tools():
                 refresh_agent_mcp_tools(agent, quiet_mode=True, preserve_prefix=True)
@@ -1307,7 +1307,7 @@ def build_turn_context(
     agent._persist_user_message_idx = current_turn_user_idx
 
     agent._user_turn_count += 1
-    # cache_ttl auto: a person's chat moves from 5m to 1h once this message ends its first pause past 5m.
+    # cache_ttl auto: a person's chat moves from 5m to 1h once this message finds its 5m entry expired.
     maybe_upgrade_cache_tier(agent)
     # Turn-initiator state for per-request provider headers: the first API call of this
     # user turn is user-initiated; tool-loop follow-ups are agent-initiated.
@@ -1337,7 +1337,7 @@ def build_turn_context(
     # Bot Mode DM tool — injected ONLY into a bot's canonical "Bot Chat" session (same
     # gate as the protocol section); gate is session-stable, so cache-safe.
     try:
-        from tools.bot_mode_dm import ensure_message_agent_tool
+        from tools.message_agent_tool import ensure_message_agent_tool
 
         ensure_message_agent_tool(agent)
     except Exception:

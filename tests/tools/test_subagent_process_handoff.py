@@ -13,7 +13,8 @@ import weakref
 import pytest
 
 from tools.delegate_tool import _register_subagent, _unregister_subagent
-from tools.process_registry import ProcessRegistry, process_registry, _handle_process
+from tools.process_manage_tool import _handle_process
+from tools.process_registry import ProcessRegistry, process_registry
 from tools.process_registry_notifications import _process_accounting_lines, format_process_notification
 
 

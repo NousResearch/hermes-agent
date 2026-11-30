@@ -20,7 +20,7 @@ from types import SimpleNamespace
 import pytest
 
 from tools import bot_relay
-from tools.bot_mode_dm import (
+from tools.message_agent_tool import (
     MESSAGE_AGENT_TOOL_NAME,
     ensure_message_agent_tool,
     message_agent_tool,

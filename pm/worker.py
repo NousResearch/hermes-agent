@@ -1,4 +1,9 @@
-"""One stdlib JSON-line PM request per isolated process."""
+"""Stdlib JSON-line PM requests, served one at a time by an isolated process.
+
+A worker serves one request, or every request of a client's :func:`pm.client.one_worker` block in
+turn: each request carries its own context (and, when shared, its own environment), so it runs as
+it would in a worker of its own.
+"""
 from __future__ import annotations
 
 import json
@@ -19,8 +24,9 @@ def _read_controls(messages, pause, fd):
             while b"\n" in pending:
                 line, pending = pending.split(b"\n", 1)
                 message = json.loads(line)
-                if request_id is None:
+                if "operation" in message:  # the next request: the client sends one once the last one answered
                     request_id = message["id"]
+                    pause.clear()
                 if message["id"] != request_id:
                     raise ValueError("unexpected PM control request id")
                 if message.get("cancel"):
@@ -35,39 +41,16 @@ def _read_controls(messages, pause, fd):
         messages.put(None)
 
 
-def main():
-    import truststore
-
-    truststore.inject_into_ssl()
-    # Capture the protocol FD before redirecting even native/subprocess stdout.
-    wire = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", buffering=1)
-    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    # A pending read on inherited control stdin can block child Python startup
-    # on Windows. Keep the protocol private and give every ordinary child EOF.
-    controls = os.dup(0)
-    os.set_inheritable(controls, False)
-    with open(os.devnull, "rb") as null:
-        os.dup2(null.fileno(), 0)
-    messages = queue.Queue()
-    pause = threading.Event()
-    threading.Thread(target=_read_controls, args=(messages, pause, controls), daemon=True).start()
-
-    def receive():
-        message = messages.get()
-        if message is None:
-            raise RuntimeError("PM client disconnected")
-        if isinstance(message, Exception):
-            raise message
-        return message
-
-    request = receive()
+def _serve(request, receive, wire, pause):
+    """Run one *request* and write its result line."""
     from pm import paths, plugin_inputs, receipt
     from pm.package import InstallError
     from pm.registry import load_package_definitions
-    from pm.runtime import lease_current_runtime
     from pm.worker_operations import OPERATIONS
-    lease_current_runtime()
+
+    if "environment" in request:  # a shared worker: this request's environment, not the first one's
+        os.environ.clear()
+        os.environ.update(request["environment"])
     context = request["context"]
     paths.repo_root = lambda: Path(context["repo"])
     paths.lockfile_path = lambda: Path(context["lockfile"])
@@ -87,6 +70,8 @@ def main():
         call += 1
         send({"type": "callback", "callback": name, "call": call, "args": args})
         reply = receive()
+        if reply is None:
+            raise RuntimeError("PM client disconnected")
         if reply["id"] != request["id"] or reply["call"] != call:
             raise RuntimeError("unexpected PM callback response")
         if "error" in reply:
@@ -112,13 +97,51 @@ def main():
             if isinstance(result, Path):
                 result = str(result)
             response = {"result": result}
-        except BaseException as exc:
+        except BaseException as exc:  # health: allow BLE001 -- every failure is this request's answer on the wire; the client re-raises it
             error = {"type": type(exc).__name__, "message": str(exc)}
             if isinstance(exc, InstallError):
                 error.update(package=exc.package, cause=exc.cause, remedy=exc.remedy)
             response = {"error": error}
         response["receipt"] = receipt.last_completed()
     send({"type": "result", **response})
+
+
+def main():
+    import truststore
+
+    truststore.inject_into_ssl()
+    # Capture the protocol FD before redirecting even native/subprocess stdout.
+    wire = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", buffering=1)
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    # A pending read on inherited control stdin can block child Python startup
+    # on Windows. Keep the protocol private and give every ordinary child EOF.
+    controls = os.dup(0)
+    os.set_inheritable(controls, False)
+    with open(os.devnull, "rb") as null:
+        os.dup2(null.fileno(), 0)
+    messages = queue.Queue()
+    pause = threading.Event()
+    threading.Thread(target=_read_controls, args=(messages, pause, controls), daemon=True).start()
+
+    def receive():
+        message = messages.get()
+        if isinstance(message, Exception):
+            raise message
+        return message
+
+    request = receive()
+    if request is None:
+        raise RuntimeError("PM client disconnected")
+    from pm.runtime import lease_current_runtime
+    lease_current_runtime()
+    while True:
+        _serve(request, receive, wire, pause)
+        if "environment" not in request:
+            return  # a worker of its own: done once answered, whatever the client does with the pipe
+        request = receive()  # a shared worker (pm.client.one_worker) serves the next request
+        if request is None:
+            return  # the client closed the pipe after its last request
 
 
 if __name__ == "__main__":

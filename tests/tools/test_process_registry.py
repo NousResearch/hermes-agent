@@ -12,6 +12,7 @@ import time
 import pytest
 from unittest.mock import MagicMock, patch
 
+from tools import process_manage_tool
 from tools.environments.local_env_policy import _HERMES_PROVIDER_ENV_FORCE_PREFIX
 from tools.process_registry import (
     ProcessRegistry,
@@ -1289,8 +1290,7 @@ class TestKillProcess:
 
 class TestProcessToolHandler:
     def test_unknown_action(self):
-        from tools.process_registry import _handle_process
-        result = json.loads(_handle_process({"action": "unknown_action"}))
+        result = json.loads(process_manage_tool._handle_process({"action": "unknown_action"}))
         assert "error" in result
 
 
@@ -1761,7 +1761,6 @@ class TestHandleProcessRedaction:
     def _setup(self, monkeypatch, command, output):
         import agent.redact as _r
         monkeypatch.setattr(_r, "_REDACT_ENABLED", True)
-        from tools import process_registry as pr
         reg = ProcessRegistry()
         sess = _make_session(sid="proc_redact1", command=command)
         sess.output_buffer = output
@@ -1770,24 +1769,25 @@ class TestHandleProcessRedaction:
         reg._running.clear()
         reg._finished[sess.id] = sess
         reg._running[sess.id] = sess
-        monkeypatch.setattr(pr, "process_registry", reg)
-        return pr, sess
+        monkeypatch.setattr("tools.process_registry.process_registry", reg)
+        monkeypatch.setattr(process_manage_tool, "process_registry", reg)
+        return process_manage_tool, sess
 
     def test_log_redacts_env_dump_opaque_token(self, monkeypatch):
-        pr, sess = self._setup(
+        tool, sess = self._setup(
             monkeypatch, "printenv",
             "MY_SERVICE_TOKEN=abc123randomopaquetokenvalue999\nHOME=/home/u",
         )
-        out = json.loads(pr._handle_process({"action": "log", "session_id": sess.id}))
+        out = json.loads(tool._handle_process({"action": "log", "session_id": sess.id}))
         assert "abc123randomopaquetokenvalue999" not in out["output"]
         assert "HOME=/home/u" in out["output"]
 
     def test_poll_redacts_prefix_key(self, monkeypatch):
-        pr, sess = self._setup(
+        tool, sess = self._setup(
             monkeypatch, "python app.py",
             "leaked OPENAI_API_KEY sk-proj-abc123def456ghi789jkl012 here",
         )
-        out = json.loads(pr._handle_process({"action": "poll", "session_id": sess.id}))
+        out = json.loads(tool._handle_process({"action": "poll", "session_id": sess.id}))
         assert "abc123def456" not in out["output_preview"]
 
     def test_list_redacts_command_and_output(self, monkeypatch):
@@ -1797,11 +1797,11 @@ class TestHandleProcessRedaction:
         ``output_preview[-200:]`` with no redaction wrap, leaking inline
         secrets (unlike poll/log/wait/kill).
         """
-        pr, _sess = self._setup(
+        tool, _sess = self._setup(
             monkeypatch, "curl -H 'Authorization: Bearer sk-abc123def456ghi789jkl012345'",
             "opaque token sk-proj-AAAABBBBCCCCDDDDEEEEFFFFGGGG output",
         )
-        out = json.loads(pr._handle_process({"action": "list"}))
+        out = json.loads(tool._handle_process({"action": "list"}))
         assert len(out["processes"]) >= 1
         entry = out["processes"][0]
         assert "sk-abc123def456ghi789jkl012345" not in entry["command"]
@@ -1811,15 +1811,15 @@ class TestHandleProcessRedaction:
     def test_disabled_passes_through(self, monkeypatch):
         import agent.redact as _r
         monkeypatch.setattr(_r, "_REDACT_ENABLED", False)
-        from tools import process_registry as pr
         reg = ProcessRegistry()
         sess = _make_session(sid="proc_redact2", command="printenv")
         sess.output_buffer = "CUSTOM_TOKEN=zzzopaque1234567890abcdef"
         sess.exited = True
         sess.exit_code = 0
         reg._running[sess.id] = sess
-        monkeypatch.setattr(pr, "process_registry", reg)
-        out = json.loads(pr._handle_process({"action": "log", "session_id": sess.id}))
+        monkeypatch.setattr("tools.process_registry.process_registry", reg)
+        monkeypatch.setattr(process_manage_tool, "process_registry", reg)
+        out = json.loads(process_manage_tool._handle_process({"action": "log", "session_id": sess.id}))
         assert "zzzopaque1234567890abcdef" in out["output"]
 
 
@@ -1832,15 +1832,15 @@ class TestHandleProcessTransformHook:
         import agent.redact as _r
         monkeypatch.setattr(_r, "_REDACT_ENABLED", True)
         monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", hook)
-        from tools import process_registry as pr
         reg = ProcessRegistry()
         sess = _make_session(sid="proc_xform1", command="python app.py")
         sess.owner_task_id, sess.output_buffer = "task-bg", output  # owner = the caller (#108413)
         sess.exited = True
         sess.exit_code = 3
         reg._running[sess.id] = sess
-        monkeypatch.setattr(pr, "process_registry", reg)
-        return pr, sess
+        monkeypatch.setattr("tools.process_registry.process_registry", reg)
+        monkeypatch.setattr(process_manage_tool, "process_registry", reg)
+        return process_manage_tool, sess
 
     def test_poll_wait_log_kill_results_are_transformed(self, monkeypatch):
         seen = []
@@ -1849,9 +1849,9 @@ class TestHandleProcessTransformHook:
             seen.append((hook_name, kw.get("command"), kw.get("returncode"), kw.get("task_id")))
             return ["REWRITTEN:" + kw["output"]] if hook_name == "transform_terminal_output" else []
 
-        pr, sess = self._setup(monkeypatch, "raw line\n", hook=hook)
+        tool, sess = self._setup(monkeypatch, "raw line\n", hook=hook)
         for action, key in (("poll", "output_preview"), ("log", "output"), ("wait", "output"), ("kill", "output")):
-            out = json.loads(pr._handle_process({"action": action, "session_id": sess.id}, task_id="task-bg"))
+            out = json.loads(tool._handle_process({"action": action, "session_id": sess.id}, task_id="task-bg"))
             assert out[key].startswith("REWRITTEN:raw line"), (action, out)
         assert [s for s in seen if s[0] == "transform_terminal_output"]
         # The hook sees the command, the recorded exit code (None while running) and the process
@@ -1861,11 +1861,11 @@ class TestHandleProcessTransformHook:
 
     def test_hook_replacement_is_still_redacted(self, monkeypatch):
         secret = "sk-proj-abc123def456ghi789jkl012mno345"
-        pr, sess = self._setup(
+        tool, sess = self._setup(
             monkeypatch, "plain output",
             hook=lambda hook_name, **kw: [f"OPENAI_API_KEY={secret}"] if hook_name == "transform_terminal_output" else [],
         )
-        out = json.loads(pr._handle_process({"action": "log", "session_id": sess.id}))
+        out = json.loads(tool._handle_process({"action": "log", "session_id": sess.id}))
         assert secret not in out["output"]
         assert "OPENAI_API_KEY=" in out["output"]
 

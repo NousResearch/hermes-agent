@@ -685,7 +685,7 @@ class TestCheckWebApiKey:
         gate: the bundled web-xai plugin's provider can serve it when loaded,
         and a stored selection is returned as-is by _get_backend either way."""
         with patch("tools.web_tools._load_web_config", return_value={"backend": "xai"}), \
-             patch("tools.xai_http.has_xai_credentials", return_value=True):
+             patch("hermes_cli.auth_xai.has_xai_credentials", return_value=True):
             from tools.web_tools import check_web_api_key
             assert check_web_api_key() is True
 

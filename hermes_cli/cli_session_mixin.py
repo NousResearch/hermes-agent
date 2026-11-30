@@ -312,7 +312,7 @@ class CLISessionMixin:
 
     def _show_session_status(self):
         """Show gateway-style status for the current CLI session."""
-        from hermes_cli.status_report import build_status_fields, status_lines
+        from hermes_cli.status_report import build_status_fields, egress_status_lines, status_lines
         session_meta = {}
         if self._session_db:
             with contextlib.suppress(Exception):
@@ -370,6 +370,7 @@ class CLISessionMixin:
             if value:
                 lines.append(t("cli.shared.label_value", label=label, value=value))
         lines.extend(status_lines(fields, "created", "last_activity", "tokens", "agent_running"))
+        lines.extend(egress_status_lines())
         self._console_print("\n".join(lines), highlight=False, markup=False)
 
     def _list_recent_sessions(self, limit: int = 10) -> list[dict[str, Any]]:
@@ -594,11 +595,11 @@ class CLISessionMixin:
         self.session_start = datetime.now()
         # The gateway's new session; getattr: tests drive new_session unbound (main's mint then).
         self.session_id = getattr(self, "_new_session_id", lambda now: new_session_id(now))(self.session_start)
-        # getattr: tests drive new_session unbound against a SimpleNamespace stand-in.
-        getattr(self, "_write_terminal_breadcrumb", lambda: None)()
         self.conversation_history = []
         self._pending_title = None
         self._resumed = False
+        # getattr: tests drive new_session unbound against a SimpleNamespace stand-in.
+        getattr(self, "_write_terminal_breadcrumb", lambda: None)()
         # An explicit -m/--model was for the previous session only.
         self._explicit_model_override = False
         # Session-scoped overrides (/model --session, /fast, one-turn restores) don't carry over.
@@ -639,6 +640,8 @@ class CLISessionMixin:
                     self.agent._session_db_created = True
                 if title:
                     title = _apply_new_session_title(self, title)
+                    if title:
+                        getattr(self, "_sync_program_resume", lambda: None)()
             # Tell memory providers the session_id rotated (reset=True flushes per-session
             # state) BEFORE the plugin on_session_reset hook. With old history, end-of-session
             # extraction and this switch are queued as ONE task on the serialized worker —
@@ -909,6 +912,10 @@ class CLISessionMixin:
             from hermes_cli.terminal_breadcrumbs import write_breadcrumb
 
             write_breadcrumb(self.session_id)
+        sync_resume = getattr(self, "_sync_program_resume", None)
+        if callable(sync_resume):
+            with contextlib.suppress(Exception):
+                sync_resume()
 
     def _title_session_id(self) -> str:
         """The row holding this conversation's title: its compression tip. A gateway-backed CLI keeps

@@ -830,3 +830,28 @@ class TestTerminalMessageErrors:
         assert claimed == []
         assert _row("ob-terminal-1")["state"] == "abandoned"
 
+    @pytest.mark.asyncio
+    async def test_finalize_final_obligation_skips_timer_on_terminal_error(self):
+        from types import SimpleNamespace
+        from gateway.platforms.base_delivery_ledger import finalize_final_obligation
+
+        _record("ob-terminal-final", content="answer")
+        schedule = MagicMock()
+        redeliver = AsyncMock()
+        adapter = SimpleNamespace(
+            gateway_runner=SimpleNamespace(
+                _schedule_flood_redelivery=schedule,
+                _redeliver_failed_obligations_for_platform=redeliver,
+            ),
+            _final_delivery_adapter=lambda _source: None,
+        )
+        delivery_adapter = SimpleNamespace(_owner_profile="default")
+        adapter._final_delivery_adapter = lambda _source: delivery_adapter
+        event = SimpleNamespace(source=SimpleNamespace(platform="qqbot"))
+        result = SimpleNamespace(success=False, error="QQ Bot API error [400]: msgid已经过期,不能回复")
+
+        await finalize_final_obligation(adapter, "ob-terminal-final", result, event, delivery_adapter)
+
+        assert _row("ob-terminal-final")["state"] == "failed"
+        schedule.assert_not_called()
+        redeliver.assert_not_awaited()

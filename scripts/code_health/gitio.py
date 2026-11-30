@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import subprocess
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from hermes_agent.compat.paths import PathMoves, moves_from_source
 
@@ -107,6 +107,21 @@ def tree_moves(repo: Path, tree: str | None) -> dict[str, str]:
     return moves_from_source(read_file(repo, tree, MOVES_FILE))
 
 
+def _module(path: str) -> str:
+    return path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+
+
+def module_moves(repo: Path, tree: str | None, changes: list[Change]) -> dict[str, str]:
+    """Old module name -> current name: every Python file ``changes`` renames, then ``tree``'s ``MOVES``.
+
+    Most moved modules get no ``MOVES`` key, and a line that only names one by its new name is still the
+    base's line. A root-level module is left out: its bare name is also an ordinary word in code.
+    """
+    renames = {_module(c.old): _module(c.new) for c in changes
+               if c.status == "R" and c.old and c.new and c.old.endswith(".py") and "/" in c.new.removesuffix("/__init__.py")}
+    return renames | tree_moves(repo, tree)
+
+
 def _pair_moves(changes: list[Change], original, base_files: set[str]) -> list[Change]:
     """Pair each new file with the base file the head's ``MOVES`` says it was.
 
@@ -173,6 +188,18 @@ def tracked_files(repo: Path, tree: str | None) -> list[str]:
     if tree is None:
         return [p for p in git(repo, "ls-files", "-z").split("\0") if p]
     return [p for p in git(repo, "ls-tree", "-r", "--name-only", "-z", tree).split("\0") if p]
+
+
+def first_party_names(repo: Path, tree: str | None) -> frozenset[str]:
+    """Top-level import names a tree ships: ``NAME/__init__.py`` or ``NAME.py`` at its root."""
+    names = set()
+    for path in tracked_files(repo, tree):
+        parts = PurePosixPath(path).parts
+        if len(parts) == 1 and path.endswith(".py"):
+            names.add(path[:-3])
+        elif len(parts) == 2 and parts[1] == "__init__.py":
+            names.add(parts[0])
+    return frozenset(names)
 
 
 def known_env_names(repo: Path, tree: str | None) -> set[str]:

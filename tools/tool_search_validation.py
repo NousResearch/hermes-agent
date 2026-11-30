@@ -54,6 +54,18 @@ def _schema_has_external_ref(node: Any) -> bool:
         if key not in _SCHEMA_LITERAL_KEYS)
 
 
+_NUMBER_LIMITS = frozenset({"maximum", "exclusiveMaximum", "minimum", "exclusiveMinimum"})
+
+
+def _handler_applies_the_limit(error: Any) -> bool:
+    """True for a number past its limit or a list longer than its limit. A direct call sends
+    such a value to the built-in handler, which cuts or refuses it; a call through the bridge
+    gets the same outcome. A list whose length is fixed (``minItems == maxItems``) is a shape."""
+    if error.validator in _NUMBER_LIMITS:
+        return True
+    return error.validator == "maxItems" and error.schema.get("minItems") != error.schema.get("maxItems")
+
+
 def _validation_path(error: Any) -> str:
     """Format a jsonschema error path as a compact argument path."""
     path = "arguments"
@@ -75,7 +87,8 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
     """Validate ``tool_call`` arguments against the deferred tool's schema. Models invoke
     deferred tools "blind" (schema unseen) and omit required args; without this, the opaque
     downstream failure makes cheap models loop. Required-field probe first, then the same
-    schema-guided coercion normal dispatch applies, then jsonschema on the repaired copy.
+    schema-guided coercion normal dispatch applies, then jsonschema on the repaired copy
+    (a built-in tool's number and list-size limits stay with its handler).
     Missing/malformed schemas, no validator, and external refs all fail OPEN. Returns a JSON
     error string when invalid, ``None`` when the call should dispatch.
 
@@ -121,7 +134,11 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
             return None
         validator_cls = validator_for(validation_schema)
         validator_cls.check_schema(validation_schema)
-        validation_error = best_match(validator_cls(validation_schema).iter_errors(candidate_args))
+        errors = validator_cls(validation_schema).iter_errors(candidate_args)
+        entry = _registry.get_entry(name)
+        if entry is not None and _registry.is_builtin(entry):
+            errors = (error for error in errors if not _handler_applies_the_limit(error))
+        validation_error = best_match(errors)
         if validation_error is None:
             return None
         path = _validation_path(validation_error)

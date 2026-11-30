@@ -131,6 +131,22 @@ def _stepped_rollback_journal_copy(conn: sqlite3.Connection, backup_conn: sqlite
     conn.backup(backup_conn, pages=-1, progress=check_busy, sleep=_ROLLBACK_BUSY_SLEEP_SECONDS)
 
 
+def _wal_copy_until_deadline(conn: sqlite3.Connection, backup_conn: sqlite3.Connection, check_busy) -> None:
+    """One-step backup, restarted while the source reports an extended busy code. sqlite3's backup loop
+    retries only plain SQLITE_BUSY/LOCKED; SQLITE_BUSY_RECOVERY (another connection rebuilding the
+    WAL index) ends it as an error, though the source is readable a moment later."""
+    while True:
+        try:
+            conn.backup(backup_conn, pages=-1, progress=check_busy, sleep=0.1)
+            return
+        except sqlite3.OperationalError as exc:
+            code = getattr(exc, "sqlite_errorcode", 0)
+            if code & 0xFF not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            check_busy(code, 0, 0)  # raises once the source has been busy past the deadline
+            time.sleep(0.1)
+
+
 class _OffThreadCopy:
     """One long sqlite3 call run off the main thread. Python runs signal handlers only on the main
     thread and only between bytecodes, so a one-step backup (a single C ``sqlite3_backup_step``,
@@ -192,7 +208,8 @@ def _safe_copy_db(src: Path, dst: Path, *, timeout_seconds: float = 10.0) -> boo
         def _check_backup_progress(status: int, _remaining: int, _total: int) -> None:
             nonlocal busy_deadline
             now = time.monotonic()
-            if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            # Masked: extended codes such as SQLITE_BUSY_RECOVERY are busy too.
+            if status & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                 if now >= busy_deadline:
                     raise _SQLiteBackupTimeout(f"database remained locked for {timeout_seconds:g} seconds")
             else:
@@ -202,8 +219,7 @@ def _safe_copy_db(src: Path, dst: Path, *, timeout_seconds: float = 10.0) -> boo
             # One step: SQLite restarts a multi-step backup whenever another connection writes the
             # source, and a WAL reader never blocks a writer however long the copy takes.
             # Run off the main thread so a SIGTERM is serviced during the copy (_OffThreadCopy).
-            copier = _OffThreadCopy(lambda: conn.backup(
-                backup_conn, pages=-1, progress=_check_backup_progress, sleep=0.1))
+            copier = _OffThreadCopy(lambda: _wal_copy_until_deadline(conn, backup_conn, _check_backup_progress))
             copier.run()
         else:
             _stepped_rollback_journal_copy(conn, backup_conn, _check_backup_progress)
@@ -251,12 +267,22 @@ def _query_ro_sqlite(path: Path, fn):
         _close_quietly(conn)
 
 
+def _probe_verdict(exc: BaseException) -> Optional[bool]:
+    """Only SQLite reporting bad bytes (NOTADB/CORRUPT) accuses the file; failing to open or read it
+    (CANTOPEN, IOERR, BUSY, a Windows sharing violation) proves nothing, so the verdict is ``None``."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    return False if code is not None and code & 0xFF in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT) else None
+
+
 def verify_sqlite_integrity(
     path: Path, *, check_header: bool = True, run_pragma: bool = True,
     max_bytes: int = DEFAULT_INTEGRITY_CHECK_MAX_BYTES) -> dict:
     """Verify a SQLite database: existence + minimum size, header magic, then a read-only
-    ``PRAGMA integrity_check`` (or a cheap structural probe above ``max_bytes``)."""
-    def _done(message: str, valid: bool = False, size: Optional[int] = None) -> dict:
+    ``PRAGMA integrity_check`` (or a cheap structural probe above ``max_bytes``).
+
+    ``valid`` is tri-state: ``True``, ``False`` (the bytes are bad), or ``None`` when the file could
+    not be read right now (locked or held). Callers must not restore over a ``None`` (#147938)."""
+    def _done(message: str, valid: Optional[bool] = False, size: Optional[int] = None) -> dict:
         return {"valid": valid, "message": message, "size": size}
     try:
         st = path.stat()
@@ -267,13 +293,15 @@ def verify_sqlite_integrity(
     size = st.st_size
     if size < 100:  # SQLite minimum viable size (header + 1 page)
         return _done(f"too small ({size} bytes) to be a valid SQLite database", size=size)
+    note = ""
     if check_header:
         # Refused when a live connection exists: close() would cancel this process's POSIX locks
-        # (see sqlite_safe_read); verification targets offline snapshots/backup artifacts anyway.
+        # (see sqlite_safe_read). An OSError (a Windows sharing violation) or a short read is
+        # refused too. Neither is evidence of corruption, so SQLite's own probe decides below.
         head = read_header_bytes_preopen(path, length=len(_SQLITE_HEADER))
-        if head is None:
-            return _done("cannot read header", size=size)
-        if head != _SQLITE_HEADER:
+        if head is None or len(head) < len(_SQLITE_HEADER):
+            note = "cannot read header; "
+        elif head != _SQLITE_HEADER:
             return _done(f"missing SQLite header magic (got {head[:16].hex()!r})", size=size)
     if max_bytes > 0 and size > max_bytes:
         # O(1) probe: the header check caught the zeroed signature; reading sqlite_master + page
@@ -283,9 +311,9 @@ def verify_sqlite_integrity(
             c.execute("SELECT count(*) FROM sqlite_master").fetchone()))
         if exc is not None:
             kind = "failed" if isinstance(exc, sqlite3.DatabaseError) else "error"
-            return _done(f"schema probe {kind}: {exc}", size=size)
+            return _done(f"{note}schema probe {kind}: {exc}", _probe_verdict(exc), size=size)
         return _done(
-            f"size {size:,} bytes exceeds max_bytes {max_bytes:,}; "
+            f"{note}size {size:,} bytes exceeds max_bytes {max_bytes:,}; "
             "skipped PRAGMA integrity_check (header + schema probe passed)",
             valid=True, size=size)
     if run_pragma:
@@ -293,10 +321,12 @@ def verify_sqlite_integrity(
             path, lambda c: [str(r[0]) for r in c.execute("PRAGMA integrity_check")])
         if exc is not None:
             kind = "cannot open database" if isinstance(exc, sqlite3.DatabaseError) else "integrity check error"
-            return _done(f"{kind}: {exc}", size=size)
+            return _done(f"{note}{kind}: {exc}", _probe_verdict(exc), size=size)
         if rows == ["ok"]:
-            return _done("integrity check passed", valid=True, size=size)
+            return _done(f"{note}integrity check passed", valid=True, size=size)
         return _done(f"integrity check failed: {'; '.join(rows[:5])}", size=size)
+    if note:
+        return _done(note.rstrip("; "), None, size=size)
     return _done("header check passed", valid=True, size=size)
 
 

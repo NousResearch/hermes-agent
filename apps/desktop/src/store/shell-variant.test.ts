@@ -125,3 +125,14 @@ it('renders the redesign in the chromeless HUD window, and classic there once it
   expect(hud.$portalShell.get()).toBe(false)
   expect(paintedShell()).toBeNull()
 })
+
+it('defaults off and ignores stored opt-in when PORTAL_SHELL_RELEASE_ENABLED is false', async () => {
+  const { resolvePortalPreferred, rendersPortalShell } = await launch()
+
+  expect(resolvePortalPreferred(null, null, false)).toBe(false)
+  expect(resolvePortalPreferred(true, null, false)).toBe(false)
+  expect(resolvePortalPreferred(false, null, false)).toBe(false)
+  expect(resolvePortalPreferred(null, true, false)).toBe(true)
+  expect(rendersPortalShell(null, false)).toBe(false)
+  expect(rendersPortalShell(true, false)).toBe(false)
+})

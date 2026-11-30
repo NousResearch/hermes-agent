@@ -1,3 +1,4 @@
+import { PORTAL_SHELL_RELEASE_ENABLED } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { atom, computed } from 'nanostores'
 
@@ -6,6 +7,8 @@ import { persistentAtom } from '@/lib/persisted'
 import { DESKTOP_BUTTON_ACTIONS, recordAction, recordFeatureToggle } from './desktop-metrics'
 import { provideClassicRecovery, providePortalPresentation } from './shell-presentation'
 import { isBrowserWindow } from './windows'
+
+export { PORTAL_SHELL_RELEASE_ENABLED }
 
 /** The persisted explicit choice: null until the user picks, `false` = classic rollback. */
 export const $shellChoice = persistentAtom<boolean | null>('hermes.desktop.agentShell.v1', null, {
@@ -30,25 +33,38 @@ export function forcedShellFromQuery(): boolean | null {
  *  Settings switch is never pinned to the forced shell. */
 const $shellForced = atom(forcedShellFromQuery())
 
+/** Resolves the effective shell preference given the release kill switch (`PORTAL_SHELL_RELEASE_ENABLED`),
+ *  persisted choice, and one-load `?shell=…` override. When the kill switch is `false`, users always
+ *  default to classic regardless of stored preferences; `?shell=redesign` remains a local dev escape hatch. */
+export function resolvePortalPreferred(
+  choice: boolean | null,
+  forced: boolean | null,
+  enabled: boolean = PORTAL_SHELL_RELEASE_ENABLED
+): boolean {
+  return enabled ? (forced ?? choice) !== false : forced === true
+}
+
 /** The redesign preference this window runs with: a forced `?shell=…` boot shell, else the stored
- *  choice. Window-independent apart from that override — `shell-policy.ts` names each behaviour
- *  every window must agree on. */
-export const $portalPreferred = computed(
-  [$shellChoice, $shellForced],
-  (choice, forced) => (forced ?? choice) !== false
+ *  choice (gated by `PORTAL_SHELL_RELEASE_ENABLED`). Window-independent apart from that override —
+ *  `shell-policy.ts` names each behaviour every window must agree on. */
+export const $portalPreferred = computed([$shellChoice, $shellForced], (choice, forced) =>
+  resolvePortalPreferred(choice, forced)
 )
 
 /** Whether THIS window renders the portal shell for a stored choice. The HUD does: it is the same
  *  composer and transcript, so it takes the redesign's look (app/redesign/portal-hud.css) while its
  *  own layout stands. The popped-out Browser keeps the classic look; it was never redesigned. */
-export const rendersPortalShell = (choice: boolean | null): boolean => choice !== false && !isBrowserWindow()
+export const rendersPortalShell = (
+  choice: boolean | null,
+  enabled: boolean = PORTAL_SHELL_RELEASE_ENABLED
+): boolean => enabled && choice !== false && !isBrowserWindow()
 
 /** Whether THIS window renders the redesigned (portal) shell — the one presentation read, mirrored
  *  to `<html data-shell="portal">` for CSS. */
-export const $portalShell = computed([$shellChoice, $shellForced], (choice, forced) =>
-  rendersPortalShell(forced ?? choice)
+export const $portalShell = computed(
+  [$shellChoice, $shellForced],
+  (choice, forced) => resolvePortalPreferred(choice, forced) && !isBrowserWindow()
 )
-
 // The icon layer reads this through the dependency-free `shell-presentation` leaf.
 providePortalPresentation($portalShell)
 // The root error boundary's escape hatch, through the same leaf (it must not import this store).

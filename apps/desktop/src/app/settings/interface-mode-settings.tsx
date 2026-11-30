@@ -6,7 +6,7 @@ import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { $desktopMetricsGate } from '@/store/desktop-metrics'
 import { $interfaceMode, INTERFACE_MODES, setInterfaceMode } from '@/store/interface-mode'
-import { $portalPreferred, setPortalPreferred } from '@/store/shell-variant'
+import { $portalPreferred, PORTAL_SHELL_RELEASE_ENABLED, setPortalPreferred } from '@/store/shell-variant'
 
 import { ListRow, ToggleRow } from './primitives'
 import { SETTING_IDS, settingElementId } from './settings-manifest'
@@ -28,16 +28,18 @@ export function InterfaceModeSettings() {
 
   return (
     <>
-      <ToggleRow
-        checked={preferred}
-        description={t.simplifiedAgents.description}
-        id={settingElementId(ids.simplifiedAgents)}
-        label={t.simplifiedAgents.title}
-        onChange={enabled => {
-          setPortalPreferred(enabled)
-          feedback?.setShowFeedback(preferred && !enabled && metricsGate === 'on')
-        }}
-      />
+      {PORTAL_SHELL_RELEASE_ENABLED && (
+        <ToggleRow
+          checked={preferred}
+          description={t.simplifiedAgents.description}
+          id={settingElementId(ids.simplifiedAgents)}
+          label={t.simplifiedAgents.title}
+          onChange={enabled => {
+            setPortalPreferred(enabled)
+            feedback?.setShowFeedback(preferred && !enabled && metricsGate === 'on')
+          }}
+        />
+      )}
       <ListRow
         action={
           <SegmentedControl

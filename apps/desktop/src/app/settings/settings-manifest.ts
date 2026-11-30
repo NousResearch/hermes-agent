@@ -5,7 +5,7 @@ import { hostHas } from '@/lib/host-capabilities'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { NATIVE_NOTIFICATION_KINDS } from '@/store/native-notifications'
 import { canUseQuickEntry } from '@/store/quick-entry'
-import { $portalShell } from '@/store/shell-variant'
+import { $portalShell, PORTAL_SHELL_RELEASE_ENABLED } from '@/store/shell-variant'
 import { TRANSLUCENCY_SUPPORTED } from '@/store/translucency'
 
 import { appearanceAdvancedCopy, type AppearanceAdvancedCopy } from './appearance-advanced-copy'
@@ -171,6 +171,7 @@ export const SETTINGS_MANIFEST = {
     ),
     simplifiedAgents: {
       subpage: 'window-layout',
+      available: () => PORTAL_SHELL_RELEASE_ENABLED,
       keywords: ['redesign', 'interface', 'classic', 'layout', 'agents', 'sidebar', 'bots'],
       copy: t => ({ label: t.simplifiedAgents.title, description: t.simplifiedAgents.description })
     },

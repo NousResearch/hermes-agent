@@ -5,9 +5,10 @@
 // (ui-preferences.ts) — read at window creation so the first paint is right,
 // and re-applied when the choice changes.
 
+import { PORTAL_SHELL_RELEASE_ENABLED } from '../../shared/src/portal-shell-flag'
+
 /** Shared-preferences key of the redesign opt-out (src/store/shell-variant.ts). */
 export const SHELL_CHOICE_KEY = 'hermes.desktop.agentShell.v1'
-
 /** Classic: Electron's compact band. */
 export const CLASSIC_TITLEBAR_HEIGHT = 34
 /** Redesign: Figma's 60px header (906:19463). */
@@ -19,12 +20,14 @@ export const MACOS_TRAFFIC_LIGHTS_HEIGHT = 14
  *  Browser keeps the classic layout in every mode (as the renderer does). */
 export type WindowChromeKind = 'browser' | 'chat'
 
-/** The redesign is on unless the user rolled it back (`'false'`), exactly as
- *  the renderer's `$portalPreferred` decodes the same key. */
-export function portalShellPreferred(values: Readonly<Record<string, string>> | null | undefined): boolean {
-  return values?.[SHELL_CHOICE_KEY] !== 'false'
+/** The redesign is on unless the release kill switch is off or the user rolled it back
+ *  (`'false'`), matching the renderer's `$portalPreferred`. */
+export function portalShellPreferred(
+  values: Readonly<Record<string, string>> | null | undefined,
+  enabled: boolean = PORTAL_SHELL_RELEASE_ENABLED
+): boolean {
+  return enabled && values?.[SHELL_CHOICE_KEY] !== 'false'
 }
-
 export function windowTitlebarHeight({ kind, portal }: { kind: WindowChromeKind; portal: boolean }): number {
   return portal && kind === 'chat' ? PORTAL_TITLEBAR_HEIGHT : CLASSIC_TITLEBAR_HEIGHT
 }

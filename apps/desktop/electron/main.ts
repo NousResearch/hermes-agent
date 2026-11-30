@@ -646,6 +646,7 @@ import {
   type UpdaterStrategy
 } from './updater'
 import {
+  discoverUserLauncherInstall,
   launcherInstallRoot,
   observeUpdaterHandoff,
   repairMacUpdaterHelper,
@@ -654,7 +655,7 @@ import {
   resolveVenvDir,
   spawnUpdaterProcess,
   stagedUpdaterSupportsPrewrittenMarker,
-  userLauncherInstallRoot
+  type UserLauncherDiscovery
 } from './updater-process'
 import { AppInstallerStrategy } from './updater/app-installer'
 import { createChannelAppInstallerStrategy } from './updater/app-installer'
@@ -4946,7 +4947,8 @@ async function resolveHermesBackend(backendArgs: string[], progress?: typeof adv
     //    fixed user-bin location: a Finder/Dock launch inherits a PATH without
     //    ~/.local/bin. The reported root is then resolved and probed like any
     //    installed runtime; HERMES_DESKTOP_IGNORE_EXISTING=1 skips it too.
-    const userInstall: ReturnType<typeof userLauncherInstallRoot> = userLauncherInstallRoot(IS_WINDOWS, HERMES_HOME)
+    const discovery: UserLauncherDiscovery = discoverUserLauncherInstall(IS_WINDOWS, HERMES_HOME)
+    const userInstall: UserLauncherDiscovery['found'] = discovery.found
 
     if (userInstall) {
       const userBackend: SourceBackend | null = await installedRuntimeGate.resolve(userInstall.root, () =>
@@ -4961,6 +4963,7 @@ async function resolveHermesBackend(backendArgs: string[], progress?: typeof adv
 
       rememberLog(`[bootstrap] Hermes install at ${userInstall.root} (from ${userInstall.launcher}) is not usable`)
     } else {
+      installedRuntimeGate.refuseUnconfirmed(discovery.timedOut)
       rememberLog(`[bootstrap] no usable Hermes install at ${ACTIVE_HERMES_ROOT} and no published user-bin launcher`)
     }
   }

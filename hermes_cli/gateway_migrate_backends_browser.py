@@ -11,8 +11,7 @@ only what the plan's fields make certain for this plan.
 
 from __future__ import annotations
 
-#: The Web Dashboard's main pages, as its navigation labels them (``web/src/App.tsx``); a test keeps the
-#: two in step.
+#: The Web Dashboard's main pages, named as its navigation labels them (``web/src/App.tsx``).
 DASHBOARD_PAGES = ("Sessions", "Analytics", "Logs", "Cron", "Skills", "Plugins", "MCP", "Channels",
                    "Pairing", "Config", "Keys", "System")
 

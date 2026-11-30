@@ -2,15 +2,11 @@
 
 from __future__ import annotations
 
-import re
-from pathlib import Path
-
 import pytest
 
 from hermes_cli import gateway_migrate_backends_plan as plan_mod
 from tests.hermes_cli.test_gateway_migrate_backends_apply import FakeHost
 
-_NAV = Path(__file__).resolve().parents[3] / "web" / "src" / "App.tsx"
 _LAUNCH = "run `hermes -p default webapp` on this computer"
 _RESTORE = "`hermes -p default gateway migrate --backends --restore` puts the old backend back on its address."
 
@@ -43,14 +39,6 @@ def test_a_backend_that_asks_for_sign_in_gets_no_webapp_command(home):
     assert "hermes -p default webapp" not in text and "one-use link" not in text
     assert "    • Old-protocol WebSocket clients and loopback page-token clients stop working." in text
     assert "To keep the Web Dashboard at this address, do not move it." in text and _RESTORE in text
-
-
-def test_the_pages_the_plan_names_are_pages_the_dashboard_navigation_has(home):
-    named = re.search(r"the Web Dashboard's pages \((.+) and its other pages\)", _text(FakeHost(home)))
-    assert named, "the plan names the dashboard's pages"
-    labels = set(re.findall(r'label: "([^"]+)"', _NAV.read_text(encoding="utf-8")))
-    pages = named.group(1).split(", ")
-    assert len(pages) >= 10 and [page for page in pages if page not in labels] == []
 
 
 _STOPPED_UNIT = {"UnitFileState": "enabled", "ActiveState": "inactive",

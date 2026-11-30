@@ -656,13 +656,14 @@ def test_interrupting_the_tail_does_not_spend_the_retry_budget(tmp_path, monkeyp
     assert record.stat().st_mtime == 5.0
     assert pending.is_file()
 
-@pytest.mark.parametrize("prior_attempts", [None, 3])
+@pytest.mark.parametrize("prior_record", [None, b"3\n", b"\xff\xfe damaged\n"])
 def test_completion_spawn_failure_does_not_spend_retry_budget(
-        tmp_path, monkeypatch, prior_attempts):
+        tmp_path, monkeypatch, prior_record):
     """A transient OS exec failure cannot launch the owed tail: no attempt was made.
 
     The marker must stay owed and automatic launches must not exhaust the budget
-    before a completion child can actually start (review of #145435).
+    before a completion child can actually start (review of #145435). A damaged record
+    (not UTF-8) neither blocks the spawn nor is lost.
     """
     import pm
     from hermes_cli import _launchers, update_custody
@@ -672,8 +673,8 @@ def test_completion_spawn_failure_does_not_spend_retry_budget(
     monkeypatch.setattr(_launchers, "resolve_store_python", lambda _, **__: Path(sys.executable))
     pending = venv_sync.arm_completion(root)
     record = venv_sync._completion_attempts_path(root)
-    if prior_attempts is not None:
-        record.write_text(f"{prior_attempts}\n", encoding="utf-8")
+    if prior_record is not None:
+        record.write_bytes(prior_record)
         os.utime(record, (5.0, 5.0))
 
     def cannot_spawn(*args, **kwargs):
@@ -684,9 +685,9 @@ def test_completion_spawn_failure_does_not_spend_retry_budget(
         with pytest.raises(FileNotFoundError):
             venv_sync.prepare_launch(root, [])
 
-    if prior_attempts is None:
+    if prior_record is None:
         assert not record.exists(), "an unstarted child consumed a fresh retry budget"
     else:
-        assert record.read_text(encoding="utf-8-sig") == f"{prior_attempts}\n"
+        assert record.read_bytes() == prior_record
         assert record.stat().st_mtime == 5.0, "a pre-spawn failure restarted the backoff clock"
     assert pending.is_file(), "the unrun tail's pending obligation was lost"

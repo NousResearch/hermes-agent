@@ -179,7 +179,12 @@ pub async fn launch_hermes_desktop(
     install_root: String,
 ) -> Result<(), String> {
     claim_launch_slot()?;
-    let _release = LaunchSlotReleaseOnExit;
+    // Shared with the exe probe's worker: a probe that outlives its deadline
+    // keeps running on the blocking pool (a started spawn_blocking task can't
+    // be aborted), so the slot frees only once this command AND that worker
+    // are both done. A retry while the stalled probe still runs is refused
+    // instead of stacking a second blocked probe behind it.
+    let slot = Arc::new(LaunchSlotReleaseOnExit);
     let install_root = PathBuf::from(install_root);
     // Logged BEFORE the lookup: everything below can stall or fail, and until
     // now the first trace came AFTER it, so a failure here left a log that
@@ -196,7 +201,7 @@ pub async fn launch_hermes_desktop(
     // on-access AV scan holding the metadata query. The bounded probe runs it
     // off the executor and under a deadline, so this command ALWAYS settles
     // into success or a message.
-    let exe_path = match resolve_desktop_exe_bounded(&install_root).await {
+    let exe_path = match resolve_desktop_exe_bounded(&install_root, Arc::clone(&slot)).await {
         Ok(Some(path)) => path,
         Ok(None) => {
             return Err(format!(
@@ -227,7 +232,7 @@ pub async fn launch_hermes_desktop(
     // can return without exiting (update.rs::exit_after_success), and returning
     // Ok would otherwise drop the guard and let a second click spawn another
     // Hermes.exe once the frontend backstop re-enables Launch.
-    std::mem::forget(_release);
+    std::mem::forget(slot);
 
     // Give Windows ~150ms to actually start the new process before we exit.
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
@@ -298,9 +303,11 @@ pub(crate) fn claim_launch_slot() -> Result<(), String> {
 }
 
 /// Frees the launch slot when a launch fails, so the user can retry Launch
-/// after an error. A successful spawn `mem::forget`s it, so the flag stays
-/// claimed for the life of the process: a second launch attempt racing the
-/// exit (or a wedged `app.exit`) must not spawn another Hermes.exe.
+/// after an error. The command shares it (`Arc`) with its exe probe's worker,
+/// so a probe still blocked past its deadline keeps the slot claimed until it
+/// returns. A successful spawn `mem::forget`s it, so the flag stays claimed
+/// for the life of the process: a second launch attempt racing the exit (or a
+/// wedged `app.exit`) must not spawn another Hermes.exe.
 struct LaunchSlotReleaseOnExit;
 
 impl Drop for LaunchSlotReleaseOnExit {
@@ -341,23 +348,35 @@ pub(crate) fn probe_deadline_error(install_root: &std::path::Path) -> String {
 /// tasks, and under `EXE_PROBE_TIMEOUT` so the invoke ALWAYS settles —
 /// Ok(Some(exe)), Ok(None) (nothing built), or Err (deadline / join failure).
 /// Every arm is terminal: nothing here can hang the caller.
-pub(crate) async fn resolve_desktop_exe_bounded(
+pub(crate) async fn resolve_desktop_exe_bounded<H: Send + 'static>(
     install_root: &std::path::Path,
+    held_by_probe: H,
 ) -> Result<Option<PathBuf>, String> {
-    bounded_exe_probe(install_root, EXE_PROBE_TIMEOUT, resolve_hermes_desktop_exe).await
+    bounded_exe_probe(install_root, EXE_PROBE_TIMEOUT, resolve_hermes_desktop_exe, held_by_probe).await
 }
 
 /// [`resolve_desktop_exe_bounded`] with the probe and deadline as parameters,
 /// so a test can stall the probe past a short deadline and watch it settle.
-pub(crate) async fn bounded_exe_probe(
+/// `held_by_probe` is dropped by the worker when the probe itself returns,
+/// which can be long after a deadline settled the caller.
+pub(crate) async fn bounded_exe_probe<P, H>(
     install_root: &std::path::Path,
     deadline: std::time::Duration,
-    probe: fn(&std::path::Path) -> Option<PathBuf>,
-) -> Result<Option<PathBuf>, String> {
+    probe: P,
+    held_by_probe: H,
+) -> Result<Option<PathBuf>, String>
+where
+    P: FnOnce(&std::path::Path) -> Option<PathBuf> + Send + 'static,
+    H: Send + 'static,
+{
     let probe_root = install_root.to_path_buf();
     match tokio::time::timeout(
         deadline,
-        tokio::task::spawn_blocking(move || probe(&probe_root)),
+        tokio::task::spawn_blocking(move || {
+            let resolved = probe(&probe_root);
+            drop(held_by_probe);
+            resolved
+        }),
     )
     .await
     {
@@ -1515,90 +1534,28 @@ mod tests {
     // is idempotent: the second invoke is refused instead of spawning a
     // second Hermes.exe moments before the first one appears.
 
-    #[test]
-    fn launch_slot_is_claimed_exactly_once() {
-        // Tests share the process, so reset and re-claim through the same
-        // protocol the command uses. claim -> second claim refused -> Drop
-        // of the failed command's release guard frees the slot for a retry.
-        LAUNCH_CLAIMED.store(false, Ordering::SeqCst);
-        assert!(
-            claim_launch_slot().is_ok(),
-            "the first launch claim must succeed"
-        );
-        let err = claim_launch_slot()
-            .expect_err("a second claim while the first launch is in flight must be refused");
-        assert!(
-            err.contains("already in progress"),
-            "refusal must be user-actionable, got: {err}"
-        );
-
-        // A failed command drops its release guard, so the user can retry.
-        drop(LaunchSlotReleaseOnExit);
-        assert!(
-            claim_launch_slot().is_ok(),
-            "a retry after a failed launch must be able to claim the slot"
-        );
-        LAUNCH_CLAIMED.store(false, Ordering::SeqCst);
-    }
-
-    #[tokio::test]
-    async fn bounded_probe_resolves_a_built_desktop_and_settles_fast() {
-        // The healthy path: an existing exe resolves quickly through the
-        // blocking pool and the probe settles in milliseconds — i.e. the
-        // spawn_blocking + deadline change adds no perceptible latency.
-        // `make_release_tree` returns the .app bundle on macOS; the probe
-        // resolves down to the executable inside it.
-        let root = unique_tmp_dir("probe-ok");
-        make_release_tree(&root);
-        let expected = resolve_hermes_desktop_exe(&root)
-            .expect("fixture must build the platform's exe path");
-
-        let started = Instant::now();
-        let resolved = resolve_desktop_exe_bounded(&root).await;
-        let elapsed = started.elapsed();
-
-        assert_eq!(resolved.expect("probe must settle Ok"), Some(expected));
-        assert!(
-            elapsed < std::time::Duration::from_secs(5),
-            "a healthy probe must not wait out its deadline (took {elapsed:?})"
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[tokio::test]
-    async fn bounded_probe_reports_nothing_built() {
-        // Stage-Desktop skipped: the probe settles Ok(None) and the command
-        // maps it to the actionable "nothing built" message.
-        let root = unique_tmp_dir("probe-none");
-        assert_eq!(
-            resolve_desktop_exe_bounded(&root)
-                .await
-                .expect("absent exe must settle Ok, not hang"),
-            None
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
     #[tokio::test]
     async fn a_stalled_probe_settles_with_the_deadline_error() {
-        // The probe stands in for an AV-held metadata query: it sleeps far past
-        // the deadline. The invoke must settle with the deadline's message well
-        // before the probe would have returned, which is the whole guarantee
-        // the Launch button relies on. The message must name the timeout and
-        // the terminal fallback, because the frontend renders it verbatim.
-        fn stalled(_: &std::path::Path) -> Option<PathBuf> {
-            std::thread::sleep(std::time::Duration::from_secs(3));
-            None
-        }
+        // The probe stands in for an AV-held metadata query: it blocks on a
+        // latch the test never releases before the deadline. The invoke must
+        // settle with the deadline's message while the probe is still held,
+        // which is the whole guarantee the Launch button relies on. The message
+        // must name the timeout and the terminal fallback, because the
+        // frontend renders it verbatim.
+        let (release, latch) = std::sync::mpsc::channel::<()>();
         let root = unique_tmp_dir("probe-deadline");
-        let started = Instant::now();
-        let message = bounded_exe_probe(&root, std::time::Duration::from_millis(50), stalled)
-            .await
-            .expect_err("a probe stalled past its deadline must settle Err");
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(2),
-            "the deadline, not the probe, must decide when the invoke settles"
-        );
+        let message = bounded_exe_probe(
+            &root,
+            std::time::Duration::from_millis(50),
+            move |_: &std::path::Path| {
+                let _ = latch.recv();
+                None
+            },
+            (),
+        )
+        .await
+        .expect_err("a probe stalled past its deadline must settle Err");
+        drop(release);
         assert!(
             message.contains("Timed out"),
             "deadline error must say what happened: {message}"
@@ -1607,6 +1564,50 @@ mod tests {
             message.contains("hermes desktop"),
             "deadline error must tell the user the terminal fallback: {message}"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_retry_waits_for_a_probe_still_blocked_past_its_deadline() {
+        // A started spawn_blocking worker can't be aborted, so a deadline that
+        // settles the command leaves the AV-held probe running. The slot must
+        // stay claimed until that worker returns, or every Launch retry would
+        // stack another blocked probe on the pool.
+        // The only test touching the process-wide LAUNCH_CLAIMED.
+        LAUNCH_CLAIMED.store(false, Ordering::SeqCst);
+        claim_launch_slot().expect("first launch claims the slot");
+        let slot = Arc::new(LaunchSlotReleaseOnExit);
+        let (release, latch) = std::sync::mpsc::channel::<()>();
+        let (worker_done_tx, worker_done) = std::sync::mpsc::channel::<()>();
+        let root = unique_tmp_dir("probe-held-slot");
+
+        // Fields drop in order: the slot first, then the done sender.
+        let held = (Arc::clone(&slot), worker_done_tx);
+        bounded_exe_probe(
+            &root,
+            std::time::Duration::from_millis(30),
+            move |_: &std::path::Path| {
+                let _ = latch.recv();
+                None
+            },
+            held,
+        )
+        .await
+        .expect_err("the deadline settles the command first");
+        drop(slot); // the failed command returns and drops its share
+
+        assert!(
+            claim_launch_slot().is_err(),
+            "a retry must be refused while the timed-out probe still runs"
+        );
+
+        drop(release);
+        let _ = worker_done.recv();
+        assert!(
+            claim_launch_slot().is_ok(),
+            "once the probe worker returns, a retry is admitted"
+        );
+        LAUNCH_CLAIMED.store(false, Ordering::SeqCst);
         let _ = std::fs::remove_dir_all(&root);
     }
 

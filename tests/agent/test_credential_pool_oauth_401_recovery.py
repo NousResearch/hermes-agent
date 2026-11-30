@@ -442,3 +442,15 @@ def test_a_renewed_grant_does_not_hand_back_the_rejected_bearer(endpoint, fake_p
 
     assert pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3", allow_post=False) is None
     assert endpoint.posts == []
+
+
+@pytest.mark.parametrize("source", ["manual:hermes_pkce", "claude_code"])
+def test_a_forced_refresh_without_a_failed_key_never_reads_the_expiry(endpoint, fake_pool_store, source, monkeypatch, tmp_path):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr("agent.anthropic_credentials._write_claude_code_credentials", lambda *a, **k: None)
+    monkeypatch.setattr(CredentialPool, "_entry_needs_refresh", lambda self, entry: 1 / 0)
+    pool = CredentialPool("anthropic", [replace(_row("claude-3"), source=source)])
+
+    pool.try_refresh_matching(credential_id="claude-3")
+
+    assert endpoint.posts == ["claude-3-rt-0"]

@@ -7,8 +7,6 @@ or a temp file (local). Cohesive pieces live in sibling modules (``base_output``
 ``base_session_env``, ``base_wait``, ``path_utils``).
 """
 
-import asyncio
-import contextlib
 import contextvars
 import hashlib
 import logging
@@ -25,6 +23,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from hermes_constants import get_hermes_home
+from tools.environments.teardown_scope import finalizer_must_hand_off, owner_scope, start_finalizer_worker
 from tools.context import consume_yield, is_interrupted, is_thread_interrupted
 from tools.environments.base_output import (
     ProcessHandle, _finalize_wait_result, _new_output_collector, _start_drain_thread,
@@ -273,82 +272,6 @@ def env_uses_host_filesystem(env: object) -> bool:
 # ---------------------------------------------------------------------------
 # BaseEnvironment
 # ---------------------------------------------------------------------------
-
-
-@contextlib.contextmanager
-def profile_home_scope(home):
-    """Bind local profile *home* (home, secrets and terminal policy together) for a body that runs
-    outside that profile's scope.
-
-    A no-op when *home* is unknown or inside a hosted scope: a hosted sandbox's operations already
-    carry the scope that created them (``ScopedEnvironment``), and a hosted activity may not switch
-    profiles. External secret sources are not hydrated; the body only needs the profile's paths
-    and its own ``.env``.
-    """
-    from tools.environments.sandbox_scope import hosted_scope
-    if home is None or hosted_scope() is not None:
-        yield
-        return
-    from agent.runtime_scope import bind_profile_scope
-    with bind_profile_scope(home, hydrate_secrets=False):
-        yield
-
-
-@contextlib.contextmanager
-def owner_scope(env):
-    """Run *env*'s teardown in the profile that created it.
-
-    Teardown runs on the idle reaper thread, at exit or under GC, none of which carry the
-    owning profile's scope. Unscoped, sync-back and the persistent snapshot stores
-    (modal, vercel and catalog-plugin backends) resolve the launch profile's home instead.
-    The body also counts as a teardown for :func:`teardown_in_progress`.
-    """
-    with profile_home_scope(getattr(env, "_owner_hermes_home", None)), teardown_in_progress():
-        yield
-
-
-_TEARDOWN_STATE = threading.local()
-# Workers running the cleanup of garbage-collected envs (``BaseEnvironment.__del__``); the
-# terminal tool's atexit drain joins them so a sync-back is not cut off mid-apply.
-_FINALIZER_THREADS: set[threading.Thread] = set()
-_FINALIZER_LOCK = threading.Lock()
-
-
-@contextlib.contextmanager
-def teardown_in_progress():
-    """Mark this thread as inside a teardown or sync-back while the body runs.
-
-    A garbage collection that fires here (any allocation can trigger one) must not run another
-    environment's cleanup inline: that cleanup waits for the profile-wide ``.sync.lock`` this
-    thread may already hold, a flock on a second open file description, so the thread waits on
-    itself and CPython stays mid-collection for the rest of the process (#158591)."""
-    depth = getattr(_TEARDOWN_STATE, "depth", 0)
-    _TEARDOWN_STATE.depth = depth + 1
-    try:
-        yield
-    finally:
-        _TEARDOWN_STATE.depth = depth
-
-
-def _finalizer_must_hand_off() -> bool:
-    """True when a finalizer must not run a blocking cleanup on the current thread: an asyncio
-    loop runs here (the gateway, the TUI and dashboard servers, the CLI's prompt loop), or the
-    thread is inside a teardown (see :func:`teardown_in_progress`)."""
-    return getattr(_TEARDOWN_STATE, "depth", 0) > 0 or asyncio._get_running_loop() is not None
-
-
-def wait_for_finalizers(timeout: float) -> bool:
-    """Join the cleanup workers of collected environments; False when *timeout* ran out first."""
-    deadline = time.monotonic() + timeout
-    while True:
-        with _FINALIZER_LOCK:
-            pending = [t for t in _FINALIZER_THREADS if t.is_alive()]
-        remaining = deadline - time.monotonic()
-        if not pending:
-            return True
-        if remaining <= 0:
-            return False
-        pending[0].join(timeout=remaining)
 
 
 class BaseEnvironment(LongLivedProcessMixin, ABC):
@@ -977,35 +900,19 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         # the profile-wide sync lock, modal/daytona/vercel make API calls. On an event-loop thread
         # (gateway, TUI and dashboard servers) that stalls the loop until the liveness watchdog
         # exits 75; on a thread already inside a teardown it waits on a lock that thread holds and
-        # wedges the cyclic GC for good (#158591). Those threads hand the cleanup to a worker;
-        # any other thread keeps running it inline, as before.
+        # wedges the cyclic GC for good (#158591). Those threads, and another profile's env, hand
+        # the cleanup to a worker; otherwise it runs inline, as before.
         if sys.is_finalizing():
             return  # modules are being torn down: cleanup() can only fail, the OS reclaims the rest
         try:
-            if _finalizer_must_hand_off():
-                self._start_finalizer_worker()
+            if finalizer_must_hand_off(self):
+                start_finalizer_worker(self._finalizer_cleanup,
+                                       name=f"hermes-env-finalize-{getattr(self, '_session_id', '')}")
                 return
             self._finalizer_cleanup()
         # health: allow S110 -- a finalizer stays silent: at shutdown even logging may be gone
         except Exception:  # health: allow BLE001 -- a finalizer must never raise
             pass
-
-    def _start_finalizer_worker(self) -> None:
-        """Run :meth:`_finalizer_cleanup` on a daemon worker the atexit drain joins. The worker
-        starts with an empty context and :func:`owner_scope` binds the owning profile: the
-        collecting thread's scope belongs to whatever turn happened to allocate."""
-        worker = threading.Thread(target=self._finalizer_worker_main, daemon=True,
-                                  name=f"hermes-env-finalize-{getattr(self, '_session_id', '')}")
-        with _FINALIZER_LOCK:
-            _FINALIZER_THREADS.add(worker)
-        worker.start()
-
-    def _finalizer_worker_main(self) -> None:
-        try:
-            self._finalizer_cleanup()
-        finally:
-            with _FINALIZER_LOCK:
-                _FINALIZER_THREADS.discard(threading.current_thread())
 
     def _finalizer_cleanup(self) -> None:
         """``cleanup()`` for a garbage-collected environment, in its owning profile's scope."""

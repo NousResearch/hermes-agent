@@ -1,4 +1,3 @@
-import contextlib
 import json
 import os
 import sys
@@ -124,8 +123,6 @@ def _install_modal_test_modules(
         _save_json_store=_save_json_store,
         _update_json_store=_update_json_store,
         _file_mtime_key=_file_mtime_key,
-        profile_home_scope=lambda home: contextlib.nullcontext(),
-        teardown_in_progress=contextlib.nullcontext,
     )
     sys.modules["tools.credential_files"] = types.SimpleNamespace(
         get_credential_file_mounts=list,

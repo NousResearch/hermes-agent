@@ -27,7 +27,8 @@ from typing import Callable
 import psutil
 
 from hermes_constants import get_hermes_home
-from tools.environments.base import _file_mtime_key, profile_home_scope, teardown_in_progress
+from tools.environments.base import _file_mtime_key
+from tools.environments.teardown_scope import profile_home_scope, teardown_in_progress
 from utils import mtime_is_racy
 
 logger = logging.getLogger(__name__)

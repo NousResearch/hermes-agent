@@ -418,7 +418,7 @@ def _get_or_create_env(task_id: str):
         _resolve_container_task_id, _resolve_task_host_cwd, _is_container_backend, _select_image,
     )
     effective_task_id = _resolve_container_task_id(task_id)
-    from tools.environments.sandbox_scope import admit_env
+    from terminal_backends.hosted_scope import admit_env
     def _cached():
         with _env_lock:
             env = admit_env(_active_environments.get(effective_task_id))
@@ -786,7 +786,7 @@ def execute_code(
         from tools.context import clear_current_thread_interrupt
         clear_current_thread_interrupt()
     from hermes_cli.observability.shared_metrics_loop import record_execution_backend
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     # A hosted agent's code runs only in its sandbox, never in a kernel on this host.
     if env_type != "local" or hosted_scope() is not None:
         return record_execution_backend("code", "remote", _execute_remote(

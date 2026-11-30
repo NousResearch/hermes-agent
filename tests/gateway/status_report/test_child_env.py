@@ -14,7 +14,7 @@ from gateway.status_report.target import STATUS_REPORT_URL_ENV
 from tests.gateway.status_report.support import new_credential, stamped_url
 from tests.tools._child_env_fixtures import child_env as child_env  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
 from tests.tools._child_env_fixtures import observe_terminal
-from tools.environments import local
+from terminal_backends import local
 
 STAMPS = (STATUS_REPORT_URL_ENV, SLEEP_URL_ENV)
 

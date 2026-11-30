@@ -201,7 +201,7 @@ class TestSafeRootDenialMessageIntegration:
 
     @pytest.fixture
     def ops(self, tmp_path: Path):
-        from tools.environments.local import LocalEnvironment
+        from terminal_backends.local import LocalEnvironment
         from tools.file_operations import ShellFileOperations
         env = LocalEnvironment(cwd=str(tmp_path))
         return ShellFileOperations(env, cwd=str(tmp_path))
@@ -288,7 +288,7 @@ class TestAtomicWrite:
 
     @pytest.fixture
     def ops(self, tmp_path: Path):
-        from tools.environments.local import LocalEnvironment
+        from terminal_backends.local import LocalEnvironment
         from tools.file_operations import ShellFileOperations
         env = LocalEnvironment(cwd=str(tmp_path))
         return ShellFileOperations(env, cwd=str(tmp_path))
@@ -335,7 +335,7 @@ class TestBomHandling:
 
     @pytest.fixture
     def ops(self, tmp_path: Path):
-        from tools.environments.local import LocalEnvironment
+        from terminal_backends.local import LocalEnvironment
         from tools.file_operations import ShellFileOperations
         env = LocalEnvironment(cwd=str(tmp_path))
         return ShellFileOperations(env, cwd=str(tmp_path))
@@ -430,7 +430,7 @@ class TestBomHandling:
     @staticmethod
     def _noisy_env():
         """A real shell whose merged stdout carries a connect banner, as remote backends do."""
-        from tools.environments.local import LocalEnvironment
+        from terminal_backends.local import LocalEnvironment
 
         class Env(LocalEnvironment):
             def execute(self, command, *args, **kwargs):
@@ -477,7 +477,7 @@ class TestBomHandling:
     def _env_without(*missing: str):
         """A real shell where only the named BINARIES are absent (busybox, distroless)."""
         import re as _re
-        from tools.environments.local import LocalEnvironment
+        from terminal_backends.local import LocalEnvironment
         stub = "( echo 'sh: not found' >&2; exit 127 )"  # a SUBSHELL: `exit` must not kill the shell
 
         class Env(LocalEnvironment):
@@ -585,7 +585,7 @@ class TestBomHandling:
         # shell read keeps this about the native branch: if it opens the FIFO the test hangs.
         import signal
         from tools.file_operations import ExecuteResult, ShellFileOperations
-        from tools.environments.local import LocalEnvironment
+        from terminal_backends.local import LocalEnvironment
         fifo = tmp_path / "pipe"
         os.mkfifo(fifo)  # no writer: a blocking open never returns
         ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
@@ -609,7 +609,7 @@ class TestBomHandling:
         # its read. (The post-write sha256 check under noisy stdout is a separate issue.)
         import shutil
         from tools.file_operations import ShellFileOperations
-        from tools.environments.local import LocalEnvironment
+        from terminal_backends.local import LocalEnvironment
         if not shutil.which("bash"):
             pytest.skip("bash not installed")
         monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "0")

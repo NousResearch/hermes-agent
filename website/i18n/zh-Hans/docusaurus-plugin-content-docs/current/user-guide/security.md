@@ -303,7 +303,7 @@ hermes pairing clear-pending
 
 ### Docker 安全标志
 
-每个容器均使用以下标志运行（定义于 `tools/environments/docker.py`）：
+每个容器均使用以下标志运行（定义于 `terminal_backends/docker.py`）：
 
 ```python
 _SECURITY_ARGS = [

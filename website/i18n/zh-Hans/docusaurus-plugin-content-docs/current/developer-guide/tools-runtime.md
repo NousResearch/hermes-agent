@@ -14,7 +14,7 @@ Hermes 工具是自注册函数，按 toolset（工具集）分组，并通过�
 - `model_tools.py`
 - `toolsets.py`
 - `tools/terminal_tool.py`
-- `tools/environments/*`
+- `terminal_backends/*`
 
 ## 工具注册模型
 

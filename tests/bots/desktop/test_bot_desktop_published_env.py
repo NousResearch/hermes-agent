@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from bots.desktop import placement, runtime, sandbox_host
-from tools.environments import streams
+from terminal_backends import streams
 
 # What the launcher writes (sandbox-side paths, so a leak into a local env is unambiguous).
 LAUNCHER_VALUES = {
@@ -188,7 +188,7 @@ def test_a_host_cua_driver_never_gets_this_machines_seat_for_a_sandbox_hosted_sc
 
 
 def test_local_terminal_env_carries_none_of_the_backend_values(sandbox_screen, monkeypatch):
-    from tools.environments.local import _make_run_env
+    from terminal_backends.local import _make_run_env
     monkeypatch.setenv("DISPLAY", ":0")
     env = _make_run_env({})
     assert _leaked(env) == {}
@@ -208,7 +208,7 @@ def gateway_screen(home):
 
 
 def test_gateway_hosted_screen_still_merges_into_local_children(gateway_screen, monkeypatch):
-    from tools.environments.local import _make_run_env
+    from terminal_backends.local import _make_run_env
     env = runtime.desktop_env({"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0"})
     assert {k: env[k] for k in gateway_screen} == gateway_screen
     assert "WAYLAND_DISPLAY" not in env

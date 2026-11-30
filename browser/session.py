@@ -73,7 +73,7 @@ def build_browser_env() -> dict:
     from agent.proxy_bypass import add_loopback_no_proxy
     from hermes_constants import socket_safe_tmpdir
     from bots.desktop.runtime import desktop_env
-    from tools.environments.local import served_profile_child_env
+    from terminal_backends.local import served_profile_child_env
     env = add_loopback_no_proxy(desktop_env(served_profile_child_env(inherit_credentials=False)))
     env["TMPDIR"] = socket_safe_tmpdir()
     return env

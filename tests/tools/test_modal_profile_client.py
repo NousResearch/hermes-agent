@@ -26,7 +26,7 @@ async def _noop(*_args, **_kwargs):
 def modal_sdk(monkeypatch):
     """A ``modal`` stand-in recording which token pair each client was built from and which client
     every App lookup and Sandbox create ran on (``None``: the SDK's own process-wide client)."""
-    from tools.environments import modal as modal_env
+    from terminal_backends import modal as modal_env
 
     calls: dict[str, list] = {"clients": [], "lookups": [], "creates": []}
     from_credentials = _FromCredentials(calls["clients"])

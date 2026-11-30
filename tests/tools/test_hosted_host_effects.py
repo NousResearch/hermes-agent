@@ -15,7 +15,7 @@ from agent.runtime_scope import bind_state
 from tests.tools.test_sandbox_scope_conformance import A
 from tests.tools.test_sandbox_scope_conformance import host_dir as _conformance_host_dir
 from tests.tools.test_sandbox_scope_conformance import provider as _conformance_provider
-from tools.environments import sandbox_conformance as c
+from terminal_backends import conformance as c
 
 provider = _conformance_provider  # the recording-sandbox fixture, by its name
 host_dir = _conformance_host_dir
@@ -286,7 +286,7 @@ def test_local_process_checkpoint_and_receipt_unchanged():
 
 def test_terminal_output_spill_and_blocked_scripts_stay_off_host():
     from approval.floors import _save_blocked_payload
-    from tools.environments.base_output import _new_output_collector
+    from terminal_backends.environment_output import _new_output_collector
     with bind_state(A):
         assert _new_output_collector(SimpleNamespace(), True)._spill_path is None
         assert _save_blocked_payload("echo TENANT-BLOCKED") is None

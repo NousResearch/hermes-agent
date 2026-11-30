@@ -422,7 +422,7 @@ def test_file_panel_mirror_names_the_unnamed_chat_sandbox(monkeypatch, tmp_path)
     profile actually uses, with and without a mounted workspace."""
     from gateway.platforms.docker_media_paths import _docker_sandbox_dir_candidates
     from gateway.session_context import clear_session_vars, set_session_vars
-    from tools.environments.path_utils import sanitize_task_id_for_path
+    from terminal_backends.path_utils import sanitize_task_id_for_path
 
     _persistent_docker(monkeypatch)
     monkeypatch.delenv("TERMINAL_DOCKER_SHARED_CONTAINER_KEY", raising=False)
@@ -470,7 +470,7 @@ def test_a_home_the_tui_stamps_custom_keys_one_container_for_every_path(monkeypa
     panel's first candidate (the one a Save may write to), plain and mounted."""
     from gateway.platforms.docker_media_paths import _docker_sandbox_dir_candidates
     from gateway.session_context import clear_session_vars, reset_session_vars, set_session_vars
-    from tools.environments.path_utils import sanitize_task_id_for_path
+    from terminal_backends.path_utils import sanitize_task_id_for_path
 
     import hermes_constants
 

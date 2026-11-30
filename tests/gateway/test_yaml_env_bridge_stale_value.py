@@ -160,7 +160,7 @@ def test_the_restart_child_env_keeps_the_value_and_its_marker(monkeypatch, tmp_p
     ``served_profile_child_env``; if that step dropped or rewrote ``HERMES_BRIDGED_*``, the marker
     scheme would be correct in unit tests and dead in production.
     """
-    from tools.environments.local import served_profile_child_env
+    from terminal_backends.local import served_profile_child_env
 
     monkeypatch.setenv("TELEGRAM_REACTIONS", "false")
     monkeypatch.setenv(bridged_env_marker("TELEGRAM_REACTIONS"), bridged_env_digest("false"))

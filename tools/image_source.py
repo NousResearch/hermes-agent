@@ -217,7 +217,7 @@ def _is_local_terminal_backend() -> bool:
     """True when the terminal backend runs directly on the host (keys off ``TERMINAL_ENV``, read
     through the per-turn terminal scope so a routed multiplex profile sees ITS backend). Never in a
     hosted scope: a hosted agent's media lives in its sandbox whatever backend is configured."""
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     if hosted_scope() is not None:
         return False
     from tools.terminal_scope import terminal_env
@@ -245,7 +245,7 @@ def _permitted_host_read_target(p: Path, ctx: ResolveContext) -> Optional[Path]:
     container-visible cache path is first translated back to its host mount). Hosted scope: none —
     the profile's media caches are not the agent's, so every path is read inside its sandbox.
     """
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     if hosted_scope() is not None:
         return None
     if _is_local_terminal_backend():

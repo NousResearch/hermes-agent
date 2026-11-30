@@ -782,7 +782,7 @@ def _spawn_and_wait(sd: Path, wait_seconds: float) -> DesktopStatus:
 
         # The agent drives this desktop and its dock opens a terminal, so it starts from the
         # scrubbed child env like any other agent child, keeping the user's HOME.
-        from tools.environments.local import served_profile_child_env
+        from terminal_backends.local import served_profile_child_env
         child_env = served_profile_child_env(inherit_credentials=False)
         child_env["HOME"] = child_env["HERMES_REAL_HOME"]
         for key in ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "SESSION_MANAGER"):

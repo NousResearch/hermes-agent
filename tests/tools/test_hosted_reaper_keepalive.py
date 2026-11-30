@@ -8,7 +8,7 @@ from contextlib import contextmanager
 
 from tests.tools.test_sandbox_scope_conformance import A
 from tests.tools.test_sandbox_scope_conformance import provider as _conformance_provider
-from tools.environments import sandbox_conformance as c
+from terminal_backends import conformance as c
 
 provider = _conformance_provider  # the recording-sandbox fixture, by its name
 
@@ -18,7 +18,7 @@ def _running_under_replaced_env(provider):
     """Start a hosted background process through the terminal tool, then cache a second environment
     of the same sandbox (created and wrapped as the hosted cache holds it) under the sandbox key."""
     from tools import terminal_tool
-    from tools.environments.sandbox_scope import create_hosted_environment
+    from terminal_backends.hosted_scope import create_hosted_environment
     from tools.process_registry import process_registry
     with c._bind(A):
         started = c.call_tool("terminal", {"command": "sleep 600", "background": True}, task_id="t")

@@ -176,7 +176,10 @@ REQUIRED_NAMES: dict[str, str] = {
     "tools.checkpoint_manager": "module",  # v0.21.6..v0.23.2: agent/agent_init.py:1090@v0.23.2
     "tools.env_passthrough": "module",  # v0.22.7..v0.23.0: tools/environments/local.py:322@v0.23.0
     "tools.environments": "module",  # v0.22.7..v0.23.0: tools/environments/local_pythonpath.py:24@v0.23.0
+    "tools.environments.base": "module",  # plugins: hermes_cli/data/plugin_api.json:147
     "tools.environments.local": "module",  # v0.21.6..v0.23.0: hermes_cli/update_cmd_posix_pause.py:527@v0.23.0
+    # An agent process that outlives the update imports this lazily on its next terminal command.
+    "tools.environments.sudo_password_note": "module",  # v0.23.2..v0.23.5: tools/environments/base.py:902@v0.23.5
     # A TUI, CLI or ACP process that outlives the update and built no agent before it has these callers
     # loaded: it imports the first when it builds a system prompt, the second when it compresses.
     "tools.hosted_tool_policy": "module",  # v0.23.2..v0.23.5: agent/prompt_builder.py:887@v0.23.5

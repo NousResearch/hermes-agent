@@ -125,7 +125,7 @@ def test_ssh_cwd_keeps_relative_and_symlinked_paths(image_home, tmp_path, monkey
 def test_every_ssh_env_starts_in_the_remote_cwd(image_home, tmp_path, monkeypatch):
     """execute_code, image tools, the prompt probe and the dashboard files pane build SSHEnvironment from the raw
     config cwd."""
-    import tools.environments.ssh as ssh_env
+    import terminal_backends.ssh as ssh_env
 
     monkeypatch.setattr(ssh_env.tempfile, "gettempdir", lambda: str(tmp_path))
     monkeypatch.setattr(ssh_env.shutil, "which", lambda _name: "/usr/bin/ssh")

@@ -138,7 +138,7 @@ def _hard_exit() -> None:
         from hermes_cli.observability.shared_metrics_process import stamp_exit
         stamp_exit("clean")
     with suppress(Exception):
-        from tools.environments.base import kill_live_foreground_processes
+        from terminal_backends.environment import kill_live_foreground_processes
         kill_live_foreground_processes(now=True)
     os._exit(0)
 

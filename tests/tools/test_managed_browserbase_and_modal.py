@@ -53,6 +53,8 @@ def _restore_tool_and_agent_modules():
         for name, module in sys.modules.items()
         if name == "tools"
         or name.startswith("tools.")
+        or name == "terminal_backends"
+        or name.startswith("terminal_backends.")
         or name == "agent"
         or name.startswith("agent.")
         or name.startswith("browser.")
@@ -61,7 +63,7 @@ def _restore_tool_and_agent_modules():
     try:
         yield
     finally:
-        _reset_modules(("tools", "agent", "browser.", "approval."))
+        _reset_modules(("tools", "terminal_backends", "agent", "browser.", "approval."))
         sys.modules.update(original_modules)
 
 
@@ -86,15 +88,15 @@ def _enable_managed_nous_tools(monkeypatch):
 
 
 def _install_fake_tools_package():
-    _reset_modules(("tools", "agent"))
+    _reset_modules(("tools", "terminal_backends", "agent"))
 
     tools_package = types.ModuleType("tools")
     tools_package.__path__ = [str(TOOLS_DIR)]  # type: ignore[attr-defined]
     sys.modules["tools"] = tools_package
 
-    env_package = types.ModuleType("tools.environments")
-    env_package.__path__ = [str(TOOLS_DIR / "environments")]  # type: ignore[attr-defined]
-    sys.modules["tools.environments"] = env_package
+    env_package = types.ModuleType("terminal_backends")
+    env_package.__path__ = [str(REPO_ROOT / "terminal_backends")]  # type: ignore[attr-defined]
+    sys.modules["terminal_backends"] = env_package
 
     agent_package = types.ModuleType("agent")
     agent_package.__path__ = [str(REPO_ROOT / "agent")]  # type: ignore[attr-defined]
@@ -200,15 +202,15 @@ def _install_fake_tools_package():
             self.backend = backend
             self.detail = detail
 
-    sys.modules["tools.environments.base"] = types.SimpleNamespace(
+    sys.modules["terminal_backends.environment"] = types.SimpleNamespace(
         BaseEnvironment=_DummyEnvironment,
         EnvironmentConnectionError=_DummyConnectionError,
     )
-    sys.modules["tools.environments.local"] = types.SimpleNamespace(LocalEnvironment=_DummyEnvironment)
-    sys.modules["tools.environments.ssh"] = types.SimpleNamespace(SSHEnvironment=_DummyEnvironment)
-    sys.modules["tools.environments.docker"] = types.SimpleNamespace(DockerEnvironment=_DummyEnvironment)
-    sys.modules["tools.environments.modal"] = types.SimpleNamespace(ModalEnvironment=_DummyEnvironment)
-    sys.modules["tools.environments.managed_modal"] = types.SimpleNamespace(ManagedModalEnvironment=_DummyEnvironment)
+    sys.modules["terminal_backends.local"] = types.SimpleNamespace(LocalEnvironment=_DummyEnvironment)
+    sys.modules["terminal_backends.ssh"] = types.SimpleNamespace(SSHEnvironment=_DummyEnvironment)
+    sys.modules["terminal_backends.docker"] = types.SimpleNamespace(DockerEnvironment=_DummyEnvironment)
+    sys.modules["terminal_backends.modal"] = types.SimpleNamespace(ModalEnvironment=_DummyEnvironment)
+    sys.modules["terminal_backends.managed_modal"] = types.SimpleNamespace(ManagedModalEnvironment=_DummyEnvironment)
 
 
 def test_browser_use_explicit_local_mode_stays_local_even_when_managed_gateway_is_ready(tmp_path):

@@ -14,7 +14,7 @@ import subprocess
 import pytest
 
 from bots.desktop import placement, runtime
-from tools.environments import streams
+from terminal_backends import streams
 
 
 @pytest.mark.parametrize(
@@ -57,7 +57,7 @@ class _FakeDocker:
 
 
 def test_sandbox_rfb_and_cua_ride_the_exec_prefix(monkeypatch):
-    from tools.environments.docker import DockerEnvironment
+    from terminal_backends.docker import DockerEnvironment
     env = _FakeDocker()
     monkeypatch.setattr(streams, "exec_prefix", lambda e, *, user=None, interactive=True:
                         ["docker", "exec", "-i", "-u", user, e._container_id] if user else ["docker", "exec", "-i", e._container_id])
@@ -111,7 +111,7 @@ def test_remote_command_survives_the_ssh_remote_shell_reparse():
     the ``bash -c <script>`` must travel as ONE quoted word there; docker/apptainer pass argv through and
     must not get that extra quoting. Both shapes are executed through a real bash the way each client's
     remote side would run them."""
-    from tools.environments.ssh import SSHEnvironment
+    from terminal_backends.ssh import SSHEnvironment
 
     class _FakeSSH(SSHEnvironment):
         def __init__(self):  # no daemon, no key: only the exec prefix is exercised

@@ -14,7 +14,7 @@ Primary files:
 - `model_tools.py`
 - `toolsets.py`
 - `tools/terminal_tool.py`
-- `tools/environments/*`
+- `terminal_backends/*`
 
 ## Tool registration model
 

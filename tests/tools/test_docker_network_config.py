@@ -7,7 +7,7 @@ config.yaml.
 """
 
 from tools import terminal_tool
-from tools.environments import docker as docker_env
+from terminal_backends import docker as docker_env
 
 
 def test_terminal_env_config_reads_docker_network_toggle(monkeypatch):

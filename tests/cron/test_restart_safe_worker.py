@@ -672,7 +672,7 @@ def test_launch_external_worker_pin_extends_the_sanitized_env_not_os_environ(
     )
     monkeypatch.setenv("PYTHONPATH", str(tmp_path / "raw-environ-only"))
     monkeypatch.setattr(
-        "tools.environments.local.build_subprocess_env",
+        "terminal_backends.local.build_subprocess_env",
         lambda **_: {"PATH": os.environ.get("PATH", ""),
                      "PYTHONPATH": str(tmp_path / "kept-by-sanitizer")},
     )

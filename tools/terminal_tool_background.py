@@ -111,7 +111,7 @@ def _apply_async_support(proc_session, result_data, notify_on_complete, watch_pa
     if not (notify_on_complete or watch_patterns):
         return notify_on_complete, watch_patterns
     from gateway.session_context import async_delivery_supported, get_session_env
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
 
     # A hosted agent's process is invisible outside its scope, and no notification consumer binds
     # that scope (the gateway watcher and every drain pass over it), so its notice could never land.
@@ -191,7 +191,7 @@ def spawn_background_process(
         if persist_on_release:
             result_data["persist_on_release"] = True
         if effective_cwd:
-            from tools.environments.local import _msys_to_windows_path
+            from terminal_backends.local import _msys_to_windows_path
             from tools.terminal_tool_result import _cwd_fallback_note
             # spawn_local resolves a dead cwd itself; spawn_via_env records where the sandbox fell back.
             used = getattr(proc_session, "cwd", None)

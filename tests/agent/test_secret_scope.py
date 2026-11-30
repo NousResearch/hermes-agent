@@ -506,7 +506,7 @@ class TestRelayRoutingStampGlobals:
     versa). Auth material (GATEWAY_RELAY_SECRET / _ID / _DELIVERY_KEY and the
     IDP_* credentials) stays profile-scoped with the fail-closed guard —
     mirroring the API_SERVER_KEY line above and the terminal env blocklist
-    (tools/environments/local.py)."""
+    (terminal_backends/local.py)."""
 
     ROUTING_VARS = (
         "GATEWAY_RELAY_URL",

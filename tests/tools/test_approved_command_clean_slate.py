@@ -164,7 +164,7 @@ def test_natural_exit_130_not_mislabeled_as_interrupt(monkeypatch):
 def test_retry_backoff_does_not_clear_genuine_interrupt(monkeypatch):
     """A genuine interrupt that lands during the retry backoff must survive
     (the clear runs ONCE before the loop, never re-clearing on retries)."""
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
 
     calls = {"n": 0, "interrupted_at_retry": None}
 

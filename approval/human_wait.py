@@ -87,7 +87,7 @@ def activity_heartbeat(label: str):
     while a human wait is parked, so the gateway watchdog does not kill the agent
     while the user is still answering. No-op in minimal tool-only environments."""
     try:
-        from tools.environments.base import touch_activity_if_due
+        from terminal_backends.environment import touch_activity_if_due
     except Exception:  # pragma: no cover - minimal tool-only environments
         return lambda: None
     now = time.monotonic()

@@ -13,7 +13,7 @@ import pytest
 from unittest.mock import MagicMock, patch
 
 from tools import process_manage_tool
-from tools.environments.local_env_policy import _HERMES_PROVIDER_ENV_FORCE_PREFIX
+from terminal_backends.local_env_policy import _HERMES_PROVIDER_ENV_FORCE_PREFIX
 from tools.process_registry import (
     ProcessRegistry,
     ProcessSession,

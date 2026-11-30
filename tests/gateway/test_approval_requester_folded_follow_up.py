@@ -71,7 +71,7 @@ async def test_a_folded_follow_up_rebinds_the_running_turns_approvals(
     (111, "Alice Example", ("111", "Alice Example")),  # one member's turn: the child keeps the sender
 ], ids=["other-member", "same-member"])
 async def test_a_child_process_started_after_a_fold_names_the_turns_actor(follow_uid, follow_name, actor):
-    from tools.environments.local import _inject_session_context_env
+    from terminal_backends.local import _inject_session_context_env
 
     adapter = _observe_adapter()
     alice = _observed_event(adapter, 111, "Alice Example", "summarize the repo")

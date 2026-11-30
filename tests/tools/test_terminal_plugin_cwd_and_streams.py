@@ -11,7 +11,7 @@ from agent import terminal_env_registry as reg
 from agent.terminal_env_provider import TerminalEnvironmentProvider
 from tools import file_tools, file_tools_paths, terminal_tool
 from bots.desktop import placement
-from tools.environments import streams
+from terminal_backends import streams
 from tools.terminal_tool_backends import _create_environment
 
 

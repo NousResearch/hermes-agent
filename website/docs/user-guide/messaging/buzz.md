@@ -105,6 +105,10 @@ gateway:
 - Direct messages always reach the agent, no mention needed.
 - The agent's own messages are never dispatched back to it (self-echo suppression by pubkey), and every event is de-duplicated by event id against a per-channel high-water mark.
 
+:::note Silence markers on messages not addressed to the bot
+For messages the Buzz adapter admits, a bare [silence token](index.md#intentional-silence-tokens) may stand when a channel message tags someone else without addressing the bot. Set `thread_followup_silence: true` in the Buzz configuration to also allow it on unaddressed replies in channel threads. This setting defaults to `false` and does not change which messages the bot receives. Bot mentions, DMs, and unaddressed top-level messages without a tag for someone else keep the normal gateway notice.
+:::
+
 ## Reply threading
 
 Replies are threaded by default: the agent's answer (and any enabled progress/status messages) is anchored to the message that triggered it. Anchoring is NIP-10 aware — when the triggering message was already **inside** a thread, the agent replies to that thread's *root*, so the answer joins the existing thread instead of nesting a new one-message sub-thread under every turn.

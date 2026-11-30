@@ -3,7 +3,7 @@ title: Memleaf
 repo: https://github.com/miffyblueboo/memleaf
 sha: 2cd3be475b90fb54b68a3f1abcc5b1f34424da65
 subdir: src/memleaf/hermes_provider
-description: "Local-first Markdown memory provider for Hermes and Memleaf MCP clients. Disclosure: uses a separately installed, version-matched local MCP process and stores eligible visible conversation text in a configured Vault. Cloud processing is opt-in in the catalog setup and sends eligible processing inputs to the model endpoint you configure."
+description: "Local-first Markdown memory provider for Hermes and Memleaf MCP clients. Disclosure — uses a separately installed, version-matched local memleaf-mcp process (started with a minimal environment plus the one model key your Vault config names) and stores eligible visible conversation text in your configured Vault; cloud processing is opt-in and sends eligible processing inputs to the model endpoint you configure; an optional host patch from the Memleaf repo (not needed for normal use) enables extra tool-call binding."
 maintainer: miffyblueboo
 tier: community
 category: memory

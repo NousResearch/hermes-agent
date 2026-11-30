@@ -58,7 +58,6 @@ def run_tool_round(
     durability invariant: resume must see the executed block if a destructive tool restarts
     Hermes; a failed canonical append ends the turn rather than running tools from
     process-only state."""
-    from agent.conversation_loop import _invalid_tool_name_error_content
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> ToolRoundVerdict:
         return ToolRoundVerdict(
@@ -126,29 +125,10 @@ def run_tool_round(
     )
     append_message(messages, assistant_msg)
 
-    # Mixed batch: error-result invalid calls and drop them from execution.
-    if _invalid_batch_calls or _invalid_json_calls:
-        for tc in _invalid_batch_calls:
-            append_message(messages, {
-                "role": "tool",
-                "name": tc.function.name,
-                "tool_call_id": coalesce_tool_call_id(tc),
-                "content": _invalid_tool_name_error_content(
-                    tc.function.name, agent.valid_tool_names
-                ),
-            })
-        for tc, error_msg in _invalid_json_calls:
-            append_message(messages, {
-                "role": "tool",
-                "name": tc.function.name,
-                "tool_call_id": coalesce_tool_call_id(tc),
-                "content": invalid_json_error_content(error_msg),
-            })
-        _dropped = {coalesce_tool_call_id(tc) for tc in _invalid_batch_calls}
-        _dropped |= {coalesce_tool_call_id(tc) for tc, _ in _invalid_json_calls}
-        assistant_message.tool_calls = [
-            tc for tc in assistant_message.tool_calls if coalesce_tool_call_id(tc) not in _dropped
-        ]
+    _error_result_invalid_calls(
+        agent, assistant_message, messages,
+        invalid_name_calls=_invalid_batch_calls, invalid_json_calls=_invalid_json_calls,
+    )
 
     # Persist the tool-call turn before any tool side effects so resume sees the executed
     # block if a destructive tool restarts Hermes.
@@ -259,6 +239,40 @@ def run_tool_round(
     # the gateway kills the session before the next activity touch fires (#69559, #69131).
     agent._touch_activity(f"tool results posted, continuing iteration #{api_call_count}")
     return _verdict("continue")
+
+
+def _error_result_invalid_calls(
+    agent: Any, assistant_message: Any, messages: Any, *,
+    invalid_name_calls: list[Any], invalid_json_calls: list[tuple[Any, str]],
+) -> None:
+    """Mixed batch: give every invalid call its error result and drop it from execution.
+    The staged assistant message already carries all of them, so each still pairs with a
+    result; only the valid calls stay on ``assistant_message.tool_calls`` to dispatch."""
+    if not (invalid_name_calls or invalid_json_calls):
+        return
+    from agent.conversation_loop import _invalid_tool_name_error_content
+
+    for tc in invalid_name_calls:
+        append_message(messages, {
+            "role": "tool",
+            "name": tc.function.name,
+            "tool_call_id": coalesce_tool_call_id(tc),
+            "content": _invalid_tool_name_error_content(
+                tc.function.name, agent.valid_tool_names
+            ),
+        })
+    for tc, error_msg in invalid_json_calls:
+        append_message(messages, {
+            "role": "tool",
+            "name": tc.function.name,
+            "tool_call_id": coalesce_tool_call_id(tc),
+            "content": invalid_json_error_content(error_msg),
+        })
+    dropped = {coalesce_tool_call_id(tc) for tc in invalid_name_calls}
+    dropped |= {coalesce_tool_call_id(tc) for tc, _ in invalid_json_calls}
+    assistant_message.tool_calls = [
+        tc for tc in assistant_message.tool_calls if coalesce_tool_call_id(tc) not in dropped
+    ]
 
 
 def stage_tool_call_message(

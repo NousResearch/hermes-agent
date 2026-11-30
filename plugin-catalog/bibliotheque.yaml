@@ -1,6 +1,6 @@
 name: bibliotheque
 repo: https://github.com/dyiapanis/bibliotheque
-sha: 39927e7466580d0f988a351f6efac4d8086b5c6b
+sha: 39927e73b1499e163197229fc0bbfffbe033709b
 description: 'Local, offline semantic search across your documents, notes, images, audio and subtitles: one index you query by meaning from Hermes or any MCP client, with snippets, timestamps and thumbnails from PDFs, Office files, photos and recordings.
 
 

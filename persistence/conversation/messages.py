@@ -523,7 +523,7 @@ class CooldownSnapshot:
 
 @dataclass(frozen=True, slots=True)
 class ConversationRequest:
-    """How ``read_conversation`` shapes the replay projection: the ``view``, whether to read the compression lineage root to tip (``include_lineage``), whether to run the role-alternation repair (which also keeps the ``_compressed_summary`` marker), and whether to stamp ``_row_id``."""
+    """How ``read_conversation`` shapes the replay projection: the ``view``, whether to read the compression lineage root to tip (``include_lineage``), whether to run the role-alternation repair (which also keeps the ``_compressed_summary`` marker), and whether to stamp ``_row_id`` (row-addressed display reads also keep the summary marker)."""
 
     view: TranscriptView = TranscriptView.ACTIVE
     include_lineage: bool = False
@@ -1116,6 +1116,10 @@ class MessageRepository(Protocol):
 
     def latest_conversation_role(self, session_id: SessionId) -> Optional[str]:
         """The role of the newest active row that is not ``session_meta`` or ``system``, or ``None``."""
+        ...
+
+    def dialogue_candidates(self, session_id: SessionId) -> Iterator[TranscriptRow]:
+        """Active user and assistant rows newest first, excluding model-only rows."""
         ...
 
     def latest_dialogue_message(self, session_id: SessionId) -> Optional[str]:

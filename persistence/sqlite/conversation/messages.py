@@ -43,7 +43,7 @@ from ._store.messages import (
     message_count, purge_stale_tool_call_markers, replace_messages, resolve_active_row_id,
     set_latest_matching_message_display_kind, set_message_reaction, set_user_message_content, take_unseen_reactions,
 )
-from ._store.messages_sql import _parse_tool_calls
+from ._store.messages_sql import DISPLAY_VISIBLE_SQL, _parse_tool_calls
 from ._store.prune_rewrite import rewrite_pruned_rows, rewritten_held_row_ids
 from ._store.rewind import plan_user_turn_rewind, retain_refused_turn_for_display, rewind_user_turn
 from ._store.rules import DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, SPILLOVER_SQL_FILTER
@@ -606,6 +606,24 @@ class SQLiteMessageRepository:
         holder = self._store.holder()
         with _refusals(holder, session_id):
             return latest_conversation_role(holder, session_id)
+
+    def dialogue_candidates(self, session_id: SessionId) -> Iterator[TranscriptRow]:
+        holder = self._store.holder()
+        before = None
+        while True:
+            cursor = " AND id < ?" if before is not None else ""
+            params = (session_id, before) if before is not None else (session_id,)
+            with _refusals(holder, session_id):
+                with holder._read_ctx_with_timeout(1.0) as conn:
+                    rows = conn.execute(
+                        "SELECT * FROM messages WHERE session_id = ? AND active = 1"
+                        " AND role IN ('user', 'assistant')" + DISPLAY_VISIBLE_SQL + cursor
+                        + " ORDER BY id DESC LIMIT 64", params).fetchall()
+            if not rows:
+                return
+            for row in rows:
+                yield _transcript_row(_row_to_message_dict(holder, row, warn_context="conversation preview", summary_flag=True))
+            before = rows[-1]["id"]
 
     def latest_dialogue_message(self, session_id: SessionId) -> Optional[str]:
         # Read with the writer connection's 1 s lock wait.

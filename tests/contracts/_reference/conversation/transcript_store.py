@@ -471,7 +471,7 @@ def _replay_dict(row: _StoredRow, *, include_row_ids: bool, include_summary_mark
         msg["display_metadata"] = dict(m.display_metadata)
         if m.display_metadata.get("data_use"):
             msg["data_use"] = list(m.display_metadata["data_use"])
-    if include_summary_markers and m.compressed_summary:
+    if (include_summary_markers or include_row_ids) and m.compressed_summary:
         msg["_compressed_summary"] = True
     msg.update((key, getattr(m, key)) for key in ("timestamp", "tool_call_id", "tool_name", "effect_disposition") if getattr(m, key))
     if m.tool_calls:

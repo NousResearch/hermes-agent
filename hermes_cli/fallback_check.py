@@ -109,19 +109,38 @@ def _canonical_model_id(model_id: str) -> str:
     return _VERTEX_PUBLISHER_PATH.sub(r"\1/", model_id.strip().lower())
 
 
+def _model_path_and_tag(model_id: str) -> tuple[str, str]:
+    """Split a model id into its model path and its ``:tag``.
+
+    A suffix after ``:`` that itself contains a ``/`` is a routing namespace, not an Ollama-style
+    tag: ``hf:deepseek-ai/DeepSeek-V4.1-Flash-1017`` addresses the model by the path after the
+    namespace, and the provider echoes that path back without the namespace. Comparing the
+    namespace as a tag marked every such entry as ``model_mismatch``.
+    """
+    ident = _canonical_model_id(model_id)
+    head, sep, tail = ident.partition(":")
+    if not sep:
+        return ident, ""
+    if "/" in tail:
+        return tail, ""
+    return head, tail
+
+
 def answered_by_requested_model(requested: str, returned: str) -> bool:
     """True when ``returned`` (the provider-reported model) is ``requested`` or a dated snapshot of it.
 
     A namespace is compared when both ids carry one (``org-a/m`` is not ``org-b/m``); a router may
     drop the requested one (``anthropic/claude-x`` answered as ``claude-x``). A ``:tag`` the provider
     reports must equal the requested tag (``qwen3:8b`` is not ``qwen3:32b``); a router may drop it
-    (``x/llama-3:free`` answered as ``llama-3``). An empty ``returned`` counts as a match: some
-    providers omit the field and adapter wires hide it (:func:`_reported_model_is_evidence`).
+    (``x/llama-3:free`` answered as ``llama-3``). A routing namespace before a model path
+    (``hf:org/model``) is not a tag and is dropped the same way. An empty ``returned`` counts as a
+    match: some providers omit the field and adapter wires hide it
+    (:func:`_reported_model_is_evidence`).
     """
     if not returned:
         return True
-    want, _, want_tag = _canonical_model_id(requested).partition(":")
-    got, _, got_tag = _canonical_model_id(returned).partition(":")
+    want, want_tag = _model_path_and_tag(requested)
+    got, got_tag = _model_path_and_tag(returned)
     if got_tag and got_tag != want_tag:
         return False
     if "/" not in want or "/" not in got:

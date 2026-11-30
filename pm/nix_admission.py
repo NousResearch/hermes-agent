@@ -2,66 +2,93 @@
 
 A Nix package's Python environment is its store closure: immutable, and built from a lockfile and
 a source tree the installed package does not carry. PM therefore never builds a generation there.
-A plugin or extra is admitted when the environment the application already runs from satisfies
-what it declares, and refused by name otherwise, so the user knows what to add to the package.
+A plugin or extra is admitted when the environment the package's build closed over satisfies what
+it declares, and refused by name otherwise, so the user knows what to add to the package.
 """
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
-
-# The application's import path, handed to the PM worker: the worker runs on PM's own interpreter
-# and cannot see what the application (and the wrapper's PYTHONPATH additions) can import.
-APPLICATION_PATH_ENV = "HERMES_PM_APPLICATION_PATH"
 
 REMEDY = ("add them to the Nix package (extraPythonPackages for plugin requirements, "
           "extraDependencyGroups for Hermes extras) and rebuild; nothing was changed")
 
 
-def export_application_path(environment: dict[str, str]) -> None:
-    """Record this process's import path for a PM child, unless this process is PM's own.
+@dataclass(frozen=True)
+class NixPackage:
+    """The dependency environment a Nix build closed over: the site directories its stamp names.
 
-    PM's interpreter must pass the application's path on, not replace it with its own.
+    The build writes them (``pythonPath`` in ``nix/hermes-agent.nix``), so what PM admits against
+    is fixed with the package, whatever ``PYTHONPATH`` the process that asks was started with.
     """
-    import sys
+
+    import_path: tuple[str, ...]
+
+    def missing(self, extras: Iterable[str] = (), members: Iterable[Path] | Mapping | None = None,
+                enabled: Iterable[Path] = ()) -> list[str]:
+        """What the package lacks for *extras* and plugin *members*, as readable entries.
+
+        A member is also reported when its ``requires-python`` excludes the running interpreter, which
+        is the application's: the package builds PM's runtime and the application on one Python.
+        An *enabled* member is already selected, so only what *extras* add to it is judged.
+        """
+        import platform
+        from pm.plugin_declarations import read_python_declaration
+
+        # A staged update maps the installed plugin (the name the user knows) to its staged source.
+        extras = list(extras or ())
+        sources = list(members.items() if isinstance(members, Mapping) else ((d, d) for d in members or ()))
+        declarations = [(Path(identity).name, read_python_declaration(Path(directory)))
+                        for identity, directory in sources]
+        added = [(Path(directory).name, _added_by(read_python_declaration(Path(directory)), extras))
+                 for directory in enabled]
+        installed = _installed(list(self.import_path))
+        report: list[str] = []
+        for extra in extras:
+            wanted = _extra_requirements(extra, installed, set())
+            if wanted is None:
+                report.append(f"extra '{extra}' (not built into this package)")
+                continue
+            if _gated_off(extra, installed):
+                report.append(f"extra '{extra}' (not supported on this platform)")
+            report.extend(f"{spec} (extra '{extra}')" for spec in _unmet(wanted, installed))
+        for name, declaration in declarations:
+            if reason := declaration.python_error(platform.python_version()):
+                report.append(f"plugin '{name}' {reason}")
+            wanted = _member_requirements(declaration, extras)
+            report.extend(f"{spec} (plugin '{name}')" for spec in _unmet(wanted, installed))
+        for name, wanted in added:
+            report.extend(f"{spec} (plugin '{name}')" for spec in _unmet(wanted, installed))
+        return report
+
+
+def nix_package() -> NixPackage | None:
+    """The Nix package PM serves, or None when the tree it serves is any other install.
+
+    A PM worker's ``repo_root`` is the tree its caller named (pm/worker.py), and
+    ``install_stamp_path`` reads ``HERMES_INSTALL_ROOT``'s stamp for it, which update staging relies
+    on. Only the tree executing this code is the Nix package, so a checkout a Nix-installed Hermes
+    was asked to sync is judged by its own stamp.
+    """
     from pm.package import InstallError
-    from pm.runtime import is_runtime
-
-    try:
-        own = is_runtime()
-    except InstallError:
-        own = False  # A broken packaged runtime is reported where it is launched, not here.
-    if not own:
-        environment[APPLICATION_PATH_ENV] = os.pathsep.join(entry for entry in sys.path if entry)
-
-
-def is_nix_package() -> bool:
-    """True when the tree being synced is a Nix package's own.
-
-    The package keeps its stamp outside the code (``HERMES_INSTALL_ROOT``), and only the executing
-    tree may resolve through it. A PM worker's ``repo_root`` is the tree its caller named, so a
-    Nix-installed Hermes that syncs some other checkout must read that checkout's stamp, not its own.
-    """
-    from pm.paths import install_root, repo_root
+    from pm.paths import install_stamp_path, repo_root
 
     root = repo_root()
     executing = Path(__file__).resolve().parent.parent
-    owner = install_root() if Path(root).resolve() == executing else Path(root)
+    stamp_path = install_stamp_path(root) if root.resolve() == executing else root / "install-stamp.json"
     try:
-        stamp = json.loads((owner / "install-stamp.json").read_text(encoding="utf-8-sig"))
+        stamp = json.loads(stamp_path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
-        return False
-    return isinstance(stamp, dict) and stamp.get("distribution") == "nix"
-
-
-def application_path() -> list[str] | None:
-    """The application's import path, or None when no caller supplied one."""
-    value = os.environ.get(APPLICATION_PATH_ENV)
-    if not value:
         return None
-    return [entry for entry in value.split(os.pathsep) if entry]
+    if not isinstance(stamp, dict) or stamp.get("distribution") != "nix":
+        return None
+    path = stamp.get("pythonPath")
+    if not isinstance(path, list) or not path or not all(isinstance(entry, str) and entry for entry in path):
+        raise InstallError("venv", "this Nix package's install stamp names no Python import path",
+                           "rebuild the package")
+    return NixPackage(tuple(path))
 
 
 def _installed(path: list[str]) -> dict:
@@ -207,47 +234,3 @@ def _added_by(declaration, extras: list[str]) -> list[str]:
     """What *extras* add to an already selected member: the requirements of its extras they select."""
     base = set(_member_requirements(declaration, ()))
     return [spec for spec in _member_requirements(declaration, extras) if spec not in base]
-
-
-def missing(extras: Iterable[str] = (), members: Iterable[Path] | Mapping | None = None,
-            enabled: Iterable[Path] = ()) -> list[str]:
-    """What the package's environment lacks for *extras* and plugin *members*, as readable entries.
-
-    A member is also reported when its ``requires-python`` excludes the running interpreter, which
-    is the application's: the package builds PM's runtime and the application on one Python.
-    An *enabled* member is already selected, so only what *extras* add to it is judged.
-    """
-    import platform
-    from pm.plugin_declarations import read_python_declaration
-
-    # A staged update maps the installed plugin (the name the user knows) to its staged source.
-    extras = list(extras or ())
-    sources = list(members.items() if isinstance(members, Mapping) else ((d, d) for d in members or ()))
-    declarations = [(Path(identity).name, read_python_declaration(Path(directory))) for identity, directory in sources]
-    added = [(Path(directory).name, _added_by(read_python_declaration(Path(directory)), extras)) for directory in enabled]
-    path = application_path()
-    if path is None:
-        # Reached only when PM was started by something other than Hermes; nothing can be proven
-        # either way, and admitting unchecked would report an install that did not happen.
-        asked = [f"extra '{extra}'" for extra in extras]
-        asked += [f"plugin '{name}'" for name, declaration in declarations if _member_requirements(declaration, extras)]
-        asked += [f"plugin '{name}'" for name, wanted in added if wanted]
-        return [f"{entry} (cannot be checked: the application's import path is unknown)" for entry in asked]
-    installed = _installed(path)
-    report: list[str] = []
-    for extra in extras:
-        wanted = _extra_requirements(extra, installed, set())
-        if wanted is None:
-            report.append(f"extra '{extra}' (not built into this package)")
-            continue
-        if _gated_off(extra, installed):
-            report.append(f"extra '{extra}' (not supported on this platform)")
-        report.extend(f"{spec} (extra '{extra}')" for spec in _unmet(wanted, installed))
-    for name, declaration in declarations:
-        if reason := declaration.python_error(platform.python_version()):
-            report.append(f"plugin '{name}' {reason}")
-        wanted = _member_requirements(declaration, extras)
-        report.extend(f"{spec} (plugin '{name}')" for spec in _unmet(wanted, installed))
-    for name, wanted in added:
-        report.extend(f"{spec} (plugin '{name}')" for spec in _unmet(wanted, installed))
-    return report

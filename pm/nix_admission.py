@@ -188,11 +188,19 @@ def _member_requirements(declaration, extras: Iterable[str]) -> list[str]:
     return [spec for spec in wanted if canonicalize_name(Requirement(spec).name) != own]
 
 
-def missing(extras: Iterable[str] = (), members: Iterable[Path] | Mapping | None = None) -> list[str]:
+def _added_by(declaration, extras: list[str]) -> list[str]:
+    """What *extras* add to an already selected member: the requirements of its extras they select."""
+    base = set(_member_requirements(declaration, ()))
+    return [spec for spec in _member_requirements(declaration, extras) if spec not in base]
+
+
+def missing(extras: Iterable[str] = (), members: Iterable[Path] | Mapping | None = None,
+            enabled: Iterable[Path] = ()) -> list[str]:
     """What the package's environment lacks for *extras* and plugin *members*, as readable entries.
 
     A member is also reported when its ``requires-python`` excludes the running interpreter, which
     is the application's: the package builds PM's runtime and the application on one Python.
+    An *enabled* member is already selected, so only what *extras* add to it is judged.
     """
     import platform
     from pm.plugin_declarations import read_python_declaration
@@ -201,12 +209,14 @@ def missing(extras: Iterable[str] = (), members: Iterable[Path] | Mapping | None
     extras = list(extras or ())
     sources = list(members.items() if isinstance(members, Mapping) else ((d, d) for d in members or ()))
     declarations = [(Path(identity).name, read_python_declaration(Path(directory))) for identity, directory in sources]
+    added = [(Path(directory).name, _added_by(read_python_declaration(Path(directory)), extras)) for directory in enabled]
     path = application_path()
     if path is None:
         # Reached only when PM was started by something other than Hermes; nothing can be proven
         # either way, and admitting unchecked would report an install that did not happen.
         asked = [f"extra '{extra}'" for extra in extras]
         asked += [f"plugin '{name}'" for name, declaration in declarations if _member_requirements(declaration, extras)]
+        asked += [f"plugin '{name}'" for name, wanted in added if wanted]
         return [f"{entry} (cannot be checked: the application's import path is unknown)" for entry in asked]
     installed = _installed(path)
     report: list[str] = []
@@ -220,5 +230,7 @@ def missing(extras: Iterable[str] = (), members: Iterable[Path] | Mapping | None
         if reason := declaration.python_error(platform.python_version()):
             report.append(f"plugin '{name}' {reason}")
         wanted = _member_requirements(declaration, extras)
+        report.extend(f"{spec} (plugin '{name}')" for spec in _unmet(wanted, installed))
+    for name, wanted in added:
         report.extend(f"{spec} (plugin '{name}')" for spec in _unmet(wanted, installed))
     return report

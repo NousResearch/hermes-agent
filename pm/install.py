@@ -769,7 +769,7 @@ def venv_is_current(*, extras: list[str] | None = None, plugins: Members | Candi
         from pm import nix_admission
 
         if nix_admission.is_nix_package():
-            return not nix_admission.missing(extras or (), _nix_members(plugins))
+            return not nix_admission.missing(extras or (), *_nix_members(plugins, extras))
     package = get_package("venv") if project_root is None else Venv(root)
     fact = Facts(runtime_facts_path(root), strict=True).get("venv")
     if fact is None:
@@ -952,14 +952,18 @@ def decline_extras(names: list[str]) -> None:
         record_declined_extras(add=names, project_root=paths.repo_root())
 
 
-def _nix_members(plugins: PluginInput | None):
-    """The plugin members a Nix package must already satisfy; config discovery when unnamed."""
-    named = _member_inputs(plugins).get("plugin_dirs")
-    if named is not None:
-        return named
+def _nix_members(plugins: PluginInput | None, extras):
+    """(members judged whole, enabled members judged only on what *extras* add) for a call that
+    changes no selection: it asks about the plugins it names (Members replace discovery, as in a
+    build), and an enabled plugin it does not name is not its doing (see _nix_changed_members).
+    """
     from pm.publication import candidate_members
 
-    return candidate_members()
+    named = plugins.dirs if isinstance(plugins, (Candidates, Members)) else ()
+    if isinstance(plugins, Members) or not extras:
+        return named, ()
+    asked = {Path(directory).resolve() for directory in named}
+    return named, [directory for directory in candidate_members() if Path(directory).resolve() not in asked]
 
 
 def _nix_changed_members(change):
@@ -993,8 +997,8 @@ def _sync_nix(extras, *, plugins: PluginInput | None, repair: bool) -> None:
         raise InstallError("venv", "this install's dependency environment is part of its Nix package",
                            "rebuild or reinstall the package")
     change = _publication(plugins)
-    members = _nix_changed_members(change) if change is not None else _nix_members(plugins)
-    lacking = nix_admission.missing(extras or (), members)
+    members, enabled = (_nix_changed_members(change), ()) if change is not None else _nix_members(plugins, extras)
+    lacking = nix_admission.missing(extras or (), members, enabled)
     if lacking:
         raise InstallError("venv", "the Nix package's dependency environment lacks " + ", ".join(lacking),
                            nix_admission.REMEDY)

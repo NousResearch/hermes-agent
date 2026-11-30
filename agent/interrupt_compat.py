@@ -20,7 +20,8 @@ def _accepts_keyword(callable_obj: Any, name: str) -> bool:
 
 
 def _accepts_message(callable_obj: Any) -> bool:
-    """Whether a callable takes the positional ``message``; an unreadable signature is assumed to."""
+    """Whether a callable has a positional parameter (or ``*args``) to put ``message`` in; an
+    unreadable signature is assumed to."""
     try:
         parameters = inspect.signature(callable_obj).parameters.values()
     except (TypeError, ValueError):

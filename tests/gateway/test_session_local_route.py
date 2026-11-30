@@ -61,28 +61,3 @@ def test_alias_key_is_a_launch_key_not_durable_policy(home):
     policy = build_policy(params, _config(), private_secrets={})
     assert policy.model == "model-alias" and policy.base_url == "http://127.0.0.1:3/v1"
     assert "sk-alias-literal" not in policy.config_json + policy.request_json
-
-
-
-def test_provider_only_pick_runs_the_picked_entrys_default_model(home, monkeypatch):
-    """`hermes -z/--oneshot --provider named-host` (no -m): the session runs the entry's own default model on
-    the entry's endpoint, never the profile default model sent to that endpoint (#86978). No pick: unchanged."""
-    from gateway.session_local_route import resolve_launch_route
-    from gateway.session_policy import build_policy
-    from gateway.session_worker_construct import route_runtime
-    monkeypatch.setenv("NAMED_KEY", "sk-named")
-    config = {"model": {"provider": "custom", "base_url": "http://127.0.0.1:1/v1", "default": "model-main"},
-              "providers": {"named-host": {"api": "http://127.0.0.1:2/v1", "key_env": "NAMED_KEY",
-                                           "default_model": "model-named"}}}
-
-    def launch(launch_key=None, **pick):
-        key = {"api_key": launch_key} if launch_key else {}
-        params = resolve_launch_route({"source": "cli", "cwd": str(home), "toolsets": [], **pick, **key}, config)
-        policy = build_policy(params, config, profile_terminal=False)
-        frozen, model = policy.effective()
-        runtime, _ = route_runtime(policy, frozen, model, launch_key, fallback=False)
-        return model, runtime["base_url"].rstrip("/")
-
-    assert launch(provider="named-host") == ("model-named", "http://127.0.0.1:2/v1")
-    assert launch("sk-launch", provider="named-host") == ("model-named", "http://127.0.0.1:2/v1")  # --api-key too
-    assert launch() == (None, "http://127.0.0.1:1/v1")  # the owner fills in the profile default

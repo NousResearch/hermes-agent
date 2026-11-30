@@ -271,15 +271,16 @@ def _project(authority, ref, params, kind):
     return {'processes': process_snapshot(authority, ref, agent, records)}
 
 
-def _owned_targets(connection, ref, params, *, select):
+async def _owned_targets(connection, ref, params, *, select):
     """``(registry, ids)``: the session's own processes (what ``process.list`` shows) that
-    ``select(process)`` keeps; ``(None, [])`` when no process was ever registered here."""
+    ``select(process)`` keeps; ``(None, [])`` when no process was ever registered here. Off the loop
+    like ``read``: the ownership walk reads state.db under the session's event lock."""
     authority = connection.authority
     if ref.session_id not in authority.sessions:
         raise AuthorityRefusal('not_found')
     authorize(connection, ref, params, 'session:control')
-    live = authority.sessions[ref.session_id]
-    with live.event_stream.lock:
+
+    def targets():
         _require_current_route(authority, ref)
         agent, records = _owner_objects(authority, ref)
         module = sys.modules.get('tools.process_registry')
@@ -289,6 +290,7 @@ def _owned_targets(connection, ref, params, *, select):
         keys, owners = _ownership(authority, ref, agent, records)
         with registry._lock:
             return registry, [p.id for p in _owned_locked(registry, keys, owners) if select(p)]
+    return await asyncio.to_thread(locked_projection, authority, authority.sessions[ref.session_id], ref, targets)
 
 
 async def kill_process(connection, ref, params):
@@ -298,7 +300,7 @@ async def kill_process(connection, ref, params):
     if (set(params) - {'session_id', 'process_id', 'profile'} or not ref.session_id
             or not isinstance(params.get('process_id'), str) or not params['process_id']):
         raise AuthorityRefusal('invalid_params')
-    registry, ids = _owned_targets(connection, ref, params, select=lambda p: p.id == params['process_id'])
+    registry, ids = await _owned_targets(connection, ref, params, select=lambda p: p.id == params['process_id'])
     if not ids:
         # Never ``not_found``: Desktop reads that reason as "this chat is gone" (dokterdok N64).
         raise AuthorityRefusal('process_not_found')
@@ -418,7 +420,7 @@ async def stop_processes(connection, ref, params):
     ``persist_on_release`` job of THIS session is still reached (#41225)."""
     if set(params) - {'session_id', 'profile'} or not isinstance(ref.session_id, str) or not ref.session_id:
         raise AuthorityRefusal('invalid_params')
-    registry, targets = _owned_targets(connection, ref, params,
+    registry, targets = await _owned_targets(connection, ref, params,
                                        select=lambda p: not p.exited or p._scope_stop_pending)
 
     def kill():

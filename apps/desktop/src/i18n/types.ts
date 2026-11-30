@@ -2861,6 +2861,7 @@ export interface Translations extends NoticeTranslations {
     }
     profileRail: string
     nav: Record<string, string>
+    navResizeAria: string
     searchAria: string
     searchPlaceholder: string
     clearSearch: string

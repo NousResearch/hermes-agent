@@ -64,6 +64,8 @@ const SIDEBAR_SHOW_ARCHIVED_STORAGE_KEY = 'hermes.desktop.sidebarShowArchived'
 const SIDEBAR_PROJECT_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarProjectFilter'
 const SIDEBAR_PROFILE_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarProfileFilter'
 const SIDEBAR_PR_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarPrFilter'
+const SIDEBAR_PLUGINS_OPEN_STORAGE_KEY = 'hermes.desktop.sidebarPluginsOpen'
+const SIDEBAR_NAV_MAX_HEIGHT_STORAGE_KEY = 'hermes.desktop.sidebarNavMaxHeight'
 const SIDEBAR_WORKSPACE_ORDER_STORAGE_KEY = 'hermes.desktop.workspaceOrder'
 const SIDEBAR_WORKSPACE_PARENT_ORDER_STORAGE_KEY = 'hermes.desktop.workspaceParentOrder'
 const SIDEBAR_PROJECT_ORDER_STORAGE_KEY = 'hermes.desktop.projectOrder'
@@ -240,6 +242,25 @@ export const $sidebarRecentsOpen = atom(true)
 // default (it only renders at all when cron sessions exist) so the
 // scheduler's `[IMPORTANT: …]` first-message previews don't spam recents.
 export const $sidebarCronOpen = persistentAtom(SIDEBAR_CRON_OPEN_STORAGE_KEY, false, Codecs.bool)
+// Plugin-contributed nav rows sit under their own collapsible "Plugins"
+// caption, so a plugin-heavy setup doesn't push the session list down. Open by
+// default: collapsing is the user's choice, not a behavior change.
+export const $sidebarPluginsOpen = persistentAtom(SIDEBAR_PLUGINS_OPEN_STORAGE_KEY, true, Codecs.bool)
+
+export function setSidebarPluginsOpen(open: boolean) {
+  $sidebarPluginsOpen.set(open)
+}
+
+// Null = the nav block takes its natural height. A number caps it in px and
+// turns on its own scroller, so the divider below can trade vertical space
+// with the session list.
+export const $sidebarNavMaxHeight = persistentAtom<number | null>(
+  SIDEBAR_NAV_MAX_HEIGHT_STORAGE_KEY,
+  null,
+  Codecs.json<number | null>((value): number | null =>
+    typeof value === 'number' && Number.isFinite(value) ? value : null
+  )
+)
 // Messaging platform sections collapse by default (they can be numerous and
 // tall). We persist the ids the user has *explicitly expanded*, so the default
 // stays collapsed unless they've opened a platform before.

@@ -3258,8 +3258,10 @@ export const en: Translations = {
       messaging: 'Messaging',
       artifacts: 'Artifacts',
       cron: 'Scheduled jobs',
-      inbox: 'Inbox'
+      inbox: 'Inbox',
+      plugins: 'Plugins'
     },
+    navResizeAria: 'Resize the navigation area',
     searchAria: 'Search sessions',
     searchPlaceholder: 'Search sessions…',
     clearSearch: 'Clear search',

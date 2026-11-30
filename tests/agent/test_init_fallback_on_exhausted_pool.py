@@ -303,3 +303,38 @@ def test_init_anthropic_fallback_snapshots_the_routed_base_url():
 
     assert agent.base_url == fallback_url
     assert agent._primary_runtime["base_url"] == fallback_url
+
+
+@pytest.mark.parametrize("rung, base_url, model, native_layout", [
+    ("anthropic", "https://api.anthropic.com", "claude-sonnet-4-5", True),
+    ("openrouter", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4.5", False),
+])
+def test_init_fallback_rung_owns_its_pool_and_prompt_cache_policy(rung, base_url, model, native_layout):
+    """#150445: an init fallback binds the rung's route state, as the per-turn switch does.
+
+    The Codex primary's pool must not stay bound to the rung (401/429 recovery would rotate the
+    dead primary's accounts), and caching is decided for the rung: a Claude rung behind a Codex
+    primary used to run with ``_use_prompt_caching=False`` because the policy only saw Codex.
+    """
+    from agent.credential_pool import CredentialPool
+    fb = _mock_client(api_key="rung-key-1234567890", base_url=base_url)
+    codex_pool = CredentialPool("openai-codex", [])
+
+    def fake_resolve(provider, model=None, raw_codex=False, explicit_base_url=None, explicit_api_key=None):
+        return (fb, model) if provider == rung else (None, None)
+
+    with patch("agent.auxiliary_client.resolve_provider_client", side_effect=fake_resolve), \
+         patch("agent.anthropic_adapter.build_anthropic_client", return_value=MagicMock()), \
+         patch("model_tools.get_tool_definitions", return_value=_make_tool_defs()), \
+         patch("model_tools.check_toolset_requirements", return_value={}), \
+         patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
+        agent = AIAgent(
+            provider="openai-codex", model="gpt-5.4", api_key=None, base_url=None,
+            credential_pool=codex_pool, quiet_mode=True, skip_context_files=True, skip_memory=True,
+            fallback_model=[{"provider": rung, "model": model}],
+        )
+
+    assert agent.provider == rung
+    assert getattr(agent._credential_pool, "provider", None) != "openai-codex"
+    assert (agent._use_prompt_caching, agent._use_native_cache_layout) == (True, native_layout)
+    assert agent._primary_runtime["use_prompt_caching"] is True

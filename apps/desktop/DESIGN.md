@@ -928,7 +928,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-rail-reserve` | `var(--portal-rail-width)` | ″ | What the rail takes from the layout: its width, none on compact, where it rides the sheet. `(max-width: 639.98px)`: `0px`. |
 | `--portal-rail-top` | `4.9375rem` | ″ | The global rail's destinations start clear of the macOS traffic lights, which the native window seats at the top of the rail's own column. The workspace frame is no longer held down by a band, so this inset alone keeps the lights out of the rail's buttons. |
 | `--portal-rail-button` | `2.5rem` | ″ |  |
-| `--portal-rail-glyph` | `1.375rem` | ″ |  |
+| `--portal-rail-glyph` | `1.25rem` | ″ |  |
 | `--portal-rail-gap` | `0.5rem` | ″ |  |
 | `--portal-rail-bottom` | `2.5rem` | ″ |  |
 | `--portal-chrome-glyph` | `1.25rem` | ″ | The band's and developer rail's chrome glyphs: 20px, the size the global rail's destinations carried before their buttons grew. |

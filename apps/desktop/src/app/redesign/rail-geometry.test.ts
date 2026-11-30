@@ -21,10 +21,10 @@ const rule = (css: string, selector: string) => {
   return match?.[1] ?? ''
 }
 
-it('gives the rail room for a 40px target around a 22px glyph, centred under the macOS lights', () => {
+it('gives the rail room for a 40px target around a 20px glyph, centred under the macOS lights', () => {
   expect(declaration(SPACE, '--portal-rail-width')).toBe('5rem')
   expect(declaration(SPACE, '--portal-rail-button')).toBe('2.5rem')
-  expect(declaration(SPACE, '--portal-rail-glyph')).toBe('1.375rem')
+  expect(declaration(SPACE, '--portal-rail-glyph')).toBe('1.25rem')
   // The band and the developer rail keep the 20px chrome glyph.
   expect(declaration(SPACE, '--portal-chrome-glyph')).toBe('1.25rem')
   // The band's lead mirrors the token in px.

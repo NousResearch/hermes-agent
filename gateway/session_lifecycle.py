@@ -108,16 +108,30 @@ class SessionLifecycleMixin:
                 # (a /new racing a turn that resolves the route as it finishes): healing it here
                 # would hand the route back to the conversation the user just left.
                 return False
-        store = self._persistence_for_key(session_key) if session_key else self._persistence_for_session_id(session_id)
-        if not store or not session_id:
-            return False
-        try:
-            row = store.sessions.get(session_id)
-        except Exception:
+        answered, row = self._owned_row(session_id, session_key)
+        if not answered:
             return False
         # A delegate subagent's row is never a chat's conversation: a route left naming one (written while
         # the subagent captured the thread, #138210) is stale, so recovery hands the chat back to its owner.
         return row is None or row.end_reason is not None or is_delegate_child_row(row.as_session_row())
+
+    def _is_delegate_child_in_db(self, session_id: str, session_key: Optional[str] = None) -> bool:
+        """True when *session_id*'s row exists and is a subagent's row no chat owns (``is_delegate_child_row``).
+        No DB, a DB error or a missing row -> False."""
+        answered, row = self._owned_row(session_id, session_key)
+        return answered and row is not None and is_delegate_child_row(row.as_session_row())
+
+    def _owned_row(self, session_id: str, session_key: Optional[str]):
+        """``(True, row)`` once the owning profile's store answered (``row`` None = hard-deleted), else
+        ``(False, None)`` (no store, no id, or a DB error)."""
+        store = self._persistence_for_key(session_key) if session_key else self._persistence_for_session_id(session_id)
+        if not store or not session_id:
+            return False, None
+        try:
+            return True, store.sessions.get(session_id)
+        except Exception:  # never block routing on a failed lookup
+            logger.debug("Route row lookup failed for %s", session_id, exc_info=True)
+            return False, None
 
     def _local_receipt_target(self, entry: Optional[SessionEntry]) -> Optional[str]:
         """The physical target the authority's receipt names for *entry*'s local route, else None

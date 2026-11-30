@@ -783,6 +783,7 @@ class _RouteChecks:
     canonical_id: Optional[str]  # compression tip (may equal session_id)
     is_stale: bool  # row already ended in state.db
     reset_reason: Optional[str]
+    tip_is_delegate_child: bool = False  # canonical_id (when it differs) is a subagent row no chat owns
     # The chat session a stale delegate-child route was taken from, proven by
     # ``_poisoned_route_owner``; the route goes back to it instead of a fresh session.
     delegate_owner: Optional[str] = None
@@ -1011,11 +1012,14 @@ class SessionStore(
             # A local or API route the authority holds by receipt is never stale: a stamped row is
             # reopened by its next admitted turn, never replaced (#140642).
             tip = self._compression_tip_for_session_id(sid)
-            stale = (self._is_session_ended_in_db(sid) and self._local_receipt_target(observed) is None
-                     and not self._api_bound(observed))
+            unbound = self._local_receipt_target(observed) is None and not self._api_bound(observed)
+            stale = self._is_session_ended_in_db(sid) and unbound
             reset_reason = self._route_reset_reason(observed)
             checks = _RouteChecks(
                 sid, tip, stale, reset_reason,
+                # The heal below moves the route onto the tip, so a worker row that compressed while the
+                # route still named it is judged on its continuation, which inherits created_source.
+                bool(tip and tip != sid and unbound and self._is_delegate_child_in_db(tip)),
                 # Read before any mutation: a failed read raises with the route untouched, so the
                 # next message retries the proof instead of forking the chat into a fresh session.
                 delegate_owner=(self._poisoned_route_owner(session_key, sid)
@@ -1074,7 +1078,8 @@ class SessionStore(
                 entry, snapshot_sid, checks.canonical_id if checks else None
             )
             checked = entry.session_id == snapshot_sid
-            stale_hit = checked and checks.is_stale
+            stale_hit = (checked and checks.is_stale) or bool(
+                healed and checks.tip_is_delegate_child and entry.session_id == checks.canonical_id)
             reset_reason = checks.reset_reason if checked else None
             if stale_hit and checks and checks.delegate_owner and not reset_reason:
                 # A route a delegate child took over goes back to the chat it was taken from. It stays

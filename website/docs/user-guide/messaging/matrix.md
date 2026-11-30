@@ -389,11 +389,10 @@ E2EE requires the `mautrix` library with encryption extras (the `[matrix-e2ee]` 
 
 ```bash
 # Request the E2EE closure (mautrix[encryption] → python-olm; Linux only)
-python -c "import pm; pm.sync_venv(['matrix-e2ee'], explicit=True)"
+hermes pm install --extra matrix-e2ee
 ```
 
-The `[matrix]` extra on its own is the plain client — it never resolves `python-olm`, so an
-E2EE-off deployment installs no crypto dependency and needs no C++ toolchain.
+With `MATRIX_E2EE_MODE` set to `optional` or `required`, the gateway also installs it on first start. The `[matrix]` extra on its own is the plain client: it never resolves `python-olm`, so an E2EE-off deployment installs no crypto dependency and needs no C++ toolchain. `python-olm` ships wheels only for Linux on Python 3.11/3.12; elsewhere it compiles the bundled libolm, which needs `cmake` and a C++ compiler.
 
 You also need `libolm` installed on your system:
 
@@ -518,7 +517,7 @@ Other Matrix clients (Element, matrix-commander) may cache the old device keys. 
 :::
 
 :::info
-If `mautrix[encryption]` (the `[matrix-e2ee]` extra) is not installed or `libolm` is missing, the bot falls back to a plain (unencrypted) client automatically. You'll see a warning in the logs. With `MATRIX_E2EE_MODE=off` — the default — nothing is installed and no warning is logged.
+If `mautrix[encryption]` (the `[matrix-e2ee]` extra) cannot be installed or `libolm` is missing, `optional` mode falls back to a plain (unencrypted) client with a warning in the logs, and `required` mode refuses to start the Matrix adapter with an error. With `MATRIX_E2EE_MODE=off` (the default) nothing is installed and no warning is logged.
 :::
 
 ## Home Room

@@ -2237,6 +2237,7 @@ matrix = [
 ]
 matrix-e2ee = [
     { name = "mautrix", extra = ["encryption"], marker = "sys_platform == 'linux'" },
+    { name = "python-olm", marker = "sys_platform == 'linux'" },
 ]
 mcp = [
     { name = "httpx2" },
@@ -2501,6 +2502,7 @@ requires-dist = [
     { name = "python-dotenv", marker = "python_full_version >= '3.14'", specifier = "==1.2.4" },
     { name = "python-multipart", marker = "python_full_version >= '3.14'", specifier = ">=0.0.9,<1" },
     { name = "python-multipart", marker = "extra == 'web'", specifier = "==0.0.32" },
+    { name = "python-olm", marker = "sys_platform == 'linux' and extra == 'matrix-e2ee'", specifier = "==3.2.16" },
     { name = "python-pptx", marker = "extra == 'documents'", specifier = "==1.0.2" },
     { name = "python-telegram-bot", extras = ["webhooks"], marker = "extra == 'messaging'", specifier = "==22.8" },
     { name = "python-telegram-bot", extras = ["webhooks"], marker = "extra == 'telegram'", specifier = "==22.8" },

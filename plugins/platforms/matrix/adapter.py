@@ -325,10 +325,8 @@ _STARTUP_GRACE_SECONDS = 5  # ignore messages older than this many seconds befor
 
 _OUTBOUND_MENTION_RE = re.compile(r"(?<![\w/])(@[0-9A-Za-z._=/-]+:[0-9A-Za-z.-]+(?::\d+)?)")
 
-_E2EE_INSTALL_HINT = (
-    "Enable E2EE with: hermes pm install --extra matrix-e2ee  "
-    "(mautrix[encryption]; linux-only, needs the libolm C library)"
-)
+_E2EE_INSTALL_HINT = ("Install with: hermes pm install --extra matrix-e2ee (python-olm builds libolm: needs cmake + a C++ "
+                      "compiler; a venv Hermes does not manage: pip install 'mautrix[encryption]' asyncpg aiosqlite)")
 
 _MATRIX_IMAGE_FILENAME_EXTS = frozenset({
     ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg", ".heic", ".heif", ".avif"})
@@ -555,18 +553,9 @@ def _redact_url_for_log(url: str) -> str:
 
 
 def matrix_deps_present() -> bool:
-    """PASSIVE registry ``check_fn`` — must never install; ``ensure_matrix_deps`` is the installer.
-
-    Registry ``check_fn`` — called from status displays and config loading, so it must never install
-    anything. The ACTIVE lazy-installer (``check_matrix_requirements``) is registered as ``ensure_deps_fn``
-    and runs from ``create_adapter()`` when this returns False (#79812).
-
-    Encryption is config-gated: the closure in ``[matrix-e2ee]`` is part of "deps are present"
-    whenever E2EE is not off (``optional`` or ``required``), so the updater's configured-features
-    pass picks up ``extra_names_fn`` and proactively installs ``[matrix-e2ee]``.  The connect gate
-    (``_import``) still distinguishes ``required`` (fail closed) from ``optional`` (degrade to plain
-    client) — this function only controls configured-extra readiness, not the connect decision.
-    """
+    """PASSIVE registry ``check_fn`` (status displays, config loading): never installs. The ACTIVE
+    ``ensure_matrix_deps`` runs from ``create_adapter()`` when this is False (#79812). With E2EE on,
+    the ``[matrix-e2ee]`` closure counts, so the updater's configured-features pass installs it."""
     try:
         from pm import available as is_available
         if not is_available("matrix"):
@@ -590,45 +579,15 @@ def check_matrix_requirements() -> bool:
     return ensure_matrix_deps()
 
 
-def _ensure_e2ee_deps() -> bool:
-    """Install the ``[matrix-e2ee]`` closure (mautrix[encryption] → python-olm).
-
-    Best-effort: a failed install must never stop the adapter from coming up — the
-    caller's mode checks decide whether the outcome is fatal (``required``) or a
-    warning (``optional``). Never called when encryption is off: the plain client
-    does not need python-olm, and installing it would demand a C++ toolchain.
-    """
-    from pm import extras
-
-    try:
-        extras.ensure_import("matrix-e2ee")
-    except Exception as exc:  # report; the mode check decides
-        logger.warning("Matrix: could not install E2EE deps (%s). %s", exc, _E2EE_INSTALL_HINT)
-        return False
-    return _check_e2ee_deps()
-
-
 def _extra_names() -> list[str]:
-    """Extras a configured Matrix platform needs (``extra_names_fn``).
-
-    ``[matrix]`` always; ``[matrix-e2ee]`` only when encryption is configured on, so
-    an E2EE-off deployment never resolves python-olm on update.
-    """
+    """``extra_names_fn``: ``[matrix-e2ee]`` joins ``[matrix]`` only with E2EE on (#139398)."""
     return ["matrix", "matrix-e2ee"] if _resolve_e2ee_mode() != "off" else ["matrix"]
 
 
 def ensure_matrix_deps() -> bool:
     """ACTIVE deps-only installer (registry ``ensure_deps_fn``); rebinds the type globals. Installs the
-    whole ``platform.matrix`` group when ANY declared package is missing — short-circuiting on
-    ``import mautrix`` left asyncpg/aiosqlite uninstalled forever.
-
-    Lazy-installs the full ``platform.matrix`` feature group via
-    ``pm.extras.ensure_and_bind`` whenever any of the declared
-    packages (mautrix, Markdown, aiosqlite, asyncpg, aiohttp-socks) is
-    missing — not just mautrix itself.  Previously this short-circuited on
-    ``import mautrix``, which left the other four packages uninstalled
-    forever and broke E2EE connect with ``No module named 'asyncpg'``
-    (#31116).  Rebinds module-level type globals on success.
+    whole ``matrix`` extra when ANY declared package is missing (short-circuiting on ``import mautrix``
+    left asyncpg/aiosqlite uninstalled forever, #31116), then ``matrix-e2ee`` when E2EE is on.
     """
     from pm import extras
 
@@ -655,10 +614,10 @@ def ensure_matrix_deps() -> bool:
         )
         return False
     e2ee_mode = _resolve_e2ee_mode()
-    # Encryption lives in its own extra: install it only when the mode asks for it,
-    # so the default (off) deployment never resolves python-olm.
+    # E2EE off never asks for python-olm, whose libolm build needs cmake + a C++ compiler (#139398).
+    # A failed install never stops the adapter here: required refuses below, optional warns.
     if e2ee_mode != "off" and not _check_e2ee_deps():
-        _ensure_e2ee_deps()
+        extras.ensure_and_bind("matrix-e2ee", _import, globals())
     if e2ee_mode == "required" and not _check_e2ee_deps():
         logger.error(
             "Matrix: E2EE is required but dependencies are missing. %s. Without this, encrypted "
@@ -3107,11 +3066,8 @@ def interactive_setup() -> None:
         try:
             from pm import sync_venv
 
-            # Same set _extra_names() gives the updater: the encryption closure is a
-            # separate extra, so a setup that just enabled E2EE must ask for it too.
-            preparing = ["matrix", "matrix-e2ee"] if want_e2ee else ["matrix"]
             print_info("Preparing Matrix dependencies...")
-            sync_venv(preparing, explicit=True)
+            sync_venv(["matrix", "matrix-e2ee"] if want_e2ee else ["matrix"], explicit=True)
             print_success("Matrix dependencies prepared. Restart Hermes to use them.")
         except Exception as exc:
             print_warning(f"Matrix dependencies could not be prepared: {exc}")
@@ -3173,14 +3129,11 @@ def register(ctx) -> None:
         name="matrix", label="Matrix", adapter_factory=MatrixAdapter, check_fn=matrix_deps_present,
         **DASHBOARD_CARD,
         ensure_deps_fn=ensure_matrix_deps, is_connected=_is_connected,
-        required_env=["MATRIX_HOMESERVER", "MATRIX_ACCESS_TOKEN"],
-        install_hint="hermes pm install --extra matrix", extra_names_fn=_extra_names,
-        setup_fn=interactive_setup, apply_yaml_config_fn=_apply_yaml_config,
-        cron_deliver_env_var="MATRIX_HOME_ROOM",
+        required_env=["MATRIX_HOMESERVER", "MATRIX_ACCESS_TOKEN"], install_hint="hermes pm install --extra matrix",
+        extra_names_fn=_extra_names, setup_fn=interactive_setup, apply_yaml_config_fn=_apply_yaml_config,
+        cron_deliver_env_var="MATRIX_HOME_ROOM", allow_update_command=True, display_tier="medium",
         standalone_sender_fn=_standalone_send, max_message_length=DEFAULT_MAX_MESSAGE_LENGTH, emoji="🔐",
-        allow_update_command=True,
         platform_hint=PLATFORM_HINT,
-        display_tier="medium",
         env_overrides=gateway_env.ENV_OVERRIDES,
         env_enable_credentials=gateway_env.ENV_ENABLE_CREDENTIALS, **gateway_env.AUTHZ,
     )

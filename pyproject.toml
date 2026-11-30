@@ -307,10 +307,14 @@ matrix = [
 
 # Matrix E2EE (Olm/Megolm). linux-only: python-olm ships no wheels and its
 # vendored libolm does not build on Windows or modern macOS, so the whole
-# extra is gated below. Opt-in, never in [all]: it is installed when
-# MATRIX_E2EE_MODE is optional/required, not when encryption is off.
+# extra is gated below. Never in [all]: it is installed when
+# MATRIX_E2EE_MODE is optional/required, not when encryption is off. Linux
+# bundles keep shipping it, as they shipped it inside [matrix]. python-olm is
+# named so an update keeps it in a venv that holds it (pm.extras._covered_extras
+# reads `mautrix[encryption]` as plain `mautrix`, already covered by [matrix]).
 matrix-e2ee = [
   "mautrix[encryption]==0.21.1; sys_platform == 'linux'",
+  "python-olm==3.2.16; sys_platform == 'linux'",
 ]
 
 # Opt-in OS-keychain storage for the local credential vault key (vault.key_storage: keychain).
@@ -609,7 +613,7 @@ hermes-acp = "acp_adapter.entry:main"
 # build with --all-extras and pass --no-extra for each of these, so their
 # closures never ship. KittenTTS pulls torch, transformers and spaCy through
 # misaki[en]: installed when the user picks it, not preinstalled.
-opt-in-extras = ["kittentts", "matrix-e2ee"]
+opt-in-extras = ["kittentts"]
 
 # What `hermes update` compiles before it moves the checkout to this tree, and again after: the
 # launcher and `hermes_bootstrap` import closure plus the CLI entry modules. Every file listed here

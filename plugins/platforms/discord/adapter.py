@@ -1179,6 +1179,7 @@ from plugins.platforms.discord.adapter_slash_auth import DiscordSlashAuthMixin
 from plugins.platforms.discord.adapter_live_gates import DiscordLiveGatesMixin
 from plugins.platforms.discord.adapter_command_sync import DiscordCommandSyncMixin, app_command_scopes
 from plugins.platforms.discord.adapter_thread_titles import DiscordThreadTitlesMixin, SemanticThreadRenames
+from plugins.platforms.discord.adapter_thread_create import create_public_thread
 from plugins.platforms.discord.adapter_voice_info import DiscordVoiceInfoMixin
 from plugins.platforms.discord.adapter_reactions import DiscordReactionsMixin
 from plugins.platforms.discord.adapter_vault_code import DiscordVaultCodeMixin, build_vault_code_view
@@ -5304,8 +5305,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             return False
 
     async def create_handoff_thread(self, parent_chat_id: str, name: str) -> Optional[str]:
-        """Create a handoff thread under a text channel; returns the thread id or ``None``.
-        Falls back to seed-message + ``message.create_thread``; DMs/voice/threads can't host threads."""
+        """Open a public handoff thread under a text channel (seed-message fallback); thread id or ``None``."""
         if not self._client or not DISCORD_AVAILABLE:
             return None
         try:
@@ -5331,14 +5331,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         thread_name = (name or "handoff").strip()[:80] or "handoff"
         reason = "Hermes session handoff"
         try:
-            create = getattr(parent, "create_thread", None)
-            if create is not None:
-                thread = await create(
-                    name=thread_name,
-                    type=discord.ChannelType.public_thread,
-                    auto_archive_duration=1440,
-                    reason=reason,
-                )
+            if getattr(parent, "create_thread", None) is not None:
+                thread = await create_public_thread(parent, self._is_forum_parent(parent), name=thread_name,
+                                                    auto_archive_duration=1440, reason=reason)
                 return str(thread.id)
         except Exception as direct_error:
             logger.debug(

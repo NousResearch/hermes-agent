@@ -17,7 +17,8 @@ from tools import approval_context as _ctx
 from tools.approval_ansi_c import expand_ansi_c_quotes
 from utils import unlink_files_older_than
 from tools.approval_detection import (
-    _FALLBACK_MATCH_SUFFIX, _MALFORMED_EXEC_DESCRIPTION, _PARSER_LIMIT_DESCRIPTION, _deny_command_variants)
+    _FALLBACK_MATCH_SUFFIX, _MALFORMED_EXEC_DESCRIPTION, _PARSER_LIMIT_DESCRIPTION, _deny_command_variants,
+    hardline_scan_incomplete)
 
 logger = logging.getLogger("tools.approval")
 
@@ -224,15 +225,14 @@ def _has_allowlist_shell_operator(command: str) -> bool:
     return has_reinterpretable and bool(_REINTERPRETED_ARGUMENT_RE.search(command))
 
 
-def _matching_permanent_allowlist_entry(command: str) -> str | None:
-    """The command_allowlist entry matching this exact command text or as a glob, or None.
-    Permanent approvals historically store dangerous-pattern keys such as
-    ``recursive delete``; manual entries are command text, possibly with
-    shell-style wildcards like ``podman *``."""
+def _allowlist_entry_text_match(command: str) -> str | None:
+    """The ``command_allowlist`` entry whose text matches *command* exactly or as a glob.
+
+    The text matching only — no shell-operator and no hardline-scan gate. Both of
+    those belong to the callers (the runtime guard applies the scan-incomplete
+    rule itself), so this stays a pure lookup over the configured patterns.
+    """
     from tools import approval as _a
-    command = (command or "").strip()
-    if not command or _has_allowlist_shell_operator(command):
-        return None
     with _a._lock:
         patterns = tuple(_a._permanent_set())
     for pattern in patterns:
@@ -241,6 +241,56 @@ def _matching_permanent_allowlist_entry(command: str) -> str | None:
                                                and fnmatch.fnmatchcase(command, pattern))):
             return pattern
     return None
+
+
+def _permanent_allowlist_match(command: str) -> tuple[str | None, str | None]:
+    """The ``command_allowlist`` entry matching *command*, plus why it did not match.
+
+    Returns ``(entry, None)`` when an entry matched, else ``(None, reason)`` where
+    *reason* is one of:
+
+    ``"empty_command"``
+        Nothing to match — the command text was blank.
+    ``"scan_incomplete"``
+        The hardline scan could not read the whole command, so the allowlist
+        cannot pre-approve it (only a human may). This outranks every other
+        reason: it is the one that needs a human decision, so it must be the one
+        reported.
+    ``"compound_command"``
+        The command carries an unquoted shell operator, so the allowlist
+        shortcut never applies to it. The command has to be split into a single
+        clean command to be allowlisted.
+    ``"no_matching_entry"``
+        No entry in ``command_allowlist`` matches this command text.
+
+    The reason exists so a refused command can say WHY it was refused. Without
+    it the operator sees only "no rule matched" and has to guess between the
+    three cases above (all three produce the same refusal).
+    """
+    command = (command or "").strip()
+    if not command:
+        return None, "empty_command"
+    # The scan-incomplete verdict is the one that needs a human, so it wins over
+    # the compound-command reason (which is also a "not allowlisted" outcome).
+    if hardline_scan_incomplete(command):
+        return None, "scan_incomplete"
+    if _has_allowlist_shell_operator(command):
+        return None, "compound_command"
+    entry = _allowlist_entry_text_match(command)
+    if entry is None:
+        return None, "no_matching_entry"
+    return entry, None
+
+
+def _matching_permanent_allowlist_entry(command: str) -> str | None:
+    """The command_allowlist entry matching this exact command text or as a glob, or None.
+    Permanent approvals historically store dangerous-pattern keys such as
+    ``recursive delete``; manual entries are command text, possibly with
+    shell-style wildcards like ``podman *``."""
+    command = (command or "").strip()
+    if not command or _has_allowlist_shell_operator(command):
+        return None
+    return _allowlist_entry_text_match(command)
 
 
 def _command_matches_permanent_allowlist(command: str) -> bool:

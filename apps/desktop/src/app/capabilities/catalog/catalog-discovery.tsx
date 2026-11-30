@@ -31,11 +31,13 @@ const CATEGORY_PAGE = 8
 /** Rows of the mixed "More to explore" shelf shown at first, and per "Show more". */
 const LOOSE_ROWS_PAGE = 3
 
-export function CatalogDiscovery({ entries, kind, card, onCategory, actions, narrowed, byCategory }: {
+export function CatalogDiscovery({ entries, kind, card, onCategory, onSource, sources, actions, narrowed, byCategory }: {
   entries: CatalogEntry[]
   kind: CatalogKind
   card: (entry: CatalogEntry, index: number, variant: CatalogCardVariant, placement?: React.CSSProperties) => ReactNode
   onCategory: (category: string) => void
+  onSource?: (source: string) => void
+  sources?: Record<string, string>
   actions?: ReactNode
   /** A tier filter is on: the shelves show only those tiers, so no hero pick. */
   narrowed?: boolean
@@ -49,7 +51,12 @@ export function CatalogDiscovery({ entries, kind, card, onCategory, actions, nar
 
   // Same pick as the website: curated ranks from the feed, rotated weekly.
   // Every curated pick, this week's first; more than one becomes a slider.
-  const featured = narrowed ? [] : featuredPicks(entries, entry => ({
+  const providerShelves = kind === 'skills' ? Object.entries(sources ?? {}).map(([source, label]) => ({
+    source, label, items: entries.filter(entry => entry.provider && entry.source === source)
+  })).filter(({ items }) => items.length) : []
+  // Provider rows have their own source shelves, before the public category budget.
+  const publicEntries = providerShelves.length ? entries.filter(entry => !entry.provider) : entries
+  const featured = narrowed ? [] : featuredPicks(publicEntries, entry => ({
     featured: entry.featured,
     official: kind === 'plugins' ? pluginTier(entry) === 'official' : isOfficialSkillSource(entry.source),
     pictured: Boolean(entry.imageUrl),
@@ -58,7 +65,7 @@ export function CatalogDiscovery({ entries, kind, card, onCategory, actions, nar
   }))
 
   // A slide leaves its shelf, as the single hero always did.
-  const others = entries.filter(entry => !featured.includes(entry))
+  const others = publicEntries.filter(entry => !featured.includes(entry))
   const tiered = kind === 'plugins' && !byCategory ? PLUGIN_TIERS.map(tier => ({ tier, ...t.catalog.tiers[tier], items: others.filter(entry => pluginTier(entry) === tier) })).filter(({ items }) => items.length) : []
   const remaining = kind === 'plugins' && !byCategory ? others.filter(entry => pluginTier(entry) === 'community') : others
 
@@ -93,6 +100,15 @@ export function CatalogDiscovery({ entries, kind, card, onCategory, actions, nar
         <header className="catalog-section-heading"><h2>{t.catalog.discoverKind(title)}</h2></header>
         <CatalogFeaturedSlider slides={featured.map((entry, index) => card(entry, index, 'hero'))} />
       </section>}
+      {providerShelves.map(({ source, label, items }, index) => (
+        <section data-catalog-section={source} key={source}>
+          <header className="catalog-section-heading">
+            <h2><Button className="text-[length:inherit] font-[inherit] text-(--ui-text-primary) hover:text-(--ui-text-primary)" onClick={() => onSource?.(source)} size="inline" variant="text">{label}</Button></h2>
+            {items.length > packBento(items).length && <Button onClick={() => onSource?.(source)} size="inline" variant="text">{t.catalog.seeAll}<Codicon name="arrow-right" /></Button>}
+          </header>
+          {bento(items, undefined, index % 2 === 1)}
+        </section>
+      ))}
       {tiered.map(({ tier, title: tierTitle, blurb, items }, index) => (
         <section data-catalog-section={tier} data-catalog-tier={tier} key={tier}>
           <header className="catalog-section-heading">

@@ -68,9 +68,12 @@ function setup(skills: SkillInfo[] = [], scope = profile) {
 }
 
 async function teamCard() {
-  await screen.findByText('Team skills')
+  return waitFor(() => {
+    const card = screen.getAllByRole('article').find(row => row.textContent?.includes('Team skills'))
+    expect(card).toBeDefined()
 
-  return (await screen.findAllByRole('article')).find(row => row.textContent?.includes('Team skills'))!
+    return card!
+  })
 }
 
 it.each(['never-used', 'previously-used-disabled', 'flag-off', 'signed-out', 'failed-registration'])('stock fixture: %s has identical rows/actions/requests', async () => {
@@ -96,13 +99,29 @@ it.each([false, true])('stock local/empty fixture remains unchanged: local=%s', 
   expect(screen.queryByText('Team skills')).toBeNull()
 })
 
+it('keeps provider discovery visible before paged public category shelves', async () => {
+  queryClient.setQueryData(['public-catalog', 'skills'], parseCatalog('skills', Array.from({ length: 30 }, (_, index) => ({
+    name: `Public ${index}`, source: 'github', category: `category-${Math.floor(index / 3)}`, stars: 100
+  }))))
+  const { container } = setup()
+  await waitFor(() => expect(api.mock.calls.some(([request]) => request.path.includes('/search'))).toBe(true))
+  await waitFor(() => expect(container.querySelector(`article[data-entry-id="${identifier}"]`)).not.toBeNull())
+  const shelf = container.querySelector(`article[data-entry-id="${identifier}"]`)!.closest('section')!
+  expect(within(shelf).getByRole('heading', { name: source.label })).toBeTruthy()
+  expect(shelf.querySelector('.catalog-bento')).not.toBeNull()
+  fireEvent.click(within(shelf).getByRole('button', { name: source.label }))
+  await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(1))
+  fireEvent.click(screen.getByRole('button', { name: 'Source' }))
+  expect(screen.getByRole('button', { name: source.label, pressed: true })).toBeTruthy()
+})
+
 it('bootstraps descriptors without hub installs and keeps same-named public and provider cards distinct', async () => {
   setup()
   const card = await teamCard()
   expect(within(card).getByRole('button', { name: 'Install Example skill' })).toBeTruthy()
   expect(screen.getAllByRole('article')).toHaveLength(2)
   fireEvent.click(screen.getByRole('button', { name: 'Source' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Team skills' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Team skills', pressed: false }))
   expect(screen.getAllByRole('article')).toHaveLength(1)
   expect(api.mock.calls.filter(([request]) => request.path.startsWith('/api/skills/hub/search')).every(([request]) => request.connectionId === 'local' && request.profile === 'alice')).toBe(true)
 })
@@ -687,7 +706,7 @@ it('retires the source facet selection together with the descriptor', async () =
   setup([{ name: 'Hub skill', description: '', category: '', enabled: true, provenance: 'hub' }])
   await teamCard()
   fireEvent.click(screen.getByRole('button', { name: 'Source' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Team skills' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Team skills', pressed: false }))
   expect(screen.getAllByRole('article')).toHaveLength(1)
   await act(async () => { queryClient.setQueryData(['official-skills', 'local::alice'], stock) })
   await waitFor(() => expect(screen.queryAllByText('Team skills')).toHaveLength(0))

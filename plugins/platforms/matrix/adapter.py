@@ -1134,15 +1134,12 @@ class MatrixAdapter(BasePlatformAdapter):
                             "'not verified by its owner'): %s", exc)
 
     async def _connect_initial_sync(self, client: Any) -> None:
-        """Full initial sync: seed joined rooms, DM cache, and dispatch queued to-device events."""
+        """Full initial sync (or catch-up resume): seed joined rooms, DM cache, and dispatch queued to-device events."""
         try:
-            sync_data = (await self._catch_up.initial_sync(
+            sync_data = await self._catch_up.initial_sync(
                 client, store_dir=self._store_dir, user_id=self._user_id, startup_ts=self._startup_ts,
-                joined_rooms=self._joined_rooms) if self._catch_up.window
-                else await client.sync(timeout=10000, full_state=True))
+                joined_rooms=self._joined_rooms)
             if isinstance(sync_data, dict):
-                if not self._catch_up.window:
-                    self._joined_rooms.clear()
                 await self._absorb_sync(client, sync_data, initial=True)
                 self._catch_up.report_initial_sync(bool(self._encryption))
             else:
@@ -1175,7 +1172,7 @@ class MatrixAdapter(BasePlatformAdapter):
         self._client = client
         if not await self._connect_authenticate(client, api):
             return False
-        self._catch_up.prepare_store(client, self._store_dir, self._user_id)
+        self._catch_up.prepare_store(client, self._store_dir, self._user_id, inbound=self._message_handler is not None)
         if self._encryption and not await self._connect_setup_e2ee(client, api, state_store):
             return False
         from mautrix.client import InternalEventType as IntEvt

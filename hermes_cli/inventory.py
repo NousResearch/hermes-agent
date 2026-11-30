@@ -922,9 +922,13 @@ def _apply_pricing(rows: list[dict], *, force_fresh_nous_tier: bool = False, cac
             continue
         try:
             pricing_kwargs = {"cached_only": True} if cached_only else {}
-            if slug.startswith("custom:"):
+            # User-defined rows carry the bare config key as slug; price them as the custom
+            # endpoint they are, so a known upstream host still gets its catalog and a key that
+            # shadows a canonical name never inherits that provider's prices for a proxy URL.
+            price_slug = f"custom:{slug}" if row.get("is_user_defined") and not slug.startswith("custom:") else slug
+            if price_slug.startswith("custom:"):
                 pricing_kwargs["base_url"] = str(row.get("api_url") or "")
-            raw_pricing = get_pricing_for_provider(slug, **pricing_kwargs) or {}
+            raw_pricing = get_pricing_for_provider(price_slug, **pricing_kwargs) or {}
         except Exception:
             raw_pricing = {}
         cached_nous_tier: Optional[bool] = None

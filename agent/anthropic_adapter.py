@@ -249,9 +249,16 @@ _CLAUDE_CODE_VERSION_FALLBACK = "2.1.332"
 # otherwise undercut the fallback and re-break OAuth on exactly the machines that have Claude
 # Code installed.
 _CLAUDE_CODE_VERSION_FLOOR = (2, 1, 280)
-# ASCII-only and matched with ``fullmatch``: the value lands in an HTTP header, so a trailing
-# newline (``$`` would allow one) or non-ASCII digits (``\d`` would) must never pass.
-_CLAUDE_CODE_VERSION_RE = re.compile(r"([0-9]+(?:\.[0-9]+){1,3})(?:[-+][0-9A-Za-z.]+)?")
+# Strict SemVer 2.0 (MAJOR.MINOR.PATCH, optional ``-prerelease``, optional ``+build``), ASCII-only
+# and matched with ``fullmatch``: the value lands in an HTTP header, so a trailing newline (``$``
+# would allow one), non-ASCII digits (``\d`` would) or malformed suffixes must never pass.
+_SEMVER_NUM = r"(?:0|[1-9][0-9]*)"
+_SEMVER_PRE_ID = rf"(?:{_SEMVER_NUM}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+_CLAUDE_CODE_VERSION_RE = re.compile(
+    rf"({_SEMVER_NUM})\.({_SEMVER_NUM})\.({_SEMVER_NUM})"
+    rf"(?:-({_SEMVER_PRE_ID}(?:\.{_SEMVER_PRE_ID})*))?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+)
 _claude_code_version_cache: Optional[str] = None
 
 # Install prefixes probed in addition to PATH. GUI launches (the Electron desktop app, macOS
@@ -304,13 +311,15 @@ def find_claude_code_cli(command: str) -> Optional[str]:
 
 def _claude_code_identity_version(stdout: str) -> Optional[str]:
     """The version ``claude --version`` printed (``"2.1.74 (Claude Code)"`` or ``"2.1.74"``) when it is
-    a header-safe release at or above the identity floor; None otherwise. A prerelease suffix is
-    ignored for the floor comparison, so ``2.1.80-beta.1`` cannot slip under it."""
+    a header-safe SemVer at or above the identity floor; None otherwise. SemVer precedence applies: a
+    prerelease ranks below its own release, so ``2.1.280-beta.1`` misses the 2.1.280 floor while
+    ``2.1.281-beta.1`` clears it; build metadata (``+...``) does not affect the comparison."""
     token = stdout.strip().split()[0] if stdout.strip() else ""
     match = _CLAUDE_CODE_VERSION_RE.fullmatch(token)
     if match is None:
         return None
-    if tuple(int(part) for part in match.group(1).split(".")) < _CLAUDE_CODE_VERSION_FLOOR:
+    core = tuple(int(part) for part in match.group(1, 2, 3))
+    if core < _CLAUDE_CODE_VERSION_FLOOR or (core == _CLAUDE_CODE_VERSION_FLOOR and match.group(4)):
         return None
     return token
 

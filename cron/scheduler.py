@@ -628,6 +628,10 @@ _running_worker_pids: dict[tuple, int] = {}
 # bus) dies with the gateway even though it is external. The gateway's restart after-turn wait
 # skips exactly this set — see ``get_restart_wait_cron_counts``.
 _scope_isolated_job_ids: set = set()
+from agent.work_notifier import WorkChangeNotifier
+_running_job_notifier = WorkChangeNotifier("cron running-job")
+add_running_jobs_listener = _running_job_notifier.add
+remove_running_jobs_listener = _running_job_notifier.remove
 _running_lock = threading.Lock()
 
 # Per in-flight id: time.time() claim instant + the future owning its release (``_FUTURE_PENDING``
@@ -652,16 +656,8 @@ _FORCED_RELEASE_HISTORY = 20
 _INFLIGHT_MIN_ALLOWANCE_MINUTES = 30.0
 
 
-# Execution tokens (``_running_fire_owners`` identity keys) force-interrupted at shutdown; see
-# ``mark_running_jobs_interrupted``. ``run_one_job`` checks its OWN token before writing
-# ``last_status`` so a still-running agent thread can't overwrite "interrupted" with a false "ok".
-# Token keying scopes the flag to one execution (recurring jobs reuse IDs); legacy paths without a
-# fire owner fall back to the bare job ID.
-# ``run_one_job``'s own completion path checks its OWN token before writing ``last_status`` so a cron agent
-# thread that keeps running in-process after its tool was killed out from under it — and produces a
-# plausible-looking final response from truncated output — can never overwrite the interrupted status with a
-# false "ok" (#60432). Token keying keeps an interruption scoped to that exact execution: a later run of the
-# same job ID (recurring jobs reuse the ID every fire) must not inherit the stale flag.
+# Execution tokens (``_running_fire_owners`` keys) force-interrupted at shutdown; ``run_one_job``
+# checks its own token so a still-running thread cannot overwrite "interrupted" with "ok" (#60432).
 _interrupted_job_ids: set = set()
 
 
@@ -820,12 +816,11 @@ def try_register_running_job(job_id: str, *, owner=None, future=_FUTURE_PENDING)
         if not admitted or key in _running_job_ids:
             return False
         _running_job_ids.add(key)
-        # Same critical section as the add: no window where an in-flight id lacks an age the sweep
-        # can bound. Sentinel is replaced by the real future once ``pool.submit`` returns.
         _running_since[key] = time.time()
         _running_futures[key] = future
         _running_registration_owners[key] = owner
-        return True
+    _running_job_notifier.notify()
+    return True
 
 
 def release_running_job(
@@ -833,22 +828,24 @@ def release_running_job(
 ) -> None:
     """Remove the registration unless an explicit ``owner`` has been replaced.
 
-    ``home`` MUST be passed by any caller that does not run inside the same cron scope the claim
-    was registered under. The scope is a ContextVar the ticker binds per profile: a pool worker
-    releasing in a ``finally`` outside ``ctx.run`` resolves the default (launch) home instead, so
-    the discard misses the real key and every secondary profile's claim leaks.
+    ``home`` MUST be passed when calling outside the registering cron scope (a pool worker's
+    ``finally`` runs outside ``ctx.run`` and would otherwise discard the wrong profile's key).
     """
     key = _inflight_key(job_id, home)
+    changed = False
     with _running_lock:
         if owner is not None and _running_registration_owners.get(key) is not owner:
             return
         _running_registration_owners.pop(key, None)
+        changed = key in _running_job_ids
         _running_job_ids.discard(key)
         _running_since.pop(key, None)
         _running_allowance_s.pop(key, None)
         _running_futures.pop(key, None)
         _running_worker_pids.pop(key, None)
         _scope_isolated_job_ids.discard(key)
+    if changed:
+        _running_job_notifier.notify()
 
 
 def _inflight_min_allowance_minutes() -> float:
@@ -1099,6 +1096,8 @@ def sweep_stale_inflight(due_jobs: Optional[list] = None) -> list:
             _forced_release_count += 1
             stale.append((job_id, age, allowance, fut, reason))
 
+    if stale:
+        _running_job_notifier.notify()
     for job_id, age, allowance, fut, _reason in stale:
         _record_stale_release(by_id.get(job_id) or {}, job_id, age, allowance, fut, _reason)
     return [s[0] for s in stale]
@@ -2825,6 +2824,7 @@ def run_one_job(
     with _running_lock:
         _running_fire_owners.setdefault(_fire_key, {})[execution_token] = (
             fire_owner or None, profile_home)
+    _running_job_notifier.notify()
     try:
         with self_removal_delivery_scope(job["id"]):
             return _run_with_fire_claim_heartbeat(
@@ -2845,6 +2845,7 @@ def run_one_job(
                 executions.pop(execution_token, None)
                 if not executions:
                     _running_fire_owners.pop(_fire_key, None)
+        _running_job_notifier.notify()
 
 
 _OWNERSHIP_LOST_INTERRUPTED = "Interrupted by shutdown before terminal completion."

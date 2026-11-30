@@ -32,7 +32,7 @@ from persistence.sqlite._state.common import (
 from persistence.sqlite._state.holders import _read_proc_argv
 from storage_errors import is_fts_scoped_corruption_error, is_sqlite_lock_error
 
-from ._schema_data_migrations import (
+from ._data_migrations import (
     DATA_MIGRATION_V16_DELEGATE_TAGGING, DATA_MIGRATION_V18_GATEWAY_METADATA, DATA_MIGRATION_V20_USAGE_SEED,
     DATA_MIGRATION_V25_PROMPT_DEDUPE, DATA_MIGRATION_V33_SUBAGENT_RETAG, run_best_effort_backfill,
 )
@@ -1232,7 +1232,7 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
     """Version-gated chain for DATA migrations only (row backfills); column additions never
     belong here. Advances schema_version at the end unless FTS5 is unavailable. The best-effort
     backfills also record their outcome in state_meta, so a skip caused by a sibling holding the
-    write lock survives that stamp (see ``_schema_data_migrations``)."""
+    write lock survives that stamp (see ``persistence.sqlite._data_migrations``)."""
     # Renew the lease: the chain can rewrite whole tables on large DBs.
     report_startup_progress(600.0, phase="state_db_data_migrations")
     # (v10 trigram backfill and v11 inline FTS re-index were superseded by v23 and removed.)

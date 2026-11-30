@@ -46,6 +46,25 @@ def test_a_contended_backfill_runs_again_on_the_next_open(tmp_path, monkeypatch)
     assert len(calls) == after_first_open + 1, "a completed backfill ran again"
 
 
+def test_a_backfill_contended_once_lands_in_the_same_open(tmp_path, monkeypatch):
+    path = _store_at_version(tmp_path, 17)
+    calls = []
+    real_backfill = _schema._backfill_gateway_metadata_from_sessions_json
+
+    def contended_once(holder, cursor):
+        calls.append("v18")
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real_backfill(holder, cursor)
+
+    monkeypatch.setattr(_schema, "_backfill_gateway_metadata_from_sessions_json", contended_once)
+
+    StoreHolder(db_path=path).close()
+    assert calls == ["v18", "v18"], "the contended backfill waited for another open"
+    StoreHolder(db_path=path).close()
+    assert calls == ["v18", "v18"], "a completed backfill ran again"
+
+
 def test_a_real_sibling_write_lock_never_drops_the_subagent_retag(tmp_path, monkeypatch):
     """A sibling holds the write lock while an upgrade open runs the v33 re-tag; it lets go
     before the version stamp (on base) or at the open's lock-patience retry (with the fix).

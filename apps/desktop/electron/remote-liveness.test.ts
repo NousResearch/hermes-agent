@@ -602,6 +602,59 @@ describe('ensureHealthyPooledRemoteBackendForDispatch', () => {
       expect(reconnect).not.toHaveBeenCalled()
     }
   )
+
+  it('does not let a stale full-window confirmation retire a descriptor a newer dispatch probe reached', async () => {
+    const healthy = { baseUrl: 'http://127.0.0.1:49525', mode: 'remote' }
+    const connectionPromise = Promise.resolve(healthy)
+    const retire = vi.fn()
+    let clock = 0
+    let calls = 0
+
+    let releaseFullWindow = () => {}
+    const fullWindow = new Promise<void>(resolve => (releaseFullWindow = resolve))
+
+    // Calls 1-2: the first dispatch's probe and budget-cut confirmation time out.
+    // Call 3: the detached full-window confirmation, held, then failing on its own
+    // stalled socket. Call 4: a second dispatch's probe, which answers.
+    const probe = vi.fn(async (_connection: unknown, _path: string, options: { timeoutMs: number }) => {
+      calls += 1
+
+      if (calls === 4) {
+        return { ok: true }
+      }
+
+      if (calls === 3) {
+        await fullWindow
+      }
+
+      clock += options.timeoutMs
+
+      throw new Error(`Timed out connecting to Hermes backend after ${options.timeoutMs}ms`)
+    })
+
+    const dispatch = () =>
+      ensureHealthyPooledRemoteBackendForDispatch({
+        confirmDelay: async () => {
+          clock += 1_500
+        },
+        connectionPromise,
+        currentConnectionPromise: () => connectionPromise,
+        now: () => clock,
+        probe,
+        reconnect: vi.fn(),
+        retire
+      })
+
+    await expect(dispatch()).rejects.toThrow(/keeping descriptor/)
+    await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(3))
+    await expect(dispatch()).resolves.toBe(healthy)
+
+    releaseFullWindow()
+    // Let the detached confirmation settle (every probe here resolves at once).
+    await new Promise(resolve => setTimeout(resolve, 20))
+
+    expect(retire).not.toHaveBeenCalled()
+  })
 })
 
 describe('revalidatePooledRemoteBackends', () => {

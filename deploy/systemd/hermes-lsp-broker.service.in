@@ -1,0 +1,25 @@
+[Unit]
+Description=Hermes shared LSP broker (one language-server process per server_id for this host)
+Documentation=https://github.com/jfugalde/hermes-agent
+Requires=@UNIT@.socket
+After=@UNIT@.socket
+
+[Service]
+Type=simple
+# WorkingDirectory + PYTHONPATH pin `python -m agent.lsp.broker` to THIS checkout: a bare
+# `python -m` puts the CWD on sys.path, so an unrelated checkout there would shadow the code.
+WorkingDirectory=@REPO@
+Environment=PYTHONPATH=@REPO@
+Environment=PYTHONUNBUFFERED=1
+ExecStart=@PYTHON@ -m agent.lsp.broker --socket @SOCKET@ --idle-timeout @IDLE@
+Restart=on-failure
+RestartSec=2
+# The broker owns N language servers (pyright/tsserver ~0.4-1 GB each).  It must live OUTSIDE
+# the gateway cgroup so its memory never counts against a gateway's MemoryMax.
+MemoryHigh=2500M
+MemoryMax=3G
+OOMPolicy=stop
+# The broker runs the LSP shutdown/exit handshake and kills its own process groups; the unit
+# only needs a bounded stop so a wedged server cannot hold it in `deactivating`.
+TimeoutStopSec=15
+KillMode=mixed

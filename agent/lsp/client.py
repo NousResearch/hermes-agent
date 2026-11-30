@@ -47,6 +47,19 @@ RETRY_BASE_DELAY = 0.5
 # tsserver SIGABRT is otherwise only visible at DEBUG, so the WARNING a user actually reads
 # cannot distinguish "binary missing" from "server ran out of memory".
 STDERR_TAIL_LINES = 30
+# Shared-broker transport (``lsp.shared``): never block a turn on the broker for longer than
+# this before falling back to a local spawn, and warn exactly once per socket.
+BROKER_CONNECT_TIMEOUT = 2.0
+BROKER_ATTACH_TIMEOUT = 2.0
+_shared_warned: set[str] = set()
+
+
+def _warn_shared_once(key: str, message: str) -> None:
+    if key not in _shared_warned:
+        _shared_warned.add(key)
+        logger.warning(message)
+
+
 # Cap on tracked documents: each _DocState pins the file's full text here AND the server mirrors
 # every open document, so an uncapped dict pins everything a long session ever touched on both
 # sides of the pipe until the idle reaper kills the whole client (#62950).  64 covers an active
@@ -152,7 +165,9 @@ class LSPClient:
     def __init__(self, *, server_id: str, workspace_root: str, command: list[str],
                  env: Optional[dict[str, str]] = None, cwd: Optional[str] = None,
                  initialization_options: Optional[dict[str, Any]] = None,
-                 seed_diagnostics_on_first_push: bool = False) -> None:
+                 seed_diagnostics_on_first_push: bool = False,
+                 shared: bool = False, shared_socket: Optional[str] = None,
+                 trusted: bool = False) -> None:
         self.server_id = server_id
         self.workspace_root = workspace_root
         # Roots this server serves.  Single-root servers only ever hold ``workspace_root``;
@@ -163,6 +178,15 @@ class LSPClient:
         self._cwd = cwd or workspace_root
         self._init_options = initialization_options or {}
         self._seed_first_push = seed_diagnostics_on_first_push
+        # ``lsp.shared``: attach to the host-wide broker instead of spawning a private server.
+        # ``trusted`` is the manager's workspace-trust verdict, forwarded to the broker (which
+        # refuses non-``UNTRUSTED_SAFE_SERVERS`` attaches it never agreed to run).
+        self._shared = shared
+        self._shared_socket = shared_socket
+        self._trusted = trusted
+        self._broker_reader: Optional[asyncio.StreamReader] = None
+        self._broker_writer: Optional[asyncio.StreamWriter] = None
+        self.attach_info: Optional[dict[str, Any]] = None  # broker's hermes/attach reply (shared mode)
 
         self._proc: Optional[asyncio.subprocess.Process] = None
         self._stderr_task: Optional[asyncio.Task] = None
@@ -209,10 +233,14 @@ class LSPClient:
         return self._state == "running" and self._connection_is_open()
 
     def _connection_is_open(self) -> bool:
+        if self._state not in _LIVE_STATES:
+            return False
+        if self._broker_writer is not None:
+            reader = self._reader_task
+            return not self._broker_writer.is_closing() and reader is not None and not reader.done()
         proc, reader = self._proc, self._reader_task
         return (
-            self._state in _LIVE_STATES
-            and proc is not None and proc.returncode is None
+            proc is not None and proc.returncode is None
             and proc.stdin is not None and not proc.stdin.is_closing()
             and reader is not None and not reader.done()
         )
@@ -259,6 +287,69 @@ class LSPClient:
             raise
 
     async def _spawn(self) -> None:
+        """Attach to the shared broker (``lsp.shared``) or spawn a private server; never wait >2s."""
+        if self._shared and await self._connect_broker():
+            return
+        await self._spawn_local()
+
+    def _broker_endpoint(self) -> str:
+        """Explicit test/deployment socket, the env override, or the host default."""
+        if self._shared_socket:
+            return self._shared_socket
+        override = os.environ.get("HERMES_LSP_BROKER_SOCKET")
+        if override:
+            return os.path.expanduser(override)
+        from agent.lsp.broker import broker_socket_path
+
+        return str(broker_socket_path())
+
+    def _attach_params(self) -> dict[str, Any]:
+        """The resolved spawn spec plus the manager's trust verdict, for the broker's ``hermes/attach``."""
+        return {
+            "server_id": self.server_id, "workspace_root": self.workspace_root,
+            "command": list(self._command), "env": dict(self._env or {}), "cwd": self._cwd,
+            "initialization_options": self._init_options,
+            "seed_diagnostics_on_first_push": self._seed_first_push,
+            "trusted": self._trusted, "label": f"pid={os.getpid()}",
+        }
+
+    async def _connect_broker(self) -> bool:
+        """Connect + attach over the unix socket.  False on any failure → caller spawns locally."""
+        endpoint = self._broker_endpoint()
+        if not os.path.exists(endpoint):
+            _warn_shared_once(endpoint, f"lsp.shared is on but no LSP broker socket exists at {endpoint} — "
+                                        "spawning a private server (install the service: hermes lsp broker install)")
+            return False
+        try:
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_unix_connection(endpoint, limit=_STREAM_LIMIT), timeout=BROKER_CONNECT_TIMEOUT
+            )
+        except (TimeoutError, OSError) as e:
+            _warn_shared_once(endpoint, f"LSP broker at {endpoint} is unreachable ({e}) — spawning a private server")
+            return False
+        self._broker_reader, self._broker_writer = reader, writer
+        self._reader_task = asyncio.create_task(self._reader_loop())
+        try:
+            attached = await asyncio.wait_for(self._send_request("hermes/attach", self._attach_params()),
+                                              timeout=BROKER_ATTACH_TIMEOUT)
+        except (OSError, TimeoutError, LSPProtocolError, LSPRequestError) as e:
+            _warn_shared_once(endpoint, f"LSP broker at {endpoint} refused the attach ({e}) — spawning a private server")
+            await self._cleanup_process()
+            return False
+        self.attach_info = attached if isinstance(attached, dict) else None
+        return True
+
+    async def _close_broker_connection(self) -> None:
+        writer, self._broker_writer = self._broker_writer, None
+        self._broker_reader = None
+        if writer is None:
+            return
+        with contextlib.suppress(Exception):
+            writer.close()
+        with contextlib.suppress(Exception, asyncio.TimeoutError):
+            await asyncio.wait_for(writer.wait_closed(), timeout=1.0)
+
+    async def _spawn_local(self) -> None:
         from agent.delegation_context import delegated_child_subprocess_env
         from tools.environments.local import hermes_subprocess_env
         cmd = self._command
@@ -352,10 +443,11 @@ class LSPClient:
             logger.warning("[%s] dropping invalid message: %r", self.server_id, msg)
 
     async def _reader_loop(self) -> None:
-        if self._proc is None or self._proc.stdout is None:
+        stream = self._proc.stdout if self._proc is not None else self._broker_reader
+        if stream is None:
             return
         try:
-            while (msg := await read_message(self._proc.stdout)) is not None:
+            while (msg := await read_message(stream)) is not None:
                 self._dispatch(msg)
             logger.debug("[%s] server closed stdout cleanly", self.server_id)
         except LSPProtocolError as e:
@@ -429,7 +521,10 @@ class LSPClient:
                     pass
                 # Signalling right after ``exit`` races the server's own exit: needless SIGTERM
                 # noise for well-behaved servers and, on Darwin, a reaped-and-reused PID target.
-                if (proc := self._proc) is not None and proc.returncode is None:
+                if self._broker_writer is not None:
+                    # `exit` told the broker to drop this connection; there is no local process to reap.
+                    await self._close_broker_connection()
+                elif (proc := self._proc) is not None and proc.returncode is None:
                     with contextlib.suppress(asyncio.TimeoutError):
                         await asyncio.wait_for(proc.wait(), timeout=SHUTDOWN_GRACE)
         finally:
@@ -445,6 +540,7 @@ class LSPClient:
             for t in live:
                 t.cancel()
             await asyncio.gather(*live, return_exceptions=True)
+            await self._close_broker_connection()
             if proc is None:
                 return
             if proc.returncode is not None:
@@ -473,6 +569,12 @@ class LSPClient:
     # ---- request / notification plumbing ----
 
     async def _write(self, msg: dict) -> None:
+        if self._broker_writer is not None:
+            if self._broker_writer.is_closing():
+                raise LSPProtocolError("broker connection closed")
+            self._broker_writer.write(encode_message(msg))
+            await self._broker_writer.drain()
+            return
         assert self._proc is not None and self._proc.stdin is not None
         self._proc.stdin.write(encode_message(msg))
         await self._proc.stdin.drain()
@@ -515,6 +617,10 @@ class LSPClient:
 
     async def _send_reply(self, msg: dict) -> None:
         """Send a response to a server→client request; silently no-ops when the pipe is gone."""
+        if self._broker_writer is not None:
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError, OSError):
+                await self._write(msg)
+            return
         if self._proc is not None and self._proc.stdin is not None and not self._proc.stdin.is_closing():
             try:
                 await self._write(msg)

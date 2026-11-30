@@ -490,17 +490,17 @@
     "kind": "bare_which"
   },
   {
-    "path": "tools/process_registry.py",
+    "path": "gateway/systemd_scope.py",
     "symbol": "_build_systemd_scope_argv",
     "kind": "bare_which"
   },
   {
-    "path": "tools/process_registry.py",
+    "path": "gateway/systemd_scope.py",
     "symbol": "_stop_systemd_unit",
     "kind": "bare_which"
   },
   {
-    "path": "tools/process_registry.py",
+    "path": "gateway/systemd_scope.py",
     "symbol": "_systemd_run_user_scope_available",
     "kind": "bare_which"
   },

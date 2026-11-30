@@ -48,7 +48,7 @@ def test_worker_profile_scope_installs_the_assigned_profiles_terminal_policy(pro
 def _spawn_env_for_profile_b(monkeypatch, tmp_path):
     """Run ``_default_spawn`` far enough to capture the worker env, never spawning anything."""
     from hermes_cli.kanban_db import Task
-    from tools import process_registry
+    from gateway import systemd_scope
 
     captured: list[dict] = []
 
@@ -56,7 +56,7 @@ def _spawn_env_for_profile_b(monkeypatch, tmp_path):
         captured.append(dict(env))
         raise _StopSpawn
 
-    monkeypatch.setattr(process_registry, "systemd_user_bus_env", _capture)
+    monkeypatch.setattr(systemd_scope, "systemd_user_bus_env", _capture)
 
     task = Task(
         id="t1", title="t", body=None, assignee="b", status="claimed", priority=0,
@@ -87,7 +87,7 @@ def test_launch_profiles_own_worker_keeps_its_credentials(tmp_path, monkeypatch)
     monkeypatch.setenv("OPENAI_API_KEY", "dispatcher-launch-key")
 
     from hermes_cli.kanban_db import Task
-    from tools import process_registry
+    from gateway import systemd_scope
 
     captured: list[dict] = []
 
@@ -95,7 +95,7 @@ def test_launch_profiles_own_worker_keeps_its_credentials(tmp_path, monkeypatch)
         captured.append(dict(env))
         raise _StopSpawn
 
-    monkeypatch.setattr(process_registry, "systemd_user_bus_env", _capture)
+    monkeypatch.setattr(systemd_scope, "systemd_user_bus_env", _capture)
     task = Task(
         id="t1", title="t", body=None, assignee="default", status="claimed", priority=0,
         created_by=None, created_at=0, started_at=None, completed_at=None,

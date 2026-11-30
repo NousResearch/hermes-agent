@@ -13,6 +13,7 @@ from typing import Any, cast
 
 import pytest
 
+from gateway import systemd_scope
 import tools.process_registry as module
 from tools.process_registry import ProcessRegistry, ProcessSession
 
@@ -161,7 +162,7 @@ def test_a_snapshot_taken_before_the_reader_finishes_does_not_consume_it(read, m
 def test_wait_returns_the_final_tail_when_the_reader_drains_slowly(tmp_path, monkeypatch):
     """``wait`` must not take (and consume) the output before the reader has drained the exited
     child's tail, however long the reader takes."""
-    monkeypatch.setattr(module, "_SYSTEMD_SCOPE_AVAILABLE", False, raising=False)
+    monkeypatch.setattr(systemd_scope, "_SYSTEMD_SCOPE_AVAILABLE", False, raising=False)
     registry = ProcessRegistry()
     stalled, release = threading.Event(), threading.Event()
 

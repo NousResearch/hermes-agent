@@ -497,6 +497,8 @@ export const arSettings = {
       'checkpoints.maxSnapshots': 'حد نقاط الحفظ',
       'voice.maxRecordingSeconds': 'أقصى مدة للتسجيل',
       'voice.autoTts': 'قراءة الردود صوتياً',
+      'voice.instructions': 'تعليمات الصوت',
+      'voice.conciseResponses': 'ردود منطوقة قصيرة',
       'stt.enabled': 'تحويل الكلام إلى نص',
       'stt.provider': 'مزود تحويل الكلام إلى نص',
       'stt.local.model': 'نموذج التفريغ المحلي',
@@ -577,6 +579,8 @@ export const arSettings = {
       'auxiliary.compression.timeout':
         'عدد الثواني لانتظار نموذج الضغط المساعد في كل استدعاء (الافتراضي 120). ارفعه للنماذج المحلية البطيئة.',
       'voice.autoTts': 'ينطق ردود المساعد تلقائياً.',
+      'voice.instructions': 'كيف يتحدث Hermes معك في كل محادثة صوتية، بكلماتك أنت (اللغة، مستوى التفصيل، النطق). تُرسل مع كل دور منطوق وتُضاف إلى شخصية GPT-Live؛ لا تراها الرسائل المكتوبة.',
+      'voice.conciseResponses': 'يطلب بضع جمل قصيرة سهلة النطق (بلا جداول أو كتل شيفرة) عندما تُقرأ الإجابة بصوت عالٍ. أوقفه لمعاملة الإملاء الصوتي كإدخال مكتوب.',
       'tts.xai.voiceId': 'معرف صوت xAI مثل eve أو معرف صوت مخصص.',
       'tts.xai.language': 'رمز لغة النطق، مثل en.',
       'tts.neutts.device': 'جهاز الاستدلال المحلي لـ NeuTTS.',

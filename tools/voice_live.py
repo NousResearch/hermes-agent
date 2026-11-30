@@ -123,9 +123,14 @@ def _resolve_credentials(live: dict[str, Any]) -> tuple[str, str]:
     return api_key, base_url
 
 
-def live_instructions(live: Optional[dict[str, Any]] = None) -> str:
-    extra = str((live if live is not None else _live_section()).get("instructions") or "").strip()
-    return f"{LIVE_PERSONA}\n\n{extra}" if extra else LIVE_PERSONA
+def live_instructions(live: Optional[dict[str, Any]] = None, voice: Optional[dict[str, Any]] = None) -> str:
+    """The live persona plus the user's ``voice.instructions`` (every voice conversation) and
+    ``voice.gpt_live.instructions`` (this mode only)."""
+    from agent.voice_turn_route import voice_instructions
+    voice = voice if voice is not None else _voice_section()
+    live = live if live is not None else _live_section(voice)
+    extras = [voice_instructions(voice), str(live.get("instructions") or "").strip()]
+    return "\n\n".join([LIVE_PERSONA, *(extra for extra in extras if extra)])
 
 
 def resolve_gpt_live_status() -> dict[str, Any]:
@@ -147,10 +152,11 @@ def resolve_gpt_live_status() -> dict[str, Any]:
 def build_session_config(history: Optional[list] = None) -> dict[str, Any]:
     """The ``session`` object for ``POST /v1/live/sessions`` (client delegation, WebRTC — the
     transport negotiates the audio format, so none is set)."""
-    live = _live_section()
+    voice = _voice_section()
+    live = _live_section(voice)
     config: dict[str, Any] = {
         "model": str(live.get("model") or DEFAULT_LIVE_MODEL),
-        "instructions": live_instructions(live),
+        "instructions": live_instructions(live, voice),
         "audio": {"output": {"voice": str(live.get("voice") or DEFAULT_LIVE_VOICE)}},
         "delegation": {"type": "client"},
     }

@@ -1382,12 +1382,14 @@ voice:
   record_key: "ctrl+b"         # CLI 内的按键通话键
   max_recording_seconds: 120    # 长录音的硬停止
   auto_tts: false               # /voice on 时自动启用口语回复
+  concise_responses: true       # 回复会被朗读的轮次使用简短、适合口语的回复
+  instructions: ""              # 你自己为每次语音对话写的指令（语音轮次 + GPT-Live）
   beep_enabled: true            # 在 CLI 语音模式中播放录音开始/停止提示音
   silence_threshold: 200        # 语音检测的 RMS 阈值
   silence_duration: 3.0         # 自动停止前的静默秒数
 ```
 
-在 CLI 中使用 `/voice on` 启用麦克风模式，使用 `record_key` 开始/停止录音，使用 `/voice tts` 切换口语回复。端到端设置和平台特定行为请参阅[语音模式](./features/voice-mode.md)。
+在 CLI 中使用 `/voice on` 启用麦克风模式，使用 `record_key` 开始/停止录音，使用 `/voice tts` 切换口语回复。将 `concise_responses` 设为 `false` 可让口述像键入一样处理：Hermes 不再在回复会被朗读的轮次（CLI/TUI/Desktop 语音、消息平台的 `/voice` 模式）上附加简短口语回复说明。`voice.instructions` 是你自己为每次语音对话写的指令。这不会改变转录语言、TTS、工具或持久会话历史。端到端设置和平台特定行为请参阅[语音模式](./features/voice-mode.md)。
 
 ## 流式传输
 

@@ -402,42 +402,51 @@ def _run_assemble(case_dir: Path, *, tag: str, archive: str, win_ver: str, feed_
     )
 
 
+@pytest.mark.parametrize("channel", ["stable", "canary"])
 def test_assemble_records_windows_autoupdate_only_when_both_arches_pass_without_flipping_downloads(
-    tmp_path: Path, monkeypatch,
+    tmp_path: Path, monkeypatch, channel: str,
 ):
     from scripts.releases import downloads_page, r2
+    from scripts.releases.stable import canary_windows_version
 
     uploaded: list[tuple[str, str]] = []
     monkeypatch.setattr(r2, "put", lambda *, tag, key, file, **kwargs: uploaded.append((tag, key)))
 
     public_base = "https://cdn.example"
-    archive = "rc.1-v1.2.4"
-    win_ver = "2026.7937.1200.0"
-    stable = dict(
-        tag="v1.2.4",
+    if channel == "stable":
+        tag, archive, win_ver = "v1.2.4", "rc.1-v1.2.4", "2026.7937.1200.0"
+        bundle_uri = f"{public_base}/releases/tag/{archive}/HermesBundled-{win_ver}-win.msixbundle"
+    else:  # A canary's archive is its tag, and its feed serves the bundle from the channel prefix.
+        tag = archive = "canary.20261130T140414Z-v1.2.4"
+        win_ver = canary_windows_version(tag)
+        bundle_uri = f"{public_base}/releases/win32/canary/HermesBundled-{win_ver}-win.msixbundle"
+    claim = dict(
+        tag=tag,
         archive=archive,
         win_ver=win_ver,
-        feed_uri=f"{public_base}/releases/win32/stable/stable.appinstaller",
-        bundle_uri=f"{public_base}/releases/tag/{archive}/HermesBundled-{win_ver}-win.msixbundle",
+        feed_uri=f"{public_base}/releases/win32/{channel}/{channel}.appinstaller",
+        bundle_uri=bundle_uri,
     )
 
     # Both arches bound -> windowsAutoUpdate records exact per-arch digests, while downloads_page keeps manual label.
-    manifest_bound = _run_assemble(tmp_path / "both-bound", **stable)
+    manifest_bound = _run_assemble(tmp_path / "both-bound", **claim)
     by_name = {item["path"]: item for item in manifest_bound["files"]}
     assert "windows-autoupdate.json" not in by_name  # Read by assembly, never published.
     assert manifest_bound["windowsAutoUpdate"] == {
-        "channel": "stable",
+        "channel": channel,
         "version": win_ver,
         "digests": {
             "x64": by_name["HermesBundled-1.2.4-win-x64.msixbundle"]["sha256"],
             "arm64": by_name["HermesBundled-1.2.4-win-arm64.msixbundle"]["sha256"],
         },
     }
-    rendered = downloads_page.render_channel_page_from_manifest(manifest_bound, public_base)
-    assert "MSIXBUNDLE (manual install and updates)" in rendered
+    if channel == "stable":  # The stable download page is the surface PR 8b promotes; recording must not change it.
+        unrecorded = {key: value for key, value in manifest_bound.items() if key != "windowsAutoUpdate"}
+        assert (downloads_page.render_channel_page_from_manifest(manifest_bound, public_base)
+                == downloads_page.render_channel_page_from_manifest(unrecorded, public_base))
 
     # Missing binding on arm64 -> windowsAutoUpdate omitted completely (all-or-nothing).
-    manifest_partial = _run_assemble(tmp_path / "arm64-unbound", **stable, arm64_bound=False)
+    manifest_partial = _run_assemble(tmp_path / "arm64-unbound", **claim, arm64_bound=False)
     assert "windowsAutoUpdate" not in manifest_partial
 
 

@@ -3741,7 +3741,7 @@ def _launch_external_cron_worker(job: dict) -> bool:
                 stderr_path=stderr_path,
             )
         returncode = process.poll()
-        if returncode is not None:
+        if returncode is not None and not ack_path.exists():  # acked, then exited: read the ack
             with _running_lock:
                 _restart_safe_waiter_job_ids.discard(_inflight_key(job_id))
             payload_path.unlink(missing_ok=True)

@@ -89,7 +89,6 @@ def test_register_adds_tools_gated_on_configuration(package, tools, monkeypatch)
     monkeypatch.setenv("KB_CONVEX_SITE_URL", SITE)
     assert check() is True
     assert "knowledge_search" in section({})
-    assert "[index]" in section({})
 
 
 def test_search_formats_retrieved_chunks(tools, requests, monkeypatch):

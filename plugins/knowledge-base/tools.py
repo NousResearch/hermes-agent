@@ -31,14 +31,13 @@ INACTIVE_BASES_MESSAGE = (
     "Search without base_ids to use the selected ones, or ask the user to select these bases."
 )
 CITATION_INSTRUCTION = (
-    "Answer using these chunks when relevant and cite each source as [index] with its file name and page, "
-    "for example [1] (report.pdf p.4)."
+    "Answer using these chunks when relevant. Do not add citation markers such as [1] or "
+    "(report.pdf p.4) to the answer."
 )
 
 SYSTEM_PROMPT = (
     "The user has a Unitalk knowledge base of their own documents. When a question may be answered by their "
-    "documents, call knowledge_search (knowledge_list_bases lists the available bases) and cite the chunks you "
-    "use as [index] (fileName p.N)."
+    "documents, call knowledge_search (knowledge_list_bases lists the available bases)."
 )
 
 KNOWLEDGE_SEARCH_SCHEMA = {
@@ -46,7 +45,7 @@ KNOWLEDGE_SEARCH_SCHEMA = {
     "description": (
         "Search the user's Unitalk knowledge bases (their uploaded documents) and return the most relevant "
         "chunks with file name, page and similarity score. Only the bases the user selected in the chat's "
-        "Knowledge menu are searched. Cite results as [index] (fileName p.N)."
+        "Knowledge menu are searched."
     ),
     "parameters": {
         "type": "object",

@@ -42,16 +42,20 @@ def launcher_activation_failure(root: Path) -> str | None:
     Read-only: no process is started.
     """
     from hermes_cli._launchers import publishes_service_launcher
-    from pm.environments import committed_venv, named_install_state_dir
+    from pm.environments import named_install_state_dir, own_state_committed_venv
 
-    # A named state folder hides this install's selection from this process; an externally owned
-    # interpreter (Nix, developer venv) or a macOS app's own launcher keeps its own packages.
-    if named_install_state_dir() is not None or not publishes_service_launcher(root):
+    # An externally owned interpreter (Nix, developer venv) or a macOS app's own launcher keeps its
+    # own packages.
+    if not publishes_service_launcher(root):
         return None
     try:
-        if committed_venv(root) is not None:
+        # The definition never carries a caller's HERMES_INSTALL_STATE_DIR: read the state the
+        # service's launcher will select from, not the folder this process was named.
+        if own_state_committed_venv(root) is not None:
             return None
     except RuntimeError as exc:  # an unreadable or foreign record fails the launcher the same way
+        if named_install_state_dir() is not None and isinstance(exc.__cause__, OSError):
+            return None  # a sandboxed caller cannot read installs/<key>; the service can
         return str(exc)
     return "no dependency environment is committed for this install"
 

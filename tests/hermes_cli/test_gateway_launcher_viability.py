@@ -6,6 +6,7 @@ install") and the supervisor restart-loops it. Every boot, start and restart reg
 definition from the invoking tree, so a checkout or staged workspace with nothing committed used to
 overwrite a working (or hand-fixed) definition with that loop.
 """
+import json
 import subprocess
 from pathlib import Path
 
@@ -61,6 +62,40 @@ def test_boot_refresh_keeps_the_installed_unit_when_the_new_launcher_cannot_star
     assert gw.refresh_systemd_unit_if_needed(system=False) is True
     assert unit.read_text(encoding="utf-8-sig") == NEW_UNIT
     assert (published, systemctl) == ([tree], [["daemon-reload"]])
+
+
+def test_a_named_state_caller_checks_the_install_state_the_service_will_start_with(
+        uncommitted_store_tree, tmp_path, monkeypatch, capsys):
+    """The unit never carries the caller's HERMES_INSTALL_STATE_DIR: its launcher reads installs/<key>."""
+    tree, published = uncommitted_store_tree
+    monkeypatch.setenv("HERMES_INSTALL_STATE_DIR", str(tmp_path / "launcher-named-state"))
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text("[Service]\nExecStart=/opt/venv/bin/python -m hermes_cli.main gateway run\n", encoding="utf-8")
+    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: unit)
+    monkeypatch.setattr(gw, "systemd_unit_is_current", lambda system=False: False)
+    monkeypatch.setattr(gateway_service_owner, "unit_belongs_to_caller", lambda *a, **k: True)
+    monkeypatch.setattr(gw, "generate_systemd_unit", lambda **kw: NEW_UNIT)
+    monkeypatch.setattr(gw, "_run_systemctl", lambda args, **kw: None)
+
+    assert gw.refresh_systemd_unit_if_needed(system=False) is False
+    assert published == [] and "no dependency environment is committed" in capsys.readouterr().out
+
+    # Control: an environment committed in the install's own state (real PM record) is what the
+    # service selects, so the same named-state caller now publishes it.
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from pm.environments import install_key, installs_root
+    token = set_hermes_home_override(gw.get_hermes_home())
+    try:
+        state = installs_root() / install_key(tree)
+    finally:
+        reset_hermes_home_override(token)
+    generation = state / "environments" / "g1"
+    generation.mkdir(parents=True)
+    (generation / "pyvenv.cfg").write_text("", encoding="utf-8")
+    (state / "facts.json").write_text(json.dumps({"packages": {"venv": {"environment": str(generation)}}}),
+                                      encoding="utf-8")
+    assert gw.refresh_systemd_unit_if_needed(system=False) is True
+    assert published == [tree] and unit.read_text(encoding="utf-8-sig") == NEW_UNIT
 
 
 def test_launchd_start_keeps_the_working_plist_instead_of_reporting_a_broken_one_started(

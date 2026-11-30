@@ -207,6 +207,9 @@ with a name allows that one name only.
 | `tools.skill_usage` | `read_skill_name` | plugins/index.md § Read the skill catalog |
 | `hermes_cli.skill_catalog` | `SkillCatalogProvider` | skill-catalog-provider.md (experimental synchronous catalog and skill-local provenance) |
 | `tools.skill_usage` | `skill_file_lock` | skill-catalog-provider.md (experimental synchronous catalog and skill-local provenance) |
+| `gateway.platforms.plugin_delivery` | `PrivateDelivery` | plugins/index.md § Deliver a background result to a private chat |
+| `gateway.platforms.plugin_delivery` | `capture_private_origin` | plugins/index.md § Deliver a background result to a private chat |
+| `gateway.platforms.plugin_delivery` | `resolve_private_delivery` | plugins/index.md § Deliver a background result to a private chat |
 | `gateway.session_context` | `get_session_env` | plugins/index.md § platform plugins: read session identity through the task-local context |
 | `agent.redact` | `redact_sensitive_text` | plugin-llm-access.md § From the plugin's frontend: a plugin RPC method (`force=True` where secrets must never leave) |
 | `hermes_cli.plugin_rpc` | `PluginClientRequestError` | developer-guide/plugins/index.md § Asking your desktop half (ctx.request_client) |

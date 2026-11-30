@@ -232,6 +232,26 @@ def _prompt_parts(agent):
         return build_system_prompt_parts(agent)
 
 
+class TestSteerChannelNote:
+    """#82877: a cron agent is never reachable by a real steer, so teaching it the trusted marker only
+    hands the model a format it can self-emit and then obey; interactive sessions keep the note."""
+
+    def test_cron_session_is_not_taught_the_steer_marker(self, monkeypatch):
+        from agent import system_prompt
+
+        monkeypatch.setattr(system_prompt, "STEER_CHANNEL_NOTE", "STEER")
+        stable = _stable_prompt(_make_agent(valid_tool_names=["read_file"], platform="cron"))
+        assert "STEER" not in stable
+
+    def test_interactive_and_subagent_sessions_keep_the_steer_marker(self, monkeypatch):
+        from agent import system_prompt
+
+        monkeypatch.setattr(system_prompt, "STEER_CHANNEL_NOTE", "STEER")
+        for platform in ("telegram", "subagent", "cli"):
+            stable = _stable_prompt(_make_agent(valid_tool_names=["read_file"], platform=platform))
+            assert "STEER" in stable, platform
+
+
 def _init_code_repo(path):
     """A git repo that actually holds code — the coding posture requires a source
     file (or manifest), not a bare ``.git`` (a prose/notes repo stays general)."""

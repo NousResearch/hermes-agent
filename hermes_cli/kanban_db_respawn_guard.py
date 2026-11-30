@@ -59,7 +59,7 @@ def check_respawn_guard(
     increments ``consecutive_failures``), ``"blocker_auth"`` (the evidence
     picked by ``_blocker_evidence`` matches a quota/auth pattern while the
     task's ``last_failure_error`` stamp still stands — ``unblock_task``,
-    ``complete_task`` or a change of assignee NULLs the stamp, and a cleared
+    ``complete_task`` or ``assign_task`` to a different profile NULLs the stamp, and a cleared
     stamp is the operator's "retry"; the breaker still trips eventually), then
     for the ready lane only ``"recent_success"`` (completed run within the window, unless
     a re-queue event arrived after it — a deliberate re-run) and ``"active_pr"``
@@ -111,8 +111,8 @@ def check_respawn_guard(
     # 2. Quota / auth blocker: retrying immediately will not help.  The text
     #    judged is normally the LATEST ended run's own ``error`` (fallbacks in
     #    ``_blocker_evidence``), not the task-level ``last_failure_error``:
-    #    that stamp is only written on failures and only cleared on success or
-    #    a deliberate unblock/reassign, so a later run ending ``blocked``/
+    #    that stamp is only written on failures and cleared only on success,
+    #    unblock, reassignment or a board transfer, so a later run ending ``blocked``/
     #    ``review_requested``/``changes_requested`` leaves a stale quota
     #    string parked over evidence that no longer holds it (#119070).  The
     #    stamp still gates the match (``_blocker_evidence`` returns None while

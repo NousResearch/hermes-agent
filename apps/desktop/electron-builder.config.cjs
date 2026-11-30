@@ -291,8 +291,17 @@ module.exports = {
       : 'Native desktop shell for Hermes Agent.',
     target: ['AppImage'],
     // The packaged AppImage updater reads the app-update.yml generated from this.
+    // Cloudflare R2 rejects multipart Range requests with HTTP 400, which otherwise
+    // forces electron-updater to fall back from ~10–25 MiB deltas to full 1.8+ GiB downloads.
     publish: publicUrl && channel && linuxFeed
-      ? [{ provider: 'generic', url: `${publicUrl}/${linuxFeed.directory}/`, channel: linuxFeed.channel }]
+      ? [
+          {
+            provider: 'generic',
+            url: `${publicUrl}/${linuxFeed.directory}/`,
+            channel: linuxFeed.channel,
+            useMultipleRangeRequest: false
+          }
+        ]
       : null
   }
 }

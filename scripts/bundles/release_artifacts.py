@@ -17,6 +17,7 @@ import tempfile
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Iterable
@@ -543,7 +544,10 @@ def bundle_carries_sideload_autoupdate(
                 if not ai_member:
                     return False
                 ai = ET.fromstring(inner.read(ai_member))
-    except (OSError, zipfile.BadZipFile, KeyError, ET.ParseError):
+    # Unreadable bytes are a False verdict, not an aborted assembly: besides a bad archive or CRC, a
+    # member can carry a corrupt deflate stream (zlib.error), an unsupported method or encryption
+    # (RuntimeError), a non-UTF-8 name (ValueError) or an XML encoding expat lacks (LookupError, ValueError).
+    except (OSError, LookupError, RuntimeError, ValueError, zipfile.BadZipFile, zlib.error, ET.ParseError):
         return False
 
     main_bundle = ai.find(f"{{{APPINSTALLER_XMLNS}}}MainBundle")

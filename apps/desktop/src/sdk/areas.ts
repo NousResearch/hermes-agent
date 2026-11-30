@@ -31,14 +31,6 @@ export {
   type KanbanCardBadgeTone,
   type KanbanCardBoard
 } from '@/contrib/kanban-card-badges'
-/** Draw the `MEDIA:` files your package's OWN tools produced, in place of the
- *  built-in player (ownership is checked against the backend's tool registry). */
-export {
-  TOOL_MEDIA_RENDERER_AREA,
-  type ToolMediaFile,
-  type ToolMediaRendererContribution,
-  type ToolMediaRendererProps
-} from '@/lib/tool-media-renderers'
 /** Orbs as a contribution area: register `ORB_RENDERER_AREA` with `data: { mount(el, init) }`
  *  and the app draws your orb wherever it shows listening / thinking / speaking / tool
  *  activity. `lanesKitOrb(mountVoiceOrb, { orb })` adapts any lanes-kit orb in one line;
@@ -53,3 +45,11 @@ export {
   type OrbState,
   setActiveOrb
 } from '@/lib/orb-renderers'
+/** Draw the `MEDIA:` files your package's OWN tools produced, in place of the
+ *  built-in player (ownership is checked against the backend's tool registry). */
+export {
+  TOOL_MEDIA_RENDERER_AREA,
+  type ToolMediaFile,
+  type ToolMediaRendererContribution,
+  type ToolMediaRendererProps
+} from '@/lib/tool-media-renderers'

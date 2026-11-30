@@ -37,7 +37,6 @@ jobs:
         with:
           languages: ${{ matrix.language }}
           build-mode: none
-          queries: default
           # paths-ignore and query-filters are config-file keys, not action inputs.
           config: |
             paths-ignore:

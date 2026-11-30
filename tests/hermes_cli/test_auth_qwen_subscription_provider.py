@@ -18,7 +18,8 @@ from hermes_cli.auth_constants import (
     QWEN_SUBSCRIPTION_SCOPE,
 )
 from hermes_cli.auth_qwen_subscription import (
-    _qwen_subscription_device_code_login, _qwen_subscription_token_is_expiring,
+    _qwen_subscription_device_code_login, _qwen_subscription_model_id_valid,
+    _qwen_subscription_token_is_expiring,
     _read_qwen_subscription_credentials, _refresh_qwen_subscription_tokens,
     _retry_after_seconds, _subscription_token_fields,
     get_qwen_subscription_auth_status, qwen_subscription_cached_models,
@@ -712,6 +713,46 @@ def test_retry_after_hex_not_parsed():
     # RFC 7231 delta-seconds are decimal. The CLI's Number() also accepts hex, which no
     # real server sends; Hermes parses decimal only — a deliberate, documented deviation.
     assert _retry_after_seconds("0x10") == 0.0
+
+
+def test_retry_after_underscore_literal_is_zero():
+    # Python float('1_000') == 1000; JS Number('1_000') == NaN -> 0. Decimal only.
+    assert _retry_after_seconds("1_000") == 0.0
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("qwen3.8-max", True),
+    ("abc\u0085", False),   # NEL: Python strip removes it, JS trim keeps it -> Cc rejected
+    ("\ufeffabc", True),    # BOM: JS trim removes it, Python strip keeps it -> accepted
+    ("abc\u001f", False),   # control char kept by both trims -> Cc rejected
+])
+def test_model_id_js_trim_parity(value, expected):
+    assert _qwen_subscription_model_id_valid(value) is expected
+
+
+@pytest.mark.parametrize("revision", [123, True, ["x"], {"a": 1}, ""])
+def test_read_gate_rejects_non_string_revision(sub_env, revision):
+    # CLI credentialSchema: revision is string().min(1); int/bool/array/object are invalid.
+    _write_subscription_creds(sub_env, _make_subscription_creds(revision=revision))
+    with pytest.raises(AuthError) as exc:
+        _read_qwen_subscription_credentials()
+    assert exc.value.code == "qwen_subscription_auth_invalid"
+
+
+def test_device_poll_nap_capped_no_overflow(device_env, monkeypatch):
+    # A finite-but-huge interval/expires_in/Retry-After passes the schema gates; the poll nap
+    # must be capped so time.sleep cannot overflow (the loop re-checks the deadline on wake).
+    import hermes_cli.auth_qwen_subscription as mod
+    naps = []
+    monkeypatch.setattr(mod.time, "sleep", lambda s: naps.append(s))
+    device = {**_DEVICE_PAYLOAD, "interval": 1e10, "expires_in": 1e10}
+    responses = [_Response(payload=device),
+                 _Response(429, {"error": "rate_limited"}, headers={"Retry-After": "1e10"}),
+                 _Response(payload=_token_payload())]
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=responses):
+        creds = mod._qwen_subscription_device_code_login(open_browser=False)
+    assert creds["api_key"]
+    assert naps and all(n <= mod._MAX_POLL_NAP_SECONDS for n in naps)
 
 
 def test_whitespace_token_rejected():

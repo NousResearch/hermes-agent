@@ -360,6 +360,13 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
     from scripts.bundles.bytecode import bake_bytecode
     baked = bake_bytecode(out, python_bin)
     print(f"✓ baked bytecode ({baked['modules']} modules, unchecked-hash, owner-writable caches)")
+    if current_target().startswith("win32-"):
+        from scripts.bundles.hpkg_packages import pack_pilot_site_packages
+        for info in pack_pilot_site_packages(site, python_bin):
+            print(
+                f"✓ hpkg: packed {info['package']} into {info['archive']} "
+                f"({info['members']} members, {info['pyc_checked']} unchecked-hash pycs verified)"
+            )
     inputs = AgentInputs(
         project=repo_dir / "pyproject.toml", code=repo_dir, repo="hermes-agent",
         placement="contained", target=current_target(), python=python_bin,

@@ -1,0 +1,115 @@
+"""Behavior contracts for Windows site-package .hpkg zipimport pilot (lark_oapi)."""
+from __future__ import annotations
+
+import importlib.util
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+
+def _make_baked_lark_site(tmp_path: Path) -> Path:
+    site = tmp_path / "site-packages"
+    pkg = site / "lark_oapi"
+    sub = pkg / "api" / "im"
+    sub.mkdir(parents=True)
+    (pkg / "__init__.py").write_text(
+        '"""Synthetic lark_oapi root."""\nVERSION = "1.7.5"\n', encoding="utf-8"
+    )
+    (pkg / "api" / "__init__.py").write_text("", encoding="utf-8")
+    (sub / "__init__.py").write_text("", encoding="utf-8")
+    (sub / "client.py").write_text(
+        'def ping() -> str:\n    return "pong from lark_oapi hpkg"\n', encoding="utf-8"
+    )
+    dist = site / "lark_oapi-1.7.5.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text("Metadata-Version: 2.1\nName: lark-oapi\nVersion: 1.7.5\n", encoding="utf-8")
+    (dist / "WHEEL").write_text("Wheel-Version: 1.0\n", encoding="utf-8")
+    (dist / "top_level.txt").write_text("lark_oapi\n", encoding="utf-8")
+    subprocess.run(
+        [sys.executable, "-I", "-m", "compileall", "-q", "-f",
+         "--invalidation-mode", "unchecked-hash", str(pkg)],
+        check=True,
+    )
+    return site
+
+
+def test_pack_lark_oapi_hpkg_is_deterministic_importable_and_audited_by_bytecode(tmp_path: Path):
+    """Packing lark_oapi produces a deterministic ZIP_STORED .hpkg with adjacent unchecked-hash
+    .pyc files + .dist-info, writes _hermes_hpkg.pth, removes loose files, imports via zipimporter
+    under site.addsitedir with metadata + inspect.getsource, and passes bytecode coverage checks."""
+    from scripts.bundles import bytecode, hpkg_packages
+
+    site = _make_baked_lark_site(tmp_path / "run1")
+    result = hpkg_packages.pack_site_package_hpkg(site, "lark_oapi", Path(sys.executable))
+    assert result is not None
+    archive = site / "lark_oapi.hpkg"
+    pth = site / hpkg_packages.HPKG_PTH_NAME
+    assert archive.is_file()
+    assert pth.read_text(encoding="utf-8") == "lark_oapi.hpkg\n"
+    assert not (site / "lark_oapi").exists()
+    assert not (site / "lark_oapi-1.7.5.dist-info").exists()
+
+    with zipfile.ZipFile(archive) as zf:
+        names = [info.filename for info in zf.infolist()]
+        assert all(info.compress_type == zipfile.ZIP_STORED for info in zf.infolist())
+        assert "lark_oapi/__init__.py" in names
+        assert "lark_oapi/__init__.pyc" in names
+        assert "lark_oapi/api/im/client.py" in names
+        assert "lark_oapi/api/im/client.pyc" in names
+        assert "lark_oapi-1.7.5.dist-info/METADATA" in names
+        # Legacy adjacent .pyc (not __pycache__/) so zipimporter loads bytecode directly.
+        assert not any("__pycache__" in name for name in names)
+
+    # Byte-for-byte deterministic across runs.
+    site2 = _make_baked_lark_site(tmp_path / "run2")
+    hpkg_packages.pack_site_package_hpkg(site2, "lark_oapi", Path(sys.executable))
+    assert archive.read_bytes() == (site2 / "lark_oapi.hpkg").read_bytes()
+
+    # Real runtime import via site.addsitedir (exact launcher_wrapper.py / _venv_entry.py path).
+    probe = (
+        "import importlib.metadata, inspect, site, sys\n"
+        "site.addsitedir(sys.argv[1])\n"
+        "import lark_oapi\n"
+        "from lark_oapi.api.im.client import ping\n"
+        "assert type(lark_oapi.__loader__).__name__ == 'zipimporter', lark_oapi.__loader__\n"
+        "assert lark_oapi.__file__.endswith('lark_oapi.hpkg/lark_oapi/__init__.pyc') or "
+        "lark_oapi.__file__.endswith('lark_oapi.hpkg\\\\lark_oapi\\\\__init__.pyc'), lark_oapi.__file__\n"
+        "assert ping() == 'pong from lark_oapi hpkg'\n"
+        "assert importlib.metadata.version('lark-oapi') == '1.7.5'\n"
+        "assert 'Synthetic lark_oapi root' in inspect.getsource(lark_oapi)\n"
+    )
+    proc = subprocess.run([sys.executable, "-S", "-c", probe, str(site)], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+    # bytecode._uncovered audits .hpkg members and catches missing/stale .pyc inside archives.
+    missing, unparseable = bytecode._uncovered(site)
+    assert missing == [] and unparseable == 0
+
+    broken = site / "broken.hpkg"
+    with zipfile.ZipFile(broken, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("demo/__init__.py", "X = 1\n")
+    missing_after, _ = bytecode._uncovered(site)
+    assert any("broken.hpkg:demo/__init__.py" in str(item) for item in missing_after)
+
+
+def test_pack_site_package_hpkg_fails_closed_on_native_or_data_files_or_missing_pyc(tmp_path: Path):
+    """Strict eligibility gate rejects packages containing non-.py/.pyc files (e.g. .pyd/.json)
+    or parseable .py files without baked unchecked-hash bytecode."""
+    from scripts.bundles import hpkg_packages
+
+    site = _make_baked_lark_site(tmp_path / "with-data")
+    (site / "lark_oapi" / "data.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="ineligible|non-Python"):
+        hpkg_packages.pack_site_package_hpkg(site, "lark_oapi", Path(sys.executable))
+    # Loose package untouched on failure.
+    assert (site / "lark_oapi" / "__init__.py").is_file()
+    assert not (site / "lark_oapi.hpkg").exists()
+
+    site_unbaked = _make_baked_lark_site(tmp_path / "unbaked")
+    pyc = Path(importlib.util.cache_from_source(site_unbaked / "lark_oapi" / "__init__.py"))
+    pyc.unlink()
+    with pytest.raises(ValueError, match="bytecode|pyc"):
+        hpkg_packages.pack_site_package_hpkg(site_unbaked, "lark_oapi", Path(sys.executable))

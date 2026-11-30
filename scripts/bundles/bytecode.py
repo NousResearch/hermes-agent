@@ -38,9 +38,46 @@ invalid test data) are counted and skipped, not failed.
 """
 
 import subprocess
+import zipfile
 from pathlib import Path
 
 MARKER = ".hermes-baked-pycache"
+_PEP552_UNCHECKED_HASH_FLAGS = 1
+
+
+def verify_hpkg_archive_bytecode(
+    archive_path: Path, *, expected_magic: bytes | None = None
+) -> tuple[int, list[str], int]:
+    """Verify every parseable ``.py`` member inside a ``.hpkg`` archive has a valid adjacent
+    unchecked-hash ``.pyc`` member (the legacy layout ``zipimporter`` loads directly).
+
+    Returns ``(checked_py_count, missing_or_invalid_member_names, unparseable_count)``.
+    """
+    missing: list[str] = []
+    unparseable = 0
+    checked = 0
+    with zipfile.ZipFile(archive_path, "r") as zf:
+        names = set(zf.namelist())
+        for info in zf.infolist():
+            if info.is_dir() or not info.filename.endswith(".py"):
+                continue
+            pyc_name = info.filename[:-3] + ".pyc"
+            if pyc_name in names:
+                header = zf.read(pyc_name)[:16]
+                flags = int.from_bytes(header[4:8], "little") if len(header) >= 8 else -1
+                magic_ok = expected_magic is None or header[:4] == expected_magic
+                if len(header) >= 16 and magic_ok and flags == _PEP552_UNCHECKED_HASH_FLAGS:
+                    checked += 1
+                    continue
+                missing.append(info.filename)
+                continue
+            try:
+                compile(zf.read(info), f"{archive_path.name}:{info.filename}", "exec")
+            except SyntaxError:
+                unparseable += 1
+            else:
+                missing.append(info.filename)
+    return checked, missing, unparseable
 
 
 def _interpreter_stdlib(root: Path, python: Path) -> Path:
@@ -77,7 +114,7 @@ def _import_roots(root: Path, python: Path) -> list[Path]:
 
 
 def _uncovered(root: Path) -> tuple[list[Path], int]:
-    """Parseable .py files without a pyc, and unparseable fixtures skipped."""
+    """Parseable .py files without a pyc (loose files and ``*.hpkg`` archives), plus unparseable skips."""
     from importlib.util import cache_from_source
     missing: list[Path] = []
     unparseable = 0
@@ -94,6 +131,12 @@ def _uncovered(root: Path) -> tuple[list[Path], int]:
             unparseable += 1
         else:
             missing.append(path)
+    for archive in sorted(root.glob("*.hpkg")):
+        if not archive.is_file():
+            continue
+        _checked, archive_missing, archive_unparseable = verify_hpkg_archive_bytecode(archive)
+        unparseable += archive_unparseable
+        missing.extend(Path(f"{archive}:{member}") for member in archive_missing)
     return missing, unparseable
 
 

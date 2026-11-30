@@ -56,8 +56,19 @@
 :root[data-shell='portal'] [data-tree-group] > [data-panel-header] {
   gap: 0.25rem;
   padding-inline: 0.5rem;
-  border-block-end: 1px solid var(--portal-stroke-hairline);
   background-color: transparent;
+}
+
+/* Paint the 1px tab-bar bottom divider above ::before so the panel's 100dvh fill never covers it
+   (Figma 2366:20737). */
+:root[data-shell='portal'] [data-tree-group] > [data-panel-header]::after {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  inset: auto 0 0;
+  height: 1px;
+  background-color: var(--portal-stroke-divider);
+  pointer-events: none;
 }
 
 /* The sessions pane paints its own translucent panel so the artwork reads through it. */
@@ -143,9 +154,11 @@
     box-shadow: var(--portal-shadow-workspace-highlight);
   }
 
-  /* Only the frame rounds: its tree clips every column to the outer 15px corners. */
+  /* Only the frame rounds: its tree clips every column to the outer 15px corners and carries the
+     1px perimeter stroke (Panels card 2366:20540). */
   :root[data-shell='portal'] [data-slot='layout-tree'] {
     overflow: clip;
+    border: 1px solid var(--portal-stroke-hairline);
     border-radius: var(--portal-radius-frame);
   }
 
@@ -161,10 +174,10 @@
   }
 
   :root[data-shell='portal'] [data-overlay-surface][data-page-surface] [data-glass-raised] {
+    border: 1px solid var(--portal-stroke-hairline);
     border-radius: var(--portal-radius-frame);
     box-shadow: var(--portal-shadow-workspace);
   }
-
   :root[data-shell='portal'] [data-overlay-surface][data-page-surface] [data-glass-raised]::after {
     content: '';
     position: absolute;

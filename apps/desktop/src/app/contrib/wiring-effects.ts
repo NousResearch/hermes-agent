@@ -2,10 +2,12 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useRef } from 'react'
 import type { NavigateFunction } from 'react-router'
 
+import { $newSessionTabAction, registerPaneCloser } from '@/components/pane-shell/tree/store'
 import { $freshSessionRequest, $freshSessionRequestOptions, refreshActiveProfile } from '@/store/profile'
 
+import { closeWorkspaceTab } from '../chat/close-tab'
 import { resetProjectTreeState } from '../right-sidebar/files/use-project-tree'
-import { SETTINGS_ROUTE } from '../routes'
+import { sessionRoute, SETTINGS_ROUTE } from '../routes'
 
 import { $restartPreviewServer } from './panes'
 
@@ -39,6 +41,29 @@ export function useCreditsNoticeDemo() {
 
     return () => dispose?.()
   }, [])
+}
+
+// Register the tab-strip "+" action (the generic renderer stays
+// session-agnostic; null until wired hides the glyph).
+export function usePublishNewSessionTabAction(openNewSessionTab: () => void) {
+  useEffect(() => {
+    $newSessionTabAction.set(openNewSessionTab)
+
+    return () => $newSessionTabAction.set(null)
+  }, [openNewSessionTab])
+}
+
+// The MAIN tab's Close. The workspace pane can't leave the tree, so its
+// closer empties it instead: the next stacked session shifts in, else main
+// drops to a fresh draft. Registering it is also what gives the tab its
+// close GESTURE (⌘-click / middle-click) — the strip reads the closer, not
+// the `uncloseable` flag, so the pane stays undismissable either way.
+export function useWorkspaceTabCloser(navigate: NavigateFunction) {
+  useEffect(() => {
+    registerPaneCloser('workspace', () => void closeWorkspaceTab(id => navigate(sessionRoute(id))))
+
+    return () => registerPaneCloser('workspace')
+  }, [navigate])
 }
 
 // Expose the restart handler to the preview pane contribution (module

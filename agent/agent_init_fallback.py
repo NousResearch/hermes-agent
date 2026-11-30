@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Any, Dict, List
 
 logger = logging.getLogger("run_agent")
@@ -38,6 +39,55 @@ def _init_fallback_chain(agent, fallback_model):
             print(f"🔄 Fallback model: {labels[0]}")
         else:
             print(f"🔄 Fallback chain ({len(chain)} providers): " + " → ".join(labels))
+
+
+@dataclass(frozen=True)
+class InitFallbackPick:
+    """The init-time chain walk's result. ``client`` is the routed client of the rung the agent
+    now carries (provider, model and api_mode already switched); ``None`` with ``bound`` set means
+    a MoA rung bound its facade, and with neither set no rung resolved (``refused`` names why)."""
+
+    client: Any = None
+    bound: bool = False
+    refused: tuple[tuple[str, str], ...] = ()
+
+
+def walk_init_fallback_chain(agent, fallback_model) -> InitFallbackPick:
+    """Put ``agent`` on the first fallback rung whose credentials resolve (the primary had none)."""
+    from agent.auxiliary_client import resolve_provider_client
+    refused = []
+    for fb in _fallback_entries(fallback_model):
+        fb_provider = str(fb["provider"])
+        try:
+            from hermes_cli.fallback_config import resolve_entry_api_key
+            fb_client, fb_model = resolve_provider_client(
+                fb["provider"], model=fb["model"], raw_codex=True,
+                explicit_base_url=fb.get("base_url"), explicit_api_key=resolve_entry_api_key(fb),
+            )
+        except Exception as fb_exc:
+            logger.debug("Init-time fallback entry %s failed: %s", fb_provider, fb_exc, exc_info=True)
+            # A bare exception (``KeyError()``) stringifies empty; name its type instead.
+            refused.append((fb_provider, str(fb_exc) or type(fb_exc).__name__))
+            continue
+        if fb_client is None:
+            # The router returns None when no credentials are usable for the entry — a skip
+            # that leaves no trace otherwise, hiding key-less fallback entries from the log.
+            logger.debug("Init-time fallback entry %s resolved no usable credentials", fb_provider)
+            refused.append((fb_provider, "no usable credentials"))
+            continue
+        agent._fallback_activated = True
+        if fb_provider.strip().lower() == "moa":
+            # The chokepoint handed back the preset's aggregator client, which only proves the
+            # preset resolves and its aggregator has credentials. A MoA entry means the preset
+            # itself (same as ``provider: moa`` in config), so bind the facade, not the aggregator.
+            from agent.moa_loop import bind_moa_runtime
+            bind_moa_runtime(agent, fb["model"])
+            return InitFallbackPick(bound=True)
+        agent.provider = agent.requested_provider = fb["provider"]
+        agent.model = fb_model or fb["model"]
+        recompute_init_fallback_api_mode(agent, fb_client)
+        return InitFallbackPick(client=fb_client)
+    return InitFallbackPick(refused=tuple(refused))
 
 
 def recompute_init_fallback_api_mode(agent, fb_client) -> None:

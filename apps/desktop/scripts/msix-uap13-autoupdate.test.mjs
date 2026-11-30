@@ -153,6 +153,24 @@ test('Store, commit, dev, light, and channel-request builds strictly exclude uap
   expect(embedded).toContain('<uap13:AppInstaller File="app\\resources\\Update.appinstaller" />')
 })
 
+test('a tagged build that is not an eligible sideload release clears a stale Update.appinstaller', () => {
+  const { app } = makeFixture({ tag: 'v0.27.1' })
+  const stale = path.join(app, 'build', 'Update.appinstaller')
+  fs.mkdirSync(path.dirname(stale), { recursive: true })
+  fs.writeFileSync(stale, '<stale/>', 'utf8')
+  // No public feed base: the release environment an ineligible tagged build actually reaches
+  // (electron-builder.config.cjs refuses a non-HTTPS base before this hook runs).
+  const env = {
+    ...process.env,
+    HERMES_DESKTOP_VARIANT: 'bundled',
+    HERMES_PAYLOAD_TAG: 'v0.27.1',
+    CLOUDFLARE_R2_PUBLIC_URL: ''
+  }
+  const manifest = fs.readFileSync(stageReleaseManifest(app, 'v0.27.1', env), 'utf8')
+  expect(manifest).not.toContain('uap13')
+  expect(fs.existsSync(stale)).toBe(false)
+})
+
 test('uap13:AutoUpdate lands before the closing </Properties> at any indentation, or the manifest is refused', () => {
   const template = fs.readFileSync(path.join(desktop, 'assets/msix-manifest.xml'), 'utf8')
   const tabbed = template.replace(/^[ \t]*<\/Properties>/m, '\t</Properties>')

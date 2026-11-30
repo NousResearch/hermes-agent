@@ -37,6 +37,8 @@ def _build_nested_arch_bundle(
     uap13_prefix: str = "uap13",
     uap13_xmlns: str = UAP13_NS,
     ignorable_namespaces: str | None = "uap5 uap10 desktop4 desktop6 uap13",
+    inner_manifest_filename: str | None = None,
+    inner_zip_member: str | None = None,
 ) -> bytes:
     """Build a realistic single-arch .msixbundle holding a nested ZIP_STORED .msix."""
     inner_buf = io.BytesIO()
@@ -70,13 +72,15 @@ def _build_nested_arch_bundle(
                 f'</AppInstaller>\n',
             )
 
+    manifest_msix = inner_manifest_filename or f"HermesBundled-win-{arch}.msix"
+    zip_msix = inner_zip_member or manifest_msix
     bundle_manifest = (
         f'<Bundle><Identity Name="{identity}" Publisher="{publisher}" Version="{version}"/>'
-        f'<Packages><Package Type="application" Architecture="{arch}" FileName="HermesBundled-win-{arch}.msix"/></Packages></Bundle>'
+        f'<Packages><Package Type="application" Architecture="{arch}" FileName="{manifest_msix}"/></Packages></Bundle>'
     )
     with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_STORED) as bundle:
         bundle.writestr("AppxMetadata/AppxBundleManifest.xml", bundle_manifest)
-        bundle.writestr(f"HermesBundled-win-{arch}.msix", inner_buf.getvalue())
+        bundle.writestr(zip_msix, inner_buf.getvalue())
     return dest.read_bytes()
 
 
@@ -119,7 +123,7 @@ def test_bundle_carries_sideload_autoupdate_strict_namespace_ignorable_and_uri_c
     )
     assert bundle_carries_sideload_autoupdate(alt_prefix, **check_kwargs) is True
 
-    # Valid canary bundle passes against canary feed + canary MainBundle/@Uri.
+    # Valid canary bundle with MakeAppx OPC percent-encoded '+' (%2B) in ZIP member name passes.
     good_canary = tmp_path / "good-canary-arm64.msixbundle"
     _build_nested_arch_bundle(
         good_canary,
@@ -129,6 +133,8 @@ def test_bundle_carries_sideload_autoupdate_strict_namespace_ignorable_and_uri_c
         arch="arm64",
         feed_uri=canary_feed,
         bundle_uri=canary_bundle_uri,
+        inner_manifest_filename="HermesBundled-0.23.5+canary.20261130T140414Z-win-arm64.msix",
+        inner_zip_member="HermesBundled-0.23.5%2Bcanary.20261130T140414Z-win-arm64.msix",
     )
     assert bundle_carries_sideload_autoupdate(
         good_canary,

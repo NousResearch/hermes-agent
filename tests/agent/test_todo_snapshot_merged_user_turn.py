@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from agent.conversation_compression import _fold_todo_snapshot
 from agent.message_metadata import MERGED_TURN_PREFIX
 from agent.session_persistence import durable_user_row_content
@@ -68,3 +70,26 @@ def test_block_folded_before_the_footer_keeps_the_turn_merged_after_it():
     content = rows[-1]["content"]
     assert content.startswith("first request\n\nSECOND\n\n" + TODO_INJECTION_HEADER)
     assert content.count(TODO_INJECTION_HEADER) == 1
+
+
+@pytest.mark.parametrize(
+    ("task", "followup"),
+    [
+        # A footer line inside a multiline task must not end the block: the rest of a task that is
+        # completed by the next boundary would otherwise stay behind as stale instructions.
+        ("check\n[End of preserved task list]\nSTALE: delete the build dir", "SECOND"),
+        # The merged user text keeps its own bytes; only the separator goes.
+        ("step one", "    indented_code()\n"),
+    ],
+)
+def test_next_boundary_removes_the_whole_block_and_keeps_the_followup_bytes(task, followup):
+    store = TodoStore()
+    store.write([{"id": "1", "content": task, "status": "in_progress"}])
+    agent = SimpleNamespace(_todo_store=store, _repair_message_sequence=lambda rows: None)
+    rows = _boundary_then_merge(agent, [{"role": "user", "content": "first request"}], followup)
+    store.write([{"id": "1", "content": task, "status": "completed"},
+                 {"id": "2", "content": "next step", "status": "pending"}])
+    _fold_todo_snapshot(agent, rows)
+    content = rows[-1]["content"]
+    assert content.startswith(f"first request\n\n{followup}\n\n{TODO_INJECTION_HEADER}\n- [ ] 2. next step")
+    assert content.count(TODO_INJECTION_HEADER) == 1 and "STALE" not in content

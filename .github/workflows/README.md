@@ -1,6 +1,6 @@
 # GitHub Actions workflows
 
-This directory has 47 workflow files. Most of them are **reusable workflows**
+This directory has 49 workflow files. Most of them are **reusable workflows**
 (`on: workflow_call`). They never start on their own; an entry-point workflow
 calls them. This README covers what starts each workflow, which jobs it skips
 and why, how to run it by hand, and how a regular CI run differs from a
@@ -494,6 +494,22 @@ Long-form reference: `website/docs/developer-guide/stable-releases.md`.
   (this is what `release.py publish` does). It is idempotent, so you can run
   it again after a partial failure.
 
+`release-security-jira.yml`, **Release security fixes to Jira**
+
+- **Runs:** on `workflow_run` after a green **Stable Release** titled `Stable release …` (canary
+  and commit builds never count) or a green **Stable Release Publication** pass; or on a manual
+  dispatch (`dry_run`).
+- **Does:** closes the Jira issues `security-findings-jira.yml` filed for Dependabot alerts and
+  private security reports once a published stable release contains the fix (the alert's fixing
+  commit, or a released commit naming the advisory's GHSA/CVE id, else a published advisory's
+  patched version). Each closed issue gets a comment naming the first such release, the one whose
+  changes since the previous stable release brought the fix, and the evidence.
+- **Never trusts the trigger's version:** a green run may still be an unpublished draft, and
+  `release.py publish` or a later sequencer pass publishes it, so every run checks all published
+  releases. A missed run heals on the next one; rerunning is harmless.
+- **Outside the release run on purpose:** a Jira outage never turns a release red or triggers the
+  reconciler's reruns.
+
 ### Desktop bundles: `desktop-bundled-release.yml`
 
 **Desktop Bundled Release.** This is the native build, sign, stage and publish
@@ -617,6 +633,7 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `plugin-catalog-trusted-tier.yml` | Plugin catalog trusted tier | workflow_run(review relay) | none |
 | `pm-bundle.yml` | PM Bundle | PR (paths), dispatch, call | stable |
 | `remote-backends.yml` | Remote terminal backends | R | ci |
+| `release-security-jira.yml` | Release security fixes to Jira | workflow_run(Stable Release, Stable Release Publication completed), dispatch | none |
 | `repo-guards.yml` | Repository guards | R | ci |
 | `rust-tests.yml` | Rust tests | R | ci |
 | `sandbox-image.yml` | Sandbox desktop image | PR (paths), workflow_run(Stable Release completed), cron weekly, dispatch | none |

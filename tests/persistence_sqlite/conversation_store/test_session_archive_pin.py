@@ -4,6 +4,7 @@ import time
 
 import pytest
 
+from persistence.sqlite.conversation._store.compression import publish_compression_child
 from persistence.sqlite.conversation._store.core import CANONICAL_BOT_CHAT_TITLE
 from persistence.sqlite.conversation._store.messages import append_message
 from persistence.sqlite.conversation._store.sessions import (
@@ -152,3 +153,56 @@ class TestSessionPinAndStaleArchive:
         # Opting out of the pin guard sweeps it.
         assert _archive_stale(store, 3, exclude_pinned=False) == 1
         assert get_session(db, "keep")["archived"] == 1
+
+
+class TestPinRestoresArchived:
+    """A pin is an explicit keep: pinning an ARCHIVED conversation restores it.
+
+    An archived row is absent from every default list a client resolves its pins
+    against — the desktop's pin-sync, for one, holds its PATCH until the row
+    appears in a loaded slice, so a pin on an archived row could never reach the
+    backend nor render in the Pinned section. Mirrors the ``hidden`` clear.
+    """
+
+    def _seed(self, db, sid, *, archived=False):
+        create_session(db, session_id=sid, source="cli")
+        append_message(db, session_id=sid, role="user", content=f"hello from {sid}")
+        if archived:
+            set_session_archived(db, sid, True)
+
+    def test_pinning_an_archived_session_restores_it(self, db):
+        self._seed(db, "gone", archived=True)
+        assert get_session(db, "gone")["archived"] == 1
+
+        assert set_session_pinned(db, "gone", True) is True
+
+        row = get_session(db, "gone")
+        assert row["pinned"] == 1
+        assert row["archived"] == 0
+        listed = [s["id"] for s in list_sessions_rich(db, min_message_count=1)]
+        assert "gone" in listed
+
+    def test_pinning_an_archived_lineage_restores_every_segment(self, db):
+        create_session(db, session_id="root", source="cli")
+        append_message(db, session_id="root", role="user", content="early detail")
+        publish_compression_child(db, parent_session_id="root", child_session_id="root-2", source="cli",
+                                  messages=[{"role": "user", "content": "[summary]", "timestamp": 1}],
+                                  require_compression_lease=False)
+        assert set_session_archived(db, "root", True)[0]
+        assert get_session(db, "root-2")["archived"] == 1
+
+        set_session_pinned(db, "root", True)
+
+        assert get_session(db, "root")["archived"] == 0
+        assert get_session(db, "root-2")["archived"] == 0
+        assert get_session(db, "root-2")["pinned"] == 1
+
+    def test_unpinning_does_not_re_archive(self, db):
+        """Unpinning is only the inverse of the pin write; it must not resurrect the archive stamp."""
+        self._seed(db, "kept")
+        set_session_pinned(db, "kept", True)
+
+        assert set_session_pinned(db, "kept", False) is True
+
+        assert get_session(db, "kept")["pinned"] == 0
+        assert get_session(db, "kept")["archived"] == 0

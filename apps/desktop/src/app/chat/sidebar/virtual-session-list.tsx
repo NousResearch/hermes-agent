@@ -169,7 +169,14 @@ export const VirtualSessionList: FC<VirtualSessionListProps> = ({
       onArchive: () => onArchiveSession(session.id, session),
       onBranch: onBranchSession ? () => onBranchSession(session.id, session.profile) : undefined,
       onDelete: () => onDeleteSession(session.id),
-      onPin: () => onTogglePin(sessionPinId(session)),
+      // Pinning an ARCHIVED row restores it first — same dispatch as the
+      // non-virtual list (see sessions-section.tsx).
+      onPin: () => {
+        if (session.archived) {
+          onArchiveSession(session.id, session)
+        }
+        onTogglePin(sessionPinId(session))
+      },
       onToggleUnread: () => onToggleUnread(session.id),
       onResume: () => onResumeSession(session.id, session),
       reorderable,

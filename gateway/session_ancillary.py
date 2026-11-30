@@ -638,9 +638,13 @@ def subagent_tail(records, subagent_id):
 
 def _ownership(authority, ref, agent, records):
     """``(routing keys, owners)`` a registry process must match to belong to this session: its
-    routing key AND an owner among the session, its agent and its subagents."""
+    routing key AND an owner among the session, its agent and its subagents. The session is its
+    compression lineage, as ``subagent.list`` reads it: a process names the stored id it was spawned
+    under, so a rotating compression would otherwise hide every process started before it."""
+    from gateway.session_persistence import authority_persistence
     target = physical_target(authority, ref)
-    keys, owners = {authority.sessions[ref.session_id].route, target}, {target}
+    lineage = _compression_lineage(authority_persistence(authority), target)
+    keys, owners = {authority.sessions[ref.session_id].route, *lineage}, set(lineage)
     if agent is not None:
         owners.add(getattr(agent, 'session_id', None))
     owners.update(r.get('subagent_id') for r in records)

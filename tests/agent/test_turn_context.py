@@ -764,6 +764,55 @@ def test_prologue_leaves_cron_runs_untitled():
     assert not agent._session_db.set_auto_title.called
 
 
+def _capture_title_validator(agent):
+    """Run the prologue's titling step and return the runtime_validator it hands the titler."""
+    from agent import turn_context
+
+    with patch("agent.title_generator.maybe_auto_title") as titler:
+        turn_context._maybe_title_session_at_turn_start(
+            agent, [{"role": "user", "content": "Fix the login button"}])
+    assert titler.called
+    return titler.call_args.kwargs["runtime_validator"]
+
+
+def test_prologue_validator_accepts_the_fallback_this_turn_switched_to():
+    """#161590: a custom main provider that 429s into fallback_providers must still get its
+    deferred LLM title. The validator snapshots the primary at turn start; the fallback route
+    is the runtime that actually answered the turn, not a user model switch."""
+    agent = _TitlingAgent("cli")
+    agent.model = "local-model"
+    agent.provider = "custom"
+    validator = _capture_title_validator(agent)
+    assert validator()  # still on the primary
+    # Primary 429s; the turn activates the fallback.
+    agent.model = "fallback-model"
+    agent.provider = "openrouter"
+    agent._provider_fallback_active = True
+    agent._provider_fallback_route = ("fallback-model", "openrouter")
+    assert validator()
+
+
+def test_prologue_validator_still_skips_a_user_model_switch():
+    """#19027: a user switch after turn start still skips the stale title request — even when
+    a fallback activated earlier in the turn, a runtime matching neither the snapshot nor the
+    recorded fallback route is a switch, not a failover."""
+    agent = _TitlingAgent("cli")
+    agent.model = "local-model"
+    agent.provider = "custom"
+    validator = _capture_title_validator(agent)
+    # Plain user switch, no fallback.
+    agent.model = "other-model"
+    agent.provider = "openrouter"
+    assert not validator()
+    # Fallback activated, then the user switches away from it.
+    agent._provider_fallback_active = True
+    agent._provider_fallback_route = ("fallback-model", "openrouter")
+    assert not validator()
+    # Back on the recorded fallback route: the turn's answerer, not a switch.
+    agent.model = "fallback-model"
+    assert validator()
+
+
 def test_prologue_forwards_the_submit_title_preview_to_the_titler():
     """A paste-shrunk ``display_metadata.title_preview`` from prompt.submit is the text the
     titler should read, not the full pasted body."""

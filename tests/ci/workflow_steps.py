@@ -105,12 +105,18 @@ def _execute(step: dict, ctx: dict, cwd: Path | None, *, receipt: bool) -> tuple
         # Steps call git too. Linux reaches it through os.defpath; on Windows the bash found
         # first may be Git's usr\bin (no git.exe), so git's own dir rides along like bash's.
         git = locate_command("git").command[0]
+        interpreter_dirs = _interpreter_dirs(root)
+        step_env = {k: gha.to_string(gha.render(v, ctx)) for k, v in step.get("env", {}).items()}
+        if "PATH" in step_env:
+            # A step that brings its own PATH still finds the replay's python and python3,
+            # after its own entries: a Mac has no `python` anywhere else.
+            step_env["PATH"] = os.pathsep.join((step_env["PATH"], *interpreter_dirs))
         env = {
-            "PATH": os.pathsep.join((*_interpreter_dirs(root), os.defpath, str(Path(bash).parent),
+            "PATH": os.pathsep.join((*interpreter_dirs, os.defpath, str(Path(bash).parent),
                                      str(Path(git).parent))),
             "HOME": directory, "RUNNER_TEMP": directory, "GITHUB_OUTPUT": str(output),
             "REPLAY_PYTHON": sys.executable, "REPLAY_CALLS": str(calls),
-            **{k: gha.to_string(gha.render(v, ctx)) for k, v in step.get("env", {}).items()},
+            **step_env,
         }
         rendered = gha.render(step["run"], ctx)
         script = root / "step.sh"

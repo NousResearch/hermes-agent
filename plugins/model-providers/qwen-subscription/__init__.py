@@ -91,6 +91,16 @@ class QwenSubscriptionProfile(ProviderProfile):
             return None
         return token, str(creds.get("base_url") or "") or None
 
+    def is_stale_credential_error(self, *, status_code: int | None, message: str) -> bool:
+        """The subscription endpoint can surface an expired bearer as the body code
+        ``PROXY_TOKEN_EXPIRED`` wrapped in a non-401 status. Recognize that signature so
+        the stale-credential self-heal engages (pure, no I/O). The literal-401 path stays
+        with ``refresh_runtime_credentials``.
+        """
+        if status_code == 401:
+            return False
+        return "PROXY_TOKEN_EXPIRED" in str(message or "")
+
     def credential_refresh_notice(self, *, reason: str) -> str:
         return "Qwen Plus sign-in renewed from the Qwen CLI login. Retrying request..."
 

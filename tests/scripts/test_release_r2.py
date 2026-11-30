@@ -1310,17 +1310,20 @@ def test_ranged_download_retries_single_failed_or_truncated_part_and_chunk0_time
     chunk0_calls = [0]
     clock = [1000.0]
     monkeypatch.setattr(r2.time, "monotonic", lambda: clock[0])
-    # Attempt 1 must time out with body bytes still to read. The client's first socket read
-    # returns at most the headers and the half body sent so far; the clock jumps past attempt 1's
-    # 90s part budget as that read returns, and only then is the rest sent, so the next read
-    # observes the expired deadline. (Jumping the clock in the handler raced: one read could
-    # take the headers and the whole body, and attempt 1 succeeded about 1 run in 5.)
+    # Attempt 1 must time out mid-body. The server sends the headers and half the body, then
+    # waits. The clock jumps past attempt 1's 90s part budget once the client has read 8 KiB,
+    # which is past the headers and into the body, and only then is the rest sent, so the next
+    # read observes the expired deadline with part of the body already written. (Jumping the
+    # clock in the handler raced: one read could take the headers and the whole body, and
+    # attempt 1 succeeded about 1 run in 5.)
     client_read = threading.Event()
+    received = [0]
     original_readinto = r2._BudgetedSocketReader.readinto
 
     def readinto_then_expire(self, buffer):
         count = original_readinto(self, buffer)
-        if not client_read.is_set():
+        received[0] += count or 0
+        if received[0] >= 8192 and not client_read.is_set():
             clock[0] += 95.0
             client_read.set()
         return count

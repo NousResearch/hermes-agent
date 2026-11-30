@@ -3134,7 +3134,7 @@ def extract_api_error_context(error: Exception) -> dict[str, Any]:
         elif isinstance(payload.get("resets_in_seconds"), (int, float)):
             # Codex/ChatGPT usage-limit bodies carry a relative window beside (or instead of) the epoch.
             context["reset_at"] = time.time() + float(payload["resets_in_seconds"])
-        _set_reset_from_retry_after(context, payload.get("retry_after"))
+        _set_reset_from_retry_after(context, payload.get("retry_after") or body.get("retry_after"))
     headers = getattr(getattr(error, "response", None), "headers", None)
     if headers:
         _set_reset_from_retry_after(context, headers)

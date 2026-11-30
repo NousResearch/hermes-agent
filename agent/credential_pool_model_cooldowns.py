@@ -16,6 +16,7 @@ import time
 from typing import Any, Dict, Iterable, Optional, TYPE_CHECKING
 
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
+from agent.retry_utils import LIVE_RETRY_WAIT_CAP_S
 
 if TYPE_CHECKING:
     from agent.credential_pool import PooledCredential
@@ -53,11 +54,20 @@ def account_window_spent(error_context: Optional[dict[str, Any]]) -> bool:
 def usage_allowance_spent(error_context: Optional[dict[str, Any]]) -> bool:
     """The error says an allowance is spent, so the caller rotates on the first 429 instead of retrying
     the same credential. Any rejected Claude plan window counts; ``account_window_spent`` decides its
-    scope (whole credential or one model)."""
+    scope (whole credential or one model). So does a provider reset further out than a live retry waits."""
     reason = str((error_context or {}).get("reason") or "").lower()
     message = str((error_context or {}).get("message") or "").lower()
     return bool((error_context or {}).get("subscription_window")) or any(
-        t in reason for t in _USAGE_LIMIT_REASON_TOKENS) or any(t in message for t in _USAGE_LIMIT_MESSAGE_TOKENS)
+        t in reason for t in _USAGE_LIMIT_REASON_TOKENS) or any(
+        t in message for t in _USAGE_LIMIT_MESSAGE_TOKENS) or _reset_outlasts_live_wait(error_context)
+
+
+def _reset_outlasts_live_wait(error_context: Optional[dict[str, Any]]) -> bool:
+    """The provider's reset (``reset_at`` as ``extract_api_error_context`` records it from Retry-After, a body
+    field, a reset header or the message) is further out than a live retry waits: the one retry would sleep
+    on a credential that cannot serve this turn while a pooled sibling sits idle (#147070)."""
+    reset_at = _parse_absolute_timestamp((error_context or {}).get("reset_at"))
+    return reset_at is not None and reset_at - time.time() > LIVE_RETRY_WAIT_CAP_S
 
 
 # A Codex ChatGPT-account model entitlement 400 is a plan property, not a window: bench the

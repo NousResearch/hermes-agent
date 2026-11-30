@@ -37,7 +37,7 @@ def bootstrap(start: bool, recover: bool = False) -> dict:
     try:
         activate_dependencies(python_root())
     except NoCommittedEnvironment as exc:
-        # Only a missing generation is terminal. An I/O error reading the install state (OSError)
+        # Only a missing or unloadable generation is terminal. An I/O error reading the install state (OSError)
         # or a damaged record (RuntimeError) reaches the ordinary failure path below, which the
         # client retries: a one-off read error must not end the TUI's gateway for its lifetime.
         raise ImportError(f"dependency environment unavailable: {exc}") from exc

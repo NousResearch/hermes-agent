@@ -1,6 +1,6 @@
-"""Boot never puts a dependency environment built for another Python on this one's path.
+"""Boot never puts a dependency environment recorded for another Python on this one's path.
 
-#122555, #122395: a 3.11 process selected a 3.14 generation, so every compiled module in it
+#122555, #122395: a 3.11 process selected a 3.14 generation, so its compiled modules
 (``pydantic_core``) failed to load, and its pure-Python packages shadowed the interpreter's own.
 """
 
@@ -44,15 +44,16 @@ def test_boot_keeps_its_own_packages_and_drops_an_inherited_foreign_tree(tmp_pat
         "                  os.environ.get('PYTHONPATH', '').split(os.pathsep), sys.path]))\n"
     )
     repo = str(Path(__file__).resolve().parents[2])
-    # A parent on the generation's own Python exported its tree; this child runs another Python.
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join([repo, str(site)])}
+    # As a parent on the generation's own Python exports it; the trailing empty entry is the cwd.
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([repo, str(site), ""])}
     result = subprocess.run([sys.executable, "-c", code, str(root)], env=env, cwd=repo,
                             text=True, capture_output=True, timeout=60, check=False)
     assert result.returncode == 0, result.stderr
     unloadable, pythonpath, path = json.loads(result.stdout)
     assert unloadable
-    assert str(site) not in pythonpath and repo in pythonpath
+    assert pythonpath == [repo, ""]
     assert set(own) <= set(path)
+    assert "keeping this interpreter's own packages" in result.stderr
 
 
 def test_store_python_refuses_a_generation_built_for_another_python(tmp_path, monkeypatch):

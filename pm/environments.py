@@ -510,13 +510,13 @@ def running_from_selected_environment(project_root: Path) -> bool:
 
 
 class NoCommittedEnvironment(RuntimeError):
-    """PM's store Python with no committed generation it can load: no retry fixes it, only
-    `hermes pm repair`."""
+    """PM's store Python with no committed generation it can load (none, or one built for another
+    Python): it cannot run until the install's selection changes (`hermes pm repair`)."""
 
 
 def _require_own_dependencies(project_root: Path,
                               reason: str = "no dependency environment is committed for this install") -> None:
-    """With nothing committed, an interpreter keeps the packages it booted with.
+    """With nothing committed it can load, an interpreter keeps the packages it booted with.
 
     PM's store Python boots with none, so for it there is nothing to keep: refuse instead of
     running on whatever PYTHONPATH it inherited (historically the pre-PM in-tree venv).
@@ -537,29 +537,39 @@ def _foreign_python(environment: Path) -> tuple[int, int] | None:
     return None if built in (None, sys.version_info[:2]) else built
 
 
-def _refuse_foreign_environment(project_root: Path, environment: Path, built: tuple[int, int]) -> None:
-    """Never put a dependency environment built for another Python on this one's import path.
+def _names_path(entry: str, target: Path) -> bool:
+    """Does the import-path *entry* name *target*? An entry that cannot be resolved names nothing."""
+    try:
+        return bool(entry) and Path(entry).resolve() == target
+    except (OSError, RuntimeError, ValueError):  # RuntimeError: a symlink loop before Python 3.13
+        return False
 
-    Its compiled modules cannot load here (a cp314 ``pydantic_core`` under 3.11), while its
-    pure-Python packages would shadow this interpreter's own copies, so imports fail far from
-    this decision. The process keeps the packages it booted with, as with nothing committed,
-    minus any copy of that tree it inherited (``PYTHONPATH`` from a parent on the environment's
-    own Python), which its children would inherit in turn.
+
+def _skip_foreign_environment(project_root: Path, environment: Path, built: tuple[int, int]) -> None:
+    """Keep this interpreter's own packages instead of *environment*, built for another Python.
+
+    Its compiled modules do not load here (a cp314 ``pydantic_core`` under 3.11). A copy of its
+    tree inherited through ``PYTHONPATH`` (a parent on the environment's own Python) is dropped
+    too, or this process and its children would still import it. PM's store Python owns no
+    packages to keep, so it refuses instead.
     """
     import sys
 
     running = sys.version_info[:2]
     foreign = site_packages(environment).resolve()
-    sys.path[:] = [entry for entry in sys.path if not entry or Path(entry).resolve() != foreign]
+    sys.path[:] = [entry for entry in sys.path if not _names_path(entry, foreign)]
     inherited = os.environ.get("PYTHONPATH", "").split(os.pathsep)
-    kept = [entry for entry in inherited if entry and Path(entry).resolve() != foreign]
-    if kept != [entry for entry in inherited if entry]:
+    kept = [entry for entry in inherited if not _names_path(entry, foreign)]
+    if kept != inherited:
         os.environ["PYTHONPATH"] = os.pathsep.join(kept)
-    _require_own_dependencies(
-        project_root,
-        f"the dependency environment is built for Python {built[0]}.{built[1]}, "
-        f"but this process runs Python {running[0]}.{running[1]}",
-    )
+    mismatch = (f"the dependency environment is built for Python {built[0]}.{built[1]}, "
+                f"but this process runs Python {running[0]}.{running[1]}")
+    _require_own_dependencies(project_root, mismatch)
+    import logging
+
+    logging.getLogger(__name__).warning(
+        "%s; keeping this interpreter's own packages (start Hermes on Python %d.%d to use them)",
+        mismatch, *built)
 
 
 def activate_dependencies(project_root: Path) -> None:
@@ -591,7 +601,7 @@ def activate_dependencies(project_root: Path) -> None:
                 environment, release = current, lease_generation(current)
             if (built := _foreign_python(environment)) is not None:
                 release()
-                return _refuse_foreign_environment(project_root, environment, built)
+                return _skip_foreign_environment(project_root, environment, built)
             selected = site_packages(environment)
             if not selected.is_dir() and not runtime_facts_path(project_root).is_file():
                 return
@@ -603,7 +613,7 @@ def activate_dependencies(project_root: Path) -> None:
         if environment is None:
             return _require_own_dependencies(project_root)
         if (built := _foreign_python(environment)) is not None:
-            return _refuse_foreign_environment(project_root, environment, built)
+            return _skip_foreign_environment(project_root, environment, built)
         selected = site_packages(environment)
         if not selected.is_dir():
             return  # External/Nix interpreter owns its original sys.path.

@@ -144,7 +144,7 @@ dependencies = [
   # wrapper over it). Pure Python, and its pins match Pillow/websockets above,
   # so it rides in the main venv and every install, Desktop bundle included,
   # ships it without a separate tool environment.
-  "browser-harness==0.1.13; python_version >= '3.14'",
+  "browser-harness==0.1.15; python_version >= '3.14'",
   # .gitignore-aware file matching for desktop build stamp.
   "pathspec==1.1.1; python_version >= '3.14'",
   "fastapi>=0.104.0,<1; python_version >= '3.14'",
@@ -661,17 +661,24 @@ override-dependencies = [
   # replace that requirement too, not only the vendor's upper bound.
   # Remove this line when alibabacloud-tea-openapi lifts the cap.
   "cryptography==50.0.2",
-  # browser-harness 0.1.13 (core dependency, latest release) pins
-  # pillow==12.3.0 exactly, which holds Pillow below 13.0.0, the first
-  # release fixing GHSA-8g5g-8vmr-9782, GHSA-w889-685w-c8fh and the rest of
-  # the 13.0.0 advisory set. browser-harness only opens, converts, composes
-  # and draws images (Image.open/new/convert, ImageDraw, ImageFont,
-  # ImageOps.contain), none of which changed in 13. Keep this exact version
-  # equal to the direct dependency (uv overrides replace that requirement
-  # too). PM's install-time `uv pip check` accepts the resulting mismatch
-  # because uv.lock records this override (pm/pip_check.py).
-  # Remove this line when browser-harness allows Pillow 13. Plugin workspaces
-  # inherit [tool.uv], so a plugin requiring pillow<13 also gets 13.0.0.
+  # Pillow 13.0.0 is the first release fixing GHSA-8g5g-8vmr-9782,
+  # GHSA-w889-685w-c8fh and the rest of that advisory set. browser-harness
+  # only opens, converts, composes and draws images (Image.open/new/convert,
+  # ImageDraw, ImageFont, ImageOps.contain), none of which changed in 13.
+  # Keep this exact version equal to the direct dependency (uv overrides
+  # replace that requirement too). PM's install-time `uv pip check` accepts
+  # the result because uv.lock records this override (pm/pip_check.py).
+  # Plugin workspaces inherit [tool.uv], so a plugin requiring pillow<13 also
+  # gets 13.0.0.
+  # browser-harness 0.1.15 requires pillow==13.0.0 exactly, so the Pillow 13
+  # pin and browser-harness now agree. This override is kept as a floor for
+  # plugin workspaces (they inherit [tool.uv], so a plugin requiring pillow<13
+  # also gets 13.0.0) — it no longer fights the direct dependency.
+  # The previous 0.1.13 pin required pillow==12.3.0 exactly and made the
+  # 3.14 dependency set unsatisfiable for a plain `uv pip install -e .`
+  # (uv only accepts the mismatch through the lock). Bumped to 0.1.15, whose
+  # image API use is unchanged (Image.open/new/convert, ImageDraw, ImageFont,
+  # ImageOps.contain).
   "Pillow==13.0.0",
   # misaki[en] (pulled by [kittentts]) lists spacy-curated-transformers.
   # The newest release that fits spacy 3.8 (2.x needs thinc 9), 0.3.1, caps

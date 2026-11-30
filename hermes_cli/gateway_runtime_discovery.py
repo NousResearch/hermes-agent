@@ -141,9 +141,9 @@ def connect_private(home: Path, timeout: float) -> socket.socket:
 
 
 def resolve_private_socket_path(home: Path) -> Path:
-    """Validated control socket for ``home``: the private direct socket, else the private pointer's
-    target. The pointer is checked whenever it is used, including in place of an owned direct socket
-    a shared mount left unprivate."""
+    """Validated control socket for ``home``: the direct socket when it is a private socket this user
+    owns; the validated pointer's target when the direct node is absent or is an owned socket with
+    group/other access. Any other direct-node failure raises."""
     _private_node(home, kind="directory", home=True)
     direct = home / "gateway.sock"
     if os.path.lexists(direct):

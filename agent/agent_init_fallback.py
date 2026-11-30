@@ -108,12 +108,12 @@ def bind_init_fallback_runtime(agent) -> None:
     if pool is not None and not (static_key and _entry_for(pool, None, key) is not None):
         pool_provider = getattr(pool, "provider", None) or agent.provider
         if static_key:
-            from hermes_constants import profile_cli_selector
+            from agent.turn_failure_copy import auth_add_command
             logger.warning(
                 "Fallback %s/%s: its key is not in the %s credential pool, so that pool is not used for "
-                "rotation. Run `hermes %sauth add %s --type api-key` with this key, or remove the fallback "
-                "entry's own api_key / key_env to use the pool's keys.",
-                agent.provider, agent.model, pool_provider, profile_cli_selector(), pool_provider)
+                "rotation. Run `%s` with this key, or remove the fallback entry's own api_key / key_env "
+                "to use the pool's keys.",
+                agent.provider, agent.model, pool_provider, auth_add_command(pool_provider, auth_type="api-key"))
         else:
             logger.warning(
                 "Fallback %s/%s does not use a static key (e.g. it mints a per-request token), so the %s "

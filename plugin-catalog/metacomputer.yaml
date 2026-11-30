@@ -1,10 +1,10 @@
 name: metacomputer
 title: metacomputer
 repo: https://github.com/metavert-io/metacomputer
-sha: af15fd50c4750479b98f829f84b5af3e46ab5d66
+sha: 6e4762cc6a710cafd6cece3e7cdfd3a10934b39a
 subdir: agent-plugin
-version: "0.6.0"
-description: "Give your agents a computer with a web browser. A disposable Ubuntu desktop that Hermes operates like a person: it reads the screen through the accessibility tree, clicks and types in Firefox, Chrome and desktop apps, and records what it did, through Cua Driver's MCP tools and metacomputer's hub and guards on your Mac. The computer is a VM on your Mac, or one on your own server or at a provider you choose (Oracle Cloud, Hetzner Cloud, DigitalOcean, Vultr, Fly Sprites, Vercel Sandbox, Cloudflare Containers), with your Mac as the controller. This package holds the metacomputer and cua-driver skills and an MCP server whose launcher runs the metacomputer installed on the Mac. Needs macOS on Apple silicon and metacomputer installed. Disclosure — the launcher (bin/metacomputer, a short bash script) only runs $MCOMP_HOME/bin/metacomputer or ~/.local/bin/metacomputer with the same arguments; with neither, it prints the install line and runs nothing, and the skill gives the user that line to run in their own Terminal. The installed metacomputer reaches the VM over SSH (loopback for a VM on the Mac); a VM on the Mac reaches the public internet but not the Mac or its local network, and a computer elsewhere has its own firewall. The skills have the agent run metacomputer commands on the Mac through Hermes's terminal. A computer elsewhere is made only by the user's own `metacomputer vm create`, with their own provider account. The package stores and reads no credentials (metacomputer's vault is separate and run by the user), sends no telemetry, and metacomputer runs no service of its own."
+version: "0.7.0"
+description: "Gives your agent a disposable computer of its own: an isolated Ubuntu or macOS desktop VM on your Mac, or an Ubuntu one in a cloud, that it operates like a person through Cua Driver's MCP tools, with skills for when and how to use it. Needs macOS on Apple silicon and metacomputer installed (its install script builds the first computer and adds the MCP tools to your agent). The Agent Plugins v1 package (plugin.json, mcp.json and skills/): the metacomputer and cua-driver skills and an MCP server whose launcher runs the metacomputer installed on the Mac (nothing else; it says how to install when there's none)."
 maintainer: metavert-io
 tier: community
 category: tools

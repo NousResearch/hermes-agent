@@ -22,6 +22,9 @@ from typing import Optional
 
 from agent.i18n import t
 
+from hermes_cli.cli_abandoned_turn import (
+    AbandonedTurn, adopt_turn_state, defer_message, stamp_settled_session, wait_for_abandoned_turn,
+)
 from hermes_cli.cli_agent_setup_mixin import _retire_agent
 
 
@@ -42,21 +45,6 @@ def _program_outcome(result):
     return ("done", "")
 
 
-def _adopt_turn_state(cli, turn, agent) -> None:
-    """Take a finished turn's transcript and the live session id of the agent that ran it."""
-    if turn.result:
-        cli.conversation_history = turn.result.get("messages", cli.conversation_history)
-    # Mid-turn auto-compression continues in a child session: sync so /status, /resume,
-    # titling and the exit summary target the live child, not the ended parent.
-    if (agent and getattr(agent, "session_id", None)
-            and agent.session_id != cli.session_id):
-        from tools.approval_yolo import transfer_session_yolo
-        transfer_session_yolo(cli.session_id, agent.session_id)
-        cli.session_id = agent.session_id
-        cli._write_terminal_breadcrumb()
-        cli._pending_title = None
-
-
 class CLIChatTurnMixin:
     """chat() and its per-turn phase helpers."""
 
@@ -64,7 +52,7 @@ class CLIChatTurnMixin:
     # response string, so one-shot callers that must map an outcome onto a
     # process exit code (see cli._run_single_query_mode) read this instead.
     _last_turn_result = None
-    # (turn, thread, owning agent, session_id) of an interrupted turn that outlived the post-interrupt wait.
+    # Interrupted turn whose worker outlived the post-interrupt wait (hermes_cli/cli_abandoned_turn.py).
     _abandoned_turn = None
 
     def _report_program_status(self, state: str, *, kind: str = "", message: str = "") -> None:
@@ -237,10 +225,10 @@ class CLIChatTurnMixin:
         # Reset per turn; only a real interrupt flips it, so early returns leave it False.
         self._last_turn_interrupted = False
         self._last_turn_failed = False
-        if getattr(self, "_abandoned_turn", None) is not None and not self._chat_wait_for_abandoned_turn():
+        if getattr(self, "_abandoned_turn", None) is not None and not wait_for_abandoned_turn(self):
             # The interrupted turn still runs on this same agent: a second run_conversation on it
-            # would race the first (see _chat_wait_for_abandoned_turn). Keep the message first in line.
-            self._chat_defer_message(message, images, voice_input)
+            # would race the first. Keep the message first in line.
+            defer_message(self, message, images, voice_input)
             return None
 
         if not self._ensure_runtime_credentials():
@@ -302,6 +290,7 @@ class CLIChatTurnMixin:
                 agent_thread.start()
                 interrupt_msg = self._chat_monitor_agent_thread(turn, agent_thread)
                 self._chat_settle_turn(turn)
+                stamp_settled_session(self, turn)
                 return self._chat_render_turn(turn, agent_thread, interrupt_msg)
             except Exception as e:
                 self._program_turn_outcome = ("error", str(e))
@@ -657,7 +646,7 @@ class CLIChatTurnMixin:
                     "on exit.",
                     agent_thread.ident,
                 )
-                self._abandoned_turn = (turn, agent_thread, interrupted_agent, self.session_id)
+                self._abandoned_turn = AbandonedTurn(turn, agent_thread, interrupted_agent)
         else:
             agent_thread.join(timeout=30)  # should be done already; guard edge cases
         return interrupt_msg
@@ -688,7 +677,7 @@ class CLIChatTurnMixin:
         # box; the sleep lets the renderer paint before we draw.
         sys.stdout.flush()
         time.sleep(0.15)
-        _adopt_turn_state(self, turn, self.agent)
+        adopt_turn_state(self, turn, self.agent)
 
     def _handle_discard_command(self, cmd_original: str):
         """/discard <admission_id>: acknowledge a turn the gateway lost in a restart without replaying
@@ -718,63 +707,6 @@ class CLIChatTurnMixin:
         _cprint(f"  Discarded {lost['admission_id']}; it was not re-run. "
                 + (f"{left} more paused turn{'s' if left > 1 else ''} to /discard first." if left
                    else "You can send messages again."))
-
-    def _chat_wait_for_abandoned_turn(self) -> bool:
-        """Let an interrupted turn that outlived the post-interrupt wait stop before a new one starts.
-
-        The worker can be inside interrupt-shielded context compression for far longer than that
-        wait. A new turn on the same agent then waited on the session turn lease, its lease wait
-        aborted on the old turn's interrupt flag and cleared it, and the old turn ran its whole task
-        while the user's message sat behind the lease. Waiting here keeps the flag set, so the old
-        turn stops at its next interrupt check and the new turn starts from its final transcript.
-
-        Returns False while that turn still runs on the current agent: the caller must not start
-        another turn on it, because the session lease serializes database ownership but does not
-        make two turns on one ``AIAgent`` safe. The record and the old agent's interrupt flag stay
-        as they are, so a later call waits again.
-        """
-        from cli import _DIM, _RST, _cprint, logger
-        from agent.turn_facade_lease import LEASE_WAIT_SECONDS
-
-        turn, agent_thread, owner, session_id = self._abandoned_turn
-        if agent_thread.is_alive():
-            logger.info("Waiting for interrupted agent thread %s to stop before the next turn", agent_thread.ident)
-            # Input stays live meanwhile: Ctrl+C hard-stops the old turn (that also cancels a shielded
-            # compression), a second Ctrl+C exits.
-            _cprint(f"  {_DIM}⏳ Waiting for the interrupted turn to stop before sending your message "
-                    f"(Ctrl+C stops it now)...{_RST}")
-            deadline = time.monotonic() + LEASE_WAIT_SECONDS
-            while agent_thread.is_alive() and not self._should_exit and time.monotonic() < deadline:
-                agent_thread.join(timeout=0.2)
-            if agent_thread.is_alive():
-                if self.agent is owner:
-                    logger.warning("Interrupted agent thread %s is still running; the next message waits for it",
-                                   agent_thread.ident)
-                    _cprint(f"  {_DIM}The interrupted turn is still running; your message stays queued.{_RST}")
-                    return False
-                # The CLI already dropped that agent (a model or route change rebuilds it), so the
-                # next turn runs on a different AIAgent and the old worker no longer blocks it.
-                logger.warning("Interrupted agent thread %s is still running on a retired agent", agent_thread.ident)
-                self._abandoned_turn = None
-                return True
-        self._abandoned_turn = None
-        # Only the agent that ran the old turn: a rebuilt agent's interrupt flag is its own.
-        if owner is not None and getattr(owner, "_interrupt_requested", False):
-            owner.clear_interrupt()
-        if session_id == self.session_id:  # a /new or /resume in between owns the transcript now
-            _adopt_turn_state(self, turn, owner)
-        return True
-
-    def _chat_defer_message(self, message, images, voice_input):
-        """Put a message that could not start a turn back at the head of the next-turn queue."""
-        from cli import _VoiceInputMessage
-        if images:
-            payload = (message, list(images))
-        elif voice_input and isinstance(message, str):
-            payload = _VoiceInputMessage(message)
-        else:
-            payload = message
-        self._mutate_pending_input(lambda items: [payload, *items])
 
     def _chat_render_turn(self, turn, agent_thread, interrupt_msg):
         """Post-turn display: errors, interrupt marker, reasoning/response panels, bell, re-queues.

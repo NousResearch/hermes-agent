@@ -37,6 +37,10 @@ _snapshots: dict[tuple[str, str, str, str], AccountUsageSnapshot] = {}
 _started: dict[tuple[str, str, str, str], float] = {}
 # slot key → monotonic time of the last refresh try (success or failure)
 _last_try: dict[tuple[str, str, str, str], float] = {}
+# slot key → monotonic deadline before which the provider must not be re-polled:
+# a 429's ``retry-after`` outlives the normal refresh interval, and every re-poll
+# inside it restarts the provider-side penalty clock (#160978).
+_rate_limited_until: dict[tuple[str, str, str, str], float] = {}
 _inflight: set[tuple[str, str, str, str]] = set()
 
 
@@ -150,13 +154,33 @@ def _claim_refresh(key: tuple[str, str, str, str], now: float) -> bool:
     """Take the refresh right for *key* unless one is inflight or tried too recently.
 
     A failed or empty fetch still counts as a try, so a dead credential (or a provider with no
-    usage API) isn't re-asked on every picker open."""
+    usage API) isn't re-asked on every picker open. A recorded rate-limit deadline outlives
+    the normal interval: re-polling inside it would restart the provider's penalty clock.
+    """
     with _lock:
         if key in _inflight or now - _last_try.get(key, float("-inf")) < REFRESH_AFTER_S:
+            return False
+        if now < _rate_limited_until.get(key, float("-inf")):
             return False
         _inflight.add(key)
         _last_try[key] = now
         return True
+
+
+def note_rate_limited(
+    provider: str, retry_after_s: float, *, identity_id: Optional[str] = None,
+    base_url: Optional[str] = None,
+) -> None:
+    """Record that *provider* answered 429: do not re-poll the slot before ``retry_after_s``.
+
+    With an ``identity_id`` (per-credential refresh) the deadline lands on that account's
+    slot and on the provider-wide legacy slot, since both paths poll the same endpoint.
+    """
+    deadline = time.monotonic() + max(0.0, float(retry_after_s))
+    with _lock:
+        _rate_limited_until[_key(provider, identity_id, base_url)] = deadline
+        if identity_id is not None:
+            _rate_limited_until[_key(provider, None, base_url)] = deadline
 
 
 def _release_refresh(key: tuple[str, str, str, str]) -> None:

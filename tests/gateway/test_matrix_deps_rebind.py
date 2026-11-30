@@ -9,7 +9,9 @@ Tests run through the real ``ensure_and_bind`` boundary with the install seam
 (``pm.extras.ensure_import``) no-op'd — no network, no live Matrix.
 """
 import sys
+import tomllib
 import types
+from pathlib import Path
 
 import pytest
 from unittest.mock import patch
@@ -125,7 +127,10 @@ def test_matrix_deps_present_reports_e2ee_missing_regardless_of_mode(monkeypatch
     Regression: the original gate ``_resolve_e2ee_mode() != "required"`` short-circuited to True
     for ``optional`` mode, hiding the missing E2EE closure from the updater.
     """
+    import pm
+
     monkeypatch.setattr(matrix_adapter, "_check_e2ee_deps", lambda: False)
+    monkeypatch.setattr(pm, "available", lambda extra: True)  # plain [matrix] installed
     monkeypatch.setenv("MATRIX_E2EE_MODE", mode)
     assert matrix_adapter.matrix_deps_present() is expected
 
@@ -146,3 +151,32 @@ def test_setup_enabling_e2ee_prepares_the_e2ee_extra(tmp_path, monkeypatch):
     monkeypatch.setattr(pm_extras, "missing", lambda extra: ())
     matrix_adapter.interactive_setup()
     assert calls == [(["matrix", "matrix-e2ee"], {"explicit": True})]
+
+
+def _locked_closure(extras) -> set[str]:
+    """Package names uv.lock resolves for these hermes-agent extras (markers ignored: a superset)."""
+    lock = tomllib.loads((Path(__file__).resolve().parents[2] / "uv.lock").read_text(encoding="utf-8-sig"))
+    packages = {package["name"]: package for package in lock["package"]}
+    todo = [dep for extra in extras for dep in packages["hermes-agent"]["optional-dependencies"][extra]]
+    seen: set[tuple[str, tuple[str, ...]]] = set()
+    while todo:
+        dep = todo.pop()
+        key = (dep["name"], tuple(dep.get("extra", ())))
+        if key not in seen:
+            seen.add(key)
+            todo.extend(packages[dep["name"]].get("dependencies", ()))
+            todo.extend(d for extra in key[1] for d in packages[dep["name"]].get("optional-dependencies", {}).get(extra, ()))
+    return {name for name, _ in seen}
+
+
+def test_e2ee_off_first_start_installs_a_closure_without_python_olm(fresh_dependency_boundary, monkeypatch):
+    """#139398: an E2EE-off first start syncs only what plain Matrix needs; libolm stays with E2EE."""
+    present = {"markdown"}
+    requested: list[str] = []
+    monkeypatch.setattr(pm_extras, "_importable", lambda anchor: anchor in present)
+    monkeypatch.setattr(pm_extras, "ensure_import",
+                        lambda extra: (requested.append(extra), present.update(pm_extras._anchors(extra))))
+    assert matrix_adapter.ensure_matrix_deps() is True
+    assert requested == ["matrix"]
+    assert "mautrix" in _locked_closure(requested) and "python-olm" not in _locked_closure(requested)
+    assert "python-olm" in _locked_closure(["matrix-e2ee"])

@@ -4,6 +4,7 @@ import type { HermesGitWorktree } from '@/global'
 import { makeCwdSession } from '@/test/session-info'
 import type { ProjectInfo, SessionInfo } from '@/types/hermes'
 
+import { enteredProjectLiveRows } from './gateway-project-rows'
 import {
   baseName,
   excludeProjectSessions,
@@ -1502,5 +1503,75 @@ describe('project filter row rule (#97762)', () => {
 
     expect(sessionBucketId(stamped, projects, owners)).toBe(NO_PROJECT_ID)
     expect(sessionMatchesProjectFilter(stamped, [NO_PROJECT_ID], projects, owners)).toBe(true)
+  })
+})
+
+describe('entering one of several explicit projects that share a git repo', () => {
+  // ~/Documents/Work is ONE git repo; each explicit project owns a subfolder of it.
+  const work = '/work'
+  const explicit = [makeProject('p_a', [`${work}/A`]), makeProject('p_b', [`${work}/B`])]
+
+  const inA = (id: string, over: Partial<SessionInfo> = {}) => makeCwdSession(`${work}/A`, { id, ...over })
+  const inB = (id: string, over: Partial<SessionInfo> = {}) => makeCwdSession(`${work}/B`, { id, ...over })
+
+  const sessionIds = (project: SidebarProjectTree) =>
+    project.repos.flatMap(repo => repo.groups.flatMap(group => group.sessions.map(session => session.id))).sort()
+
+  const enter = (live: SessionInfo[]) => {
+    const snapA = inA('a-old')
+    const snapB = inB('b-old')
+
+    const projectA = projectNode({
+      id: 'p_a',
+      path: `${work}/A`,
+      previewSessions: [snapA],
+      repos: [
+        {
+          id: work,
+          label: 'Work',
+          path: work,
+          groups: [lane({ id: `${work}::branch::main`, label: 'main', isMain: true, path: work, sessions: [snapA] })],
+          sessionCount: 1
+        }
+      ],
+      sessionCount: 1
+    })
+
+    const projectB = projectNode({ id: 'p_b', path: `${work}/B`, previewSessions: [snapB], sessionIds: ['b-old'] })
+    const owners = projectOwnerBySessionId([projectA, projectB])
+    const ownerKey = (session: SessionInfo) => session.id
+
+    const rows = enteredProjectLiveRows(
+      projectA,
+      live,
+      { foreignOwner: () => null, ownerKey },
+      { explicitProjects: explicit, snapshotOwners: owners }
+    )
+
+    return { entered: overlayLiveLanes(projectA, rows, new Set(), owners, ownerKey, explicit), rows }
+  }
+
+  it.each([null, work])(
+    "shows only its own sessions, snapshot or fresh, never a sibling project's (git_repo_root=%s)",
+    gitRepoRoot => {
+      const live = [
+        inA('a-old', { git_repo_root: gitRepoRoot }),
+        inA('a-fresh', { git_repo_root: gitRepoRoot }),
+        inB('b-old', { git_repo_root: gitRepoRoot }),
+        inB('b-fresh', { git_repo_root: gitRepoRoot })
+      ]
+
+      const { entered, rows } = enter(live)
+
+      expect(rows.map(row => row.id).sort()).toEqual(['a-fresh', 'a-old'])
+      expect(sessionIds(entered)).toEqual(['a-fresh', 'a-old'])
+      expect(entered.sessionCount).toBe(2)
+    }
+  )
+
+  it('keeps a session started in a subfolder of its own project', () => {
+    const nested = makeCwdSession(`${work}/A/deep/dir`, { id: 'a-nested' })
+
+    expect(sessionIds(enter([nested]).entered)).toEqual(['a-nested', 'a-old'])
   })
 })

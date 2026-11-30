@@ -1824,15 +1824,17 @@ class CheckpointManager:
 
     def _prune(self, store: Path, working_dir: str, ref: str) -> None:
         """Checkpoint-take path: snapshot-count budget plus one size round, gc deferred to the
-        periodic prune — a repack here held the tool call for the whole gc on a large store."""
+        periodic prune — a repack here held the tool call for the whole gc on a large store.
+        No further size round runs until that prune has reclaimed the last one."""
         from agent.checkpoints.pruning import Pruner, PruneError
 
         pruner = Pruner(_run_git, store, working_dir, _GIT_TIMEOUT, _dir_size_bytes, _REFS_PREFIX)
         try:
             pruner.trim(ref, self.max_snapshots)
             if pruner.drop_one_round(self.max_total_size_mb * 1024 * 1024):
-                logger.info("Checkpoint store exceeded %d MB — dropped the oldest snapshot per project; "
-                            "space is reclaimed by the next prune", self.max_total_size_mb)
+                logger.warning("Checkpoint store exceeded checkpoints.max_total_size_mb (%d MB): dropped "
+                               "the oldest snapshot of every project; the next prune reclaims the space",
+                               self.max_total_size_mb)
         except (PruneError, OSError) as exc:
             logger.warning("Checkpoint pruning stopped: %s", exc)
 

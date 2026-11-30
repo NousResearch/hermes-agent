@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
+import { $shellChoice } from '@/store/shell-variant'
 import { $tabStripDefault, setTabStripDefault } from '@/store/tabstrip-prefs'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
@@ -59,6 +60,7 @@ afterEach(() => {
   disposePane = null
   globalThis.document.querySelectorAll('[data-titlebar-cluster]').forEach(element => element.remove())
   delete globalThis.document.documentElement.dataset.hermesDesktopHost
+  $shellChoice.set(null)
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -74,6 +76,7 @@ describe('TreeGroup', () => {
     const paneIds = ['terminal', 'terminal-2', 'terminal-3', 'terminal-4', 'terminal-5']
 
     function mountCrowdedStrip(titlebarWidth: number, placement = 'main') {
+      $shellChoice.set(false)
       const disposers = paneIds.map(id =>
         registry.register({
           area: 'panes',

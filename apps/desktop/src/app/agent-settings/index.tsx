@@ -126,7 +126,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
     // Opening another agent swaps this window's gateway profile, so it waits for a click; the page
     // keeps its frame (the Agents panel, the agent's name) around that one action.
     return (
-      <Panel contentClassName="agent-management page-stage" onClose={props.onClose}>
+      <Panel contentClassName="agent-management page-stage" hideClose onClose={props.onClose}>
         <AgentNavigation connectionId={owner.connectionId} profile={owner.profile} />
         <EmptyState
           action={
@@ -550,7 +550,7 @@ function AgentSettingsContent({
   }
 
   return (
-    <Panel contentClassName="agent-management page-stage" onClose={props.onClose}>
+    <Panel contentClassName="agent-management page-stage" hideClose onClose={props.onClose}>
       {/* The agents list is the page's sidebar on every tab: it is how one moves between agents,
           while the tabs move within one. Settings adds its section list inside the tab itself. */}
       <AgentNavigation connectionId={connectionId} profile={owner.profile} />

@@ -401,10 +401,19 @@ function computeTopHeaderHeight(opts: {
   titlebarHeight: number
 }): number {
   if (opts.portal) {
-    return opts.headerVisible ? PORTAL_CHAT_BAR_HEIGHT : opts.titlebarHeight
+    return opts.headerVisible ? PORTAL_CHAT_BAR_HEIGHT : 0
   }
 
   return opts.titlebarHeight + (opts.tabsBelowControls && opts.headerVisible ? opts.tabStripHeight : 0)
+}
+
+function shouldRenderPanelHeader(opts: {
+  headerVisible: boolean
+  portal: boolean
+  topEdge: boolean
+  verticalCollapse: boolean
+}): boolean {
+  return opts.headerVisible || (opts.topEdge && !opts.verticalCollapse && !opts.portal)
 }
 
 function ClassicTitlebarTrailing({
@@ -762,13 +771,14 @@ export function TreeGroup({
 
       {/* Keep the header INSIDE its zone: titlebar drops use the same panel
           bounds, strip refs, focus ownership and split geometry as the body. */}
-      {(headerVisible || (topEdge && !verticalCollapse)) && (
+      {shouldRenderPanelHeader({ headerVisible, portal, topEdge, verticalCollapse }) && (
         <div
           className={cn(
             'relative flex min-w-0 shrink-0 bg-(--ui-sidebar-surface-background)',
             portal && '[-webkit-app-region:drag]'
           )}
           data-panel-header=""
+          data-window-drag-handle={topEdge && portal ? '' : undefined}
           style={topEdge ? { height: topHeaderHeight } : undefined}
         >
           {topEdge && !portal && (

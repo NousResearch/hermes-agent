@@ -87,16 +87,27 @@
  * corner, so the conversation starts right under the frame's top edge — no pinned label row and no
  * fade beneath one. */
 :root[data-shell='portal'] [data-slot='portal-chat-bar-tools'] {
+  position: relative;
+  z-index: 1;
   display: flex;
   min-width: 0;
   flex-shrink: 0;
   align-items: center;
   align-self: stretch;
-  gap: var(--portal-space-tight);
+  gap: 0.25rem;
   margin-inline-start: auto;
-  padding-inline: var(--portal-space-tight);
-  background-color: var(--ui-sidebar-surface-background);
+  padding-inline-start: 0.25rem;
+  background-color: transparent;
   -webkit-app-region: no-drag;
+}
+
+:root[data-shell='portal'] [data-slot='portal-chat-bar-tools'] .portal-chrome-button {
+  inline-size: 1.75rem;
+  block-size: 1.75rem;
+}
+
+:root[data-shell='portal'] [data-slot='portal-chat-bar-tools'] .portal-chat-view {
+  block-size: 1.75rem;
 }
 
 /* The status pill (the conversation's machine // agent): quiet mono ink, no band of its own. */

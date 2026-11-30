@@ -15,7 +15,11 @@
    the same edge for every zone; a tab row that cannot share the band sits on the panel under its
    corner. The header's ::before paints the panel (clipped by the zone) ahead of everything else
    in the zone, so every pane, opaque or not, and the tab row sit on it. */
-:root[data-shell='portal'] [data-tree-group][data-window-top],
+:root[data-shell='portal'] [data-tree-group][data-window-top] {
+  background-color: var(--ui-editor-surface-background);
+}
+
+:root[data-shell='portal'] [data-tree-group][data-window-top][data-zone-pane='sessions'],
 :root[data-shell='portal'] [data-tree-group][data-window-top] > [data-panel-header] {
   background-color: transparent;
 }
@@ -23,6 +27,7 @@
 :root[data-shell='portal'] [data-tree-group][data-window-top] > [data-panel-header]::before {
   content: '';
   position: absolute;
+  z-index: 0;
   inset-inline: 0;
   top: var(--zone-band-height, 100%);
   height: 100dvh;
@@ -30,6 +35,11 @@
   border-inline-start: 1px solid var(--portal-stroke-hairline);
   background-color: var(--ui-editor-surface-background);
   pointer-events: none;
+}
+
+:root[data-shell='portal'] [data-tree-group][data-window-top] > [data-panel-header] > * {
+  position: relative;
+  z-index: 1;
 }
 
 /* That painter runs a window's height past its zone, so the zone must clip it without becoming a
@@ -44,6 +54,9 @@
    is the zone's own painter, so the header paints no surface of its own; the strip (and the chat
    bar's trailing cluster) carry their fill. */
 :root[data-shell='portal'] [data-tree-group] > [data-panel-header] {
+  gap: 0.25rem;
+  padding-inline: 0.5rem;
+  border-block-end: 1px solid var(--portal-stroke-hairline);
   background-color: transparent;
 }
 
@@ -527,7 +540,7 @@
   --pane-tab-active-bg: transparent;
   align-items: center;
   gap: 0.25rem;
-  padding-inline: 0.5rem;
+  padding-inline: 0;
   background-color: transparent;
 }
 
@@ -556,10 +569,12 @@
 }
 
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'] {
-  block-size: 1.625rem;
-  border: 1px solid var(--portal-stroke-hairline);
+  position: relative;
+  block-size: 1.75rem;
+  padding-inline: 0.625rem 0.5rem;
+  border: 1px solid transparent;
   border-radius: var(--portal-radius-control);
-  background-color: var(--portal-surface-chrome);
+  background-color: transparent;
   box-shadow: none;
   color: var(--portal-text-secondary);
   font-size: var(--portal-type-ui-size);
@@ -567,7 +582,23 @@
 }
 
 :root[data-shell='portal'] [data-tree-group][data-window-top] > [data-panel-header] [data-zone-tabstrip] [role='tab'] {
-  block-size: var(--portal-row-chrome);
+  block-size: 1.75rem;
+}
+
+/* 1x16 vertical divider only between two adjacent inactive tabs (Figma 2366:20737). */
+:root[data-shell='portal']
+  [data-zone-tabstrip]
+  [role='tab']:not([data-active='true'])
+  + [role='tab']:not([data-active='true'])::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: -0.1875rem;
+  top: 50%;
+  inline-size: 1px;
+  block-size: 1rem;
+  transform: translateY(-50%);
+  background-color: var(--portal-stroke-control);
+  pointer-events: none;
 }
 
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'] :is(span, button) {
@@ -576,25 +607,24 @@
 }
 
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab']:hover {
-  border-color: var(--portal-stroke-control);
+  border-color: transparent;
   background-color: var(--portal-surface-chrome-hover);
   box-shadow: none;
   color: var(--portal-text-primary);
 }
 
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-active='true'] {
-  border-color: var(--portal-stroke-floating);
-  background-color: var(--portal-rail-fill-selected);
-  box-shadow: none;
+  border-color: var(--portal-stroke-control);
+  background-color: var(--portal-surface-elevated);
+  box-shadow: 0 1px 2px var(--portal-raw-ink-5);
   color: var(--portal-text-primary);
   font-weight: var(--portal-weight-medium);
 }
 
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-active='true']:hover {
-  border-color: var(--portal-stroke-floating);
-  background-color: var(--portal-rail-fill-selected);
+  border-color: var(--portal-stroke-control);
+  background-color: var(--portal-surface-elevated);
 }
-
 /* Overflow scroll buttons wear the same chrome tile family as the tabs they flank. */
 :root[data-shell='portal'] [data-zone-tabstrip] :is([data-slot='pane-tab-scroll-left'], [data-slot='pane-tab-scroll-right']) {
   inline-size: 1.5rem;

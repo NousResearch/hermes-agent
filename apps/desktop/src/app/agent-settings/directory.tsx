@@ -184,7 +184,7 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
 
   if (failed) {
     return (
-      <Panel onClose={onClose}>
+      <Panel hideClose onClose={onClose}>
         <PanelHeader
           actions={
             <div className="flex items-center gap-2">
@@ -211,7 +211,7 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
   const visible = agents.filter(agent => `${agent.label} ${agent.gateway}`.toLocaleLowerCase().includes(needle))
 
   return (
-    <Panel onClose={onClose}>
+    <Panel hideClose onClose={onClose}>
       <PanelHeader
         actions={
           <div className="flex items-center gap-2">

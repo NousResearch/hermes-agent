@@ -40,6 +40,7 @@ interface PanelProps {
   className?: string
   closeLabel?: string
   contentClassName?: string
+  hideClose?: boolean
   onClose: () => void
 }
 
@@ -48,6 +49,7 @@ export function Panel({
   className,
   closeLabel = translateNow('common.close'),
   contentClassName,
+  hideClose = false,
   onClose
 }: PanelProps) {
   return (
@@ -60,6 +62,7 @@ export function Panel({
         OVERLAY_TOP_CLEARANCE,
         contentClassName
       )}
+      hideClose={hideClose}
       onClose={onClose}
       rootClassName={cn('flex h-full w-full flex-col', className)}
     >

@@ -71,8 +71,8 @@ it('Default mode: no chat bar and no pinned label row — only the floating chat
   try {
     const { container } = renderZone()
 
-    // The top row is the frame's bare drag strip, not a chat bar.
-    expect(header(container)?.style.height).toBe('6px')
+    // No chat bar and no empty header strip: the conversation starts flush at the frame's top edge.
+    expect(header(container)).toBeNull()
     expect(screen.queryByRole('tab', { name: /My chat/ })).toBeNull()
     expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).toBeNull()
     expect(container.querySelector('[data-slot="portal-conversation-header"]')).not.toBeNull()

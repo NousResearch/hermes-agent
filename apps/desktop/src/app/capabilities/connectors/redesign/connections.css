@@ -923,7 +923,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  padding-inline: 2rem;
+  padding-inline: 0;
 }
 
 :root[data-shell='portal'] .conn-section-title {

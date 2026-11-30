@@ -736,7 +736,7 @@ function ClassicCronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
   )
 
   return (
-    <Panel closeLabel={c.close} onClose={onClose}>
+    <Panel closeLabel={c.close} hideClose onClose={onClose}>
       <CronPageHeader totalCount={totalCount} />
 
       {loading && jobs.length === 0 ? (

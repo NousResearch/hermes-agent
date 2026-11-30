@@ -29,12 +29,12 @@ export function windowTitlebarHeight({ kind, portal }: { kind: WindowChromeKind;
   return portal && kind === 'chat' ? PORTAL_TITLEBAR_HEIGHT : CLASSIC_TITLEBAR_HEIGHT
 }
 
-/** Traffic lights vertically centred in the band. The redesign seats them in
- *  its 60px rail column at Figma's inset (906:19415: first light's left edge
- *  ≈ x 23, centre y ≈ 30). */
+/** Traffic lights vertically centred in the band, and horizontally centred
+ *  inside the 74px global rail (52px cluster -> x = 11) so the green button
+ *  stays clear of the sidebar beside the rail. */
 export function windowButtonPosition(titlebarHeight: number): { x: number; y: number } {
   return {
-    x: titlebarHeight === PORTAL_TITLEBAR_HEIGHT ? 23 : 12,
+    x: titlebarHeight === PORTAL_TITLEBAR_HEIGHT ? 11 : 12,
     y: Math.round(titlebarHeight / 2 - MACOS_TRAFFIC_LIGHTS_HEIGHT / 2)
   }
 }

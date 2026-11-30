@@ -82,7 +82,7 @@ export function RoutinesPage({ onClose, onOpenSession }: RoutinesPageProps) {
   }
 
   return (
-    <Panel closeLabel={t.cron.close} contentClassName="routines-page" onClose={onClose}>
+    <Panel closeLabel={t.cron.close} contentClassName="routines-page" hideClose onClose={onClose}>
       <RoutinesPanel actions={actions} onCreate={create} shown={shown} source={source} />
       {/* Keyed by what it shows, so opening a routine starts at its top, not the last one's scroll. */}
       <div className="routines-stage page-stage" data-scrolls="" key={shown ? routineKey(shown) : 'list'}>

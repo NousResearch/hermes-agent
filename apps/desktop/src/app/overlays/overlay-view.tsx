@@ -82,6 +82,8 @@ interface OverlayViewProps {
    *  beside the card, not inside it — the card clips its own overflow. */
   edgeBadge?: ReactNode
   headerContent?: ReactNode
+  /** Top-level rail pages (e.g. Routines) omit the floating top-right close button in Portal shell. */
+  hideClose?: boolean
   rootClassName?: string
   /** Controls rendered on the close button's row, to its left. They ride the
    *  titlebar strip, so keep them titlebar-sized and quiet. */
@@ -125,11 +127,13 @@ function ClassicOverlayTitlebar({
 function PortalOverlayChrome({
   closeLabel,
   edgeBadge,
+  hideClose = false,
   onClose,
   titlebarActions
 }: {
   closeLabel: string
   edgeBadge?: ReactNode
+  hideClose?: boolean
   onClose: () => void
   titlebarActions?: ReactNode
 }) {
@@ -155,19 +159,23 @@ function PortalOverlayChrome({
           <TitlebarIcon name={sheetOpen ? 'layout-sidebar-left' : 'layout-sidebar-left-off'} />
         </Button>
       </div>
-      <div className="pointer-events-auto absolute end-[var(--portal-space-tight)] top-[var(--portal-space-tight)] z-20 flex items-center gap-1.5 [-webkit-app-region:no-drag]">
-        {titlebarActions}
-        <Button
-          aria-label={closeLabel}
-          className="portal-chrome-button"
-          onClick={onClose}
-          size="icon-titlebar"
-          type="button"
-          variant="ghost"
-        >
-          <TitlebarIcon name="close" />
-        </Button>
-      </div>
+      {(titlebarActions || !hideClose) && (
+        <div className="pointer-events-auto absolute end-[var(--portal-space-tight)] top-[var(--portal-space-tight)] z-20 flex items-center gap-1.5 [-webkit-app-region:no-drag]">
+          {titlebarActions}
+          {!hideClose && (
+            <Button
+              aria-label={closeLabel}
+              className="portal-chrome-button"
+              onClick={onClose}
+              size="icon-titlebar"
+              type="button"
+              variant="ghost"
+            >
+              <TitlebarIcon name="close" />
+            </Button>
+          )}
+        </div>
+      )}
       {edgeBadge && (
         <div className="absolute left-1/2 top-[var(--portal-space-tight)] z-20 -translate-x-1/2">{edgeBadge}</div>
       )}
@@ -182,6 +190,7 @@ export function OverlayView({
   contentClassName,
   edgeBadge,
   headerContent,
+  hideClose = false,
   rootClassName,
   titlebarActions
 }: OverlayViewProps) {
@@ -304,6 +313,7 @@ export function OverlayView({
           <PortalOverlayChrome
             closeLabel={closeLabel}
             edgeBadge={edgeBadge}
+            hideClose={hideClose}
             onClose={closeOverlay}
             titlebarActions={titlebarActions}
           />

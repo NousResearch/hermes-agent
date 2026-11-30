@@ -10,11 +10,10 @@
   --portal-sidebar-label-font: var(--portal-font-body);
 
   position: relative;
-  height: calc(100% - var(--titlebar-height));
-  margin-top: var(--titlebar-height);
+  height: 100%;
+  margin-top: 0;
   min-width: 0;
   overflow: hidden;
-  border-right: 1px solid var(--sidebar-edge-border);
   /* Translucent shell token: the window's artwork shows through (Panel 16292:18203). The zone clips the
      outer corner, so the seam with the stage stays square. */
   background: var(--artwork-panel-noise), var(--portal-sidebar-panel-background);
@@ -77,10 +76,9 @@
   color: var(--portal-sidebar-meta);
   font-family: var(--portal-sidebar-meta-font);
   font-size: var(--portal-sidebar-caption);
-  letter-spacing: var(--portal-sidebar-caption-tracking);
+  letter-spacing: var(--portal-tracking-ui);
   line-height: var(--portal-sidebar-label-line);
   text-overflow: ellipsis;
-  text-transform: uppercase;
   white-space: nowrap;
 }
 
@@ -607,8 +605,7 @@ button.portal-section-title:hover {
 .portal-sidebar [data-slot='group-chats-section'] [data-slot='row-button'] > span:last-child > span:first-child > span:last-child {
   font-family: var(--portal-sidebar-meta-font);
   font-size: var(--portal-sidebar-caption);
-  letter-spacing: var(--portal-sidebar-caption-tracking);
-  text-transform: uppercase;
+  letter-spacing: var(--portal-tracking-ui);
 }
 /* Chat row states (Web Application Redesign 1252:38769): the open chat takes a quiet fill; a row
    under the pointer or keyboard focus, or with its menu open, takes a rule and no fill. Both, and a
@@ -688,16 +685,21 @@ button.portal-section-title:hover {
   font-family: var(--portal-sidebar-meta-font);
   font-size: var(--portal-sidebar-caption);
   font-variant-numeric: tabular-nums;
-  letter-spacing: var(--portal-sidebar-caption-tracking);
   line-height: var(--portal-sidebar-label-line);
   text-overflow: ellipsis;
-  text-transform: uppercase;
   white-space: nowrap;
+}
+
+/* Machine connection status ("CONNECTED") keeps tracked uppercase; row timestamps stay natural case. */
+.portal-machine-status {
+  letter-spacing: var(--portal-sidebar-caption-tracking);
+  text-transform: uppercase;
 }
 
 /* A row's meta is one line of text (an age, an agent name) that ellipsizes as a whole. */
 .portal-session-meta {
   display: block;
+  letter-spacing: var(--portal-tracking-ui);
 }
 
 .portal-group-icon {
@@ -1101,12 +1103,11 @@ button.portal-section-title:hover {
   font-size: var(--portal-sidebar-caption);
 }
 
-/* The card's second line: Nous/Uppercase. */
+/* The card's second line ("3 chats", "No chats yet"): sentence case in body meta face. */
 [data-slot='agent-heading'] .portal-agent-subtitle {
   color: var(--portal-sidebar-agent-subtitle);
   font-family: var(--portal-sidebar-meta-font);
-  letter-spacing: var(--portal-sidebar-caption-tracking);
-  text-transform: uppercase;
+  letter-spacing: var(--portal-tracking-ui);
 }
 
 [data-slot='agent-heading'][data-active-agent] .portal-agent-subtitle {

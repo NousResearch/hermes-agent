@@ -22,7 +22,7 @@
   [data-page-surface]
   .management-panel.agent-management.page-stage
   > .agent-page-scroll {
-  padding-block-start: var(--portal-page-eyebrow-top);
+  padding-block-start: 0;
   padding-inline: var(--page-stage-pad-start) var(--page-stage-pad-end);
 }
 
@@ -47,11 +47,17 @@
   scrollbar-gutter: auto;
 }
 
-/* The title block ends in the page's gap to the sticky bar. */
+/* The title block ends in the page's gap to the sticky bar; the bar separates cleanly from the
+   tab body below and bleeds full width when stuck so scrolled content never peeks around edges. */
 .agent-page-scroll > .portal-page-header {
+  padding-block-start: var(--portal-page-eyebrow-top);
   margin-bottom: var(--portal-page-header-gap);
 }
-
+.agent-page-scroll > .portal-page-sticky-bar {
+  margin-inline: calc(var(--page-content-inset) * -1);
+  margin-bottom: 1.5rem;
+  padding-inline: var(--page-content-inset);
+}
 .agent-management-avatar {
   width: 56px;
   height: 56px;

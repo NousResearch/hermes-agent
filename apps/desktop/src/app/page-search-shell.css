@@ -48,26 +48,39 @@
 }
 
 .page-redesigned .portal-page-sticky-controls :is(.catalog-search-header, .catalog-filter-bar) {
+  width: auto;
+  max-width: none;
+  margin-inline: 0;
   padding: 0;
 }
 
 .page-redesigned .portal-page-sticky-controls .catalog-search-header {
-  min-width: 0;
-  flex: 0 1 18rem;
+  min-width: 12rem;
+  max-width: 22rem;
+  flex: 1 1 16rem;
 }
 
 .page-redesigned .portal-page-sticky-controls .catalog-filter-bar {
   min-width: 0;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
 }
-
 .page-redesigned .portal-page-sticky-controls :is(.catalog-filter-row, .capability-search-v2) {
   flex-wrap: nowrap;
+  gap: 0.5rem;
 }
 
 .page-redesigned .portal-page-sticky-controls .capability-search-v2 > :first-child {
-  min-width: 0;
+  min-width: 10rem;
   flex: 1 1 auto;
+}
+
+.page-redesigned .portal-page-sticky-controls .capability-search-v2 [data-slot='search-field'] {
+  height: 2rem;
+  border-radius: var(--portal-radius-control);
+}
+
+.page-redesigned .portal-page-sticky-controls .capability-header-scope [data-slot='select-trigger'] {
+  height: 2rem;
 }
 
 .page-redesigned .portal-page-sticky-controls .conn-toolbar-wrap {
@@ -75,22 +88,34 @@
   flex: 1 1 auto;
 }
 
-/* Connections' own stylesheet sets `flex-wrap: wrap` at `:root[data-shell='portal']` specificity;
-   match that specificity so the slim sticky bar holds one line even when the scrolled title shows. */
+/* Connections' own stylesheet sets `flex-wrap: wrap` and 2.5rem heights at `:root[data-shell='portal']`
+   specificity; normalize every sticky-bar control to one crisp 2rem height on one line. */
 :root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls .conn-toolbar {
   flex-wrap: nowrap;
-  gap: 0.625rem;
+  gap: 0.5rem;
 }
 
 :root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls .conn-search {
-  min-width: 8rem;
-  max-width: 18rem;
-  flex: 1 1 10rem;
+  min-width: 10rem;
+  max-width: 24rem;
+  flex: 1 1 16rem;
   height: 2rem;
+  border-radius: var(--portal-radius-control);
 }
 
+:root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls :is(.conn-filter-btn, .conn-add-btn),
+:root[data-shell='portal']
+  .page-redesigned
+  .portal-page-sticky-controls
+  :is(button, a)[data-size][data-variant][data-variant='secondary']:is(.conn-filter-btn, .conn-add-btn) {
+  height: 2rem;
+  padding-inline: 0.75rem;
+  border-radius: var(--portal-radius-control);
+  font-size: var(--portal-type-ui-size);
+}
 :root[data-shell='portal'] .page-redesigned .portal-page-sticky-controls .conn-toolbar-extra {
   flex-shrink: 0;
+  margin-inline-start: 0;
   white-space: nowrap;
 }
 
@@ -171,6 +196,7 @@
   padding-inline: 0;
 }
 .page-redesigned :is(.catalog-discovery, .capabilities-sections) {
+  padding-top: 1.5rem;
   padding-bottom: var(--portal-page-end-space);
 }
 

@@ -34,6 +34,7 @@ import { useTheme } from '@/themes/context'
 
 import { animateDrop, dropTarget, isDragMove } from './pet-handling'
 import { PET_STARTUP_RETRY_MS, petInfoPollIntervalMs } from './pet-info-poll'
+import { mirrorToFace, type PetFacing } from './pet-rows'
 import { PetSprite } from './pet-sprite'
 import { walkableLedges } from './roam-geometry'
 import { usePetRoam } from './use-pet-roam'
@@ -60,10 +61,10 @@ function clampPoint(x: number, y: number, w: number, h: number): Point {
   }
 }
 
-// The sprite art faces left by default, so mirror it when the pet's center sits
-// on the left half of the window — it always faces inward, toward the content.
-function facing(leftX: number, petW: number): string {
-  return leftX + petW / 2 < (window.innerWidth || 800) / 2 ? 'scaleX(-1)' : 'none'
+// At rest the pet looks inward, toward the content: right from the left half of
+// the window, left from the right half, mirrored from the art's own `facing`.
+function facing(leftX: number, petW: number, art?: PetFacing): string {
+  return mirrorToFace(leftX + petW / 2 < (window.innerWidth || 800) / 2 ? 1 : -1, art) ? 'scaleX(-1)' : 'none'
 }
 
 function loadPosition(): Point {
@@ -129,6 +130,7 @@ export function FloatingPet() {
   // speech bubble (a container child) never renders flipped/backwards.
   const spriteWrapRef = useRef<HTMLDivElement | null>(null)
   const petW = (info.frameW ?? 192) * (info.scale ?? 0.33)
+  const artFacing = info.behaviors?.facing
   const petH = (info.frameH ?? 208) * (info.scale ?? 0.33)
   // Soft contact shadow, sized off the pet so every scale/species grounds the
   // same way (cf. lairp's per-actor feet ellipse). Lighter on light backgrounds.
@@ -451,10 +453,10 @@ export function FloatingPet() {
       el.style.top = `${next.y}px`
 
       if (spriteWrapRef.current) {
-        spriteWrapRef.current.style.transform = facing(next.x, petW)
+        spriteWrapRef.current.style.transform = facing(next.x, petW, artFacing)
       }
     },
-    [clamp, petW]
+    [clamp, petW, artFacing]
   )
 
   const onPointerUp = useCallback(
@@ -592,7 +594,7 @@ export function FloatingPet() {
           lineHeight: 0,
           position: 'relative',
           // Travelling, the resolved target says which way the drawn row faces; at rest it faces inward.
-          transform: travelMirror === undefined ? facing(position.x, petW) : travelMirror ? 'scaleX(-1)' : 'none',
+          transform: travelMirror === undefined ? facing(position.x, petW, artFacing) : travelMirror ? 'scaleX(-1)' : 'none',
           zIndex: 1
         }}
       >

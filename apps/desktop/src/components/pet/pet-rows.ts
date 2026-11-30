@@ -13,6 +13,12 @@ export const DEFAULT_STATE_ROWS = [
   'review'
 ]
 
+/** Which way a pet's art looks (pet.json `facing`); petdex art faces left by convention. */
+export type PetFacing = 'left' | 'right'
+
+/** Mirror art that looks `art`-ward so the pet looks toward `look` (-1 left, 1 right)? */
+export const mirrorToFace = (look: -1 | 1, art: PetFacing = 'left'): boolean => look > 0 !== (art === 'right')
+
 /**
  * Row for a roam hop: the sheet's own jump row, so a pet.json remap of the
  * celebrate `jump` state (e.g. to a smile) never fires mid-wander.
@@ -26,10 +32,14 @@ export function roamHopRow(motion: string | null, stateRows = DEFAULT_STATE_ROWS
  *
  * Codex sheets ship dedicated `running-left` / `running-right` locomotion rows
  * (already facing their way → no flip; the opposite one is mirrored). Pets
- * without them get no `row`, so the `run` state resolves it; that art faces
- * left by convention, so rightward travel is mirrored.
+ * without them get no `row`, so the `run` state resolves it, mirrored to face the
+ * travel direction from the art's own `facing`.
  */
-export function roamWalkRow(dir: -1 | 0 | 1, stateRows = DEFAULT_STATE_ROWS): { row?: string; mirror: boolean } {
+export function roamWalkRow(
+  dir: -1 | 0 | 1,
+  stateRows = DEFAULT_STATE_ROWS,
+  art: PetFacing = 'left'
+): { row?: string; mirror: boolean } {
   if (dir === 0) {
     return { mirror: false }
   }
@@ -40,5 +50,5 @@ export function roamWalkRow(dir: -1 | 0 | 1, stateRows = DEFAULT_STATE_ROWS): { 
     return { mirror: false, row: own }
   }
 
-  return stateRows.includes(other) ? { mirror: true, row: other } : { mirror: dir > 0 }
+  return stateRows.includes(other) ? { mirror: true, row: other } : { mirror: mirrorToFace(dir, art) }
 }

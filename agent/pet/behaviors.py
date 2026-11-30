@@ -7,7 +7,7 @@ import json
 import logging
 import os
 import stat
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -30,6 +30,7 @@ class PetSpec:
     sleep_after: float = 0.0  # seconds at rest before ``sleep``; 0 = never
     hold: dict[str, float] = field(default_factory=dict)  # state -> seconds each cycled row holds
     warnings: tuple[str, ...] = ()  # what cleaning dropped or clamped, for ``hermes pets doctor``
+    facing: str = "left"  # which way the art looks; the desktop mirrors relative to it
 
     def row_index(self, state: PetState | str) -> int:
         """Row for *state*: its first declared override (terminals don't cycle), else the standard mapping."""
@@ -46,6 +47,8 @@ class PetSpec:
             out["sleepAfterSeconds"] = self.sleep_after
         if self.hold:
             out["holdSeconds"] = dict(self.hold)
+        if self.facing == "right":  # left is the default: only the exception ships
+            out["facing"] = "right"
         return out
 
 
@@ -135,6 +138,15 @@ def _clean_behaviors(raw, rows: tuple[str, ...], warnings: list[str]) -> PetSpec
     return PetSpec(rows, overrides, sleep_after, hold, tuple(warnings))
 
 
+def _clean_facing(raw, warnings: list[str]) -> str:
+    """``pet.json`` ``facing``: ``"left"`` (default, the petdex convention) or ``"right"``."""
+    facing = raw.strip().lower() if isinstance(raw, str) else raw
+    if facing in (None, "left", "right"):
+        return facing or "left"
+    warnings.append(f"facing: {raw!r} is not 'left' or 'right'; left assumed")
+    return "left"
+
+
 def _file_version(path: str | Path) -> tuple:
     """:func:`utils.file_cache_version` (catches same-tick rewrites) for regular files, stat-only otherwise (its
     digest would open a FIFO / device); ``()`` when the file is missing."""
@@ -156,7 +168,9 @@ def _spec_cached(sheet_path: str, row_count: int, _json_version: tuple) -> PetSp
     warnings: list[str] = []
     meta = _read_meta(Path(sheet_path).parent, warnings)
     rows = _clean_rows(meta.get("stateRows"), row_count, warnings) or tuple(state_rows_for_grid(row_count))
-    return _clean_behaviors(meta.get("behaviors"), rows, warnings)
+    spec = _clean_behaviors(meta.get("behaviors"), rows, warnings)
+    facing = _clean_facing(meta.get("facing"), warnings)
+    return replace(spec, facing=facing, warnings=tuple(warnings))
 
 
 def pet_spec(sheet_path: str | Path, row_count: int | None = None) -> PetSpec:

@@ -238,6 +238,11 @@ optional; without them a pet renders exactly as before.
 - **`sleep`** is opt-in: the pet dozes off after `afterSeconds` at rest
   (10 s–24 h) and wakes on any activity or when you handle it; asleep, it never
   roams (desktop app and classic CLI, not the TUI).
+- **`facing`** (optional, top level): `"left"` (default, the petdex
+  convention) or `"right"`, the way the sheet's art looks. The desktop mirrors
+  relative to it, so a right-facing pet still faces inward at rest and toward
+  its travel in poses. The `running-left` / `running-right` rows always keep
+  their own direction.
 - **Handling** (desktop app, in-window pet): map any of these to make the pet
   react when you touch it.
 

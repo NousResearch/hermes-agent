@@ -190,3 +190,12 @@ def test_special_file_pet_json_is_not_read(tmp_path):
     finally:
         signal.alarm(0)
     assert spec.overrides == {}
+
+
+@pytest.mark.parametrize(("declared", "payload"), [("right", {"facing": "right"}), (" Right ", {"facing": "right"}),
+                                                ("left", {}), (None, {}), ("up", {}), (7, {})])
+def test_facing_ships_only_a_right_facing_hint(tmp_path, declared, payload):
+    meta = {} if declared is None else {"facing": declared}
+    spec = behaviors.pet_spec(_sheet(tmp_path, 9, meta))
+    assert spec.payload() == payload  # left is the default art direction: nothing to ship
+    assert bool(spec.warnings) == (declared in ("up", 7))  # a bad value is reported, never fatal

@@ -1,7 +1,7 @@
 import { atom, computed } from 'nanostores'
 
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
-import { roamHopRow, roamWalkRow } from '@/components/pet/pet-rows'
+import { mirrorToFace, type PetFacing, roamHopRow, roamWalkRow } from '@/components/pet/pet-rows'
 import { persistBoolean, storedBoolean } from '@/lib/storage'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 
@@ -38,6 +38,8 @@ export interface PetBehaviors {
   rows?: Partial<Record<PetState, string[]>>
   sleepAfterSeconds?: number
   holdSeconds?: Partial<Record<PetState, number>>
+  /** Which way the art looks (default left); every facing mirror is relative to it. */
+  facing?: PetFacing
 }
 
 export interface PetInfo {
@@ -440,19 +442,20 @@ export interface PetSpriteTarget {
 /**
  * The one resolved sprite target, highest first: a handling state the pet maps
  * (the user is holding it), a plugin reaction, the roam's walk / hop row, the
- * live state. A pose while travelling faces the travel direction (the art faces
- * left, so rightward mirrors); a directional walk row brings its own mirror.
+ * live state. A pose while travelling faces the travel direction (mirrored from
+ * the art's `facing`); a directional walk row brings its own mirror.
  */
 export const $petSpriteTarget = computed(
   [$petState, $petHandling, $petShownReaction, $petInfo, $petRoamDir, $petMotion],
   (state, handling, reaction, info, dir, motion): PetSpriteTarget => {
     const pose = (handling && petMaps(handling, info) ? handling : null) ?? reaction
+    const art = info.behaviors?.facing
 
     if (pose) {
-      return { mirror: dir ? dir > 0 : undefined, state: pose }
+      return { mirror: dir ? mirrorToFace(dir, art) : undefined, state: pose }
     }
 
-    const walk = roamWalkRow(dir, info.stateRows)
+    const walk = roamWalkRow(dir, info.stateRows, art)
 
     return { mirror: dir ? walk.mirror : undefined, row: walk.row ?? roamHopRow(motion, info.stateRows), state }
   }

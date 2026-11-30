@@ -176,6 +176,23 @@ describe('FloatingPet handling (pet.json poke / held / fall / land)', () => {
       expect(facing()).toBe('none')
     })
 
+    it('a right-facing pet (pet.json `facing: right`) mirrors the other way at rest and in poses', () => {
+      mountPet({ ...PET, behaviors: { facing: 'right' }, stateRows: ['idle', 'running-right', 'running-left'] })
+      const facing = () => screen.getByLabelText('Boba pet').parentElement!.style.transform
+
+      expect(facing()).toBe('none') // resting on the left half, it already looks inward (right)
+
+      act(() => $petRoamDir.set(1))
+      act(() => void reactPet('test', 'wave', 5_000))
+      expect(facing()).toBe('none') // the wave art already faces right
+
+      act(() => $petRoamDir.set(-1))
+      expect(facing()).toBe('scaleX(-1)')
+
+      act(() => clearPetReaction('test'))
+      expect(facing()).toBe('none') // running-left brings its own facing
+    })
+
     it('a plugin reaction pauses the wander: the pet holds still while it plays, then roams on', () => {
       vi.spyOn(Math, 'random').mockReturnValue(0.9) // every beat moves
       $petRoam.set(true)

@@ -383,12 +383,12 @@ def test_init_fallback_rung_keeps_its_explicit_key_and_own_timeout(tmp_path, mon
     assert (agent.provider, agent.api_key) == (rung, explicit)
 
 
-@pytest.mark.parametrize("key, kept", [
-    ("sk-pooled-" + "2" * 24, True),
-    ("sk-explicit-" + "3" * 24, False),
-    (lambda: "sk-minted-" + "4" * 24, False),
+@pytest.mark.parametrize("key, kept, remedy", [
+    ("sk-pooled-" + "2" * 24, True, None),
+    ("sk-explicit-" + "3" * 24, False, "hermes auth add anthropic"),
+    (lambda: "sk-minted-" + "4" * 24, False, "per-request token"),
 ])
-def test_bind_init_fallback_runtime_keeps_only_a_pool_that_holds_the_key(key, kept):
+def test_bind_init_fallback_runtime_keeps_only_a_pool_that_holds_the_key(caplog, key, kept, remedy):
     """A pool that supplied the rung's key keeps rotating; one that did not (an explicit key, a
     per-request token callable) is left unbound so restore cannot swap the credential."""
     from types import SimpleNamespace
@@ -400,5 +400,8 @@ def test_bind_init_fallback_runtime_keeps_only_a_pool_that_holds_the_key(key, ke
     agent = SimpleNamespace(provider="anthropic", model="claude-sonnet-4-5", base_url="https://api.anthropic.com",
                             api_key=key, _credential_pool=pool, _credential_pool_entry_id=None,
                             _anthropic_prompt_cache_policy=lambda: (True, True))
-    bind_init_fallback_runtime(agent)
+    with caplog.at_level("WARNING", logger="run_agent"):
+        bind_init_fallback_runtime(agent)
     assert (agent._credential_pool is pool) is kept
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert [m for m in warnings if remedy and remedy in m] if remedy else not warnings

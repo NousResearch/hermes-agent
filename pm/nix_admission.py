@@ -90,7 +90,12 @@ def nix_package() -> NixPackage | None:
 
     root = repo_root()
     executing = Path(__file__).resolve().parent.parent
-    stamp_path = install_stamp_path(root) if root.resolve() == executing else root / "install-stamp.json"
+    if root.resolve() == executing:
+        stamp_path = install_stamp_path(root)
+    elif (root / ".git").exists():
+        return None  # A stamped checkout is a developer's tree and owns its venv (hermes_cli.steward).
+    else:
+        stamp_path = root / "install-stamp.json"
     try:
         stamp = json.loads(stamp_path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):

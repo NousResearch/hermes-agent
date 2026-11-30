@@ -18,7 +18,13 @@ beforeAll(() => provideZoneHeader(usePortalZoneHeader))
 
 const panes = () => {
   const disposers = [
-    registry.register({ area: 'panes', id: 'workspace', title: 'My chat', data: { placement: 'main' }, render: () => null }),
+    registry.register({
+      area: 'panes',
+      id: 'workspace',
+      title: 'My chat',
+      data: { placement: 'main', newTab: () => {} },
+      render: () => null
+    }),
     registry.register({ area: 'panes', id: 'test-tool', title: 'Tool', data: { placement: 'main' }, render: () => null })
   ]
 
@@ -44,7 +50,7 @@ function renderZone(node = group(['workspace'], { id: 'main' })) {
 
 const header = (container: HTMLElement) => container.querySelector<HTMLElement>('[data-panel-header]')
 
-it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, no band pill and no "+"', () => {
+it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, "+" button, and no band pill', () => {
   const dispose = panes()
   $shellChoice.set(true)
   setInterfaceMode('advanced')
@@ -56,8 +62,8 @@ it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, n
     // The lone chat tab now lives in the bar (the band pill is gone).
     expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
     expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
-    // No "+": New chat lives in the chat sidebar.
-    expect(screen.queryByRole('button', { name: /New (session )?tab/ })).toBeNull()
+    // Engineer mode keeps "+" beside the tabs to open another tab in the strip.
+    expect(screen.getByRole('button', { name: /New (session )?tab/ })).toBeTruthy()
   } finally {
     dispose()
   }

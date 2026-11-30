@@ -4,8 +4,8 @@ export type { ClearProfileBackendInput, SetProfileBackendInput } from './profile
 
 export type {
   HermesPlugin,
-  PetInteraction,
   PetInteractInfo,
+  PetInteraction,
   PetMessageTone,
   PetReactOptions,
   PetSayOptions,

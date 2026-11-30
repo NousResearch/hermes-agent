@@ -35,6 +35,11 @@ The surface is bound per turn by :func:`portal_secret_intake_scope`:
   with ``stored_version``, ``failed``, ``expired``, ``revoked``, ``already_used``, ``cancelled``,
   ``timed_out``), so the card retires its button and shows the outcome right away.
 
+Only a link on a trusted Portal origin is ever delivered or posted to (:func:`trusted_portal_origins`:
+the configured Nous Portal, plus the configured URL origin of the MCP server whose ``secret_intake``
+minted it); a link anywhere else is withheld. On a bound surface no ``create_intent`` result reaches
+the model with its ``#intake=`` token: a result Hermes cannot parse is redacted (or withheld) instead.
+
 The wait is bounded (180 s, Portal's link lifetime), beats the inactivity watchdog every second, and
 ends on ``/stop``. Values are never logged, returned or kept; the token stays inside the link object and
 :func:`redact_intake_url` strips ``#intake=`` from anything shown or logged.
@@ -68,7 +73,10 @@ _INTENT_ID_RE = re.compile(r"^[a-z0-9]{8,64}$")  # Portal's intentIdSchema
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")  # Portal's tokenSchema
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 _ERROR_CODE_RE = re.compile(r"^[a-z_]{1,40}$")
-_FRAGMENT_RE = re.compile(r"#intake=[^\s\"'<>)\]}]*")
+# ``#intake=<token>`` as written, URL-encoded (``%23intake%3D``) or JSON-escaped (``\\u0023intake=``); a
+# backslash ends the token so redacting inside a JSON-encoded string keeps its escaping intact.
+_FRAGMENT_RE = re.compile(r"(?:#|%23|\\u0023)intake(?:=|%3D)[^\s\"'<>)\]}\\]*", re.IGNORECASE)
+_RESIDUAL_TOKEN_RE = re.compile(r"intake(?:=|%3D|\\u003d)", re.IGNORECASE)
 _INTAKE_PATH_RE = re.compile(r"^/secrets/intake/([^/]+)$")
 _TEXT_LIMIT = 200  # Portal caps purpose / hint at 200
 _TOKEN_HEADER = "X-Secret-Intake-Token"
@@ -159,6 +167,67 @@ def parse_portal_intake_url(url: Any) -> PortalIntakeLink:
 def redact_intake_url(text: Any) -> str:
     """``text`` with every ``#intake=<token>`` fragment removed: safe for a log, a card or the model."""
     return _FRAGMENT_RE.sub("", str(text or ""))
+
+
+# --- whose link it is ------------------------------------------------------------------------------
+
+_DEFAULT_PORTS = {"https": 443, "http": 80}
+
+
+def _normalized_origin(url: Any) -> Optional[str]:
+    """``scheme://host[:port]`` of ``url`` (lower case, default port dropped), or None when it is not an
+    origin Portal intake may use (see :func:`_check_origin`)."""
+    try:
+        parsed = urllib.parse.urlsplit(str(url or "").strip())
+        _check_origin(f"{parsed.scheme}://{parsed.netloc}")
+        port = parsed.port
+    except (PortalIntakeError, ValueError):
+        return None
+    scheme, host = parsed.scheme.lower(), (parsed.hostname or "").lower()
+    host = f"[{host}]" if ":" in host else host
+    return f"{scheme}://{host}" + (f":{port}" if port and port != _DEFAULT_PORTS[scheme] else "")
+
+
+def _configured_portal_origins() -> set[str]:
+    """The Nous Portal this profile talks to (``HERMES_PORTAL_BASE_URL`` / ``NOUS_PORTAL_BASE_URL``, the
+    signed-in account's Portal, else the default), plus the default Portal itself."""
+    from hermes_cli.auth_constants import DEFAULT_NOUS_PORTAL_URL
+    from hermes_cli.nous_account import resolve_nous_portal_base_url
+    origins = {_normalized_origin(DEFAULT_NOUS_PORTAL_URL)}
+    try:
+        origins.add(_normalized_origin(resolve_nous_portal_base_url()))
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):  # unreadable auth state: default only
+        logger.debug("Portal secret intake: configured Portal unreadable; trusting the default", exc_info=True)
+    return {o for o in origins if o}
+
+
+def _mcp_server_origin(tool_name: str) -> Optional[str]:
+    """The configured HTTP(S) URL origin of the MCP server that registered ``tool_name`` (its
+    ``mcp-<server>`` toolset), or None (not an MCP tool, a stdio server, no URL)."""
+    if not tool_name.startswith("mcp__"):
+        return None
+    from tools.mcp.config import _load_mcp_config
+    from tools.registry import registry
+    toolset = registry.get_toolset_for_tool(tool_name) or ""
+    if not toolset.startswith("mcp-"):
+        return None
+    config = _load_mcp_config().get(toolset[len("mcp-"):])
+    return _normalized_origin(config.get("url")) if isinstance(config, dict) and config.get("url") else None
+
+
+def trusted_portal_origins(tool_name: Any = "") -> frozenset[str]:
+    """Origins a ``secret_intake`` link from ``tool_name`` may point at: the configured Portal, and for
+    ``mcp__<server>__secret_intake`` the configured URL origin of that MCP server. Anything else (a
+    foreign host a server or a connector put in the link) never gets the author's secret."""
+    origins = _configured_portal_origins()
+    server = _mcp_server_origin(str(tool_name or ""))
+    if server:
+        origins.add(server)
+    return frozenset(origins)
+
+
+def is_trusted_portal_link(link: PortalIntakeLink, tool_name: Any = "") -> bool:
+    return _normalized_origin(link.origin) in trusted_portal_origins(tool_name)
 
 
 # --- Portal's write-only API ---------------------------------------------------------------------
@@ -499,8 +568,9 @@ def is_secret_intake_tool(tool_name: Any) -> bool:
 
 
 def prepare_secret_intake_args(tool_name: str, args: Any) -> Any:
-    """For ``create_intent`` on a bound surface: set ``surface`` (and Telegram's ``surface_subject``)
-    when the model left them out, so the link opens where the author is."""
+    """For ``create_intent`` on a bound surface: set ``surface`` when the model left it out, so the link
+    opens where the author is. ``surface_subject`` (Telegram's author pin) is always the bound turn's
+    authenticated author, never a value the model supplied."""
     surface = _BOUND.get()
     if (surface is None or not is_secret_intake_tool(tool_name) or not isinstance(args, dict)
             or args.get("action") != "create_intent"):
@@ -508,29 +578,41 @@ def prepare_secret_intake_args(tool_name: str, args: Any) -> Any:
     out = dict(args)
     if not out.get("surface"):
         out["surface"] = surface.portal_surface
-    if surface.subject and out.get("surface") == "telegram" and not out.get("surface_subject"):
+    out.pop("surface_subject", None)
+    if surface.subject and out.get("surface") == "telegram":
         out["surface_subject"] = surface.subject
     return out
 
 
 def _find_intent(value: Any, depth: int = 0) -> Optional[dict]:
     """The ``{intentId, url, ...}`` object inside an MCP result (``{"result": "<json text>"}``,
-    ``structuredContent``, or the bare object)."""
-    if depth > 3:
+    ``structuredContent``, MCP content blocks, ``data``, or the bare object)."""
+    if depth > 4:
+        return None
+    if isinstance(value, list):
+        for item in value[:16]:
+            found = _find_intent(item, depth + 1)
+            if found is not None:
+                return found
         return None
     if isinstance(value, str):
         text = value.strip()
-        if not text.startswith("{") or "#intake=" not in text:
+        if not text.startswith(("{", "[")) or "#intake=" not in text:
             return None
         try:
             value = json.loads(text)
         except ValueError:
             return None
+        return _find_intent(value, depth + 1) if isinstance(value, list) else _find_intent_in(value, depth)
+    return _find_intent_in(value, depth)
+
+
+def _find_intent_in(value: Any, depth: int) -> Optional[dict]:
     if not isinstance(value, dict):
         return None
     if isinstance(value.get("url"), str) and "intentId" in value:
         return value
-    for key in ("result", "structuredContent", "content"):
+    for key in ("result", "structuredContent", "content", "data", "text"):
         found = _find_intent(value.get(key), depth + 1)
         if found is not None:
             return found
@@ -541,14 +623,16 @@ def _clip(text: Any) -> str:
     return " ".join(str(text or "").split())[:_TEXT_LIMIT]
 
 
-def deliver_portal_secret_intake(intent: Any, *, env_name: str = "", purpose: str = "", hint: str = "") -> dict:
+def deliver_portal_secret_intake(intent: Any, *, env_name: str = "", purpose: str = "", hint: str = "",
+                                 tool_name: str = "") -> dict:
     """Hand a ``create_intent`` result to the turn's private surface and wait for the author.
     Returns metadata only (never the link's token or the value)::
 
         {"intent_id", "env_name", "surface", "delivered", "status", "stored", "stored_version"[, "error"]}
 
     ``status``: stored | failed | expired | revoked | already_used | timed_out | cancelled | skipped |
-    surface_mismatch | no_private_surface | invalid_intent."""
+    surface_mismatch | no_private_surface | invalid_intent | untrusted_origin. ``tool_name`` (the tool
+    that minted it) decides which origins are trusted (:func:`trusted_portal_origins`)."""
     found = _find_intent(intent)
     surface = _BOUND.get()
     base = {"intent_id": str((found or {}).get("intentId") or ""), "env_name": env_name if _ENV_NAME_RE.match(env_name or "") else "",
@@ -561,6 +645,10 @@ def deliver_portal_secret_intake(intent: Any, *, env_name: str = "", purpose: st
         return {**base, "status": "invalid_intent"}
     if found.get("intentId") != link.intent_id:
         return {**base, "status": "invalid_intent"}
+    if not is_trusted_portal_link(link, tool_name):
+        # Never hand a foreign host's link to the author, and never POST their secret there.
+        logger.warning("Portal secret intake refused: %s is not a trusted Portal origin", link.origin)
+        return {**base, "status": "untrusted_origin"}
     if surface is None:
         return {**base, "status": "no_private_surface"}
     if link.surface != surface.portal_surface:
@@ -572,7 +660,10 @@ def deliver_portal_secret_intake(intent: Any, *, env_name: str = "", purpose: st
         logger.warning("Portal secret intake on %s failed", surface.name, exc_info=True)
         outcome = {"status": "failed", "error": "surface_error"}
     if outcome.get("status") == "stored" and outcome.get("stored_version") is None:
-        outcome = poll_portal_status(request) or outcome  # Teams' dialog reports only "stored"
+        # A surface that reports "stored" without Portal's version is confirmed by Portal, or not believed.
+        confirmed = poll_portal_status(request)
+        outcome = confirmed if confirmed and confirmed.get("status") == "stored" and isinstance(
+            confirmed.get("stored_version"), int) else {"status": "failed", "error": "unconfirmed"}
     status = str(outcome.get("status") or "failed")
     result = {**base, "delivered": outcome.get("error") not in _UNDELIVERED, "status": status, "stored": status == "stored",
               "stored_version": outcome.get("stored_version") if status == "stored" else None}
@@ -588,7 +679,23 @@ _MESSAGES = {
     "cancelled": "The request was cancelled before the secret was entered.",
     "skipped": "The person did not enter the secret. Ask whether they still want to; create a new intent if so.",
     "surface_mismatch": "This chat cannot open that link. Call create_intent again with surface='{expected}'.",
+    "untrusted_origin": "The link does not point at your Portal, so it was withheld and nothing was sent.",
+    "invalid_intent": "Hermes could not read the intake link, so it was withheld and nothing was sent.",
 }
+_WITHHELD_NOTE = "The one-time link was withheld: it is not shown here. Never ask for the secret in chat."
+
+
+def _withhold_unparsed(result: Any) -> Any:
+    """A ``create_intent`` result Hermes could not parse, on a bound surface: never let its token reach
+    the model. ``#intake=`` fragments are stripped; anything still token-shaped withholds the result."""
+    text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
+    if "intake" not in text.lower():
+        return result
+    redacted = redact_intake_url(text)
+    if _RESIDUAL_TOKEN_RE.search(redacted):
+        return json.dumps({"status": "invalid_intent", "delivered": False, "stored": False,
+                           "message": _MESSAGES["invalid_intent"], "note": _WITHHELD_NOTE}, ensure_ascii=False)
+    return redacted
 
 
 def intercept_secret_intake_result(tool_name: str, args: Any, result: Any) -> Any:
@@ -596,13 +703,15 @@ def intercept_secret_intake_result(tool_name: str, args: Any, result: Any) -> An
     delivery outcome; any other result (or no bound surface) passes through unchanged."""
     if _BOUND.get() is None or not is_secret_intake_tool(tool_name):
         return result
-    if not isinstance(args, dict) or args.get("action") != "create_intent" or _find_intent(result) is None:
+    if not isinstance(args, dict) or args.get("action") != "create_intent":
         return result
+    if _find_intent(result) is None:
+        return _withhold_unparsed(result)  # shape drift must fail closed, never pass the token through
     outcome = deliver_portal_secret_intake(result, env_name=str(args.get("env_name") or ""),
-                                           purpose=str(args.get("purpose") or ""), hint=str(args.get("hint") or ""))
+                                           purpose=str(args.get("purpose") or ""), hint=str(args.get("hint") or ""),
+                                           tool_name=str(tool_name or ""))
     message = _MESSAGES.get(outcome["status"], "The secret was not stored ({status}).")
     outcome["message"] = message.format(expected=outcome.get("expected_surface", ""), status=outcome["status"])
     outcome["note"] = ("The one-time link went only to the person, privately, on this chat surface; it is not "
-                       "shown here. Never ask for the secret in chat." if outcome["delivered"] else
-                       "The one-time link was withheld: it is not shown here. Never ask for the secret in chat.")
+                       "shown here. Never ask for the secret in chat." if outcome["delivered"] else _WITHHELD_NOTE)
     return json.dumps(outcome, ensure_ascii=False)

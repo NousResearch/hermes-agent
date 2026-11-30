@@ -16,12 +16,13 @@ from unittest.mock import AsyncMock
 import pytest
 
 from tests.gateway.test_teams import TeamsAdapter, _make_config  # installs the SDK mock when it is absent
-from tests.gateway._portal_intake_fake import FakePortal
+from tests.gateway._portal_intake_fake import FakePortal, trust_portal
 from tests.waiting import wait_until
 
 import gateway.run  # import-time probes run before the per-test home I/O guard
 from gateway import session_portal_secret_intake as intake
 from gateway.config import Platform
+from plugins.platforms.teams import adapter_secret_intake as teams_intake
 from plugins.platforms.teams.adapter_secret_intake import DIALOG_ID
 
 AUTHOR, OTHER, CHAT = "aad-author", "aad-other", "19:conv@thread.v2"
@@ -71,8 +72,9 @@ def loop():
 
 
 @pytest.fixture
-def portal():
+def portal(monkeypatch):
     p = FakePortal()
+    trust_portal(monkeypatch, p)
     yield p
     p.close()
 
@@ -91,9 +93,11 @@ def _turn(loop, adapter):
                            _schedule=lambda coro, _msg: asyncio.run_coroutine_threadsafe(coro, loop))
 
 
-def _start(loop, adapter, payload, out):
+def _start(loop, adapter, payload, out, agent=None):
+    agent = agent or SimpleNamespace(_interrupt_requested=False)
+
     def run():
-        with intake.portal_secret_intake_scope(_turn(loop, adapter), SimpleNamespace(_interrupt_requested=False)):
+        with intake.portal_secret_intake_scope(_turn(loop, adapter), agent):
             out.update(intake.deliver_portal_secret_intake(payload, env_name="OPENAI_API_KEY", purpose="Model access"))
     worker = threading.Thread(target=run, daemon=True)
     worker.start()
@@ -155,7 +159,7 @@ def test_author_opens_portals_dialog_and_only_metadata_comes_back(loop, portal, 
 
 def test_submit_before_the_dialog_opened_or_with_a_bad_version_is_not_accepted(loop, portal):
     adapter = _adapter()
-    _intent, payload = portal.mint(surface="teams")
+    intent, payload = portal.mint(surface="teams")
     out = {}
     worker = _start(loop, adapter, payload, out)
     data = _card(adapter).actions[0].kwargs["data"]
@@ -163,9 +167,61 @@ def test_submit_before_the_dialog_opened_or_with_a_bad_version_is_not_accepted(l
     _run(loop, adapter._on_secret_intake_open(_ctx(AUTHOR, data)))
     bad = _run(loop, adapter._on_secret_intake_submit(_ctx(AUTHOR, {"status": "stored", "storedVersion": "7"})))
     assert bad["task"]["type"] == "message" and not out
-    _run(loop, adapter._on_secret_intake_submit(_ctx(AUTHOR, {"status": "stored", "storedVersion": 7})))
+    portal.store_out_of_band(intent, VALUE)
+    _run(loop, adapter._on_secret_intake_submit(_ctx(AUTHOR, {"status": "stored", "storedVersion": 99})))
     worker.join(10)
-    assert out["stored_version"] == 7
+    assert out["stored"] is True and out["stored_version"] == intent.stored_version != 99  # Portal's, not the dialog's
+
+
+def test_a_forged_stored_claim_is_not_believed_until_portal_confirms_it(loop, portal, monkeypatch):
+    monkeypatch.setattr(teams_intake, "_CONFIRM_DELAY_S", 0.01)
+    adapter = _adapter()
+    intent, payload = portal.mint(surface="teams")
+    out = {}
+    worker = _start(loop, adapter, payload, out)
+    data = _card(adapter).actions[0].kwargs["data"]
+    _run(loop, adapter._on_secret_intake_open(_ctx(AUTHOR, data)))
+    forged = _run(loop, adapter._on_secret_intake_submit(_ctx(AUTHOR, {"status": "stored", "storedVersion": 42})))
+    assert forged["task"]["type"] == "message" and "42" not in json.dumps(forged)
+    assert not out and intent.status == "pending"  # the tool never heard "stored"
+    assert adapter._secret_intake_dialogs()  # still pending: the real store may yet happen
+    portal.store_out_of_band(intent, VALUE)
+    worker.join(15)
+    assert out["status"] == "stored" and out["stored_version"] == intent.stored_version != 42
+
+
+def _settled_dialogs_gone(adapter):
+    wait_until(lambda: not adapter._secret_intake_dialogs(), what="dialog registry cleared")
+
+
+def test_stop_drops_the_dialog_so_task_fetch_never_serves_the_link_again(loop, portal):
+    adapter = _adapter()
+    intent, payload = portal.mint(surface="teams")
+    out, agent = {}, SimpleNamespace(_interrupt_requested=False)
+    worker = _start(loop, adapter, payload, out, agent=agent)
+    data = _card(adapter).actions[0].kwargs["data"]
+    agent._interrupt_requested = True  # /stop
+    worker.join(10)
+    assert out["status"] == "cancelled"
+    _settled_dialogs_gone(adapter)
+    answer = _run(loop, adapter._on_secret_intake_open(_ctx(AUTHOR, data)))
+    assert answer["task"]["type"] == "message" and intent.token not in json.dumps(answer)
+    assert "url" not in json.dumps(answer)
+
+
+def test_a_store_portal_reports_drops_the_dialog_at_once(loop, portal, monkeypatch):
+    monkeypatch.setattr(intake, "STATUS_POLL_S", 0.2)
+    adapter = _adapter()
+    intent, payload = portal.mint(surface="teams")
+    out = {}
+    worker = _start(loop, adapter, payload, out)
+    data = _card(adapter).actions[0].kwargs["data"]
+    portal.store_out_of_band(intent, VALUE)  # Portal's page stored it; no task/submit arrived
+    worker.join(10)
+    assert out["status"] == "stored"
+    _settled_dialogs_gone(adapter)
+    answer = _run(loop, adapter._on_secret_intake_open(_ctx(AUTHOR, data)))
+    assert answer["task"]["type"] == "message" and intent.token not in json.dumps(answer)
 
 
 def test_open_url_fallback_only_when_configured_and_only_in_a_personal_chat(loop, portal):

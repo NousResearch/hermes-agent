@@ -110,9 +110,10 @@ PORTAL_VALUE = 'sk-portal-CANARY-51e0'
 
 
 @pytest.fixture
-def portal():
-    from tests.gateway._portal_intake_fake import FakePortal
+def portal(monkeypatch):
+    from tests.gateway._portal_intake_fake import FakePortal, trust_portal
     p = FakePortal()
+    trust_portal(monkeypatch, p)
     yield p
     p.close()
 

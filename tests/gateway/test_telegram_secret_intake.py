@@ -20,7 +20,7 @@ import gateway.run  # import-time probes run before the per-test home I/O guard
 from gateway import session_portal_secret_intake as intake
 from gateway.config import Platform, PlatformConfig
 from plugins.platforms.telegram.adapter import TelegramAdapter
-from tests.gateway._portal_intake_fake import FakePortal
+from tests.gateway._portal_intake_fake import FakePortal, trust_portal
 from tests.waiting import wait_until
 
 AUTHOR, OTHER, GROUP = 111, 222, -100777
@@ -74,6 +74,7 @@ def loop():
 def portal(monkeypatch):
     monkeypatch.setattr(intake, "STATUS_POLL_S", 0.2)
     p = FakePortal()
+    trust_portal(monkeypatch, p)
     yield p
     p.close()
 

@@ -143,7 +143,11 @@ class TelegramSecretIntakeMixin:
         open_for_intent.remove(card)
         if not open_for_intent:
             cards.pop(card.request.intent_id, None)
-        asyncio.ensure_future(self._close_intake_card(card.chat_id, card.message_id, card.text, card.request))
+        task = asyncio.ensure_future(self._close_intake_card(card.chat_id, card.message_id, card.text, card.request))
+        tasks = getattr(self, "_background_tasks", None)  # tracked: shutdown cancels it, GC cannot drop it
+        if isinstance(tasks, set):
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
 
     async def send_portal_secret_intake(self, chat_id: str, request: Any, *, user_id: str,
                                         finish: Callable[[dict], bool], timeout_s: float,

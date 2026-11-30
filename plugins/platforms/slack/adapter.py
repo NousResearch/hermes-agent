@@ -1659,19 +1659,16 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, SlackSecretIn
         for _action_id in self._CONFIRM_CHOICES:
             self._app.action(_action_id)(self._handle_slash_confirm_action)
         self._app.action("hermes_feedback")(self._handle_feedback_action)
-        # Clarify buttons (tools/clarify_gateway.py); indexed action IDs because
-        # Block Kit requires unique IDs within an actions block.
+        # Clarify buttons (tools/clarify_gateway.py); indexed action IDs: Block Kit IDs are unique per block.
         self._app.action(re.compile(r"^hermes_clarify_choice_\d+$"))(self._handle_clarify_action)
         self._app.action("hermes_clarify_other")(self._handle_clarify_action)
-        # Register Block Kit action handlers for the model picker
-        # (provider/model static_select + Back/Cancel buttons).
+        # Block Kit action handlers for the model picker (provider/model static_select + Back/Cancel buttons).
         for _action_id in _MODEL_PICKER_ACTION_IDS:
             self._app.action(_action_id)(self._handle_model_picker_action)
         self._register_vault_code_handlers(self._app)
         self._register_secret_intake_handlers(self._app)
         self._register_plugin_action_handlers()
-        # ctx.register_platform_handler("slack", ...) factories get the full
-        # AsyncApp surface (event/action/command), wired before Socket Mode starts.
+        # ctx.register_platform_handler("slack", ...) factories get the AsyncApp, wired before Socket Mode starts.
         self._wire_plugin_handlers(self._app)
 
     def _register_plugin_action_handlers(self) -> None:

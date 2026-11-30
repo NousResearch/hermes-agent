@@ -5863,9 +5863,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     async def _handle_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle incoming command messages."""
         msg = self._effective_update_message(update)
-        if not msg or not msg.text:
-            return
-        if not self._should_process_message(msg, is_command=True):
+        if not msg or not msg.text or not self._should_process_message(msg, is_command=True):
             return
         if not self._is_user_authorized_from_message(msg):
             self._log_blocked_user(msg)
@@ -5874,8 +5872,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return
         await self._ensure_forum_commands(msg)
         event = await self._build_triggered_event(msg, update, MessageType.COMMAND)
-        # A >4096-char command paste arrives as a near-limit COMMAND chunk plus TEXT continuations; dispatching
-        # immediately would orphan them. Near-limit commands go through text batching.
+        # A >4096-char command paste arrives as a near-limit COMMAND chunk plus TEXT continuations: batch it, never orphan them.
         if len(event.text or "") >= self._SPLIT_THRESHOLD:
             event._lobby_split_owner = self._root_lobby_key(msg)  # type: ignore[attr-defined]  # admits continuations past ignore_root_dm
             self._enqueue_text_event(event)

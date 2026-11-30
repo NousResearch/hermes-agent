@@ -112,6 +112,12 @@ class FakePortal:
         self._server.server_close()
 
 
+def trust_portal(monkeypatch, portal: FakePortal) -> None:
+    """Make ``portal`` this profile's configured Portal (the operator override), so its links are trusted."""
+    monkeypatch.delenv("NOUS_PORTAL_BASE_URL", raising=False)
+    monkeypatch.setenv("HERMES_PORTAL_BASE_URL", portal.origin)
+
+
 def mcp_result(payload: dict) -> str:
     """How Hermes' MCP layer hands a text-content tool result to the model."""
     return json.dumps({"result": json.dumps(payload)})

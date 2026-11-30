@@ -10,7 +10,10 @@ only the dialog id and an opaque local correlation id, never the link or its ``#
   in the Secrets Plane itself.
 - ``task/submit`` from that dialog: Portal's page submits ONLY ``status`` (``"stored"``), optionally
   ``intentId`` and ``storedVersion``. Any other key is refused unread, so no secret bytes ever cross Bot
-  Framework; the gateway reads the stored version from Portal when the dialog does not send it.
+  Framework. The submit is a client's claim: ``stored`` is reported only once Portal's own status read
+  confirms it (with Portal's version, never the dialog's).
+- ``settle_portal_secret_intake``: when the gateway's wait ends (stored, ``/stop``, timeout ...) the dialog
+  is dropped at once, so a later ``task/fetch`` can never hand out the link again.
 
 ``secret_intake_open_url_fallback: true`` (``platforms.teams.extra``) adds an ``Action.OpenUrl`` button for
 clients without dialog support, only in a personal (1:1) chat: in a group chat every member could open it.
@@ -18,12 +21,15 @@ Portal's origin must be in the Teams app manifest's ``validDomains`` for the dia
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import secrets
 import sys
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
+
+import httpx
 
 from gateway.platforms.base import SendResult
 
@@ -34,6 +40,9 @@ _CORRELATION_KEY = "hermes_secret_intake"
 _SUBMIT_KEYS = frozenset({"status", "intentId", "storedVersion"})
 _TEXT_LIMIT = 300
 _DIALOGS_MAX = 200
+_CONFIRM_ATTEMPTS = 3  # Portal's status read, ~1 s apart, before a dialog's "stored" claim is believed
+_CONFIRM_DELAY_S = 1.0
+_SETTLED = frozenset({"stored", "expired", "failed", "revoked", "already_used"})
 
 
 @dataclass
@@ -121,13 +130,34 @@ class TeamsSecretIntakeMixin:
         if self._secret_intake_open_url_allowed(chat_id):
             actions.append(OpenUrlAction(title=self._t("platform.shared.secret_intake.button"), url=request.url))
         card = AdaptiveCard().with_version("1.4").with_body(body).with_actions(actions)
+        sent = False
         try:
             result = await self._send_card(chat_id, card)
-        except Exception as exc:  # health: allow BLE001 -- any send failure ends the request, never raises
-            dialogs.pop(correlation, None)
+            sent = True
+        except (httpx.HTTPError, OSError, RuntimeError, ValueError) as exc:  # transport / HTTP status / SDK refusal
             logger.warning("[teams] secret intake card failed: %s", type(exc).__name__)
             return SendResult(success=False, error=type(exc).__name__, retryable=True)
+        finally:
+            if not sent:  # no card on screen: nothing may open this dialog
+                dialogs.pop(correlation, None)
         return SendResult(success=True, message_id=getattr(result, "id", None) if result else None)
+
+    async def settle_portal_secret_intake(self, request: Any, outcome: dict) -> None:
+        """The gateway's wait ended (stored, ``/stop``, timeout ...): drop every dialog for this intent now,
+        so ``task/fetch`` can no longer serve the link."""
+        dialogs = self._secret_intake_dialogs()
+        for correlation in [k for k, d in dialogs.items() if d.request.intent_id == request.intent_id]:
+            dialogs.pop(correlation, None)
+
+    async def _portal_confirmed(self, request: Any) -> Optional[dict]:
+        """Portal's settled outcome for ``request`` (a few reads, ~1 s apart), or None while pending."""
+        for attempt in range(_CONFIRM_ATTEMPTS):
+            if attempt:
+                await asyncio.sleep(_CONFIRM_DELAY_S)
+            outcome = await asyncio.to_thread(request.read_status)
+            if outcome and outcome.get("status") in _SETTLED:
+                return outcome
+        return None
 
     def _secret_intake_open_url_allowed(self, chat_id: str) -> bool:
         """The ``Action.OpenUrl`` fallback carries the link itself: only when configured, and only in a
@@ -178,6 +208,14 @@ class TeamsSecretIntakeMixin:
                 version is not None and (not isinstance(version, int) or isinstance(version, bool))):
             logger.warning("[teams] secret intake dialog submitted an unexpected payload; ignored unread")
             return _message(self._t("platform.shared.secret_intake.ended"))
+        confirmed = await self._portal_confirmed(dialog.request)
+        if confirmed is None:
+            # Portal has no store on record (yet): never report one. The gateway keeps polling Portal.
+            logger.warning("[teams] secret intake dialog claimed a store Portal has not confirmed")
+            return _message(self._t("platform.shared.secret_intake.retry"))
         self._secret_intake_dialogs().pop(correlation, None)
-        dialog.finish({"status": "stored", "stored_version": version})
-        return _message(self._t("platform.shared.secret_intake.stored", version=version if version is not None else "?"))
+        dialog.finish(confirmed)
+        if confirmed.get("status") != "stored":
+            return _message(self._t("platform.shared.secret_intake.ended"))
+        stored = confirmed.get("stored_version")
+        return _message(self._t("platform.shared.secret_intake.stored", version=stored if stored is not None else "?"))

@@ -1017,6 +1017,13 @@ before the tool runs and replaces its result with metadata only (intent id, env 
 version). `portal_secret_intake_scope` binds the surface per turn; the wait is 180 s, beats the inactivity
 watchdog every second and ends on `/stop`.
 
+Only a link on a trusted origin is delivered or posted to: the configured Nous Portal
+(`HERMES_PORTAL_BASE_URL` / `NOUS_PORTAL_BASE_URL`, the signed-in account's Portal, else
+`https://portal.nousresearch.com`) and, for `mcp__<server>__secret_intake`, the configured `url` origin of
+that MCP server. Any other host (`https://evil.example/secrets/intake/...`) gets `untrusted_origin` and the
+link is withheld. A `create_intent` result Hermes cannot parse on a bound surface is redacted (or withheld),
+never passed through with its `#intake=` token. `surface_subject` is always the turn's author.
+
 | Surface | Link `surface` | How the author enters the value |
 |---|---|---|
 | Desktop / TUI | `browser` | the masked `secret` server request with `delivery: "portal_intake"`; Hermes posts the answer to Portal, never to `.env` |
@@ -1029,7 +1036,9 @@ timeout_s, metadata=None)`; `request.submit(value)` and `request.read_status()` 
 importing gateway internals. An adapter that also implements `settle_portal_secret_intake(request, outcome)`
 hears the outcome the moment the wait ends (stored, failed, expired, `/stop`, timeout): Telegram edits the
 Mini App card to drop its `web_app` button and show "Stored securely (vN)" and ends a pending `/start`
-handoff; Slack retires its card so a late submit cannot store a value nobody is waiting for. Teams needs Portal's origin in the app manifest's `validDomains`;
+handoff; Slack retires its card so a late submit cannot store a value nobody is waiting for; Teams drops the
+dialog so `task/fetch` cannot serve the link again. A Teams `task/submit` claiming `stored` is reported only
+once Portal's status read confirms it. Teams needs Portal's origin in the app manifest's `validDomains`;
 `platforms.teams.extra.secret_intake_open_url_fallback: true` adds an `Action.OpenUrl` button in personal
 chats only. Surfaces without the method (and the classic CLI) leave the tool result unchanged.
 

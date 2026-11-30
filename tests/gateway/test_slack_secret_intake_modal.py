@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from tests.gateway.test_slack_clarify_buttons import _attach_auth_runner, _make_adapter
-from tests.gateway._portal_intake_fake import FakePortal, mcp_result
+from tests.gateway._portal_intake_fake import FakePortal, mcp_result, trust_portal
 from tests.waiting import wait_until
 
 import gateway.run  # import-time probes run before the per-test home I/O guard
@@ -38,8 +38,9 @@ def loop():
 
 
 @pytest.fixture
-def portal():
+def portal(monkeypatch):
     p = FakePortal()
+    trust_portal(monkeypatch, p)
     yield p
     p.close()
 

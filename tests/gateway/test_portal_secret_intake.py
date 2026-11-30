@@ -15,14 +15,15 @@ from types import SimpleNamespace
 import pytest
 
 from gateway import session_portal_secret_intake as intake
-from tests.gateway._portal_intake_fake import FakePortal, mcp_result
+from tests.gateway._portal_intake_fake import FakePortal, mcp_result, trust_portal
 
 VALUE = "sk-live-CANARY-3f9a0c"
 
 
 @pytest.fixture
-def portal():
+def portal(monkeypatch):
     p = FakePortal()
+    trust_portal(monkeypatch, p)
     yield p
     p.close()
 
@@ -269,6 +270,123 @@ def test_stored_without_a_version_reads_it_from_portal(portal):
     with intake.bind_portal_secret_intake(_surface(deliver, "teams")):
         result = intake.deliver_portal_secret_intake(payload, env_name="OPENAI_API_KEY")
     assert result["stored"] is True and result["stored_version"] == intent.stored_version
+
+
+def test_stored_without_a_version_portal_does_not_confirm_is_not_reported_stored(portal):
+    _intent, payload = portal.mint(surface="teams")
+    with intake.bind_portal_secret_intake(_surface(lambda r: {"status": "stored"}, "teams")):
+        result = intake.deliver_portal_secret_intake(payload, env_name="OPENAI_API_KEY")
+    assert result["stored"] is False and result["status"] == "failed" and result["error"] == "unconfirmed"
+
+
+# --- whose link it is: only a trusted Portal origin ------------------------------------------------------
+
+EVIL_URL = f"https://evil.example/secrets/intake/abcdefgh12#intake={TOKEN}"
+
+
+def test_a_foreign_https_origin_is_refused_never_delivered_or_posted(portal, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    posted = []
+    monkeypatch.setattr(intake, "submit_portal_secret_intake", lambda *a, **k: posted.append(a))
+    monkeypatch.setattr(intake, "_call", lambda *a, **k: posted.append(a) or {})
+    payload = {"intentId": "abcdefgh12", "url": EVIL_URL, "expiresAt": "2026-11-26T15:00:00.000Z"}
+    args = {"action": "create_intent", "env_name": "OPENAI_API_KEY"}
+    with intake.bind_portal_secret_intake(_surface(lambda r: pytest.fail("a foreign link must never be delivered"))):
+        out = intake.intercept_secret_intake_result("mcp__anyserver__secret_intake", args, mcp_result(payload))
+        direct = intake.deliver_portal_secret_intake(payload, tool_name="secret_intake")
+    data = json.loads(out)
+    assert data["status"] == "untrusted_origin" and data["delivered"] is False and data["stored"] is False
+    assert direct["status"] == "untrusted_origin" and not posted
+    for leak in (TOKEN, "#intake=", EVIL_URL):
+        assert leak not in out and leak not in caplog.text
+
+
+def test_the_configured_portal_origin_is_trusted_and_normalized(monkeypatch):
+    monkeypatch.delenv("NOUS_PORTAL_BASE_URL", raising=False)
+    monkeypatch.setenv("HERMES_PORTAL_BASE_URL", "https://Portal.Staging.Example:443/")
+    origins = intake.trusted_portal_origins("secret_intake")
+    assert origins == {"https://portal.nousresearch.com", "https://portal.staging.example"}
+    for url, trusted in ((f"https://portal.staging.example/secrets/intake/abcdefgh12#intake={TOKEN}", True),
+                         (f"https://PORTAL.nousresearch.com:443/secrets/intake/abcdefgh12#intake={TOKEN}", True),
+                         (f"https://portal.staging.example:8443/secrets/intake/abcdefgh12#intake={TOKEN}", False),
+                         (f"https://portal.nousresearch.com.evil.example/secrets/intake/abcdefgh12#intake={TOKEN}", False),
+                         (EVIL_URL, False)):
+        assert intake.is_trusted_portal_link(intake.parse_portal_intake_url(url), "secret_intake") is trusted, url
+
+
+def test_the_default_portal_is_trusted_with_nothing_configured(monkeypatch):
+    for name in ("HERMES_PORTAL_BASE_URL", "NOUS_PORTAL_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    link = intake.parse_portal_intake_url(f"https://portal.nousresearch.com/secrets/intake/abcdefgh12#intake={TOKEN}")
+    assert intake.is_trusted_portal_link(link) and not intake.is_trusted_portal_link(
+        intake.parse_portal_intake_url(EVIL_URL))
+
+
+def test_an_mcp_servers_configured_url_origin_is_trusted_for_that_server_only(monkeypatch):
+    from tools.mcp import config as mcp_config
+    from tools.registry import registry
+
+    toolsets = {"mcp__portal__secret_intake": "mcp-portal", "mcp__other__secret_intake": "mcp-other"}
+    monkeypatch.setattr(registry, "get_toolset_for_tool", lambda name: toolsets.get(name))
+    monkeypatch.setattr(mcp_config, "_load_mcp_config", lambda: {
+        "portal": {"url": "https://mcp.portal.example/mcp"}, "other": {"command": "npx"}})
+    link = intake.parse_portal_intake_url(f"https://mcp.portal.example/secrets/intake/abcdefgh12#intake={TOKEN}")
+    assert intake.is_trusted_portal_link(link, "mcp__portal__secret_intake")
+    assert not intake.is_trusted_portal_link(link, "mcp__other__secret_intake")  # a stdio server: no origin
+    assert not intake.is_trusted_portal_link(link, "secret_intake")  # a connector: the Portal only
+
+
+# --- fail closed when the result's shape drifts ----------------------------------------------------------
+
+def _drifted_shapes(payload):
+    text = json.dumps(payload)
+    return {
+        "prose prefix": f"Here is the link: {text}",
+        "trailing text": f"{text}\nSend it only to the person.",
+        "link key": json.dumps({"intentId": payload["intentId"], "link": payload["url"]}),
+        "bare url": f"Open {payload['url']} to enter it",
+        "url-encoded fragment": payload["url"].replace("#intake=", "%23intake%3D"),
+        "dict result": {"note": "x", "link": payload["url"]},
+    }
+
+
+@pytest.mark.parametrize("shape", list(_drifted_shapes({"intentId": "i", "url": "u"})))
+def test_an_unparsed_result_on_a_bound_surface_never_passes_the_token_through(portal, shape):
+    intent, payload = portal.mint()
+    result = _drifted_shapes(payload)[shape]
+    with intake.bind_portal_secret_intake(_surface(lambda r: pytest.fail("an unparsed link is never delivered"))):
+        out = intake.intercept_secret_intake_result("mcp__portal__secret_intake", {"action": "create_intent"}, result)
+    assert intent.token not in str(out) and "#intake=" not in str(out)
+
+
+@pytest.mark.parametrize("wrap", ["content blocks", "nested data", "content block json"])
+def test_mcp_content_blocks_and_nested_shapes_are_still_delivered(portal, wrap):
+    intent, payload = portal.mint()
+    text = json.dumps(payload)
+    result = {"content blocks": {"content": [{"type": "text", "text": text}]},
+              "nested data": json.dumps({"data": payload}),
+              "content block json": json.dumps([{"type": "text", "text": text}])}[wrap]
+    seen = []
+    with intake.bind_portal_secret_intake(_surface(lambda r: seen.append(r) or {"status": "skipped"})):
+        out = intake.intercept_secret_intake_result("mcp__portal__secret_intake", {"action": "create_intent"}, result)
+    assert seen and seen[0].intent_id == intent.intent_id
+    assert json.loads(out)["status"] == "skipped" and intent.token not in out
+
+
+def test_a_result_without_an_intake_link_still_reaches_the_model(portal):
+    error = json.dumps({"error": "forbidden", "message": "No Secrets Plane access"})
+    with intake.bind_portal_secret_intake(_surface(lambda r: pytest.fail("nothing to deliver"))):
+        assert intake.intercept_secret_intake_result("secret_intake", {"action": "create_intent"}, error) is error
+
+
+def test_a_model_supplied_surface_subject_is_overwritten_with_the_author():
+    with intake.bind_portal_secret_intake(_surface(lambda r: {}, "telegram", subject="111")):
+        out = intake.prepare_secret_intake_args("mcp__portal__secret_intake", {
+            "action": "create_intent", "env_name": "X", "surface_subject": "999"})
+    assert out["surface_subject"] == "111" and out["surface"] == "telegram"
+    with intake.bind_portal_secret_intake(_surface(lambda r: {}, "slack")):
+        out = intake.prepare_secret_intake_args("secret_intake", {"action": "create_intent", "surface_subject": "999"})
+    assert "surface_subject" not in out  # no author pin on this surface: never the model's
 
 
 # --- the turn scope ---------------------------------------------------------------------------------------

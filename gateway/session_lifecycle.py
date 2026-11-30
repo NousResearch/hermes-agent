@@ -173,9 +173,9 @@ class SessionLifecycleMixin:
 
     def _update_entry_metadata(self, session_key: str, mutate) -> bool:
         """``_update_entry`` that saves only the key's current row after releasing ``_lock``, as
-        ``update_session`` does (a full rewrite only as fallback): the sessions.json mirror catches up
-        on the next full save. True once *mutate* applied, even if a reset replaced the entry before
-        the save (the replacement is what gets saved)."""
+        ``update_session`` does (a full rewrite only as fallback), so this save does not refresh the
+        sessions.json mirror. A failed save raises. If a reset replaced the entry before the save,
+        the replacement's row is saved; if the key is gone, nothing is."""
         with self._lock:
             entry = self._entry_locked(session_key)
             if entry is None or mutate(entry) is False:

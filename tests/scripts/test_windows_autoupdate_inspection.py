@@ -1,0 +1,306 @@
+"""Behavior contracts for Windows MSIX uap13:AutoUpdate inspection in release_artifacts (PR 8a).
+
+Verifies:
+- bundle_carries_sideload_autoupdate() validates exact uap13 XML namespace
+  (http://schemas.microsoft.com/appx/manifest/uap/windows10/13), whitespace-delimited
+  IgnorableNamespaces membership for the bound prefix, exact channel feed URI,
+  expected universal MainBundle/@Uri, identity, publisher, version, architecture,
+  and <UpdateSettings><OnLaunch> inside each single-arch .msixbundle's nested .msix.
+- Wrong XML namespaces, missing or substring-only IgnorableNamespaces tokens (e.g. uap130),
+  wrong MainBundle/@Uri, cross-channel feed URIs, missing OnLaunch, unbound bundles, and
+  corrupt ZIPs fail closed (return False).
+- assemble() records digest-bound windowsAutoUpdate in release-candidates.json when both
+  x64 and arm64 single-arch .msixbundles pass inspection, omits it when either arch fails,
+  and leaves downloads_page labels and stable promotion aliases untouched.
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import zipfile
+from pathlib import Path
+
+UAP13_NS = "http://schemas.microsoft.com/appx/manifest/uap/windows10/13"
+
+
+def _build_nested_arch_bundle(
+    dest: Path,
+    *,
+    identity: str,
+    publisher: str,
+    version: str,
+    arch: str,
+    feed_uri: str | None = None,
+    bundle_uri: str | None = None,
+    include_on_launch: bool = True,
+    uap13_prefix: str = "uap13",
+    uap13_xmlns: str = UAP13_NS,
+    ignorable_namespaces: str | None = "uap5 uap10 desktop4 desktop6 uap13",
+) -> bytes:
+    """Build a realistic single-arch .msixbundle holding a nested ZIP_STORED .msix."""
+    inner_buf = io.BytesIO()
+    with zipfile.ZipFile(inner_buf, "w", compression=zipfile.ZIP_STORED) as msix:
+        ns_decl = f' xmlns:{uap13_prefix}="{uap13_xmlns}"' if feed_uri else ""
+        ign_attr = f' IgnorableNamespaces="{ignorable_namespaces}"' if ignorable_namespaces is not None else ""
+        auto_upd = (
+            f'\n    <{uap13_prefix}:AutoUpdate>\n'
+            f'      <{uap13_prefix}:AppInstaller File="app\\resources\\Update.appinstaller" />\n'
+            f'    </{uap13_prefix}:AutoUpdate>'
+            if feed_uri
+            else ""
+        )
+        msix.writestr(
+            "AppxManifest.xml",
+            f'<?xml version="1.0" encoding="utf-8"?>\n'
+            f'<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"{ns_decl}{ign_attr}>\n'
+            f'  <Identity Name="{identity}" Publisher="{publisher}" Version="{version}" ProcessorArchitecture="{arch}" />\n'
+            f'  <Properties><DisplayName>Hermes</DisplayName>{auto_upd}\n  </Properties>\n'
+            f'</Package>\n',
+        )
+        if feed_uri:
+            on_launch = '<UpdateSettings><OnLaunch HoursBetweenUpdateChecks="12" /></UpdateSettings>' if include_on_launch else ""
+            target_bundle_uri = bundle_uri or f'{feed_uri.rsplit("/", 1)[0]}/HermesBundled-{version}-win.msixbundle'
+            msix.writestr(
+                "app/resources/Update.appinstaller",
+                f'<?xml version="1.0" encoding="utf-8"?>\n'
+                f'<AppInstaller xmlns="http://schemas.microsoft.com/appx/appinstaller/2017/2" Uri="{feed_uri}" Version="{version}">\n'
+                f'  <MainBundle Name="{identity}" Publisher="{publisher}" Version="{version}" Uri="{target_bundle_uri}" />\n'
+                f'  {on_launch}\n'
+                f'</AppInstaller>\n',
+            )
+
+    bundle_manifest = (
+        f'<Bundle><Identity Name="{identity}" Publisher="{publisher}" Version="{version}"/>'
+        f'<Packages><Package Type="application" Architecture="{arch}" FileName="HermesBundled-win-{arch}.msix"/></Packages></Bundle>'
+    )
+    with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_STORED) as bundle:
+        bundle.writestr("AppxMetadata/AppxBundleManifest.xml", bundle_manifest)
+        bundle.writestr(f"HermesBundled-win-{arch}.msix", inner_buf.getvalue())
+    return dest.read_bytes()
+
+
+def test_bundle_carries_sideload_autoupdate_strict_namespace_ignorable_and_uri_checks(tmp_path: Path):
+    from scripts.bundles.release_artifacts import bundle_carries_sideload_autoupdate
+
+    stable_feed = "https://cdn.example/releases/win32/stable/stable.appinstaller"
+    stable_bundle_uri = "https://cdn.example/releases/tag/rc.1-v1.2.4/HermesBundled-2026.7988.2224.0-win.msixbundle"
+    canary_feed = "https://cdn.example/releases/win32/canary/canary.appinstaller"
+    canary_bundle_uri = "https://cdn.example/releases/win32/canary/HermesBundled-26.1130.14.414-win.msixbundle"
+    common = dict(
+        identity="NousResearch.HermesBundled",
+        publisher="CN=Test",
+        version="2026.7988.2224.0",
+        arch="x64",
+    )
+    check_kwargs = dict(
+        expected_feed_uri=stable_feed,
+        expected_bundle_uri=stable_bundle_uri,
+        expected_identity=common["identity"],
+        expected_publisher=common["publisher"],
+        expected_version=common["version"],
+        expected_arch="x64",
+    )
+
+    # Valid stable bundle (default prefix uap13) passes.
+    good = tmp_path / "good-stable-x64.msixbundle"
+    _build_nested_arch_bundle(good, **common, feed_uri=stable_feed, bundle_uri=stable_bundle_uri)
+    assert bundle_carries_sideload_autoupdate(good, **check_kwargs) is True
+
+    # Valid bundle using an alternate XML prefix bound to the exact uap13 namespace & listed in IgnorableNamespaces passes.
+    alt_prefix = tmp_path / "alt-prefix.msixbundle"
+    _build_nested_arch_bundle(
+        alt_prefix,
+        **common,
+        feed_uri=stable_feed,
+        bundle_uri=stable_bundle_uri,
+        uap13_prefix="au13",
+        ignorable_namespaces="uap5 au13",
+    )
+    assert bundle_carries_sideload_autoupdate(alt_prefix, **check_kwargs) is True
+
+    # Valid canary bundle passes against canary feed + canary MainBundle/@Uri.
+    good_canary = tmp_path / "good-canary-arm64.msixbundle"
+    _build_nested_arch_bundle(
+        good_canary,
+        identity="NousResearch.HermesBundledCanary",
+        publisher="CN=Test",
+        version="26.1130.14.414",
+        arch="arm64",
+        feed_uri=canary_feed,
+        bundle_uri=canary_bundle_uri,
+    )
+    assert bundle_carries_sideload_autoupdate(
+        good_canary,
+        expected_feed_uri=canary_feed,
+        expected_bundle_uri=canary_bundle_uri,
+        expected_identity="NousResearch.HermesBundledCanary",
+        expected_publisher="CN=Test",
+        expected_version="26.1130.14.414",
+        expected_arch="arm64",
+    ) is True
+
+    # Wrong XML namespace on AutoUpdate/AppInstaller MUST be rejected.
+    wrong_ns = tmp_path / "wrong-ns.msixbundle"
+    _build_nested_arch_bundle(
+        wrong_ns,
+        **common,
+        feed_uri=stable_feed,
+        bundle_uri=stable_bundle_uri,
+        uap13_xmlns="http://schemas.microsoft.com/appx/manifest/uap/windows10/12",
+    )
+    assert bundle_carries_sideload_autoupdate(wrong_ns, **check_kwargs) is False
+
+    # Missing IgnorableNamespaces token (or substring-only decoy like uap130) MUST be rejected.
+    missing_ign = tmp_path / "missing-ignorable.msixbundle"
+    _build_nested_arch_bundle(
+        missing_ign,
+        **common,
+        feed_uri=stable_feed,
+        bundle_uri=stable_bundle_uri,
+        ignorable_namespaces="uap5 uap10 desktop4 desktop6",
+    )
+    assert bundle_carries_sideload_autoupdate(missing_ign, **check_kwargs) is False
+
+    decoy_ign = tmp_path / "decoy-ignorable.msixbundle"
+    _build_nested_arch_bundle(
+        decoy_ign,
+        **common,
+        feed_uri=stable_feed,
+        bundle_uri=stable_bundle_uri,
+        ignorable_namespaces="uap5 uap130",
+    )
+    assert bundle_carries_sideload_autoupdate(decoy_ign, **check_kwargs) is False
+
+    # Wrong MainBundle/@Uri (e.g. canary path inside stable) MUST be rejected.
+    wrong_bundle_uri = tmp_path / "wrong-bundle-uri.msixbundle"
+    _build_nested_arch_bundle(
+        wrong_bundle_uri,
+        **common,
+        feed_uri=stable_feed,
+        bundle_uri="https://cdn.example/releases/win32/canary/HermesBundled-2026.7988.2224.0-win.msixbundle",
+    )
+    assert bundle_carries_sideload_autoupdate(wrong_bundle_uri, **check_kwargs) is False
+
+    # Cross-channel feed URI, missing OnLaunch, unbound bundle, and corrupt ZIP fail closed.
+    wrong_feed = tmp_path / "wrong-feed.msixbundle"
+    _build_nested_arch_bundle(wrong_feed, **common, feed_uri=canary_feed, bundle_uri=stable_bundle_uri)
+    assert bundle_carries_sideload_autoupdate(wrong_feed, **check_kwargs) is False
+
+    no_onlaunch = tmp_path / "no-onlaunch.msixbundle"
+    _build_nested_arch_bundle(no_onlaunch, **common, feed_uri=stable_feed, bundle_uri=stable_bundle_uri, include_on_launch=False)
+    assert bundle_carries_sideload_autoupdate(no_onlaunch, **check_kwargs) is False
+
+    unbound = tmp_path / "unbound.msixbundle"
+    _build_nested_arch_bundle(unbound, **common, feed_uri=None)
+    assert bundle_carries_sideload_autoupdate(unbound, **check_kwargs) is False
+
+    corrupt = tmp_path / "corrupt.msixbundle"
+    corrupt.write_bytes(b"not-a-zip")
+    assert bundle_carries_sideload_autoupdate(corrupt, **check_kwargs) is False
+
+
+def test_assemble_records_windows_autoupdate_only_when_both_arches_pass_without_flipping_downloads(
+    tmp_path: Path, monkeypatch,
+):
+    from scripts.bundles import release_artifacts as artifacts
+    from scripts.releases import downloads_page, handoff, r2
+
+    uploaded: list[tuple[str, str]] = []
+    monkeypatch.setattr(r2, "put", lambda *, tag, key, file, **kwargs: uploaded.append((tag, key)))
+
+    tag = "v1.2.4"
+    archive = "rc.1-v1.2.4"
+    commit = "a" * 40
+    public_base = "https://cdn.example"
+    win_ver = "2026.7937.1200.0"
+    identity = "NousResearch.HermesBundled"
+    publisher = "CN=Test"
+    universal_name = f"HermesBundled-{win_ver}-win.msixbundle"
+    feed_uri = f"{public_base}/releases/win32/stable/stable.appinstaller"
+    bundle_uri = f"{public_base}/releases/tag/{archive}/{universal_name}"
+
+    def _run_assemble(case_dir: Path, *, arm64_bound: bool) -> dict:
+        case_dir.mkdir(parents=True, exist_ok=True)
+        win_files: list[dict] = []
+        uni = case_dir / universal_name
+        uni.write_bytes(b"universal-placeholder")
+        win_files.append({"path": universal_name, "size": uni.stat().st_size, "sha256": hashlib.sha256(uni.read_bytes()).hexdigest()})
+
+        for arch in ("x64", "arm64"):
+            fname = f"HermesBundled-1.2.4-win-{arch}.msixbundle"
+            raw = _build_nested_arch_bundle(
+                case_dir / fname,
+                identity=identity,
+                publisher=publisher,
+                version=win_ver,
+                arch=arch,
+                feed_uri=feed_uri if (arch == "x64" or arm64_bound) else None,
+                bundle_uri=bundle_uri,
+            )
+            win_files.append({"path": fname, "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()})
+
+            meta_name = f"metadata-windows-{arch}.json"
+            meta_bytes = json.dumps({
+                "platform": "windows",
+                "arch": arch,
+                "tag": tag,
+                "commit": commit,
+                "identity": identity,
+                "publisher": publisher,
+                "version": win_ver,
+                "executableVersion": win_ver,
+                "applicationId": "HermesAgent",
+                "filename": universal_name,
+            }).encode("utf-8")
+            (case_dir / meta_name).write_bytes(meta_bytes)
+            leg_receipt = {
+                "schema": 1,
+                "tag": archive,
+                "commit": commit,
+                "name": f"win32-{arch}",
+                "files": [{"path": meta_name, "size": len(meta_bytes), "sha256": hashlib.sha256(meta_bytes).hexdigest()}],
+            }
+            (case_dir / handoff.receipt_name(f"win32-{arch}")).write_text(json.dumps(leg_receipt), encoding="utf-8")
+
+        uni_receipt = {
+            "schema": 1,
+            "tag": archive,
+            "commit": commit,
+            "name": "windows-universal",
+            "files": win_files,
+        }
+        (case_dir / handoff.receipt_name("windows-universal")).write_text(json.dumps(uni_receipt), encoding="utf-8")
+        return artifacts.assemble(
+            case_dir,
+            tag,
+            commit,
+            public_base,
+            case_dir / "release-candidates.json",
+            smoke_results={
+                "smoke-darwin-arm64": {"result": "skipped"},
+                "smoke-win32-x64": {"result": "success"},
+                "smoke-win32-arm64": {"result": "success"},
+            },
+            release_epoch=1795800000,
+            archive=archive,
+            lanes=("windows",),
+        )
+
+    # Both arches bound -> windowsAutoUpdate records exact per-arch digests, while downloads_page keeps manual label.
+    manifest_bound = _run_assemble(tmp_path / "both-bound", arm64_bound=True)
+    by_name = {item["path"]: item for item in manifest_bound["files"]}
+    assert manifest_bound["windowsAutoUpdate"] == {
+        "channel": "stable",
+        "version": win_ver,
+        "digests": {
+            "x64": by_name["HermesBundled-1.2.4-win-x64.msixbundle"]["sha256"],
+            "arm64": by_name["HermesBundled-1.2.4-win-arm64.msixbundle"]["sha256"],
+        },
+    }
+    rendered = downloads_page.render_channel_page_from_manifest(manifest_bound, public_base)
+    assert "MSIXBUNDLE (manual install and updates)" in rendered
+
+    # Missing binding on arm64 -> windowsAutoUpdate omitted completely (all-or-nothing).
+    manifest_partial = _run_assemble(tmp_path / "arm64-unbound", arm64_bound=False)
+    assert "windowsAutoUpdate" not in manifest_partial

@@ -1880,27 +1880,15 @@ def _start_usage_ticker(sid: str, agent, interval: float = 1.0) -> tuple[threadi
 # ── Methods: tools & system ──────────────────────────────────────────
 
 
-def _session_process_keys(session: dict) -> frozenset:
-    """The registry ``session_key`` values this session's processes carry: its key plus the stored ids it
-    continues by compression (a rotation re-anchors ``session_key`` on the continuation, while a process
-    keeps the id it was spawned under), the lineage the owner's ``process.list`` follows too."""
-    key = str(session.get("session_key") or "")
-    live = _live_session_agent_db(session)
-    if live is None:
-        return frozenset({key})
-    from gateway.session_ancillary import _compression_lineage
-    return _compression_lineage(live[2], key) | {key}
-
-
 def _session_processes(session: dict) -> list:
     """Background processes owned by this session (registry session_key in its compression lineage)."""
-    # Drain completion notifications that arrived during this turn. The background poller handles
-    # between-turn delivery; this is the safety net for events that arrived mid-turn. Ownership filter
-    # (#42674, #35652): a turn finishing in session B must not consume an event that belongs to session A.
-    # The registry requeues every addressed event this session cannot positively claim; the poller then
-    # delivers it to a live owner or drops an orphan.
+    # Ownership filter (#42674, #35652): a turn finishing in session B must not consume an event that belongs to
+    # session A. A rotating compression re-anchors session_key on the continuation, while a process keeps the id
+    # it was spawned under, so the key set is the session's lineage (what the owner's process.list follows).
+    from gateway.session_ancillary import _compression_lineage
     from tools.process_registry import process_registry
-    keys = _session_process_keys(session)
+    live, key = _live_session_agent_db(session), str(session.get("session_key") or "")
+    keys = _compression_lineage(live[2] if live else None, key) | {key}
     owned = []
     for entry in process_registry.list_sessions():
         proc = process_registry.get(entry["session_id"])

@@ -234,6 +234,18 @@ def test_a_plugin_is_admitted_by_what_the_package_build_added_whatever_path_the_
     assert _enabled(home) == ["extended"]
 
 
+def test_a_nix_package_owes_no_pm_tools_once_pm_has_installed_one(tmp_path, monkeypatch, isolated_python):
+    """`hermes pm install python` leaves a facts file, as a plugin sync before this fix did (#145208).
+    The tools the package puts on PATH still are not PM's to report, so an extra's install is not
+    stopped at "tools not on PATH" (#161632)."""
+    from pm.install import drift
+    from pm.lock import Facts
+
+    _nix_package(tmp_path, monkeypatch, isolated_python)
+    Facts(paths.facts_path()).record("python", "3.14.0", "python-3.14.0", {}, paths.store_root())
+    assert drift() == {}
+
+
 def test_a_nix_stamp_without_an_import_path_is_a_build_error(tmp_path, monkeypatch):
     from pm import nix_admission
 

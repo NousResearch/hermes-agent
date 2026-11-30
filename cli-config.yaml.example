@@ -1997,6 +1997,12 @@ display:
   # turn start and final answer (mid-turn assistant commentary + a single
   # edit-in-place "⏳ Working — N min" heartbeat). Override under
   # display.platforms.telegram.
+  #
+  # Optional compact tool progress in Telegram private chats:
+  # platforms:
+  #   telegram:
+  #     tool_progress: all
+  #     tool_progress_grouping: compact
 
   # Auto-cleanup of temporary progress bubbles after the final response lands.
   # On platforms that support message deletion (currently Telegram), this

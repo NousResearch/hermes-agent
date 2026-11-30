@@ -209,7 +209,7 @@ _NORMALISERS: dict[str, Any] = {
     "thinking_progress": _norm_bool,
     "cleanup_progress": _norm_cleanup_progress,
     "live_status": _norm_tristate("full", "off", {"full", "verb", "off"}, extra_truthy={"all"}),
-    "tool_progress_grouping": _norm_choice(("accumulate", "separate")),
+    "tool_progress_grouping": _norm_choice(("accumulate", "separate", "compact")),
     "reasoning_style": _norm_choice(("code", "blockquote", "subtext")),
     "tool_preview_length": _norm_int,
 }

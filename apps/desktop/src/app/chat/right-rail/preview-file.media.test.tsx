@@ -1,10 +1,11 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { setSessionOwnerResolver } from '@/api/client'
 import type { PreviewTarget } from '@/store/preview'
 
 import { MediaFilePreview } from './preview-file'
+import { PreviewPane } from './preview-pane'
 
 /**
  * Regression for #audio-preview: a `.wav` selected in the file browser showed
@@ -54,7 +55,7 @@ describe('MediaFilePreview playback', () => {
     })
 
     // A Range-capable stream, never a capped data URL; and no text sniff (that produced the refusal).
-    expect(player.getAttribute('src')).toBe(`hermes-media://stream/${encodeURIComponent(path)}`)
+    expect(player.getAttribute('src')).toContain(`hermes-media://stream/${encodeURIComponent(path)}?`)
     expect(screen.queryByText(/binary file/i)).toBeNull()
     expect(readFileText).not.toHaveBeenCalled()
   })
@@ -70,10 +71,68 @@ describe('MediaFilePreview playback', () => {
       <MediaFilePreview kind="audio" reloadKey={0} sessionId="sess-docker" target={mediaTarget('/workspace/out/take.wav')} />
     )
 
-    await waitFor(() => expect(container.querySelector('audio')?.getAttribute('src')).toBe('hermes-media://ticket/abc'))
+    await waitFor(() => expect(container.querySelector('audio')?.getAttribute('src')).toContain('hermes-media://ticket/abc?'))
     expect(getGatewayFileStreamUrl).toHaveBeenCalledWith(
       expect.objectContaining({ path: '/workspace/out/take.wav', profile: 'coder', sessionId: 'sess-docker' })
     )
     setSessionOwnerResolver(null)
+  })
+
+  it('mints a fresh stream ticket when one expires after the clip loaded', async () => {
+    // Webapp/remote tickets expire: a later seek errors on the old URL. The transcript player
+    // re-resolves and resumes; the rail used to drop to the failure screen instead. The gateway
+    // admits only the exact query a ticket was minted for, so the URL is used untouched.
+    let ticket = 0
+    const getGatewayFileStreamUrl = vi.fn(async () => `https://host/api/files/stream?path=clip.mp4&ticket=t${++ticket}`)
+    window.hermesDesktop = { getGatewayFileStreamUrl } as never
+
+    const { container } = render(
+      <MediaFilePreview kind="video" reloadKey={0} sessionId="sess-remote" target={mediaTarget('/srv/out/clip.mp4', 'video')} />
+    )
+
+    const video = await waitFor(() => {
+      const element = container.querySelector('video')
+
+      expect(element?.getAttribute('src')).toBe('https://host/api/files/stream?path=clip.mp4&ticket=t1')
+
+      return element!
+    })
+
+    fireEvent.loadedMetadata(video)
+    fireEvent.error(video)
+
+    await waitFor(() =>
+      expect(container.querySelector('video')?.getAttribute('src')).toBe(
+        'https://host/api/files/stream?path=clip.mp4&ticket=t2'
+      )
+    )
+    expect(screen.queryByText(/couldn't load/i)).toBeNull()
+  })
+
+  it('reloads the player when the open file is rewritten on disk', async () => {
+    let emitChange: (payload: { id: string; path: string; url: string }) => void = () => {}
+    const target = mediaTarget('/home/me/take.wav')
+    window.hermesDesktop = {
+      onPreviewFileChanged: vi.fn((cb: typeof emitChange) => {
+        emitChange = cb
+
+        return () => {}
+      }),
+      stopPreviewFileWatch: vi.fn(async () => true),
+      watchPreviewFile: vi.fn(async () => ({ id: 'watch-1', path: target.path }))
+    } as never
+
+    const { container } = render(<PreviewPane target={target} />)
+    const source = () => container.querySelector('audio')?.getAttribute('src')
+    await waitFor(() => expect(source()).toBeTruthy())
+    const first = source()
+
+    // Chromium's media cache is keyed by URL, so a new element on the old URL replays the old bytes.
+    act(() => emitChange({ id: 'watch-1', path: target.path!, url: target.url }))
+
+    await waitFor(() => {
+      expect(source()).toBeTruthy()
+      expect(source()).not.toBe(first)
+    })
   })
 })

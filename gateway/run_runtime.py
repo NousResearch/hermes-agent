@@ -346,8 +346,8 @@ def stop_authority_turns(authority, *, in_process=False, reason=None):
         return signalled
     from gateway.run import _AGENT_PENDING_SENTINEL
     from gateway.session_runtime_workers import interrupt_for_stop
-    # Never imported here: a stop must load no module boot did not (STOP_PATH_MODULES), and with
-    # the module unloaded no ManagedWorker exists to find.
+    # Not imported here: a stop must load no module boot did not (STOP_PATH_MODULES), and a
+    # ManagedWorker is only ever constructed after this module was imported.
     managed = sys.modules.get('gateway.session_managed_worker')
     running = getattr(authority.runner, '_running_agents', {})
     for sid, live in list(authority.sessions.items()):

@@ -258,7 +258,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       // points at the apps surface this rail button opens.
       id: 'connections',
       label: connCopy.page.title,
-      icon: 'plug',
+      icon: 'symbol-misc',
       area: 'connections',
       route: CONNECTIONS_ROUTE,
       active: view === 'connections',
@@ -268,7 +268,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
     {
       id: 'capabilities',
       label: t.sidebar.nav.capabilities,
-      icon: 'symbol-misc',
+      icon: 'plug',
       area: 'capabilities',
       route: CAPABILITIES_ROUTE,
       active: view === 'capabilities',

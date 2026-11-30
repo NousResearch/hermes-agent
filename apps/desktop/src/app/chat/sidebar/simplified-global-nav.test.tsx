@@ -69,8 +69,8 @@ it('keeps the six redesign destinations in the LB rail order, each with its own 
     en.simplifiedAgents.library,
     en.cron.title
   ])
-  expect(screen.getByRole('button', { name: CONNECTIONS }).querySelector('.codicon-plug')).toBeTruthy()
-  expect(screen.getByRole('button', { name: en.sidebar.nav.capabilities }).querySelector('.codicon-symbol-misc')).toBeTruthy()
+  expect(screen.getByRole('button', { name: CONNECTIONS }).querySelector('.codicon-symbol-misc')).toBeTruthy()
+  expect(screen.getByRole('button', { name: en.sidebar.nav.capabilities }).querySelector('.codicon-plug')).toBeTruthy()
 })
 
 it.each(['skills', 'plugins'])(

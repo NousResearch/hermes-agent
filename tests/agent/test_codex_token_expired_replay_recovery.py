@@ -44,7 +44,6 @@ class _Agent:
 
     def __init__(self):
         self.refresh_calls = 0
-        self._auth_pool_refresh_counts = {}  # AIAgent always holds the map; __getattr__ would hand back a lambda
 
     def _recover_with_credential_pool(self, **kwargs):
         return False, False

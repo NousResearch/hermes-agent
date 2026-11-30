@@ -387,6 +387,38 @@ async def test_disconnect_cancels_running_bot_task(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_disconnect_detaches_bot_task_that_ignores_cancel(monkeypatch):
+    """#142670: a client.start() task wedged in discord.py's reconnect loop swallows cancel();
+    disconnect() must still return within its bound and close the client."""
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="test-token"))
+    monkeypatch.setattr("gateway.status.acquire_scoped_lock", lambda scope, identity, metadata=None: (True, None))
+    monkeypatch.setattr("gateway.status_scoped_locks.release_scoped_lock", lambda scope, identity: None)
+    release = asyncio.Event()
+
+    async def _wedged_client_start():
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            await release.wait()  # ignores the cancel, like the reporter's ws.receive pstree
+
+    wedged = asyncio.create_task(_wedged_client_start())
+    await asyncio.sleep(0)
+    client = AsyncMock()
+    adapter._bot_task, adapter._client, adapter._running = wedged, client, True
+    adapter._post_connect_task = None
+    adapter._voice_clients = {}
+    teardown = asyncio.ensure_future(adapter.disconnect())
+    try:
+        done, _ = await asyncio.wait({teardown}, timeout=4.0)
+        assert teardown in done, "disconnect() hung on a bot task that ignores cancel()"
+        assert adapter._bot_task is None
+        client.close.assert_awaited_once()  # the orphan's websocket is closed, so it stops delivering
+    finally:
+        release.set()
+        await asyncio.gather(wedged, teardown, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_safe_sync_slash_commands_only_mutates_diffs():
     desired_same = {
         "name": "status",

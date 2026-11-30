@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { queryClient } from '@/lib/query-client'
@@ -27,7 +27,9 @@ beforeEach(() => {
 
 afterEach(() => { cleanup(); queryClient.clear() })
 
-it.each(['never-used', 'signed-out', 'flag-off', 'previously-disabled'])('frozen redesigned stock page: %s', async state => {
+const states = ['never-used', 'signed-out', 'flag-off', 'previously-disabled']
+
+async function frozen(state: string, sourceRail = false) {
   const skills: SkillInfo[] = state === 'previously-disabled'
     ? [{ name: 'Local remainder', description: 'Disabled provider local bytes', category: 'work', enabled: true, provenance: 'agent' }]
     : []
@@ -38,8 +40,20 @@ it.each(['never-used', 'signed-out', 'flag-off', 'previously-disabled'])('frozen
   /></QueryClientProvider>)
 
   await waitFor(() => expect(api).toHaveBeenCalledTimes(1))
+
+  if (sourceRail) { fireEvent.click(screen.getByRole('button', { name: 'Source' })) }
+
   // React useId values depend only on the suite's mount counter, not page semantics.
   const html = view.container.innerHTML.replace(/_r_[^"\s]*/g, 'REACT_ID')
   expect(html).toMatchSnapshot()
   expect(api.mock.calls.map(([request]) => request)).toEqual([{ path: '/api/skills/hub/official', connectionId: 'local', profile: 'alice', priority: 'foreground' }])
+}
+
+it.each(states)('frozen redesigned stock page: %s', state => frozen(state))
+
+it.each(states)('frozen redesigned stock list: %s', async state => {
+  $catalogCardView.set(false)
+  await frozen(state)
 })
+
+it.each(states)('frozen redesigned stock source rail: %s', state => frozen(state, true))

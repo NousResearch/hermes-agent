@@ -23,7 +23,6 @@ def env(monkeypatch, tmp_path):
 
     def fake_deliver(job, content, *, adapters=None, loop=None, for_failure=False, **_kw):
         sent.append({"job": job["id"], "content": content, "for_failure": for_failure})
-        return None
 
     monkeypatch.setattr(s, "_deliver_result", fake_deliver)
     from cron import delivery_queue, executions

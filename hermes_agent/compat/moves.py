@@ -10,6 +10,9 @@ target by the first key that names it, so the oldest one is listed first.
 
 MOVES: dict[str, str] = {
     "tools.checkpoint_manager": "agent.checkpoints.manager",
+    "tools.mcp_elicitation_form": "tools.mcp.elicitation_form",
+    "tools.mcp_oauth": "tools.mcp.oauth",
+    "tools.mcp_tool_discovery": "tools.mcp.discovery",
     "tools.plugin_guard": "hermes_cli.plugins_install_scan",
     # Folded into session_rules.turns by the storage interface (#149567); the OpenViking and hermes-council pins import it.
     "agent.message_content": "session_rules.turns",

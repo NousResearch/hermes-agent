@@ -160,11 +160,11 @@ _runtime_status_state: Optional[dict[str, Any]] = None
 
 
 def _merge_over_on_disk(path: Path, payload: dict[str, Any]) -> dict[str, Any]:
-    """Lay the canonical snapshot over whatever is on disk right before writing. Out-of-process
-    writers (the migration's compensator clearing multiplex-owned status, container_boot
-    seeding ``desired_state``) stamp this file directly; the gateway's fields win, theirs survive."""
+    """Lay the canonical snapshot over the file right before writing; the gateway's fields win. Out-of-process
+    stamps survive (the migration's compensator; ``desired_state``, never taken from a stale startup copy)."""
     existing = _read_json_file(path)
-    return {**existing, **payload} if isinstance(existing, dict) else payload
+    own = {key: value for key, value in payload.items() if key != "desired_state"}
+    return {**existing, **own} if isinstance(existing, dict) else own
 
 
 _runtime_status_writer: Optional[_RuntimeStatusWriter] = None

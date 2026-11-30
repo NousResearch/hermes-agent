@@ -19,7 +19,12 @@ import hermes_secret_routing as routing
 from plugins.config_backends import remote as remote_pkg
 from tests.waiting import wait_until
 
-from .test_remote_backend import plane
+from .test_remote_backend import plane as _remote_plane
+
+
+@pytest.fixture
+def plane(_remote_plane):  # health: allow F811 -- pytest fixture name doubles as the test parameter, the shape tests/tools uses
+    return _remote_plane
 
 BASE = {"display": {"personality": "concise"},
         "telemetry": {"otlp": {"enabled": True, "endpoint": "https://otel-a.example.com",
@@ -78,6 +83,7 @@ def test_unrelated_change_does_not_restart(plane, restarts):
     (("telemetry", "otlp", "headers_env"), {"Authorization": "OTHER_TOKEN"}),
     (("monitoring", "export", "otlp", "enabled"), True),
     (("monitoring", "export", "otlp", "headers_env"), {"x-api-key": "GW_KEY"}),
+    (("telemetry", "shared_metrics", "enabled"), True),  # the fence is refused while shared metrics run
 ])
 def test_otlp_change_restarts_when_idle(plane, restarts, path, value):
     import copy
@@ -96,6 +102,24 @@ def test_otlp_change_restarts_when_idle(plane, restarts, path, value):
     assert len(reasons) == 1 and section in reasons[0]
     for secret_ish in ("OTHER_TOKEN", "GW_KEY", "otel-b.example.com"):
         assert secret_ish not in reasons[0]
+
+
+def test_shared_metrics_change_without_the_trace_export_does_not_restart(plane, restarts):
+    import copy
+
+    calls, reasons = restarts
+    base = copy.deepcopy(BASE)
+    base["telemetry"]["otlp"]["enabled"] = False
+    plane.upper = base
+    from hermes_cli.config import load_config
+
+    load_config()
+    backend = remote_pkg.get_remote_backend()
+    changed = copy.deepcopy(base)
+    changed["telemetry"]["shared_metrics"] = {"enabled": True}
+    plane.upper = changed
+    backend.poll_all()
+    assert calls == [] and reasons == []  # unconfigured trace export: identical to before
 
 
 def test_removing_the_section_restarts(plane, restarts):

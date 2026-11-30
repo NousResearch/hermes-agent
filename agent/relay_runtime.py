@@ -346,6 +346,11 @@ class _ProcessRelayPluginConfiguration:
         activation = None
         if config_path is None:
             activation = self._initialize_otlp_export(relay)
+        else:
+            from agent import relay_otlp_config
+
+            if warning := relay_otlp_config.explicit_plugins_override_warning():
+                logger.warning("BYO OTel export disabled: %s", warning)
         if activation is None:
             activation = _resolve_plugin_awaitable(relay.plugin.initialize({}, additional_plugins_toml=config_path))
         if activation is None:
@@ -364,18 +369,22 @@ class _ProcessRelayPluginConfiguration:
         relay_otlp_config.set_active(None)
         synthesized = relay_otlp_config.synthesize(relay)
         if synthesized is None:
+            relay_otlp_config.forget_standard_headers(keep_adopted=True)  # no Relay reads a published copy
             return None
         try:
             activation = _resolve_plugin_awaitable(
                 relay.plugin.initialize({}, additional_plugins_toml=synthesized.path))
         except Exception as exc:
+            relay_otlp_config.forget_standard_headers(keep_adopted=True)
             if _is_relay_host_conflict(exc):
                 raise
             logger.warning("BYO OTel export disabled: Relay could not activate telemetry.otlp (%s)", exc)
             return None
         finally:
             synthesized.discard()  # Relay read it during initialize; the activation never re-reads it
-        if activation is not None:
+        if activation is None:
+            relay_otlp_config.forget_standard_headers(keep_adopted=True)
+        else:
             relay_otlp_config.set_active(synthesized.settings)
             logger.info(
                 "BYO OTel export active: Relay traces -> %s (content_mode=%s)",
@@ -435,6 +444,8 @@ class _ProcessRelayPluginConfiguration:
         from agent import relay_otlp_config
 
         relay_otlp_config.set_active(None)
+        # Relay is gone: its HERMES_OTLP_HEADER_<n> copies must not outlive it in os.environ.
+        relay_otlp_config.forget_standard_headers(keep_adopted=True)
         return True
 
 

@@ -106,15 +106,15 @@ def _use_config(monkeypatch, **otlp):
     return cfg
 
 
-def _chat_response(request):
+def _chat_response(request, *, model=MODEL, usage_extra=None):
     assert CANARY in str(request["messages"])  # the provider still gets the real prompt
-    return {"id": "r", "object": "chat.completion", "created": 0, "model": MODEL,
+    return {"id": "r", "object": "chat.completion", "created": 0, "model": model,
             "choices": [{"index": 0, "finish_reason": "stop",
                          "message": {"role": "assistant", "content": f"answer {CANARY}"}}],
-            "usage": {"prompt_tokens": 11, "completion_tokens": 5, "total_tokens": 16}}
+            "usage": {"prompt_tokens": 11, "completion_tokens": 5, "total_tokens": 16, **(usage_extra or {})}}
 
 
-def _run_turn(*, approval: bool = False) -> dict:
+def _run_turn(*, approval: bool = False, model: str = MODEL, llm_metadata=None, usage_extra=None) -> dict:
     """One real Hermes Relay turn; returns what the LLM and tool callbacks observed."""
     from agent import relay_llm, relay_runtime, relay_tools
     from hermes_cli.lifecycle import invoke_hook
@@ -126,9 +126,10 @@ def _run_turn(*, approval: bool = False) -> dict:
     turn = coordinator.begin_turn(lease, turn_id="turn-1", task_id="task-1")
     try:
         seen["llm"] = relay_llm.execute(
-            {"model": MODEL, "messages": [{"role": "user", "content": f"secret prompt {CANARY}"}]},
-            _chat_response, name="openai.chat_completions", model_name=MODEL, session_id=SESSION_ID,
-            metadata={"api_mode": "chat_completions", "api_request_id": f"req-{CANARY}"},
+            {"model": model, "messages": [{"role": "user", "content": f"secret prompt {CANARY}"}]},
+            lambda request: _chat_response(request, model=model, usage_extra=usage_extra),
+            name="openai.chat_completions", model_name=model, session_id=SESSION_ID,
+            metadata={"api_mode": "chat_completions", "api_request_id": f"req-{CANARY}", **(llm_metadata or {})},
         )
 
         def tool(args):
@@ -241,8 +242,8 @@ def test_plaintext_remote_endpoint_is_refused_and_relay_runs_without_it(relay_en
     assert relay_otlp_config.active_settings() is None
 
 
-def test_explicit_plugins_toml_wins(relay_env, collector, monkeypatch, tmp_path):
-    from agent import relay_runtime
+def test_explicit_plugins_toml_wins(relay_env, collector, monkeypatch, tmp_path, caplog):
+    from agent import relay_otlp_config, relay_runtime
 
     explicit = tmp_path / "explicit.toml"
     explicit.write_text('version = 1\n\n[[components]]\nkind = "observability"\nenabled = true\n\n'
@@ -250,9 +251,13 @@ def test_explicit_plugins_toml_wins(relay_env, collector, monkeypatch, tmp_path)
                         encoding="utf-8")
     monkeypatch.setenv(relay_runtime.RELAY_PLUGINS_CONFIG_ENV, str(explicit))
     _use_config(monkeypatch, endpoint=collector.url)
-    _run_turn()
-    time.sleep(0.5)
+    caplog.set_level("WARNING", logger="agent.relay_runtime")
+    _run_turn()  # its teardown flushes Relay's subscribers: an export would have been delivered by now
     assert collector.requests == []
+    # Never silent: the operator is told the explicit file wins, and the BYO export is not active.
+    assert any(relay_runtime.RELAY_PLUGINS_CONFIG_ENV in r.getMessage() and "telemetry.otlp is ignored" in r.getMessage()
+               for r in caplog.records)
+    assert relay_otlp_config.active_settings() is None
 
 
 def test_synthesized_file_is_removed_after_activation(relay_env, collector, monkeypatch, tmp_path):
@@ -382,3 +387,37 @@ def test_configured_headers_env_wins_over_the_standard_variable(relay_env, colle
     assert seen["plugins_active"] is True  # activated although the standard variable was set
     assert collector.requests and all(h.get("authorization") == TOKEN for _, h, _ in collector.requests)
     assert relay_otlp_config.STANDARD_HEADERS_ENV not in os.environ
+
+
+@pytest.mark.parametrize("stuffed", ["model", "api_mode", "usage_detail_subkey"])
+def test_fence_drops_a_canary_stuffed_in_an_allowlisted_field(relay_env, collector, monkeypatch, stuffed):
+    _use_config(monkeypatch, endpoint=collector.url)
+    kwargs = {"model": {"model": f"test/main-model {CANARY}"},
+              "api_mode": {"llm_metadata": {"api_mode": CANARY}},
+              "usage_detail_subkey": {"usage_extra": {"prompt_tokens_details": {CANARY: 3, "cached_tokens": 2}}}}[stuffed]
+    _run_turn(**kwargs)
+    body = _wait_for(collector, lambda b: b"hermes.turn" in b)
+    assert b"hermes.turn" in body
+    assert CANARY.encode() not in body
+
+
+def test_relay_teardown_withdraws_the_published_header_env_and_a_restart_republishes_it(
+        relay_env, bearer_collector, monkeypatch):
+    from agent import relay_otlp_config, relay_runtime
+
+    monkeypatch.setenv(relay_otlp_config.STANDARD_HEADERS_ENV, STANDARD_VALUE)
+    _use_config(monkeypatch, endpoint=bearer_collector.url, headers_env={})
+    assert relay_runtime.get_runtime()._plugins_active() is True
+    assert os.environ.get("HERMES_OTLP_HEADER_0") == f"Bearer {STANDARD_TOKEN}"  # live: Relay reads it
+    _run_turn()  # ends with Relay teardown
+    assert not [k for k in os.environ if k.startswith(relay_otlp_config.RELAY_HEADER_ENV_PREFIX)]
+    assert relay_otlp_config.STANDARD_HEADERS_ENV not in os.environ
+    # Adopted in memory only: the next Relay activation in this process still authenticates.
+    statuses_before = len(bearer_collector.statuses)
+    seen = _run_turn()
+    assert seen["plugins_active"] is True
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and len(bearer_collector.statuses) == statuses_before:
+        time.sleep(0.05)
+    assert set(bearer_collector.statuses[statuses_before:]) == {200}
+    assert not [k for k in os.environ if k.startswith(relay_otlp_config.RELAY_HEADER_ENV_PREFIX)]

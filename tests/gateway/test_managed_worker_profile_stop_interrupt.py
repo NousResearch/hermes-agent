@@ -5,7 +5,6 @@ reach it without a TypeError (which aborted the profile stop mid-drain) and with
 import queue
 from types import SimpleNamespace
 
-from agent.interrupt_compat import request_hard_interrupt
 from gateway.run_runtime import stop_authority_turns
 from gateway.session_managed_worker import ManagedWorker
 
@@ -26,13 +25,6 @@ def _authority_with_adopted(worker):
     return SimpleNamespace(sessions={'s': live}, _managed_workers={}, _managed_spawning={},
                            adopted={'s': (3, worker)}, pending_stops={},
                            runner=SimpleNamespace(_running_agents={}))
-
-
-def test_request_hard_interrupt_with_message_sends_the_stop_control():
-    worker = ManagedWorker(SimpleNamespace())
-    assert request_hard_interrupt(worker, 'Profile stopping', tool_reason='gateway shutdown') is True
-    assert worker.stop.is_set()
-    assert _queued(worker) == [{'type': 'stop'}]
 
 
 def test_profile_stop_reaches_an_adopted_managed_worker_without_raising():

@@ -340,23 +340,28 @@ def test_unitalk_preview_requires_a_session(client, unitalk):
     assert unitalk == []
 
 
-def test_unitalk_preview_needs_the_convex_url_setting(client, plugin, monkeypatch):
+def test_unitalk_preview_needs_the_knowledge_base_site_url(client, plugin, monkeypatch):
     monkeypatch.setattr(plugin, "_convex_url", lambda: "")
 
     response = client.post(f"{PREFIX}/unitalk/preview", json={"token": "convex-jwt"})
 
     assert response.status_code == 503
+    assert response.json()["detail"] == "KB_CONVEX_SITE_URL is not configured"
     assert response.json()["step"] == "unitalk_config"
 
 
-def test_the_convex_url_comes_from_the_profile_plugin_settings(plugin, tmp_path):
-    (tmp_path / "config.yaml").write_text(
-        "plugins:\n  entries:\n    chat-import:\n      settings:\n        convex_url: ' https://chats.convex.cloud '\n")
-    token = set_hermes_home_override(tmp_path)
-    try:
-        assert plugin._convex_url() == "https://chats.convex.cloud"
-    finally:
-        reset_hermes_home_override(token)
+@pytest.mark.parametrize(
+    ("site_url", "convex_url"),
+    [
+        (" https://posh-shepherd-727.eu-west-1.convex.site/ ", "https://posh-shepherd-727.eu-west-1.convex.cloud"),
+        ("https://chats.convex.cloud", "https://chats.convex.cloud"),
+        ("", ""),
+    ],
+)
+def test_the_convex_url_is_the_knowledge_base_deployment(plugin, monkeypatch, site_url, convex_url):
+    monkeypatch.setenv("KB_CONVEX_SITE_URL", site_url)
+
+    assert plugin._convex_url() == convex_url
 
 
 @pytest.mark.parametrize(

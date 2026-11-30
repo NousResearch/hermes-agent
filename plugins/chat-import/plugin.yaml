@@ -2,8 +2,3 @@ name: chat-import
 version: 0.1.0
 description: "Import chat history from ChatGPT, Claude, Grok and the Unitalk private assistant into Hermes sessions."
 author: Unitalk
-config_schema:
-  convex_url:
-    type: str
-    label: Unitalk Convex URL
-    description: "Convex deployment that holds your Unitalk chats, for example https://<name>.convex.cloud."

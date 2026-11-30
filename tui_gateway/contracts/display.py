@@ -87,6 +87,20 @@ method("display.start", params=ProfileParams, result=DisplayStatus,
        doc="Start this profile's Xvnc + Xfce (idempotent); blocks until the display is published.")
 
 
+class DisplayOpenUrlParams(ProfileParams):
+    url: str
+
+
+class DisplayOpenUrlResult(Result):
+    url: str
+    target_id: str
+    reused: bool
+
+
+method("display.openUrl", params=DisplayOpenUrlParams, result=DisplayOpenUrlResult,
+       doc="Open or reveal a URL in this profile's persistent Screen browser; never replaces an existing tab.")
+
+
 class DisplayStopParams(ProfileParams):
     force: bool | None = None  # stop even while a human holds control
 

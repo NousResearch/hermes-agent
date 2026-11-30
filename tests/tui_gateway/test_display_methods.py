@@ -341,3 +341,41 @@ def test_switch_sandbox_image_decides_only_a_pending_switch(monkeypatch, tmp_pat
     assert decided == [(switch, False)]
     assert resp["result"]["docker_image"] == "nousresearch/hermes-sandbox:desktop"
     assert resp["result"]["running"] is False and "lease" in resp["result"]
+
+
+def test_open_url_runs_in_the_requested_profile_and_reports_a_takeover(tmp_path, monkeypatch, _fresh_lease):
+    """display.openUrl opens the link in the asked-for profile's Screen browser, and a human takeover
+    comes back as the human_has_control code the Desktop shows instead of a generic failure."""
+    from hermes_constants import get_hermes_home
+    from tools.bot_desktop import browser
+    from tui_gateway import server
+
+    home = tmp_path / "profiles" / "secondary"
+    home.mkdir(parents=True)
+    monkeypatch.setattr(server, "_profile_home", lambda name: str(home) if name == "secondary" else None)
+    seen = []
+
+    def open_url(url):
+        seen.append((str(get_hermes_home()), url))
+        return {"url": url, "target_id": "tab-1", "reused": False}
+
+    monkeypatch.setattr(browser, "open_url", open_url)
+    resp = _call(server, "display.openUrl", {"profile": "secondary", "url": "https://example.com/"})
+    assert resp["result"] == {"url": "https://example.com/", "target_id": "tab-1", "reused": False}, resp
+    assert seen == [(str(home), "https://example.com/")]
+
+    def refused(url):
+        raise _fresh_lease.HumanHasControl("a human holds the screen")
+
+    monkeypatch.setattr(browser, "open_url", refused)
+    resp = _call(server, "display.openUrl", {"profile": "secondary", "url": "https://example.com/"})
+    assert resp["error"]["data"]["code"] == "human_has_control", resp
+
+
+def test_open_url_requires_a_url(monkeypatch):
+    from tools.bot_desktop import browser
+    from tui_gateway import server
+
+    monkeypatch.setattr(browser, "open_url", lambda url: pytest.fail("must not open without a url"))
+    resp = _call(server, "display.openUrl", {})
+    assert "error" in resp, resp

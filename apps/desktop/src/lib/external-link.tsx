@@ -5,8 +5,10 @@ import { hostHas } from '@/lib/host-capabilities'
 import { ArrowUpRight } from '@/lib/icons'
 import { IS_MAC } from '@/lib/keybinds/combo'
 import { $alwaysExternalLinks } from '@/store/external-links'
+import type { SessionOwnerRoute } from '@/store/session-request-router'
 
 import { resolveBrandIcon } from './brand-icon'
+import { useLinkOwner } from './link-owner'
 import { cn } from './utils'
 
 const titleCache = new Map<string, string>()
@@ -260,8 +262,22 @@ export function hudForcesNativeLinks(search = typeof window === 'undefined' ? ''
  * no business in the webview and always hands off to the OS. The HUD has no
  * browser pane, so it always takes the OS path. The "Always open links in
  * external browser" setting (`$alwaysExternalLinks`) sends every click there.
+ *
+ * A web page clicked in a REMOTE bot's chat (`owner`) goes to that bot's own
+ * Screen browser instead of the in-app pane, when its host has a Screen
+ * (`plugins/hermes-bots/screen-link.ts`); otherwise it lands in the pane as
+ * before. `isCurrent` says whether that chat is still on screen when the
+ * asynchronous open lands, so a late reply never raises a stale Screen.
  */
-export function openLink(href: string, options: { native?: boolean } = {}): void {
+let linkIntent = 0
+
+export interface OpenLinkOptions {
+  native?: boolean
+  owner?: SessionOwnerRoute | null
+  isCurrent?: () => boolean
+}
+
+export function openLink(href: string, options: OpenLinkOptions = {}): void {
   const target = normalizeExternalUrl(href)
 
   if (!target) {
@@ -281,6 +297,30 @@ export function openLink(href: string, options: { native?: boolean } = {}): void
     return
   }
 
+  const intent = ++linkIntent
+  const owner = options.owner
+  const stillCurrent = () => linkIntent === intent && (options.isCurrent?.() ?? true)
+
+  if (owner?.connectionId && owner.connectionId !== 'local' && owner.mode !== 'local') {
+    const route = { ...owner }
+
+    // Lazy, like the preview store below: the bots plugin is a heavy graph.
+    void import('@/plugins/hermes-bots/screen-link')
+      .then(({ openScreenLink }) => openScreenLink(route, target, stillCurrent))
+      .catch(() => false)
+      .then(opened => {
+        if (!opened && stillCurrent()) {
+          openInAppPreview(target)
+        }
+      })
+
+    return
+  }
+
+  openInAppPreview(target)
+}
+
+function openInAppPreview(target: string): void {
   // Lazy: this module is a leaf every surface imports, and the preview store
   // pulls the layout/session graph behind it. A static edge would make one
   // link helper drag that whole tree into anything that renders a link. The
@@ -329,6 +369,7 @@ export function ExternalLink({
   ...rest
 }: ExternalLinkProps) {
   const target = normalizeExternalUrl(href)
+  const linkOwner = useLinkOwner()
 
   // No menu wiring here: the app context-menu coordinator resolves a
   // right-click on any `a[href]` to the link menu (open in-app / open
@@ -357,7 +398,7 @@ export function ExternalLink({
         }
 
         event.preventDefault()
-        openLink(target, { native: native || wantsNativeBrowser(event.nativeEvent) })
+        openLink(target, { ...linkOwner, native: native || wantsNativeBrowser(event.nativeEvent) })
       }}
       rel="noopener noreferrer"
       target="_blank"

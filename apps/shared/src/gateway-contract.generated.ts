@@ -1443,6 +1443,15 @@ export interface DisplayThumbnailResult {
   data_url?: string | null
   suppressed?: string | null
 }
+export interface DisplayOpenUrlParams {
+  profile?: string | null
+  url: string
+}
+export interface DisplayOpenUrlResult {
+  url: string
+  target_id: string
+  reused: boolean
+}
 export interface DisplayStopParams {
   profile?: string | null
   force?: boolean | null
@@ -6529,6 +6538,8 @@ export interface RpcMethods {
   'display.lease.release': { params: DisplayLeaseReleaseParams; result: DisplayLeaseResult }
   /** Mint a single-use ticket for /api/display/ws and the server-minted viewer id for this connection. */
   'display.observe': { params: DisplayObserveParams; result: DisplayObserveResult }
+  /** Open or reveal a URL in this profile's persistent Screen browser; never replaces an existing tab. */
+  'display.openUrl': { params: DisplayOpenUrlParams; result: DisplayOpenUrlResult }
   /** Start this profile's Xvnc + Xfce (idempotent); blocks until the display is published. */
   'display.start': { params: ProfileParams; result: DisplayStatus }
   /** Runtime + lease snapshot for this profile's screen. */
@@ -7013,6 +7024,7 @@ export const RPC_METHODS = [
   'display.lease.acquire',
   'display.lease.release',
   'display.observe',
+  'display.openUrl',
   'display.start',
   'display.status',
   'display.stop',

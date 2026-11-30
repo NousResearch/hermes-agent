@@ -10,8 +10,11 @@ debugging port and the launcher ATTACHES to it instead of launching.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Optional
 
@@ -106,3 +109,88 @@ def dock_exec_line(exe: str, user_data_dir: str, *, sandbox_bypass: Optional[boo
         quoted = "".join("\\" + ch if ch in '"`$\\' else ch for ch in arg)
         return '"' + quoted.replace("\\", "\\\\") + '"'
     return "Exec=" + " ".join(quote(arg) for arg in dock_argv(exe, user_data_dir, sandbox_bypass=sandbox_bypass))
+
+
+# ── A link the human clicked in this bot's chat ─────────────────────────────────────────────────────
+
+_CDP_RESPONSE_LIMIT = 2 * 1024 * 1024
+
+
+def _screen_cdp_request(port: int, path: str, *, method: str = "GET"):
+    """The profile browser's loopback DevTools HTTP endpoint; never a configured or cloud browser."""
+    request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(request, timeout=5) as response:
+        raw = response.read(_CDP_RESPONSE_LIMIT + 1)
+    if len(raw) > _CDP_RESPONSE_LIMIT:
+        raise RuntimeError("Screen browser returned an oversized DevTools response")
+    # /json/activate answers in plain text on Chromium, unlike /json/list and /json/new.
+    return json.loads(raw) if raw.lstrip().startswith((b"[", b"{")) else {}
+
+
+def ensure_running() -> int:
+    """DevTools port of THE profile browser on this screen: the running one (a dock instance or the agent's
+    shared-profile launch), else one started through the same launcher key the agent uses, so the human's
+    link and the agent's tabs land in one jar."""
+    from tools.browser_launcher import launch_chromium, running_instance
+    from tools.browser_session import _bot_desktop_target
+
+    found = running_instance(str(profile_dir()))
+    if found is not None:
+        return found[0]
+    target = _bot_desktop_target()
+    if target is None:
+        raise RuntimeError("This profile's Screen is not running")
+    launched, err = launch_chromium(target[0], **target[1])
+    if launched is None:
+        raise RuntimeError(err or "The Screen browser could not be started")
+    port = urllib.parse.urlsplit(launched.http_url).port
+    if not port:
+        raise RuntimeError("The Screen browser has no DevTools port")
+    return port
+
+
+def _check_link_url(url: str) -> None:
+    parsed = urllib.parse.urlsplit(url)
+    if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password
+            or any(ch.isspace() or ord(ch) < 32 for ch in url)):
+        raise ValueError("Screen links need an HTTP or HTTPS URL without embedded credentials")
+    _ = parsed.port  # raises on a malformed port before anything starts
+    from tools.browser_url_policy import evaluate_url_safety
+    if (blocked := evaluate_url_safety(url, auto_local=True)) is not None:
+        raise ValueError(blocked.get("error") or "The browser policy blocked this link")
+
+
+def open_url(url: str) -> dict:
+    """Open (or reveal) ``url`` as one tab in this profile's persistent Screen browser.
+
+    Never navigates an existing tab. The lease stays authoritative: refused while a human holds the screen,
+    refused again if a takeover lands mid-way, and the lease is never taken or released here.
+    """
+    from tools.bot_desktop import lease, placement
+
+    admitted = lease.assert_agent_may_act()
+    _check_link_url(url)
+    where = placement.resolve()
+    if where.where != placement.GATEWAY:
+        raise RuntimeError(where.reason or "Opening links in a sandbox Screen browser is not supported")
+    runtime.start()
+    port = ensure_running()
+
+    def still_admitted(when: str) -> None:
+        if lease.get().epoch != admitted.epoch:
+            raise lease.HumanHasControl(f"The Screen lease changed {when}; open the link again after Hand back")
+
+    still_admitted("before the link could open")
+    tabs = _screen_cdp_request(port, "/json/list")
+    existing = next((tab for tab in tabs if isinstance(tab, dict) and tab.get("type") == "page"
+                     and tab.get("url") == url), None) if isinstance(tabs, list) else None
+    still_admitted("before the link could open")  # listing can block; re-check at the mutation boundary
+    if existing:
+        target_id = str(existing["id"])
+        _screen_cdp_request(port, f"/json/activate/{urllib.parse.quote(target_id, safe='')}")
+    else:
+        target = _screen_cdp_request(port, f"/json/new?{urllib.parse.quote(url, safe='')}", method="PUT")
+        target_id = str(target["id"])
+    still_admitted("while the link was opening")
+    return {"url": url, "target_id": target_id, "reused": existing is not None}

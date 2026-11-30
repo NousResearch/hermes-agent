@@ -889,6 +889,24 @@
       }
     },
     {
+      "name": "display.openUrl",
+      "summary": "Open or reveal a URL in this profile's persistent Screen browser; never replaces an existing tab.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/DisplayOpenUrlParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/DisplayOpenUrlResult"
+        }
+      }
+    },
+    {
       "name": "display.start",
       "summary": "Start this profile's Xvnc + Xfce (idempotent); blocks until the display is published.",
       "params": [
@@ -18198,6 +18216,56 @@
           "viewer_id"
         ],
         "title": "DisplayObserveResult",
+        "type": "object"
+      },
+      "DisplayOpenUrlParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "DisplayOpenUrlParams",
+        "type": "object"
+      },
+      "DisplayOpenUrlResult": {
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "target_id": {
+            "title": "Target Id",
+            "type": "string"
+          },
+          "reused": {
+            "title": "Reused",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "url",
+          "target_id",
+          "reused"
+        ],
+        "title": "DisplayOpenUrlResult",
         "type": "object"
       },
       "DisplayStatus": {

@@ -359,7 +359,7 @@ The `schema_version` table stores a single integer. Simple column additions are 
 
 Versions not listed above were declarative column additions handled by `_reconcile_columns()` (version bump only, no data migration).
 
-Because the chain stamps `schema_version` whether or not each best-effort backfill actually ran, those backfills (v16/v18/v20/v25/v33) also record their outcome in `state_meta`: `done`, or `skipped` when a sibling process held the write lock. A `skipped` backfill is retried once in the same open right after its marker write (which waited out the sibling), and on every later open until it lands, even though the version has moved on, so lock contention cannot drop it permanently. A store with no marker follows the version gate alone. See `persistence/sqlite/_data_migrations/markers.py`.
+The chain stamps `schema_version` once, at its end, so the best-effort backfills (v16/v18/v20/v25/v33) swallow only failures this runtime can never get past (such as a SQLite build without JSON1). A lock error from a sibling process holding the write lock propagates instead, and the open's lock-patience loop reruns the chain before the stamp, so contention cannot drop a backfill.
 
 Declarative column adds use `ALTER TABLE ADD COLUMN` wrapped in try/except to handle the column-already-exists case (idempotent). The version number is bumped after each successful migration block.
 

@@ -46,6 +46,7 @@ router = APIRouter(route_class=tracing.TracedRoute)
 _lock = threading.Lock()
 _uploads: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _jobs: dict[str, dict[str, Any]] = {}
+_stopping: set[str] = set()
 
 
 class ImportBody(BaseModel):
@@ -141,15 +142,21 @@ def _run_job(job_id: str, conversations: list[Any]) -> None:
         with _lock:
             job["completedIds"].append(conversation_id)
 
+    def should_stop() -> bool:
+        with _lock:
+            return job_id in _stopping
+
     try:
         db = _open_db()
         try:
-            result = importer.import_conversations(db, conversations, on_progress=on_progress)
+            result = importer.import_conversations(
+                db, conversations, on_progress=on_progress, should_stop=should_stop)
         finally:
             db.close()
+        finished = len(result.imported) + len(result.skipped) + len(result.failed)
         with _lock:
             job.update(
-                status="completed",
+                status="cancelled" if finished < len(conversations) else "completed",
                 imported=result.imported,
                 skipped=result.skipped,
                 failed=result.failed,
@@ -165,6 +172,9 @@ def _run_job(job_id: str, conversations: list[Any]) -> None:
             "provider": job["provider"],
             "message": f"{type(exc).__name__}: {exc}"[:tracing.MESSAGE_LIMIT],
         })
+    finally:
+        with _lock:
+            _stopping.discard(job_id)
 
 
 @router.post("/import")
@@ -200,13 +210,26 @@ async def start_import(body: ImportBody) -> dict[str, Any]:
     return {"jobId": job_id}
 
 
+def _job_snapshot(job_id: str) -> dict[str, Any]:
+    job = _jobs.get(job_id)
+    if job is None:
+        raise ImportFailure(404, "Job not found", tracing.STEP_JOB_LOOKUP)
+    return {**job, "completedIds": list(job["completedIds"])}
+
+
 @router.get("/jobs/{job_id}")
 async def job_status(job_id: str) -> dict[str, Any]:
     with _lock:
-        job = _jobs.get(job_id)
-        if job is None:
-            raise ImportFailure(404, "Job not found", tracing.STEP_JOB_LOOKUP)
-        return {**job, "completedIds": list(job["completedIds"])}
+        return _job_snapshot(job_id)
+
+
+@router.post("/jobs/{job_id}/cancel")
+async def cancel_job(job_id: str) -> dict[str, Any]:
+    with _lock:
+        snapshot = _job_snapshot(job_id)
+        if snapshot["status"] == "importing":
+            _stopping.add(job_id)
+        return snapshot
 
 
 @router.post("/unitalk/sync")

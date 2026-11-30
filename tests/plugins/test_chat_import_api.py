@@ -6,6 +6,7 @@ import io
 import json
 import sqlite3
 import sys
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -228,9 +229,46 @@ def test_job_fails_when_the_database_cannot_open(client, plugin, monkeypatch):
     assert job["error"] == "unable to open database file"
 
 
+def test_cancel_stops_the_import_after_the_current_conversation(client, plugin, monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    real_import = plugin.importer.import_session
+
+    def slow_import(db, session):
+        started.set()
+        release.wait(5)
+        return real_import(db, session)
+
+    monkeypatch.setattr(plugin.importer, "import_session", slow_import)
+    data = _zip({"conversations.json": CLAUDE_EXPORT})
+    upload_id = client.post(f"{PREFIX}/preview", files=[("file", ("claude.zip", data, "application/zip"))]).json()[
+        "uploadId"]
+    job_id = client.post(f"{PREFIX}/import", json={"uploadId": upload_id}).json()["jobId"]
+
+    assert started.wait(5)
+    assert client.post(f"{PREFIX}/jobs/{job_id}/cancel").json()["status"] == "importing"
+    release.set()
+    job = _wait(client, job_id)
+
+    assert job["status"] == "cancelled"
+    assert job["imported"] == ["conv-1"]
+    assert job["total"] == 2
+
+
+def test_cancel_leaves_a_finished_job_alone(client):
+    data = _zip({"conversations.json": CLAUDE_EXPORT})
+    upload_id = client.post(f"{PREFIX}/preview", files=[("file", ("claude.zip", data, "application/zip"))]).json()[
+        "uploadId"]
+    job_id = client.post(f"{PREFIX}/import", json={"uploadId": upload_id}).json()["jobId"]
+    _wait(client, job_id)
+
+    assert client.post(f"{PREFIX}/jobs/{job_id}/cancel").json()["status"] == "completed"
+    assert _wait(client, job_id)["status"] == "completed"
+
+
 def test_unknown_upload_and_job(client):
     assert client.post(f"{PREFIX}/import", json={"uploadId": "missing"}).status_code == 404
     assert client.get(f"{PREFIX}/jobs/missing").status_code == 404
+    assert client.post(f"{PREFIX}/jobs/missing/cancel").status_code == 404
 
 
 def test_unitalk_sync_requires_a_session(client):

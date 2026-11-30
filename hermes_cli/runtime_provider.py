@@ -1364,9 +1364,15 @@ def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested
     ``model`` is the model the caller must send.
     """
     from hermes_cli.auth import AuthError, primary_failure_wording
+    primary_kwargs: dict[str, Any] = {"requested": requested, "target_model": target_model}
+    # Omit absent overrides so the call shape matches a direct resolve_runtime_provider()
+    # call (callers assert on it, and a None explicit_* is indistinguishable from absent).
+    if explicit_base_url is not None:
+        primary_kwargs["explicit_base_url"] = explicit_base_url
+    if explicit_api_key is not None:
+        primary_kwargs["explicit_api_key"] = explicit_api_key
     try:
-        return resolve_runtime_provider(requested=requested, target_model=target_model,
-                                        explicit_base_url=explicit_base_url, explicit_api_key=explicit_api_key), None
+        return resolve_runtime_provider(**primary_kwargs), None
     except AuthError as primary_exc:
         from hermes_cli.fallback_config import effective_runtime_provider, fallback_entry_runtime_kwargs, get_fallback_chain
         for entry in get_fallback_chain(config):

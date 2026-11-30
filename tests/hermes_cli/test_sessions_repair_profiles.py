@@ -310,13 +310,14 @@ def test_legacy_main_rekey_aligns_sessions_receipts_and_routing_atomically(homes
 
 
 def test_rerun_repair_aligns_receipts_an_older_rekey_left_behind(homes):
-    """An older build's ``--legacy-main rekey`` rewrote only ``sessions.session_key``: the row is on
-    ``agent:acme:`` while its receipt still routes ``agent:main:``. Resume reads past that, but a
-    reset or compression rereads the stored receipt, so rerunning the command must align it."""
+    """An older build's ``--legacy-main rekey`` rewrote only ``sessions.session_key`` and
+    ``profile_name``: the row is on ``agent:acme:`` while its origin still says ``default`` and its
+    receipt still routes ``agent:main:``. Resume reads past that, but a reset or compression rereads
+    the stored receipt and the row origin, so rerunning the command must align both."""
     sid, legacy_key, new_key = "old-repaired", "agent:main:local:dm:old-repaired", "agent:acme:local:dm:old-repaired"
     acme = _store(homes["acme"])
     try:
-        _session(acme, sid, new_key, profile="acme", source="local", origin_json=_local_origin(sid, "acme"))
+        _session(acme, sid, new_key, profile="acme", source="local", origin_json=_local_origin(sid))
         acme.state_meta.set(policy_key(sid), _receipt(sid, legacy_key, sid))
     finally:
         acme.close()
@@ -334,6 +335,8 @@ def test_rerun_repair_aligns_receipts_an_older_rekey_left_behind(homes):
         receipt = json.loads(acme.state_meta.get(policy_key(sid)))
         assert (receipt["route"], receipt["entry"]["session_key"]) == (new_key, new_key)
         assert receipt["entry"]["origin"]["profile"] == "acme"
+        row = session_row(acme, sid)
+        assert (row["session_key"], json.loads(row["origin_json"])["profile"]) == (new_key, "acme")
     finally:
         acme.close()
     assert not any(f["kind"] == "stale_receipt" for f in _report()["findings"])
@@ -510,6 +513,32 @@ def test_multiplex_keeps_unscoped_local_routes_in_named_profile_store(homes, mon
         assert acme.routing.load_routing_entries(routing_scope=gw_scope) == {}
         assert root.routing.load_routing_entries(routing_scope="") == {}
         assert set(root.routing.load_routing_entries(routing_scope=gw_scope)) == {ACME_KEY}
+    finally:
+        root.close()
+        acme.close()
+
+
+def test_legacy_main_move_takes_the_unscoped_local_route_with_the_session(homes, monkeypatch):
+    """``--legacy-main move`` hands a leaked default chat back to the default store; its un-scoped
+    local route is the session's own routing entry and must follow it, not stay behind in acme."""
+    monkeypatch.setattr("hermes_cli.sessions_cmd_repair_profiles.default_snapshot", lambda store: "snap")
+    sid, legacy_key = "leaked-local", "agent:main:local:dm:leaked-local"
+    entry = _receipt(sid, legacy_key, sid)
+    acme = _store(homes["acme"])
+    try:
+        _session(acme, sid, legacy_key, profile="default", source="local", origin_json=_local_origin(sid))
+        acme.state_meta.set(policy_key(sid), entry)
+        acme.routing.upsert_routing_entry(legacy_key, json.dumps(json.loads(entry)["entry"]), routing_scope="")
+    finally:
+        acme.close()
+
+    assert _run(apply=True, legacy_main="move") == 0
+
+    root, acme = _store(homes["default"]), _store(homes["acme"])
+    try:
+        assert session_row(acme, sid) is None and session_row(root, sid)["session_key"] == legacy_key
+        assert acme.routing.load_routing_entries(routing_scope="") == {}
+        assert json.loads(root.routing.load_routing_entries(routing_scope="")[legacy_key])["session_id"] == sid
     finally:
         root.close()
         acme.close()

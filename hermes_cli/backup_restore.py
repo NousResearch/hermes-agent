@@ -17,7 +17,7 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Any, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
 # Stale-module bridge: this module binds ``utils.mkstemp_beside`` at import time, so a fresh
 # import in a post-pull updater process (pre-handoff purge keeps root modules cached) dies
@@ -562,6 +562,49 @@ def _count_session_rows(path: Path) -> Optional[tuple[int, int]]:
         return None
     admin = open_store_admin(path)
     return None if isinstance(admin, AdminUnsupported) else admin.session_row_counts()
+
+
+def _count_kanban_rows(path: Path) -> Optional[tuple[int, int]]:
+    """Return ``(tasks, task_events)`` stored in a Kanban database *path*.
+
+    Read-only and best effort. ``None`` keeps the import's existing fail-open
+    behavior for SQLite files whose schema is not a Kanban board.
+    """
+    if not path.is_file():
+        return None
+    try:
+        conn = sqlite3.connect(read_only_db_uri(path), uri=True)  # health: allow HX015 -- read-only row count of a kanban board, never state.db
+    except sqlite3.Error:
+        return None
+    try:
+        tasks = conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+        events = conn.execute("SELECT COUNT(*) FROM task_events").fetchone()[0]
+        return int(tasks), int(events)
+    except (sqlite3.Error, TypeError, ValueError):
+        return None
+    finally:
+        conn.close()
+
+
+def _print_replaced_data_warnings(
+    db_shrunk: list[tuple[str, tuple[int, int], tuple[int, int]]],
+    kanban_shrunk: list[tuple[str, tuple[int, int], tuple[int, int]]],
+    recovery_hint: Callable[[], str],
+) -> None:
+    """Report overwritten session and Kanban history without blocking an older restore."""
+    # The backup predates work that is now overwritten. Say so: the reported
+    # incident was twelve sessions disappearing with nothing logged anywhere
+    # (issue #100960); a Kanban board loses cards the same way (#137157).
+    for rows, title, units in (
+        (db_shrunk, "Session data", ("session(s)", "message(s)")),
+        (kanban_shrunk, "Kanban board data", ("task(s)", "event(s)")),
+    ):
+        if not rows:
+            continue
+        print(f"\n  ⚠ {title} replaced by older backup contents:")
+        for rel, before, after in rows:
+            print(f"    {rel}: {before[0]} {units[0]} / {before[1]} {units[1]} -> {after[0]} / {after[1]}")
+        print(f"    Anything recorded after the backup was taken is not in it. {recovery_hint()}")
 
 
 def _import_db_member(

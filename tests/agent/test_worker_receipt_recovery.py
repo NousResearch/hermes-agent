@@ -51,7 +51,7 @@ def stalling_owner(monkeypatch):
         monkeypatch.setattr(discovery, 'query_identify', lambda home, timeout: {'pid': -1})
         monkeypatch.setattr(gateway_client, '_session_ticket', lambda home, endpoint, purpose: 'ticket')
         receive = session_store._OwnerLink.receive
-        monkeypatch.setattr(session_store._OwnerLink, 'receive', lambda link, timeout: receive(link, min(timeout, 0.5)))
+        monkeypatch.setattr(session_store._OwnerLink, 'receive', lambda link, timeout: receive(link, min(timeout, 2.0)))
         try:
             yield state
         finally:

@@ -46,20 +46,18 @@ registry.register(
 
 ### 发现机制：`discover_builtin_tools()`
 
-当 `model_tools.py` 被导入时，会调用 `tools/registry.py` 中的 `discover_builtin_tools()`。该函数使用 AST 解析扫描所有 `tools/*.py` 文件，找出包含顶层 `registry.register()` 调用的模块，然后导入它们：
+当 `model_tools.py` 被导入时，会调用 `tools/registry.py` 中的 `discover_builtin_tools()`。该函数按顺序导入 `_TOOL_MODULES`（内置工具模块列表）中的每个模块：
 
 ```python
 # tools/registry.py（简化版）
-def discover_builtin_tools(tools_dir=None):
-    tools_path = Path(tools_dir) if tools_dir else Path(__file__).parent
-    for path in sorted(tools_path.glob("*.py")):
-        if path.name in {"__init__.py", "registry.py"}:
-            continue
-        if _module_registers_tools(path):  # AST 检查顶层 registry.register()
-            importlib.import_module(f"tools.{path.stem}")
+_TOOL_MODULES = ("tools.browser_cdp_tool", "tools.clarify_tool", ...)
+
+def discover_builtin_tools():
+    for name in _TOOL_MODULES:
+        importlib.import_module(name)
 ```
 
-这种自动发现机制意味着新工具文件会被自动识别——无需手动维护列表。AST 检查只匹配顶层的 `registry.register()` 调用（不匹配函数内部的调用），因此 `tools/` 中的辅助模块不会被导入。
+启动时不做任何扫描。`scripts/check_tool_discovery.py`（`just check` 的一部分）会解析 `tools/` 下每个受版本控制的文件：如果某个模块在顶层调用了 `registry.register()` 却不在列表中，或者列表中的模块没有注册任何工具，检查就会失败。`tools/` 中的辅助模块不在列表中，也不会被导入。
 
 每次导入都会触发模块的 `registry.register()` 调用。可选工具中的错误（例如图像生成工具缺少 `fal_client`）会被捕获并记录——不会阻止其他工具加载。
 

@@ -291,10 +291,10 @@ registry.register(
 )
 ```
 
-**Conectar a un toolset (requerido):** Las herramientas integradas se auto-descubren: cualquier
-archivo `tools/*.py` que contenga una llamada de nivel superior `registry.register(...)` es
-importado por `discover_builtin_tools()` en `tools/registry.py` cuando `model_tools`
-se carga. **No** hay una lista de importaciones manual en `model_tools.py` que mantener.
+**Listar el módulo y conectarlo a un toolset (ambos requeridos):** Añade el nombre del módulo
+a `_TOOL_MODULES` en `tools/registry.py`. `discover_builtin_tools()` importa exactamente esa
+lista cuando `model_tools` se carga, y `just check` falla cuando un archivo con una llamada de
+nivel superior `registry.register(...)` no está en ella.
 
 Todavía debes añadir el nombre de la herramienta a la lista apropiada en `toolsets.py`
 (por ejemplo `_HERMES_CORE_TOOLS` o un toolset dedicado); de lo contrario la herramienta

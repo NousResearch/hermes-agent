@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urljoin
 
+from hermes_cli.version_info import hermes_user_agent
 from utils import is_truthy_value
 from speech.transcription.audio import _transcode_audio_for_stt
 from speech.transcription.settings import (
@@ -34,7 +35,7 @@ _ASR_TEXT_RE = re.compile(
 
 
 def _has_xai_stt_credentials() -> bool:
-    from tools.xai_http import resolve_xai_http_credentials
+    from hermes_cli.auth_xai import resolve_xai_http_credentials  # health: allow PLC0415 -- call-time import keeps the auth stack off this module's import path
     return bool(resolve_xai_http_credentials().get("api_key"))
 
 
@@ -255,7 +256,7 @@ def _transcribe_xai(
     """Transcribe via xAI ``POST /v1/stt`` (multipart). Supports ITN, diarization, word timestamps."""
     from hermes_cli.config import get_env_value
     from speech.transcription.transcriber import _load_stt_config, _resolve_stt_language
-    from tools.xai_http import resolve_xai_http_credentials
+    from hermes_cli.auth_xai import resolve_xai_http_credentials  # health: allow PLC0415 -- call-time import keeps the auth stack off this module's import path
     if prompt:
         _log_prompt_unsupported("STT provider 'xai'")
     # STT is API-billed: prefer the explicit XAI_API_KEY over the xAI OAuth/Grok-subscription
@@ -281,7 +282,6 @@ def _transcribe_xai(
     language = language or _resolve_stt_language("xai", stt_config) or ""
 
     def _post() -> Any:
-        from tools.xai_http import hermes_xai_user_agent
         # Always name the model: xAI moved the server default from 1.0 to 2.0 mid-September and
         # will retire 1.0, so an omitted field silently changes what Hermes runs.
         resolved_model = normalize_xai_stt_model(model_name)
@@ -295,7 +295,7 @@ def _transcribe_xai(
         data.update({flag: "true" for flag, default in flags if is_truthy_value(xai_config.get(flag, default))})
 
         def _post_transcription(bearer: str, endpoint_base_url: str):
-            headers = {"Authorization": f"Bearer {bearer}", "User-Agent": hermes_xai_user_agent()}
+            headers = {"Authorization": f"Bearer {bearer}", "User-Agent": hermes_user_agent("Hermes-Agent")}
             return _post_audio_multipart(f"{endpoint_base_url}/stt", headers, file_path, data)
 
         response = _post_transcription(api_key, _resolve_base_url(creds))

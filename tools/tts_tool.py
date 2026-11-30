@@ -555,7 +555,7 @@ def _minimax_requirements() -> bool:
 
 def _xai_requirements() -> bool:
     try:
-        from tools.xai_http import resolve_xai_http_credentials
+        from hermes_cli.auth_xai import resolve_xai_http_credentials  # health: allow PLC0415 -- inside the try: an auth failure reads as xAI unavailable
         # Same ordering as _generate_xai_tts / XAIStreamer: an explicit key wins over the
         # subscription OAuth bearer (which 403s on metered /v1/tts) — never touch the OAuth
         # pool for an availability probe when a key is configured. See #87045, #113727.

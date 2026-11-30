@@ -322,19 +322,7 @@ def _build_dynamic_video_schema() -> dict[str, Any]:
         parts.append("- image-to-video only: image_url is REQUIRED")
     elif not can_i2v:
         parts.append("- text-to-video only (no image input)")
-    if provider.name == "xai":
-        parts.append(
-            "- chaining: for edit/extend pass the public HTTPS MP4 in `video` "
-            "or `public_url` from the prior Imagine result (files-cdn). For "
-            "image-to-video / reference-to-video pass public image URLs the "
-            "same way")
-        try:
-            from tools.xai_http import xai_storage_notice_text
-            notice = xai_storage_notice_text("video_gen")
-        except Exception:
-            notice = ""
-        if notice:
-            parts.append(f"- storage: {notice}")
+    parts.extend(f"- {note}" for note in caps.get("description_notes") or ())
     properties: dict[str, Any] = {"prompt": static_props["prompt"]}
     if can_i2v:
         properties["image_url"] = {

@@ -3,7 +3,7 @@
 Text-, image- and reference-to-video through the unified video provider; edit/extend are exposed by
 ``tools.xai_video_tools`` via ``run_xai_video_edit`` / ``run_xai_video_extend``. Auth: xAI Grok OAuth tokens
 (preferred — billed to the user's SuperGrok / X Premium+ subscription) or ``XAI_API_KEY``, both via
-``tools.xai_http.resolve_xai_http_credentials``. With xAI storage enabled the primary ``video`` / ``public_url``
+``hermes_cli.auth_xai.resolve_xai_http_credentials``. With xAI storage enabled the primary ``video`` / ``public_url``
 fields are the stored files-cdn HTTPS link; pass it as ``video_url`` for edit/extend (sent as ``video.url``).
 """
 
@@ -53,15 +53,17 @@ _MODELS: dict[str, dict[str, Any]] = {
 }
 
 
-def _xai_http(helper: str, fallback: Any, *args: Any, log: Optional[str] = None) -> Any:
-    """``tools.xai_http.<helper>(*args)``, or ``fallback`` when it is unavailable or raises (never breaks video gen)."""
+_CHAINING_NOTE = ("chaining: for edit/extend pass the public HTTPS MP4 in `video` or `public_url` from the prior Imagine "
+                  "result (files-cdn). For image-to-video / reference-to-video pass public image URLs the same way")
+
+
+def _storage_notice() -> str:
+    """The Imagine storage notice for ``video_gen``, or '' when storage is off or the notice fails (never breaks video gen)."""
     try:
-        from tools import xai_http
-        return getattr(xai_http, helper)(*args)
-    except Exception as exc:
-        if log:
-            logger.debug(log, exc)
-        return fallback
+        from plugins.image_gen.xai.storage import xai_storage_notice_text
+        return xai_storage_notice_text("video_gen")
+    except Exception:  # health: allow BLE001 -- a storage-notice failure must not stop video generation
+        return ""
 
 
 def _resolve_xai_credentials() -> tuple[str, str]:
@@ -69,14 +71,20 @@ def _resolve_xai_credentials() -> tuple[str, str]:
     (empty key = none; callers check). ``resolve_xai_http_credentials`` already applies the profile
     secret scope to both fields, so a miss stays a miss: a raw ``os.getenv`` fallback here would hand a
     multiplexed secondary the default profile's key after the scoped resolver correctly returned none."""
-    creds = _xai_http("resolve_xai_http_credentials", {}, log="xAI credential resolver failed: %s") or {}
+    try:
+        from hermes_cli.auth_xai import resolve_xai_http_credentials
+        creds = resolve_xai_http_credentials() or {}
+    except Exception as exc:  # health: allow BLE001 -- a resolver failure reads as no credentials
+        logger.debug("xAI credential resolver failed: %s", exc)
+        creds = {}
     base_url = str(creds.get("base_url") or DEFAULT_XAI_BASE_URL)
     return str(creds.get("api_key") or "").strip(), base_url.strip().rstrip("/")
 
 
 def _xai_headers(api_key: str) -> dict[str, str]:
+    from hermes_cli.version_info import hermes_user_agent
     return {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
-            "User-Agent": _xai_http("hermes_xai_user_agent", "hermes-agent/video_gen")}
+            "User-Agent": hermes_user_agent("Hermes-Agent")}
 
 
 def _xai_error(error: str, error_type: str, prompt: str, model: str = "", aspect_ratio: str = "") -> dict[str, Any]:
@@ -150,7 +158,7 @@ class XAIVideoGenProvider(VideoGenProvider):
     def get_setup_schema(self) -> dict[str, Any]:
         # Auth resolution lives in the shared ``xai_grok`` post_setup hook (hermes_cli/tools_config.py): no API-key
         # prompt when already signed in via xAI Grok OAuth; OAuth-vs-API-key choice when neither is configured.
-        storage_notice = _xai_http("xai_storage_notice_text", "", "video_gen")
+        storage_notice = _storage_notice()
         tag = ("grok-imagine-video for text/reference; grok-imagine-video-1.5 for image-to-video; edit/extend: pass the stored public "
                "HTTPS MP4 (`video` / `public_url` from a prior Imagine result); uses xAI Grok OAuth or XAI_API_KEY"
                ) + (f". {storage_notice}" if storage_notice else "")
@@ -159,7 +167,8 @@ class XAIVideoGenProvider(VideoGenProvider):
     def capabilities(self) -> dict[str, Any]:
         return {"modalities": ["text", "image"], "aspect_ratios": sorted(VALID_ASPECT_RATIOS), "resolutions": sorted(VALID_RESOLUTIONS),
                 "max_duration": 15, "min_duration": 1, "supports_audio": False, "supports_negative_prompt": False, "supports_seed": True,
-                "supports_upscale": False, "max_reference_images": MAX_REFERENCE_IMAGES}
+                "supports_upscale": False, "max_reference_images": MAX_REFERENCE_IMAGES,
+                "description_notes": [_CHAINING_NOTE, *([f"storage: {notice}"] if (notice := _storage_notice()) else [])]}
 
     def generate(
         self, prompt: str, *, model: Optional[str] = None, image_url: Optional[str] = None,
@@ -259,7 +268,7 @@ async def _submit_xai_video_payload(api_key: str, base_url: str, endpoint: str, 
     """POST ``payload`` to ``/videos/{endpoint}``, poll ``/videos/{request_id}`` to a terminal status, shape the response."""
     prompt, resolved_model = payload["prompt"], payload["model"]
     try:
-        from tools.xai_http import build_xai_storage_options, maybe_mark_xai_storage_notice_seen, read_xai_imagine_storage_config
+        from plugins.image_gen.xai.storage import build_xai_storage_options, maybe_mark_xai_storage_notice_seen, read_xai_imagine_storage_config
         storage_options = build_xai_storage_options("video_gen", filename_prefix="hermes-xai-video", extension="mp4")
         storage_notice = maybe_mark_xai_storage_notice_seen("video_gen")
         storage_cfg = read_xai_imagine_storage_config("video_gen")

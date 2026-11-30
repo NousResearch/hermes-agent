@@ -36,6 +36,11 @@ def _qwen_portal_headers() -> dict:
     }
 
 
+def xai_default_headers() -> dict:
+    from hermes_cli.version_info import hermes_user_agent
+    return {"User-Agent": hermes_user_agent("Hermes-Agent")}
+
+
 # Route-specific default headers; first host match wins (order preserved from the original chain).
 # Builders resolve their module lazily so run_agent keeps its import-time cost and avoids cycles.
 _ROUTE_DEFAULT_HEADERS = (
@@ -48,7 +53,7 @@ _ROUTE_DEFAULT_HEADERS = (
     ("chatgpt.com", lambda self, url: _lazy_attr("agent.codex_headers", "codex_cloudflare_headers")(
         self._client_kwargs.get("api_key", ""), base_url=url)),
     # Covers provider=xai and provider=xai-oauth (api.x.ai).
-    ("x.ai", lambda self, url: _lazy_attr("tools.xai_http", "hermes_xai_default_headers")()),
+    ("x.ai", lambda self, url: xai_default_headers()),
 )
 
 

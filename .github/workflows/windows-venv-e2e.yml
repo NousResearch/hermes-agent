@@ -59,7 +59,14 @@ jobs:
           test-environment: 'true'
           prune-python-cache: true
 
+      - name: Run p1 windows-workers probes (#152551, #156436)
+        shell: bash
+        run: |
+          set -uo pipefail
+          bash scripts/run_tests.sh tests/agent/test_managed_worker_stdin_control.py tests/tools/environments/test_local_long_commands.py -- -v
+
       - name: Run venv-holder live E2E
+        if: ${{ !cancelled() }}
         # Canonical runner (scripts/run_tests.sh) — never bare pytest: it
         # enforces credential hygiene, TZ, temp HERMES_HOME and subprocess
         # isolation. The live files are host-marked windows-only, so the

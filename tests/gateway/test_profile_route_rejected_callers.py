@@ -74,7 +74,7 @@ async def test_shutdown_notice_skips_only_the_unserved_profile_chat(homes):
 @pytest.mark.asyncio
 async def test_watch_drain_drops_unserved_event_and_delivers_the_rest(homes, monkeypatch):
     import gateway.run as gateway_run
-    import tools.process_registry_notifications as notifications
+    import agent.completion_notices.rendering as notifications
     runner = _bare_runner({"g": _src("g", "ghost"), "ok": _src("ok", "served")})
     injected = []
 
@@ -122,7 +122,7 @@ async def test_watch_drain_survives_a_scope_that_refuses_on_entry(homes, monkeyp
     unserved in between must cost only that event, not the rest of the drained batch."""
     import contextlib
     import gateway.run as gateway_run
-    import tools.process_registry_notifications as notifications
+    import agent.completion_notices.rendering as notifications
     from gateway.profile_routing import ProfileRouteRejected
     runner = _bare_runner({})
 

@@ -1334,7 +1334,7 @@ def test_attach_url_rejects_non_http_scheme(worker_env):
 
 
 # ---------------------------------------------------------------------------
-# kanban_attach_url — SSRF guard (tools/url_safety.is_safe_url per hop)
+# kanban_attach_url — SSRF guard (utils/url_safety.is_safe_url per hop)
 # ---------------------------------------------------------------------------
 
 
@@ -1345,7 +1345,7 @@ def default_url_guard(monkeypatch):
     Clears HERMES_ALLOW_PRIVATE_URLS and resets url_safety's process-lifetime
     cache on both sides so a prior test's opt-in can't leak in.
     """
-    from tools import url_safety
+    from utils import url_safety
 
     monkeypatch.delenv("HERMES_ALLOW_PRIVATE_URLS", raising=False)
     url_safety._reset_allow_private_cache()
@@ -1396,7 +1396,7 @@ def _fake_public_dns(monkeypatch, mapping):
             ip = host
         return [(real_af, real_sock, 6, "", (ip, 0))]
 
-    from tools import url_safety
+    from utils import url_safety
     monkeypatch.setattr(url_safety.socket, "getaddrinfo", fake_getaddrinfo)
 
 

@@ -389,7 +389,7 @@ def _on_tool_complete(sid: str, tool_call_id: str, name: str, args: dict, result
 def _progress_tool_progress(sid, name, preview, kw):
     # Live MCP progress on a running tool row: tool chrome, so it follows display.tool_progress.
     if _tool_progress_enabled(sid):
-        from agent.tool_progress_relay import tool_progress_payload
+        from tools.context import tool_progress_payload
         _emit("tool.progress", sid, tool_progress_payload(name, preview, kw))
 
 

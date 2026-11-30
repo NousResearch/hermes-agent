@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-import tools.async_delegation as ad
+import agent.subagents.background as ad
 from tests.fixtures.storage_read import session_row
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
@@ -475,7 +475,7 @@ async def test_delegate_completion_preserves_real_route_ownership(
     from gateway.config import GatewayConfig, Platform
     from gateway.run import GatewayRunner, _profile_runtime_scope
     from gateway.session import SessionSource
-    from tools import async_delegation as ad
+    from agent.subagents import background as ad
 
     with _profile_runtime_scope(tmp_path):
         runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions"))

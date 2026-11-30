@@ -563,7 +563,7 @@ def _finalize_session(session: dict | None, end_reason: str = "tui_close") -> No
     # In-flight async delegations end WITH the session (no return address left). Always interrupt by THIS live UI
     # sid; by durable session_key only when the TUI owns the lifecycle — a viewer tab must not kill gateway work.
     with contextlib.suppress(Exception):
-        from tools.async_delegation import interrupt_for_session
+        from agent.subagents.background import interrupt_for_session
         interrupt_for_session(
             session_key=str(session_key or "") if _tui_owns_lifecycle else "",
             origin_ui_session_id=_lifecycle_own_sid(session), reason=end_reason)
@@ -925,7 +925,7 @@ def _session_has_active_delegations(sid: str, session: dict | None = None) -> bo
     if not own_sid and not owned_session_key:
         return False
     try:
-        from tools.async_delegation import has_live_for_session
+        from agent.subagents.background import has_live_for_session
         return has_live_for_session(session_key=owned_session_key, origin_ui_session_id=own_sid)
     except Exception:
         logger.debug("Failed to query active delegations for UI session %s", sid, exc_info=True)
@@ -961,7 +961,7 @@ def _reattach_refusal(rid, sid: str, session: dict) -> dict | None:
 def _rebind_live_transport(sid: str, session: dict, transport: Transport) -> None:
     """Attach a live peer without displacing existing subscribers (caller holds ``history_lock``).
     Subagent control authority needs no bookkeeping here: it resolves against ``session["transport"]``
-    at RPC time (``tools.delegate_tool_registry._subagent_transport_matches``)."""
+    at RPC time (``agent.subagents.registry._subagent_transport_matches``)."""
     if transport is not _detached_ws_transport and _transport_is_dead(transport):
         # The rebinding socket already closed: its disconnect cleanup ran before this late RPC (a
         # resume-then-drop burst), so nothing will detach it again. The client is NOT back — re-arm the

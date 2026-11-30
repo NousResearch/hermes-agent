@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from tools import async_delegation as ad
+from agent.subagents import background as ad
 from tools.process_registry import process_registry
 
 @pytest.fixture(autouse=True)
@@ -65,7 +65,7 @@ class _Event:
 
 @pytest.mark.asyncio
 async def test_review_command_dispatches_background_subagent(monkeypatch):
-    import tools.delegate_tool as dt
+    import agent.subagents.spawn as dt
     from agent import review_engine as re_mod
 
     fake_child = MagicMock()
@@ -81,7 +81,7 @@ async def test_review_command_dispatches_background_subagent(monkeypatch):
         return fake_child
 
     monkeypatch.setattr(dt, "_build_child_agent", fake_build)
-    monkeypatch.setattr("tools.delegate_tool_routes._resolve_delegation_credentials", lambda *a, **k: creds)
+    monkeypatch.setattr("agent.subagents.routes._resolve_delegation_credentials", lambda *a, **k: creds)
     monkeypatch.setattr(
         dt, "_run_single_child",
         lambda *a, **k: {

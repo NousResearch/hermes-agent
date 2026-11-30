@@ -187,7 +187,7 @@ def test_shutdown_mid_tool_kills_the_command_and_keeps_its_result(monkeypatch):
     import psutil
 
     from tools.environments.local import LocalEnvironment
-    from tools.interrupt import set_interrupt
+    from tools.context import set_interrupt
 
     env = LocalEnvironment(cwd=os.getcwd())
     messages = [{"role": "assistant", "tool_calls": [{"id": "call-1"}]}]

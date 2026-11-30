@@ -33,6 +33,8 @@ from pathlib import Path
 TUI_CONTEXT_DIRS = [
     "agent/",
     "tools/",
+    "browser/",
+    "speech/",
     "plugins/",
     "tui_gateway/",
     # Optional-skill scripts can run inside the backend process (a command

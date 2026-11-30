@@ -1940,11 +1940,11 @@ def _credential_fingerprint(provider: str) -> str:
             path = os.path.expanduser(rel)
             _mtime_part(path, path)
 
-    from hermes_secret_routing import routed_provider
-    store = routed_provider()
+    from hermes_constants import get_hermes_home
+    from hermes_secret_routing import routed_provider_for
+    home = get_hermes_home()
+    store = routed_provider_for(home)
     if store is not None:
-        from hermes_constants import get_hermes_home
-        home = get_hermes_home()
         parts.append(f"secret_view={home}:{store.view_version(home)}")
     blob = "|".join(parts).encode("utf-8", errors="replace")
     # blake2b, not sha256: fingerprint only (collisions = a harmless cache miss), and CodeQL's

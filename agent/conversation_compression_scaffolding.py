@@ -49,18 +49,24 @@ def is_user_role_scaffolding(message: dict) -> bool:
     return has_scaffolding_flag(message) or _message_text(message).strip().startswith(_SYNTHETIC_USER_PREFIXES)
 
 
-# A footer only closes the block on a line of its own: task text is rendered verbatim after a
-# ``- [ ] N.`` marker, so a task that mentions the footer cannot end the block early.
+# A footer closes the block only on a line of its own, and ``close_todo_snapshot`` indents any such
+# line inside the block (multiline task text is rendered verbatim), so the first match is the real end.
 _TODO_FOOTER_LINE = re.compile(rf"^{re.escape(TODO_INJECTION_FOOTER)}$", re.MULTILINE)
+# What the fold (before the block) and ``_merge_consecutive_users`` (after it) put between texts.
+_TEXT_JOIN = "\n\n"
 
 
 def close_todo_snapshot(snapshot: str) -> str:
     """*snapshot* (header, tasks, optional skill-reload notice) with its closing footer line."""
-    return f"{snapshot}\n{TODO_INJECTION_FOOTER}"
+    body = _TODO_FOOTER_LINE.sub(lambda match: f"  {match.group(0)}", snapshot)
+    return f"{body}\n{TODO_INJECTION_FOOTER}"
 
 
 def _join_kept_text(head: str, tail: str) -> str:
-    return f"{head}\n\n{tail}" if head and tail else head or tail
+    """Rejoin the user text around a removed block; each side loses only the separator, never its own
+    whitespace (an indented code follow-up keeps its indent)."""
+    head, tail = head.removesuffix(_TEXT_JOIN), tail.removeprefix(_TEXT_JOIN)
+    return f"{head}{_TEXT_JOIN}{tail}" if head and tail else head or tail
 
 
 def _strip_snapshot_text(text: str) -> str:
@@ -70,8 +76,9 @@ def _strip_snapshot_text(text: str) -> str:
     if start == -1:
         return text
     end = _TODO_FOOTER_LINE.search(text, start)
-    head = text[:start].rstrip()
-    return head if end is None else _join_kept_text(head, text[end.end():].strip())
+    if end is None:
+        return text[:start].rstrip()
+    return _join_kept_text(text[:start], text[end.end():])
 
 
 def _strip_stale_todo_snapshot(content: Any) -> Any:
@@ -103,7 +110,7 @@ def _strip_stale_todo_snapshot_from_row(message: dict) -> Any:
         isinstance(content, str) and isinstance(prefix, str) and content.startswith(prefix)
         and TODO_INJECTION_HEADER in prefix and not _TODO_FOOTER_LINE.search(prefix)
     ):
-        return _join_kept_text(_strip_snapshot_text(prefix), content[len(prefix):].strip())
+        return _join_kept_text(_strip_snapshot_text(prefix), content[len(prefix):])
     return _strip_stale_todo_snapshot(content)
 
 

@@ -52,6 +52,8 @@ class Usage(OpenModel):
     cost_usd: float | None = None
     cost_status: str | None = None
     plan_gauge: PlanGauge | None = None
+    # When the prompt cache goes cold, epoch seconds (a past value, 0 included: cold now); absent = unknown.
+    cache_warm_until: float | None = None
 
 
 class ProjectRef(Result):

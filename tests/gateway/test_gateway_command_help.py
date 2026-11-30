@@ -49,14 +49,14 @@ async def test_help_sanitizes_slash_command_mentions_for_telegram(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_commands_sanitizes_slash_command_mentions_for_telegram(monkeypatch):
-    """Paginated Telegram /commands output uses Telegram-valid slash mentions."""
+    """Paginated Telegram /help <page> output uses Telegram-valid slash mentions."""
     monkeypatch.setattr(
         "agent.skill_commands.get_skill_commands",
         lambda: {"/Linear": {"description": "Open Linear"}},
     )
 
-    result = await _make_runner()._handle_commands_command(
-        _make_event("/commands 999", Platform.TELEGRAM)
+    result = await _make_runner()._handle_help_command(
+        _make_event("/help 999", Platform.TELEGRAM)
     )
 
     assert "`/linear`" in result

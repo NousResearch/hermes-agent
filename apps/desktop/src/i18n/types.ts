@@ -3672,6 +3672,11 @@ export interface Translations extends NoticeTranslations {
       toggleApprovalMode: string
       toggleBackendVersion: string
       toggleCacheHitRate: string
+      promptCacheLive: string
+      promptCacheCold: string
+      promptCacheLiveTitle: (until: string) => string
+      promptCacheColdTitle: string
+      togglePromptCache: string
       toggleCommandCenter: string
       toggleContextUsage: string
       toggleRunningTimer: string

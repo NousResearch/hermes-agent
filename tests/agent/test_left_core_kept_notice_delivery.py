@@ -5,7 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import hermes_cli.left_core_migration as lcm
+from hermes_cli.left_core_migration import migrate as lcm_migrate
+from hermes_cli.left_core_migration import notices as lcm_notices
 from agent.agent_init import _load_tools
 from agent.status_output import StatusOutputMixin
 from agent.turn_context import _reset_per_turn_agent_state
@@ -35,11 +36,11 @@ class Agent(StatusOutputMixin):
 def home(tmp_path, monkeypatch):
     import model_tools
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setattr(lcm, "_attempted", set())
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
     monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda: None)
     monkeypatch.setattr(model_tools, "get_tool_definitions", lambda **kw: [])
     monkeypatch.setattr(model_tools, "check_toolset_requirements", dict)
-    lcm._queue_notice(tmp_path, KEPT)  # kept by the gateway's start
+    lcm_notices._queue_notice(tmp_path, KEPT)  # kept by the gateway's start
     return tmp_path
 
 
@@ -67,4 +68,4 @@ def test_unwatched_agents_leave_kept_notices_for_the_chat_agent(home):
 def test_a_cli_turn_prints_what_another_process_kept(home):
     agent = _start_and_run_a_turn(Agent("cli"))
     assert agent.printed == [KEPT]
-    assert lcm._claim_notices(home) == []
+    assert lcm_notices._claim_notices(home) == []

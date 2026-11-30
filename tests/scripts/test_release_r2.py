@@ -1009,3 +1009,158 @@ def test_copy_object_stays_inside_disposable_scope(r2_server, monkeypatch):
     assert r2_server.store[scope.key(dest_key)][0] == b"disposable dmg payload"
     put_headers = next(headers for method, _, headers in r2_server.requests if method == "PUT")
     assert put_headers["x-amz-copy-source"] == f"/{bucket}/{scope.key(src_key)}"
+
+
+def _stalling_tcp_server(respond=None):
+    """Accept loopback connections and hold them silent, or hand each to `respond(conn, release)`, until released."""
+    import socket
+    import threading
+
+    release = threading.Event()
+    accepted, workers = [], []
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(8)
+    port = srv.getsockname()[1]
+
+    def loop():
+        while not release.is_set():
+            try:
+                srv.settimeout(0.05)
+                conn, _ = srv.accept()
+                accepted.append(conn)
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            if respond is not None:
+                workers.append(threading.Thread(target=respond, args=(conn, release), daemon=True))
+                workers[-1].start()
+
+    thread = threading.Thread(target=loop, daemon=True)
+    thread.start()
+
+    def close():
+        release.set()
+        srv.close()
+        for conn in accepted:
+            conn.close()
+        for worker in (thread, *workers):
+            worker.join(timeout=2.0)
+
+    return port, accepted, close
+
+
+def _trickle(prefix: bytes, seconds: float = 10.0):
+    """Send `prefix`, then one byte every 20 ms for `seconds`, then hold silent: every socket wait in
+    the trickle succeeds, and no read completes."""
+    import time
+
+    def respond(conn, release):
+        conn.sendall(prefix)
+        stop = time.monotonic() + seconds
+        while not release.wait(0.02) and time.monotonic() < stop:
+            try:
+                conn.sendall(b"x")
+            except OSError:
+                return
+
+    return respond
+
+
+def test_time_budget_aborts_stalled_signed_request_and_stream_without_oversleeping(monkeypatch):
+    import time
+
+    sleeps = []
+    monkeypatch.setattr(r2.time, "sleep", sleeps.append)
+    port, accepted, close = _stalling_tcp_server()
+    creds = {"access_key_id": "test-inert", "secret_key": "test-inert"}
+    url = f"http://127.0.0.1:{port}/hermes-releases/releases/tag/rc.1-v0.23.6/linux-evidence.json"
+    try:
+        start = time.monotonic()
+        with pytest.raises(TimeoutError), r2.time_budget(0.25, per_request_timeout=0.08):
+            r2.signed_request("GET", url, creds=creds, now=NOW, tries=3)
+        # No retry sleep the budget cannot cover (1 s, then 2 s), no second attempt, no 600 s socket wait.
+        assert sleeps == []
+        assert len(accepted) == 1
+        assert time.monotonic() - start < 5.0
+
+        # Nested budget can only tighten an outer budget, never widen it; exiting restores default.
+        with r2.time_budget(0.15, per_request_timeout=0.06):
+            with r2.time_budget(600.0, per_request_timeout=600.0):
+                assert r2._effective_timeout(600.0) <= 0.06
+        assert r2._effective_timeout(600.0) == 600.0
+
+        # Streaming verify_remote_artifact also honors the active budget.
+        start = time.monotonic()
+        with pytest.raises(TimeoutError), r2.time_budget(0.15, per_request_timeout=0.06):
+            r2.verify_remote_artifact(url, creds, NOW, expected_size=10, digest="AA==")
+        assert time.monotonic() - start < 5.0
+    finally:
+        close()
+
+
+@pytest.mark.parametrize("phase", ["headers", "body"])
+@pytest.mark.parametrize("reader", ["signed_request", "read_public_receipt", "download_public_object",
+                                    "verify_remote_artifact"])
+def test_time_budget_bounds_a_response_that_trickles_in(phase, reader, tmp_path):
+    import time
+
+    prefix = b"HTTP/1.1 200 OK\r\n" + (b"X-Slow: " if phase == "headers" else b"Content-Length: 1000000\r\n\r\n")
+    port, _accepted, close = _stalling_tcp_server(_trickle(prefix))
+    base = f"http://127.0.0.1:{port}"
+    key = "releases/tag/rc.1-v0.23.6/linux-evidence.json"
+    url = f"{base}/hermes-releases/{key}"
+    creds = {"access_key_id": "test-inert", "secret_key": "test-inert"}
+    read = {
+        "signed_request": lambda: r2.signed_request("GET", url, creds=creds, now=NOW),
+        "read_public_receipt": lambda: r2.read_public_receipt(base, key),
+        "download_public_object": lambda: r2.download_public_object(
+            base, key, tmp_path / "artifact", expected_size=1_000_000, expected_sha256="0" * 64),
+        "verify_remote_artifact": lambda: r2.verify_remote_artifact(
+            url, creds, NOW, expected_size=1_000_000, digest="AA=="),
+    }[reader]
+    try:
+        start = time.monotonic()
+        with pytest.raises(TimeoutError), r2.time_budget(0.5):
+            read()
+        # Every socket wait gets a byte in time, so only a deadline on the whole read ends it before the
+        # 10 s trickle does.
+        assert time.monotonic() - start < 5.0
+    finally:
+        close()
+
+
+def test_time_budget_cuts_the_last_socket_wait_at_the_deadline():
+    import time
+
+    # Bytes arrive for 2.5 s, then none: the wait that starts then gets the 0.5 s the budget has left,
+    # not the 3 s the connection opened with.
+    port, _accepted, close = _stalling_tcp_server(_trickle(b"HTTP/1.1 200 OK\r\nX-Slow: ", seconds=2.5))
+    url = f"http://127.0.0.1:{port}/hermes-releases/releases/tag/rc.1-v0.23.6/linux-evidence.json"
+    try:
+        start = time.monotonic()
+        with pytest.raises(TimeoutError), r2.time_budget(3.0):
+            r2.signed_request("GET", url, creds={"access_key_id": "test-inert", "secret_key": "test-inert"},
+                              now=NOW)
+        assert time.monotonic() - start < 5.0
+    finally:
+        close()
+
+
+def test_time_budget_skips_put_object_retry_sleeps_it_cannot_cover(monkeypatch):
+    sleeps, puts = [], []
+    monkeypatch.setattr(r2.time, "sleep", sleeps.append)
+
+    def unavailable(**request):
+        puts.append(request["method"])
+        raise r2.R2RequestError("PUT", "/releases/stable/latest-linux.yml", 503)
+
+    with pytest.raises(r2.R2RequestError) as raised, r2.time_budget(0.5):
+        r2.put_object({"access_key_id": "test-inert", "secret_key": "test-inert"}, "https://r2.invalid",
+                      "hermes-releases", "releases/stable/latest-linux.yml", b"version: 0.23.6\n", NOW, None,
+                      fetcher=unavailable)
+    # The PUT's own 503 ends it: no 1 s retry sleep past a budget that has less than that left.
+    assert raised.value.status == 503
+    assert sleeps == []
+    assert puts == ["PUT"]

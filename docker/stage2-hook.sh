@@ -668,8 +668,10 @@ fi
 # volume, selected by $HERMES_HOME/installs/*/facts.json. An image upgrade
 # replaces uv.lock under that durable selection, so re-resolve it here, before
 # any supervised service boots onto a generation built for the previous image.
-# On failure (e.g. offline) PM falls back to the image's own environment and
-# keeps the extras recorded for the next boot or install. Then collect the
+# A selection the image's own environment already is boots that environment
+# instead of a rebuilt copy on the volume. On failure (e.g. offline) or when the
+# volume has no room for the rebuild, PM falls back to the image's own
+# environment and keeps the extras recorded for the next boot or install. Then collect the
 # generations nothing selects any more: no service holds a lease yet, and
 # collect_generations keeps anything younger than a day.
 s6-setuidgid hermes "$INSTALL_DIR/.venv/bin/python" -c '
@@ -687,6 +689,8 @@ print("[stage2] collected", len(removed), "unused dependency generations")
 # --- Ensure default catalog plugins are installed before services start ---
 # Runs a bounded foreground pass as the hermes user so default plugins (and
 # their Python dependency generations) are live for the very first session.
+# It holds only for kinds read once at start; platform defaults go on
+# installing in the background and the running gateway serves them as they land.
 # Skipped when HERMES_CONFIG_BACKEND=remote (same gate as config migration
 # above); any non-zero exit logs a warning and continues so boot never stalls.
 if [ "$_config_backend" = "remote" ]; then

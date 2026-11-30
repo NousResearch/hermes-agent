@@ -287,11 +287,11 @@ def limit_hit(agent: Any, *, message: str, needed_tokens: Optional[int] = None) 
 # ── copy ─────────────────────────────────────────────────────────────────────────────────────────
 
 def portal_wording(text: str) -> str:
-    """A refusal line for a surface without ``/topup`` (messaging): point its credits steps at the Portal."""
-    return (text.replace("turn on Keep going in /topup", "turn on Keep going in the Portal")
-            .replace("(turn on in /topup)", "(turn on in the Portal)")
-            .replace("/topup to add credits", "add credits in the Portal")
-            .replace("add credits in /topup", "add credits in the Portal"))
+    """A refusal line for a surface without ``/billing topup`` (messaging): point its credits steps at the Portal."""
+    return (text.replace("turn on Keep going in /billing topup", "turn on Keep going in the Portal")
+            .replace("(turn on in /billing topup)", "(turn on in the Portal)")
+            .replace("/billing topup to add credits", "add credits in the Portal")
+            .replace("add credits in /billing topup", "add credits in the Portal"))
 
 
 def chat_refusal_wording(text: str, resets_at: Any = None) -> str:
@@ -315,7 +315,7 @@ def suggestion_phrase(s: ModelSuggestion) -> str:
     return f"{s.label} ({s.note})"
 
 
-def next_steps_text(hit: LimitHit, *, model_command: str = "/model", topup_command: Optional[str] = "/topup",
+def next_steps_text(hit: LimitHit, *, model_command: str = "/model", topup_command: Optional[str] = "/billing topup",
                     portal: bool = False) -> str:
     """One line on how to keep going, for a surface without buttons. ``model_command`` is the platform's
     own spelling (e.g. ``!model``). ``portal``: point at the Portal for credits (messaging),
@@ -336,7 +336,7 @@ def next_steps_text(hit: LimitHit, *, model_command: str = "/model", topup_comma
     return ", or ".join(parts) + "."
 
 
-def limit_next_steps_from_payload(limit: dict, *, model_command: str = "/model", topup_command: Optional[str] = "/topup",
+def limit_next_steps_from_payload(limit: dict, *, model_command: str = "/model", topup_command: Optional[str] = "/billing topup",
                                   portal: bool = False, markup: bool = False) -> str:
     """:func:`next_steps_text` for a :meth:`LimitHit.to_payload` dict (what the result carries). ``markup``
     bolds the commands for a Rich panel."""

@@ -135,13 +135,13 @@ gateway:
     branched_thread_many: "⑂ 新しいスレッドで **{title}** に分岐しました（{count} 件のメッセージをコピー）\nスレッド: {thread}\n元: `{parent}` — このチャットは元のまま\n分岐: `{new}`\nこのチャット内で分岐するには `/branch --here` を使用してください。"
     thread_fallback: "ここではスレッドを作成できなかったため、分岐がこのチャットのセッションを置き換えました。"
   commands:
-    usage: "使い方: `/commands [page]`"
+    usage: "使い方: `/help [page]`"
     skill_header: "⚡ **スキルコマンド**:"
     default_desc: "スキルコマンド"
     none: "利用可能なコマンドはありません。"
     header: "📚 **コマンド** (合計 {total}、{page}/{total_pages} ページ)"
-    nav_prev: "`/commands {page}` ← 前へ"
-    nav_next: "次へ → `/commands {page}`"
+    nav_prev: "`/{command} {page}` ← 前へ"
+    nav_next: "次へ → `/{command} {page}`"
     out_of_range: "_(要求されたページ {requested} は範囲外のため、{page} ページを表示しています。)_"
   compress:
     not_enough: "圧縮するための会話が不十分です (少なくとも 4 件のメッセージが必要)。"
@@ -218,7 +218,7 @@ gateway:
   help:
     header: "📖 **Hermes コマンド**\n"
     skill_header: "\n⚡ **スキルコマンド** ({count} 件アクティブ):"
-    more_use_commands: "\n... 他に {count} 件。完全なページ分けリストは `/commands` で確認してください。"
+    more_use_commands: "\n... 他に {count} 件。完全なページ分けリストは `/help 1` で確認してください。"
   insights:
     invalid_days: "--days の値が無効です: {value}"
     error: "インサイトの生成中にエラーが発生しました: {error}"
@@ -308,9 +308,9 @@ gateway:
     more_lines: "\n_... (他 {count} 行)_"
     block: "💭 **推論:**\n```\n{reasoning}\n```\n\n{response}"
   reload_mcp:
-    cancelled: "🟡 /reload-mcp をキャンセルしました。MCP ツールは変更されていません。"
-    always_followup: "ℹ️ 今後の `/reload-mcp` は確認なしで実行されます。`config.yaml` で `approvals.mcp_reload_confirm: true` を設定すると再有効化できます。"
-    confirm_prompt: "⚠️ **/reload-mcp の確認**\n\nMCP サーバーを再読み込みすると、このセッションのツールセットが再構築され、**プロバイダーのプロンプトキャッシュが無効化されます** — 次のメッセージで完全な入力トークンが再送信されます。長コンテキストや高推論モデルではコストが高くなる可能性があります。\n\n選択してください:\n• **一度だけ承認** — 今すぐ再読み込み\n• **常に承認** — 今すぐ再読み込みし、このプロンプトを永続的に非表示\n• **キャンセル** — MCP ツールを変更しない\n\n_テキスト代替: `/approve`、`/always`、または `/cancel` と返信してください。_"
+    cancelled: "🟡 /reload mcp をキャンセルしました。MCP ツールは変更されていません。"
+    always_followup: "ℹ️ 今後の `/reload mcp` は確認なしで実行されます。`config.yaml` で `approvals.mcp_reload_confirm: true` を設定すると再有効化できます。"
+    confirm_prompt: "⚠️ **/reload mcp の確認**\n\nMCP サーバーを再読み込みすると、このセッションのツールセットが再構築され、**プロバイダーのプロンプトキャッシュが無効化されます** — 次のメッセージで完全な入力トークンが再送信されます。長コンテキストや高推論モデルではコストが高くなる可能性があります。\n\n選択してください:\n• **一度だけ承認** — 今すぐ再読み込み\n• **常に承認** — 今すぐ再読み込みし、このプロンプトを永続的に非表示\n• **キャンセル** — MCP ツールを変更しない\n\n_テキスト代替: `/approve`、`/always`、または `/cancel` と返信してください。_"
     header: "🔄 **MCP サーバーを再読み込みしました**\n"
     reconnected: "♻️ 再接続: {names}"
     added: "➕ 追加: {names}"
@@ -386,6 +386,11 @@ gateway:
     more_untracked: "\n... 他 {count} 件"
     untracked_label: "**未追跡:**"
     truncated_note: "\n... (省略 — 全 {lines} 行。要約を見るには /diff --stat を使ってください)"
+  mute:
+    unmuted: "🔊 ミュートを解除しました — また聞いています。"
+    usage: "使い方: `/mute [duration]` — 例: `/mute`, `/mute 30m`, `/mute 2h`。"
+    muted_timed: "🔇 {remaining} ミュートしました。それまでこのチャットのメッセージは無視します — スラッシュコマンドは引き続き使え、`/mute` で早めに解除できます。"
+    muted_indefinite: "🔇 ミュートしました。`/mute` を送るまでこのチャットのメッセージは無視します — スラッシュコマンドは引き続き使えます。"
   set_home:
     save_failed: "ホームチャンネルを保存できませんでした: {error}"
     success: "✅ ホームチャンネルを **{name}** (ID: {chat_id}) に設定しました。\nCron ジョブとプラットフォーム間メッセージはここに配信されます。"
@@ -479,6 +484,7 @@ gateway:
     stopped: "⚡ 停止しました。このセッションを続行できます。"
     no_active: "停止できるアクティブなタスクはありません。"
     force_stopped_pending: "⚡ 強制停止しました。エージェントはまだ起動中でした — セッションのロックを解除しました。"
+    processes_stopped: "このチャットが開始したバックグラウンドプロセス {count} 件も停止しました。"
   title:
     db_unavailable: "セッションデータベースは利用できません。"
     warn_prefix: "⚠️ {error}"
@@ -559,6 +565,9 @@ gateway:
     label_cost_included: "コスト: 含まれています"
     label_context: "コンテキスト: {used} / {total} ({pct}%)"
     label_compressions: "圧縮回数: {count}"
+    label_prompt_cache: "プロンプトキャッシュ: {state}"
+    cache_live: "有効、残り {remaining}（{until} まで）"
+    cache_cold: "期限切れ（次のメッセージでプロンプト全体を再処理します）"
     breakdown_header: "🧩 **コンテキスト内訳** _(推定)_"
     breakdown_line: "• {label}: 約{count} ({pct}%)"
     breakdown_cat_system_prompt: "システムプロンプト"
@@ -587,6 +596,7 @@ gateway:
     mode_log: "⚙️ ツール進捗: **LOG** — チャットには表示せず、ツール呼び出しを ~/.hermes/logs/tool_calls.log に記録します。"
     saved_suffix: "_(**{platform}** に保存しました — 次のメッセージから有効)_"
     save_failed: "_(設定に保存できませんでした: {error})_"
+    usage: "使い方: `/verbose` でツール進捗表示を切り替え、`/verbose {modes}` で指定します。"
   voice:
     enabled_voice_only: "音声モードを有効にしました。\n音声メッセージを送ると音声で返信します。\nすべてのメッセージへの音声返信は /voice tts を使ってください。"
     disabled_text: "音声モードを無効にしました。テキストのみで返信します。"
@@ -831,7 +841,7 @@ gateway:
     no_command: "クイックコマンド '/{command}' にはコマンドが定義されていません。"
     unsupported_type: "クイックコマンド '/{command}' のタイプはサポートされていません (サポート: 'exec'、'alias')。"
     no_target: "クイックコマンド '/{command}' にはターゲットが定義されていません。"
-  unknown_command: "不明なコマンド `/{command}` です。/commands で利用可能なコマンドを確認するか、先頭のスラッシュを外して再送信すると通常のメッセージとして送信されます。"
+  unknown_command: "不明なコマンド `/{command}` です。/help で利用可能なコマンドを確認するか、先頭のスラッシュを外して再送信すると通常のメッセージとして送信されます。"
   session:
     auto_reset_notice: "◐ 停止後にセッションをリセットしました。会話履歴はクリアされました。\n/resume で以前のセッションを閲覧・復元できます。\n"
     auto_reset_context_exhausted: "\n\n🔄 セッションを自動リセットしました — 会話が最大コンテキストサイズを超え、これ以上圧縮できませんでした。次のメッセージから新しいセッションが始まります。"
@@ -896,19 +906,19 @@ gateway:
     tier_admin: "ティア: **管理者**\nスラッシュコマンド: すべて利用可能"
     tier_user: "ティア: ユーザー\n実行できるスラッシュコマンド: {commands}"
   platform:
-    usage: "使い方: /platform <list|pause|resume> [name]\n  /platform list — プラットフォームの状態を表示\n  /platform pause <name> — 失敗しているプラットフォームの再試行を停止\n  /platform resume <name> — 一時停止中のプラットフォームを再キュー"
+    usage: "使い方: /platforms <list|pause|resume> [name]\n  /platforms list — プラットフォームの状態を表示\n  /platforms pause <name> — 失敗しているプラットフォームの再試行を停止\n  /platforms resume <name> — 一時停止中のプラットフォームを再キュー"
     header: "**ゲートウェイのプラットフォーム**"
     connected: "接続済み: {platforms}"
     reason_default: "一時停止中"
-    reason_manual: "/platform pause で一時停止"
-    item_paused: "  · {name} — 一時停止中 ({reason})。再開するには `/platform resume {name}` を使ってください。"
+    reason_manual: "/platforms pause で一時停止"
+    item_paused: "  · {name} — 一時停止中 ({reason})。再開するには `/platforms resume {name}` を使ってください。"
     item_retrying: "  · {name} — 再試行中 ({attempts} 回目)"
     none_failed: "失敗/一時停止: (なし)"
-    usage_action: "使い方: /platform {action} <name>"
+    usage_action: "使い方: /platforms {action} <name>"
     unknown: "不明なプラットフォーム: {name}"
     not_queued_pause: "{name} は再試行キューにありません (接続済みか、有効化されていません)。"
     already_paused: "{name} はすでに一時停止しています。"
-    paused: "✓ {name} を一時停止しました。再開するには `/platform resume {name}` を使うか、`hermes gateway restart` でリセットしてください。"
+    paused: "✓ {name} を一時停止しました。再開するには `/platforms resume {name}` を使うか、`hermes gateway restart` でリセットしてください。"
     not_queued_resume: "{name} は再試行キューにありません — 再開するものはありません。"
     already_retrying: "{name} はすでに再試行中です — 再開は不要です。"
     resumed: "✓ {name} を再開しました — 次のウォッチャーティックで再試行します。"
@@ -927,18 +937,6 @@ gateway:
     unknown_subcommand: "不明な /memory サブコマンドです。使用可能: pending、approve <id>、reject <id>、approval <on|off>。"
   approvals:
     admin_only: "永続的な承認モードを変更できるのはゲートウェイ管理者のみです。"
-  heartbeat:
-    unavailable: "ハートビートは利用できません (セッションなし)。"
-    paused: "⏸ ハートビートを一時停止しました: {prompt}"
-    none_set: "ハートビートは設定されていません。"
-    no_resume: "再開するハートビートがありません。"
-    resumed: "▶ ハートビートを再開しました ({interval} ごと): {prompt}"
-    cleared: "✓ ハートビートをクリアしました。"
-    usage: "使い方: /heartbeat every <間隔> <プロンプト>  (例: /heartbeat every 10m CI を確認)\nその他: /heartbeat status | pause | resume | clear"
-    interval_too_small: "間隔が短すぎます — 最小は {min_seconds} 秒です。"
-    prompt_required: "使い方: /heartbeat every <間隔> <プロンプト> — プロンプトは必須です。"
-    invalid_prefix: "無効なハートビート"
-    set: "♥ ハートビートを設定しました ({interval} ごと): {prompt}\nこのセッションがアイドル状態で間隔が経過するたびに、通常のターンとして実行されます。ゲートウェイの稼働中のみ有効です — 永続的なスケジュールには `hermes cron` を使ってください。"
   refine:
     unavailable: "リファインは利用できません (セッションなし)。"
     nothing_yet: "まだリファインするものがありません — 先にメッセージを送信してください。"
@@ -952,8 +950,8 @@ gateway:
     start_failed: "/review の開始に失敗しました: {error}"
   subgoal:
     no_goal: "アクティブな目標がありません。/goal <テキスト> で設定してください。"
-    usage_remove: "使い方: /subgoal remove <n>"
-    remove_not_int: "/subgoal remove: <n> は整数 (1 から始まるインデックス) である必要があります。"
+    usage_remove: "使い方: /goal remove <n>"
+    remove_not_int: "/goal remove: <n> は整数 (1 から始まるインデックス) である必要があります。"
     removed: "✓ サブ目標 {index} を削除しました: {text}"
     cleared_one: "✓ {count} 件のサブ目標をクリアしました。"
     cleared_other: "✓ {count} 件のサブ目標をクリアしました。"
@@ -970,7 +968,12 @@ gateway:
     complete: "エクスポートが完了しました。"
     failed: "セッションのエクスポート中にエラーが発生しました: {error}"
   sessions:
-    usage_search: "使い方: `/sessions search <クエリ>`"
+    usage_search: "使い方: `/resume search <クエリ>`"
+    listing_empty: "セッションが見つかりません。\n`/title マイセッション` でこのチャットに名前を付けるか、`/resume full` で名前のないセッションも表示します。"
+    listing_current: "(現在)"
+    listing_footer_pick: "再開: `{command} 1`（上の番号）、`/resume <タイトル>` または `/resume <セッションID>`。"
+    listing_footer_ids: "再開: `/resume <タイトル>` または `/resume <セッションID>`。"
+    listing_footer_more: "その他: `/resume all`、`/resume full`、`/resume search <クエリ>`。"
     all_requires_admin: "_注: `all` (チャット横断の一覧) には管理者の設定が必要です。このチャットのセッションのみ表示しています。_"
     title_matching: "「{query}」に一致するセッション"
     title_all: "セッション"
@@ -978,6 +981,10 @@ gateway:
   codex_runtime:
     config_load_failed: "❌ 設定を読み込めませんでした: {error}"
   topup:
+    billing_usage: "使い方: /billing [topup|upgrade]"
+    upgrade_link: "ポータルでプランを変更: {url}"
+    billing_unreachable: "請求サービスに接続できませんでした — 接続を確認してから再試行してください。"
+    team_account: "このアカウントは {org} に所属しています。チームは残高を共有します · 資金を追加するには /billing topup を使用してください。"
     header: "💳 **Nous 残高**"
     portal_link: "請求はポータルで管理してください: {url}"
     hint: "チャージと請求の管理はブラウザで行ってください — 完了後、ここの残高が更新されます。"
@@ -1022,8 +1029,6 @@ platform:
       video_failed: "⚠️ 動画の添付ファイルを送信できませんでした。"
       file_failed: "⚠️ 添付ファイル（{name}）を送信できませんでした。"
       attachment_failed: "⚠️ 添付ファイルを送信できませんでした。"
-  weixin:
-    voice_as_attachment: "[音声メッセージを添付ファイルとして送信]"
   signal:
     batch_pacing_notice: "（まだ画像があります — Signal のレート制限のため約 {wait} 待機します。バッチ {batch}/{total}）"
     wait_seconds: "{count} 秒"
@@ -1146,6 +1151,8 @@ platform:
         description: "利用可能なコマンドを表示します"
       insights:
         arg_days: "分析する日数 (デフォルト: 7)"
+      reload:
+        arg_target: "再読み込みする対象"
       reload_skills:
         description: "~/.hermes/skills/ を再スキャンしてスキルの追加・削除を反映します"
       voice:
@@ -1408,34 +1415,6 @@ platform:
     reaction:
       unauthorized: "これらの操作は、認可された Matrix ユーザーのみが使用できます。"
       not_requester: "これらの操作は、このアクションをリクエストしたユーザーのみが使用できます。"
-  feishu:
-    clarify:
-      title: "Hermes が入力を求めています"
-      other: "✏️ その他（回答を入力）"
-      awaiting_typed: "{user} からの入力を待っています…"
-    picker:
-      apply_error: "選択の適用エラー: {error}"
-    approval:
-      action_session: "セッション中"
-      action_always: "常に"
-      resolved_once: "一度だけ承認"
-      resolved_session: "セッション中は承認"
-      resolved_always: "永続的に承認"
-      resolved_deny: "拒否"
-      resolved_fallback: "処理済み"
-      resolved_by_user: "{icon} {user} が **{label}**"
-    update_prompt:
-      title: "☤ アップデートに入力が必要です"
-      default_hint: "\n\nデフォルト: `{default}`"
-      answer_yes: "✓ はい"
-      answer_no: "✗ いいえ"
-      word_yes: "はい"
-      word_no: "いいえ"
-      answered_title: "{icon} アップデートプロンプトに回答しました: {answer}"
-      answered_by: "**{user}** が回答"
-    media:
-      gif_downgraded: "[GIF をファイルとして送信]"
-      gif_downgraded_caption: "[GIF をファイルとして送信]\n{caption}"
   google_chat:
     clarify:
       other_button: "その他 / 回答を入力"
@@ -1493,21 +1472,9 @@ platform:
       expired: "そのリクエストは有効期限が切れました — メッセージをもう一度送信してください。"
     standalone:
       attachments_not_deliverable: "[{count} 件の添付ファイルを生成しました。cron からは配信できません]"
-  wecom:
-    media:
-      kind_image: "画像"
-      kind_video: "動画"
-      kind_voice: "音声メッセージ"
-      file_too_large: "ファイルサイズ {size_mb}MB が WeCom の上限 20MB を超えているため送信できません。ファイルを圧縮するか、サイズを小さくしてください。"
-      voice_format_downgraded: "音声形式 {content_type} はサポートされていません（WeCom は AMR のみ対応）。代わりにファイルとして送信しました。"
-      size_downgraded: "{label}のサイズ {size_mb}MB が上限 {cap} を超えています。代わりにファイルとして送信しました。"
   email:
     image_line: "画像: {url}"
     standalone_subject: "Hermes Agent"
-  dingtalk:
-    emotion:
-      thinking: "🤔考え中"
-      done: "🥳完了"
   irc:
     quit_message: "Hermes Agent をシャットダウンしています"
     standalone_quit: "配信済み"
@@ -1518,6 +1485,11 @@ platform:
     prompt_other: "✏️ その他（回答を入力）"
     prompt_expired: ⌛ このプロンプトはもう回答を待っていません。通常のメッセージとして返信を送ってください。
 slash:
+  folded:
+    goal-add: "アクティブな目標に追加の条件を追加または管理"
+    model-runtime: "OpenAI/Codex モデル向けの codex app-server ランタイムを切り替え"
+    status-egress: "Docker egress プロキシの状態を表示"
+    help-pages: "すべてのコマンドとスキルを閲覧（ページ送り）"
   rewind:
     description: "以前のプロンプトまで巻き戻して編集・再送信、またはそこから分岐 (Esc Esc)"
   approve:
@@ -1584,14 +1556,8 @@ slash:
     description: "会話コンテキストを圧縮（'here [N]' を付けると直近 N ターンを保持。--preview で結果を事前確認）"
   rollback:
     description: "ファイルシステムのチェックポイントを一覧または復元（復元時は手動編集を保持。--all で上書き）"
-  snapshot:
-    description: "Hermes の設定/状態のスナップショットを作成または復元"
-  export:
-    description: "プロファイル（設定、スキル、テーマ）を共有可能なアーカイブにエクスポート"
-  import:
-    description: "共有されたプロファイルアーカイブを新しいプロファイルとしてインポート"
   stop:
-    description: "実行中のバックグラウンドプロセスをすべて終了"
+    description: "実行中のターンを中断し、このセッションのバックグラウンドのサブエージェントとプロセスを停止"
   discard:
     description: "Hermes の再起動で失われたターンを破棄し、このチャットのキューを再開します"
   pause:
@@ -1610,8 +1576,6 @@ slash:
     description: "中断せずに次のツール呼び出しの後にメッセージを挿入"
   goal:
     description: "達成までターンをまたいで Hermes が取り組む継続目標を設定"
-  heartbeat:
-    description: "アイドル時にこのセッションへ再投入される定期プロンプトを設定"
   refine:
     description: "この会話を今レビューし、学んだことをメモリ/スキルに保存"
   review:
@@ -1622,12 +1586,8 @@ slash:
     description: "何も実行せずに markdown の実装計画を .hermes/plans/ に書き出す"
   moa:
     description: "デフォルトの Mixture of Agents プリセットでプロンプトを 1 回実行し、元のモデルに戻す"
-  subgoal:
-    description: "アクティブな目標に追加の条件を追加または管理"
   status:
     description: "セッション、モデル、トークン、コンテキストの情報を表示"
-  egress:
-    description: "Docker egress プロキシの状態を表示"
   context:
     description: "使用量ゲージ、カテゴリ別内訳、圧縮統計、スループットを含むコンテキストウィンドウの詳細を表示"
   whoami:
@@ -1640,22 +1600,16 @@ slash:
     description: "現在の設定を表示"
   model:
     description: "モデルを切り替え（セッション限定。--global で永続化）"
-  codex-runtime:
-    description: "OpenAI/Codex モデル向けの codex app-server ランタイムを切り替え"
   personality:
     description: "定義済みのパーソナリティを設定"
   statusbar:
     description: "コンテキスト/モデルのステータスバーを切り替え"
-  battery:
-    description: "ステータスバーの色分けバッテリーインジケーターを切り替え"
   timestamps:
     description: "メッセージと /history の [HH:MM] タイムスタンプを切り替え"
   diff:
     description: "作業ディレクトリの git 変更を表示"
   verbose:
     description: "ツール進行表示を切り替え: off -> new -> all -> verbose"
-  focus:
-    description: "フォーカス表示を切り替え — 自分のプロンプトと最終応答のみを表示"
   footer:
     description: "最終返信に付くゲートウェイのランタイムメタデータフッターを切り替え"
   yolo:
@@ -1668,8 +1622,6 @@ slash:
     description: "高速モード — OpenAI Priority Processing / Anthropic Fast Mode（normal/fast/auto/cold）"
   skin:
     description: "表示スキン/テーマを表示または変更"
-  indicator:
-    description: "TUI のビジーインジケーターのスタイルを選択"
   voice:
     description: "音声モードを切り替え"
   wake:
@@ -1688,8 +1640,6 @@ slash:
     description: "スキルバンドルを一覧表示（複数スキルのエイリアス /<name>）"
   pet:
     description: "petdex マスコットを切り替えまたは迎える（/pet、/pet list、/pet <slug>）"
-  hatch:
-    description: "説明文から新しい petdex ペットを生成"
   learn:
     description: "説明したもの（ディレクトリ、URL、このチャット、メモ）から再利用可能なスキルを学習"
   init:
@@ -1705,17 +1655,11 @@ slash:
   kanban:
     description: "マルチプロファイルの協業ボード（タスク、リンク、コメント）"
   reload:
-    description: ".env の変数を実行中のセッションに再読み込み"
-  reload-mcp:
-    description: "設定から MCP サーバーを再読み込み"
-  reload-skills:
-    description: "~/.hermes/skills/ を再スキャンし、新規インストールまたは削除されたスキルを検出"
+    description: ".env、MCP サーバー (mcp)、またはスキル (skills) を再読み込み"
   browser:
     description: "ブラウザツールを CDP 経由で使用中の Chromium 系ブラウザに接続"
   plugins:
     description: "インストール済みプラグインとその状態を一覧表示"
-  commands:
-    description: "すべてのコマンドとスキルを閲覧（ページ送り）"
   help:
     description: "利用可能なコマンドを表示（/help skills でスキルコマンド一覧、/help <text> で絞り込み）"
   palette:
@@ -1724,16 +1668,14 @@ slash:
     description: "実行中の処理を完了させてからゲートウェイを安全に再起動"
   usage:
     description: "トークン使用量とレート制限を表示。`reset` で蓄えた Codex の制限リセットを適用"
-  subscription:
-    description: "Nous プランを確認し、ブラウザで変更"
   login:
     description: "Nous アカウントでサインイン（コネクターは維持）"
-  topup:
-    description: "Nous の残高を表示し、ポータルで請求を管理"
+  backup:
+    description: "状態スナップショットと共有可能なプロファイルアーカイブ (snapshot, export, import)"
+  billing:
+    description: "Nous の残高とプラン。`topup` でクレジット追加、`upgrade` でプラン変更"
   platforms:
-    description: "ゲートウェイ/メッセージングプラットフォームの状態を表示"
-  platform:
-    description: "障害中のゲートウェイプラットフォームを一時停止、再開、または一覧表示"
+    description: "メッセージングプラットフォームの状態を表示。失敗中のプラットフォームの再接続を一時停止・再開"
   copy:
     description: "最後のアシスタント応答をクリップボードにコピー"
   paste:
@@ -1777,6 +1719,7 @@ cli:
     placeholder_busy_interrupt: "入力してこのターンを切り替え · Tab で後にキュー"
     placeholder_busy_queue: "入力してこのターンの後にメッセージをキュー"
   billing:
+    subcommand_usage: "使い方: /billing [topup|upgrade]"
     load_failed: "{label}: {error}"
     load_failed_label: "請求情報を読み込めませんでした"
     not_logged_in: "Nous Portal にログインしていません。"
@@ -1809,9 +1752,9 @@ cli:
     plan_free: "無料"
     renews_suffix: " · {date} に更新"
     plan_line: "プラン: {plan}{renews}"
-    free_models_only_hint: "> Free · 無料モデルのみ。有料モデルを使うには /subscription を実行してください。"
-    low_balance_usage: "! 残高不足 · 残り {amount}。/topup または /subscription を実行してください。"
-    usage_cta: "/subscription でプラン変更 · /topup で残高をチャージ"
+    free_models_only_hint: "> Free · 無料モデルのみ。有料モデルを使うには /billing upgrade を実行してください。"
+    low_balance_usage: "! 残高不足 · 残り {amount}。/billing topup または /billing upgrade を実行してください。"
+    usage_cta: "/billing upgrade でプラン変更 · /billing topup で残高をチャージ"
     choice_cancel: "キャンセル"
     choice_back: "戻る"
     choice_go_back: "戻る"
@@ -1911,16 +1854,16 @@ cli:
     monthly_cap_reached: "🔴 月間支出上限に達しました。"
     try_again_in_min: " (約 {minutes} 分後に再試行してください)"
     too_many_charges: "🟡 現在、課金リクエストが多すぎます{mins}。これは支払いの失敗ではありません。"
-    remote_spending_needs_approval: "🔴 リモート支出の承認が必要です — /topup を実行して許可し、その後再試行してください。"
+    remote_spending_needs_approval: "🔴 リモート支出の承認が必要です — /billing topup を実行して許可し、その後再試行してください。"
     your_topup: "チャージ"
     charge_stepup_explain: "このターミナルから課金するには、リモート支出を一度許可してください。ブラウザが開いて認可すると、{amount} の処理がここで再開されます。"
     charge_stepup_noninteractive: "`hermes portal` を実行してリモート支出を許可し、その後再試行してください。"
-    charge_stepup_declined: "課金は行われていません。リモート支出を許可するときは /topup を実行してください。"
+    charge_stepup_declined: "課金は行われていません。リモート支出を許可するときは /billing topup を実行してください。"
     charge_stepup_not_granted: "リモート支出を許可できませんでした — 組織の管理者またはオーナーの承認が必要です。カードには課金されていません。"
-    allowed_but_org_off: "このターミナルではリモート支出が許可されていますが、この組織ではまだオフになっています。請求管理者がポータルの Hermes Agent ページでオンにしてから、再度 /topup を実行してください。"
+    allowed_but_org_off: "このターミナルではリモート支出が許可されていますが、この組織ではまだオフになっています。請求管理者がポータルの Hermes Agent ページでオンにしてから、再度 /billing topup を実行してください。"
     allowed_no_card: "リモート支出を許可しました — ただし、カードがまだ登録されていません。"
     topup_on_portal_to_continue: "続行するには、ポータルでチャージと請求の管理を行ってください。"
-    allowed_run_topup: "リモート支出を許可しました。続行するには /topup を実行してください。"
+    allowed_run_topup: "リモート支出を許可しました。続行するには /billing topup を実行してください。"
     choice_resume_topup: "{amount} のチャージを再開"
     desc_resume_topup: "保留中の購入を完了"
     resume_topup_title: "チャージを再開"
@@ -1958,7 +1901,7 @@ cli:
     load_failed_label: "サブスクリプションを読み込めませんでした"
     team_header: "チームサブスクリプション"
     a_team_org: "チーム組織"
-    team_connected: "このターミナルは {org} に接続されています。チームは共有残高で動作します · 資金を追加するには /topup を使用してください。"
+    team_connected: "このターミナルは {org} に接続されています。チームは共有残高で動作します · 資金を追加するには /billing topup を使用してください。"
     personal_note: "個人向けサブスクリプションは個人アカウントに紐づいています。"
     your_plan: "現在のプラン"
     cancels: "キャンセル"
@@ -1979,7 +1922,7 @@ cli:
     low_balance: "! 残高不足 · 残り {amount}。実行中に打ち切られる前にチャージまたはアップグレードしてください。"
     plan_changes_need_admin: "プランの変更には組織の管理者/オーナー権限が必要です。"
     manage_url_line: "サブスクリプションの管理: {url}"
-    open_then_rerun: "ブラウザで開いてから、/subscription を再度実行してください。"
+    open_then_rerun: "ブラウザで開いてから、/billing upgrade を再度実行してください。"
     start_subscription: "サブスクリプションを開始"
     choose_plan: "プランを選択"
     start_opens_portal: "サブスクリプションを開始すると、カード追加のためにポータルが開きます。"
@@ -1988,7 +1931,7 @@ cli:
     cancelled_no_plan_started: "🟡 キャンセルしました。プランは開始されていません。"
     opening_portal_to_start: "{plan} を開始するためポータルを開いています…"
     open_url_to_start: "{plan} を開始するにはこの URL を開いてください: {url}"
-    finish_in_browser: "ブラウザで完了してから、/subscription を再度実行してください。"
+    finish_in_browser: "ブラウザで完了してから、/billing upgrade を再度実行してください。"
     manage_your_subscription: "サブスクリプションを管理"
     desc_open_subscription_page: "ブラウザでサブスクリプションページを開く"
     choice_copy_link: "リンクをコピー"
@@ -2044,14 +1987,14 @@ cli:
     pending_scheduled: "予約しました — 本日中にプランは変わりません。請求期間の終了までは現在のプランを維持し、その後切り替わります。"
     pending_cancel_scheduled: "予約しました — 請求期間の終了までプランは有効で、その後キャンセルされます。本日中の変更はありません。"
     pending_resumed: "取り消しました — 現在のプランを継続します。"
-    rerun_to_review: "内容の確認はいつでも /subscription を再度実行してください。"
+    rerun_to_review: "内容の確認はいつでも /billing upgrade を再度実行してください。"
     stepup_explain: "ターミナルからプランを変更するには、リモート支出を一度許可してください。ブラウザが開いて認可すると、変更の処理がここで再開されます。"
-    stepup_noninteractive: "`hermes portal` を実行してリモート支出を許可し、その後 /subscription を再度実行してください。"
+    stepup_noninteractive: "`hermes portal` を実行してリモート支出を許可し、その後 /billing upgrade を再度実行してください。"
     stepup_declined: "変更は行われていません。準備ができたらリモート支出を許可してください。"
     stepup_not_granted: "リモート支出を許可できませんでした — この組織では組織の管理者またはオーナーの承認が必要です。"
     remote_spending_not_allowed_yet: "🟡 リモート支出はまだ許可されていません。許可してから再試行してください。"
     upgrade_ambiguous: "🟡 アップグレードを確認できませんでした — カードに課金された可能性があります。"
-    rerun_to_check_plan: "もう一度試す前に、/subscription を再度実行してプランを確認してください。"
+    rerun_to_check_plan: "もう一度試す前に、/billing upgrade を再度実行してプランを確認してください。"
   model:
     switched: "✓ モデルを切り替えました: {model}"
     acting_model: "実行モデル（この実行の請求対象）: {model}"
@@ -2570,7 +2513,7 @@ cli:
     delivering_leftover_steer: "⏩ 残っている /steer を次のターンとして送ります: '{preview}'"
     reasoning_label: "推論"
     reasoning_more_lines: "... （他 {count} 行 — /reasoning full で全文表示）"
-    billing_cta_nous: "[bold]/topup[/] でクレジットを追加するか、[bold]/subscription[/] でプランを変更してください。"
+    billing_cta_nous: "[bold]/billing topup[/] でクレジットを追加するか、[bold]/billing upgrade[/] でプランを変更してください。"
     billing_cta_provider: "{provider} でクレジットを追加してください"
     your_provider: "ご利用のプロバイダー"
     billing_cta_switch: "または [bold]/model <model> --provider <provider>[/] でプロバイダーを切り替えてください。"
@@ -2664,7 +2607,7 @@ cli:
     battery_none_nothing_shown: "バッテリーが検出されないため、ここには何も表示されません"
     battery_currently: " — 現在 {reading}"
     battery_state: "バッテリー表示 {state}{detail}"
-    battery_usage: "使い方: /battery [on|off|status]"
+    battery_usage: "使い方: /statusbar battery [on|off|status]"
     battery_on: "バッテリー表示 オン{detail}"
     battery_off: "バッテリー表示 オフ"
     latency_label: "{value}s"
@@ -2682,6 +2625,8 @@ cli:
     ctx_fallback: " 既定値"
     ctx_unknown: "ctx --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● 有効"
+    cache_cold: "○ 期限切れ"
     stash_header_one: "📌 スタッシュ（{count} 件）"
     stash_header_other: "📌 スタッシュ（{count} 件）"
     stash_footer: "↑↓ Enter=復元  D=削除  Esc"
@@ -2767,7 +2712,7 @@ cli:
       valid_scope: "範囲:         デフォルトはセッション単位、永続化するには --global"
       effort_set: "✓ 推論の労力を '{effort}' に設定しました {scope}"
     indicator:
-      usage: "使い方: /indicator [{styles}]"
+      usage: "使い方: /statusbar indicator [{styles}]"
       status: "処理中インジケーターのスタイル: {style}"
       unknown_style: "(._.) 不明なインジケータースタイル: {arg}"
       label: "処理中インジケーターのスタイル"
@@ -2787,7 +2732,7 @@ cli:
       progress_save: "┊ 保存中…"
       progress_drawing: "┊ {state} を描画中…"
       describe_prompt: "(o_o) ペットの説明を入力してください: "
-      usage: "(o_o) 使い方: /hatch <説明>  (例: /hatch a tiny cyber fox)"
+      usage: "(o_o) 使い方: /pet hatch <説明>  (例: /pet hatch a tiny cyber fox)"
       default_name: "ペット"
       designing: "(o_o) '{concept}' をデザイン中…（画像モデルの呼び出しに 1 分ほどかかります）"
       base_failed: "(x_x) ベースの外見を生成できませんでした: {error}"
@@ -2827,9 +2772,9 @@ cli:
       chat_turn_undone: "復元したファイルの状態に合わせてチャットのターンを取り消しました。"
     snapshot:
       unknown_subcommand: "不明なサブコマンド: {subcommand}"
-      usage: "使い方: /snapshot [list|create [label]|restore <id>|prune [N]]"
+      usage: "使い方: /backup snapshot [list|create [label]|restore <id>|prune [N]]"
       none_yet: "状態のスナップショットはまだありません。"
-      create_hint: "作成するには: /snapshot create [label]"
+      create_hint: "作成するには: /backup snapshot create [label]"
       list_header: "状態のスナップショット（{dir}/state-snapshots/）:"
       col_num: "#"
       col_id: "ID"
@@ -2838,21 +2783,21 @@ cli:
       col_label: "ラベル"
       created: "スナップショットを作成しました: {snapshot_id}"
       nothing_to_snapshot: "スナップショットの対象となる状態ファイルが見つかりません。"
-      usage_restore: "使い方: /snapshot restore <snapshot-id>"
+      usage_restore: "使い方: /backup snapshot restore <snapshot-id>"
       most_recent: "最新: {snapshot_id}"
       invalid_number: "無効なスナップショット番号です。1-{max} を使用してください。"
       restored: "状態を復元しました: {snapshot_id}"
       restart_recommended: "state.db の変更を反映するため、ゲートウェイ/ダッシュボードのプロセスを再起動することをおすすめします。"
       not_found: "スナップショットが見つかりません: {snapshot_id}"
       restore_incomplete: "スナップショット {snapshot_id} は完全には復元されませんでした: 一部のファイルが拒否されました（ログを参照）"
-      usage_prune: "使い方: /snapshot prune [keep-count]"
+      usage_prune: "使い方: /backup snapshot prune [keep-count]"
       pruned: "古いスナップショット {deleted} 件を削除しました（{keep} 件を保持）。"
     export:
-      usage: "使い方: /export [profile] [-o output.tar.gz]"
+      usage: "使い方: /backup export [profile] [-o output.tar.gz]"
       exported: "✓ '{name}' を {path} にエクスポートしました"
-      share_hint: "共有するには: 相手のユーザーが /import または `hermes profile import <archive>` を実行します。"
+      share_hint: "共有するには: 相手のユーザーが /backup import または `hermes profile import <archive>` を実行します。"
     import:
-      usage: "使い方: /import <archive.tar.gz> [--name <name>]"
+      usage: "使い方: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ プロファイル '{name}' を {path} にインポートしました"
       wrapper_created: "ラッパーを作成しました: {path}"
       use_it: "使うには: hermes -p {name}"
@@ -2938,7 +2883,7 @@ cli:
       resumed_other: "↻ セッション {session_id}{title} を再開しました（ユーザーメッセージ {count} 件、合計 {total} 件）"
       resumed_empty: "↻ セッション {session_id}{title} を再開しました — メッセージがないため、新規に開始します。"
       not_found: "セッションが見つかりません: {target}"
-      not_found_hint: "利用可能なセッションを見るには /sessions または `hermes sessions list` を使用してください。"
+      not_found_hint: "利用可能なセッションを見るには /resume または `hermes sessions list` を使用してください。"
       compressed_redirect: "セッション {session_id} は {resolved_id} に圧縮されています。トランスクリプトを引き継いで後続セッションを再開します。"
     sessions:
       none_yet: "(._.) 過去のセッションはまだありません。"
@@ -3115,20 +3060,6 @@ cli:
       remote_gateway: "/browser connect と /browser disconnect はゲートウェイホスト上の Chromium 系ブラウザーを管理します — ローカルゲートウェイ接続時のみ利用できます。"
       checking: "{url} で Chromium 系ブラウザーのリモートデバッグを確認しています..."
       status_gateway_default: "🌐 ブラウザー: ゲートウェイの既定ブラウザーバックエンド（ライブ CDP 接続なし）"
-    heartbeat:
-      label: "ハートビート"
-      paused: "⏸ ハートビートを一時停止しました: {prompt}"
-      none_set: "ハートビートは設定されていません。"
-      none_to_resume: "再開するハートビートがありません。"
-      resumed: "▶ ハートビートを再開しました ({interval} ごと): {prompt}"
-      cleared: "✓ ハートビートを解除しました。"
-      usage: "使い方: /heartbeat every <interval> <prompt>   (例: /heartbeat every 10m Check CI)"
-      usage_also: "その他: /heartbeat status | pause | resume | clear"
-      interval_too_small: "間隔が短すぎます — 最小は {min_seconds} 秒です。"
-      prompt_required: "使い方: /heartbeat every <interval> <prompt> — プロンプトは必須です。"
-      invalid_label: "無効なハートビート"
-      set: "♥ ハートビートを設定しました ({interval} ごと): {prompt}"
-      set_note: "セッションがアイドル状態で、かつ間隔が経過するたびに通常のターンとして実行されます。管理は /heartbeat pause | resume | clear で行えます。この Hermes プロセスが動作している間だけ有効です — 永続的なスケジュールには `hermes cron` を使ってください。"
     refine:
       nothing_yet: "まだ改善する対象がありません — 先にメッセージを送ってください。"
       empty: "まだ改善する対象がありません — 会話が空です。"
@@ -3147,8 +3078,8 @@ cli:
       goal_defers_note: "注: 有効な /goal がこのセッションを進めています — ループの起動は目標が完了・一時停止・保留されるまで延期されます。"
     subgoal:
       no_goal: "有効な目標がありません。/goal <text> で設定してください。"
-      usage_remove: "使い方: /subgoal remove <n>"
-      remove_needs_int: "/subgoal remove: <n> には整数 (1 から始まる番号) を指定してください。"
+      usage_remove: "使い方: /goal remove <n>"
+      remove_needs_int: "/goal remove: <n> には整数 (1 から始まる番号) を指定してください。"
       removed: "✓ サブ目標 {index} を削除しました: {text}"
       cleared_one: "✓ {count} 件のサブ目標を解除しました。"
       cleared_other: "✓ {count} 件のサブ目標を解除しました。"
@@ -3171,7 +3102,7 @@ cli:
       editor_failed: "(>_<) エディターを開けませんでした: {error}"
       empty: "(._.) プロンプトが空です — 何も送信していません。"
     focus:
-      usage: "使い方: /focus [on|off|status]"
+      usage: "使い方: /verbose focus [on|off|status]"
     toggle:
       save_failed: "{setting} の設定を config.yaml に保存できませんでした"
     footer:
@@ -3218,6 +3149,7 @@ cli:
     type_help: "全一覧は /help を入力してください。"
     ambiguous: "曖昧なコマンドです: {command}"
     did_you_mean_many: "次のいずれかですか: {candidates}？"
+    messaging_only: "{command} はメッセージングのチャット（Telegram、Discord、Slack など）で使うコマンドで、CLI では動作しません — 何も送信されていません。"
   config:
     title: "(^_^) 設定"
     loaded: "（読み込み済み）"
@@ -3308,7 +3240,7 @@ cli:
   mcp_watch:
     changed_reload_skipped: "🔄 MCP サーバー設定が変更されました — 再読み込みをスキップしました（自動再読み込みは無効）。"
     not_applied_run: "新しい設定はまだ適用されていません。今すぐ適用するには、次を実行してください:"
-    cache_note: "⚠️  注意: /reload-mcp はツールセットを再構築し、プロバイダーのプロンプトキャッシュを無効化します（次のメッセージで完全な入力トークンが再送信されます）。"
+    cache_note: "⚠️  注意: /reload mcp はツールセットを再構築し、プロバイダーのプロンプトキャッシュを無効化します（次のメッセージで完全な入力トークンが再送信されます）。"
     changed_reloading: "🔄 MCP サーバー設定が変更されました — 接続を再読み込みしています..."
   plugin:
     command_error: "プラグインコマンドのエラー: {error}"
@@ -3320,7 +3252,7 @@ cli:
     timed_out: "クイックコマンドがタイムアウトしました（30秒）"
     error: "クイックコマンドのエラー: {error}"
   reload_mcp:
-    title: "⚠️  /reload-mcp — プロンプトキャッシュ無効化の警告"
+    title: "⚠️  /reload mcp — プロンプトキャッシュ無効化の警告"
     detail: "MCP サーバーを再読み込みすると、このセッションのツールセットが再構築され、\nプロバイダーのプロンプトキャッシュが無効化されます。次のメッセージでは\n完全な入力トークンが再送信されます（長コンテキストや高推論モデルでは\nコストが高くなる可能性があります）。"
     choice_once: "一度だけ承認"
     choice_once_hint: "今すぐ再読み込み"
@@ -3329,7 +3261,7 @@ cli:
     choice_cancel: "キャンセル"
     choice_cancel_hint: "MCP ツールを変更しない"
     unchanged: "MCP ツールは変更されていません。"
-    always_msg: "🔒 今後の /reload-mcp は確認なしで実行されます。"
+    always_msg: "🔒 今後の /reload mcp は確認なしで実行されます。"
     once_verb: "再読み込み中"
     reloading: "🔄 MCP サーバーを再読み込みしています..."
     reconnected: "♻️  再接続: {names}"
@@ -3390,6 +3322,7 @@ cli:
     label_current_context: "現在のコンテキスト:"
     label_messages: "メッセージ:"
     label_compressions: "圧縮回数:"
+    label_prompt_cache: "プロンプトキャッシュ:"
   verbose:
     label_off: "ツール進行表示: オフ"
     detail_off: "サイレントモード。最終応答のみ表示します。"
@@ -3399,6 +3332,7 @@ cli:
     detail_all: "すべてのツール呼び出しを表示します。"
     label_verbose: "ツール進行表示: 詳細表示"
     detail_verbose: "引数、結果、思考ブロックをすべて表示します。"
+    usage: "使い方: /verbose [off|new|all|verbose] · /verbose focus [on|off|status]"
   whoami:
     you_label: "あなた:"
     you_value: "cli（ローカルターミナル）"
@@ -3637,7 +3571,7 @@ tips:
   t022: "/browser connect は CDP 経由で、起動中の Chromium 系ブラウザにブラウザツールを接続します。"
   t023: "/plugins はインストール済みのプラグインとその状態を一覧表示します。"
   t024: "/cron はスケジュールされたタスクを管理します。任意のプラットフォームへ配信する定期プロンプトを設定できます。"
-  t025: "/reload-mcp は再起動せずに MCP サーバー設定をホットリロードします。"
+  t025: "/reload mcp は再起動せずに MCP サーバー設定をホットリロードします。"
   t026: "/usage はトークン使用量、コストの内訳、セッションの経過時間を表示します。"
   t027: "/insights は過去 30 日間の使用状況の分析を表示します。"
   t028: "/paste はクリップボードに画像があるか確認し、次のメッセージに添付します。"
@@ -3898,7 +3832,7 @@ tips:
   t283: "~/.hermes/skills/.hub/quarantine/ のスキル隔離領域には、セキュリティレビュー待ちのスキルが保管されます。"
   t284: "/steer <prompt> は次のツール呼び出しの後にメモを注入します。中断せずにタスクの途中で方向を修正できます。"
   t285: "/goal <text> は継続的な Ralph ループの目標を設定します。ジャッジが完了と判定するまで、Hermes はターンを自動で続けます。"
-  t286: "/snapshot create [label] は Hermes 設定の完全な状態スナップショットを保存し、/snapshot restore <id> で後から戻せます。"
+  t286: "/backup snapshot create [label] は Hermes 設定の完全な状態スナップショットを保存し、/backup snapshot restore <id> で後から戻せます。"
   t287: "/copy [N] は最後のアシスタント応答をクリップボードにコピーします。番号を付けると最後から N 番目をコピーします。"
   t288: "/redraw は UI 全体を強制的に再描画し、tmux のリサイズやマウス選択の残骸によるターミナルのずれを直します。"
   t289: "/agents（別名 /tasks）は、現在のセッションで動作中のエージェントと実行中のバックグラウンドタスクを表示します。"
@@ -3953,11 +3887,11 @@ tips:
   t338: "/status はセッション情報（ID、タイトル、モデル、トークン使用量、経過時間）を一目で確認できます。"
   t339: "/image <path> は、貼り付けやドラッグ＆ドロップなしでローカルの画像ファイルを次のプロンプトに添付します。"
   t340: "/platforms はゲートウェイとメッセージングプラットフォームの接続状態をチャット内から表示します。"
-  t341: "/commands はスラッシュコマンドとインストール済みスキルの全一覧をページ送りで表示します。タブ補完のないプラットフォームで便利です。"
+  t341: "/help はスラッシュコマンドとインストール済みスキルの全一覧をページ送りで表示します。タブ補完のないプラットフォームで便利です。"
   t342: "/toolsets は利用可能なすべてのツールセットを一覧表示し、-t/--toolsets に何を渡せるかがわかります。"
   t343: "/voice tts は TTS のみのモードを切り替えます。エージェントの応答は音声で読み上げられ、プロンプトはこれまで通りタイプします。"
-  t344: "/reload-skills は ~/.hermes/skills/ を再スキャンするため、セッションを再起動せずに追加したスキルが現れます。"
-  t345: "/indicator kaomoji|emoji|unicode|ascii で、エージェント実行中に表示される TUI のビジーインジケーターのスタイルを選べます。"
+  t344: "/reload skills は ~/.hermes/skills/ を再スキャンするため、セッションを再起動せずに追加したスキルが現れます。"
+  t345: "/statusbar indicator kaomoji|emoji|unicode|ascii で、エージェント実行中に表示される TUI のビジーインジケーターのスタイルを選べます。"
   t346: "/debug upload はサマリー（バージョン、設定キー名、エラー件数。ログ本文なし）をアップロードして共有用リンクを返します。チャットでも使えます。"
   t347: "hermes -z \"<prompt>\" は最も純粋なワンショット実行です。最終回答だけを stdout に出力するため、スクリプトでのパイプ処理に理想的です。"
   t348: "hermes chat --pass-session-id はセッション ID をシステムプロンプトに注入し、エージェントが自身のセッションを参照できるようにします。"
@@ -4028,3 +3962,8 @@ shared:
   undo_rollback:
     list: "↶ 取り消したターンで変更されたファイル: {files}。/rollback でチェックポイントを一覧表示し、1 つを復元してください。"
     more: "ほか {count} 件"
+commands:
+  retired: "`/{old}` は `/{new}` になりました。"
+  platforms_messaging_only: "`/platforms {action}` は実行中のゲートウェイのアダプターに作用します。メッセージングのチャットから送信してください。"
+  backup_usage: "使い方: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — Hermes の設定と状態のスナップショット\n/backup export [profile] [-o output.tar.gz] — プロファイルを共有可能なアーカイブにエクスポート\n/backup import <archive.tar.gz> [--name <name>] — 共有されたプロファイルアーカイブを新しいプロファイルとしてインポート"
+  reload_usage: "使い方: /reload <mcp|skills>\n/reload mcp — 設定から MCP サーバーを再読み込み\n/reload skills — ~/.hermes/skills/ を再スキャンし、新規インストールまたは削除されたスキルを検出"

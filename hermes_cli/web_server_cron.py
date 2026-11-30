@@ -555,10 +555,11 @@ def _gateway_intentionally_stopped(profile: Optional[str]) -> bool:
 
     Reads the durable ``desired_state`` of gateway_state.json, written only by the s6 lifecycle
     commands (``gateway stop`` persists "stopped"; start/restart persist "running") and by boot
-    (records a legacy "running"), never in transient windows (crash loops, drains, wakes) — so it
-    splits "retry will eventually succeed" from "retry can never succeed". Deliberately does NOT
-    fall back to the volatile ``gateway_state`` runtime field: a legacy/crashed file must stay on
-    the retryable-503 path. Any resolution or parse failure returns False (fail open toward retry).
+    (records a legacy running/draining/degraded as "running"), never in transient windows (crash
+    loops, drains, wakes) — so it splits "retry will eventually succeed" from "retry can never
+    succeed". Deliberately does NOT fall back to the volatile ``gateway_state`` runtime field: a
+    legacy/crashed file must stay on the retryable-503 path. Any resolution or parse failure
+    returns False (fail open toward retry).
     """
     import json as _json
     try:

@@ -394,6 +394,19 @@ def test_only_a_slot_that_runs_its_own_gateway_records_the_run_intent(tmp_path: 
     assert {a.profile: a.action for a in actions} == {"default": "started", "coder": "registered", "solo": "started"}
     assert "desired_state" not in _state(coder)
     assert _state(solo)["desired_state"] == "running"
+    assert not (hermes_home / "gateway_state.json").exists()  # a fold-only root start records nothing
+
+
+def test_a_root_started_only_by_a_fold_keeps_its_stopped_state(tmp_path: Path) -> None:
+    hermes_home = tmp_path / "data"
+    hermes_home.mkdir()
+    _seed_default_root(hermes_home, state="stopped")
+    _make_profile(hermes_home, "coder", state="running")
+
+    actions = reconcile_profile_gateways(hermes_home=hermes_home, scandir=tmp_path / "svc", container_argv=())
+
+    assert actions[0].action == "started"
+    assert "desired_state" not in _state(hermes_home)
 
 
 def test_a_foreground_gateway_cmd_records_no_run_intent_for_the_root_slot(tmp_path: Path) -> None:

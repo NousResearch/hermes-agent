@@ -733,7 +733,7 @@ fi
 # On a blank volume there is no gateway_state.json, so the boot reconciler
 # (cont-init.d/02-reconcile-profiles → container_boot.reconcile_profile_gateways)
 # registers the gateway-default s6 slot but leaves it DOWN — it only
-# auto-starts when the last recorded state was "running". That means a
+# auto-starts when the recorded run intent is "running". That means a
 # freshly-provisioned container comes up with the gateway down until
 # someone starts it (e.g. from the dashboard). An orchestrator that
 # provisions a fresh volume and wants the gateway running from first boot

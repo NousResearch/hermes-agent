@@ -160,7 +160,7 @@ _runtime_status_state: Optional[dict[str, Any]] = None
 
 
 def _merge_over_on_disk(path: Path, payload: dict[str, Any]) -> dict[str, Any]:
-    """Lay the snapshot over the file; ``desired_state`` is operator intent written out of process: the file's wins."""
+    """Lay the snapshot over the file; a readable file's ``desired_state`` (operator intent, set out of process) wins."""
     existing = _read_json_file(path)
     if not isinstance(existing, dict):
         return payload

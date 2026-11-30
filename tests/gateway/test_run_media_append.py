@@ -1,0 +1,49 @@
+"""Generated videos ride the gateway reply like generated images, and are sent once.
+
+``video_generate`` returns ``{"success": true, "video": "/abs/clip.mp4"}`` (no ``MEDIA:`` tag), so
+the reply only carried the video when the model restated the path. Driven through the production
+seam: ``TurnRunner._append_auto_media_tags`` with the dedup set the turn builds from its history.
+"""
+
+import json
+
+from gateway.run import _collect_history_media_paths
+from gateway.run_turn_runner import TurnRunner
+
+OLD = "/home/u/.hermes/cache/generated/videos/old.mp4"
+NEW = "/home/u/.hermes/cache/generated/videos/new.mp4"
+
+
+def _video_turn(call_id: str, path: str) -> list[dict]:
+    return [
+        {"role": "user", "content": "make a clip"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": call_id, "type": "function", "function": {"name": "video_generate", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": call_id, "content": json.dumps(
+            {"success": True, "video": path, "model": "m", "provider": "openrouter"})},
+        {"role": "assistant", "content": "Here is your video."},
+    ]
+
+
+def _append(messages: list[dict], history: list[dict]) -> str:
+    turn = object.__new__(TurnRunner)
+    return turn._append_auto_media_tags(
+        "Here is your video.", {"messages": messages}, history, _collect_history_media_paths(history))
+
+
+def test_generated_video_is_appended_to_the_reply():
+    history = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
+    reply = _append(history + _video_turn("c2", NEW), history)
+    assert reply.splitlines()[-1] == f"MEDIA:{NEW}"
+
+
+def test_earlier_video_is_not_resent_when_compression_forces_a_full_rescan():
+    filler = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"} for i in range(6)]
+    history = filler + _video_turn("c1", OLD)
+    # Mid-run compression left fewer messages than the history had: the slice is untrusted, so every
+    # message is rescanned and only the history dedup set keeps the earlier video off this reply.
+    compressed = [{"role": "user", "content": "[summary]"}, *history[-3:], *_video_turn("c2", NEW)]
+    assert len(compressed) < len(history)
+    reply = _append(compressed, history)
+    assert f"MEDIA:{NEW}" in reply
+    assert OLD not in reply

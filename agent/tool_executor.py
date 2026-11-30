@@ -669,7 +669,9 @@ def _blocked_tool_result(agent, ref: _ToolCallRef, *, block_body: dict[str, Any]
 
 def _pre_tool_block(agent, ref: _ToolCallRef):
     """Run ``pre_tool_call`` plugin hooks; returns ``(block_message, final_args)`` with any
-    hook-modified args applied. Hook failures never block."""
+    hook-modified args applied. A callback that raises is already a veto inside ``invoke_hook``;
+    a failure of the dispatch itself blocks too, so guards and the thread tool whitelist are
+    never skipped silently (#161241)."""
     try:
         from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
 
@@ -680,8 +682,9 @@ def _pre_tool_block(agent, ref: _ToolCallRef):
             middleware_trace=list(ref.trace),
         )
         return block_msg, (ref.args if modified_args is None else modified_args)
-    except Exception:
-        return None, ref.args
+    except Exception as exc:
+        logger.warning("pre_tool_call dispatch failed for %s; blocking the call: %s", ref.name, exc, exc_info=True)
+        return f"pre_tool_call hook dispatch failed ({type(exc).__name__}); {ref.name} was not run", ref.args
 
 
 def _dispatch_authorized_once(

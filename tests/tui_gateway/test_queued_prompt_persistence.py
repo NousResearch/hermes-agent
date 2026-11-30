@@ -150,6 +150,53 @@ def test_queued_prompt_survives_a_backend_restart(monkeypatch, tmp_path):
         db.close()
 
 
+def test_redirect_queued_during_turn_build_is_durable_and_drains_once(monkeypatch, tmp_path):
+    """``session.redirect`` in the turn-build window acks ``queued``: like a busy submit, a restarted
+    backend must read the message back, and the drained turn must leave exactly one active copy."""
+    db = open_persistence(profile_scope(home=tmp_path))
+    sid, key = _desktop_session(monkeypatch, db)
+    session = server._sessions[sid]
+    try:
+        _busy(session)
+        session["agent"] = None  # running, agent still building
+        resp = server.handle_request({"id": "rd", "method": "session.redirect",
+                                      "params": {"session_id": sid, "text": "redirect REDIRECT-MARKER"}})
+        assert resp["result"]["status"] == "queued"
+        fresh = open_persistence(profile_scope(home=tmp_path))  # the handle a restarted backend opens
+        try:
+            assert any("REDIRECT-MARKER" in str(r["content"]) for r in _active_rows(fresh, key))
+        finally:
+            fresh.close()
+        with session["history_lock"]:
+            session["running"] = False
+            server._clear_inflight_turn(session)
+        monkeypatch.setattr(server, "_run_prompt_submit",
+                            lambda rid, s, sess, text, **kw: _run_turn(sess, db, key, text, "reply"))
+        assert server._drain_queued_prompt("r2", sid, session) is True
+        assert len([r for r in _active_rows(db, key) if "REDIRECT-MARKER" in str(r["content"])]) == 1
+    finally:
+        server._sessions.pop(sid, None)
+        db.close()
+
+
+def test_steer_queued_while_compressing_is_durable(monkeypatch, tmp_path):
+    """A ``session.steer`` demoted to the queue by an in-flight compression is written at accept."""
+    db = open_persistence(profile_scope(home=tmp_path))
+    sid, key = _desktop_session(monkeypatch, db)
+    session = server._sessions[sid]
+    try:
+        _busy(session)
+        session["agent"] = types.SimpleNamespace(steer=lambda _text: True)
+        monkeypatch.setattr(server, "_session_compression_in_flight", lambda _session: True)
+        resp = server.handle_request({"id": "st", "method": "session.steer",
+                                      "params": {"session_id": sid, "text": "steer STEER-MARKER"}})
+        assert resp["result"]["status"] == "queued"
+        assert any("STEER-MARKER" in str(r["content"]) for r in _active_rows(db, key))
+    finally:
+        server._sessions.pop(sid, None)
+        db.close()
+
+
 def test_merged_queue_text_updates_the_written_row_in_place(monkeypatch, tmp_path):
     """A text-only arrival merges into the queued envelope; the already-written row must not
     lag the envelope, or cold readers see half the merged prompt and adoption stops matching."""

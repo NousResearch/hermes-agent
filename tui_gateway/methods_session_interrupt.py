@@ -146,12 +146,14 @@ def _queue_correction(session: dict, text: str) -> None:
     """Durably queue a correction that cannot reach the live agent yet.
 
     ``session.steer`` and ``session.redirect`` bypass ``prompt.submit`` on
-    their queue fallback. Keep their envelope provenance and accept-time row
-    together, just like a regular busy submit.
+    their queue fallback. Write the accept-time row with the envelope, just
+    like a regular busy submit, so a cold resume or a restart keeps it.
+    ``running`` is re-checked under the lock (as ``_handle_busy_submit``
+    does): a turn that already drained leaves nobody to re-place the row.
     """
     with session["history_lock"]:
         envelope = _enqueue_prompt(session, text, current_transport() or _stdio_transport)
-        if envelope is not None:
+        if envelope is not None and session.get("running"):
             _persist_queued_user_row(session, envelope, display_kind=None)
         session["last_active"] = time.time()
 

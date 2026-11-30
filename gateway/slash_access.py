@@ -20,6 +20,37 @@ _ALWAYS_ALLOWED_FOR_USERS: frozenset[str] = frozenset({"help", "whoami"})
 
 _DM_CHAT_TYPES = frozenset({"dm", "direct", "private", ""})
 
+# Forms of an allowed command that also need their own ``user_allowed_commands`` key (each was its
+# own command before it folded in): ``goal-add`` (/goal add|remove|subgoals), ``model-runtime``
+# (/model --runtime), ``status-egress`` (the egress block of /status), ``help-pages`` (/help <page>).
+# A list written before the fold still names the retired command: it grants what replaced it.
+_RETIRED_COMMAND_KEYS = {"subgoal": "goal-add", "codex-runtime": "model-runtime", "egress": "status-egress",
+                         "commands": "help-pages", "topup": "billing"}
+
+
+def display_command(key: str) -> str:
+    """``/name`` for a command, or the invocation a folded permission key admits (never the key)."""
+    from hermes_cli.commands import FOLDED_PERMISSION_FORMS
+    return FOLDED_PERMISSION_FORMS.get(key, f"/{key}")
+
+
+def invocation_keys(canonical: str, args: str) -> tuple[str, ...]:
+    """The permission keys, any one of which admits ``/<canonical> <args>``: a folded form needs its
+    own key and NOT its parent command's (``goal-add`` alone runs /goal add|remove|subgoals but never
+    sets or clears the goal; ``model-runtime`` alone runs /model --runtime but never switches models).
+    /status also admits ``status-egress`` alone, which answers only what /egress showed. /help pages
+    stay on the always-allowed /help: its handler falls back to the one-page help without
+    ``help-pages``."""
+    if canonical == "goal":
+        from hermes_cli.goal_command import is_subgoal_form
+        return ("goal-add",) if is_subgoal_form(args) else (canonical,)
+    if canonical == "model":
+        from hermes_cli.codex_runtime_switch import runtime_flag_args
+        return ("model-runtime",) if runtime_flag_args(args) is not None else (canonical,)
+    if canonical == "status":
+        return ("status", "status-egress")
+    return (canonical,)
+
 # scope -> (admin list key, user command list key)
 _SCOPE_KEYS = {
     "dm": ("allow_admin_from", "user_allowed_commands"),
@@ -87,8 +118,11 @@ def _coerce_id_list(raw: Any) -> frozenset[str]:
 
 def _coerce_command_list(raw: Any) -> frozenset[str]:
     """Command allowlist: strip leading slashes (``/help`` or ``help``) and lowercase to match
-    how ``resolve_command()`` stores names."""
-    return _coerce_list(raw, lambda s: s.lstrip("/").lower())
+    how ``resolve_command()`` stores names; a retired name becomes the key that replaced it."""
+    def _key(s: str) -> str:
+        name = s.lstrip("/").lower()
+        return _RETIRED_COMMAND_KEYS.get(name.replace("_", "-"), name)
+    return _coerce_list(raw, _key)
 
 
 def policy_from_extra(extra: dict, scope: str) -> SlashAccessPolicy:

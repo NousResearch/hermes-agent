@@ -174,13 +174,13 @@ PROFILE_CREDENTIAL_PATHS = frozenset({
     "honcho.json",                  # Honcho apiKey + OAuth grant (oauth.refreshToken)
     "mem0.json",                    # Mem0 api_key (self-hosted server key) next to its settings
     "webhook_subscriptions.json",   # per-route HMAC secrets
-    "teams_pipeline_store.json",    # Graph subscription client_state (webhook shared secret)
+    "teams_pipeline_store.json",    # teams-pipeline catalog plugin: Graph subscription client_state (webhook shared secret)
     *CREDENTIAL_STORE_DIRS,         # MCP OAuth tokens, vault, pairing, messaging sessions (both layouts)
     "browser-profile", "browser_auth", "bot-desktop", "webapp",  # browser cookies / logins, Webapp sign-in
     "browser-profiles", "browser_profiles",  # live CDP profiles, Browser Use CLI dir (Cookies, Login Data)
     "feishu_comment_pairing.json",
     *SECRET_CACHE_STORES,           # Bitwarden / 1Password value caches, Photon sidecar token
-    "workspace/meetings/node_token.json",  # google_meet node RPC secret
+    "workspace/meetings/node_token.json",  # google-meet catalog plugin: node RPC secret
     "weixin/accounts",              # WeChat bot tokens + per-peer context tokens
     ".copilot_jwt.json",            # exchanged Copilot API token
     "proxy",                        # iron-proxy CA key + proxy tokens
@@ -1743,7 +1743,7 @@ def delete_profile(name: str, yes: bool = False) -> Path:
     # The main serve process survives this deletion. Stop only this profile's MCP
     # transports and release cached stderr handles, including completed probes.
     from hermes_constants import hermes_home_key
-    from tools.mcp_tool_lifecycle import shutdown_mcp_servers
+    from tools.mcp.lifecycle import shutdown_mcp_servers
     shutdown_mcp_servers(scope=hermes_home_key(profile_dir))
 
     # Release this process's holographic memory-store connections into the profile. The
@@ -2235,7 +2235,7 @@ def rename_profile(old_name: str, new_name: str) -> Path:
     # racing writer); after it, the old name is never re-served.
     from hermes_constants import hermes_home_key
     from hermes_cli.profiles_initialization import publish_staging
-    from tools.mcp_tool_lifecycle import shutdown_mcp_servers
+    from tools.mcp.lifecycle import shutdown_mcp_servers
     gw_running = _check_gateway_running(old_dir)
     service_removed = live_mux = renamed = False
     old_identity, unfinished_delete = None, named_profile_is_deleted(old_dir)

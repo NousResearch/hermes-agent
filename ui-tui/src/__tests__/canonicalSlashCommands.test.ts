@@ -317,10 +317,10 @@ it('/status reads through the gateway', async () => {
   expect(request.mock.calls.map(([method]) => method)).not.toContain('session.status')
 })
 
-it('/stop is session-scoped; /reload-mcp runs the owner\'s session-scoped reload.mcp (T10)', async () => {
+it('/stop is session-scoped; /reload mcp runs the owner\'s session-scoped reload.mcp (T10)', async () => {
   const { request, slash, sys } = harness()
 
-  for (const cmd of ['/stop', '/reload-mcp', '/reload-mcp now', '/reload-mcp always']) {
+  for (const cmd of ['/stop', '/reload mcp', '/reload mcp now', '/reload mcp always']) {
     slash(cmd)
     await flush()
   }
@@ -411,12 +411,12 @@ it('/fast <mode> is the owner\'s session-scoped config.set like main', async () 
   expect(getUiState().info).toMatchObject({ fast: true, service_tier: 'priority' })
 })
 
-it('/theme and /indicator write the profile through the owner\'s config.set like main', async () => {
+it('/theme and /statusbar indicator write the profile through the owner\'s config.set like main', async () => {
   const { request, slash, sys } = harness()
 
   slash('/theme dark')
   await flush()
-  slash('/indicator ascii')
+  slash('/statusbar indicator ascii')
   await flush()
 
   expect(request).toHaveBeenCalledWith('config.set', { key: 'theme', value: 'dark' })

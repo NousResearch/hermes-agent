@@ -12,8 +12,15 @@ DEFAULT_REPO = "NousResearch/hermes-agent"
 
 _ASSET_RE = re.compile(
     r"^(?P<app>HermesBundled|HermesLight)-(?P<version>[^-]+)"
-    r"-(?P<os>mac|win|linux)-(?P<arch>x64|arm64)\.(?P<ext>dmg|msix|AppImage)$"
+    r"-(?P<os>mac|win|linux)-(?P<arch>x86_64|x64|arm64)\.(?P<ext>dmg|msix|AppImage)$"
 )
+_VALID_ASSETS = frozenset({
+    ("mac", "arm64", "dmg"),
+    ("win", "x64", "msix"),
+    ("win", "arm64", "msix"),
+    ("linux", "x86_64", "AppImage"),
+    ("linux", "arm64", "AppImage"),
+})
 
 _OS_LABEL = {"mac": "macOS", "win": "Windows", "linux": "Linux (AppImage)"}
 _ARCH_LABEL = {
@@ -21,16 +28,16 @@ _ARCH_LABEL = {
     ("win", "x64"): "x86 (64-bit)",
     ("win", "arm64"): "ARM (arm64 / aarch64)",
     ("linux", "x64"): "x86 (64-bit)",
-    ("linux", "arm64"): "arm64",
+    ("linux", "arm64"): "ARM (arm64 / aarch64)",
 }
 _KIND_LABEL = {"dmg": "DMG", "msix": "MSIX", "AppImage": "AppImage"}
 _ROW_ORDER = [("mac", "arm64"), ("win", "x64"), ("win", "arm64"),
               ("linux", "x64"), ("linux", "arm64")]
-_UNLISTED_OS = frozenset({"linux"})
 
 _SMOKE_SCOPE = (
     "Download availability is independent of smoke status. Each result covers all native legs "
-    "in that format group. Linux AppImages and unsigned Store envelopes are not install-smoked. "
+    "in that format group. Diagnostic Linux AppImage install/chat smokes run independently of "
+    "the required table below; unsigned Store envelopes are not install-smoked. "
     "No-upload dry tags have no download handoff and are not smoke-qualified."
 )
 
@@ -61,8 +68,13 @@ def parse_assets(names: list[str]) -> dict[str, dict[tuple[str, str], tuple[str,
     for name in names:
         base = name.rsplit("/", 1)[-1]
         match = _ASSET_RE.match(base)
-        if match:
-            out[match.group("app")][(match.group("os"), match.group("arch"))] = (name, match.group("ext"))
+        if not match:
+            continue
+        os_name, arch, ext = match.group("os"), match.group("arch"), match.group("ext")
+        if (os_name, arch, ext) not in _VALID_ASSETS:
+            continue
+        norm_arch = "x64" if arch == "x86_64" else arch
+        out[match.group("app")][(os_name, norm_arch)] = (name, ext)
     return out
 
 
@@ -73,7 +85,7 @@ def table_rows(assets_by_app: dict) -> list[tuple[str, list[tuple[str, str, str,
         rows = []
         for key in _ROW_ORDER:
             entry = assets_by_app.get(app, {}).get(key)
-            if not entry or key[0] in _UNLISTED_OS:
+            if not entry:
                 continue
             name, ext = entry
             rows.append((_OS_LABEL[key[0]], _ARCH_LABEL[key], _KIND_LABEL[ext], name))
@@ -88,7 +100,11 @@ def filter_names_for_version(names: list[str], version: str) -> list[str]:
     for name in names:
         base = name.rsplit("/", 1)[-1]
         match = _ASSET_RE.match(base)
-        if match and match.group("version") == version:
+        if (
+            match
+            and match.group("version") == version
+            and (match.group("os"), match.group("arch"), match.group("ext")) in _VALID_ASSETS
+        ):
             out.append(name)
     return out
 

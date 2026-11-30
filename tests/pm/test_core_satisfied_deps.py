@@ -1086,3 +1086,108 @@ def test_assess_workspace_membership_single_source_of_truth(tmp_path):
     assert needs_workspace_member(multi_decl, project_root=REPO_ROOT) is multi_res.needs_member
 
 
+
+
+# ── [project.optional-dependencies]: only an extra a PM sync can select installs ──
+
+
+_QQBOT_SHAPE = (
+    '[project]\nname = "qqbot-shape"\nversion = "2.0.0"\nrequires-python = ">=3.11"\n'
+    'dependencies = ["aiohttp>=3.14.5,<4", "httpx>=0.28.1,<1", "qrcode>=7.4.2,<8"]\n'
+)
+
+
+@pytest.mark.parametrize("extras_toml", [
+    '[project.optional-dependencies]\nplugin-only = ["langfuse==4.15.2"]\n',
+    # Core's own `silk` extra pins pilk==0.2.4, so selecting it installs nothing new.
+    '[project.optional-dependencies]\nsilk = ["pilk>=0.2.4,<0.3"]\n',
+    # uv binds `extra` to `silk` while reading that extra, and core's `silk` still pins pilk.
+    '[project.optional-dependencies]\nsilk = ["pilk>=0.2.4,<0.3; extra == \'silk\'"]\n',
+    # A marker naming another extra never applies under `silk`.
+    '[project.optional-dependencies]\nsilk = ["langfuse==4.15.2; extra == \'other\'"]\n',
+], ids=["extra-no-hermes-sync-selects", "extra-core-same-extra-pins", "extra-marker-core-same-extra-pins",
+        "extra-marker-names-another-extra"])
+def test_inert_optional_extra_with_core_satisfied_deps_skips_workspace_membership(tmp_path, extras_toml):
+    decl = read_python_declaration(_write_plugin(tmp_path / "inert-extra", pyproject=_QQBOT_SHAPE + extras_toml))
+    assert decl.pyproject_installs is True  # dependency consent and stamps still see the extra
+    assessment = assess_workspace_membership(decl, project_root=REPO_ROOT)
+    assert assessment == WorkspaceMembershipAssessment(
+        needs_member=False, reasons=(), unsatisfied_requirements=(), pyproject_installs=False)
+    assert needs_workspace_member(decl, project_root=REPO_ROOT) is False
+
+
+@pytest.mark.parametrize("extra_toml, token", [
+    # Named like a core extra, so `--extra telegram` selects it, and core does not provide it.
+    ('[project.optional-dependencies]\ntelegram = ["langfuse==4.15.2"]\n', "[project.optional-dependencies]"),
+    ('[project.optional-dependencies]\nsilk = ["pilk>=0.3"]\n', "[project.optional-dependencies]"),
+    # `extra` is bound to the extra being read, in PEP 508's normalized form.
+    ('[project.optional-dependencies]\nsilk = ["langfuse==4.15.2; extra == \'silk\'"]\n',
+     "[project.optional-dependencies]"),
+    ('[project.optional-dependencies]\nTTS_Premium = ["langfuse==4.15.2; extra == \'tts-premium\'"]\n',
+     "[project.optional-dependencies]"),
+    # `hermes-agent[x]` turns on core extra `x`, which only a member's sync installs.
+    ('[project.optional-dependencies]\nsilk = ["hermes-agent[kittentts]"]\n', "[project.optional-dependencies]"),
+    ('[project.optional-dependencies]\nsilk = ["hermes-agent[messaging]"]\n', "[project.optional-dependencies]"),
+    # A base self-reference installs a plugin-only extra on every sync.
+    ('[project.optional-dependencies]\nplugin-only = ["langfuse==4.15.2"]\n', "[project.optional-dependencies]"),
+    ('[dependency-groups]\ndev = ["pytest"]\n', "[dependency-groups]"),
+    ('[tool.uv]\ndev-dependencies = ["pytest"]\n', "tool.uv.dev-dependencies"),
+    ('[build-system]\nrequires = ["setuptools"]\nbuild-backend = "setuptools.build_meta"\n', "[build-system]"),
+    ('[tool.uv]\npackage = true\n', "tool.uv.package = true"),
+], ids=["hermes-extra-new-package", "hermes-extra-outside-core-pin", "extra-marker-new-package",
+        "extra-marker-normalized-name", "core-extra-via-hermes-agent-kittentts",
+        "core-extra-via-hermes-agent-messaging", "self-referenced-extra",
+        "dependency-groups", "dev-dependencies", "build-system", "uv-package"])
+def test_installing_pyproject_features_still_require_workspace_member(tmp_path, extra_toml, token):
+    pyproject = _QQBOT_SHAPE + extra_toml
+    if "plugin-only" in extra_toml:
+        pyproject = pyproject.replace('"qrcode>=7.4.2,<8"]', '"qrcode>=7.4.2,<8", "qqbot-shape[plugin-only]"]')
+    decl = read_python_declaration(_write_plugin(tmp_path / "installs", pyproject=pyproject))
+    assessment = assess_workspace_membership(decl, project_root=REPO_ROOT)
+    assert assessment.needs_member is True
+    assert assessment.pyproject_installs is True
+    assert any(token in reason for reason in assessment.reasons), assessment.reasons
+    assert needs_workspace_member(decl, project_root=REPO_ROOT) is True
+
+
+@pytest.mark.parametrize("dep", [
+    "hermes-agent[messaging]",
+    "hermes-agent",
+], ids=["core-extra", "bare-core"])
+def test_base_dependency_on_hermes_agent_is_stripped_and_inert(tmp_path, dep):
+    """Base ``hermes-agent`` requirements (even with extras) are stripped by
+    ``applicable_requirements`` before ``_workspace_member`` writes the member, so
+    they must not trigger a wasted rebuild. (By contrast, ``optional-dependencies``
+    keeps ``hermes-agent[x]`` intact — covered in
+    ``test_installing_pyproject_features_still_require_workspace_member``.)"""
+    pyproject = _QQBOT_SHAPE.replace('"qrcode>=7.4.2,<8"]', f'"qrcode>=7.4.2,<8", "{dep}"]')
+    decl = read_python_declaration(_write_plugin(tmp_path / "core-ref", pyproject=pyproject))
+    assert all("hermes-agent" not in req for req in decl.install_requirements)
+    assert unsatisfied_requirements(decl, project_root=REPO_ROOT) == ()
+    assert needs_workspace_member(decl, project_root=REPO_ROOT) is False
+
+
+def test_plugin_declarations_does_not_import_pm_workspace():
+    """Guard against circular imports between pm.plugin_declarations and pm.workspace."""
+    import ast
+
+    tree = ast.parse((REPO_ROOT / "pm" / "plugin_declarations.py").read_text(encoding="utf-8"))
+    imported_workspace = [
+        node.lineno
+        for node in ast.walk(tree)
+        if (isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("pm.workspace"))
+        or (isinstance(node, ast.Import) and any(alias.name.startswith("pm.workspace") for alias in node.names))
+    ]
+    assert imported_workspace == []
+
+
+def test_unreadable_core_extras_keep_optional_dependencies_conservative(tmp_path):
+    core = tmp_path / "core"
+    core.mkdir()
+    (core / "pyproject.toml").write_text("not = [toml\n", encoding="utf-8")
+    shutil.copy(REPO_ROOT / "uv.lock", core / "uv.lock")
+    decl = read_python_declaration(_write_plugin(
+        tmp_path / "plug", pyproject=_QQBOT_SHAPE + '[project.optional-dependencies]\nsilk = ["pilk>=0.2.4,<0.3"]\n'))
+    assessment = assess_workspace_membership(decl, project_root=core)
+    assert assessment.needs_member is True
+    assert any("[project.optional-dependencies]" in reason for reason in assessment.reasons)

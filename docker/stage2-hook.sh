@@ -689,6 +689,8 @@ print("[stage2] collected", len(removed), "unused dependency generations")
 # --- Ensure default catalog plugins are installed before services start ---
 # Runs a bounded foreground pass as the hermes user so default plugins (and
 # their Python dependency generations) are live for the very first session.
+# It holds only for kinds read once at start; platform defaults go on
+# installing in the background and the running gateway serves them as they land.
 # Skipped when HERMES_CONFIG_BACKEND=remote (same gate as config migration
 # above); any non-zero exit logs a warning and continues so boot never stalls.
 if [ "$_config_backend" = "remote" ]; then

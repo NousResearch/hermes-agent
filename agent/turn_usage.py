@@ -17,9 +17,23 @@ from typing import Any, Dict, List, Optional
 
 from agent.image_token_cost import calibrate_from_usage
 from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
-from agent.usage_pricing import estimate_usage_cost, normalize_usage, with_served_service_tier
+from agent.usage_pricing import (
+    estimate_usage_cost,
+    normalize_usage,
+    resolve_billing_route,
+    with_served_service_tier,
+)
 
 logger = logging.getLogger("agent.conversation_loop")
+
+
+def _route_billing_mode(agent: Any) -> str:
+    """Keep unclassified calls visible in billing-mode breakdowns instead of storing NULL."""
+    try:
+        route = resolve_billing_route(agent.model, provider=agent.provider, base_url=agent.base_url)
+        return route.billing_mode or "unknown"
+    except Exception:  # health: allow BLE001 -- route classification must not drop usage accounting
+        return "unknown"
 
 
 def add_session_usage(agent: Any, usage: Any, *, prompt_tokens: int, completion_tokens: int,
@@ -345,8 +359,7 @@ def record_response_usage(
                 cost_source=cost_result.source,
                 billing_provider=agent.provider,
                 billing_base_url=agent.base_url,
-                billing_mode="subscription_included"
-                if cost_result.status == "included" else None,
+                billing_mode=_route_billing_mode(agent),
                 model=agent.model,
                 api_call_count=1,
                 task=getattr(agent, "_turn_route_task", "") or "",

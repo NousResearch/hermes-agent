@@ -13,8 +13,8 @@ _TOKEN_COUNTERS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_
 
 def _token_update_sql(delta: bool) -> str:
     """``UPDATE sessions`` for one usage report: *delta* adds to the stored counters (CLI
-    per-call path), otherwise sets them (gateway cumulative path). Cost/route columns
-    COALESCE-fill either way (statement text is pinned by the SQL trace harness)."""
+    per-call path), otherwise sets them (gateway cumulative path). For the cost and route
+    columns using COALESCE, the latest non-NULL values win."""
     def add(col: str) -> str:  # "col + ?" / "COALESCE(col, 0) + ?" in delta mode, bare "?" otherwise
         return f"{col} + ?" if delta else "?"
     def add0(col: str) -> str:
@@ -31,10 +31,10 @@ def _token_update_sql(delta: bool) -> str:
                    cost_status = COALESCE(?, cost_status),
                    cost_source = COALESCE(?, cost_source),
                    pricing_version = COALESCE(?, pricing_version),
-                   billing_provider = COALESCE(billing_provider, ?),
-                   billing_base_url = COALESCE(billing_base_url, ?),
-                   billing_mode = COALESCE(billing_mode, ?),
-                   model = COALESCE(model, ?),
+                   billing_provider = COALESCE(?, billing_provider),
+                   billing_base_url = COALESCE(?, billing_base_url),
+                   billing_mode = COALESCE(?, billing_mode),
+                   model = COALESCE(?, model),
                    api_call_count = {add0("api_call_count")}
                    WHERE id = ?"""
     )
@@ -79,8 +79,8 @@ _MODEL_USAGE_FIELDS = frozenset((
 def update_session_billing_route(
     holder: StoreHolder, session_id: str, *, provider: str, base_url: str, billing_mode: Optional[str] = None,
 ) -> None:
-    """Unconditionally set the billing route (``update_token_counts`` only COALESCE-fills
-    NULLs) so the dashboard reflects the latest /model switch.
+    """Set the billing route immediately so the dashboard reflects a /model switch
+    without waiting for the next accounted response.
 
     Route writers never touch the stored prompt; ``_stored_prompt_matches_runtime`` decides staleness.
 
@@ -138,35 +138,27 @@ def _update_token_counts_in_transaction(
     sql = _TOKEN_UPDATE_ABSOLUTE_SQL if absolute else _TOKEN_UPDATE_DELTA_SQL
     has_usage = bool(input_tokens or output_tokens or cache_read_tokens or cache_write_tokens or reasoning_tokens
                      or api_call_count or estimated_cost_usd)
-    has_accounted_usage = bool(has_usage or actual_cost_usd)
+    update_route = not task and bool(has_usage or actual_cost_usd)
     params = (
         input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
         estimated_cost_usd, actual_cost_usd, actual_cost_usd, cost_status, cost_source, pricing_version,
-        billing_provider if has_accounted_usage else None,
-        billing_base_url if has_accounted_usage else None,
-        billing_mode if has_accounted_usage else None, model if has_accounted_usage else None,
+        billing_provider if update_route else None,
+        billing_base_url if update_route else None,
+        billing_mode if update_route else None, model if update_route else None,
         api_call_count, session_id)
-    # Per-model attribution: the sessions row keeps one (model, provider) pair, so a
-    # mid-session /model switch would attribute every token to the initial model. Only
-    # the incremental path records here — absolute cumulative updates cannot be split
-    # back into routes; Insights reconciles the residual instead.
-    # ``update_token_counts`` is the single chokepoint every per-API-call delta flows through (CLI,
-    # gateway, cron, delegated runs — see conversation_loop / codex_runtime), and each call carries the
-    # model/provider *active at the time of that call*. Recording the per-call delta into
-    # session_model_usage keyed by the live model preserves an accurate per-model breakdown regardless
-    # of how many times the user switches. See #51607.
+    # The sessions row only represents the latest main route. Only incremental
+    # updates record per-route usage; Insights reconciles the residual from
+    # absolute cumulative updates, which cannot be split back into routes.
     record_model_usage = (not absolute) and has_usage
 
     row = conn.execute(
         "SELECT model, billing_provider, api_call_count FROM sessions WHERE id = ?", (session_id,),
     ).fetchone()
     existing = dict(row) if row is not None else {}
-    # create_session records the requested route before any API call. If that fails
-    # and fallback succeeds, the first accounted usage is the authoritative route;
-    # after that keep the row as is (one row cannot represent mixed usage).
+    # If the configured route never served a call, replace it atomically on
+    # the first mismatch so missing fields don't inherit its billing details.
     first_accounted_route = (
-        not task and int(existing.get("api_call_count") or 0) == 0 and has_accounted_usage and bool(model)
-        and bool(billing_provider)
+        update_route and int(existing.get("api_call_count") or 0) == 0 and bool(model) and bool(billing_provider)
         and (existing.get("model") != model or existing.get("billing_provider") != billing_provider)
     )
     if first_accounted_route:

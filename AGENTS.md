@@ -29,36 +29,8 @@ A change to the stock system prompt or `tools[]` fails `tests/ci/test_prompt_sur
 
 ## Contribution rubric
 
-The project's intent layer, for contributors and for the triage sweeper (which may only close on
-`implemented_on_main`, `cannot_reproduce` or `incoherent`; taste-based closes are a maintainer's
-call, and when in doubt a PR stays open). Long form with examples:
+Moved to `CONTRIBUTING.md` § Contribution rubric (verbatim). Long form with examples:
 `website/docs/developer-guide/contributing.md` § Contribution rubric.
-
-**Wanted:** real bug fixes (repro on `main`, the exact line, the whole class incl. sibling paths);
-reach at the edges (adapters, providers, models, UI features) wired into the existing setup UX;
-god-file → module refactors; extending before duplicating (3+ PRs in one category → an ABC +
-orchestrator); behaviour-contract tests; E2E with real imports against a temp `HERMES_HOME` for
-resolution, config, security and I/O changes; salvage by cherry-pick so authorship survives.
-
-**Rejected even when well-built:** hooks with no concrete consumer; new `HERMES_*` env vars for
-non-secret config (`.env` is secrets only, behaviour goes in `config.yaml`); a new core tool when
-terminal + file or a skill already does the job; `offset`/`limit` pagination on instructional tools;
-"fixes" that destroy the feature they secure; outbound telemetry without an opt-in gate;
-change-detector tests; plugins that touch core files; third-party products in the core tree (ship a
-standalone plugin repo).
-
-**Before you call it a bug,** verify the claim AND the intent (`git log -p -S "<symbol>"`): the
-isolation is often the design (profiles are islands on purpose), an absence can be load-bearing,
-and a fix that cannot point to the line where the bug manifests has an unverified premise.
-
-**Security:** `SECURITY.md` is the scope authority. A §3.1 finding goes private (GitHub Security
-Advisories or security@nousresearch.com), never into a public issue, PR, commit or comment; §3.2
-hardening is ordinary public work. Name the §2 boundary crossed, with a repro on `main`.
-
-**Footprint ladder** (take the highest rung that solves it): extend existing code → CLI command +
-skill → service-gated tool (`check_fn` answers reachability/opt-in, never per-session surface) →
-plugin → MCP server in the catalog → new core tool (fundamental, broadly useful, unreachable
-otherwise).
 
 ## Development Environment
 
@@ -146,6 +118,23 @@ per variant and a name → variant table (`tools/environments/`, its table still
 - **Tests:** always `scripts/run_tests.sh`, never bare `pytest`; behaviour contracts, never
   change-detectors or source-reading tests; host-specific behaviour is tested on that host with
   `@pytest.mark.platforms(...)`, never by faking `sys.platform`; tests never write to `~/.hermes/`.
+
+## Lessons learned
+
+Verified retrospective findings; new entries come from completed evaluations.
+
+- **Batch fixes into one push per PR.** Every push to a PR branch restarts the full CodeQL
+  run (~21 min on this fork's queue) plus the CI matrix. Collect all review fixes, push once.
+- **Take required check names from `GET /commits/<sha>/check-runs`, never from review-bot
+  suggestions.** Names like `OSV-Scanner / Scan lockfiles` match no check run here; the real
+  ones are `Scan lockfiles / osv-scan`, `Python tests / Run tests (1/3)`. A required name that
+  matches nothing makes the auto-merge gate unsatisfiable.
+- **Verify pinned action SHAs against the real tag commit** (`git/refs/tags/<tag>`); a pin
+  labelled `# v7.0.1` once turned out to be an untagged main commit.
+- **Re-fetch before quoting counts when rate-limited:** a 429 body once read as "10 workflows
+  without top-level permissions"; the real number was 3. A short fetch is not a successful fetch.
+- **CodeQL scope is not reduced.** Tests and evals stay scanned; never narrow paths or drop
+  languages to get a green run, and never weaken a guard to pass CI.
 
 ## Routing Table
 

@@ -8,17 +8,18 @@ thread, and the loop binds the prepared values without reading either file.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Callable
+
+from tools.terminal_scope import get_terminal_scope
 
 
-def prepare_profile_runtime_scope(profile_home: Path) -> tuple:
-    """Hydrate and load *profile_home*'s secrets, then build its terminal policy by entering the
-    real synchronous scope with them, so the policy is built under the target's home and secrets
-    exactly as ``bind_state`` builds it inline (a managed ``${VAR}`` in ``terminal:`` resolves
-    against this profile, never the caller's). Returns ``(secrets, terminal policy)``; an
-    unreadable policy comes back as the refusal scope, never an exception."""
-    from gateway import run as gateway_run  # late: gateway.run calls this; a patched loader is honoured
-    from tools.terminal_scope import get_terminal_scope
-
-    secrets = gateway_run._load_profile_secret_scope(profile_home)
-    with gateway_run._profile_runtime_scope(profile_home, secrets):
+def prepare_profile_runtime_scope(profile_home: Path, load_secrets: Callable, enter_scope: Callable) -> tuple:
+    """Hydrate and load *profile_home*'s secrets (``load_secrets``), then build its terminal policy by
+    entering the real synchronous scope with them (``enter_scope``), so the policy is built under the
+    target's home and secrets exactly as ``bind_state`` builds it inline (a managed ``${VAR}`` in
+    ``terminal:`` resolves against this profile, never the caller's). The facade passes both, so
+    this module never imports it. Returns ``(secrets, terminal policy)``; an unreadable policy
+    comes back as the refusal scope, never an exception."""
+    secrets = load_secrets(profile_home)
+    with enter_scope(profile_home, secrets):
         return secrets, get_terminal_scope()

@@ -96,8 +96,8 @@ describe("fetchJSON", () => {
   });
 
   it("keeps the reload latch when the page carries no session token", async () => {
-    // The gateway's own listener serves the SPA with ``html_token=False``: no
-    // token exists, every /api call 401s, and a reload can never mint one. A
+    // The gateway's own listener withholds the session token from the page: no
+    // token exists, protected /api calls 401, and a reload cannot mint one. A
     // 2xx (e.g. /api/status) must not re-arm the one-shot reload there, or the
     // two interleave into an endless reload loop.
     Object.defineProperty(window, "__HERMES_SESSION_TOKEN__", {

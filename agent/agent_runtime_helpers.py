@@ -3134,10 +3134,10 @@ def extract_api_error_context(error: Exception) -> dict[str, Any]:
         elif isinstance(payload.get("resets_in_seconds"), (int, float)):
             # Codex/ChatGPT usage-limit bodies carry a relative window beside (or instead of) the epoch.
             context["reset_at"] = time.time() + float(payload["resets_in_seconds"])
-        _set_reset_from_retry_after(context, payload.get("retry_after") or body.get("retry_after"))
     headers = getattr(getattr(error, "response", None), "headers", None)
+    for retry_after in (headers, *(s.get("retry_after") for s in (payload, body) if isinstance(s, dict))):  # header first
+        _set_reset_from_retry_after(context, retry_after)  # then a body retry_after, nested or beside the error object
     if headers:
-        _set_reset_from_retry_after(context, headers)
         ratelimit_reset = headers.get("x-ratelimit-reset")
         if ratelimit_reset and "reset_at" not in context:
             context["reset_at"] = ratelimit_reset

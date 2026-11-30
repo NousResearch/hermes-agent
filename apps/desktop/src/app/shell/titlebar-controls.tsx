@@ -577,6 +577,10 @@ export function TitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
         {visibleRightFixedTools.map(tool => (
           <TitlebarToolButton key={tool.id} navigate={navigate} portal={portal} tool={tool} />
         ))}
+        {portal &&
+          visiblePaneTools.map(tool => (
+            <TitlebarToolButton key={tool.id} navigate={navigate} portal={portal} tool={tool} />
+          ))}
         <PortalBandAgentSettings />
         <Slot area="titleBar.right" />
       </div>

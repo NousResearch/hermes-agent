@@ -65,13 +65,13 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
 export function PortalConversationHeader({ paneId }: { paneId: string }) {
   const { pathname } = useLocation()
   const advanced = useStore($showsAdvancedChrome)
+  const page = useStore($workspaceIsPage)
   const { chat, label, sessionId } = useConversationAgent(paneId)
-  // Route overlays cover the chat but keep its host alive. Covered chrome must
+  // Route overlays and workspace pages cover the chat but keep its host alive. Covered chrome must
   // leave the tab order without replacing the draft-owning body underneath.
-  if (isOverlayView(appViewForPath(pathname))) {
+  if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {
     return null
   }
-
   if (advanced) {
     return (
       <div className="portal-chat-bar-tools" data-slot="portal-chat-bar-tools">
@@ -169,8 +169,7 @@ function PortalViewMenu() {
       <DropdownMenuTrigger asChild>
         <Button
           aria-label={t.keybinds.categories.view}
-          className="portal-chat-view"
-          onPointerDown={event => event.stopPropagation()}
+          className="portal-chat-view [-webkit-app-region:no-drag]"
           size="sm"
           type="button"
           variant="ghost"
@@ -179,7 +178,7 @@ function PortalViewMenu() {
           <TitlebarIcon name="chevron-down" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="portal-chat-view-menu">
+      <DropdownMenuContent align="end" className="portal-chat-view-menu" sideOffset={8}>
         <DropdownMenuLabel>{t.keybinds.categories.view}</DropdownMenuLabel>
         <DropdownMenuItem onSelect={() => navigate(SETTINGS_ROUTE)}>
           <Codicon name="settings-gear" />

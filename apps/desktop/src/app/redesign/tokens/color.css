@@ -210,13 +210,9 @@
   /* Your own lines in the HUD's transcript: the brand ink lightened to body-text contrast on its
      navy sheet. One value in both modes; the sheet is always dark. */
   --portal-hud-ink-user: color-mix(in srgb, var(--portal-raw-blue-ink-dark) 55%, var(--portal-raw-pure-white));
-  /* The global rail's buttons (ico 16292:15253): a rest ink of 60%, a hover at 7% and the open
-     destination at 10% with full ink, so the glyph never sits below AA. */
-  --portal-rail-fill: color-mix(
-    in srgb,
-    var(--portal-raw-pure-white) 5%,
-    color-mix(in srgb, var(--portal-raw-black) 60%, color-mix(in srgb, var(--portal-raw-blue) 20%, transparent))
-  );
+  /* The global rail's buttons (Figma 2366:20518): no fill at rest (canvas shows through), 60% rest
+     ink, 7% fill on hover, and 10% fill with full ink when selected. */
+  --portal-rail-fill: transparent;
   --portal-rail-fill-hover: var(--portal-raw-ink-7);
   --portal-rail-fill-selected: var(--portal-raw-ink-10);
   --portal-rail-ink: var(--portal-raw-ink-60);
@@ -316,9 +312,8 @@
   --portal-sidebar-background: color-mix(in srgb, var(--portal-raw-pure-white) 98%, var(--portal-surface-canvas));
   --portal-page-background: color-mix(in srgb, var(--portal-raw-pure-white) 80%, var(--portal-surface-canvas));
   --portal-sidebar-panel-background: color-mix(in srgb, var(--portal-raw-pure-white) 98%, transparent);
-  /* Light's rail (16292:24841): white .20 tiles, the glyph at 60% ink; hover 7%, the open
-     destination 10% with full ink, as on dark. */
-  --portal-rail-fill: color-mix(in srgb, var(--portal-raw-pure-white) 20%, transparent);
+  /* Light's rail (Figma 2366:20518): transparent at rest, 60% glyph ink, 7% hover, 10% selected. */
+  --portal-rail-fill: transparent;
   --portal-rail-fill-hover: var(--portal-raw-ink-7);
   --portal-rail-fill-selected: var(--portal-raw-ink-10);
   --portal-rail-ink: var(--portal-raw-ink-60);

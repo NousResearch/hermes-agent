@@ -250,13 +250,13 @@ describe('narrow overlay of a stacked zone', () => {
   })
 
   it('pads the overlay below the native window controls on macOS', () => {
-    // Ground truth for "the SESSIONS tab strip slides under the traffic
-    // lights on a narrow window" (#110033). The overlay starts at the
-    // viewport's top edge, so without a reservation its tab strip sits under
-    // the native controls.
+    // Classic shell: the SESSIONS tab strip must stay below the 34px native traffic-light band (#110033).
+    $shellChoice.set(false)
+    onTestFinished(() => $shellChoice.set(null))
+    declareDefaultTree(split('row', [group(['sessions', 'bots']), group(['workspace'])]))
+    $narrowViewport.set(true)
     Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: {} })
     $connection.set({ windowButtonPosition: { x: 24, y: 0 } } as never)
-    // jsdom has no layout: the overlay fills the viewport's top-left corner.
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
       bottom: 800,
       height: 800,
@@ -336,8 +336,7 @@ describe('narrow overlay in the redesign', () => {
     const sheet = globalThis.document.querySelector<HTMLElement>('[data-narrow-overlay="sessions"]')
     expect(sheet?.dataset.narrowOverlaySide).toBe('left')
     expect(sheet?.style.width).toBe('var(--portal-sheet-panel-width)')
-    expect(sheet?.style.paddingTop).toBe('60px')
-
+    expect(sheet?.style.paddingTop).toBe('6px')
     const scrim = globalThis.document.querySelector<HTMLElement>('[data-narrow-overlay-backdrop]')
     expect(scrim).not.toBeNull()
     fireEvent.pointerDown(scrim!, { button: 0, pointerId: 1 })

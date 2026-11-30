@@ -842,7 +842,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-text-chrome` | `var(--portal-raw-ink-40)` | `color-mix(in srgb, var(--ui-base) 48%, transparent)` |  |
 | `--portal-status-chip-fill` | `var(--portal-surface-chrome)` | `color-mix(in srgb, var(--portal-raw-pure-white) 60%, transparent)` | The status bar's chips (tab 1262:39845): the band's chrome tile in dark, white .6 in light. |
 | `--portal-hud-ink-user` | `color-mix(in srgb, var(--portal-raw-blue-ink-dark) 55%, var(--portal-raw-pure-white))` | ″ | Your own lines in the HUD's transcript: the brand ink lightened to body-text contrast on its navy sheet. One value in both modes; the sheet is always dark. |
-| `--portal-rail-fill` | `color-mix( in srgb, var(--portal-raw-pure-white) 5%, color-mix(in srgb, var(--portal-raw-black) 60%, color-mix(in srgb, var(--portal-raw-blue) 20%, transparent)) )` | `color-mix(in srgb, var(--portal-raw-pure-white) 20%, transparent)` | The global rail's buttons (ico 16292:15253): a rest ink of 60%, a hover at 7% and the open destination at 10% with full ink, so the glyph never sits below AA. |
+| `--portal-rail-fill` | `transparent` | ″ | The global rail's buttons (Figma 2366:20518): no fill at rest (canvas shows through), 60% rest ink, 7% fill on hover, and 10% fill with full ink when selected. |
 | `--portal-rail-fill-hover` | `var(--portal-raw-ink-7)` | ″ |  |
 | `--portal-rail-fill-selected` | `var(--portal-raw-ink-10)` | ″ |  |
 | `--portal-rail-ink` | `var(--portal-raw-ink-60)` | ″ |  |
@@ -925,10 +925,10 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 |---|---|---|---|
 | `--portal-rail-width` | `4.625rem` | ″ | The global rail and the developer rail: 74px, 15px either side of a 44px button, the inset the band's trailing cluster keeps from the window. Figma draws 60 (1036:7202); the owner asked for less canvas around the rails, then for a larger hit target around the rail's glyphs. app/shell/titlebar.ts mirrors the number for the band's lead. |
 | `--portal-rail-reserve` | `var(--portal-rail-width)` | ″ | What the rail takes from the layout: its width, none on compact, where it rides the sheet. `(max-width: 639.98px)`: `0px`. |
-| `--portal-rail-top` | `4.8125rem` | ″ | The global rail's destinations start clear of the macOS traffic lights, which the native window seats at the top of the rail's own column. The workspace frame is no longer held down by a band, so this inset alone keeps the lights out of the rail's buttons. |
+| `--portal-rail-top` | `4.9375rem` | ″ | The global rail's destinations start clear of the macOS traffic lights, which the native window seats at the top of the rail's own column. The workspace frame is no longer held down by a band, so this inset alone keeps the lights out of the rail's buttons. |
 | `--portal-rail-button` | `2.75rem` | ″ |  |
 | `--portal-rail-glyph` | `1.5rem` | ″ |  |
-| `--portal-rail-gap` | `0.9375rem` | ″ |  |
+| `--portal-rail-gap` | `0.5rem` | ″ |  |
 | `--portal-rail-bottom` | `2.5rem` | ″ |  |
 | `--portal-chrome-glyph` | `1.25rem` | ″ | The band's and developer rail's chrome glyphs: 20px, the size the global rail's destinations carried before their buttons grew. |
 | `--portal-rail-popover-offset` | `calc( (var(--portal-rail-width) - var(--portal-rail-button)) / 2 + var(--portal-space-tight) )` | ″ | A rail menu or popover opens one tight gap past the rail's edge, whatever the rail button's size (44px, the touch target too): the distance from the button's end to the rail's, plus that gap. |

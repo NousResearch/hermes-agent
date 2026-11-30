@@ -36,7 +36,7 @@ it('paints the selected destination as a rounded 10% tile with a keyboard ring',
 
   expect(destination).toContain('inline-size: var(--portal-rail-button)')
   expect(destination).toContain('block-size: var(--portal-rail-button)')
-  expect(destination).toContain('border-radius: var(--portal-radius-floating)')
+  expect(destination).toContain('border-radius: var(--portal-radius-surface)')
   expect(destination).toContain('color: var(--portal-rail-ink)')
 
   const selected = SHELL.match(

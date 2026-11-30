@@ -3,9 +3,11 @@ import { atom, computed } from 'nanostores'
 import { $widthClass } from '@/app/redesign/breakpoints'
 import { togglePaneReveal } from '@/components/pane-shell'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
-import { CHAT_SIDEBAR_PANE_ID } from '@/store/layout'
 import { $portalShell } from '@/store/shell-variant'
 
+// Keep this sheet module independent of `@/store/layout` (which pulls profile/session stores)
+// because shared primitives like PageStickyBar and OverlayView read it.
+const CHAT_SIDEBAR_PANE_ID = 'sessions'
 /** A sheet the redesign's band opens below wide (DESIGN.md › Responsive): a page's sidebar panel
  *  ('page': Agents, Schedules, Settings, an agent's settings menu) or, on compact, the rail alone
  *  ('nav': a page with no panel still needs its destinations). The chat sidebar and the developer

@@ -284,10 +284,14 @@
 :root[data-shell='portal'] [data-slot='global-nav'] .portal-chrome-button {
   inline-size: var(--portal-rail-button);
   block-size: var(--portal-rail-button);
-  border-radius: var(--portal-radius-floating);
+  border-radius: var(--portal-radius-surface);
   background-color: var(--portal-rail-fill);
   color: var(--portal-rail-ink);
   font-size: var(--portal-rail-glyph);
+}
+
+:root[data-shell='portal'] [data-slot='global-nav'] :is(button, a)[data-size][data-variant].portal-chrome-button {
+  border-radius: var(--portal-radius-surface);
 }
 
 /* The rail's destinations carry the larger glyph; the band and developer rail keep the chrome's. */
@@ -573,7 +577,7 @@
   block-size: 1.75rem;
   padding-inline: 0.625rem 0.5rem;
   border: 1px solid transparent;
-  border-radius: var(--portal-radius-control);
+  border-radius: var(--portal-radius-surface);
   background-color: transparent;
   box-shadow: none;
   color: var(--portal-text-secondary);

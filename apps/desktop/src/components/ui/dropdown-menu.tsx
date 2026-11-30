@@ -259,7 +259,7 @@ function DropdownMenuContent({
             className={cn(
               menuSurfaceClass,
               menuMotionClass,
-              'z-50 max-h-(--radix-dropdown-menu-content-available-height) min-w-36 origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto',
+              'z-50 max-h-(--radix-dropdown-menu-content-available-height) min-w-36 origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto [-webkit-app-region:no-drag]',
               className
             )}
             // Keep the menu inside the viewport: Radix flips/shifts away from edges

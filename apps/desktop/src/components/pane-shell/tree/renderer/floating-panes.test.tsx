@@ -156,8 +156,7 @@ describe('FloatingPanes (live DOM)', () => {
     pointer(grab(), 'pointerdown', 100, 100)
     pointer(grab(), 'pointermove', 100, -900)
     pointer(grab(), 'pointerup', 100, -900)
-
-    expect(Number.parseFloat(card()!.style.top)).toBeGreaterThanOrEqual(34)
+    expect(Number.parseFloat(card()!.style.top)).toBeGreaterThanOrEqual(PORTAL_WORKSPACE_INSET_TOP)
   })
 
   it('collapses to the header and drops the body, and does not drag from the button', () => {

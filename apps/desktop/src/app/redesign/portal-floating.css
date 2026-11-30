@@ -23,6 +23,7 @@
   background-color: var(--portal-surface-elevated);
   box-shadow: var(--portal-shadow-floating);
   backdrop-filter: none;
+  -webkit-app-region: no-drag;
 }
 
 :root[data-shell='portal']

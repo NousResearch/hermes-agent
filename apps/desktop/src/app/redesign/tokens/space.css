@@ -18,10 +18,10 @@
   /* The global rail's destinations start clear of the macOS traffic lights, which the native window
      seats at the top of the rail's own column. The workspace frame is no longer held down by a band,
      so this inset alone keeps the lights out of the rail's buttons. */
-  --portal-rail-top: 4.8125rem;
+  --portal-rail-top: 4.9375rem;
   --portal-rail-button: 2.75rem;
   --portal-rail-glyph: 1.5rem;
-  --portal-rail-gap: 0.9375rem;
+  --portal-rail-gap: 0.5rem;
   --portal-rail-bottom: 2.5rem;
   /* The band's and developer rail's chrome glyphs: 20px, the size the global rail's destinations
      carried before their buttons grew. */

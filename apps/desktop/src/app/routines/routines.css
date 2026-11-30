@@ -349,8 +349,8 @@
 /* ── Run history (1383:21029): 15px card, 32px inset, one divider only under the header ── */
 
 .routines-section-title {
-  margin-bottom: 1rem;
-  padding-inline: 2rem;
+  margin-bottom: 0.75rem;
+  padding-inline: 0;
   color: var(--portal-text-secondary);
   font-size: var(--portal-type-ui-size);
   font-weight: var(--portal-weight-semibold);
@@ -458,6 +458,11 @@
   line-height: 1.4;
 }
 
+.routines-runs-empty {
+  padding: 1.25rem 2rem;
+  border-radius: var(--portal-radius-frame);
+  background: var(--portal-settings-card);
+}
 .routines-runs-note {
   padding-top: 0.75rem;
   text-align: center;

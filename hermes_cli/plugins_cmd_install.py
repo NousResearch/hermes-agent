@@ -846,6 +846,12 @@ def cmd_install(
         )
         should_enable = False
 
+    # The installed commit is now fixed: disclose that manifest and persist the reviewed grants before
+    # any selection or activation door (plugins.enabled, memory.provider, the live gateway) can read them.
+    # An unsupported or undeclared grant refuses here, with nothing selected.
+    from hermes_cli.plugins_cmd_capabilities import install_capability_consent
+    install_capability_consent(console, installed_name, installed_manifest, approved=grant_capabilities)
+
     # already_active is PM's selection (plugins.enabled): it settles dependency consent, not memory.provider.
     # An explicit --enable still selects the provider, repairing installs that listed it in plugins.enabled.
     activate = False
@@ -875,9 +881,6 @@ def cmd_install(
     from hermes_cli.plugin_provider_requests import requires_auth_notice
     if notice := requires_auth_notice(installed_manifest):
         console.print(f"[yellow]{notice}[/yellow]")
-    # The installed commit is now fixed; disclose that manifest before any activation.
-    from hermes_cli.plugins_cmd_capabilities import install_capability_consent
-    install_capability_consent(console, installed_name, installed_manifest, approved=grant_capabilities)
     if activate and not is_memory_provider:
         # Loads it into the running gateway now (handlers live) or says what needs a restart (#87770).
         # A "y" at the Enable-now prompt counts: without the nudge the gateway never loads the plugin

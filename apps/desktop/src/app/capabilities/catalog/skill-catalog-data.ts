@@ -17,12 +17,19 @@ export type ProviderUpdateVerdict = 'update_available' | 'current' | 'unknown'
  * check is current. Anything else is unknown: a pending or failed check, a source
  * that is not ready, or a row whose state is neither current nor update_available.
  * Unknown never hides an offer the provider made.
+ *
+ * A row describes the install at the version it names. After a completed update the
+ * local row reads the new version while the cached row still names the old one: that
+ * row is stale. It reads current when its latest version is what is now installed,
+ * otherwise the re-check decides.
  */
-export function providerUpdateVerdict(identifier: string, updatesData: SkillHubUpdatesResponse | undefined, sources: CatalogSource[]): ProviderUpdateVerdict {
+export function providerUpdateVerdict(identifier: string, updatesData: SkillHubUpdatesResponse | undefined, sources: CatalogSource[], installedVersion?: string | null): ProviderUpdateVerdict {
   const source = identifier.split(':')[0]
 
   if (!updatesData || sources.find(candidate => candidate.id === source)?.state !== 'ready') { return 'unknown' }
   const row = updatesData.updates.find(candidate => candidate.state && candidate.identifier === identifier)
+
+  if (row && installedVersion && row.installed_version && row.installed_version !== installedVersion) { return row.latest_version === installedVersion ? 'current' : 'unknown' }
 
   if (row) { return row.state === 'update_available' || row.state === 'current' ? row.state : 'unknown' }
 
@@ -66,7 +73,7 @@ export function buildSkillCatalog(skills: SkillInfo[], hubData: SkillHubSourcesR
         ...(skill.provider && skill.identifier && registeredSources.has(skill.identifier.split(':')[0]) ? { provider: skill.provider, identifier: skill.identifier, author: skill.provider.author, version: skill.installed_version } : {})
       }]
     ).map(entry => {
-      const provider = entry.provider ? providerInstall(skill, providerUpdateVerdict(entry.identifier, updatesData, sources), updatesData) : undefined
+      const provider = entry.provider ? providerInstall(skill, providerUpdateVerdict(entry.identifier, updatesData, sources, skill.installed_version), updatesData) : undefined
 
       const installed = {
         ...entry,

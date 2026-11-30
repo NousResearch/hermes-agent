@@ -1027,6 +1027,37 @@ it('offers the update the provider check reports and reviews its latest version'
   expect(api.mock.calls.find(([request]) => request.path === '/api/skills/hub/review')?.[0].body).toEqual({ identifier, action: 'update', version: '2' })
 })
 
+// After the update settles the installed list reads the new version while the cached check row
+// still names the old one. That row is stale, and the re-check may be slow, fail, or repeat it.
+it.each([
+  ['still in flight', () => new Promise<never>(() => undefined)],
+  ['rejected', () => Promise.reject(new Error('429: Catalog provider is busy.'))],
+  ['answering the same row again', () => Promise.resolve(updatesReady)]
+] as const)('offers no update at the new version after a completed update while the re-check is %s', async (_scenario, recheck) => {
+  const original = api.getMockImplementation()!
+  let checks = 0
+  api.mockImplementation((request: { path: string }) => request.path === '/api/skills/hub/updates' ? (checks++ === 0 ? Promise.resolve(updatesReady) : recheck()) : original(request))
+  reviewResponse = { ...review, action: 'update' }
+  confirmResponse = { ...completed, action: 'update', outcome: 'updated' }
+  const view = setup([managedAtLatest()])
+  const card = await teamCard()
+  await within(card).findByText('Update')
+  fireEvent.click(within(card).getByRole('button', { name: 'Review update' }))
+  const confirm = await screen.findByRole('button', { name: 'Confirm update' })
+  fireEvent.click(screen.getByRole('checkbox'))
+  fireEvent.click(confirm)
+  await waitFor(() => expect(api.mock.calls.some(([request]) => request.path === '/api/skills/hub/confirm')).toBe(true))
+  await waitFor(() => expect(checks).toBe(2))
+  fireEvent.click(within(screen.getByRole('dialog')).getAllByRole('button', { name: 'Close' }).pop()!)
+  // The installed list refetched after the settle: the row now reads the version the check offered.
+  view.rerender(<QueryClientProvider client={queryClient}><SkillCatalog profile={profile} renderInstalledDetail={() => null} skills={[{ ...managedAtLatest(), installed_version: '2', installation_revision: 'r2' }]} /></QueryClientProvider>)
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+  const updated = await teamCard()
+  expect(within(updated).queryByRole('button', { name: 'Review update' })).toBeNull()
+  expect(within(updated).getByRole('button', { name: 'Review uninstall' })).toBeTruthy()
+  expect(within(updated).queryByText('Update')).toBeNull()
+})
+
 it.each(['request failed', 'source check failed'])('keeps the update offer while the provider check is unknown: %s', async scenario => {
   const original = api.getMockImplementation()!
   api.mockImplementation((request: { path: string }) => request.path === '/api/skills/hub/updates'

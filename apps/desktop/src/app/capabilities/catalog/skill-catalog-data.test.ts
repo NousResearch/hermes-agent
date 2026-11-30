@@ -61,6 +61,17 @@ describe('providerUpdateVerdict', () => {
   it.each(['current', 'removed', 'pending', 'unavailable', 'blocked'] as const)('maps a %s check row without inventing an update', state => {
     expect(providerUpdateVerdict(identifier, { updates: [{ ...checkRow, state }] }, [source])).toBe(state === 'current' ? 'current' : 'unknown')
   })
+
+  it('treats a check row about another installed version as stale', () => {
+    // The install the row describes (v1 → v2) was completed: the local row now reads the row's latest version.
+    expect(providerUpdateVerdict(identifier, updatesReady, [source], '2')).toBe('current')
+    // The local row moved somewhere the row never described: the re-check decides.
+    expect(providerUpdateVerdict(identifier, updatesReady, [source], '3')).toBe('unknown')
+    // The row describes the local version, or carries no version at all: it stands.
+    expect(providerUpdateVerdict(identifier, updatesReady, [source], '1')).toBe('update_available')
+    expect(providerUpdateVerdict(identifier, { updates: [{ ...checkRow, installed_version: null }] }, [source], '2')).toBe('update_available')
+    expect(providerUpdateVerdict(identifier, updatesReady, [source])).toBe('update_available')
+  })
 })
 
 describe('buildSkillCatalog provider update offers', () => {
@@ -92,6 +103,14 @@ describe('buildSkillCatalog provider update offers', () => {
 
     expect(entry.updateAvailable).toBe(true)
     expect(entry.management?.actions).toEqual(['uninstall'])
+  })
+
+  it('a stale check row for a completed update offers nothing at the new version', () => {
+    const entry = entryFor(managed({ installed_version: '2', installation_revision: 'r2' }), updatesReady)
+
+    expect(entry.updateAvailable).toBe(false)
+    expect(entry.management?.actions).toEqual(['uninstall'])
+    expect(entry.management?.latest_version).toBeNull()
   })
 
   it.each<[string, SkillHubUpdatesResponse | undefined]>([

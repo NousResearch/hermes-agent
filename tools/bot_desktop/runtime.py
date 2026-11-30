@@ -798,14 +798,14 @@ def _spawn_and_wait(sd: Path, wait_seconds: float) -> DesktopStatus:
             "HERMES_BD_ENV_FILE": str(env_file),
             "HERMES_BD_CONFIG_HOME": str(sd / "xdg"),
             "HERMES_BD_GEOMETRY": geometry(),
-            # The launcher's idle self-stop runs tools.bot_desktop.idle_watch through the install's stable
+            # The launcher's idle self-stop runs this package's idle_watch module through the install's stable
             # command (the ``hermes --run-module`` launcher on a store install, which follows Python pin changes
             # and picks the current dependency generation at every run; this interpreter elsewhere), in this
             # home, first once the screen could be due (nothing is idle at start). The screen outlives updates,
             # so the inherited PYTHONPATH generation is never pinned, and on a store install neither is this
             # interpreter.
             "HERMES_BD_IDLE_CMD": shlex.join(installation_command(
-                Path(project_root_str()), module="tools.bot_desktop.idle_watch")),
+                Path(project_root_str()), module=next_check_in.__module__)),
             "HERMES_BD_HOME": str(get_hermes_home()),
             "HERMES_BD_IDLE_FIRST_DELAY": str(next_check_in(idle_stop_seconds(), 0.0)),
         })

@@ -38,7 +38,30 @@ def _picker_catalog(force_refresh: bool):
     return ids or qwen_subscription_cached_models() or None
 
 
-qwen_subscription = ProviderProfile(
+class QwenSubscriptionProfile(ProviderProfile):
+    """Qwen Plus subscription — runtime credential self-heal on the error path."""
+
+    def refresh_runtime_credentials(self, *, reason: str):
+        """Re-mint the CLI subscription token on ``unauthorized`` (401), ``stale``
+        (a non-auth error read as a stale credential) or ``auxiliary_unauthorized``.
+        None = the refresh failed; the caller then surfaces the sign-in card.
+        """
+        from hermes_cli.auth_constants import AuthError
+        from hermes_cli.auth_qwen_subscription import resolve_qwen_subscription_runtime_credentials
+        try:
+            creds = resolve_qwen_subscription_runtime_credentials(force_refresh=True)
+        except AuthError:
+            return None
+        token = str(creds.get("api_key") or "")
+        if not token:
+            return None
+        return token, str(creds.get("base_url") or "") or None
+
+    def credential_refresh_notice(self, *, reason: str) -> str:
+        return "Qwen Plus sign-in renewed from the Qwen CLI login. Retrying request..."
+
+
+qwen_subscription = QwenSubscriptionProfile(
     name="qwen-subscription",
     aliases=("qwen-plus", "qwen-sub", "qwen-cli-subscription"),
     display_name="Qwen Plus (Qwen CLI login)",

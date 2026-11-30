@@ -10,10 +10,11 @@ here (text, attachment uploads, forum thread posts), so one 429 never drops a pa
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 logger = logging.getLogger(__name__)
 _MAX_RATE_LIMIT_RETRIES = 5
@@ -38,39 +39,45 @@ def _seconds(value: Any) -> float:
 
 
 def multipart(aiohttp: Any, payload: Optional[dict], files: list) -> Callable[[], Any]:
-    """Factory for ``post_paced(form=...)``: a fresh ``FormData`` of ``payload_json`` (when given)
-    plus ``files`` as ``(field, bytes, filename)``, so a 429 retry re-sends the whole body."""
-    def build() -> Any:
-        form = aiohttp.FormData()
-        if payload is not None:
-            form.add_field("payload_json", json.dumps(payload), content_type="application/json")
-        for field, data, filename in files:
-            form.add_field(field, data, filename=filename)
-        return form
+    """Factory for ``post_paced(form=...)``: a context manager yielding a fresh ``FormData`` of
+    ``payload_json`` (when given) plus ``files`` as ``(field, path, filename)``. Each attempt reopens
+    and streams the files and closes them after the request, so a 429 retry re-sends the whole body
+    without holding the file in memory."""
+    @contextlib.contextmanager
+    def build() -> Iterator[Any]:
+        with contextlib.ExitStack() as handles:
+            form = aiohttp.FormData()
+            if payload is not None:
+                form.add_field("payload_json", json.dumps(payload), content_type="application/json")
+            for field, path, filename in files:
+                form.add_field(field, handles.enter_context(open(path, "rb")), filename=filename)
+            yield form
     return build
 
 
 async def post_paced(session: Any, url: str, read: Any, error_prefix: str, *,
                      form: Optional[Callable[[], Any]] = None, **kwargs: Any) -> tuple:
     """``POST url`` once the bucket is open; a 429 sleeps ``retry_after`` and retries. Returns
-    ``read(resp, error_prefix)`` (``(data, err)``) of the final answer. ``form`` builds a fresh
-    multipart body per attempt: an aiohttp ``FormData`` is consumed by the request that sends it."""
+    ``read(resp, error_prefix)`` (``(data, err)``) of the final answer. ``form`` (see ``multipart``)
+    builds a fresh multipart body per attempt: an aiohttp ``FormData`` is consumed by the request
+    that sends it."""
     for attempt in range(_MAX_RATE_LIMIT_RETRIES + 1):
         wait = _bucket_open_at.get(url, 0.0) - time.monotonic()
         if wait > 0:
             await asyncio.sleep(wait)
-        body = {"data": form()} if form is not None else {}
-        async with session.post(url, **kwargs, **body) as resp:
-            headers = getattr(resp, "headers", None) or {}
-            if str(headers.get("X-RateLimit-Remaining", "")) == "0":
-                _bucket_open_at[url] = time.monotonic() + _seconds(headers.get("X-RateLimit-Reset-After"))
-            if resp.status == 429 and attempt < _MAX_RATE_LIMIT_RETRIES:
-                retry_after = headers.get("Retry-After")
-                try:
-                    retry_after = json.loads(await resp.read() or b"{}").get("retry_after", retry_after)
-                except (ValueError, AttributeError):  # an unreadable 429 body still waits the header value
-                    logger.debug("Discord 429 body unreadable; waiting Retry-After %s", retry_after)
-                _bucket_open_at[url] = time.monotonic() + _seconds(retry_after)
-                continue
-            return await read(resp, error_prefix)
+        with form() if form is not None else contextlib.nullcontext() as data:
+            body = {"data": data} if form is not None else {}
+            async with session.post(url, **kwargs, **body) as resp:
+                headers = getattr(resp, "headers", None) or {}
+                if str(headers.get("X-RateLimit-Remaining", "")) == "0":
+                    _bucket_open_at[url] = time.monotonic() + _seconds(headers.get("X-RateLimit-Reset-After"))
+                if resp.status == 429 and attempt < _MAX_RATE_LIMIT_RETRIES:
+                    retry_after = headers.get("Retry-After")
+                    try:
+                        retry_after = json.loads(await resp.read() or b"{}").get("retry_after", retry_after)
+                    except (ValueError, AttributeError):  # an unreadable 429 body still waits the header value
+                        logger.debug("Discord 429 body unreadable; waiting Retry-After %s", retry_after)
+                    _bucket_open_at[url] = time.monotonic() + _seconds(retry_after)
+                    continue
+                return await read(resp, error_prefix)
     raise AssertionError("unreachable")

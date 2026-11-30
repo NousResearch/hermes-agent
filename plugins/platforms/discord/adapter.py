@@ -6842,8 +6842,8 @@ async def _standalone_send(
                         ]
                         starter_message = {"content": (caption or message), "attachments": attachments_meta}
                         try:
-                            files = [(f"files[{idx}]", await asyncio.to_thread(_Path(path).read_bytes),
-                                      os.path.basename(path)) for idx, path in enumerate(valid_media)]
+                            files = [(f"files[{idx}]", path, os.path.basename(path))
+                                     for idx, path in enumerate(valid_media)]
                             data, err = await _post_paced(
                                 session, thread_url, _standalone_response_json_or_error,
                                 "Discord forum thread creation error", headers=auth_headers, **_req_kw,
@@ -6892,8 +6892,7 @@ async def _standalone_send(
                 try:
                     payload = {"content": caption} if caption_pending else None
                     caption_pending = False
-                    files = [("files[0]", await asyncio.to_thread(_Path(media_path).read_bytes),
-                              os.path.basename(media_path))]
+                    files = [("files[0]", media_path, os.path.basename(media_path))]
                     data, err = await _post_paced(session, url, _standalone_response_json_or_error, "Discord API error",
                                                   headers=auth_headers, form=_multipart(aiohttp, payload, files), **_req_kw)
                     if err:

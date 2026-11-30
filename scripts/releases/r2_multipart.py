@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 import hashlib
 import http.client
 from pathlib import Path
@@ -15,11 +16,52 @@ DOWNLOAD_PART_SIZE = 64 * 1024 * 1024
 DOWNLOAD_MAX_WORKERS = 6
 DOWNLOAD_PART_TIMEOUT = 180.0
 DOWNLOAD_PART_IDLE_TIMEOUT = 60.0
-_RANGED_SLOTS = threading.BoundedSemaphore(DOWNLOAD_MAX_WORKERS)
 
 
 class _DownloadCancelled(Exception):
     """Internal signal telling sibling download workers to stop after a fatal error."""
+
+
+class _RangedSlotPool:
+    """Process-wide cap on live ranged HTTP connections that honors cancel and outer time budgets."""
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._active = 0
+        self._cond = threading.Condition()
+
+    def wake(self) -> None:
+        with self._cond:
+            self._cond.notify_all()
+
+    @contextmanager
+    def slot(self, cancel: threading.Event | None = None):
+        from . import r2
+
+        with self._cond:
+            while self._active >= self._limit:
+                if cancel is not None and cancel.is_set():
+                    raise _DownloadCancelled()
+                budget = r2._ACTIVE_BUDGET.get()
+                if budget is not None:
+                    remaining = budget.deadline - r2.time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("R2 request time budget exhausted")
+                    self._cond.wait(timeout=remaining)
+                else:
+                    self._cond.wait()
+            if cancel is not None and cancel.is_set():
+                raise _DownloadCancelled()
+            self._active += 1
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._active -= 1
+                self._cond.notify()
+
+
+_RANGED_SLOTS = _RangedSlotPool(DOWNLOAD_MAX_WORKERS)
 
 
 def _validate_content_range(header: str | None, start: int, end: int, total: int, path: str) -> None:
@@ -80,34 +122,36 @@ def _fetch_chunk_zero(
     write_lock = threading.Lock()
     for attempt in range(1, 4):
         fresh = not (object_attempt == 1 and attempt == 1)
-        conn: http.client.HTTPConnection | None = None
         output: BinaryIO | None = None
         temporary: Path | None = None
         succeeded = False
         retryable_error: BaseException | None = None
         try:
             # Acquire a process-wide slot before entering the per-part budget so queueing never
-            # burns transfer time and concurrent callers never multiply open ranged sockets.
-            with _RANGED_SLOTS, r2.time_budget(part_timeout, per_request_timeout=part_idle_timeout):
+            # burns transfer time, and keep conn.close() inside the slot scope.
+            with _RANGED_SLOTS.slot(), r2.time_budget(part_timeout, per_request_timeout=part_idle_timeout):
                 conn = r2._connection(url, timeout=r2._effective_timeout(part_idle_timeout))
-                conn.request("GET", parsed_path, headers=request_headers(attempt, range_header, fresh_timestamp=fresh))
-                response = conn.getresponse()
-                if response.status == 200:
-                    return None
-                if response.status != 206:
-                    raise r2.R2RequestError("GET", parsed_path, response.status)
-                _validate_content_range(response.getheader("Content-Range"), 0, end, expected_size, parsed_path)
-                handle = tempfile.NamedTemporaryFile(
-                    mode="w+b", dir=file.parent, prefix=f".{file.name}.", delete=False
-                )
-                output = handle
-                temporary = Path(handle.name)
-                output.truncate(expected_size)
-                _stream_range_into(
-                    response, output, write_lock, start=0, expected_len=part_size, path=parsed_path
-                )
-                succeeded = True
-                return output, temporary
+                try:
+                    conn.request("GET", parsed_path, headers=request_headers(attempt, range_header, fresh_timestamp=fresh))
+                    response = conn.getresponse()
+                    if response.status == 200:
+                        return None
+                    if response.status != 206:
+                        raise r2.R2RequestError("GET", parsed_path, response.status)
+                    _validate_content_range(response.getheader("Content-Range"), 0, end, expected_size, parsed_path)
+                    handle = tempfile.NamedTemporaryFile(
+                        mode="w+b", dir=file.parent, prefix=f".{file.name}.", delete=False
+                    )
+                    output = handle
+                    temporary = Path(handle.name)
+                    output.truncate(expected_size)
+                    _stream_range_into(
+                        response, output, write_lock, start=0, expected_len=part_size, path=parsed_path
+                    )
+                    succeeded = True
+                    return output, temporary
+                finally:
+                    conn.close()
         except r2.R2RequestError as error:
             if error.status not in r2._RETRYABLE_STATUSES:
                 raise
@@ -115,8 +159,6 @@ def _fetch_chunk_zero(
         except (r2._TransferMismatch, OSError, http.client.HTTPException) as error:
             retryable_error = error
         finally:
-            if conn is not None:
-                conn.close()
             if not succeeded:
                 if output is not None:
                     output.close()
@@ -151,23 +193,23 @@ def _fetch_part(
         for attempt in range(1, 4):
             if cancel.is_set():
                 raise _DownloadCancelled()
-            conn: http.client.HTTPConnection | None = None
             retryable_error: BaseException | None = None
             try:
-                with _RANGED_SLOTS, r2.time_budget(part_timeout, per_request_timeout=part_idle_timeout):
-                    if cancel.is_set():
-                        raise _DownloadCancelled()
+                with _RANGED_SLOTS.slot(cancel), r2.time_budget(part_timeout, per_request_timeout=part_idle_timeout):
                     conn = r2._connection(url, timeout=r2._effective_timeout(part_idle_timeout))
-                    conn.request("GET", parsed_path, headers=request_headers(attempt, range_header, fresh_timestamp=True))
-                    response = conn.getresponse()
-                    if response.status != 206:
-                        raise r2.R2RequestError("GET", parsed_path, response.status, "Expected 206 Partial Content")
-                    _validate_content_range(response.getheader("Content-Range"), start, end, expected_size, parsed_path)
-                    _stream_range_into(
-                        response, output, write_lock, start=start, expected_len=expected_len,
-                        path=parsed_path, cancel=cancel,
-                    )
-                    return
+                    try:
+                        conn.request("GET", parsed_path, headers=request_headers(attempt, range_header, fresh_timestamp=True))
+                        response = conn.getresponse()
+                        if response.status != 206:
+                            raise r2.R2RequestError("GET", parsed_path, response.status, "Expected 206 Partial Content")
+                        _validate_content_range(response.getheader("Content-Range"), start, end, expected_size, parsed_path)
+                        _stream_range_into(
+                            response, output, write_lock, start=start, expected_len=expected_len,
+                            path=parsed_path, cancel=cancel,
+                        )
+                        return
+                    finally:
+                        conn.close()
             except _DownloadCancelled:
                 raise
             except r2.R2RequestError as error:
@@ -176,9 +218,6 @@ def _fetch_part(
                 retryable_error = error
             except (r2._TransferMismatch, OSError, http.client.HTTPException) as error:
                 retryable_error = error
-            finally:
-                if conn is not None:
-                    conn.close()
             if cancel.is_set():
                 raise _DownloadCancelled()
             if attempt == 3 or not r2._retry_sleep(float(attempt)):
@@ -218,6 +257,7 @@ def _download_remaining_parts(
             future.result()
     except BaseException:
         cancel.set()
+        _RANGED_SLOTS.wake()
         pool.shutdown(wait=True, cancel_futures=True)
         raise
     else:

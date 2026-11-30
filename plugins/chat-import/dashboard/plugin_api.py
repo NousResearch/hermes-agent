@@ -10,7 +10,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, File, Header, HTTPException, UploadFile
+from fastapi import APIRouter, File, Header, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 
 from agent.memory_provider import spawn_context_thread
@@ -18,6 +18,7 @@ from hermes_cli.config import get_env_value_prefer_dotenv
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 MAX_KEPT_UPLOADS = 5
+MAX_LOGGED_IDS = 20
 
 
 def _sibling(name: str) -> Any:
@@ -35,8 +36,10 @@ parsers = _sibling("parsers")
 archive = _sibling("archive")
 importer = _sibling("importer")
 unitalk_source = _sibling("unitalk_source")
+tracing = _sibling("tracing")
+ImportFailure = tracing.ImportFailure
 
-router = APIRouter()
+router = APIRouter(route_class=tracing.TracedRoute)
 
 _lock = threading.Lock()
 _uploads: OrderedDict[str, dict[str, Any]] = OrderedDict()
@@ -59,7 +62,7 @@ def _open_db() -> Any:
 async def _read_upload(upload: UploadFile) -> bytes:
     data = await upload.read(archive.MAX_UPLOAD_BYTES + 1)
     if len(data) > archive.MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Export file is larger than 25 MB")
+        raise ImportFailure(413, "Export file is larger than 25 MB", tracing.STEP_UPLOAD_READ)
     return data
 
 
@@ -71,7 +74,7 @@ def _analyze(data: bytes) -> tuple[Any, list[Any]]:
     try:
         return archive.analyze_zip(data, parsers.detect_parser)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+        raise ImportFailure(400, str(exc), tracing.STEP_ARCHIVE_READ) from None
 
 
 @router.post("/preview")
@@ -84,24 +87,25 @@ async def preview(files: list[UploadFile] = File(...)) -> dict[str, Any]:
         try:
             manifest = parsers.parse_claude_manifest((await _read_upload(manifest_file)).decode("utf-8"))
         except (ValueError, UnicodeDecodeError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from None
+            raise ImportFailure(400, str(exc), tracing.STEP_MANIFEST_READ) from None
         data_file = parsers.conversations_data_file(manifest)
         if not data_file:
-            raise HTTPException(
-                status_code=400, detail="This Claude manifest does not reference a conversations data file.")
+            raise ImportFailure(
+                400, "This Claude manifest does not reference a conversations data file.", tracing.STEP_MANIFEST_READ)
         target = _basename(data_file["filename"])
         matching = next((f for f in zip_files if _basename(f.filename or "") == target), None)
         if not matching:
-            raise HTTPException(status_code=409, detail={
+            raise ImportFailure(409, {
                 "error": "data_file_required",
                 "filename": data_file["filename"],
                 "exportUrl": data_file.get("export_url"),
-            })
+            }, tracing.STEP_MANIFEST_READ)
         data = await _read_upload(matching)
     elif zip_files:
         data = await _read_upload(zip_files[0])
     else:
-        raise HTTPException(status_code=400, detail="Please select a ZIP export archive or a Claude JSON manifest file.")
+        raise ImportFailure(
+            400, "Please select a ZIP export archive or a Claude JSON manifest file.", tracing.STEP_UPLOAD_READ)
 
     parser, conversations = _analyze(data)
     upload_id = hashlib.sha256(data).hexdigest()
@@ -120,6 +124,18 @@ async def preview(files: list[UploadFile] = File(...)) -> dict[str, Any]:
             {"id": c.id, "title": c.title, "messages": len(c.messages)} for c in conversations
         ],
     }
+
+
+def _log_failed_conversations(job: dict[str, Any], failed: dict[str, str]) -> None:
+    tracing.log_failure({
+        "step": tracing.STEP_SESSION_IMPORT,
+        "jobId": job["id"],
+        "provider": job["provider"],
+        "failed": len(failed),
+        "total": job["total"],
+        "conversationIds": list(failed)[:MAX_LOGGED_IDS],
+        "message": next(iter(failed.values()))[:tracing.MESSAGE_LIMIT],
+    })
 
 
 def _run_job(job_id: str, conversations: list[Any]) -> None:
@@ -142,9 +158,17 @@ def _run_job(job_id: str, conversations: list[Any]) -> None:
                 skipped=result.skipped,
                 failed=result.failed,
             )
+        if result.failed:
+            _log_failed_conversations(job, result.failed)
     except (sqlite3.Error, OSError) as exc:
         with _lock:
-            job.update(status="failed", error=str(exc))
+            job.update(status="failed", error=str(exc), step=tracing.STEP_SESSION_DB)
+        tracing.log_failure({
+            "step": tracing.STEP_SESSION_DB,
+            "jobId": job_id,
+            "provider": job["provider"],
+            "message": f"{type(exc).__name__}: {exc}"[:tracing.MESSAGE_LIMIT],
+        })
 
 
 @router.post("/import")
@@ -152,7 +176,7 @@ async def start_import(body: ImportBody) -> dict[str, Any]:
     with _lock:
         upload = _uploads.get(body.upload_id)
     if upload is None:
-        raise HTTPException(status_code=404, detail="Upload not found, analyze the export again")
+        raise ImportFailure(404, "Upload not found, analyze the export again", tracing.STEP_UPLOAD_LOOKUP)
 
     conversations = upload["conversations"]
     if body.ids is not None:
@@ -172,6 +196,8 @@ async def start_import(body: ImportBody) -> dict[str, Any]:
             "skipped": [],
             "failed": {},
             "error": None,
+            "step": None,
+            "requestId": tracing.request_id.get(),
         }
 
     spawn_context_thread(_run_job, name=f"chat-import-{job_id}", args=(job_id, conversations)).start()
@@ -183,7 +209,7 @@ async def job_status(job_id: str) -> dict[str, Any]:
     with _lock:
         job = _jobs.get(job_id)
         if job is None:
-            raise HTTPException(status_code=404, detail="Job not found")
+            raise ImportFailure(404, "Job not found", tracing.STEP_JOB_LOOKUP)
         return {**job, "completedIds": list(job["completedIds"])}
 
 
@@ -191,13 +217,14 @@ async def job_status(job_id: str) -> dict[str, Any]:
 async def unitalk_sync(x_unitalk_session: str | None = Header(default=None)) -> dict[str, Any]:
     token = (x_unitalk_session or "").strip()
     if not token:
-        raise HTTPException(status_code=401, detail="Sign in to Unitalk to sync your chats")
+        raise ImportFailure(401, "Sign in to Unitalk to sync your chats", tracing.STEP_UNITALK_SESSION)
 
     convex_url = (get_env_value_prefer_dotenv("UNITALK_CONVEX_URL") or "").strip()
     if not convex_url:
-        raise HTTPException(status_code=503, detail="UNITALK_CONVEX_URL is not configured")
+        raise ImportFailure(503, "UNITALK_CONVEX_URL is not configured", tracing.STEP_UNITALK_CONFIG)
 
     try:
         return await unitalk_source.sync_my_chats(convex_url, token)
     except unitalk_source.UnitalkSyncError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from None
+        raise ImportFailure(
+            exc.status_code, exc.detail, tracing.STEP_CONVEX_REQUEST, service="convex", cause=exc.cause) from None

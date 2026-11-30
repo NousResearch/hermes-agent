@@ -67,6 +67,10 @@
     --portal-panel-width: var(--portal-panel-width-compact);
   }
 
+  :root[data-shell='portal'] [data-route-tile] [data-page-surface] .page-sidebar-panel {
+    padding-inline: var(--portal-space-compact);
+  }
+
   /* The rail folds exactly where the dropdown bar takes its row — the same swap a full overlay makes
      at its 47.5rem viewport breakpoint (overlay-split-layout.tsx), so no width hides both. */
   :root[data-shell='portal'] [data-route-tile] [data-page-surface] [data-tour='overlay-nav'] {

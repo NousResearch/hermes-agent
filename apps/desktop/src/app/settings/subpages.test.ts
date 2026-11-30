@@ -126,8 +126,9 @@ describe('settings subpage routing', () => {
           ).toBe(setting.subpage)
         }
 
-        for (const locale of Object.values(TRANSLATIONS)) {
-          expect(setting.copy(locale).label).toBeTruthy()
+        for (const [code, locale] of Object.entries(TRANSLATIONS)) {
+          expect(setting.copy(locale, false, code).label).toBeTruthy()
+          expect(setting.copy(locale, true, code).label).toBeTruthy()
         }
       }
     }

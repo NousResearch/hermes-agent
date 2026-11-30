@@ -1279,7 +1279,7 @@ export function noteMessageSent(mode: DesktopMode = $workspaceMode.get()): void 
     const storedSent = sanitizeMeta(readJson<MetaSource>(metaKey())).onboarding.sent
     const sent = storedSent.length > 0 ? [...new Set([...storedSent, ...current.onboarding.sent])] : current.onboarding.sent
 
-    return sent.some(key => !key.startsWith('first_message:'))
+    return !sent.includes('first_message:completed') && sent.some(key => !key.startsWith('first_message:'))
   }, onboarded => {
     if (onboarded) {
       recordOnboarding('first_message', 'completed')

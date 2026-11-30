@@ -64,7 +64,7 @@
      its divider or the stage's content edge. */
   --portal-panel-width: var(--portal-sidebar-width, var(--sessions-pane-width));
   /* Narrow split route tiles (portal-layout.css <= 48rem): keep list panels readable without crushing detail panes. */
-  --portal-panel-width-compact: clamp(9.5rem, 34cqi, 13rem);
+  --portal-panel-width-compact: clamp(11rem, 34cqi, 13rem);
   /* The page-frame contract: a page's content column sits centred in its stage (the frame past the
      page's sidebar panel, where it has one), as the chat column does, and never closer to the
      stage's edges than this inset. Figma left-anchors the column; the owner centres it. */

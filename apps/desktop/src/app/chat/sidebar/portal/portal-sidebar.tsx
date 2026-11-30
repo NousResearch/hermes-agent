@@ -531,7 +531,9 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               const looseSessions: typeof ordered = []
 
               for (const row of ordered) {
-                const projectId = resolvedMap ? (resolvedMap.get(row.id) ?? null) : resolvePortalProjectForSession(agentProjects, row)
+                const projectId = resolvedMap?.has(row.id)
+                  ? (resolvedMap.get(row.id) ?? null)
+                  : resolvePortalProjectForSession(agentProjects, row)
 
                 if (projectId) {
                   const list = sessionsByProject.get(projectId) ?? []

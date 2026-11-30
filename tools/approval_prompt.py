@@ -10,6 +10,7 @@ import logging
 import os
 import sys
 import threading
+from dataclasses import dataclass
 from tools import approval_context as _ctx, approval_gateway_wait as _gw
 from tools.approval_human_wait import activity_heartbeat, human_wait_window
 from tools.context import is_interrupted
@@ -277,51 +278,45 @@ def _transport_choice(attempt: dict, *, pattern_key: str, description: str):
     )
 
 
-def _consent(choice, unresolved: str) -> str:
-    """Map an approval choice to an elicitation verdict; *unresolved* is the no-answer outcome."""
+@dataclass(frozen=True)
+class ConsentAnswer:
+    """What a consent prompt resolved to. ``verdict`` is the MCP elicitation vocabulary
+    (``accept | decline | cancel``); ``scope`` is the accepted tier (``once | session | always``),
+    None unless accepted. A broader tier than was offered (a stale or typed answer) counts as ``once``."""
+    verdict: str
+    scope: str | None = None
+
+
+_DECLINED = ConsentAnswer("decline")
+
+
+def _answer(choice, unresolved: str, offer_scopes: bool) -> ConsentAnswer:
+    """Map an approval choice to a :class:`ConsentAnswer`; *unresolved* is the no-answer verdict."""
     if choice in ("once", "session", "always"):
-        return "accept"
-    return unresolved if choice in ("timeout", "cancelled") else "decline"
+        return ConsentAnswer("accept", choice if offer_scopes else "once")
+    return ConsentAnswer(unresolved if choice in ("timeout", "cancelled") else "decline")
 
 
-def _remembered_consent(session_key: str, choice, remember_key: str | None, unresolved: str) -> str:
-    """:func:`_consent`, recording a ``session``/``always`` answer under *remember_key*. Without a key
-    those scopes were never offered, so a stale or typed broader answer covers this call only."""
-    if remember_key is not None:
-        from tools import approval as _a
-        _a._persist_choice(session_key, choice, [remember_key])
-    return _consent(choice, unresolved)
+def request_consent(message: str, description: str, *, timeout_seconds: int | None = None,
+                    surface: str = "mcp-elicitation", title: str = "Confirm this action?",
+                    offer_scopes: bool = False, card: dict | None = None) -> ConsentAnswer:
+    """Ask the user owning the active session to approve one action: gateway sessions through
+    ``_await_gateway_decision``, CLI/TUI through ``prompt_dangerous_approval``. Always fails closed:
+    a missing notify_cb in a gateway session, timeouts, and exceptions never accept.
 
-
-def request_elicitation_consent(message: str, description: str, *,
-                                timeout_seconds: int | None = None,
-                                surface: str = "mcp-elicitation", title: str = "Confirm this action?",
-                                remember_key: str | None = None) -> str:
-    """Route an MCP elicitation request to the surface owning the active session:
-    gateway sessions through ``_await_gateway_decision``, CLI/TUI through
-    ``prompt_dangerous_approval``. Always fails closed: a missing notify_cb in a
-    gateway session, timeouts, and exceptions map to ``"decline"`` so a server
-    treats them as "user did not approve" rather than retrying or hanging.
-    Returns ``"accept" | "decline" | "cancel"``.
-
-    Without *remember_key* the consent covers one call, so every surface offers only
-    once/deny. With it, the session and always choices are offered and recorded under
-    that approval key; the caller checks ``tools.approval.is_approved`` before asking."""
-    from tools import approval as _a
-    try:
-        session_key = _ctx.get_current_session_key()
-    except Exception as exc:  # pragma: no cover -- defensive
-        logger.warning("Elicitation consent: session lookup failed: %s", exc)
-        return "decline"
+    *offer_scopes* adds the session and always tiers; persisting them is the caller's job (nothing is
+    written here). *card* is optional gateway wording for a prompt that is not a command (see
+    ``gateway.platforms.base_exec_approval.ApprovalCopy.from_payload``); surfaces without it use the command card."""
+    from tools import approval as _a  # health: allow PLC0415 -- tools.approval imports this module at load (cycle)
+    session_key = _ctx.get_current_session_key()
     # A finite gateway turn (``chat -q`` / ``-z`` over the daemon) has no one to answer: parking the prompt
     # would detach the viewer mid-turn instead of failing closed like the in-process ``-q`` input() path.
     if _ctx._is_single_query_approval_context():
-        return "decline"
-    scoped = remember_key is not None
+        return _DECLINED
 
     # api_server is an unattended *platform* for the dangerous-command gate, but a live ``/v1/runs`` run
     # registers an approval notify callback and answers via ``POST /v1/runs/{id}/approval``
-    # (gateway/platforms/api_server_runs.py), so its per-call MCP consent takes the gateway path too.
+    # (gateway/platforms/api_server_runs.py), so its per-call consent takes the gateway path too.
     # A run without a callback still fails closed below; cron and ``-q`` workers stay excluded.
     api_run_context = (
         _ctx._get_session_platform() == "api_server"
@@ -331,29 +326,30 @@ def request_elicitation_consent(message: str, description: str, *,
     if _ctx._is_gateway_approval_context() or api_run_context:
         notify_cb = _a._gateway_notify_cb(session_key)
         if notify_cb is None:
-            logger.warning("Elicitation requested in gateway session %s but no "
+            logger.warning("Consent requested in gateway session %s but no "
                            "notify_cb is registered — failing closed", session_key)
-            return "decline"
+            return _DECLINED
+        approval_data = {"command": message, "description": description,
+                         "pattern_key": "mcp_elicitation", "pattern_keys": ["mcp_elicitation"],
+                         "allow_session": offer_scopes, "allow_permanent": offer_scopes}
+        if card is not None:
+            approval_data["card"] = card
         try:
-            decision = _gw._await_gateway_decision(
-                session_key, notify_cb, {"command": message, "description": description,
-                                         "pattern_key": "mcp_elicitation",
-                                         "pattern_keys": ["mcp_elicitation"],
-                                         "allow_session": scoped, "allow_permanent": scoped}, surface=surface)
+            decision = _gw._await_gateway_decision(session_key, notify_cb, approval_data, surface=surface)
         except Exception as exc:
-            logger.error("Elicitation gateway dispatch failed: %s", exc, exc_info=True)
-            return "decline"
+            logger.error("Consent gateway dispatch failed: %s", exc, exc_info=True)
+            return _DECLINED
         if decision.get("notify_failed"):
-            return "decline"
+            return _DECLINED
         if not decision.get("resolved") or decision.get("cancelled"):
-            return "cancel"  # nobody answered (timeout / prompt withdrawn) — not a user refusal
-        return _remembered_consent(session_key, decision.get("choice"), remember_key, "decline")
+            return ConsentAnswer("cancel")  # nobody answered (timeout / prompt withdrawn) — not a user refusal
+        return _answer(decision.get("choice"), "decline", offer_scopes)
 
     # Nobody can answer a -q, cron or unattended-platform worker. A `hermes chat -q` turn still has the CLI's
     # panel callback registered, which would wait the full approval timeout before failing closed.
     if _ctx._no_user_can_answer():
-        logger.info("Elicitation consent (%s) declined: no user can answer in this session", surface)
-        return "decline"
+        logger.info("Consent (%s) declined: no user can answer in this session", surface)
+        return _DECLINED
 
     # Same observer payload as the gateway branch (#131876); post fires in a finally so the
     # wait settles for observers on the early fail-closed return too.
@@ -362,15 +358,32 @@ def request_elicitation_consent(message: str, description: str, *,
     _ctx._fire_approval_hook("pre_approval_request", **hook_kwargs)
     hook_choice = "cancelled"
     try:
-        from tools.terminal_tool import _get_approval_callback
+        from tools.terminal_tool import _get_approval_callback  # health: allow PLC0415 -- terminal_tool imports tools.approval (cycle)
         # Pass the agent thread's panel callback: without it prompt_toolkit fails the prompt closed unseen.
         choice = prompt_dangerous_approval(message, description, timeout_seconds=timeout_seconds,
-                                           allow_permanent=scoped, allow_session=scoped, title=title,
+                                           allow_permanent=offer_scopes, allow_session=offer_scopes, title=title,
                                            approval_callback=_get_approval_callback())
         hook_choice = choice
     except Exception as exc:
-        logger.error("Elicitation CLI prompt failed: %s", exc, exc_info=True)
-        return "decline"
+        logger.error("Consent CLI prompt failed: %s", exc, exc_info=True)
+        return _DECLINED
     finally:
         _ctx._fire_approval_hook("post_approval_response", **hook_kwargs, choice=hook_choice)
-    return _remembered_consent(session_key, choice, remember_key, "cancel")  # timeout mirrors the gateway
+    return _answer(choice, "cancel", offer_scopes)  # timeout mirrors the gateway
+
+
+def request_elicitation_consent(message: str, description: str, *,
+                                timeout_seconds: int | None = None,
+                                surface: str = "mcp-elicitation", title: str = "Confirm this action?",
+                                remember_key: str | None = None) -> str:
+    """:func:`request_consent` for an MCP elicitation. Returns ``"accept" | "decline" | "cancel"``.
+
+    Without *remember_key* the consent covers one call, so every surface offers only
+    once/deny. With it, the session and always choices are offered and recorded under
+    that approval key; the caller checks ``tools.approval.is_approved`` before asking."""
+    answer = request_consent(message, description, timeout_seconds=timeout_seconds, surface=surface,
+                             title=title, offer_scopes=remember_key is not None)
+    if remember_key is not None and answer.scope in ("session", "always"):
+        from tools import approval as _a  # health: allow PLC0415 -- tools.approval imports this module at load (cycle)
+        _a._persist_choice(_ctx.get_current_session_key(), answer.scope, [remember_key])
+    return answer.verdict

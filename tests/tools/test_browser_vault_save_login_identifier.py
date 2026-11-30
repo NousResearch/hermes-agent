@@ -38,7 +38,7 @@ def test_a_phone_number_is_stored_as_phone_however_it_was_typed(store, monkeypat
     unlock_mod.set_save_login_prompt_callback(lambda origin, site: {"identifier": identifier, "password": "pw-x"})
     monkeypatch.setattr(browser_vault_tool, "_current_page_origin", lambda task_id: "https://acme.test")
     monkeypatch.setattr(browser_vault_tool, "browser_vault_fill",
-                        lambda handle, task_id=None: json.dumps({"success": True, "filled_fields": 2}))
+                        lambda handle, task_id=None, **_: json.dumps({"success": True, "filled_fields": 2}))
     try:
         with patch("agent.vault_store.get_vault_store", return_value=store), \
              patch("agent.vault_backends.unlock.can_prompt_here", return_value=True):

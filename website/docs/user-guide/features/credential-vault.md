@@ -120,12 +120,59 @@ cannot spend. Address fills need no confirmation. Card and address values are
 written straight into their fields like the password; only a login's identifier
 is ever typed as browser input.
 
+## Asking before a login fills
+
+Logins fill without a prompt by default. To be asked first, list sites under
+`vault.confirm_logins`. A fill there asks you on the session's approval surface
+(on Telegram and other messaging platforms, a card with buttons) and declining
+writes nothing.
+
+```bash
+hermes vault confirm bank.example mail.example   # add sites (subdomains included)
+hermes vault confirm                             # show the list
+hermes vault confirm --remove mail.example
+hermes vault confirm "*"                         # ask before every login
+```
+
+```yaml
+vault:
+  confirm_logins: ["https://bank.example", "*"]
+  login_grant_days: 30   # how long an "Always" answer lasts; 0 = Once / Deny only
+```
+
+A listed site covers its subdomains (`bank.example` also covers
+`www.bank.example`). The card names the site and the account and offers:
+
+- **Once**: this fill only.
+- **This session**: this login on this site until the chat session ends.
+- **30 days** (the "Always" tier): a grant for this login on this exact site for
+  `login_grant_days`. Other chats and scheduled jobs reuse it without asking.
+- **Deny**: nothing is filled and the agent is told not to retry.
+
+A grant never covers another site, even one the same password-manager item is
+bound to. The settings are read on every fill, so edits apply without a restart.
+An entry Hermes cannot enforce (for example a bare string instead of a list)
+refuses every login fill until it is fixed, rather than silently not asking.
+
+```bash
+hermes vault grants                       # active grants and when they expire
+hermes vault grants --revoke bank.example # revoke grants on a site (subdomains too)
+hermes vault grants --revoke-all
+hermes vault grants --history 20          # the last 20 approval decisions
+```
+
+Grants are kept in `~/.hermes/vault/login_grants.json` and every decision is
+appended to `login_audit.jsonl` beside it (site, saved-login label and handle,
+never a password or the account name). Both files are private to your user.
+YOLO mode and `approvals.mode: off` do not skip this prompt.
+
 ## Managing what's saved
 
 - **Desktop → Settings → Passwords & Logins**: everything saved, the detected
   password managers with Unlock/Lock, Add, Remove.
 - **CLI**: `hermes vault list`, `hermes vault add`, `hermes vault rm <handle>`,
-  `hermes vault sources`, `hermes vault key`.
+  `hermes vault sources`, `hermes vault key`, `hermes vault confirm`,
+  `hermes vault grants`.
 
 Items live encrypted under `~/.hermes/vault/`, scoped to the profile. Labels,
 site origins and login identifiers are visible metadata; passwords and card
@@ -185,7 +232,9 @@ That is why keychain storage is opt-in rather than the default.
 ## Headless sessions
 
 Cron jobs, webhooks, the API server and `hermes chat -q` have nobody to answer a
-prompt. Saved local logins keep working there; a locked password manager reports
+prompt. Saved local logins keep working there (a site in
+`vault.confirm_logins` fills only under an unexpired grant from an earlier
+"Always" answer, and is refused otherwise); a locked password manager reports
 `unavailable_in_this_session` and a missing login reports `prompt_unavailable`.
 Unlock or save from an interactive session first, or give 1Password a service
 account token (`OP_SERVICE_ACCOUNT_TOKEN`).

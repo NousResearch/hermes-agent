@@ -236,6 +236,14 @@ class VaultStore:
             except OSError:
                 pass
 
+    @property
+    def base_dir(self) -> Path:
+        return self._base
+
+    def directory_lock(self):
+        """The cross-process lock over this vault directory; sidecar files (login grants) share it."""
+        return self._locked()
+
     @contextmanager
     def _locked(self):
         """Serialize read-modify-write cycles across threads AND processes: the Desktop gateway, a CLI

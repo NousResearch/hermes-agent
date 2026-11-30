@@ -16,6 +16,7 @@ No imports from ``gateway.platforms.base`` or ``gateway.run`` — both import th
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from agent.i18n import t
@@ -58,6 +59,48 @@ def ea_action_labels() -> dict[str, str]:
         "always": t("gateway.exec_approval.action_always"),
         "deny": t("gateway.exec_approval.action_deny"),
     }
+
+
+_CHOICES = ("once", "session", "always", "deny")
+
+
+@dataclass(frozen=True)
+class ApprovalCopy:
+    """Wording for an approval card that is not a shell command (a vault login fill): the header line, the
+    label before the reason, and per-choice button / resolved-card label overrides. The choice vocabulary is
+    unchanged, so resolution and authority checks are the same as for a command card."""
+    header: str
+    reason_label: str
+    action_labels: dict[str, str] = field(default_factory=dict)
+    resolved_labels: dict[str, str] = field(default_factory=dict)
+
+    @classmethod
+    def from_payload(cls, card: Optional[dict]) -> Optional[ApprovalCopy]:
+        """Parse the JSON-safe ``card`` an approval request carries (``tools.approval_prompt.request_consent``);
+        None keeps the command card. A malformed card raises: Hermes code builds it, not users."""
+        if card is None:
+            return None
+        actions, resolved = dict(card.get("actions") or {}), dict(card.get("resolved") or {})
+        unknown = (set(actions) | set(resolved)) - set(_CHOICES)
+        if unknown or not card["header"] or not card["reason_label"]:
+            raise ValueError(f"malformed approval card: {card!r}")
+        return cls(header=card["header"], reason_label=card["reason_label"],
+                   action_labels=actions, resolved_labels=resolved)
+
+
+def exec_approval_actions(adapter: Any, allow_permanent: bool, allow_session: bool, smart_denied: bool,
+                          copy: Optional[ApprovalCopy] = None) -> list[tuple[str, str, str]]:
+    """``(label, choice, style)`` rows for ``adapter``'s approval buttons. A smart deny is an owner
+    override for one operation only, so it offers neither the session nor the permanent tier;
+    the permanent tier is never offered without the session tier. *copy* may relabel a choice."""
+    choices = ["once"]
+    if not smart_denied and allow_session:
+        choices.append("session")
+        if allow_permanent:
+            choices.append("always")
+    choices.append("deny")
+    labels = {**adapter._EA_ACTION_LABELS, **(copy.action_labels if copy else {})}
+    return [(labels[c], c, adapter._EA_ACTION_STYLES.get(c, "")) for c in choices]
 
 
 def approval_timed_out_notice(window: str) -> str:
@@ -125,7 +168,7 @@ def exec_approval_cmd_budget(adapter: Any, description: str, smart_denied: bool)
 
 
 def render_exec_approval(adapter: Any, command: str, description: str, smart_denied: bool,
-                         full_command_shown: bool) -> tuple[str, bool]:
+                         full_command_shown: bool, copy: Optional[ApprovalCopy] = None) -> tuple[str, bool]:
     """``(card text, truncated)`` for ``adapter``'s markup. A preview that cannot hold the whole command
     says so in the card: where the full command was sent just before it (``full_command_shown``), or
     that only Deny is offered because it could not be (#62359)."""
@@ -134,12 +177,19 @@ def render_exec_approval(adapter: Any, command: str, description: str, smart_den
     key = "truncated_full_above" if full_command_shown else "truncated_deny_only"
     cut_notice = "\n\n" + adapter._ea_escape(t(f"gateway.exec_approval.{key}", total=len(command)))
     capped = bool(adapter._EA_CARD_CAP)
+    # A non-command card's own header and reason label replace the command ones; on a capped card the
+    # preview gives up (or gains) the difference, so adapters' ``_exec_approval_cmd_budget`` hooks keep their shape.
+    framing_delta = (adapter.message_len_fn(adapter._ea_header(copy) + adapter._ea_reason_label(copy))
+                     - adapter.message_len_fn(adapter._EA_HEADER + adapter._EA_REASON_LABEL)) if capped else 0
+
+    def budget(desc: str, smart: bool) -> int:
+        return max(0, adapter._exec_approval_cmd_budget(desc, smart) - framing_delta)
     if capped:  # the reason gives way first: the deadline line and the cut notice always stay on the card
-        room = adapter._exec_approval_cmd_budget("", smart_denied) - adapter.message_len_fn(cut_notice)
+        room = budget("", smart_denied) - adapter.message_len_fn(cut_notice)
         description = adapter._ea_fit(str(description or ""), max(0, room - _EA_MIN_PREVIEW - len("...")))
     # A ``` inside the shown preview would close a markdown fence early; a longer fence holds it, and its
     # extra backticks come out of the preview budget.
-    base = adapter._exec_approval_cmd_budget(description, smart_denied)
+    base = budget(description, smart_denied)
 
     def fit(fence: str) -> str:
         budget = base - 2 * (len(fence) - 3)
@@ -154,9 +204,9 @@ def render_exec_approval(adapter: Any, command: str, description: str, smart_den
     truncated = preview != command
     notice = cut_notice if truncated else ""
     code_open, code_close = (part.replace("```", fence, 1) for part in (adapter._EA_CODE_OPEN, adapter._EA_CODE_CLOSE))
-    text = (f"{adapter._EA_HEADER}"
+    text = (f"{adapter._ea_header(copy)}"
             f"{code_open}{adapter._ea_escape(preview)}{code_close}"
-            f"{adapter._EA_REASON_LABEL}{adapter._ea_escape(description)}{notice}"
+            f"{adapter._ea_reason_label(copy)}{adapter._ea_escape(description)}{notice}"
             f"{adapter._ea_deadline_line()}")
     return (text + adapter._EA_SMART_DENY_LINE if smart_denied else text), truncated
 

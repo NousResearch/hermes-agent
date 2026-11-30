@@ -17,14 +17,24 @@ import { $defaultReasoningEffort } from '@/store/session'
 
 import type { ChatBarState } from './types'
 
+// The trailing half of the composer's model + effort split chip: square left
+// edge and tight inner padding so it reads as the model label's continuation.
 const PILL = cn(
-  'h-(--composer-control-size) shrink-0 gap-1 rounded-md px-2 text-xs font-normal',
+  'h-(--composer-control-size) shrink-0 gap-1 rounded-md rounded-l-none pr-2 pl-1 text-xs font-normal',
   'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
 )
 
 /**
- * Composer reasoning selector: the active model's effort level as its own
- * pill next to the model pill, opening the same Thinking / Fast / Effort rows
+ * Whether the effort half renders: the catalog says the model has a reasoning
+ * control (or does not know yet) and a live menu exists (gateway open).
+ */
+export function reasoningPillShown(model: ChatBarState['model']): boolean {
+  return Boolean(model.reasoningMenuContent) && model.supportsReasoning !== false
+}
+
+/**
+ * Composer reasoning selector: the active model's effort level as the trailing
+ * half of the model pill's split chip ("<model> · Med ▾"), opening the same Thinking / Fast / Effort rows
  * the catalog offers per model — without having to find the model's row and
  * hover its submenu. Hidden when the catalog says the model has no reasoning
  * control, and while there is no live menu (gateway closed).
@@ -40,7 +50,7 @@ export function ReasoningPill({ disabled, model }: { disabled: boolean; model: C
   const defaultEffort = useStore($defaultReasoningEffort)
   const [open, setOpen] = useState(false)
 
-  if (!model.reasoningMenuContent || model.supportsReasoning === false) {
+  if (!reasoningPillShown(model)) {
     return null
   }
 

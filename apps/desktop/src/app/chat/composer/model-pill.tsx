@@ -47,10 +47,13 @@ const PILL = cn(
 export function ModelPill({
   compact = false,
   disabled,
+  joined = false,
   model
 }: {
   compact?: boolean
   disabled: boolean
+  /** Leading half of the model + effort split chip: no own caret, square right edge. */
+  joined?: boolean
   model: ChatBarState['model']
 }) {
   const copy = useI18n().t.shell.statusbar
@@ -165,7 +168,7 @@ export function ModelPill({
           role="img"
         />
       )}
-      <ChevronDown className="size-2.5 shrink-0 opacity-50" />
+      {joined ? null : <ChevronDown className="size-2.5 shrink-0 opacity-50" />}
     </>
   )
 
@@ -176,7 +179,9 @@ export function ModelPill({
         'size-(--composer-control-size) shrink-0 justify-center gap-0 rounded-md p-0',
         'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
       )
-    : PILL
+    : joined
+      ? cn(PILL, 'rounded-r-none pr-1')
+      : PILL
 
   const baseTitle = currentProvider
     ? copy.modelTitle(providerDisplayName(currentProvider), currentModel || copy.modelNone)

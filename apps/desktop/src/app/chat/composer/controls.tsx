@@ -17,7 +17,7 @@ import { ACTIVE_ICON_BTN, GHOST_ICON_BTN, PRIMARY_ICON_BTN } from './control-cla
 import type { ConversationStatus } from './hooks/use-voice-conversation'
 import { ModelPill } from './model-pill'
 import { sendButtonDisabled } from './paused-reply'
-import { ReasoningPill } from './reasoning-pill'
+import { ReasoningPill, reasoningPillShown } from './reasoning-pill'
 import { StartVoiceButton } from './start-voice-button'
 import type { ChatBarState, VoiceStatus } from './types'
 import { VoiceFan } from './voice-fan'
@@ -150,11 +150,19 @@ export function ComposerControls({
     >
       {minimal ? null : (
         <>
-          {hideModelPill ? null : (
-            <>
-              <ModelPill compact={compactModelPill} disabled={disabled} model={state.model} />
-              {compactModelPill ? null : <ReasoningPill disabled={disabled} model={state.model} />}
-            </>
+          {hideModelPill ? null : compactModelPill || !reasoningPillShown(state.model) ? (
+            <ModelPill compact={compactModelPill} disabled={disabled} model={state.model} />
+          ) : (
+            // One model + effort control with one caret: the model half opens
+            // the picker (whose rows also carry Effort), the effort half is the
+            // shortcut to the active model's level. Two triggers, two tab stops.
+            <div className="flex min-w-0 shrink items-center" data-testid="model-effort-control" role="group">
+              <ModelPill disabled={disabled} joined model={state.model} />
+              <span aria-hidden className="shrink-0 text-xs text-(--ui-text-tertiary) opacity-50 select-none">
+                ·
+              </span>
+              <ReasoningPill disabled={disabled} model={state.model} />
+            </div>
           )}
           {voiceControls}
         </>

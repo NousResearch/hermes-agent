@@ -142,6 +142,7 @@ export function createFirstRunSetupGate({
 
   const isLocalBootstrapConfirmed = () => localBootstrapConfirmed
   const hasWaiter = () => Boolean(waiter)
+
   const markLocalGatewayReady = () => {
     localGatewayWasReady = true
   }

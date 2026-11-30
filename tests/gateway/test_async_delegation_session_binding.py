@@ -15,7 +15,7 @@ import pytest
 
 import agent.subagents.background as ad
 from tests.fixtures.storage_read import session_row
-from tests.fixtures.storage_seed import seed_session
+from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from persistence_assembly import store_location
 
@@ -577,3 +577,60 @@ async def test_delegate_completion_preserves_real_route_ownership(
                 after = session_row(db, sid)
                 for field in ("ended_at", "end_reason", "source", "session_key", "model_config"):
                     assert after[field] == row[field], (case, sid, field)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("config, delivered_to", [
+    ({}, None), ({"_delegate_from": ""}, None), ({"_chat_adopted": True}, "worker"), ("marked", "parent"),
+], ids=["markerless", "blank_marker", "adopted", "marked"])
+async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
+    tmp_path, request, private_db_probe_cleanup, config, delivered_to,
+):
+    """A capture left the route naming a relabelled worker row (#141940) and a completion pinned to that worker
+    arrives before the next message heals the route. Preflight and the turn, which heals the route first, agree:
+    a completion the turn drops is recorded as dropped, never acked as delivered."""
+    from dataclasses import replace
+    from typing import Any, cast
+
+    from gateway.config import GatewayConfig, Platform
+    from gateway.platforms.base import BasePlatformAdapter
+    from gateway.run import GatewayRunner, _profile_runtime_scope
+    from gateway.session import SessionSource
+
+    with _profile_runtime_scope(tmp_path):
+        runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions"))
+        store = runner.session_store
+        request.addfinalizer(runner.close_all_session_db_handles)
+        request.addfinalizer(store.close_all_db_handles)
+        source = SessionSource(platform=Platform.TELEGRAM, chat_id="owner-chat", chat_type="dm")
+        entry = store.get_or_create_session(source)
+        db = store.persistence
+        parent = entry.session_id
+        seed_messages(db, parent, {"role": "user", "content": "host apps on the cluster"})
+        model_config = {"_delegate_from": parent} if config == "marked" else config
+        seed_session(db, "worker", "subagent", parent_session_id=parent, model_config=model_config)
+        db.routing.record_session_peer("worker", source="telegram", session_key=entry.session_key,
+                                       chat_id="owner-chat", chat_type="dm")
+        with store._lock:  # the capture: the route names the worker, written without switch_session
+            store._entries[entry.session_key] = replace(entry, session_id="worker")
+            store._save()
+        resolved = []
+
+        async def accept(event):  # the turn path: get_or_create_session heals the route, then resolution
+            current = await runner.async_session_store.get_or_create_session(source)
+            result = await runner._resolve_async_delegation_session(current, event.metadata["gateway_session_id"])
+            resolved.append(result.session_id if result else None)
+            event._gateway_accepted = True
+
+        runner.adapters[Platform.TELEGRAM] = cast(BasePlatformAdapter, SimpleNamespace(handle_message=accept))
+        event: dict[str, Any] = {"type": "async_delegation", "delegation_id": "deleg-0",
+                                 "session_key": entry.session_key, "parent_session_id": "worker",
+                                 "dispatched_at": 1.0, "summary": "done", "status": "completed"}
+        ad._persist_dispatch(event)
+        ad._persist_completion(event, {"status": "completed", "summary": "done"})
+        await runner._deliver_completion_notification("done", event)
+
+        row = ad.get_durable_delegation("deleg-0")
+        assert row is not None
+        target = {"worker": "worker", "parent": parent}.get(delivered_to)
+        assert (row["delivery_state"], resolved) == (("delivered", [target]) if target else ("dropped", []))

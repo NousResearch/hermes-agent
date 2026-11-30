@@ -24,7 +24,7 @@ from typing import Callable, Dict, Any, List, Optional
 
 import copy
 
-from hermes_constants import display_hermes_home, get_hermes_dir
+from hermes_constants import get_hermes_dir
 
 logger = logging.getLogger(__name__)
 
@@ -639,11 +639,8 @@ def _output_path_description(home: str) -> str:
 
 
 def _tts_schema_overrides() -> dict:
-    """Rebuild the ``output_path`` default hint from the ACTIVE profile at every get_definitions():
-    the multiplexed gateway serves every profile from one process, so a path baked in at import
-    would name the launch profile's home for everyone else (#95685)."""
+    """The ElevenLabs voice-selection surface, only while ElevenLabs is the configured provider."""
     params = copy.deepcopy(TTS_SCHEMA["parameters"])
-    params["properties"]["output_path"]["description"] = _output_path_description(display_hermes_home())
     if not elevenlabs_voice_selection_active():
         return {"parameters": params}
     from tools.tts_elevenlabs_voices import FIND_VOICES_SCHEMA

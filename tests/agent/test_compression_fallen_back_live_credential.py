@@ -3,8 +3,16 @@
 After the aux summary model fails, the summary call is pinned to the main route. The compressor
 carries its own copy of that route's key, and pool rotation moved only the agent's copy: Anthropic
 revokes the rotated OAuth token, so every later compaction 401'd while the main loop kept working.
+
+Driven end to end: real ``ContextCompressor`` -> real ``call_llm`` -> a loopback server that answers
+the rotated-away token with Anthropic's revoked-token 401, against the test's temporary HERMES_HOME.
 """
 
+import json
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -18,7 +26,80 @@ from run_agent import AIAgent
 # Shape prefixes only, assembled at runtime: never a real credential.
 OLD = "sk-ant-" + "oat01-rotated-away-test-only"
 NEW = "sk-ant-" + "oat01-live-after-rotation-test-only"
-BASE = "https://api.anthropic.com"
+TURNS = [{"role": "user", "content": "please refactor module foo " * 5},
+         {"role": "assistant", "content": "done refactoring foo " * 5}]
+SUMMARY = "## Goal\nrefactor foo " + "x " * 40
+
+
+def _sse(events):
+    return "".join(f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events).encode()
+
+
+def _anthropic_reply(model, stream):
+    if not stream:
+        return "application/json", json.dumps({
+            "id": "msg_t", "type": "message", "role": "assistant", "model": model,
+            "content": [{"type": "text", "text": SUMMARY}], "stop_reason": "end_turn", "stop_sequence": None,
+            "usage": {"input_tokens": 5, "output_tokens": 5}}).encode()
+    return "text/event-stream", _sse([
+        ("message_start", {"type": "message_start", "message": {
+            "id": "msg_t", "type": "message", "role": "assistant", "model": model, "content": [],
+            "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 5, "output_tokens": 0}}}),
+        ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+        ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": SUMMARY}}),
+        ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+        ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                           "usage": {"output_tokens": 5}}),
+        ("message_stop", {"type": "message_stop"}),
+    ])
+
+
+def _chat_reply(model, stream):
+    if not stream:
+        return "application/json", json.dumps({
+            "id": "c", "object": "chat.completion", "created": 0, "model": model,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": SUMMARY}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10}}).encode()
+    chunk = {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": model}
+    return "text/event-stream", "".join(f"data: {json.dumps(c)}\n\n" for c in (
+        dict(chunk, choices=[{"index": 0, "delta": {"role": "assistant", "content": SUMMARY}, "finish_reason": None}]),
+        dict(chunk, choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}]),
+    )).encode() + b"data: [DONE]\n\n"
+
+
+@pytest.fixture
+def wire():
+    """Loopback Anthropic + OpenAI-compatible endpoint; records (path, credential, model) per request."""
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)) or b"{}")
+            auth = self.headers.get("authorization") or self.headers.get("x-api-key") or ""
+            who = "NEW" if NEW in auth else "OLD" if OLD in auth else "other"
+            seen.append((self.path, who, body.get("model")))
+            if self.path.endswith("/chat/completions"):
+                ctype, raw, code = *_chat_reply(body.get("model"), body.get("stream")), 200
+            elif who == "NEW":
+                ctype, raw, code = *_anthropic_reply(body.get("model"), body.get("stream")), 200
+            else:
+                ctype, code = "application/json", 401
+                raw = json.dumps({"type": "error", "error": {
+                    "type": "authentication_error", "message": "OAuth access token has been revoked."}}).encode()
+            self.send_response(code)
+            self.send_header("content-type", ctype)
+            self.send_header("content-length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield SimpleNamespace(root=f"http://127.0.0.1:{server.server_port}", seen=seen)
+    server.shutdown()
+    server.server_close()
 
 
 def _latched_compressor(base_url):
@@ -31,61 +112,49 @@ def _latched_compressor(base_url):
     return compressor
 
 
-def _rotated_agent(compressor):
+def _rotated_agent(compressor, base_url):
     """A native Anthropic agent that rotated OLD -> NEW through the real pool swap."""
     agent = AIAgent.__new__(AIAgent)
     agent.provider, agent.model, agent.api_mode = "anthropic", "claude-opus-5-5", "anthropic_messages"
-    agent.base_url = agent._anthropic_base_url = BASE
+    agent.base_url = agent._anthropic_base_url = base_url
     agent.api_key = agent._anthropic_api_key = OLD
     agent._is_anthropic_oauth, agent._oauth_1m_beta_disabled = True, False
     agent._credential_pool, agent._credential_pool_entry_id = None, "first"
-    agent._anthropic_client = anthropic_adapter.build_anthropic_client(OLD, BASE)
+    agent._anthropic_client = anthropic_adapter.build_anthropic_client(OLD, base_url)
     agent.context_compressor = compressor
     agent._try_refresh_anthropic_client_credentials = lambda: False  # nothing refreshed in place
-    entry = SimpleNamespace(id="second", runtime_api_key=NEW, access_token=NEW, runtime_base_url=BASE, base_url=BASE)
+    entry = SimpleNamespace(id="second", runtime_api_key=NEW, access_token=NEW, runtime_base_url=base_url,
+                            base_url=base_url)
     assert agent._swap_credential(entry) is True
     return agent
 
 
-def _summary_call_keys(compressor):
-    seen = {}
-
-    def fake_call_llm(**kwargs):
-        seen.update(kwargs)
-        return SimpleNamespace(choices=[SimpleNamespace(
-            message=SimpleNamespace(content="## Goal\nsummary " + "x " * 40), finish_reason="stop")])
-
-    with patch("agent.context_compressor.call_llm", side_effect=fake_call_llm):
-        compressor._call_summary_llm([{"role": "user", "content": "summarize"}], 0.0)
-    return seen.get("api_key"), seen["main_runtime"]["api_key"]
-
-
-@pytest.mark.parametrize("compressor_base, expected", [
-    (BASE, (NEW, NEW)),                                 # same route: the live key goes out
-    ("https://gateway.example/anthropic", (OLD, OLD)),  # a compressor on another endpoint keeps its own key
+@pytest.mark.parametrize("compressor_path, expected", [
+    ("/anthropic", {"NEW"}),        # same route as the agent: the live key goes out, the summary lands
+    ("/gw/anthropic", {"OLD"}),     # a compressor on another endpoint keeps its own key
 ])
-def test_latched_summary_after_pool_rotation_sends_the_live_key(compressor_base, expected):
-    compressor = _latched_compressor(compressor_base)
-    agent = _rotated_agent(compressor)
+def test_latched_summary_after_pool_rotation_sends_the_live_key(wire, compressor_path, expected):
+    compressor = _latched_compressor(wire.root + compressor_path)
+    agent = _rotated_agent(compressor, wire.root + "/anthropic")
 
     _refresh_main_credential(agent)  # the pre-compression step of every compaction
+    summary = compressor._generate_summary(TURNS)
 
-    assert _summary_call_keys(compressor) == expected
+    assert {who for _path, who, _model in wire.seen} == expected
+    assert bool(summary) is (expected == {"NEW"})
     agent._anthropic_client.close()
 
 
-def test_access_error_on_the_pinned_main_route_releases_the_latch():
-    """A dead main route must not stay pinned: the next attempt re-reads auxiliary.compression."""
-    compressor = _latched_compressor(BASE)
-    revoked = Exception("Error code: 401 - {'type': 'error', 'error': {'type': 'authentication_error', "
-                        "'message': 'OAuth access token has been revoked.'}}")
-    revoked.status_code = 401
+def test_access_error_on_the_pinned_main_route_hands_back_to_auxiliary_compression(wire):
+    """A dead main route must not stay pinned: the next attempt uses the configured auxiliary.compression."""
+    Path(os.environ["HERMES_HOME"], "config.yaml").write_text(
+        f"auxiliary:\n  compression:\n    provider: custom\n    base_url: {wire.root}/v1\n"
+        f"    api_key: aux-test-key\n    model: aux-fixed-model\n", encoding="utf-8")
+    compressor = _latched_compressor(wire.root + "/anthropic")
 
-    with patch("agent.context_compressor.call_llm", side_effect=revoked):
-        summary = compressor._generate_summary([
-            {"role": "user", "content": "do something"}, {"role": "assistant", "content": "ok"},
-        ])
+    assert compressor._generate_summary(TURNS) is None  # pinned main route: OLD is revoked
+    compressor._clear_compression_failure_cooldown()     # the failure cooldown elapses
+    summary = compressor._generate_summary(TURNS)
 
-    assert summary is None
-    assert compressor._summary_model_fallen_back is False
-    assert compressor._last_summary_auth_failure is True
+    assert summary
+    assert wire.seen[-1][0].endswith("/chat/completions") and wire.seen[-1][2] == "aux-fixed-model"

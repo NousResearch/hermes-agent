@@ -203,6 +203,11 @@ class Fixture {
         New-Item -ItemType File -Path (Join-Path $gitExec 'git-remote-https.exe') -Force | Out-Null
         $env:UTF8_PROBE_GIT_EXEC_PATH = $gitExec
         Assert-Equal $true (Test-PinnedGitHttpsReady $env:UTF8_PROBE_PYTHON) 'pinned git gate survives the code page'
+        # The same non-ASCII tree without the helper must still be refused, so the
+        # gate cannot pass for the wrong reason.
+        $env:UTF8_PROBE_GIT_EXEC_PATH = Join-Path $profileDir 'git-core-no-helper'
+        New-Item -ItemType Directory -Path $env:UTF8_PROBE_GIT_EXEC_PATH -Force | Out-Null
+        Assert-Equal $false (Test-PinnedGitHttpsReady $env:UTF8_PROBE_PYTHON) 'pinned git gate refuses a tree without git-remote-https'
         Assert-Equal $codePage ([Console]::OutputEncoding.CodePage) 'git probe preserves caller encoding'
 
     }

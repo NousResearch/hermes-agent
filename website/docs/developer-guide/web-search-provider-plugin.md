@@ -159,6 +159,26 @@ Full contract in `agent/web_search_provider.py`. Methods you may override:
 
 Providers can advertise multiple capabilities from a single class — Firecrawl, Tavily, Perplexity, Keenable, Exa, and Parallel all implement both search and extract. Brave Search and DDGS are search-only; SearXNG is search-only with a documented "pair me with an extract provider" workflow.
 
+## Conversation identity
+
+Providers can read the current conversation ID without changing their method signatures:
+
+```python
+from agent.web_search_provider import web_conversation_id
+
+conversation_id = web_conversation_id()
+```
+
+The tool dispatcher binds this value for both search and extract calls. It stays local to the current
+thread or async task and reaches sync extract workers through `asyncio.to_thread`. It returns `""`
+for calls without a conversation ID. `web_request_context(conversation_id)` lets other callers bind
+and restore the same context around provider calls.
+
+The ID stays the same across turns and compression. `/new` and `/branch` start a new ID; delegated
+children inherit their parent's ID. The free-tier ring uses it to select a stable first provider.
+Keenable sends it as `session_id` through the `X-Keenable-Session-Id` header for both search and fetch,
+on free and paid paths. No ID means no Keenable session header; the ring then keeps its per-request rotation.
+
 ## Response shape
 
 The tool wrapper expects a fixed envelope so it doesn't have to translate between backends.

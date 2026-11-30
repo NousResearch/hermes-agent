@@ -16,9 +16,30 @@ from __future__ import annotations
 
 import abc
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Dict, List
 
 from agent.provider_base import ProviderBase
+
+
+_web_conversation_id: ContextVar[str] = ContextVar("web_conversation_id", default="")
+
+
+def web_conversation_id() -> str:
+    """Conversation owning this web request, or an empty string for calls without one."""
+    return _web_conversation_id.get()
+
+
+@contextmanager
+def web_request_context(conversation_id: str | None) -> Iterator[None]:
+    """Bind conversation identity without changing existing provider method signatures."""
+    token = _web_conversation_id.set(conversation_id or "")
+    try:
+        yield
+    finally:
+        _web_conversation_id.reset(token)
 
 
 def get_provider_env(name: str) -> str:

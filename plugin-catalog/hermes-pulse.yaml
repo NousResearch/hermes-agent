@@ -1,6 +1,6 @@
 name: hermes-pulse
 repo: https://github.com/notwitcheer/hermes-pulse
-sha: c9d89c2235df424f45855ae60111852740d4eebe
+sha: 0a10c91830587d6a15abde74afbdec826364e1e3
 title: "Hermes Pulse"
 description: >-
   Local, low-RAM (~25-40 MB) multi-source social and community intelligence engine for
@@ -25,7 +25,7 @@ requires_hermes: ">=0.23.0"
 docs_url: https://github.com/notwitcheer/hermes-pulse#readme
 version: "0.1.0"
 screenshots:
-  - https://raw.githubusercontent.com/notwitcheer/hermes-pulse/c9d89c2235df424f45855ae60111852740d4eebe/assets/hermes-pulse-observatory.png
+  - https://raw.githubusercontent.com/notwitcheer/hermes-pulse/0a10c91830587d6a15abde74afbdec826364e1e3/assets/hermes-pulse-observatory.png
 readme: true
 platforms: []
 capabilities:

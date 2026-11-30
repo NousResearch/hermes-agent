@@ -10,6 +10,8 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from tools.skill_lock import review_skill_refusal, skill_refusal
+
 logger = logging.getLogger("tools.skill_manager_tool")
 
 
@@ -249,8 +251,8 @@ def _locked_guard(name: str, action: str) -> Optional[dict[str, Any]]:
             f"skills/.usage.json sidecar is unreadable. Leave the skill alone and tell the user; they "
             f"can repair the sidecar or move it aside.", _locked=True)
     if locked:
-        from tools.skill_lock import skill_refusal
-        return _refusal(f"Refusing {action}: {skill_refusal(locked)}", _locked=True)
+        refusal = review_skill_refusal if _is_background_review() else skill_refusal
+        return _refusal(f"Refusing {action}: {refusal(locked)}", _locked=True)
     return None
 
 def _background_review_preflight(action: str, name: str) -> Optional[dict[str, Any]]:

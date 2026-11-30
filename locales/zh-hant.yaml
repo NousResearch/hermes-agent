@@ -3549,6 +3549,9 @@ display:
     skill_action: "技能 {action}"
     label_updated: "{label} 已更新"
     skill_result: "技能 '{name}' {verb}{path}"
+    skill_lock_rehomed: "🔒 技能 '{name}' 因鎖定而未變更：改將經驗儲存在 {targets}"
+    skill_lock_refused: "🔒 技能 '{name}' 因鎖定而未變更：變更未套用{batch}。建議：{proposal}"
+    skill_lock_batch: "（同一呼叫中的另外 {count} 項變更也未套用）"
     skill_verb:
       created: "已建立"
       rewritten: "已重寫"

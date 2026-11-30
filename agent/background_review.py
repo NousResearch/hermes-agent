@@ -529,6 +529,20 @@ _DO_NOT_CAPTURE_BLOCK = (
     "work' as a standalone constraint.\n\n"
 )
 
+# Shared by every prompt that may edit skills. A locked skill is simply one that does not fit: the
+# lesson continues down the same preference order (nothing reads the fork's final reply, so a lesson
+# left there is lost; see summarize_background_review_actions for what reaches the user).
+_LOCKED_SKILL_RULE = (
+    "The one exception is a skill the user LOCKED (`hermes curator lock`): skill_manage refuses any "
+    "change to it, so treat it as a skill that does not fit and go on with steps 2, 3 and 4 below in "
+    "that order: first an existing umbrella that covers the class (check skills_list), then a support "
+    "file, and a new class-level skill only when nothing else fits. Write only the new lesson there "
+    "and name the locked skill if the lesson builds on it, without restating its rules: do not retry "
+    "the locked skill and never copy, rewrite or recreate it under another name. Nothing reads this "
+    "review's final reply, so a lesson that is not written to an unlocked skill is lost. A refused "
+    "batch applied none of its operations: resend the ones that do not touch the locked skill.\n"
+)
+
 _SKILL_REVIEW_PROMPT = (
     "Review the conversation above and update the skill library. Be ACTIVE — most sessions produce "
     "at least one skill update, even if small. A pass that does nothing is a missed learning "
@@ -556,9 +570,7 @@ _SKILL_REVIEW_PROMPT = (
     "new learning, PATCH that one first (re-load it with skill_view during this review — see "
     "Read-before-write below). It is the skill that was in play, so it's the right one to extend — "
     "whoever wrote it: hand-written, installed, bundled, and pinned skills are all yours to "
-    "improve. The one exception is a skill the user LOCKED (`hermes curator lock`): skill_manage "
-    "refuses it — do not retry and do not recreate it under another name; put the suggested "
-    "change in your summary instead.\n"
+    "improve. " + _LOCKED_SKILL_RULE +
     "  2. UPDATE AN EXISTING UMBRELLA (via skills_list + skill_view). If no loaded skill fits but "
     "an existing class-level skill does, patch it. Add a subsection, a pitfall, or broaden a "
     "trigger.\n"
@@ -623,7 +635,7 @@ _COMBINED_REVIEW_PROMPT = (
     "  1. UPDATE A CURRENTLY-LOADED SKILL. Check what skills were loaded via /skill-name or "
     "skill_view in the conversation. If one of them covers the learning, PATCH it first (re-load "
     "it with skill_view during this review — see Read-before-write below). It was in play; it's "
-    "the right place, whoever wrote it.\n"
+    "the right place, whoever wrote it. " + _LOCKED_SKILL_RULE +
     "  2. UPDATE AN EXISTING UMBRELLA (skills_list + skill_view to find the right one). Patch it.\n"
     "  3. ADD A SUPPORT FILE under an existing umbrella via skill_manage action=write_file. Three "
     "kinds: `references/<topic>.md` for topical depth (decision tables, recipes, quirks, condensed "
@@ -703,7 +715,7 @@ def _verbose_memory_lines(label: str, detail: dict) -> list[str]:
 # Tool-call argument fields surfaced in action summaries, with their defaults.
 _CALL_DETAIL_DEFAULTS = (
     ("action", "?"), ("target", "memory"), ("content", ""), ("old_text", ""), ("name", ""),
-    ("old_string", ""), ("new_string", ""),
+    ("old_string", ""), ("new_string", ""), ("file_content", ""),
 )
 
 
@@ -730,6 +742,8 @@ def _collect_review_call_details(review_messages: list[dict]) -> tuple[set, dict
             try:
                 args = json.loads(fn.get("arguments", "{}"))
             except (json.JSONDecodeError, TypeError):
+                args = {}
+            if not isinstance(args, dict):  # ``null`` / ``[]`` parse fine but carry no fields
                 args = {}
             call_details[tcid] = {
                 "tool": fn_name, "operations": args.get("operations") or [],
@@ -791,11 +805,83 @@ def _action_lines(data: dict, detail: dict, verbose: bool) -> list[str]:
     return [t("display.review.label_updated", label=label)] if hit else []
 
 
+_SKILL_WRITE_ACTIONS = frozenset({"create", "patch", "edit", "write_file"})  # writes that can hold a lesson
+
+
+def _written_skill_names(data: dict, detail: dict) -> list[str]:
+    """Skills a successful ``skill_manage`` result actually wrote (none when staged for approval)."""
+    if detail.get("tool") != "skill_manage" or data.get("staged"):
+        return []
+    if "results" in data:
+        if not data.get("operations_applied") or not isinstance(data.get("results"), list):
+            return []
+        return [str(r["name"]) for r in data["results"] if isinstance(r, dict) and r.get("success") is True
+                and r.get("action") in _SKILL_WRITE_ACTIONS and r.get("name")]
+    return [str(detail["name"])] if detail.get("action") in _SKILL_WRITE_ACTIONS and detail.get("name") else []
+
+
+def _proposed_change_preview(op: dict) -> str:
+    """One-line preview of what a refused skill_manage op would have written: for a patch, only the
+    text it adds (the common prefix/suffix with ``old_string`` is context, not the lesson)."""
+    new, old = str(op.get("new_string") or ""), str(op.get("old_string") or "")
+    if new:
+        start = len(os.path.commonprefix([old, new]))
+        end = len(os.path.commonprefix([old[start:][::-1], new[start:][::-1]]))
+        text = new[start:len(new) - end] or new
+    else:
+        text = str(op.get("content") or op.get("file_content") or "")
+    text = " ".join("".join(ch if ch.isprintable() else " " for ch in text).split())
+    return _preview(text, 600) or "…"
+
+
+def _lock_refusal(data: dict, detail: dict) -> Optional[tuple[str, dict, list[str]]]:
+    """``(locked skill, refused op, skills of the call's other ops)`` for a write the lock refused."""
+    if not data.get("_locked") or detail.get("tool") != "skill_manage":
+        return None
+    ops = [op for op in detail.get("operations") or [] if isinstance(op, dict)]
+    index = data.get("failed_index")
+    if isinstance(index, int) and 0 <= index < len(ops):
+        op = ops[index]
+    else:  # a one-op batch is refused with the plain single-skill result (no failed_index)
+        op = ops[0] if len(ops) == 1 else detail
+    # An op without its own name inherits the call's top-level one, as _validate_batch_ops resolves it.
+    others = [str(o.get("name") or detail.get("name") or "") for o in ops if o is not op]
+    return str(op.get("name") or detail.get("name") or "?"), op, others
+
+
+def _loaded_skill_names(messages: list[dict]) -> set[str]:
+    """Skills the session itself viewed (step 1 of the review's order for their own lessons)."""
+    names: set[str] = set()
+    for msg in messages or []:
+        if not isinstance(msg, dict) or msg.get("role") != "assistant":
+            continue
+        for tc in msg.get("tool_calls") or []:
+            fn = (tc.get("function") or {}) if isinstance(tc, dict) else {}
+            if fn.get("name") == "skill_view":
+                with suppress(json.JSONDecodeError, TypeError, AttributeError):
+                    names.add(str(json.loads(fn.get("arguments") or "{}").get("name") or ""))
+    return names - {""}
+
+
+def _lock_line(refusal: tuple[str, dict, list[str]], written: list[str], loaded: set[str]) -> str:
+    """Where a lesson aimed at a locked skill went, or, when no other write can be credited, the
+    refused change itself so it is never lost in silence (worded as "not applied", not "lost": a
+    resent sibling may still carry it). ``written`` = skills written after the refusal,
+    minus the refused call's other ops (resending those is not saving the lesson); skills the
+    session had loaded carry their own lessons, so the others are named first."""
+    name, op, others = refusal
+    if saved_in := [n for n in written if n not in loaded] or written:
+        return t("display.review.skill_lock_rehomed", name=name, targets=", ".join(f"'{n}'" for n in saved_in))
+    batch = t("display.review.skill_lock_batch", count=len(others)) if others else ""
+    return t("display.review.skill_lock_refused", name=name, batch=batch, proposal=_proposed_change_preview(op))
+
+
 def summarize_background_review_actions(
     review_messages: list[dict], prior_snapshot: list[dict], notification_mode: str = "on"
 ) -> list[str]:
     """Human-facing action summary for a background review pass: successful memory /
-    skill-management tool results from the review agent's messages, skipping tool messages already
+    skill-management tool results from the review agent's messages (plus, for a skill write the
+    user's lock refused, where the lesson went instead), skipping tool messages already
     present in ``prior_snapshot`` so inherited results are not re-surfaced as fresh work.
     ``notification_mode``: ``off`` -> no actions; ``on`` -> generic "Memory updated"/tool messages;
     ``verbose`` -> content previews from the tool-call arguments.
@@ -809,6 +895,8 @@ def summarize_background_review_actions(
     existing_tool_call_ids, existing_tool_contents = _prior_tool_keys(prior_snapshot)
     all_tool_call_ids, call_details = _collect_review_call_details(review_messages)
     actions: list[str] = []
+    # A lock refusal's line says where the lesson went, which only later writes tell: keep a slot.
+    refusals: list[tuple[int, tuple[str, dict, list[str]], list[str]]] = []
     for msg in _tool_messages(review_messages):
         tcid = msg.get("tool_call_id")
         if tcid:
@@ -822,9 +910,26 @@ def summarize_background_review_actions(
             continue
         # Wrapper MCP servers may return a top-level list/scalar; only dict payloads carry
         # ``success``/``_change``.
-        if not isinstance(data, dict) or not data.get("success"):
+        if not isinstance(data, dict):
             continue
-        actions.extend(_action_lines(data, call_details.get(tcid) or {}, verbose))
+        detail = call_details.get(tcid) or {}
+        if not data.get("success"):
+            refusal = _lock_refusal(data, detail)
+            if not refusal:
+                continue
+            if seen := next((r for _, r, _ in refusals if r[0] == refusal[0]), None):
+                seen[2].extend(n for n in refusal[2] if n not in seen[2])  # one line, every resend excluded
+            else:
+                refusals.append((len(actions), refusal, []))
+                actions.append("")
+            continue
+        for _, (locked, _, others), written in refusals:
+            written.extend(n for n in _written_skill_names(data, detail)
+                           if n not in written and n != locked and n not in others)
+        actions.extend(_action_lines(data, detail, verbose))
+    loaded = _loaded_skill_names(prior_snapshot) if refusals else set()
+    for slot, refusal, written in refusals:
+        actions[slot] = _lock_line(refusal, written, loaded)
     return actions
 
 

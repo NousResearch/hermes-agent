@@ -3549,6 +3549,9 @@ display:
     skill_action: "Навичка: {action}"
     label_updated: "Оновлено: {label}"
     skill_result: "Навичку '{name}' {verb}{path}"
+    skill_lock_rehomed: "🔒 Навичку '{name}' не змінено через блокування: урок натомість збережено в {targets}"
+    skill_lock_refused: "🔒 Навичку '{name}' не змінено через блокування: зміну не застосовано{batch}. Пропозиція: {proposal}"
+    skill_lock_batch: " (як і ще {count} змін із того самого виклику)"
     skill_verb:
       created: "створено"
       rewritten: "переписано"

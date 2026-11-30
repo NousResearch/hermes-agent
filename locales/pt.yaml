@@ -3549,6 +3549,9 @@ display:
     skill_action: "Skill {action}"
     label_updated: "Atualização: {label}"
     skill_result: "Skill '{name}' {verb}{path}"
+    skill_lock_rehomed: "🔒 Skill '{name}' mantido inalterado pelo seu bloqueio: lição guardada em {targets} em vez disso"
+    skill_lock_refused: "🔒 Skill '{name}' mantido inalterado pelo seu bloqueio: alteração não aplicada{batch}. Proposta: {proposal}"
+    skill_lock_batch: " (nem outras {count} alteração(ões) da mesma chamada)"
     skill_verb:
       created: "criada"
       rewritten: "reescrita"

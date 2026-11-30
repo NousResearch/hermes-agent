@@ -3549,6 +3549,9 @@ display:
     skill_action: "Skill {action}"
     label_updated: "{label} güncellendi"
     skill_result: "'{name}' skill'i {verb}{path}"
+    skill_lock_rehomed: "🔒 '{name}' skill'i kilidi nedeniyle değişmedi: ders bunun yerine {targets} içine kaydedildi"
+    skill_lock_refused: "🔒 '{name}' skill'i kilidi nedeniyle değişmedi: değişiklik uygulanmadı{batch}. Öneri: {proposal}"
+    skill_lock_batch: " (aynı çağrıdaki diğer {count} değişiklik de uygulanmadı)"
     skill_verb:
       created: "oluşturuldu"
       rewritten: "yeniden yazıldı"

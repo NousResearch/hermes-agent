@@ -3854,6 +3854,9 @@ display:
     skill_action: "Skill {action}"
     label_updated: "{label} à jour"
     skill_result: "Skill '{name}' {verb}{path}"
+    skill_lock_rehomed: "🔒 Skill '{name}' laissé intact par son verrou : leçon enregistrée dans {targets} à la place"
+    skill_lock_refused: "🔒 Skill '{name}' laissé intact par son verrou : changement non appliqué{batch}. Proposé : {proposal}"
+    skill_lock_batch: " (ni {count} autre(s) changement(s) du même appel)"
     skill_verb:
       created: "créée"
       rewritten: "réécrite"

@@ -3549,6 +3549,9 @@ display:
     skill_action: "المهارة {action}"
     label_updated: "تم تحديث {label}"
     skill_result: "المهارة '{name}' {verb}{path}"
+    skill_lock_rehomed: "🔒 أبقى القفل المهارة '{name}' دون تغيير: حُفظ الدرس في {targets} بدلاً منها"
+    skill_lock_refused: "🔒 أبقى القفل المهارة '{name}' دون تغيير: لم يُطبَّق التغيير{batch}. المقترح: {proposal}"
+    skill_lock_batch: " (ولا {count} تغيير(ات) أخرى من الاستدعاء نفسه)"
     skill_verb:
       created: "أُنشئت"
       rewritten: "أُعيدت كتابتها"

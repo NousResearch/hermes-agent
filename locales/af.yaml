@@ -3549,6 +3549,9 @@ display:
     skill_action: "Vaardigheid {action}"
     label_updated: "{label} bygewerk"
     skill_result: "Vaardigheid '{name}' {verb}{path}"
+    skill_lock_rehomed: "🔒 Vaardigheid '{name}' deur sy slot onveranderd gelaat: les eerder in {targets} gestoor"
+    skill_lock_refused: "🔒 Vaardigheid '{name}' deur sy slot onveranderd gelaat: verandering nie toegepas nie{batch}. Voorstel: {proposal}"
+    skill_lock_batch: " (ook nie {count} ander verandering(e) uit dieselfde oproep nie)"
     skill_verb:
       created: "geskep"
       rewritten: "herskryf"

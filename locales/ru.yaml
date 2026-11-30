@@ -3549,6 +3549,9 @@ display:
     skill_action: "Навык {action}"
     label_updated: "{label} обновлено"
     skill_result: "Навык '{name}' {verb}{path}"
+    skill_lock_rehomed: "🔒 Навык '{name}' не изменён из-за блокировки: урок сохранён вместо этого в {targets}"
+    skill_lock_refused: "🔒 Навык '{name}' не изменён из-за блокировки: изменение не применено{batch}. Предложение: {proposal}"
+    skill_lock_batch: " (как и ещё {count} изменений из того же вызова)"
     skill_verb:
       created: "создан"
       rewritten: "переписан"

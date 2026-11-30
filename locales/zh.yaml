@@ -3549,6 +3549,9 @@ display:
     skill_action: "技能{action}"
     label_updated: "{label}已更新"
     skill_result: "技能 '{name}' {verb}{path}"
+    skill_lock_rehomed: "🔒 技能 '{name}' 因锁定而未更改：已改为将经验保存到 {targets}"
+    skill_lock_refused: "🔒 技能 '{name}' 因锁定而未更改：更改未应用{batch}。建议：{proposal}"
+    skill_lock_batch: "（同一调用中的另外 {count} 项更改也未应用）"
     skill_verb:
       created: "已创建"
       rewritten: "已重写"

@@ -3549,6 +3549,9 @@ display:
     skill_action: "Scil {action}"
     label_updated: "{label} nuashonraithe"
     skill_result: "Scil '{name}' {verb}{path}"
+    skill_lock_rehomed: "🔒 D'fhág a ghlas scil '{name}' gan athrú: sábháladh an ceacht in {targets} ina áit"
+    skill_lock_refused: "🔒 D'fhág a ghlas scil '{name}' gan athrú: níor cuireadh an t-athrú i bhfeidhm{batch}. Moladh: {proposal}"
+    skill_lock_batch: " (ná {count} athrú eile ón nglao céanna)"
     skill_verb:
       created: "cruthaithe"
       rewritten: "athscríofa"

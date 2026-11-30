@@ -3549,6 +3549,9 @@ display:
     skill_action: "スキル {action}"
     label_updated: "{label} を更新しました"
     skill_result: "スキル '{name}' を{verb}{path}"
+    skill_lock_rehomed: "🔒 スキル '{name}' はロックにより変更されていません: 代わりに教訓を {targets} に保存しました"
+    skill_lock_refused: "🔒 スキル '{name}' はロックにより変更されていません: 変更は適用されませんでした{batch}。提案: {proposal}"
+    skill_lock_batch: "（同じ呼び出しの他の {count} 件の変更も同様）"
     skill_verb:
       created: "作成しました"
       rewritten: "書き直しました"

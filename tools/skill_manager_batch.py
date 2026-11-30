@@ -116,6 +116,10 @@ def _validate_batch_ops(operations, default_name, tool_error):
         if act == "create" and nm in names[:-1]:
             return fail(i, f": create for '{nm}' must precede that skill's other ops.")
         if (preflight := _background_review_preflight(act, nm)) is not None:
+            if len(operations) > 1:  # say so, or the caller takes its sibling ops for applied
+                preflight = {**preflight, "failed_index": i, "completed_before_failure": 0, "error": (
+                    f"operations[{i}] ({act} on '{nm}'): {preflight.get('error')} Nothing in this batch "
+                    f"was applied: resend the other operations without this one.")}
             return None, json.dumps(preflight, ensure_ascii=False)
     # Clobber guard: a DESTRUCTIVE op (create/write_file/remove_file/full rewrite) on
     # a file an earlier op touched would SILENTLY discard its work — reject it.

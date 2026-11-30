@@ -3566,6 +3566,9 @@ display:
     skill_action: "Skill {action}"
     label_updated: "{label} frissítve"
     skill_result: "A(z) '{name}' skill {verb}{path}"
+    skill_lock_rehomed: "🔒 A(z) '{name}' skillt a zárolása változatlanul hagyta: a tanulság helyette ide került: {targets}"
+    skill_lock_refused: "🔒 A(z) '{name}' skillt a zárolása változatlanul hagyta: a módosítás nem lett alkalmazva{batch}. Javaslat: {proposal}"
+    skill_lock_batch: " (ahogy az ugyanazon hívás további {count} módosítása sem)"
     skill_verb:
       created: "létrehozva"
       rewritten: "újraírva"

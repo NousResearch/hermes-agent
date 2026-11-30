@@ -195,7 +195,7 @@ def refuse_service_write(definition: str, kind: str, *, system: bool = False, ru
     """Every writer's last gate before it publishes a launcher and writes *definition*: refuse a temp
     HERMES_HOME, or a launcher that would exit at start (the installed definition is kept)."""
     return (refuse_temp_home_service_write(definition, kind)
-            or refuse_unbootable_launcher_write(kind, system=system, run_as_user=run_as_user))
+            or refuse_unbootable_launcher_write(definition, kind, system=system, run_as_user=run_as_user))
 
 
 def refuse_temp_home_service_write(definition: str, kind: str) -> bool:

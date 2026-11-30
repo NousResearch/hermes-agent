@@ -73,7 +73,7 @@ def test_launchd_start_keeps_the_working_plist_instead_of_reporting_a_broken_one
     monkeypatch.setattr(gw, "get_launchd_label", lambda: "ai.hermes.gateway")
     monkeypatch.setattr(gw, "_launchd_domain", lambda: "gui/501")
     monkeypatch.setattr(gw, "launchd_plist_is_current", lambda: False)
-    monkeypatch.setattr(gw, "generate_launchd_plist", lambda: "<unbootable/>")
+    monkeypatch.setattr(gw, "generate_launchd_plist", lambda: "<string>/srv/hermes-agent/.hermes/bin/hermes</string>")
     monkeypatch.setattr(gateway_service_owner, "refuse_foreign_launchd_plist", lambda action: None)
     monkeypatch.setattr(gateway_service_owner, "definition_belongs_to_home", lambda *a, **k: True)
     monkeypatch.setattr("gateway.status.get_running_pid", lambda: None)

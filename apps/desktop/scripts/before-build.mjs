@@ -19,11 +19,12 @@ import {
   appIdentity,
   channelBuildRequest,
   embedAutoUpdateManifest,
+  msixBundleName,
   nativeManifestTemplate,
   OUT_OF_STORE_PUBLISHER,
-  renderEmbeddedAppInstaller,
   sideloadAutoUpdateFeed,
-  storeManifestTemplate
+  storeManifestTemplate,
+  writeEmbeddedAppInstaller
 } from '../../../scripts/msix-shared.mjs'
 
 
@@ -101,17 +102,16 @@ export function stageReleaseManifest(desktop, tag, env = process.env) {
   fs.mkdirSync(path.dirname(generated), { recursive: true })
   if (feed) {
     xml = embedAutoUpdateManifest(xml)
-    fs.writeFileSync(
-      embeddedAi,
-      renderEmbeddedAppInstaller({
-        identity: identity.msixAppIdWithOrg,
-        publisher: OUT_OF_STORE_PUBLISHER,
-        version,
-        selfUri: feed.selfUri,
-        bundleUri: feed.bundleUriFor(name, version)
-      }),
-      'utf8'
-    )
+    // The archive the bundle is staged under, as the workflow's handoff stage resolves it.
+    writeEmbeddedAppInstaller(embeddedAi, {
+      tag,
+      archive: env.HERMES_ARCHIVE_TAG || tag,
+      bundle: msixBundleName(name, version),
+      identity: identity.msixAppIdWithOrg,
+      publisher: OUT_OF_STORE_PUBLISHER,
+      version,
+      publicBase: feed.publicBase
+    }, env)
   } else {
     fs.rmSync(embeddedAi, { force: true })
   }

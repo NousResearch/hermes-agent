@@ -667,6 +667,22 @@ def publish_canary_appinstaller(root: Path, *, tag: str, variant: str, bundle: P
     put(tag=tag, key=f"{directory}/{descriptor.name}", file=descriptor, key_is_full=True)
 
 
+def write_embedded_appinstaller(out: Path, *, tag: str, archive: str, bundle: str, identity: str,
+                                publisher: str, version: str, public_base: str) -> None:
+    """The Update.appinstaller a sideload MSIX embeds for uap13:AutoUpdate: the descriptor this
+    release's promotion publishes, so the installed package binds to the feed it will update from.
+    Stable serves the receipt-bound archive copy of the bundle (promote); canary the copy
+    publish_canary_appinstaller keeps beside its feed."""
+    from scripts.releases.r2 import staging_key_for
+
+    channel = release_channel(tag)
+    base = public_base.rstrip("/")
+    feed = f"releases/win32/{channel}"
+    artifact = staging_key_for(archive, bundle) if channel == "stable" else f"{feed}/{bundle}"
+    write_appinstaller(out, identity=identity, publisher=publisher, version=version,
+                       self_uri=f"{base}/{feed}/{channel}.appinstaller", artifact_uri=f"{base}/{artifact}")
+
+
 STABLE_DARWIN_DMG_CONTENT_TYPE = "application/x-apple-diskimage"
 STABLE_DARWIN_DMG_DISPOSITION = 'attachment; filename="HermesBundled-mac-arm64.dmg"'
 

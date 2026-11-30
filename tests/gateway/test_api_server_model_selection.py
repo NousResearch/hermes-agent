@@ -10,18 +10,16 @@ from aiohttp.test_utils import TestClient, TestServer
 from gateway.config import PlatformConfig
 from gateway.platforms.api_server import APIServerAdapter
 from hermes_constants import get_hermes_home
+from tests.fixtures.storage_seed import seed_session
 
 
 @pytest.fixture
 def runtime(monkeypatch):
     """Keep HTTP, config, provider and session resolution real; replace only the LLM boundary."""
-    import gateway.run
-
     home = get_hermes_home()
     (home / "config.yaml").write_text(json.dumps({
         "model": {"provider": "anthropic", "default": "claude-configured"},
     }))
-    monkeypatch.setattr(gateway.run, "_hermes_home", home)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-model-selection")
     captured = []
 
@@ -99,14 +97,15 @@ async def test_stored_default_alias_resolves_before_agent_construction(runtime, 
     route = {"model": "claude-routed", "provider": "anthropic"}
     extra = {"model_routes": {"default": route}} if configured_route else {}
     adapter = APIServerAdapter(PlatformConfig(enabled=True, extra=extra))
-    db = adapter._ensure_session_db()
-    assert db is not None
+    store = adapter._ensure_store()
+    assert store is not None
     # Seed what the old create handler persisted, bypassing the new request normalization.
-    db.create_session("legacy-default", "api_server", model="default", model_config={
+    seed_session(store, "legacy-default", "api_server", model="default", model_config={
         "browser_model_lock": {"model": "default", "provider": "",
                                "confirmed": False, "route_source": "raw_request"},
     })
-    old_model_config = db.get_session("legacy-default")["model_config"]
+    original = store.sessions.get("legacy-default")
+    assert original is not None
     app = web.Application()
     for method, path, handler in adapter._http_route_table():
         app.router.add_route(method, path, handler)
@@ -119,7 +118,8 @@ async def test_stored_default_alias_resolves_before_agent_construction(runtime, 
             assert len(runtime) == 1
             assert runtime[0]["model"] == (route["model"] if configured_route else "claude-configured")
             assert runtime[0]["provider"] == "anthropic"
-            assert db.get_session("legacy-default")["model_config"] == old_model_config
+            stored = store.sessions.get("legacy-default")
+            assert stored is not None and stored.model_config == original.model_config
     finally:
         await adapter.disconnect()
 
@@ -134,13 +134,14 @@ async def test_default_selection_preserves_configured_routes(runtime, selection)
     route = {"model": "claude-routed", "provider": "anthropic"}
     adapter = APIServerAdapter(PlatformConfig(enabled=True, extra={"model_routes": {"default": route}}))
     # Seed the pre-existing persisted shape, without passing it through the new request parser.
-    db = adapter._ensure_session_db()
-    assert db is not None
-    db.create_session("locked", "api_server", model="claude-locked", model_config={
+    store = adapter._ensure_store()
+    assert store is not None
+    seed_session(store, "locked", "api_server", model="claude-locked", model_config={
         "browser_model_lock": {"model": "claude-locked", "provider": "anthropic",
                                "confirmed": True, "route_source": "raw_request"},
     })
-    old_model_config = db.get_session("locked")["model_config"]
+    original = store.sessions.get("locked")
+    assert original is not None
     app = web.Application()
     for method, path, handler in adapter._http_route_table():
         app.router.add_route(method, path, handler)
@@ -151,7 +152,8 @@ async def test_default_selection_preserves_configured_routes(runtime, selection)
             assert response.status == 200
             assert (await response.json())["runtime"]["model_lock"] == "confirmed"
             assert runtime[-1]["model"] == "claude-locked"
-            assert db.get_session("locked")["model_config"] == old_model_config
+            stored = store.sessions.get("locked")
+            assert stored is not None and stored.model_config == original.model_config
             response = await client.post("/api/sessions/locked/chat", json={"message": "hello", **selection})
             assert response.status == 200
             assert runtime[-1]["model"] == "claude-locked"

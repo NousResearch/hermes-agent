@@ -1109,7 +1109,8 @@ def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, ena
         except _pc().PluginSourceMoved as exc:
             return {"ok": False, "error": str(exc), "source_moved": True}
         record_consent(installed_name, capability_consent["approved"],
-                       _pc()._declared_capabilities_from_manifest(installed_manifest, installed_name))
+                       _pc()._declared_capabilities_from_manifest(installed_manifest, installed_name),
+                       replace=True)  # the dialog reviewed every power, prior grants unchecked
     deps = _pc()._python_dependency_summary(target, warnings)
     needs_python_sync = False
     if deps:

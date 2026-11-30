@@ -92,11 +92,7 @@ def parse_assets(names: list[str]) -> dict[str, dict[tuple[str, str], tuple[str,
     return out
 
 
-def table_rows(
-    assets_by_app: dict,
-    *,
-    autoupdate_verified: bool = False,
-) -> list[tuple[str, list[tuple[str, str, str, str]]]]:
+def table_rows(assets_by_app: dict) -> list[tuple[str, list[tuple[str, str, str, str]]]]:
     """[(section title, [(os label, arch label, kind label, object key), ...]), ...]."""
     sections: list[tuple[str, list[tuple[str, str, str, str]]]] = []
     for app, title in (("HermesBundled", "Hermes Desktop"), ("HermesLight", "Hermes Light (remote-only client)")):
@@ -106,8 +102,7 @@ def table_rows(
             if not entry:
                 continue
             name, ext = entry
-            kind = "MSIXBUNDLE" if (ext == "msixbundle" and autoupdate_verified) else _KIND_LABEL[ext]
-            rows.append((_OS_LABEL[key[0]], _ARCH_LABEL[key], kind, name))
+            rows.append((_OS_LABEL[key[0]], _ARCH_LABEL[key], _KIND_LABEL[ext], name))
         if rows:
             sections.append((title, rows))
     return sections
@@ -199,8 +194,7 @@ def render_page(tag: str, assets_by_app: dict, base_url: str,
                 run_url: str | None = None, *, repo: str = DEFAULT_REPO,
                 smoke_results: dict | None = None, commit: str | None = None,
                 bundle_env: dict[str, str | None] | None = None,
-                commit_files: list[str] | None = None,
-                autoupdate_verified: bool = False) -> str:
+                commit_files: list[str] | None = None) -> str:
     """The tag/channel page: the release-body download table as HTML."""
     from hermes_cli.update_channel import is_commit_tag
 
@@ -249,7 +243,7 @@ def render_page(tag: str, assets_by_app: dict, base_url: str,
                  for platform, arch, kind, key in rows],
             ))
     else:
-        sections = table_rows(assets_by_app, autoupdate_verified=autoupdate_verified)
+        sections = table_rows(assets_by_app)
         if not sections:
             body.append("<p>No downloadable artifacts were staged for this build.</p>")
         for title, rows in sections:
@@ -280,7 +274,6 @@ def render_channel_page_from_manifest(
 ) -> str:
     """Render a channel downloads page purely from receipt-backed candidate manifest files."""
     from hermes_cli.update_channel import release_version
-    from scripts.bundles.release_artifacts import has_verified_windows_autoupdate
 
     tag = manifest["tag"]
     archive = manifest["archive"]
@@ -292,17 +285,9 @@ def render_channel_page_from_manifest(
         version,
     )
     assets = parse_assets(names)
-    autoupdate_verified = has_verified_windows_autoupdate(manifest)
-    if not table_rows(assets, autoupdate_verified=autoupdate_verified):
+    if not table_rows(assets):
         raise ValueError(f"No downloadable desktop artifacts in candidate manifest for {tag}")
-    return render_page(
-        tag,
-        assets,
-        base_url,
-        repo=repo,
-        smoke_results=manifest.get("smoke_results"),
-        autoupdate_verified=autoupdate_verified,
-    )
+    return render_page(tag, assets, base_url, repo=repo, smoke_results=manifest.get("smoke_results"))
 
 
 def recorded_build(page: str | None) -> str | None:

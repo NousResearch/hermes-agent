@@ -32,11 +32,10 @@ A local build is a one-off commit build: its CLI command is
 `hermes-<short-sha>`, and it does not update itself.
 
 - **Windows (Windows 11 22H2 / `10.0.22621.0` or later, x64 or ARM64):**
-  install from the Microsoft Store, or download the signed single-architecture
-  `.msixbundle` for your host (`x64` or `arm64`) and open it with Windows App
-  Installer — it installs in a single download and automatically registers the
-  sideload update feed (the `.appinstaller` descriptor remains available as a
-  fallback). Microsoft Store packages have separate Store ownership.
+  install from the Microsoft Store, or download the `.appinstaller` file and
+  open it with Windows App Installer to install the signed MSIX bundle and
+  register its update source. Microsoft Store packages have separate Store
+  ownership.
 - **macOS (macOS 13 Ventura or later, Apple Silicon `arm64`):** open the DMG,
   then copy `Hermes Agent.app` to Applications. The ZIP artifact carries the
   signed app used by the in-app updater.

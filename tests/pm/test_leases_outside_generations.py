@@ -48,7 +48,7 @@ def _generation(state: Path, kind: str, name: str) -> Path:
 def _select_environment(project: Path, state: Path, name: str) -> Path:
     environment = _generation(state, "environments", name) / "venv"
     environment.mkdir()
-    (environment / "pyvenv.cfg").write_text("version = 3.11\n", encoding="utf-8")
+    (environment / "pyvenv.cfg").write_text(f"version = {sys.version_info[0]}.{sys.version_info[1]}\n", encoding="utf-8")
     site_packages(environment).mkdir(parents=True)
     runtime_facts_path(project).write_text(
         json.dumps({"packages": {"venv": {"environment": str(environment)}}}), encoding="utf-8")

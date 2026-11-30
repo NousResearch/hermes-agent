@@ -57,6 +57,66 @@ def _cmd_tail(args: argparse.Namespace) -> int:
     return _poll_loop(args.interval, tick)
 
 
+def _spawn_state(spawned: list[tuple]) -> dict[str, tuple]:
+    """``{task_id: (current_run_id, worker_pid)}`` for tasks this pass spawned.
+
+    The printed count must be checkable, not trusted: a dispatcher that says
+    ``Spawned: 1`` and cannot show the run row and a live PID is exactly how an
+    orchestrator ends up double-dispatching (#SHA-5726).
+    """
+    ids = [tid for (tid, _who, _ws) in spawned]
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    try:
+        with kbc.connect_closing() as conn:
+            rows = conn.execute(
+                f"SELECT id, current_run_id, worker_pid FROM tasks WHERE id IN ({marks})",
+                ids,
+            ).fetchall()
+        return {row["id"]: (row["current_run_id"], row["worker_pid"]) for row in rows}
+    except Exception:
+        # Read-back is evidence, never a reason to fail the dispatch that worked.
+        return {}
+
+
+def _spawn_state_entry(state: dict[str, tuple], task_id: str) -> dict:
+    """JSON fragment for one spawned row (empty when the read-back is unavailable)."""
+    if task_id not in state:
+        return {}
+    run_id, pid = state[task_id]
+    return {"run_id": run_id, "worker_pid": pid}
+
+
+def _no_spawn_reason(res: kbd.DispatchResult, buckets: dict[str, int]) -> str:
+    """One plain sentence saying WHY this pass started nothing.
+
+    A bare ``Spawned: 0`` reads as "board empty" or as "the dispatcher is
+    broken", and both readings cause duplicate work. Every zero now carries its
+    reason: lock held elsewhere, capacity, lost claim, or genuinely nothing to
+    do (#SHA-5726).
+    """
+    if res.skipped_locked:
+        return (
+            "another dispatcher holds this board's lock and is dispatching the same rows "
+            "(no writes from this pass)"
+        )
+    if res.capacity_reason:
+        n = len(res.capacity_deferred)
+        return (
+            f"{res.capacity_reason}. {n} ready/review row(s) wait for the next dispatcher tick "
+            f"(gateway/daemon, kanban.dispatch_interval_seconds)"
+        )
+    if buckets.get("already_claimed"):
+        return (
+            f"every candidate was claimed by another dispatcher first "
+            f"({buckets['already_claimed']} row(s)); those workers own the cards"
+        )
+    if buckets.get("not_ready"):
+        return f"{buckets['not_ready']} row(s) are not dispatchable yet (reasons above)"
+    return "no ready or review rows on this board"
+
+
 def _cmd_dispatch(args: argparse.Namespace) -> int:
     # Honour kanban.default_assignee, kanban.max_in_progress,
     # kanban.max_in_progress_per_profile and kanban.max_spawn with the same
@@ -91,14 +151,31 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
             default_assignee=default_assignee,
             max_in_progress_per_profile=max_in_progress_per_profile,
         )
+    dry = bool(getattr(args, "dry_run", False))
+    buckets = res.bucket_counts()
+    # Read back the run + pid this pass created, so the printed count can be
+    # checked instead of trusted (#SHA-5726). Empty on dry runs: nothing ran.
+    spawn_state = _spawn_state(res.spawned) if (res.spawned and not dry) else {}
     if getattr(args, "json", False):
         _print_json({
             **{k: getattr(res, k)
                for k in ("reclaimed", "crashed", "timed_out", "stale", "auto_blocked", "promoted",
                          "reaped_terminal_workers")},
+            "dry_run": dry,
+            "buckets": buckets,
             "spawned": [
-                {"task_id": tid, "assignee": who, "workspace": ws} for (tid, who, ws) in res.spawned
+                {
+                    "task_id": tid,
+                    "assignee": who,
+                    "workspace": ws,
+                    **_spawn_state_entry(spawn_state, tid),
+                }
+                for (tid, who, ws) in res.spawned
             ],
+            "claim_lost": res.claim_lost,
+            "capacity_deferred": res.capacity_deferred,
+            "capacity_reason": res.capacity_reason,
+            "spawn_budget": res.spawn_budget,
             "skipped_unassigned": res.skipped_unassigned,
             "skipped_nonspawnable": res.skipped_nonspawnable,
             "skipped_per_profile_capped": [
@@ -128,10 +205,22 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
         if items:
             print(f"  {', '.join(items)}")
     print(f"Promoted:     {res.promoted}")
-    print(f"Spawned:      {len(res.spawned)}")
-    tag = " (dry)" if args.dry_run else ""
+    # One labeled count per bucket. A single opaque total made "0" mean any of
+    # four different things, and orchestrators re-dispatched on it.
+    if dry:
+        print(f"Would spawn:  {buckets['spawned']}  (dry run — nothing was started)")
+    else:
+        print(f"Spawned:      {buckets['spawned']}")
+    print(f"Already claimed: {buckets['already_claimed']}")
+    print(f"No capacity:  {buckets['no_capacity']}")
+    print(f"Not ready:    {buckets['not_ready']}")
+    tag = " (dry)" if dry else ""
     for tid, who, ws in res.spawned:
-        print(f"  - {tid}  ->  {who}  @ {ws or '-'}{tag}")
+        run_note = ""
+        if tid in spawn_state:
+            run_id, pid = spawn_state[tid]
+            run_note = f"  run={run_id if run_id is not None else '-'} pid={pid if pid is not None else '-'}"
+        print(f"  - {tid}  ->  {who}  @ {ws or '-'}{run_note}{tag}")
     if res.auto_assigned_default:
         print(
             f"Auto-assigned to kanban.default_assignee={default_assignee!r}: "
@@ -150,10 +239,21 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
         print(f"Guarded ({reason}): {tid}")
     if res.rate_limited:
         print(f"Rate-limited (released to ready, no failure counted): {', '.join(res.rate_limited)}")
+    if res.claim_lost:
+        print(f"Claimed by another dispatcher first: {', '.join(res.claim_lost)}")
     if res.skipped_locked:
         print("Skipped: another dispatcher holds this board's lock (no writes this tick)")
     if res.memory_pressure:
         print(f"Memory pressure {res.memory_pressure}: new workers restricted this tick")
+    if res.capacity_reason:
+        print(f"Capacity: {res.capacity_reason}")
+    if res.capacity_deferred:
+        shown = ", ".join(res.capacity_deferred[:10])
+        rest = len(res.capacity_deferred) - 10
+        more = f" (+{rest} more)" if rest > 0 else ""
+        print(f"Deferred to the next dispatcher tick: {shown}{more}")
+    if not dry and not res.spawned:
+        print(f"Nothing started this pass: {_no_spawn_reason(res, buckets)}")
     return 0
 
 

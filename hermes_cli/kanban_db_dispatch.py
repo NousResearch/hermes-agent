@@ -151,6 +151,43 @@ class DispatchResult:
     """Memory pressure that restricted this tick: ``"critical"`` (no new
     workers), ``"elevated"`` (at most one), ``None`` (no restriction).
     Reclaim/promotion bookkeeping still ran; deferred tasks stay queued."""
+    claim_lost: list[str] = field(default_factory=list)
+    """Ready/review task ids enumerated this tick whose claim CAS lost — another
+    dispatcher (the gateway tick, a sibling CLI pass) claimed the row first.
+    Not a failure: the winner owns the card, so this must never read as "stuck"."""
+    capacity_deferred: list[str] = field(default_factory=list)
+    """Eligible ready/review task ids this tick could not even attempt because
+    its spawn budget was zero or was spent. They keep waiting for a later tick
+    (the gateway/daemon dispatcher), which is why a bare ``spawned=0`` is not
+    the same thing as "nothing to do" (#SHA-5726)."""
+    capacity_reason: Optional[str] = None
+    """Why the tick had no slots (``"max_spawn 1 reached: 2 worker(s) already
+    running on this board"``, the host cap, or memory pressure). ``None`` when
+    capacity was not the limiter."""
+    spawn_budget: Optional[int] = None
+    """Slots this tick could use: ``None`` = uncapped, ``0`` = none available."""
+
+    def bucket_counts(self) -> dict[str, int]:
+        """The four operator-facing buckets, one count each.
+
+        ``spawned`` / ``already_claimed`` / ``no_capacity`` / ``not_ready`` —
+        the shapes an orchestrator must be able to tell apart before it decides
+        to re-dispatch (a re-dispatch on an unexplained zero duplicates workers
+        on one card). ``not_ready`` folds every row that was enumerated but is
+        not dispatchable yet (unassigned, no such profile, per-profile cap,
+        respawn guard); the detail lists keep naming the exact reason.
+        """
+        return {
+            "spawned": len(self.spawned),
+            "already_claimed": len(self.claim_lost),
+            "no_capacity": len(self.capacity_deferred),
+            "not_ready": (
+                len(self.skipped_unassigned)
+                + len(self.skipped_nonspawnable)
+                + len(self.skipped_per_profile_capped)
+                + len(self.respawn_guarded)
+            ),
+        }
 
 
 def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
@@ -172,6 +209,8 @@ def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
             counts[reason] = counts.get(reason, 0) + 1
         if res.rate_limited:
             counts["rate_limited"] = counts.get("rate_limited", 0) + len(res.rate_limited)
+        if res.capacity_deferred or res.capacity_reason:
+            counts["no_capacity"] = counts.get("no_capacity", 0) + max(len(res.capacity_deferred), 1)
         if res.skipped_locked:
             counts["skipped_locked"] = counts.get("skipped_locked", 0) + 1
         if res.memory_pressure:
@@ -2126,6 +2165,11 @@ def _dispatch_lane_task(
     claim = _kb.claim_review_task if lane == "review" else _kb.claim_task  # reassigned since the gates: CAS loses (#147534)
     claimed = claim(conn, task_id, ttl_seconds=ttl_seconds, expect_assignee=assignee)
     if claimed is None:
+        # Another dispatcher won the claim CAS between enumeration and claim
+        # (the gateway tick runs on the same DB). Bucket it: the row is owned by
+        # that winner, so an operator must not read this as "stuck" — and must
+        # not re-dispatch it (#SHA-5726).
+        result.claim_lost.append(task_id)
         return False
     try:
         resolved_branch_name = None
@@ -2230,12 +2274,23 @@ def _tick_spawn_budget(
     # Both ready and review loops consume from the same budget.
     if max_spawn is not None:
         if running_count >= max_spawn:
+            result.capacity_reason = (
+                f"max_spawn {max_spawn} reached: {running_count} worker(s) already "
+                f"running on this board (--max is a concurrency cap, not a per-pass budget)"
+            )
+            result.spawn_budget = 0
             return False, None
         spawn_budget = max_spawn - running_count
 
     if max_in_progress is not None:
-        total_running = running_count + count_running_tasks_other_boards(board)
+        other_running = count_running_tasks_other_boards(board)
+        total_running = running_count + other_running
         if total_running >= max_in_progress:
+            result.capacity_reason = (
+                f"max_in_progress {max_in_progress} reached: {total_running} worker(s) "
+                f"already running ({running_count} this board + {other_running} other boards)"
+            )
+            result.spawn_budget = 0
             return False, None
         remaining = max_in_progress - total_running
         if spawn_budget is None or spawn_budget > remaining:
@@ -2248,6 +2303,8 @@ def _tick_spawn_budget(
     pressure = _memory_pressure_level()
     if pressure == "critical":
         result.memory_pressure = pressure
+        result.capacity_reason = "memory pressure critical: new workers deferred this tick"
+        result.spawn_budget = 0
         _kb._log.warning(
             "kanban dispatch: system memory pressure is critical; "
             "spawning no new workers this tick (deferred, not dropped)"
@@ -2261,6 +2318,7 @@ def _tick_spawn_budget(
                 "limiting to at most 1 new worker this tick"
             )
             spawn_budget = 1
+    result.spawn_budget = spawn_budget
     return True, spawn_budget
 
 
@@ -2351,13 +2409,20 @@ def _dispatch_once_locked(
     may_spawn, spawn_budget = _tick_spawn_budget(
         conn, result, max_spawn=max_spawn, max_in_progress=max_in_progress, board=board,
     )
-    if not may_spawn:
-        return result
-
     ready_rows = _lane_rows(conn, "ready")
     # Review rows are enumerated up front so the budget split can see whether
     # review work exists at all.
     review_rows = _lane_rows(conn, "review") if review_dispatch_enabled() else []
+    if not may_spawn:
+        # Report WHAT is waiting, not just that nothing spawned: a bare 0 is
+        # indistinguishable from an empty board, and an orchestrator that reads
+        # it as "no work" re-dispatches onto a card another dispatcher is
+        # already running (#SHA-5726). Enumeration is read-only; claiming,
+        # capacity accounting and the tick interval are untouched.
+        result.capacity_deferred.extend(
+            row["id"] for row in list(ready_rows) + list(review_rows)
+        )
+        return result
     # Per-profile cap. Deferred tasks go to skipped_per_profile_capped, not
     # skipped_unassigned — "busy, retry later" differs from "needs routing".
     # Resolved BEFORE the review reservation so the reservation can see which
@@ -2395,8 +2460,11 @@ def _dispatch_once_locked(
     )
     default_assignee = _resolve_default_assignee(default_assignee)
     spawned = 0
-    for row in ready_rows:
+    for index, row in enumerate(ready_rows):
         if ready_budget is not None and spawned >= ready_budget:
+            # Budget spent (or reserved for a review): name the rows that keep
+            # waiting instead of letting them vanish into a bare zero count.
+            result.capacity_deferred.extend(r["id"] for r in ready_rows[index:])
             break
         row_assignee = row["assignee"]
         if not row_assignee:
@@ -2410,8 +2478,9 @@ def _dispatch_once_locked(
     # (→ ready/todo). Review spawns share max_spawn with ready tasks. The loop
     # checks the FULL shared ``spawn_budget`` — the reservation above caps the
     # ready lane, it grants no extra capacity here.
-    for row in review_rows:
+    for index, row in enumerate(review_rows):
         if spawn_budget is not None and spawned >= spawn_budget:
+            result.capacity_deferred.extend(r["id"] for r in review_rows[index:])
             break
         if not row["assignee"]:
             result.skipped_unassigned.append(row["id"])

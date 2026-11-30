@@ -51,3 +51,27 @@ def test_a_desktop_chat_defaults_only_agent_jobs_to_the_inbox(tmp_path, monkeypa
     from cron.jobs import load_jobs
     job = next(job for job in load_jobs() if job["id"] == created["job_id"])
     assert (job.get("deliver") == "inbox") is (not no_agent)
+
+
+def test_a_script_job_cannot_target_the_inbox(tmp_path):
+    """A no_agent fire writes no run session, so ``inbox`` would fail every fire: refused at create
+    and at the update that would produce that pairing, with nothing stored."""
+    from cron import jobs
+    from tools import cronjob_tools
+    script = tmp_path / "probe.py"
+    script.write_text("print('ok')\n")
+
+    def call(**kwargs):
+        return json.loads(cronjob_tools.registry.dispatch("cronjob_manage", kwargs))
+
+    with jobs.use_cron_store(tmp_path / "cron"), pytest.MonkeyPatch.context() as mp:
+        mp.setattr("tools.cronjob_tools._validate_cron_script_path", lambda *a, **k: None)
+        for target in ({"deliver": "inbox"}, {"deliver": "local,inbox"}, {"failure_deliver": "inbox"}):
+            refused = call(action="create", schedule="every 1h", no_agent=True, script=str(script), **target)
+            assert refused["success"] is False and "no_agent" in refused["error"], (target, refused)
+        assert jobs.load_jobs() == []
+        agent_job = call(action="create", schedule="every 1h", prompt="Check", deliver="inbox")
+        assert agent_job["success"] is True, agent_job
+        flipped = call(action="update", job_id=agent_job["job_id"], no_agent=True, script=str(script))
+        assert flipped["success"] is False and "no_agent" in flipped["error"], flipped
+        assert jobs.get_job(agent_job["job_id"]).get("no_agent") is not True

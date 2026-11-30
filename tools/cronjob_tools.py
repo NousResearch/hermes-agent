@@ -63,6 +63,7 @@ from cron.job_args import (
     _validate_cron_base_url,
     _validate_cron_script_path)
 from cron.inbox import default_deliver as _inbox_default_deliver
+from cron.inbox import script_job_error as _inbox_script_job_error
 from tools.delegate_tool_config import _get_max_async_children
 from tools.registry import registry, tool_error
 
@@ -704,6 +705,7 @@ def _action_create(a: dict[str, Any]) -> str:
         or _validate_bot_chat_deliver(deliver)
         # failure_deliver shares deliver's grammar and validators.
         or _validate_bot_chat_deliver(_normalize_deliver_param(a["failure_deliver"]))
+        or _inbox_script_job_error(_no_agent, deliver, _normalize_deliver_param(a["failure_deliver"]))
         or (a["context_from"] and _validate_context_from_refs(
             [a["context_from"]] if isinstance(a["context_from"], str) else a["context_from"])))
     if error:
@@ -1016,6 +1018,11 @@ def _action_update(job: dict[str, Any], a: dict[str, Any]) -> str:
             return tool_error(error, success=False)
     if not updates:
         return tool_error("No updates provided.", success=False)
+    # Checked on the job as it will be stored: either field may be the one this update changes.
+    inbox_error = _inbox_script_job_error(bool(_pick(updates, job, "no_agent")),
+                                          _pick(updates, job, "deliver"), _pick(updates, job, "failure_deliver"))
+    if inbox_error:
+        return tool_error(inbox_error, success=False)
     updated = update_job(job["id"], updates)
     _notify_provider_jobs_changed_safe()
     # An update can switch modes or delivery — echo the same guidance as create.

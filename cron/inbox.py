@@ -33,6 +33,16 @@ def is_inbox_token(part: str) -> bool:
     return (part or "").strip().lower() == INBOX_PLATFORM
 
 
+def script_job_error(no_agent: bool, *delivers: Optional[str]) -> Optional[str]:
+    """The refusal for an ``inbox`` target on a script-only job, else None: a ``no_agent`` fire writes
+    no run session, so filing would fail on every fire."""
+    if no_agent and any(is_inbox_token(part) for deliver in delivers for part in str(deliver or "").split(",")):
+        return ("deliver 'inbox' needs an agent run: a no_agent (script-only) job writes no run session "
+                "for the Inbox to file, so every fire would fail delivery. Use 'local', 'origin' or a "
+                "platform target instead.")
+    return None
+
+
 def inbox_target() -> dict:
     return {"platform": INBOX_PLATFORM, "chat_id": "", "thread_id": None}
 

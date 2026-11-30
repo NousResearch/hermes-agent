@@ -5,11 +5,7 @@ from __future__ import annotations
 
 import contextlib
 
-
-def _pet_sheet_revision(spritesheet) -> str:
-    """Revision id for the sheet *and* its ``pet.json``, so editing either refreshes the renderer."""
-    from agent.pet.behaviors import pet_revision  # never raises
-    return pet_revision(spritesheet)
+from agent.pet.behaviors import pet_revision as _pet_sheet_revision  # re-exported for the pet.* RPCs
 
 
 def _pet_rows(spritesheet, rows) -> tuple[list[str], dict]:

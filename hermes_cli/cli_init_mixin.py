@@ -565,6 +565,7 @@ class CLIInitMixin:
         self._pet_reasoning = self._pet_turn_error = False
         self._pet_sleep_after = 0.0  # pet.json ``sleep.afterSeconds`` of the active pet (0 = never sleeps)
         self._pet_last_active = time.monotonic()
+        self._pet_revision = ""
         self._attached_images: list[Path] = []
         self._image_counter = 0
         # Ctrl+S prompt stash; in-memory only because drafts routinely contain secrets.

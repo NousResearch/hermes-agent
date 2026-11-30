@@ -7,6 +7,7 @@ the real engine decode + half-block fragment building.
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 
@@ -51,6 +52,7 @@ def _make_cli():
     cli_obj._pet_enabled = False
     cli_obj._pet_renderer = None
     cli_obj._pet_slug = ""
+    cli_obj._pet_revision = ""
     cli_obj._pet_cols = 18
     cli_obj._pet_scale = 0.7
     cli_obj._pet_frames_cache = {}
@@ -197,6 +199,26 @@ def test_pet_fragments_render_kitty_placeholders(boba_like):
     assert app.output.raw.startswith("\x1b_G")
     assert app.output.flushed is True
     assert cli_obj._pet_kitty_pending == ""
+
+
+def test_pet_json_edit_refreshes_cached_frames(boba_like):
+    """A pet.json remap reaches the pane on the next config poll, not after a restart."""
+    from hermes_cli.config import load_config, save_config
+
+    cfg = load_config()
+    cfg.setdefault("display", {}).setdefault("pet", {}).update(
+        {"enabled": True, "slug": "boba", "render_mode": "unicode"}
+    )
+    save_config(cfg)
+    cli_obj = _make_cli()
+    cli_obj._pet_resolve_config()
+    run = cli_obj._pet_frames_for("run")
+    assert cli_obj._pet_frames_for("failed") != run
+
+    pet_json = store.pets_dir() / "boba" / "pet.json"
+    pet_json.write_text(json.dumps({**json.loads(pet_json.read_text()), "behaviors": {"failed": {"row": "running"}}}))
+    cli_obj._pet_resolve_config()
+    assert cli_obj._pet_frames_for("failed") == run
 
 
 def test_pet_off_clears_pending_kitty_frame(boba_like):

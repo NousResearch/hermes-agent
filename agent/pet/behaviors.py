@@ -7,9 +7,10 @@ import json
 import logging
 import os
 import stat
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from agent.pet.constants import FRAME_H, PetState, state_row_index, state_rows_for_grid
 from utils import file_cache_version, file_signature
@@ -22,6 +23,8 @@ _MAX_STATE_ROWS = 16  # rows one state may cycle through
 _SLEEP_SECONDS = (10, 24 * 3600)  # rest before ``sleep``
 _HOLD_SECONDS = (1, 3600)  # how long a cycled row holds (desktop default 30 s)
 
+Facing = Literal["left", "right"]
+
 
 @dataclass(frozen=True)
 class PetSpec:
@@ -30,13 +33,12 @@ class PetSpec:
     sleep_after: float = 0.0  # seconds at rest before ``sleep``; 0 = never
     hold: dict[str, float] = field(default_factory=dict)  # state -> seconds each cycled row holds
     warnings: tuple[str, ...] = ()  # what cleaning dropped or clamped, for ``hermes pets doctor``
-    facing: str = "left"  # which way the art looks; the desktop mirrors relative to it
+    facing: Facing = "left"  # which way the art looks; the desktop mirrors relative to it
 
     def row_index(self, state: PetState | str) -> int:
         """Row for *state*: its first declared override (terminals don't cycle), else the standard mapping."""
-        value = state.value if isinstance(state, PetState) else str(state)
-        override = self.overrides.get(value)
-        return self.rows.index(override[0]) if override else state_row_index(value, rows=self.rows)
+        override = self.overrides.get(state)  # PetState is a str enum: members hash as their value
+        return self.rows.index(override[0]) if override else state_row_index(state, rows=self.rows)
 
     def payload(self) -> dict:
         """JSON-safe shape shipped to the desktop renderer (``pet.info.behaviors``)."""
@@ -58,7 +60,7 @@ def _name(value) -> str:
 
 
 def _read_meta(directory: Path, warnings: list[str]) -> dict:
-    """``pet.json`` beside the sheet (regular files only: no FIFO / device reads); ``{}`` plus a warning if unreadable."""
+    """``pet.json`` beside the sheet; regular files only, so a FIFO or device never blocks a render."""
     path = directory / "pet.json"
     try:
         meta = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
@@ -100,13 +102,12 @@ def _clean_seconds(spec: dict, key: str, bounds: tuple[float, float], label: str
     return clamped
 
 
-def _clean_behaviors(raw, rows: tuple[str, ...], warnings: list[str]) -> PetSpec:
-    """Spec for *rows* with the usable state overrides, sleep delay and per-state hold in *raw*; a one-line
-    summary of what was ignored or clamped is appended to *warnings*."""
+def _clean_behaviors(raw, rows: tuple[str, ...], warnings: list[str]) -> tuple[dict, float, dict]:
+    """(overrides, sleep_after, hold) usable from *raw*; what was dropped goes to *warnings* as one line."""
     if not isinstance(raw, dict):
         if raw is not None:
             warnings.append("behaviors: not an object; ignored")
-        return PetSpec(rows, warnings=tuple(warnings))
+        return {}, 0.0, {}
     overrides: dict[str, tuple[str, ...]] = {}
     hold: dict[str, float] = {}
     sleep_after = 0.0
@@ -128,22 +129,25 @@ def _clean_behaviors(raw, rows: tuple[str, ...], warnings: list[str]) -> PetSpec
             if not any(names):
                 notes.append(f"{_name(state)} names no row")
             continue
-        if state == PetState.SLEEP.value and not (sleep_after := _clean_seconds(spec, "afterSeconds", _SLEEP_SECONDS, "sleep", notes)):
-            continue
+        if state == PetState.SLEEP.value:
+            sleep_after = _clean_seconds(spec, "afterSeconds", _SLEEP_SECONDS, "sleep", notes)
+            if not sleep_after:
+                continue
         overrides[state] = picked
         if "holdSeconds" in spec and (secs := _clean_seconds(spec, "holdSeconds", _HOLD_SECONDS, state, notes)):
             hold[state] = secs
     if notes:
         warnings.append(f"behaviors: {len(overrides)} ok, {len(raw) - len(overrides)} ignored ({'; '.join(dict.fromkeys(notes))})")
-    return PetSpec(rows, overrides, sleep_after, hold, tuple(warnings))
+    return overrides, sleep_after, hold
 
 
-def _clean_facing(raw, warnings: list[str]) -> str:
-    """``pet.json`` ``facing``: ``"left"`` (default, the petdex convention) or ``"right"``."""
+def _clean_facing(raw, warnings: list[str]) -> Facing:
+    """``"left"`` is the petdex convention, so it is also the fallback."""
     facing = raw.strip().lower() if isinstance(raw, str) else raw
-    if facing in (None, "left", "right"):
-        return facing or "left"
-    warnings.append(f"facing: {raw!r} is not 'left' or 'right'; left assumed")
+    if facing == "right":
+        return "right"
+    if facing not in (None, "left"):
+        warnings.append(f"facing: {raw!r} is not 'left' or 'right'; left assumed")
     return "left"
 
 
@@ -157,10 +161,18 @@ def _file_version(path: str | Path) -> tuple:
         return ()
 
 
+def _stat_version(path: Path) -> tuple:
+    try:
+        return file_signature(os.stat(path))
+    except (OSError, ValueError):
+        return ()
+
+
 def pet_revision(sheet_path: str | Path) -> str:
-    """Change key for everything drawn from a pet: its sheet's and its ``pet.json``'s file versions. Never raises."""
+    """Change key for the sheet and its ``pet.json``. Stat-only: change_watcher stores and compares it, and
+    :func:`_file_version`'s racy digest empties ~2 s after a write, which would read as a second change."""
     sheet = Path(str(sheet_path))
-    return "/".join("-".join(map(str, _file_version(p))) or "0" for p in (sheet, sheet.parent / "pet.json"))
+    return "/".join("-".join(map(str, _stat_version(p))) or "0" for p in (sheet, sheet.parent / "pet.json"))
 
 
 @lru_cache(maxsize=32)
@@ -168,19 +180,20 @@ def _spec_cached(sheet_path: str, row_count: int, _json_version: tuple) -> PetSp
     warnings: list[str] = []
     meta = _read_meta(Path(sheet_path).parent, warnings)
     rows = _clean_rows(meta.get("stateRows"), row_count, warnings) or tuple(state_rows_for_grid(row_count))
-    spec = _clean_behaviors(meta.get("behaviors"), rows, warnings)
+    overrides, sleep_after, hold = _clean_behaviors(meta.get("behaviors"), rows, warnings)
     facing = _clean_facing(meta.get("facing"), warnings)
-    return replace(spec, facing=facing, warnings=tuple(warnings))
+    return PetSpec(rows, overrides, sleep_after, hold, tuple(warnings), facing)
 
 
 def pet_spec(sheet_path: str | Path, row_count: int | None = None) -> PetSpec:
     """Spec for the sheet at *sheet_path* (``pet.json`` beside it). Never raises."""
     path = str(sheet_path)
     if row_count is None:
-        row_count = _row_count(path)  # never raises either
+        row_count = _row_count(path)
+    # Cleaning walks third-party values: deep nesting raises RecursionError, odd shapes TypeError.
     try:
         return _spec_cached(path, int(row_count), _file_version(Path(path).parent / "pet.json"))
-    except (OSError, ValueError, TypeError, ArithmeticError, RecursionError) as exc:  # a mascot must never break a turn
+    except (OSError, ValueError, TypeError, ArithmeticError, RecursionError) as exc:
         logger.debug("pet spec failed for %s: %s", path, exc)
         return PetSpec(tuple(state_rows_for_grid(row_count)))
 

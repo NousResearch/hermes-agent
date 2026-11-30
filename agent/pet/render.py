@@ -63,7 +63,7 @@ def _frame_is_blank(frame) -> bool:
 
 
 @lru_cache(maxsize=32)
-def _raw_frames(sheet_path: str, revision: str, row: int, frame_w: int, frame_h: int, frames_per_state: int) -> tuple:
+def _raw_frames(sheet_path: str, _revision: str, row: int, frame_w: int, frame_h: int, frames_per_state: int) -> tuple:
     """Cropped RGBA frames for sheet *row*, stopping at the first blank column; ``()`` on any decode failure.
 
     Keyed by row (states sharing one decode once) and :func:`pet_revision` (sheet or pet.json edits re-crop)."""

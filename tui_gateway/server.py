@@ -1672,8 +1672,8 @@ def _pet_sprite_payload(pet, *, scale: float) -> dict:
     mascot) and ``pet.hatch`` (unadopted preview)."""
     import base64
     from agent.pet import constants
-    from agent.pet.behaviors import pet_spec  # never raises
-    revision = _pet_sheet_revision(pet.spritesheet)  # sheet + pet.json, so editing either rebuilds
+    from agent.pet.behaviors import pet_spec
+    revision = _pet_sheet_revision(pet.spritesheet)
     cache_key = (str(pet.spritesheet), revision, pet.slug, pet.display_name, round(scale, 4))
     with _pet_payload_cache_lock:
         cached = _pet_payload_cache.get(cache_key)

@@ -241,7 +241,7 @@ def _cmd_doctor(args) -> int:
         print("  → pet display is disabled. Run: hermes pets select " + active.slug)
 
     if active is not None:
-        from agent.pet.behaviors import pet_spec  # never raises
+        from agent.pet.behaviors import pet_spec
 
         # pet.json mistakes are dropped at render time; say so here instead of silently.
         for warning in pet_spec(active.spritesheet).warnings:

@@ -7,7 +7,7 @@ import signal
 import pytest
 
 from agent.pet import behaviors, render
-from agent.pet.constants import CODEX_STATE_ROWS, FRAME_H, FRAME_W
+from agent.pet.constants import CODEX_STATE_ROWS, FRAME_H, FRAME_W, PetState
 
 PIL = pytest.importorskip("PIL")
 from PIL import Image
@@ -44,22 +44,25 @@ def test_declared_rows_and_overrides(tmp_path):
             "failed": {"row": "crying"},
             "jump": {"row": "smiling"},
             "sleep": {"row": "sleeping", "afterSeconds": 300},
-            "review": {"row": "nope"},  # unknown row → ignored (more cases: test_cleaning_reports_...)
         },
     }
-    sheet = _sheet(tmp_path, 12, meta, frames={11: 3})
-    spec = behaviors.pet_spec(sheet)
+    spec = behaviors.pet_spec(_sheet(tmp_path, 12, meta))
     assert spec.rows[-3:] == tuple(EXTRA)
     assert spec.row_index("failed") == 11 and spec.row_index("jump") == 10 and spec.row_index("sleep") == 9
-    assert spec.row_index("review") == 8  # standard row kept
+    assert spec.row_index(PetState.FAILED) == 11 and spec.row_index(PetState.REVIEW) == 8  # enum keys resolve too
     assert spec.payload() == {"rows": {"failed": ["crying"], "jump": ["smiling"], "sleep": ["sleeping"]}, "sleepAfterSeconds": 300}
-    counts = render.state_frame_counts(sheet)
-    assert counts["failed"] == 3  # frames come from the crying row
 
 
-def test_bad_state_rows_fall_back_to_inferred(tmp_path):
-    spec = behaviors.pet_spec(_sheet(tmp_path, 9, {"stateRows": ["a"] * 9, "behaviors": "x"}))
+@pytest.mark.parametrize(("meta", "warning"), [
+    ({"stateRows": [f"r{i}" for i in range(12)]}, "stateRows: names 12 rows but the sheet has 9; rows inferred from the sheet"),
+    ({"stateRows": ["a"] * 9}, "stateRows: blank, duplicate or over-40-character names; rows inferred from the sheet"),
+    ({"stateRows": "idle"}, "stateRows: not a non-empty list; rows inferred from the sheet"),
+    ({"behaviors": "x"}, "behaviors: not an object; ignored"),
+])
+def test_rejected_pet_json_falls_back_with_a_warning(tmp_path, meta, warning):
+    spec = behaviors.pet_spec(_sheet(tmp_path, 9, meta))
     assert spec.rows == tuple(CODEX_STATE_ROWS) and spec.overrides == {}
+    assert spec.warnings == (warning,)
 
 
 @pytest.mark.parametrize(("n_rows", "sleep", "expected"), [
@@ -90,21 +93,32 @@ def test_pet_json_edit_is_picked_up(tmp_path):
     assert behaviors.pet_spec(sheet).row_index("failed") == 11 and render.state_frame_counts(sheet)["failed"] == 3
 
 
+def test_pet_revision_ignores_the_racy_window_but_sees_edits(tmp_path, monkeypatch):
+    """change_watcher stores and compares the revision: a write must not flip it again once it settles."""
+    import utils.files
+
+    sheet = _sheet(tmp_path, 9, {})
+    monkeypatch.setattr(utils.files, "mtime_is_racy", lambda _ns: True)
+    fresh = behaviors.pet_revision(sheet)
+    monkeypatch.setattr(utils.files, "mtime_is_racy", lambda _ns: False)
+    assert behaviors.pet_revision(sheet) == fresh
+    (tmp_path / "pet.json").write_text(json.dumps({"facing": "right"}))
+    assert behaviors.pet_revision(sheet) != fresh
+
+
 def test_row_lists_and_handling_states(tmp_path):
     """Row lists rotate on desktop (first row in terminal); handling states (held/fall/land) map like any other."""
     rows = [*CODEX_STATE_ROWS, "thinking", "dancing", "juggling"]
     meta = {"stateRows": rows, "behaviors": {
-        "run": {"rows": ["dancing", "nope", "juggling", "dancing"]},  # unknown dropped, dupes collapsed
+        "run": {"rows": ["dancing", "juggling", "dancing"]},  # dupes collapsed
         "review": {"rows": ["thinking"]},
-        "waiting": {"rows": ["nope"]},  # nothing left → ignored
         "held": {"row": "juggling"},
         "fall": {"row": "jumping"},  # a standard row works too
-        "land": {"row": "nope"},  # unmapped → idle row, never played on desktop
     }}
     spec = behaviors.pet_spec(_sheet(tmp_path, 12, meta))
     assert spec.payload() == {"rows": {"run": ["dancing", "juggling"], "review": ["thinking"], "held": ["juggling"], "fall": ["jumping"]}}
-    assert spec.row_index("run") == 10 and spec.row_index("review") == 9 and spec.row_index("waiting") == 6
-    assert spec.row_index("held") == 11 and spec.row_index("fall") == 4 and spec.row_index("land") == 0
+    assert spec.row_index("run") == 10 and spec.row_index("review") == 9
+    assert spec.row_index("held") == 11 and spec.row_index("fall") == 4 and spec.row_index("land") == 0  # unmapped: idle
 
 
 def test_cleaning_reports_what_it_dropped_or_clamped(tmp_path):
@@ -123,10 +137,7 @@ def test_cleaning_reports_what_it_dropped_or_clamped(tmp_path):
         "behaviors: 4 ok, 2 ignored (unknown row 'nope'; unknown state 'Sleep'; "
         "sleep afterSeconds 3 clamped to 10; 'jump' lists 17 rows; first 16 used)",
     )
-
-    short = behaviors.pet_spec(_sheet(tmp_path, 9, {"stateRows": [f"r{i}" for i in range(12)]}))
-    assert short.rows == tuple(CODEX_STATE_ROWS)
-    assert short.warnings == ("stateRows: names 12 rows but the sheet has 9; rows inferred from the sheet",)
+    assert spec.overrides["run"] == ("running",)  # an unknown row drops from a list, the rest stays
 
 
 def test_doctor_prints_pet_json_warnings(tmp_path, monkeypatch, capsys):

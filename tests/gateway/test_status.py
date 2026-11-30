@@ -1127,6 +1127,16 @@ class TestScopedLockOwnerLabel:
         assert status.scoped_lock_owner_label(None) is None
         assert status.scoped_lock_owner_label("not-a-dict") is None
 
+    def test_conflict_with_unresolvable_holder_home_reads_foreign(self, tmp_path, monkeypatch):
+        # A home stamp that cannot be resolved proves nothing: foreign, exactly like no stamp.
+        from gateway.status_scoped_locks import scoped_lock_conflict
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        loop = tmp_path / "loop"
+        loop.symlink_to(loop)
+        for home in (str(loop), "/bad\0home"):
+            assert scoped_lock_conflict({"pid": 4242, "hermes_home": home}, "Telegram bot token") == (
+                "Telegram bot token already in use (PID 4242). Stop the other gateway first.", False)
+
 
 class TestTakeoverMarker:
     """Tests for the --replace takeover marker.

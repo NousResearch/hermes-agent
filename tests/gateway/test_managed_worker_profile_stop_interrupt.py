@@ -5,6 +5,8 @@ reach it without a TypeError (which aborted the profile stop mid-drain) and with
 import queue
 from types import SimpleNamespace
 
+import pytest
+
 from gateway.run_runtime import stop_authority_turns
 from gateway.session_managed_worker import ManagedWorker
 
@@ -27,20 +29,34 @@ def _authority_with_adopted(worker):
                            runner=SimpleNamespace(_running_agents={}))
 
 
-def test_profile_stop_reaches_an_adopted_managed_worker_without_raising():
+def test_profile_stop_reaches_an_adopted_managed_worker_once(caplog):
+    """The shutdown join re-polls every 50 ms: the worker gets one Stop, never a raise."""
     worker = ManagedWorker(SimpleNamespace())
     authority = _authority_with_adopted(worker)
+    assert stop_authority_turns(authority, in_process=True) == 1
     assert stop_authority_turns(authority, in_process=True) == 1
     assert _queued(worker) == [{'type': 'stop'}]
     assert authority.pending_stops == {}
+    assert 'Stop interrupt' not in caplog.text
 
 
-def test_profile_stop_treats_a_closed_adopted_managed_worker_as_stopped():
+@pytest.mark.parametrize('arm', ['closing', 'backpressured'])
+def test_profile_stop_treats_an_unqueueable_adopted_managed_worker_as_stopped(arm, caplog):
+    """``close`` began (``managed_worker_lost``: the turn is over) or the control queue is full
+    (``control`` latched Stop first and the read loop escalates on it): neither is a failed stop."""
     worker = ManagedWorker(SimpleNamespace())
-    worker.closed.set()  # close() began: control() refuses with managed_worker_lost
+    if arm == 'closing':
+        worker.closed.set()
+    else:
+        for _ in range(worker.commands.maxsize):
+            worker.commands.put_nowait({'type': 'delta', 'text': '.'})
     authority = _authority_with_adopted(worker)
     assert stop_authority_turns(authority, in_process=True) == 1
-    assert _queued(worker) == []
+    assert 'Stop interrupt' not in caplog.text
+    if arm == 'closing':
+        assert _queued(worker) == []
+    else:
+        assert worker.stop.is_set() and worker.stopped_at is not None
 
 
 class _RaisingAgent:

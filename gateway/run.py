@@ -1400,11 +1400,6 @@ def _strip_auto_continue_noise(content: Any) -> Any:
         text = text[end + 1 :].lstrip()
     return text
 
-# Producer-tool media auto-append; run_turn_runner, platforms.base (lazily) and catalog plugins read these here.
-from gateway.run_media_append import (
-    _AUTO_APPEND_MEDIA_TOOL_NAMES, _collect_auto_append_media_tags, _collect_history_media_paths)
-
-
 def _home_target_env_var(platform_name: str) -> str:
     """Home-target env var: the plugin's ``cron_deliver_env_var``, then
     ``<PLATFORM>_HOME_CHANNEL``."""

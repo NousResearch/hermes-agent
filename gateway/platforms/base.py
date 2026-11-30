@@ -2535,7 +2535,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 history.remove(last_reply)
         if not history:
             return None
-        from gateway.run import _collect_history_media_paths  # lazy: gateway.run imports us
+        from gateway.run_media_append import _collect_history_media_paths  # lazy: it imports us
         return _collect_history_media_paths(history)
 
     async def _bounded_history_media_paths_for_session(self, session_key: str) -> Optional[set]:

@@ -7,7 +7,7 @@ seam: ``TurnRunner._append_auto_media_tags`` with the dedup set the turn builds 
 
 import json
 
-from gateway.run import _collect_history_media_paths
+from gateway.run_media_append import _collect_history_media_paths
 from gateway.run_turn_runner import TurnRunner
 
 OLD = "/home/u/.hermes/cache/generated/videos/old.mp4"

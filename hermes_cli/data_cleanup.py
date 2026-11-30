@@ -23,19 +23,21 @@ class DataRemovalPlan:
 # Left by ``remove_data`` in the (already vetted) home it emptied: the markers are gone then,
 # and the follow-up code uninstall must still recognise the directory Hermes itself cleaned.
 _DATA_REMOVED_RECORD = ".hermes-data-removed"
-_SQLITE_MAGIC = b"SQLite format 3\x00"
+_STATE_DB_TABLES = frozenset({"schema_version", "sessions", "messages"})
 
 
 def _is_hermes_config(path: Path) -> bool:
     """A config.yaml Hermes wrote (it always stamps ``_config_version``) or one holding only
-    keys Hermes reads: a project's own config.yaml carries keys of its own."""
+    keys Hermes reads: a project's own config.yaml carries keys of its own. Read as the local
+    file even under the remote config backend: ownership is about the directory on disk."""
     import hermes_yaml as yaml
 
-    from hermes_cli.config_backend import read_config_doc
+    from hermes_cli.config_backend import local_file_layer
     from hermes_cli.config_defaults import DEFAULT_CONFIG
 
+    backend, home = local_file_layer(path)
     try:
-        doc = read_config_doc(path)
+        doc = backend.read_user_doc(home)
     except (OSError, ValueError, yaml.YAMLError):
         return False  # an unreadable file proves nothing
     doc = {} if doc is None else doc  # an empty file is Hermes's first-run state
@@ -52,18 +54,24 @@ def _is_hermes_auth_store(path: Path) -> bool:
     return isinstance(doc, dict) and isinstance(doc.get("providers"), dict)
 
 
-def _is_sqlite_file(path: Path) -> bool:
+def _is_hermes_state_db(path: Path) -> bool:
+    """A SQLite file holding the tables Hermes's session store has created since its first
+    version; any app may keep its own SQLite file under this name."""
+    import sqlite3
+    from contextlib import closing
+
     try:
-        with path.open("rb") as handle:
-            return handle.read(len(_SQLITE_MAGIC)) == _SQLITE_MAGIC
-    except OSError:
+        with closing(sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True, timeout=1)) as db:
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    except sqlite3.Error:
         return False
+    return _STATE_DB_TABLES <= tables
 
 
 _MARKER_CHECKS = {
     "config.yaml": _is_hermes_config,
     "auth.json": _is_hermes_auth_store,
-    "state.db": _is_sqlite_file,
+    "state.db": _is_hermes_state_db,
     # The installer's checkout lives in the home it created (``plan_data_removal`` keeps it).
     "hermes-agent/hermes_cli/__init__.py": lambda path: True,
     _DATA_REMOVED_RECORD: lambda path: True,

@@ -593,7 +593,7 @@ def recover_with_credential_pool(
             "error_context": error_context,
             "api_key_hint": api_key_hint,
             **({"credential_id": credential_id} if credential_id else {}),
-            **({"bench": True} if bench else {}),  # test doubles take no ``bench``
+            **({"bench": True} if bench else {}),  # only when set: some test doubles take no ``bench``
         }
         # Pass classified semantics, not just the status: a billing 403 and an edge-throttle 403
         # need opposite cooldowns.

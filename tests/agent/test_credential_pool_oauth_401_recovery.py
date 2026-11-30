@@ -124,8 +124,13 @@ class TestStale401AfterRotation:
         assert endpoint.posts == ["claude-3-rt-1"]
         assert got.access_token == "claude-3-at-2"
 
-    def test_siblings_sharing_a_pool_do_not_revoke_each_other(self, endpoint, fake_pool_store):
-        pool = CredentialPool("anthropic", [_row("claude-3")])
+    @pytest.mark.parametrize("source", ["manual:hermes_pkce", "claude_code"])
+    def test_siblings_sharing_a_pool_do_not_revoke_each_other(
+        self, endpoint, fake_pool_store, source, monkeypatch, tmp_path,
+    ):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setattr("agent.anthropic_credentials._write_claude_code_credentials", lambda *a, **k: None)
+        pool = CredentialPool("anthropic", [replace(_row("claude-3"), source=source)])
         first, second = _DelegatedChild(pool, "claude-3"), _DelegatedChild(pool, "claude-3")
 
         assert _on_401(first) == (True, False)
@@ -281,8 +286,13 @@ class TestCapAdoptsAPeerRotation:
         assert child.api_key == "claude-3-at-3"
         assert endpoint.posts == ["claude-3-rt-0", "claude-3-rt-1", "claude-3-rt-2"]
 
-    def test_a_token_the_shared_pool_already_holds_is_adopted_at_the_cap(self, endpoint, fake_pool_store):
-        pool = CredentialPool("anthropic", [_row("claude-3")])
+    @pytest.mark.parametrize("source", ["manual:hermes_pkce", "claude_code"])
+    def test_a_token_the_shared_pool_already_holds_is_adopted_at_the_cap(
+        self, endpoint, fake_pool_store, source, monkeypatch, tmp_path,
+    ):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setattr("agent.anthropic_credentials._write_claude_code_credentials", lambda *a, **k: None)
+        pool = CredentialPool("anthropic", [replace(_row("claude-3"), source=source)])
         child = self._at_the_cap(pool)
         assert pool.try_refresh_matching(credential_id="claude-3").access_token == "claude-3-at-3"
 
@@ -371,3 +381,27 @@ def test_a_capped_codex_401_mentioning_a_usage_limit_never_lets_the_quota_probe_
     assert posts == ["cx-1-rt-0", "rt-1"], "the capped row's grant was POSTed past the refresh cap"
     (saved,) = read_credential_pool("openai-codex")
     assert saved["last_status"] == STATUS_EXHAUSTED and not _entry_is_rate_limit_exhausted(saved)
+
+
+@pytest.mark.parametrize("provider,api_mode,refresh", [
+    ("openai-codex", "codex_responses", "_try_refresh_codex_client_credentials"),
+    ("anthropic", "anthropic_messages", "_try_refresh_anthropic_client_credentials"),
+])
+def test_a_capped_pool_401_never_reaches_the_singleton_force_refresh(provider, api_mode, refresh, monkeypatch):
+    import types
+    from agent import credential_auth_recovery, turn_recovery
+    from agent.turn_retry_state import TurnRetryState
+    monkeypatch.setattr("agent.conversation_loop._credential_refresh_profile", lambda agent: None)
+    monkeypatch.setattr(turn_recovery, "_print_anthropic_401_diagnostics", lambda *a: None)
+    called = []
+    agent = types.SimpleNamespace(
+        provider=provider, api_mode=api_mode, base_url="", _anthropic_api_key="k", _buffer_vprint=print, log_prefix="",
+        **{refresh: lambda **_: called.append(refresh) or True})
+    for _ in range(credential_auth_recovery._MAX_AUTH_REFRESH_ATTEMPTS):
+        credential_auth_recovery._episode(agent, provider, "row-1")["refreshes"] += 1
+
+    assert turn_recovery._refresh_credentials_after_401(agent, Exception("401"), TurnRetryState(), 401) is False
+    assert called == []
+    credential_auth_recovery.end_auth_episodes(agent)
+    assert turn_recovery._refresh_credentials_after_401(agent, Exception("401"), TurnRetryState(), 401) is True
+    assert called == [refresh]

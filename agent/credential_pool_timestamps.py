@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 from typing import Any, Optional
 
@@ -46,3 +47,15 @@ def singleton_predates_entry(state: Any, entry: Any) -> bool:
     if state_ts is None:
         return False
     return state_ts < entry_ts
+
+
+def reset_epoch_from_context(context: Any) -> Optional[float]:
+    """A provider's reset time in Unix seconds, when it has a usable timestamp."""
+    value = context.get("reset_at") if isinstance(context, dict) else None
+    if isinstance(value, bool):
+        return None
+    try:
+        epoch = _parse_absolute_timestamp(value)
+    except (OSError, OverflowError, ValueError):
+        return None
+    return epoch if epoch is not None and math.isfinite(epoch) and epoch > 0 else None

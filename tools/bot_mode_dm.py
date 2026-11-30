@@ -572,6 +572,9 @@ def _admit_live_dm(profile_home: Path | None, dm_file: str, author: Optional[dic
     intent: dict[str, Any]
     intent_path = Path(_live_intent_file(dm_file))
     pinned_now = False
+    
+    # Initialize owner to None — will be set either from intent file or find_canonical_live_owner.
+    owner: Optional[dict[str, Any]] = None
     if intent_path.exists():
         intent = json.loads(intent_path.read_text(encoding="utf-8-sig"))
     else:
@@ -581,22 +584,32 @@ def _admit_live_dm(profile_home: Path | None, dm_file: str, author: Optional[dic
         except Exception as exc:
             # Discovery runs before the intent exists and never admits: definite, not ambiguous.
             raise LiveTargetUnavailableError(f"canonical Bot Chat target is unavailable ({exc})") from exc
-        if owner is None:
-            raise LiveTargetUnavailableError("canonical Bot Chat target is unavailable")
-        intent = dict(owner=owner, message=Path(dm_file).read_text(encoding="utf-8-sig"),
-                      delivery_id=_dm_delivery_id(dm_file),
-                      **({"author": author} if author else {}))
-        try:
-            fd = os.open(intent_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            intent = json.loads(intent_path.read_text(encoding="utf-8-sig"))
-        else:
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                json.dump(intent, stream)
-                stream.flush()
-                os.fsync(stream.fileno())
-            fsync_directory(intent_path.parent)
-            pinned_now = True
+
+    # If we get here, either owner is None (no store/profile) or owner is a dict with profile_home.
+    if owner is None:
+        # No persistent lease for this profile — canonical target unavailable.
+        raise LiveTargetUnavailableError("canonical Bot Chat target is unavailable: no persistent lease")
+
+    # Owner was found successfully. Proceed with admission.
+    assert profile_home is not None
+    home = str(profile_home)
+    
+    intent = dict(owner=owner, message=Path(dm_file).read_text(encoding="utf-8-sig"),
+                  delivery_id=_dm_delivery_id(dm_file),
+                  **({"author": author} if author else {}))
+    
+    try:
+        fd = os.open(intent_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        intent = json.loads(intent_path.read_text(encoding="utf-8-sig"))
+    else:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(intent, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        fsync_directory(intent_path.parent)
+        pinned_now = True
+
     home = intent["owner"]["profile_home"]
     record = read_delivery_result(home, intent["delivery_id"])
     if record is None or intent["owner"].get("canonical"):

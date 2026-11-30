@@ -1,6 +1,6 @@
 name: hermes-rc
 repo: https://github.com/dork40/hermes-rc
-sha: bad3e4e1f6eb73acf3960fdc37a1f7cbeffd886a
+sha: 76afa86a1f866ae7ad07b119e3af0b96dd297b81
 subdir: plugin/hermes-rc
 description: >-
   /rc remote control, like Claude's: type /rc and scan the QR code with the open-source
@@ -8,21 +8,27 @@ description: >-
   tool calls, approval and clarify cards, file and image uploads, media previews, Stop, and
   slash commands. The phone is one more viewer of the same gateway session as the TUI and
   Desktop. Disclosure: /rc starts a long-running background bridge (rc_bridge.py) that
-  listens on TCP 8787 on all interfaces (TLS, self-signed cert pinned by the phone, pairing
-  token required) and on 127.0.0.1:8788. It attaches to the local gateway as a normal client
+  listens on TCP 8787 on loopback and the Tailscale address only (all interfaces only after
+  an explicit /rc lan on), with TLS (self-signed cert pinned by the phone, pairing token
+  required), plus 127.0.0.1:8788. It attaches to the local gateway as a normal client
   through hermes_cli.gateway_client, so a paired phone can drive sessions like a local
-  viewer. Phone uploads are written to ~/Downloads/Tether. A paired phone can download files
-  under the home folder (dot-folders other than .hermes/.cache excluded) and /tmp, up to
-  400 MB, to preview media. The pairing token and TLS key are stored in ~/.config/hermes-rc.
-  Shell commands: qrencode, tailscale ip, systemctl --user, and on Hyprland hyprctl plus
-  kitty (QR popup). No third-party network services, no telemetry. It never answers
-  approvals itself; it only relays the user's choice.
+  viewer. The pairing QR/token is only shown when /rc runs on the local CLI, TUI or
+  Desktop; on messaging platforms /rc replies "run /rc on the PC to pair". Phone uploads
+  are written to ~/Downloads/Tether. A paired phone can only download files shared with it
+  (its uploads, and media paths that appeared in messages sent to it), never anything under
+  the Hermes home, ~/.config/hermes-rc or a dot-folder, up to 400 MB. The pairing token and
+  TLS key are stored in ~/.config/hermes-rc. First use: if qrencode is missing it installs
+  the pure-Python qrcode package into Hermes's environment, and it shows a link to the
+  Tether APK on the project's GitHub releases. Shell commands: qrencode, tailscale ip,
+  systemctl --user, sudo -n ufw status (read-only, to print the rule if the firewall blocks
+  the port), and on Hyprland hyprctl plus kitty (QR popup). No third-party network
+  services, no telemetry. It never answers approvals itself; it only relays the user's choice.
 maintainer: dork40
 tier: community
 category: tools
 requires_hermes: ">=0.23.0"
 docs_url: https://github.com/dork40/hermes-rc#readme
-version: "0.2.0"
+version: "0.3.1"
 platforms: [linux]
 capabilities:
   provides_tools: []

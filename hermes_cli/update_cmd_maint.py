@@ -70,9 +70,9 @@ def _purge_stale_hermes_modules() -> None:
 
 def _reload_updated_runtime_modules() -> None:
     # Historical updater hook: dependency activation belongs to the next process.
-    from hermes_cli._old_updater import stop_for_relaunch
+    from hermes_cli._old_updater import stop_historical_updater
 
-    stop_for_relaunch()
+    stop_historical_updater("hermes_cli.update_cmd_maint._reload_updated_runtime_modules")
 
 
 def _print_curator_first_run_notice() -> None:
@@ -120,11 +120,13 @@ def _print_fts_optimize_available_notice() -> None:
 
     try:
         from hermes_constants import get_hermes_home
-        from hermes_state import SessionDB
+        from persistence.core.admin import AdminUnsupported
+        from persistence_assembly import open_store_admin, profile_scope, store_location
     except Exception:
         return
-    db_path = get_hermes_home() / "state.db"
-    if not db_path.exists():
+    scope = profile_scope(home=get_hermes_home())
+    db_path = store_location(scope)
+    if db_path is None or not db_path.exists():
         return
     try:
         size_gb = db_path.stat().st_size / (1024 ** 3)
@@ -133,33 +135,16 @@ def _print_fts_optimize_available_notice() -> None:
     # Small DBs: the win isn't worth the nag.
     if size_gb < 0.5:
         return
-    db = None
-    legacy_inline = False
-    drift: list[str] = []
     try:
-        db = SessionDB(db_path=db_path, read_only=True)
-        # read_only opens skip schema init; probe the stored layout directly.
-        from hermes_state_fts import fts_layout_drift
-        drift = fts_layout_drift(db._conn)
-        legacy_inline = db._db_has_legacy_inline_fts(db._conn)
-        # Interrupted optimize-storage: v23 table shape but backfill markers / trash
-        # tables remain. Re-running resumes it, so offer the command again.
-        interrupted = bool(
-            db._conn.execute(
-                "SELECT 1 FROM state_meta "
-                "WHERE key = 'fts_rebuild_high_water' LIMIT 1"
-            ).fetchone()
-            or db._conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' "
-                "AND name LIKE 'fts\\_v22\\_trash\\_%' ESCAPE '\\' LIMIT 1"
-            ).fetchone()
-        )
+        admin = open_store_admin(scope)
+        if isinstance(admin, AdminUnsupported):
+            return
+        # One read-only probe of the stored layout; an interrupted optimize-storage (v23 table shape but
+        # backfill markers / trash tables remain) resumes on a re-run, so the command is offered again.
+        notice = admin.fts_storage_notice()
     except Exception:
         return
-    finally:
-        if db is not None:
-            with suppress(Exception):
-                db.close()
+    drift, legacy_inline, interrupted = notice["drift"], notice["legacy_inline"], notice["interrupted"]
     if not drift and not interrupted:
         return  # current layout already present (fresh/optimized)
 
@@ -270,9 +255,9 @@ def _finish_dashboard_update_cleanup(
     node_failures: list[str], already_restarted_units: set[str] | None = None
 ) -> None:
     """Historical updater hook; do not continue a pre-PM update after the swap."""
-    from hermes_cli._old_updater import stop_for_relaunch
+    from hermes_cli._old_updater import stop_historical_updater
 
-    stop_for_relaunch()
+    stop_historical_updater("hermes_cli.update_cmd_maint._finish_dashboard_update_cleanup")
 
 
 def _refresh_dashboard_after_update(*, already_restarted_units: set[str] | None = None) -> set[int]:
@@ -404,9 +389,9 @@ def _print_verified_update_completion(message: str) -> bool:
 
 def _print_update_summary(*, node_failures: list, desktop_build_ok: bool, pre_update_version: str | None) -> bool:
     """Historical updater hook; old soft-build results cannot establish completion."""
-    from hermes_cli._old_updater import stop_for_relaunch
+    from hermes_cli._old_updater import stop_historical_updater
 
-    stop_for_relaunch()
+    stop_historical_updater("hermes_cli.update_cmd_maint._print_update_summary")
 
 
 def _restore_state_db_from_snapshot(state_path: Path, snap_state: Path) -> bool:
@@ -419,7 +404,11 @@ def _restore_state_db_from_snapshot(state_path: Path, snap_state: Path) -> bool:
     from hermes_cli.backup_restore import _safe_restore_db
 
     snap_state.stat()  # Preserve the caller's OSError reporting for missing snapshots.
-    if not verify_sqlite_integrity(snap_state, check_header=True, run_pragma=True).get("valid"):
+    snap_check = verify_sqlite_integrity(snap_state, check_header=True, run_pragma=True)
+    if not snap_check.get("valid"):
+        # The caller says "see the restore diagnostic above": a silent False would leave none.
+        print(f"  ✗ Snapshot {snap_state.parent.name} did not verify ({snap_check.get('message', 'unknown error')});"
+              " state.db was not restored.")
         return False
     if not _safe_restore_db(snap_state, state_path):
         print("  ✗ Auto-restore refused or failed; state.db was not restored.")
@@ -428,48 +417,54 @@ def _restore_state_db_from_snapshot(state_path: Path, snap_state: Path) -> bool:
         print("    use `hermes sessions recover --source <snapshot> --output <separate-path>`")
         print("    to salvage transcripts into a separate output.")
         return False
+    # The restore ran; only SQLite finding bad bytes in the result is a failure (#147938).
     restored = verify_sqlite_integrity(state_path, check_header=True, run_pragma=True)
-    return bool(restored.get("valid"))
+    return restored.get("valid") is not False
 
 
-def _verify_and_restore_one_state_db(home: Path, *, label: str) -> None:
-    """Integrity check + auto-restore for ONE home's state.db from its newest valid snapshot.
+def _verify_and_restore_one_state_db(home: Path, *, label: str, snapshot_id: str | None = None) -> None:
+    """Integrity check for ONE home's state.db; auto-restore only from the snapshot THIS update took.
+
+    An unreadable (locked/held) database is never restored over, and an older snapshot on disk is
+    never a restore source: either would roll healthy data back (#147938).
     Never raises: a guard that crashes the update tail is worse than what it detects."""
     try:
         from hermes_cli.backup import _quick_snapshot_root, verify_sqlite_integrity
-        state_path = home / "state.db"
-        if not state_path.exists():
+        from persistence_assembly import profile_scope, store_location
+        state_path = store_location(profile_scope(home=home))
+        if state_path is None or not state_path.exists():
             return
         ok = verify_sqlite_integrity(state_path, check_header=True, run_pragma=True)
         if ok.get("valid"):
             logger.debug("Post-update state.db integrity OK (%s): %s", label, ok.get("message"))
             return
+        # size=None: the live file's stat() failed after exists() passed (it moved or its parent
+        # lost search permission for a moment), so no bytes were examined. That is no evidence of
+        # corruption and must not roll back rows written after this update's snapshot.
+        if ok.get("valid") is None or ok.get("size") is None:
+            print(f"  ⚠ state.db verification deferred ({label}): {ok.get('message', 'unknown error')}")
+            return
         print()
         print(f"⚠ state.db is corrupted after update ({label}): " + ok.get("message", "unknown error"))
-        snap_root = _quick_snapshot_root(home)
-        if not snap_root.exists():
-            print("  ⚠ No pre-update snapshot for this home")
+        snap_state = _quick_snapshot_root(home) / snapshot_id / "state.db" if snapshot_id else None
+        if snap_state is None or not snap_state.is_file():
+            print("  ⚠ No state.db snapshot from this update for this home; state.db left unchanged.")
             return
-        for snap_dir in sorted((d for d in snap_root.iterdir() if d.is_dir()), reverse=True):
-            snap_state = snap_dir / "state.db"
-            if not snap_state.exists():
-                continue
-            if not verify_sqlite_integrity(snap_state, check_header=True, run_pragma=True).get("valid"):
-                continue
-            try:
-                if _restore_state_db_from_snapshot(state_path, snap_state):
-                    print(f"  ✓ Auto-restored from snapshot {snap_dir.name} ({label})")
-                else:
-                    print("  ✗ Auto-restore did not complete; see the restore diagnostic above.")
-            except OSError as exc:
-                print(f"  ✗ Auto-restore file copy failed: {exc}")
+        if verify_sqlite_integrity(snap_state, check_header=True, run_pragma=True).get("valid") is not True:
+            print(f"  ⚠ Snapshot {snapshot_id} did not verify; state.db left unchanged.")
             return
-        print("  ⚠ No valid pre-update snapshot found for this home")
+        try:
+            if _restore_state_db_from_snapshot(state_path, snap_state):
+                print(f"  ✓ Auto-restored from snapshot {snapshot_id} ({label})")
+            else:
+                print("  ✗ Auto-restore did not complete; see the restore diagnostic above.")
+        except OSError as exc:
+            print(f"  ✗ Auto-restore file copy failed: {exc}")
     except Exception as exc:
         logger.debug("Post-update state.db guard (%s) failed: %s", label, exc)
 
 
-def _verify_and_restore_state_dbs_post_update() -> None:
+def _verify_and_restore_state_dbs_post_update(snapshot_id: str | None = None) -> None:
     """Integrity guard for the ROOT state.db AND every sibling profile's (the snapshot covers
     siblings, so the guard must too or a corrupt profile DB goes undetected).
 
@@ -477,11 +472,13 @@ def _verify_and_restore_state_dbs_post_update() -> None:
     """
     from hermes_cli.update_cmd import get_hermes_home
     home = get_hermes_home()
-    _verify_and_restore_one_state_db(home, label="default home")
+    _verify_and_restore_one_state_db(home, label="default home", snapshot_id=snapshot_id)
     with _best_effort('Sibling-profile state.db guard sweep failed: %s'):
         from hermes_cli.backup import _sibling_profile_homes
+        from hermes_cli.update_cmd_config import _LAST_SIBLING_SNAPSHOTS
         for name, profile_home in _sibling_profile_homes(home):
-            _verify_and_restore_one_state_db(profile_home, label=f"profile {name}")
+            _verify_and_restore_one_state_db(
+                profile_home, label=f"profile {name}", snapshot_id=_LAST_SIBLING_SNAPSHOTS.get(name))
 
 
 def _invalidate_live_plugin_catalog_caches() -> None:
@@ -653,21 +650,24 @@ def _verify_state_db_after_snapshot(snapshot_id: str) -> None:
     gateway, Windows filter driver) can corrupt it and we'd otherwise exit 0 silently."""
     from hermes_cli.backup import _quick_snapshot_root, verify_sqlite_integrity
     from hermes_cli.config import get_hermes_home
-    _src_path = get_hermes_home() / "state.db"
-    if not _src_path.exists():
+    from persistence_assembly import profile_scope, store_location
+    _src_path = store_location(profile_scope(home=get_hermes_home()))
+    if _src_path is None or not _src_path.exists():
         return
     _integrity = verify_sqlite_integrity(
         _src_path, check_header=True, run_pragma=True, max_bytes=_PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE,
     )
-    if _integrity.get("valid"):
+    if _integrity.get("valid") is not False:  # None: unreadable now, re-checked after the update
         return
     print(f"  ⚠ state.db integrity check FAILED after snapshot: {_integrity.get('message', 'unknown error')}")
     _snap_state = _quick_snapshot_root(get_hermes_home()) / snapshot_id / "state.db"
     if not _snap_state.exists():
         print("  ⚠ Snapshot does not contain state.db (was skipped or too large).")
-    elif verify_sqlite_integrity(_snap_state, check_header=True, run_pragma=True).get("valid"):
+    elif (_snap_ok := verify_sqlite_integrity(_snap_state, check_header=True, run_pragma=True).get("valid")):
         print("  ✓ Snapshot copy is valid — continuing update.")
         print("    If state.db is lost after update it will be auto-restored.")
+    elif _snap_ok is None:
+        print("  ⚠ Snapshot copy could not be verified right now; it will not be auto-restored.")
     else:
         print("  ✗ Snapshot copy ALSO failed integrity — the source was already corrupted before the backup.")
     print()
@@ -912,6 +912,11 @@ def _install_default_tools_after_update() -> None:
         return
     for name in default_packages(Lockfile(lockfile_path()).names()):
         if pm.installed_package(name) is not None:
+            # The entry found may be a row another checkout recorded: claim it, or that
+            # checkout's upgrade drops the row and `pm gc` deletes this one's tool. Claiming
+            # an installed tool downloads and re-hashes nothing.
+            with suppress(pm.InstallError, OSError):
+                pm.ensure(name, explicit=True, verify=False)
             continue
         print(f"\n→ Installing {name} (default tool; opt out with `hermes pm install --without {name}`)...")
         try:
@@ -923,7 +928,7 @@ def _install_default_tools_after_update() -> None:
 
 def _print_checkpoint_footprint_notice() -> None:
     """Surface a GB-scale /rollback store the user may not know is on (see the helper's docstring)."""
-    from tools.checkpoint_maintenance import checkpoint_footprint_notice
+    from agent.checkpoints.maintenance import checkpoint_footprint_notice
     notice = checkpoint_footprint_notice()
     if notice:
         print(f"\n\033[1;33mℹ  {notice}\033[0m")
@@ -1018,7 +1023,7 @@ def _run_post_update_maintenance(
 
     # state.db integrity guard for root home AND every profile; restore from own snapshot.
     with _best_effort('Post-update state.db integrity check failed: %s'):
-        _verify_and_restore_state_dbs_post_update()
+        _verify_and_restore_state_dbs_post_update(pre_update_snapshot_id)
 
     # Both shallow history and missing tags can hide the release identity.
     # Refresh them before the completion line and install stamp read it.
@@ -1061,6 +1066,11 @@ def _run_post_update_maintenance(
     owed_step("config_migration", lambda: _check_and_apply_config_migration(
         assume_yes=assume_yes, gateway_mode=gateway_mode, pre_update_snapshot_id=pre_update_snapshot_id,
     ))
+    # Catalog plugins marked ``default: true`` that a profile never had: a fresh install's home, or a
+    # default added since the last update. A failed fetch is retried from a later boot, so nothing is owed.
+    with _best_effort('Default plugin install failed: %s'):
+        from hermes_cli.default_plugins import install_and_record
+        install_and_record()
 
     print()
     update_complete = _print_verified_update_completion(completion_message or _update_complete_message(pre_update_version))

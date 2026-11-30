@@ -249,7 +249,7 @@ class SkillsReloadResult(Result):
 
 
 method("skills.reload", params=SkillsReloadParams, result=SkillsReloadResult,
-       doc="Re-scan skill dirs; the pre-rendered ``output`` is what /reload-skills prints.")
+       doc="Re-scan skill dirs; the pre-rendered ``output`` is what /reload skills prints.")
 
 
 # ── learning graph (/journey) ─────────────────────────────────────────────────────────────────
@@ -601,6 +601,8 @@ class PluginToolsetRow(Result):
     key: str
     label: str
     description: str
+    # Platforms the toolset defaults on for (``register_tool(default_platforms=...)``); empty = every platform.
+    default_platforms: list[str] | None = None
 
 
 class PluginsListResult(Result):
@@ -768,7 +770,9 @@ class PluginActivation(Result):
     note listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids)
     apply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a
     running process cannot import (installed after it booted, or never); ``missing_in`` names which
-    processes (``gateway``, ``backend`` = the Desktop / dashboard process) — only restarting them loads them."""
+    processes (``gateway``, ``backend`` = the Desktop / dashboard process) — only restarting them loads them.
+    ``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a
+    model-provider plugin's updated tree failed to import (the previous version keeps serving)."""
 
     name: str
     key: str
@@ -777,6 +781,7 @@ class PluginActivation(Result):
     deferred: dict[str, list[str]] = Field(default_factory=dict)
     missing_dependencies: list[str] = Field(default_factory=list)
     missing_in: list[PluginRestartTarget] = Field(default_factory=list)
+    load_error: str | None = None
 
 
 class OnboardingCatalogPlugin(Result):
@@ -806,7 +811,7 @@ class CatalogPluginPresence(Result):
 
 
 class PluginScanFinding(Result):
-    """One security-scan finding (``tools.plugin_guard``) on a plugin tree the scan blocked."""
+    """One security-scan finding (``hermes_cli.plugins_install_scan``) on a plugin tree the scan blocked."""
 
     pattern_id: str
     severity: str

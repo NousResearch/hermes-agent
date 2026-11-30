@@ -644,6 +644,13 @@ def channel_dmg_key_for(channel: str, arch: str = "arm64") -> str:
     return f"{feed_dir_for('darwin', channel)}/HermesBundled-mac-{arch}.dmg"
 
 
+def channel_msixbundle_key_for(channel: str, arch: str) -> str:
+    """The mutable unversioned single-architecture Windows .msixbundle alias for a release channel."""
+    if arch not in ("x64", "arm64"):
+        raise ValueError(f"Unsupported Windows MSIX bundle architecture: {arch!r}")
+    return f"{feed_dir_for('win32', channel)}/HermesBundled-win-{arch}.msixbundle"
+
+
 def cache_control_for(key: str) -> str | None:
     """APT indexes are mutable; by-hash indexes and versioned packages are not."""
     if key.startswith("releases/channels/"):
@@ -1321,6 +1328,8 @@ def prune(
         channel_page_key_for("stable"),
         channel_page_key_for("canary"),
         channel_dmg_key_for("stable"),
+        channel_msixbundle_key_for("stable", "x64"),
+        channel_msixbundle_key_for("stable", "arm64"),
     }
     for key in [k for k in keys if k.endswith(".appinstaller")]:
         dir_key = key[: key.rfind("/")]

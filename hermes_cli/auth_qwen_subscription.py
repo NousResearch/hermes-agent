@@ -428,9 +428,23 @@ def _refresh_qwen_subscription_tokens(creds: dict[str, Any], timeout_seconds: fl
     creds["tokens"] = {**refreshed_tokens, "expiresAt": int(time.time() * 1000) + refreshed_tokens["expires_in"] * 1000}
     current = _read_shared_subscription_file()
     if not _qwen_subscription_shared_unchanged(current, start_revision, start_tokens):
-        # Another client already wrote a newer state; keep it (state guard, see above).
+        # Another client wrote a newer state mid-refresh. Under a rotating grant the
+        # local mint can be the revoked one, so adopt the newer concurrent login
+        # (mirroring the invalid_grant branch) and leave the shared file intact rather
+        # than returning the local mint. If the newer state is not a usable login yet,
+        # fail closed instead of handing back a possibly-revoked token.
         logger.debug("Qwen Plus refresh write skipped: shared-file state changed mid-refresh")
-        return creds
+        fresh = None
+        try:
+            fresh = _read_qwen_subscription_credentials()
+        except AuthError:
+            fresh = None
+        if fresh is not None:
+            return fresh
+        raise _qwen_sub_err(
+            "Qwen Plus refresh succeeded but the shared login changed mid-refresh. "
+            f"{_SIGN_IN_HINT}",
+            "qwen_subscription_refresh_state_changed", relogin=True)
     _save_qwen_subscription_credentials(creds)
     return creds
 

@@ -802,7 +802,7 @@ def test_read_gate_refuses_symlink(sub_env, tmp_path):
     assert exc.value.code == "qwen_subscription_auth_invalid"
 
 
-def test_refresh_write_skipped_when_revision_changed(sub_env):
+def test_refresh_write_skipped_adopts_concurrent_revision(sub_env):
     creds = _make_subscription_creds()
     _write_subscription_creds(sub_env, creds)
 
@@ -816,7 +816,10 @@ def test_refresh_write_skipped_when_revision_changed(sub_env):
     on_disk = json.loads((sub_env / ".qwen" / "subscription_credentials.json").read_text(encoding="utf-8-sig"))
     assert on_disk["revision"] == "winner-rev"
     assert on_disk["tokens"]["access_token"] == "winner-at"
-    assert result["tokens"]["access_token"] == "loser-at"
+    # The local mint ("loser-at") can be the revoked grant under rotation; the resolver
+    # adopts the newer concurrent login, mirroring the invalid_grant branch (F7).
+    assert result["tokens"]["access_token"] == "winner-at"
+    assert result["revision"] == "winner-rev"
 
 
 def test_invalid_grant_adopts_concurrent_rotation(sub_env):

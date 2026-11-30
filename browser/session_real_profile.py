@@ -25,7 +25,14 @@ _locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
 # Extra flags on top of the launcher's base set: no hang monitor / popup blocking / repost prompts on an
 # unattended browser driving the user's own sessions.
-_REAL_PROFILE_EXTRA_FLAGS = ("--disable-hang-monitor", "--disable-popup-blocking", "--disable-prompt-on-repost")
+#
+# --disable-features: Chrome >= 158 on macOS encrypts cookies with a different Keychain-derived key ("v11")
+# in any user-data-dir other than its own default folder (feature KeychainKeyProviderUserDataDirProtection),
+# so it cannot decrypt the snapshot's "v10" cookies and deletes them at startup: every site is signed out.
+# Disabling it restores the key the user's own Chrome used. Only the LAST --disable-features switch counts,
+# so this one repeats the launcher's base ``Translate`` entry instead of adding a second flag.
+_REAL_PROFILE_EXTRA_FLAGS = ("--disable-hang-monitor", "--disable-popup-blocking", "--disable-prompt-on-repost",
+                             "--disable-features=Translate,KeychainKeyProviderUserDataDirProtection")
 
 
 def real_profile_fallback_note(err: str) -> str:

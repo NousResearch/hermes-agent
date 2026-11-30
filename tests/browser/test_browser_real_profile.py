@@ -306,6 +306,10 @@ class TestRealProfileCdpLaunch:
         # The chrome launch itself is headless (no window, no focus steal).
         assert "--headless=new" in argv
         assert "--password-store=basic" not in argv and "--use-mock-keychain" not in argv
+        # Chrome >= 158 (macOS) deletes the snapshot's cookies unless the per-user-data-dir keychain key is off.
+        # Chrome honours only the LAST --disable-features, so it must be that one and keep Translate.
+        features = [a for a in argv if a.startswith("--disable-features=")]
+        assert features[-1].split("=", 1)[1].split(",") == ["Translate", "KeychainKeyProviderUserDataDirProtection"]
         assert not set(launcher.CHROMIUM_SANDBOX_BYPASS_ARGS) & set(argv)
         assert (copy_dir / "Default" / "Cookies").read_text(encoding="utf-8") == "copied-cookies"
         running = launcher.get_browser(rp.real_profile_key())

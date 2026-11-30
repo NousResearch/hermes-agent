@@ -1014,6 +1014,10 @@ def _atexit_cleanup():
     if "tools.environments.docker" in sys.modules:
         with _quiet("teardown drain raised on exit"):
             sys.modules["tools.environments.docker"].DockerEnvironment.wait_for_all_teardowns(timeout=15.0)
+    # Cleanups that a garbage-collected env handed to a worker (BaseEnvironment.__del__).
+    if "tools.environments.base" in sys.modules:
+        with _quiet("finalizer drain raised on exit"):
+            sys.modules["tools.environments.base"].wait_for_finalizers(timeout=15.0)
 
 atexit.register(_atexit_cleanup)
 

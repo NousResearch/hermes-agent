@@ -182,8 +182,9 @@ def store_serves_home(home: Path) -> bool:
     """Whether the store's view stands in for *home*'s ``.env`` layer on this host: False while a
     plugin runs the profile elsewhere (``hermes_cli.profiles_run_elsewhere``). Main reads that
     layer as empty there and loads nothing from it, so no store is booted, read or published for
-    it either. THE one decision every store read, boot and publication of a home asks; writes
-    still go to the store, as Hermes's own ``.env`` writers still write a marked home's file."""
+    it either. THE one decision every store read, boot and publication of a home asks; ``.env``
+    writes still go to the store, as Hermes's own ``.env`` writers still write a marked home's file
+    (its ``auth.json`` stays the file: main reads it, :func:`_routed_auth_home`)."""
     from hermes_cli.profiles_run_elsewhere import home_runs_elsewhere
     return not home_runs_elsewhere(Path(home))
 
@@ -405,11 +406,14 @@ def _auth_bases() -> dict[str, dict[str, Any]]:
 
 
 def _routed_auth_home(auth_file: Path) -> tuple[Optional[SecretStoreProvider], Optional[Path]]:
+    """The store and home behind a profile ``auth.json``, or ``(None, None)`` for main's file code.
+    A home the store does not serve (:func:`store_serves_home`) keeps its file for reads, writes
+    and locks alike: main reads that file, so a store write would be invisible to the next read."""
     provider = routed_provider()
     if provider is None:
         return None, None
     home = _profile_home_of(auth_file, AUTH_FILENAME)
-    return (provider, home) if home is not None else (None, None)
+    return (provider, home) if home is not None and store_serves_home(home) else (None, None)
 
 
 def routed_auth_loader(load):

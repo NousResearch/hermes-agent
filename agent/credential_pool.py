@@ -1469,9 +1469,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         with _auth_store_lock(timeout_seconds=self._single_use_refresh_lock_timeout()):
             if self.provider == "openai-codex":
                 synced = self._sync_entry_from_auth_store(entry)
-                fresh = not self._entry_needs_refresh(synced)
-                if (synced.runtime_api_key not in ("", failed_key) and fresh if failed_key
-                        else synced is not entry and not force and fresh):
+                if ((synced.runtime_api_key not in ("", failed_key)) if failed_key else (synced is not entry and not force)
+                        ) and not self._entry_needs_refresh(synced):
                     return synced
                 return self._refresh_entry_impl(synced, force=force) if allow_post else None
             synced = self._sync_entry_from_pool_store(entry)
@@ -1485,10 +1484,9 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             with self._claude_code_credentials_lock() if claude_code else contextlib.nullcontext():
                 if claude_code:
                     synced = self._sync_anthropic_entry_from_credentials_file(synced)
-                usable = synced.runtime_api_key not in ("", failed_key) and not self._entry_needs_refresh(synced)
-                renewed = synced.refresh_token != entry.refresh_token or (
-                    not claude_code and synced.access_token != entry.access_token)
-                if usable if failed_key else renewed:
+                if ((synced.runtime_api_key not in ("", failed_key) and not self._entry_needs_refresh(synced))
+                        if failed_key else (synced.refresh_token != entry.refresh_token
+                                            or not claude_code and synced.access_token != entry.access_token)):
                     return synced
                 return self._refresh_entry_impl(synced, force=force) if allow_post else None
 

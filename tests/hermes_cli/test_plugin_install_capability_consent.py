@@ -220,6 +220,45 @@ def test_http_install_passes_reviewed_consent_to_the_profile_writer(source):
     assert observations == [frozenset({"conversation.cards"})]
 
 
+def selection_observer(monkeypatch):
+    """Grants as the dashboard lanes' selection door (`plugins.enabled`) reads them, one entry per enable."""
+    selections = []
+    monkeypatch.setattr(plugins_cmd, "_set_plugin_enabled", lambda name, **_: (
+        selections.append(granted_capabilities(name)) or True))
+    return selections
+
+
+def test_rpc_install_writes_selection_after_persisted_consent(source, monkeypatch, tmp_path):
+    from hermes_cli import profiles
+    from tui_gateway import server
+    repo, observations = source
+    selected_home = tmp_path / "selected"
+    selected_home.mkdir()
+    monkeypatch.setattr(profiles, "get_profile_dir", lambda _: selected_home)
+    selections = selection_observer(monkeypatch)
+    inspected, consent = review(repo, ["conversation.cards"])
+    response = server.handle_request({"id": "consent", "method": "plugins.manage", "params": {
+        "action": "install", "identifier": repo.as_uri(), "profile": "selected",
+        "inspected_sha": inspected["sha"], "capability_consent": consent, "enable": True}})
+    assert "result" in response, response
+    assert selections == [{"conversation.cards"}], f"enabled before consent: {selections}"
+    assert observations == [frozenset({"conversation.cards"})]
+
+
+def test_http_install_writes_selection_after_persisted_consent(source, monkeypatch):
+    from starlette.testclient import TestClient
+    from hermes_cli.web_server import app, _SESSION_HEADER_NAME, _SESSION_TOKEN
+    repo, observations = source
+    selections = selection_observer(monkeypatch)
+    inspected, consent = review(repo, ["conversation.cards"])
+    client = TestClient(app, raise_server_exceptions=False, headers={_SESSION_HEADER_NAME: _SESSION_TOKEN})
+    response = client.post("/api/dashboard/agent-plugins/install", json={"identifier": repo.as_uri(),
+        "inspected_sha": inspected["sha"], "capability_consent": consent, "enable": True})
+    assert response.status_code == 200, response.text
+    assert selections == [{"conversation.cards"}], f"enabled before consent: {selections}"
+    assert observations == [frozenset({"conversation.cards"})]
+
+
 def cli_console(monkeypatch):
     import io
     from rich.console import Console

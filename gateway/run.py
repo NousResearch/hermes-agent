@@ -3030,22 +3030,22 @@ def _preserve_queued_followup_history_offset(
 async def _dispose_unused_adapter(adapter: BasePlatformAdapter | None) -> None:
     """Best-effort dispose for an adapter that never made it onto ``self.adapters`` (may be ``None``).
     Nothing else calls ``disconnect()`` on it, so ``__init__`` resources (e.g. SQLite fds) would leak
-    until GC (not prompt for asyncio-bound objects) and exhaust the fd ulimit over a long retry loop.
+    until GC and exhaust the fd ulimit over a long reconnect-watcher retry loop (#37011).
 
-    The reconnect watcher in ``GatewayRunner._platform_reconnect_watcher`` constructs a fresh adapter on
-    every retry attempt. When the connect call fails — for any of the three reasons (non-retryable error,
-    retryable error, exception during connect) — the adapter is dropped without ever being installed, so
-    nothing else will call its ``disconnect()``. ``APIServerAdapter`` opens a SQLite ``ResponseStore`` that
-    holds 2 fds — the db file and its WAL sidecar) stay open until garbage collection sweeps the unreachable
-    object, which Python's cyclic GC does not do promptly for asyncio-bound objects with native handles. The
-    cumulative leak is 2 fds × every retry at the 300s backoff cap ≈ 12 fds/hour, and the default 2560-fd
-    ulimit is exhausted in ~12h of continuous failure, after which every open() call on the gateway raises
-    ``OSError: [Errno 24] Too many open files`` and the gateway becomes a zombie (#37011).
+    Bounded like shutdown teardown: the reconnect watcher awaits this for EVERY queued platform, so one
+    adapter whose ``disconnect()`` hangs (a client task that swallows cancellation) would otherwise stop
+    all reconnects for good (#142670). Past the deadline the disconnect is cancelled and detached.
     """
     if adapter is None:
         return
+    lifecycle = GatewayAdapterLifecycleMixin
     try:
-        await adapter.disconnect()
+        timeout, task = lifecycle._adapter_disconnect_timeout_secs(), asyncio.ensure_future(adapter.disconnect())
+        if timeout > 0 and not await lifecycle._wait_or_detach(task, timeout):
+            logger.warning("Timed out after %.1fs disposing unused %s adapter; detached it", timeout,
+                           getattr(adapter, "name", type(adapter).__name__))
+            return
+        await task
     except Exception:
         # Half-constructed adapters may raise; must not abort the watcher (CancelledError propagates).
         logger.debug(

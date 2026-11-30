@@ -394,12 +394,19 @@ They follow the `hermes_state` window: supported through v0.26 and removed no ea
 
 #### Moved modules kept for pinned catalog plugins
 
-Some internal modules left `tools/` for the package that owns their work. Pinned catalog plugins import them by their old module name, so each old name below stays importable and gives the same module object as the new one:
+Some internal modules moved to the package that owns their work. Pinned catalog plugins import them by their old module name, so each old name below stays importable and gives the same module object as the new one:
 
 | Old module | Module now |
 |---|---|
-| `tools.send_message_tool` | `gateway.outbound.send` |
+| `tools.mcp_oauth_manager` | `tools.mcp.oauth_manager` |
+| `tools.mcp_tool` | `tools.mcp.client` |
+| `tools.mcp_tool_common` | `tools.mcp.common` |
+| `tools.mcp_tool_config` | `tools.mcp.config` |
+| `tools.mcp_tool_handlers` | `tools.mcp.handlers` |
+| `tools.mcp_tool_schema` | `tools.mcp.schema` |
+| `tools.mcp_tool_scope` | `tools.mcp.scope` |
 | `tools.send_message_targets` | `gateway.outbound.targets` |
+| `tools.send_message_tool` | `gateway.outbound.send` |
 
 These modules are internal under both names: neither is on the published plugin API, and a name inside one can change in any release. The old module names follow the same window: supported through v0.26 and removed no earlier than v0.27.0. No other moved name is carried.
 

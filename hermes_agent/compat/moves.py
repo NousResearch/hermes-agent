@@ -16,7 +16,14 @@ MOVES: dict[str, str] = {
     "tools.mcp_oauth": "tools.mcp.oauth",
     "tools.mcp_tool_discovery": "tools.mcp.discovery",
     "tools.plugin_guard": "hermes_cli.plugins_install_scan",
-    # Pinned catalog plugins import these two (plugin guide § Moved modules kept for pinned catalog plugins).
+    # Pinned catalog plugins import these (plugin guide § Moved modules kept for pinned catalog plugins).
+    "tools.mcp_oauth_manager": "tools.mcp.oauth_manager",
+    "tools.mcp_tool": "tools.mcp.client",
+    "tools.mcp_tool_common": "tools.mcp.common",
+    "tools.mcp_tool_config": "tools.mcp.config",
+    "tools.mcp_tool_handlers": "tools.mcp.handlers",
+    "tools.mcp_tool_schema": "tools.mcp.schema",
+    "tools.mcp_tool_scope": "tools.mcp.scope",
     "tools.send_message_targets": "gateway.outbound.targets",
     "tools.send_message_tool": "gateway.outbound.send",
     # Folded into session_rules.turns by the storage interface (#149567); the OpenViking and hermes-council pins import it.

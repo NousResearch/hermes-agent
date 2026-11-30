@@ -46,3 +46,19 @@ def test_an_import_that_follows_a_renamed_module_is_not_new(tmp_path, capsys, be
     code, out = _verdict(repo, base, {old_path: None, "pkg/helper.py": helper,
                                       "tools/caller.py": caller.format(statement=after)}, capsys)
     assert code == 0, out
+
+
+@pytest.mark.parametrize("after, blocks", [
+    ("    from pkg.other import value\n    return value()\n", False),
+    ("    from tools.helper import value\n    from pkg.other import extra\n    return value() + extra()\n", True),
+])
+def test_an_import_that_follows_a_name_to_another_module_is_not_new(tmp_path, capsys, after, blocks):
+    """The same name imported in the same function from the module that now defines it is the base's
+    import; a further name imported there is new."""
+    repo, _ = _repo(tmp_path)
+    other = "def value():\n    return 1\n\n\ndef extra():\n    return 2\n"
+    caller = "def existing():\n"
+    base = _commit(repo, {"tools/helper.py": other, "pkg/other.py": other,
+                          "tools/caller.py": caller + "    from tools.helper import value\n    return value()\n"})
+    code, out = _verdict(repo, base, {"tools/caller.py": caller + after}, capsys)
+    assert code == (1 if blocks else 0), out

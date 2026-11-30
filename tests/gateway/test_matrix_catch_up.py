@@ -9,6 +9,7 @@ import pytest
 from gateway.config import PlatformConfig
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from plugins.platforms.matrix import adapter as matrix
+from plugins.platforms.matrix import adapter_catch_up
 from tests.gateway.test_matrix import _make_fake_mautrix
 
 NOW = 1_800_000_000
@@ -137,3 +138,39 @@ async def test_send_only_connect_leaves_the_offline_backlog_to_the_gateway(harne
     clients[-1].sync.assert_awaited_once_with(since="s0", timeout=10000, full_state=True)
     assert delivered(gateway) == ["$event0"]
 
+
+class RateLimited(Exception):
+    """mautrix's MLimitExceeded shape: a 429 with errcode M_LIMIT_EXCEEDED."""
+    http_status = 429
+    errcode = "M_LIMIT_EXCEEDED"
+
+
+@pytest.mark.asyncio
+async def test_rate_limited_catch_up_keeps_the_cursor(harness, monkeypatch):
+    """429s on the catch-up sync back off and retry the same cursor; a throttle outlasting the backoff fails the
+    connect with the checkpoint untouched, and the reconnect still answers the offline message."""
+    waits = []
+
+    async def record_sleep(delay):
+        waits.append(delay)
+
+    monkeypatch.setattr(adapter_catch_up, "sleep", record_sleep)
+    make, clients = harness
+    throttled, store, home = make(3600, [RateLimited() for _ in range(4)])
+    seed(store)
+    checkpoint = (store / "sync_token.json").read_text(encoding="utf-8-sig")
+    scope = set_hermes_home_override(str(home))
+    try:
+        with pytest.raises(Exception, match="rate-limited"):
+            await throttled.connect()
+    finally:
+        reset_hermes_home_override(scope)
+    await throttled.disconnect()
+    assert waits == [2, 4, 8]
+    assert [call.kwargs.get("since") for call in clients[-1].sync.await_args_list] == ["s0"] * 4
+    assert (store / "sync_token.json").read_text(encoding="utf-8-sig") == checkpoint
+
+    retried, _, home = make(3600, [RateLimited(), batch([event(0)])])
+    await connect(retried, home)
+    assert [call.kwargs.get("since") for call in clients[-1].sync.await_args_list] == ["s0", "s0"]
+    assert delivered(retried) == ["$event0"]

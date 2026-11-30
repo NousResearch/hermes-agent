@@ -75,16 +75,24 @@ def test_oauth_identity_without_a_cli_is_at_or_above_the_model_gate(monkeypatch)
     assert sent >= adapter._CLAUDE_CODE_VERSION_FLOOR
 
 
-@pytest.mark.parametrize("first", [
-    "2.1.278",          # stale release below the Opus 5.5 gate
-    "2.1.80-beta.1",    # stale prerelease: the suffix must not bypass the floor
-    "2.1.300,beta",     # not a version: would ride into the header
-    "\u0662.\u0661.\u0664\u0660\u0660",  # Arabic-Indic digits: isdigit() but not header-safe ASCII
+@pytest.mark.parametrize(("first", "sent"), [
+    ("2.1.278", "2.1.400"),          # stale release below the Opus 5.5 gate
+    ("2.1.80-beta.1", "2.1.400"),    # stale prerelease: the suffix must not bypass the floor
+    ("2.1.280-beta.1", "2.1.400"),   # prerelease OF the floor ranks below the floor (SemVer)
+    ("2.1.300,beta", "2.1.400"),     # not a version: would ride into the header
+    ("\u0662.\u0661.\u0664\u0660\u0660", "2.1.400"),  # Arabic-Indic digits: not header-safe ASCII
+    ("2.1.280+...", "2.1.400"),      # malformed build metadata (empty identifiers)
+    ("2.1.300-..", "2.1.400"),       # malformed prerelease (empty identifiers)
+    ("02.1.300", "2.1.400"),         # leading zero is not SemVer
+    ("2.1.300.9", "2.1.400"),        # four components is not SemVer
+    ("2.1.280", "2.1.280"),          # the floor release itself clears the floor
+    ("2.1.281-beta.1", "2.1.281-beta.1"),  # a prerelease of a later version ranks above the floor
+    ("2.1.280+build.5", "2.1.280+build.5"),  # build metadata does not affect precedence
 ])
-def test_unusable_first_cli_does_not_shadow_a_current_one(monkeypatch, tmp_path, first):
+def test_unusable_first_cli_does_not_shadow_a_current_one(monkeypatch, tmp_path, first, sent):
     stale = _install(tmp_path / "a", "claude")
     current = _install(tmp_path / "b", "claude-code")
     monkeypatch.setattr(adapter, "_claude_code_candidates", lambda: [stale, current])
     _cli_versions(monkeypatch, {stale: first, current: "2.1.400"})
 
-    assert _oauth_user_agent_version(monkeypatch) == "2.1.400"
+    assert _oauth_user_agent_version(monkeypatch) == sent

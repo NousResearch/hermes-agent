@@ -626,6 +626,8 @@ export interface SessionInfo {
    *  long tool call and is false for a zombie whose process died (#88443).
    *  Undefined against older backends and for non-cron rows. */
   scheduler_owned?: boolean
+  /** Present only while this exact live cron run awaits a masked vault unlock. */
+  vault_wait?: { backend: 'bitwarden' | 'onepassword'; expires_at: number; origin: string; session_id: string }
   last_active: number
   message_count: number
   model: null | string
@@ -1067,6 +1069,7 @@ export interface AnalyticsTotals {
 }
 
 export interface CronJob {
+  desktop_vault_unlock?: boolean
   /** Missed-run policy: true runs one catch-up, false skips; null/absent follows the default. */
   catch_up?: boolean | null
   deliver?: null | string
@@ -1106,6 +1109,7 @@ export interface CronCancelResult {
 }
 
 export interface CronJobCreatePayload {
+  desktop_vault_unlock?: boolean
   catch_up?: boolean
   deliver?: string
   model?: string
@@ -1123,6 +1127,7 @@ export interface CronJobSchedule {
 }
 
 export interface CronJobUpdates {
+  desktop_vault_unlock?: boolean
   catch_up?: boolean | null
   deliver?: string
   enabled?: boolean

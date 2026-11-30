@@ -431,7 +431,13 @@ const vaultUnlockPrompt: Handler = ctx => {
   }
 
   rememberServerRequest(ctx.request)
-  setVaultUnlockRequest({ backend, displayName, requestId: ctx.request.id, sessionId: ctx.sessionId || null })
+  setVaultUnlockRequest({
+    backend,
+    displayName,
+    origin: str(p.origin) || undefined,
+    requestId: ctx.request.id,
+    sessionId: ctx.sessionId || null
+  })
   markNeedsInput(ctx)
   notifyInput(ctx, translateNow('prompts.vaultUnlockTitle', displayName))
 }

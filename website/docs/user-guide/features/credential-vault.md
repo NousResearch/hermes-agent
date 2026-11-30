@@ -184,11 +184,24 @@ That is why keychain storage is opt-in rather than the default.
 
 ## Headless sessions
 
-Cron jobs, webhooks, the API server and `hermes chat -q` have nobody to answer a
-prompt. Saved local logins keep working there; a locked password manager reports
+By default, cron jobs, webhooks, the API server and `hermes chat -q` refuse human
+prompts. Saved local logins keep working there. A locked password manager reports
 `unavailable_in_this_session` and a missing login reports `prompt_unavailable`.
-Unlock or save from an interactive session first, or give 1Password a service
+You can save logins in an interactive session and configure a 1Password service
 account token (`OP_SERVICE_ACCOUNT_TOKEN`).
+
+In Desktop, edit an agent-backed scheduled job and enable **Allow this job to
+request a vault unlock**. In the job prompt, have the agent open the site's
+login page and request the manager unlock if needed. If the running job needs
+Bitwarden or 1Password, **Run History** shows **Waiting for … unlock**. Click
+**Continue** on that run and enter the master password in the masked dialog.
+The same live turn continues from its pending vault tool call. Its manager
+session stays in memory and expires when the run ends or the vault locks.
+
+The request expires after two minutes. A gateway restart or stopping the run
+ends the request. If the browser leaves the checked origin or tab while the
+prompt is open, the unlock is refused. Webhooks and script-only jobs continue
+to run without human prompts.
 
 ```yaml
 vault:

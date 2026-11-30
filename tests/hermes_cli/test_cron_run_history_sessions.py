@@ -8,6 +8,8 @@ session detail could not say whether the scheduler still owned it. These drive t
 through the real routes in a temp default profile.
 """
 from datetime import timedelta
+import json
+import time
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -220,3 +222,21 @@ async def test_an_overlapping_attempt_claimed_before_a_runs_doc_keeps_its_own_ro
     assert [r['source'] for r in runs] == ['cron_output', 'cron'], runs
     assert runs[0]['title'].startswith('FAILED') and runs[0]['preview'] == 'owner_unavailable', runs
     assert (runs[1]['id'], runs[1]['cron_execution_id']) == (session_id, fire)
+
+
+@pytest.mark.asyncio
+async def test_vault_wait_is_projected_only_for_its_exact_live_run(owner):
+    job = jobs.create_job(prompt="audit", schedule="1h")["id"]
+    session_id, execution_id, _claim = await _start_fire(owner, job)
+    wait = {
+        "session_id": session_id,
+        "backend": "onepassword",
+        "origin": "https://portal.example",
+        "expires_at": time.time() + 120,
+    }
+    assert executions.set_execution_vault_wait(execution_id, job, json.dumps(wait))
+    assert _runs(job)[0]["vault_wait"] == wait
+    assert executions.set_execution_vault_wait(execution_id, job, json.dumps({**wait, "session_id": "other"}))
+    assert "vault_wait" not in _runs(job)[0]
+    assert executions.set_execution_vault_wait(execution_id, job, json.dumps({**wait, "expires_at": time.time() - 1}))
+    assert "vault_wait" not in _runs(job)[0]

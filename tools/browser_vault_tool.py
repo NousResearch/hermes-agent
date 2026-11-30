@@ -442,7 +442,7 @@ def _bound_page_origin(task_id: str, meta: Any, probe_kind: str) -> _CheckedPage
 # Handlers
 # ---------------------------------------------------------------------------
 
-def browser_vault_list() -> str:
+def browser_vault_list(task_id: Optional[str] = None) -> str:
     """List login handles + metadata across every enabled backend. Passwords are never included.
 
     A locked external manager contributes no items; instead it is reported under ``locked`` so the
@@ -451,11 +451,16 @@ def browser_vault_list() -> str:
     from agent.vault_backends import enabled_backends
     from agent.vault_backends.unlock import can_prompt_here
 
+    from gateway.session_cron_vault import run_for_unlock
+
     items, locked, errors = [], [], []
     for backend in enabled_backends():
         if backend.needs_unlock and not backend.is_unlocked():
-            locked.append({"backend": backend.name, "display_name": backend.display_name,
-                           "unlock": "browser_vault action=unlock" if can_prompt_here() else "unavailable_in_this_session"})
+            scheduled = run_for_unlock(task_id, backend.name) is not None
+            unlock_hint = ("Open the site's login page, then call browser_vault action=unlock to request a Desktop unlock."
+                           if scheduled else "browser_vault action=unlock" if can_prompt_here() else
+                           "unavailable_in_this_session")
+            locked.append({"backend": backend.name, "display_name": backend.display_name, "unlock": unlock_hint})
             continue
         try:
             metas = backend.list_items()
@@ -484,7 +489,7 @@ def browser_vault_list() -> str:
     return json.dumps(out, ensure_ascii=False)
 
 
-def browser_vault_unlock(backend_name: str) -> str:
+def browser_vault_unlock(backend_name: str, task_id: Optional[str] = None) -> str:
     """Ask the user (via the surface's masked prompt) to unlock an external manager for this session."""
     from agent.vault_backends import enabled_backends
     from agent.vault_backends.unlock import can_prompt_here, get_unlock_prompt_callback
@@ -494,20 +499,34 @@ def browser_vault_unlock(backend_name: str) -> str:
         return json.dumps({"success": False, "error": f"No unlockable vault backend named {backend_name!r}."})
     if backend.is_unlocked():
         return json.dumps({"success": True, "backend": backend.name, "already_unlocked": True})
-    if not can_prompt_here():
+    from gateway.session_cron_vault import run_for_unlock
+    scheduled = run_for_unlock(task_id, backend.name)
+    if scheduled is None and not can_prompt_here():
         return json.dumps({"success": False, "error_type": "unlock_unavailable",
                            "error": (f"{backend.display_name} is locked and this session cannot prompt for the "
                                      "master password (headless/cron/API). Unlock it from an interactive Hermes "
                                      "session or the Desktop app first.")})
-    prompt = get_unlock_prompt_callback()
-    master = prompt(backend.name, backend.display_name) if prompt else ""
+    if scheduled is not None:
+        page = _current_page_check(task_id)
+        if page is None or not page.origin.startswith(('https://', 'http://')) or (page.session is None and page.page is None):
+            return json.dumps({"success": False, "error_type": "login_page_required",
+                               "error": "Open the site's login page in this run's managed browser before requesting an unlock."})
+        master = scheduled.ask(backend.name, backend.display_name, page.origin)
+        if master and (_current_page_check(task_id) != page or scheduled.cancelled()):
+            return json.dumps({"success": False, "error_type": "unlock_page_changed",
+                               "error": "The run stopped or the browser left the checked page before unlock."})
+    else:
+        prompt = get_unlock_prompt_callback()
+        master = prompt(backend.name, backend.display_name) if prompt else ""
     if not master:
-        return json.dumps({"success": False, "error_type": "unlock_cancelled",
-                           "error": f"The user declined to unlock {backend.display_name}."})
+        reason = (f"The unlock for {backend.display_name} was declined, cancelled, or timed out."
+                  if scheduled is not None else f"The user declined to unlock {backend.display_name}.")
+        return json.dumps({"success": False, "error_type": "unlock_cancelled", "error": reason})
     try:
         backend.unlock(master)  # type: ignore[attr-defined]
     except Exception as exc:
-        return json.dumps({"success": False, "error_type": "unlock_failed", "error": str(exc)[:300]})
+        detail = "The password manager did not unlock." if scheduled is not None else str(exc)[:300]
+        return json.dumps({"success": False, "error_type": "unlock_failed", "error": detail})
     finally:
         del master
     return json.dumps({"success": True, "backend": backend.name})
@@ -1286,9 +1305,9 @@ def _handle_vault(args: dict[str, Any], **kwargs) -> str:
     action = str(args.get("action") or "")
     handle, label = str(args.get("handle") or ""), str(args.get("label") or "")
     if action == "list":
-        return browser_vault_list()
+        return browser_vault_list(task_id=tid)
     if action == "unlock":
-        return browser_vault_unlock(str(args.get("backend") or ""))
+        return browser_vault_unlock(str(args.get("backend") or ""), task_id=tid)
     page_ops = {
         "fill": lambda: browser_vault_fill(handle=handle, task_id=tid),
         "save_login": lambda: browser_vault_save_login(label=label, task_id=tid),

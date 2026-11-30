@@ -61,6 +61,7 @@ _DASHBOARD_UPDATABLE_FIELDS = frozenset({
     "enabled", "model", "provider", "base_url", "reasoning_effort", "pinned", "script",
     "monitor_script", "monitor_url", "interpreter", "context_from", "enabled_toolsets",
     "attach_to_session", "workdir", "no_agent", "timezone", "grace_minutes", "catch_up", "wrap_response",
+    "desktop_vault_unlock",
 })
 
 
@@ -568,9 +569,14 @@ def _list_cron_job_runs_sync(job_id: str, profile: Optional[str] = None, limit: 
 
         now = time.time()
         inflight = _live_inflight_execution(canonical)
+        from gateway.session_cron_vault import pending_vault_unlock
+        vault_wait = pending_vault_unlock(inflight, now)
         for s in session_runs:
             s["is_active"] = s.get("ended_at") is None and (now - s.get("last_active", s.get("started_at", 0))) < 300
             s["scheduler_owned"] = _run_owned_by(s, inflight)
+            if (vault_wait and s["scheduler_owned"] and
+                    s.get("cron_execution_id") == inflight["id"] and s["id"] == vault_wait["session_id"]):
+                s["vault_wait"] = vault_wait
             s["archived"] = bool(s.get("archived"))
             if selected:
                 s["profile"] = selected

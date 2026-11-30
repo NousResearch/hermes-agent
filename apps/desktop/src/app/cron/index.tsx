@@ -646,6 +646,7 @@ export function CronView({ onClose, onOpenSession, setStatusbarItemGroup: _setSt
           name: values.name || undefined,
           deliver: values.deliver || DEFAULT_DELIVER,
           ...(typeof values.catchUp === 'boolean' ? { catch_up: values.catchUp } : {}),
+          ...(values.desktopVaultUnlock ? { desktop_vault_unlock: true } : {}),
           ...(values.model.trim() ? { model: values.model.trim(), provider: values.provider.trim() || undefined } : {})
         })
       )
@@ -985,6 +986,7 @@ function CronJobDetail({
 
       <CronJobRuns
         c={c}
+        canWaitForVault={job.desktop_vault_unlock === true}
         jobId={job.id}
         onOpenSession={onOpenSession}
         onPendingRunSettled={onPendingRunSettled}
@@ -1023,6 +1025,7 @@ const PENDING_RUN_TIMEOUT_MS = 90_000
 
 function CronJobRuns({
   c,
+  canWaitForVault,
   jobId,
   onOpenSession,
   onPendingRunSettled,
@@ -1030,6 +1033,7 @@ function CronJobRuns({
   pendingRunAt
 }: {
   c: Translations['cron']
+  canWaitForVault: boolean
   jobId: string
   onOpenSession?: (sessionId: string, session?: SessionInfo) => void
   onPendingRunSettled: (key: string, requestedAt: number) => void
@@ -1087,7 +1091,7 @@ function CronJobRuns({
       },
       pending
         ? PENDING_RUNS_POLL_INTERVAL_MS
-        : changeEventsAvailable
+        : changeEventsAvailable && !canWaitForVault
           ? RUNS_BACKSTOP_INTERVAL_MS
           : RUNS_POLL_INTERVAL_MS
     )
@@ -1106,7 +1110,7 @@ function CronJobRuns({
       document.removeEventListener('visibilitychange', onVisible)
     }
     // cronChangeTick: a fired run moves jobs.json bookkeeping → reload now.
-  }, [changeEventsAvailable, cronChangeTick, jobId, onPendingRunSettled, pending, pendingJobKey, pendingRunAt])
+  }, [canWaitForVault, changeEventsAvailable, cronChangeTick, jobId, onPendingRunSettled, pending, pendingJobKey, pendingRunAt])
 
   // Bounded life for the queued row: even on an event-capable backend (where
   // the fast poll above may be the only prober), the feedback disappears and
@@ -1176,11 +1180,16 @@ function CronJobRuns({
                 onClick={onOpenSession ? () => openCronRun(run, onOpenSession) : undefined}
                 type="button"
               >
-                <span className="truncate text-foreground/85">
+                <span className="min-w-0 truncate text-foreground/85">
+                  {run.vault_wait && (
+                    <span className="mr-1.5 font-medium text-foreground">
+                      {c.control.vaultUnlockWaiting(run.vault_wait.backend === 'bitwarden' ? 'Bitwarden' : '1Password')}
+                    </span>
+                  )}
                   {run.title?.trim() || run.preview?.trim() || run.id}
                 </span>
                 <span className="shrink-0 text-[0.62rem] text-muted-foreground/55 tabular-nums">
-                  {formatRunTime(run.last_active || run.started_at)}
+                  {run.vault_wait ? c.control.continueVaultUnlock : formatRunTime(run.last_active || run.started_at)}
                 </span>
               </button>
             )
@@ -1282,6 +1291,7 @@ function CronEditorDialog({
   // MODEL_DEFAULT_VALUE = follow the global default.
   const [modelChoice, setModelChoice] = useState(MODEL_DEFAULT_VALUE)
   const [catchUp, setCatchUp] = useState(catchUpChoice(null))
+  const [desktopVaultUnlock, setDesktopVaultUnlock] = useState(false)
   // Blueprint fills typed slots (time/enum/weekdays/text) instead of the raw
   // cron fields; the backend renders the prompt + schedule from them.
   const [slotValues, setSlotValues] = useState<Record<string, string>>({})
@@ -1339,6 +1349,7 @@ function CronEditorDialog({
       initial && jobModel(initial) ? cronModelChoiceValue(jobProvider(initial), jobModel(initial)) : MODEL_DEFAULT_VALUE
     )
     setCatchUp(catchUpChoice(initial?.catch_up))
+    setDesktopVaultUnlock(initial?.desktop_vault_unlock === true)
     setSlotValues({})
     setTemplateChoice(editor.mode === 'create' ? (editor.blueprintKey ?? CUSTOM_TEMPLATE) : CUSTOM_TEMPLATE)
     setError(null)
@@ -1414,6 +1425,8 @@ function CronEditorDialog({
     try {
       await onSave({
         catchUp: catchUp === catchUpChoice(initial?.catch_up) ? undefined : catchUpValue(catchUp),
+        desktopVaultUnlock:
+          changedVaultUnlock(desktopVaultUnlock, initial?.desktop_vault_unlock),
         deliver,
         model: override?.model ?? '',
         name: name.trim(),
@@ -1552,6 +1565,13 @@ function CronEditorDialog({
               />
             </Field>
 
+            <VaultUnlockField
+              checked={desktopVaultUnlock}
+              copy={c.control}
+              onChange={setDesktopVaultUnlock}
+              scriptOnlyJob={scriptOnlyJob}
+            />
+
             <div className="grid items-start gap-4 sm:grid-cols-2">
               <Field htmlFor="cron-frequency" label={c.frequencyLabel}>
                 <Select onValueChange={handleSchedulePresetChange} value={schedulePreset}>
@@ -1662,7 +1682,38 @@ type EditorState =
   // dropdown (set when a recipe row in the list rail is clicked).
   | { blueprintKey?: string; mode: 'create' }
 
+function VaultUnlockField({
+  checked,
+  copy,
+  onChange,
+  scriptOnlyJob
+}: {
+  checked: boolean
+  copy: Translations['cron']['control']
+  onChange: (checked: boolean) => void
+  scriptOnlyJob: boolean
+}) {
+  if (scriptOnlyJob) {
+    return null
+  }
+
+  return (
+    <div className="grid gap-1">
+      <label className="flex items-center gap-2 text-sm" htmlFor="cron-desktop-vault-unlock">
+        <Checkbox checked={checked} id="cron-desktop-vault-unlock" onCheckedChange={value => onChange(value === true)} />
+        {copy.allowVaultUnlock}
+      </label>
+      <FieldHint>{copy.allowVaultUnlockHint}</FieldHint>
+    </div>
+  )
+}
+
+function changedVaultUnlock(enabled: boolean, saved?: boolean): boolean | undefined {
+  return enabled === (saved === true) ? undefined : enabled
+}
+
 interface EditorValues {
+  desktopVaultUnlock?: boolean
   /** Missed-run policy; undefined = unchanged (not sent). */
   catchUp?: boolean | null
   deliver: string

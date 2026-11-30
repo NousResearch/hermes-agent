@@ -10,6 +10,10 @@ export const ruCronControl: CronControlCopy = {
   lastCancelled: (reason: string) => (reason ? `Последний запуск отменён: ${reason}` : 'Последний запуск отменён'),
   catchUpLabel: 'Пропущенные запуски',
   catchUpHint: 'Что делать с запусками, пропущенными, пока Hermes не работал.',
+  allowVaultUnlock: 'Разрешить задаче запрашивать разблокировку хранилища',
+  allowVaultUnlockHint: 'Если задаче нужен Bitwarden или 1Password, продолжите её из истории запусков.',
+  continueVaultUnlock: 'Продолжить',
+  vaultUnlockWaiting: backend => `Ожидается разблокировка ${backend}`,
   catchUpChoices: {
     default: 'По умолчанию',
     run: 'Запустить один раз после возврата',

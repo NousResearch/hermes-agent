@@ -246,6 +246,7 @@ export interface SecretRequest extends KeyedPrompt {
 export interface VaultUnlockRequest extends KeyedPrompt {
   backend: string
   displayName: string
+  origin?: string
   requestId: string
 }
 

@@ -2,7 +2,7 @@
 
 An unlock is a session token minted by the manager's CLI from the master
 password (``op signin --raw`` / ``bw unlock --raw``). The token lives in
-process memory only, keyed by (profile home, backend), and is dropped at an
+process memory only, keyed by (profile home, backend, optional run scope), and is dropped at an
 idle TTL (by a timer, not at the next call) or an explicit lock. It is held
 inside a closure, so no module attribute exposes it to a plain import or a
 dump of module state, and it reaches only the manager CLI call that uses it
@@ -21,6 +21,8 @@ approvals take where nobody can answer.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import threading
 import time
 from dataclasses import dataclass, field
@@ -67,11 +69,11 @@ def get_save_login_prompt_callback() -> Optional[SaveLoginPrompt]:
     return getattr(_callback_tls, "save_login", None)
 
 
-def _key(backend: str) -> tuple[str, str]:
+def _key(backend: str) -> _Key:
     # Tokens are profile-scoped: a Desktop gateway hosts several profiles in one process and
     # profile B must never reuse (or lock) profile A's manager session.
     from hermes_constants import get_hermes_home
-    return (str(get_hermes_home()), backend)
+    return (str(get_hermes_home()), backend, _private_scope.get())
 
 
 _current_session_tls = threading.local()
@@ -87,7 +89,24 @@ def get_current_session_id() -> Optional[str]:
     return getattr(_current_session_tls, "sid", None)
 
 
-_Key = tuple[str, str]  # (profile home, backend)
+class _PrivateScope:
+    active = True
+
+
+_private_scope: ContextVar[Optional[_PrivateScope]] = ContextVar("private_vault_scope", default=None)
+_Key = tuple[str, str, Optional[_PrivateScope]]
+
+
+@contextmanager
+def private_unlocks():
+    """Keep tokens minted by a scheduled turn out of every other turn's vault session."""
+    scope = _PrivateScope()
+    token = _private_scope.set(scope)
+    try:
+        yield
+    finally:
+        _tokens.close_scope(scope)
+        _private_scope.reset(token)
 
 
 @dataclass(slots=True)
@@ -103,6 +122,7 @@ class _TokenOps(NamedTuple):
     lock_profile: Callable[[str, Optional[str]], None]
     release: Callable[[str], None]
     lock_everything: Callable[[], None]
+    close_scope: Callable[[_PrivateScope], None]
 
 
 def _token_store() -> _TokenOps:
@@ -119,13 +139,14 @@ def _token_store() -> _TokenOps:
     guard = threading.Lock()
     tokens: dict[_Key, _Token] = {}
     owners: dict[_Key, Optional[str]] = {}
-    generations: dict[_Key, int] = {}
+    generations: dict[tuple[str, str], int] = {}
     timer: Optional[threading.Timer] = None
 
     def forget(key: _Key) -> None:
         tokens.pop(key, None)
         owners.pop(key, None)
-        generations[key] = generations.get(key, 0) + 1
+        base = key[:2]
+        generations[base] = generations.get(base, 0) + 1
 
     def arm(now: float) -> None:
         # One daemon timer for the earliest expiry; a touch only moves expiry later, so the timer may
@@ -169,13 +190,17 @@ def _token_store() -> _TokenOps:
 
     def begin(key: _Key) -> int:
         with guard:
-            return generations.get(key, 0)
+            return generations.setdefault(key[:2], 0)
 
     def commit(key: _Key, value: str, generation: Optional[int], owner: Optional[str]) -> bool:
         with guard:
-            if generation is not None and generation != generations.get(key, 0):
+            scope = key[2]
+            if scope is not None and not scope.active:
+                return False
+            if generation is not None and generation != generations.get(key[:2], 0):
                 return False
             now = time.monotonic()
+            generations.setdefault(key[:2], 0)
             tokens[key] = _Token(value, now)
             owners[key] = owner
             arm(now)
@@ -185,11 +210,14 @@ def _token_store() -> _TokenOps:
         with guard:
             # Bump the generation for every key the lock names (not only the ones holding a token):
             # an unlock that is still running for this backend must see the lock when it returns.
-            keys = {k for k in [*tokens, *owners, *generations] if k[0] == home and (backend is None or k[1] == backend)}
+            bases = {k for k in generations if k[0] == home and (backend is None or k[1] == backend)}
             if backend is not None:
-                keys.add((home, backend))
-            for key in keys:
-                forget(key)
+                bases.add((home, backend))
+            for base in bases:
+                generations[base] = generations.get(base, 0) + 1
+            for key in [k for k in {*tokens, *owners} if k[:2] in bases]:
+                tokens.pop(key, None)
+                owners.pop(key, None)
             settle()
 
     def release(session_id: str) -> None:
@@ -200,11 +228,21 @@ def _token_store() -> _TokenOps:
 
     def lock_everything() -> None:
         with guard:
-            for key in {*tokens, *owners}:
-                forget(key)
+            for base in generations:
+                generations[base] += 1
+            tokens.clear()
+            owners.clear()
             settle()
 
-    return _TokenOps(live, begin, commit, lock_profile, release, lock_everything)
+    def close_scope(scope: _PrivateScope) -> None:
+        with guard:
+            scope.active = False
+            for key in [k for k in {*tokens, *owners} if k[2] is scope]:
+                tokens.pop(key, None)
+                owners.pop(key, None)
+            settle()
+
+    return _TokenOps(live, begin, commit, lock_profile, release, lock_everything, close_scope)
 
 
 _tokens = _token_store()

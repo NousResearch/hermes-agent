@@ -335,7 +335,8 @@ COMPONENT_PREFIXES = {
     "gateway": ("gateway", "hermes_plugins", "plugins.platforms", "agent.memory_caller_scope"),
     "agent": ("agent", "run_agent", "model_tools", "batch_runner"),
     # ``browser``: the browser sessions, launcher and CDP supervisor that left ``tools/`` keep their component.
-    "tools": ("tools", "browser"),
+    # ``speech``: the voice and speech modules left ``tools/`` and stay under this component.
+    "tools": ("tools", "browser", "speech"),
     "cli": ("hermes_cli", "cli"),
     "cron": ("cron",),
     "gui": ("hermes_cli.web_server", "hermes_cli.pty_bridge", "hermes_cli.desktop", "tui_gateway", "uvicorn"),

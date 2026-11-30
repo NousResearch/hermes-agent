@@ -232,7 +232,7 @@ def test_a_marked_profiles_speech_command_is_not_run(home, tmp_path):
     """``tts.providers.<name>.command`` and ``stt.providers.<name>.command`` are shell command lines in
     the profile's own ``config.yaml``, and one runner starts both. The dashboard's speak and transcribe
     requests reach it for a named profile without building an agent."""
-    from tools import tts_command_provider
+    from speech import command_provider as tts_command_provider
 
     program, ran = _program(tmp_path, "speech")
     _mark(home)

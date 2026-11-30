@@ -644,6 +644,13 @@ def owned_config_url_credential(base_url: str, model_cfg: dict[str, Any], provid
     cfg_url = rp._config_base_url_for_provider(model_cfg, provider)
     if not cfg_url or cfg_url != _clean(base_url).rstrip("/"):
         return False, ""
+    # A built-in's own endpoint is not a custom entry's to own. A picker-pinned session carries that
+    # canonical URL explicitly; a ``providers:`` row that merely points at the same host must not
+    # take the built-in route's credential (its Console key then goes out as an OAuth bearer).
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    builtin = PROVIDER_REGISTRY.get(str(provider).strip().lower())
+    if builtin and _clean(builtin.inference_base_url).rstrip("/") == cfg_url:
+        return False, ""
     return _owning_entry_credential(rp, base_url)
 
 

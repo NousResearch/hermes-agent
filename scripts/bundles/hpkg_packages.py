@@ -159,7 +159,7 @@ def _verify_staged_import(python: Path, site_packages: Path, package_name: str, 
         "inspect.getsource(mod)\n"
     )
     proc = subprocess.run(
-        [str(python), "-S", "-c", probe, str(site_packages), package_name, archive_name, dist_name],
+        [str(python), "-I", "-S", "-c", probe, str(site_packages), package_name, archive_name, dist_name],
         capture_output=True, text=True, check=False, timeout=180,
     )
     if proc.returncode != 0:

@@ -281,7 +281,7 @@ def _owned_base_hits(base: dict[str, FileMeasure],
     return owned
 
 
-_FROM_IMPORT = re.compile(r"^from\s+[\w.]+\s+import\s+")
+_FROM_IMPORT = re.compile(r"^from\s+[\w.]+\s+import\b\s*")
 
 
 def _import_without_source(code: str) -> str:

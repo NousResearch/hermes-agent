@@ -322,7 +322,12 @@ def test_rerun_repair_aligns_receipts_an_older_rekey_left_behind(homes):
         acme.close()
     assert [f["subject"] for f in _report()["findings"] if f["kind"] == "stale_receipt"] == [sid]
 
-    assert _run(apply=True, legacy_main="rekey") == 0
+    import contextlib
+    import io
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert _run(apply=True, legacy_main="rekey", json=True) == 0
+    assert json.loads(buf.getvalue())["applied"]["totals"].get("receipts_rekeyed") == 1
 
     acme = _store(homes["acme"])
     try:

@@ -99,7 +99,7 @@ from hermes_cli.update_cmd_git import (
     _ORPHAN_RESCUE_REF_MAX_AGE_DAYS, _add_upstream_remote, _assess_parked_branch_switch,
     _branch_head_label, _branch_head_suffix, _classify_fetch_failure, _count_commits_between,
     _damaged_checkout_message, _discard_lockfile_churn, _enclosing_repo_of_checkout, _ensure_non_trampoline_git,
-    _get_origin_url, _git_is_trampoline,
+    _get_origin_url, _git_is_trampoline, _git_stdout,
     _has_upstream_remote, _is_fork, _locate_real_git, _mark_skip_upstream_prompt,
     _normalize_managed_eol, _park_detached_head, _portable_git_candidates, _print_fetch_failure,
     _print_parked_branch_kept_notice, _print_parked_branch_skip_warning,
@@ -1344,6 +1344,45 @@ def _apply_parked_branch_guard(
     return False, True, switch_block_reason
 
 
+def _local_fix_loss_refusal(git_cmd, target_ref: str):
+    """W1 lasting fix (the 26/28/29 November incidents): a release lands the
+    checkout DETACHED exactly at the target, and a main-channel branch switch
+    lands exactly on the fetched tip. Either move silently strips commits the
+    checkout alone carries - the gateway keeps running them only until its
+    next restart, then the local fixes (desktop intake screen, admission
+    gate, held-row rules, plan admission) are gone from the live code.
+    Returns the LOUD refusal text when HEAD carries commits the target does
+    not have; None when the checkout can move safely or the count cannot be
+    proven (a plain checkout must still update normally)."""
+    cwd = _m().PROJECT_ROOT
+    try:
+        counted = _git_stdout(git_cmd, ["rev-list", f"{target_ref}..HEAD", "--count"], cwd)
+        local_only = int(counted) if counted else 0
+    except Exception:
+        return None
+    if local_only <= 0:
+        return None
+    sample = ""
+    with suppress(Exception):
+        sample = _git_stdout(git_cmd, ["log", "--oneline", "--no-merges", "-3", f"{target_ref}..HEAD"], cwd) or ""
+    bar = "=" * 68
+    return (
+        f"\n{bar}\n"
+        f"⚠ UPDATE REFUSED — this checkout carries {local_only} commit(s) the update target does not have.\n"
+        f"  Landing on {target_ref} would move the working tree off those fixes; the gateway\n"
+        f"  would lose them at its next restart (this is what broke the bots on 26/28/29 Nov).\n"
+        f"{sample.rstrip()}\n"
+        f"\n  Safe procedure - merge the release into the live branch, keep the fixes:\n"
+        f"    git -C {cwd} fetch origin --tags\n"
+        f"    git -C {cwd} worktree add ../hermes-merge-wt -b task/upstream-merge HEAD\n"
+        f"    git -C ../hermes-merge-wt merge <target-commit-or-main>   # resolve conflicts\n"
+        f"    ../hermes-merge-wt/scripts/run_tests.sh tests/gateway/test_desktop_goal_gate.py -q\n"
+        f"  then switch this checkout to the tested merge and restart the gateway (pm2 restart hermes-agent).\n"
+        f"  If the tree has ALREADY moved off the fixes, restore service with:\n"
+        f"    python3 ~/.hermes/scripts/guard_gateway_checkout.py --fix\n{bar}"
+    )
+
+
 def _prepare_checkout_for_update(
     git_cmd, branch, current_branch, *, is_fork, assume_yes, gateway_mode, gw_input_fn,
     switch_branch, target_ref=None, _windows_gateway_resume):
@@ -1361,6 +1400,17 @@ def _prepare_checkout_for_update(
         parked_branch_switched, in_place_update, switch_block_reason = _apply_parked_branch_guard(
             git_cmd, branch, current_branch, switch_branch=switch_branch,
             _windows_gateway_resume=_windows_gateway_resume)
+
+    # W1 lasting fix: refuse any update that would land the checkout exactly on
+    # the target while HEAD carries commits the target does not have - those
+    # fixes would leave the working tree (a release lands detached; a branch
+    # switch lands the fetched tip). update_in_place merges instead, so the
+    # local commits stay and no refusal is needed.
+    if release_tag or not in_place_update:
+        refusal = _local_fix_loss_refusal(git_cmd, target_ref)
+        if refusal:
+            print(refusal)
+            raise SystemExit(1)
 
     if not release_tag and not in_place_update and current_branch == "HEAD" != branch:
         print(f"  ⚠ Currently on detached HEAD — switching to {branch} for update...")

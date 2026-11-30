@@ -1280,8 +1280,8 @@ def _(rid, params: dict) -> dict:
             [url, cwd, context], "desktop-side-preview",
             agent=session.get("agent"))
     except Exception as exc:
-        from hermes_state_runtime import RuntimeStoreError
-        if isinstance(exc, RuntimeStoreError):
+        from persistence.core.errors import AuthorityRefusal
+        if isinstance(exc, AuthorityRefusal):
             return _err(rid, 4001, getattr(exc, "wire_message", str(exc)))
         raise
     task_id = f"preview_{uuid.uuid4().hex[:6]}"
@@ -1530,16 +1530,16 @@ def _side_agent_args(rid, params, prefix):
     # an admission - screen the text in the parent session's scope before
     # anything spawns. Round-1 M2: the refusal must be the CONTROL-PLANE
     # frame (4001 + the hold notice), not an escaped exception (the rpc
-    # dispatcher has no RuntimeStoreError branch, so a raise reached the
+    # dispatcher has no AuthorityRefusal branch, so a raise reached the
     # client as a generic "handler error" with the notice text lost).
-    from hermes_state_runtime import RuntimeStoreError
+    from persistence.core.errors import AuthorityRefusal
     from gateway.desktop_screen import side_agent_gate
     durable_id = str(getattr(session.get("agent"), "session_id", "") or parent or "")
     try:
         side_agent_gate(None, durable_id, [text],
                         f"desktop-side-{'bg' if prefix == 'bg' else 'btw'}",
                         agent=session.get("agent"))
-    except RuntimeStoreError as exc:
+    except AuthorityRefusal as exc:
         return None, None, None, None, _err(
             rid, 4001, getattr(exc, "wire_message", str(exc)))
     return session, text, parent, f"{prefix}_{uuid.uuid4().hex[:6]}", None

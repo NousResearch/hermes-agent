@@ -159,4 +159,4 @@ async def test_changed_content_under_an_admitted_id_still_conflicts_and_says_so(
     assert calls == ['hello']
     assert [row['payload']['text'] for row in rows] == ['hello']
     refusal = [text for text in sent if text != 'the answer' and 'home channel' not in text]
-    assert len(refusal) == 1 and 'already received' in refusal[0] and 'RuntimeStoreError' not in refusal[0], sent
+    assert len(refusal) == 1 and 'already received' in refusal[0] and 'AuthorityRefusal' not in refusal[0], sent

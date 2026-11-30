@@ -12,7 +12,7 @@ from functools import partial
 from gateway.session_busy_controls import authorize
 from gateway.session_persistence import authority_persistence
 from persistence.authority.coordination import HandoffStatus
-from persistence.core.errors import AuthorityRefusal as RuntimeStoreError, HandoffUnsettled
+from persistence.core.errors import AuthorityRefusal as AuthorityRefusal, HandoffUnsettled
 
 
 def handlers(connection):
@@ -22,11 +22,11 @@ def handlers(connection):
 
 def _session(connection, ref, params, fields, capability):
     if set(params) - fields or not isinstance(ref.session_id, str) or not ref.session_id:
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
     authorize(connection, ref, params, capability)
 
 
-class HandoffRefusal(RuntimeStoreError):
+class HandoffRefusal(AuthorityRefusal):
     """A refusal whose wire ``message`` is the human reason, as the sidecar's handoff errors were:
     Desktop shows ``error.message`` verbatim, and a bare ``invalid_params`` never says what to fix
     (``data`` still carries the reason code, field and detail)."""

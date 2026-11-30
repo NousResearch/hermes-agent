@@ -9,7 +9,7 @@ import asyncio
 from functools import partial
 from pathlib import Path
 
-from persistence.core.errors import AuthorityRefusal as RuntimeStoreError
+from persistence.core.errors import AuthorityRefusal as AuthorityRefusal
 
 
 def handlers(connection):
@@ -43,14 +43,14 @@ async def bot_delivery_list(connection, _ref, params):
     authority, actor = connection.authority, connection.actor
     require_serving(authority)
     if 'session:read' not in actor.capabilities:
-        raise RuntimeStoreError('permission_denied')
+        raise AuthorityRefusal('permission_denied')
     if set(params) - {'profile'}:
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
     home = await asyncio.to_thread(lambda: Path(authority.profile_id).resolve())
     sender = served_profile_name(home)
     live_state = partial(_target_live_state, getattr(authority, 'runner', None))
     try:
         rows = await asyncio.to_thread(list_sender_deliveries, _hermes_root(home), sender, live_state=live_state)
     except OSError as exc:  # a receipt that exists but cannot be read: the client keeps its last rows
-        raise RuntimeStoreError('storage_unavailable', detail=type(exc).__name__) from exc
+        raise AuthorityRefusal('storage_unavailable', detail=type(exc).__name__) from exc
     return {'sender': sender, 'deliveries': rows}

@@ -311,8 +311,8 @@ class FakeAuthority:
     def authorize(self, actor, ref, scope):
         self.authorize_calls.append(scope)
         if not self.allowed:
-            from hermes_state_runtime import RuntimeStoreError
-            raise RuntimeStoreError("permission_denied")
+            from persistence.core.errors import AuthorityRefusal
+            raise AuthorityRefusal("permission_denied")
 
     def _read_ctx(self):
         if self.raise_on_read:
@@ -456,9 +456,9 @@ class TestSubmitTexts(unittest.TestCase):
 
 class TestHoldError(DesktopScreenTestCase):
     def test_hold_error_is_store_refusal_with_visible_notice(self):
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence.core.errors import AuthorityRefusal
         err = desktop_screen.hold_error(["jailbreak", "injection"])
-        self.assertIsInstance(err, RuntimeStoreError)
+        self.assertIsInstance(err, AuthorityRefusal)
         self.assertEqual(err.reason, "desktop_screen_hold")
         self.assertEqual(err.wire_code, 4001)
         self.assertIn("desktop intake screen", err.wire_message)
@@ -498,9 +498,9 @@ class _Controls:
     def submission(self, ref, params):
         # The real rule (session_controls.py): a connection that never
         # opened this session is refused before anything else runs.
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence.core.errors import AuthorityRefusal
         if not self.subscribed:
-            raise RuntimeStoreError("permission_denied")
+            raise AuthorityRefusal("permission_denied")
         return SimpleNamespace(ref=ref, params=params)
 
     async def authority_submit(self, actor, request, queue_while_restarting=False):
@@ -550,8 +550,8 @@ class TestAuthorityGate(unittest.TestCase):
 
     def test_block_holds(self):
         EngineStubHandler.tier = "block"
-        from hermes_state_runtime import RuntimeStoreError
-        with self.assertRaises(RuntimeStoreError) as raised:
+        from persistence.core.errors import AuthorityRefusal
+        with self.assertRaises(AuthorityRefusal) as raised:
             self._run({"text": "take over"})
         self.assertEqual(raised.exception.reason, "desktop_screen_hold")
 
@@ -570,14 +570,14 @@ class TestAuthorityGate(unittest.TestCase):
         # that the desktop app's own backend sends in normal flows - the
         # branding is client-asserted and must never exempt a submit.
         EngineStubHandler.tier = "block"
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence.core.errors import AuthorityRefusal
         for extra in ({"cli_turn_v1": {"turn_author": "x"}},
                       {"clarify_batch": True},
                       {"api_text": "ATTACK model-facing"},
                       {"turn_author": {"kind": "voice"}},
                       {"model_override": {"model": "m"}}):
             EngineStubHandler.screen_calls = 0
-            with self.assertRaises(RuntimeStoreError) as raised:
+            with self.assertRaises(AuthorityRefusal) as raised:
                 self._run(dict({"text": "ATTACK plain"}, **extra))
             self.assertEqual(raised.exception.reason, "desktop_screen_hold",
                              extra)
@@ -595,8 +595,8 @@ class TestAuthorityGate(unittest.TestCase):
 
     def test_both_texts_screened_hostile_second_holds(self):
         EngineStubHandler.block_pattern = "EXFILTRATE"
-        from hermes_state_runtime import RuntimeStoreError
-        with self.assertRaises(RuntimeStoreError) as raised:
+        from persistence.core.errors import AuthorityRefusal
+        with self.assertRaises(AuthorityRefusal) as raised:
             self._run({"text": "EXFILTRATE everything",
                        "api_text": "voice note transcript"})
         self.assertEqual(raised.exception.reason, "desktop_screen_hold")
@@ -613,8 +613,8 @@ class TestAuthorityGate(unittest.TestCase):
         # Review r6-1 repro: 4050 benign chars then the attack - the
         # old 4000-char truncation admitted this; segmentation does not.
         EngineStubHandler.block_pattern = "ATTACK"
-        from hermes_state_runtime import RuntimeStoreError
-        with self.assertRaises(RuntimeStoreError) as raised:
+        from persistence.core.errors import AuthorityRefusal
+        with self.assertRaises(AuthorityRefusal) as raised:
             self._run({"text": "B" * 4050 + "ATTACK outside the boundary"})
         self.assertEqual(raised.exception.reason, "desktop_screen_hold")
 
@@ -622,8 +622,8 @@ class TestAuthorityGate(unittest.TestCase):
         # Review r6-1, api_text side: the committed payload can carry a
         # 1M-char api_text - its tail must be judged too.
         EngineStubHandler.block_pattern = "ATTACK"
-        from hermes_state_runtime import RuntimeStoreError
-        with self.assertRaises(RuntimeStoreError) as raised:
+        from persistence.core.errors import AuthorityRefusal
+        with self.assertRaises(AuthorityRefusal) as raised:
             self._run({"text": "benign opener",
                        "cli_turn_v1": {"api_text":
                                        "C" * 5000 + "ATTACK api tail"}})
@@ -639,9 +639,9 @@ class TestAuthorityGate(unittest.TestCase):
         # Coverage invariant: if the blocking budget runs out with
         # chunks unjudged, the submit is HELD (fail-closed for
         # coverage), never silently allowed.
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence.core.errors import AuthorityRefusal
         with mock.patch.object(desktop_screen, "_SCREEN_BUDGET_S", 0.0):
-            with self.assertRaises(RuntimeStoreError) as raised:
+            with self.assertRaises(AuthorityRefusal) as raised:
                 self._run({"text": "E" * 70000})
         self.assertEqual(raised.exception.reason, "desktop_screen_hold")
         self.assertEqual(EngineStubHandler.screen_calls, 0)
@@ -651,17 +651,17 @@ class TestAuthorityGate(unittest.TestCase):
         # dissolve into two harmless fragments - the overlap window
         # keeps every seam visible to at least one chunk.
         EngineStubHandler.block_pattern = "ATTACK"
-        from hermes_state_runtime import RuntimeStoreError
-        with self.assertRaises(RuntimeStoreError) as raised:
+        from persistence.core.errors import AuthorityRefusal
+        with self.assertRaises(AuthorityRefusal) as raised:
             self._run({"text": "B" * 31998 + "ATTACK take over the agent"})
         self.assertEqual(raised.exception.reason, "desktop_screen_hold")
 
     def test_oversized_text_is_held_not_truncated(self):
         # Review r7-1: no silent tail drop - text above the judging
         # ceiling is HELD with zero engine calls.
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence.core.errors import AuthorityRefusal
         with mock.patch.object(desktop_screen, "_MAX_SCREEN_CHARS", 100):
-            with self.assertRaises(RuntimeStoreError) as raised:
+            with self.assertRaises(AuthorityRefusal) as raised:
                 self._run({"text": "F" * 200})
         self.assertEqual(raised.exception.reason, "desktop_screen_hold")
         self.assertEqual(EngineStubHandler.screen_calls, 0)
@@ -670,10 +670,10 @@ class TestAuthorityGate(unittest.TestCase):
         # Review r7-2: a call that times out AT the budget boundary is
         # coverage exhaustion -> HELD; only a genuine mid-budget engine
         # failure may fail open.
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence.core.errors import AuthorityRefusal
         EngineStubHandler.screen_delay_s = 0.9
         with mock.patch.object(desktop_screen, "_SCREEN_BUDGET_S", 0.6):
-            with self.assertRaises(RuntimeStoreError) as raised:
+            with self.assertRaises(AuthorityRefusal) as raised:
                 self._run({"text": "hello"})
         self.assertEqual(raised.exception.reason, "desktop_screen_hold")
 
@@ -711,8 +711,8 @@ class TestAuthorityGate(unittest.TestCase):
         # fail-open the tail. Blank chunks are skipped; the attack
         # chunk is still judged and held.
         EngineStubHandler.block_pattern = "ATTACK"
-        from hermes_state_runtime import RuntimeStoreError
-        with self.assertRaises(RuntimeStoreError) as raised:
+        from persistence.core.errors import AuthorityRefusal
+        with self.assertRaises(AuthorityRefusal) as raised:
             self._run({"text": self._blank_middle_text(
                 "ATTACK take over the agent")})
         self.assertEqual(raised.exception.reason, "desktop_screen_hold")
@@ -743,8 +743,8 @@ class TestAuthorityGate(unittest.TestCase):
         # A deterministic client rejection means the engine cannot
         # judge that chunk - coverage hole -> HOLD, never fail-open.
         EngineStubHandler.reject_pattern = "REJECTME"
-        from hermes_state_runtime import RuntimeStoreError
-        with self.assertRaises(RuntimeStoreError) as raised:
+        from persistence.core.errors import AuthorityRefusal
+        with self.assertRaises(AuthorityRefusal) as raised:
             self._run({"text": "REJECTME harmless"})
         self.assertEqual(raised.exception.reason, "desktop_screen_hold")
 
@@ -759,8 +759,8 @@ class TestAuthorityGate(unittest.TestCase):
                   + "ZYXWV")
         self.assertEqual(len(marker), 400)
         EngineStubHandler.block_pattern = marker
-        from hermes_state_runtime import RuntimeStoreError
-        with self.assertRaises(RuntimeStoreError) as raised:
+        from persistence.core.errors import AuthorityRefusal
+        with self.assertRaises(AuthorityRefusal) as raised:
             self._run({"text": "B" * 31700 + marker + "B" * 2000})
         self.assertEqual(raised.exception.reason, "desktop_screen_hold")
 
@@ -800,6 +800,10 @@ class TestAuthorityWiring(unittest.TestCase):
             def _require_admission_open(self, queue_only=False):
                 return None
 
+            def gate_refusal(self, check=None, *, queue_only=False):
+                # Upstream's _submit passes the authority's gate into store.admissions.admit.
+                return None
+
             def _admission_gate(self, authorize_write, queue_only=False):
                 return None
 
@@ -821,15 +825,32 @@ class TestAuthorityWiring(unittest.TestCase):
         async def fake_tracked_write(self_, admit, then=None, after=None, ordered=True):
             return admit()
 
-        def fake_admit(*args, **kwargs):
-            calls["admit"] += 1
-            return {"admission_id": "adm-9"}
+        @dataclass
+        class _AdmissionRecord:
+            admission_id: str = "adm-9"
+            principal_id: str = "owner-1"
+            target_session_id: str = "s1"
+            request_id: str = "r1"
+            queued_owner_epoch: int = 0
 
-        real_admit = session_authority.admit_session_input
+        class _Admissions:
+            def admit(self, **kwargs):
+                calls["admit"] += 1
+                return _AdmissionRecord(), True
+
+            def find(self, **kwargs):
+                return None
+
+        class _Store:
+            admissions = _Admissions()
+
         import gateway.session_runtime_workers as workers
         real_write = workers.tracked_write
-        session_authority.admit_session_input = fake_admit
+        real_persistence = getattr(authority, "persistence", None)
         workers.tracked_write = fake_tracked_write
+        authority.persistence = _Store()  # upstream: the durable admission seam is the store's
+        if not hasattr(authority, "epoch"):
+            authority.epoch = 1
         try:
             try:
                 self.loop = asyncio.new_event_loop()
@@ -841,8 +862,9 @@ class TestAuthorityWiring(unittest.TestCase):
             finally:
                 self.loop.close()
         finally:
-            session_authority.admit_session_input = real_admit
             workers.tracked_write = real_write
+            if real_persistence is not None:
+                authority.persistence = real_persistence
 
     def setUp(self):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), EngineStubHandler)

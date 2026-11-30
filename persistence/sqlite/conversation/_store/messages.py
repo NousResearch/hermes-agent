@@ -1706,7 +1706,10 @@ def get_resume_conversations(holder: StoreHolder, session_id: str) -> tuple[list
     # never LLM input: a resuming surface that fed it to the agent would count it in the history
     # and send a prefix the previous process never sent.
     model_history = _rows_to_conversation(holder,
-        [r for r in rows if r["session_id"] == session_id and r["active"] and r["role"] != "session_meta"],
+        [r for r in rows if r["session_id"] == session_id and r["active"] and r["role"] != "session_meta"
+         # W1 desktop intake screen: a HELD row (the turn never ran) never
+         # feeds the resumed model context; the display projection keeps it.
+         and r["display_kind"] != HELD_ROW_DISPLAY_KIND],
         session_id=session_id,
         include_ancestors=False, repair_alternation=True, include_row_ids=True, include_summary_markers=True)
     display_history = _rows_to_conversation(holder,

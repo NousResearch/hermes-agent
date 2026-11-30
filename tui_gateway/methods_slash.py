@@ -43,7 +43,7 @@ def _format_live_review_output(sid: str, session: Optional[dict], arg: str) -> s
     # class as /refine. Screen FIRST, before any other work; slash replies
     # are text, so a hold returns the notice as the reply.
     if arg and arg.strip():
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence.core.errors import AuthorityRefusal
         from gateway.desktop_screen import side_agent_gate
         try:
             side_agent_gate(
@@ -52,7 +52,7 @@ def _format_live_review_output(sid: str, session: Optional[dict], arg: str) -> s
                     or session.get("session_key") or ""),
                 [arg], "desktop-side-review",
                 agent=session.get("agent"))
-        except RuntimeStoreError as exc:
+        except AuthorityRefusal as exc:
             return getattr(exc, "wire_message", None) or str(exc)
     if _session_uses_compute_host(session):
         return "/review runs on the local agent only for now — this session's agent lives on a remote compute host."
@@ -98,7 +98,7 @@ def _format_live_refine_output(sid: str, session: Optional[dict], arg: str) -> s
     # the parent session's scope before anything spawns. Slash replies are
     # text, so a hold returns the notice as the reply.
     if arg.strip():
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence.core.errors import AuthorityRefusal
         from gateway.desktop_screen import side_agent_gate
         try:
             side_agent_gate(
@@ -107,7 +107,7 @@ def _format_live_refine_output(sid: str, session: Optional[dict], arg: str) -> s
                     or session.get("session_key") or ""),
                 [arg], "desktop-side-refine",
                 agent=session.get("agent"))
-        except RuntimeStoreError as exc:
+        except AuthorityRefusal as exc:
             return getattr(exc, "wire_message", None) or str(exc)
     if _session_uses_compute_host(session):
         command = "/refine" + (f" {arg}" if arg.strip() else "")

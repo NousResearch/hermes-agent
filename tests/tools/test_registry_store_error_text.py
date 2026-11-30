@@ -1,5 +1,5 @@
 """A tool whose handler raises a storage error reports it under the class of the SQLite error the store raised, and a
-store refusal under main's ``RuntimeStoreError``."""
+store refusal under main's ``AuthorityRefusal``."""
 import json
 import sqlite3
 
@@ -32,4 +32,4 @@ def test_dispatch_names_a_store_refusal_runtime_store_error():
         "name": "refusing_tool", "description": "A refusing tool", "parameters": {"type": "object", "properties": {}}})
 
     error = json.loads(reg.dispatch("refusing_tool", {}))["error"]
-    assert "Tool execution failed: RuntimeStoreError: session_busy" in error
+    assert "Tool execution failed: AuthorityRefusal: session_busy" in error

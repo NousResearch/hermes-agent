@@ -47,4 +47,4 @@ def test_local_client_sees_the_raised_cause_and_chat_keeps_the_apology():
 def test_a_storage_refusal_keeps_its_published_class_name_for_a_local_client():
     from persistence.core.errors import AuthorityRefusal
 
-    assert _committed_error(Platform.LOCAL, AuthorityRefusal("session_busy")) == "RuntimeStoreError: session_busy"
+    assert _committed_error(Platform.LOCAL, AuthorityRefusal("session_busy")) == "AuthorityRefusal: session_busy"

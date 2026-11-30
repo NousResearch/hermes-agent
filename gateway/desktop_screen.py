@@ -34,7 +34,7 @@ Verdicts (identical semantics to Phase 2):
 
 - ``allow``      -> proceeds (outcome ``accepted`` reported)
 - ``review``     -> proceeds, logged (outcome ``escalated``)
-- ``block``      -> HELD: a RuntimeStoreError refusal (reason
+- ``block``      -> HELD: a AuthorityRefusal refusal (reason
                     ``desktop_screen_hold``, visible hold notice as the
                     wire message) with outcome ``escalated``.
                     The sender IS the local owner, so the refused
@@ -98,7 +98,7 @@ from pathlib import Path
 
 logger = logging.getLogger("hermes.gateway.desktop_screen")
 
-from hermes_state_runtime import RuntimeStoreError
+from persistence.core.errors import AuthorityRefusal
 
 MAX_TEXT_CHARS = 32000  # per-chunk chars (engine rejects > 64*1024 chars)
 _SEAM_OVERLAP = 1024    # carry-over; payloads up to ~1 KB cannot hide in a seam
@@ -397,7 +397,7 @@ async def authority_gate(authority, subject, session_id, payload, *,
       review N1), holding on the first block verdict.
 
     No-raise on its own bookkeeping; a block verdict raises the
-    control-plane refusal (a RuntimeStoreError with reason
+    control-plane refusal (a AuthorityRefusal with reason
     ``desktop_screen_hold`` and the visible hold notice as its wire
     message) so ANY client surface - desktop app, TUI, web server -
     shows the hold.
@@ -421,7 +421,7 @@ async def authority_gate(authority, subject, session_id, payload, *,
                                          deadline=deadline)
             if held:
                 raise hold_error(reasons)
-    except RuntimeStoreError as exc:
+    except AuthorityRefusal as exc:
         if getattr(exc, "reason", "") == "desktop_screen_hold":
             raise  # the hold IS the verdict - never degrade it to proceed
         logger.warning("desktop_screen: authority gate degraded to "
@@ -731,15 +731,15 @@ async def _screen_inner(subject: str, session_id: str, text: str,
 
 
 def hold_error(reasons) -> Exception:
-    """The control-plane refusal for a held submit: a RuntimeStoreError
+    """The control-plane refusal for a held submit: a AuthorityRefusal
     subclass whose wire message is the owner-visible hold notice (the
     dispatcher's error frame carries ``wire_message``; the frame's data
     block is the fixed refusal shape and does NOT carry the tier
     reasons - the reasons live in the screen log), so the desktop
     client shows why the message was not delivered."""
-    from hermes_state_runtime import RuntimeStoreError
+    from persistence.core.errors import AuthorityRefusal
 
-    class _Hold(RuntimeStoreError):
+    class _Hold(AuthorityRefusal):
         wire_code = 4001
 
         def __init__(self, tier_reasons):
@@ -1004,7 +1004,7 @@ def api_turn_gate(authority, session_id, payload) -> None:
     """Screen one API-turn admission BEFORE ``admit_session_input``
     writes it. Same engine, chunking, budget, tiers, logging and
     outcome reporting as the other seams; raises the control-plane
-    hold (RuntimeStoreError reason ``desktop_screen_hold``) on a block
+    hold (AuthorityRefusal reason ``desktop_screen_hold``) on a block
     verdict so the HTTP surface returns the admission refusal.
 
     Door-local scope (cycle 1g, round-1d F1): ``admit_api_steps`` only
@@ -1035,7 +1035,7 @@ def api_turn_gate(authority, session_id, payload) -> None:
         if not held:
             return
         raise hold_error(reasons)
-    except RuntimeStoreError:
+    except AuthorityRefusal:
         raise
     except Exception:
         logger.warning("desktop_screen: api turn gate failed; proceeding",
@@ -1184,7 +1184,7 @@ def side_agent_gate(authority, session_id, text, subject: str = "desktop-side",
     viewer-text fields (review 1h-M1: preview.restart carries url + cwd +
     console context; screening only the URL let the other two reach the
     model prompt). Same engine/budget/tiers/logging as every seam; raises
-    RuntimeStoreError ``desktop_screen_hold`` on a block verdict. NEVER
+    AuthorityRefusal ``desktop_screen_hold`` on a block verdict. NEVER
     raises otherwise; every skip writes a reason-only record. Scope: the
     PARENT session's stored source - default-DB row, then the parent
     agent's own store handle (``agent._session_db``, the tui turn gate's
@@ -1227,7 +1227,7 @@ def side_agent_gate(authority, session_id, text, subject: str = "desktop-side",
         if not held:
             return
         raise hold_error(reasons)
-    except RuntimeStoreError:
+    except AuthorityRefusal:
         raise
     except Exception:
         logger.warning("desktop_screen: side-agent gate failed; proceeding",
@@ -1273,12 +1273,12 @@ def side_agent_gate_notice(authority, session_id, texts, subject: str,
     the cold-refine path reply with text, so the refusal is the notice
     itself (review 1h-r3 F2: the gateway WS /review and /refine carried
     the focus ungated - same class as the tui formatters)."""
-    from hermes_state_runtime import RuntimeStoreError
+    from persistence.core.errors import AuthorityRefusal
 
     try:
         side_agent_gate(authority, session_id, texts, subject, agent=agent)
         return None
-    except RuntimeStoreError as exc:
+    except AuthorityRefusal as exc:
         return getattr(exc, "wire_message", None) or str(exc)
 
 

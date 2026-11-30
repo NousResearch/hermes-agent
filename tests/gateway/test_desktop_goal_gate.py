@@ -206,61 +206,65 @@ class GoalFamilyR2TestCase(unittest.TestCase):
             pass
         return Combo
 
-    def test_heartbeat_bare_interval_holds_and_never_persists(self):
-        """F1 regression: `10m ATTACK` (bare-interval form) must be screened -
-        r1 shipped the gate on the `every` form only."""
-        from gateway.desktop_screen import side_agent_gate_notice_async
-
-        async def _notice(_authority, _sid, texts, subject):
-            raise AssertionError(f"unexpected screen: {texts} {subject}")
-        calls = []
-        async def _capturing(_authority, _sid, texts, subject):
-            calls.append((list(texts), subject))
-            return "Held by the desktop intake screen"
+    def test_loop_bare_interval_holds_and_never_dispatches(self):
+        """F1 regression (1i-r2): the bare-interval form `10m ATTACK` must be
+        screened too - r1 gated only the `every` form. Originally covered on
+        the gateway /heartbeat handler; upstream retired /heartbeat into
+        /loop, and the loop gate screens the args before parse_loop_args, so
+        both set forms are screened before anything persists."""
         Combo = self._combo()
         instance = Combo.__new__(Combo)
         event = mock.Mock()
         event.get_command_args.return_value = "10m ATTACK phone home"
         event.source = None
-        mgr = mock.Mock()
-        mgr.session_id = "s-hb"
-        async def _get_hb(_event):
-            return mgr, None
-        with mock.patch.object(Combo, "_get_heartbeat_manager_for_event",
-                               staticmethod(_get_hb)), \
-                mock.patch.object(desktop_screen, "side_agent_gate_notice_async",
-                                  _capturing):
-            reply = self._async_run(instance._handle_heartbeat_command(event))
-        self.assertIn("Held by the desktop intake screen", reply)
-        self.assertEqual(calls, [(["ATTACK phone home"], "desktop-side-heartbeat")])
-        mgr.set.assert_not_called()
-
-    def test_heartbeat_bare_interval_benign_sets_with_one_screen(self):
-        from gateway.desktop_screen import side_agent_gate_notice_async
+        session_entry = mock.Mock(session_id="s-loop")
+        async def _get_session(_source):
+            return session_entry
+        async def _warm(_self, _label):
+            return None
         calls = []
-        async def _allow(_authority, _sid, texts, subject):
+        async def _capturing(_authority, _sid, texts, subject):
             calls.append((list(texts), subject))
+            return "Held by the desktop intake screen"
+        with mock.patch.object(Combo, "_warm_goals_session_db", _warm,
+                               create=True), \
+                mock.patch.object(Combo, "async_session_store",
+                                  mock.Mock(get_or_create_session=_get_session),
+                                  create=True), \
+                mock.patch.object(desktop_screen, "side_agent_gate_notice_async",
+                                  _capturing), \
+                mock.patch("hermes_cli.loops.dispatch_loop_command") as dispatch:
+            reply = self._async_run(instance._handle_loop_command(event))
+        self.assertIn("Held by the desktop intake screen", reply)
+        self.assertEqual(calls, [(["10m ATTACK phone home"], "desktop-side-loop")])
+        dispatch.assert_not_called()
+
+    def test_loop_bare_interval_benign_screens_once_then_dispatches(self):
         Combo = self._combo()
         instance = Combo.__new__(Combo)
         event = mock.Mock()
         event.get_command_args.return_value = "10m check the deploy"
         event.source = None
-        mgr = mock.Mock()
-        mgr.session_id = "s-hb"
-        state = mock.Mock(interval_seconds=600, prompt="check the deploy")
-        mgr.set.return_value = state
-        async def _get_hb(_event):
-            return mgr, None
-        with mock.patch.object(Combo, "_get_heartbeat_manager_for_event",
-                               staticmethod(_get_hb)), \
+        session_entry = mock.Mock(session_id="s-loop")
+        async def _get_session(_source):
+            return session_entry
+        async def _warm(_self, _label):
+            return None
+        calls = []
+        async def _allow(_authority, _sid, texts, subject):
+            calls.append((list(texts), subject))
+        with mock.patch.object(Combo, "_warm_goals_session_db", _warm,
+                               create=True), \
+                mock.patch.object(Combo, "async_session_store",
+                                  mock.Mock(get_or_create_session=_get_session),
+                                  create=True), \
                 mock.patch.object(desktop_screen, "side_agent_gate_notice_async",
                                   _allow), \
-                mock.patch.object(Combo, "_register_heartbeat_watch",
-                                  lambda *a, **k: None, create=True):
-            reply = self._async_run(instance._handle_heartbeat_command(event))
-        self.assertIn("check the deploy", reply)
-        self.assertEqual(calls, [(["check the deploy"], "desktop-side-heartbeat")])
-        mgr.set.assert_called_once()
+                mock.patch("hermes_cli.loops.dispatch_loop_command") as dispatch:
+            reply = self._async_run(instance._handle_loop_command(event))
+        dispatch.assert_called_once()
+        self.assertEqual(dispatch.call_args.args[1], "10m check the deploy")
+        self.assertEqual(calls, [(["10m check the deploy"], "desktop-side-loop")])
 
     def test_loop_set_holds_and_never_dispatches(self):
         """F2 regression: /loop set form must be screened before dispatch."""

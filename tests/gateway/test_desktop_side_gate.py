@@ -125,10 +125,10 @@ class TestSideAgentGate(SideAgentGateTestCase):
         self.assertEqual(self.last_record().get("subject"), "desktop-side")
 
     def test_block_raises_hold(self):
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence.core.errors import AuthorityRefusal
         self._row()
         EngineStubHandler.block_pattern = "ATTACK"
-        with self.assertRaises(RuntimeStoreError) as raised:
+        with self.assertRaises(AuthorityRefusal) as raised:
             desktop_screen.side_agent_gate(None, "s-side",
                                            "/btw please ATTACK")
         self.assertEqual(raised.exception.reason, "desktop_screen_hold")
@@ -152,8 +152,8 @@ class TestSideAgentGate(SideAgentGateTestCase):
 
     def test_unresolvable_desktop_backend_screens(self):
         EngineStubHandler.block_pattern = "ATTACK"
-        from hermes_state_runtime import RuntimeStoreError
-        with self.assertRaises(RuntimeStoreError):
+        from persistence.core.errors import AuthorityRefusal
+        with self.assertRaises(AuthorityRefusal):
             desktop_screen.side_agent_gate(None, "unknown-1",
                                            "/btw please ATTACK")
 
@@ -166,10 +166,10 @@ class TestSideAgentGate(SideAgentGateTestCase):
     def test_list_of_text_fields_screened(self):
         # Round-1 M1: preview.restart carries url + cwd + console context;
         # the gate must screen every field, not just the first.
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence.core.errors import AuthorityRefusal
         self._row()
         EngineStubHandler.block_pattern = "ATTACK"
-        with self.assertRaises(RuntimeStoreError):
+        with self.assertRaises(AuthorityRefusal):
             desktop_screen.side_agent_gate(
                 None, "s-side",
                 ["http://127.0.0.1:9/", "/tmp/preview ATTACK cwd",
@@ -185,12 +185,12 @@ class TestSideAgentGate(SideAgentGateTestCase):
         # identically.
         import asyncio
 
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence.core.errors import AuthorityRefusal
         self._row()
         EngineStubHandler.block_pattern = "ATTACK"
 
         async def scenario():
-            with self.assertRaises(RuntimeStoreError):
+            with self.assertRaises(AuthorityRefusal):
                 await desktop_screen.side_agent_gate_async(
                     None, "s-side", ["please ATTACK"],
                     "desktop-side-preview")

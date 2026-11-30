@@ -43,7 +43,7 @@ export const koOverrides = {
       allApps: '모든 앱',
       receiptConnected: apps => `연결됨: ${apps}`,
       receiptNone: '새로 연결된 앱 없음',
-      receiptTimedOut: '5분이 지나 닫힘',
+      receiptTimedOut: '10분이 지나 닫힘',
       finishInBrowser: '브라우저에서 마무리하세요',
       signInFailed: '연결하지 못했습니다. 클릭해 재시도하세요'
     }
@@ -1186,7 +1186,7 @@ export const koOverrides = {
       advancedOutput: '출력 한도',
       advancedDelegation: '서브에이전트',
       advancedDesktop: '데스크톱과 시작',
-      gatewayConnection: '이 창',
+      gatewayConnection: '기본 게이트웨이',
       gatewayDevices: '저장된 연결',
       gatewayManagedUpdates: '원격 업데이트',
       gatewayManagedUpdatesUnavailable: '원격 업데이트에는 관리형 SSH 업데이트를 지원하는 데스크톱 버전이 필요합니다.',
@@ -2167,7 +2167,7 @@ export const koOverrides = {
       title: '등록된 게이트웨이',
       intro: '이 기기와, 원격·SSH·클라우드 연결로 닿을 수 있는 모든 Hermes 게이트웨이를 관리합니다.',
       stagedNote:
-        '게이트웨이 전환은 세션에서 합니다. 프로필, 대화, 메시징, 예약 작업은 각자의 게이트웨이에 남고, 다른 게이트웨이의 작업은 계속 실행됩니다.',
+        '모든 게이트웨이는 연결이 유지됩니다. 프로필, 대화, 메시징, 예약 작업은 각자의 게이트웨이에 남으며, 세션에서 한꺼번에 모아 볼 수 있습니다.',
       launchModeTitle: '시작할 때 마지막으로 쓴 게이트웨이의 세션으로 돌아가기',
       launchModeDesc: '끄면 세션이 기본 게이트웨이에서 열립니다.',
       searchPlaceholder: '게이트웨이 검색…',
@@ -2249,7 +2249,7 @@ export const koOverrides = {
       unavailableDesc: '연결 설정은 Hermes Desktop이 실행 중인 컴퓨터의 앱에서만 변경할 수 있습니다.',
       webappHostTitle: 'Hermes 호스트',
       webappHostDesc:
-        '웹앱은 항상 자신을 제공하는 Hermes 호스트를 씁니다. 게이트웨이 전환, Hermes Cloud 로그인, 저장된 연결 관리는 Hermes Desktop 앱에서 하세요.',
+        '웹앱은 항상 자신을 제공하는 Hermes 호스트에서 실행됩니다. 아래 저장된 연결은 이 기기의 목록이며 Hermes Desktop 앱과 공유됩니다. 다른 게이트웨이는 이 호스트를 거쳐 연결됩니다.',
       webAccess: {
         title: '웹 접근',
         intro:
@@ -3288,15 +3288,15 @@ export const koOverrides = {
       browserRealProfile: {
         label: '내 실제 브라우저 프로필 사용',
         description:
-          '기본 브라우저의 로그인과 쿠키를 에이전트가 사용할 관리형 스냅샷으로 복사합니다. 실제 사용 중인 프로필을 직접 여는 일은 없습니다. 새 세션에 적용됩니다.',
+          '기본 브라우저의 로그인과 쿠키를 에이전트가 사용할 관리형 스냅샷으로 복사하고, 앱 내 브라우저 탭에도 같은 로그인을 적용합니다. 실제 사용 중인 프로필을 직접 여는 일은 없습니다. 새 세션에 적용됩니다.',
         enabledTitle: '실제 프로필 브라우징 켜짐',
         enabledMessage: '새 세션은 기본 브라우저 프로필의 스냅샷으로 탐색합니다.',
         disabledTitle: '실제 프로필 브라우징 꺼짐',
-        disabledMessage: '프로필 스냅샷이 삭제되고, 새 세션은 깨끗한 브라우저를 씁니다.',
+        disabledMessage: '프로필 스냅샷이 삭제되고 앱 내 브라우저에서 로그아웃되며, 새 세션은 깨끗한 브라우저를 씁니다.',
         failedSave: '실제 프로필 설정을 저장하지 못했습니다',
         prompt: {
           title: '사이트에 로그인된 상태 유지',
-          body: 'Hermes가 기본 브라우저 프로필의 스냅샷으로 탐색하게 하면, 사이트가 이미 로그인된 상태로 열립니다.',
+          body: 'Hermes가 기본 브라우저 프로필의 스냅샷으로 탐색하게 하면, 에이전트와 앱 내 브라우저 탭 모두에서 사이트가 이미 로그인된 상태로 열립니다.',
           bulletSnapshot: '쿠키와 로그인 정보가 관리형 스냅샷으로 복사됩니다.',
           bulletLiveProfile: '실제 사용 중인 브라우저 프로필을 직접 여는 일은 없습니다.',
           bulletLocal: '이 컴퓨터 밖으로 나가는 것은 없습니다.',
@@ -3692,9 +3692,9 @@ export const koOverrides = {
     resetToMine: '내 맵으로 돌아가기'
   },
   gatewayGroupOpen: {
-    opening: '게이트웨이 그룹을 여는 중…',
+    opening: '그룹 채팅을 여는 중…',
     lookupFailed: '게이트웨이에서 이 그룹을 찾지 못했습니다. 재시도하세요.',
-    missing: '이 게이트웨이 그룹은 더 이상 존재하지 않습니다.'
+    missing: '이 그룹 채팅은 더 이상 존재하지 않습니다.'
   },
   agents: {
     extendedTranscript: '전체 기록',
@@ -3889,7 +3889,7 @@ export const koOverrides = {
       backup: '백업 생성',
       backupDesc: '설정, 메모리, 스킬, 세션을 압축합니다',
       debugShare: '디버그 공유',
-      debugShareDesc: '민감 정보를 가린 보고서와 로그를 올리고 공유 링크를 받습니다(6시간 뒤 자동 삭제)',
+      debugShareDesc: '요약(버전, 설정 키, 오류 횟수. 로그 본문 제외)을 올리고 공유 링크를 받습니다(6시간 뒤 자동 삭제)',
       debugShareRunning: '디버그 보고서를 올리는 중...',
       debugShareLinks: '공유 링크',
       debugShareFailed: '디버그 공유 실패',
@@ -4279,11 +4279,11 @@ export const koOverrides = {
       gateway: gateway => `${gateway}의 프로필`,
       gatewayUnreachable: gateway => `${gateway} · 연결 불가`,
       onGateway: (name, gateway) => `${name} · ${gateway}`,
-      switchTo: (name, gateway) => `${gateway}의 ${name}(으)로 전환`,
+      switchTo: (name, gateway) => `${gateway}에서 ${name} 열기`,
       deleteOn: gateway => ` (${gateway})`,
       localDevice: '이 기기(로컬 백엔드 — Hermes가 없으면 설치하고, 있으면 새 세션을 엽니다)',
 
-      installDeviceTitle: '이 기기로 전환할까요?',
+      installDeviceTitle: '이 기기에 Hermes를 설치할까요?',
       installDeviceDesc: 'Hermes를 이 컴퓨터에 설치한 뒤 새 세션을 엽니다. 확인하기 전에는 아무것도 설치하지 않습니다.',
       installDeviceConfirm: '로컬에 설치',
       connectExistingInstead: '기존 연결 사용'
@@ -4993,7 +4993,7 @@ export const koOverrides = {
 
       '/platform': '문제가 생긴 게이트웨이 플랫폼을 일시 중지, 재개, 목록 보기',
       '/version': 'Hermes Agent 버전 보기',
-      '/debug': '디버그 보고서(시스템 정보 + 로그)를 올리고 공유 링크 받기',
+      '/debug': '디버그 보고서(버전, 설정 키, 오류 횟수. 로그 본문 제외). 개인정보 안내를 보여 주며, /debug upload로 링크를 공유합니다',
       '/model': '이 세션의 모델 전환'
     },
     hotkeyDescs: {
@@ -6231,7 +6231,7 @@ export const koOverrides = {
         billing: '크레딧 소진',
         disk: '디스크 가득 참',
         endpoint: '모델 서버에 닿지 못함',
-        gateway: 'Hermes에 문제가 발생했습니다',
+        gateway: '메시지를 보내지 못했습니다',
         generic: 'Hermes가 답변을 마치지 못했습니다',
         provider: 'AI 서비스가 오류를 반환했습니다',
         runtime: 'Hermes에 문제가 발생했습니다',
@@ -6252,22 +6252,20 @@ export const koOverrides = {
       },
       errorCodes: {
         auth: {
-          title: provider => `${provider}이(가) 로그인을 거부했습니다`,
-          body: () =>
-            '저장된 자격 증명이 받아들여지지 않았습니다. 설정에서 고치거나 공급자를 바꾼 뒤 메시지를 다시 보내세요.'
+          title: provider => `${provider}에서 API 키를 거부했습니다`,
+          body: () => '저장된 키가 유효하지 않거나 취소되었습니다. 키를 갱신한 뒤 메시지를 다시 보내세요.'
         },
         auth_permanent: {
-          title: provider => `${provider}이(가) 로그인을 거부했습니다`,
-          body: () =>
-            '저장된 자격 증명이 유효하지 않거나 취소되었습니다. 갱신하거나 공급자를 바꾼 뒤 메시지를 다시 보내세요.'
+          title: provider => `${provider}에서 API 키를 거부했습니다`,
+          body: () => '저장된 키가 유효하지 않거나 취소되었습니다. 키를 갱신한 뒤 메시지를 다시 보내세요.'
         },
         billing: {
           title: provider => `${provider}의 크레딧이 소진되었습니다`,
-          body: provider => `${provider} 계정에 남은 크레딧이 없습니다. 충전하거나 공급자를 바꾼 뒤 다시 보내세요.`
+          body: provider => `${provider}에서 유료 모델을 계속 쓰려면 크레딧을 추가하세요.`
         },
         rate_limit: {
           title: provider => `${provider} 서비스가 지금 바쁩니다`,
-          body: provider => `${provider}이(가) 지금 요청을 제한하고 있습니다. 1분 정도 기다린 뒤 재시도하세요.`
+          body: provider => `${provider}의 요청 한도에 도달했습니다. 잠시 기다린 뒤 재시도하세요.`
         },
         upstream_rate_limit: {
           title: (_provider, model) => `${model || '이 모델'}에 지금 요청이 몰려 있습니다`,
@@ -6276,34 +6274,31 @@ export const koOverrides = {
         },
         overloaded: {
           title: provider => `${provider} 서비스에 부하가 걸렸습니다`,
-          body: provider => `${provider}에 지금 문제가 있습니다. 잠시 후 재시도하거나 공급자를 바꾸세요.`
+          body: provider => `${provider} 서비스에 부하가 커서 이 요청을 받지 못했습니다. 잠시 후 재시도하세요.`
         },
         server_error: {
           title: provider => `${provider} 서비스에 문제가 있습니다`,
-          body: provider => `${provider}이(가) 서버 오류를 반환했습니다. 잠시 후 재시도하거나 공급자를 바꾸세요.`
+          body: provider => `${provider}에서 서버 오류가 반환되었습니다. 잠시 후 재시도하세요.`
         },
         timeout: {
           title: provider => `${provider}에 연결할 수 없습니다`,
-          body: provider =>
-            `${provider}에 닿지 못했거나 제때 응답이 오지 않았습니다. 인터넷 연결을 확인한 뒤 재시도하세요.`
+          body: provider => `Hermes가 ${provider}에 연결하지 못했습니다. 연결 상태를 확인한 뒤 재시도하세요.`
         },
         stream_drop: {
           title: '답변이 중간에 끊겼습니다',
           body: '답변이 끝나기 전에 연결이 끊겼습니다. 재시도해 보내세요.'
         },
         no_reply: {
-          title: '답변이 끝나지 않았습니다',
-          body: 'Hermes가 답변 없이 이 턴을 끝냈습니다. 재시도해 다시 보내세요.'
+          title: '답변이 도착하지 않았습니다',
+          body: 'Hermes는 이 턴을 마쳤지만 답변이 이 창에 전달되지 않았습니다. 재시도해 다시 보내세요.'
         },
         upstream_blocked: {
           title: provider => `${provider}에서 이 요청을 차단했습니다`,
-          body: provider =>
-            `${provider} 앞단의 방화벽이나 CDN이 요청을 모델에 닿기 전에 차단했습니다 — 키 자체는 문제없을 가능성이 큽니다. 설정에서 공급자의 extra_headers로 User-Agent 헤더를 지정하거나 공급자를 바꾼 뒤 메시지를 다시 보내세요.`
+          body: provider => `${provider} 앞단의 방화벽이 요청을 모델에 닿기 전에 거부했습니다. 공급자를 바꾸거나 사용자 지정 User-Agent를 설정하세요.`
         },
         ssl_cert_verification: {
           title: provider => `${provider} 연결을 확인할 수 없습니다`,
-          body: provider =>
-            `Hermes가 ${provider} 보안 연결을 검증하지 못했습니다. 네트워크나 프록시 설정을 확인하거나 공급자를 바꾼 뒤 메시지를 다시 보내세요.`
+          body: provider => `프록시 또는 오래된 인증서 저장소가 ${provider}의 보안 연결을 막았습니다. 설정 가이드에서 해결 방법을 확인하세요.`
         },
         context_overflow: {
           title: '이 대화가 너무 깁니다',
@@ -6327,12 +6322,11 @@ export const koOverrides = {
         },
         content_policy_blocked: {
           title: provider => `${provider}에서 이 메시지를 거절했습니다`,
-          body: provider => `${provider}이(가) 이 메시지에 답하지 않았습니다. 내용을 수정한 뒤 다시 보내세요.`
+          body: provider => `${provider}의 안전 필터가 거부했습니다. 메시지를 수정한 뒤 다시 보내세요.`
         },
         format_error: {
           title: provider => `${provider}에서 이 요청을 거부했습니다`,
-          body: provider =>
-            `${provider}이(가) 이 요청의 구성 방식을 받아들이지 않았습니다. 공급자를 바꾸거나, 확인할 수 있도록 진단 정보를 보내세요.`
+          body: provider => `${provider}에서 이 대화의 구조를 받아들이지 못했습니다. 공급자를 바꾸거나, 계속되면 새 대화를 시작하세요.`
         },
         truncated: {
           title: '답변이 도중에 잘렸습니다',
@@ -6340,16 +6334,16 @@ export const koOverrides = {
             `${model || '모델'}의 답변이 끝나기 전에 멈췄습니다. 계속하면 멈춘 곳부터 이어갑니다.`
         },
         invalid_response: {
-          title: 'AI 서비스가 읽을 수 없는 답변을 보냈습니다',
-          body: provider => `${provider}이(가) Hermes가 읽을 수 없는 내용을 반환했습니다. 잠시 후 재시도하세요.`
+          title: '답변을 읽을 수 없습니다',
+          body: provider => `${provider}에서 비었거나 깨진 답변이 돌아왔습니다. 잠시 후 재시도하세요.`
         },
         empty_response: {
-          title: 'AI 서비스가 빈 답변을 보냈습니다',
+          title: '답변을 받지 못했습니다',
           body: provider => `${provider}이(가) 이 메시지에 아무것도 반환하지 않았습니다. 잠시 후 재시도하세요.`
         },
         loop_error: {
-          title: 'Hermes가 루프에 빠졌습니다',
-          body: '답변이 같은 단계를 반복해 Hermes가 중단했습니다. 재시도하고, 또 발생하면 새 대화를 시작하세요.'
+          title: 'Hermes가 이 단계를 끝내지 못했습니다',
+          body: '답변을 처리하던 중 문제가 생겼습니다. 재시도하고, 또 발생하면 상세 정보에서 진단 정보를 보내세요.'
         },
         SESSION_OWNER_BUSY: {
           title: 'Hermes가 이 대화에서 작업 중입니다',
@@ -6373,38 +6367,38 @@ export const koOverrides = {
         },
         SESSION_NOT_OWNED: {
           title: '이 대화가 다른 곳에서 열려 있습니다',
-          body: '이 대화가 지금 다른 Hermes 창이나 터미널에서 열려 있습니다. 그쪽을 닫고 메시지를 다시 보내거나, 여기서 새 대화를 시작하세요.'
+          body: '이 대화는 다른 Hermes 창이나 터미널에서 열려 있습니다. 여기서 새 대화를 시작하거나, 그쪽을 먼저 닫으세요.'
         },
         disk_full: {
-          title: '디스크 가득 참',
-          body: '디스크가 가득 차 Hermes가 이 대화를 저장하지 못했습니다. 공간을 확보한 뒤 재시도하세요.'
+          title: '디스크가 가득 찼습니다',
+          body: 'Hermes가 이 대화를 저장하지 못했습니다. 공간을 확보한 뒤 재시도하세요.'
         },
         free_tier_disabled: {
-          title: '지금은 로그인 없이 Hermes를 쓸 수 없습니다',
+          title: '대화를 계속하려면 로그인하세요',
           body: '대화를 이어가려면 Nous 계정으로 로그인하세요. 무료입니다.'
         },
         free_tier_rate_limited: {
-          title: '로그인 없이 쓸 수 있는 한도를 모두 썼습니다',
+          title: '무료 사용량을 모두 썼습니다',
           body: '곧 초기화됩니다. Nous 계정으로 로그인하면 더 큰 한도를 쓸 수 있고, 무료입니다.'
         },
         free_tier_at_capacity: {
-          title: '지금 로그인 없이 쓰는 이용자가 아주 많습니다',
+          title: '무료 이용이 혼잡합니다',
           body: '로그인하면 대기 없이 바로 쓸 수 있고 무료입니다. 또는 잠시 후 재시도하세요.'
         },
         free_tier_model_not_free: {
-          title: '그 모델은 로그인 없이는 쓸 수 없습니다',
+          title: '이 모델은 로그인이 필요합니다',
           body: '지금은 Hermes가 무료 모델을 사용합니다. Nous 계정으로 로그인하면 더 많은 모델을 쓸 수 있고, 무료입니다.'
         },
         free_tier_route: {
-          title: '이 경로에서 무료 모델에 닿지 못했습니다',
+          title: '무료 모델에 연결할 수 없습니다',
           body: 'Nous 계정으로 로그인하세요. 무료입니다. 또는 NOUS_INFERENCE_BASE_URL 설정을 확인하세요.'
         },
         free_tier_outage: {
-          title: '지금 무료 모델의 응답에 문제가 있습니다',
+          title: '무료 모델에 문제가 있습니다',
           body: '1분 뒤에 메시지를 다시 보내보세요.'
         },
         free_tier_refused: {
-          title: '로그인 없이는 보낼 수 없었습니다',
+          title: '대화를 계속하려면 로그인하세요',
           body: 'Nous 계정 로그인은 무료입니다.'
         },
         usage_window: {
@@ -6430,13 +6424,13 @@ export const koOverrides = {
       errorAuthKinds: {
         api_key: {
           title: provider => `${provider}이(가) API 키를 거부했습니다`,
-          body: () => '저장된 키가 유효하지 않거나 취소되었습니다. 갱신한 뒤 재시도하세요.'
+          body: () => '저장된 키가 유효하지 않거나 취소되었습니다. 키를 갱신한 뒤 메시지를 다시 보내세요.'
         },
         oauth: {
-          title: provider => `${provider} 로그인이 만료되었습니다`
+          title: provider => `${provider}에 다시 로그인하세요`
         }
       },
-      errorDetails: '자세히',
+      errorDetails: '오류 상세 보기',
       errorGenericProvider: 'AI 서비스',
       errorToastTitle: 'Hermes가 답변을 마치지 못했습니다',
       errorRetry: '재시도',

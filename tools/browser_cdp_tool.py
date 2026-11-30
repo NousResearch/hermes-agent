@@ -14,7 +14,9 @@ import logging
 import traceback
 from typing import Any, Callable, Dict, Optional
 
+from agent.async_utils import safe_schedule_threadsafe
 from agent.redaction.cdp_path import redact_cdp_url
+from browser import supervisor as browser_supervisor
 from tools.registry import registry, tool_error
 
 logger = logging.getLogger(__name__)
@@ -391,12 +393,9 @@ def _browser_cdp_target_via_supervisor(task_id: str, target_id: Optional[str], m
     stateless attach flow (plain Chrome shares targets across connections, so statelessness
     keeps working there).
     """
-    try:
-        from browser.supervisor import SUPERVISOR_REGISTRY  # type: ignore[import-not-found]
-    except ImportError:  # pragma: no cover — defensive
-        return None
-
-    supervisor = SUPERVISOR_REGISTRY.get(task_id)
+    # Read off the module on each call, as the frame_id route's own import does, so both routes
+    # see the same registry when it is swapped.
+    supervisor = browser_supervisor.SUPERVISOR_REGISTRY.get(task_id)
     if supervisor is None:
         return None
 
@@ -411,7 +410,6 @@ def _browser_cdp_target_via_supervisor(task_id: str, target_id: Optional[str], m
         return None
 
     try:
-        from agent.async_utils import safe_schedule_threadsafe
         fut = safe_schedule_threadsafe(
             supervisor._cdp(method, params or {}, session_id=session_id, timeout=timeout), loop)  # type: ignore[attr-defined]
         if fut is None:

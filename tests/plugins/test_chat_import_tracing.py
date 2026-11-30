@@ -156,33 +156,33 @@ def test_a_convex_failure_is_tagged_convex_request_without_the_session_token(cli
     def failing(request: httpx.Request) -> httpx.Response:
         return httpx.Response(500, json={"status": "error", "errorMessage": "Server Error"})
 
-    real_sync = plugin.unitalk_source.sync_my_chats
+    real_fetch = plugin.unitalk_source.fetch_threads
 
-    async def sync(convex_url, token):
-        return await real_sync(convex_url, token, transport=httpx.MockTransport(failing))
+    async def fetch(convex_url, token):
+        return await real_fetch(convex_url, token, transport=httpx.MockTransport(failing))
 
-    monkeypatch.setattr(plugin, "get_env_value_prefer_dotenv", lambda name: "https://example.convex.cloud")
-    monkeypatch.setattr(plugin.unitalk_source, "sync_my_chats", sync)
+    monkeypatch.setattr(plugin, "_convex_url", lambda: "https://example.convex.cloud")
+    monkeypatch.setattr(plugin.unitalk_source, "fetch_threads", fetch)
     with caplog.at_level(logging.INFO, logger=LOGGER):
-        response = client.post(f"{PREFIX}/unitalk/sync", headers={"X-Unitalk-Session": SESSION_TOKEN})
+        response = client.post(f"{PREFIX}/unitalk/preview", json={"token": SESSION_TOKEN})
 
     body = response.json()
     assert response.status_code == 502
     assert body == {
-        "detail": "Unitalk chat sync failed",
+        "detail": "Unitalk chats could not be read",
         "step": "convex_request",
         "service": "convex",
         "requestId": body["requestId"],
     }
     [event] = _events(caplog)
-    assert event["route"] == f"POST {PREFIX}/unitalk/sync" and event["requestId"] == body["requestId"]
-    assert event["message"] == "Unitalk chat sync failed: status 500: Server Error"
+    assert event["route"] == f"POST {PREFIX}/unitalk/preview" and event["requestId"] == body["requestId"]
+    assert event["message"] == "Unitalk chats could not be read: chat:getThreads status 500: Server Error"
     assert SESSION_TOKEN not in caplog.text
 
 
 def test_a_missing_unitalk_session_is_a_warning(client, caplog):
     with caplog.at_level(logging.INFO, logger=LOGGER):
-        response = client.post(f"{PREFIX}/unitalk/sync")
+        response = client.post(f"{PREFIX}/unitalk/preview", json={})
 
     assert response.status_code == 401 and response.json()["step"] == "unitalk_session"
     [event] = _events(caplog)

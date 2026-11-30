@@ -1,7 +1,7 @@
 {
   "name": "chat-import",
   "label": "Chat Import",
-  "description": "Chat history import backend for the Settings import menu.",
+  "description": "Chat history import backend for the Chat import settings page.",
   "icon": "Upload",
   "version": "0.1.0",
   "tab": {

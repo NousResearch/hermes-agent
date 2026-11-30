@@ -242,3 +242,25 @@ def test_falls_back_to_the_conversations_filename():
 
     assert parsers.conversations_data_file(manifest)["filename"] == "Conversations-001.zip"
     assert parsers.conversations_data_file({"data_files": [{"filename": "m.zip", "category": "x"}]}) is None
+
+
+def test_unitalk_threads_keep_user_and_assistant_text_only():
+    threads = [
+        ({"id": "t1", "title": "", "_creationTime": 1710500000000.5}, [
+            {"_id": "a", "role": "system", "content": "rules"},
+            {"_id": "b", "role": "user", "content": "Plain content"},
+            {"_id": "c", "role": "assistant", "parts": [
+                {"type": "reasoning", "text": "hidden"}, {"type": "text", "text": "one"}, {"type": "text", "text": "two"}]},
+            {"_id": "d", "role": "assistant", "parts": [{"type": "tool-search", "output": {}}]},
+        ]),
+        ({"id": "t2", "title": "No text"}, [{"_id": "e", "role": "user", "parts": []}]),
+    ]
+
+    [conversation] = parsers.UnitalkParser().parse(threads)
+
+    assert conversation.id == "t1" and conversation.provider == "unitalk"
+    assert conversation.title == "Untitled" and conversation.created_at == 1710500000000.5
+    assert [(m.id, m.role, m.content) for m in conversation.messages] == [
+        ("b", "user", "Plain content"),
+        ("c", "assistant", "one\ntwo"),
+    ]

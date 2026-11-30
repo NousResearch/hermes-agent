@@ -271,68 +271,108 @@ def test_unknown_upload_and_job(client):
     assert client.post(f"{PREFIX}/jobs/missing/cancel").status_code == 404
 
 
-def test_unitalk_sync_requires_a_session(client):
-    assert client.post(f"{PREFIX}/unitalk/sync").status_code == 401
+UNITALK_THREADS = [
+    {"id": "thread-1", "title": "Plans", "createdAt": 1710500000000},
+    {"id": "thread-2", "title": "Empty", "createdAt": 1710600000000},
+]
+UNITALK_MESSAGES = {
+    "thread-1": [
+        {"_id": "m1", "role": "user", "parts": [{"type": "text", "text": "Plan my week"}], "createdAt": 1710500000000},
+        {"_id": "m2", "role": "assistant", "createdAt": 1710500005000,
+         "parts": [{"type": "tool-webSearch", "output": {"hits": 3}}, {"type": "text", "text": "Here it is"}]},
+    ],
+    "thread-2": [],
+}
 
 
-def test_unitalk_sync_requires_the_convex_url(client, plugin, monkeypatch):
-    monkeypatch.setattr(plugin, "get_env_value_prefer_dotenv", lambda name: "")
+def _convex(calls, reply=None):
+    def handler(request):
+        body = json.loads(request.content)
+        calls.append((request.url.path, request.headers["authorization"], body))
+        if reply is not None:
+            return reply(request)
+        if body["path"] == "chat:getThreads":
+            return httpx.Response(200, json={"status": "success", "value": UNITALK_THREADS})
+        return httpx.Response(200, json={"status": "success", "value": UNITALK_MESSAGES[body["args"]["threadId"]]})
 
-    response = client.post(f"{PREFIX}/unitalk/sync", headers={"X-Unitalk-Session": "token"})
+    return httpx.MockTransport(handler)
+
+
+@pytest.fixture
+def unitalk(plugin, monkeypatch):
+    calls = []
+    real_fetch = plugin.unitalk_source.fetch_threads
+
+    async def fetch(convex_url, token):
+        return await real_fetch(convex_url, token, transport=_convex(calls))
+
+    monkeypatch.setattr(plugin.unitalk_source, "fetch_threads", fetch)
+    monkeypatch.setattr(plugin, "_convex_url", lambda: "https://example.convex.cloud")
+    return calls
+
+
+def test_unitalk_chats_are_read_from_convex_and_imported_locally(client, unitalk, tmp_path):
+    preview = client.post(f"{PREFIX}/unitalk/preview", json={"token": "convex-jwt"})
+
+    assert preview.status_code == 200
+    body = preview.json()
+    assert body["provider"] == "unitalk"
+    assert body["conversations"] == [{"id": "thread-1", "title": "Plans", "messages": 2}]
+    assert {(path, auth) for path, auth, _ in unitalk} == {("/api/query", "Bearer convex-jwt")}
+    assert [call[2]["path"] for call in unitalk] == ["chat:getThreads", "chat:getMessages", "chat:getMessages"]
+
+    job = _wait(client, client.post(f"{PREFIX}/import", json={"uploadId": body["uploadId"]}).json()["jobId"])
+
+    assert job["imported"] == ["thread-1"]
+    db = SessionDB(db_path=tmp_path / "state.db")
+    try:
+        session = db.get_session("thread-1")
+        assert session["source"] == "unitalk"
+        assert [m["content"] for m in db.get_messages("thread-1")] == ["Plan my week", "Here it is"]
+    finally:
+        db.close()
+
+
+def test_unitalk_preview_requires_a_session(client, unitalk):
+    response = client.post(f"{PREFIX}/unitalk/preview", json={"token": " "})
+
+    assert response.status_code == 401
+    assert unitalk == []
+
+
+def test_unitalk_preview_needs_the_convex_url_setting(client, plugin, monkeypatch):
+    monkeypatch.setattr(plugin, "_convex_url", lambda: "")
+
+    response = client.post(f"{PREFIX}/unitalk/preview", json={"token": "convex-jwt"})
 
     assert response.status_code == 503
+    assert response.json()["step"] == "unitalk_config"
 
 
-def test_unitalk_sync_forwards_the_session_to_convex(client, plugin, monkeypatch):
-    calls = []
-
-    async def fake_sync(convex_url, token):
-        calls.append((convex_url, token))
-        return {"success": True, "syncedThreads": 3, "errors": []}
-
-    monkeypatch.setattr(plugin, "get_env_value_prefer_dotenv", lambda name: "https://example.convex.cloud")
-    monkeypatch.setattr(plugin.unitalk_source, "sync_my_chats", fake_sync)
-
-    response = client.post(f"{PREFIX}/unitalk/sync", headers={"X-Unitalk-Session": "token"})
-
-    assert response.status_code == 200
-    assert response.json() == {"success": True, "syncedThreads": 3, "errors": []}
-    assert calls == [("https://example.convex.cloud", "token")]
-
-
-def _sync(plugin, handler):
-    transport = httpx.MockTransport(handler)
-    return asyncio.run(plugin.unitalk_source.sync_my_chats("https://example.convex.cloud/", "token", transport=transport))
-
-
-def test_sync_my_chats_calls_the_convex_action(plugin):
-    seen = {}
-
-    def handler(request):
-        seen["url"] = str(request.url)
-        seen["auth"] = request.headers["authorization"]
-        seen["body"] = json.loads(request.content)
-        return httpx.Response(200, json={"status": "success", "value": {"success": True, "syncedThreads": 1}})
-
-    assert _sync(plugin, handler) == {"success": True, "syncedThreads": 1}
-    assert seen == {
-        "url": "https://example.convex.cloud/api/action",
-        "auth": "Bearer token",
-        "body": {"path": "hermesChatSync:syncMyChatsToHermes", "args": {}, "format": "json"},
-    }
+def test_the_convex_url_comes_from_the_profile_plugin_settings(plugin, tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        "plugins:\n  entries:\n    chat-import:\n      settings:\n        convex_url: ' https://chats.convex.cloud '\n")
+    token = set_hermes_home_override(tmp_path)
+    try:
+        assert plugin._convex_url() == "https://chats.convex.cloud"
+    finally:
+        reset_hermes_home_override(token)
 
 
 @pytest.mark.parametrize(
     ("response", "status_code"),
     [
-        (httpx.Response(400, json={"status": "error", "errorMessage": "Uncaught Error: Unauthorized"}), 401),
+        (httpx.Response(500, json={"status": "error", "errorMessage": "Uncaught Error: Not authenticated"}), 401),
         (httpx.Response(401, json={}), 401),
         (httpx.Response(500, json={"status": "error", "errorMessage": "boom"}), 502),
         (httpx.Response(200, text="not json"), 502),
+        (httpx.Response(200, json={"status": "success", "value": {"threads": []}}), 502),
     ],
 )
-def test_sync_my_chats_maps_convex_errors(plugin, response, status_code):
-    with pytest.raises(plugin.unitalk_source.UnitalkSyncError) as error:
-        _sync(plugin, lambda request: response)
+def test_convex_errors_map_to_session_or_upstream_failures(plugin, response, status_code):
+    transport = _convex([], reply=lambda request: response)
+
+    with pytest.raises(plugin.unitalk_source.UnitalkSourceError) as error:
+        asyncio.run(plugin.unitalk_source.fetch_threads("https://example.convex.cloud/", "jwt", transport=transport))
 
     assert error.value.status_code == status_code

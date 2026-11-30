@@ -10,13 +10,14 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, File, Header, UploadFile
+from fastapi import APIRouter, File, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 
 from agent.memory_provider import spawn_context_thread
-from hermes_cli.config import get_env_value_prefer_dotenv
+from hermes_cli.config import cfg_get, load_config_readonly
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
+PLUGIN_ID = "chat-import"
 MAX_KEPT_UPLOADS = 5
 MAX_LOGGED_IDS = 20
 ZIP_CONTENT_TYPES = ("application/zip", "application/x-zip-compressed")
@@ -54,6 +55,10 @@ class ImportBody(BaseModel):
 
     upload_id: str = Field(alias="uploadId")
     ids: list[str] | None = None
+
+
+class UnitalkBody(BaseModel):
+    token: str = ""
 
 
 def _open_db() -> Any:
@@ -232,18 +237,26 @@ async def cancel_job(job_id: str) -> dict[str, Any]:
         return snapshot
 
 
-@router.post("/unitalk/sync")
-async def unitalk_sync(x_unitalk_session: str | None = Header(default=None)) -> dict[str, Any]:
-    token = (x_unitalk_session or "").strip()
-    if not token:
-        raise ImportFailure(401, "Sign in to Unitalk to sync your chats", tracing.STEP_UNITALK_SESSION)
+def _convex_url() -> str:
+    value = cfg_get(load_config_readonly(), "plugins", "entries", PLUGIN_ID, "settings", "convex_url", default="")
+    return value.strip() if isinstance(value, str) else ""
 
-    convex_url = (get_env_value_prefer_dotenv("UNITALK_CONVEX_URL") or "").strip()
+
+@router.post("/unitalk/preview")
+async def unitalk_preview(body: UnitalkBody) -> dict[str, Any]:
+    token = body.token.strip()
+    if not token:
+        raise ImportFailure(401, "Sign in to Unitalk to import your chats", tracing.STEP_UNITALK_SESSION)
+
+    convex_url = _convex_url()
     if not convex_url:
-        raise ImportFailure(503, "UNITALK_CONVEX_URL is not configured", tracing.STEP_UNITALK_CONFIG)
+        raise ImportFailure(503, "Set the Unitalk Convex URL in the chat import settings", tracing.STEP_UNITALK_CONFIG)
 
     try:
-        return await unitalk_source.sync_my_chats(convex_url, token)
-    except unitalk_source.UnitalkSyncError as exc:
+        threads = await unitalk_source.fetch_threads(convex_url, token)
+    except unitalk_source.UnitalkSourceError as exc:
         raise ImportFailure(
             exc.status_code, exc.detail, tracing.STEP_CONVEX_REQUEST, service="convex", cause=exc.cause) from None
+
+    parser = parsers.UnitalkParser()
+    return _remember(parser.provider_id, parser.provider_name, parser.parse(threads), uuid.uuid4().hex)

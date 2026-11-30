@@ -202,6 +202,46 @@ class ChatGPTParser:
         return [conv for conv in conversations if conv.messages]
 
 
+class UnitalkParser:
+    provider_id = "unitalk"
+    provider_name = "Unitalk"
+
+    def parse(self, threads: list[tuple[dict[str, Any], list[Any]]]) -> list[ImportedConversation]:
+        conversations = [self._conversation(thread, messages) for thread, messages in threads]
+        return [conversation for conversation in conversations if conversation.messages]
+
+    def _conversation(self, thread: dict[str, Any], messages: list[Any]) -> ImportedConversation:
+        return ImportedConversation(
+            id=thread["id"],
+            provider=self.provider_id,
+            title=thread.get("title") or "Untitled",
+            created_at=thread.get("createdAt") or thread.get("_creationTime"),
+            messages=[
+                ImportedMessage(
+                    id=str(msg.get("_id") or ""),
+                    role=msg["role"],
+                    content=text,
+                    created_at=msg.get("createdAt") or msg.get("_creationTime"),
+                )
+                for msg in messages
+                if isinstance(msg, dict) and msg.get("role") in ("user", "assistant")
+                and (text := self._text(msg).strip())
+            ],
+        )
+
+    def _text(self, msg: dict[str, Any]) -> str:
+        content = msg.get("content")
+        if isinstance(content, str) and content:
+            return content
+        parts = msg.get("parts")
+        if isinstance(parts, list):
+            return "\n".join(
+                part["text"] for part in parts
+                if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)
+            )
+        return json.dumps(content) if content is not None else ""
+
+
 PARSERS = [ChatGPTParser(), GrokParser(), ClaudeParser()]
 
 

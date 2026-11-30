@@ -409,6 +409,7 @@ def _refresh_credentials_after_401(
     ``refresh_runtime_credentials``, anthropic), printing user-facing diagnostics when the
     nous/anthropic refresh fails. Returns True when a refresh succeeded and the call should be retried."""
     from agent.conversation_loop import _credential_refresh_profile
+    from agent.credential_auth_recovery import pool_refresh_spent
 
     if status_code != 401:
         return False
@@ -418,7 +419,7 @@ def _refresh_credentials_after_401(
         and not _retry.codex_auth_retry_attempted
     ):
         _retry.codex_auth_retry_attempted = True
-        if agent._try_refresh_codex_client_credentials(force=True):
+        if not pool_refresh_spent(agent, agent.provider) and agent._try_refresh_codex_client_credentials(force=True):
             _label = "xAI OAuth" if agent.provider == "xai-oauth" else "Codex"
             agent._buffer_vprint(f"🔐 {_label} auth refreshed after 401. Retrying request...")
             return True
@@ -433,10 +434,9 @@ def _refresh_credentials_after_401(
         and not _retry.nous_auth_retry_attempted
     ):
         _retry.nous_auth_retry_attempted = True
-        from agent.credential_auth_recovery import nous_pool_refreshed_this_turn
         # The pool already spent this episode's one forced refresh (and its backoff retries):
         # a second force here would redeem the rotating grant again for a server-side 401.
-        if not nous_pool_refreshed_this_turn(agent) and agent._try_refresh_nous_client_credentials(force=True):
+        if not pool_refresh_spent(agent, "nous") and agent._try_refresh_nous_client_credentials(force=True):
             agent._buffer_vprint("🔐 Nous agent key refreshed after 401. Retrying request...")
             return True
         _print_nous_401_diagnostics(agent, api_error)
@@ -453,7 +453,7 @@ def _refresh_credentials_after_401(
         and not _retry.anthropic_auth_retry_attempted
     ):
         _retry.anthropic_auth_retry_attempted = True
-        if agent._try_refresh_anthropic_client_credentials():
+        if not pool_refresh_spent(agent, agent.provider) and agent._try_refresh_anthropic_client_credentials():
             _plines(agent, "🔐 Anthropic credentials refreshed after 401. Retrying request...")
             return True
         _print_anthropic_401_diagnostics(agent, agent._anthropic_api_key)

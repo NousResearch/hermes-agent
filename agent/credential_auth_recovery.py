@@ -42,16 +42,18 @@ def _episode(agent: Any, provider: str, entry_id: Optional[str]) -> dict[str, An
 
 
 def end_auth_episodes(agent: Any) -> None:
-    """A served response proves the credential authenticates, so the next 401 starts a fresh episode.
-    Nous keeps its tally: one forced refresh per turn (``nous_pool_refreshed_this_turn``)."""
+    """A served response proves the credential authenticates, so the next non-Nous 401 starts a fresh
+    episode. Nous keeps its tally: one forced refresh per turn."""
     counts = getattr(agent, "_auth_pool_refresh_counts", None) or {}
     agent._auth_pool_refresh_counts = {key: state for key, state in counts.items() if key[0] == "nous"}
 
 
-def nous_pool_refreshed_this_turn(agent: Any) -> bool:
-    """True once the pool spent this turn's forced Nous refresh (the singleton path must not re-POST)."""
+def pool_refresh_spent(agent: Any, provider: str) -> bool:
+    """True once the pool spent *provider*'s refreshes (Nous: its one per turn; others: the cap), so the
+    singleton force-refresh after a 401 must not redeem the same grant again."""
+    limit = 1 if provider == "nous" else _MAX_AUTH_REFRESH_ATTEMPTS
     counts = getattr(agent, "_auth_pool_refresh_counts", None) or {}
-    return any(key[0] == "nous" and state.get("refreshes") for key, state in counts.items())
+    return any(key[0] == provider and state.get("refreshes", 0) >= limit for key, state in counts.items())
 
 
 def _interruptible_wait(agent: Any, seconds: float) -> bool:
@@ -135,7 +137,6 @@ def recover_auth_failure(agent, pool, *, status_code, has_retried_429, error_con
             return _retry_after_backoff(
                 agent, pool, episode, failed_key=api_key_hint, entry_id=entry_id,
                 credential_id=credential_id, has_retried_429=has_retried_429)
-    # At the cap the pool may still adopt a bearer a peer rotated, but it never POSTs again.
     target = entry_id or credential_id
     capped = not nous and bool(target) and _episode(agent, provider, target)["refreshes"] >= _MAX_AUTH_REFRESH_ATTEMPTS
     # Refresh the entry that supplied the failing key, not current(): refreshing a healthy entry
@@ -153,7 +154,7 @@ def recover_auth_failure(agent, pool, *, status_code, has_retried_429, error_con
                 "rotating to another entry, or allowing fallback to activate.",
                 _MAX_AUTH_REFRESH_ATTEMPTS, entry_id or credential_id)
         label = "auth persists after refresh" if capped else "auth refresh failed"
-        # The capped row's grant just minted tokens: bench it, keeping the provider's reason.
+        # A capped row is benched (temporary, not DEAD), keeping the provider's reason.
         return (True, False) if rotate_and_swap(401, label, bench=capped) else (False, has_retried_429)
     refreshed_id = getattr(refreshed, "id", None)
     if nous:

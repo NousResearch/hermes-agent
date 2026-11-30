@@ -826,10 +826,8 @@ class SessionAuthority:
 
     async def receipt(self, actor, ref, admission_id):
         self.authorize(actor, ref, 'session:submit')
-        # The admission read goes off the owner loop, exactly as cancel (:870) and the claim
-        # paths (:1157/:1184) already do: Kanban workers poll this route at high frequency,
-        # and the synchronous read was captured in watchdog stacks stalling the shared loop
-        # into exit-75 self-kills under fleet load (#145022 field data).
+        # Off the owner loop like the cancel and claim paths: Kanban workers poll this route, and
+        # the synchronous read was caught in watchdog stacks stalling every session (#145022).
         store = authority_persistence(self)
         row = admission_row(await asyncio.to_thread(store.admissions.get, admission_id=admission_id))
         if row is None or row['target_session_id'] != ref.session_id:
@@ -866,7 +864,8 @@ class SessionAuthority:
         except AuthorityRefusal as exc:
             if exc.reason != 'stale_generation':
                 raise
-        row = admission_row(authority_persistence(self).admissions.get(admission_id=admission_id))
+        row = admission_row(await asyncio.to_thread(authority_persistence(self).admissions.get,
+                                                    admission_id=admission_id))
         if row is None or row['status'] != 'started':
             raise AuthorityRefusal('stale_generation')
         return row

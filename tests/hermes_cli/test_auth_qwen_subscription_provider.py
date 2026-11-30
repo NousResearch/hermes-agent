@@ -709,8 +709,8 @@ def test_invalid_grant_signin_attempt_strips_tokens(sub_env):
 
 
 def test_retry_after_hex_not_parsed():
-    # RFC 7231 delta-seconds are decimal; the CLI's Number() hex acceptance is unpinned
-    # exotic input no real server sends — document the deliberate deviation.
+    # RFC 7231 delta-seconds are decimal. The CLI's Number() also accepts hex, which no
+    # real server sends; Hermes parses decimal only — a deliberate, documented deviation.
     assert _retry_after_seconds("0x10") == 0.0
 
 
@@ -830,8 +830,9 @@ def test_read_gate_retryAfter_non_finite(sub_env, value):
     assert exc.value.code == "qwen_subscription_auth_invalid"
 
 
-def test_read_gate_retryAfter_unknown_keys_stripped(sub_env):
-    # zod's default object strips unknown keys — the CLI ignores them, so does the gate.
+def test_read_gate_retryAfter_unknown_keys_tolerated(sub_env):
+    # The gate tolerates (preserves) unknown retryAfter keys; the CLI's zod default would
+    # strip them. Either way the keys are inert — a deliberate, documented deviation.
     _write_subscription_creds(sub_env, _make_subscription_creds(retryAfter={"unknown": "garbage"}))
     assert _read_qwen_subscription_credentials()["retryAfter"] == {"unknown": "garbage"}
 
@@ -862,6 +863,50 @@ def test_refresh_429_non_finite_retry_after_no_crash(sub_env):
     assert exc.value.code == "qwen_subscription_rate_limited"
     on_disk = json.loads((sub_env / ".qwen" / "subscription_credentials.json").read_text(encoding="utf-8-sig"))
     assert "retryAfter" not in on_disk  # retry_after == 0 -> no cooldown written
+
+
+@pytest.mark.parametrize("header", ["1e308", "1e307", "1e306"])
+def test_retry_after_finite_but_huge_is_zero(header):
+    # Finite seconds whose millisecond conversion overflows; the CLI guards retryAfterMs.
+    assert _retry_after_seconds(header) == 0.0
+
+
+def test_refresh_429_finite_huge_retry_after_no_crash(sub_env):
+    _write_subscription_creds(sub_env)
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post",
+               return_value=_Response(429, {"error": "rate_limited"}, headers={"Retry-After": "1e308"})):
+        with pytest.raises(AuthError) as exc:
+            _refresh_qwen_subscription_tokens(_read_qwen_subscription_credentials())
+    assert exc.value.code == "qwen_subscription_rate_limited"
+    on_disk = json.loads((sub_env / ".qwen" / "subscription_credentials.json").read_text(encoding="utf-8-sig"))
+    assert "retryAfter" not in on_disk  # ms conversion overflowed -> no cooldown written, no crash
+
+
+def test_device_code_429_finite_huge_retry_after_no_crash(device_env):
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post",
+               return_value=_Response(429, {"error": "rate_limited"}, headers={"Retry-After": "1e308"})):
+        with pytest.raises(AuthError) as exc:
+            _qwen_subscription_device_code_login(open_browser=False)
+    assert exc.value.code == "qwen_subscription_rate_limited"
+    on_disk = json.loads((device_env / ".qwen" / "subscription_credentials.json").read_text(encoding="utf-8-sig"))
+    assert "retryAfter" not in on_disk  # no device cooldown written, no OverflowError
+
+
+def test_device_429_writeback_preserves_concurrent_rotation(device_env):
+    path = device_env / ".qwen" / "subscription_credentials.json"
+    newer = {"baseUrl": QWEN_SUBSCRIPTION_AUTH_BASE_URL, "clientId": QWEN_SUBSCRIPTION_CLIENT_ID,
+             "revision": "99999999-8888-7777-6666-555555555555", "signInAttempt": "new-attempt"}
+
+    def post_rotates(*a, **k):
+        path.write_text(json.dumps(newer), encoding="utf-8")  # another client rotates mid-device/code
+        return _Response(429, {"error": "rate_limited"}, headers={"Retry-After": "30"})
+
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=post_rotates):
+        with pytest.raises(AuthError):
+            _qwen_subscription_device_code_login(open_browser=False)
+    on_disk = json.loads(path.read_text(encoding="utf-8-sig"))
+    assert on_disk["revision"] == newer["revision"]  # the newer rotation is preserved
+    assert "retryAfter" not in on_disk  # the stale device cooldown is not clobbered onto it
 
 
 @pytest.mark.parametrize("field", ["expires_in", "expiresAt"])

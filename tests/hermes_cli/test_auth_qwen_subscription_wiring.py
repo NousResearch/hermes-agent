@@ -315,7 +315,7 @@ def test_pool_seed_is_offline_even_with_expiring_token(sub_path, tmp_path, monke
     # Pool discovery never refreshes (refresh_if_expiring=False): an expiring token is
     # seeded as-is rather than triggering a network refresh during discovery.
     path = _write_creds(tmp_path)
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
     data["tokens"]["expiresAt"] = int((time.time() - 10) * 1000)
     path.write_text(json.dumps(data), encoding="utf-8")
     seen = {}

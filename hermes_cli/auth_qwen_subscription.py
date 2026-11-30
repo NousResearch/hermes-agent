@@ -187,9 +187,11 @@ def _qwen_subscription_token_is_expiring(
 def _retry_after_seconds(header_value: Any) -> float:
     """Server ``Retry-After`` as non-negative seconds: delta-seconds or HTTP-date, as the CLI parses both.
 
-    Only a finite delta-seconds value is accepted; non-finite forms ('inf', '1e999') fall
-    through to the HTTP-date parse and then to 0.0, mirroring the CLI's Number.isFinite
-    guard so a malformed header can never overflow the cooldown write-back.
+    Only a delta-seconds value whose millisecond conversion is finite is accepted — the CLI
+    guards ``Number.isFinite`` on ``retryAfterMs = delay * 1000``, not on the raw seconds.
+    Non-finite forms ('inf', '1e999') and finite-but-huge values ('1e308', whose ``* 1000``
+    overflows to infinity) fall through to the HTTP-date parse and then to 0.0, so a malformed
+    header can never overflow the cooldown write-back or the device poll delay.
     """
     text = str(header_value or "").strip()
     if not text:
@@ -198,7 +200,7 @@ def _retry_after_seconds(header_value: Any) -> float:
         delta = float(text)
     except (TypeError, ValueError):
         delta = None
-    if delta is not None and math.isfinite(delta):
+    if delta is not None and math.isfinite(delta) and math.isfinite(delta * 1000):
         return max(0.0, delta)
     try:
         from email.utils import parsedate_to_datetime
@@ -511,6 +513,7 @@ def _start_device_attempt(attempt: str) -> dict[str, Any]:
 def _request_device_authorization(attempt_creds: dict[str, Any], timeout_seconds: float) -> httpx.Response:
     """POST device/code with the CLI's requestWithCooldown("device") semantics."""
     from hermes_cli.auth import _save_qwen_subscription_credentials
+    start_revision = attempt_creds.get("revision")
     try:
         response = httpx.post(
             QWEN_SUBSCRIPTION_DEVICE_CODE_URL, headers=_QWEN_SUBSCRIPTION_HEADERS,
@@ -522,12 +525,16 @@ def _request_device_authorization(attempt_creds: dict[str, Any], timeout_seconds
     if response.status_code == 429:
         retry_after = _retry_after_seconds(response.headers.get("Retry-After"))
         if retry_after > 0:
-            prior_map = attempt_creds.get("retryAfter")
-            attempt_creds["retryAfter"] = {
-                **(prior_map if isinstance(prior_map, dict) else {}),
-                "device": int(time.time() * 1000 + retry_after * 1000),
-            }
-            _save_qwen_subscription_credentials(attempt_creds)
+            # Revision guard, as on the refresh write-back: a concurrent rotation of the
+            # shared file owns the newer state; do not clobber it with this cooldown.
+            current = _read_shared_subscription_file()
+            if current is None or current.get("revision") == start_revision:
+                prior_map = attempt_creds.get("retryAfter")
+                attempt_creds["retryAfter"] = {
+                    **(prior_map if isinstance(prior_map, dict) else {}),
+                    "device": int(time.time() * 1000 + retry_after * 1000),
+                }
+                _save_qwen_subscription_credentials(attempt_creds)
         raise AuthError(
             "Qwen Plus device authorization was rate-limited (HTTP 429).",
             provider="qwen-subscription", code="qwen_subscription_rate_limited",

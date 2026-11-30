@@ -338,7 +338,7 @@ hermes-agent/
 │   ├── file_operations.py        # read_file, write_file, search, patch, etc.
 │   ├── web_tools.py              # web_search, web_extract (Parallel/Firecrawl + Gemini summarization)
 │   ├── vision_tools.py           # Image analysis via multimodal models
-│   ├── delegate_tool.py          # Subagent spawning and parallel task execution
+│   ├── delegate_task_tool.py     # The delegate_task tool (children are built and run in agent/subagents/)
 │   ├── code_execution_tool.py    # Sandboxed Python with RPC tool access (env allowlists in code_execution_env.py)
 │   ├── mcp/                      # MCP client (client.py + sibling modules: config, discovery, transport, ...)
 │   ├── browser_use_cli.py        # browser_exec (Python over CDP); sessions in browser/session*.py, launcher in browser/launcher.py

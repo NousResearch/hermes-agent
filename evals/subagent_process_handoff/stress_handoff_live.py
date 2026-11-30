@@ -17,7 +17,7 @@ sys.path.insert(0, WORKTREE)
 from gateway import systemd_scope
 systemd_scope._SYSTEMD_SCOPE_AVAILABLE = False
 from tools.process_registry import process_registry
-import tools.async_delegation as ad
+import agent.subagents.background as ad
 from run_agent import AIAgent
 
 MODEL = os.environ.get("LIVE_MODEL", "openai/gpt-5.6-terra")

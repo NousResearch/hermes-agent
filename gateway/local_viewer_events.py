@@ -92,7 +92,7 @@ def _is_active_session_subagent(turn, payload: dict, event_type: str = "") -> bo
     if not isinstance(subagent_id, str) or not subagent_id:
         return False
     import sys
-    registry = sys.modules.get("tools.delegate_tool_registry")
+    registry = sys.modules.get("agent.subagents.registry")
     holder = getattr(getattr(turn, "_ctx", None), "agent_holder", None)
     turn_agent = holder[0] if isinstance(holder, list) and holder else None
     if registry is None or turn_agent is None:

@@ -37,7 +37,7 @@ def _make_phase_runner(monkeypatch, events):
     monkeypatch.setattr(
         "cron.scheduler.mark_running_jobs_interrupted", lambda *a, **k: []
     )
-    monkeypatch.setattr("tools.async_delegation.interrupt_all", lambda *a, **k: 0)
+    monkeypatch.setattr("agent.subagents.background.interrupt_all", lambda *a, **k: 0)
     monkeypatch.setattr(
         "tools.terminal_tool_lifecycle.cleanup_all_environments",
         lambda: events.append(("cleanup_envs", threading.current_thread())),

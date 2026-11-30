@@ -56,6 +56,7 @@ tests/fixtures/prompt_surface/** text eol=lf
 /tools/mcp_oauth.py linguist-generated=true
 /tools/mcp_tool_discovery.py linguist-generated=true
 /tools/plugin_guard.py linguist-generated=true
+/tools/process_registry_awaiting.py linguist-generated=true
 /tools/thread_context.py linguist-generated=true
 /tools/tool_output_limits.py linguist-generated=true
 /tools/tool_result_storage.py linguist-generated=true

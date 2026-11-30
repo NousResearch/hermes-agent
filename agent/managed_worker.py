@@ -208,7 +208,7 @@ def _drain_background_delegations(budget):
     not amputate a near-done one mid-write. Best-effort and read-only; on timeout the caller's hard-exit
     guarantee still fires (those get recovered next boot as outcome unknown). Returns units still in flight."""
     try:
-        from tools.async_delegation import active_count
+        from agent.subagents.background import active_count
     except Exception:  # health: allow BLE001 -- best-effort on the owner-death exit path
         return 0
     deadline = time.monotonic() + budget

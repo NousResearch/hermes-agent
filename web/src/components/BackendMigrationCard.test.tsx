@@ -33,6 +33,7 @@ import {
   readPoll,
   replacesConfigFile,
   rolledBackReason,
+  webappCommand,
   type BackendMigrationPlanResponse,
   type BackendMigrationStatus,
   type PollRef,
@@ -908,6 +909,26 @@ describe("BackendMigrationCard says what the browser gets before the move is con
     const done = container.querySelector('[data-slot="backend-migration-done"]')?.textContent ?? "";
     expect(done).toContain("open the web app by running hermes -p work webapp on this computer.");
     expect(done).not.toContain("Sign in again");
+  });
+
+  it("shows the server's own hermes webapp command whatever the restore command says", async () => {
+    const pinned = "HERMES_HOME=/srv/team hermes -p work";
+    const migrate = { status: `${pinned} gateway migrate --backends --status`, restore: `${pinned} gateway migrate --backends --restore` };
+    expect(webappCommand("work", { ...migrate, webapp: `${pinned} webapp` })).toBe(`${pinned} webapp`);
+    const powershell = "$env:HERMES_HOME = 'C:\\team'; hermes -p work webapp";
+    expect(webappCommand("work", { ...migrate, webapp: powershell })).toBe(powershell);
+    // No `webapp` key (an older server that was not restarted since the update): its root pin is kept.
+    expect(webappCommand("work", migrate)).toBe(`${pinned} webapp`);
+    expect(webappCommand("work", { ...migrate, webapp: "" })).toBe(`${pinned} webapp`);
+    expect(webappCommand("work", null)).toBe("hermes -p work webapp");
+    // A restore command spelled another way changes nothing.
+    const respelled = { ...migrate, restore: `${pinned} gateway migrate --restore --backends`, webapp: `${pinned} webapp` };
+    expect(webappCommand("work", respelled)).toBe(`${pinned} webapp`);
+
+    await render({ ...planWith(loopback), commands: respelled });
+    expect(container.textContent).toContain(`run ${pinned} webapp on this computer, which opens it through a one-use link.`);
+    await act(async () => moveButton()!.click());
+    expect(document.body.textContent).toContain(`open the web app by running ${pinned} webapp on this computer.`);
   });
 
   it("keeps the sign-in sentence, without hermes webapp, for an address that asks for sign-in", async () => {

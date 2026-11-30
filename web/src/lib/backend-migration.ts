@@ -41,11 +41,14 @@ export interface BackendMigrationStatus {
   commands?: MigrateCommands;
 }
 
-/** `hermes [-p NAME] gateway migrate --backends --status|--restore`, as the server spells them for this
- *  home: a profile outside the standard root needs `HERMES_HOME=ROOT` pinned, which only the engine knows. */
+/** `hermes [-p NAME] gateway migrate --backends --status|--restore` and `hermes [-p NAME] webapp`, as the
+ *  server spells them for this home: a profile outside the standard root needs `HERMES_HOME=ROOT` pinned,
+ *  which only the engine knows. */
 export interface MigrateCommands {
   status: string;
   restore: string;
+  /** Absent in a response from a server that does not send it yet. */
+  webapp?: string;
 }
 
 export interface BackendMigrationPlan {
@@ -172,12 +175,15 @@ export function findingSentence(plan: BackendMigrationPlan): string {
 export const DASHBOARD_PAGES = "Sessions, Analytics, Logs, Cron, Skills, Plugins, MCP, Channels, Pairing, Config, Keys, System";
 const PAGES = `this dashboard's pages (${DASHBOARD_PAGES} and its other pages)`;
 
-/** `hermes -p <profile> webapp`, spelled like the server's own commands when it gave them (a profile
- *  outside the standard root keeps its `HERMES_HOME` pin). */
+/** The server's own spelling of `hermes webapp` (a profile outside the standard root keeps its
+ *  `HERMES_HOME` pin). A server from before it sent one, such as an old backend not restarted since the
+ *  update, sends only the migrate commands: its spelling cannot change any more, so the same prefix is read
+ *  off its restore command. With no commands at all: `hermes -p <profile> webapp`. */
 export function webappCommand(profile: string | null | undefined, commands?: MigrateCommands | null): string {
+  if (commands?.webapp) return commands.webapp;
   const tail = " gateway migrate --backends --restore";
-  const given = commands?.restore;
-  if (given?.endsWith(tail)) return `${given.slice(0, -tail.length)} webapp`;
+  const older = commands?.restore;
+  if (older?.endsWith(tail)) return `${older.slice(0, -tail.length)} webapp`;
   return `hermes ${profile ? `-p ${profile} ` : ""}webapp`;
 }
 

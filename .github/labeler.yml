@@ -1,93 +1,446 @@
-# Paths -> existing labels, used by .github/workflows/labeler.yml.
-# Future PRs only: open PRs are not backfilled.
-
-# Huge upstream syncs touch most of the tree; skip them instead of spraying
-# every component label. Cap the rest so a wide PR stays readable.
+# Path -> label rules for .github/workflows/labeler.yml.
+# DRAFT (read-only, not pushed). Covers every label in the repo that a file path can decide.
+# NOT here (human or bot judgement): P0-P4, bug, type/bug|feature|refactor|security|perf,
+# enhancement, from-*, sweeper:*, cause/*, needs-*, stale, hold, blocked, automerge, ci-reviewed, etc.
+# Globs marked heuristic are guesses from file names and need a precision check against upstream PRs.
 max-files-changed: 500
-changed-files-labels-limit: 4
-
-type/docs:
-- changed-files:
-  - any-glob-to-any-file:
-    - 'docs/**'
-    - 'website/**'
-    - '**/*.md'
-
-type/test:
-- changed-files:
-  - any-glob-to-any-file:
-    - 'tests/**'
-    - 'tests-js/**'
-    - 'evals/**'
+changed-files-labels-limit: 6
 
 comp/agent:
 - changed-files:
   - any-glob-to-any-file:
-    - 'agent/**'
-    - 'run_agent.py'
-
+    - agent/**
+    - run_agent.py
 comp/cli:
 - changed-files:
   - any-glob-to-any-file:
-    - 'hermes_cli/**'
-    - 'cli.py'
-
+    - hermes_cli/**
+    - cli.py
 comp/gateway:
 - changed-files:
-  - any-glob-to-any-file: 'gateway/**'
-
+  - any-glob-to-any-file:
+    - gateway/**
 comp/tools:
 - changed-files:
   - any-glob-to-any-file:
-    - 'tools/**'
-    - 'model_tools.py'
-    - 'toolsets.py'
-
+    - tools/**
+    - model_tools.py
+    - toolsets.py
 comp/tui:
 - changed-files:
   - any-glob-to-any-file:
-    - 'ui-tui/**'
-    - 'tui_gateway/**'
-
+    - ui-tui/**
+comp/tui-gateway:
+- changed-files:
+  - any-glob-to-any-file:
+    - tui_gateway/**
 comp/acp:
 - changed-files:
-  - any-glob-to-any-file: 'acp_adapter/**'
-
+  - any-glob-to-any-file:
+    - acp_adapter/**
 comp/cron:
 - changed-files:
-  - any-glob-to-any-file: 'cron/**'
-
+  - any-glob-to-any-file:
+    - cron/**
 comp/plugins:
 - changed-files:
   - any-glob-to-any-file:
-    - 'plugins/**'
-    - 'plugin-catalog/**'
-
-platform/discord:
-- changed-files:
-  - any-glob-to-any-file: 'plugins/platforms/discord/**'
-
-platform/telegram:
-- changed-files:
-  - any-glob-to-any-file: 'plugins/platforms/telegram/**'
-
-platform/slack:
-- changed-files:
-  - any-glob-to-any-file: 'plugins/platforms/slack/**'
+    - plugins/**
+    - plugin-catalog/**
 comp/desktop:
 - changed-files:
-  - any-glob-to-any-file: 'apps/desktop/**'
-
+  - any-glob-to-any-file:
+    - apps/desktop/**
 comp/dashboard:
 - changed-files:
   - any-glob-to-any-file:
-    - 'web/**'
-    - 'hermes_cli/web_server*.py'
-    - 'hermes_cli/web_routers/**'
-
+    - web/**
+    - hermes_cli/web_server*.py
+    - hermes_cli/web_routers/**
 comp/ci:
 - changed-files:
   - any-glob-to-any-file:
-    - '.github/**'
-    - 'scripts/ci/**'
-    - 'tests/ci/**'
+    - .github/**
+    - scripts/ci/**
+    - tests/ci/**
+comp/portal:
+- changed-files:
+  - any-glob-to-any-file:
+    - agent/portal_tags.py
+    - hermes_cli/portal_cli.py
+    - hermes_cli/nous_*.py
+type/docs:
+- changed-files:
+  - any-glob-to-any-file:
+    - docs/**
+    - website/**
+    - '**/*.md'
+type/test:
+- changed-files:
+  - any-glob-to-any-file:
+    - tests/**
+    - tests-js/**
+    - evals/**
+documentation:
+- changed-files:
+  - any-glob-to-any-file:
+    - docs/**
+    - website/**
+dependencies:
+- changed-files:
+  - any-glob-to-any-file:
+    - pnpm-lock.yaml
+    - uv.lock
+    - flake.lock
+javascript:
+- changed-files:
+  - any-glob-to-any-file:
+    - '**/*.ts'
+    - '**/*.tsx'
+    - '**/*.js'
+    - package.json
+    - pnpm-lock.yaml
+python:uv:
+- changed-files:
+  - any-glob-to-any-file:
+    - uv.lock
+    - pyproject.toml
+Plugin Catalog:
+- changed-files:
+  - any-glob-to-any-file:
+    - plugin-catalog/**
+os/windows:
+- changed-files:
+  - any-glob-to-any-file:
+    - '**/*windows*'
+    - '**/*win32*'
+    - setup-hermes.ps1
+    - activate.ps1
+os/macos:
+- changed-files:
+  - any-glob-to-any-file:
+    - '**/*macos*'
+    - '**/*darwin*'
+    - '**/*launchd*'
+telemetry:
+- changed-files:
+  - any-glob-to-any-file:
+    - '**/*telemetry*'
+accessibility:
+- changed-files:
+  - any-glob-to-any-file:
+    - '**/*a11y*'
+    - '**/*accessib*'
+platform/discord:
+- changed-files:
+  - any-glob-to-any-file:
+    - plugins/platforms/discord/**
+    - gateway/platforms/discord*
+platform/telegram:
+- changed-files:
+  - any-glob-to-any-file:
+    - plugins/platforms/telegram/**
+    - gateway/platforms/telegram*
+platform/slack:
+- changed-files:
+  - any-glob-to-any-file:
+    - plugins/platforms/slack/**
+    - gateway/platforms/slack*
+platform/matrix:
+- changed-files:
+  - any-glob-to-any-file:
+    - plugins/platforms/matrix/**
+    - gateway/platforms/matrix*
+platform/signal:
+- changed-files:
+  - any-glob-to-any-file:
+    - plugins/platforms/signal/**
+    - gateway/platforms/signal*
+platform/sms:
+- changed-files:
+  - any-glob-to-any-file:
+    - plugins/platforms/sms/**
+    - gateway/platforms/sms*
+platform/email:
+- changed-files:
+  - any-glob-to-any-file:
+    - plugins/platforms/email/**
+    - gateway/platforms/email*
+platform/whatsapp:
+- changed-files:
+  - any-glob-to-any-file:
+    - plugins/platforms/whatsapp*/**
+    - gateway/platforms/whatsapp*
+platform/webhook:
+- changed-files:
+  - any-glob-to-any-file:
+    - gateway/platforms/webhook*
+    - gateway/webhook_targets.py
+platform/dingtalk:
+- changed-files:
+  - any-glob-to-any-file:
+    - '**/*dingtalk*/**'
+    - '**/*dingtalk*'
+platform/feishu:
+- changed-files:
+  - any-glob-to-any-file:
+    - '**/*feishu*/**'
+    - '**/*feishu*'
+platform/qqbot:
+- changed-files:
+  - any-glob-to-any-file:
+    - '**/*qqbot*/**'
+    - '**/*qqbot*'
+platform/wecom:
+- changed-files:
+  - any-glob-to-any-file:
+    - '**/*wecom*/**'
+    - '**/*wecom*'
+provider/anthropic:
+- changed-files:
+  - any-glob-to-any-file:
+    - plugins/model-providers/anthropic/**
+provider/bedrock:
+- changed-files:
+  - any-glob-to-any-file:
+    - plugins/model-providers/bedrock/**
+provider/copilot:
+- changed-files:
+  - any-glob-to-any-file:
+    - '**/*copilot*'
+provider/deepseek:
+- changed-files:
+  - any-glob-to-any-file:
+    - plugins/model-providers/deepseek/**
+provider/gemini:
+- changed-files:
+  - any-glob-to-any-file:
+    - plugins/model-providers/google/**
+    - '**/*gemini*'
+provider/kimi:
+- changed-files:
+  - any-glob-to-any-file:
+    - plugins/model-providers/kimi-coding/**
+provider/minimax:
+- changed-files:
+  - any-glob-to-any-file:
+    - plugins/model-providers/minimax/**
+    - hermes_cli/auth_minimax.py
+provider/nous:
+- changed-files:
+  - any-glob-to-any-file:
+    - plugins/model-providers/nous/**
+    - hermes_cli/auth_nous.py
+provider/ollama:
+- changed-files:
+  - any-glob-to-any-file:
+    - plugins/model-providers/ollama-cloud/**
+    - agent/agent_init_ollama.py
+provider/openai:
+- changed-files:
+  - any-glob-to-any-file:
+    - plugins/model-providers/openai-codex/**
+    - hermes_cli/auth_codex*.py
+provider/openrouter:
+- changed-files:
+  - any-glob-to-any-file:
+    - plugins/model-providers/openrouter/**
+    - hermes_cli/auth_openrouter.py
+provider/qwen:
+- changed-files:
+  - any-glob-to-any-file:
+    - plugins/model-providers/qwen-oauth/**
+    - hermes_cli/auth_qwen.py
+provider/xai:
+- changed-files:
+  - any-glob-to-any-file:
+    - plugins/model-providers/xai/**
+    - hermes_cli/auth_xai.py
+provider/zai:
+- changed-files:
+  - any-glob-to-any-file:
+    - plugins/model-providers/zai/**
+    - hermes_cli/auth_zai_kimi.py
+provider/other:
+- changed-files:
+  - any-glob-to-any-file:
+    - plugins/model-providers/**
+    - providers/**
+backend/daytona:
+- changed-files:
+  - any-glob-to-any-file:
+    - tools/environments/daytona*.py
+    - tools/environments/daytona_*.py
+backend/docker:
+- changed-files:
+  - any-glob-to-any-file:
+    - tools/environments/docker*.py
+    - tools/environments/docker_*.py
+backend/local:
+- changed-files:
+  - any-glob-to-any-file:
+    - tools/environments/local*.py
+    - tools/environments/local_*.py
+backend/modal:
+- changed-files:
+  - any-glob-to-any-file:
+    - tools/environments/modal*.py
+    - tools/environments/managed_modal.py
+backend/ssh:
+- changed-files:
+  - any-glob-to-any-file:
+    - tools/environments/ssh*.py
+    - tools/environments/ssh_*.py
+backend/other:
+- changed-files:
+  - any-glob-to-any-file:
+    - tools/environments/vercel_sandbox.py
+tool/browser:
+- changed-files:
+  - any-glob-to-any-file:
+    - tools/browser_*.py
+    - plugins/browser/**
+tool/code-exec:
+- changed-files:
+  - any-glob-to-any-file:
+    - tools/code_*.py
+tool/delegate:
+- changed-files:
+  - any-glob-to-any-file:
+    - tools/delegate_tool*.py
+    - plugins/delegation/**
+tool/file:
+- changed-files:
+  - any-glob-to-any-file:
+    - tools/file_*.py
+tool/mcp:
+- changed-files:
+  - any-glob-to-any-file:
+    - tools/mcp_*.py
+    - optional-mcps/**
+tool/memory:
+- changed-files:
+  - any-glob-to-any-file:
+    - tools/memory_tool*.py
+    - plugins/memory/**
+tool/skills:
+- changed-files:
+  - any-glob-to-any-file:
+    - tools/skill*.py
+    - skills/**
+    - optional-skills/**
+tool/terminal:
+- changed-files:
+  - any-glob-to-any-file:
+    - tools/terminal_*.py
+    - tools/*_terminal_tool.py
+tool/tts:
+- changed-files:
+  - any-glob-to-any-file:
+    - tools/tts_*.py
+    - tools/neutts*
+tool/vision:
+- changed-files:
+  - any-glob-to-any-file:
+    - tools/vision_tools*.py
+tool/web:
+- changed-files:
+  - any-glob-to-any-file:
+    - tools/web_*.py
+    - plugins/web/**
+area/auth:
+- changed-files:
+  - any-glob-to-any-file:
+    - hermes_cli/auth*.py
+    - hermes_cli/dashboard_auth/**
+    - plugins/dashboard_auth/**
+area/billing:
+- changed-files:
+  - any-glob-to-any-file:
+    - agent/billing_*.py
+    - hermes_cli/*billing*.py
+    - apps/desktop/src/components/billing-banner.tsx
+area/compression:
+- changed-files:
+  - any-glob-to-any-file:
+    - agent/*compress*.py
+    - hermes_cli/partial_compress.py
+    - trajectory_compressor.py
+area/config:
+- changed-files:
+  - any-glob-to-any-file:
+    - hermes_yaml.py
+    - plugins/config_backends/**
+    - hermes_cli/config*.py
+    - cli-config.yaml.example
+area/i18n:
+- changed-files:
+  - any-glob-to-any-file:
+    - locales/**
+    - agent/i18n*.py
+    - apps/desktop/src/i18n/**
+area/install-update:
+- changed-files:
+  - any-glob-to-any-file:
+    - hermes_cli/update_*.py
+    - hermes_cli/*install*.py
+    - hermes_cli/uninstall.py
+    - setup-hermes.*
+    - Dockerfile
+area/local-models:
+- changed-files:
+  - any-glob-to-any-file:
+    - hermes_cli/local_runtime/**
+    - hermes_cli/models_local.py
+    - agent/*local*.py
+area/profiles:
+- changed-files:
+  - any-glob-to-any-file:
+    - hermes_cli/profile*.py
+    - hermes_cli/web_server_profiles.py
+area/sessions:
+- changed-files:
+  - any-glob-to-any-file:
+    - hermes_state*.py
+    - session_*.py
+    - apps/desktop/src/app/session/**
+area/streaming:
+- changed-files:
+  - any-glob-to-any-file:
+    - agent/stream_*.py
+    - agent/*stream*.py
+    - hermes_cli/cli_stream_mixin.py
+area/webapp:
+- changed-files:
+  - any-glob-to-any-file:
+    - web/**
+desktop/chat:
+- changed-files:
+  - any-glob-to-any-file:
+    - apps/desktop/src/app/chat/**
+    - apps/desktop/src/components/chat/**
+    - apps/desktop/src/components/assistant-ui/**
+desktop/connection:
+- changed-files:
+  - any-glob-to-any-file:
+    - apps/desktop/src/components/remote-setup/**
+    - apps/desktop/src/components/gateway-connecting-overlay*
+    - apps/desktop/src/app/gateway/**
+desktop/files:
+- changed-files:
+  - any-glob-to-any-file:
+    - apps/desktop/src/app/right-sidebar/**
+desktop/sessions:
+- changed-files:
+  - any-glob-to-any-file:
+    - apps/desktop/src/app/session/**
+    - apps/desktop/src/app/session-*
+desktop/settings:
+- changed-files:
+  - any-glob-to-any-file:
+    - apps/desktop/src/app/settings/**
+desktop/shell:
+- changed-files:
+  - any-glob-to-any-file:
+    - apps/desktop/src/app/shell/**
+    - apps/desktop/electron/**

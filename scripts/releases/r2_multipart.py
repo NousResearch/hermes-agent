@@ -64,6 +64,17 @@ class _RangedSlotPool:
 _RANGED_SLOTS = _RangedSlotPool(DOWNLOAD_MAX_WORKERS)
 
 
+def _close_inside_slot(conn: http.client.HTTPConnection, response: http.client.HTTPResponse | None) -> None:
+    """Close a ranged request's socket before its slot is released.
+
+    A ``Connection: close`` response owns the socket once ``getresponse()`` returns, so
+    ``conn.close()`` alone leaves an unread body (a 200 fallback probe, an error status) open
+    until the response is garbage-collected, after the slot has gone to another worker."""
+    if response is not None:
+        response.close()
+    conn.close()
+
+
 def _validate_content_range(header: str | None, start: int, end: int, total: int, path: str) -> None:
     from . import r2
 
@@ -131,6 +142,7 @@ def _fetch_chunk_zero(
             # burns transfer time, and keep conn.close() inside the slot scope.
             with _RANGED_SLOTS.slot(), r2.time_budget(part_timeout, per_request_timeout=part_idle_timeout):
                 conn = r2._connection(url, timeout=r2._effective_timeout(part_idle_timeout))
+                response: http.client.HTTPResponse | None = None
                 try:
                     conn.request("GET", parsed_path, headers=request_headers(attempt, range_header, fresh_timestamp=fresh))
                     response = conn.getresponse()
@@ -151,7 +163,7 @@ def _fetch_chunk_zero(
                     succeeded = True
                     return output, temporary
                 finally:
-                    conn.close()
+                    _close_inside_slot(conn, response)
         except r2.R2RequestError as error:
             if error.status not in r2._RETRYABLE_STATUSES:
                 raise
@@ -197,6 +209,7 @@ def _fetch_part(
             try:
                 with _RANGED_SLOTS.slot(cancel), r2.time_budget(part_timeout, per_request_timeout=part_idle_timeout):
                     conn = r2._connection(url, timeout=r2._effective_timeout(part_idle_timeout))
+                    response: http.client.HTTPResponse | None = None
                     try:
                         conn.request("GET", parsed_path, headers=request_headers(attempt, range_header, fresh_timestamp=True))
                         response = conn.getresponse()
@@ -209,7 +222,7 @@ def _fetch_part(
                         )
                         return
                     finally:
-                        conn.close()
+                        _close_inside_slot(conn, response)
             except _DownloadCancelled:
                 raise
             except r2.R2RequestError as error:

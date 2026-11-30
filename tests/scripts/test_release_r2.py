@@ -1817,3 +1817,72 @@ def test_failed_part_cancels_siblings_queued_behind_another_transfers_slots(monk
     worker.join(timeout=10.0)
     assert finished_while_held, "the queued sibling kept waiting after the download failed"
     assert outcome == [403]
+
+
+@pytest.mark.parametrize("protocol", ["HTTP/1.0", "HTTP/1.1"])
+@pytest.mark.parametrize("fault", ["chunk0-200", "part-503-once"])
+def test_ranged_slot_outlives_every_socket_opened_under_it(r2_server, tmp_path, monkeypatch, protocol, fault):
+    import contextlib
+    from scripts.releases import r2_multipart
+
+    payload = os.urandom(3 * 1024 + 17)
+    digest = hashlib.sha256(payload).hexdigest()
+    key = "releases/tag/v1.2.3/slot.msix"
+    r2_server.store[key] = (payload, '"slot"')
+    # An HTTP/1.0 answer hands its socket to the response; HTTP/1.1 keep-alive leaves it with conn.
+    monkeypatch.setattr(_R2StubHandler, "protocol_version", protocol)
+    original_get = _R2StubHandler.do_GET
+    faults = []
+
+    def faulty_get(handler):
+        requested = handler.headers.get("Range")
+        if fault == "chunk0-200" and requested == "bytes=0-1023":
+            handler._send(200, payload, {"etag": '"slot"'})  # the probe leaves this body unread
+            return
+        if fault == "part-503-once" and requested == "bytes=1024-2047" and not faults:
+            faults.append(requested)
+            handler._send(503, b"<Error><Code>SlowDown</Code></Error>")  # an unread error body
+            return
+        original_get(handler)
+
+    opened = threading.local()
+    left_open = []
+
+    class CheckedPool(r2_multipart._RangedSlotPool):
+        @contextlib.contextmanager
+        def slot(self, cancel=None):
+            with super().slot(cancel):
+                opened.sockets = []
+                try:
+                    yield
+                finally:
+                    # Checked in the holding thread, while its slot is still taken.
+                    left_open.extend(sock for sock in opened.sockets if sock.fileno() != -1)
+                    del opened.sockets
+
+    real_connection = r2._connection
+
+    def connection(url, timeout):
+        conn = real_connection(url, timeout)
+        real_connect = conn.connect
+
+        def connect():
+            real_connect()
+            if hasattr(opened, "sockets"):
+                opened.sockets.append(conn.sock)
+
+        conn.connect = connect
+        return conn
+
+    monkeypatch.setattr(_R2StubHandler, "do_GET", faulty_get)
+    monkeypatch.setattr(r2_multipart, "_RANGED_SLOTS", CheckedPool(6))
+    monkeypatch.setattr(r2, "_connection", connection)
+    monkeypatch.setattr(r2.time, "sleep", lambda _: None)
+    target = tmp_path / "slot.msix"
+    r2.download_public_object(
+        f"http://127.0.0.1:{r2_server.server_port}/hermes-releases", key, target,
+        expected_size=len(payload), expected_sha256=digest, part_size=1024, ranged=True,
+    )
+    assert target.read_bytes() == payload
+    assert fault != "part-503-once" or faults
+    assert left_open == []

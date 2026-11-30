@@ -868,22 +868,21 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
                                     section, "Plugin %s registered system prompt section: %s", id,
                                     previous=existing)
     def register_review_destination(
-        self, id: str, instructions: str | Callable[[Mapping[str, Any]], str], *,
-        tools: Iterable[str] | str, on: Iterable[str] | str = ("memory",),
+        self, id: str, instructions: str, *,
+        tools: Iterable[str] | str, on: str = "memory",
         max_chars: int = DEFAULT_REVIEW_DESTINATION_MAX_CHARS,
     ) -> PluginRegistration:
         """Offer the background review a place to keep things beside memory and skills: bounded
         ``instructions`` plus up to four ``tools`` this plugin registered (``register_tool``
         first). Inert until the user lists ``id`` in ``auxiliary.background_review.destinations``;
-        then each review whose trigger is in ``on`` (``"memory"``, ``"skills"``) appends the
-        instructions and may call those tools. Callables receive a read-only session-info mapping
-        and run in the review thread, once per review."""
+        then each review whose trigger is ``on`` (``"memory"`` or ``"skills"``) appends the
+        instructions and may call those tools."""
         if not _facade().is_valid_system_prompt_section_id(id):
             raise ValueError("review destination id must be 1-128 lowercase characters "
                              "using letters, numbers, '.', '_', or '-'")
-        if not isinstance(instructions, str) and not callable(instructions):
-            raise TypeError("review destination instructions must be a string or callable")
-        tool_names, scopes = _names(tools), frozenset(_names(on))
+        if not isinstance(instructions, str):
+            raise TypeError("review destination instructions must be a string")
+        tool_names = _names(tools)
         if (not 0 < len(tool_names) <= MAX_REVIEW_DESTINATION_TOOLS
                 or not all(isinstance(name, str) and name for name in tool_names)):
             raise ValueError(f"review destination tools must name 1 to {MAX_REVIEW_DESTINATION_TOOLS} tools")
@@ -892,8 +891,8 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         if foreign:
             raise ValueError(f"review destination {id!r} names tools plugin {self.plugin_id!r} has not "
                              f"registered: {', '.join(foreign)} (call ctx.register_tool first)")
-        if not scopes or not scopes <= REVIEW_DESTINATION_SCOPES:
-            raise ValueError("review destination on= must name review triggers from: "
+        if on not in REVIEW_DESTINATION_SCOPES:
+            raise ValueError("review destination on= must be one of: "
                              + ", ".join(sorted(REVIEW_DESTINATION_SCOPES)))
         if (isinstance(max_chars, bool) or not isinstance(max_chars, int)
                 or not 0 < max_chars <= MAX_REVIEW_DESTINATION_CHARS):
@@ -902,7 +901,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         if existing is not None:
             raise ValueError(f"review destination {id!r} is already registered by plugin {existing.plugin!r}")
         destination = _facade().ReviewDestination(
-            id=id, instructions=instructions, tools=tool_names, scopes=scopes, max_chars=max_chars,
+            id=id, instructions=instructions, tools=tool_names, scope=on, max_chars=max_chars,
             plugin=self.plugin_id,
         )
         return self._register_entry("review_destination", id, self._manager._review_destinations,

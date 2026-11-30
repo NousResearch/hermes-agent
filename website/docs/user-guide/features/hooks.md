@@ -460,9 +460,9 @@ def register(ctx):
                       handler=update_matter)  # register the tools first
     ctx.register_review_destination(
         "matters.updates",
-        MATTERS_TEXT,                 # or a callable(session_info) -> str
+        MATTERS_TEXT,
         tools=("matters_update",),
-        on=("memory",),               # review triggers: "memory", "skills"
+        on="memory",                  # the review trigger: "memory" or "skills"
         max_chars=2000,
     )
 ```
@@ -471,7 +471,7 @@ Registering does nothing by itself. A destination is live only when the user
 lists its ID under `auxiliary.background_review.destinations`, so the user
 decides which plugins take part in the unattended review. Then:
 
-- Each review whose trigger is in `on` appends the instructions after the
+- Each review whose trigger is `on` appends the instructions after the
   built-in review prompt and before any `/refine` focus, under a short header
   that tells the review to keep each item in one place and to leave the
   destination alone when the session changed nothing it covers. The review's
@@ -488,14 +488,10 @@ decides which plugins take part in the unattended review. Then:
   characters).
 
 The contract follows the system prompt sections above: IDs use the same
-grammar and are unique; `max_chars` is capped at 4,000, and all destinations
-in one review at 8,000 characters. A callable receives a read-only mapping
-with `session_id`, `platform`, `model`, `provider`, `scopes` (the review
-triggers that fired) and `explicit` (`True` for `/refine`); it runs in the
-review thread, once per review. Empty, non-string, oversized, over-budget or
-raising instructions, unknown IDs and missing tools are skipped with a
-warning; the review runs without that destination. Reviews run often and
-unattended, so write instructions that default to doing nothing unless the
+grammar and are unique; `max_chars` is capped at 4,000 and defaults to 2,000.
+Empty or oversized instructions, unknown IDs and missing tools are skipped
+with a warning; the review runs without that destination. Reviews run often
+and unattended, so write instructions that default to doing nothing unless the
 session changed something the destination covers.
 
 ### Shipped plugin-hook catalog

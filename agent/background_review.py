@@ -1501,23 +1501,18 @@ def _configured_destination_ids(task_cfg: Optional[dict[str, Any]]) -> tuple[str
 
 def _with_review_destinations(
     agent: Any, prompt: str, destination_ids: tuple[str, ...], review_memory: bool,
-    review_skills: bool, explicit: bool,
+    review_skills: bool,
 ) -> tuple[str, dict[str, Any]]:
     """``(prompt + destination sections, worker kwargs)``; any failure reviews without them."""
     # Same rule as _PROMPT_NAME_BY_SCOPE: with neither flag the skill prompt runs.
-    scopes = {"memory"} if review_memory else set()
+    triggers = {"memory"} if review_memory else set()
     if review_skills or not review_memory:
-        scopes.add("skills")
-    session_info = {
-        "session_id": getattr(agent, "session_id", None), "platform": getattr(agent, "platform", None),
-        "model": getattr(agent, "model", None), "provider": getattr(agent, "provider", None),
-        "scopes": tuple(sorted(scopes)), "explicit": explicit,
-    }
+        triggers.add("skills")
     try:
         from hermes_cli.plugins import render_review_destinations
 
         rendered = render_review_destinations(
-            destination_ids, scopes, session_info, getattr(agent, "valid_tool_names", None) or ())
+            destination_ids, triggers, getattr(agent, "valid_tool_names", None) or ())
     except Exception:  # the review thread must reach _run_review_in_thread, which releases the run
         logger.warning("Background review destinations skipped; reviewing without them", exc_info=True)
         return prompt, {}
@@ -1561,7 +1556,7 @@ def spawn_background_review_thread(
         review_prompt, destination_kwargs = prompt, {}
         if destination_ids:
             review_prompt, destination_kwargs = _with_review_destinations(
-                agent, prompt, destination_ids, review_memory, review_skills, explicit)
+                agent, prompt, destination_ids, review_memory, review_skills)
         _run_review_in_thread(
             agent, messages_snapshot, review_prompt + focus_block, task_cfg=task_cfg,
             review_run=review_run, review_memory=review_memory, explicit=explicit,

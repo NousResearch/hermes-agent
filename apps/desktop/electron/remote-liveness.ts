@@ -173,6 +173,61 @@ async function probeDescriptorHealth<TConnection extends RemoteConnectionDescrip
 
 const sleepBeforeConfirm = () => new Promise<void>(resolve => setTimeout(resolve, POOLED_DISPATCH_PROBE_RETRY_DELAY_MS))
 
+// One full-window verdict in flight per cached descriptor, however many
+// dispatches come back inconclusive while it runs.
+const outOfBudgetConfirmations = new WeakMap<object, Promise<void>>()
+
+/**
+ * Finish the verdict an inconclusive dispatch could not: one fresh-socket
+ * probe with the full liveness window, detached from the caller's deadline.
+ * It answering keeps the descriptor; it failing too retires it (identity
+ * checked, so a replacement is never torn down), and the next dispatch
+ * rebuilds. Without this a forward that never answers stays cached while
+ * every dispatch fails inconclusive against it.
+ */
+function confirmOutsideDispatchBudget<TConnection extends RemoteConnectionDescriptor>({
+  connection,
+  connectionPromise,
+  currentConnectionPromise,
+  detail,
+  log,
+  probe,
+  retire
+}: Pick<
+  EnsureHealthyPooledRemoteBackendForDispatchOptions<TConnection>,
+  'connectionPromise' | 'currentConnectionPromise' | 'log' | 'probe' | 'retire'
+> & { connection: TConnection; detail: string }): void {
+  if (outOfBudgetConfirmations.has(connectionPromise)) {
+    return
+  }
+
+  const verdict = probeDescriptorHealth(probe, connection, {
+    timeoutMs: POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS,
+    freshSocket: true
+  })
+    .then(
+      () =>
+        log?.(
+          `Pooled remote dispatch probe inconclusive (${detail}) but a full-window confirmation answered; keeping descriptor.`
+        ),
+      async (error: unknown) => {
+        if (currentConnectionPromise() === connectionPromise) {
+          await retire(
+            new Error(`${detail}; full-window confirmation: ${describeProbeFailure(error)}`, { cause: error })
+          )
+        }
+      }
+    )
+    .catch((error: unknown) =>
+      log?.(
+        `Pooled remote descriptor could not be retired after a failed full-window confirmation (${describeProbeFailure(error)}).`
+      )
+    )
+    .finally(() => outOfBudgetConfirmations.delete(connectionPromise))
+
+  outOfBudgetConfirmations.set(connectionPromise, verdict)
+}
+
 /**
  * Gate dispatch through a cheap health probe of the exact cached descriptor.
  *
@@ -183,7 +238,8 @@ const sleepBeforeConfirm = () => new Promise<void>(resolve => setTimeout(resolve
  * healthy (#131765). A miss gets ONE confirmation probe on a fresh socket
  * after a short pause; only a second failure (or a refused forward) retires.
  * A confirmation that only ran out a budget-shortened deadline is
- * inconclusive: the dispatch fails, the descriptor stays.
+ * inconclusive: the dispatch fails, the descriptor stays, and one full-window
+ * confirmation outside the budget decides whether to retire it.
  * Dispatch still never receives a descriptor that did not answer.
  *
  * Identity checks prevent a late probe from tearing down a replacement
@@ -239,8 +295,18 @@ export async function ensureHealthyPooledRemoteBackendForDispatch<TConnection ex
         const budgetCut = timeoutMs < POOLED_REMOTE_DISPATCH_PROBE_TIMEOUT_MS
 
         if (budgetCut && !isConnectionRefused(confirmError) && now() - confirmStartedAt >= timeoutMs) {
+          confirmOutsideDispatchBudget({
+            connection,
+            connectionPromise,
+            currentConnectionPromise,
+            detail,
+            log,
+            probe,
+            retire
+          })
+
           throw new InconclusiveDispatchProbeError(
-            `${detail}; the dispatch budget cut the confirmation to ${timeoutMs}ms, keeping descriptor.`,
+            `${detail}; the dispatch budget cut the confirmation to ${timeoutMs}ms, keeping descriptor while a full-window confirmation runs.`,
             { cause: confirmError }
           )
         }

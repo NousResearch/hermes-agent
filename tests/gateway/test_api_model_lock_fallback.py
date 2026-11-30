@@ -36,7 +36,7 @@ def test_locked_session_chat_does_not_fall_back_to_the_profile_chain(tmp_path):
               'platform_toolsets': {'api_server': []},
               'fallback_providers': [{'provider': 'custom', 'model': 'backup-model', 'base_url': burl,
                                       'api_key': 'loopback-only'}]}
-    (home / 'config.yaml').write_text(json.dumps(config))
+    (home / 'config.yaml').write_text(json.dumps(config), encoding='utf-8')
     env = {**child_env(), **{k: os.environ[k] for k in ('TIRITH_ENABLED',) if k in os.environ}}
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
                OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=purl, API_SERVER_KEY='lock-owned-secret',
@@ -86,6 +86,26 @@ def test_locked_turn_served_by_another_runtime_settles_failed(api):
     assert 'confirmed model lock runtime mismatch' in result['error']
 
 
+def test_named_provider_lock_still_refuses_a_different_provider_class(api):
+    """The resolved identity a named lock is held to (``custom``) is the lock's own resolution,
+    never the serving agent's provider: an agent on another provider still fails the turn."""
+    from types import SimpleNamespace
+    from gateway.run_turn_runner import _settle_api_runtime_lock
+    from gateway.session_api_turn import api_execution
+
+    agent = SimpleNamespace(provider='openrouter', model='model-b')
+    result, captured = {'final_response': 'WRONG_OK', 'completed': True}, {'usage': {}}
+    token = api_execution.set({'adapter': api, 'resolved_runtime': {'provider': 'custom'}, 'settings': {
+        'confirmed_runtime_lock': True, 'route': {'provider': 'my-gateway', 'model': 'model-b'},
+        'route_source': 'raw_request'}})
+    try:
+        _settle_api_runtime_lock(agent, result, captured)
+    finally:
+        api_execution.reset(token)
+    assert result['failed'] is True and result['final_response'] == ''
+    assert 'expected provider=my-gateway model=model-b; actual provider=openrouter' in result['error']
+
+
 @pytest.mark.platforms("linux")
 def test_named_custom_provider_session_stream_confirmed_lock(tmp_path):
     """Regression for #148601: a named provider resolves to the 'custom' runtime class."""
@@ -107,8 +127,8 @@ def test_named_custom_provider_session_stream_confirmed_lock(tmp_path):
         'terminal': {'cwd': str(home)},
         'platform_toolsets': {'api_server': []},
     }
-    (home / 'config.yaml').write_text(json.dumps(config))
-    (home / '.env').write_text('MY_GATEWAY_KEY=loopback-only\n')
+    (home / 'config.yaml').write_text(json.dumps(config), encoding='utf-8')
+    (home / '.env').write_text('MY_GATEWAY_KEY=loopback-only\n', encoding='utf-8')
     env = {**child_env(), **{k: os.environ[k] for k in ('TIRITH_ENABLED',) if k in os.environ}}
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
                MY_GATEWAY_KEY='loopback-only', API_SERVER_KEY='lock-owned-secret',

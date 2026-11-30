@@ -28,7 +28,14 @@ describe('offeredSlashCompletions', () => {
   it('offers only the /pet arguments Ink runs itself where the owner refuses /pet (no `hatch`)', () => {
     const args = ['toggle', 'list', 'scale', 'off', 'hatch'].map(text => ({ display: text, kind: 'command', text }))
 
-    setSlashCatalog({ canon: {}, categories: [], commands: { '/pet': { slash_exec: false } }, pairs: [], skillCount: 0, sub: {} })
+    setSlashCatalog({
+      canon: {},
+      categories: [],
+      commands: { '/pet': { slash_exec: false } },
+      pairs: [],
+      skillCount: 0,
+      sub: {}
+    })
 
     try {
       expect(offeredSlashCompletions('/pet h', args.slice(4), true)).toEqual([])

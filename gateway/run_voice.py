@@ -442,7 +442,8 @@ class GatewayVoiceMixin:
         if source.platform == Platform.LOCAL:
             return False
         chat_id = source.chat_id
-        voice_mode = self._voice_mode.get(self._voice_key_for_source(source))
+        # Also read at every messaging turn's start: a runner built without __init__ has no saved modes.
+        voice_mode = (getattr(self, "_voice_mode", None) or {}).get(self._voice_key_for_source(source))
         is_voice_input = str(getattr(message_type, "value", message_type) or "").lower() == "voice"
         adapter = self._delivery_adapter_for(source)
         adapter_auto_tts = False

@@ -128,7 +128,7 @@ def plugin_row_is_expiring(entry: PooledCredential) -> bool:
     """
     try:
         return entry.expires_at_ms is not None and int(entry.expires_at_ms) <= int(time.time() * 1000) + _EXPIRY_SKEW_MS
-    except (TypeError, ValueError):  # unreadable, like no stamp: a refresh need not rewrite it, so never loop on it
+    except (TypeError, ValueError, OverflowError):  # unreadable, like no stamp: a refresh need not rewrite it, so never loop on it
         return False
 
 

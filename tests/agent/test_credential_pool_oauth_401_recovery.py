@@ -456,6 +456,7 @@ def test_a_malformed_expiry_reads_as_unstamped_instead_of_raising(endpoint, fake
 
     assert (endpoint.posts, got.access_token) == ([], "claude-3-at-1")
     assert not plugin_row_is_expiring(rotated), "a stamp no refresh rewrites would refresh on every selection"
+    assert not plugin_row_is_expiring(replace(rotated, expires_at_ms=float("inf")))
 
 
 def test_a_peers_dead_verdict_on_an_unchanged_row_is_not_adopted(endpoint, fake_pool_store):
@@ -465,3 +466,17 @@ def test_a_peers_dead_verdict_on_an_unchanged_row_is_not_adopted(endpoint, fake_
     pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3")
 
     assert endpoint.posts == ["claude-3-rt-0"], "the peer-marked DEAD bearer was handed back"
+
+
+def test_a_spent_but_uncommitted_rotation_is_not_adopted(endpoint, fake_pool_store, monkeypatch):
+    import collections
+
+    import agent.anthropic_credentials as AA
+
+    monkeypatch.setattr(AA, "_SPENT_ROTATION_FINGERPRINTS", collections.OrderedDict())
+    pool = CredentialPool("anthropic", [_row("claude-3", access="claude-3-at-1", refresh="claude-3-rt-1")])
+    AA.mark_rotation_consumed_uncommitted("claude-3-at-1", "claude-3-rt-1")
+
+    got = pool.try_refresh_matching(api_key_hint="claude-3-at-0", credential_id="claude-3")
+
+    assert got is None and endpoint.posts == [], "a spent pair was handed back or POSTed"

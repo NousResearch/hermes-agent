@@ -1487,9 +1487,11 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 return self._refresh_entry_impl(synced, force=force) if allow_post else None
 
     def _replaces_failed_key(self, synced: PooledCredential, failed_key: str) -> bool:
-        """``synced`` holds a bearer other than the failed one that is neither DEAD nor due."""
+        """``synced`` holds a bearer other than the failed one that is not DEAD, due, or a spent rotation."""
+        from agent.anthropic_credentials import entry_rotation_is_spent
         return (synced.runtime_api_key not in ("", failed_key) and synced.last_status != STATUS_DEAD
-                and not self._entry_needs_refresh(synced))
+                and not self._entry_needs_refresh(synced)
+                and not (self.provider == "anthropic" and entry_rotation_is_spent(synced)))
 
     def _claude_code_credentials_lock(self):
         """Cross-process lock keyed to the shared claude_code credentials file.
@@ -1594,18 +1596,13 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
 
     def _refresh_anthropic(self, entry: PooledCredential) -> PooledCredential:
         """POST the Anthropic refresh, commit to the singleton, return the rotated (unpersisted) entry."""
-        from agent.anthropic_credentials import (
-            is_rotation_consumed_uncommitted,
-            refresh_anthropic_oauth_pure,
-            spent_rotation_source_path,
-        )
+        from agent.anthropic_credentials import entry_rotation_is_spent, refresh_anthropic_oauth_pure
+        from agent.anthropic_credentials import spent_rotation_source_path
 
         # Never POST a refresh token another process already spent: the
         # durable sidecar verdict is what a fresh interpreter sees here.
         source_path = spent_rotation_source_path(entry.source)
-        if is_rotation_consumed_uncommitted(entry.refresh_token, source_path=source_path) or (
-            is_rotation_consumed_uncommitted(entry.access_token, source_path=source_path)
-        ):
+        if entry_rotation_is_spent(entry):
             raise _RefreshDone(self._fail_closed_unpersisted_rotation(
                 entry,
                 RuntimeError(

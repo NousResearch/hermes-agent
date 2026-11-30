@@ -979,6 +979,23 @@ def _no_auth_provider_message(host: str) -> str:
     return msg + fix_hint
 
 
+def _sign_in_plugin_load_gaps() -> list[str]:
+    """Why a sign-in provider may be missing for a reason a restart can clear: each failed load of a plugin
+    that could register one (any non-bundled plugin; bundled ones only under ``dashboard_auth/``), or
+    plugin loading not finished in this process. Empty when the registry is the configuration's verdict."""
+    from agent.redact import redact_sensitive_text
+    from hermes_cli.plugins import failed_plugin_loads_nowait
+    from hermes_cli.plugins_manifest import manifest_key
+
+    failed = failed_plugin_loads_nowait()
+    if failed is None:
+        return ["plugin loading has not finished in this process"]
+    return [redact_sensitive_text(f"{p.manifest.name} failed to load: {p.error or '(no error message)'}",
+                                  force=True, redact_url_credentials=True)
+            for p in failed
+            if p.manifest.source != "bundled" or manifest_key(p.manifest).startswith("dashboard_auth/")]
+
+
 def _configure_auth_gate(
     host: str,
     allow_public: bool,
@@ -1031,7 +1048,11 @@ def _configure_auth_gate(
         # No escape hatch serves a gated dashboard without a provider.
         from hermes_cli.dashboard_auth import list_providers
         if not list_providers():
-            raise DashboardAuthRefusal(_no_auth_provider_message(host))
+            gaps = _sign_in_plugin_load_gaps()
+            message = _no_auth_provider_message(host)
+            if gaps:
+                message += "\n\nA restart may register a provider:\n" + "\n".join(f"  • {gap}" for gap in gaps)
+            raise DashboardAuthRefusal(message, retryable=bool(gaps))
         _log.info(
             "Dashboard binding to %s with auth gate enabled. Providers: %s",
             host,

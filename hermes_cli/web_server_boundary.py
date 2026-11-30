@@ -31,9 +31,15 @@ class DashboardAuthRefusal(SystemExit):
 
     ``code`` is the actionable message, as for any ``SystemExit(<message>)``: the standalone
     dashboard prints it and exits 1, and the gateway's Webapp listener reports it as its fallback
-    reason. The type lets the gateway tell this permanent, config-decided refusal apart from other
-    exits and leave with EX_CONFIG instead (``gateway.run_bootstrap``).
+    reason. The type lets the gateway tell this refusal apart from other exits: it leaves with
+    EX_CONFIG when the configuration decided it, and with 1 (restarted) when ``retryable``, i.e. a
+    plugin that could register a provider failed to load or plugin loading had not finished
+    (``gateway.run_bootstrap``).
     """
+
+    def __init__(self, message: str, *, retryable: bool = False):
+        super().__init__(message)
+        self.retryable = retryable
 
 
 def _dashboard_public_hosts() -> frozenset[str]:

@@ -71,6 +71,7 @@ class _Agent:
     (_429(retry_after=5), False),
     (_429(message="Rate limit reached. Retry after 5 seconds."), False),
     (_429(retry_after=5, message="Rate limit reached. Resets in 3 minutes."), False),  # the header wins
+    (_429(retry_after=5, top_level_retry_after=168), False),  # over a body retry_after too
     (_429(), False),
 ])
 def test_first_429_rotates_only_when_the_provider_reset_outlasts_a_live_wait(error, rotates_now):

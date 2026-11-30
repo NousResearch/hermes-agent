@@ -101,11 +101,11 @@ def platform_build_print(platform: Any, platform_config: Any, home: Optional[Pat
     config = _digest([settings, registered])
     if home is None:
         return BuildPrint(config)
-    from agent.secret_scope import load_env_file
     from hermes_cli.profile_channels import platform_env_prefixes
+    from hermes_secret_routing import read_profile_env  # the selected secret store's view of the profile
     skip = _runner_read_env(entry)
     prefixes = platform_env_prefixes(platform.value)
-    owned = {k: v for k, v in load_env_file(Path(home) / ".env").items()
+    owned = {k: v for k, v in read_profile_env(Path(home) / ".env").items()
              if k.startswith(prefixes) and k not in skip and not k.startswith(tuple(f"{n}_" for n in skip))}
     return BuildPrint(config, _digest(owned))
 
@@ -203,8 +203,8 @@ def publish_runner_owned_settings(live_platforms: dict, fresh_platforms: dict) -
 
 
 def _read_dotenv(home: Path) -> dict:
-    from agent.secret_scope import load_env_file
-    return load_env_file(home / ".env")
+    from hermes_secret_routing import read_profile_env  # the selected secret store's view of the profile
+    return read_profile_env(home / ".env")
 
 
 def _credential_print(home: Path) -> str:

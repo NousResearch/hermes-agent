@@ -641,6 +641,7 @@ class SystemHost:
         returns the exact bytes published. With *expect* it works on a private copy checked against the
         backup first, as :meth:`set_config` does."""
         from hermes_cli.config import _env_write_lock, require_env_writable, save_env_value
+        from hermes_secret_routing import require_file_tooling
         for key in values:
             require_env_writable(key, "set")
         env = self.home / ".env"
@@ -651,6 +652,8 @@ class SystemHost:
                 save_env_value(key, value)
             os.chmod(env, 0o600)
             return None
+        # The staged copy is renamed over the file, which a store keeping secrets off disk never reads.
+        require_file_tooling("The backend migration's staged .env write")
         with _env_write_lock(env), _staged_copy(env, expect, private=True) as staged:  # Hermes' .env writers wait
             for key, value in values.items():
                 save_env_value(key, value, env_path=staged)  # it keeps the copy's 0600

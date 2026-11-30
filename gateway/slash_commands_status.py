@@ -7,6 +7,7 @@ import logging
 import asyncio
 import enum
 import hashlib
+import json
 import os
 import re
 import time
@@ -125,7 +126,7 @@ class _AccountView(enum.Enum):
 
 # The session-row fields /status reads: the route fallback, the token total and the title.
 _STATUS_ROW_FIELDS = ("model", "billing_provider", "title", "input_tokens", "output_tokens", "cache_read_tokens",
-                      "cache_write_tokens", "reasoning_tokens")
+                      "cache_write_tokens", "reasoning_tokens", "model_config")
 
 
 def _route_usage_row(usage) -> dict:
@@ -133,6 +134,33 @@ def _route_usage_row(usage) -> dict:
     return {"model": usage.route.model, "billing_provider": usage.route.billing_provider,
             "billing_base_url": usage.route.billing_base_url, "billing_mode": usage.route.billing_mode,
             "api_call_count": usage.api_call_count}
+
+
+def _row_runtime_for_model(session_row: dict[str, Any], model_name: str) -> tuple[str, str]:
+    """``(provider, base_url)`` a NULL ``billing_provider`` can borrow from the row's runtime.
+
+    ``model_config`` may hold a ``gateway_runtime`` route (dict, or the JSON text older rows
+    wrote). It is only borrowed for the model it names: the first accounted call rewrites the
+    model column to whatever served it — a turn-scoped fallback included — without touching
+    ``model_config``, so that route's provider belongs to another model and must not be attached
+    to this one (``persistence/gateway/routing.py``, ``resume_route``). A runtime that names no
+    model is taken at its word; anything unparsable reads as absent.
+    """
+    raw = session_row.get("model_config")
+    if not raw:
+        return "", ""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            return "", ""
+    runtime = raw.get("gateway_runtime") if isinstance(raw, dict) else None
+    if not isinstance(runtime, dict) or not _clean_str(runtime.get("provider")):
+        return "", ""
+    runtime_model = _clean_str(runtime.get("model"))
+    if runtime_model and runtime_model != _clean_str(model_name):
+        return "", ""
+    return _clean_str(runtime.get("provider")), _clean_str(runtime.get("base_url"))
 
 
 def _status_model_route(
@@ -167,6 +195,16 @@ def _status_model_route(
     row_route = (_clean_str(session_row.get("model")), _clean_str(session_row.get("billing_provider")), {})
     # First fully-resolved (model AND provider) route wins; the SessionDB row is used even if partial.
     model_name, provider_name, route = next((r for r in routes if r[0] and r[1]), row_route)
+    if not provider_name:
+        # ``billing_provider`` stays NULL when the turn's calls went through a relay that never
+        # returned a streaming usage chunk; the session's ``gateway_runtime`` is then the only
+        # record of the routing that served them, and it beats a config default that may have
+        # moved since. Only for the model it names — see _row_runtime_for_model.
+        runtime_provider, runtime_base_url = _row_runtime_for_model(session_row, model_name)
+        if runtime_provider:
+            provider_name = runtime_provider
+            if runtime_base_url:
+                route = {**route, "base_url": runtime_base_url}
     context_used = context_used or _int_value(getattr(session_entry, "last_prompt_tokens", 0))
     user_config: dict[str, Any] = {}
     if not model_name or not provider_name:
@@ -515,7 +553,8 @@ class GatewayStatusCommandsMixin:
             return None, {}, 0, {}
         title = await _quiet(lambda: store.aio.sessions.get_title(session_id))
         row = await _quiet(lambda: store.aio.sessions.get(session_id))
-        session_row = {field: getattr(row, field) for field in _STATUS_ROW_FIELDS} if row is not None else {}
+        session_row = ({field: getattr(row, field, None) for field in _STATUS_ROW_FIELDS}
+                      if row is not None else {})
         db_total_tokens = sum(
             _int_value(session_row.get(k))
             for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")

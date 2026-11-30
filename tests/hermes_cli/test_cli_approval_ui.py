@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 import cli as cli_module
 from agent.i18n import t
 from cli import HermesCLI
+from hermes_cli.cli_modal_mixin import ClarifyLine
 
 
 class _FakeBuffer:
@@ -24,6 +25,7 @@ def _make_cli_stub():
     cli._approval_state = None
     cli._approval_deadline = 0
     cli._approval_lock = threading.Lock()
+    cli._clarify_line = ClarifyLine()
     cli._sudo_state = None
     cli._sudo_deadline = 0
     cli._modal_input_snapshot = None

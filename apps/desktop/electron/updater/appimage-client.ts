@@ -2,10 +2,12 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 
-import electronUpdater from 'electron-updater'
+import electronUpdater, { type UpdateCheckResult } from 'electron-updater'
 import type { AppAdapter } from 'electron-updater/out/AppAdapter'
+import type { UpdateInfoAndProvider } from 'electron-updater/out/AppUpdater'
 import type { InstallOptions } from 'electron-updater/out/BaseUpdater'
 import { load } from 'js-yaml'
+import { SemVer, eq as semverEq, gt as semverGt, parse as semverParse } from 'semver'
 
 import feedContract from '../../update-feed.cjs'
 import { LAUNCHER_READY_FD_ENV } from '../linux-launcher-ready'
@@ -88,12 +90,82 @@ function moveIntoPlace(download: string, destination: string): void {
   fs.rmSync(download, { force: true })
 }
 
+const CANARY_STAMP_RE = /^\d{8}T\d{6}Z$/
+
+/** Extract the UTC stamp from canonical `+canary.<YYYYMMDDTHHMMSSZ>` build metadata, or null. */
+export function canaryBuildStamp(version: string | SemVer): string | null {
+  const parsed: SemVer | null = typeof version === 'string' ? semverParse(version) : version
+
+  if (!parsed || parsed.build.length !== 2 || parsed.build[0] !== 'canary') {
+    return null
+  }
+
+  return CANARY_STAMP_RE.test(parsed.build[1]) ? parsed.build[1] : null
+}
+
+/**
+ * SemVer treats build metadata as precedence-neutral, so electron-updater's `semver.eq(latest, current)`
+ * rejects every same-base canary update (`0.23.5+canary.T1` -> `0.23.5+canary.T2`). Returns true only
+ * when both versions share the exact same SemVer precedence and carry strictly ordered canary stamps.
+ */
+export function isNewerSameBaseCanary(currentVersion: string | SemVer, latestVersion: string | SemVer): boolean {
+  const current: SemVer | null = typeof currentVersion === 'string' ? semverParse(currentVersion) : currentVersion
+  const latest: SemVer | null = typeof latestVersion === 'string' ? semverParse(latestVersion) : latestVersion
+
+  if (!current || !latest || !semverEq(latest, current)) {
+    return false
+  }
+
+  const currentStamp: string | null = canaryBuildStamp(current)
+  const latestStamp: string | null = canaryBuildStamp(latest)
+
+  return currentStamp !== null && latestStamp !== null && latestStamp > currentStamp
+}
+
 export class RelaunchingAppImageUpdater extends electronUpdater.AppImageUpdater {
+  private readonly installedVersion: SemVer
+
   constructor(
     private readonly relaunch: (target: string, env: NodeJS.ProcessEnv) => void,
     app?: AppAdapter
   ) {
     super(undefined, app)
+    this.installedVersion = this.currentVersion
+  }
+
+  private setUpdaterVersion(version: SemVer): void {
+    Object.defineProperty(this, 'currentVersion', {
+      value: version,
+      configurable: true,
+      writable: true
+    })
+  }
+
+  override async checkForUpdates(): Promise<UpdateCheckResult | null> {
+    this.setUpdaterVersion(this.installedVersion)
+
+    try {
+      return await super.checkForUpdates()
+    } finally {
+      this.setUpdaterVersion(this.installedVersion)
+    }
+  }
+
+  protected override async getUpdateInfoAndProvider(): Promise<UpdateInfoAndProvider> {
+    this.setUpdaterVersion(this.installedVersion)
+    const result: UpdateInfoAndProvider = await super.getUpdateInfoAndProvider()
+
+    if (isNewerSameBaseCanary(this.installedVersion, result.info.version)) {
+      const latest: SemVer | null = semverParse(result.info.version)
+
+      if (latest) {
+        // Bypass electron-updater's build-metadata-blind semver.eq() while keeping its
+        // isUpdateSupported / isUserWithinRollout / allowDowngrade=false checks intact.
+        this.setUpdaterVersion(semverGt(latest, '0.0.0') ? new SemVer('0.0.0') : new SemVer('0.0.0-0'))
+      }
+    }
+
+    return result
   }
 
   /**

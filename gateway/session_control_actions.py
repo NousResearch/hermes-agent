@@ -2,7 +2,7 @@
 
 ``session.control.read`` was served, so the cards rendered as controllable, while every button
 answered -32601. Each action is the typed slash command the button stands for, run through
-``execute_command`` (the gateway's own /goal /loop /heartbeat /subgoal handlers, with their
+``execute_command`` (the gateway's own /goal /loop /subgoal handlers, with their
 capability, local-source, admission and busy rules), answered with the owner's control snapshot.
 """
 import asyncio
@@ -16,10 +16,11 @@ _ACTION_COMMANDS = {
     'goal.pause': ('goal', 'pause'), 'goal.resume': ('goal', 'resume'),
     'goal.clear': ('goal', 'clear'), 'goal.unwait': ('goal', 'unwait'),
     'loop.pause': ('loop', 'pause'), 'loop.resume': ('loop', 'resume'), 'loop.stop': ('loop', 'stop'),
-    'heartbeat.pause': ('heartbeat', 'pause'), 'heartbeat.resume': ('heartbeat', 'resume'),
-    'heartbeat.clear': ('heartbeat', 'clear'),
 }
 _SUBGOAL_ACTIONS = frozenset({'subgoal.add', 'subgoal.remove', 'subgoal.clear'})
+# A heartbeat saved before /heartbeat retired into `/loop … --later --forever` keeps its card; its buttons
+# act on that row directly (no typed command names it any more: /loop's controls answer the loop first).
+_HEARTBEAT_ACTIONS = {'heartbeat.pause': 'pause', 'heartbeat.resume': 'resume', 'heartbeat.clear': 'stop'}
 _ENVELOPE = ('type', 'output', 'notice', 'message', 'display')
 
 
@@ -30,8 +31,38 @@ def _validate(action, args):
         raise AuthorityRefusal('invalid_params')
     if action == 'subgoal.add' and (not isinstance(args.get('text'), str) or not args['text'].strip()):
         raise AuthorityRefusal('invalid_params')
-    if action not in _ACTION_COMMANDS and action not in _SUBGOAL_ACTIONS:
+    if action not in _ACTION_COMMANDS and action not in _SUBGOAL_ACTIONS and action not in _HEARTBEAT_ACTIONS:
         raise AuthorityRefusal('invalid_params')
+
+
+async def _heartbeat(connection, ref, params, action):
+    """A saved heartbeat's card button, with the typed commands' capability, local-source and admission
+    rules; a resumed heartbeat re-registers with the gateway's poller, a cleared one leaves it."""
+    from pathlib import Path
+    from gateway.platforms.base import MessageEvent
+    from gateway.run import _profile_runtime_scope
+    from gateway.session_busy_controls import authorize
+    from gateway.session_local import authorize_local_source
+    from hermes_cli.loops import heartbeat_control_output
+    authority = connection.authority
+    authorize(connection, ref, params, 'session:control')
+    live = authority.sessions[ref.session_id]
+    if authorize_local_source(authority.runner, live.source) is not True:
+        raise AuthorityRefusal('permission_denied')
+    authority._require_admission_open()
+    runner = authority.runner
+    word = _HEARTBEAT_ACTIONS[action]
+    with _profile_runtime_scope(Path(authority.profile_id)):
+        mgr, entry = await runner._get_heartbeat_manager_for_event(MessageEvent(text='/loop', source=live.source))
+        if mgr is None or not mgr.has_heartbeat():
+            return {'type': 'exec', 'output': 'No active loop.'}
+        output = heartbeat_control_output(mgr, word)
+        key = runner._session_key_for_source(live.source)
+        if word == 'resume':
+            runner._register_heartbeat_watch(key, live.source, entry.session_id)
+        elif word == 'stop':
+            runner._unregister_heartbeat_watch(key)
+    return {'type': 'exec', 'output': output}
 
 
 async def _subgoal(connection, ref, params, action, args):
@@ -50,7 +81,7 @@ async def _subgoal(connection, ref, params, action, args):
     authority._require_admission_open()
     with _profile_runtime_scope(Path(authority.profile_id)):
         mgr, _entry = await authority.runner._get_goal_manager_for_event(
-            MessageEvent(text='/subgoal', source=live.source))
+            MessageEvent(text='/goal', source=live.source))
         if mgr is None:
             raise AuthorityRefusal('command_unavailable', detail=t('gateway.goal.unavailable'))
         if not mgr.has_goal():
@@ -154,6 +185,9 @@ async def control(connection, ref, params):
     # reply: execute_command publishes it for the automation commands, the criterion buttons here.
     if action in _SUBGOAL_ACTIONS:
         result = await _subgoal(connection, ref, scope, action, args)
+        publish(connection.authority, ref.session_id)
+    elif action in _HEARTBEAT_ACTIONS:
+        result = await _heartbeat(connection, ref, scope, action)
         publish(connection.authority, ref.session_id)
     else:
         from gateway.session_commands import execute_command

@@ -135,7 +135,7 @@ gateway:
     branched_thread_many: "⑂ 已在新討論串中分支到 **{title}**（已複製 {count} 則訊息）\n討論串：{thread}\n原始：`{parent}` — 本聊天保持在原會話\n分支：`{new}`\n使用 `/branch --here` 可在本聊天中分支。"
     thread_fallback: "此處無法建立討論串，因此分支取代了本聊天的會話。"
   commands:
-    usage: "用法：`/commands [page]`"
+    usage: "用法：`/help [page]`"
     skill_header: "⚡ **技能指令**："
     default_desc: "技能指令"
     none: "沒有可用的指令。"
@@ -841,7 +841,7 @@ gateway:
     no_command: "快速指令 '/{command}' 未定義 command。"
     unsupported_type: "快速指令 '/{command}' 的類型不受支援（支援：'exec'、'alias'）。"
     no_target: "快速指令 '/{command}' 未定義 target。"
-  unknown_command: "未知指令 `/{command}`。輸入 /commands 查看可用指令，或移除開頭的斜線後重新傳送，即可當作一般訊息送出。"
+  unknown_command: "未知指令 `/{command}`。輸入 /help 查看可用指令，或移除開頭的斜線後重新傳送，即可當作一般訊息送出。"
   session:
     auto_reset_notice: "◐ 工作階段在停止後已重設。對話記錄已清除。\n使用 /resume 可瀏覽並還原先前的工作階段。\n"
     auto_reset_context_exhausted: "\n\n🔄 工作階段已自動重設 — 對話超出上下文大小上限，且無法再進一步壓縮。你的下一則訊息將開始新的工作階段。"
@@ -937,18 +937,6 @@ gateway:
     unknown_subcommand: "未知的 /memory 子指令。可用：pending、approve <id>、reject <id>、approval <on|off>。"
   approvals:
     admin_only: "只有閘道管理員可以變更持久的批准模式。"
-  heartbeat:
-    unavailable: "心跳無法使用（沒有工作階段）。"
-    paused: "⏸ 心跳已暫停：{prompt}"
-    none_set: "尚未設定心跳。"
-    no_resume: "沒有可恢復的心跳。"
-    resumed: "▶ 心跳已恢復（每 {interval}）：{prompt}"
-    cleared: "✓ 心跳已清除。"
-    usage: "用法：/heartbeat every <interval> <prompt>  （例如 /heartbeat every 10m Check CI）\n其他：/heartbeat status | pause | resume | clear"
-    interval_too_small: "間隔太短 — 最小為 {min_seconds} 秒。"
-    prompt_required: "用法：/heartbeat every <interval> <prompt> — 必須提供提示。"
-    invalid_prefix: "無效的心跳"
-    set: "♥ 心跳已設定（每 {interval}）：{prompt}\n只要此工作階段閒置且間隔已到，就會以一般回合觸發。僅在閘道執行期間有效 — 需要持久排程請使用 `hermes cron`。"
   refine:
     unavailable: "Refine 無法使用（沒有工作階段）。"
     nothing_yet: "還沒有可精煉的內容 — 請先傳送一則訊息。"
@@ -962,8 +950,8 @@ gateway:
     start_failed: "/review 啟動失敗：{error}"
   subgoal:
     no_goal: "沒有活躍的目標。使用 /goal <text> 設定一個。"
-    usage_remove: "用法：/subgoal remove <n>"
-    remove_not_int: "/subgoal remove：<n> 必須是整數（從 1 開始的索引）。"
+    usage_remove: "用法：/goal remove <n>"
+    remove_not_int: "/goal remove：<n> 必須是整數（從 1 開始的索引）。"
     removed: "✓ 已移除子目標 {index}：{text}"
     cleared_one: "✓ 已清除 {count} 個子目標。"
     cleared_other: "✓ 已清除 {count} 個子目標。"
@@ -1497,6 +1485,11 @@ platform:
     prompt_other: "✏️ 其他（輸入答案）"
     prompt_expired: ⌛ 該提示已不再等待回答。請以一般訊息傳送您的回覆。
 slash:
+  folded:
+    goal-add: "為目前目標新增或管理額外條件"
+    model-runtime: "切換 OpenAI/Codex 模型的 codex app-server 執行環境"
+    status-egress: "顯示 Docker 出口代理狀態"
+    help-pages: "瀏覽所有指令與技能（分頁）"
   rewind:
     description: "回溯至先前的提示以編輯並重新傳送,或從該處分支 (Esc Esc)"
   approve:
@@ -1583,8 +1576,6 @@ slash:
     description: "在下一次工具呼叫後插入訊息，不中斷執行"
   goal:
     description: "設定 Hermes 跨回合持續處理直到達成的長期目標"
-  heartbeat:
-    description: "設定閒置時重新進入此工作階段的週期性提示"
   refine:
     description: "立即檢視這段對話，並將心得儲存到記憶／技能"
   review:
@@ -1595,12 +1586,8 @@ slash:
     description: "將 markdown 實作計畫寫入 .hermes/plans/，不執行任何動作"
   moa:
     description: "以預設的 Mixture of Agents 預設組執行一次提示，然後還原你的模型"
-  subgoal:
-    description: "為目前目標新增或管理額外條件"
   status:
     description: "顯示工作階段、模型、token 與上下文資訊"
-  egress:
-    description: "顯示 Docker 出口代理狀態"
   context:
     description: "顯示詳細的上下文視窗檢視：用量儀表、類別分佈、壓縮統計與吞吐量"
   whoami:
@@ -1613,22 +1600,16 @@ slash:
     description: "顯示目前設定"
   model:
     description: "切換模型（僅本次工作階段；--global 可永久儲存）"
-  codex-runtime:
-    description: "切換 OpenAI/Codex 模型的 codex app-server 執行環境"
   personality:
     description: "設定預先定義的人格"
   statusbar:
     description: "切換上下文／模型狀態列"
-  battery:
-    description: "切換狀態列中的彩色電量指示器"
   timestamps:
     description: "切換訊息與 /history 的 [HH:MM] 時間戳記"
   diff:
     description: "顯示工作目錄中的 git 變更"
   verbose:
     description: "循環切換工具進度顯示：off -> new -> all -> verbose"
-  focus:
-    description: "切換專注檢視 — 只顯示你的提示與最終回應"
   footer:
     description: "切換最終回覆的閘道執行階段中繼資料頁尾"
   yolo:
@@ -1641,8 +1622,6 @@ slash:
     description: "快速模式 — OpenAI Priority Processing／Anthropic Fast Mode（normal/fast/auto/cold）"
   skin:
     description: "顯示或變更顯示外觀／主題"
-  indicator:
-    description: "選擇 TUI 忙碌指示器樣式"
   voice:
     description: "切換語音模式"
   wake:
@@ -1661,8 +1640,6 @@ slash:
     description: "列出技能套件（以 /<name> 作為多個技能的別名）"
   pet:
     description: "切換或領養 petdex 吉祥物（/pet、/pet list、/pet <slug>）"
-  hatch:
-    description: "根據描述產生新的 petdex 寵物"
   learn:
     description: "從你描述的任何內容學習可重用技能（目錄、URL、此聊天、筆記）"
   init:
@@ -1683,8 +1660,6 @@ slash:
     description: "透過 CDP 將瀏覽器工具連接到你正在使用的 Chromium 系瀏覽器"
   plugins:
     description: "列出已安裝的外掛及其狀態"
-  commands:
-    description: "瀏覽所有指令與技能（分頁）"
   help:
     description: "顯示可用指令（/help skills 列出技能指令，/help <text> 篩選）"
   palette:
@@ -1693,12 +1668,8 @@ slash:
     description: "等待進行中的執行完成後，優雅地重新啟動閘道"
   usage:
     description: "顯示 token 用量與速率限制；`reset` 兌換已保留的 Codex 限制重設"
-  subscription:
-    description: "查看你的 Nous 方案，並在瀏覽器中變更"
   login:
     description: "使用 Nous 帳號登入（保留你的連接器）"
-  topup:
-    description: "顯示你的 Nous 餘額，並在入口網站管理帳務"
   backup:
     description: "狀態快照與可分享的設定檔封存 (snapshot, export, import)"
   billing:
@@ -2636,7 +2607,7 @@ cli:
     battery_none_nothing_shown: "未偵測到電池，因此這裡不會顯示任何內容"
     battery_currently: " — 目前 {reading}"
     battery_state: "電池指示器{state}{detail}"
-    battery_usage: "用法：/battery [on|off|status]"
+    battery_usage: "用法：/statusbar battery [on|off|status]"
     battery_on: "電池指示器已開啟{detail}"
     battery_off: "電池指示器已關閉"
     latency_label: "{value}s"
@@ -2741,7 +2712,7 @@ cli:
       valid_scope: "範圍：        預設僅限本次工作階段，加上 --global 可永久儲存"
       effort_set: "✓ 推理強度已設為「{effort}」{scope}"
     indicator:
-      usage: "用法：/indicator [{styles}]"
+      usage: "用法：/statusbar indicator [{styles}]"
       status: "忙碌指示器樣式：{style}"
       unknown_style: "(._.) 未知的指示器樣式：{arg}"
       label: "忙碌指示器樣式"
@@ -2761,7 +2732,7 @@ cli:
       progress_save: "┊ 儲存中…"
       progress_drawing: "┊ 正在繪製 {state}…"
       describe_prompt: "(o_o) 描述你的寵物："
-      usage: "(o_o) 用法：/hatch <description>  （例如 /hatch a tiny cyber fox）"
+      usage: "(o_o) 用法：/pet hatch <description>  （例如 /pet hatch a tiny cyber fox）"
       default_name: "寵物"
       designing: "(o_o) 正在設計「{concept}」…（需呼叫圖片模型約一分鐘）"
       base_failed: "(x_x) 無法產生基礎造型：{error}"
@@ -3089,20 +3060,6 @@ cli:
       remote_gateway: "/browser connect 與 /browser disconnect 管理閘道主機上的 Chromium 系瀏覽器 — 僅在連線至本機閘道時可用。"
       checking: "正在檢查 {url} 的 Chromium 系瀏覽器遠端偵錯..."
       status_gateway_default: "🌐 瀏覽器：閘道的預設瀏覽器後端（無即時 CDP 連線）"
-    heartbeat:
-      label: "心跳"
-      paused: "⏸ 心跳已暫停：{prompt}"
-      none_set: "尚未設定心跳。"
-      none_to_resume: "沒有可恢復的心跳。"
-      resumed: "▶ 心跳已恢復（每 {interval}）：{prompt}"
-      cleared: "✓ 心跳已清除。"
-      usage: "用法：/heartbeat every <interval> <prompt>   （例如 /heartbeat every 10m Check CI）"
-      usage_also: "另有：/heartbeat status | pause | resume | clear"
-      interval_too_small: "間隔太短 — 最小為 {min_seconds}s。"
-      prompt_required: "用法：/heartbeat every <interval> <prompt> — 必須提供提示。"
-      invalid_label: "無效的心跳"
-      set: "♥ 心跳已設定（每 {interval}）：{prompt}"
-      set_note: "只要工作階段閒置且間隔已到，就會以一般回合觸發。可用 /heartbeat pause | resume | clear 管理；僅在此 Hermes 程序執行期間有效 — 需要持久排程請使用 `hermes cron`。"
     refine:
       nothing_yet: "還沒有可精煉的內容 — 請先傳送一則訊息。"
       empty: "還沒有可精煉的內容 — 對話是空的。"
@@ -3121,8 +3078,8 @@ cli:
       goal_defers_note: "注意：目前有 /goal 正在驅動此工作階段 — 循環喚醒會延後，直到目標完成、暫停或擱置。"
     subgoal:
       no_goal: "沒有進行中的目標。使用 /goal <text> 設定一個。"
-      usage_remove: "用法：/subgoal remove <n>"
-      remove_needs_int: "/subgoal remove：<n> 必須是整數（從 1 起算的索引）。"
+      usage_remove: "用法：/goal remove <n>"
+      remove_needs_int: "/goal remove：<n> 必須是整數（從 1 起算的索引）。"
       removed: "✓ 已移除子目標 {index}：{text}"
       cleared_one: "✓ 已清除 {count} 個子目標。"
       cleared_other: "✓ 已清除 {count} 個子目標。"
@@ -3145,7 +3102,7 @@ cli:
       editor_failed: "(>_<) 無法開啟編輯器：{error}"
       empty: "(._.) 提示為空 — 未送出任何內容。"
     focus:
-      usage: "用法：/focus [on|off|status]"
+      usage: "用法：/verbose focus [on|off|status]"
     toggle:
       save_failed: "無法將 {setting} 設定儲存至 config.yaml"
     footer:
@@ -3930,11 +3887,11 @@ tips:
   t338: "/status 一眼掌握工作階段資訊：ID、標題、模型、token 用量與已耗時。"
   t339: "/image <path> 會為你的下一個提示附加本機圖片檔，不必貼上或拖放。"
   t340: "/platforms 可直接在聊天中查看閘道與訊息平台的連線狀態。"
-  t341: "/commands 會分頁列出完整的指令與已安裝技能清單 — 在沒有 Tab 補全的平台上特別實用。"
+  t341: "/help 會分頁列出完整的指令與已安裝技能清單 — 在沒有 Tab 補全的平台上特別實用。"
   t342: "/toolsets 列出所有可用的工具集，讓你知道 -t/--toolsets 接受哪些值。"
   t343: "/voice tts 切換純 TTS 模式 — 代理以語音回覆，但你仍以打字輸入提示。"
   t344: "/reload skills 會重新掃描 ~/.hermes/skills/，讓直接放入的技能無需重啟工作階段即可出現。"
-  t345: "/indicator kaomoji|emoji|unicode|ascii 可選擇代理執行期間 TUI 顯示的忙碌指示器樣式。"
+  t345: "/statusbar indicator kaomoji|emoji|unicode|ascii 可選擇代理執行期間 TUI 顯示的忙碌指示器樣式。"
   t346: "/debug upload 會上傳摘要（版本、設定鍵名、錯誤計數；不含日誌文字）並回傳可分享的連結 — 在聊天中也能用。"
   t347: "hermes -z \"<prompt>\" 是最純粹的單次執行：只將最終答案輸出到 stdout，別無其他 — 最適合在腳本中串接管線。"
   t348: "hermes chat --pass-session-id 會將工作階段 ID 注入系統提示詞，讓代理能自我引用。"

@@ -135,7 +135,7 @@ gateway:
     branched_thread_many: "⑂ Ветка **{title}** создана в новом треде ({count} сообщений скопировано)\nТред: {thread}\nОригинал: `{parent}` — этот чат остаётся на нём\nВетка: `{new}`\nИспользуйте `/branch --here`, чтобы ветвить в этом чате."
     thread_fallback: "Здесь не удалось создать тред, поэтому ветка заменила сессию этого чата."
   commands:
-    usage: "Использование: `/commands [page]`"
+    usage: "Использование: `/help [page]`"
     skill_header: "⚡ **Команды навыков**:"
     default_desc: "Команда навыка"
     none: "Нет доступных команд."
@@ -841,7 +841,7 @@ gateway:
     no_command: "У быстрой команды '/{command}' не задана команда."
     unsupported_type: "У быстрой команды '/{command}' неподдерживаемый тип (поддерживаются: 'exec', 'alias')."
     no_target: "У быстрой команды '/{command}' не задана цель."
-  unknown_command: "Неизвестная команда `/{command}`. Введите /commands, чтобы увидеть доступные, или отправьте текст без начальной косой черты как обычное сообщение."
+  unknown_command: "Неизвестная команда `/{command}`. Введите /help, чтобы увидеть доступные, или отправьте текст без начальной косой черты как обычное сообщение."
   session:
     auto_reset_notice: "◐ Сеанс сброшен после остановки. История разговора очищена.\nИспользуйте /resume, чтобы просмотреть и восстановить предыдущий сеанс.\n"
     auto_reset_context_exhausted: "\n\n🔄 Сеанс автоматически сброшен — разговор превысил максимальный размер контекста, и сжать его дальше не удалось. Ваше следующее сообщение начнёт новый сеанс."
@@ -937,18 +937,6 @@ gateway:
     unknown_subcommand: "Неизвестная подкоманда /memory. Доступно: pending, approve <id>, reject <id>, approval <on|off>."
   approvals:
     admin_only: "Менять постоянный режим одобрений могут только администраторы шлюза."
-  heartbeat:
-    unavailable: "Heartbeat недоступен (нет сеанса)."
-    paused: "⏸ Heartbeat приостановлен: {prompt}"
-    none_set: "Heartbeat не задан."
-    no_resume: "Нет heartbeat для возобновления."
-    resumed: "▶ Heartbeat возобновлён (каждые {interval}): {prompt}"
-    cleared: "✓ Heartbeat удалён."
-    usage: "Использование: /heartbeat every <интервал> <промпт>  (например, /heartbeat every 10m Проверь CI)\nТакже: /heartbeat status | pause | resume | clear"
-    interval_too_small: "Интервал слишком мал — минимум {min_seconds} с."
-    prompt_required: "Использование: /heartbeat every <интервал> <промпт> — промпт обязателен."
-    invalid_prefix: "Недопустимый heartbeat"
-    set: "♥ Heartbeat задан (каждые {interval}): {prompt}\nСрабатывает как обычный ход, когда сеанс простаивает и интервал истёк. Живёт, пока работает шлюз — для постоянных расписаний используйте `hermes cron`."
   refine:
     unavailable: "Уточнение недоступно (нет сеанса)."
     nothing_yet: "Пока нечего уточнять — сначала отправьте сообщение."
@@ -962,8 +950,8 @@ gateway:
     start_failed: "Не удалось запустить /review: {error}"
   subgoal:
     no_goal: "Нет активной цели. Задайте её командой /goal <текст>."
-    usage_remove: "Использование: /subgoal remove <n>"
-    remove_not_int: "/subgoal remove: <n> должно быть целым числом (нумерация с 1)."
+    usage_remove: "Использование: /goal remove <n>"
+    remove_not_int: "/goal remove: <n> должно быть целым числом (нумерация с 1)."
     removed: "✓ Подцель {index} удалена: {text}"
     cleared_one: "✓ Удалена {count} подцель."
     cleared_other: "✓ Удалено подцелей: {count}."
@@ -1497,6 +1485,11 @@ platform:
     prompt_other: "✏️ Другое (ввести ответ)"
     prompt_expired: ⌛ Этот запрос больше не ожидает ответа. Отправьте ответ обычным сообщением.
 slash:
+  folded:
+    goal-add: "Добавить дополнительные критерии к активной цели или управлять ими"
+    model-runtime: "Переключить среду codex app-server для моделей OpenAI/Codex"
+    status-egress: "Показать состояние egress-прокси Docker"
+    help-pages: "Просмотреть все команды и навыки (по страницам)"
   rewind:
     description: "Откатиться к более раннему запросу, чтобы изменить и отправить его заново, или ответвиться оттуда (Esc Esc)"
   approve:
@@ -1583,8 +1576,6 @@ slash:
     description: "Вставить сообщение после следующего вызова инструмента, не прерывая работу"
   goal:
     description: "Задать постоянную цель, над которой Hermes работает между ходами до её достижения"
-  heartbeat:
-    description: "Задать повторяющийся промпт, который возвращается в этот сеанс при простое"
   refine:
     description: "Проанализировать этот разговор сейчас и сохранить уроки в память/навыки"
   review:
@@ -1595,12 +1586,8 @@ slash:
     description: "Написать план реализации в markdown в .hermes/plans/, ничего не выполняя"
   moa:
     description: "Прогнать один промпт через пресет Mixture of Agents по умолчанию, затем вернуть вашу модель"
-  subgoal:
-    description: "Добавить дополнительные критерии к активной цели или управлять ими"
   status:
     description: "Показать сведения о сеансе, модели, токенах и контексте"
-  egress:
-    description: "Показать состояние egress-прокси Docker"
   context:
     description: "Показать подробный обзор окна контекста: индикатор заполнения, разбивка по категориям, статистика сжатия и пропускная способность"
   whoami:
@@ -1613,22 +1600,16 @@ slash:
     description: "Показать текущую конфигурацию"
   model:
     description: "Переключить модель (в рамках сеанса; --global — сохранить навсегда)"
-  codex-runtime:
-    description: "Переключить среду codex app-server для моделей OpenAI/Codex"
   personality:
     description: "Выбрать предустановленную личность"
   statusbar:
     description: "Переключить строку состояния контекста/модели"
-  battery:
-    description: "Переключить цветной индикатор-батарею в строке состояния"
   timestamps:
     description: "Переключить отметки времени [HH:MM] у сообщений и в /history"
   diff:
     description: "Показать изменения git в рабочем каталоге"
   verbose:
     description: "Переключить отображение хода инструментов: off -> new -> all -> verbose"
-  focus:
-    description: "Переключить режим фокуса — показывать только ваш промпт и финальный ответ"
   footer:
     description: "Переключить нижний колонтитул с метаданными шлюза в финальных ответах"
   yolo:
@@ -1641,8 +1622,6 @@ slash:
     description: "Быстрый режим — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)"
   skin:
     description: "Показать или сменить скин/тему оформления"
-  indicator:
-    description: "Выбрать стиль индикатора занятости TUI"
   voice:
     description: "Переключить голосовой режим"
   wake:
@@ -1661,8 +1640,6 @@ slash:
     description: "Показать бандлы навыков (псевдонимы /<имя> для нескольких навыков)"
   pet:
     description: "Переключить или завести питомца-маскота petdex (/pet, /pet list, /pet <slug>)"
-  hatch:
-    description: "Создать нового питомца petdex по описанию"
   learn:
     description: "Освоить переиспользуемый навык из чего угодно (каталоги, URL, этот чат, заметки)"
   init:
@@ -1683,8 +1660,6 @@ slash:
     description: "Подключить браузерные инструменты к вашему Chromium-браузеру через CDP"
   plugins:
     description: "Показать установленные плагины и их состояние"
-  commands:
-    description: "Просмотреть все команды и навыки (по страницам)"
   help:
     description: "Показать доступные команды (/help skills — команды навыков, /help <текст> — фильтр)"
   palette:
@@ -1693,12 +1668,8 @@ slash:
     description: "Аккуратно перезапустить шлюз после завершения активных запусков"
   usage:
     description: "Показать расход токенов и лимиты; `reset` использует накопленный сброс лимита Codex"
-  subscription:
-    description: "Посмотреть ваш тариф Nous и изменить его в браузере"
   login:
     description: "Войти с аккаунтом Nous (ваши коннекторы сохраняются)"
-  topup:
-    description: "Показать ваш баланс Nous и управлять оплатой на портале"
   backup:
     description: "Снимки состояния и архивы профилей для обмена (snapshot, export, import)"
   billing:
@@ -2636,7 +2607,7 @@ cli:
     battery_none_nothing_shown: "батарея не обнаружена, поэтому здесь ничего не будет показано"
     battery_currently: " — сейчас {reading}"
     battery_state: "Индикатор батареи {state}{detail}"
-    battery_usage: "Использование: /battery [on|off|status]"
+    battery_usage: "Использование: /statusbar battery [on|off|status]"
     battery_on: "Индикатор батареи включён{detail}"
     battery_off: "Индикатор батареи выключен"
     latency_label: "{value}с"
@@ -2741,7 +2712,7 @@ cli:
       valid_scope: "Область:      по умолчанию — для сеанса, --global — сохранить"
       effort_set: "✓ Уровень рассуждений установлен: '{effort}' {scope}"
     indicator:
-      usage: "Использование: /indicator [{styles}]"
+      usage: "Использование: /statusbar indicator [{styles}]"
       status: "Стиль индикатора занятости: {style}"
       unknown_style: "(._.) Неизвестный стиль индикатора: {arg}"
       label: "Стиль индикатора занятости"
@@ -2761,7 +2732,7 @@ cli:
       progress_save: "┊ сохранение…"
       progress_drawing: "┊ рисуем {state}…"
       describe_prompt: "(o_o) Опишите своего питомца: "
-      usage: "(o_o) Использование: /hatch <описание>  (например, /hatch крошечная кибер-лиса)"
+      usage: "(o_o) Использование: /pet hatch <описание>  (например, /pet hatch крошечная кибер-лиса)"
       default_name: "Питомец"
       designing: "(o_o) Создаём «{concept}»… (около минуты вызовов модели изображений)"
       base_failed: "(x_x) Не удалось сгенерировать базовый облик: {error}"
@@ -3089,20 +3060,6 @@ cli:
       remote_gateway: "/browser connect и /browser disconnect управляют браузером Chromium на хосте шлюза — доступно только при подключении к локальному шлюзу."
       checking: "Проверка удалённой отладки браузера Chromium по адресу {url}..."
       status_gateway_default: "🌐 Браузер: стандартный браузер шлюза (нет активного CDP-подключения)"
-    heartbeat:
-      label: "Heartbeat"
-      paused: "⏸ Heartbeat приостановлен: {prompt}"
-      none_set: "Heartbeat не задан."
-      none_to_resume: "Нет heartbeat для возобновления."
-      resumed: "▶ Heartbeat возобновлён (каждые {interval}): {prompt}"
-      cleared: "✓ Heartbeat очищен."
-      usage: "Использование: /heartbeat every <интервал> <промпт>   (например, /heartbeat every 10m Проверь CI)"
-      usage_also: "Также: /heartbeat status | pause | resume | clear"
-      interval_too_small: "Интервал слишком мал — минимум {min_seconds}с."
-      prompt_required: "Использование: /heartbeat every <интервал> <промпт> — промпт обязателен."
-      invalid_label: "Недопустимый heartbeat"
-      set: "♥ Heartbeat задан (каждые {interval}): {prompt}"
-      set_note: "Срабатывает как обычный ход, когда сеанс простаивает и интервал истёк. Управление: /heartbeat pause | resume | clear; живёт только пока работает этот процесс Hermes — для постоянных расписаний используйте `hermes cron`."
     refine:
       nothing_yet: "Пока нечего уточнять — сначала отправьте сообщение."
       empty: "Пока нечего уточнять — разговор пуст."
@@ -3121,8 +3078,8 @@ cli:
       goal_defers_note: "Примечание: этим сеансом управляет активная /goal — пробуждения цикла откладываются, пока цель не завершится, не приостановится или не будет отложена."
     subgoal:
       no_goal: "Нет активной цели. Задайте её через /goal <текст>."
-      usage_remove: "Использование: /subgoal remove <n>"
-      remove_needs_int: "/subgoal remove: <n> должно быть целым числом (индекс с 1)."
+      usage_remove: "Использование: /goal remove <n>"
+      remove_needs_int: "/goal remove: <n> должно быть целым числом (индекс с 1)."
       removed: "✓ Подцель {index} удалена: {text}"
       cleared_one: "✓ Очищена {count} подцель."
       cleared_other: "✓ Очищено подцелей: {count}."
@@ -3145,7 +3102,7 @@ cli:
       editor_failed: "(>_<) Не удалось открыть редактор: {error}"
       empty: "(._.) Пустой промпт — ничего не отправлено."
     focus:
-      usage: "Использование: /focus [on|off|status]"
+      usage: "Использование: /verbose focus [on|off|status]"
     toggle:
       save_failed: "Не удалось сохранить настройку {setting} в config.yaml"
     footer:
@@ -3930,11 +3887,11 @@ tips:
   t338: "/status показывает сведения о сеансе одним взглядом: ID, название, модель, расход токенов и прошедшее время."
   t339: "/image <путь> прикрепляет локальный файл изображения к вашему следующему промпту без вставки и перетаскивания."
   t340: "/platforms показывает состояние подключения шлюза и платформ обмена сообщениями прямо из чата."
-  t341: "/commands выводит постранично полный список слеш-команд и установленных навыков — удобно на платформах без автодополнения по Tab."
+  t341: "/help выводит постранично полный список слеш-команд и установленных навыков — удобно на платформах без автодополнения по Tab."
   t342: "/toolsets перечисляет все доступные наборы инструментов, чтобы вы знали, что принимает -t/--toolsets."
   t343: "/voice tts включает режим «только TTS» — агент отвечает голосом, а вы по-прежнему печатаете промпты."
   t344: "/reload skills заново сканирует ~/.hermes/skills/, чтобы добавленные навыки появились без перезапуска сеанса."
-  t345: "/indicator kaomoji|emoji|unicode|ascii выбирает стиль индикатора занятости TUI, который показывается во время работы агента."
+  t345: "/statusbar indicator kaomoji|emoji|unicode|ascii выбирает стиль индикатора занятости TUI, который показывается во время работы агента."
   t346: "/debug upload загружает сводку (версии, ключи конфигурации, счётчики ошибок; без текста журналов) и возвращает ссылку, которой можно поделиться — работает и в чате."
   t347: "hermes -z \"<промпт>\" — самый чистый одноразовый запуск: в stdout только итоговый ответ и ничего больше — идеально для конвейеров в скриптах."
   t348: "hermes chat --pass-session-id добавляет ID сеанса в системный промпт, чтобы агент мог ссылаться на него."

@@ -1030,14 +1030,14 @@ def _build_dynamic_image_schema() -> dict[str, Any]:
             edit_clause = "Pass style references in image_url. "
             properties["prompt"] = _STYLE_PROMPT_PARAM
             properties["image_url"] = _STYLE_IMAGE_URL_PARAM
-            refs_desc = f"Up to {max_refs} more style references. URLs or absolute local paths."
+            refs_desc = "More style references. URLs or absolute local paths."
         else:
             lead = ("Generate or edit images (with reference images) using the configured model."
                     if max_refs > 1 else "Generate or edit images using the configured image model.")
             edit_clause = "Pass image_url to edit / transform an existing image. "
             properties["image_url"] = _IMAGE_URL_PARAM
             refs_desc = (
-                f"Up to {max_refs} additional reference images (style, "
+                "Additional reference images (style, "
                 "character, or composition) guiding an edit. URLs or "
                 "absolute local paths."
             )

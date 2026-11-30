@@ -349,7 +349,7 @@ def _build_dynamic_video_schema() -> dict[str, Any]:
                 "items": {"type": "string"},
                 "maxItems": max_refs,
                 "description": (
-                    f"Up to {max_refs} reference images, as public HTTPS URLs "
+                    "Reference images, as public HTTPS URLs "
                     "or local file paths (style or character refs).")}
     min_duration = model_meta.get("min_duration", caps.get("min_duration"))
     max_duration = model_meta.get("max_duration", caps.get("max_duration"))
@@ -357,9 +357,7 @@ def _build_dynamic_video_schema() -> dict[str, Any]:
     if min_duration and max_duration:
         duration_param["minimum"] = int(min_duration)
         duration_param["maximum"] = int(max_duration)
-        duration_param["description"] = (
-            f"Video duration in seconds ({min_duration}-{max_duration}). "
-            "Omit for the provider default.")
+        duration_param["description"] = "Video duration in seconds. Omit for the provider default."
     properties["duration"] = duration_param
 
     # Tighten enums to the active backend's actual sets when declared.

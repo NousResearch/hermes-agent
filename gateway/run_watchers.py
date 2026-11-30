@@ -31,8 +31,10 @@ logger = logging.getLogger("gateway.run")
 _SESSION_STORE_PRUNE_INTERVAL = 3600.0  # once per hour
 # Routing orphan GC cadence: prune paths fence-and-sweep the routes of sessions they delete, but
 # rows reaped without a marker (older releases, escaped fixtures) leave their routes forever —
-# 20,302 of 26,939 on one production store measured 2026-11-28. Hourly is far too eager for a
-# whole-table candidate scan; six hours caps the leak at one prune window's worth.
+# the 2026-11-28 production audit found a dead majority of one store's routing table (shape claim;
+# the figures and their re-run ride the PR's wave-3 receipt, not this comment). Hourly is far too
+# eager for a whole-table candidate scan; six hours caps an orphan's life at six hourly-prune
+# windows' worth of unmarked deletes.
 _ROUTING_ORPHAN_GC_INTERVAL = 6 * 3600.0
 # Summaries running at once: each is a full-context LLM call, so a burst of due chats must not fan
 # out unbounded, but one slow summary must not hold every other chat past its window either.
@@ -100,7 +102,9 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
         # and re-persist through every snapshot rewrite forever. The pass itself probes sibling
         # profile stores before declaring a route dead and chunks its deletes well below the
         # writer-mutex patience (see SessionStore.gc_orphan_routes).
-        gc_ts = getattr(self, "_last_routing_orphan_gc_ts", 0.0)  # tests may omit
+        # The 0.0 default fires the GC on the first housekeeping tick: a restart is the operator's
+        # recovery pass for a store whose orphans grew unbounded (tests may omit the attribute).
+        gc_ts = getattr(self, "_last_routing_orphan_gc_ts", 0.0)
         if time.time() - gc_ts > _ROUTING_ORPHAN_GC_INTERVAL:
             try:
                 if (n := await asyncio.to_thread(self.session_store.gc_orphan_routes)):

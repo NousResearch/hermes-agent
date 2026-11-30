@@ -292,18 +292,17 @@ def module_renames(moves: dict[str, str]) -> Callable[[str], str]:
     names = re.compile(r"(?<![\w./])(" + "|".join(map(re.escape, sorted(old_of, key=len, reverse=True)))
                        + r")(?!\w)")
     # ``from pkg import module`` names a moved module in two pieces, which the pattern above cannot see.
-    # A move that renames the module keeps the old local name with ``as``; the base had no alias.
+    # The local name is dropped on both sides: a move may add ``as`` to keep it, and it is the same import.
     split_of = {tuple(new.rpartition(".")[::2]): old.rpartition(".")[::2]
                 for old, new in moves.items() if "." in old and "." in new}
-    split = re.compile(r"\bfrom\s+([\w.]+)\s+import\s+(\w+)(?:\s+as\s+(\w+))?(?!\w)")
+    moved = set(split_of.values())
+    split = re.compile(r"\bfrom\s+([\w.]+)\s+import\s+(\(?\s*)(\w+)(?:\s+as\s+\w+)?(?!\w)")
 
     def as_base(code: str) -> str:
         def whole(m: re.Match[str]) -> str:
-            old = split_of.get((m.group(1), m.group(2)))
-            if old is None:
-                return m.group(0)
-            alias = "" if m.group(3) in (None, old[1]) else f" as {m.group(3)}"
-            return f"from {old[0]} import {old[1]}{alias}"
+            pair = (m.group(1), m.group(3))
+            old = split_of.get(pair, pair if pair in moved else None)
+            return m.group(0) if old is None else f"from {old[0]} import {m.group(2)}{old[1]}"
         return names.sub(lambda m: old_of[m.group(1)], split.sub(whole, code))
     return as_base
 

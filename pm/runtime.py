@@ -62,10 +62,14 @@ def is_runtime() -> bool:
 
 
 def _resident_runtime() -> tuple[Path, Path] | None:
+    from pm.environments import payload_root
     from pm.paths import repo_root
 
     project = repo_root()
-    payload = project.parent if (project.parent / "manifest.json").is_file() else None
+    # Only a manifest that names this tree makes it a payload: an unrelated manifest.json beside a
+    # source checkout must not demand a packaged runtime that was never shipped (#129301). The
+    # Docker image's in-place payload (manifest on the tree itself) resolves through its stamp.
+    payload = project.parent if payload_root(project) == project.parent else None
     if payload is not None:
         runtime = payload / "pm-runtime"
     else:

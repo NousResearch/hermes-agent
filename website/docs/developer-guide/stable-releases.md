@@ -62,11 +62,15 @@ run it again and let every mutation verify its current state before continuing.
 The final tag is the custody receipt. Never rebuild or replace accepted bytes to
 repair a pointer.
 
-Promotion replaces the stable downloads page at `releases/stable/index.html` and
+Promotion replaces the stable downloads page at `releases/stable/index.html`,
 the unversioned stable macOS Apple Silicon installer at
 `releases/darwin/stable/HermesBundled-mac-arm64.dmg` (server-side R2 `CopyObject`
 from the accepted attempt archive, served with `Cache-Control: no-store` and
-`Content-Disposition: attachment; filename="HermesBundled-mac-arm64.dmg"`) on
+`Content-Disposition: attachment; filename="HermesBundled-mac-arm64.dmg"`), and
+— when the candidate carries exact-digest `uap13:AutoUpdate`-verified per-arch
+Windows bundles — the unversioned stable Windows installers at
+`releases/win32/stable/HermesBundled-win-x64.msixbundle` and
+`releases/win32/stable/HermesBundled-win-arm64.msixbundle` on
 the R2 public origin, alongside `releases/darwin/stable/stable-mac.yml` and
 `releases/win32/stable/stable.appinstaller`. Canary tag builds own
 `releases/canary/index.html`, and a commit build owns only its claim archive's

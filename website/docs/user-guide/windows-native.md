@@ -57,11 +57,13 @@ does not extend to MSIX packages: on Windows 10 or Windows 11 earlier than 22H2,
 use the [Windows source installer (`install.ps1`)](#quick-install) above or
 [WSL2](./windows-wsl-quickstart.md).
 
-Install from the Microsoft Store, or open the downloaded `.appinstaller` file
-with Windows App Installer. It installs a signed universal bundle and records
-the update source. The package includes Python, Node, supported dependencies,
-and prebuilt interfaces. It does not clone a checkout or build the base runtime
-on first launch.
+Install from the Microsoft Store, or open the signed single-architecture
+`.msixbundle` download for your host (`x64` or `arm64`) with Windows App
+Installer. It downloads in one transfer, installs the signed package, and
+records the sideload update source automatically via embedded App Installer
+metadata (the `.appinstaller` file remains available as a fallback). The package
+includes Python, Node, supported dependencies, and prebuilt interfaces. It does
+not clone a checkout or build the base runtime on first launch.
 
 The MSIX execution aliases expose `hermes`, `hermes-agent`, and `hermes-acp`.
 If another installation shadows an alias, inspect `Get-Command hermes -All`.

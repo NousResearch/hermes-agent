@@ -112,7 +112,8 @@ def test_required_alternatives_declare_properties_on_the_interactions_wire(gemin
     nested = second["allOf"][0]
     assert nested["required"] == ["text"] and nested["properties"]["text"]["type"] == "string"
     assert sent["properties"] == operand["properties"]
-    assert parameters == original == request["response_format"]["schema"]
+    assert parameters == original  # the caller's schema is not mutated
+    assert request["response_format"]["schema"] == request["tools"][0]["parameters"]  # same check on JSON output
 
 
 def test_required_properties_do_not_cross_instance_boundaries(gemini):
@@ -128,7 +129,10 @@ def test_required_properties_do_not_cross_instance_boundaries(gemini):
         model="gemini-4-neon", messages=[],
         tools=[{"type": "function", "function": {"name": "select", "parameters": parameters}}],
     )
-    assert request["tools"][0]["parameters"] == parameters
+    sent = request["tools"][0]["parameters"]
+    # A nested object does not inherit the parent's definitions; its undefined name gets ``{}``.
+    assert sent["properties"]["child"]["anyOf"] == [{"required": ["name"], "properties": {"name": {}}}]
+    assert sent["examples"] == [data] and sent["oneOf"] == parameters["oneOf"]
 
 
 def test_tool_results_schema_text_images_and_foreign_turns(gemini):

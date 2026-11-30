@@ -193,13 +193,15 @@ def build_input_steps(messages: list[dict[str, Any]]) -> tuple[list[dict[str, An
 
 def _declare_required_properties(schema: dict, inherited: dict, local: dict) -> None:
     required = schema.get("required")
-    if not isinstance(required, list) or schema.get("additionalProperties", True) is not True:
-        return  # Adding a declaration could exempt it from additionalProperties.
+    if not isinstance(required, list) or any(
+            schema.get(key, True) is not True for key in ("additionalProperties", "unevaluatedProperties")):
+        return  # Adding a declaration could exempt it from additional/unevaluatedProperties.
     for name in required:
-        if isinstance(name, str) and name in inherited and name not in local:
-            definition = inherited[name]
+        if isinstance(name, str) and name not in local:
+            definition = inherited.get(name)
             # The enclosing object already enforces the full schema. Repeating a
             # nested property tree at each level can grow the request exponentially.
+            # A name defined nowhere is unconstrained either way, so ``{}`` changes nothing.
             declaration = {}
             if isinstance(definition, dict) and "type" in definition:
                 declaration["type"] = definition["type"]
@@ -259,7 +261,11 @@ def _response_format(response_format: Any) -> Optional[dict[str, Any]]:
     spec = response_format.get("json_schema") if response_format.get("type") == "json_schema" else None
     schema = spec.get("schema") if isinstance(spec, dict) else None
     out = {"type": "text", "mime_type": "application/json"}
-    return {**out, "schema": prepare_gemini_tool_parameters(schema)} if isinstance(schema, dict) else out
+    if not isinstance(schema, dict):
+        return out
+    schema = prepare_gemini_tool_parameters(schema)
+    _prepare_interactions_branches(schema)  # same required-vs-properties check as tool parameters
+    return {**out, "schema": schema}
 
 
 def build_interactions_request(

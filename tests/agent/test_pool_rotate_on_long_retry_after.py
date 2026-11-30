@@ -85,3 +85,17 @@ def test_first_429_rotates_only_when_the_provider_reset_outlasts_a_live_wait(err
 
     assert (bool(retry_now and rotated), agent._credential_pool_entry_id) == (
         (True, "acct2") if rotates_now else (False, "acct1"))
+
+
+def test_a_sole_credential_stays_selectable_after_a_long_retry_after():
+    """With nothing to rotate to, a long reset keeps the retry-once ladder: the only credential is not
+    benched, so the next selection still hands it back."""
+    pool = CredentialPool(provider="anthropic", entries=[_entry("acct1", 0)])
+    agent, error = _Agent(pool), _429(retry_after=600)
+
+    recover_after_classification(
+        agent, error, classify_api_error(error, provider=agent.provider, model=agent.model), TurnRetryState(),
+        status_code=429, error_context=extract_api_error_context(error), messages=[], api_messages=[],
+    )
+
+    assert getattr(pool.select(model=agent.model), "id", None) == "acct1"

@@ -22,4 +22,10 @@ def process_catalog_identity(provider: str) -> tuple[Any | None, list[str]]:
     from hermes_cli.auth_external_process import external_process_command, resolve_external_process_command
     binary = resolve_external_process_command(external_process_command(profile))
     parts.append(f"binary={os.path.realpath(binary) if binary else ''}")
+    try:
+        account = profile.catalog_account_identity()
+    except Exception:  # health: allow BLE001 -- a provider hook must never break the picker
+        account = ""
+    if account:  # no identity = byte-identical fingerprint, so other process providers are untouched
+        parts.append(f"account={account}")
     return profile, parts

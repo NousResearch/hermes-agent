@@ -2,7 +2,7 @@ name: hermes-pages
 title: Hermes Pages
 repo: https://github.com/kenhendricks00/hermes-pages-plugin
 sha: 05c976e56299cc4901b56859781127f5fe6de28f
-description: Offline-first response pages with explicit publishing and guided free Cloudflare Pages hosting.
+description: "Offline-first response pages with explicit publishing and guided free Cloudflare Pages hosting. Disclosure — renders pages locally into a workspace under the Hermes home (hermes-pages); publishing runs the user's own installed Wrangler (with the terminal's environment) to upload every managed page and the library index to the user's Cloudflare Pages project, where they become public; HTML input is trusted and not sanitised; no other network access and no telemetry."
 maintainer: kenhendricks00
 tier: community
 category: web

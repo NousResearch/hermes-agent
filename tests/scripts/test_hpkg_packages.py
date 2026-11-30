@@ -93,7 +93,7 @@ def test_pack_lark_oapi_hpkg_is_deterministic_importable_and_audited_by_bytecode
     with zipfile.ZipFile(broken, "w", compression=zipfile.ZIP_STORED) as zf:
         zf.writestr("demo/__init__.py", "X = 1\n")
     missing_after, _ = bytecode._uncovered(site, Path(sys.executable))
-    assert any("broken.hpkg:demo/__init__.py" in str(item) for item in missing_after)
+    assert Path(f"{broken}:demo/__init__.py") in missing_after
 
 
 def test_pack_site_package_hpkg_fails_closed_on_native_or_data_files_or_missing_pyc(tmp_path: Path):

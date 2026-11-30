@@ -537,7 +537,7 @@ def wake_route_envelope(authority, entry, requester_user_id=None):
     return None
 
 
-def snapshot_automation(authority, adapter, event, identity):
+async def snapshot_automation(authority, adapter, event, identity):
     runner = authority.runner
     if (not event.internal or event.message_type != MessageType.TEXT or event.is_command()
             or not isinstance(event.text, str) or not identity
@@ -552,7 +552,9 @@ def snapshot_automation(authority, adapter, event, identity):
         return snapshot_local_automation(authority, adapter, event, identity, entry)
     from gateway.session_envelope import restore_native
     owner = authority.logical_owner(entry.session_id)
-    envelope = wake_route_envelope(authority, entry, event.metadata.get('requester_user_id'))
+    # The envelope read decodes the route's whole admission history, for each reset ancestor it walks:
+    # off the loop, as ``completion_admission`` (``committed_completion``) and ``_process_completed`` are.
+    envelope = await asyncio.to_thread(wake_route_envelope, authority, entry, event.metadata.get('requester_user_id'))
     if envelope is None:
         raise AuthorityRefusal('not_found')
     # Persisted origins deliberately omit relay trust. Borrow only an exact
@@ -731,7 +733,7 @@ async def admit_automation(authority, adapter, event, identity, replaces=None, f
     batch absorbs (``QueuedFold``), given the tick admission ids it may sit behind. ``replay``: an
     ``AdmissionReplay`` the write stamps with created-versus-existing."""
     authority._require_admission_open()
-    payload, entry = snapshot_automation(authority, adapter, event, identity)
+    payload, entry = await snapshot_automation(authority, adapter, event, identity)
     from gateway.session_authority import LiveSession
     sid = (payload.get('local_automation_v1') or payload['native_text_v1']['automation'])['owner']
     ref = SessionRef(authority.profile_id, sid)

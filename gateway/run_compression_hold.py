@@ -26,18 +26,29 @@ _POLL_SECONDS = 0.25
 async def hold_for_inflight_compression(runner: Any, session_key: str, run_generation: int) -> bool:
     """Wait while another compression holds this session's lock; False when /stop or /new
     displaced the turn during the wait (the caller drops it), True to start the turn."""
-    if not await runner._session_has_compression_in_flight(session_key):
-        return True
     started = time.monotonic()
+    # The first check runs on every fresh turn and waits on the session-store lock, so it shares the
+    # hold's deadline too; the budget read overlaps it instead of adding to each message's latency.
+    first_check = asyncio.ensure_future(runner._session_has_compression_in_flight(session_key))
     budget = await asyncio.to_thread(runner._hygiene_turn_hold_budget)
-    logger.info(
-        "Holding new turn for session %s up to %.1fs: a context compression is still committing",
-        session_key, budget,
-    )
 
     def _left() -> float:
         return budget - (time.monotonic() - started)
 
+    try:
+        held = await asyncio.wait_for(first_check, max(_left(), 0.0))
+    except TimeoutError:
+        logger.info(
+            "Compression check for session %s outlasted the %.1fs turn-hold budget; starting the turn",
+            session_key, budget,
+        )
+        return True
+    if not held:
+        return True
+    logger.info(
+        "Holding new turn for session %s up to %.1fs: a context compression is still committing",
+        session_key, budget,
+    )
     while _left() > 0:
         await asyncio.sleep(min(_POLL_SECONDS, max(_left(), 0.0)))
         if not runner._is_session_run_current(session_key, run_generation):

@@ -6,6 +6,8 @@ own compression later commits that stale snapshot (double compression). The fres
 holds the turn up to the hygiene turn-hold budget, then proceeds as documented.
 """
 
+import asyncio
+
 import pytest
 from unittest.mock import AsyncMock, patch
 
@@ -47,7 +49,7 @@ def _make_runner(store) -> GatewayRunner:
     return runner
 
 
-async def _drive(tmp_path, lock, *, budget, release_after_checks=None):
+async def _drive(tmp_path, lock, *, budget, release_after_checks=None, first_check_blocker=None):
     """Run one fresh-turn message while ``lock["held"]`` says a compression holds the lock (the
     compression commits once the lock was polled ``release_after_checks`` times); returns
     (reply, lock-held state seen when the turn started)."""
@@ -63,6 +65,8 @@ async def _drive(tmp_path, lock, *, budget, release_after_checks=None):
 
     async def _in_flight(_self, _key):
         lock["checks"] = lock.get("checks", 0) + 1
+        if lock["checks"] == 1 and first_check_blocker is not None:
+            await first_check_blocker.wait()  # the session-store lock is held elsewhere
         if release_after_checks is not None and lock["checks"] > release_after_checks:
             lock["held"] = False
         return lock["held"]
@@ -97,3 +101,18 @@ async def test_fresh_turn_proceeds_once_the_turn_hold_budget_elapses(tmp_path):
     reply, seen = await _drive(tmp_path, lock, budget=0.3)
     assert reply == "TURN_REPLY"
     assert seen == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_slow_first_compression_check_is_bounded_by_the_hold_budget(tmp_path):
+    lock = {"held": False}
+    store_lock = asyncio.Event()
+    try:
+        # Far above the 0.05s budget: only a check that never shares the deadline outlasts it.
+        reply, seen = await asyncio.wait_for(
+            _drive(tmp_path, lock, budget=0.05, first_check_blocker=store_lock), 5.0,
+        )
+    finally:
+        store_lock.set()
+    assert reply == "TURN_REPLY"
+    assert seen == [False]

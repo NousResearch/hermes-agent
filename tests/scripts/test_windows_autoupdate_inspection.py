@@ -206,95 +206,104 @@ def test_bundle_carries_sideload_autoupdate_strict_namespace_ignorable_and_uri_c
     assert bundle_carries_sideload_autoupdate(corrupt, **check_kwargs) is False
 
 
+def _run_assemble(case_dir: Path, *, tag: str, archive: str, win_ver: str, feed_uri: str,
+                  bundle_uri: str, arm64_bound: bool = True) -> dict:
+    """Stage a windows-only candidate (universal + both per-arch bundles) and assemble it."""
+    from scripts.bundles import release_artifacts as artifacts
+    from scripts.releases import handoff
+
+    commit = "a" * 40
+    identity = "NousResearch.HermesBundled"
+    publisher = "CN=Test"
+    universal_name = f"HermesBundled-{win_ver}-win.msixbundle"
+    case_dir.mkdir(parents=True, exist_ok=True)
+    win_files: list[dict] = []
+    uni = case_dir / universal_name
+    uni.write_bytes(b"universal-placeholder")
+    win_files.append({"path": universal_name, "size": uni.stat().st_size, "sha256": hashlib.sha256(uni.read_bytes()).hexdigest()})
+
+    for arch in ("x64", "arm64"):
+        fname = f"HermesBundled-1.2.4-win-{arch}.msixbundle"
+        raw = _build_nested_arch_bundle(
+            case_dir / fname,
+            identity=identity,
+            publisher=publisher,
+            version=win_ver,
+            arch=arch,
+            feed_uri=feed_uri if (arch == "x64" or arm64_bound) else None,
+            bundle_uri=bundle_uri,
+        )
+        win_files.append({"path": fname, "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()})
+
+        meta_name = f"metadata-windows-{arch}.json"
+        meta_bytes = json.dumps({
+            "platform": "windows",
+            "arch": arch,
+            "tag": tag,
+            "commit": commit,
+            "identity": identity,
+            "publisher": publisher,
+            "version": win_ver,
+            "executableVersion": win_ver,
+            "applicationId": "HermesAgent",
+            "filename": universal_name,
+        }).encode("utf-8")
+        (case_dir / meta_name).write_bytes(meta_bytes)
+        leg_receipt = {
+            "schema": 1,
+            "tag": archive,
+            "commit": commit,
+            "name": f"win32-{arch}",
+            "files": [{"path": meta_name, "size": len(meta_bytes), "sha256": hashlib.sha256(meta_bytes).hexdigest()}],
+        }
+        (case_dir / handoff.receipt_name(f"win32-{arch}")).write_text(json.dumps(leg_receipt), encoding="utf-8")
+
+    uni_receipt = {
+        "schema": 1,
+        "tag": archive,
+        "commit": commit,
+        "name": "windows-universal",
+        "files": win_files,
+    }
+    (case_dir / handoff.receipt_name("windows-universal")).write_text(json.dumps(uni_receipt), encoding="utf-8")
+    return artifacts.assemble(
+        case_dir,
+        tag,
+        commit,
+        "https://cdn.example",
+        case_dir / "release-candidates.json",
+        smoke_results={
+            "smoke-darwin-arm64": {"result": "skipped"},
+            "smoke-win32-x64": {"result": "success"},
+            "smoke-win32-arm64": {"result": "success"},
+        },
+        release_epoch=1795800000,
+        archive=archive,
+        lanes=("windows",),
+    )
+
+
 def test_assemble_records_windows_autoupdate_only_when_both_arches_pass_without_flipping_downloads(
     tmp_path: Path, monkeypatch,
 ):
-    from scripts.bundles import release_artifacts as artifacts
-    from scripts.releases import downloads_page, handoff, r2
+    from scripts.releases import downloads_page, r2
 
     uploaded: list[tuple[str, str]] = []
     monkeypatch.setattr(r2, "put", lambda *, tag, key, file, **kwargs: uploaded.append((tag, key)))
 
-    tag = "v1.2.4"
-    archive = "rc.1-v1.2.4"
-    commit = "a" * 40
     public_base = "https://cdn.example"
+    archive = "rc.1-v1.2.4"
     win_ver = "2026.7937.1200.0"
-    identity = "NousResearch.HermesBundled"
-    publisher = "CN=Test"
-    universal_name = f"HermesBundled-{win_ver}-win.msixbundle"
-    feed_uri = f"{public_base}/releases/win32/stable/stable.appinstaller"
-    bundle_uri = f"{public_base}/releases/tag/{archive}/{universal_name}"
-
-    def _run_assemble(case_dir: Path, *, arm64_bound: bool) -> dict:
-        case_dir.mkdir(parents=True, exist_ok=True)
-        win_files: list[dict] = []
-        uni = case_dir / universal_name
-        uni.write_bytes(b"universal-placeholder")
-        win_files.append({"path": universal_name, "size": uni.stat().st_size, "sha256": hashlib.sha256(uni.read_bytes()).hexdigest()})
-
-        for arch in ("x64", "arm64"):
-            fname = f"HermesBundled-1.2.4-win-{arch}.msixbundle"
-            raw = _build_nested_arch_bundle(
-                case_dir / fname,
-                identity=identity,
-                publisher=publisher,
-                version=win_ver,
-                arch=arch,
-                feed_uri=feed_uri if (arch == "x64" or arm64_bound) else None,
-                bundle_uri=bundle_uri,
-            )
-            win_files.append({"path": fname, "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()})
-
-            meta_name = f"metadata-windows-{arch}.json"
-            meta_bytes = json.dumps({
-                "platform": "windows",
-                "arch": arch,
-                "tag": tag,
-                "commit": commit,
-                "identity": identity,
-                "publisher": publisher,
-                "version": win_ver,
-                "executableVersion": win_ver,
-                "applicationId": "HermesAgent",
-                "filename": universal_name,
-            }).encode("utf-8")
-            (case_dir / meta_name).write_bytes(meta_bytes)
-            leg_receipt = {
-                "schema": 1,
-                "tag": archive,
-                "commit": commit,
-                "name": f"win32-{arch}",
-                "files": [{"path": meta_name, "size": len(meta_bytes), "sha256": hashlib.sha256(meta_bytes).hexdigest()}],
-            }
-            (case_dir / handoff.receipt_name(f"win32-{arch}")).write_text(json.dumps(leg_receipt), encoding="utf-8")
-
-        uni_receipt = {
-            "schema": 1,
-            "tag": archive,
-            "commit": commit,
-            "name": "windows-universal",
-            "files": win_files,
-        }
-        (case_dir / handoff.receipt_name("windows-universal")).write_text(json.dumps(uni_receipt), encoding="utf-8")
-        return artifacts.assemble(
-            case_dir,
-            tag,
-            commit,
-            public_base,
-            case_dir / "release-candidates.json",
-            smoke_results={
-                "smoke-darwin-arm64": {"result": "skipped"},
-                "smoke-win32-x64": {"result": "success"},
-                "smoke-win32-arm64": {"result": "success"},
-            },
-            release_epoch=1795800000,
-            archive=archive,
-            lanes=("windows",),
-        )
+    stable = dict(
+        tag="v1.2.4",
+        archive=archive,
+        win_ver=win_ver,
+        feed_uri=f"{public_base}/releases/win32/stable/stable.appinstaller",
+        bundle_uri=f"{public_base}/releases/tag/{archive}/HermesBundled-{win_ver}-win.msixbundle",
+    )
 
     # Both arches bound -> windowsAutoUpdate records exact per-arch digests, while downloads_page keeps manual label.
-    manifest_bound = _run_assemble(tmp_path / "both-bound", arm64_bound=True)
+    manifest_bound = _run_assemble(tmp_path / "both-bound", **stable)
     by_name = {item["path"]: item for item in manifest_bound["files"]}
     assert manifest_bound["windowsAutoUpdate"] == {
         "channel": "stable",
@@ -308,5 +317,28 @@ def test_assemble_records_windows_autoupdate_only_when_both_arches_pass_without_
     assert "MSIXBUNDLE (manual install and updates)" in rendered
 
     # Missing binding on arm64 -> windowsAutoUpdate omitted completely (all-or-nothing).
-    manifest_partial = _run_assemble(tmp_path / "arm64-unbound", arm64_bound=False)
+    manifest_partial = _run_assemble(tmp_path / "arm64-unbound", **stable, arm64_bound=False)
     assert "windowsAutoUpdate" not in manifest_partial
+
+
+def test_assemble_gives_a_commit_claim_no_windows_autoupdate_record(tmp_path: Path, monkeypatch):
+    """A commit claim runs the stable pipeline on its own ``commit.<stamp>-vX.Y.Z`` tag and its
+    Windows lane stages both per-arch bundles, but it publishes to no channel, so there is no
+    feed to inspect against: the candidate assembles with no ``windowsAutoUpdate`` record."""
+    from scripts.releases import r2
+    from scripts.releases.stable import release_windows_version
+
+    monkeypatch.setattr(r2, "put", lambda *, tag, key, file, **kwargs: None)
+    tag = "commit.20261130T120000Z-v1.2.4"
+    win_ver = release_windows_version(tag, None)
+    manifest = _run_assemble(
+        tmp_path / "commit-claim",
+        tag=tag,
+        archive=tag,
+        win_ver=win_ver,
+        # Bound to the stable feed, so a commit tag mapped to any channel would record one.
+        feed_uri="https://cdn.example/releases/win32/stable/stable.appinstaller",
+        bundle_uri=f"https://cdn.example/releases/tag/{tag}/HermesBundled-{win_ver}-win.msixbundle",
+    )
+    assert {row["platform"] for row in manifest["packages"]} == {"windows"}
+    assert "windowsAutoUpdate" not in manifest

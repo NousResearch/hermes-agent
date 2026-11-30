@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Iterable
 from urllib.parse import unquote
 
 from scripts.releases import lanes as lane_set
-from scripts.releases.stable import read_admitted_candidate, accepted_smoke_results, validate_candidates
+from scripts.releases.stable import read_admitted_candidate, accepted_smoke_results, is_commit_claim, validate_candidates
 from scripts.termux.deb_version import deb_version_for_tag
 
 if TYPE_CHECKING:
@@ -646,7 +646,8 @@ def assemble(root: Path, tag: str, commit: str, public_base: str, out: Path,
               "archive": archive,
               "packages": packages, "files": files, "smoke_results": smoke_results}
     win_rows = [row for row in packages if row["platform"] == "windows"]
-    if per_arch_bundles and universal_name and len(win_rows) == 2:
+    # A commit claim publishes to no channel, so there is no feed to inspect its bundles against.
+    if per_arch_bundles and universal_name and len(win_rows) == 2 and not is_commit_claim(tag):
         win_channel = release_channel(tag)
         base = public_base.rstrip("/")
         feed_uri = f"{base}/releases/win32/{win_channel}/{win_channel}.appinstaller"
